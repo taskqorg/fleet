@@ -286,7 +286,7 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 		return fail("account not provisioned")
 	}
 	a := jAt(accounts, account)
-	if probe != nil && sha([]byte(enc(a))) != probe.binding {
+	if probe != nil && antigravityBindingFingerprint(a) != probe.binding {
 		return fail("Antigravity binding changed before the probe")
 	}
 	if has(a, "readiness") && jAt(a, "readiness") != "ready" {

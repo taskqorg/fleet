@@ -384,7 +384,7 @@ func worktreeRegistrationBlock(top, target, branchRef, ceiling string) error {
 // <prefix>/<session>, or detached at the same base when the start says branch false: a session with no branch). The
 // payload path is untrusted: it must resolve under a configured project root and outside the executor and session dirs.
 // Returns (worktree, checkout toplevel, created); ok false means no worktree.
-func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, host string, explicit, detached bool) (w, top string, created, ok bool, err error) {
+func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, host string, explicit, detached, private bool) (w, top string, created, ok bool, err error) {
 	if !hasRepo {
 		return
 	}
@@ -432,7 +432,21 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		return
 	}
 	w = filepath.Join(dir, "worktree")
-	if exists(filepath.Join(w, ".git")) {
+	existing := exists(filepath.Join(w, ".git"))
+	if !existing && privateGitPathExists(dir) {
+		err = errors.New("private Git repository retained without a verified worktree")
+		return
+	}
+	if existing && !private {
+		return w, top, false, true, nil
+	}
+	if existing && privateGitPathExists(dir) {
+		if err = verifyPrivateGitSource(w, top); err != nil {
+			return "", "", false, false, err
+		}
+		if _, err = privateWorktreeGit(w); err != nil {
+			return "", "", false, false, err
+		}
 		return w, top, false, true, nil
 	}
 	wt := contract.ProjectWorktree{}
@@ -445,21 +459,23 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		branchRef = "refs/heads/" + branch
 	}
 	ceil := "GIT_CEILING_DIRECTORIES=" + root
-	if _, err = os.Lstat(w); err == nil {
+	if _, err = os.Lstat(w); err == nil && !existing {
 		if err = worktreeRegistrationBlock(top, w, branchRef, ceil); err != nil {
 			return
 		}
 		if err = setAsideStale(w); err != nil {
 			return
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	v := hardenedGit("-C", top, "rev-parse", "--verify", "--quiet", branch)
 	v.Env = append(v.Env, ceil)
 	args := []string{"-C", top, "worktree", "add"}
+	base := "HEAD"
 	if !detached && v.Run() == nil {
 		args = append(args, w, branch)
+		base = branchRef
 	} else {
 		if detached {
 			args = append(args, "--detach", w)
@@ -473,7 +489,7 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 			if err = fetchCommit(top, project, boundRepo, explicit, *wt.BaseRef, ceil); err != nil {
 				return
 			}
-			args = append(args, *wt.BaseRef)
+			base = *wt.BaseRef
 		} else if wt.BaseRef != nil {
 			baseRef := *wt.BaseRef
 			if wt.StartFromOrigin != nil && *wt.StartFromOrigin && strings.HasPrefix(baseRef, "origin/") {
@@ -483,7 +499,7 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 				}
 				baseRef = "refs/remotes/origin/" + branch
 			}
-			args = append(args, baseRef)
+			base = baseRef
 		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin && gitFetch(top, project, boundRepo, explicit) {
 			def := "main"
 			if boundRepo != nil && boundRepo.DefaultBranch != nil {
@@ -491,12 +507,21 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 			} else if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {
 				def = *repos[0].DefaultBranch
 			}
-			args = append(args, "origin/"+def)
+			base = "origin/" + def
 		}
+		args = append(args, base)
 	}
-	c := hardenedGit(args...)
-	c.Env = append(c.Env, ceil)
-	if c.Run() != nil {
+	if private {
+		err = makePrivateWorktree(top, w, base, branchRef, existing)
+	} else {
+		c := hardenedGit(args...)
+		c.Env = append(c.Env, ceil)
+		err = c.Run()
+	}
+	if err != nil {
+		if private {
+			return
+		}
 		err = worktreeRegistrationBlock(top, w, branchRef, ceil)
 		if err == nil {
 			err = errors.New("git worktree add failed")
@@ -691,7 +716,19 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 	if !exists(filepath.Join(w, ".git")) {
 		return refusedTeardown("no-worktree"), contract.InventoryOutcomeNoWorktree
 	}
-	if !ownsTeardownWorktree(top, w) {
+	worktreeRepo := top
+	private := privateGitPathExists(dir)
+	if private {
+		if err := verifyPrivateGitSource(w, top); err != nil {
+			return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
+		}
+		var err error
+		worktreeRepo, err = privateWorktreeGit(w)
+		if err != nil {
+			return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
+		}
+	}
+	if !ownsTeardownWorktree(worktreeRepo, w) {
 		return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
 	}
 	if err := removeRetainedOutput(w, opt.outputProof); err != nil {
@@ -769,14 +806,30 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		out.Reason = new("output-unverified")
 		return out, contract.InventoryOutcomeUncommitted
 	}
-	args = []string{"-C", top, "worktree", "remove"}
+	args = []string{"-C", worktreeRepo, "worktree", "remove"}
 	if snapshot && !opt.discardSource {
+		if private {
+			ref := "refs/fleet-kept/" + opt.refSession
+			_, ownerErr := teardownGit(top, "rev-parse", "--verify", "--quiet", ref)
+			_, localErr := teardownGit(worktreeRepo, "rev-parse", "--verify", "--quiet", ref)
+			if ownerErr == nil && localErr != nil && retainPrivateGitRef(worktreeRepo, top, ref) != nil {
+				out.Reason = new("source-unverified")
+				return out, contract.InventoryOutcomeUncommitted
+			}
+		}
 		ref, err := keepWorktreeSource(dir, w, opt.refSession, o)
-		if err != nil {
+		if err != nil || private && retainPrivateGitRef(top, worktreeRepo, ref) != nil {
 			out.Reason = new("source-unverified")
 			return out, contract.InventoryOutcomeUncommitted
 		}
 		out.KeptRef = &ref
+	}
+	if private && !detached && !opt.discardSource && (opt.keepBranch || !deleteBranch) {
+		ref := "refs/heads/" + contract.SessionBranch(project, session)
+		if retainPrivateGitRef(top, worktreeRepo, ref) != nil {
+			out.Reason = new("source-unverified")
+			return out, contract.InventoryOutcomeUnpushed
+		}
 	}
 	if len(o) > 0 {
 		args = append(args, "--force")
@@ -790,6 +843,20 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 	if !removed {
 		out.Reason = new("worktree-remove-failed")
 		return out, contract.InventoryOutcomeWorktreeRemoveFailed
+	}
+	if private {
+		if err := removeTree(worktreeRepo); err != nil {
+			out.Reason = new("worktree-remove-failed")
+			return out, contract.InventoryOutcomeWorktreeRemoveFailed
+		}
+		if err := os.Remove(privateGitSourcePath(w)); err != nil {
+			out.Reason = new("worktree-remove-failed")
+			return out, contract.InventoryOutcomeWorktreeRemoveFailed
+		}
+		if !detached && deleteBranch && !opt.keepBranch {
+			out.BranchDeleted = new(true)
+		}
+		return out, contract.InventoryOutcomeRemoved
 	}
 	if detached || opt.keepBranch || opt.discardSource {
 		return out, contract.InventoryOutcomeRemoved

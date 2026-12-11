@@ -81,14 +81,25 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 		}
 		return e.finishWorkspaceRelease(session, cid, top, branch, detached, discard, refusedTeardown("no-worktree"))
 	}
-	roots, err := nativeGitRoots(top, w)
-	if err != nil {
-		return refusedTeardown("worktree-ownership-unknown")
-	}
-	for _, root := range roots {
-		path := root.(string)
-		if overlaps(path, e.forbidden()) || !withinProjectRoots(path, allowed) {
+	if privateGitPathExists(dir) {
+		common, err := teardownGit(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		if err != nil {
 			return refusedTeardown("worktree-ownership-unknown")
+		}
+		common, err = canon(common)
+		if err != nil || overlaps(common, e.forbidden()) || !withinProjectRoots(common, allowed) {
+			return refusedTeardown("worktree-ownership-unknown")
+		}
+	} else {
+		roots, err := nativeGitRoots(top, w)
+		if err != nil {
+			return refusedTeardown("worktree-ownership-unknown")
+		}
+		for _, root := range roots {
+			path := root.(string)
+			if overlaps(path, e.forbidden()) || !withinProjectRoots(path, allowed) {
+				return refusedTeardown("worktree-ownership-unknown")
+			}
 		}
 	}
 	if !detached {

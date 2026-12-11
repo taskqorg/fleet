@@ -378,6 +378,10 @@ func (e *executor) reconcileInventory(startedAt int64, entries []inventoryEntry,
 // (git branch -d).
 func (e *executor) teardownUnknown(w, session string) (cleanupLedger, contract.InventoryOutcome) {
 	var c cleanupLedger
+	if privateGitPathExists(filepath.Dir(w)) {
+		// The private Git registration does not identify the owning project checkout.
+		return c, contract.InventoryOutcomeOwnershipUnverified
+	}
 	common, err := hardenedGit("-C", w, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
 	if err != nil {
 		return c, contract.InventoryOutcomeGitCommonDirError

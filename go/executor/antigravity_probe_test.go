@@ -96,8 +96,8 @@ PATH="${PATH#*:}" exec git "$@"
 				t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 			}
 			sessions := t.TempDir()
-			key := antigravityProbeKey{executable: exe, account: "test", version: "1.0.0", sandbox: true, binding: sha([]byte(enc(binding)))}
-			err := runAntigravitySandboxProbe(t.Context(), root, sessions, key, nil)
+			key := antigravityProbeKey{executable: exe, account: "test", version: "1.0.0", sandbox: true, binding: antigravityBindingFingerprint(binding)}
+			err := runAntigravitySandboxProbe(t.Context(), sessions, key, nil)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("probe returned %v, want %q", err, tc.want)
 			}
