@@ -1,6 +1,6 @@
 // Private T-FLT-748 normal-route preview adapter.
 import { createSignal, Show } from 'solid-js';
-import { Button, ErrorBanner, Skeleton } from '../../../packages/ui/src/index.ts';
+import { ErrorBanner, Skeleton } from '../../../packages/ui/src/index.ts';
 import { BalancingStageOne } from '../../../packages/ui/book/scenes/pages/system/balancing/scene.tsx';
 import { clock, type Change, type Overview, type Window } from '../../../packages/ui/book/scenes/pages/system/balancing/fixture.ts';
 import { op } from '../api.ts';
@@ -34,6 +34,7 @@ export function Balancing() {
   const mutate = (change: Change, dryRun: boolean) => op('balance_set', {
     item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },
     field: change.kind === 'agents' ? 'preference' : 'intake',
+    scope: change.kind === 'agents' ? 'installation' : undefined,
     value: change.value as BalanceSetRequest['value'], until: change.until ?? undefined, dryRun,
   });
   return <>
@@ -45,8 +46,8 @@ export function Balancing() {
           const r = await mutate(c, true);
           return r.preview.length ? 'The queued runs would be evaluated with this setting. Running work stays assigned.' : 'No queued runs would move. Running work stays assigned.';
         }}
-        apply={async c => { receipt = (await mutate(c, false)).changeId ?? undefined; await read.reload(); }}
-        undo={async () => { if (receipt) await op('balance_undo', { change: receipt }); receipt = undefined; await read.reload(); }}
+        apply={async c => { receipt = (await mutate(c, false)).changeId ?? undefined; await read.refresh(); }}
+        undo={async () => { if (receipt) await op('balance_undo', { change: receipt }); receipt = undefined; await read.refresh(); }}
         openSpend={opener => go('/system/spend', { retainSource: true, opener })} />
     </Show>
   </>;

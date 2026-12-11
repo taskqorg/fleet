@@ -145,7 +145,11 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		}
 		return nil, err
 	}
-	ps, err := k.directorSettings(q, deref(e.DirectedBy))
+	installation, err := k.directorSettings(q, installationBalanceKey)
+	if err != nil {
+		return nil, err
+	}
+	personal, err := k.directorSettings(q, deref(e.DirectedBy))
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +165,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	// Routine starts try their title-selected tier first, then fall back to standard coding.
 	// Keep each tier intact through both model and resource preference sorting.
 	now := nowMs()
+	ps := effectiveBalanceSettings(installation, personal, now)
 	for _, tier := range tiers {
 		ranked, err := a.rankModelTier(q, e, k, cfg, ref, tier, ps, now, parentHarness)
 		if err != nil {

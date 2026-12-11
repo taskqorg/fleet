@@ -46,7 +46,7 @@ func (q *Queries) PersonSettingPayload(ctx context.Context, id string) ([]byte, 
 }
 
 const personSettingPut = `-- name: PersonSettingPut :exec
-INSERT INTO person_setting(id, email, project_id, payload) VALUES($1::text, $2::text, NULL, $3::jsonb)
+INSERT INTO person_setting(id, email, project_id, payload) VALUES($1::text, NULLIF($2::text, ''), NULL, $3::jsonb)
  ON CONFLICT(id) DO UPDATE SET email=excluded.email, project_id=NULL, payload=excluded.payload, updated_at=now()
 `
 
@@ -56,7 +56,7 @@ type PersonSettingPutParams struct {
 	Payload []byte
 }
 
-// One row per person, no project; payload holds the settings fields under their record names.
+// Settings carry no project. A reserved installation record has no person foreign key.
 func (q *Queries) PersonSettingPut(ctx context.Context, arg PersonSettingPutParams) error {
 	_, err := q.db.Exec(ctx, personSettingPut, arg.ID, arg.Email, arg.Payload)
 	return err

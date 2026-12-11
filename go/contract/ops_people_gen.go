@@ -424,6 +424,7 @@ func (v *BalancePreferenceSetting) Validate() error {
 
 type BalancePreferenceView struct {
 	Change BalanceChange     `json:"change"`
+	Source *string           `json:"source,omitempty"`
 	Value  BalancePreference `json:"value"`
 }
 
@@ -565,6 +566,7 @@ type BalanceSetRequest struct {
 	Field  string                `json:"field"`
 	Item   BalancePreferenceItem `json:"item"`
 	Reason *string               `json:"reason,omitempty"`
+	Scope  *string               `json:"scope,omitempty"`
 	Until  *BalanceUntil         `json:"until,omitempty"`
 	Value  BalanceSettingValue   `json:"value"`
 }
@@ -707,18 +709,26 @@ func (v *BalanceStageOneAccount) Validate() error {
 }
 
 type BalanceStageOneAgent struct {
-	Availability      string                                 `json:"availability"`
-	CodingPreferences *BalanceStageOneAgentCodingPreferences `json:"codingPreferences,omitempty"`
-	Id                string                                 `json:"id"`
-	Name              string                                 `json:"name"`
-	Running           int64                                  `json:"running"`
-	Value             string                                 `json:"value"`
+	Availability        string                                 `json:"availability"`
+	CanEdit             *bool                                  `json:"canEdit,omitempty"`
+	CodingPreferences   *BalanceStageOneAgentCodingPreferences `json:"codingPreferences,omitempty"`
+	EffectivePreference *BalancePreferenceView                 `json:"effectivePreference,omitempty"`
+	Id                  string                                 `json:"id"`
+	Name                string                                 `json:"name"`
+	Running             int64                                  `json:"running"`
+	Until               *int64                                 `json:"until,omitempty"`
+	Value               string                                 `json:"value"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BalanceStageOneAgent) Validate() error {
 	if v.CodingPreferences != nil {
 		if err := Check(v.CodingPreferences, "codingPreferences"); err != nil {
+			return err
+		}
+	}
+	if v.EffectivePreference != nil {
+		if err := Check(v.EffectivePreference, "effectivePreference"); err != nil {
 			return err
 		}
 	}
@@ -2632,7 +2642,7 @@ func init() {
 		"agent_connection_disconnect":     {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Disconnect one outside agent connection, revoking its OAuth tokens and personal gateway run token.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
 		"agent_connections_list":          {Read: true, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "List outside agent connections (and optionally recent calls) for yourself, or for any person when you have owner or full access.", Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"},\"includeRecentCalls\":{\"type\":\"boolean\"},\"includeRevoked\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"agent_connections_revoke_person": {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Revoke all active outside agent connections, OAuth tokens and personal gateway run tokens of a person.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"type\":\"string\"}},\"required\":[\"email\"],\"type\":\"object\"}")},
-		"balance_set":                     {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Preview or set intake on a host or subscription, cap on a host, take on a subscription, only on a project, or preference on a harness, model or subscription. Use dryRun to compare queued placement. Give until in Unix milliseconds or use reset on a subscription.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"preference\",\"intake\",\"cap\",\"only\",\"take\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\",\"subscription\",\"host\",\"project\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"reason\":{\"type\":\"string\"},\"until\":{\"oneOf\":[{\"$comment\":\"Future Unix timestamp in milliseconds.\",\"type\":\"integer\"},{\"$comment\":\"Resolve the subscription's next observed reset.\",\"const\":\"reset\"}]},\"value\":{\"oneOf\":[{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"},{\"enum\":[\"in\",\"out\",\"spare\"],\"type\":\"string\"},{\"minimum\":1,\"type\":[\"integer\",\"null\"]},{\"properties\":{\"hosts\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subscriptions\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},{\"properties\":{\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"projects\"],\"type\":\"object\",\"unevaluatedProperties\":false}]}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
+		"balance_set":                     {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Preview or set intake on a host or subscription, cap on a host, take on a subscription, only on a project, or preference on a harness, model or subscription. Harness and model preferences default to installation scope (Fleet owner authority). Use scope personal to narrow preferences for your own work. Use dryRun to compare queued placement. Give until in Unix milliseconds or use reset on a subscription.", InputSchema: json.RawMessage("{\"properties\":{\"dryRun\":{\"type\":\"boolean\"},\"field\":{\"enum\":[\"preference\",\"intake\",\"cap\",\"only\",\"take\"],\"type\":\"string\"},\"item\":{\"properties\":{\"id\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"harness\",\"model\",\"subscription\",\"host\",\"project\"],\"type\":\"string\"}},\"required\":[\"kind\",\"id\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"reason\":{\"type\":\"string\"},\"scope\":{\"enum\":[\"installation\",\"personal\"],\"type\":\"string\"},\"until\":{\"oneOf\":[{\"$comment\":\"Future Unix timestamp in milliseconds.\",\"type\":\"integer\"},{\"$comment\":\"Resolve the subscription's next observed reset.\",\"const\":\"reset\"}]},\"value\":{\"oneOf\":[{\"enum\":[\"prefer\",\"default\",\"avoid\"],\"type\":\"string\"},{\"enum\":[\"in\",\"out\",\"spare\"],\"type\":\"string\"},{\"minimum\":1,\"type\":[\"integer\",\"null\"]},{\"properties\":{\"hosts\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"subscriptions\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},{\"properties\":{\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"projects\"],\"type\":\"object\",\"unevaluatedProperties\":false}]}},\"required\":[\"item\",\"field\",\"value\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_summary":                 {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Count occupied slots, queued agent runs and out-of-intake hosts visible to the caller.", View: true, Changes: []string{"execution", "host", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"balance_undo":                    {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Restore the previous value of a current balance change by change id.", InputSchema: json.RawMessage("{\"properties\":{\"change\":{\"type\":\"string\"}},\"required\":[\"change\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_view":                    {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read visible work allocation, grouped subscription logins and quota, project and task load, spend, and recent placement. Optional window is now, 24h (default) or 7d.", View: true, Changes: []string{"execution", "task", "host", "managed-account", "definition", "setting-change", "connection-key"}, InputSchema: json.RawMessage("{\"properties\":{\"project\":{\"type\":\"string\"},\"window\":{\"enum\":[\"now\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},

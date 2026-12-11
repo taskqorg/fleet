@@ -5,6 +5,8 @@ type Agent = {
   running: number;
   value: string;
   availability: string;
+  canEdit?: boolean;
+  until?: number | null;
   codingPreferences?: Record<'prefer' | 'default' | 'avoid', CodingPreference>;
 };
 

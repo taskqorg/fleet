@@ -26,6 +26,9 @@ func balancePreview(q *Request, visible *dispatchContext, apply func(*dispatchCo
 				return nil, err
 			}
 		}
+		if _, err := k.directorSettings(q, installationBalanceKey); err != nil {
+			return nil, err
+		}
 		trial := *k
 		trial.settings = maps.Clone(k.settings)
 		trial.accounts = slices.Clone(k.accounts)

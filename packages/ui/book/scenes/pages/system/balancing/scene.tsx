@@ -14,7 +14,7 @@ const column = { display: 'grid', gap: 'var(--space-2)', 'min-inline-size': '0' 
 const cluster = { display: 'flex', 'align-items': 'center', 'flex-wrap': 'wrap', gap: 'var(--space-2)' };
 const panel = { padding: 'var(--space-3)', border: '1px solid var(--line)', 'border-radius': 'var(--radius-lg)' };
 const stamp = (at: number) => zonedTime(at, 'UTC');
-type Row = { id: string; name: string; value: string; until?: number | null; reset?: number | null };
+type Row = { id: string; name: string; value: string; canEdit?: boolean; until?: number | null; reset?: number | null };
 type Edit = { kind: RowKind; row: Row; value: string; opener?: HTMLElement | null; pane?: HTMLElement; top: number };
 
 export function BalancingStageOne(p: {
@@ -37,6 +37,7 @@ export function BalancingStageOne(p: {
   const [undoRow, setUndoRow] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const codingEffectId = createUniqueId();
+  let page: HTMLElement | undefined;
   let editor: HTMLElement | undefined;
   let computers: HTMLDivElement | undefined;
   onSettled(() => {
@@ -61,13 +62,17 @@ export function BalancingStageOne(p: {
     requestAnimationFrame(() => editor?.focus());
   }
 
+  function selectedSwitch(kind: RowKind, id: string) {
+    return page?.querySelector<HTMLElement>(`[data-bal-switch=${CSS.escape(kind + ':' + id)}] [aria-pressed="true"]`);
+  }
+
   function close(applied = false) {
     const source = edit();
     setEdit(undefined);
     setReview(undefined);
     setError('');
     requestAnimationFrame(() => {
-      const selected = source?.opener?.parentElement?.querySelector<HTMLElement>('[aria-pressed="true"]');
+      const selected = applied && source ? selectedSwitch(source.kind, source.row.id) : undefined;
       (applied ? selected ?? source?.opener : source?.opener)?.focus({ preventScroll: true });
       if (source?.pane) source.pane.scrollTop = source.top;
     });
@@ -94,14 +99,17 @@ export function BalancingStageOne(p: {
 
   function switchFor(kind: RowKind, row: Row) {
     let group: HTMLDivElement | undefined;
-    return <div ref={el => { group = el; }}>
-      <Choice label={row.name + ' setting'} options={options[kind]} value={row.value} onChange={value => begin(kind, row, value, group)} />
+    return <div ref={el => { group = el; }} data-bal-switch={kind + ':' + row.id}>
+      <Show when={row.canEdit !== false}
+        fallback={<span>{options[kind].find(option => option.id === row.value)?.label}</span>}>
+        <Choice label={row.name + ' setting'} options={options[kind]} value={row.value} onChange={value => begin(kind, row, value, group)} />
+      </Show>
       <Show when={row.until}>{at => <div class="muted">Returns {stamp(at())}</div>}</Show>
       <Show when={undoRow() === row.id}><Button label="Undo" icon="rotate-ccw" kind="quiet" busy={busy()} onClick={() => run(async () => {
         await p.undo();
         setUndoRow(undefined);
         setNotice('Previous setting and return time restored.');
-        requestAnimationFrame(() => group?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true }));
+        requestAnimationFrame(() => selectedSwitch(kind, row.id)?.focus({ preventScroll: true }));
       })} /></Show>
     </div>;
   }
@@ -150,7 +158,7 @@ export function BalancingStageOne(p: {
   const runs = (n: number) => <span style={cluster} aria-label={n + ' running'}><Icon name="activity" label="Running" /><span class="mono">{n}</span></span>;
   const scope = () => <p class="muted" style={{ margin: '0 0 var(--space-1)' }}>Changes apply to new conversations only.</p>;
 
-  return <article class="detail live" data-ui="balancing" data-balancing-ready aria-label="Balancing" style={{ ...column, gap: 'var(--space-3)' }}>
+  return <article ref={el => { page = el; }} class="detail live" data-ui="balancing" data-balancing-ready aria-label="Balancing" style={{ ...column, gap: 'var(--space-3)' }}>
     <header class="bal-title"><h1 style={{ margin: 0 }}>Balancing</h1>
       <Button label="Spend" kind="quiet" onClick={e => p.openSpend(e.currentTarget as HTMLElement)} />
     </header>
@@ -173,7 +181,12 @@ export function BalancingStageOne(p: {
     </DetailSection>
     <span class="sr-only" role="status">{notice()}</span>
     <Show when={!edit() && error()}>{msg => <ErrorBanner text={msg()} />}</Show>
-    <DetailSection title={sectionTitles.agents}>{scope()}
+    <DetailSection title={sectionTitles.agents}>
+      <p class="muted" style={{ margin: '0 0 var(--space-1)' }}>
+        {p.data.agents.some(agent => agent.canEdit === false)
+          ? 'Installation preferences apply to new conversations. Fleet owner authority is required to edit.'
+          : 'Installation preferences apply to new conversations.'}
+      </p>
       <ul class="bal-list"><For each={p.data.agents}>{a => <li><div class="bal-row">
         <strong>{a.name}</strong><span>Can start now · {a.availability}</span>{switchFor('agents', a)}
       </div>{editorFor('agents', a)}</li>}</For></ul>

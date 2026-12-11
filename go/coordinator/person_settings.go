@@ -34,7 +34,7 @@ func settingsEmail(q *Request, email *string) (string, error) {
 	if q.person != nil {
 		me = q.person.Email
 	}
-	if q.person == nil && q.agent != "" {
+	if me == installationBalanceKey || (email != nil && strings.EqualFold(*email, installationBalanceKey)) || (q.person == nil && q.agent != "") {
 		return "", fail(403, "No authenticated settings holder")
 	}
 	if email == nil || strings.ToLower(*email) == me {
@@ -140,7 +140,11 @@ func putPersonSettings(q *Request, ps contract.PersonSettings) error {
 }
 
 func putPersonSettingPayload(q *Request, email string, payload []byte) error {
-	return q.db().PersonSettingPut(q.ctx(), db.PersonSettingPutParams{ID: "person-setting:" + email, Email: email, Payload: payload})
+	id := "person-setting:" + email
+	if email == installationBalanceKey {
+		email = ""
+	}
+	return q.db().PersonSettingPut(q.ctx(), db.PersonSettingPutParams{ID: id, Email: email, Payload: payload})
 }
 
 func orEmpty(xs []string) []string {

@@ -360,3 +360,77 @@ func TestMigrationRestoresDispatchDirectors(t *testing.T) {
 		}
 	}
 }
+
+// B5: upgrade the recorded installation preference and keep its expiry journal.
+// Moving only the named setting leaves unrelated personal preferences in place.
+func TestMigrationInstallationBalancePreference(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const migrationID = "20261211T1011Z_installation_balance_preferences"
+	const original = "dacb080f-cb93-4c9b-91dd-d939ef2ee97e"
+	const change = "5fddd080-1829-4874-a2c3-7ca0761d5c49"
+	const until int64 = 1797347400000 // 2026-12-15 15:10 UTC
+	body, err := migrationFS.ReadFile("migrations/" + migrationID + ".sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, "INSERT INTO person (email, name, roles) VALUES ('site-agents', 'Test site agent', '{}')")
+	lifecycleSQL(t, e, `
+		INSERT INTO person_setting (id, email, payload)
+		VALUES ('person-setting:site-agents', 'site-agents',
+		    jsonb_build_object('order', 'soonest_reset', 'harnessPreferences', jsonb_build_object(
+		      'antigravity', jsonb_build_object('value', 'prefer', 'setBy', 'site-agents', 'setAt', 1796806399449,
+		        'until', $1::bigint, 'fallback', 'default'),
+		      'codex', jsonb_build_object('value', 'avoid', 'setBy', 'site-agents', 'setAt', 1796806399449))));
+	`, until)
+	lifecycleSQL(t, e, `
+		INSERT INTO audit_log (id, target, field, value, actor, holder)
+		SELECT $1, 'person:site-agents', 'harnessPreferences.antigravity', payload #> '{harnessPreferences,antigravity}',
+		    'site-agents', 'site-agents'
+		FROM person_setting WHERE id='person-setting:site-agents';
+	`, original)
+	lifecycleSQL(t, e, `
+		UPDATE person_setting
+		SET payload=jsonb_set(payload, '{harnessPreferences,antigravity,setAt}', '1796826718533')
+		WHERE id='person-setting:site-agents';
+	`)
+	lifecycleSQL(t, e, `
+		INSERT INTO audit_log (id, target, field, value, actor, holder)
+		SELECT $1, 'person:site-agents', 'harnessPreferences.antigravity', payload #> '{harnessPreferences,antigravity}',
+		    'site-agents', 'site-agents'
+		FROM person_setting WHERE id='person-setting:site-agents';
+	`, change)
+	lifecycleSQL(t, e, "DELETE FROM schema_migration WHERE id=$1", migrationID)
+	conn, err := e.ownerStore.pool.Acquire(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if err := applyMigrationSteps(e.ctx, conn.Conn(), []migration{{id: migrationID, body: string(body)}}); err != nil {
+		t.Fatal(err)
+	}
+	var personalOK, installedOK bool
+	err = conn.QueryRow(e.ctx, `
+		SELECT p.payload->>'order'='soonest_reset'
+		     AND p.payload #>> '{harnessPreferences,codex,value}'='avoid'
+		     AND p.payload #> '{harnessPreferences,antigravity}' IS NULL,
+		     a.value=i.payload #> '{harnessPreferences,antigravity}'
+		     AND (a.value->>'until')::bigint=$2 AND a.value->>'value'='prefer'
+		     AND a.actor='site-agents' AND a.target='installation:balance'
+		FROM person_setting p, person_setting i, audit_log a
+		WHERE p.email='site-agents' AND i.id='person-setting:__installation__' AND i.email IS NULL AND a.id=$1`, change, until).Scan(&personalOK, &installedOK)
+	if err != nil || !personalOK || !installedOK {
+		t.Fatalf("migrated preference: personal settings preserved=%t, installation journal preserved=%t, err=%v", personalOK, installedOK, err)
+	}
+
+	// The background pass finds and restores the migrated preference through
+	// the same journal as a later installation write.
+	if err := expireBalanceSettings(e.ctx, e.app, until); err != nil {
+		t.Fatal(err)
+	}
+	var restored bool
+	err = conn.QueryRow(e.ctx, `SELECT payload #> '{harnessPreferences,antigravity}' IS NULL
+		FROM person_setting WHERE id='person-setting:__installation__'`).Scan(&restored)
+	if err != nil || !restored {
+		t.Fatalf("migrated setting did not expire: restored=%t err=%v", restored, err)
+	}
+}

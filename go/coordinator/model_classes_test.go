@@ -174,9 +174,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		if preference.ChangeId == nil || preference.Effective != contract.BalancePreferencePrefer {
 			t.Fatalf("preference was not audited: %+v", preference)
 		}
-		var settings contract.PersonSettings
-		e.opInto(t, "person_settings_get", doc{}, h, &settings)
-		p := settings.HarnessPreferences["antigravity"]
+		p := balancePreferenceValue(preference.Setting)
 		if p.Until == nil || *p.Until != until || effectivePreference(p, until) != contract.BalancePreferenceDefault {
 			t.Fatalf("temporary preference did not retain its expiry and fallback: %+v", p)
 		}
@@ -194,12 +192,48 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		if slices.ContainsFunc(standard, func(c candidate) bool { return c.Model == routineAntigravity }) {
 			t.Fatalf("ordinary coding offered the routine model: %+v", standard)
 		}
+		// Give both directors equivalent access to the same invented subscriptions.
+		lifecycleSQL(t, e, `UPDATE managed_account
+			SET payload=jsonb_set(payload, '{take}', '{"projects":["balance-fixture"]}')
+			WHERE id IN ('antigravity-test-account', 'codex-test-account', 'claude-test-account')`)
+		t.Cleanup(func() {
+			lifecycleSQL(t, e, `UPDATE managed_account SET payload=payload - 'take'
+				WHERE id IN ('antigravity-test-account', 'codex-test-account', 'claude-test-account')`)
+		})
+		orders := func(cs []candidate) []string {
+			var order []string
+			for _, c := range cs {
+				if !slices.Contains(order, c.Harness) {
+					order = append(order, c.Harness)
+				}
+			}
+			return order
+		}
+		var otherSession contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"projectId": "balance-fixture", "profileId": "coding-worker",
+			"requestId": "balance-other-director", "text": "Run the invented coding placement fixture."}, otherHeaders, &otherSession)
+		otherID, _ := jsonText(otherSession.ExecutionId)
+		var sharedPreview contract.BalanceSetReply
+		e.opInto(t, "balance_set", doc{"item": doc{"kind": "harness", "id": "antigravity"}, "field": "preference",
+			"value": "avoid", "dryRun": true}, h, &sharedPreview)
+		if !slices.ContainsFunc(sharedPreview.Preview, func(p contract.BalancePreview) bool {
+			return p.ExecutionId == otherID && p.Before != nil && p.After != nil &&
+				deref(p.Before.Harness) == "antigravity" && deref(p.After.Harness) == "codex"
+		}) {
+			t.Fatalf("installation preview missed the other director: %+v", sharedPreview)
+		}
+		otherOrder := orders(assertStart(t, otherID, "antigravity", models["antigravity"], ""))
+		if want := orders(standard); !slices.Equal(otherOrder, want) || len(want) == 0 || want[0] != "antigravity" {
+			t.Fatalf("candidate orders differ across directors: owner %v, other %v", want, otherOrder)
+		}
 		var view contract.BalanceViewReply
 		e.opInto(t, "balance_view", doc{"project": "balance-fixture"}, h, &view)
 		// Antigravity is preferred now: preferring it again changes nothing, returning it to default puts Codex first.
 		if view.StageOne == nil || !slices.ContainsFunc(view.StageOne.Agents, func(agent contract.BalanceStageOneAgent) bool {
 			c := agent.CodingPreferences
-			return agent.Id == "antigravity" && c != nil && c.Prefer.Model == models["antigravity"] && !c.Prefer.ChangesOrder &&
+			return agent.Id == "antigravity" && agent.Until != nil && *agent.Until == until && isTrue(agent.CanEdit) &&
+				agent.EffectivePreference != nil && deref(agent.EffectivePreference.Source) == "inherited" &&
+				c != nil && c.Prefer.Model == models["antigravity"] && !c.Prefer.ChangesOrder &&
 				c.Default.Model == models["codex"] && c.Default.ChangesOrder
 		}) || !slices.ContainsFunc(view.StageOne.Agents, func(agent contract.BalanceStageOneAgent) bool {
 			return agent.Id == "claude" && agent.CodingPreferences != nil &&
@@ -471,4 +505,76 @@ func TestCodingModelClassPlacement(t *testing.T) {
 			t.Fatalf("the required harness skip was absent: %+v", candidates)
 		}
 	})
+}
+
+// B5: personal narrowing inherits installation settings for all other work.
+// Check the operation boundary so a scoped caller cannot preview or edit the shared setting.
+func TestInstallationBalancePreferenceScopes(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner, full, member := e.ownerHeaders(), e.ownerHeaders(), e.ownerHeaders()
+	full["X-Fleet-Person"] = "agents@trial.test"
+	member["X-Fleet-Person"] = "member@trial.test"
+	item := doc{"kind": "model", "id": "sonnet"}
+	request := doc{"item": item, "field": "preference", "value": "prefer", "dryRun": true}
+
+	if code, _ := e.callJSON(t, "POST", "/api/ops/balance_set", request, member); code != 403 {
+		t.Fatalf("preview of installation write by a scoped director returned %d", code)
+	}
+	delete(request, "dryRun")
+	var shared contract.BalanceSetReply
+	e.opInto(t, "balance_set", request, full, &shared)
+	if shared.ChangeId == nil {
+		t.Fatal("installation write lacks an audit receipt")
+	}
+	if code, _ := e.callJSON(t, "POST", "/api/ops/balance_undo", doc{"change": *shared.ChangeId}, member); code != 404 && code != 403 {
+		t.Fatalf("undo of installation write by a scoped director returned %d", code)
+	}
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "harness", "id": "antigravity"}, "field": "preference",
+		"scope": "personal", "value": "avoid"}, member, &contract.BalanceSetReply{})
+	var memberView contract.BalanceViewReply
+	e.opInto(t, "balance_view", doc{}, member, &memberView)
+	if memberView.StageOne == nil || !slices.ContainsFunc(memberView.StageOne.Agents, func(agent contract.BalanceStageOneAgent) bool {
+		p := agent.EffectivePreference
+		return agent.Id == "antigravity" && agent.CanEdit != nil && !*agent.CanEdit &&
+			agent.Value == "default" && p != nil && p.Value == contract.BalancePreferenceAvoid && deref(p.Source) == "personal"
+	}) {
+		t.Fatalf("scoped director must see both read-only installation preference and their own narrowing: %+v", memberView.StageOne)
+	}
+
+	check := func(headers map[string]string, source string, value contract.BalancePreference) {
+		t.Helper()
+		var view contract.BalanceViewReply
+		e.opInto(t, "balance_view", doc{}, headers, &view)
+		for _, class := range view.ModelClasses {
+			if class.Id != "coding" {
+				continue
+			}
+			for _, candidate := range class.Candidates {
+				if candidate.Model == "sonnet" && candidate.ModelPreference.Value == value &&
+					deref(candidate.ModelPreference.Source) == source {
+					return
+				}
+			}
+		}
+		t.Fatalf("wanted sonnet preference %s from %s, got %+v", value, source, view.ModelClasses)
+	}
+	check(owner, "inherited", contract.BalancePreferencePrefer)
+	check(full, "inherited", contract.BalancePreferencePrefer)
+
+	request["scope"], request["value"] = "personal", "avoid"
+	var personal contract.BalanceSetReply
+	e.opInto(t, "balance_set", request, owner, &personal)
+	check(owner, "personal", contract.BalancePreferenceAvoid)
+	check(full, "inherited", contract.BalancePreferencePrefer)
+	e.opInto(t, "balance_undo", doc{"change": *personal.ChangeId}, owner, &contract.BalanceUndoReply{})
+	check(owner, "inherited", contract.BalancePreferencePrefer)
+
+	delete(request, "scope")
+	var avoid contract.BalanceSetReply
+	e.opInto(t, "balance_set", request, owner, &avoid)
+	request["scope"], request["value"] = "personal", "prefer"
+	e.opInto(t, "balance_set", request, full, &personal)
+	check(full, "inherited", contract.BalancePreferenceAvoid)
+	e.opInto(t, "balance_undo", doc{"change": *avoid.ChangeId}, full, &contract.BalanceUndoReply{})
+	check(full, "personal", contract.BalancePreferencePrefer)
 }

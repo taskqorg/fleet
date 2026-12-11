@@ -16,6 +16,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Installation preferences reuse the settings payload and lock under a reserved, non-person key.
+const installationBalanceKey = "__installation__"
+const installationBalanceTarget = "installation:balance"
+
+func canEditInstallationBalance(q *Request) bool {
+	return q.person != nil && fullAccess(q.person)
+}
+
 type balancePreferenceTarget struct {
 	target, field string
 	extra         auditExtra
@@ -30,6 +38,10 @@ func balanceSet(q *Request, r *contract.BalanceSetRequest) (contract.BalanceSetR
 		if err := acquireTxLock(q, DISPATCH); err != nil {
 			return out, err
 		}
+	}
+	scopable := r.Field == "preference" && (r.Item.Kind == "harness" || r.Item.Kind == "model")
+	if r.Scope != nil && (!scopable || (*r.Scope != "installation" && *r.Scope != "personal")) {
+		return out, fail(400, "Scope must be installation or personal on a harness or model preference")
 	}
 	if r.Field != "preference" {
 		return balanceResourceSet(q, r, out)
@@ -48,7 +60,7 @@ func balanceSet(q *Request, r *contract.BalanceSetRequest) (contract.BalanceSetR
 	if item.Kind == "subscription" {
 		item.Id = quotaAccountID(item.Id, visible.quotaAliases)
 	}
-	target, err := loadBalancePreference(q, item, !dryRun)
+	target, err := loadBalancePreference(q, item, deref(r.Scope) == "personal", !dryRun)
 	if err != nil {
 		return out, err
 	}
@@ -121,7 +133,7 @@ func balancePreferenceValue(p *contract.BalancePreferenceSetting) contract.Balan
 	return contract.BalancePreferenceSetting{}
 }
 
-func loadBalancePreference(q *Request, item contract.BalancePreferenceItem, lock bool) (balancePreferenceTarget, error) {
+func loadBalancePreference(q *Request, item contract.BalancePreferenceItem, personal, lock bool) (balancePreferenceTarget, error) {
 	var out balancePreferenceTarget
 	id := item.Id
 	if id == "" || id[0] == '-' || strings.ContainsFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
@@ -155,14 +167,20 @@ func loadBalancePreference(q *Request, item contract.BalancePreferenceItem, lock
 		return out, fail(400, "Unknown preference item kind")
 	}
 
+	if !personal {
+		if !canEditInstallationBalance(q) {
+			return out, fail(403, "Fleet owner authority is required to change installation preferences")
+		}
+		return loadBalanceStoredPreference(q, installationBalanceKey, item, lock)
+	}
 	email, err := settingsEmail(q, nil)
 	if err != nil {
 		return out, err
 	}
-	return loadBalancePersonPreference(q, email, item, lock)
+	return loadBalanceStoredPreference(q, email, item, lock)
 }
 
-func loadBalancePersonPreference(q *Request, email string, item contract.BalancePreferenceItem, lock bool) (balancePreferenceTarget, error) {
+func loadBalanceStoredPreference(q *Request, email string, item contract.BalancePreferenceItem, lock bool) (balancePreferenceTarget, error) {
 	var out balancePreferenceTarget
 	if email == "" {
 		return out, fail(403, "A director is required")
@@ -191,6 +209,9 @@ func loadBalancePersonPreference(q *Request, email string, item contract.Balance
 		settings = map[string]contract.BalancePreferenceSetting{}
 	}
 	out.target, out.field, out.extra.Holder = "person:"+email, field+"."+id, email
+	if email == installationBalanceKey {
+		out.target, out.extra.Holder = installationBalanceTarget, ""
+	}
 	if previous, ok := settings[id]; ok {
 		out.previous = &previous
 	}
@@ -285,6 +306,9 @@ func balanceUndo(q *Request, r *contract.BalanceUndoRequest) (contract.BalanceUn
 	if balanceResourceField(change.Field) {
 		return balanceResourceUndo(q, change)
 	}
+	if change.Target == installationBalanceTarget && !canEditInstallationBalance(q) {
+		return out, fail(403, "Fleet owner authority is required to undo installation preferences")
+	}
 	target, err := balanceJournalPreference(q, change)
 	if err != nil {
 		return out, err
@@ -306,24 +330,37 @@ func balanceUndo(q *Request, r *contract.BalanceUndoRequest) (contract.BalanceUn
 func balanceJournalPreference(q *Request, change db.BalanceAuditChangeRow) (balancePreferenceTarget, error) {
 	entity, id, _ := strings.Cut(change.Target, ":")
 	switch entity {
+	case "installation":
+		if change.Target != installationBalanceTarget {
+			break
+		}
+		return balanceJournalStoredPreference(q, installationBalanceKey, change.Field)
 	case "person":
+		if id == installationBalanceKey {
+			break
+		}
 		if q.person != nil {
 			email, err := settingsEmail(q, nil)
 			if err != nil || email != id {
 				return balancePreferenceTarget{}, fail(403, "Only that director can undo this preference")
 			}
 		}
-		field, key, _ := strings.Cut(change.Field, ".")
-		switch field {
-		case "harnessPreferences":
-			return loadBalancePersonPreference(q, id, contract.BalancePreferenceItem{Kind: "harness", Id: key}, true)
-		case "modelPreferences":
-			return loadBalancePersonPreference(q, id, contract.BalancePreferenceItem{Kind: "model", Id: key}, true)
-		}
+		return balanceJournalStoredPreference(q, id, change.Field)
 	case "account":
 		if change.Field == "preference" {
-			return loadBalancePreference(q, contract.BalancePreferenceItem{Kind: "subscription", Id: id}, true)
+			return loadBalancePreference(q, contract.BalancePreferenceItem{Kind: "subscription", Id: id}, false, true)
 		}
+	}
+	return balancePreferenceTarget{}, fail(400, "Change is outside balance preferences")
+}
+
+func balanceJournalStoredPreference(q *Request, key, field string) (balancePreferenceTarget, error) {
+	field, id, _ := strings.Cut(field, ".")
+	switch field {
+	case "harnessPreferences":
+		return loadBalanceStoredPreference(q, key, contract.BalancePreferenceItem{Kind: "harness", Id: id}, true)
+	case "modelPreferences":
+		return loadBalanceStoredPreference(q, key, contract.BalancePreferenceItem{Kind: "model", Id: id}, true)
 	}
 	return balancePreferenceTarget{}, fail(400, "Change is outside balance preferences")
 }
@@ -372,6 +409,36 @@ func modelPreference(ps contract.PersonSettings, c contract.ModelClassCandidate,
 	default:
 		return 1
 	}
+}
+
+// A personal setting can defer an allowed candidate, or prefer a candidate the installation allows.
+func usesPersonalPreference(installation, personal contract.BalancePreferenceSetting, now int64) bool {
+	switch effectivePreference(personal, now) {
+	case contract.BalancePreferenceAvoid:
+		return true
+	case contract.BalancePreferencePrefer:
+		return effectivePreference(installation, now) != contract.BalancePreferenceAvoid
+	default:
+		return false
+	}
+}
+
+func effectiveBalanceSettings(installation, personal contract.PersonSettings, now int64) contract.PersonSettings {
+	merge := func(base, overrides map[string]contract.BalancePreferenceSetting) map[string]contract.BalancePreferenceSetting {
+		result := maps.Clone(base)
+		if result == nil {
+			result = make(map[string]contract.BalancePreferenceSetting, len(overrides))
+		}
+		for key, setting := range overrides {
+			if usesPersonalPreference(base[key], setting, now) {
+				result[key] = setting
+			}
+		}
+		return result
+	}
+	personal.HarnessPreferences = merge(installation.HarnessPreferences, personal.HarnessPreferences)
+	personal.ModelPreferences = merge(installation.ModelPreferences, personal.ModelPreferences)
+	return personal
 }
 
 // orderedModelCandidates is shared by dispatch and balance reads. It ranks one tier at a time.
