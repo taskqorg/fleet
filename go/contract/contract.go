@@ -205,6 +205,7 @@ func HostDiskLow(free, total *float64) bool {
 
 // StartNeeds: what a start or input asks of the executor that runs it.
 type StartNeeds struct {
+	ReviewBundle            bool // an immutable Git bundle for an unpublished recovery review
 	ReadOnly                bool // read access: the executor must honour it
 	Branchless              bool // a project start without a branch
 	WorkspaceKey            bool // a workspace key (its own worktree)
@@ -223,7 +224,7 @@ func MissingCapability(caps []string, n StartNeeds) (Capability, bool) {
 	for _, c := range []struct {
 		need bool
 		cap  Capability
-	}{{n.ReadOnly || n.Branchless, CapabilityStartAccessV1}, {n.WorkspaceKey, CapabilityWorkspaceKeyV1}, {n.Attachments, CapabilityAttachments}, {n.RetentionTeardown, CapabilityRetentionTeardownV1}, {n.ReleaseWorkspace, CapabilityWorkspaceReleaseV1}, {n.AntigravitySandboxWrite, CapabilityAntigravitySandboxWriteV1}} {
+	}{{n.ReadOnly || n.Branchless, CapabilityStartAccessV1}, {n.WorkspaceKey, CapabilityWorkspaceKeyV1}, {n.Attachments, CapabilityAttachments}, {n.RetentionTeardown, CapabilityRetentionTeardownV1}, {n.ReleaseWorkspace, CapabilityWorkspaceReleaseV1}, {n.AntigravitySandboxWrite, CapabilityAntigravitySandboxWriteV1}, {n.ReviewBundle, CapabilityReviewBundleCheckoutV1}} {
 		if c.need && !HasCapability(caps, string(c.cap)) {
 			return c.cap, true
 		}

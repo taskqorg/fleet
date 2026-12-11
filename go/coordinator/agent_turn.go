@@ -256,6 +256,12 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		}
 	}
 	ac, hasProfile := s.profile()
+	if s.ReviewRecovery != nil {
+		if payload == nil {
+			payload = make(map[string]json.RawMessage)
+		}
+		payload["reviewBundle"] = jsonBytes(true)
+	}
 	if _, given := payload["skills"]; !given && len(ac.Skills) > 0 { // a session profile's skills, as pipeline steps get them
 		skills, err := profileSkills(s.AgentConfig)
 		if err != nil {

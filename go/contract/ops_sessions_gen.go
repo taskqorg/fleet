@@ -788,6 +788,17 @@ func (v *ResultBlock) Validate() error {
 	return nil
 }
 
+type ReviewRecoveryRequest struct {
+	BundleArtifactId      string `json:"bundleArtifactId"`
+	ExpectedRemoteHeadSha string `json:"expectedRemoteHeadSha"`
+	Number                int64  `json:"number"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ReviewRecoveryRequest) Validate() error {
+	return nil
+}
+
 type SearchHit struct {
 	Key     string `json:"key"`
 	Snippet string `json:"snippet"`
@@ -1656,27 +1667,28 @@ func (v *SessionStartReply) Validate() error {
 }
 
 type SessionStartRequest struct {
-	Access            *SessionAccess  `json:"access,omitempty"`
-	Account           *string         `json:"account,omitempty"`
-	Attachments       []string        `json:"attachments,omitempty"`
-	Branch            *bool           `json:"branch,omitempty"`
-	CallerExecutionId *string         `json:"callerExecutionId,omitempty"`
-	CallerSessionId   *string         `json:"callerSessionId,omitempty"`
-	HostId            *string         `json:"hostId,omitempty"`
-	Preset            *string         `json:"preset,omitempty"`
-	ProfileId         *string         `json:"profileId,omitempty"`
-	ProjectId         *string         `json:"projectId,omitempty"`
-	Projects          []string        `json:"projects,omitempty"`
-	RequestId         *string         `json:"requestId,omitempty"`
-	ReviewBranch      *string         `json:"reviewBranch,omitempty"`
-	ReviewHeadSha     *string         `json:"reviewHeadSha,omitempty"`
-	Reviewer          *string         `json:"reviewer,omitempty"`
-	Role              *string         `json:"role,omitempty"`
-	Setup             json.RawMessage `json:"setup,omitempty"`
-	SiteTargetId      *string         `json:"siteTargetId,omitempty"`
-	Subject           *string         `json:"subject,omitempty"`
-	TaskId            *string         `json:"taskId,omitempty"`
-	Text              *string         `json:"text,omitempty"`
+	Access            *SessionAccess         `json:"access,omitempty"`
+	Account           *string                `json:"account,omitempty"`
+	Attachments       []string               `json:"attachments,omitempty"`
+	Branch            *bool                  `json:"branch,omitempty"`
+	CallerExecutionId *string                `json:"callerExecutionId,omitempty"`
+	CallerSessionId   *string                `json:"callerSessionId,omitempty"`
+	HostId            *string                `json:"hostId,omitempty"`
+	Preset            *string                `json:"preset,omitempty"`
+	ProfileId         *string                `json:"profileId,omitempty"`
+	ProjectId         *string                `json:"projectId,omitempty"`
+	Projects          []string               `json:"projects,omitempty"`
+	RequestId         *string                `json:"requestId,omitempty"`
+	ReviewBranch      *string                `json:"reviewBranch,omitempty"`
+	ReviewHeadSha     *string                `json:"reviewHeadSha,omitempty"`
+	ReviewRecovery    *ReviewRecoveryRequest `json:"reviewRecovery,omitempty"`
+	Reviewer          *string                `json:"reviewer,omitempty"`
+	Role              *string                `json:"role,omitempty"`
+	Setup             json.RawMessage        `json:"setup,omitempty"`
+	SiteTargetId      *string                `json:"siteTargetId,omitempty"`
+	Subject           *string                `json:"subject,omitempty"`
+	TaskId            *string                `json:"taskId,omitempty"`
+	Text              *string                `json:"text,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -1700,6 +1712,11 @@ func (v *SessionStartRequest) UnmarshalJSON(b []byte) error {
 func (v *SessionStartRequest) Validate() error {
 	if v.Access != nil {
 		if err := Check(v.Access, "access"); err != nil {
+			return err
+		}
+	}
+	if v.ReviewRecovery != nil {
+		if err := Check(v.ReviewRecovery, "reviewRecovery"); err != nil {
 			return err
 		}
 	}
@@ -2943,7 +2960,7 @@ func init() {
 		"session_profile":         {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "bound:session", Description: "Change a session's profile (sessionId, profileId, optional account and workingDirectory) using the conversation's configuration grant. Placement checks the account preference.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"account\":{\"type\":\"string\"},\"profileId\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"workingDirectory\":{\"type\":\"string\"}},\"required\":[\"sessionId\",\"profileId\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"session_rename":          {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "bound:session", Description: "Name a conversation (sessionId, default your own; title up to 200 characters, no UUID). An explicit title is kept: the generated title never replaces it", InputSchema: json.RawMessage("{\"$comment\":\"The explicit title of a conversation; a person renames one they direct (403 otherwise; the owner any). A generated title (titleBy auto) never replaces it and is never written over it.\",\"additionalProperties\":false,\"properties\":{\"sessionId\":{\"$comment\":\"Required from people; a host agent's call defaults to its own session.\",\"type\":\"string\"},\"title\":{\"$comment\":\"1 to 200 characters after whitespace is collapsed; no UUID (OR-38).\",\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},
 		"session_resume":          {Read: false, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:session", Description: "Native resume/fork argv and captured native sessions for a session", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"sessionId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
-		"session_start":           {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Start a new session in a project: projectId, requestId, preset (an id from session_presets: its role or profile, access, branch and starter) or role (project roles map) or profileId, optional reviewer auto|claude|codex for the standard Fleet Review preset or reviewer role, optional access read|write and branch true|false (override the preset; default write with a branch; Fleet Design writes only in a detached preview), account/hostId, taskId (the session works for that task of the project), subject (what the conversation is about: task:<id>, question:<id>, pr:<repo>#<n>, host:<id>, delivery:<id> or trigger:<id>; it titles the conversation, and one profile and role keep one open conversation per subject: 409 names it), projects (the project set, as session_update), text, attachments (artifact ids, as message_send), setup run|skip, and for a reviewer of the caller's own pushed branch reviewHeadSha (exact 40-character head) with reviewBranch (the checkout starts at that head). Supply nonblank text or attachments to queue the first turn. An idle task session returns nextAction. The creator is woken when it finishes. Placement checks the account preference. Omit account to use balancing.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"access\":{\"$comment\":\"read: the agent may read and run read-only tools but not change files (StartPayload.readOnly); write: the profile's own grant.\",\"enum\":[\"read\",\"write\"],\"type\":\"string\"},\"account\":{\"type\":\"string\"},\"attachments\":{\"$comment\":\"Artifact ids (artifact_upload_begin, artifact_save) of the session project; the executor stages them under FLEET_INPUT_DIR/attachments and lists them in the turn.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"branch\":{\"$comment\":\"false: no session branch (a detached worktree); default true, or the preset's.\",\"type\":\"boolean\"},\"callerExecutionId\":{\"type\":\"string\"},\"callerSessionId\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"preset\":{\"$comment\":\"A preset id of session_presets for this project: its role or profile, access, branch and starter apply; explicit role, profileId, access and branch override it.\",\"type\":\"string\"},\"profileId\":{\"type\":\"string\"},\"projectId\":{\"$comment\":\"Absent (people only): a conversation outside projects, with the system presets.\",\"type\":\"string\"},\"projects\":{\"$comment\":\"The project set (session_update projectIds); absent: the checkout project alone.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"requestId\":{\"type\":\"string\"},\"reviewBranch\":{\"$comment\":\"With reviewHeadSha: the caller's own managed branch, as published by publish_draft.\",\"type\":\"string\"},\"reviewHeadSha\":{\"$comment\":\"A reviewer started by a publishing agent: the exact 40-character pushed head of the caller's own branch (reviewBranch) to review. The reviewer's detached checkout starts at it, and only its review of that head can set the code-review check.\",\"type\":\"string\"},\"reviewer\":{\"enum\":[\"auto\",\"claude\",\"codex\"],\"type\":\"string\"},\"role\":{\"type\":\"string\"},\"setup\":{},\"siteTargetId\":{\"$comment\":\"Explicit production site target eligible for this project role and run scope.\",\"type\":\"string\"},\"subject\":{\"$comment\":\"task:\\u003cid\\u003e, question:\\u003cid\\u003e, pr:\\u003crepo\\u003e#\\u003cn\\u003e, host:\\u003cid\\u003e, delivery:\\u003cid\\u003e or trigger:\\u003cid\\u003e; titles the conversation. 409 while the same profile and role keep an open conversation about it.\",\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"session_start":           {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Start a new session in a project: projectId, requestId, preset (an id from session_presets: its role or profile, access, branch and starter) or role (project roles map) or profileId, optional reviewer auto|claude|codex for the standard Fleet Review preset or reviewer role, optional access read|write and branch true|false (override the preset; default write with a branch; Fleet Design writes only in a detached preview), account/hostId, taskId (the session works for that task of the project), subject (what the conversation is about: task:<id>, question:<id>, pr:<repo>#<n>, host:<id>, delivery:<id> or trigger:<id>; it titles the conversation, and one profile and role keep one open conversation per subject: 409 names it), projects (the project set, as session_update), text, attachments (artifact ids, as message_send), setup run|skip, and for a reviewer of the caller's own pushed branch reviewHeadSha (exact 40-character head) with reviewBranch (the checkout starts at that head). For an existing Fleet PR requiring a reviewed rebase, also pass reviewRecovery with number, expectedRemoteHeadSha and bundleArtifactId. Supply nonblank text or attachments to queue the first turn. An idle task session returns nextAction. The creator is woken when it finishes. Placement checks the account preference. Omit account to use balancing.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"access\":{\"$comment\":\"read: the agent may read and run read-only tools but not change files (StartPayload.readOnly); write: the profile's own grant.\",\"enum\":[\"read\",\"write\"],\"type\":\"string\"},\"account\":{\"type\":\"string\"},\"attachments\":{\"$comment\":\"Artifact ids (artifact_upload_begin, artifact_save) of the session project; the executor stages them under FLEET_INPUT_DIR/attachments and lists them in the turn.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"branch\":{\"$comment\":\"false: no session branch (a detached worktree); default true, or the preset's.\",\"type\":\"boolean\"},\"callerExecutionId\":{\"type\":\"string\"},\"callerSessionId\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"preset\":{\"$comment\":\"A preset id of session_presets for this project: its role or profile, access, branch and starter apply; explicit role, profileId, access and branch override it.\",\"type\":\"string\"},\"profileId\":{\"type\":\"string\"},\"projectId\":{\"$comment\":\"Absent (people only): a conversation outside projects, with the system presets.\",\"type\":\"string\"},\"projects\":{\"$comment\":\"The project set (session_update projectIds); absent: the checkout project alone.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"requestId\":{\"type\":\"string\"},\"reviewBranch\":{\"$comment\":\"With reviewHeadSha: the caller's own managed branch, as published by publish_draft.\",\"type\":\"string\"},\"reviewHeadSha\":{\"$comment\":\"A reviewer started by a publishing agent: the exact 40-character pushed head of the caller's own branch (reviewBranch) to review. The reviewer's detached checkout starts at it, and only its review of that head can set the code-review check.\",\"type\":\"string\"},\"reviewRecovery\":{\"additionalProperties\":false,\"properties\":{\"bundleArtifactId\":{\"type\":\"string\"},\"expectedRemoteHeadSha\":{\"type\":\"string\"},\"number\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"number\",\"expectedRemoteHeadSha\",\"bundleArtifactId\"],\"type\":\"object\"},\"reviewer\":{\"enum\":[\"auto\",\"claude\",\"codex\"],\"type\":\"string\"},\"role\":{\"type\":\"string\"},\"setup\":{},\"siteTargetId\":{\"$comment\":\"Explicit production site target eligible for this project role and run scope.\",\"type\":\"string\"},\"subject\":{\"$comment\":\"task:\\u003cid\\u003e, question:\\u003cid\\u003e, pr:\\u003crepo\\u003e#\\u003cn\\u003e, host:\\u003cid\\u003e, delivery:\\u003cid\\u003e or trigger:\\u003cid\\u003e; titles the conversation. 409 while the same profile and role keep an open conversation about it.\",\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"session_task_attach":     {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Attach a taskless non-bot conversation to a task (taskId, sessionId defaults to your own). If the calling session has focus, it must contain only the task's project. On a focus error, call focus_set {projectIds: [\"<task-project-id>\"]} on the calling session, then retry. Fleet ignores projectId and binds boundProject itself. A project-bound caller without focus uses its own project. The target session's checkout project must match the task's project. Changing focus leaves the checkout project unchanged. Earlier turns join the task thread without copying. All bot conversations are ineligible, including problem conversations. Use managed bot task links or problem_update to link work on a problem.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"boundProject\":{},\"sessionId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"session_transition":      {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "bound:session", Description: "Select this session’s granted project checkout with projectId, or switch profileId/account (profileId defaults to current). A changed project selection during an active execution returns queued: end this turn; Fleet applies it and automatically starts the next execution to continue the request with frozen context. Focus is separate (focus_set). Other transitions return reuse|switch_model_in_session|restart_and_resume|create_with_handoff. Placement checks the account preference.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"account\":{\"type\":\"string\"},\"callerSessionId\":{\"type\":\"string\"},\"profileId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"session_unarchive":       {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Fleet administration access required. Returns an archived session to the lists; a setting-change row records the reason. A worktree already torn down is not restored; the next start prepares a new one.", InputSchema: json.RawMessage("{\"$comment\":\"Fleet administration access required. Returns an archived session to the lists; a setting-change row records the reason. A worktree already torn down is not restored; the next start prepares a new one.\",\"additionalProperties\":false,\"properties\":{\"reason\":{\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"}},\"required\":[\"sessionId\",\"reason\"],\"type\":\"object\"}")},

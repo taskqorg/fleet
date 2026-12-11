@@ -617,11 +617,11 @@ func reviewCheckoutAt(p *contract.StartPayload, head string) {
 	p.Project["worktree"] = jsonBytes(wt)
 }
 
-// sessionReviewHead: session_start's reviewHeadSha and reviewBranch, accepted only for a detached reviewer that the
-// calling agent starts for its own managed branch at a head publish_draft pushed.
+// sessionReviewHead binds a detached reviewer to the caller's own managed branch.
+// An unpublished head needs the separate recovery admission.
 func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, reviewer bool) (string, error) {
 	head, branch := deref(r.ReviewHeadSha), deref(r.ReviewBranch)
-	if head == "" && branch == "" {
+	if head == "" && branch == "" && r.ReviewRecovery == nil {
 		return "", nil
 	}
 	if !forgeSHAPattern.MatchString(head) || !validForgeBranch(branch) {
@@ -644,6 +644,9 @@ func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, 
 	}
 	if branch != publicationExecutionBranch(prefix, caller) {
 		return "", fail(403, "reviewBranch is not the calling agent's own branch")
+	}
+	if r.ReviewRecovery != nil {
+		return head, nil
 	}
 	pushed, err := q.db().AuditBranchHeadPublished(q.ctx(), db.AuditBranchHeadPublishedParams{ProjectID: pid, Branch: branch, HeadSha: head})
 	if err != nil {

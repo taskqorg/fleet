@@ -897,10 +897,11 @@ func (d dispatchSpec) MarshalJSON() ([]byte, error) {
 }
 
 type dispatchPayload struct {
-	Inputs      json.RawMessage   `json:"inputs"`
-	Attachments []any             `json:"attachments"`
-	WebRoute    *string           `json:"webRoute"`
-	Skills      []json.RawMessage `json:"skills"`
+	ReviewBundle bool              `json:"reviewBundle"`
+	Inputs       json.RawMessage   `json:"inputs"`
+	Attachments  []any             `json:"attachments"`
+	WebRoute     *string           `json:"webRoute"`
+	Skills       []json.RawMessage `json:"skills"`
 }
 
 func (d dispatchSpec) payload() dispatchPayload {
@@ -1380,7 +1381,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			// A read-only or branchless start (a preset), a workspace key or message attachments run only where the
 			// executor honours them (contract.MissingCapability, the same gate the poll applies).
 			if mc, missing := contract.MissingCapability(k.caps[id], contract.StartNeeds{ReadOnly: deref(x.Access) == "read", Branchless: design || x.Branch != nil && !*x.Branch && projectID != nil,
-				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0}); missing {
+				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0, ReviewBundle: dp.ReviewBundle}); missing {
 				switch mc {
 				case contract.CapabilityStartAccessV1:
 					skip(RefusalHostStartAccess, id+" executor lacks start-access-v1 for a read-only or branchless start; update required", "host:"+id+":start-access")
@@ -2617,6 +2618,7 @@ type dispatchSession struct {
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
+	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	StartRepo           string                     `json:"startRepo,omitempty"`
 	BotID               *string                    `json:"-"`
@@ -2641,6 +2643,7 @@ type dispatchSessionPayload struct {
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
+	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	StartRepo           string                     `json:"startRepo,omitempty"`
 
@@ -2699,6 +2702,7 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		Starter:             s.Starter,
 		WorkspaceSnapshots:  s.WorkspaceSnapshots,
 		ReviewHead:          s.ReviewHead,
+		ReviewRecovery:      s.ReviewRecovery,
 		StartBaseBranch:     s.StartBaseBranch,
 		StartRepo:           s.StartRepo,
 	}
@@ -2885,6 +2889,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 		if liveSession.ReviewHead != "" {
 			reviewCheckoutAt(p, liveSession.ReviewHead)
+			if liveSession.ReviewRecovery != nil {
+				p.ReviewBundle = &liveSession.ReviewRecovery.Bundle
+			}
 		} else if liveSession.StartBaseBranch != "" || liveSession.StartRepo != "" {
 			if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, liveSession.StartRepo); err != nil {
 				return none, err

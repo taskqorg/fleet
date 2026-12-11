@@ -345,11 +345,15 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		jAt(antigravityConfig, "settings", "mode") == "accept-edits" && jIsTrue(antigravityConfig, "settings", "sandbox")
 	checkoutTop := ""
 	gitCheckout := ""
-	w, top, created, hasW, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit)
-	if err != nil {
-		return fail(1, err.Error())
+	var w, top string
+	var created, hasW bool
+	if sp.ReviewBundle == nil {
+		w, top, created, hasW, err = worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit)
+		if err != nil {
+			return fail(1, err.Error())
+		}
 	}
-	if !hasW && project.Worktree != nil && project.Worktree.StartFromOrigin != nil && *project.Worktree.StartFromOrigin &&
+	if sp.ReviewBundle == nil && !hasW && project.Worktree != nil && project.Worktree.StartFromOrigin != nil && *project.Worktree.StartFromOrigin &&
 		project.Worktree.BaseRef != nil && strings.HasPrefix(*project.Worktree.BaseRef, "origin/") {
 		return fail(1, "start-fresh-checkout-unavailable: no verified Git worktree for requested base "+*project.Worktree.BaseRef)
 	}
@@ -378,8 +382,16 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		cmd.Dir = w
 	}
 	work := dir
+	outputRoot := dir
 	if hasW {
-		work = w
+		work, outputRoot = w, w
+	}
+	if sp.ReviewBundle != nil {
+		work, err = e.prepareRecoveryReview(dir, execution, sp, project)
+		if err != nil {
+			return fail(1, err.Error())
+		}
+		cmd.Dir, gitCheckout = work, work
 	}
 	if privateGit && hasW {
 		if err := addAntigravityGitWorkspace(cmd, work); err != nil {
@@ -387,7 +399,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		}
 	}
 	// Output collected when the run ends, and the folder artifact_get downloads into.
-	outputDir, inputDir := filepath.Join(work, "output"), filepath.Join(dir, "input")
+	outputDir, inputDir := filepath.Join(outputRoot, "output"), filepath.Join(dir, "input")
 	handedOff := false
 	if projectPersonal(sp.Project) {
 		var created os.FileInfo
@@ -609,7 +621,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		servers["fleet"] = server
 	}
 	observed["fleetTools"], observed["collaborationTools"] = fleetTools, collaboration
-	observed["cwd"], observed["worktree"], observed["platform"] = work, hasW, platform()
+	observed["cwd"], observed["worktree"], observed["platform"] = work, work != dir, platform()
 	// Granted connections: one `<executor> mcp connection` server each, calling fleet-gateway with this run's token. The
 	// token and gateway URL reach the servers through the private run file below, never the harness environment or argv.
 	var connectionTools []string
@@ -783,10 +795,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			extra = append(extra, "Skill")
 		}
 	}
-	root := dir
-	if hasW {
-		root = w
-	}
+	root := work
 	if err := e.launch(execution, cid, session); err != nil {
 		return err
 	}

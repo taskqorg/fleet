@@ -843,7 +843,7 @@ func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Ope
 	if err != nil {
 		return err
 	}
-	if err := republishReviewedIndependently(q, writer, reviewer, op.Head, op.Branch); err != nil {
+	if err := republishReviewedIndependently(q, writer, reviewer, op); err != nil {
 		return err
 	}
 	return verifyPipelineReviewEvidence(q, reviewer, taskID, op.Head, string(content))
@@ -853,7 +853,7 @@ const republishSelfReviewRefusal = "Rebase recovery requires a passing review fr
 
 // republishReviewedIndependently: rebase-recovery evidence comes from an independent branchless reviewer
 // session running a non-publishing reviewer profile, never the writer or another writing session.
-func republishReviewedIndependently(q *Request, writer agentSession, review agentExecution, head, branch string) error {
+func republishReviewedIndependently(q *Request, writer agentSession, review agentExecution, op *projectpublisher.Operation) error {
 	if review.SessionID == "" || review.SessionID == writer.ID {
 		return fail(409, republishSelfReviewRefusal)
 	}
@@ -865,9 +865,14 @@ func republishReviewedIndependently(q *Request, writer agentSession, review agen
 		return fail(409, republishSelfReviewRefusal)
 	}
 	if detachedReview(&reviewer) {
+		if binding := reviewer.ReviewRecovery; binding != nil &&
+			(reviewer.CreatedBySessionID != writer.ID || reviewer.ReviewHead != op.Head ||
+				binding.Branch != op.Branch || binding.Number != op.Number || binding.Lease != op.Lease) {
+			return fail(409, "The recovery review belongs to a different candidate or PR binding")
+		}
 		return nil
 	}
-	independent, err := pipelineReviewStep(q, review, head, branch)
+	independent, err := pipelineReviewStep(q, review, op.Head, op.Branch)
 	if err != nil {
 		return err
 	}
