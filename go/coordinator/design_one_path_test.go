@@ -15,14 +15,20 @@ import (
 func designStageTask(t *testing.T, e *testCoordEnv, title string) (task contract.TaskDetail, session, designer, picture string) {
 	t.Helper()
 	e.opInto(t, "task_create", doc{"title": title, "projectId": "fleet", "completionRequirements": doc{"visualImpact": "visual"}}, e.ownerHeaders(), &task)
+	session, designer, picture = retainDesignStageRun(t, e, task.Id)
+	return task, session, designer, picture
+}
+
+func retainDesignStageRun(t *testing.T, e *testCoordEnv, taskID string) (session, designer, picture string) {
+	t.Helper()
 	session, designer, picture = newID(), newID(), newID()
-	lifecycleSQL(t, e, "INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", session, task.Id, testOwnerEmail)
+	lifecycleSQL(t, e, "INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", session, taskID, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,profile_id,started_at,ended_at,data)
 		VALUES ($1,'agent_run','succeeded','confirmed','fleet',$2,$3,$4,now(),now(),'{"report":{"outcome":"succeeded","summary":"Prepared design previews"}}')`,
-		designer, task.Id, session, designProfileID)
+		designer, taskID, session, designProfileID)
 	lifecycleSQL(t, e, `INSERT INTO artifact (id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state)
-		VALUES ($1,'fleet',$2,$3,'prod',$4,9,'image/png','draft.png','stored')`, picture, task.Id, designer, strings.Repeat("a", 64))
-	return task, session, designer, picture
+		VALUES ($1,'fleet',$2,$3,'prod',$4,9,'image/png','draft.png','stored')`, picture, taskID, designer, strings.Repeat("a", 64))
+	return session, designer, picture
 }
 
 func fleetDesignProject(t *testing.T, e *testCoordEnv) {
@@ -42,16 +48,23 @@ func TestVisualImpactReduction(t *testing.T) {
 	owner := e.app.peopleSnapshot().person(testOwnerEmail)
 	for _, impact := range []string{"minor-ui", "nonvisual"} {
 		t.Run(impact, func(t *testing.T) {
-			task, session, _, _ := designStageTask(t, e, "Reclassify after design triage")
-			card := newID()
-			lifecycleSQL(t, e, `UPDATE session SET payload='{"role":"designer","agentConfig":{"id":"codex-designer"}}' WHERE id=$1`, session)
-			lifecycleSQL(t, e, `UPDATE task SET state='waiting' WHERE id=$1`, task.Id)
-			if impact == "minor-ui" {
-				orphan, orphanSession := newID(), newID()
-				lifecycleSQL(t, e, `INSERT INTO session (id,project_id,task_id,directed_by,payload)
-					VALUES ($1,'fleet',$2,$3,'{"role":"worker"}')`, orphanSession, task.Id, testOwnerEmail)
-				lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id)
-					VALUES ($1,'agent_run','preparing','confirmed','fleet',$2,$3)`, orphan, task.Id, orphanSession)
+			initial := "visual"
+			if impact == "nonvisual" {
+				initial = "nonvisual"
+			}
+			var task contract.TaskDetail
+			e.opInto(t, "task_create", doc{"title": "Reclassify after design triage", "projectId": "fleet",
+				"completionRequirements": doc{"visualImpact": initial}}, e.ownerHeaders(), &task)
+			if initial == "nonvisual" {
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, taskAutoStart); err != nil {
+					t.Fatal(err)
+				}
+				var orphan string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution
+					WHERE task_id=$1 AND state='preparing'`, task.Id).Scan(&orphan); err != nil {
+					t.Fatalf("original writer was not admitted: %v", err)
+				}
+				e.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "visual"}, e.ownerHeaders(), &task)
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 					writer, err := executionGetAs[dispatchExecution](q, orphan)
 					if err != nil {
@@ -66,6 +79,10 @@ func TestVisualImpactReduction(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			session, _, _ := retainDesignStageRun(t, e, task.Id)
+			card := newID()
+			lifecycleSQL(t, e, `UPDATE session SET payload='{"role":"designer","agentConfig":{"id":"codex-designer"}}' WHERE id=$1`, session)
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting' WHERE id=$1`, task.Id)
 			lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,task_id,text,options,data)
 				VALUES ($1,'operator_decision','fleet',$2,'Choose a design','["draft"]','{"productChoice":{"options":["draft"],"unsealedArtifacts":{"draft":[]}}}')`, card, task.Id)
 
