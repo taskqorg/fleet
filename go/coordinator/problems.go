@@ -1846,6 +1846,24 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	if holder == "" || strings.HasPrefix(holder, "bot:") {
 		return nil
 	}
+	var recovery workStallDecision
+	if err := lenientDecode(prev.Data, &recovery); err != nil {
+		return err
+	}
+	if isDeliveryCancelDecision(prev, recovery) {
+		return recoveryCardFault(q, p, prev.ID)
+	}
+	if recovery.ClosedChange != nil || recovery.StallEscalation && recovery.Escalation == "work-stall" && recovery.Key != nil {
+		recipient := *q
+		recipient.person = q.peopleSnapshot().person(holder)
+		eligible, err := recoveryQuestionActions(&recipient, prev, recovery)
+		if err != nil {
+			return err
+		}
+		if len(eligible) == 0 {
+			return recoveryCardFault(q, p, prev.ID)
+		}
+	}
 	data, err := recordMap(prev.Data)
 	if err != nil {
 		return err

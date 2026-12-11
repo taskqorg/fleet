@@ -344,6 +344,11 @@ func TestPublishingAppAPI(t *testing.T) {
 	if _, err := repo.republish(context.Background(), recovery, func(context.Context) error { return pushUnconfirmed }); !strings.Contains(fmt.Sprint(err), "read status before retrying") || head != recovery.Lease {
 		t.Fatalf("a Git lease race was reported as published: %v, head=%s", err, head)
 	}
+	draftRecovery := recovery
+	draftRecovery.DraftOnly = true
+	if _, err := repo.republish(context.Background(), draftRecovery, gitPush); err == nil || !strings.Contains(err.Error(), "remain a draft") || pushCalls != 0 {
+		t.Fatalf("unreviewed recovery reached Git on a ready PR: %v, calls=%d", err, pushCalls)
+	}
 	var pullReads int
 	readPull = func(body string) string {
 		pullReads++
@@ -352,7 +357,8 @@ func TestPublishingAppAPI(t *testing.T) {
 		}
 		return body
 	}
-	result, err := repo.republish(context.Background(), recovery, gitPush)
+	ready = false
+	result, err := repo.republish(context.Background(), draftRecovery, gitPush)
 	readPull = nil
 	if err != nil || result["headSha"] != recovery.Head || result["number"] != int64(42) || result["existing"] != true || pushCalls != 1 {
 		t.Fatalf("existing PR failed to republish: %v, %v, calls=%d", result, err, pushCalls)
@@ -420,6 +426,10 @@ func TestPublishingAppAPI(t *testing.T) {
 	op.Head = head
 	if w := serve(1, "/operation", op); statusWrites != 1 || !strings.Contains(w.Body.String(), `"readbackVerified":true`) {
 		t.Fatalf("review status not read back: %s", w.Body)
+	}
+	op.Action = "mark_ready"
+	if w := serve(1, "/operation", op); !ready || !strings.Contains(w.Body.String(), `"isDraft":false`) {
+		t.Fatalf("rebased, reviewed draft could not become ready: %s", w.Body)
 	}
 	op.Action, op.MergeMethod = "request_merge", "squash"
 	if w := serve(1, "/operation", op); !queued || !strings.Contains(w.Body.String(), `"autoMergeEnabled":true`) {

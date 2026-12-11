@@ -36,8 +36,19 @@ func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkSt
 			d.Key == nil || len(d.Actions) != len(options) {
 			continue
 		}
+		stored, err := q.db().TaskQuestion(q.ctx(), row.DecisionID)
+		if err != nil {
+			return nil, err
+		}
+		eligible, err := recoveryQuestionActions(q, stored, d)
+		if err != nil {
+			return nil, err
+		}
 		item := contract.WorkStallRecovery{DecisionId: row.DecisionID, TaskCode: deref(row.TaskCode), Title: row.Title}
 		for i, action := range d.Actions {
+			if !slices.Contains(eligible, action) {
+				continue
+			}
 			switch action {
 			case "retry", "diagnose", "cancel":
 				item.Choices = append(item.Choices, contract.WorkStallChoice{
@@ -124,32 +135,14 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		return "", err
 	}
 
-	bot, err := stallDiagnosticBot(q, p)
+	recipient := *q
+	recipient.person = q.peopleSnapshot().person(owner)
+	t, d.Actions, err = eligibleWorkStallActions(&recipient, p, d, []string{"retry", "diagnose", "cancel"})
 	if err != nil {
 		return "", err
 	}
-	if e.TaskID != "" {
-		if !openTask[string(t.State)] {
-			return "", nil
-		}
-		_, _, err := stallRetryLatest(q, t, *d.Key, ownerStallRetry)
-		if err != nil {
-			var refusal *HTTPError
-			if !errors.As(err, &refusal) || refusal.Code != 409 {
-				return "", err
-			}
-		} else {
-			d.Actions = append(d.Actions, "retry")
-		}
-	}
-	if bot != nil {
-		d.Actions = append(d.Actions, "diagnose")
-	}
-	if e.TaskID != "" {
-		d.Actions = append(d.Actions, "cancel")
-	}
 	if len(d.Actions) == 0 {
-		return "", nil
+		return "", recoveryCardFault(q, p, "")
 	}
 
 	var options []string
@@ -158,9 +151,6 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	}
 	d.Escalation = "work-stall"
 	text := workStallCardText(e, t, lang)
-	if e.OwnerOnlyReason != ownerOnlyNone && e.Kind == "blocked" {
-		text = stallTaskName(t) + ". " + e.Reason
-	}
 	if e.QuestionID != "" {
 		source, err := q.db().TaskQuestion(q.ctx(), e.QuestionID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -173,10 +163,6 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if len(e.BlockedTaskCodes) != 0 {
 		text += " " + say(lang, "stall_blocked_tasks", strings.Join(e.BlockedTaskCodes, ", "))
 	}
-	text, err = addWorkStallCardEvidence(q, p, e, &d, text, lang)
-	if err != nil {
-		return "", err
-	}
 	reply, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", ProjectID: deref(p.ProjectID), Text: text,
 		Options: jsonBytes(options), Data: jsonBytes(d), AskedBy: ptr("fleet"), DirectToOwner: true,
@@ -185,6 +171,135 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		return "", err
 	}
 	return reply.QuestionId, nil
+}
+
+// checkedRecoveryControls is shared by recovery card construction and projection.
+func checkedRecoveryControls(actions []string, check func(string) error) ([]string, error) {
+	var eligible []string
+	hasRecovery := false
+	for _, action := range actions {
+		if err := check(action); err != nil {
+			var refusal *HTTPError
+			if errors.As(err, &refusal) && refusal.Code < 500 {
+				continue
+			}
+			return nil, err
+		}
+		eligible = append(eligible, action)
+		hasRecovery = hasRecovery || action != "cancel"
+	}
+	if !hasRecovery {
+		return nil, nil
+	}
+	return eligible, nil
+}
+
+func linkedRecoveryQuestion(q *Request, p db.Problem) (db.Question, error) {
+	if p.QuestionID == nil {
+		return db.Question{}, nil
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && row.State != db.QuestionStateOpen {
+		return db.Question{}, nil
+	}
+	return row, err
+}
+
+func recoveryCardFault(q *Request, p db.Problem, cardID string) error {
+	owner := p.OwnerBotID
+	if owner == nil {
+		var err error
+		owner, err = newProblemOwner(q, deref(p.ProjectID))
+		if err != nil {
+			return err
+		}
+	}
+	data, err := recordMap(p.Data)
+	if err != nil {
+		return err
+	}
+	const fault = "no_eligible_controls"
+	if cardID == "" && jsonPathString(p.Data, "cardFault") == fault && deref(owner) == deref(p.OwnerBotID) {
+		return nil
+	}
+	const reason = "Fleet could not find an eligible recovery action. Problems duty owns the next step."
+	if cardID != "" {
+		if err := withdrawLifecycleDecision(q, cardID, p.ProjectID, reason); err != nil {
+			return err
+		}
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true}); err != nil {
+			return err
+		}
+	}
+	data["cardFault"] = jsonBytes(fault)
+	if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
+		ID: p.ID, Text: p.Text, Data: jsonBytes(data), OwnerBotID: owner, Wake: true,
+	}); err != nil {
+		return err
+	}
+	if q.app != nil {
+		afterCommit(q, q.app.wakeBots)
+	}
+	return audit(q, "problem:"+p.ID, "recovery-card-fault", nil, fault, auditExtra{ProjectID: p.ProjectID, Reason: reason})
+}
+
+func recoveryQuestionActions(q *Request, row db.Question, d workStallDecision) ([]string, error) {
+	p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (p.State != "open" || deref(p.QuestionID) != row.ID) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if cc := d.ClosedChange; cc != nil {
+		return checkedRecoveryControls(cc.Actions, func(action string) error {
+			_, err := checkClosedChangeAction(q, p, deref(row.TaskID), cc, action, cc.SessionID)
+			return err
+		})
+	}
+	_, eligible, err := eligibleWorkStallActions(q, p, d, d.Actions)
+	return eligible, err
+}
+
+func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, actions []string) (db.Task, []string, error) {
+	t, err := observeWorkStall(q, *d.Key, false)
+	if err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			return t, nil, nil
+		}
+		return t, nil, err
+	}
+	eligible, err := checkedRecoveryControls(actions, func(action string) error {
+		_, _, _, err := checkWorkStallAction(q, p, t, *d.Key, action)
+		return err
+	})
+	return t, eligible, err
+}
+
+func checkWorkStallAction(q *Request, p db.Problem, t db.Task, key workStallKey, action string) (db.TaskAcceptanceExecutionRow, string, *botFull, error) {
+	var latest db.TaskAcceptanceExecutionRow
+	switch action {
+	case "cancel":
+		if t.ID != "" && slices.Contains(taskRules["cancel"].from, string(t.State)) {
+			_, err := taskRecoveryOperator(q, t.ID)
+			return latest, "", nil, err
+		}
+	case "retry":
+		if t.ID != "" {
+			latest, signature, err := stallRetryLatest(q, t, key, ownerStallRetry, deref(p.QuestionID))
+			if err != nil {
+				return latest, "", nil, err
+			}
+			return latest, signature, nil, checkTaskResultRetryAuthority(q, t.ID)
+		}
+	case "diagnose", "recheck":
+		bot, err := stallDiagnosticBot(q, p)
+		if err != nil || bot != nil {
+			return latest, "", bot, err
+		}
+	}
+	return latest, "", nil, fail(409, "The recovery action is unavailable")
 }
 
 func addWorkStallCardEvidence(q *Request, p db.Problem, e workStallEvidence, d *workStallDecision, text, lang string) (string, error) {
@@ -220,7 +335,7 @@ func stallTaskName(t db.Task) string {
 	return strings.TrimSpace(deref(t.Code) + " " + t.Title)
 }
 
-func stallRetryLatest(q *Request, t db.Task, key workStallKey, mode string) (db.TaskAcceptanceExecutionRow, string, error) {
+func stallRetryLatest(q *Request, t db.Task, key workStallKey, mode, questionID string) (db.TaskAcceptanceExecutionRow, string, error) {
 	var latest db.TaskAcceptanceExecutionRow
 	if key.ExecutionID == "" || key.Kind == "question" {
 		return latest, "", fail(409, "This stall has no worker turn to retry")
@@ -232,15 +347,15 @@ func stallRetryLatest(q *Request, t db.Task, key workStallKey, mode string) (db.
 	if err != nil {
 		return latest, "", err
 	}
-	if _, err := taskResultRetryReady(q, t, latest, key.recoveryKind()); err != nil {
+	if _, err := taskResultRetryReady(q, t, latest, key.recoveryKind(), questionID); err != nil {
 		return latest, "", err
 	}
 	signature, err := stallRetrySignature(q, t, key, latest, mode)
 	return latest, signature, err
 }
 
-func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*agentSession, error) {
-	if err := recoveryControlReady(q, t, latest, kind, "retry", true, false); err != nil {
+func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, questionID string) (*agentSession, error) {
+	if err := recoveryControlReadyFor(q, t, latest, kind, "retry", txWrites(q.tx), false, questionID); err != nil {
 		return nil, err
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
@@ -333,15 +448,24 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 	if err != nil {
 		return err
 	}
+	if action == "cancel" {
+		eligible, err := recoveryQuestionActions(q, row, d)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(eligible, action) {
+			return fail(409, "This stall no longer has an eligible recovery route")
+		}
+	}
+	latest, signature, bot, err := checkWorkStallAction(q, p, t, *d.Key, action)
+	if err != nil {
+		return err
+	}
 	switch action {
 	case "cancel":
 		return cancelTask(q, t.ID)
 	case "retry":
-		latest, signature, err := stallRetryLatest(q, t, *d.Key, ownerStallRetry)
-		if err != nil {
-			return err
-		}
-		if err := authorizeTaskResultRetry(q, t.ID); err != nil {
+		if err := reauthorizeTaskRecovery(q, t); err != nil {
 			return err
 		}
 		if _, err := retryTaskRecovery(q, t, latest, d.Key.recoveryKind(), "", ""); err != nil {
@@ -349,13 +473,6 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		}
 		return recordStallRetry(q, t, ownerStallRetry, signature)
 	case "diagnose", "recheck":
-		bot, err := stallDiagnosticBot(q, p)
-		if err != nil {
-			return err
-		}
-		if bot == nil {
-			return fail(409, "The Problems duty bot is unavailable")
-		}
 		if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
 			ID: p.ID, OwnerBotID: &bot.Id, Text: p.Text, Data: p.Data, Wake: true,
 		}); err != nil {
@@ -378,6 +495,10 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 }
 
 func currentWorkStall(q *Request, key workStallKey) (db.Task, error) {
+	return observeWorkStall(q, key, true)
+}
+
+func observeWorkStall(q *Request, key workStallKey, lock bool) (db.Task, error) {
 	var t db.Task
 	now := time.Now()
 	stale := fail(409, "The stall has changed")
@@ -388,8 +509,10 @@ func currentWorkStall(q *Request, key workStallKey) (db.Task, error) {
 		}
 		return t, err
 	}
-	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), key.TaskID); err != nil {
-		return t, err
+	if lock {
+		if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), key.TaskID); err != nil {
+			return t, err
+		}
 	}
 	t, err := taskLoad(q, key.TaskID)
 	if err != nil {

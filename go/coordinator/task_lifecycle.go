@@ -1473,7 +1473,7 @@ func taskRecoveryProblemSummaryFor(q *Request, t db.Task, candidate db.Problem, 
 		return b.String(), nil, nil
 	}
 	if recoveryActionsDeadEnd(actions) {
-		b.WriteString(" Eligible controls: none (escalate to a person).")
+		b.WriteString(" Eligible controls: none (Problems duty).")
 		return b.String(), actions, nil
 	}
 	return b.String(), nil, nil
@@ -1601,7 +1601,18 @@ func taskRecoveryOperator(q *Request, id string) (db.Task, error) {
 }
 
 func authorizeTaskResultRetry(q *Request, id string) error {
-	t, err := taskRecoveryOperator(q, id)
+	if err := checkTaskResultRetryAuthority(q, id); err != nil {
+		return err
+	}
+	t, err := taskLoad(q, id)
+	if err != nil {
+		return err
+	}
+	return reauthorizeTaskRecovery(q, t)
+}
+
+func checkTaskResultRetryAuthority(q *Request, id string) error {
+	_, err := taskRecoveryOperator(q, id)
 	if err != nil {
 		return err
 	}
@@ -1612,7 +1623,7 @@ func authorizeTaskResultRetry(q *Request, id string) error {
 	if pending {
 		return fail(409, "The task still has pending work")
 	}
-	return reauthorizeTaskRecovery(q, t)
+	return nil
 }
 
 func reauthorizeTaskRecovery(q *Request, t db.Task) error {

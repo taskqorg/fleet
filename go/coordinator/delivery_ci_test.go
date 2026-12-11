@@ -422,7 +422,8 @@ func TestDeliveryRecoveryRefusalsHaveAnAuthorizedControl(t *testing.T) {
 	}
 }
 
-func TestDeliveryRecoveryExhaustionRoutesToPerson(t *testing.T) {
+// An exhausted delivery with only a cancellation option must stay with Problems duty.
+func TestRecoveryCardContractExhaustedDelivery(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	id, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, id, sid, run, "succeeded")
@@ -442,15 +443,19 @@ func TestDeliveryRecoveryExhaustionRoutesToPerson(t *testing.T) {
 		}
 	}
 	problem := assertTaskRecoveryProblem(t, e, id, deliveryRecoveryCause, "The same required check failed")
-	var questions, ownerQuestions int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
-		(SELECT count(*) FROM question WHERE task_id=$1 AND state='open'),
-		(SELECT count(*) FROM question qq JOIN problem p ON p.question_id=qq.id
-		 WHERE p.id=$2 AND qq.state='open' AND qq.addressed_to=$3)`, id, problem, testOwnerEmail).Scan(&questions, &ownerQuestions); err != nil {
+	var questions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open'`, id).Scan(&questions); err != nil {
 		t.Fatal(err)
 	}
-	if questions != 1 || ownerQuestions != 1 {
-		t.Fatalf("open questions = %d, addressed to owner = %d", questions, ownerQuestions)
+	if questions != 0 {
+		t.Fatalf("zero-control delivery fixture produced %d open cards", questions)
+	}
+	var fault string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'cardFault' FROM problem WHERE id=$1 AND state='open'`, problem).Scan(&fault); err != nil {
+		t.Fatal(err)
+	}
+	if fault != "no_eligible_controls" {
+		t.Fatalf("expected Fleet fault on the existing Problem, got %q", fault)
 	}
 }
 
@@ -646,6 +651,23 @@ func TestGitHubReadCachesGraphQLReadsByVariables(t *testing.T) {
 	}
 }
 
+// Seed the shape retained by coordinators that offered Cancel on an exhausted delivery.
+func legacyDeliveryCancelCard(q *Request, task db.Task, target deliveryRecoveryTarget, head string, code deliveryRecoveryCode, reason string) error {
+	if err := deliveryRecoveryProblem(q, task, target, head, code, reason); err != nil {
+		return err
+	}
+	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(task.ID, deliveryRecoveryCause))
+	if err != nil {
+		return err
+	}
+	_, err = createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: p.Text, AskedBy: ptr("fleet"),
+		TaskID: task.ID, ProjectID: deref(task.ProjectID), DirectToOwner: true,
+		Options: jsonBytes([]string{closedChangeCancel}),
+		Data:    jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "authority", Actions: []string{closedActionCancel}}),
+	}, ownerEmail(q))
+	return err
+}
+
 func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	h := e.ownerHeaders()
@@ -682,7 +704,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return deliveryRecoveryProblem(q, task, tc.target, head, deliveryRoute, "The change is still a draft. Fleet has no remaining eligible recovery route")
+			return legacyDeliveryCancelCard(q, task, tc.target, head, deliveryRoute, "The change is still a draft. Fleet has no remaining eligible recovery route")
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -789,7 +811,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return deliveryRecoveryProblem(q, task, orphanTarget, head, deliveryRoute, "No eligible route")
+		return legacyDeliveryCancelCard(q, task, orphanTarget, head, deliveryRoute, "No eligible route")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -878,7 +900,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return deliveryRecoveryProblem(q, task, busyTarget, head, deliveryRoute, "No eligible route")
+		return legacyDeliveryCancelCard(q, task, busyTarget, head, deliveryRoute, "No eligible route")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -929,7 +951,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return deliveryRecoveryProblem(q, task, preTarget, head, deliveryRoute, "No eligible route")
+		return legacyDeliveryCancelCard(q, task, preTarget, head, deliveryRoute, "No eligible route")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -958,7 +980,19 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return deliveryRecoveryProblem(q, task, closedTarget, head, deliveryClosed, "The forge closed this published change without a merge")
+		if err := deliveryRecoveryProblem(q, task, closedTarget, head, deliveryClosed, "The forge closed this published change without a merge"); err != nil {
+			return err
+		}
+		p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(task.ID, deliveryRecoveryCause))
+		if err != nil {
+			return err
+		}
+		options, decision := closedChangeQuestionSpec(p, closedTarget, deliveryRecoveryObservation{}, head, false)
+		_, err = createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: p.Text, AskedBy: ptr("fleet"),
+			TaskID: task.ID, ProjectID: deref(task.ProjectID), DirectToOwner: true,
+			Options: jsonBytes(options), Data: jsonBytes(decision),
+		}, ownerEmail(q))
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -988,7 +1022,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return deliveryRecoveryProblem(q, task, staleTarget, head, deliveryRoute, "The change is still a draft. Fleet has no remaining eligible recovery route")
+		return legacyDeliveryCancelCard(q, task, staleTarget, head, deliveryRoute, "The change is still a draft. Fleet has no remaining eligible recovery route")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1984,7 +2018,7 @@ func TestDeliveryRecoveryTransient503AndStaleCardRetirement(t *testing.T) {
 	})
 
 	t.Run("preserves real forge authority failures, holds, and non-observation cards", func(t *testing.T) {
-		// 1. Real 403 authority failure still opens delivery-observation-unavailable Problem + Question.
+		// 1. A real 403 stays visible to Problems duty without a Cancel-only card.
 		projectAuth, _, taskAuth, _, _, _, _, refAuth := setupFixture(t, "real-403", 1871)
 		read403 := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
 			return nil, fmt.Errorf("github pull_get: http-403 403")
@@ -1997,8 +2031,8 @@ func TestDeliveryRecoveryTransient503AndStaleCardRetirement(t *testing.T) {
 			taskRecoveryCause(taskAuth, deliveryRecoveryCause), taskAuth).Scan(&code, &qState); err != nil {
 			t.Fatal(err)
 		}
-		if code != string(deliveryUnread) || qState != "open" {
-			t.Fatalf("real 403 failure: problem code=%q question=%q, want %q/open", code, qState, deliveryUnread)
+		if code != string(deliveryUnread) || qState != "" {
+			t.Fatalf("real 403 failure: problem code=%q question=%q, want %q and no card", code, qState, deliveryUnread)
 		}
 
 		// 2. Held task preserves hold and does not retire/admit on open PR read.

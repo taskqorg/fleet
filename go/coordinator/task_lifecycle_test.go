@@ -914,8 +914,8 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 								return err
 							}
 							item, err := q.db().ProblemGet(q.ctx(), stall.ID)
-							if err != nil || item.State != "open" || item.QuestionID == nil {
-								return fmt.Errorf("refused retry hid the owner decision: state=%s question=%v error=%v", item.State, item.QuestionID, err)
+							if err != nil || item.State != "open" || item.QuestionID != nil || jsonPathString(item.Data, "cardFault") != "no_eligible_controls" {
+								return fmt.Errorf("refused retry should retain a Fleet fault without a Cancel-only card: state=%s question=%v error=%v", item.State, item.QuestionID, err)
 							}
 							if err := advanceWorkStall(q, now, stall, false, false); err != nil {
 								return err

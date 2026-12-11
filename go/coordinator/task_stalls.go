@@ -390,13 +390,20 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 		return nil
 	}
 	if d.Key != nil && !passive {
-		if row.State != db.QuestionStateOpen || !slices.Contains(d.Actions, "retry") || d.Key.Blocker != "incomplete" {
+		if row.State != db.QuestionStateOpen || d.Escalation != "work-stall" {
 			return nil
 		}
-		run, err := executionMaybe(q, d.Key.ExecutionID)
-		if err != nil || !stallRequiresDiagnosis(*d.Key, run) {
+		recipient := *q
+		recipient.person = q.peopleSnapshot().person(deref(row.AddressedTo))
+		_, eligible, err := eligibleWorkStallActions(&recipient, p, d, d.Actions)
+		if err != nil || slices.Equal(eligible, d.Actions) {
 			return err
 		}
+		if len(eligible) == 0 {
+			return recoveryCardFault(q, p, row.ID)
+		}
+		// Withdraw before recomputing the choices so older messages retain their
+		// original choices and cannot submit them against different terms.
 	}
 	switch row.State {
 	case db.QuestionStateOpen:
@@ -558,7 +565,7 @@ func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Tim
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}
-	latest, signature, err := stallRetryLatest(q, t, key, automaticStallRetry)
+	latest, signature, err := stallRetryLatest(q, t, key, automaticStallRetry, "")
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}

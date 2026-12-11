@@ -424,6 +424,14 @@ func (c *recoveryReadinessCache) loadProof(q *Request, t db.Task) (db.TaskDelive
 	return proof, pr, true, nil
 }
 
+func checkTaskFailureDelivery(q *Request, t db.Task, cache *recoveryReadinessCache) error {
+	proof, pr, found, err := cache.loadProof(q, t)
+	if err == nil && found && deref(proof.ProjectID) == deref(t.ProjectID) && taskDeliveryInstalled(pr) {
+		return fail(409, "The task has an installed delivery. Reconcile the delivered result and record any verification gap.")
+	}
+	return err
+}
+
 func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string) error {
 	return recoveryControlReadyWithCache(q, t, latest, kind, action, lock, operatorRetry, ignoreQuestionID, nil)
 }
@@ -613,6 +621,11 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	}
 	if (action == "retry" || action == "fail") && t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingResult {
 		if err := protectRetainedRecoveryResult(q, t.ID, latest, action == "fail"); err != nil {
+			return err
+		}
+	}
+	if action == "fail" {
+		if err := checkTaskFailureDelivery(q, t, cache); err != nil {
 			return err
 		}
 	}
@@ -1192,7 +1205,7 @@ func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, loc
 		// The task wake reconciles a successful completion report and its result.
 		return nil
 	}
-	s, err := taskResultRetryReady(q, t, latest, "missing_result")
+	s, err := taskResultRetryReady(q, t, latest, "missing_result", decision.ID)
 	if err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {

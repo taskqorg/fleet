@@ -262,6 +262,81 @@ func TestCIRerunDurableCoordinator(t *testing.T) {
 	e.opInto(t, "project_update", doc{"requestId": proj + "-restore", "projectId": proj, "baseRevision": updated.Revision,
 		"content": projectContent}, h, &updated)
 
+	t.Run("owner answer dispatches the observed CI attempt", func(t *testing.T) {
+		const bot = "owner-rerun-duty"
+		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ($1,$2,$3,1)", bot, proj, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+			VALUES ($1,1,'CI duty','Operations','coding-worker','','','','UTC',true,'{"problems":{"projects":["ci-pilot"]}}')`, bot)
+		target := deliveryBlocker{Provider: "github", Host: "github.com", Repo: "example/repo",
+			Branch: "fleet/" + sid, Number: 13, Head: strings.Repeat("3", 40),
+			Task: task.Id, Session: sid, Execution: source, Operation: "ci_logs", Reason: "diagnostics_unavailable"}
+		const observedRun = 155
+		var questionID, problemID string
+		write(func(q *Request) error {
+			snapshot := deliverySnapshot{Repos: map[string]deliverySnapRepo{"example/repo": {
+				Projects: []string{proj}, CI: deliveryEvidence{
+					ReadAt:  time.Now(),
+					Changes: map[int64]deliveryRevision{13: {Branch: target.Branch, Head: target.Head}},
+					Runs: []ghRun{{ID: observedRun, Attempt: 1, Event: "pull_request", Status: "completed", Conclusion: "failure",
+						HeadSHA: target.Head, Branch: target.Branch, Path: policy.Workflow}},
+				},
+			}}}
+			if err := q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(snapshot)); err != nil {
+				return err
+			}
+			p, err := raiseDeliveryBlocker(q, proj, "CI fixture", target)
+			if err != nil {
+				return err
+			}
+			problemID = p.ID
+			policyKey, err := deliveryPolicy(q, proj, bot, target)
+			if err != nil {
+				return err
+			}
+			data := deliveryAuthorityQuestion{ProblemID: p.ID, Policy: policyKey, Target: target,
+				Decision: contract.DeliveryAuthorityDecision{Authority: "external_authority"}}
+			ask := questionAsk{Kind: "operator_decision", Text: "Retry the failed checks", TaskID: task.Id,
+				ProjectID: proj, Options: jsonBytes(deliveryAuthorityOptions{Choices: []string{rerunCIAnswer}, DeliveryAuthority: true}),
+				Data: jsonBytes(data), DirectToOwner: true}
+			card, err := createProblemDecision(q, p, ask, testOwnerEmail)
+			questionID = card.QuestionId
+			return err
+		})
+		for range 2 {
+			if status, body := e.callJSON(t, "POST", "/api/ops/question_answer",
+				contract.QuestionAnswerRequest{QuestionId: questionID, Answer: rerunCIAnswer}, h); status != 200 {
+				t.Fatalf("rerun answer = %d %v", status, body)
+			}
+		}
+		var key string
+		write(func(q *Request) error {
+			var err error
+			key, err = q.db().CIRecoveryActive(q.ctx(), ciRecoveryRoundKey(target.Host, target.Repo, "13", target.Head))
+			return err
+		})
+		advance(key, time.Now())
+		claim, command := loadCommand(readRow(key))
+		if command.CiRecovery.ObserveOnly || command.CiRecovery.RunId != observedRun || command.CiRecovery.Attempt != 1 {
+			t.Fatalf("owner answer did not dispatch the exact run: %+v", command.CiRecovery)
+		}
+		callClaim(claim, 200)
+		report(claim, true, contract.PublishingCIObservation{State: "dispatched", RunId: ptr(int64(observedRun)), Attempt: ptr(int64(1))})
+		row := readRow(key)
+		if !row.Dispatched {
+			t.Fatal("missing provider dispatch acknowledgement")
+		}
+		advance(key, row.NextAttemptAt.Add(time.Millisecond))
+		readback, _ := loadCommand(readRow(key))
+		report(readback, false, contract.PublishingCIObservation{State: "passed", RunId: ptr(int64(observedRun)), Attempt: ptr(int64(2))})
+		write(func(q *Request) error {
+			p, err := q.db().ProblemGet(q.ctx(), problemID)
+			if err == nil && p.State != "closed" {
+				t.Fatal("the observed replacement attempt must clear the original Problem")
+			}
+			return err
+		})
+	})
+
 	for _, veto := range []struct {
 		op, head string
 		code     int

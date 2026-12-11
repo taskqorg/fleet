@@ -23,12 +23,14 @@ const (
 )
 
 type ciRecoveryPayload struct {
-	Target      contract.PublishingCommandPayload `json:"target"`
-	Reason      string                            `json:"reason"`
-	Session     string                            `json:"session"`
-	Task        string                            `json:"task"`
-	Director    string                            `json:"director"`
-	Observation *contract.PublishingCIObservation `json:"observation,omitempty"`
+	Target       contract.PublishingCommandPayload `json:"target"`
+	Reason       string                            `json:"reason"`
+	Session      string                            `json:"session"`
+	Task         string                            `json:"task"`
+	Director     string                            `json:"director"`
+	OwnerAnswer  string                            `json:"ownerAnswer,omitempty"`
+	OwnerProblem string                            `json:"ownerProblem,omitempty"`
+	Observation  *contract.PublishingCIObservation `json:"observation,omitempty"`
 }
 
 // The request identity survives a worker continuation in its original session. The
@@ -77,13 +79,13 @@ func publishingCIHost(h publishingHostView, ref contract.RepoRef, repoID string,
 
 // ciSource checks both the execution's branch binding and the live grant. Calling it again at the
 // claim prevents a queued command from spending the round after a pause, stop or policy change.
-func ciSource(q *Request, projectID, executionID string) (ciRecoveryPayload, error) {
+func ciSource(q *Request, projectID, executionID, ownerAnswer string) (ciRecoveryPayload, error) {
 	var result ciRecoveryPayload
 	e, err := getExecution(q, executionID)
 	if err != nil {
 		return result, err
 	}
-	if e.ProjectID != projectID || e.SessionID == "" || e.State != "running" || e.unconfirmed() ||
+	if e.ProjectID != projectID || e.SessionID == "" || (e.State != "running" && (ownerAnswer == "" || !slices.Contains([]string{"succeeded", "failed"}, e.State))) || e.unconfirmed() ||
 		isTrue(e.StopRequested) || isTrue(e.TaskStopRequested) || deref(e.HostID) == "" {
 		return result, fail(409, "CI recovery requires an active source execution")
 	}
@@ -106,11 +108,14 @@ func ciSource(q *Request, projectID, executionID string) (ciRecoveryPayload, err
 	if deref(task.ProjectID) != projectID {
 		return result, fail(403, "Task does not belong to the source project")
 	}
-	state, err := q.db().TaskStateForShare(q.ctx(), taskID)
-	if err != nil {
-		return result, err
+	state := task.State
+	if txWrites(q.tx) {
+		state, err = q.db().TaskStateForShare(q.ctx(), taskID)
+		if err != nil {
+			return result, err
+		}
 	}
-	if state != db.TaskStateInProgress && state != db.TaskStateWaiting {
+	if !deliveryTaskActive(state) || task.HeldBy != nil {
 		return result, fail(409, "Task is paused, cancelled or inactive")
 	}
 	revoked, err := q.db().CIRecoverySourceRevoked(q.ctx(), &e.ID)
@@ -151,7 +156,7 @@ func ciSource(q *Request, projectID, executionID string) (ciRecoveryPayload, err
 			(len(settings.Execution.Profiles) > 0 && !slices.Contains(settings.Execution.Profiles, profile.ID)) {
 			continue
 		}
-		return ciRecoveryPayload{Session: s.ID, Task: taskID, Director: director, Target: contract.PublishingCommandPayload{
+		return ciRecoveryPayload{Session: s.ID, Task: taskID, Director: director, OwnerAnswer: ownerAnswer, Target: contract.PublishingCommandPayload{
 			Action: "rerun_failed", ProjectId: projectID, RepoId: &repo.ID, Repo: ref.Slug, Provider: ref.Provider, Host: ref.Host,
 			Prefix: &prefix, Branch: ptr(prefix + "/" + s.ID), BaseBranch: firstString(repo.DefaultBranch, "main"),
 			SourceExecutionId: &e.ID, CiRecovery: &contract.PublishingCICommand{Policy: *policy},
@@ -232,10 +237,16 @@ func publishingRerunFailed(q *Request, r *contract.PublishingRerunFailedRequest)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return none, err
 	}
-	payload, err := ciSource(q, projectID, executionID)
+	payload, err := ciSource(q, projectID, executionID, "")
 	if err != nil {
 		return none, err
 	}
+	return enqueueCIRerun(q, r, payload, requestKey, request)
+}
+
+func enqueueCIRerun(q *Request, r *contract.PublishingRerunFailedRequest, payload ciRecoveryPayload, requestKey string, request ciRecoveryRequest) (contract.PublishingRerunFailedReply, error) {
+	var none contract.PublishingRerunFailedReply
+	projectID, executionID := payload.Target.ProjectId, deref(payload.Target.SourceExecutionId)
 	// A provider PR is a single budget even when the repository is bound to more than one Fleet project.
 	roundKey := ciRecoveryRoundKey(payload.Target.Host, payload.Target.Repo, strconv.FormatInt(r.Number, 10), r.ExpectedHeadSha)
 	key := newID()
@@ -257,6 +268,9 @@ func publishingRerunFailed(q *Request, r *contract.PublishingRerunFailedRequest)
 		if err != nil {
 			return none, err
 		}
+		if payload.OwnerAnswer != "" {
+			return none, fail(409, "A recovery round already exists for this PR head")
+		}
 	}
 	reply, err := ciRecoveryRead(q, key)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && reply.ProjectId != projectID) {
@@ -277,6 +291,89 @@ func publishingRerunFailed(q *Request, r *contract.PublishingRerunFailedRequest)
 		}
 	}
 	return reply, nil
+}
+
+const rerunCIAnswer = "Rerun CI in GitHub"
+
+func checkOwnerCIRerun(q *Request, p db.Problem, d deliveryBlocker, questionID string) (ciRecoveryPayload, error) {
+	var empty ciRecoveryPayload
+	project := deref(p.ProjectID)
+	if !d.isCI() || d.Provider != "github" || d.Number <= 0 || d.Attempt > 1 ||
+		!contract.ValidPublishingSHA(d.Head) || d.Execution == "" {
+		return empty, fail(409, "Fleet needs a verified failed CI attempt")
+	}
+	snap, err := savedDeliverySnapshot(q)
+	if err != nil {
+		return empty, err
+	}
+	repository := snap.Repos[d.repositoryKey()]
+	change := repository.CI.Changes[d.Number]
+	if !slices.Contains(repository.Projects, project) || change.Closed || change.Head != d.Head || change.Branch != d.Branch ||
+		repository.CI.conflicts(d, false) {
+		return empty, fail(409, "Fleet has no current observation of this change and run")
+	}
+	payload, err := ciSource(q, project, d.Execution, firstString(questionID, "pending-owner-answer"))
+	if err != nil {
+		return empty, err
+	}
+	target := payload.Target
+	if payload.Task != d.Task || payload.Session != d.Session || target.Repo != d.Repo || target.Host != d.Host ||
+		target.Provider != d.Provider || deref(target.Branch) != d.Branch {
+		return empty, fail(409, "The CI run does not belong to the granted worker branch")
+	}
+	var observed ghRun
+	for _, run := range repository.CI.Runs {
+		if (d.Run != 0 && run.ID != d.Run) || run.ID <= 0 || run.Attempt != 1 ||
+			run.HeadSHA != d.Head || run.Branch != d.Branch || run.Event != "pull_request" ||
+			run.Status != "completed" || run.Conclusion != "failure" ||
+			strings.SplitN(run.Path, "@", 2)[0] != target.CiRecovery.Policy.Workflow {
+			continue
+		}
+		if observed.ID != 0 && observed.ID != run.ID {
+			return empty, fail(409, "Fleet cannot identify a single failed CI run")
+		}
+		observed = run
+	}
+	d.Run, d.Attempt = observed.ID, observed.Attempt
+	if d.Run == 0 || repository.CI.conflicts(d, false) {
+		return empty, fail(409, "Fleet has no current failed attempt for the granted workflow")
+	}
+	payload.Target.CiRecovery.RunId, payload.Target.CiRecovery.Attempt = d.Run, d.Attempt
+	payload.OwnerProblem = p.ID
+	host, err := ciChooseHost(q, project, target)
+	if err != nil {
+		return empty, err
+	}
+	if host == "" {
+		return empty, fail(409, "Fleet has no eligible CI rerun host")
+	}
+	round := ciRecoveryRoundKey(d.Host, d.Repo, strconv.FormatInt(d.Number, 10), d.Head)
+	if _, err := q.db().CIRecoveryActive(q.ctx(), round); err == nil {
+		return empty, fail(409, "A recovery round already exists for this PR head")
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return empty, err
+	}
+	return payload, nil
+}
+
+func applyOwnerCIRerun(q *Request, row db.Question, d deliveryAuthorityQuestion) error {
+	p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
+	if err != nil {
+		return err
+	}
+	payload, err := checkOwnerCIRerun(q, p, d.Target, row.ID)
+	if err != nil {
+		return err
+	}
+	r := contract.PublishingRerunFailedRequest{
+		Attempt: payload.Target.CiRecovery.Attempt, ExpectedHeadSha: d.Target.Head, Number: d.Target.Number,
+		ProjectId: p.ProjectID, Reason: "Fleet owner requested a CI rerun",
+		RequestId: "owner-ci-rerun:" + row.ID, RunId: payload.Target.CiRecovery.RunId,
+	}
+	request := ciRecoveryRequest{Request: r, Session: payload.Session, Director: director(q),
+		Actor: actor(q, ""), Source: d.Target.Execution}
+	_, err = enqueueCIRerun(q, &r, payload, sha256Text(deref(p.ProjectID)+"\x00"+r.RequestId), request)
+	return err
 }
 
 func ciRecoveryRoundKey(host, repo, number, head string) string {
@@ -402,9 +499,27 @@ func ciChooseHost(q *Request, projectID string, target contract.PublishingComman
 }
 
 func ciCheckSource(q *Request, row db.PublishingCiRecovery, p ciRecoveryPayload) error {
-	fresh, err := ciSource(q, row.ProjectID, row.SourceExecutionID)
+	fresh, err := ciSource(q, row.ProjectID, row.SourceExecutionID, p.OwnerAnswer)
 	if err != nil {
 		return err
+	}
+	if p.OwnerAnswer != "" {
+		answer, err := q.db().TaskQuestion(q.ctx(), p.OwnerAnswer)
+		if err != nil {
+			return err
+		}
+		decision, typed := deliveryAuthorityOf(answer.Data)
+		if !typed || decision.ProblemID != p.OwnerProblem || answer.State != db.QuestionStateAnswered || deref(answer.Answer) != rerunCIAnswer ||
+			deref(answer.TaskID) != p.Task || deref(answer.ProjectID) != row.ProjectID ||
+			decision.Target.Execution != row.SourceExecutionID || decision.Target.Head != row.HeadSha ||
+			decision.Target.Number != row.Number || decision.Target.Run != 0 && decision.Target.Run != row.RunNumber ||
+			decision.Target.Attempt != 0 && decision.Target.Attempt != row.OriginalAttempt {
+			return fail(409, "The owner CI rerun receipt no longer matches")
+		}
+		decision.Target.Run, decision.Target.Attempt = row.RunNumber, row.OriginalAttempt
+		if err := validateReportedDelivery(q, row.ProjectID, decision.Target, answer.AskedAt); err != nil {
+			return err
+		}
 	}
 	if fresh.Task != p.Task || fresh.Session != p.Session ||
 		fresh.Target.Provider != p.Target.Provider || fresh.Target.Host != p.Target.Host ||

@@ -136,6 +136,12 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 				t.Fatal(err)
 			}
 			problem := assertTaskRecoveryProblem(t, e, task, "delivery", reason)
+			if tc.attempt == "" {
+				status, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "action": "fail"}, e.ownerHeaders())
+				if status != 409 || !strings.Contains(fmt.Sprint(body["message"]), "installed delivery") {
+					t.Fatalf("installed work could be failed before settling its gap: %d %v", status, body)
+				}
+			}
 			if tc.automatic {
 				runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
 			} else {
