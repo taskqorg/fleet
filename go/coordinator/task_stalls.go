@@ -113,7 +113,7 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 	})
 	for _, row := range rows {
 		out.Stalls = append(out.Stalls, contract.WorkStallRow{
-			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: row.Reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
+			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: row.Reason, Since: row.StallSince.Time.UnixMilli(), Kind: row.Kind,
 		})
 	}
 	if err != nil {

@@ -390,7 +390,10 @@ func pollOutboxSignature(outbox *contract.OutboxSnapshot) string {
 		}
 	}
 	sort.Slice(pending, func(i, j int) bool { return pending[i].ID < pending[j].ID })
-	return canonical(pending)
+	return canonical(struct {
+		Epoch   string
+		Pending []pendingExecution
+	}{deref(outbox.JournalEpoch), pending})
 }
 
 func (a *App) clearHostCache(hostID string) {
@@ -1485,7 +1488,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 		obs.ForgeLogins = &b.ForgeLogins
 	}
 	if b.ActiveExecutions != nil {
-		active := append([]string(nil), b.ActiveExecutions...)
+		active := append([]string{}, b.ActiveExecutions...)
 		sort.Strings(active)
 		obs.ActiveExecutions = &active
 	}
@@ -1587,6 +1590,8 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					Update         json.RawMessage                     `json:"update"`
 					PollError      json.RawMessage                     `json:"pollError"`
 					BrowserTargets []contract.BrowserTargetObservation `json:"browserTargets"`
+					Outbox         *contract.OutboxSnapshot            `json:"outbox"`
+					JournalEpoch   *hostJournalEpoch                   `json:"journalEpochObservation"`
 
 					UpdateDrainBlocker      *string                           `json:"updateDrainBlocker"`
 					AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
@@ -1604,6 +1609,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					if err := lenientDecode(r.Payload, &p); err != nil {
 						return err
 					}
+					if p.JournalEpoch == nil && p.Outbox != nil && deref(p.Outbox.JournalEpoch) != "" && r.LastSeenAt != nil {
+						p.JournalEpoch = &hostJournalEpoch{ID: *p.Outbox.JournalEpoch, LastSeenAt: r.LastSeenAt.UnixMilli()}
+					}
 					prev = &p
 				} else if !errors.Is(err, pgx.ErrNoRows) {
 					return err
@@ -1619,6 +1627,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				row := obs
 				var priorProbe *contract.AntigravitySandboxProbe
 				if prev != nil {
+					row.JournalEpoch = prev.JournalEpoch
 					priorProbe = prev.AntigravitySandboxProbe
 					if siteAccessSupported {
 						row.BrowserTargets = mergeBrowserTargets(prev.BrowserTargets, row.BrowserTargets, b.ActiveExecutions, now)
@@ -1628,6 +1637,16 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					if !isNull(prev.PollError) {
 						row.PollError = prev.PollError
 					}
+				}
+				if row.Outbox != nil && row.Outbox.Executions != nil && deref(row.Outbox.JournalEpoch) != "" {
+					epoch := hostJournalEpoch{ID: *row.Outbox.JournalEpoch, LastSeenAt: now}
+					if prior := row.JournalEpoch; prior != nil {
+						epoch.PreviousSeenAt = prior.PreviousSeenAt
+						if epoch.ID != prior.ID {
+							epoch.PreviousSeenAt = prior.LastSeenAt
+						}
+					}
+					row.JournalEpoch = &epoch
 				}
 				if row.UpdateDrainBlocker != nil && (prev == nil || prev.UpdateDrainBlocker == nil || *prev.UpdateDrainBlocker != *row.UpdateDrainBlocker) {
 					if err := observeUpdateDrainProblem(wq, host, *row.UpdateDrainBlocker); err != nil {
@@ -1963,6 +1982,7 @@ func hostList(q *Request) ([]rawObject, error) {
 // hostPollObservationPayload holds the payload fields of a host observation (host_observation.payload).
 type hostPollObservationPayload struct {
 	Outbox           *contract.OutboxSnapshot            `json:"outbox,omitempty"`
+	JournalEpoch     *hostJournalEpoch                   `json:"journalEpochObservation,omitempty"`
 	BrowserTargets   []contract.BrowserTargetObservation `json:"browserTargets,omitempty"`
 	Platform         string                              `json:"platform,omitempty"`
 	Capabilities     *[]string                           `json:"capabilities,omitempty"`
@@ -1986,6 +2006,14 @@ type hostPollObservationPayload struct {
 	// AntigravitySandboxProbeCurrent: the host's last poll carried the probe.
 	AntigravitySandboxProbeCurrent bool                           `json:"antigravitySandboxProbeCurrent,omitempty"`
 	Readiness                      *[]contract.HostReadinessEntry `json:"readiness,omitempty"`
+}
+
+// PreviousSeenAt is the last coordinator observation of the old executor, in Unix milliseconds.
+// It bounds the restart without relying on the host clock.
+type hostJournalEpoch struct {
+	ID             string `json:"id"`
+	LastSeenAt     int64  `json:"lastSeenAt"`
+	PreviousSeenAt int64  `json:"previousSeenAt,omitempty"`
 }
 
 // hostPollObservation: what a poll observes of its host (the host-observation record): its platform, capabilities,

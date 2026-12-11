@@ -136,14 +136,22 @@ WHERE id = @id AND state='open' AND stall_stage='diagnosis' AND question_id IS N
   AND (stall_deadline IS NOT NULL OR phase<>'stuck');
 
 -- name: WorkStallsView :many
-SELECT t.id, t.code, t.title, p.stall_since,
-  coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind
-FROM problem p JOIN task t ON t.id=p.data->>'taskId'
-WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
-  AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
-  AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
-  AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
-ORDER BY p.stall_since,t.id;
+WITH stalls AS (
+  SELECT DISTINCT ON (t.id) t.id, t.code, t.title, coalesce(p.stall_since,p.opened_at)::timestamptz AS stall_since,
+    coalesce(p.data->>'reason',p.text)::text AS reason,
+    coalesce(p.data->>'stallKind',CASE WHEN p.source='agent-liveness' THEN 'native_inactivity' ELSE '' END)::text AS kind
+  FROM problem p
+  LEFT JOIN execution e ON p.source='agent-liveness' AND e.id=p.data->>'executionId'
+    AND e.kind='agent_run' AND e.state='running' AND e.tombstoned_at IS NULL
+  JOIN task t ON t.id=CASE WHEN p.source='task-recovery' THEN p.data->>'taskId' ELSE e.task_id END
+  WHERE p.state='open' AND ((p.source='task-recovery' AND p.stall_since IS NOT NULL)
+    OR (p.source='agent-liveness' AND p.rule='native_inactivity'))
+    AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+    AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
+    AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
+  ORDER BY t.id,(p.source='task-recovery') DESC,coalesce(p.stall_since,p.opened_at),p.seq
+)
+SELECT * FROM stalls ORDER BY stall_since,id;
 
 -- name: TaskOpenStall :one
 SELECT stall_since, coalesce(data->>'reason',text)::text AS reason,

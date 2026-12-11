@@ -60,6 +60,8 @@ A missed process snapshot while observing a running turn does not invalidate lat
 
 Workspace teardown reuses a run's execution ID. Its receipt settles the cleanup command only. Lost-run reconciliation uses a teardown event only when it confirms workspace removal. A rejected teardown receipt provides no evidence that the run ended.
 
+When a running agent's stop goes unanswered past the existing close grace, a fresh poll can establish absence after an executor restart. Require a stop command for the assigned host, complete active and outbox inventories that omit the run, and evidence that the run's last observation predates the new journal epoch. A heartbeat gap, missing inventory or unresolved ownership leaves the run open. Confirmed workspace teardown remains evidence under the ordinary lost-run rules. Queued receipts retain their existing protection.
+
 When a process exits between ownership verification and a cleanup signal, a fresh process snapshot can confirm it is a zombie even if the OS still reserves its PID. An unreadable live process remains unconfirmed.
 
 Native updates [fence new work and drain active turns and callbacks](../designs/fleet-self-update.md#33-restarts) within a bounded grace.
@@ -77,6 +79,8 @@ Fleet omits `session_handoffs` from direct MCP and Code Mode discovery when the 
 Fleet includes the applicable handoff packet in the receiving turn. Where offered, `session_get` for the worker's own session shows handoff metadata and delivery state. For a publishing run, use `project-publishing.status` with the candidate head to read pull request, review, CI and merge evidence. See [continuation and handoff](../execution-continuity.md#continuation-and-handoff) and [project publishing](project-publishing.md).
 
 `execution_status` reports harness-agnostic run activity in `activity` (`lastAgentActivityAt`, `lastDeltaAt`, `quietMs`, `lastAction`, `toolsCompletedThisRun` from event rows, `processAlive` from host observations, and static per-harness `coverage`) using the shared `fleet_run_activity` predicate over `event_execution` without hydrating archived payloads. Every signal uses `{value, at, source}` or `{missing: reason}`. Running executions return a real `next` operation (`execution_status`, or `problem_get` with `stalledProblem` when an open agent-inactivity or stuck Problem exists) and an absolute `recheckAfter`. Both `SilentNativeTurns` (1-hour stop) and the 30-minute stuck telemetry rule share `fleet_run_activity`; an open action does not delay the 1-hour stop.
+
+Live work stalls include the existing duty-owned agent-inactivity Problem while its task's run remains open. Existing task-recovery stalls keep display priority. An inactivity Problem supplies no task recovery controls.
 
 ## Placement diagnostics
 
