@@ -149,6 +149,7 @@ func gapFamilyOf(class string) string { f, _, _ := strings.Cut(class, ":"); retu
 // error code.
 type gapFailure struct {
 	Source, Tool, Connection, Text string
+	FailureClasses                 *int64
 }
 
 // classify answers the failure's class and decisive line; ok is false when it is no gap (a skip rule, or a shell
@@ -157,6 +158,30 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 	if f.Source == "agent" && f.Tool == "agent_tool_result" && (f.Connection == "" || f.Connection == "fleet") &&
 		strings.Contains(f.Text, "Outcome unknown; inspect this request again.") {
 		return "", "", false // a pending local lookup observes the original request
+	}
+	if f.Source == "gateway" {
+		subject := gapKey(f.Connection) + "/" + gapKey(f.Tool)
+		switch contract.RecordedCallErrorClass(f.Text, f.FailureClasses) {
+		case contract.CallCaller:
+			if f.Text == "caller-cancelled" {
+				return "", "", false
+			}
+			return "gateway-rejected:" + subject, f.Text, true
+		case contract.CallNotEvidence:
+			return "", "", false
+		case contract.CallKey:
+			if creditStatus(callFailureStatus(f.Text)) {
+				return "gateway-quota", f.Text, true
+			}
+			return "mcp-refused:" + subject, f.Text, true
+		case contract.CallService:
+			if callFailureStatus(f.Text) == 429 {
+				return "gateway-quota", f.Text, true
+			}
+			return "gateway-provider-down:" + gapKey(f.Connection), f.Text, true
+		default:
+			return "other", decisiveLine(f.Text), true
+		}
 	}
 	shell := f.Source == "agent" && r.shell.MatchString(f.Tool)
 	for _, x := range r.Rules {
@@ -196,6 +221,15 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 // Claude error result), not a tool call; the run's failure cause covers it unless a rule names what it lacked.
 func harnessFailure(tool string) bool {
 	return tool == "unparsed" || tool == "result" || strings.HasSuffix(tool, ".failed")
+}
+
+func callFailureStatus(code string) int64 {
+	prefix, status, _ := strings.Cut(code, "-")
+	if prefix != "http" && prefix != "provider" {
+		return 0
+	}
+	n, _ := strconv.ParseInt(status, 10, 64)
+	return n
 }
 
 func gapKey(s string) string {
@@ -583,11 +617,11 @@ func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
 
 // recordCallGap writes the gap of one failed gateway call (id its tool_run row): on the agent run that made it
 // (parent), else on the call's own row.
-func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID *string, at pgtype.Timestamptz, tool, connection, code string) (bool, error) {
+func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID *string, at pgtype.Timestamptz, tool, connection, code string, version *int64) (bool, error) {
 	if !at.Valid {
 		return false, nil
 	}
-	class, line, ok := r.classify(gapFailure{Source: "gateway", Tool: tool, Connection: connection, Text: code})
+	class, line, ok := r.classify(gapFailure{Source: "gateway", Tool: tool, Connection: connection, Text: code, FailureClasses: version})
 	if !ok {
 		return false, nil
 	}
@@ -656,7 +690,7 @@ func ingestCallGap(q *Request, id string, parent, projectID *string, startedAt *
 		at = gapTime(recorded)
 	}
 	code := firstString(deref(l.ErrorCode), string(l.Outcome))
-	_, err = recordCallGap(q, r, id, parent, projectID, at, l.Tool, l.Connection, code)
+	_, err = recordCallGap(q, r, id, parent, projectID, at, l.Tool, l.Connection, code, l.CallFailureClasses)
 	return err
 }
 
@@ -747,7 +781,7 @@ func reclassifyGaps(ctx context.Context, a *App, q *Request, days int) (contract
 			return err
 		}
 		for _, c := range calls {
-			wrote, err := recordCallGap(q, r, c.ID, c.ParentExecutionID, c.ProjectID, c.OccurredAt, c.Tool, c.Connection, firstString(c.ErrorCode, c.Outcome))
+			wrote, err := recordCallGap(q, r, c.ID, c.ParentExecutionID, c.ProjectID, c.OccurredAt, c.Tool, c.Connection, firstString(c.ErrorCode, c.Outcome), &c.FailureClasses)
 			if err != nil {
 				return err
 			}
@@ -903,10 +937,29 @@ func agentGapsReplyOf(rules *gapRules, rows []db.AgentGapRowsRow, r *contract.Ag
 		}
 		return g
 	}
+	// Establish repeats per code, tool and window before applying display
+	// filters. A one-caller view can still show a fault confirmed by others.
+	type rejection struct {
+		class, code string
+		previous    bool
+	}
+	callers := map[rejection]string{}
+	repeated := map[rejection]bool{}
+	for _, row := range rows {
+		if row.Source != "gateway" || row.Family != "gateway-rejected" || row.Caller == "" {
+			continue
+		}
+		key := rejection{row.Class, row.Line, row.At.Before(from)}
+		if first := callers[key]; first == "" {
+			callers[key] = row.Caller
+		} else if first != row.Caller {
+			repeated[key] = true
+		}
+	}
 	digests := map[string]bool{}
 	runs := map[string]bool{}
 	for _, x := range rows {
-		if !want(x) {
+		if !want(x) || x.Source == "gateway" && x.Family == "gateway-rejected" && !repeated[rejection{x.Class, x.Line, x.At.Before(from)}] {
 			continue
 		}
 		g, fresh := by[x.Class], by[x.Class] == nil

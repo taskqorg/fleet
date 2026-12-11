@@ -763,6 +763,9 @@ func problemOutNamed(q *Request, p db.Problem, owners map[string]problemOwnerCac
 	if p.Rule != "" {
 		out.Rule = &p.Rule
 	}
+	if p.Source == connectionHealthSource && p.OwnerBotID == nil {
+		out.OwnerName = optStr(jsonPathString(p.Data, "reader"))
+	}
 	if p.OwnerBotID != nil {
 		owner, ok := owners[*p.OwnerBotID]
 		if !ok {
@@ -1050,6 +1053,10 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	if r.DeliveryAuthority != nil {
 		return contract.ProblemEscalateReply{}, fail(400, "Delivery authority belongs to a CI or delivery problem")
 	}
+	if p.Source == loginCoverageSource {
+		text, opts := loginCoverageDecision(p)
+		r.Text, r.Options, r.Kind = text, opts, "only-you"
+	}
 	if len(r.Options) > 4 {
 		return contract.ProblemEscalateReply{}, fail(400, "Expected at most 4 options")
 	}
@@ -1059,6 +1066,9 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	}
 	by := actor(q, "fleet")
 	data := workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: string(r.Kind)}
+	if p.Source == loginCoverageSource {
+		data.CoverageAccount = jsonPathString(p.Data, "accountId")
+	}
 	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind)))
 	if p.StallStage != nil {
 		e, t, stall, seen, err := stallDecisionContext(q, p, "", false)
@@ -1453,7 +1463,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 	}
 	ids := make([]string, 0, len(rows))
 	lines := make([]string, 0, len(rows)+2)
-	hasDigest := false
+	hasDigest, hasCoverage := false, false
 	for _, p := range rows {
 		what := "problem " + p.Phase
 		switch p.Reason {
@@ -1471,6 +1481,9 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 		lines = append(lines, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
 			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
 		ids = append(ids, p.ID)
+		if strings.HasPrefix(p.Cause, "problem:coverage:") {
+			hasCoverage = true
+		}
 		if strings.HasPrefix(p.Cause, digestCausePrefix) {
 			hasDigest = true
 		}
@@ -1478,6 +1491,9 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For a work stall, act in this pass. If only the Fleet owner can act, use problem_escalate with the evidence and recommendation. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
 	if hasDigest {
 		lines = append(lines, "For problem:digest:* causes: link an existing task or create a held task in the Fleet project, then set watching or snooze with a reason.")
+	}
+	if hasCoverage {
+		lines = append(lines, "For login coverage, use problem_escalate to offer the owner the existing host sign-in and leave-empty choices.")
 	}
 	return lines, ids, nil
 }
@@ -1530,7 +1546,7 @@ func syncGenericProblemQuestionText(q *Request, problemID string, refreshText bo
 
 // problemAnswerAfter (runAnswerAfter): an answered escalation hands its problem back to the owner bot (phase working);
 // the answer itself reaches the bot in the conversation that asked.
-func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wakeOwner bool) error {
+func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wakeOwner bool, answer string) error {
 	var d struct {
 		ProblemID string `json:"problemId"`
 	}
@@ -1543,6 +1559,10 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	}
 	if err != nil {
 		return err
+	}
+	if p.Source == loginCoverageSource && answer == coverageWaitOption {
+		reset, _ := jsonAs[int64](recOf(p.Data)["resetAt"])
+		return snoozeLoginCoverage(q, p, reset)
 	}
 	var phase *string
 	if p.Phase != "snoozed" {
@@ -1563,6 +1583,20 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
 		ID: p.ID, Phase: phase, ClearQuestion: !keepAnswered, WakeOwner: wakeOwner && activeOwner, AnswerReceived: wakeOwner && activeOwner,
 	})
+}
+
+func snoozeLoginCoverage(q *Request, p db.Problem, reset int64) error {
+	var until *time.Time
+	if reset > nowMs() {
+		until = ptr(time.UnixMilli(reset))
+	}
+	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
+		ID: p.ID, Phase: ptr("snoozed"), SnoozedUntil: tsOf(until), ClearQuestion: true,
+		Note: ptr(coverageWaitOption),
+	}); err != nil {
+		return err
+	}
+	return audit(q, "problem:"+problemCode(p.Seq), "phase", p.Phase, "snoozed", auditExtra{ProjectID: p.ProjectID})
 }
 
 // problemTalkOp: a person's message to the problem's owner bot, in the problem's conversation (created on the first

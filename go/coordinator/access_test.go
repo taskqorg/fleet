@@ -309,12 +309,13 @@ func TestAccessRecipesKnown(t *testing.T) {
 // Risk: a Tavily key out of plan credits (432) reads as a bad key to replace, or stays failing after a top-up.
 func TestAccessCreditLimitAsksForTopUp(t *testing.T) {
 	c := apiConnection{Name: "tavily", Provider: "tavily"}
-	keys := []connKey{{Fingerprint: "k1", State: "active", Problem: &keyProblem{Status: 432, Message: "plan limit", At: 2000}}}
-	it := accessConnection(c, keys, db.AccessLastCallsRow{OkStartedAt: 1000}, nil, nil)
+	at := nowMs() - 2000
+	keys := []connKey{{Fingerprint: "k1", State: "active", Problem: &keyProblem{Status: 432, Message: "plan limit", At: at}}}
+	it := accessConnection(c, keys, db.AccessLastCallsRow{OkStartedAt: at - 1000}, nil, nil)
 	if it.State != contract.AccessStateFailing || it.Next == nil || it.Next.Action != contract.AccessActionBilling || !strings.Contains(it.StateText, "credits") {
 		t.Fatalf("credit limit: %+v %+v", it.State, it.Next)
 	}
-	it = accessConnection(c, keys, db.AccessLastCallsRow{OkStartedAt: 3000}, nil, nil)
+	it = accessConnection(c, keys, db.AccessLastCallsRow{OkStartedAt: at + 1000}, nil, nil)
 	if it.State == contract.AccessStateFailing {
 		t.Fatalf("a later success still fails: %s", it.StateText)
 	}
@@ -326,7 +327,7 @@ func TestAccessConnectionAfterReplacingKey(t *testing.T) {
 	old := connKey{Fingerprint: "old", State: "disabled", AddedAt: 1000, DisabledReason: strPtr("provider answered HTTP 401")}
 	active := connKey{Fingerprint: "new", State: "active", AddedAt: 2000}
 	problem := active
-	problem.Problem = &keyProblem{Status: 403, At: 4000}
+	problem.Problem = &keyProblem{Status: 403, At: nowMs()}
 	passed := db.AccessLastCallsRow{LastID: "call:1", LastState: "succeeded", HealthState: "succeeded", LastStartedAt: 3000, OkStartedAt: 3000}
 	failed := db.AccessLastCallsRow{LastID: "call:2", LastState: "failed", HealthState: "failed", LastStartedAt: 4000, OkStartedAt: 3000}
 	for _, tc := range []struct {
@@ -382,7 +383,7 @@ func TestAccessGrantItem(t *testing.T) {
 func TestAccessCallerFailuresDoNotChangeHealth(t *testing.T) {
 	c := apiConnection{Name: "tavily", Provider: "tavily"}
 	active := connKey{State: "active"}
-	keyProblem := connKey{State: "active", Problem: &keyProblem{Status: 401, At: 10}}
+	keyProblem := connKey{State: "active", Problem: &keyProblem{Status: 401, At: nowMs()}}
 	for _, tc := range []struct {
 		name, health, code string
 		key                connKey

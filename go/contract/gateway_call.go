@@ -261,6 +261,9 @@ func send(ctx context.Context, t GatewayTarget, connection, tool string, open fu
 		}
 	}
 	x.line.CallId, x.line.Status = res.Header.Get("x-fleet-call-id"), int64(res.StatusCode)
+	if stamp, err := strconv.ParseInt(res.Header.Get(CallFailureClassesHeader), 10, 64); err == nil && x.line.CallId != "" {
+		x.line.CallFailureClasses = &stamp
+	}
 	if connection == "telegram" && x.line.CallId != "" {
 		if key := res.Header.Get(GatewayTelegramKeyHeader); key != "" {
 			x.line.KeyFingerprint = &key

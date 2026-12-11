@@ -215,6 +215,7 @@ LEFT JOIN LATERAL (
    JOIN LATERAL (SELECT e.* FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
    WHERE s.connection=c.name AND s.kind='tool_run'
+    AND coalesce(e.data->>'phase','') <> 'started'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
      AND NOT coalesce((CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb(@failure_classes::bigint)
      THEN 'legacy-query-refused' ELSE ec.code END), '') = ANY(@non_health_codes::text[])))
@@ -268,3 +269,13 @@ CROSS JOIN LATERAL jsonb_array_elements_text(t.payload->'bugsinkProjects') p(nam
 WHERE t.execution_id = @execution_id::text AND t.revoked_at IS NULL
  AND t.director_access_revoked_at IS NULL
 ORDER BY p.name;
+
+-- name: ConnectionHealthProbe :one
+-- The latest recorded confirmation attempt in this outage. A caller refusal
+-- from the probe is inconclusive but still consumes the automatic attempt.
+SELECT coalesce(e.data->>'errorCode', '')::text
+FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+WHERE s.connection = @connection AND s.kind = 'tool_run'
+ AND s.started_at >= @since::timestamptz AND e.system_actor = 'connection-health'
+ORDER BY s.started_at DESC, s.execution_id COLLATE "C" DESC
+LIMIT 1;

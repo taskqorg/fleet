@@ -337,6 +337,8 @@ type callData struct {
 	CallFailureClasses      *int64                 `json:"callFailureClasses,omitempty"`
 	Tool                    string                 `json:"tool"`
 	Connection              string                 `json:"connection"`
+	ErrorClass              contract.CallClass     `json:"errorClass,omitempty"`
+	TokenRef                string                 `json:"tokenRef,omitempty"`
 	Outcome                 contract.CallOutcome   `json:"outcome"`
 	ErrorCode               *string                `json:"errorCode"`
 	Status                  int64                  `json:"status"`
@@ -405,6 +407,10 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, CallFailureClasses: l.CallFailureClasses, Status: l.Status, RetriedAfterStatus: l.RetriedAfterStatus,
 		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
 		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
+	data.TokenRef = sha256hex([]byte(t.ID)) // an opaque attribution ID, separate from the token verifier
+	if l.Outcome != contract.CallOutcomeOk {
+		data.ErrorClass = contract.RecordedCallErrorClass(deref(l.ErrorCode), l.CallFailureClasses)
+	}
 	if l.Phase != nil && *l.Phase == contract.CallPhaseCompleted && isUpload(l) {
 		data.UploadAccounted = true
 	}
@@ -583,6 +589,7 @@ type transferPatch struct {
 	Outcome         contract.CallOutcome   `json:"outcome"`
 	Status          int64                  `json:"status"`
 	ErrorCode       *string                `json:"errorCode"`
+	ErrorClass      contract.CallClass     `json:"errorClass"`
 	Ms              int64                  `json:"ms"`
 	Phase           contract.CallPhase     `json:"phase"`
 	Transfer        *contract.CallTransfer `json:"transfer,omitempty"`
@@ -602,6 +609,9 @@ func connComplete(q *Request, l contract.CallLine) (recorded bool, err error) {
 	}
 	ms := max(l.Ms, 0)
 	patch := transferPatch{Outcome: l.Outcome, Status: l.Status, ErrorCode: l.ErrorCode, Ms: ms, Phase: contract.CallPhaseCompleted, Transfer: l.Transfer}
+	if l.Outcome != contract.CallOutcomeOk {
+		patch.ErrorClass = contract.RecordedCallErrorClass(deref(l.ErrorCode), l.CallFailureClasses)
+	}
 	upload := isUpload(l)
 	if upload {
 		patch.KeyFingerprint, patch.Usage, patch.UploadAccounted = jsonBytes(l.KeyFingerprint), jsonBytes(l.Usage), true

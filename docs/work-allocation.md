@@ -20,6 +20,7 @@ What people must be able to do, in the owner's words where possible. Each line n
 | B10 | **Explain.** Every queued run shows why it waits; every started run shows why it went where it went. | Built: `route_decision`, `waitReason` and `waitDetail`. |
 | B11 | **Accounts are understandable.** "Only 2 real Codex accounts, yet Fleet shows several": one screen says which real accounts exist, on which hosts each is logged in and whether that login works, the rules in plain words for which account a task takes, and the picks as they happen, with controls. | `balance_view` groups verified quota links into one subscription with its host logins, quota readings, project and task usage, and routing record IDs. The Balancing screen shows the group and its per-host logins. |
 | B12 | **A conversation stays where it lives.** Each harness used by a conversation has its own home host and login. A continuation on that harness tries its home first and moves only on a forcing condition or an explicit choice. | Built in dispatch. A harness with no history in the conversation is placed as new work. |
+| B13 | **Coverage.** An execution host has a ready login for each enabled harness with a subscription in intake and with limit left that can sign in there. | One Problem per host and harness opens after ten minutes without coverage and closes after two clean checks. Duty offers “Sign in on <host>” and “Leave empty until reset”. |
 
 Constraints that hold for all of them:
 
@@ -151,7 +152,7 @@ The API takes `24h` or `7d` for spend and burn by execution start and reading ti
 
 Spend uses the same pricing as `spend_summary`. Project, subscription and API-key rows preserve measured, estimated and subscription-equivalent figures. Spend without a visible account or recorded key association stays unattributed. Subscription usage orders projects and tasks by observed tokens and then execution count. Budget spend uses each budget's own period.
 
-Preview compares eligible routes for visible queued agent runs against a snapshot of capacity and settings. Before and after routes describe placement under those conditions. The write returns the same preview and wakes dispatch, which evaluates the queue again against live conditions. Running executions continue on their assigned host and login.
+Preview compares eligible routes for visible queued agent runs against a snapshot of capacity and settings. Before and after routes describe placement under those conditions. The write returns the same preview and wakes dispatch, which evaluates the queue again against live conditions. Running executions continue on their assigned host and login. Both Preview and Apply return one warning line naming hosts that would lose their only usable login for a harness.
 
 HAL0 voice integration and the B12 conversation move line remain pending.
 

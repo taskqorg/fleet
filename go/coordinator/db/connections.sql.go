@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const aPIConnectionByID = `-- name: APIConnectionByID :one
@@ -184,6 +186,7 @@ LEFT JOIN LATERAL (
    JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id, e.review_task_id, e.spend_bot_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
    WHERE s.connection=c.name AND s.kind='tool_run'
+    AND coalesce(e.data->>'phase','') <> 'started'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
      AND NOT coalesce((CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb($2::bigint)
      THEN 'legacy-query-refused' ELSE ec.code END), '') = ANY($4::text[])))
@@ -579,6 +582,29 @@ func (q *Queries) ConnUsageKeyCount(ctx context.Context, arg ConnUsageKeyCountPa
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const connectionHealthProbe = `-- name: ConnectionHealthProbe :one
+SELECT coalesce(e.data->>'errorCode', '')::text
+FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+WHERE s.connection = $1 AND s.kind = 'tool_run'
+ AND s.started_at >= $2::timestamptz AND e.system_actor = 'connection-health'
+ORDER BY s.started_at DESC, s.execution_id COLLATE "C" DESC
+LIMIT 1
+`
+
+type ConnectionHealthProbeParams struct {
+	Connection *string
+	Since      pgtype.Timestamptz
+}
+
+// The latest recorded confirmation attempt in this outage. A caller refusal
+// from the probe is inconclusive but still consumes the automatic attempt.
+func (q *Queries) ConnectionHealthProbe(ctx context.Context, arg ConnectionHealthProbeParams) (string, error) {
+	row := q.db.QueryRow(ctx, connectionHealthProbe, arg.Connection, arg.Since)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const connectionKeyByID = `-- name: ConnectionKeyByID :one

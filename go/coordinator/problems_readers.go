@@ -106,7 +106,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 
 	wokeBots := false
 	for _, p := range problems {
-		if p.HasOpenEscalation {
+		if p.HasOpenEscalation || p.Source == connectionHealthSource {
 			continue
 		}
 		threshold := dutyNewMinutes * time.Minute

@@ -1019,7 +1019,7 @@ func runAnswerAfter(q *Request, id string) error {
 	}
 	data := json.RawMessage(r.Data)
 	_, directDeliveryReply := deliveryAuthorityOf(data)
-	if err := problemAnswerAfter(q, id, data, !directDeliveryReply); err != nil {
+	if err := problemAnswerAfter(q, id, data, !directDeliveryReply, deref(r.Answer)); err != nil {
 		return err
 	}
 	if err := labAnswerAfter(q, jsonBytes(pipelineAnswered{ID: r.ID, Kind: r.Kind, Answer: r.Answer, AnsweredBy: r.AnsweredBy, Options: orNull(r.Options), Data: data})); err != nil {

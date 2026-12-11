@@ -64,6 +64,7 @@ type workStallKey struct {
 
 type workStallDecision struct {
 	ProblemID       string                `json:"problemId"`
+	CoverageAccount string                `json:"coverageAccount,omitempty"`
 	Problem         string                `json:"problem,omitempty"`
 	Escalation      string                `json:"escalation"`
 	StallEscalation bool                  `json:"stallEscalation,omitempty"`

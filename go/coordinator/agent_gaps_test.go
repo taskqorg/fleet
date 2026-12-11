@@ -82,11 +82,11 @@ func TestAgentGapRules(t *testing.T) {
 		{gapFailure{Source: "agent", Tool: "result", Text: `{"type":"result","subtype":"error_max_turns"}`}, "", ""},
 		{gapFailure{Source: "agent", Tool: "turn.failed", Text: "The 'gpt-6.2-sol' model is not supported when using Codex"}, "model-unsupported", "The 'gpt-6.2-sol' model is not supported when using Codex"},
 		{gapFailure{Source: "gateway", Tool: "web_search", Connection: "tavily", Text: "provider-432"}, "gateway-quota", "provider-432"},
-		{gapFailure{Source: "gateway", Tool: "commit_status", Connection: "github", Text: "unknown-tool"}, "gateway-unknown-tool", "unknown-tool"},
-		{gapFailure{Source: "gateway", Tool: "pull_get", Connection: "github", Text: "not-granted"}, "mcp-refused:github/pull_get", "not-granted"},
+		{gapFailure{Source: "gateway", Tool: "commit_status", Connection: "github", Text: "unknown-tool"}, "gateway-rejected:github/commit_status", "unknown-tool"},
+		{gapFailure{Source: "gateway", Tool: "pull_get", Connection: "github", Text: "not-granted"}, "gateway-rejected:github/pull_get", "not-granted"},
 		{gapFailure{Source: "gateway", Tool: "issue_get", Connection: "youtrack", Text: "provider-404"}, "gateway-rejected:youtrack/issue_get", "provider-404"},
 		{gapFailure{Source: "gateway", Tool: "x", Connection: "y", Text: "caller-cancelled"}, "", ""},
-		{gapFailure{Source: "gateway", Tool: "x", Connection: "y", Text: "secret-found"}, "other", "secret-found"},
+		{gapFailure{Source: "gateway", Tool: "x", Connection: "y", Text: "secret-found"}, "gateway-rejected:y/x", "secret-found"},
 		// Dispatch: a queued run no host can take until a setting changes (2026-11-26, a DAM turn on a broken glab login).
 		{gapFailure{Source: "dispatch", Tool: "forge", Text: "project forge connection unavailable on owner-mac"}, "auth-unready", "project forge connection unavailable on owner-mac"},
 		{gapFailure{Source: "dispatch", Tool: "roots", Text: "project files not under FLEET_PROJECT_ROOTS of windows"}, "placement-blocked:roots", "project files not under FLEET_PROJECT_ROOTS of windows"},
@@ -476,5 +476,34 @@ func TestAgentGapLock(t *testing.T) {
 func TestAgentGapInvestigationSubject(t *testing.T) {
 	if !subjectKey.MatchString("question:5c401dfa-afab-4407-8d56-b0e87e5b95c9") {
 		t.Fatal("question:<id> is not a subject")
+	}
+}
+
+func TestAgentGapsCallerRejections(t *testing.T) {
+	rules := shippedGapRules(t)
+	now := time.Now().UTC()
+	from := now.Add(-time.Hour)
+	for _, tc := range []struct {
+		name, secondCaller, secondTool, secondCode string
+		want                                       int64
+	}{
+		{"one caller", "profile-a", "query", "bad-query", 0},
+		{"different tools", "profile-b", "other", "bad-query", 0},
+		{"different codes", "profile-b", "query", "bad-request", 0},
+		{"same code and tool across callers", "profile-b", "query", "bad-query", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := func(caller, tool, code string) db.AgentGapRowsRow {
+				class, line, _ := rules.classify(gapFailure{Source: "gateway", Connection: "fixture-db", Tool: tool, Text: code})
+				return db.AgentGapRowsRow{At: now, Source: "gateway", Caller: caller, ExecutionID: caller, Class: class, Line: line, Family: gapFamilyOf(class)}
+			}
+			reply := agentGapsReplyOf(rules, []db.AgentGapRowsRow{
+				row("profile-a", "query", "bad-query"),
+				row(tc.secondCaller, tc.secondTool, tc.secondCode),
+			}, &contract.AgentGapsRequest{}, nil, from, now, rules.Finding.Days)
+			if reply.Calls != tc.want || tc.want > 0 && (len(reply.Classes) != 1 || reply.Classes[0].Class != "gateway-rejected:fixture-db/query") {
+				t.Fatalf("gateway rejections: %+v", reply)
+			}
+		})
 	}
 }

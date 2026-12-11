@@ -441,6 +441,25 @@ func (q *Queries) ProblemClearReaderWatchOwner(ctx context.Context, id string) e
 	return err
 }
 
+const problemConnectionReader = `-- name: ProblemConnectionReader :exec
+UPDATE problem SET owner_bot_id = $1, woken_at = NULL,
+ data = jsonb_set(data, '{reader}', to_jsonb($2::text), true),
+ wake_reason = CASE WHEN phase <> 'snoozed' AND $1::text IS NOT NULL THEN 'changed' ELSE NULL END
+WHERE id = $3 AND state = 'open' AND source = 'connection-health'
+ AND (owner_bot_id IS DISTINCT FROM $1::text OR data->>'reader' IS DISTINCT FROM $2::text)
+`
+
+type ProblemConnectionReaderParams struct {
+	Bot    *string
+	Reader string
+	ID     string
+}
+
+func (q *Queries) ProblemConnectionReader(ctx context.Context, arg ProblemConnectionReaderParams) error {
+	_, err := q.db.Exec(ctx, problemConnectionReader, arg.Bot, arg.Reader, arg.ID)
+	return err
+}
+
 const problemDutyHealth = `-- name: ProblemDutyHealth :many
 SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
@@ -1187,7 +1206,7 @@ UPDATE problem SET
    ELSE $4::jsonb END,
  severity = $1,
  snoozed_until = CASE WHEN trim(work) <> '' THEN snoozed_until ELSE NULL END,
- owner_bot_id = CASE WHEN source = 'reader-watch' THEN NULL ELSE coalesce(owner_bot_id, $5) END,
+ owner_bot_id = CASE WHEN source IN ('reader-watch', 'connection-health') THEN $5 ELSE coalesce(owner_bot_id, $5) END,
  wake_reason = CASE
    WHEN source = 'reader-watch' THEN NULL
    WHEN trim(work) = '' THEN 'back'
@@ -1976,7 +1995,7 @@ func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, e
 
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
- AND source NOT IN ('reader-watch', 'watchdog', 'breaker')
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
   OR project_id = ANY($4::text[]))
 `

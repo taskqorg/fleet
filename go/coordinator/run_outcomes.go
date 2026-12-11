@@ -79,6 +79,15 @@ func ClassifyRunOutcome(status, detail string) (cause string, checkName string) 
 	if status == "succeeded" {
 		return RunOutcomeSuccess, ""
 	}
+	// Gateway refusals use the same classification as their call records.
+	// Agent lifecycle causes still use the shared execution vocabulary.
+	_, code, scoped := strings.Cut(strings.TrimPrefix(detail, "connection:"), ":")
+	if !strings.HasPrefix(detail, "connection:") || !scoped {
+		code = detail
+	}
+	if class := contract.CallErrorClass(code); class != contract.CallUnknown {
+		return "connection-" + string(class), ""
+	}
 	f := contract.PlainCause(detail, detail)
 	if f == nil {
 		return "other", ""

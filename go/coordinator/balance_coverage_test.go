@@ -1,0 +1,113 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"fleet/contract"
+)
+
+func TestBalanceWindowsLoginCoverage(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const primary, secondary, windows = "fixture-primary", "fixture-secondary", "windows"
+	key := coverageKey{windows, "codex"}
+	e.registerHost(t, windows)
+	lifecycleSQL(t, e, `INSERT INTO host_observation (id, holder, last_seen_at, payload)
+		VALUES ('windows', $1, now(), '{"platform":"win32","capabilities":["codex"]}')`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES
+		($1,$1,'codex',$3,'all',$4),($2,$2,'codex',$3,'all','{"bindings":[]}')`, primary, secondary, testOwnerEmail,
+		jsonBytes(doc{"bindings": []doc{{"hostId": windows, "binding": primary, "readiness": "ready"}}}))
+	lifecycleSQL(t, e, `INSERT INTO account_catalogue(id,host_id,harness,payload) VALUES ('windows-catalogue','windows','codex',$1)`,
+		jsonBytes(doc{"bindings": []doc{{"name": primary, "executable": "/invented/codex"}, {"name": secondary, "executable": "/invented/codex"}}}))
+	reset := time.Now().Add(time.Hour).UnixMilli()
+	setQuota := func(id string, pct int) {
+		t.Helper()
+		lifecycleSQL(t, e, `INSERT INTO limit_reading_latest(account_id,period,scope,event_seq,updated_at,payload)
+			VALUES ($1,'weekly','fleet',1,now(),jsonb_build_object('period','weekly','pct',$2::int,'resetsAt',$3::bigint))
+			ON CONFLICT (account_id,period,scope) DO UPDATE SET payload=excluded.payload`, id, pct, reset)
+	}
+	setQuota(primary, 96)
+	setQuota(secondary, 30)
+
+	var preview contract.BalanceSetReply
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "subscription", "id": primary}, "field": "intake", "value": "out", "dryRun": true},
+		e.ownerHeaders(), &preview)
+	if got := deref(preview.Warning); got != "windows loses its only usable Codex login" {
+		t.Fatalf("dry-run warning = %q", got)
+	}
+	if preview.ChangeId != nil {
+		t.Fatal("dry run recorded a change")
+	}
+	setIntake := func(intake string) {
+		t.Helper()
+		lifecycleSQL(t, e, `UPDATE managed_account SET intake=$2 WHERE id=$1`, primary, intake)
+	}
+	setReady := func(ready bool) {
+		t.Helper()
+		var bindings []doc
+		if ready {
+			bindings = []doc{{"hostId": windows, "binding": secondary, "readiness": "ready"}}
+		}
+		lifecycleSQL(t, e, `UPDATE managed_account SET payload=$2 WHERE id=$1`, secondary, jsonBytes(doc{"bindings": bindings}))
+	}
+	first := map[string]time.Time{}
+	clock := time.Now()
+	check := func(advance time.Duration, wantOpen bool) {
+		t.Helper()
+		clock = clock.Add(advance)
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			k, err := loadDispatchContext(q, e.ctx)
+			if err != nil {
+				return err
+			}
+			coverage, err := measureLoginCoverage(q, k, clock.UnixMilli(), true)
+			if err != nil {
+				return err
+			}
+			first, err = syncLoginCoverage(q, coverage, first, clock)
+			if err != nil {
+				return err
+			}
+			open, err := q.db().ProblemIsOpen(q.ctx(), key.cause())
+			if err == nil && open != wantOpen {
+				t.Fatalf("problem open = %t, want %t; coverage = %+v", open, wantOpen, coverage[key])
+			}
+			if err != nil || !open {
+				return err
+			}
+			p, err := q.db().ProblemOpenGet(q.ctx(), key.cause())
+			if err == nil && (jsonPathString(p.Data, "accountId") != secondary || jsonPathString(p.Data, "signInLabel") != "Sign in on windows") {
+				t.Fatalf("Problem sign-in target: %+v", p)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		restore func()
+	}{
+		{"secondary becomes ready", func() { setReady(true) }},
+		{"primary intake returns", func() { setIntake("all") }},
+		{"no subscription with capacity", func() { setQuota(secondary, 100) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setReady(false)
+			setIntake("paused")
+			setQuota(secondary, 30)
+			if tc.name == "no subscription with capacity" {
+				tc.restore()
+				check(0, false)
+				check(10*time.Minute, false)
+				return
+			}
+			check(0, false)
+			check(9*time.Minute, false)
+			check(time.Minute, true)
+			tc.restore()
+			check(time.Minute, true)
+			check(time.Minute, false)
+		})
+	}
+}

@@ -13,7 +13,17 @@ import (
 )
 
 const agentGapClassCount = `-- name: AgentGapClassCount :one
-SELECT count(*)::int FROM agent_gap WHERE class = $1::text AND at >= $2::timestamptz AND at < $3::timestamptz
+SELECT coalesce(sum(n), 0)::int FROM (
+ SELECT count(*) AS n
+ FROM agent_gap g
+ LEFT JOIN execution c ON g.family = 'gateway-rejected' AND c.id = g.id
+ LEFT JOIN execution x ON g.family = 'gateway-rejected' AND x.id = g.execution_id
+ WHERE g.class = $1::text AND g.at >= $2::timestamptz AND g.at < $3::timestamptz
+ GROUP BY g.family, g.line
+ HAVING g.family <> 'gateway-rejected' OR count(DISTINCT nullif(
+   coalesce(nullif(c.data->>'agentConnectionId', ''), c.profile_id, c.system_actor,
+     nullif(c.data->>'tokenName', ''), x.config_ref->>'profileId', c.directed_by, ''), '')) >= 2
+) observations
 `
 
 type AgentGapClassCountParams struct {
@@ -72,9 +82,11 @@ func (q *Queries) AgentGapDispatchRows(ctx context.Context, since pgtype.Timesta
 const agentGapFailedCalls = `-- name: AgentGapFailedCalls :many
 SELECT id, parent_execution_id, project_id, coalesce(started_at, updated_at)::timestamptz AS occurred_at,
   coalesce(data->>'tool', '')::text AS tool, coalesce(data->>'connection', '')::text AS connection,
-  coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome
+  coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome,
+  coalesce((data->>'callFailureClasses')::bigint, 0)::bigint AS failure_classes
 FROM execution
 WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= $1::timestamptz
+ AND (id NOT LIKE 'call:hub:%' OR data ? 'errorClass')
 `
 
 type AgentGapFailedCallsRow struct {
@@ -86,6 +98,7 @@ type AgentGapFailedCallsRow struct {
 	Connection        string
 	ErrorCode         string
 	Outcome           string
+	FailureClasses    int64
 }
 
 // Failed gateway calls since since: the tool_run rows spool ingest wrote (connection_ingest.go).
@@ -107,6 +120,7 @@ func (q *Queries) AgentGapFailedCalls(ctx context.Context, since pgtype.Timestam
 			&i.Connection,
 			&i.ErrorCode,
 			&i.Outcome,
+			&i.FailureClasses,
 		); err != nil {
 			return nil, err
 		}
@@ -412,8 +426,11 @@ func (q *Queries) AgentGapPut(ctx context.Context, arg AgentGapPutParams) error 
 
 const agentGapRows = `-- name: AgentGapRows :many
 SELECT g.id, g.execution_id, g.project_id, g.source, g.at, g.class, g.family, g.tool, g.line, g.rules,
-  x.host_id, x.harness, coalesce(x.config_ref->>'profileId', x.data->>'profileId', '')::text AS profile_id, x.session_id, x.task_id, x.experiment_id
+  x.host_id, x.harness, coalesce(x.config_ref->>'profileId', x.data->>'profileId', '')::text AS profile_id, x.session_id, x.task_id, x.experiment_id,
+  coalesce(nullif(c.data->>'agentConnectionId', ''), c.profile_id, c.system_actor,
+    nullif(c.data->>'tokenName', ''), x.config_ref->>'profileId', c.directed_by, '')::text AS caller
 FROM agent_gap g JOIN execution x ON x.id = g.execution_id
+LEFT JOIN execution c ON g.source = 'gateway' AND c.id = g.id
 WHERE g.at >= $1::timestamptz AND g.at < $2::timestamptz
 ORDER BY g.at DESC, g.id
 LIMIT 50001
@@ -441,6 +458,7 @@ type AgentGapRowsRow struct {
 	SessionID    *string
 	TaskID       *string
 	ExperimentID *string
+	Caller       string
 }
 
 // The failures of a window with the run they belong to, newest first (the reply groups them).
@@ -470,6 +488,7 @@ func (q *Queries) AgentGapRows(ctx context.Context, arg AgentGapRowsParams) ([]A
 			&i.SessionID,
 			&i.TaskID,
 			&i.ExperimentID,
+			&i.Caller,
 		); err != nil {
 			return nil, err
 		}
