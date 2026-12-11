@@ -335,9 +335,21 @@ func reviewConvergenceChangeGrowth(ctx context.Context, a *App, ref *reviewConve
 	if !ok || owner == "" || repo == "" {
 		return "unknown"
 	}
-	base := firstString(ref.PRBaseBranch, "main")
+	branch := firstString(ref.PRBaseBranch, "main")
 	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	var resolved struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	raw, err := githubReadKeyed(callCtx, a, ref.ProjectID, "delivery_required_branch", map[string]string{
+		"owner": owner, "repo": repo, "ref": branch,
+	})
+	if err != nil || json.Unmarshal(raw, &resolved) != nil || !forgeSHAPattern.MatchString(resolved.Commit.SHA) {
+		return "unknown"
+	}
+	base := resolved.Commit.SHA
 	firstLines, ok := githubCompareChangedLines(callCtx, a, ref.ProjectID, owner, repo, base, ref.FirstReviewedHead)
 	if !ok {
 		return "unknown"
@@ -355,7 +367,7 @@ func reviewConvergenceChangeGrowth(ctx context.Context, a *App, ref *reviewConve
 		sign = ""
 	}
 	return fmt.Sprintf("%d lines (first reviewed) -> %d lines (latest reviewed, %s%d lines vs %s)",
-		firstLines, latestLines, sign, delta, base)
+		firstLines, latestLines, sign, delta, branch)
 }
 
 func githubCompareChangedLines(ctx context.Context, a *App, project, owner, repo, base, head string) (int, bool) {
