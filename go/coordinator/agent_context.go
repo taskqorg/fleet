@@ -1368,6 +1368,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			{"siteTargetId", deref(r.SiteTargetId) != o.SiteTargetID},
 			{"reviewer", reviewer != o.ReviewChoice},
 			{"reviewHeadSha", deref(r.ReviewHeadSha) != o.ReviewHead},
+			{"startFresh", isTrue(r.StartFresh) != (o.StartBaseBranch != "")},
 		} {
 			if given[c.key] && c.conflict {
 				return none, fail(409, "requestId already started a session with another "+c.key)
@@ -1572,6 +1573,28 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(409, "Task is Held: release it first")
 		}
 	}
+	startBase, startRepo := "", ""
+	if isTrue(r.StartFresh) {
+		if taskID == "" || access != "write" || !branch || design || role == "reviewer" || r.ReviewRecovery != nil {
+			return none, fail(400, "startFresh requires a task-bound write session with a managed branch")
+		}
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return none, err
+		}
+		if !openTask[string(task.State)] {
+			return none, fail(409, "A fresh writer requires an open task")
+		}
+		startBase = "main"
+		if prior, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID); err == nil {
+			startRepo = prior.Repo
+			if prior.Provider != "" && prior.Host != "" && startRepo != "" {
+				startRepo = prior.Provider + ":" + prior.Host + "/" + startRepo
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+	}
 	recovery, err := bindReviewRecovery(q, r, pid, taskID, reviewHead)
 	if err != nil {
 		return none, err
@@ -1647,6 +1670,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}
+	s.StartBaseBranch, s.StartRepo = startBase, startRepo
 	if reviewer != "" || machineReview || recovery != nil {
 		s.ReviewRequestHash, s.ReviewBriefHash = reviewRequestHash(q, r), reviewBriefHash(q, r)
 	}
