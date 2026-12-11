@@ -215,10 +215,10 @@ func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, 
 		return nil, err
 	}
 	attempt, cancel := context.WithCancel(ctx)
-	timer := time.AfterFunc(storeProbeTimeout, cancel)
+	stopOpeningDeadline := artifactReadDeadline(storeProbeTimeout, cancel)
 	res, err := t.request(attempt, t.readClient, "GET", t.path(s.Bucket, key), nil, readHeaders(rng), nil)
 	if err != nil {
-		timely := timer.Stop()
+		timely := stopOpeningDeadline()
 		cancel()
 		if !timely && ctx.Err() == nil && errors.Is(err, context.Canceled) {
 			return nil, context.DeadlineExceeded
@@ -244,7 +244,7 @@ func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, 
 			}
 		}
 	}
-	if !timer.Stop() && ctx.Err() == nil && (err == nil || errors.Is(err, context.Canceled)) {
+	if !stopOpeningDeadline() && ctx.Err() == nil && (err == nil || errors.Is(err, context.Canceled)) {
 		err = context.DeadlineExceeded
 	}
 	if err == nil {
@@ -257,6 +257,18 @@ func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, 
 	}
 	return &observedArtifactBody{body: res.Body, reader: reader, cancel: cancel,
 		endTimeout: min(t.idle, storeProbeTimeout), remaining: expected}, nil
+}
+
+// Stop a phase's deadline without cancelling the HTTP request when the phase
+// finishes in time. The request context still owns caller cancellation.
+func artifactReadDeadline(timeout time.Duration, cancel context.CancelFunc) func() bool {
+	deadline, release := context.WithTimeout(context.Background(), timeout)
+	stop := context.AfterFunc(deadline, cancel)
+	return func() bool {
+		timely := stop() && deadline.Err() == nil
+		release()
+		return timely
+	}
 }
 
 // A full response (or the complete requested range) is evidence. A 2xx
@@ -283,9 +295,9 @@ func (r *observedArtifactBody) Read(p []byte) (int, error) {
 	if r.remaining == 0 && err == nil {
 		// Keep the final byte until the response framing is complete. In
 		// particular a chunked body may never send its terminating chunk.
-		timer := time.AfterFunc(r.endTimeout, r.cancel)
+		stopEndDeadline := artifactReadDeadline(r.endTimeout, r.cancel)
 		_, err = r.reader.Peek(1)
-		if !timer.Stop() {
+		if !stopEndDeadline() {
 			err = context.DeadlineExceeded
 		} else if err == nil {
 			err = errArtifactReadSize

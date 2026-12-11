@@ -26,6 +26,10 @@ func (c *transferClient) getArtifactCopies(ctx context.Context, legacyURL string
 	if len(candidates) == 0 {
 		// Older coordinators and already-journaled copy jobs send one URL.
 		candidates = []contract.ArtifactDownloadCandidate{{Url: legacyURL}}
+		if size == 0 {
+			// Old replies can omit the size. New candidates always carry it.
+			size = -1
+		}
 	}
 	download := &artifactDownload{ctx: ctx, client: c, candidates: candidates, request: read, size: size, idle: artifactBodyIdleTimeout}
 	if f := download.nextCopy(); f != nil {
@@ -180,9 +184,13 @@ func (c *transferClient) openArtifactDownload(ctx context.Context, url string, s
 		cancel()
 		res.Body.Close()
 	}
-	if res.StatusCode != http.StatusOK || size >= 0 && res.ContentLength >= 0 && res.ContentLength != size {
+	if res.StatusCode != http.StatusOK || size >= 0 && res.ContentLength > size {
 		closeBody()
 		return nil, permanentf("%s", errArtifactSize)
+	}
+	if res.ContentLength >= 0 && res.ContentLength < size {
+		closeBody()
+		return nil, retryf("%s", errArtifactSize)
 	}
 
 	reader := bufio.NewReader(res.Body)
@@ -194,7 +202,7 @@ func (c *transferClient) openArtifactDownload(ctx context.Context, url string, s
 		}
 		if err == io.EOF {
 			closeBody()
-			return nil, permanentf("%s", errArtifactSize)
+			return nil, retryf("%s", errArtifactSize)
 		}
 	}
 
