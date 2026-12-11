@@ -300,13 +300,14 @@ func TestAccessRecipesKnown(t *testing.T) {
 
 // Risk: a Tavily key out of plan credits (432) reads as a bad key to replace, or stays failing after a top-up.
 func TestAccessCreditLimitAsksForTopUp(t *testing.T) {
+	at := nowMs() - 4000
 	c := apiConnection{Name: "tavily", Provider: "tavily"}
-	keys := []connKey{{Fingerprint: "k1", State: "active", Problem: &keyProblem{Status: 432, Message: "plan limit", At: 2000}}}
-	it := accessConnection(c, keys, db.AccessLastCallsRow{OkStartedAt: 1000}, nil, nil)
+	keys := []connKey{{Fingerprint: "k1", State: "active", Problem: &keyProblem{Status: 432, Message: "plan limit", At: at + 2000}}}
+	it := accessConnection(c, keys, db.AccessLastCallsRow{OkStartedAt: at + 1000}, nil, nil)
 	if it.State != contract.AccessStateFailing || it.Next == nil || it.Next.Action != contract.AccessActionBilling || !strings.Contains(it.StateText, "credits") {
 		t.Fatalf("credit limit: %+v %+v", it.State, it.Next)
 	}
-	it = accessConnection(c, keys, db.AccessLastCallsRow{OkStartedAt: 3000}, nil, nil)
+	it = accessConnection(c, keys, db.AccessLastCallsRow{OkStartedAt: at + 3000}, nil, nil)
 	if it.State == contract.AccessStateFailing {
 		t.Fatalf("a later success still fails: %s", it.StateText)
 	}
@@ -314,13 +315,14 @@ func TestAccessCreditLimitAsksForTopUp(t *testing.T) {
 
 // Requirement: a passing replacement restores access. Risk: an older disabled key masks the latest check.
 func TestAccessConnectionAfterReplacingKey(t *testing.T) {
+	at := nowMs() - 4000
 	c := apiConnection{Name: "gradus-gitlab", Provider: "gitlab"}
-	old := connKey{Fingerprint: "old", State: "disabled", AddedAt: 1000, DisabledReason: strPtr("provider answered HTTP 401")}
-	active := connKey{Fingerprint: "new", State: "active", AddedAt: 2000}
+	old := connKey{Fingerprint: "old", State: "disabled", AddedAt: float64(at + 1000), DisabledReason: strPtr("provider answered HTTP 401")}
+	active := connKey{Fingerprint: "new", State: "active", AddedAt: float64(at + 2000)}
 	problem := active
-	problem.Problem = &keyProblem{Status: 403, At: 4000}
-	passed := db.AccessLastCallsRow{LastID: "call:1", LastState: "succeeded", HealthState: "succeeded", LastStartedAt: 3000, OkStartedAt: 3000}
-	failed := db.AccessLastCallsRow{LastID: "call:2", LastState: "failed", HealthState: "failed", LastStartedAt: 4000, OkStartedAt: 3000}
+	problem.Problem = &keyProblem{Status: 403, At: at + 4000}
+	passed := db.AccessLastCallsRow{LastID: "call:1", LastState: "succeeded", HealthState: "succeeded", LastStartedAt: at + 3000, HealthStartedAt: at + 3000, OkStartedAt: at + 3000}
+	failed := db.AccessLastCallsRow{LastID: "call:2", LastState: "failed", HealthState: "failed", LastStartedAt: at + 4000, HealthStartedAt: at + 4000, OkStartedAt: at + 3000}
 	for _, tc := range []struct {
 		name string
 		keys []connKey

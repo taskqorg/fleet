@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,6 +17,13 @@ import (
 const connectionHealthSource = "connection-health"
 
 var connectionServiceCodes = contract.CallErrorCodes(contract.CallService)
+
+type connectionHealthData struct {
+	Connection string `json:"connection"`
+	Reader     string `json:"reader"`
+	EvidenceAt int64  `json:"evidenceAt"`
+	Code       string `json:"code"`
+}
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
@@ -139,8 +145,8 @@ func settleConnectionHealth(q *Request, c apiConnection, observed db.AccessLastC
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	prior := rawObject(recOf(json.RawMessage(p.Data)))
-	started, _ := jsonAs[int64](prior["evidenceAt"])
+	prior, _ := jsonAs[connectionHealthData](p.Data)
+	started := prior.EvidenceAt
 	if p.ID != "" && row.OkStartedAt > started {
 		if err := problemClose(q, cause); err != nil {
 			return err
@@ -162,7 +168,7 @@ func settleConnectionHealth(q *Request, c apiConnection, observed db.AccessLastC
 			reader = ownerEmail(q)
 		}
 	}
-	if p.ID != "" && (deref(p.OwnerBotID) != bot || prior.text("reader") != reader) {
+	if p.ID != "" && (deref(p.OwnerBotID) != bot || prior.Reader != reader) {
 		if err := q.db().ConnectionProblemReaderSet(q.ctx(), db.ConnectionProblemReaderSetParams{
 			ID: p.ID, OwnerBotID: optStr(bot), Reader: reader,
 		}); err != nil {
@@ -175,6 +181,6 @@ func settleConnectionHealth(q *Request, c apiConnection, observed db.AccessLastC
 	return problemRaise(q, connectionHealthSource, Problem{
 		Cause: cause, ProjectID: deref(c.ProjectID), Owner: bot, Unowned: bot == "", RefreshText: true,
 		Text: fmt.Sprintf("%s service call failed (%s)", c.Name, row.HealthCode),
-		Data: map[string]any{"connection": c.Name, "reader": reader, "evidenceAt": row.HealthStartedAt, "code": row.HealthCode},
+		Data: connectionHealthData{Connection: c.Name, Reader: reader, EvidenceAt: row.HealthStartedAt, Code: row.HealthCode},
 	})
 }

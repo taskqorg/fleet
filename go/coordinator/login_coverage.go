@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -34,6 +33,16 @@ type loginCoverageTarget struct {
 }
 
 func (t loginCoverageTarget) signIn() string { return "Sign in on " + t.HostID }
+
+type loginCoverageProblemData struct {
+	HostID   string              `json:"hostId"`
+	Coverage loginCoverageTarget `json:"coverage"`
+}
+
+type loginCoverageDecisionData struct {
+	ProblemID string              `json:"problemId"`
+	Target    loginCoverageTarget `json:"loginCoverage"`
+}
 
 type loginCoverage struct {
 	ready    bool
@@ -154,7 +163,7 @@ func loginCoveragePass(q *Request, k *dispatchContext, first map[loginCoverageKe
 		findings = append(findings, Problem{
 			Cause: key.cause(), Rule: "B13", ProjectID: deref(host.ProjectID), RefreshData: true,
 			Text: fmt.Sprintf("%s has no usable %s login. Escalate to the operator for sign-in or leave empty until reset.", key.host, key.harness),
-			Data: map[string]any{"hostId": key.host, "coverage": v.target},
+			Data: loginCoverageProblemData{HostID: key.host, Coverage: v.target},
 		})
 	}
 	for key := range first {
@@ -176,7 +185,8 @@ func loginCoveragePass(q *Request, k *dispatchContext, first map[loginCoverageKe
 }
 
 func askLoginCoverage(q *Request, p db.Problem, session string) (contract.ProblemEscalateReply, error) {
-	t, ok := jsonAs[loginCoverageTarget](recOf(json.RawMessage(p.Data))["coverage"])
+	d, ok := jsonAs[loginCoverageProblemData](p.Data)
+	t := d.Coverage
 	if !ok || t.ResetAt <= nowMs() {
 		return contract.ProblemEscalateReply{}, fail(409, "Login coverage evidence expired. Wait for the next check.")
 	}
@@ -185,7 +195,7 @@ func askLoginCoverage(q *Request, p db.Problem, session string) (contract.Proble
 		Kind: "operator_decision", AskedBy: &by, ProjectID: deref(p.ProjectID), SessionID: optStr(session), DirectToOwner: true,
 		Text:    fmt.Sprintf("%s has no usable %s login. Sign in to restore coverage, or leave the host empty until the next subscription reset.", t.HostID, t.Harness),
 		Options: jsonBytes([]string{t.signIn(), leaveLoginEmpty}),
-		Data:    jsonBytes(map[string]any{"problemId": p.ID, "loginCoverage": t}),
+		Data:    jsonBytes(loginCoverageDecisionData{ProblemID: p.ID, Target: t}),
 	}, ownerEmail(q))
 }
 
