@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -52,6 +53,13 @@ func TestAgentTaskSessionRecoveryAccess(t *testing.T) {
 		})
 		var httpErr *HTTPError
 		if (want == 0 && err == nil) || (errors.As(err, &httpErr) && httpErr.Code == want) {
+			// An ownership refusal must distinguish ordinary recovery from steering without disclosing the target.
+			if op == "message_send" && want == 403 &&
+				(!strings.HasPrefix(httpErr.Msg, "Session belongs to another agent.") ||
+					!strings.Contains(httpErr.Msg, "omit delivery and setup") ||
+					strings.Contains(httpErr.Msg, session)) {
+				t.Errorf("message_send ownership refusal lacks safe continuation guidance: %q", httpErr.Msg)
+			}
 			return
 		}
 		t.Errorf("%s to %s (delivery %q): want %d, got %v", op, session, delivery, want, err)

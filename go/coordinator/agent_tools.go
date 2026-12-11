@@ -1098,6 +1098,9 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 		if name == "execution_status" {
 			return fail(403, "Session belongs to another agent. Use your own session, a session you started, a session owned by your bot, or a task session your bot is authorized to manage or recover. For a visible execution outside that scope, use executions_list if available.")
 		}
+		if name == "message_send" {
+			return fail(403, "Session belongs to another agent. Use your own session, a session you started, a session owned by your bot, or a task session your bot manages. If your bot is authorized to continue the task through Problem ownership or the project duty or PM role, omit delivery and setup for an ordinary continuation.")
+		}
 		return fail(403, "Session belongs to another agent")
 	}
 	sessionArg, _ := jsonText(a["sessionId"])

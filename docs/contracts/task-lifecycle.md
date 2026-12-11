@@ -183,6 +183,8 @@ An authorized `problem_recover` caller can explicitly retry a failed agent run m
 
 An open linked Problem's owner, project duty bot or project PM bot can use `execution_status` and ordinary `message_send` on task sessions within the director's project grant. Match session, task and scoped Problem projects. Apply global Problem work codes in the bot's project. System fallback alone grants no session access.
 
+A host-agent `message_send` ownership refusal tells the caller which sessions it can message and how to send an ordinary continuation when authorized for task recovery. The refusal gives no target details.
+
 Home, Needs you and [Telegram](telegram-cards.md) share [answer authority](../designs/fleet-people-access.md#question-answer-authority), acceptance eligibility and [choices](../design-system/controls/decision-block.md#card). Telegram verifies instant cards.
 
 After verified installation of the task's exact PR, a confirmed native account/session binding failure that blocks a later turn triggers audit and withdrawal of its generated fail-only card. Track remaining work in one technical Problem without automatic replay.
