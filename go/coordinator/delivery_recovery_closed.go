@@ -252,6 +252,18 @@ func reviewConvergenceOwnsClosedChange(q *Request, taskID, changeKey string) (bo
 	})
 }
 
+func requireCurrentClosedChangeRecovery(q *Request, taskID, changeKey string) error {
+	if changeKey == "" {
+		return nil
+	}
+	if owned, err := reviewConvergenceOwnsClosedChange(q, taskID, changeKey); err != nil {
+		return err
+	} else if owned {
+		return fail(409, "The review-convergence decision already owns recovery for this closed change")
+	}
+	return nil
+}
+
 // reconcileReviewConvergenceClosedChange runs under the task's lifecycle lock.
 func reconcileReviewConvergenceClosedChange(q *Request, target deliveryRecoveryTarget, head string) (bool, error) {
 	id, change := deref(target.worker.TaskID), target.key()
@@ -502,10 +514,8 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 	if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
 		return fail(409, "The task is no longer open for this closed-change decision")
 	}
-	if owned, err := reviewConvergenceOwnsClosedChange(q, tid, cc.Change); err != nil {
+	if err := requireCurrentClosedChangeRecovery(q, tid, cc.Change); err != nil {
 		return err
-	} else if owned {
-		return fail(409, "The review-convergence decision already owns recovery for this closed change")
 	}
 	if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
 		newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
