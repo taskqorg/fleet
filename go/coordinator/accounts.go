@@ -639,7 +639,10 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 	if err != nil {
 		return err
 	}
-	catalogues, err := q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{Harness: &a.Harness})
+	catalogues, err := unscoped(q, func() ([]db.AccountCatalogue, error) {
+		// Only hosts already visible to the caller receive catalogue-derived state below.
+		return q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{Harness: &a.Harness})
+	})
 	if err != nil {
 		return err
 	}
@@ -717,10 +720,11 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 }
 
 type accountInspectionPayload struct {
-	Binding     *string         `json:"binding"`
-	CreatedAt   json.RawMessage `json:"createdAt,omitempty"`
-	LoginAction *string         `json:"loginAction,omitempty"`
-	Mode        string          `json:"mode,omitempty"`
+	Binding         *string         `json:"binding"`
+	CreatedAt       json.RawMessage `json:"createdAt,omitempty"`
+	LoginAction     *string         `json:"loginAction,omitempty"`
+	Mode            string          `json:"mode,omitempty"`
+	ReplacesLoginAt *int64          `json:"replacesLoginAt,omitempty"`
 }
 
 // accountInspectionRec: an inspection as stored (account_inspection); accountInspectionView adds its execution's state.
@@ -1014,10 +1018,15 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 	if login != "" {
 		mode = login
 	}
-	return queueAccountInspection(q, a, *h, binding, mode, "")
+	return queueAccountInspection(q, a, *h, binding, mode, "", nil)
 }
 
-func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *string, mode, trigger string) (accountInspectionRec, error) {
+// accountLoginStart distinguishes the host action's retry from an ordinary Access login.
+type accountLoginStart struct {
+	replaces *int64
+}
+
+func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *string, mode, trigger string, start *accountLoginStart) (accountInspectionRec, error) {
 	host, integ := h.ID, h.ID
 	if h.Inspector != nil && *h.Inspector != "" {
 		integ = *h.Inspector
@@ -1039,16 +1048,18 @@ func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *st
 		if isAccountLoginMode(mode) {
 			// An inspection can be queued before the host publishes its waiting prompt.
 			if isAccountLoginMode(x.Mode) && (!sameText(x.Binding, binding) ||
-				x.Mode == contract.AccountProvisionLoginMode || mode == contract.AccountProvisionLoginMode) {
+				x.Mode == contract.AccountProvisionLoginMode || mode == contract.AccountProvisionLoginMode || start != nil) {
 				e, err := accountInspectionExecution(q, x.ID)
 				if err != nil {
 					return accountInspectionRec{}, err
 				}
 				if !executionEnds(deref(e.State)) && e.Observation != "unconfirmed" {
-					if sameText(x.Binding, binding) {
+					if !sameText(x.Binding, binding) {
+						return accountInspectionRec{}, fail(409, "Another sign-in is already in progress on "+host)
+					}
+					if start == nil || start.replaces == nil || (x.ReplacesLoginAt != nil && *x.ReplacesLoginAt == *start.replaces) {
 						return x, nil
 					}
-					return accountInspectionRec{}, fail(409, "Another sign-in is already in progress on "+host)
 				}
 			}
 			continue
@@ -1084,6 +1095,9 @@ func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *st
 	action := "Read-only inspection; no authentication changes. Await host result, then explicit login handoff only if needed."
 	r := accountInspectionRec{ID: newID(), AccountID: a.ID, HostID: host, ExecutionID: id, ProjectID: projectID,
 		accountInspectionPayload: accountInspectionPayload{Binding: binding, CreatedAt: jsonBytes(nowMs()), LoginAction: &action, Mode: mode}}
+	if start != nil {
+		r.ReplacesLoginAt = start.replaces
+	}
 	return r, q.db().AccountInspectionPut(q.ctx(), db.AccountInspectionPutParams{
 		ID:          r.ID,
 		AccountID:   &r.AccountID,
@@ -1657,7 +1671,20 @@ func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string, pro
 	if host == "" || len(b.Bindings) > 100 {
 		return nil, fail(400, "Invalid host catalogue")
 	}
+	existing, err := accountHostCatalogue(q, host, a.Harness)
+	if err != nil {
+		return nil, err
+	}
 	out := []catalogueBinding{}
+	seen := map[string]int{}
+	for _, entry := range existing {
+		// An ordinary discovery snapshot can predate the acknowledged preparation.
+		// Keep the protected binding's subscription reservation across snapshots.
+		if provision || entry.OwnerAccountID != nil {
+			seen[deref(entry.Name)] = len(out)
+			out = append(out, entry)
+		}
+	}
 	if provision {
 		if len(b.Bindings) != 1 || b.Bindings[0].Name != deref(b.Binding) || deref(b.Bindings[0].OwnerAccountId) != a.ID ||
 			b.Bindings[0].Environment.HOME == nil || b.Bindings[0].Environment.CODEXHOME == nil {
@@ -1666,18 +1693,8 @@ func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string, pro
 		if err := accountBound(q, a, host, b.Binding); err != nil {
 			return nil, err
 		}
-		existing, err := accountHostCatalogue(q, host, a.Harness)
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range existing {
-			if sameText(entry.Name, b.Binding) {
-				if deref(entry.OwnerAccountID) != a.ID {
-					return nil, fail(409, "Protected binding name is already configured")
-				}
-				continue
-			}
-			out = append(out, entry)
+		if i, found := seen[deref(b.Binding)]; found && deref(out[i].OwnerAccountID) != a.ID {
+			return nil, fail(409, "Protected binding name is already configured")
 		}
 	}
 	for _, m := range b.Bindings {
@@ -1695,7 +1712,15 @@ func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string, pro
 			return nil, fail(400, "Invalid safe host binding metadata")
 		}
 		name := m.Name
-		out = append(out, catalogueBinding{Name: &name, OwnerAccountID: m.OwnerAccountId, Executable: jsonBytes(m.Executable), Environment: jsonBytes(env), BehaviorApproved: jsonBytes(m.BehaviorApproved)})
+		entry := catalogueBinding{Name: &name, OwnerAccountID: m.OwnerAccountId, Executable: jsonBytes(m.Executable), Environment: jsonBytes(env), BehaviorApproved: jsonBytes(m.BehaviorApproved)}
+		if i, found := seen[name]; found {
+			if sameText(out[i].OwnerAccountID, m.OwnerAccountId) {
+				out[i] = entry
+			}
+		} else {
+			seen[name] = len(out)
+			out = append(out, entry)
+		}
 	}
 	err = q.db().AccountCataloguePut(q.ctx(), db.AccountCataloguePutParams{
 		ID:      "catalogue:" + host + ":" + a.Harness,

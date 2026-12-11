@@ -223,7 +223,7 @@ func accountAuthPass(q *Request) error {
 			if !accountAuthDue(b, host, now) {
 				continue
 			}
-			if _, err := queueAccountInspection(q, a, *host, b.Binding, "status", accountAuthWatchdog); err != nil {
+			if _, err := queueAccountInspection(q, a, *host, b.Binding, "status", accountAuthWatchdog, nil); err != nil {
 				return err
 			}
 		}

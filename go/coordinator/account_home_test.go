@@ -61,13 +61,18 @@ func TestAccountSignInPreparesProtectedHome(t *testing.T) {
 	}
 	var job contract.ExecutionStatusReply
 	e.opInto(t, "execution_status", contract.ExecutionStatusRequest{ExecutionId: *first.ExecutionId}, member, &job)
-	commands := poll(win).Commands
-	if len(commands) != 1 || commands[0].AccountInspect == nil {
-		t.Fatalf("expected one Windows inspection: %+v", commands)
+	var discovery contract.AccountDiscoverReply
+	e.opInto(t, "account_discover", contract.AccountDiscoverRequest{AccountId: account.ID, HostId: ptr(win)}, owner, &discovery)
+	var cmd, catalogue *contract.AccountInspectCommand
+	for _, command := range poll(win).Commands {
+		if c := command.AccountInspect; c != nil && c.ExecutionId == *first.ExecutionId {
+			cmd = c
+		} else if c != nil && c.ExecutionId == discovery.ExecutionId {
+			catalogue = c
+		}
 	}
-	cmd := commands[0].AccountInspect
-	if deref(cmd.Payload.Mode) != contract.AccountProvisionLoginMode || deref(cmd.Payload.Binding) != binding {
-		t.Fatalf("unexpected preparation: %+v", cmd.Payload)
+	if cmd == nil || catalogue == nil || deref(cmd.Payload.Mode) != contract.AccountProvisionLoginMode || deref(cmd.Payload.Binding) != binding {
+		t.Fatalf("unexpected Windows preparation or discovery: %+v, %+v", cmd, catalogue)
 	}
 	receipt := contract.AccountReceipt{HostId: win, CommandId: cmd.Id, ExecutionId: cmd.ExecutionId}
 	report := func(r contract.AccountReceipt, want int) {
@@ -87,6 +92,14 @@ func TestAccountSignInPreparesProtectedHome(t *testing.T) {
 	}}}
 	report(receipt, 200)
 	report(receipt, 200)
+	// An ordinary snapshot captured before provisioning arrives after the new binding was acknowledged.
+	report(contract.AccountReceipt{
+		HostId: win, CommandId: catalogue.Id, ExecutionId: catalogue.ExecutionId,
+		AccountCatalogue: &contract.AccountCatalogue{AccountId: account.ID, Bindings: []contract.AccountBinding{
+			{Name: "free-slot", Executable: "/mnt/c/invented/codex"},
+		}},
+	}, 200)
+
 	collision := req
 	collision.AccountId, collision.Binding = &other.ID, ptr(binding)
 	if status, _ := e.callJSON(t, "POST", "/api/ops/access_onboard", collision, owner); status != 409 {
@@ -95,12 +108,42 @@ func TestAccountSignInPreparesProtectedHome(t *testing.T) {
 	report(prompt, 200)
 	var access contract.AccessStatusReply
 	e.opInto(t, "access_status", contract.AccessStatusRequest{}, member, &access)
-	for _, item := range access.Items {
-		if item.Id == "account:"+account.ID && slices.ContainsFunc(item.Hosts, func(h contract.AccessHost) bool {
+	if !slices.ContainsFunc(access.Items, func(item contract.AccessItem) bool {
+		return item.Id == "account:"+account.ID && slices.ContainsFunc(item.Hosts, func(h contract.AccessHost) bool {
 			return h.HostId == win && h.Binding == binding && h.Login != nil && sameText(h.Login.Url, prompt.AccountObservation.Login.Url)
-		}) {
-			return
-		}
+		})
+	}) {
+		t.Fatal("provider prompt missing after delayed discovery")
 	}
-	t.Fatal("provider prompt missing for the prepared Windows binding")
+
+	// Losing the memory-only handoff leaves the waiting prompt in the account record.
+	startedAt := prompt.AccountObservation.Login.StartedAt
+	e.app.clearLoginCode(loginBindingKey{win, account.ID, binding}, startedAt)
+	submit := contract.AccessOnboardRequest{Kind: req.Kind, AccountId: req.AccountId, HostId: req.HostId,
+		Binding: ptr(binding), StartedAt: &startedAt, Code: ptr("invented-one-time-code")}
+	if status, _ := e.callJSON(t, "POST", "/api/ops/access_onboard", submit, member); status != 409 {
+		t.Fatalf("missing handoff returned HTTP %d, want 409", status)
+	}
+	req.StartedAt = &startedAt
+	e.opInto(t, "access_onboard", req, member, &first)
+	e.opInto(t, "access_onboard", req, member, &repeated)
+	if first.ExecutionId == nil || *first.ExecutionId == cmd.ExecutionId || !sameText(first.ExecutionId, repeated.ExecutionId) {
+		t.Fatalf("stale prompt should be replaced once: %+v, %+v", first, repeated)
+	}
+
+	// Two starts on an ordinary free binding share the same command before the provider prompt arrives.
+	free := contract.AccessOnboardRequest{Kind: req.Kind, AccountId: &other.ID, HostId: req.HostId, Start: ptr(true)}
+	e.opInto(t, "access_onboard", free, owner, &first)
+	e.opInto(t, "access_onboard", free, owner, &repeated)
+	if deref(first.Binding) != "free-slot" || first.ExecutionId == nil || !sameText(first.ExecutionId, repeated.ExecutionId) {
+		t.Fatalf("free slot should share one login: %+v, %+v", first, repeated)
+	}
+
+	prompt.AccountObservation.Login.State = "failed"
+	report(prompt, 200)
+	req.StartedAt = nil
+	e.opInto(t, "access_onboard", req, member, &first)
+	if deref(first.Binding) != binding || first.ExecutionId == nil || *first.ExecutionId == cmd.ExecutionId {
+		t.Fatalf("failed binding should allow another sign-in: %+v", first)
+	}
 }

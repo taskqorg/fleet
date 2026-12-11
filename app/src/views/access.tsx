@@ -329,6 +329,7 @@ export function LoginFlow(props: {
   const needsCode = () => prompt()?.needsCode ?? /paste code here/i.test(prompt()?.text ?? '');
   const start = async () => {
     const before = observedHost()?.login ?? host.login;
+    const replaces = props.source === 'account' && restart() ? before?.startedAt : undefined;
     setErr('');
     setCode('');
     setSubmitted(false);
@@ -337,7 +338,7 @@ export function LoginFlow(props: {
     setStarted(null);
     setExecutionId(undefined);
     try {
-      const reply = await op('access_onboard', { kind: 'login', ...target(), binding: host.binding, start: true }, { signal: flowRequest.signal });
+      const reply = await op('access_onboard', { kind: 'login', ...target(), binding: host.binding, start: true, startedAt: replaces }, { signal: flowRequest.signal });
       if (reply.binding) setBinding(reply.binding);
       setExecutionId(reply.executionId);
       setStarted(props.source === 'account' ? reply.afterStartedAt ?? 0 : before?.startedAt ?? 0);

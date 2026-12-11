@@ -162,8 +162,8 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                   const id = host().id;
                   const active = () => login()?.hostId === id ? login() : undefined;
                   const state = () => host().state;
-                  const available = () => host().freeSlot || host().canPrepare || (!!host().binding && !host().reason);
-                  const showAction = () => state() === 'not-signed-in' && canSignIn();
+                  const available = () => host().freeSlot || host().canPrepare || (!!host().binding && (!host().reason || state() === 'failed'));
+                  const showAction = () => canSignIn() && (state() === 'not-signed-in' || (state() === 'failed' && available()));
                   let actionFocused = false;
                   createEffect(showAction, visible => {
                     if (!visible && actionFocused && (document.activeElement === document.body || row.contains(document.activeElement))) {
@@ -172,7 +172,7 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                   });
                   const disabled = () => active() ? 'Sign-in is open'
                     : login() ? 'Close the open sign-in first'
-                    : host().reason ? host().reason
+                    : state() !== 'failed' && host().reason ? host().reason
                     : !currentHostLogins() ? 'Waiting for current host status'
                     : (available() && host().onboardingSupported && host().connectivity === 'online'
                       ? undefined : `No free login slot on ${id} yet`);

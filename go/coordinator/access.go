@@ -1073,7 +1073,7 @@ func accessOnboardKey(q *Request, r *contract.AccessOnboardRequest) (contract.Ac
 }
 
 // A start without a binding is the account page's host action. Fleet chooses the slot from current host state.
-func accessStartHostLogin(q *Request, a accountRec, host string) (contract.AccessOnboardReply, error) {
+func accessStartHostLogin(q *Request, a accountRec, host string, restartAt *int64) (contract.AccessOnboardReply, error) {
 	var no contract.AccessOnboardReply
 	hosts, err := accountHosts(q, a.Harness)
 	if err != nil {
@@ -1092,7 +1092,9 @@ func accessStartHostLogin(q *Request, a accountRec, host string) (contract.Acces
 	if current != nil && accessSubscriptionHost(*current, contract.HasAccountAuthProbe(a.Harness)).Readiness == "ready" {
 		return no, fail(409, "This account is already signed in on "+host)
 	}
-	if accountLoginWaiting(current) {
+	waiting := accountLoginWaiting(current)
+	restarting := waiting && restartAt != nil && current.Login.StartedAt == *restartAt
+	if waiting && !restarting {
 		return contract.AccessOnboardReply{Kind: "login", Started: ptr(true), Binding: current.Binding, Steps: []string{}}, nil
 	}
 	if err := accountHostLogins(q, a, hosts); err != nil {
@@ -1101,8 +1103,10 @@ func accessStartHostLogin(q *Request, a accountRec, host string) (contract.Acces
 	mode := "login"
 	binding := h.Binding
 	switch {
-	case h.FreeSlot:
-		// Login uses the slot attested by discovery.
+	case restarting:
+		binding = current.Binding
+	case h.FreeSlot, h.State == "failed" && binding != nil:
+		// Reuse a discovered free slot or the subscription's failed binding.
 	case h.CanPrepare:
 		name := a.Name + "-" + host
 		if !contract.AccountBindingName.MatchString(name) {
@@ -1119,13 +1123,22 @@ func accessStartHostLogin(q *Request, a accountRec, host string) (contract.Acces
 		return no, err
 	}
 	if mode == "login" {
-		if _, err := accountLoginHandoff(q, &contract.AccountLoginHandoffRequest{AccountId: a.ID, HostId: host, Binding: binding}); err != nil {
+		// The host and subscription passed the caller's scope. Catalogue metadata is shared by the host.
+		if _, err := unscoped(q, func() (contract.AccountLoginHandoffReply, error) {
+			return accountLoginHandoff(q, &contract.AccountLoginHandoffRequest{AccountId: a.ID, HostId: host, Binding: binding})
+		}); err != nil {
 			return no, err
 		}
 	}
+	start := &accountLoginStart{}
+	if restarting {
+		start.replaces = restartAt
+	} else if previous := a.binding(host, binding, true); previous != nil && previous.Login != nil && previous.Login.State == "failed" {
+		start.replaces = &previous.Login.StartedAt
+	}
 	inspection, err := unscoped(q, func() (accountInspectionRec, error) {
 		// The authorized holder can start a projectless login and must see any competing attempt.
-		return queueAccountInspection(q, a, *h, binding, mode, "")
+		return queueAccountInspection(q, a, *h, binding, mode, "", start)
 	})
 	if err != nil {
 		return no, err
@@ -1134,6 +1147,10 @@ func accessStartHostLogin(q *Request, a accountRec, host string) (contract.Acces
 		ExecutionId: &inspection.ExecutionID, Steps: []string{}}
 	if previous := a.binding(host, binding, true); previous != nil && previous.Login != nil {
 		out.AfterStartedAt = &previous.Login.StartedAt
+		if restarting {
+			key := loginBindingKey{host, a.ID, *binding}
+			afterCommit(q, func() { q.app.clearLoginCode(key, *restartAt) })
+		}
 	}
 	return out, nil
 }
@@ -1148,11 +1165,11 @@ func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.
 		return no, err
 	}
 	if r.Start != nil && *r.Start {
-		if q.agent != "" || q.host != nil || q.caller != nil || !canSignIn(q, a) {
+		if !canSignIn(q, a) {
 			return no, fail(403, "Only the holder or the owner starts a login")
 		}
 		if r.Binding == nil {
-			return accessStartHostLogin(q, a, *r.HostId)
+			return accessStartHostLogin(q, a, *r.HostId, r.StartedAt)
 		}
 	}
 	if r.Binding == nil {
