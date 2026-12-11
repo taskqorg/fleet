@@ -24,6 +24,8 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	}
 	git("init", "--bare", "-q", "-b", "main", remote)
 	git("-c", "protocol.file.allow=always", "clone", "-q", remote, top)
+	git("-C", top, "config", "user.name", "Source Author")
+	git("-C", top, "config", "user.email", "author@example.invalid")
 	git("-C", top, "commit", "-qm", "base", "--allow-empty")
 	git("-C", top, "-c", "protocol.file.allow=always", "push", "-q", "origin", "main")
 	sibling := filepath.Join(root, "sibling")
@@ -42,6 +44,9 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	w, created, err := prepare(false)
 	if err != nil || !created {
 		t.Fatal("legacy checkout", created, err)
+	}
+	if _, _, _, _, err := worktree(t.TempDir(), session, top, true, []string{root}, nil, project, "", false, false, true); err == nil {
+		t.Fatal("private checkout bypassed the existing branch registration")
 	}
 	local := filepath.Join(w, "local")
 	if err := os.WriteFile(local, []byte("only local copy"), 0600); err != nil {
@@ -84,8 +89,13 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	if err := os.WriteFile(workLink, ownLink, 0600); err != nil {
 		t.Fatal(err)
 	}
-	git("-C", w, "commit", "-qm", "private commit", "--allow-empty")
+	if out, err := hardenedGit("-C", w, "commit", "-qm", "private commit", "--allow-empty").CombinedOutput(); err != nil {
+		t.Fatal("commit with the source repository identity", err, string(out))
+	}
 	head := git("-C", w, "rev-parse", "HEAD")
+	if author := git("-C", w, "show", "-s", "--format=%an <%ae>", head); author != "Source Author <author@example.invalid>" {
+		t.Fatal("private commit author", author)
+	}
 	pack, err := createPublishingPack(forgeContext{Workdir: w, Branch: branch}, head, t.TempDir())
 	if err != nil {
 		t.Fatal("publication pack", err)
@@ -100,6 +110,18 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	if continued, created, err := prepare(true); err != nil || created || git("-C", continued, "rev-parse", "HEAD") != head {
 		t.Fatal("continuation did not reuse private work", created, err)
 	}
+	for _, ref := range []string{"refs/stash", "refs/heads/local-extra"} {
+		git("-C", w, "update-ref", ref, head)
+		if result := teardownWith(dir, session, top, project, teardownOptions{}); result.Removed || str0(result.Reason) != "unpushed" {
+			t.Fatal("teardown did not preserve an additional local ref", ref, result)
+		}
+		git("-C", w, "update-ref", "-d", ref)
+	}
+	git("-C", w, "config", "filter.private-check.clean", "invented-filter")
+	if result := teardownWith(dir, session, top, project, teardownOptions{}); result.Removed || str0(result.Reason) != "worktree-ownership-unknown" {
+		t.Fatal("teardown used unverified Git configuration", result)
+	}
+	git("-C", w, "config", "--unset", "filter.private-check.clean")
 	if err := os.WriteFile(local, []byte("retained edit"), 0600); err != nil {
 		t.Fatal(err)
 	}

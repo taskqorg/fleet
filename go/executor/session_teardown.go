@@ -82,6 +82,9 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 		return e.finishWorkspaceRelease(session, cid, top, branch, detached, discard, refusedTeardown("no-worktree"))
 	}
 	if privateGitPathExists(dir) {
+		if _, err := privateWorktreeGit(w); err != nil {
+			return refusedTeardown("worktree-ownership-unknown")
+		}
 		common, err := teardownGit(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
 		if err != nil {
 			return refusedTeardown("worktree-ownership-unknown")

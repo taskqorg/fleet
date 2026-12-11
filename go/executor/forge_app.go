@@ -301,6 +301,11 @@ func appLocalGit(ctx forgeContext, args ...string) *exec.Cmd {
 }
 
 func checkAppLocalHead(ctx forgeContext, expected string, fence bool) error {
+	if privateGitPathExists(filepath.Dir(ctx.Workdir)) {
+		if _, err := privateWorktreeGit(ctx.Workdir); err != nil {
+			return err
+		}
+	}
 	out, err := boundedOutput(appLocalGit(ctx, "symbolic-ref", "--short", "HEAD"), probeWait)
 	if err != nil || strings.TrimSpace(string(out)) != ctx.Branch {
 		return errors.New("execution branch changed")

@@ -459,6 +459,11 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		branchRef = "refs/heads/" + branch
 	}
 	ceil := "GIT_CEILING_DIRECTORIES=" + root
+	if private && !existing {
+		if err = worktreeRegistrationBlock(top, w, branchRef, ceil); err != nil {
+			return
+		}
+	}
 	if _, err = os.Lstat(w); err == nil && !existing {
 		if err = worktreeRegistrationBlock(top, w, branchRef, ceil); err != nil {
 			return
@@ -727,6 +732,9 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		if err != nil {
 			return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
 		}
+		if privateGitHasAdditionalWork(worktreeRepo, top, "refs/heads/"+contract.SessionBranch(project, session), "refs/fleet-kept/"+opt.refSession) {
+			return refusedTeardown("unpushed"), contract.InventoryOutcomeUnpushed
+		}
 	}
 	if !ownsTeardownWorktree(worktreeRepo, w) {
 		return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
@@ -745,6 +753,13 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		if !t.Ok && keep["teardown-failed"] {
 			out.Reason = new("teardown-failed")
 			return out, contract.InventoryOutcomeTeardownFailed
+		}
+		if private {
+			repo, err := privateWorktreeGit(w)
+			if err != nil || repo != worktreeRepo {
+				out.Reason = new("source-unverified")
+				return out, contract.InventoryOutcomeGitCommonDirError
+			}
 		}
 	}
 	// Fleet-made links are excluded from the dirty check and removed before `worktree remove`.

@@ -63,11 +63,61 @@ func privateWorktreeGit(work string) (string, error) {
 	if err != nil || link != "gitdir: "+admin {
 		return "", unverified
 	}
+	commonLink, err := readRegular(filepath.Join(admin, "commondir"))
+	if err != nil || commonLink != "../.." {
+		return "", unverified
+	}
+	if err := verifyPrivateGitConfig(repo); err != nil {
+		return "", err
+	}
 	roots, err := nativeGitRoots(repo, work)
 	if err != nil || len(roots) != 2 || roots[0] != repo || roots[1] != admin {
 		return "", unverified
 	}
 	return repo, nil
+}
+
+// The sandbox can edit the private Git directory. Before host Git reads it,
+// parse the config as data without includes and accept only inert settings.
+func verifyPrivateGitConfig(repo string) error {
+	unverified := errors.New("private Git config is unverified")
+	config := filepath.Join(repo, "config")
+	info, err := os.Lstat(config)
+	if err != nil || !info.Mode().IsRegular() {
+		return unverified
+	}
+	raw, err := hardenedGit("config", "--no-includes", "--file", config, "--null", "--list").Output()
+	if err != nil {
+		return unverified
+	}
+	for record := range strings.SplitSeq(strings.TrimSuffix(string(raw), "\x00"), "\x00") {
+		key, value, ok := strings.Cut(record, "\n")
+		if !ok {
+			return unverified
+		}
+		switch key {
+		case "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates",
+			"extensions.objectformat", "remote.origin.url", "remote.origin.fetch", "remote.origin.pushurl",
+			"user.name", "user.email":
+			continue
+		}
+		section, _, _ := strings.Cut(key, ".")
+		if section != "branch" || (!strings.HasSuffix(key, ".remote") && !strings.HasSuffix(key, ".merge")) || value == "" {
+			return unverified
+		}
+	}
+	// Alternates and grafts can redirect object reads outside this repository
+	// or make an ancestry check cover a different history.
+	objects := filepath.Join(repo, "objects")
+	if !realDirectory(objects) || !realDirectory(filepath.Join(objects, "info")) {
+		return unverified
+	}
+	for _, name := range []string{".git", "objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
+		if _, err := os.Lstat(filepath.Join(repo, name)); !os.IsNotExist(err) {
+			return unverified
+		}
+	}
+	return nil
 }
 
 func fetchLocalGit(dst, source string, refs ...string) error {
@@ -139,6 +189,12 @@ func makePrivateWorktree(top, work, base, branchRef string, existing bool) error
 			return errors.New("private Git worktree could not configure origin")
 		}
 	}
+	for _, key := range []string{"user.name", "user.email"} {
+		value, err := hardenedGit("-C", top, "config", "--get", key).Output()
+		if err == nil && hardenedGit("-C", repo, "config", "--local", key, strings.TrimSuffix(string(value), "\n")).Run() != nil {
+			return errors.New("private Git worktree could not configure commit identity")
+		}
+	}
 	marker, err := os.OpenFile(privateGitSourcePath(work), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return errors.New("private Git source checkout could not be recorded")
@@ -196,4 +252,25 @@ func retainPrivateGitRef(dst, source, ref string) error {
 		return errors.New("private Git recovery ref could not be verified")
 	}
 	return nil
+}
+
+func privateGitHasAdditionalWork(repo, top, sessionRef, keptRef string) bool {
+	refs, err := teardownGit(repo, "for-each-ref", "--format=%(refname) %(objectname)")
+	if err != nil {
+		return true
+	}
+	for row := range strings.SplitSeq(refs, "\n") {
+		ref, head, ok := strings.Cut(row, " ")
+		if ref == "refs/stash" {
+			return true
+		}
+		if ref == "" || ref == sessionRef || ref == keptRef || strings.HasPrefix(ref, "refs/remotes/") {
+			continue
+		}
+		actual, err := teardownGit(top, "show-ref", "--hash", "--verify", ref)
+		if !ok || err != nil || actual != head {
+			return true
+		}
+	}
+	return false
 }
