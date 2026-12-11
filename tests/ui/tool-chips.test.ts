@@ -38,11 +38,12 @@ test('chips count calls and failures; a recovered failure leaves the line quiet'
 });
 
 
-test('quiet conversations keep Fleet Review placement and waits visible', () => {
+test('quiet conversations keep ordinary and Fleet Review placement waits visible', () => {
   const b = { kind: 'boundary', key: '1:0', executionId: 'e', state: 'preparing' } as const;
+  const capacity = { ...b, waitDetail: 'The fixture host is at concurrency limit (6/6 active)' };
   const wait = { ...b, reviewPending: true, waitDetail: 'Waiting for a reviewer. Eligible hosts are busy.' };
   const chosen = { ...b, state: 'running' as const, reviewNote: 'Auto chose Codex GPT-6.2 Sol.' };
-  assert.deepEqual(foldBlocks([{ ...b, waitDetail: 'Ordinary wait' }, wait, chosen]), [wait, chosen]);
+  assert.deepEqual(foldBlocks([capacity, wait, chosen]), [capacity, wait, chosen]);
 });
 
 test('expanded tool text hides UUIDs embedded in JSON, errors and paths', () => {
