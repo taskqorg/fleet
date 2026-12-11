@@ -5,7 +5,7 @@
 # refuses anything else. Secrets (a database password) come on standard input, never as arguments.
 set -euo pipefail
 umask 022
-FLEET_PROVISION_VERSION=4
+FLEET_PROVISION_VERSION=5
 SELF=/usr/local/sbin/fleet-provision
 KEYS=/etc/ssh/fleet-keys
 ROOTS=/srv/fleet
@@ -485,6 +485,32 @@ r_jump_deny() {
 	echo "ok jump-deny $label"
 }
 
+# self-update <sha256>: the provisioner key authorizes the replacement; the digest checks the received bytes.
+r_self_update() (
+	local digest=$1 candidate actual next installed lock
+	want "$digest" '^[0-9a-f]{64}$' sha256
+	candidate=$(mktemp "${SELF}.XXXXXX")
+	trap 'rm -f -- "$candidate"' EXIT
+	cat > "$candidate"
+	actual=$(sha256sum < "$candidate")
+	[[ "${actual%% *}" == "$digest" ]] || die "self-update digest mismatch"
+	[[ $(head -n 1 "$candidate") == '#!/bin/bash' ]] || die "self-update requires the fleet-provision Bash script"
+	bash -n "$candidate" || die "self-update script failed syntax check"
+	next=$(sed -n 's/^FLEET_PROVISION_VERSION=//p' "$candidate")
+	[[ "$next" =~ ^[1-9][0-9]{0,8}$ ]] || die "self-update script has no valid version"
+	(( next > FLEET_PROVISION_VERSION )) || die "self-update requires a newer version"
+
+	# Lock the containing directory, which keeps its inode when the script is replaced.
+	exec {lock}<"${SELF%/*}"
+	flock -x "$lock"
+	installed=$(sed -n 's/^FLEET_PROVISION_VERSION=//p' "$SELF")
+	[[ "$installed" =~ ^[1-9][0-9]{0,8}$ ]] || die "installed script has no valid version"
+	(( next > installed )) || die "self-update requires a newer installed version"
+	chmod 0755 "$candidate"
+	mv -fT -- "$candidate" "$SELF"
+	echo "ok self-update $next"
+)
+
 # install <key>: run by the owner as root (the enrollment command): the provisioner's key may run only this script.
 install_self() {
 	local key=$1
@@ -534,6 +560,7 @@ read -ra cmd <<< "$SSH_ORIGINAL_COMMAND"
 [[ ${#cmd[@]} -le 6 ]] || die "too many arguments"
 case "${cmd[0]}" in
 	version) r_version ;;
+	self-update) [[ ${#cmd[@]} == 2 ]] || die "self-update <sha256>"; r_self_update "${cmd[1]}" ;;
 	os-user) [[ ${#cmd[@]} == 4 ]] || die "os-user <user> <key> <paths>"; r_os_user "${cmd[1]}" "${cmd[2]}" "${cmd[3]}" ;;
 	revoke-os-user) [[ ${#cmd[@]} == 2 ]] || die "revoke-os-user <user>"; r_revoke_os_user "${cmd[1]}" ;;
 	mysql-user) [[ ${#cmd[@]} == 5 ]] || die "mysql-user <dbuser> <database> <tables> <level>"; r_mysql_user "${cmd[1]}" "${cmd[2]}" "${cmd[3]}" "${cmd[4]}" ;;

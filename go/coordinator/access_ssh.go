@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,10 @@ import (
 
 //go:embed fleet-provision.sh
 var fleetProvisionScript []byte
+
+const fleetProvisionFirstSelfUpdate = 5
+
+var fleetVersionLine = regexp.MustCompile(`(?m)^FLEET_PROVISION_VERSION=([1-9][0-9]{0,8})$`)
 
 // accessJumpUser: the user on a jump server that only forwards to the servers behind it (recipe jump-allow).
 const accessJumpUser = "fleet-jump"
@@ -339,11 +344,56 @@ func accessEnrollCommand(provisionerBody string) string {
 	return "sudo sh -c 'set -e; umask 022; echo " + b64 + " | base64 -d > /usr/local/sbin/fleet-provision; chmod 0755 /usr/local/sbin/fleet-provision; /usr/local/sbin/fleet-provision install " + provisionerBody + "'"
 }
 
-// fleetProvisionVersion: the version of the embedded script (its FLEET_PROVISION_VERSION line).
-func fleetProvisionVersion() string {
-	m := regexp.MustCompile(`(?m)^FLEET_PROVISION_VERSION=([0-9]+)$`).FindSubmatch(fleetProvisionScript)
+// fleetProvisionVersion reads the version from the embedded script.
+func fleetProvisionVersion(script []byte) string {
+	m := fleetVersionLine.FindSubmatch(script)
 	if m == nil {
-		return "0"
+		return ""
 	}
 	return string(m[1])
+}
+
+// accessCheckProvision reads the installed version and reconciles it through the same pinned SSH connection.
+// The version read after an update attempt is authoritative even if the update's acknowledgement was lost.
+func accessCheckProvision(script []byte, run func([]string, string) (string, error)) (version string, steps []string, err error) {
+	readVersion := func() (string, int, error) {
+		out, err := run([]string{"version"}, "")
+		if err != nil {
+			return "", 0, err
+		}
+		raw, ok := strings.CutPrefix(out, "fleet-provision ")
+		n, err := strconv.Atoi(raw)
+		if !ok || err != nil || n < 1 || strconv.Itoa(n) != raw {
+			return "", 0, errors.New("invalid fleet-provision version reply")
+		}
+		return raw, n, nil
+	}
+
+	version, installed, err := readVersion()
+	if err != nil {
+		return "", nil, err
+	}
+	current, err := strconv.Atoi(fleetProvisionVersion(script))
+	if err != nil {
+		return version, nil, errors.New("invalid version in the embedded fleet-provision script")
+	}
+	if installed >= current {
+		return version, nil, nil
+	}
+	if installed < fleetProvisionFirstSelfUpdate {
+		return version, []string{"fleet-provision " + version + " needs the one-time enrollment command to enable self-update"}, nil
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(script))
+	_, updateErr := run([]string{"self-update", digest}, string(script))
+	observed, after, err := readVersion()
+	if err == nil && after >= current {
+		return observed, []string{"fleet-provision changed from " + version + " to " + observed}, nil
+	}
+	if err != nil {
+		return version, nil, fmt.Errorf("self-update version readback: %w", errors.Join(updateErr, err))
+	}
+	if updateErr != nil {
+		return observed, nil, updateErr
+	}
+	return observed, nil, fmt.Errorf("self-update expected fleet-provision %d, observed %s", current, observed)
 }

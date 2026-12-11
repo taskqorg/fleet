@@ -13,6 +13,7 @@ import (
 	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -375,11 +376,13 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 		out = cur.view()
 		return nil
 	})
-	out.Enroll = new(accessEnrollCommand(body))
+	if err == nil && accessNeedsEnroll(out) {
+		out.Enroll = new(accessEnrollCommand(body))
+	}
 	return out, err
 }
 
-// accessServerCheck: the provisioner logs in and runs version; the first success marks the server enrolled.
+// accessServerCheck reconciles the installed script and records the SSH observations.
 func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contract.AccessServerCheckReply, error) {
 	var no contract.AccessServerCheckReply
 	var hops []accessHop
@@ -396,14 +399,15 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 	if c, err := accessDial(ctx, hops, "root", signer, nil); err != nil {
 		res.Error = new(err.Error())
 	} else {
-		v, err := accessRun(c, []string{"version"}, "")
+		version, steps, err := accessCheckProvision(fleetProvisionScript, func(args []string, stdin string) (string, error) {
+			return accessRun(c, args, stdin)
+		})
+		res.Ok, res.Steps = err == nil, steps
 		if err != nil {
 			res.Error = new(err.Error())
-		} else {
-			res.Ok, res.Version = true, new(strings.TrimPrefix(v, "fleet-provision "))
-			if *res.Version != fleetProvisionVersion() {
-				res.Steps = []string{"fleet-provision " + *res.Version + " is installed, " + fleetProvisionVersion() + " is current: run the enroll command again"}
-			}
+		}
+		if version != "" {
+			res.Version = &version
 			for _, recipe := range []string{"mysql-databases", "pg-databases"} {
 				out, err := accessRun(c, []string{recipe}, "")
 				if err != nil {
@@ -435,11 +439,14 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 	return out, err
 }
 
-// accessNeedsEnroll: the server has never been enrolled, its last check failed (fleet-provision may be missing or too
-// old to answer), or it found another fleet-provision version.
+// accessNeedsEnroll covers the first enrollment and the one-time bootstrap of a legacy script.
 func accessNeedsEnroll(s contract.AccessServerView) bool {
-	c := s.Checked
-	return s.EnrolledAt == nil || (c != nil && (!c.Ok || (c.Version != nil && *c.Version != fleetProvisionVersion())))
+	if s.Checked != nil {
+		if installed, err := strconv.Atoi(deref(s.Checked.Version)); err == nil && installed > 0 {
+			return installed < fleetProvisionFirstSelfUpdate
+		}
+	}
+	return s.EnrolledAt == nil
 }
 
 func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessGrantsReply, error) {
