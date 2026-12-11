@@ -286,9 +286,15 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 			if err := q.MigrationScope(ctx); err != nil {
 				return err
 			}
-			// Simple protocol: the whole migration runs as one multi-statement query inside the transaction.
-			if _, err := tx.Exec(ctx, m.body, pgx.QueryExecModeSimpleProtocol); err != nil {
-				return err
+			if m.id == pinnedIndexMigrationID && shippedPinnedIndex(m.body) {
+				if err := applyShippedPinnedIndex(ctx, q); err != nil {
+					return err
+				}
+			} else {
+				// Simple protocol runs the whole migration in one query inside the transaction.
+				if _, err := tx.Exec(ctx, m.body, pgx.QueryExecModeSimpleProtocol); err != nil {
+					return err
+				}
 			}
 			if m.id == taskSiteReleaseMigration {
 				if err := installTaskSiteReleaseSchema(ctx, tx); err != nil {
@@ -302,6 +308,32 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 		}
 	}
 	return nil
+}
+
+// Keep the shipped migration immutable. Resolve its one statement against the
+// PostgreSQL catalog even when the migration connection uses another search path.
+func applyShippedPinnedIndex(ctx context.Context, q *db.Queries) error {
+	searchPath, err := q.MigrationSearchPath(ctx)
+	if err != nil {
+		return err
+	}
+	if err := q.MigrationSetSearchPath(ctx, "pg_catalog, pg_temp"); err != nil {
+		return err
+	}
+	if err := q.MigrationLockPinnedIndexTable(ctx); err != nil {
+		return err
+	}
+	typed, err := q.MigrationPinnedIndexColumns(ctx)
+	if err != nil {
+		return err
+	}
+	if !typed {
+		return errors.New("pinned execution index requires public.execution definitions jsonb and started_at timestamptz")
+	}
+	if err := q.MigrationCreatePinnedIndex(ctx); err != nil {
+		return err
+	}
+	return q.MigrationSetSearchPath(ctx, searchPath)
 }
 
 // The canonical definitions load in dependency order.

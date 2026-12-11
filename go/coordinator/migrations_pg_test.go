@@ -4,11 +4,66 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+func TestPinnedIndexMigrationUsesCatalogWithCustomSearchPath(t *testing.T) {
+	sock, port, bin := ensureTestPostgres(t)
+	name := fmt.Sprintf("fleet_go_test_%d_%d", os.Getpid(), testDBSeq.Add(1))
+	t.Cleanup(func() { dropTestDB(sock, port, name) })
+	if err := provisionTestDB(bin, sock, port, name); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	url := testPGURL("fleet", name, sock, port) + "&search_path=shadow%2Cpublic%2Cpg_catalog"
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(ctx, `
+CREATE SCHEMA shadow;
+CREATE FUNCTION shadow.jsonb_typeof(pg_catalog.jsonb, integer DEFAULT 0)
+RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN RAISE EXCEPTION 'fixture overload invoked'; END
+$$;
+CREATE TABLE public.execution(definitions pg_catalog.jsonb, started_at pg_catalog.timestamptz);
+INSERT INTO public.execution VALUES ('[]', now()), ('["fixture"]', now());
+`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "SELECT jsonb_typeof('[]'::pg_catalog.jsonb)"); err == nil {
+		t.Fatal("test search path did not select the defaulted overload")
+	}
+	body, err := migrationFS.ReadFile("migrations/" + pinnedIndexMigrationID + ".sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := []migration{{id: pinnedIndexMigrationID, body: string(body)}}
+	if _, err := conn.Exec(ctx, "ALTER TABLE public.execution ALTER COLUMN definitions TYPE text"); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyMigrations(ctx, url, step); err == nil || !strings.Contains(err.Error(), "requires public.execution definitions jsonb") {
+		t.Fatalf("changed column type was not rejected before index creation: %v", err)
+	}
+	if _, err := conn.Exec(ctx, "ALTER TABLE public.execution ALTER COLUMN definitions TYPE pg_catalog.jsonb USING definitions::pg_catalog.jsonb"); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyMigrations(ctx, url, step); err != nil {
+		t.Fatal(err)
+	}
+	var applied bool
+	if err := conn.QueryRow(ctx, `
+SELECT pg_catalog.to_regclass('public.execution_pinned') IS NOT NULL
+    AND EXISTS(SELECT 1 FROM shadow.schema_migration WHERE id = $1)
+`, pinnedIndexMigrationID).Scan(&applied); err != nil || !applied {
+		t.Fatalf("index or migration ledger missing: %v, %v", applied, err)
+	}
+}
 
 // Requirement: a database migrated before migration files existed (schema_migration keyed by version int, every numbered
 // section applied) converts in place, runs none of its numbered sections again, then runs the files it lacks, also one

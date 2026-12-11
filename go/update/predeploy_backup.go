@@ -37,18 +37,16 @@ func stagedMigrates(staged string) (backupMode, error) {
 	cmd := exec.Command(filepath.Join(staged, "fleet-coordinator"), "migrations")
 	indexTyped := "0"
 	if !slices.Contains(strings.Fields(string(applied)), "20261125T2050Z_execution_pinned") {
-		// Use the database identity that applies the migration. The migration
-		// reader also requires this exact statement to precede all pending DDL.
-		out, err := exec.Command("runuser", "-u", "fleet", "--", "psql", "-XAtc", `
-SELECT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_attribute
-    WHERE attrelid = pg_catalog.to_regclass('execution')
-      AND attrelid = pg_catalog.to_regclass('public.execution')
-      AND attname = 'definitions' AND NOT attisdropped
-      AND atttypid = 'pg_catalog.jsonb'::pg_catalog.regtype
-      AND pg_catalog.to_regprocedure('jsonb_typeof(pg_catalog.jsonb)') =
-          'pg_catalog.jsonb_typeof(pg_catalog.jsonb)'::pg_catalog.regprocedure
-)`, "-d", "fleet").Output()
+		// The coordinator repeats this shape check under the index build lock
+		// and resolves the statement inside the PostgreSQL catalog.
+		out, err := exec.Command("runuser", "-u", "fleet", "--", "psql", "-XqAtc", `
+SET search_path = pg_catalog, pg_temp;
+SELECT count(*) = 2
+FROM pg_catalog.pg_attribute
+WHERE attrelid = pg_catalog.to_regclass('public.execution') AND NOT attisdropped
+  AND ((attname = 'definitions' AND atttypid = 'pg_catalog.jsonb'::pg_catalog.regtype)
+    OR (attname = 'started_at' AND atttypid = 'pg_catalog.timestamptz'::pg_catalog.regtype))
+`, "-d", "fleet").Output()
 		if err == nil && strings.TrimSpace(string(out)) == "t" {
 			indexTyped = "1"
 		}

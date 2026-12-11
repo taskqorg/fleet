@@ -20,6 +20,17 @@ func (q *Queries) MigrationApplied(ctx context.Context, id string) (bool, error)
 	return exists, err
 }
 
+const migrationCreatePinnedIndex = `-- name: MigrationCreatePinnedIndex :exec
+CREATE INDEX IF NOT EXISTS execution_pinned ON public.execution (started_at)
+WHERE jsonb_typeof(definitions) = 'array' AND definitions <> '[]'::jsonb
+`
+
+// The runner uses a catalog-only expression scope for the immutable old index migration.
+func (q *Queries) MigrationCreatePinnedIndex(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, migrationCreatePinnedIndex)
+	return err
+}
+
 const migrationCurrent = `-- name: MigrationCurrent :one
 
 SELECT (NOT EXISTS (
@@ -45,6 +56,30 @@ func (q *Queries) MigrationCurrent(ctx context.Context, arg MigrationCurrentPara
 	return current, err
 }
 
+const migrationLockPinnedIndexTable = `-- name: MigrationLockPinnedIndexTable :exec
+LOCK TABLE public.execution IN SHARE MODE
+`
+
+func (q *Queries) MigrationLockPinnedIndexTable(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, migrationLockPinnedIndexTable)
+	return err
+}
+
+const migrationPinnedIndexColumns = `-- name: MigrationPinnedIndexColumns :one
+SELECT (count(*) = 2)::boolean
+FROM pg_catalog.pg_attribute
+WHERE attrelid = 'public.execution'::pg_catalog.regclass AND NOT attisdropped
+  AND ((attname = 'definitions' AND atttypid = 'pg_catalog.jsonb'::pg_catalog.regtype)
+    OR (attname = 'started_at' AND atttypid = 'pg_catalog.timestamptz'::pg_catalog.regtype))
+`
+
+func (q *Queries) MigrationPinnedIndexColumns(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, migrationPinnedIndexColumns)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const migrationRecord = `-- name: MigrationRecord :exec
 INSERT INTO schema_migration(id) VALUES ($1::text)
 `
@@ -61,6 +96,26 @@ SELECT set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', '
 // Every migration sees every row: all projects and tombstoned rows (FORCE ROW LEVEL SECURITY applies to the owner too).
 func (q *Queries) MigrationScope(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, migrationScope)
+	return err
+}
+
+const migrationSearchPath = `-- name: MigrationSearchPath :one
+SELECT pg_catalog.current_setting('search_path')::pg_catalog.text
+`
+
+func (q *Queries) MigrationSearchPath(ctx context.Context) (interface{}, error) {
+	row := q.db.QueryRow(ctx, migrationSearchPath)
+	var column_1 interface{}
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const migrationSetSearchPath = `-- name: MigrationSetSearchPath :exec
+SELECT pg_catalog.set_config('search_path', $1::pg_catalog.text, true)
+`
+
+func (q *Queries) MigrationSetSearchPath(ctx context.Context, searchPath interface{}) error {
+	_, err := q.db.Exec(ctx, migrationSetSearchPath, searchPath)
 	return err
 }
 
