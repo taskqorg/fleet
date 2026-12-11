@@ -1607,15 +1607,19 @@ func (q *Queries) TaskOpenHeldByTitle(ctx context.Context, arg TaskOpenHeldByTit
 }
 
 const taskPausedRunStopCounts = `-- name: TaskPausedRunStopCounts :one
+WITH targets AS (
+ SELECT e.state, e.observation, coalesce(e.data ? 'taskStopReceipt',false) AS host_stopped
+ FROM audit_log a
+ CROSS JOIN LATERAL jsonb_array_elements_text(a.value) run(id)
+ LEFT JOIN execution e ON e.id=run.id
+ WHERE a.target='task:'||$1::text AND a.field='paused_run_stop'
+)
 SELECT count(*) AS total,
  -- A provisional terminal state does not replace the active observation retained by the audited request.
- count(*) FILTER (WHERE e.observation IS DISTINCT FROM 'confirmed' OR e.state IN ('preparing','running','waiting')) AS active,
- count(*) FILTER (WHERE e.state = 'cancelled' AND e.observation = 'confirmed') AS stopped,
- count(*) FILTER (WHERE e.id IS NULL OR e.observation <> 'confirmed') AS unconfirmed
-FROM audit_log a
-CROSS JOIN LATERAL jsonb_array_elements_text(a.value) run(id)
-LEFT JOIN execution e ON e.id=run.id
-WHERE a.target='task:'||$1::text AND a.field='paused_run_stop'
+ count(*) FILTER (WHERE NOT host_stopped AND (observation IS DISTINCT FROM 'confirmed' OR state IN ('preparing','running','waiting'))) AS active,
+ count(*) FILTER (WHERE host_stopped OR (state = 'cancelled' AND observation = 'confirmed')) AS stopped,
+ count(*) FILTER (WHERE NOT host_stopped AND observation IS DISTINCT FROM 'confirmed') AS unconfirmed
+FROM targets
 `
 
 type TaskPausedRunStopCountsRow struct {

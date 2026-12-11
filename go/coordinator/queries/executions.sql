@@ -15,6 +15,13 @@ ON CONFLICT DO NOTHING RETURNING id;
 -- name: ExecutionLockState :one
 SELECT kind,state,observation,problem,started_at,ended_at FROM execution WHERE id=$1 FOR UPDATE;
 
+-- name: ExecutionRetainTaskStopReceipt :exec
+-- A late authenticated stop receipt is evidence for task Stop without rewriting the prior execution result.
+UPDATE execution
+SET data = data || jsonb_build_object('taskStopReceipt', sqlc.arg(command_id)::text)
+WHERE id = sqlc.arg(execution_id) AND data @> '{"taskStopRequested":true}'
+  AND NOT (data ? 'taskStopReceipt');
+
 -- name: ExecutionMove :exec
 -- One move: a success clears the problem; a failure without one records unknown:unreported (a later cause replaces it); an end keeps a known end time, else now; a reopened step loses its end.
 UPDATE execution SET state=sqlc.arg(state),

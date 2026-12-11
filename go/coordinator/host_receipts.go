@@ -392,6 +392,16 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if !restore && (receiptRank[status] < cur || cur == 3 && status != c.Status) {
 		return nil, "", fail(409, "Receipt regression")
 	}
+	// A valid stopped receipt can arrive after abandonment retired the
+	// command. Keep the host evidence even when both states are terminal.
+	if status == "stopped" && !restore && locked.Observation == db.ObservationUnconfirmed &&
+		executionEnds(string(locked.State)) && inList([]string{"stop", "script", "start"}, c.Kind) {
+		if err := q.db().ExecutionRetainTaskStopReceipt(q.ctx(), db.ExecutionRetainTaskStopReceiptParams{
+			ExecutionID: b.ExecutionId, CommandID: c.ID,
+		}); err != nil {
+			return nil, "", err
+		}
+	}
 	if cur == 3 && !restore { // a repeated terminal receipt (an outbox retry) changes nothing: the gate and onReceipt ran once
 		return contract.ReceiptReply{Ok: true}, "", nil
 	}
