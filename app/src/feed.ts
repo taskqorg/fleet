@@ -76,12 +76,21 @@ export function readSince(from: number) {
   const read = (async () => {
     const signal = AbortSignal.timeout(5000);
     let position = from;
+    let heldWait = 250;
     const changes: Change[] = [];
     for (;;) {
       const r = await op('changes_since', { cursor: position, limit: 1000 }, { signal });
       changes.push(...r.changes);
-      if (r.resync || r.changes.length < 1000 || r.cursor === position) return { cursor: r.cursor, changes, resync: r.resync };
+      if (r.resync || !r.held && (r.changes.length < 1000 || r.cursor === position)) {
+        return { cursor: r.cursor, changes, resync: r.resync };
+      }
       position = r.cursor;
+      if (r.held) {
+        // Use the stream's held-transaction interval as the first retry and share the request deadline.
+        await new Promise(resolve => setTimeout(resolve, Math.min(heldWait, 1000)));
+        signal.throwIfAborted();
+        heldWait *= 2;
+      }
     }
   })();
   history.set(from, read);
@@ -104,8 +113,9 @@ export function syncFeed() {
       // SSE can advance while the request runs. Never move it back to an older HTTP snapshot.
       if (cursor === from) cursor = r.cursor;
       if (!source && typeof EventSource !== 'undefined') connect(generation);
+      else if (source) { clearTimeout(timer); timer = undefined; failures = 0; }
     } catch {
-      if (isAccessCurrent(generation) && source === stream && !source && epoch === feedEpoch) { failures++; reconnect(generation); }
+      if (isAccessCurrent(generation) && source === stream && epoch === feedEpoch) { failures++; reconnect(generation); }
     }
   })();
   syncing = work;
@@ -118,7 +128,7 @@ function reconnect(generation: number) {
   clearTimeout(timer);
   timer = setTimeout(async () => {
     await syncing;
-    if (isAccessCurrent(generation) && !source) void syncFeed();
+    if (isAccessCurrent(generation)) void syncFeed();
   }, retryDelay());
 }
 function connect(generation: number) {

@@ -4,7 +4,7 @@ import { captureRender, configureErrors } from './errors.ts';
 import { createEffect, createMemo, createSignal, Errored, For, lazy, Loading, Match, onSettled, Show, Switch } from 'solid-js';
 import { render, type JSX } from '@solidjs/web';
 import { createAgent, registerTools } from '@ui-sdk/core/agent';
-import { AppShell, EntityCards, Empty, Button, ListDetail, WorkRoute, workspaces, matchSearch, FocusControl, FocusPresets, refreshDrafts, setProjectIdentities, factKinds, type FactKind, type NavItem, type SpotlightProvider, type SpotlightItem, type IconName, type Family } from '../../packages/ui/src/index.ts';
+import { AppShell, EntityCards, Empty, Button, ErrorBanner, ListDetail, WorkRoute, workspaces, matchSearch, FocusControl, FocusPresets, refreshDrafts, setProjectIdentities, factKinds, type FactKind, type NavItem, type SpotlightProvider, type SpotlightItem, type IconName, type Family } from '../../packages/ui/src/index.ts';
 import { useLocation, useSearch, syncLocation, routeFrames, RouteFrameContext, type RouteFrame } from './router.ts';
 import { botConversationOrigin, botConversationRoute } from './bot-conversation-route.ts';
 import { projectCodesPending, projectSegment, setProjectCodes, targetUrl } from './routes.ts';
@@ -14,7 +14,7 @@ import { access, accessGeneration, accessSignal, ensureAccessGeneration, invalid
 import { op, accessControlOp, signedOut, OpError, type Ops } from './api.ts';
 import { parseView, formatView, VIEWS, type ViewName } from '../../packages/view-url/view-url.ts';
 import { prefs, prefsRead, loadPrefs, savePrefs, setWidth, setPanel, panelsOf, setFocus, setIgnored, saveFocusPreset, removeFocusPreset, noteView, sectionPath, saveOnLeave, scopeIds, primePrefs } from './prefs.ts';
-import { useOp, touchedBy, setIdentity, startStore } from './store.ts';
+import { useOp, touchedBy, setIdentity, startStore, QUESTIONS_COLD_DEADLINE_MS } from './store.ts';
 import { useNavCounts } from './nav-counts.ts';
 import { useRailPinned } from './rail-pinned.ts';
 import { restorePane } from './route-return.ts';
@@ -217,6 +217,8 @@ function App() {
   const [user, setUser] = createSignal<string | null>(null);
   // A person Access signed in whom Fleet does not know (boot): their email, for the notice.
   const [stranger, setStranger] = createSignal<string | null>(null);
+  const [questionsAccessFailed, setQuestionsAccessFailed] = createSignal(false);
+  let retryQuestionsAccess = () => {};
   // OR-23: the shell shows once the first settings read answers, or after 1.5 s at most; a later store clear does not hide it again.
   const [shown, setShown] = createSignal(false, { ownedWrite: true });
   createEffect(() => prefsRead.value, r => { if (r) setShown(true); });
@@ -248,7 +250,8 @@ function App() {
       const clear = clearAll();
       // One request answers who, the settings and the stream's cursor (boot); a person Access signed in but Fleet does not
       // know is told so, not shown an expired session.
-      const boot = await accessControlOp('boot', {}, { signal }), m = boot.me;
+      const bootSignal = current() === 'questions' ? AbortSignal.any([signal, AbortSignal.timeout(9000)]) : signal;
+      const boot = await accessControlOp('boot', {}, { signal: bootSignal }), m = boot.me;
       await clear; if (signal.aborted || generation !== accessGeneration()) throw Error('Access changed');
       if (boot.person === 'unknown') { setStranger(m.email ?? ''); throw Error('Not in Fleet yet'); }
       setStranger(null);
@@ -265,7 +268,25 @@ function App() {
     });
     startFeed(null); startStore();
     let validatedAt = 0;
-    const validate = () => { validatedAt = Date.now(); invalidateAccess('focus'); last = null; void ensureAccessGeneration('focus').then(() => loadPrefs()).catch(() => {}); };
+    let questionsTimer: ReturnType<typeof setTimeout> | undefined;
+    const validate = () => {
+      const first = validatedAt === 0;
+      validatedAt = Date.now();
+      invalidateAccess('focus'); last = null;
+      const generation = accessGeneration();
+      clearTimeout(questionsTimer);
+      setQuestionsAccessFailed(false);
+      if (current() === 'questions') {
+        const remaining = first ? QUESTIONS_COLD_DEADLINE_MS - performance.now() : QUESTIONS_COLD_DEADLINE_MS;
+        questionsTimer = setTimeout(() => {
+          if (accessGeneration() === generation && access.peek().state !== 'open') setQuestionsAccessFailed(true);
+        }, Math.max(0, remaining));
+      }
+      void ensureAccessGeneration('focus').then(() => loadPrefs()).catch(() => {
+        if (accessGeneration() === generation && current() === 'questions') setQuestionsAccessFailed(true);
+      });
+    };
+    retryQuestionsAccess = validate;
     // Focus and online check the person quietly: the same identity and grants keep everything on screen (the change
     // stream brings what happened meanwhile); a different person, changed grants or a closed gate fence and validate as
     // at start (docs/designs/fleet-analytics.md, the access gate). Offline keeps what is shown; signed out has its own path.
@@ -314,7 +335,7 @@ function App() {
       }).catch(() => {});
     }
     const stopChecks = startVersionChecks();
-    return () => { unregister(); setResyncHandler(null); setUIHashHandler(null); clearTimeout(retryTimer); stopFeed(); offPrefs(); stopChecks(); removeEventListener('focus', recheck); removeEventListener('online', recheck); };
+    return () => { unregister(); setResyncHandler(null); setUIHashHandler(null); clearTimeout(retryTimer); clearTimeout(questionsTimer); stopFeed(); offPrefs(); stopChecks(); removeEventListener('focus', recheck); removeEventListener('online', recheck); };
   });
   // Drafts of answers and form fields are kept per person: once the person is known they load from storage (drafts.ts).
   createEffect(() => access.value.identity?.identityKey, k => { if (k) refreshDrafts(); });
@@ -394,7 +415,10 @@ function App() {
           <div class="work-routes"><For each={routeFrames()}>{frame => <PrivateWorkRoute frame={frame} />}</For></div>
         }</Show>
       </RenderBoundary>
-    ) : current() === 'overview' ? <Empty text="Validating access…" /> : <ListDetail list={<Empty text="Validating access…" />} detail={<Empty text="Waiting for authorized data." />} detailKey="access" />}
+    ) : current() === 'overview' ? <Empty text="Validating access…" /> : <ListDetail list={<Empty text="Validating access…" />}
+      detail={current() === 'questions' && questionsAccessFailed() && !signedOut.value && stranger() === null
+        ? <ErrorBanner text="Questions unavailable." onRetry={() => retryQuestionsAccess()} />
+        : <Empty text="Waiting for authorized data." />} detailKey="access" />}
   </AppShell></EntityCards>;
 }
 

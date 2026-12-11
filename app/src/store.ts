@@ -12,7 +12,7 @@ import { onClear } from './offline.ts';
 import { persist, restore } from './persist.ts';
 import { share } from './share.ts';
 import { listKey, toPageParams, type View } from '../../packages/view-url/view-url.ts';
-import { withFocus, prefsRead } from './prefs.ts';
+import { withFocus, prefsRead, scopeIds } from './prefs.ts';
 
 export type Freshness = 'current' | 'updating' | 'offline' | 'signed-out';
 const errMsg = (e: unknown) => e instanceof Error ? e.message : typeof e === 'object' && e !== null && 'message' in e && typeof (e as { message: unknown }).message === 'string' ? (e as { message: string }).message : String(e);
@@ -39,6 +39,14 @@ const LEGACY_FRESH_MS = 30_000;
 function positionRead(name?: OpName, request?: unknown) {
   return name === 'questions_list' ? (request as Ops['questions_list']['request'] | undefined)?.includeEligibility === false
     : name === 'home_view' || name === 'projects_view' || name === 'project_view' || name === 'daily_summary_view' || name === 'nav_counts';
+}
+export const QUESTIONS_COLD_DEADLINE_MS = 9500;
+let useInitialQuestionsDeadline = typeof location !== 'undefined' && /^\/questions(?:\/|$)/.test(location.pathname);
+function questionsReadSignal() {
+  const elapsed = performance.now();
+  const remaining = useInitialQuestionsDeadline && elapsed < QUESTIONS_COLD_DEADLINE_MS ? QUESTIONS_COLD_DEADLINE_MS - elapsed : 9000;
+  useInitialQuestionsDeadline = false;
+  return AbortSignal.timeout(Math.max(1, Math.floor(remaining)));
 }
 const MAX_UNMOUNTED_DOCS = 100;
 const MAX_UNMOUNTED_LISTS = 30;
@@ -802,18 +810,23 @@ function readOrDefer(x: Mounted, queueWhileHidden = true) {
 }
 /** A receipt can remove a known open question, or replace an exact question by id. Feed refreshes related facts. */
 function patchQuestion(id: string, reply?: QuestionRow) {
+  let open: QuestionRow | undefined;
   for (const [key, d] of docs) {
     const shown = d.signal.peek();
     if (!shown?.data || (d.name !== 'questions_list' && d.name !== 'home_view')) continue;
     const data = shown.data as { questions?: QuestionRow[] };
-    if (!data.questions?.some(row => row.id === id && row.state === 'open')) continue;
+    const rows = data.questions;
+    if (!rows) continue;
+    const prior = rows.find(row => row.id === id && row.state === 'open');
+    if (!prior) continue;
+    open ??= prior;
     const list = d.name === 'home_view' || (d.request as Ops['questions_list']['request'])?.state === 'open';
     if (!list && !reply) {
       invalidateDoc(d);
       readDoc(key);
       continue;
     }
-    const questions = list ? data.questions.filter(row => row.id !== id) : data.questions.map(row => row.id === id ? reply! : row);
+    const questions = list ? rows.filter(row => row.id !== id) : rows.map(row => row.id === id ? reply! : row);
     const f = flights.get(key);
     if (f) f.shown = f.started; // A read started before the receipt cannot restore the open question.
     d.dirtySeq++;
@@ -822,6 +835,29 @@ function patchQuestion(id: string, reply?: QuestionRow) {
     // The receipt only updates this question. Replay from the original read position.
     persist(key, patched, d.cursor);
   }
+  if (open) patchQuestionCounter(open);
+}
+
+/** Adjust the fallback count once for a known open inbox row. The scheduled read reconciles concurrent changes. */
+function patchQuestionCounter(q: QuestionRow) {
+  if (q.cause || q.addressedTo?.startsWith('bot:') || q.class !== 'owner_action' && q.class !== 'owner_decision') return;
+  const key = opKey('nav_counts', {}), entry = docs.get(key), snapshot = entry?.signal.peek();
+  const data = snapshot?.data as Ops['nav_counts']['reply'] | undefined;
+  const count = data?.sections.questions;
+  if (!entry || !snapshot || !data || !count) return;
+
+  const project = q.projectId ?? '-';
+  if (scopeIds(false).excludeProjectIds?.includes(project)) return;
+  const focus = scopeIds().projectIds;
+  if (count.split !== !!focus) return;
+  const field = focus && !focus.includes(project) ? 'outside' : 'inFocus';
+  if (count[field] <= 0) return;
+
+  const flight = flights.get(key);
+  if (flight) flight.shown = flight.started;
+  entry.signal.value = {
+    ...snapshot, data: { ...data, sections: { ...data.sections, questions: { ...count, [field]: count[field] - 1 } } },
+  };
 }
 
 /** Status writes refresh their affected work reads without waiting for SSE or the interaction lock. */
@@ -858,16 +894,24 @@ function applyReceipt(name: OpName, body: unknown, reply: unknown) {
   } else if (name === 'execution_stop') {
     const row = reply as Ops['execution_stop']['reply'];
     if (!row.executionId) return;
-    change = { seq: 0, kind: 'execution', id: row.executionId, taskId: null, sessionId: row.sessionId ?? null,
-      hostId: row.hostId ?? null, op: 'update', touches: ['home_view', 'daily_summary_view', 'session_view', 'nav_counts'] };
+    const session = row.sessionId ? docs.get(opKey('session_get', { sessionId: row.sessionId }))?.signal.peek()?.data as Ops['session_get']['reply'] | undefined : undefined;
+    change = { seq: 0, kind: 'execution', id: row.executionId, taskId: session?.taskId ?? null, sessionId: row.sessionId ?? null,
+      hostId: row.hostId ?? null, op: 'update',
+      touches: ['home_view', 'daily_summary_view', 'session_view', 'nav_counts', 'task_get', 'projects_view', 'project_view'] };
   } else return;
+  // A stop receipt always names the execution, but the task link may not be in the stored session detail.
+  const unknownTask = change.kind === 'execution' && !!change.sessionId && !change.taskId;
   for (const [key, d] of docs) {
-    if (!d.name || !touchedBy(change, d.name, decisionRequest(d.name, d.request, d.signal.peek()?.data))) continue;
+    if (!d.name) continue;
+    const data = d.signal.peek()?.data;
+    const boundTask = unknownTask && d.name === 'task_get' &&
+      (!data || (data as Ops['task_get']['reply']).executions.some(execution => execution.id === change.id));
+    if (!boundTask && !touchedBy(change, d.name, decisionRequest(d.name, d.request, data))) continue;
     invalidateDoc(d);
     readDoc(key);
   }
   for (const [key, e] of lists) {
-    if (affectedRow(change, e.kind) === undefined) continue;
+    if (!(unknownTask && e.kind === 'tasks') && affectedRow(change, e.kind) === undefined) continue;
     e.dirty = true;
     if (e.mounted) void loadList(e.kind, key, e.view, { quiet: true });
   }
@@ -999,7 +1043,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
   let reloadFn = () => {};
   createEffect(
     () => [key(), readValue(opts.every), readValue(opts.quiet), generation.value, !opts.storedOnly || !!s()?.value?.data] as const,
-    ([k, every, quiet, available]) => {
+    ([k, every, quiet, _generation, available]) => {
       currentReq = untrack(resolved);
       if (!k || currentReq === null || !available) {
         reloadFn = () => {};
@@ -1014,7 +1058,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       const t = sharedThrottle(k, () => readDoc(k, !bypassInteraction(name, currentReq), opts.revalidate), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
       const reader = { name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k };
       const off = watch(reader);
-      const release = holdDoc(k, () => op(name, currentReq!, name === 'questions_list' && positionRead(name, currentReq) ? { signal: AbortSignal.timeout(9000) } : undefined), { name, request: currentReq, maxAge, revalidate: opts.revalidate, onMountRead: quiet && !opts.revalidate ? t.read : undefined });
+      const release = holdDoc(k, () => op(name, currentReq!, name === 'questions_list' && positionRead(name, currentReq) ? { signal: questionsReadSignal() } : undefined), { name, request: currentReq, maxAge, revalidate: opts.revalidate, onMountRead: quiet && !opts.revalidate ? t.read : undefined });
       reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k); };
       // A hidden tab polls nothing; one interaction queues at most one polling read.
       const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;
