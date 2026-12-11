@@ -195,7 +195,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
   // server's clock (serverNow) so a skewed browser clock does not mark hosts offline.
   const me = useOp('me', {});
   const fullAccess = () => !!(me.data?.owner || me.data?.managesPeople);
-  const hostsOp = useOp('hosts_list', {}, { every: 5000 });
+  const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
   const problemsOp = useOp('problems_list', { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });
   const connsOp = useOp('connections_list', {});
   const limits = useAccountLimits();

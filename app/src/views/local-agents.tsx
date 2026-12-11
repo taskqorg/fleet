@@ -149,7 +149,7 @@ function Command(props: { c: Connected }) {
 }
 
 function ConnectFlow(props: { busy: string; commands: Connected[]; onConnect: (machine: string, harness: string) => Promise<unknown> }) {
-  const hosts = useOp('hosts_list', {});
+  const hosts = useOp('hosts_list', {}, { quiet: 5000 });
   const [machine, setMachine] = createSignal('');
   const [harnesses, setHarnesses] = createSignal<string[]>(HARNESSES);
   const machines = createMemo(() => (hosts.data?.hosts ?? []).map(h => h.id));
