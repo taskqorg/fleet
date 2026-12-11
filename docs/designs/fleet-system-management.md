@@ -270,13 +270,10 @@ All numbers are settings with these defaults: `breaker.factor` 10, `breaker.wind
 
 ### Backups
 
-Copy the pattern of `pg_dump` with daily and weekly rotation (as in common `pg_dump` cron scripts and Postgres docs), plus a restore test, which is what makes a backup real.
-
-*   **Nightly job:** the pds18 updater installs a system timer at 03:30 UTC. The job runs a full `pg_dump -Fc --compress=lz4 -d fleet` as `postgres` with nice 19 and idle I/O priority and streams it into a private temporary file as `fleet`. A successful dump is synced and renamed to `/backup/fleet/daily/fleet-<YYYYMMDD>.dump`. The coordinator reads these completed files directly. Pre-deploy dumps and incomplete writes do not count.
-*   **Rotation:** keep 7 daily, 4 weekly (Sunday's daily is hard-linked into `weekly/`), and the pre-deploy dumps of current and previous (self-update keeps that rule). Prune after a good dump only.
-*   **Restore check:** the nightly service qualifies its first archive by running `pg_restore` in an isolated PostgreSQL instance over a private socket and reading Fleet tables. It records success in the backup directory and in the service journal.
-*   **Off-host copy (target):** after a good dump, put it into the artifact store as a system artifact with a replica on a second host (data foundation §3 placement); rotation removes the store copy too. This uses the existing store; no new service.
-*   **Recurring restore drill (target)** `backup_drill {id?}` (owner, also weekly by the pass after the Sunday dump): `createdb fleet_drill`, `pg_restore -d fleet_drill <dump>`, run the coordinator's migration check and three counts (`task`, `execution`, `journal`) against the live database's counts at dump time stored in the `backup` row, `dropdb fleet_drill`. Outcome in a `backup` row of kind `drill`. Failure opens `problem:backup:drill-failed`.
+*   **Nightly job:** the PDS18 system timer at 03:30 UTC takes a private full LZ4 archive as `postgres` and publishes it under `/backup/fleet/daily/` after syncing the file. The coordinator observes completed nightly files for freshness.
+*   **Restore proof:** the 05:15 UTC timer restores the newest nightly archive into an isolated PostgreSQL instance using a private socket. The proof records archive bytes, public tables and exact row counts for `schema_migration`, `task` and `execution`. Each proof binds to the exact archive. A failed restore leaves the preceding verified archive available.
+*   **Rotation:** keep two daily PostgreSQL archives after a successful proof and retire the host's weekly copies. Pre-deploy retention follows [self-update](fleet-self-update.md#33-restarts). Keep the newest ClickHouse copy and default to two dated Garage trees. Verify Garage by reading the nonempty objects from one dated tree and comparing their bytes with the source bucket before pruning.
+*   **Run evidence:** the local jobs spool one receipt per backup and proof. Fleet imports these into its audit journal and opens a Problem for failures. The provider's daily pull from `/backup` is the off-host copy.
 *   **Restore** stays a runbook step (stop coordinator, `pg_restore` into `fleet`), linked from the screen. An in-app restore would replace the database that runs the app.
 *   **`backups_list` (target)** returns rows of `backup` with the last drill.
 

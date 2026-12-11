@@ -102,17 +102,24 @@ func migrationsText() string {
 // migrationIDs: the ids this build carries, one per line (`fleet-coordinator migrations`). fleet-update dumps the
 // database before a release only when one of them is missing from schema_migration (docs/designs/fleet-self-update.md,
 // step 8).
-func migrationIDs(backupMetadata bool) (string, error) {
+func migrationIDs(backupMode, applied string) (string, error) {
 	ms, err := migrations()
 	if err != nil {
 		return "", err
+	}
+	have := map[string]bool{}
+	for _, id := range strings.Fields(applied) {
+		have[id] = true
 	}
 	ids := make([]string, len(ms))
 	for i, m := range ms {
 		ids[i] = m.id
 		firstLine, _, _ := strings.Cut(m.body, "\n")
-		if backupMetadata && firstLine == "-- fleet: event-independent" {
+		switch {
+		case backupMode == "1" && firstLine == "-- fleet: event-independent":
 			ids[i] += " event-independent"
+		case backupMode == "2" && !have[m.id] && migrationReusesBackup(m.body):
+			ids[i] += " reuse-safe"
 		}
 	}
 	return strings.Join(ids, "\n"), nil

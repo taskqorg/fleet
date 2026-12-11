@@ -56,6 +56,8 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	write(filepath.Join(mirror(1), "changed"), "old")
 	write(filepath.Join(mirror(1), "removed"), "keep in yesterday")
 	write(filepath.Join(bucket, "shared name"), "same")
+	write(filepath.Join(bucket, "empty"), "")
+	write(filepath.Join(root, today.AddDate(0, 0, -1).Format("2006-01-02"), "clickhouse", "chunk"), "yesterday")
 	write(filepath.Join(bucket, "changed"), "new")
 	write(filepath.Join(bucket, "nested", "added"), "new object")
 	unrelated := filepath.Join(dir, "backup", "postgres", "keep")
@@ -92,7 +94,7 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backup: %v\n%s", err, out)
 	}
-	for _, field := range []string{"object=reused status=match", "object=new status=match", "free_lowest_sample_bytes=", "garage_additional_bytes=", "pruned_days=4", "pruned_allocated_bytes="} {
+	for _, field := range []string{"garage_restore status=match tree=2026-12-10/garage/fleet objects=3 bytes=17", "free_lowest_sample_bytes=", "garage_additional_bytes=", "pruned_days=4", "pruned_allocated_bytes=", "clickhouse_pruned_allocated_bytes="} {
 		if !strings.Contains(string(out), field) {
 			t.Errorf("missing %q in %s", field, out)
 		}
@@ -105,7 +107,7 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	read(filepath.Join(mirror(1), "removed"), "keep in yesterday")
 	read(filepath.Join(mirror(0), "nested", "added"), "new object")
 	// Two dated trees stay by default; the four older ones go.
-	for _, path := range []string{mirror(5), mirror(4), mirror(3), mirror(2), filepath.Join(mirror(0), "removed")} {
+	for _, path := range []string{mirror(5), mirror(4), mirror(3), mirror(2), filepath.Join(mirror(0), "removed"), filepath.Join(root, "2026-12-09", "clickhouse")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("expected removal of %s: %v", path, err)
 		}
@@ -114,5 +116,49 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 		stat(mirror(day))
 	}
 	read(unrelated, "other backup")
+	proofs, err := filepath.Glob(filepath.Join(root, ".backup-receipts", "*.receipt"))
+	if err != nil || len(proofs) != 3 {
+		t.Fatalf("expected transfer failure, proof, and successful backup receipts: %v %v", proofs, err)
+	}
 	read(filepath.Join(root, "pre-deploy", "keep"), "other Fleet backup")
+}
+
+// Empty placeholders cannot qualify a restore or let retention remove the last good tree.
+func TestFleetBackupRejectsEmptyRestore(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the PDS18 backup uses GNU filesystem tools")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "backup")
+	previous := filepath.Join(root, "2026-12-08", "garage", "fleet")
+	if err := os.MkdirAll(previous, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "2026-12-09", "garage", "fleet"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"date":              "#!/bin/sh\necho 2026-12-10\n",
+		"clickhouse.env":    "CLICKHOUSE_USER=invented\nCLICKHOUSE_PASSWORD=invented\n",
+		"backup-garage.env": "",
+		"curl":              "#!/bin/sh\ncat >/dev/null\n",
+		"rclone":            "#!/bin/sh\n[ \"$1\" = sync ] || exit 2\ntouch \"$3/empty\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", root, dir, "invented:bucket")
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "reason=no_nonempty_objects") {
+		t.Fatalf("empty proof: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(previous); err != nil {
+		t.Fatalf("retention ran after empty proof: %v", err)
+	}
+	receipts, err := os.ReadDir(filepath.Join(root, ".backup-receipts"))
+	if err != nil || len(receipts) != 2 {
+		t.Fatalf("expected proof and backup failure receipts: %v %v", receipts, err)
+	}
 }

@@ -9,7 +9,9 @@ import (
 )
 
 //go:embed fleet-backup.sh
-var fleetBackupScript string
+var fleetBackupBody string
+
+var fleetBackupScript = "#!/bin/bash\n" + backupReceiptScript + fleetBackupBody
 
 // Refresh the script for the existing fleet user unit without changing its timer.
 func installFleetBackup(homePath string) error {
