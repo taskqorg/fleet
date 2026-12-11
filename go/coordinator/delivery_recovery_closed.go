@@ -955,7 +955,7 @@ func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *cl
 			return err
 		}
 	}
-	if err := fenceFreshWriterPublishing(q, pid, t.ID); err != nil {
+	if err := fenceFreshWriterPublishing(q, deref(t.ProjectID), t.ID); err != nil {
 		return err
 	}
 	if deref(t.WaitReason) != "" {
