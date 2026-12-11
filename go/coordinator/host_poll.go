@@ -19,7 +19,6 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/errtrack"
-	"fleet/obs"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -586,7 +585,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 	var pipelinePending bool
 	var hasPending bool
 	var removed bool
-	pt.enter("commands_read")
+	pt.enter(ctx, "commands_read")
 	readStart := time.Now()
 	var readBegun time.Time
 	err := a.store.Read(ctx, nil, func(rq *Request) error {
@@ -637,7 +636,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 	}
 	writeCtx := ctx
 	if pt != nil {
-		pt.enter("commands_write")
+		pt.enter(ctx, "commands_write")
 		pt.commandsWriteCalled = true
 		pt.commandsWriteGlobalLock = pt.commandsWriteGlobalLock || pipelinePending
 		writeCtx = context.WithValue(ctx, storeWriteTimingKey{}, &pt.commandsWriteTiming)
@@ -1333,24 +1332,18 @@ type pipelineRefused struct {
 // host is seen before its body is read: a host whose every poll fails still shows as polling (with pollError).
 func pollObserved(q *Request, run func() (any, error)) (any, error) {
 	a, host := q.app, hostOf(q)
-	var pt *pollTrace
-	if span := obs.From(q.ctx()); span != nil {
-		pt = newPollTrace(host, parsePollWait(q.r))
-		defer func() { pt.record(span) }()
-		q.r = q.r.WithContext(context.WithValue(q.r.Context(), pollTraceKey{}, pt))
-	}
+	pt := pollTraceFrom(q.ctx())
 	a.enterHostPoll(host)
 	defer a.exitHostPoll(host)
-	pt.enter("decode")
+	pt.enter(q.ctx(), "decode")
 	out, err := run()
 	if err != nil && q.ctx().Err() != nil {
 		// The host left (a restart mid long-poll): whatever error that surfaced as, it is not a failure to record.
 	} else if err != nil {
 		a.notePollFailure(q.ctx(), host, q.host.Holder, err)
 	} else {
-		pt.enter("poll_health")
+		pt.enter(q.ctx(), "poll_health")
 		a.notePollSuccess(q.ctx(), host)
-		pt.enter("done")
 	}
 	return out, err
 }
@@ -1404,7 +1397,7 @@ func observeAntigravitySandboxProblem(q *Request, host string, probe *contract.A
 
 func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*string, uint64, error) {
 	pt := pollTraceFrom(q.ctx())
-	pt.enter("observe_prepare")
+	pt.enter(q.ctx(), "observe_prepare")
 	host := hostOf(q)
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
@@ -1487,7 +1480,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	// Keep the cache check, SQL write and commit callback in order for this
 	// host. The transaction releases its host lock before the callback runs.
 	entry := a.hostWakeEntryFor(host)
-	pt.enter("observe_lock")
+	pt.enter(q.ctx(), "observe_lock")
 	lockStart := time.Now()
 	entry.observationMu.Lock()
 	if pt != nil {
@@ -1524,7 +1517,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 		obs.LastSeenAt = now
 		writeCtx := ctx
 		if pt != nil {
-			pt.enter("observe_write")
+			pt.enter(ctx, "observe_write")
 			pt.observeWriteCalled = true
 			writeCtx = context.WithValue(ctx, storeWriteTimingKey{}, &pt.observeWriteTiming)
 		}
@@ -1648,7 +1641,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 	if err != nil {
 		return contract.PollReply{}, err
 	}
-	pt.enter("diagnosis")
+	pt.enter(q.ctx(), "diagnosis")
 	if err := recordDiagnosis(q, host, b.Diagnosis); err != nil {
 		return contract.PollReply{}, err
 	}
@@ -1663,7 +1656,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 			target = cur
 		}
 		if target > 0 || !a.dispatchLoopStarted.Load() {
-			pt.enter("dispatch_wait")
+			pt.enter(ctx, "dispatch_wait")
 			waitStart := time.Now()
 			if pt != nil {
 				pt.dispatchWaitCalled = true
@@ -1697,7 +1690,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 			if len(out) > 0 || len(loginCodes) > 0 || pollWantsDiagnosis(q, host) {
 				break
 			}
-			pt.enter("long_poll_wait")
+			pt.enter(ctx, "long_poll_wait")
 			waitStart := time.Now()
 			select {
 			case <-ctx.Done():
@@ -1736,7 +1729,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 		}
 	}
 replyNow:
-	pt.enter("reply")
+	pt.enter(ctx, "reply")
 	if len(loginCodes) == 0 && ctx.Err() == nil {
 		loginCodes = a.takeLoginCodes(host, b.ActiveAccountLogins)
 	}

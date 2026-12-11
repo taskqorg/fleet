@@ -227,22 +227,31 @@ func TestPollStageAndDispatchGenerationTelemetry(t *testing.T) {
 		}
 
 		var joinedDispatch bool
-		for _, s := range takeSpans() {
-			if s.Kind == obs.KindPass && s.Name == "pass.dispatch" {
-				passDoneAfter, err := strconv.ParseUint(s.Attrs["fleet.dispatch.done_after_gen"], 10, 64)
-				if err == nil && passDoneAfter >= targetGen &&
-					s.Attrs["fleet.dispatch.target_gen"] != "" &&
-					s.Attrs["fleet.dispatch.done_before_gen"] != "" &&
-					s.Attrs["fleet.dispatch.woken"] != "" &&
-					s.Attrs["fleet.dispatch.explicit"] != "" {
-					joinedDispatch = true
-					break
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && !joinedDispatch {
+			mu.Lock()
+			for _, s := range spans {
+				if s.Kind == obs.KindPass && s.Name == "pass.dispatch" {
+					passDoneAfter, err := strconv.ParseUint(s.Attrs["fleet.dispatch.done_after_gen"], 10, 64)
+					if err == nil && passDoneAfter >= targetGen &&
+						s.Attrs["fleet.dispatch.target_gen"] != "" &&
+						s.Attrs["fleet.dispatch.done_before_gen"] != "" &&
+						s.Attrs["fleet.dispatch.woken"] != "" &&
+						s.Attrs["fleet.dispatch.explicit"] != "" {
+						joinedDispatch = true
+						break
+					}
 				}
+			}
+			mu.Unlock()
+			if !joinedDispatch {
+				time.Sleep(10 * time.Millisecond)
 			}
 		}
 		if !joinedDispatch {
 			t.Fatalf("expected a pass.dispatch span with generation attributes covering target_gen %d", targetGen)
 		}
+		takeSpans()
 
 		// Long-poll cancelled during long_poll_wait.
 		lpCtx, lpCancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
@@ -269,6 +278,69 @@ func TestPollStageAndDispatchGenerationTelemetry(t *testing.T) {
 		}
 		if got := lpSpan.Attrs["fleet.poll.long_poll_cycles"]; got != "1" {
 			t.Fatalf("long_poll_cycles = %q, want 1", got)
+		}
+	})
+
+	t.Run("records auth stage before handler and preserves observe_lock on post-cancel unlock", func(t *testing.T) {
+		env := openTestCoordinator(t, false)
+		srv := httptest.NewServer(obs.Handler(env.app.routes(), spanName))
+		t.Cleanup(srv.Close)
+
+		secret := env.registerHost(t, "owner-mac")
+		takeSpans()
+
+		// Unauthorized poll fails in auth before pollObserved runs.
+		body, _ := json.Marshal(doc{"platform": "darwin", "version": "1.0.0"})
+		req, err := http.NewRequestWithContext(env.ctx, "POST", srv.URL+"/api/hosts/poll", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("unauth poll: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 401 {
+			t.Fatalf("unauth poll HTTP %d, want 401", resp.StatusCode)
+		}
+		authSpan := waitPollSpan(t, obs.Refused)
+		if got := authSpan.Attrs["fleet.poll.stage"]; got != "auth" {
+			t.Fatalf("auth stage = %q, want auth (attrs=%v)", got, authSpan.Attrs)
+		}
+		if got := authSpan.Attrs["fleet.poll.wait_mode"]; got != "no_wait" {
+			t.Fatalf("auth wait_mode = %q, want no_wait", got)
+		}
+		takeSpans()
+
+		// Hold per-host observationMu until after client times out; verify stage stays observe_lock.
+		entry := env.app.hostWakeEntryFor("owner-mac")
+		entry.observationMu.Lock()
+		reqCtx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		defer cancel()
+		lockReq, err := http.NewRequestWithContext(reqCtx, "POST", srv.URL+"/api/hosts/poll", bytes.NewReader(body))
+		if err != nil {
+			entry.observationMu.Unlock()
+			t.Fatal(err)
+		}
+		lockReq.Header.Set("Content-Type", "application/json")
+		lockReq.Header.Set("Authorization", "Bearer "+secret)
+		if resp, err := http.DefaultClient.Do(lockReq); err == nil {
+			resp.Body.Close()
+			entry.observationMu.Unlock()
+			t.Fatalf("expected timeout while observationMu is held, got HTTP %d", resp.StatusCode)
+		}
+		// Give the handler a moment to see cancellation, then release the mutex so post-cancel code runs.
+		time.Sleep(20 * time.Millisecond)
+		entry.observationMu.Unlock()
+
+		lockSpan := waitPollSpan(t, obs.Cancelled)
+		if got := lockSpan.Attrs["fleet.poll.stage"]; got != "observe_lock" {
+			t.Fatalf("stage = %q, want observe_lock (attrs=%v)", got, lockSpan.Attrs)
+		}
+		lockUs, err := strconv.ParseInt(lockSpan.Attrs["fleet.poll.observe_lock_us"], 10, 64)
+		if err != nil || lockUs <= 0 {
+			t.Fatalf("observe_lock_us = %q (err=%v), want > 0", lockSpan.Attrs["fleet.poll.observe_lock_us"], err)
 		}
 	})
 }

@@ -19,6 +19,8 @@ type pollTrace struct {
 
 	stage      string
 	stageStart time.Time
+	stageEnd   time.Time
+	frozen     bool
 
 	observeLockReached bool
 	observeLockDur     time.Duration
@@ -74,8 +76,13 @@ func pollTraceFrom(ctx context.Context) *pollTrace {
 	return pt
 }
 
-func (pt *pollTrace) enter(stage string) {
-	if pt == nil {
+func (pt *pollTrace) enter(ctx context.Context, stage string) {
+	if pt == nil || pt.frozen {
+		return
+	}
+	if pt.stage != "" && ctx != nil && ctx.Err() != nil {
+		pt.frozen = true
+		pt.stageEnd = time.Now()
 		return
 	}
 	pt.stage = stage
@@ -94,7 +101,11 @@ func (pt *pollTrace) record(span *obs.Span) {
 	if pt.stage != "" {
 		span.Set("fleet.poll.stage", pt.stage)
 		if pt.stage != "done" && !pt.stageStart.IsZero() {
-			span.Set("fleet.poll.stage_us", strconv.FormatInt(time.Since(pt.stageStart).Microseconds(), 10))
+			end := pt.stageEnd
+			if end.IsZero() {
+				end = time.Now()
+			}
+			span.Set("fleet.poll.stage_us", strconv.FormatInt(end.Sub(pt.stageStart).Microseconds(), 10))
 		}
 	}
 	if pt.observeLockReached {

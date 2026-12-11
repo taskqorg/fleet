@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // Route registry: the one router. Domain files call these from init(); patterns are net/http ServeMux patterns
@@ -357,9 +358,22 @@ func (a *App) serve(w http.ResponseWriter, hr *http.Request, kind int, h handler
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	q := &Request{r: hr, app: a}
+	var pt *pollTrace
+	if hr.URL.Path == contract.RoutePoll.Path {
+		if span := obs.From(hr.Context()); span != nil {
+			pt = newPollTrace("", parsePollWait(hr))
+			defer func() { pt.record(span) }()
+			q.r = hr.WithContext(context.WithValue(hr.Context(), pollTraceKey{}, pt))
+		}
+	}
 	var out any
+	pt.enter(q.ctx(), "auth")
 	err := a.authorize(q)
+	if err == nil && pt != nil {
+		pt.hostID = hostOf(q)
+	}
 	if err == nil {
+		pt.enter(q.ctx(), "body")
 		err = a.readBody(q)
 	}
 	if err == nil {
@@ -388,11 +402,15 @@ func (a *App) serve(w http.ResponseWriter, hr *http.Request, kind int, h handler
 		}
 	}
 	if err == nil {
+		pt.enter(q.ctx(), "write_reply")
 		if r, ok := out.(raw); ok {
 			err = r(w)
 		} else {
 			err = writeJSONReply(w, hr, out)
 		}
+	}
+	if err == nil && pt != nil && q.r.Context().Err() == nil {
+		pt.enter(q.ctx(), "done")
 	}
 	var he *HTTPError
 	if err != nil && q.r.Context().Err() != nil && !errors.As(err, &he) {
