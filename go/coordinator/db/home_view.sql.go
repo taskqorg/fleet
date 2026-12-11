@@ -285,6 +285,35 @@ func (q *Queries) HomeProblemsSummary(ctx context.Context) ([]HomeProblemsSummar
 	return items, nil
 }
 
+const homeSessionTasks = `-- name: HomeSessionTasks :many
+SELECT id, task_id FROM session WHERE id=ANY($1::text[]) AND task_id IS NOT NULL
+`
+
+type HomeSessionTasksRow struct {
+	ID     string
+	TaskID *string
+}
+
+func (q *Queries) HomeSessionTasks(ctx context.Context, dollar_1 []string) ([]HomeSessionTasksRow, error) {
+	rows, err := q.db.Query(ctx, homeSessionTasks, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeSessionTasksRow
+	for rows.Next() {
+		var i HomeSessionTasksRow
+		if err := rows.Scan(&i.ID, &i.TaskID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const homeSupersededExecutions = `-- name: HomeSupersededExecutions :many
 SELECT e.id::text
 FROM execution e

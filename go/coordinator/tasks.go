@@ -2638,6 +2638,13 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName,
 		CanControl: ptr(q.person != nil && !isViewer(q.person)),
 		Progress:   it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
+	outcomes, err := taskOutcomes(q, []string{id})
+	if err != nil {
+		return none, err
+	}
+	if outcome, ok := outcomes[id]; ok {
+		d.Outcome = &outcome
+	}
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
 		return none, err
@@ -2819,7 +2826,17 @@ func taskListRows(q *Request, sql string, p []any, err error) ([]contract.TaskRo
 		ids = append(ids, out[len(out)-1].Id)
 	}
 	stages, err := taskDeliveryStages(q, ids)
+	if err != nil {
+		return nil, err
+	}
+	outcomes, err := taskOutcomes(q, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
+		if outcome, ok := outcomes[out[i].Id]; ok {
+			out[i].Outcome = &outcome
+		}
 		if s, ok := stages[out[i].Id]; ok {
 			out[i].Stage = &s
 		}

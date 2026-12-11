@@ -110,7 +110,9 @@ WHERE t.tombstoned_at IS NULL
   AND (NOT $1::boolean OR t.project_id = ANY($2::text[]) OR ($3::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY($4::text[]), false)
   AND (NOT $5::boolean OR t.project_id IS NOT NULL)
-  AND (t.state = 'completed' OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
+  AND ((t.state = 'completed' AND ($6::timestamptz IS NULL
+        OR t.created_at <= $6::timestamptz))
+       OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
   AND coalesce(
     CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
       THEN (dr.proof->>'deliveredAt')::timestamptz END,
@@ -118,7 +120,7 @@ WHERE t.tombstoned_at IS NULL
       THEN (dr.proof->>'mergedAt')::timestamptz END,
     t.accepted_at,
     t.state_at
-  ) > $6::timestamptz
+  ) > $7::timestamptz
   AND coalesce(
     CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
       THEN (dr.proof->>'deliveredAt')::timestamptz END,
@@ -126,7 +128,7 @@ WHERE t.tombstoned_at IS NULL
       THEN (dr.proof->>'mergedAt')::timestamptz END,
     t.accepted_at,
     t.state_at
-  ) <= $7::timestamptz
+  ) <= $8::timestamptz
 ORDER BY
   CASE WHEN coalesce((
     SELECT sum(et.active_ms)::bigint
@@ -143,13 +145,14 @@ ORDER BY
 `
 
 type DailySummaryDeliveredTasksParams struct {
-	Scoped         bool
-	Projects       []string
-	IncludeOutside bool
-	Excluded       []string
-	ExcludeOutside bool
-	WindowStart    pgtype.Timestamptz
-	WindowEnd      pgtype.Timestamptz
+	Scoped                 bool
+	Projects               []string
+	IncludeOutside         bool
+	Excluded               []string
+	ExcludeOutside         bool
+	LegacyCompletionCutoff pgtype.Timestamptz
+	WindowStart            pgtype.Timestamptz
+	WindowEnd              pgtype.Timestamptz
 }
 
 type DailySummaryDeliveredTasksRow struct {
@@ -171,6 +174,7 @@ func (q *Queries) DailySummaryDeliveredTasks(ctx context.Context, arg DailySumma
 		arg.IncludeOutside,
 		arg.Excluded,
 		arg.ExcludeOutside,
+		arg.LegacyCompletionCutoff,
 		arg.WindowStart,
 		arg.WindowEnd,
 	)

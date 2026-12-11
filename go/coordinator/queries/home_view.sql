@@ -98,3 +98,6 @@ WHERE t.state='failed' AND t.code IS NOT NULL
  AND NOT coalesce(t.project_id=ANY(sqlc.arg(excluded)::text[]), false)
  AND (NOT sqlc.arg(exclude_outside)::boolean OR t.project_id IS NOT NULL)
 ORDER BY triage.asked_at DESC,triage.seq DESC LIMIT 3;
+
+-- name: HomeSessionTasks :many
+SELECT id, task_id FROM session WHERE id=ANY($1::text[]) AND task_id IS NOT NULL;

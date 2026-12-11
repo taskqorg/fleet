@@ -942,3 +942,43 @@ WHERE (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
     AND (c.data ? 'designOffer' OR c.data->'productChoice' ? 'unsealedArtifacts' OR c.data ? 'designUnsealedSelection')
     AND (c.state='open' OR c.state='answered' AND c.answer IS DISTINCT FROM sqlc.arg(rework)::text)))
 ORDER BY t.id;
+
+-- name: TaskOutcomeInputs :many
+SELECT sqlc.embed(t), p.proof, coalesce(p.verification_key, '')::text AS verification_key,
+ EXISTS (
+  SELECT 1 FROM question q
+  WHERE q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
+   AND q.state='open' AND q.tombstoned_at IS NULL AND sqlc.arg(viewer)::text<>''
+   AND q.addressed_to=sqlc.arg(viewer)::text AND (q.data->>'blockerBot') IS NULL
+ ) AS waits_for_viewer
+FROM task t LEFT JOIN task_delivery_result p
+ ON p.task_id=t.id AND p.project_id IS NOT DISTINCT FROM t.project_id
+WHERE t.id=ANY(sqlc.arg(task_ids)::text[]) AND t.tombstoned_at IS NULL AND t.created_at>sqlc.arg(since)::timestamptz;
+
+-- name: TaskOutcomeChecks :many
+-- A failed ordinary check reports without a key. Its admission binds the failure to the delivery.
+SELECT e.id, e.ended_at AS observed_at,
+ CASE WHEN e.state='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict
+FROM execution e
+LEFT JOIN task_delivery_verification v ON v.execution_id=e.id AND v.task_id=e.task_id
+ AND v.project_id IS NOT DISTINCT FROM e.project_id AND v.verification_key=sqlc.arg(verification_key)::text
+WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
+ AND e.kind='agent_run' AND e.observation='confirmed' AND e.tombstoned_at IS NULL
+ AND e.ended_at>=sqlc.arg(installed_at)::timestamptz
+ AND (sqlc.narg(registered_execution)::text IS NULL OR (
+   e.id=sqlc.narg(registered_execution)::text AND e.started_at>=sqlc.arg(installed_at)::timestamptz
+   AND e.ended_at<=v.deadline
+ ))
+ AND ((e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
+   AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text)
+  OR (e.state='failed' AND v.execution_id IS NOT NULL
+   AND e.data->'report'->>'outcome'='failed' AND e.data->'report'->>'liveCheckGap' IS NULL));
+
+-- name: TaskOutcomeGaps :many
+SELECT p.id, p.opened_at AS observed_at, (p.data->>'reason')::text AS reason
+FROM problem p
+WHERE p.cause='delivery-verification-gap:'||sqlc.arg(task_id)::text
+ AND p.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
+ AND p.source='delivery-verification-gap' AND p.tombstoned_at IS NULL
+ AND p.data->>'taskId'=sqlc.arg(task_id)::text AND p.data->>'liveCheck'=sqlc.arg(verification_key)::text
+ AND p.opened_at>=sqlc.arg(installed_at)::timestamptz AND nullif(btrim(p.data->>'reason'), '') IS NOT NULL;

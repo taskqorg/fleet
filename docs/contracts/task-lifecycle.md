@@ -85,7 +85,7 @@ A **late failure** is an execution failure that occurred after the installation 
 
 **Paused-run Stop.** Pause prevents new work from starting and allows active work to continue. Show the observed number of active runs while paused and offer Stop when that count is positive. The confirmation names the task and explains that Stop cancels it under the existing task authority. Keep or Escape dismisses the confirmation and returns focus to the invoking control. Confirm cancels the task, records the audited stop request and asks the owning host to stop current work. Show the last observed run state until the host confirms the outcome. Returning from task detail restores the originating route, focus and scroll.
 
-Not built: The Tasks and Home delivery and proof projection, automatic verification-gap closure from later proof, and the paused-run Stop control.
+The read-only projection applies to tasks created after the delivery and proof contract entered main at 08:25:40 UTC on 2026-12-11. Rendering later proof removes the unproven mark when that proof is current. Automatic verification-gap Problem closure and the paused-run Stop control are separate from the read-only projection.
 
 ## Recovery and reconciliation
 

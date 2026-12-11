@@ -1342,6 +1342,195 @@ func (q *Queries) TaskNeedsRecoveryWake(ctx context.Context, taskID string) (boo
 	return column_1, err
 }
 
+const taskOutcomeChecks = `-- name: TaskOutcomeChecks :many
+SELECT e.id, e.ended_at AS observed_at,
+ CASE WHEN e.state='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict
+FROM execution e
+LEFT JOIN task_delivery_verification v ON v.execution_id=e.id AND v.task_id=e.task_id
+ AND v.project_id IS NOT DISTINCT FROM e.project_id AND v.verification_key=$1::text
+WHERE e.task_id=$2::text AND e.project_id IS NOT DISTINCT FROM $3::text
+ AND e.kind='agent_run' AND e.observation='confirmed' AND e.tombstoned_at IS NULL
+ AND e.ended_at>=$4::timestamptz
+ AND ($5::text IS NULL OR (
+   e.id=$5::text AND e.started_at>=$4::timestamptz
+   AND e.ended_at<=v.deadline
+ ))
+ AND ((e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
+   AND e.data->'report'->>'liveCheck'=$1::text)
+  OR (e.state='failed' AND v.execution_id IS NOT NULL
+   AND e.data->'report'->>'outcome'='failed' AND e.data->'report'->>'liveCheckGap' IS NULL))
+`
+
+type TaskOutcomeChecksParams struct {
+	VerificationKey     string
+	TaskID              string
+	ProjectID           *string
+	InstalledAt         pgtype.Timestamptz
+	RegisteredExecution *string
+}
+
+type TaskOutcomeChecksRow struct {
+	ID         string
+	ObservedAt *time.Time
+	Verdict    string
+}
+
+// A failed ordinary check reports without a key. Its admission binds the failure to the delivery.
+func (q *Queries) TaskOutcomeChecks(ctx context.Context, arg TaskOutcomeChecksParams) ([]TaskOutcomeChecksRow, error) {
+	rows, err := q.db.Query(ctx, taskOutcomeChecks,
+		arg.VerificationKey,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.InstalledAt,
+		arg.RegisteredExecution,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskOutcomeChecksRow
+	for rows.Next() {
+		var i TaskOutcomeChecksRow
+		if err := rows.Scan(&i.ID, &i.ObservedAt, &i.Verdict); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskOutcomeGaps = `-- name: TaskOutcomeGaps :many
+SELECT p.id, p.opened_at AS observed_at, (p.data->>'reason')::text AS reason
+FROM problem p
+WHERE p.cause='delivery-verification-gap:'||$1::text
+ AND p.project_id IS NOT DISTINCT FROM $2::text
+ AND p.source='delivery-verification-gap' AND p.tombstoned_at IS NULL
+ AND p.data->>'taskId'=$1::text AND p.data->>'liveCheck'=$3::text
+ AND p.opened_at>=$4::timestamptz AND nullif(btrim(p.data->>'reason'), '') IS NOT NULL
+`
+
+type TaskOutcomeGapsParams struct {
+	TaskID          string
+	ProjectID       *string
+	VerificationKey string
+	InstalledAt     pgtype.Timestamptz
+}
+
+type TaskOutcomeGapsRow struct {
+	ID         string
+	ObservedAt time.Time
+	Reason     string
+}
+
+func (q *Queries) TaskOutcomeGaps(ctx context.Context, arg TaskOutcomeGapsParams) ([]TaskOutcomeGapsRow, error) {
+	rows, err := q.db.Query(ctx, taskOutcomeGaps,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.VerificationKey,
+		arg.InstalledAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskOutcomeGapsRow
+	for rows.Next() {
+		var i TaskOutcomeGapsRow
+		if err := rows.Scan(&i.ID, &i.ObservedAt, &i.Reason); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskOutcomeInputs = `-- name: TaskOutcomeInputs :many
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, p.proof, coalesce(p.verification_key, '')::text AS verification_key,
+ EXISTS (
+  SELECT 1 FROM question q
+  WHERE q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
+   AND q.state='open' AND q.tombstoned_at IS NULL AND $1::text<>''
+   AND q.addressed_to=$1::text AND (q.data->>'blockerBot') IS NULL
+ ) AS waits_for_viewer
+FROM task t LEFT JOIN task_delivery_result p
+ ON p.task_id=t.id AND p.project_id IS NOT DISTINCT FROM t.project_id
+WHERE t.id=ANY($2::text[]) AND t.tombstoned_at IS NULL AND t.created_at>$3::timestamptz
+`
+
+type TaskOutcomeInputsParams struct {
+	Viewer  string
+	TaskIds []string
+	Since   pgtype.Timestamptz
+}
+
+type TaskOutcomeInputsRow struct {
+	Task            Task
+	Proof           []byte
+	VerificationKey string
+	WaitsForViewer  bool
+}
+
+func (q *Queries) TaskOutcomeInputs(ctx context.Context, arg TaskOutcomeInputsParams) ([]TaskOutcomeInputsRow, error) {
+	rows, err := q.db.Query(ctx, taskOutcomeInputs, arg.Viewer, arg.TaskIds, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskOutcomeInputsRow
+	for rows.Next() {
+		var i TaskOutcomeInputsRow
+		if err := rows.Scan(
+			&i.Task.ID,
+			&i.Task.ProjectID,
+			&i.Task.Title,
+			&i.Task.ExpectedOutcome,
+			&i.Task.State,
+			&i.Task.StateBeforePause,
+			&i.Task.WaitReason,
+			&i.Task.Priority,
+			&i.Task.CompletionRequirements,
+			&i.Task.ResultDestination,
+			&i.Task.DeliveryMethod,
+			&i.Task.AcceptedBy,
+			&i.Task.AcceptedAt,
+			&i.Task.AcceptedArtifactIds,
+			&i.Task.CreatedBy,
+			&i.Task.CreatedAt,
+			&i.Task.UpdatedAt,
+			&i.Task.Seq,
+			&i.Task.DirectedBy,
+			&i.Task.RequestedBy,
+			&i.Task.TakenFrom,
+			&i.Task.PauseReason,
+			&i.Task.Code,
+			&i.Task.StateAt,
+			&i.Task.CreatedBySessionID,
+			&i.Task.CreatedByExecutionID,
+			&i.Task.TombstonedAt,
+			&i.Task.HeldBy,
+			&i.Task.HeldByName,
+			&i.Task.DuplicateAnchor,
+			&i.Task.NormalizedTitle,
+			&i.Proof,
+			&i.VerificationKey,
+			&i.WaitsForViewer,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskPreMergeBriefMessage = `-- name: TaskPreMergeBriefMessage :one
 SELECT coalesce(m.text,'')::text
 FROM task t JOIN session s ON s.task_id=t.id AND s.project_id=t.project_id

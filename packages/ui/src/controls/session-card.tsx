@@ -27,19 +27,23 @@ export function SessionCard(p: {
   question?: JSX.Element;
   /** Last confirmed time when the card's data is not current: the card dims and shows the offline marker age. */
   staleSince?: number; clock?: number;
-  onOpen?: () => void;
+  stateLabel?: string;
+  stateIndicator?: Life;
+  returnKey?: string;
+  onOpen?: (opener: HTMLElement) => void;
 }) {
-  const word = createMemo(() => states.life[p.state].label);
+  const word = createMemo(() => p.stateLabel ?? states.life[p.state].label);
   const meta = createMemo(() => p.meta ?? []);
   const open = (e: KeyboardEvent | MouseEvent) => {
     if (e instanceof KeyboardEvent && (e.key !== 'Enter' || e.target !== e.currentTarget)) return;
-    p.onOpen?.();
+    p.onOpen?.(e.currentTarget as HTMLElement);
   };
   return (
     <article
       class={['scard', BORDER[p.state] ? `b-${BORDER[p.state]}` : '', { 'is-stale': p.staleSince !== undefined }]}
       data-ui="session-card"
       data-state={p.state}
+      data-return-key={p.returnKey}
       tabindex={0}
       aria-label={`${p.name}, ${word()}${p.staleSince !== undefined ? `, last seen ${age(p.staleSince, p.clock ?? Date.now()).long}` : ''}`}
       onClick={open}
@@ -49,7 +53,7 @@ export function SessionCard(p: {
         <Avatar {...p.avatar} />
         <div class="scard-who">
           <div class="scard-name"><b>{p.name}</b><Show when={p.project} keyed>{pr => <ProjectChip name={pr} />}</Show></div>
-          <StateDot state={p.state} />
+          <StateDot state={p.stateIndicator ?? p.state} label={p.stateLabel} />
         </div>
         <Show when={p.staleSince !== undefined}><OfflineMarker state="offline" since={p.staleSince} now={p.clock ?? Date.now()} /></Show>
       </div>

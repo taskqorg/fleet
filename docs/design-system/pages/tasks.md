@@ -1,6 +1,6 @@
 # Tasks (operator)
 
-**Preview sources:** [scene directory](../../../packages/ui/book/scenes/pages/tasks/list). Existing mockups are reference fixtures.
+**Preview sources:** [scene directory](../../../packages/ui/book/scenes/pages/tasks/list). [Delivery and proof](../../../packages/ui/book/scenes/pages/tasks/delivery-proof/scene.json) shows the task facts. Existing mockups are reference fixtures.
 
 **Target home.** The Tasks facet of a project: `/projects/<code>/tasks` and `/projects/<code>/tasks/T-FLT-42` ([projects](projects.md#target)); the rail item Tasks leaves ([OR-46](../owner-rules.md)). The list and detail below keep their rules inside the facet.
 
@@ -23,7 +23,7 @@
 
 Catalogue and Bot Tasks links open the canonical Projects task. Back and Close return to the originating list with its filters, scroll and selected row focus. Results lists the task’s artifacts and opens any retained image in the shared full-screen viewer. Keep History accessible.
 
-**Current work first:** show the backend task state and reason, linked deliverable and open decision text/options before the full outcome. Show the latest execution problem separately, including when that execution has no report. Show the latest available stored worker report with its report time with its reported outcome and summary; an execution report does not establish task completion, verification or publication. Withdrawn questions are history, never answerable next steps. Label answered decisions as previous answers. Preserve the complete outcome in the shared inline disclosure.
+**Current work first:** show the [delivery outcome and proof](../../contracts/task-lifecycle.md#delivery-and-proof-states) when applicable, the lifecycle and reason, linked deliverable and open decision text/options before the full outcome. Show the latest execution problem separately, including when that execution has no report. Show the latest available stored worker report with its report time with its reported outcome and summary; an execution report does not establish task completion, verification or publication. Withdrawn questions are history, never answerable next steps. Label answered decisions as previous answers. Preserve the complete outcome in the shared inline disclosure.
 
 **Detail head (J4):** the project, then **Open session** (the latest execution's session, `/conversations/<id>`), Pin and the state action. Under the title the state line adds the [delivery stage](../controls/stage-chip.md) of the task's first pull request, and each of its pull requests, the first (lowest number) first, follows as a [live row](../controls/live-row.md) kind delivery that opens it in Delivery. A pull request is the task's when its head branch is the branch of one of the task's sessions (`<branch prefix>/<session id>`), however the worker opened it, so workers take no extra step; `publishing_status` and `delivery_status` items name its `sessionId` and `taskId`, and `publishing_status` with `taskId` gives one task's pull requests. Delivery keeps a merged pull request for 24 hours, so an older one leaves the head.
 

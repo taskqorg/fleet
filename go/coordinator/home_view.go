@@ -139,6 +139,10 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 		}
 	}
 
+	if out.TaskOutcomes, err = homeTaskOutcomes(q, out.Sessions); err != nil {
+		return out, err
+	}
+
 	// Sessions done today and since the visit: counted here, never sent.
 	if out.Counts.DoneToday, out.Counts.DoneSince, err = homeDone(q, f, dayStart, since); err != nil {
 		return out, err
@@ -278,6 +282,35 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 
 // homeMerged: the pull requests of allowed projects merged since since, one per project, repository and number, as
 // publishingStatus merges delivery's items with the publishing records (a record without a merge time keeps the item's).
+func homeTaskOutcomes(q *Request, sessions []contract.SessionRow) (map[string]contract.TaskOutcomeFacts, error) {
+	if len(sessions) == 0 {
+		return nil, nil
+	}
+	sessionIDs := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		sessionIDs = append(sessionIDs, session.Id)
+	}
+	links, err := q.db().HomeSessionTasks(q.ctx(), sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	taskIDs := make([]string, 0, len(links))
+	for _, link := range links {
+		taskIDs = append(taskIDs, deref(link.TaskID))
+	}
+	tasks, err := taskOutcomes(q, taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]contract.TaskOutcomeFacts)
+	for _, link := range links {
+		if outcome, ok := tasks[deref(link.TaskID)]; ok {
+			out[link.ID] = outcome
+		}
+	}
+	return out, nil
+}
+
 func homeMerged(allowed map[string]bool, since time.Time) int64 {
 	merged := map[string]string{}
 	key := func(project, repo string, n int64) string {
