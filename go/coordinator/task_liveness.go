@@ -88,7 +88,7 @@ func deliverProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.
 		return "", time.Time{}, err
 	}
 	if t.State == db.TaskStatePaused || t.HeldBy != nil {
-		return "", now.Add(time.Minute), nil
+		return "task paused or held", now.Add(time.Minute), nil
 	}
 	p, err := q.db().ProblemGet(q.ctx(), w.SourceID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -113,7 +113,7 @@ func deliverProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.
 	if err := recoveryControlReady(q, t, latest, "problem_unblocked", "retry", true, false); err != nil {
 		var conflict *HTTPError
 		if errors.As(err, &conflict) && conflict.Code == 409 {
-			return "", now.Add(time.Minute), nil
+			return conflict.Msg, now.Add(time.Minute), nil
 		}
 		return "", time.Time{}, err
 	}
@@ -145,7 +145,7 @@ func deliverProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.
 			return "ordinary message admitted", time.Time{}, nil
 		}
 		if err == nil {
-			return "", now.Add(time.Minute), nil
+			return "conversation busy or owner input pending", now.Add(time.Minute), nil
 		}
 		if !errors.As(err, &conflict) || conflict.Code != 409 {
 			return "", time.Time{}, err

@@ -2157,6 +2157,16 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 	if err != nil {
 		return nil, err
 	}
+	ids := make([]string, 0, len(rs))
+	for _, r := range rs {
+		if r.State == "answered" {
+			ids = append(ids, r.ID)
+		}
+	}
+	receipts, err := answerReceipts(q, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]contract.QuestionRow, 0, len(rs))
 	for _, r := range rs {
 		if string(r.ArtifactIds) == "null" {
@@ -2172,6 +2182,9 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 		row := contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
 			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: rawJSON(r.Options), AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)}
+		if receipt, ok := receipts[r.ID]; ok {
+			row.AnswerDelivery = ptr(answerDelivery(receipt))
+		}
 		if r.RetiredRecoveryOffer {
 			row.AnswerEligibility = ptr("unavailable")
 		} else if row.State == "open" {
@@ -3306,8 +3319,8 @@ func init() {
 			if err := json.Unmarshal(row.Data, &data); err != nil {
 				return none, err
 			}
-			note := strings.TrimSpace(*r.ReworkNote)
-			if answer != designRework || note == "" || len([]rune(note)) > 4000 || data.ProductChoice == nil && data.DesignOffer == nil && (data.Approval == nil || data.Approval.Action != serviceGrantApproval) {
+			note := *r.ReworkNote
+			if answer != designRework || strings.TrimSpace(note) == "" || len([]rune(note)) > 4000 || data.ProductChoice == nil && data.DesignOffer == nil && (data.Approval == nil || data.Approval.Action != serviceGrantApproval) {
 				return none, fail(400, "A reworkNote must accompany Rework on a product or design choice and contain up to 4000 characters")
 			}
 			if row.State == db.QuestionStateAnswered && questionAnswerWithReworkNote(row) != designRework+"\n"+note {

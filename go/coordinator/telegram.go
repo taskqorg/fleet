@@ -1797,7 +1797,7 @@ type telegramCardOption struct {
 }
 
 type telegramCardAnswer struct {
-	Value, Copy, Actor, When string
+	Value, Copy, Actor, When, Receipt string
 }
 
 func renderTelegramCard(card telegramCardSpec) (string, tgMarkup) {
@@ -1859,7 +1859,7 @@ func renderTelegramCard(card telegramCardSpec) (string, tgMarkup) {
 		keys.InlineKeyboard = append(keys.InlineKeyboard, links)
 	}
 	if card.Answer != nil {
-		lines = append(lines, "✓ "+say(lang, "decisionAnswered", answer+" · "+strings.Join(strings.Fields(card.Answer.Actor), " ")+", "+card.Answer.When))
+		lines = append(lines, "✓ "+say(lang, "decisionAnswered", answer+card.Answer.Receipt+" · "+strings.Join(strings.Fields(card.Answer.Actor), " ")+", "+card.Answer.When))
 	} else if card.Withdrawn {
 		lines = append(lines, say(lang, "withdrawn", ""))
 	}

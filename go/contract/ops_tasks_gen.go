@@ -935,6 +935,7 @@ type ProductChoiceCard struct {
 	OnSilence      string                    `json:"onSilence"`
 	Options        []ProductChoiceCardOption `json:"options"`
 	Recommendation *QuestionRecommendation   `json:"recommendation,omitempty"`
+	SamePicturesAs *string                   `json:"samePicturesAs,omitempty"`
 	Unsealed       *bool                     `json:"unsealed,omitempty"`
 }
 
@@ -2238,6 +2239,7 @@ type QuestionRow struct {
 	Acceptance        *AcceptanceContext `json:"acceptance,omitempty"`
 	AddressedTo       *string            `json:"addressedTo,omitempty"`
 	Answer            *string            `json:"answer"`
+	AnswerDelivery    *string            `json:"answerDelivery,omitempty"`
 	AnswerEligibility *string            `json:"answerEligibility,omitempty"`
 	AnsweredAt        *string            `json:"answeredAt"`
 	AnsweredBy        *string            `json:"answeredBy"`

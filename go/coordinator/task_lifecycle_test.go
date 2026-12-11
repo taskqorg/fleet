@@ -341,7 +341,7 @@ func TestTaskQuestionWakeReplay(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,task_id,request_id,text,state,execution_id)
 					VALUES($1,$2,$3,$1,'existing steer','steering',$4)`, steer, sid, taskID, run)
 				runLifecycleWake(t, e, "reply:"+qid, now)
-				check(0, nil)
+				check(0, ptr("ordinary message recorded"))
 				if tc.read {
 					e.opInto(t, "ask", doc{"executionId": run, "resume": qid}, e.ownerHeaders(), &map[string]any{})
 					check(0, ptr("read by asking session"))
@@ -350,14 +350,21 @@ func TestTaskQuestionWakeReplay(t *testing.T) {
 					return
 				}
 				lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1", run)
-				runLifecycleWake(t, e, "reply:"+qid, now.Add(6*time.Second))
-				check(0, nil)
 				lifecycleSQL(t, e, "UPDATE queued_message SET state='cancelled' WHERE id=$1", steer)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					return agentPromoteOnly(q, sid)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				check(1, ptr("ordinary message recorded"))
+				answer()
+				check(1, ptr("ordinary message recorded"))
+			} else {
+				runLifecycleWake(t, e, "reply:"+qid, now)
+				check(1, ptr("ordinary message admitted"))
+				answer()
+				check(1, ptr("ordinary message admitted"))
 			}
-			runLifecycleWake(t, e, "reply:"+qid, now.Add(12*time.Second))
-			check(1, ptr("ordinary message admitted"))
-			answer()
-			check(1, ptr("ordinary message admitted"))
 			if !tc.busy {
 				// A legacy receipt remains proof even after the asking session is archived.
 				lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", sid)

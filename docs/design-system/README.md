@@ -43,6 +43,14 @@ Fleet starts the designer for eligible full-design tasks and starts the implemen
 
 A full-design result must come from an execution admitted under the current selection. Once a managed PR is published, acceptance waits for its current head to reach the required delivery stage and selects the execution that published it. A subsequent live-check turn supplies its own verification and leaves the publishing execution as the result. Designer output is eligible for design review only. The delivery-gap policy also requires the exact publisher and its evidence.
 
+#### Owner answers and rework
+
+1. Fleet gives owner input priority. A conversation with an undelivered owner answer or queued owner message cannot admit a Fleet-generated turn.
+2. The asking agent receives the stored answer and any note verbatim, in the order the owner sent them. Web and Telegram use the same delivery path. An empty rework field sends immediately.
+3. Each Fleet-generated turn names the event that started it and follows the owner's latest answer. A newer question from the asking conversation does not hold back an older reply.
+4. The answered card, conversation marker and Previous answers show the stored option, quoted note or “no note”, and delivery time and recipient or the reason delivery is waiting. A waiting conversation run shows the reason on its run line.
+5. A new design card after Request changes shows new pictures or explains why the pictures were kept. Fleet flags identical pictures as “Same pictures as Q-… (changes requested)” and asks the agent for one line of explanation while keeping the card available.
+
 ### Minor UI fast-track
 
 Use `minor-ui` for local fixes to focus, spacing, copy or labels that leave the existing interaction, meaning, navigation and shared design contract intact. Review confirms that scope. Uncertain impact follows the full workflow. The fast-track skips design and design review.

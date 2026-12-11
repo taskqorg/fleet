@@ -693,6 +693,32 @@ func checkSteerReplayAccess(q *Request, s agentSession, run agentExecution) erro
 
 // agentSubmitFrom: agentSubmit for a message a trigger sends; triggerID marks the queued and the sent message.
 func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, triggerID string, wake *botWakeProvenance) (agentSubmitted, error) {
+	return agentSubmitOrdered(q, r, source, triggerID, wake, nil)
+}
+
+func sessionEarlierReply(q *Request, sid, taskID string, questionID *string, before *time.Time) (bool, error) {
+	return unscoped(q, func() (bool, error) {
+		return q.db().SessionEarlierReply(q.ctx(), db.SessionEarlierReplyParams{
+			SessionID: &sid, TaskID: strPtr(taskID), QuestionID: questionID, BeforeAt: tsOf(before),
+		})
+	})
+}
+
+func pendingConversationOwnerInput(q *Request, s agentSession) (bool, error) {
+	if pending, err := sessionEarlierReply(q, s.ID, firstString(s.DeliveryID, s.TaskID), nil, nil); pending || err != nil {
+		return pending, err
+	}
+	rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &s.ID, State: ptr("queued")})
+	return slices.ContainsFunc(rows, func(m agentQueued) bool {
+		return m.SentBy != "Fleet" || strings.HasPrefix(m.RequestID, "reply:")
+	}), err
+}
+
+func fleetGeneratedMessage(source string, wake *botWakeProvenance) bool {
+	return source == "wake" || source == "trigger" || source == "transition" || wake != nil
+}
+
+func agentSubmitOrdered(q *Request, r *contract.MessageSendRequest, source, triggerID string, wake *botWakeProvenance, answeredAt *time.Time) (agentSubmitted, error) {
 	const changedComposerTarget = "Composer target changed. Review the new target and send again."
 	var none agentSubmitted
 	sid := deref(r.SessionId)
@@ -859,15 +885,41 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			return m.Error != errBotAutomationsPaused.Error()
 		})
 	}
-	startNow := active == nil && !waitingAhead
+	createdAt := time.Now()
+	generated := answeredAt == nil && fleetGeneratedMessage(source, wake)
+	var pendingReply bool
+	if answeredAt == nil {
+		var before *time.Time
+		if !generated {
+			before = &createdAt
+		}
+		pendingReply, err = sessionEarlierReply(q, sid, firstString(s.DeliveryID, s.TaskID), nil, before)
+		if err != nil {
+			return none, err
+		}
+	} else {
+		createdAt = *answeredAt
+	}
+	startNow := active == nil && !waitingAhead && !pendingReply
+	var queueReason string
+	switch {
+	case pendingReply:
+		queueReason = "earlier owner answer"
+	case active != nil:
+		queueReason = "conversation busy"
+	case waitingAhead:
+		queueReason = "earlier queued message"
+	}
 	if startNow {
 		releasePending, err := q.db().SessionReleasePending(q.ctx(), &sid)
 		if err != nil {
 			return none, err
 		}
 		startNow = !releasePending
+		if releasePending {
+			queueReason = "previous run is releasing its host"
+		}
 	}
-	var queueReason string
 	if s.BotID != "" {
 		var blockerProject string
 		if botBlockerWake {
@@ -925,14 +977,18 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 	}
 	m := agentQueued{ID: newID(), SessionID: sid, ProjectID: s.ProjectID, TaskID: s.TaskID, RequestID: requestID, Text: text, State: "queued",
-		CreatedAt: nowMs(), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject}
+		CreatedAt: createdAt.UnixMilli(), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject}
 	if len(attachments) > 0 {
 		m.Attachments, m.AttachmentRequest = jsonBytes(attachments), ids
 	}
 	// A message with attachments is queued, never steered: its files are staged before a turn starts.
 	// A run asked to stop takes no steer: the message waits for the next turn (cancelWithStop).
-	steer := queueReason == "" && deref(r.Delivery) == "steer" && active != nil && active.State == "running" && !isTrue(active.StopRequested) &&
-		len(attachments) == 0 && (r.Composer == nil || r.Composer.ExecutionId != nil)
+	steer := (queueReason == "" || queueReason == "conversation busy" || queueReason == "earlier queued message") &&
+		deref(r.Delivery) == "steer" && active != nil && active.State == "running" && !isTrue(active.StopRequested) &&
+		len(attachments) == 0 && (r.Composer == nil || r.Composer.ExecutionId != nil) &&
+		!slices.ContainsFunc(waiting, func(m agentQueued) bool {
+			return m.Source == "wake" && strings.HasPrefix(m.RequestID, "reply:")
+		})
 	var scopedTasklessSteer bool
 	if steer {
 		scopedTasklessSteer, err = issuedTasklessBugsink(q, *active)
@@ -1102,9 +1158,26 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 			continue
 		}
+		generated := m.SentBy == "Fleet" && !strings.HasPrefix(m.RequestID, "reply:")
+		var before *time.Time
+		var questionID *string
+		if id, reply := strings.CutPrefix(m.RequestID, "reply:"); reply && m.SentBy == "Fleet" {
+			questionID = &id
+		} else if !generated {
+			// The existing queue stores milliseconds. Include answers in the same millisecond.
+			at := time.UnixMilli(m.CreatedAt + 1)
+			before = &at
+		}
+		pendingReply, err := sessionEarlierReply(q, sid, m.TaskID, questionID, before)
+		if err != nil {
+			return err
+		}
+		if pendingReply {
+			continue
+		}
 		earlier := false
 		for _, x := range queued[:i] {
-			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() && x.CreatedAt < m.CreatedAt {
+			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() {
 				earlier = true
 			}
 		}

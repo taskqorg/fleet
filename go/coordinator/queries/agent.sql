@@ -90,7 +90,9 @@ ORDER BY seq;
 SELECT * FROM queued_message
 WHERE state IN ('queued','steering') AND state = sqlc.arg(state)::text
  AND (sqlc.narg(session_id)::text IS NULL OR session_id = sqlc.narg(session_id))
-ORDER BY seq;
+-- Fleet messages wait behind owner input. A reply uses its answer time and wins a same-millisecond tie.
+ORDER BY (sent_by IS NOT DISTINCT FROM 'Fleet' AND NOT (source IS NOT DISTINCT FROM 'wake' AND coalesce(request_id,'') LIKE 'reply:%')),
+ created_at, (source IS NOT DISTINCT FROM 'wake' AND coalesce(request_id,'') LIKE 'reply:%') DESC, seq;
 
 -- name: QueuedMessagePut :exec
 INSERT INTO queued_message(id, session_id, project_id, task_id, request_id, text, state, execution_id, steer_command_id, sent_by, source, created_at, payload)

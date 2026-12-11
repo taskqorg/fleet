@@ -43,14 +43,42 @@ SELECT id,revision,attempts,next_attempt_at FROM task_wake
 WHERE disposition IS NULL AND next_attempt_at<=sqlc.arg(due_at)
 ORDER BY next_attempt_at,id LIMIT $1;
 
+-- name: TaskWakeWait :exec
+UPDATE task_wake SET wait_reason= @reason WHERE id=$1;
+
+-- name: SessionEarlierReply :one
+SELECT EXISTS (
+ SELECT 1 FROM task_wake w JOIN question answer ON answer.id=w.source_id
+ LEFT JOIN question current ON current.id=sqlc.narg(question_id)::text
+ WHERE w.kind='reply' AND w.disposition IS NULL
+ AND (answer.session_id= @session_id OR (answer.session_id IS NULL AND w.task_id=sqlc.narg(task_id)::text))
+ AND CASE WHEN current.id IS NOT NULL THEN
+    (answer.answered_at,answer.seq)<(current.answered_at,current.seq)
+   ELSE sqlc.narg(before_at)::timestamptz IS NULL OR answer.answered_at<sqlc.narg(before_at)::timestamptz
+ END
+)::boolean;
+
+-- name: TaskReplyBlockedByQuestion :one
+SELECT EXISTS (
+ SELECT 1 FROM question other JOIN question answered ON answered.id= @question_id
+ WHERE other.task_id= @task_id AND other.state='open' AND other.kind IN ('agent_question','operator_decision','secret')
+ AND NOT (other.session_id IS NOT DISTINCT FROM answered.session_id AND other.session_id IS NOT NULL
+  AND other.asked_at >= date_trunc('milliseconds',answered.answered_at) AND other.seq>answered.seq)
+)::boolean;
+
 -- name: TaskWakeGet :one
 SELECT * FROM task_wake WHERE id=$1 FOR UPDATE;
 
 -- name: TaskWakeFinish :exec
-UPDATE task_wake SET disposition=sqlc.arg(disposition) WHERE id=$1;
+UPDATE task_wake SET disposition=sqlc.arg(disposition),wait_reason=NULL WHERE id=$1;
 
 -- name: TaskWakeReadAnswer :exec
-UPDATE task_wake SET disposition='read by asking session' WHERE id=$1 AND kind='reply' AND disposition IS NULL;
+WITH seen AS (
+ UPDATE task_wake w SET disposition='read by asking session',wait_reason=NULL
+ WHERE w.id=$1 AND w.kind='reply' AND (w.disposition IS NULL OR w.disposition='ordinary message recorded') RETURNING w.id
+)
+UPDATE queued_message m SET state='cancelled' FROM seen
+WHERE m.request_id=seen.id AND m.source='wake' AND m.state='queued';
 
 -- name: TaskWakeDependents :many
 SELECT d.task_id FROM task_dependency d
@@ -1004,3 +1032,9 @@ WHERE p.cause='delivery-verification-gap:'||sqlc.arg(task_id)::text
  AND p.data->>'taskId'=sqlc.arg(task_id)::text AND p.data->>'liveCheck'=sqlc.arg(verification_key)::text
  AND p.opened_at>=sqlc.arg(installed_at)::timestamptz AND nullif(btrim(p.data->>'reason'), '') IS NOT NULL
  AND (nullif(p.data->>'executionId', '') IS NULL OR e.id IS NOT NULL);
+
+-- name: TaskReplyOtherRunActive :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e WHERE e.task_id= @task_id AND e.session_id IS DISTINCT FROM sqlc.arg(session_id)::text
+ AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+)::boolean;

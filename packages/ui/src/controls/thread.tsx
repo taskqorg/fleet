@@ -16,7 +16,7 @@ import { TabBar } from './tables.tsx';
 import { Choice } from './forms.tsx';
 import { ToolLine, type ToolCallIO } from './tool-line.tsx';
 import { QuestionCard } from './question-card.tsx';
-import { keyConnection } from '../answer.ts';
+import { answerReceiptText, keyConnection, type AnswerReceipt } from '../answer.ts';
 import { foldBlocks, type FoldedRow } from './tool-fold.ts';
 import { jsonRecords, parseDiff, type KvNode, type DiffFile } from '../result-formats.ts';
 
@@ -28,7 +28,7 @@ type DecisionProps = {
   question: string; askedBy: string; addressedTo: string; since: number; now: number; waits?: JSX.Element;
   questionId?: string; artifactIds?: unknown;
   context?: JSX.Element; timeInRow?: boolean; technicalAnswer?: boolean; options: { label: string; kbd?: string; primary?: boolean }[];
-  answered?: { by: string; answer: string; at: number; delivered: boolean };
+  answered?: { by: string; answer: string; at: number; delivered: boolean } & AnswerReceipt;
   /** The chosen label while its answer is on the way: that button is busy, the others wait. */
   answering?: string;
   /** false: only the option buttons answer (a decision the server accepts by option only); default true. */
@@ -45,7 +45,7 @@ export function DecisionBlock(p: DecisionProps) {
   const send = (s: string) => {
     if (!s.trim() || p.answering || p.readOnly) return;
     setFailed(null);
-    const r = p.onAnswer?.(s.trim());
+    const r = p.onAnswer?.(s);
     if (r) r.catch(e => setFailed(String((e as Error | null)?.message ?? e)));
   };
   // The field clears once the key is stored; a refusal shows its reason, never the value.
@@ -121,7 +121,7 @@ export function DecisionBlock(p: DecisionProps) {
           fallback={
             <div class="decision answered" data-ui="decision-block" role="status">
               <Icon name={a.delivered ? 'check-check' : 'history'} />
-              <span>{linkCodes(p.question, 0)} <b>{a.answer}</b> · {a.by} · <Ago t={a.at} />{a.delivered ? '' : ' · delivery pending'}</span>
+              <span>{linkCodes(p.question, 0)} <b>{a.answer}</b> · {a.by} · <Ago t={a.at} />{a.answerDelivery ? answerReceiptText(a) : a.delivered ? '' : ' · delivery pending'}</span>
             </div>
           }
         >
@@ -130,7 +130,7 @@ export function DecisionBlock(p: DecisionProps) {
             <div class="decision-reply">
               <span class="muted">Answer</span>{' '}
               {p.technicalAnswer ? <CodeBlock text={a.answer} /> : <b>{a.answer}</b>}
-              {!a.delivered && ' · delivery pending'}
+              {a.answerDelivery ? answerReceiptText(a) : !a.delivered && ' · delivery pending'}
             </div>
           </div>
         </Show>
@@ -734,6 +734,7 @@ export function ReasoningRow(p: {
 /** A question in the thread (DecisionBlock); answered, it collapses to one line with the answer and who gave it. */
 export function QuestionRow(p: {
   text: string; options: unknown[]; state: string; answer?: string; answeredBy?: string; askedAt?: number | null; answeredAt?: number | null; now: number; onAnswer?: (a: string) => void; onSecret?: (value: string) => Promise<unknown>; technicalAnswer?: boolean;
+  reworkNote?: string; answerDelivery?: string;
 }) {
   const answered = createMemo(() => p.state === 'answered' && p.answer !== undefined);
   return (
@@ -748,7 +749,7 @@ export function QuestionRow(p: {
           timeInRow
           technicalAnswer={p.technicalAnswer}
           options={p.options.map((o, i) => ({ label: String(o), kbd: String(i + 1), primary: i === 0 }))}
-          answered={answered() ? { by: actor(p.answeredBy) || 'operator', answer: p.answer!, at: p.answeredAt ?? p.now, delivered: true } : undefined}
+          answered={answered() ? { by: actor(p.answeredBy) || 'operator', answer: p.answer!, at: p.answeredAt ?? p.now, delivered: true, reworkNote: p.reworkNote, answerDelivery: p.answerDelivery } : undefined}
           onAnswer={p.onAnswer}
           onSecret={p.onSecret}
         />
@@ -989,7 +990,7 @@ export function Thread(p: {
       case 'tools': return <ToolLine words={r.words} calls={r.calls} state={r.state} secs={r.secs} startedAt={r.startedAt} open={open().has(r.key) !== (r.state === 'failed')} onToggle={() => toggle(r.key)} loadCall={p.loadToolCall} />;
       case 'question': {
         const answer = r.answer === undefined || typeof r.answer === 'string' ? r.answer : keyConnection(r.options) ? 'key given' : JSON.stringify(r.answer);
-        return <div class="th-row th-q" data-ui="thread-row"><QuestionCard question={r.text} choices={[]} answered={{ answer: answer ?? r.state, at: r.answeredAt ?? r.askedAt ?? p.now }} /></div>;
+        return <div class="th-row th-q" data-ui="thread-row"><QuestionCard question={r.text} choices={[]} answered={{ answer: answer ?? r.state, at: r.answeredAt ?? r.askedAt ?? p.now, reworkNote: r.reworkNote, answerDelivery: r.answerDelivery ?? 'delivery state unavailable' }} /></div>;
       }
       case 'text': {
         const selectable = canSelectText() && (!r.plain || r.plain === r.markdown);
@@ -1018,6 +1019,8 @@ export function Thread(p: {
             answeredBy={b.answeredBy}
             askedAt={b.askedAt}
             answeredAt={b.answeredAt}
+            reworkNote={b.reworkNote}
+            answerDelivery={b.answerDelivery}
             now={p.now}
             technicalAnswer={!!conn || typeof b.answer === 'object'}
             onAnswer={p.onAnswer && (a => p.onAnswer!(b.questionId, a))}
@@ -1040,7 +1043,7 @@ export function Thread(p: {
           endedAt={b.endedAt}
           now={p.now}
           resources={b.resources}
-          waitDetail={b.waitDetail}
+          waitDetail={b.waitDetail ?? b.waitReason ?? (b.state === "preparing" ? "host placement" : undefined)}
           reviewNote={b.reviewNote}
           stopReason={p.stopReason}
           onStop={p.onStop && (openStates('execution') as string[]).includes(b.state) ? () => p.onStop!(b.executionId) : undefined}

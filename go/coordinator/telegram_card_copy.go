@@ -244,6 +244,20 @@ func telegramCloseCard(q *Request, spec *telegramCardSpec, x db.TelegramQuestion
 		zone = settings.Timezone
 	}
 	spec.Answer = telegramAnswerHistory(q, x.Kind, x.Answer, x.AnsweredBy, x.AnsweredAt, spec.Language, zone)
+	if spec.Answer == nil {
+		return nil
+	}
+	receipts, err := answerReceipts(q, []string{x.ID})
+	if err != nil {
+		return err
+	}
+	if receipt, ok := receipts[x.ID]; ok {
+		note := say(spec.Language, "decisionNoNote", "")
+		if receipt.ReworkNote != "" {
+			note = "“" + clip(receipt.ReworkNote, 300) + "”"
+		}
+		spec.Answer.Receipt = " · " + note + " · " + answerDelivery(receipt)
+	}
 	return nil
 }
 

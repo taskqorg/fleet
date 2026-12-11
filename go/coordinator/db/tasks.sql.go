@@ -1184,31 +1184,6 @@ func (q *Queries) TaskHasOpenDependency(ctx context.Context, taskID string) (boo
 	return column_1, err
 }
 
-const taskHasPendingWork = `-- name: TaskHasPendingWork :one
-SELECT (
- EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
- AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly') AND (x.task_id= $1 OR (x.task_id IS NULL AND EXISTS (
-  SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id= $1))
-  -- A helper conversation a task run started is the task's open handoff while it is preparing, running or waiting,
-  -- however long a passing placement wait lasts. Only a run held by a defect-class placement cause (dispatch.go
-  -- placementDefectWait) stops holding back the offer: it needs a fix, not time.
-  OR (x.task_id IS NULL AND NOT (x.state='preparing' AND x.wait_reason IS NOT NULL
-   AND coalesce((x.data->>'placementDefect')::boolean, false))
-   AND EXISTS (SELECT 1 FROM session s JOIN execution p ON p.id=s.created_by_execution_id
-   WHERE s.id=x.session_id AND p.task_id= $1))))
- OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
- WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL
-  AND (qm.task_id= $1 OR (coalesce(qm.task_id,'')='' AND ss.task_id= $1)))
-)::boolean
-`
-
-func (q *Queries) TaskHasPendingWork(ctx context.Context, taskID *string) (bool, error) {
-	row := q.db.QueryRow(ctx, taskHasPendingWork, taskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const taskHasStartedExecution = `-- name: TaskHasStartedExecution :one
 SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1 AND state<>'preparing')::boolean
 `
@@ -1589,6 +1564,37 @@ func (q *Queries) TaskOpenHeldByTitle(ctx context.Context, arg TaskOpenHeldByTit
 	return i, err
 }
 
+const taskPendingWork = `-- name: TaskPendingWork :one
+SELECT (
+ EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
+ AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly') AND (x.task_id= $1 OR (x.task_id IS NULL AND EXISTS (
+  SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id= $1))
+  -- A helper conversation a task run started is the task's open handoff while it is preparing, running or waiting,
+  -- however long a passing placement wait lasts. Only a run held by a defect-class placement cause (dispatch.go
+  -- placementDefectWait) stops holding back the offer: it needs a fix, not time.
+  OR (x.task_id IS NULL AND NOT (x.state='preparing' AND x.wait_reason IS NOT NULL
+   AND coalesce((x.data->>'placementDefect')::boolean, false))
+   AND EXISTS (SELECT 1 FROM session s JOIN execution p ON p.id=s.created_by_execution_id
+   WHERE s.id=x.session_id AND p.task_id= $1))))
+ OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
+ WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL
+  AND (qm.task_id= $1 OR ss.task_id= $1 OR ss.payload->>'deliveryId'= $1))
+ OR ($2::boolean AND EXISTS (SELECT 1 FROM task_wake w WHERE w.kind='reply' AND w.disposition IS NULL AND w.task_id= $1))
+)::boolean
+`
+
+type TaskPendingWorkParams struct {
+	TaskID         *string
+	IncludeReplies bool
+}
+
+func (q *Queries) TaskPendingWork(ctx context.Context, arg TaskPendingWorkParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskPendingWork, arg.TaskID, arg.IncludeReplies)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskPipelineRerunIdleDecisions = `-- name: TaskPipelineRerunIdleDecisions :many
 SELECT id FROM question WHERE task_id= $1 AND execution_id= $2 AND state='open'
  AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true' AND NOT (data ? 'taskRecovery')
@@ -1839,7 +1845,7 @@ const taskQuestions = `-- name: TaskQuestions :many
 SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(data->>'unansweredReason','')::text AS unanswered_reason,
  (CASE WHEN state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
- CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation') END::jsonb AS choice_data
+ CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation', 'samePicturesAs', data->'samePicturesAs') END::jsonb AS choice_data
 FROM question
 WHERE ($1::text IS NULL OR id = $1)
  AND ($2::text IS NULL OR task_id = $2)

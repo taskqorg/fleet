@@ -6,7 +6,7 @@ import { createDraft } from '../drafts.ts';
 import { isSubmitEnter } from '../keys.ts';
 import { Button, Ago } from './primitives.tsx';
 import { EntityCode, linkCodes, QuestionImages } from './overlays.tsx';
-import type { QuestionChoice } from '../answer.ts';
+import { answerReceiptText, type AnswerReceipt, type QuestionChoice } from '../answer.ts';
 
 /**
  * Open: the question, its choices as buttons in the asker's order (the asker's default is primary), then a one-line
@@ -18,7 +18,7 @@ export function QuestionCard(p: {
   question: string; context?: JSX.Element; choiceCard?: ProductChoiceCard; choices: QuestionChoice[]; tone?: 'attention' | 'danger';
   /** The chosen label while its answer is on the way: that button is busy, the others wait. */
   answering?: string;
-  answered?: { answer: string; at: number; by?: string };
+  answered?: { answer: string; at: number; by?: string } & AnswerReceipt;
   readOnly?: boolean;
   allowTyped?: boolean;
   blockedAnswers?: readonly string[];
@@ -45,16 +45,18 @@ export function QuestionCard(p: {
   };
   const danger = () => p.tone === 'danger';
   const reworkValue = () => p.onTypedAnswer ? 'Request changes' : undefined;
-  const hasReworkNote = (value: string) => value === reworkValue() && !!answer().trim();
+  const noteEntered = () => !!reworkValue() && !!answer().trim();
+  const hasReworkNote = (value: string) => value === reworkValue() && noteEntered();
   // Design cards already carry the recipient's localized rework label from productChoiceForWeb.
   const withNoteLabel = (label: string) => p.reworkWithNoteLabel ?? (label === 'Запросить доработку'
     ? 'Запросить доработку с комментарием' : 'Request changes with note');
-  // An answered question has no draft left.
-  createEffect(() => !!p.answered, done => { if (done) clearAnswer(); });
-  const send = (s: string) => { if (s.trim() && !p.answering) p.onAnswer?.(s.trim()); };
+  createEffect(() => p.answered, receipt => {
+    if (receipt && (!noteEntered() || receipt.reworkNote === answer())) clearAnswer();
+  });
+  const send = (s: string) => { if (s.trim() && !p.answering) p.onAnswer?.(s); };
   const sendTyped = () => {
-    const note = answer().trim();
-    if (note && !p.answering) (p.onTypedAnswer ?? send)(note);
+    const note = answer();
+    if (note.trim() && !p.answering) (p.onTypedAnswer ?? send)(note);
   };
   const addKey = () => { const v = secret().trim(); if (v && !p.answering) p.onSecret?.(v); };
   const ref = () => (p.code || p.questionId)
@@ -75,6 +77,9 @@ export function QuestionCard(p: {
             {card => (
               <div class="qcard-decision">
                 <Show when={card().unsealed}><p>Pictures taken by the designer</p></Show>
+                <Show when={card().samePicturesAs} keyed>{code =>
+                  <p>Same pictures as <EntityCode kind="question" code={code} form="code" /> (changes requested)</p>
+                }</Show>
                 <ul class="qcard-effects">
                   <For each={card().options} keyed={option => option.value}>
                     {option => (
@@ -106,7 +111,8 @@ export function QuestionCard(p: {
                   kind={c().primary ? (danger() ? 'danger' : 'primary') : danger() ? 'default' : 'attention'}
                   busy={p.answering === (c().value ?? c().label)}
                   disabledReason={p.blockedAnswers?.includes(c().value ?? c().label) ? 'This choice is unavailable'
-                    : p.answering && p.answering !== (c().value ?? c().label) ? 'Sending the answer' : undefined}
+                    : p.answering && p.answering !== (c().value ?? c().label) ? 'Sending the answer'
+                      : noteEntered() && !hasReworkNote(c().value ?? c().label) ? 'Clear the note to choose another option' : undefined}
                   onClick={() => {
                     const value = c().value ?? c().label;
                     if (hasReworkNote(value)) sendTyped();
@@ -150,6 +156,7 @@ export function QuestionCard(p: {
       {a => <div class="qcard answered" data-ui="question-card">
         {ref()}
         <span role="status">Answered · {buttons().find(choice => choice.value === a.answer)?.label ?? a.answer}
+          <Show when={a.answerDelivery !== undefined || a.reworkNote !== undefined}>{answerReceiptText(a)}</Show>
           <Show when={a.by}> · {a.by}</Show><Show when={Number.isFinite(a.at)}> · <Ago t={a.at} /></Show>
         </span>
         <Show when={p.evidenceAfterAnswer}>

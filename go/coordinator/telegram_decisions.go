@@ -16,6 +16,7 @@ import (
 )
 
 type telegramDecisionData struct {
+	SamePicturesAs         string `json:"samePicturesAs"`
 	answerEligibility      string
 	blockedAnswers         []string
 	TaskFailureTriage      *taskFailureTriage                     `json:"taskFailureTriage"`
@@ -380,6 +381,9 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 		question, details = card.Decision, ""
 		if card.Unsealed != nil && *card.Unsealed {
 			details = say(lang, "decisionUnsealed", "")
+		}
+		if card.SamePicturesAs != nil {
+			details += "\n" + say(lang, "decisionSamePictures", *card.SamePicturesAs)
 		}
 		silence := telegramMaterialWait(card.OnSilence, lang)
 		if silence != "" {
@@ -974,6 +978,8 @@ func init() {
 		"effectAuthority":            {"record this authority decision in Fleet", "зафиксировать это решение о полномочиях в Fleet"},
 		"decisionUnsealed":           {"Pictures taken by the designer", "Картинки снял дизайнер"},
 		"decisionAcceptDraft":        {"Accept draft", "Принять черновик"},
+		"decisionSamePictures":       {"Same pictures as %s (changes requested)", "Те же изображения, что в %s (запрошена доработка)"},
+		"decisionNoNote":             {"no note", "без комментария"},
 		"decisionDraftRework":        {"Request changes", "Запросить доработку"},
 		"effectDraftRework":          {"Keep implementation waiting for a revised draft.", "Реализация будет ждать обновлённого черновика."},
 		"decisionQuestion":           {"Question", "Вопрос"},

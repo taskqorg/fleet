@@ -649,6 +649,13 @@ func (a *App) delegationReconcile(q *Request) error {
 		if running {
 			continue
 		}
+		pending, err := pendingConversationOwnerInput(q, s)
+		if err != nil {
+			return err
+		}
+		if pending {
+			continue
+		}
 		deliver := func() error {
 			if len(s.AgentConfig) > 0 && string(s.AgentConfig) != "null" {
 				p, err := readTrustedProfile(q, delegationAgentOf(s.AgentConfig).ID)

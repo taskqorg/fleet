@@ -591,7 +591,8 @@ const queuedActiveMessages = `-- name: QueuedActiveMessages :many
 SELECT id, session_id, project_id, task_id, request_id, text, state, execution_id, steer_command_id, sent_by, source, created_at, payload, seq, updated_at, tombstoned_at FROM queued_message
 WHERE state IN ('queued','steering') AND state = $1::text
  AND ($2::text IS NULL OR session_id = $2)
-ORDER BY seq
+ORDER BY (sent_by IS NOT DISTINCT FROM 'Fleet' AND NOT (source IS NOT DISTINCT FROM 'wake' AND coalesce(request_id,'') LIKE 'reply:%')),
+ created_at, (source IS NOT DISTINCT FROM 'wake' AND coalesce(request_id,'') LIKE 'reply:%') DESC, seq
 `
 
 type QueuedActiveMessagesParams struct {
@@ -600,6 +601,7 @@ type QueuedActiveMessagesParams struct {
 }
 
 // The dispatch and steer recovery paths keep the open-index predicate in generic plans too.
+// Fleet messages wait behind owner input. A reply uses its answer time and wins a same-millisecond tie.
 func (q *Queries) QueuedActiveMessages(ctx context.Context, arg QueuedActiveMessagesParams) ([]QueuedMessage, error) {
 	rows, err := q.db.Query(ctx, queuedActiveMessages, arg.State, arg.SessionID)
 	if err != nil {

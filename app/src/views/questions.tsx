@@ -116,7 +116,7 @@ function QuestionDetail(props: { id: string }) {
             <Match when={row().state === 'answered'}>
               <QuestionCard code={row().code} questionId={row().id} question={row().text} choices={answerChoices(row())}
                 artifactIds={row().artifactIds} evidenceAfterAnswer choiceCard={row().choiceCard}
-                answered={{ answer: row().answer ?? '', at: Date.parse(row().answeredAt ?? ''), by: actor(row().answeredBy) }} />
+                answered={{ answer: row().answer ?? '', at: Date.parse(row().answeredAt ?? ''), by: actor(row().answeredBy), reworkNote: row().reworkNote, answerDelivery: row().answerDelivery ?? 'delivery state unavailable' }} />
             </Match>
             <Match when={true}>
               <QuestionCard code={row().code} questionId={row().id} question={row().text} choices={[]}

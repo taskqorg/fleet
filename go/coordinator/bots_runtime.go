@@ -774,7 +774,11 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	blockerWake := technicalBlockerWake(req.Source, rid, wake)
-	if activeExec != nil || blockerWake {
+	pending, err := pendingConversationOwnerInput(q, s)
+	if err != nil {
+		return nil, s.ID, false, err
+	}
+	if activeExec != nil || blockerWake || pending {
 		submitted, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake)
 		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
 			return nil, s.ID, false, logBlockedTrigger(q, s, req.Trigger, firstString(req.LegacyKey, rid), req.Cause, err)

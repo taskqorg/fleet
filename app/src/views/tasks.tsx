@@ -10,7 +10,7 @@ import {
   OpsSummary, StatStrip, StateCounters, KvRow, Num, TabBar, useTick,
   QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts,
   type TreeNode, type Harness, type StateOf, type Stat, states as states_, isFinished, openStates,
-  type Tone, life, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, actor, fileLabel, viewOf, ShellStatus, causeOf,
+  type Tone, life, answerReceiptText, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, actor, fileLabel, viewOf, ShellStatus, causeOf,
 } from '../../../packages/ui/src/index.ts';
 import { op, online } from '../api.ts';
 import { WorkReturn, workFault } from '../work-return.tsx';
@@ -460,7 +460,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                     : <TaskQuestionContext question={q()} />}
                   typed={typedAnswer(q())}
                   options={answerChoices(q()).map((c, i) => ({ ...c, kbd: String(i + 1) }))}
-                  answered={answer() ? { by: 'you', answer: answer()!.answer, at: answer()!.at, delivered: true } : undefined}
+                  answered={answer() ? { by: 'you', answer: answer()!.answer, at: answer()!.at, delivered: true, reworkNote: answer()!.reworkNote, answerDelivery: answer()!.answerDelivery } : undefined}
                   answering={answers.answering(q().id)}
                   readOnly={eligibility() !== 'eligible'}
                   onAnswer={a => answers.send(q(), a)}
@@ -508,7 +508,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               {q => (
                 <p class="state-line">
                   <Icon name={q.answer === 'accepted' ? 'circle-check' : q.answer === 'rejected' ? 'circle-x' : 'message-circle-question'} />
-                  <span>{q.kind === 'acceptance' ? q.answer : `${q.text}: ${q.answer}`}</span>
+                  <span>{q.kind === 'acceptance' ? q.answer : `${q.text}: ${q.answer}`}{answerReceiptText(q)}</span>
                   <Show when={q.answeredBy}><span class="muted">by {actor(q.answeredBy!)}</span></Show>
                   <Show when={ms(q.answeredAt)}>{at => <AgeChip t={at()} />}</Show>
                 </p>

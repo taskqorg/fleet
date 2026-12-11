@@ -46,6 +46,9 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 			return nil, fail(403, "Question belongs to another session")
 		}
 		if qu.State == "answered" {
+			if err := kitLock(q, "session:"+qu.SessionID); err != nil {
+				return nil, err
+			}
 			if err := q.db().TaskWakeAnswer(q.ctx(), rid); err != nil {
 				return nil, err
 			}

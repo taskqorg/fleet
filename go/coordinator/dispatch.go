@@ -2043,7 +2043,30 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {
-			return err
+			if err != nil {
+				return err
+			}
+			taskID, err := q.db().ExecutionTaskOf(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			reason, err := waitReason(q, firstString(deref(taskID), e.DeliveryID))
+			if err != nil {
+				return err
+			}
+			detail := "automatic turn prerequisites"
+			switch reason {
+			case "question":
+				detail = "open task question"
+			case "dependency":
+				detail = "task dependency"
+			}
+			if deref(e.WaitDetail) == detail {
+				return nil
+			}
+			return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{
+				ID: id, WaitReason: ptr(firstString(reason, "placement")), WaitDetail: &detail,
+			})
 		}
 		var permissionErr error
 		if e.BotContext != nil {

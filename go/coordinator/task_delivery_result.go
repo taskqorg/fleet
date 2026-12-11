@@ -694,7 +694,7 @@ func withdrawDeliveredBindingFailureCard(q *Request, t db.Task, run db.TaskAccep
 	if err != nil || !installedDeliveryBeforeBindingFailure(t, run, proof, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
 		return false, err
 	}
-	pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+	pending, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &t.ID})
 	if err != nil || pending {
 		return false, err
 	}

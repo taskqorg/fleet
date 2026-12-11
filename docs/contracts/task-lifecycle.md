@@ -265,6 +265,8 @@ Every create reply includes up to three other visible open tasks in the same pro
 
 ## Task states
 
+[Owner answers and rework](../design-system/README.md#owner-answers-and-rework) governs answer ordering and receipts.
+
 The [Fleet contract](../../fleet.md#task-states) defines the shared state meanings.
 
 Show wait reasons and release conditions. Missing executors, environments, access or capacity keep unstarted tasks queued and show the prerequisite.
