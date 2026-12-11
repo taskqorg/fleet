@@ -23,7 +23,7 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 	var candidates []deliveryMergedPR
 	reposByURL := map[string]*deliveryRepo{}
 	deployments := map[string]*gitLabDeployment{}
-	for _, repo := range repos {
+	for repoKey, repo := range repos {
 		if repo == nil || repo.problem != "" {
 			continue
 		}
@@ -58,6 +58,19 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 				contract.DeliveryStageMqWait, contract.DeliveryStageMqCi, contract.DeliveryStageMqFailed:
 				candidates = append(candidates, openTaskDeliveryCandidate(it, repo.ci))
 				reposByURL[it.Url] = repo
+			}
+		}
+		if repoKey == githubPublicRepo {
+			for number, revision := range repo.ci.Changes {
+				requestURL := fleetDeliveryPRURL(number)
+				if !revision.ManagedMerge || reposByURL[requestURL] != nil {
+					continue
+				}
+				// The individual read can confirm a merge after the PR leaves the open list
+				// and before delivery history supplies the complete merge proof.
+				candidates = append(candidates, deliveryMergedPR{Repo: githubPublicRepo, Number: number, URL: requestURL,
+					Branch: revision.Branch, HeadSHA: revision.Head, Stage: string(contract.DeliveryStagePrOpen), observedMerge: true})
+				reposByURL[requestURL] = repo
 			}
 		}
 	}

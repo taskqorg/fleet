@@ -259,11 +259,12 @@ func deliveryCIWorkerPassWithEvidence(ctx context.Context, a *App, ref contract.
 		latestChange := worker.Number == newestChange[tid].Number
 		if evidence != nil {
 			number := workerNumber(worker.Number)
-			closure := previous[number]
-			// An omitted or reused list observation cannot remove a known closure.
-			// Carry only closures for active managed requests.
-			if closure.Closed && !closure.ObservedAt.IsZero() && !closure.ObservedAt.Before(evidence.CI.Changes[number].ObservedAt) {
-				evidence.CI.Changes[number] = closure
+			prior, listed := previous[number], evidence.CI.Changes[number]
+			// Keep newer observations over cached list entries. An omitted open request
+			// supplies no open evidence, while a known closure survives omission.
+			if prior.Closed && !prior.ObservedAt.IsZero() && !prior.ObservedAt.Before(listed.ObservedAt) ||
+				listed.Head != "" && prior.ObservedAt.After(listed.ObservedAt) {
+				evidence.CI.Changes[number] = prior
 			}
 		}
 		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1, latestChange: latestChange, evidence: evidence}
@@ -362,12 +363,14 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 		number := workerNumber(target.worker.Number)
 		previous := target.evidence.CI.Changes[number]
 		closed := o.closed || o.merged
-		if !closed && o.base.Head == o.head && previous.Closed && !o.readAt.After(previous.ObservedAt) {
-			return recordDeliveryRecoverySkip(ctx, a, target, o.head, "open-observation-predates-closure")
+		if !closed && o.base.Head == o.head && !o.readAt.After(previous.ObservedAt) &&
+			(previous.Closed || previous.Head != o.head) {
+			return recordDeliveryRecoverySkip(ctx, a, target, o.head, "open-observation-predates-revision")
 		}
 		if (closed || o.base.Head == o.head) && (o.readAt.After(previous.ObservedAt) || closed && o.readAt.Equal(previous.ObservedAt)) {
 			target.evidence.CI.Changes[number] = deliveryRevision{
-				Branch: target.worker.Branch, Head: o.head, Closed: closed, Merged: o.merged, ObservedAt: o.readAt,
+				Branch: target.worker.Branch, Head: o.head, Closed: closed, Merged: o.merged,
+				ObservedAt: o.readAt, ManagedMerge: o.merged,
 			}
 		}
 	}

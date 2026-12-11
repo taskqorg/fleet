@@ -251,6 +251,10 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	current = &newer
 	poll("")
 	checkRecovery(head, false) // A newer list revision also fences off the older matching open head.
+	duplicateReadAt = newer.CI.Changes[42].ObservedAt.Add(-time.Second)
+	poll(head)
+	checkRecovery(head, false) // A successful cached read also leaves the newer revision in control.
+	duplicateReadAt = time.Time{}
 	current = nil
 	snapshot(true, false)
 	poll(head)
@@ -295,6 +299,8 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	}
 	checkCompeting()
 	poll("merged") // A confirmed merge of the same head also competes before the list catches up.
+	checkCompeting()
+	fresh.Items = nil // The open list can drop the PR before the merge list contains it.
 	checkCompeting()
 
 	snapshot(false, false)

@@ -26,12 +26,13 @@ type deliveryEvidence struct {
 }
 
 type deliveryRevision struct {
-	Branch     string        `json:"branch"`
-	Head       string        `json:"head"`
-	Closed     bool          `json:"closed,omitempty"`
-	Merged     bool          `json:"merged,omitempty"`
-	ObservedAt time.Time     `json:"observedAt,omitzero"`
-	Pipeline   *glMRPipeline `json:"pipeline,omitempty"`
+	Branch       string        `json:"branch"`
+	Head         string        `json:"head"`
+	Closed       bool          `json:"closed,omitempty"`
+	Merged       bool          `json:"merged,omitempty"`
+	ObservedAt   time.Time     `json:"observedAt,omitzero"`
+	Pipeline     *glMRPipeline `json:"pipeline,omitempty"`
+	ManagedMerge bool          `json:"managedMerge,omitempty"` // Confirmed by an exact managed PR read.
 }
 
 func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
