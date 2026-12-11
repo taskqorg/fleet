@@ -53,20 +53,23 @@ WHERE execution_id = @execution_id::text AND NOT delta
 ORDER BY seq;
 
 -- name: AgentGapFailedCalls :many
--- Failed gateway calls since since: the tool_run rows spool ingest wrote (connection_ingest.go).
-SELECT id, parent_execution_id, project_id, coalesce(started_at, updated_at)::timestamptz AS occurred_at,
-  coalesce(data->>'tool', '')::text AS tool, coalesce(data->>'connection', '')::text AS connection,
-  coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome,
-  ((data->'callFailureClasses' = to_jsonb(@class_version::bigint)) IS TRUE)::boolean AS class_stamped,
-  coalesce(profile_id, system_actor, data->>'agentConnectionId', data->>'tokenName', directed_by, '')::text AS caller
-FROM execution
-WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= @since::timestamptz;
+-- Failed gateway calls since since, attributed to the bot or caller before falling back to a profile.
+SELECT e.id, e.parent_execution_id, e.project_id, coalesce(e.started_at, e.updated_at)::timestamptz AS occurred_at,
+  coalesce(e.data->>'tool', '')::text AS tool, coalesce(e.data->>'connection', '')::text AS connection,
+  coalesce(e.data->>'errorCode', '')::text AS error_code, coalesce(e.data->>'outcome', '')::text AS outcome,
+  ((e.data->'callFailureClasses' = to_jsonb(@class_version::bigint)) IS TRUE)::boolean AS class_stamped,
+  coalesce(p.bot_id, e.bot_id, e.data->>'agentConnectionId', e.data->>'tokenName', e.system_actor,
+    e.directed_by, p.directed_by, e.profile_id, '')::text AS caller
+FROM execution e LEFT JOIN execution p ON p.id = e.parent_execution_id
+WHERE e.kind = 'tool_run' AND e.state = 'failed' AND coalesce(e.started_at, e.updated_at) >= @since::timestamptz;
 
 -- name: AgentGapRepeatedCalls :many
 SELECT e.id, e.parent_execution_id, e.project_id, s.started_at AS occurred_at,
-  coalesce(e.profile_id, e.system_actor, e.data->>'agentConnectionId', e.data->>'tokenName', e.directed_by, '')::text AS caller,
+  coalesce(p.bot_id, e.bot_id, e.data->>'agentConnectionId', e.data->>'tokenName', e.system_actor,
+    e.directed_by, p.directed_by, e.profile_id, '')::text AS caller,
   EXISTS (SELECT 1 FROM agent_gap g WHERE g.id = e.id AND g.class = @gap_class::text) AS categorized
 FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+LEFT JOIN execution p ON p.id = e.parent_execution_id
 WHERE s.connection = @connection::text AND s.kind = 'tool_run' AND s.state = 'failed'
   AND s.started_at >= @since::timestamptz AND e.data->>'tool' = @tool::text
   AND e.data->>'errorCode' = @code::text

@@ -59,7 +59,7 @@ function groupsOf(active: readonly ProblemRow[], snoozed: ProblemRow[]): Group[]
   return [
     g('stuck', 'Stuck', 'attention', p => hasProblemReader(p) && p.phase === 'stuck'),
     g('unowned', 'Without owner', 'danger', p => !hasProblemReader(p)),
-    g('working', 'Agent working', 'running', p => !!p.ownerBotId && (p.phase === 'working' || p.phase === 'review')),
+    g('working', 'Agent working', 'running', p => hasProblemReader(p) && (p.phase === 'working' || p.phase === 'review')),
     g('escalated', 'Asked you', 'attention', p => hasProblemReader(p) && p.phase === 'escalated'),
     g('watching', 'Watching', 'neutral', p => hasProblemReader(p) && p.phase === 'watching'),
     g('new', 'New', 'neutral', p => hasProblemReader(p) && p.phase === 'new'),

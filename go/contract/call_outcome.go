@@ -33,6 +33,7 @@ var callErrorCodes = map[CallClass][]string{
 		"http-policy-unavailable", "multipart-failed", "staging-failed", "spool-failed",
 		"download-cut", "download-unfinished", "upload-unfinished",
 	},
+	CallKey:         {"host-key-missing"},
 	CallNotEvidence: {"intake-paused", "budget-reached", "draining", "upload-interrupted"},
 }
 

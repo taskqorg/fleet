@@ -117,6 +117,14 @@ func recentServiceFailure(row db.AccessLastCallsRow, now int64) bool {
 		contract.CallErrorClass(row.HealthCode) == contract.CallService
 }
 
+func connectionProbeScope(c apiConnection) mintRun {
+	scope := mintRun{SubscriptionHolder: optStr(c.Holder)}
+	if slices.Contains(c.Access.People, c.Holder) {
+		scope.DirectedBy = optStr(c.Holder)
+	}
+	return scope
+}
+
 func probeConnectionHealth(ctx context.Context, a *App, c apiConnection, g accessGuide) (contract.CallLine, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -124,7 +132,7 @@ func probeConnectionHealth(ctx context.Context, a *App, c apiConnection, g acces
 	if !slices.Contains(c.Access.Projects, "*") && len(c.Access.Projects) > 0 {
 		project = c.Access.Projects[0]
 	}
-	token, release, err := readTokenForActor(ctx, a, c.Name, project, connectionHealthSource)
+	token, release, err := readTokenForScope(ctx, a, c.Name, project, connectionHealthSource, connectionProbeScope(c))
 	if err != nil {
 		return contract.CallLine{}, err
 	}

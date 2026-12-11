@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const RunOutcomeSuccess = "success"
@@ -63,16 +66,19 @@ type RunOutcomeRecord struct {
 // CombinationReadiness tracks the readiness and failure streak of one
 // (host, agentKind, account, project) combination.
 type CombinationReadiness struct {
-	Key                 RunOutcomeKey `json:"key"`
-	Works               string        `json:"works"` // "yes", "no", "unknown"
-	Why                 string        `json:"why,omitempty"`
-	LastCause           string        `json:"lastCause,omitempty"`
-	LastCheck           string        `json:"lastCheck,omitempty"`
-	ConsecutiveFailures int           `json:"consecutiveFailures"`
-	NotReady            bool          `json:"notReady"`
-	ProblemID           string        `json:"problemId,omitempty"`
-	CanaryCount         int           `json:"canaryCount"`
-	LastCanaryAt        int64         `json:"lastCanaryAt,omitempty"`
+	Key                 RunOutcomeKey      `json:"key"`
+	Works               string             `json:"works"` // "yes", "no", "unknown"
+	Why                 string             `json:"why,omitempty"`
+	LastCause           string             `json:"lastCause,omitempty"`
+	LastCheck           string             `json:"lastCheck,omitempty"`
+	ConsecutiveFailures int                `json:"consecutiveFailures"`
+	NotReady            bool               `json:"notReady"`
+	ProblemID           string             `json:"problemId,omitempty"`
+	LastConnection      string             `json:"lastConnection,omitempty"`
+	LastTokenID         string             `json:"lastTokenId,omitempty"`
+	LastCallClass       contract.CallClass `json:"lastCallClass,omitempty"`
+	CanaryCount         int                `json:"canaryCount"`
+	LastCanaryAt        int64              `json:"lastCanaryAt,omitempty"`
 }
 
 const readinessCheckPrefix = "preparation failed: readiness-check-failed: "
@@ -137,12 +143,9 @@ func NewCombinationTracker() *CombinationTracker {
 var defaultCombinationTracker = NewCombinationTracker()
 
 // ingestRunOutcome records the terminal outcome of an agent run into defaultCombinationTracker.
-func ingestRunOutcome(e db.Execution) {
-	if e.Kind != db.ExecutionKindAgentRun {
-		return
-	}
-	if e.State != db.ExecutionStateSucceeded && e.State != db.ExecutionStateFailed {
-		return
+func ingestRunOutcome(q *Request, e db.Execution) error {
+	if e.Kind != db.ExecutionKindAgentRun || e.State != db.ExecutionStateSucceeded && e.State != db.ExecutionStateFailed {
+		return nil
 	}
 	status := "failed"
 	if e.State == db.ExecutionStateSucceeded {
@@ -158,11 +161,21 @@ func ingestRunOutcome(e db.Execution) {
 			code, _, _ = strings.Cut(strings.TrimSpace(rest), ":")
 		}
 	}
+	if status == "failed" && !IsDeterministicCause(cause) && data.text("connection") == "" {
+		child, err := q.db().RunFailedGatewayCall(q.ctx(), db.RunFailedGatewayCallParams{RunID: e.ID, Code: code})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			data = rawObject(recOf(json.RawMessage(child)))
+			code = data.text("errorCode")
+		}
+	}
 	if code != "" {
 		version, _ := jsonAs[int64](data["callFailureClasses"])
 		class = contract.RecordedCallClass(code, version)
 	}
-	defaultCombinationTracker.RecordOutcome(RunOutcomeRecord{
+	rec := RunOutcomeRecord{
 		Host:       deref(e.HostID),
 		AgentKind:  deref(e.Harness),
 		Account:    deref(e.AccountID),
@@ -170,7 +183,9 @@ func ingestRunOutcome(e db.Execution) {
 		Cause:      cause,
 		CheckName:  check,
 		Connection: data.text("connection"), TokenID: data.text("tokenId"), CallClass: class,
-	}, nowMs())
+	}
+	afterCommit(q, func() { defaultCombinationTracker.RecordOutcome(rec, nowMs()) })
+	return nil
 }
 
 // RecordOutcome updates the combination's readiness state and returns:
@@ -190,6 +205,7 @@ func (t *CombinationTracker) RecordOutcome(rec RunOutcomeRecord, now int64) (mar
 		t.items[key] = c
 	}
 
+	c.LastConnection, c.LastTokenID, c.LastCallClass = rec.Connection, rec.TokenID, rec.CallClass
 	if rec.Cause == RunOutcomeSuccess {
 		if rec.IsCanary {
 			c.CanaryCount++

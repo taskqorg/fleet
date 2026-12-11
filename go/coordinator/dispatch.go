@@ -1489,7 +1489,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			// The repository's git connection must be on the host, else the run fails after setup (2026-11-11).
 			if have, known := k.conns[id]; known && !design {
 				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) {
-					skip(RefusalHostConnection, fmt.Sprintf("%s has no git connection %s", id, need), fmt.Sprintf("host:%s:connection:%s", id, need))
+					skip(connectionPlacementRefusal("host-key-missing"), fmt.Sprintf("%s has no git connection %s", id, need), fmt.Sprintf("host:%s:connection:%s", id, need))
 					continue
 				}
 			}
@@ -2204,7 +2204,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					return err
 				}
 				if best.modelClassRef != nil {
-					skipCandidate(best, RefusalPlacementStartRefused, "placement:start-refused", queued.StopDetail)
+					cause := "placement:start-refused"
+					if code, _ := ClassifyCauseString(he.Msg); code != "" && strings.HasPrefix(he.Msg, "connection:") {
+						cause = he.Msg
+					}
+					code, _ := ClassifyCauseString(cause)
+					skipCandidate(best, code, cause, queued.StopDetail)
 					return recordDecision(q, &queued, polling, cs, nil)
 				}
 				return nil

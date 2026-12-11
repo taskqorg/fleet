@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"fleet/contract"
+)
 
 func TestRunOutcomeTwoFailuresThenMarkAndRefusal(t *testing.T) {
 	tracker := NewCombinationTracker()
@@ -144,5 +148,29 @@ func TestClassifyRunOutcome(t *testing.T) {
 		if cause != tc.cause || check != tc.check {
 			t.Errorf("ClassifyRunOutcome(%q, %q) = (%q, %q), want (%q, %q)", tc.status, tc.detail, cause, check, tc.cause, tc.check)
 		}
+	}
+}
+
+func TestRunOutcomeUsesChildCallAttribution(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	host := "invented-outcome-host"
+	lifecycleSQL(t, env, `INSERT INTO execution(id,kind,state,host_id,harness,problem) VALUES
+	 ('invented-agent-outcome','agent_run','failed',$1,'codex','unknown:provider-timeout')`, host)
+	lifecycleSQL(t, env, `INSERT INTO execution(id,kind,state,parent_execution_id,data) VALUES
+	 ('invented-call-outcome','tool_run','failed','invented-agent-outcome',
+	  '{"connection":"invented-provider","errorCode":"provider-timeout","tokenId":"invented-token-id"}')`)
+	err := env.app.store.Write(env.ctx, nil, nil, func(q *Request) error {
+		run, err := q.db().ExecutionByID(q.ctx(), "invented-agent-outcome")
+		if err != nil {
+			return err
+		}
+		return ingestRunOutcome(q, run)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := defaultCombinationTracker.Get(RunOutcomeKey{Host: host, AgentKind: "codex"})
+	if got.LastCallClass != contract.CallService || got.LastConnection != "invented-provider" || got.LastTokenID != "invented-token-id" {
+		t.Fatalf("run outcome lost the retained child call: %+v", got)
 	}
 }

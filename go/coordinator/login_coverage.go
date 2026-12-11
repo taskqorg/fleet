@@ -51,7 +51,7 @@ type loginCoverage struct {
 }
 
 // loginCoverageSnapshot uses the same account, binding, intake and limit snapshot as placement.
-func loginCoverageSnapshot(k *dispatchContext, now int64) map[loginCoverageKey]loginCoverage {
+func loginCoverageSnapshot(k *dispatchContext, now int64, catalogues map[loginCoverageKey][]string) map[loginCoverageKey]loginCoverage {
 	out := map[loginCoverageKey]loginCoverage{}
 	observedHarness := map[loginCoverageKey]bool{}
 	for _, a := range k.accounts {
@@ -92,9 +92,10 @@ func loginCoverageSnapshot(k *dispatchContext, now int64) map[loginCoverageKey]l
 			v := out[key]
 			v.ready = v.ready || deref(binding.Readiness) == "ready" && binding.AuthFailedAt == 0
 			observed := observedHarness[key] || slices.Contains(k.reviewHarnesses[hostID], harness)
-			if observed && reset > 0 && len(loginArgv[harness]) != 0 {
+			slot, canSignIn := coverageSlot(k.accounts, a, key, binding, catalogues)
+			if observed && canSignIn && reset > 0 && len(loginArgv[harness]) != 0 {
 				v.eligible = true
-				next := loginCoverageTarget{HostID: hostID, Harness: harness, AccountID: a.ID, Binding: binding.Binding, ResetAt: reset}
+				next := loginCoverageTarget{HostID: hostID, Harness: harness, AccountID: a.ID, Binding: slot, ResetAt: reset}
 				if v.target.AccountID == "" || v.target.Binding == nil && next.Binding != nil {
 					v.target = next
 				}
@@ -109,7 +110,7 @@ func balanceLoginWarning(k *dispatchContext, apply func(*dispatchContext), now i
 	trial := *k
 	trial.accountIntakeOverrides = maps.Clone(k.accountIntakeOverrides)
 	apply(&trial)
-	before, after := loginCoverageSnapshot(k, now), loginCoverageSnapshot(&trial, now)
+	before, after := loginCoverageSnapshot(k, now, nil), loginCoverageSnapshot(&trial, now, nil)
 	var warnings []string
 	for key, v := range before {
 		if v.ready && !after[key].ready {
@@ -146,7 +147,11 @@ func init() {
 }
 
 func loginCoveragePass(q *Request, k *dispatchContext, first map[loginCoverageKey]int64, now int64) error {
-	current := loginCoverageSnapshot(k, now)
+	catalogues, err := loginCoverageCatalogues(q)
+	if err != nil {
+		return err
+	}
+	current := loginCoverageSnapshot(k, now, catalogues)
 	var findings []Problem
 	for key, v := range current {
 		host := k.hosts[key.host]
@@ -216,7 +221,11 @@ func answerLoginCoverage(q *Request, questionID, answer string, data rawObject) 
 		return true, err
 	}
 	now := nowMs()
-	current := loginCoverageSnapshot(k, now)[loginCoverageKey{t.HostID, t.Harness}]
+	catalogues, err := loginCoverageCatalogues(q)
+	if err != nil {
+		return true, err
+	}
+	current := loginCoverageSnapshot(k, now, catalogues)[loginCoverageKey{t.HostID, t.Harness}]
 	if !k.hostOnline(q.app, t.HostID, now) || current.ready || !current.eligible || current.target.AccountID != t.AccountID {
 		return true, fail(409, "Host login coverage changed. Recheck the Problem before acting.")
 	}
@@ -237,12 +246,7 @@ func answerLoginCoverage(q *Request, questionID, answer string, data rawObject) 
 		if !canSignIn(q, a) {
 			return true, fail(403, "Only the holder or the owner starts a login")
 		}
-		if t.Binding == nil {
-			t.Binding, err = coverageDiscoveredBinding(q, a, t.HostID)
-			if err != nil {
-				return true, err
-			}
-		}
+
 		// An unbound subscription first discovers the host's protected choices. Sign-in
 		// requires an explicit binding under the normal Access operation.
 		note = "Protected binding discovery queued. Continue sign-in from System › Access."
@@ -267,45 +271,58 @@ func answerLoginCoverage(q *Request, questionID, answer string, data rawObject) 
 	})
 }
 
-// coverageDiscoveredBinding identifies a free protected slot from the host
-// catalogue. When several are free, an exact subscription name is unambiguous.
-func coverageDiscoveredBinding(q *Request, a accountRec, host string) (*string, error) {
-	rows, err := q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{HostID: &host, Harness: &a.Harness})
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	var catalogue accountCataloguePayload
-	if err := lenientDecode(rows[0].Payload, &catalogue); err != nil {
-		return nil, err
-	}
-	accounts, err := accountRecs(q)
+// A missing catalogue permits discovery. A returned catalogue proves which
+// protected slots are present, including the case where the host has none.
+func loginCoverageCatalogues(q *Request) (map[loginCoverageKey][]string, error) {
+	rows, err := q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{})
 	if err != nil {
 		return nil, err
+	}
+	out := map[loginCoverageKey][]string{}
+	for _, row := range rows {
+		var catalogue accountCataloguePayload
+		if err := lenientDecode(row.Payload, &catalogue); err != nil {
+			return nil, err
+		}
+		key := loginCoverageKey{deref(row.HostID), deref(row.Harness)}
+		names := []string{}
+		for _, raw := range catalogue.Bindings {
+			if b, ok := jsonAs[catalogueBinding](raw); ok && deref(b.Name) != "" {
+				names = append(names, *b.Name)
+			}
+		}
+		out[key] = names
+	}
+	return out, nil
+}
+
+func coverageSlot(accounts []dispatchAccountRec, a dispatchAccountRec, key loginCoverageKey, binding accountBinding, catalogues map[loginCoverageKey][]string) (*string, bool) {
+	names, known := catalogues[key]
+	if !known || slices.Contains(names, deref(binding.Binding)) || bindingLoginMetadata(&binding, key.harness) != nil {
+		return binding.Binding, true
 	}
 	taken := map[string]bool{}
 	for _, other := range accounts {
 		if other.ID != a.ID {
-			for _, b := range other.bindings() {
-				if deref(b.HostID) == host {
+			for _, b := range other.parsedBindings {
+				if deref(b.HostID) == key.host {
 					taken[deref(b.Binding)] = true
 				}
 			}
 		}
 	}
 	var available []string
-	for _, raw := range catalogue.Bindings {
-		b, ok := jsonAs[catalogueBinding](raw)
-		name := deref(b.Name)
-		if !ok || name == "" || taken[name] {
+	for _, name := range names {
+		if taken[name] {
 			continue
 		}
-		if name == a.Name {
-			return b.Name, nil
+		if name == deref(a.Name) {
+			return &name, true
 		}
 		available = append(available, name)
 	}
 	if len(available) == 1 {
-		return &available[0], nil
+		return &available[0], true
 	}
-	return nil, nil
+	return nil, len(available) > 0
 }

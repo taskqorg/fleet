@@ -404,10 +404,14 @@ func gatewayReadCaller(ctx context.Context, system string) string {
 type gatewayMintCallerKey struct{}
 
 func readTokenForActor(ctx context.Context, a *App, connection, project, system string) (string, func(), error) {
+	return readTokenForScope(ctx, a, connection, project, system, mintRun{})
+}
+
+func readTokenForScope(ctx context.Context, a *App, connection, project, system string, scope mintRun) (string, func(), error) {
 	if !connName.MatchString(connection) {
 		return "", nil, fmt.Errorf("%s: connection-unavailable", connection)
 	}
-	key := connection + " " + project + " " + system
+	key := connection + " " + project + " " + system + " " + deref(scope.SubscriptionHolder) + " " + deref(scope.DirectedBy)
 	caller := gatewayReadCaller(ctx, system)
 	_, lockWait := gatewayTiming(ctx, "read-token-lock-wait", caller)
 	_, pollWait := telegramPollStage(ctx, "read-token-lock")
@@ -429,7 +433,8 @@ func readTokenForActor(ctx context.Context, a *App, connection, project, system 
 	mintCtx, mint := gatewayTiming(ctx, "read-token-mint", caller)
 	_, pollMint := telegramPollStage(ctx, "read-token-mint")
 	err := a.store.Write(context.WithValue(mintCtx, gatewayMintCallerKey{}, caller), nil, []string{GLOBAL}, func(q *Request) error {
-		m, err := mintGrantFor(q, mintRun{ExecutionID: &exec, ProjectID: &project, Step: true, SystemActor: &system}, []string{connection})
+		scope.ExecutionID, scope.ProjectID, scope.Step, scope.SystemActor = &exec, &project, true, &system
+		m, err := mintGrantFor(q, scope, []string{connection})
 		token = deref(m.Token)
 		return err
 	})

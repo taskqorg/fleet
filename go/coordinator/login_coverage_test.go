@@ -19,12 +19,25 @@ func TestLoginCoverageWindows(t *testing.T) {
 		secondaryUsed  float64
 		recoverPrimary bool
 		wantOpen       bool
+		slots          []string
 	}{
-		{"secondary signs in", 20, false, true},
-		{"primary returns to intake", 20, true, true},
-		{"no subscription with limit left", 100, false, false},
+		{"secondary signs in", 20, false, true, []string{"invented-primary", "invented-secondary"}},
+		{"primary returns to intake", 20, true, true, nil},
+		{"no subscription with limit left", 100, false, false, nil},
+		{"all protected slots assigned", 20, false, false, []string{"invented-primary"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.slots != nil {
+				bindings := []catalogueBinding{}
+				for _, name := range tc.slots {
+					bindings = append(bindings, catalogueBinding{Name: &name})
+				}
+				lifecycleSQL(t, e, `INSERT INTO account_catalogue(id,host_id,harness,payload) VALUES ('invented-windows','windows','codex',$1)`,
+					jsonBytes(struct {
+						Bindings []catalogueBinding `json:"bindings"`
+					}{bindings}))
+				t.Cleanup(func() { lifecycleSQL(t, e, `DELETE FROM account_catalogue WHERE id='invented-windows'`) })
+			}
 			k := &dispatchContext{
 				hosts: map[string]dispatchHost{host: {ID: host}},
 				accounts: []dispatchAccountRec{

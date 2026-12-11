@@ -353,6 +353,19 @@ func (p *PlacementDefectProducer) ClearResource(resource, excludedCause string) 
 	return toClose
 }
 
+func connectionPlacementRefusal(code string) RefusalCode {
+	switch contract.CallErrorClass(code) {
+	case contract.CallCaller:
+		return RefusalConnectionCaller
+	case contract.CallService, contract.CallNotEvidence:
+		return RefusalConnectionPassing
+	case contract.CallKey:
+		return RefusalHostConnection
+	default:
+		return ""
+	}
+}
+
 // ClassifyCauseString maps a legacy/stored cause string (e.g. from route_decision.candidates)
 // to its RefusalCode and resource.
 func ClassifyCauseString(cause string) (RefusalCode, string) {
@@ -362,18 +375,11 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		if !ok || name == "" {
 			return "", ""
 		}
-		resource := "connection:" + name
-		switch contract.CallErrorClass(code) {
-		case contract.CallCaller:
-			return RefusalConnectionCaller, resource
-		case contract.CallService, contract.CallNotEvidence:
-			return RefusalConnectionPassing, resource
-		case contract.CallKey:
-			return RefusalHostConnection, resource
-		default:
-			return "", ""
+		refusal := connectionPlacementRefusal(code)
+		if refusal != "" {
+			return refusal, "connection:" + name
 		}
-
+		return "", ""
 	case cause == contract.ForgePermissionDenied:
 		return RefusalForgePermissionDenied, "forge"
 	case cause == "placement:only:host":
@@ -479,7 +485,7 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		case strings.HasPrefix(rest, "roots:"):
 			return RefusalHostRoots, res
 		case strings.HasPrefix(rest, "connection:"):
-			return RefusalHostConnection, res
+			return connectionPlacementRefusal("host-key-missing"), res
 		case strings.HasPrefix(rest, "subscription:"):
 			return RefusalHostSubscriptionHarness, res
 		case strings.HasSuffix(rest, "-version"):

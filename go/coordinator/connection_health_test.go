@@ -22,7 +22,7 @@ func TestConnectionHealthProblem(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision, paused) VALUES ($1,'fleet',$2,1,true)`, bot, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
 		VALUES ($1,1,'Invented connection holder','','pm','','','','',false,'{}')`, bot)
-	lifecycleSQL(t, e, `INSERT INTO api_connection (id,name,provider,holder,payload) VALUES ($1,$2,'meshy',$3,'{"tools":["balance"]}')`,
+	lifecycleSQL(t, e, `INSERT INTO api_connection (id,name,provider,holder,payload) VALUES ($1,$2,'meshy',$3,'{"intake":"all","tools":["balance"]}')`,
 		"connection:"+name, name, "bot:"+bot)
 	at := time.Now().UTC().Add(-time.Hour)
 	call := func(id, state, code string) {
@@ -46,9 +46,17 @@ func TestConnectionHealthProblem(t *testing.T) {
 	}
 	probes := 0
 	line := contract.CallLine{CallId: "invented-confirmation", Outcome: contract.CallOutcomeError, ErrorCode: ptr("bad-query")}
-	probe := func(context.Context, *App, apiConnection, accessGuide) (contract.CallLine, error) {
+	probe := func(ctx context.Context, a *App, c apiConnection, g accessGuide) (contract.CallLine, error) {
 		probes++
-		return line, nil
+		err := a.store.Read(ctx, nil, func(q *Request) error {
+			scope := connectionProbeScope(c)
+			grant, err := mintSpecs(q, scope, []string{name})
+			if err == nil && len(grant.names) != 1 {
+				t.Fatalf("holder-only connection probe was refused: %+v", grant.Refused)
+			}
+			return err
+		})
+		return line, err
 	}
 	tried := map[string]int64{}
 	pass := func() {
@@ -111,14 +119,20 @@ func TestConnectionHealthStaleEvidence(t *testing.T) {
 func TestAgentGapCallerDiversity(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const code = "bad-query"
+	for _, caller := range []string{"invented-gap-a", "invented-gap-b"} {
+		lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ($1,'fleet',$2,1)`, caller, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,bot_id,profile_id,directed_by)
+		  VALUES ($1,'agent_run','running',$2,'shared-profile',$3)`, "run-"+caller, caller, testOwnerEmail)
+	}
 	add := func(id, caller, tool string) {
 		t.Helper()
 		at := time.Now().UTC()
-		lifecycleSQL(t, e, `INSERT INTO execution (id, kind, state, started_at, directed_by, data)
-		 VALUES ($1,'tool_run','failed',$2,$3,jsonb_build_object('connection','invented-db','tool',$4::text,'errorCode',$5::text,'startedAt',$6::bigint))`,
-			id, at, caller, tool, code, at.UnixMilli())
+		parent := "run-" + caller
+		lifecycleSQL(t, e, `INSERT INTO execution (id, kind, state, started_at, parent_execution_id, directed_by, profile_id, data)
+		 VALUES ($1,'tool_run','failed',$2,$3,$4,'shared-profile',jsonb_build_object('connection','invented-db','tool',$5::text,'errorCode',$6::text,'startedAt',$7::bigint))`,
+			id, at, parent, testOwnerEmail, tool, code, at.UnixMilli())
 		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
-			return ingestCallGap(q, id, nil, nil, new(at.UnixMilli()), contract.CallLine{Connection: "invented-db", Tool: tool, ErrorCode: ptr(code)})
+			return ingestCallGap(q, id, &parent, nil, new(at.UnixMilli()), contract.CallLine{Connection: "invented-db", Tool: tool, ErrorCode: ptr(code)})
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -130,10 +144,10 @@ func TestAgentGapCallerDiversity(t *testing.T) {
 			t.Fatalf("caller findings %d, want %d: %v", n, want, err)
 		}
 	}
-	add("invented-call-a", "a@example.invalid", "sql_query")
-	add("invented-call-a2", "a@example.invalid", "sql_query")
-	add("invented-call-other-tool", "b@example.invalid", "sql_schema")
+	add("invented-call-a", "invented-gap-a", "sql_query")
+	add("invented-call-a2", "invented-gap-a", "sql_query")
+	add("invented-call-other-tool", "invented-gap-b", "sql_schema")
 	count(0)
-	add("invented-call-b", "b@example.invalid", "sql_query")
+	add("invented-call-b", "invented-gap-b", "sql_query")
 	count(3)
 }

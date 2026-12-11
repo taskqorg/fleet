@@ -257,3 +257,12 @@ CROSS JOIN LATERAL jsonb_array_elements_text(t.payload->'connections') c(name)
 WHERE t.execution_id = @execution_id::text AND t.revoked_at IS NULL
  AND t.director_access_revoked_at IS NULL
 ORDER BY c.name;
+
+
+-- name: RunFailedGatewayCall :one
+SELECT data FROM execution
+WHERE parent_execution_id = @run_id::text AND kind = 'tool_run' AND state = 'failed'
+  AND data->>'connection' <> '' AND data->>'errorCode' <> ''
+  AND (@code::text = '' OR data->>'errorCode' = @code)
+  AND tombstoned_at IS NULL
+ORDER BY started_at DESC NULLS LAST, seq DESC LIMIT 1;

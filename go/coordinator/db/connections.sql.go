@@ -856,6 +856,27 @@ func (q *Queries) RevokeStepTokensBefore(ctx context.Context, arg RevokeStepToke
 	return err
 }
 
+const runFailedGatewayCall = `-- name: RunFailedGatewayCall :one
+SELECT data FROM execution
+WHERE parent_execution_id = $1::text AND kind = 'tool_run' AND state = 'failed'
+  AND data->>'connection' <> '' AND data->>'errorCode' <> ''
+  AND ($2::text = '' OR data->>'errorCode' = $2)
+  AND tombstoned_at IS NULL
+ORDER BY started_at DESC NULLS LAST, seq DESC LIMIT 1
+`
+
+type RunFailedGatewayCallParams struct {
+	RunID string
+	Code  string
+}
+
+func (q *Queries) RunFailedGatewayCall(ctx context.Context, arg RunFailedGatewayCallParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, runFailedGatewayCall, arg.RunID, arg.Code)
+	var data []byte
+	err := row.Scan(&data)
+	return data, err
+}
+
 const runTokenByID = `-- name: RunTokenByID :one
 SELECT id, sha256, execution_id, pipeline_run_id, personal, step, directed_by, created_at, revoked_at, director_access_revoked_at, project_id, payload, seq, updated_at, tombstoned_at FROM run_token WHERE id=$1
 `
