@@ -360,7 +360,9 @@ func readTokensEnd(ctx context.Context, a *App) error {
 		return nil
 	}
 	for _, exec := range due {
-		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error { return revokeTokens(q, exec) }); err != nil {
+		// Each read token has its own synthetic execution_id; RevokeExecutionTokens is a guarded UPDATE
+		// followed by coalesced publish(q) and needs no GLOBAL lock.
+		if err := a.store.Write(ctx, nil, nil, func(q *Request) error { return revokeTokens(q, exec) }); err != nil {
 			log.Printf("revoke %s: %v", exec, err)
 		}
 	}
