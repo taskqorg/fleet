@@ -100,8 +100,16 @@ type deliveryRecoveryObservation struct {
 	running, queued       bool
 	check, firstLine      string
 	checkURL              string
-	checkCancelled        bool
+	cancelledChecks       []deliveryCancelledCheck
 	readAt                time.Time
+}
+
+type deliveryCancelledCheck struct {
+	name, url string
+}
+
+func (c deliveryCancelledCheck) evidence() string {
+	return "Cancelled required check " + c.name + ". Details: " + c.url
 }
 
 type deliveryRecoveryWork struct {
@@ -125,8 +133,8 @@ func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 			return deliveryRecoveryWork{code: deliveryRebase, evidence: advice}
 		}
 		return deliveryRecoveryWork{code: deliveryRebase, evidence: "The forge reports " + o.mergeState}
-	case o.checkCancelled:
-		return deliveryRecoveryWork{code: deliveryCheckCancelled, evidence: "Cancelled required check " + o.check + ". Details: " + o.checkURL}
+	case len(o.cancelledChecks) > 0:
+		return deliveryRecoveryWork{code: deliveryCheckCancelled, evidence: o.cancelledChecks[0].evidence()}
 	case o.check != "":
 		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: o.failedCheckEvidence()}
 	case o.running || o.queued:
@@ -369,7 +377,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return skip("change-superseded")
 	}
 	latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
-	if errors.Is(err, pgx.ErrNoRows) && !o.checkCancelled {
+	if errors.Is(err, pgx.ErrNoRows) && len(o.cancelledChecks) == 0 {
 		return problem(deliveryCustody, "Fleet cannot find the task's primary worker for this published change")
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -384,7 +392,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			return err
 		}
 	}
-	if o.checkCancelled && readErr == nil && !o.closed && !retainedUnread {
+	if len(o.cancelledChecks) > 0 && readErr == nil && !o.closed && !retainedUnread {
 		if !freshObserved || o.running || o.queued {
 			return skip("cancelled-check-observation-deferred")
 		}
@@ -670,8 +678,21 @@ func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryT
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	var evidence struct {
+		Change, Head, Reason string
+		Code                 deliveryRecoveryCode
+	}
+	sameChange := open.ID != "" && json.Unmarshal(open.Data, &evidence) == nil &&
+		evidence.Change == target.key() && evidence.Head == o.head
 	if open.QuestionID != nil {
-		retired, err := retireCancelledCheckQuestion(q, t, target, o, open)
+		if !sameChange || (evidence.Code != deliveryRoute && evidence.Code != deliveryExhausted) ||
+			!slices.ContainsFunc(o.cancelledChecks, func(check deliveryCancelledCheck) bool {
+				return check.url != o.url+"/checks" &&
+					strings.HasPrefix(evidence.Reason, "Failed required check "+check.name+". Details: "+check.url+". ")
+			}) {
+			return nil
+		}
+		retired, err := retireCancelledCheckQuestion(q, t, open)
 		if err != nil {
 			return err
 		}
@@ -691,7 +712,17 @@ func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryT
 		d := data.Delivery
 		if d.Operation == "rerun_failed" && d.Provider == target.ref.Provider && d.Task == t.ID &&
 			d.Number == number && d.Branch == w.Branch && d.Head == o.head && d.Run > 0 && d.Attempt > 0 && d.Job > 0 &&
-			fmt.Sprintf("https://%s/%s/actions/runs/%d/job/%d", d.Host, d.Repo, d.Run, d.Job) == o.checkURL {
+			slices.ContainsFunc(o.cancelledChecks, func(check deliveryCancelledCheck) bool {
+				return fmt.Sprintf("https://%s/%s/actions/runs/%d/job/%d", d.Host, d.Repo, d.Run, d.Job) == check.url
+			}) {
+			if sameChange && evidence.Code == deliveryCheckCancelled && open.QuestionID == nil &&
+				slices.ContainsFunc(o.cancelledChecks, func(check deliveryCancelledCheck) bool {
+					return evidence.Reason == check.evidence()
+				}) {
+				if err := problemsCloseIDsWithNote(q, []string{open.ID}, "cleared", "The publishing rerun Problem owns this cancelled-check recovery"); err != nil {
+					return err
+				}
+			}
 			return auditDeliveryRecoverySkip(q, target, o.head, "cancelled-check-owned-by-publishing-problem")
 		}
 	}
@@ -699,16 +730,7 @@ func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryT
 	return deliveryRecoveryProblemWith(q, t, target, latest, o, work.code, work.evidence)
 }
 
-func retireCancelledCheckQuestion(q *Request, t db.Task, target deliveryRecoveryTarget, o deliveryRecoveryObservation, p db.Problem) (bool, error) {
-	var evidence struct {
-		Change, Head, Reason string
-		Code                 deliveryRecoveryCode
-	}
-	if json.Unmarshal(p.Data, &evidence) != nil || evidence.Change != target.key() || evidence.Head != o.head ||
-		(evidence.Code != deliveryRoute && evidence.Code != deliveryExhausted) ||
-		o.checkURL == o.url+"/checks" || !strings.HasPrefix(evidence.Reason, o.failedCheckEvidence()+". ") {
-		return false, nil
-	}
+func retireCancelledCheckQuestion(q *Request, t db.Task, p db.Problem) (bool, error) {
 	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

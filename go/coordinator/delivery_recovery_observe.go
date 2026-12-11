@@ -74,7 +74,7 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if err != nil && target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main" {
 		checked, err = observeFleetWorkflowRecovery(ctx, target, read, o, err)
 	}
-	if err != nil || checked.check != "" || checked.running {
+	if err != nil || checked.check != "" || len(checked.cancelledChecks) > 0 || checked.running {
 		return checked, err
 	}
 	return observeGitHubRecoveryQueue(ctx, target, read, checked)
@@ -203,7 +203,7 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 	}
 	slices.SortFunc(required, func(a, b deliveryRequiredCheck) int { return strings.Compare(a.Context, b.Context) })
 	var missing []deliveryRequiredCheck
-	var cancelled deliveryGitHubCheck
+	var cancelled []deliveryCancelledCheck
 	for _, name := range required {
 		if name.Context == "code-review" {
 			continue // Verified review has a separate custody and completion path.
@@ -222,8 +222,8 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 			o.running = true
 			continue
 		}
-		if latest.Conclusion == "cancelled" && cancelled.ID == 0 {
-			cancelled = latest
+		if latest.Conclusion == "cancelled" {
+			cancelled = append(cancelled, deliveryCancelledCheck{latest.Name, firstString(latest.URL, o.url+"/checks")})
 		}
 		if !failedRequiredCI(latest.Conclusion) {
 			continue
@@ -251,8 +251,8 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		return o, nil
 	}
 	checked, err := observeGitHubRecoveryStatuses(ctx, read, o, missing)
-	if err == nil && checked.check == "" && cancelled.ID != 0 {
-		checked.check, checked.checkURL, checked.checkCancelled = cancelled.Name, firstString(cancelled.URL, o.url+"/checks"), true
+	if err == nil && checked.check == "" {
+		checked.cancelledChecks = cancelled
 	}
 	return checked, err
 }
@@ -339,9 +339,8 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 		} else if latest.Status == "completed" && latest.Conclusion == "cancelled" {
 			for _, job := range jobs.Jobs {
 				if matchesCompletedRequiredCIJob(o.head, latest, job) && job.Conclusion == "cancelled" {
-					o.check, o.checkCancelled = job.Name, true
-					o.checkURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, latest.ID, job.ID)
-					break
+					url := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, latest.ID, job.ID)
+					o.cancelledChecks = append(o.cancelledChecks, deliveryCancelledCheck{job.Name, url})
 				}
 			}
 		}
