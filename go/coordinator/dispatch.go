@@ -1019,12 +1019,15 @@ func (a *App) clearAppPublishingDefect(q *Request, host, projectID string) {
 	if a.defectProducer == nil || !txWrites(q.tx) {
 		return
 	}
-	if _, opened := a.defectProducer.projectObservation(cause, projectID); !opened {
+	observed, opened := a.defectProducer.projectObservation(cause, projectID)
+	if !observed {
 		return
 	}
-	if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, "GitHub App publishing route ready on "+host); err != nil {
-		log.Printf("placement defect close %s: %v", cause, err)
-		return
+	if opened {
+		if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, "GitHub App publishing route ready on "+host); err != nil {
+			log.Printf("placement defect close %s: %v", cause, err)
+			return
+		}
 	}
 	afterCommit(q, func() { a.defectProducer.forgetCause(cause) })
 }

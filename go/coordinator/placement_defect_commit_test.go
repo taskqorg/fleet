@@ -98,6 +98,14 @@ func TestFleetPublisherWaitAndPlacementDefectRecovery(t *testing.T) {
 		reason != "cleared" || !strings.Contains(note, "GitHub App publishing route ready") || placementDefectOpen(t, e, cause) {
 		t.Fatalf("restored forge Problem: close reason %q, note %q, error %v", reason, note, err)
 	}
+
+	now := time.Now()
+	resource := "host:" + host
+	e.app.defectProducer.Observe(now, resource, RefusalHostForge, "Invented forge refusal", project)
+	pass("")
+	if got := e.app.defectProducer.Observe(now.Add(PlacementDefectWindow), resource, RefusalHostForge, "Invented forge refusal", project); got != nil {
+		t.Fatalf("publishing readiness left a pre-recovery refusal in the persistence window: %+v", got)
+	}
 }
 
 // placementDefectPass runs fn in a write transaction, as a dispatch pass does,
