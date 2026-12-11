@@ -263,6 +263,68 @@ func TestCloseManagedPR(t *testing.T) {
 	}
 }
 
+func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
+	ref := contract.RepoRef{Provider: "github", Host: Host, Slug: Repo}
+	op := Operation{
+		Action: ClosePR, RetirementStep: RetireClose, Number: 42, Branch: "fleet/work", Prefix: "fleet",
+		Base: "main", Head: strings.Repeat("a", 40), ProviderRepositoryID: RepoID,
+	}
+	const closedAt = "2026-12-11T03:51:55Z"
+	for _, tc := range []struct {
+		name, actorType, actorLogin string
+		wantErr                     bool
+	}{
+		{name: "bot login without suffix matches app actor", actorType: "Bot", actorLogin: Slug},
+		{name: "user login matching slug is rejected", actorType: "User", actorLogin: Slug, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := "open"
+			api := func(method, path string, payload, out any) error {
+				switch {
+				case method == http.MethodGet && path == "/repos/"+Repo:
+					return closeTestJSON(out, map[string]any{"id": RepoID, "default_branch": "main"})
+				case method == http.MethodGet && path == "/repos/"+Repo+"/branches/"+url.PathEscape(op.Branch):
+					return closeTestJSON(out, map[string]any{"name": op.Branch, "protected": false, "commit": map[string]any{"sha": op.Head}})
+				case path == "/repos/"+Repo+"/pulls/42" && (method == http.MethodGet || method == http.MethodPatch):
+					if method == http.MethodPatch {
+						state = "closed"
+					}
+					var at any
+					if state == "closed" {
+						at = closedAt
+					}
+					return closeTestJSON(out, map[string]any{
+						"number": 42, "html_url": "https://" + Host + "/" + Repo + "/pull/42",
+						"state": state, "merged": false, "node_id": "invented-node", "closed_at": at,
+						"head": map[string]any{"ref": op.Branch, "sha": op.Head, "repo": map[string]any{"id": RepoID}},
+						"base": map[string]any{"ref": op.Base, "repo": map[string]any{"id": RepoID}},
+					})
+				case method == http.MethodPost && path == "/graphql":
+					return closeTestJSON(out, map[string]any{"data": map[string]any{"node": map[string]any{
+						"id": "invented-node", "timelineItems": map[string]any{"nodes": []any{
+							map[string]any{"__typename": "ClosedEvent", "createdAt": closedAt,
+								"actor": map[string]any{"__typename": tc.actorType, "login": tc.actorLogin}},
+						}},
+					}}})
+				default:
+					t.Fatalf("unexpected provider call %s %s", method, path)
+					return nil
+				}
+			}
+			obs, err := ManagedRetirementStep(ref, op, api, Actor, nil)
+			if tc.wantErr {
+				if err == nil || !strings.HasPrefix(err.Error(), RetirementFence) {
+					t.Fatalf("expected retirement fence error, got obs=%+v err=%v", obs, err)
+				}
+				return
+			}
+			if err != nil || obs.ClosedBy != Actor {
+				t.Fatalf("expected ClosedBy=%q, got obs=%+v err=%v", Actor, obs, err)
+			}
+		})
+	}
+}
+
 func closeTestJSON(out, body any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {

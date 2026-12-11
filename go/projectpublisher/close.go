@@ -22,9 +22,9 @@ const (
 	RetireComment = "comment"
 )
 
-const retirementFence = "close_pr fence: "
+const RetirementFence = "close_pr fence: "
 
-func refusedRetirement(reason string) error { return errors.New(retirementFence + reason) }
+func refusedRetirement(reason string) error { return errors.New(RetirementFence + reason) }
 
 // ForgeAPI uses the credential and fixed provider origin of the selected publishing route.
 type ForgeAPI func(method, path string, payload, out any) error
@@ -244,7 +244,7 @@ func (t retirementTarget) closureActor(observed retirementRequest) (string, erro
 	if observed.node == "" {
 		return "", refusedRetirement("pull request node identity is unavailable")
 	}
-	const query = `query($id:ID!){node(id:$id){... on PullRequest{ id timelineItems(last:1,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){nodes{__typename ... on ClosedEvent{createdAt actor{login}}}}}}}`
+	const query = `query($id:ID!){node(id:$id){... on PullRequest{ id timelineItems(last:1,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){nodes{__typename ... on ClosedEvent{createdAt actor{__typename login}}}}}}}`
 	var reply struct {
 		Errors []json.RawMessage
 		Data   struct {
@@ -254,7 +254,10 @@ func (t retirementTarget) closureActor(observed retirementRequest) (string, erro
 					Nodes []struct {
 						Type      string `json:"__typename"`
 						CreatedAt time.Time
-						Actor     struct{ Login string }
+						Actor     struct {
+							Type  string `json:"__typename"`
+							Login string
+						}
 					}
 				}
 			}
@@ -268,7 +271,11 @@ func (t retirementTarget) closureActor(observed retirementRequest) (string, erro
 		nodes[0].Type != "ClosedEvent" || !nodes[0].CreatedAt.Equal(observed.closedAt) {
 		return "", refusedRetirement("current closure event could not be attributed")
 	}
-	return nodes[0].Actor.Login, nil
+	login := nodes[0].Actor.Login
+	if nodes[0].Actor.Type == "Bot" && login != "" && !strings.HasSuffix(login, "[bot]") {
+		login += "[bot]"
+	}
+	return login, nil
 }
 
 func (t retirementTarget) close(appActor string) (RetirementObservation, error) {
@@ -472,7 +479,7 @@ func RunRetirement(
 	op.RetirementStep = RetireDelete
 	deleted, err := provider(op)
 	if err != nil {
-		if strings.HasPrefix(err.Error(), retirementFence) {
+		if strings.HasPrefix(err.Error(), RetirementFence) {
 			return nil, block(err)
 		}
 		return nil, err
