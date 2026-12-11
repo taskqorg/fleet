@@ -93,8 +93,16 @@ test('human person: loading preferences never writes timezone automatically, whi
 
     setTimezone('Asia/Bangkok');
     await prefsSaved();
-    assert.deepEqual(writes, [{ timezone: 'Asia/Bangkok' }]);
+    assert.deepEqual(writes, [{ timezone: 'Asia/Bangkok', timezoneExplicit: true }]);
     assert.equal(prefs.value.timezone, 'Asia/Bangkok');
+
+    setTimezone('');
+    await prefsSaved();
+    assert.deepEqual(writes, [
+      { timezone: 'Asia/Bangkok', timezoneExplicit: true },
+      { timezone: '' },
+    ]);
+    assert.equal(prefs.value.timezone, '');
   } finally {
     globalThis.fetch = savedFetch;
   }

@@ -326,9 +326,14 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 		next.NavCollapsed = *r.NavCollapsed
 	}
 	// The person's time zone (agents and Telegram show times in it): an IANA name Go knows, or empty to clear.
+	// A non-empty timezone write requires timezoneExplicit: true so a stale browser tab running an older bundle's
+	// automatic page-load effect cannot overwrite a profile's timezone after deploy.
 	if r.Timezone != nil {
 		if !knownZone(*r.Timezone) {
 			return contract.PersonSettings{}, fail(400, "timezone: an IANA time zone name such as Europe/Nicosia")
+		}
+		if *r.Timezone != "" && !valueOr(r.TimezoneExplicit) {
+			return contract.PersonSettings{}, fail(400, "timezone: requires explicit setting (timezoneExplicit: true)")
 		}
 		next.Timezone = *r.Timezone
 	}

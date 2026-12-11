@@ -547,5 +547,5 @@ func meReply(q *Request) contract.MeReply {
 		roles = []string{}
 	}
 	g := grantsVersion(p)
-	return contract.MeReply{Email: &p.Email, Name: &p.Name, Roles: roles, Owner: p.Owner, Machine: ptr(p.machine()), ManagesPeople: ptr(fullAccess(p)), PersonalLab: ptr(hasPersonalLab(p)), GrantsVersion: &g, ChangeLogRetentionDays: 7}
+	return contract.MeReply{Email: &p.Email, Name: &p.Name, Roles: roles, Owner: p.Owner, ManagesPeople: ptr(fullAccess(p)), PersonalLab: ptr(hasPersonalLab(p)), GrantsVersion: &g, ChangeLogRetentionDays: 7}
 }
