@@ -2060,6 +2060,9 @@ func expireLeases(ctx context.Context, a *App) error {
 	var repairErr error
 	for _, report := range reports {
 		reviewReports[report.ID] = true
+		if report.LeaseProtected {
+			continue
+		}
 		err := a.store.Write(ctx, nil, nil, func(q *Request) error {
 			return reconcilePendingReviewReport(q, report)
 		})

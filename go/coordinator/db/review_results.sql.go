@@ -11,7 +11,9 @@ import (
 )
 
 const pendingReviewReports = `-- name: PendingReviewReports :many
-SELECT a.id, e.id AS execution_id
+SELECT a.id, e.id AS execution_id, (a.created_at > now() - interval '30 minutes'
+  AND EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id
+    AND c.state IN ('pending','copying') AND c.lease_expires_at >= now()))::boolean AS lease_protected
 FROM artifact a
 JOIN execution e ON e.id=a.execution_id
 JOIN session s ON s.id=e.session_id
@@ -25,18 +27,14 @@ WHERE a.state='pending' AND a.tombstoned_at IS NULL AND a.role='original'
     AND (a.name IN ('review.md','review-reply.md','review-report.md','code-review.md')
       OR a.name LIKE '%-code-review.md' OR a.name LIKE '%-review-report.md')))
   AND ($1::text IS NULL OR a.id=$1)
-  AND (a.created_at <= now() - interval '30 minutes'
-    OR NOT EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id
-      AND c.state IN ('pending','copying') AND c.lease_expires_at >= now()))
-  AND NOT EXISTS (SELECT 1 FROM artifact_verify_work v JOIN artifact_copy c USING (artifact_id,store_id,staging_key)
-    WHERE v.artifact_id=a.id AND c.state IN ('pending','copying'))
   AND NOT EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='purge_pending')
 ORDER BY a.created_at, a.id
 `
 
 type PendingReviewReportsRow struct {
-	ID          string
-	ExecutionID string
+	ID             string
+	ExecutionID    string
+	LeaseProtected bool
 }
 
 // Active verification keeps ownership. An ended reviewer can leave a lease
@@ -50,7 +48,7 @@ func (q *Queries) PendingReviewReports(ctx context.Context, reportID *string) ([
 	var items []PendingReviewReportsRow
 	for rows.Next() {
 		var i PendingReviewReportsRow
-		if err := rows.Scan(&i.ID, &i.ExecutionID); err != nil {
+		if err := rows.Scan(&i.ID, &i.ExecutionID, &i.LeaseProtected); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -323,4 +321,26 @@ func (q *Queries) ReviewResultsDue(ctx context.Context, arg ReviewResultsDuePara
 		return nil, err
 	}
 	return items, nil
+}
+
+const storedReviewReport = `-- name: StoredReviewReport :one
+SELECT id FROM artifact
+WHERE execution_id=$1 AND project_id IS NOT DISTINCT FROM $2::text
+  AND state='stored' AND tombstoned_at IS NULL AND role='original'
+  AND split_part(media_type,';',1) IN ('text/markdown','text/plain')
+  AND (name IN ('review.md','review-reply.md','review-report.md','code-review.md')
+    OR name LIKE '%-code-review.md' OR name LIKE '%-review-report.md')
+ORDER BY (name='review-reply.md') DESC, seq DESC LIMIT 1
+`
+
+type StoredReviewReportParams struct {
+	ExecutionID *string
+	ProjectID   *string
+}
+
+func (q *Queries) StoredReviewReport(ctx context.Context, arg StoredReviewReportParams) (string, error) {
+	row := q.db.QueryRow(ctx, storedReviewReport, arg.ExecutionID, arg.ProjectID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }

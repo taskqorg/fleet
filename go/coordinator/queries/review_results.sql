@@ -24,7 +24,9 @@ FROM review_result_work w WHERE w.execution_id=$1;
 -- name: PendingReviewReports :many
 -- Active verification keeps ownership. An ended reviewer can leave a lease
 -- behind, so do not let it hold a report past the stale-report window.
-SELECT a.id, e.id AS execution_id
+SELECT a.id, e.id AS execution_id, (a.created_at > now() - interval '30 minutes'
+  AND EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id
+    AND c.state IN ('pending','copying') AND c.lease_expires_at >= now()))::boolean AS lease_protected
 FROM artifact a
 JOIN execution e ON e.id=a.execution_id
 JOIN session s ON s.id=e.session_id
@@ -38,13 +40,17 @@ WHERE a.state='pending' AND a.tombstoned_at IS NULL AND a.role='original'
     AND (a.name IN ('review.md','review-reply.md','review-report.md','code-review.md')
       OR a.name LIKE '%-code-review.md' OR a.name LIKE '%-review-report.md')))
   AND (sqlc.narg(report_id)::text IS NULL OR a.id=sqlc.narg(report_id))
-  AND (a.created_at <= now() - interval '30 minutes'
-    OR NOT EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id
-      AND c.state IN ('pending','copying') AND c.lease_expires_at >= now()))
-  AND NOT EXISTS (SELECT 1 FROM artifact_verify_work v JOIN artifact_copy c USING (artifact_id,store_id,staging_key)
-    WHERE v.artifact_id=a.id AND c.state IN ('pending','copying'))
   AND NOT EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='purge_pending')
 ORDER BY a.created_at, a.id;
+
+-- name: StoredReviewReport :one
+SELECT id FROM artifact
+WHERE execution_id=sqlc.arg(execution_id) AND project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
+  AND state='stored' AND tombstoned_at IS NULL AND role='original'
+  AND split_part(media_type,';',1) IN ('text/markdown','text/plain')
+  AND (name IN ('review.md','review-reply.md','review-report.md','code-review.md')
+    OR name LIKE '%-code-review.md' OR name LIKE '%-review-report.md')
+ORDER BY (name='review-reply.md') DESC, seq DESC LIMIT 1;
 
 -- name: ReviewResultSetArtifact :exec
 UPDATE review_result_work SET artifact_id=sqlc.arg(artifact_id) WHERE execution_id=sqlc.arg(execution_id);
