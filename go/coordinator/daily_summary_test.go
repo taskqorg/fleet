@@ -303,4 +303,56 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM telegram_outbox WHERE id='daily-summary:2026-12-11'`).Scan(&staleState); err != nil || staleState != "failed" {
 		t.Fatalf("stale recipient outbox state = %q (err=%v), want failed", staleState, err)
 	}
+
+	// HTML parse refusal (HTTP 400 -> CallOutcomeError) falls back once to plain text, then settles as sent or failed.
+	lifecycleSQL(t, e, `UPDATE telegram_person SET telegram_user_id=$1 WHERE email=$2`, ownerChat, testOwnerEmail)
+	fourthDay := thirdDay.Add(24 * time.Hour)
+	if err := e.app.store.Write(e.ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
+		return telegramDailySummary(q, fourthDay)
+	}); err != nil {
+		t.Fatalf("fourthDay enqueue: %v", err)
+	}
+	var docAttempts int
+	var seenParseModes []string
+	telegramDocumentCall = func(_ context.Context, _ *App, cap contract.TelegramPhotoCaption, _ contract.Upload) contract.CallLine {
+		docAttempts++
+		seenParseModes = append(seenParseModes, cap.ParseMode)
+		if docAttempts == 1 {
+			return contract.CallLine{
+				Outcome:   contract.CallOutcomeError,
+				ErrorCode: ptr("http-400"),
+				Output:    jsonBytes(doc{"ok": false, "description": "Bad Request: can't parse entities"}),
+			}
+		}
+		return contract.CallLine{
+			Outcome:   contract.CallOutcomeError,
+			ErrorCode: ptr("http-400"),
+			Output:    jsonBytes(doc{"ok": false, "description": "Bad Request: chat not found"}),
+		}
+	}
+	fallbackClaim := &kitClaim{Key: "daily-summary:2026-12-12"}
+	for step := 0; step < 2; step++ {
+		fallbackClaim.Call, fallbackClaim.Result = nil, nil
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			return telegramSendStep(q, fourthDay, fallbackClaim)
+		}); err != nil {
+			t.Fatalf("fallback step %d prepare: %v", step, err)
+		}
+		if fallbackClaim.Call == nil {
+			t.Fatalf("fallback step %d expected send call", step)
+		}
+		fallbackClaim.Result = fallbackClaim.Call(e.ctx)
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			return telegramSendStep(q, fourthDay, fallbackClaim)
+		}); err != nil {
+			t.Fatalf("fallback step %d settle: %v", step, err)
+		}
+	}
+	if len(seenParseModes) != 2 || seenParseModes[0] != "HTML" || seenParseModes[1] != "" {
+		t.Fatalf("expected HTML then plain fallback parse modes, got %v", seenParseModes)
+	}
+	var finalState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM telegram_outbox WHERE id='daily-summary:2026-12-12'`).Scan(&finalState); err != nil || finalState != "failed" {
+		t.Fatalf("permanent refusal final state = %q (err=%v), want failed", finalState, err)
+	}
 }

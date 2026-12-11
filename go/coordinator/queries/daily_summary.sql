@@ -9,16 +9,21 @@ ORDER BY sent_at DESC, id DESC
 LIMIT 1;
 
 -- name: DailySummaryDeliveredTasks :many
--- Tasks delivered within (window_start, window_end] in visible non-ignored projects, using one canonical delivery
--- timestamp per task, ranked by recorded active execution time (execution_totals.active_ms, unknown sizes last).
+-- Tasks delivered within (window_start, window_end] in visible non-ignored projects, using one stable delivery
+-- event timestamp per task (proof deliveredAt/mergedAt, else accepted_at/state_at — unaffected by verification key
+-- updates), ranked by recorded active execution time (execution_totals.active_ms, unknown sizes last).
 SELECT
   t.id::text AS id,
   coalesce(t.code, '')::text AS code,
   t.title::text AS title,
-  CASE
-    WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' THEN dr.stage_since
-    ELSE coalesce(t.accepted_at, t.state_at)
-  END AS delivered_at,
+  coalesce(
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
+      THEN (dr.proof->>'deliveredAt')::timestamptz END,
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
+      THEN (dr.proof->>'mergedAt')::timestamptz END,
+    t.accepted_at,
+    t.state_at
+  ) AS delivered_at,
   coalesce((
     SELECT sum(et.active_ms)::bigint
     FROM execution e
@@ -48,18 +53,23 @@ LEFT JOIN task_delivery_result dr ON dr.task_id = t.id
 WHERE t.tombstoned_at IS NULL
   AND (NOT @scoped::boolean OR t.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY(@excluded::text[]), false)
+  AND (NOT @exclude_outside::boolean OR t.project_id IS NOT NULL)
   AND (t.state = 'completed' OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
-  AND (
-    CASE
-      WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' THEN dr.stage_since
-      ELSE coalesce(t.accepted_at, t.state_at)
-    END
+  AND coalesce(
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
+      THEN (dr.proof->>'deliveredAt')::timestamptz END,
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
+      THEN (dr.proof->>'mergedAt')::timestamptz END,
+    t.accepted_at,
+    t.state_at
   ) > @window_start::timestamptz
-  AND (
-    CASE
-      WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' THEN dr.stage_since
-      ELSE coalesce(t.accepted_at, t.state_at)
-    END
+  AND coalesce(
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
+      THEN (dr.proof->>'deliveredAt')::timestamptz END,
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
+      THEN (dr.proof->>'mergedAt')::timestamptz END,
+    t.accepted_at,
+    t.state_at
   ) <= @window_end::timestamptz
 ORDER BY
   CASE WHEN coalesce((
@@ -100,6 +110,7 @@ LEFT JOIN LATERAL (
 WHERE t.tombstoned_at IS NULL
   AND (NOT @scoped::boolean OR t.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY(@excluded::text[]), false)
+  AND (NOT @exclude_outside::boolean OR t.project_id IS NOT NULL)
   AND (
     (t.state = 'failed' AND NOT EXISTS (
       SELECT 1 FROM task_delivery_result dr
@@ -130,8 +141,10 @@ FROM question q
 WHERE q.state = 'open'
   AND q.tombstoned_at IS NULL
   AND (q.addressed_to IS NULL OR q.addressed_to = @owner_email::text)
+  AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND (NOT @scoped::boolean OR q.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND q.project_id IS NULL))
   AND NOT coalesce(q.project_id = ANY(@excluded::text[]), false)
+  AND (NOT @exclude_outside::boolean OR q.project_id IS NOT NULL)
 ORDER BY q.asked_at ASC, q.id ASC;
 
 -- name: DailySummaryDegradedProblems :many

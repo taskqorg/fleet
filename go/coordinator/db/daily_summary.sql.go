@@ -72,10 +72,14 @@ SELECT
   t.id::text AS id,
   coalesce(t.code, '')::text AS code,
   t.title::text AS title,
-  CASE
-    WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' THEN dr.stage_since
-    ELSE coalesce(t.accepted_at, t.state_at)
-  END AS delivered_at,
+  coalesce(
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
+      THEN (dr.proof->>'deliveredAt')::timestamptz END,
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
+      THEN (dr.proof->>'mergedAt')::timestamptz END,
+    t.accepted_at,
+    t.state_at
+  ) AS delivered_at,
   coalesce((
     SELECT sum(et.active_ms)::bigint
     FROM execution e
@@ -105,19 +109,24 @@ LEFT JOIN task_delivery_result dr ON dr.task_id = t.id
 WHERE t.tombstoned_at IS NULL
   AND (NOT $1::boolean OR t.project_id = ANY($2::text[]) OR ($3::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY($4::text[]), false)
+  AND (NOT $5::boolean OR t.project_id IS NOT NULL)
   AND (t.state = 'completed' OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
-  AND (
-    CASE
-      WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' THEN dr.stage_since
-      ELSE coalesce(t.accepted_at, t.state_at)
-    END
-  ) > $5::timestamptz
-  AND (
-    CASE
-      WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' THEN dr.stage_since
-      ELSE coalesce(t.accepted_at, t.state_at)
-    END
-  ) <= $6::timestamptz
+  AND coalesce(
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
+      THEN (dr.proof->>'deliveredAt')::timestamptz END,
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
+      THEN (dr.proof->>'mergedAt')::timestamptz END,
+    t.accepted_at,
+    t.state_at
+  ) > $6::timestamptz
+  AND coalesce(
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
+      THEN (dr.proof->>'deliveredAt')::timestamptz END,
+    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
+      THEN (dr.proof->>'mergedAt')::timestamptz END,
+    t.accepted_at,
+    t.state_at
+  ) <= $7::timestamptz
 ORDER BY
   CASE WHEN coalesce((
     SELECT sum(et.active_ms)::bigint
@@ -138,6 +147,7 @@ type DailySummaryDeliveredTasksParams struct {
 	Projects       []string
 	IncludeOutside bool
 	Excluded       []string
+	ExcludeOutside bool
 	WindowStart    pgtype.Timestamptz
 	WindowEnd      pgtype.Timestamptz
 }
@@ -146,19 +156,21 @@ type DailySummaryDeliveredTasksRow struct {
 	ID          string
 	Code        string
 	Title       string
-	DeliveredAt interface{}
+	DeliveredAt time.Time
 	ActiveMs    int64
 	Unproven    bool
 }
 
-// Tasks delivered within (window_start, window_end] in visible non-ignored projects, using one canonical delivery
-// timestamp per task, ranked by recorded active execution time (execution_totals.active_ms, unknown sizes last).
+// Tasks delivered within (window_start, window_end] in visible non-ignored projects, using one stable delivery
+// event timestamp per task (proof deliveredAt/mergedAt, else accepted_at/state_at — unaffected by verification key
+// updates), ranked by recorded active execution time (execution_totals.active_ms, unknown sizes last).
 func (q *Queries) DailySummaryDeliveredTasks(ctx context.Context, arg DailySummaryDeliveredTasksParams) ([]DailySummaryDeliveredTasksRow, error) {
 	rows, err := q.db.Query(ctx, dailySummaryDeliveredTasks,
 		arg.Scoped,
 		arg.Projects,
 		arg.IncludeOutside,
 		arg.Excluded,
+		arg.ExcludeOutside,
 		arg.WindowStart,
 		arg.WindowEnd,
 	)
@@ -243,6 +255,7 @@ LEFT JOIN LATERAL (
 WHERE t.tombstoned_at IS NULL
   AND (NOT $1::boolean OR t.project_id = ANY($2::text[]) OR ($3::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY($4::text[]), false)
+  AND (NOT $5::boolean OR t.project_id IS NOT NULL)
   AND (
     (t.state = 'failed' AND NOT EXISTS (
       SELECT 1 FROM task_delivery_result dr
@@ -262,6 +275,7 @@ type DailySummaryLostOrStoppedTasksParams struct {
 	Projects       []string
 	IncludeOutside bool
 	Excluded       []string
+	ExcludeOutside bool
 }
 
 type DailySummaryLostOrStoppedTasksRow struct {
@@ -280,6 +294,7 @@ func (q *Queries) DailySummaryLostOrStoppedTasks(ctx context.Context, arg DailyS
 		arg.Projects,
 		arg.IncludeOutside,
 		arg.Excluded,
+		arg.ExcludeOutside,
 	)
 	if err != nil {
 		return nil, err
@@ -322,8 +337,10 @@ FROM question q
 WHERE q.state = 'open'
   AND q.tombstoned_at IS NULL
   AND (q.addressed_to IS NULL OR q.addressed_to = $1::text)
+  AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND (NOT $2::boolean OR q.project_id = ANY($3::text[]) OR ($4::boolean AND q.project_id IS NULL))
   AND NOT coalesce(q.project_id = ANY($5::text[]), false)
+  AND (NOT $6::boolean OR q.project_id IS NOT NULL)
 ORDER BY q.asked_at ASC, q.id ASC
 `
 
@@ -333,6 +350,7 @@ type DailySummaryOpenQuestionsParams struct {
 	Projects       []string
 	IncludeOutside bool
 	Excluded       []string
+	ExcludeOutside bool
 }
 
 type DailySummaryOpenQuestionsRow struct {
@@ -356,6 +374,7 @@ func (q *Queries) DailySummaryOpenQuestions(ctx context.Context, arg DailySummar
 		arg.Projects,
 		arg.IncludeOutside,
 		arg.Excluded,
+		arg.ExcludeOutside,
 	)
 	if err != nil {
 		return nil, err

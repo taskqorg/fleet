@@ -182,10 +182,10 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 		loc = time.UTC
 	}
 
-	// Owner scope: all visible projects minus ignored projects.
-	ignored := settings.Ignored
-	if ignored == nil {
-		ignored = []string{}
+	// Owner scope: all visible projects minus ignored projects ('-' ignores work outside projects).
+	excludedProjects, excludeOutside := projectSplit(settings.Ignored)
+	if excludedProjects == nil {
+		excludedProjects = []string{}
 	}
 	var scoped bool
 	var projects []string
@@ -201,7 +201,7 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	}
 
 	// 1. Only you
-	actions, more, err := dailySummaryOwnerActions(q, owner, scoped, projects, includeOutside, ignored)
+	actions, more, err := dailySummaryOwnerActions(q, owner, scoped, projects, includeOutside, excludedProjects, excludeOutside)
 	if err != nil {
 		return out, err
 	}
@@ -209,21 +209,21 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	out.MoreActions = more
 
 	// 2. Degraded
-	degraded, err := dailySummaryDegraded(q, owner, ignored, loc)
+	degraded, err := dailySummaryDegraded(q, owner, excludedProjects, excludeOutside, loc)
 	if err != nil {
 		return out, err
 	}
 	out.Degraded = degraded
 
 	// 3. Delivered since the last summary
-	delivered, err := dailySummaryDelivered(q, scoped, projects, includeOutside, ignored, bounds.WindowStart, bounds.WindowEnd)
+	delivered, err := dailySummaryDelivered(q, scoped, projects, includeOutside, excludedProjects, excludeOutside, bounds.WindowStart, bounds.WindowEnd)
 	if err != nil {
 		return out, err
 	}
 	out.Delivered = delivered
 
 	// 4. Lost or stopped
-	stopped, err := dailySummaryLostOrStopped(q, scoped, projects, includeOutside, ignored)
+	stopped, err := dailySummaryLostOrStopped(q, scoped, projects, includeOutside, excludedProjects, excludeOutside)
 	if err != nil {
 		return out, err
 	}
@@ -277,14 +277,15 @@ type dailySummaryOwnerEntry struct {
 }
 
 func dailySummaryOwnerEntries(
-	q *Request, owner *Person, scoped bool, projects []string, includeOutside bool, ignored []string,
+	q *Request, owner *Person, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool,
 ) ([]dailySummaryOwnerEntry, error) {
 	rows, err := q.db().DailySummaryOpenQuestions(q.ctx(), db.DailySummaryOpenQuestionsParams{
 		OwnerEmail:     owner.Email,
 		Scoped:         scoped,
 		Projects:       projects,
 		IncludeOutside: includeOutside,
-		Excluded:       ignored,
+		Excluded:       excluded,
+		ExcludeOutside: excludeOutside,
 	})
 	if err != nil {
 		return nil, err
@@ -326,9 +327,9 @@ func dailySummaryOwnerEntries(
 }
 
 func dailySummaryOwnerActions(
-	q *Request, owner *Person, scoped bool, projects []string, includeOutside bool, ignored []string,
+	q *Request, owner *Person, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool,
 ) ([]contract.DailySummaryOwnerAction, *contract.DailySummaryMoreActions, error) {
-	entries, err := dailySummaryOwnerEntries(q, owner, scoped, projects, includeOutside, ignored)
+	entries, err := dailySummaryOwnerEntries(q, owner, scoped, projects, includeOutside, excluded, excludeOutside)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -355,11 +356,15 @@ func dailySummaryOwnerQuestionIDs(q *Request, projectIDsFilter, excludeProjectID
 	if err != nil {
 		return nil, err
 	}
-	ignored := append([]string{}, settings.Ignored...)
+	mergedIgnored := append([]string{}, settings.Ignored...)
 	for _, id := range excludeProjectIDs {
-		if !slices.Contains(ignored, id) {
-			ignored = append(ignored, id)
+		if !slices.Contains(mergedIgnored, id) {
+			mergedIgnored = append(mergedIgnored, id)
 		}
+	}
+	excluded, excludeOutside := projectSplit(mergedIgnored)
+	if excluded == nil {
+		excluded = []string{}
 	}
 	var scoped bool
 	var projects []string
@@ -373,7 +378,7 @@ func dailySummaryOwnerQuestionIDs(q *Request, projectIDsFilter, excludeProjectID
 			return nil, err
 		}
 	}
-	entries, err := dailySummaryOwnerEntries(q, q.person, scoped, projects, includeOutside, ignored)
+	entries, err := dailySummaryOwnerEntries(q, q.person, scoped, projects, includeOutside, excluded, excludeOutside)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +389,7 @@ func dailySummaryOwnerQuestionIDs(q *Request, projectIDsFilter, excludeProjectID
 	return ids, nil
 }
 
-func dailySummaryDegraded(q *Request, owner *Person, ignored []string, loc *time.Location) ([]contract.DailySummaryDegraded, error) {
+func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOutside bool, loc *time.Location) ([]contract.DailySummaryDegraded, error) {
 	k, err := loadDispatchContext(q, context.Background())
 	if err != nil {
 		return nil, err
@@ -479,18 +484,26 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, loc *time
 			if entry.Project != nil && (slices.Contains(ignored, *entry.Project) || !mayAccessProjectID(owner, *entry.Project)) {
 				continue
 			}
+			if entry.Project == nil && excludeOutside {
+				continue
+			}
 			degradedHosts[id] = true
-			scope := strings.TrimSpace(strings.Join(nonEmptyStrings(deref(entry.Project), deref(entry.Harness)), " "))
+			// Preserve the exact restriction scope (project, harness, account binding, checkout target) and
+			// use only the probe's own onset timestamp — never borrow an unrelated problem's onset.
+			parts := nonEmptyStrings(deref(entry.Project), deref(entry.Harness), deref(entry.Account), deref(entry.Target))
+			scope := strings.Join(parts, " ")
 			if scope == "" {
-				scope = firstString(deref(entry.Target), entry.Check)
+				scope = entry.Check
+			}
+			workKind := "work"
+			if strings.Contains(strings.ToLower(entry.Check), "write") || strings.Contains(strings.ToLower(entry.Check), "worktree") {
+				workKind = "write work"
 			}
 			var onset time.Time
 			if entry.Since != nil && *entry.Since > 0 {
 				onset = time.UnixMilli(*entry.Since)
-			} else if t := problemOnsetByHost[id]; !t.IsZero() {
-				onset = t
 			}
-			add(fmt.Sprintf("%s takes no %s work", id, scope), onset)
+			add(fmt.Sprintf("%s takes no %s %s", id, scope, workKind), onset)
 		}
 	}
 	for _, acc := range k.accounts {
@@ -544,13 +557,14 @@ func dailySummaryProblemHost(cause string) string {
 }
 
 func dailySummaryDelivered(
-	q *Request, scoped bool, projects []string, includeOutside bool, ignored []string, windowStart, windowEnd time.Time,
+	q *Request, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool, windowStart, windowEnd time.Time,
 ) (contract.DailySummaryDelivered, error) {
 	rows, err := q.db().DailySummaryDeliveredTasks(q.ctx(), db.DailySummaryDeliveredTasksParams{
 		Scoped:         scoped,
 		Projects:       projects,
 		IncludeOutside: includeOutside,
-		Excluded:       ignored,
+		Excluded:       excluded,
+		ExcludeOutside: excludeOutside,
 		WindowStart:    tsOf(&windowStart),
 		WindowEnd:      tsOf(&windowEnd),
 	})
@@ -577,13 +591,14 @@ func dailySummaryDelivered(
 }
 
 func dailySummaryLostOrStopped(
-	q *Request, scoped bool, projects []string, includeOutside bool, ignored []string,
+	q *Request, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool,
 ) ([]contract.DailySummaryStopped, error) {
 	rows, err := q.db().DailySummaryLostOrStoppedTasks(q.ctx(), db.DailySummaryLostOrStoppedTasksParams{
 		Scoped:         scoped,
 		Projects:       projects,
 		IncludeOutside: includeOutside,
-		Excluded:       ignored,
+		Excluded:       excluded,
+		ExcludeOutside: excludeOutside,
 	})
 	if err != nil {
 		return nil, err

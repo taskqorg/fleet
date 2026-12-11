@@ -207,19 +207,13 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 }
 
 // telegramSettleDailySummary settles a daily summary send without rich-message retries or infinite html-refused loops.
+// Provider HTTP 400/403 refusals arrive with Outcome=CallOutcomeError and a Telegram JSON body in line.Output;
+// parse the Telegram response first so HTML-parse fallback runs before generic transport retries.
 func telegramSettleDailySummary(q *Request, now time.Time, o db.TelegramOutbox, line contract.CallLine) error {
 	if line.Outcome == contract.CallOutcomeUnknown {
 		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
 			ID: o.ID, State: "unknown", Error: ptr("daily summary send outcome unknown"),
 		})
-	}
-	if line.Outcome == contract.CallOutcomeError {
-		if o.Attempts+1 >= telegramSendAttempts {
-			return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
-				ID: o.ID, State: "failed", Error: ptr(firstString(deref(line.ErrorCode), "send failed")),
-			})
-		}
-		return telegramSent(q, now, o, line, false)
 	}
 	var resp struct {
 		OK          bool   `json:"ok"`
@@ -231,8 +225,10 @@ func telegramSettleDailySummary(q *Request, now time.Time, o db.TelegramOutbox, 
 			RetryAfter int64 `json:"retry_after"`
 		} `json:"parameters"`
 	}
-	_ = json.Unmarshal(line.Output, &resp)
-	if resp.OK && resp.Result != nil && resp.Result.MessageID > 0 {
+	if len(line.Output) > 0 {
+		_ = json.Unmarshal(line.Output, &resp)
+	}
+	if line.Outcome == contract.CallOutcomeOk && resp.OK && resp.Result != nil && resp.Result.MessageID > 0 {
 		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
 			ID: o.ID, State: "sent", TelegramMessageID: &resp.Result.MessageID,
 		})
@@ -246,11 +242,21 @@ func telegramSettleDailySummary(q *Request, now time.Time, o db.TelegramOutbox, 
 	if deref(o.Error) != "html-refused" && (strings.Contains(lower, "can't parse entities") || strings.Contains(lower, "unsupported start tag")) {
 		return q.db().TelegramOutboxMarkPlain(q.ctx(), o.ID)
 	}
-	// Permanent Telegram refusal: settle as failed so later messages in the same chat are never blocked.
-	reason := firstString(resp.Description, "Telegram refused daily summary")
-	return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
-		ID: o.ID, State: "failed", Error: ptr(reason),
-	})
+	// Permanent Telegram provider refusal (e.g. HTTP 400/403 with Telegram description): settle as failed immediately
+	// so later messages in the same chat are never blocked.
+	if resp.Description != "" || line.Outcome == contract.CallOutcomeOk {
+		reason := firstString(resp.Description, "Telegram refused daily summary")
+		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
+			ID: o.ID, State: "failed", Error: ptr(reason),
+		})
+	}
+	// Transport / gateway error without a Telegram provider refusal: bounded retry.
+	if o.Attempts+1 >= telegramSendAttempts {
+		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
+			ID: o.ID, State: "failed", Error: ptr(firstString(deref(line.ErrorCode), "send failed")),
+		})
+	}
+	return telegramSent(q, now, o, line, false)
 }
 
 type dailySummaryTelegramRendered struct {

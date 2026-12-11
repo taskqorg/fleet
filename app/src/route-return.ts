@@ -7,7 +7,7 @@ const scrollers = (pane: HTMLElement) => [pane, ...pane.querySelectorAll<HTMLEle
 export type PaneSnapshot = {
   panes: { index: number; top: number; kind: string }[];
   focus?: string;
-  focusFallback?: string;
+  focusFallback?: string[];
   selected?: string;
   menu?: string;
   spotlight?: boolean;
@@ -34,7 +34,7 @@ export function capturePane(opener?: HTMLElement, selected?: string): PaneSnapsh
   if (menu) focus = `[data-workspace="${CSS.escape(menu)}"]`;
   const spotlight = !!opener?.closest('.spotlight');
   const focusFallback = opener?.closest('[data-daily-summary]')
-    ? '[data-daily-summary] .daily-summary-actions a, [data-daily-summary] .daily-summary-more, [data-daily-summary] h2'
+    ? ['[data-daily-summary] .daily-summary-actions a', '[data-daily-summary] .daily-summary-more', '[data-daily-summary] h2']
     : undefined;
   return { panes, focus: spotlight ? undefined : focus, focusFallback: spotlight ? undefined : focusFallback, menu, spotlight, selected: selected ?? (rowSelector && opener?.classList.contains('row-link') ? key : undefined) };
 }
@@ -65,8 +65,12 @@ export function restorePane(pane: HTMLElement, snapshot: PaneSnapshot, opener?: 
           ?? undefined;
         if (!target && snapshot.menu && !more?.getClientRects().length)
           target = document.querySelector<HTMLElement>(`.rail a[href="#/${CSS.escape(snapshot.menu)}"]`) ?? undefined;
-        if (!target && focusFallback)
-          target = pane.querySelector<HTMLElement>(focusFallback) ?? undefined;
+        if (!target && focusFallback) {
+          for (const sel of focusFallback) {
+            const el = pane.querySelector<HTMLElement>(sel);
+            if (el?.getClientRects().length) { target = el; break; }
+          }
+        }
       }
       if (target?.getClientRects().length) {
         target.focus({ preventScroll: true });
