@@ -35,6 +35,14 @@ FROM task t JOIN audit_log a ON a.target = 'task:' || t.id AND a.project_id = t.
 WHERE t.id = ANY(sqlc.arg(task_ids)::text[]) AND a.field = 'delivery-recovery-selection'
 ORDER BY t.id, a.seq DESC;
 
+-- name: DeliveryRecoveryBranchPreserved :one
+SELECT EXISTS (
+ SELECT 1 FROM task t JOIN audit_log a ON a.target = 'task:' || t.id AND a.project_id = t.project_id
+ WHERE t.id = sqlc.arg(task_id)::text AND a.field = 'delivery-recovery-selection'
+   AND a.value->>'supersededNumber' = sqlc.arg(number)::text
+   AND a.value->>'supersededBranch' = sqlc.arg(branch)::text
+)::boolean;
+
 -- name: DeliveryRecoveryLast :one
 SELECT value FROM audit_log
 WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admission'

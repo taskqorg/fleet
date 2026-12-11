@@ -139,7 +139,8 @@ func publishingGCDesired(q *Request, row db.PublishingGcWork, prefix string) (pu
 		active, err := q.db().PublishingGCSessionActive(q.ctx(), owners.session.ID)
 		return t, !active && err == nil, err
 	}
-	return t, t.reason(publishingGCURL(ref, row.Number)) == row.Reason, nil
+	reason, err := t.retirementReason(q, ref, row.Number, row.Branch)
+	return t, reason == row.Reason && err == nil, err
 }
 
 func callPublishingGC(ctx context.Context, a *App, operator *Person, row db.PublishingGcWork, repo projectRepo, base, comment string) error {

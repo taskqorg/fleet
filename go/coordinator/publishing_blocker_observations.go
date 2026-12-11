@@ -34,10 +34,21 @@ type deliveryRevision struct {
 
 func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 	e := deliveryEvidence{ReadAt: readAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
+	closures := make(map[int64]time.Time, len(g.closed))
 	for _, p := range g.closed {
 		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, Closed: true}
+		updated, closedAt := publishingGCTime(p.UpdatedAt), publishingGCTime(p.ClosedAt)
+		if closedAt.After(updated) {
+			updated = closedAt
+		}
+		closures[p.Number] = updated
 	}
 	for _, p := range g.open {
+		// The independently cached lists can disagree. Only a later provider
+		// update establishes that a request in the closed list has reopened.
+		if closed, ok := closures[p.Number]; ok && (closed.IsZero() || !publishingGCTime(p.UpdatedAt).After(closed)) {
+			continue
+		}
 		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA}
 	}
 	for _, r := range g.runs {

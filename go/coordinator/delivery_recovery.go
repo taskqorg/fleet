@@ -351,13 +351,16 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	// GitHub records the base observation only after matching the open PR's
 	// repository, branch and head. Subsequent check reads can fail independently.
-	if target.ref == fleetDeliveryRepo && !o.closed && !o.merged && o.head != "" && o.base.Head == o.head {
-		superseded, err := supersededRecoveryRevision(q, t, target.key(), w.Branch, o.head)
+	observedOpen := o.head != "" && o.base.Head == o.head
+	retainedOpen := o.head == "" && readErr != nil && isForgeAuthorityObservationReason(readErr.Error())
+	if target.ref == fleetDeliveryRepo && !o.closed && !o.merged && (observedOpen || retainedOpen) {
+		head := firstString(o.head, w.Head)
+		superseded, err := supersededRecoveryRevision(q, t, target.key(), w.Branch, head, retainedOpen)
 		if err != nil {
 			return err
 		}
 		if superseded {
-			if err := clearSupersededRecovery(q, t, target.key(), o.head); err != nil {
+			if err := clearSupersededRecovery(q, t, target.key(), head); err != nil {
 				return err
 			}
 			return skip("change-superseded")
@@ -1013,7 +1016,7 @@ func checkDeliveryCancel(q *Request, row db.Question, d workStallDecision, lock 
 		return p, fail(409, "The delivery recovery decision has no verified change")
 	}
 	if provider == fleetDeliveryRepo.Provider && host == fleetDeliveryRepo.Host && repo == fleetDeliveryRepo.Slug {
-		superseded, err := supersededRecoveryRevision(q, t, evidence.Change, "", evidence.Head)
+		superseded, err := supersededRecoveryRevision(q, t, evidence.Change, "", evidence.Head, false)
 		if err != nil {
 			return p, err
 		}

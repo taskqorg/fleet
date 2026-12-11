@@ -119,6 +119,20 @@ func (t publishingGCTask) reason(requestURL string) string {
 	}
 }
 
+func (t publishingGCTask) retirementReason(q *Request, ref contract.RepoRef, number int64, branch string) (string, error) {
+	reason := t.reason(publishingGCURL(ref, number))
+	if reason == "" || ref != fleetDeliveryRepo {
+		return reason, nil
+	}
+	preserved, err := q.db().DeliveryRecoveryBranchPreserved(q.ctx(), db.DeliveryRecoveryBranchPreservedParams{
+		TaskID: t.id, Number: strconv.FormatInt(number, 10), Branch: branch,
+	})
+	if err != nil || preserved {
+		return "", err
+	}
+	return reason, nil
+}
+
 // publishingGCWithDeleted temporarily reads retained ownership records. Current project and repository grants
 // are always read in the caller's live scope.
 func publishingGCWithDeleted[T any](q *Request, read func() (T, error)) (_ T, err error) {
@@ -236,7 +250,10 @@ func publishingGCCandidates(q *Request, state deliveryState, now time.Time) ([]p
 				if err != nil {
 					return nil, err
 				}
-				reason := owners.task.reason(o.url)
+				reason, err := owners.task.retirementReason(q, o.ref, o.number, o.branch)
+				if err != nil {
+					return nil, err
+				}
 				if owners.task.id == "" && o.staleDraft(now) {
 					active, err := q.db().PublishingGCSessionActive(q.ctx(), owners.session.ID)
 					if err != nil {

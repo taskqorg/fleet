@@ -255,6 +255,28 @@ func (q *Queries) DeliveryCompletionReceipt(ctx context.Context, executionID str
 	return i, err
 }
 
+const deliveryRecoveryBranchPreserved = `-- name: DeliveryRecoveryBranchPreserved :one
+SELECT EXISTS (
+ SELECT 1 FROM task t JOIN audit_log a ON a.target = 'task:' || t.id AND a.project_id = t.project_id
+ WHERE t.id = $1::text AND a.field = 'delivery-recovery-selection'
+   AND a.value->>'supersededNumber' = $2::text
+   AND a.value->>'supersededBranch' = $3::text
+)::boolean
+`
+
+type DeliveryRecoveryBranchPreservedParams struct {
+	TaskID string
+	Number string
+	Branch string
+}
+
+func (q *Queries) DeliveryRecoveryBranchPreserved(ctx context.Context, arg DeliveryRecoveryBranchPreservedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryRecoveryBranchPreserved, arg.TaskID, arg.Number, arg.Branch)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deliveryRecoveryLast = `-- name: DeliveryRecoveryLast :one
 SELECT value FROM audit_log
 WHERE target = $1::text AND field = 'delivery-recovery-admission'
