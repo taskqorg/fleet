@@ -71,7 +71,7 @@ type executor struct {
 	nativeBun      nativeBunPreparation // owned by the command loop
 
 	drainLaunchAttempts map[string]int // only the serialized drain result callback writes this
-	drainLaunchProblem  atomic.Pointer[drainLaunchProblem]
+	drainLaunchProblems atomic.Pointer[[]drainLaunchProblem]
 }
 
 // inTx runs fn with every journal write of the executor inside one transaction.
@@ -307,7 +307,7 @@ func runExecutor() error {
 	}
 	if version != "dev" {
 		if runtime.GOOS == "darwin" {
-			e.updateDrain.ObserveResult = e.observeLaunchDrain
+			e.updateDrain.ObserveAttempt = e.observeLaunchDrain
 		}
 		if err := updatedrain.Listen(stopCtx, "executor", &e.updateDrain, e.updateIdle, e.activateIdle); err != nil {
 			fmt.Fprintln(os.Stderr, "executor: update drain listener:", err)

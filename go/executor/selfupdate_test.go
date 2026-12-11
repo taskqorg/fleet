@@ -133,23 +133,39 @@ func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("INSERT INTO launches(execution,command,session) VALUES('abandoned','cmd','session')"); err != nil {
-		t.Fatal(err)
+	insert := func(run string) {
+		t.Helper()
+		if _, err := db.Exec("INSERT INTO launches(execution,command,session) VALUES(?,'cmd','session')", run); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO owned VALUES(?,?,?)", run, pid, id); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := db.Exec("INSERT INTO owned VALUES('abandoned',?,?)", pid, id); err != nil {
-		t.Fatal(err)
-	}
-	for n := 1; n <= 3; n++ {
-		e.observeLaunchDrain(ctx, true)
+	insert("abandoned")
+	for n := 1; n <= 4; n++ {
+		finish := e.observeLaunchDrain(ctx)
+		if n == 1 {
+			insert("late")
+		}
+		finish(ctx, true)
 		detail := e.updateDrainBlocker(ctx)
-		if (detail != nil) != (n == 3) {
+		if (detail != nil) != (n >= 3) {
 			t.Fatalf("attempt %d: unexpected blocker %v", n, detail)
 		}
-		if n == 3 && (!strings.Contains(*detail, "Launch abandoned") || !strings.Contains(*detail, fmt.Sprintf("PIDs [%d]", pid))) {
-			t.Fatalf("missing launch or PID: %s", *detail)
+		if n >= 3 && (!strings.Contains(*detail, "Launch abandoned") ||
+			strings.Count(*detail, fmt.Sprintf("PIDs [%d]", pid)) != n-2 ||
+			strings.Contains(*detail, "Launch late") != (n == 4)) {
+			t.Fatalf("attempt %d: wrong launch or PID evidence: %s", n, *detail)
 		}
 	}
 	if err := e.release("abandoned"); err != nil {
+		t.Fatal(err)
+	}
+	if detail := e.updateDrainBlocker(ctx); detail == nil || strings.Contains(*detail, "Launch abandoned") || !strings.Contains(*detail, "Launch late") {
+		t.Fatalf("wrong remaining blocker: %v", detail)
+	}
+	if err := e.release("late"); err != nil {
 		t.Fatal(err)
 	}
 	if detail := e.updateDrainBlocker(ctx); detail == nil || *detail != "" {

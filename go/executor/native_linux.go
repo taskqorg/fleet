@@ -96,6 +96,8 @@ func processIdentity(pid int) (string, error) {
 	return linuxProcessIdentity("/proc", pid)
 }
 
+func processGroupReused(int, string) bool { return false }
+
 func linuxProcessIdentity(proc string, pid int) (string, error) {
 	s, err := os.ReadFile(fmt.Sprintf("%s/%d/stat", proc, pid))
 	if err != nil {

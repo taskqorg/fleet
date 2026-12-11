@@ -55,11 +55,29 @@ func processIdentity(pid int) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return darwinStartIdentity(pid, info)
+}
+
+func darwinStartIdentity(pid int, info *unix.KinfoProc) (string, error) {
 	start := info.Proc.P_starttime
 	if pid <= 0 || int(info.Proc.P_pid) != pid || start.Sec <= 0 || start.Usec < 0 || start.Usec >= 1_000_000 {
 		return "", errors.New("invalid creation identity")
 	}
 	return fmt.Sprintf("%d-%d", start.Sec, start.Usec), nil
+}
+
+// A live leader of a different incarnation proves this is a new group.
+// Read its group and start time from the same kernel snapshot.
+func processGroupReused(group int, expected string) bool {
+	if expected == "" {
+		return false
+	}
+	info, err := sysctlKinfoProc("kern.proc.pid", group)
+	if err != nil || int(info.Eproc.Pgid) != group {
+		return false
+	}
+	actual, err := darwinStartIdentity(group, info)
+	return err == nil && actual != expected
 }
 
 // signalOwned delivers sig only to the incarnation named by expected: the audit token carries the pid version, which the
