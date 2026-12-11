@@ -50,7 +50,7 @@ func TestTaskDeliveredBeforeFailure(t *testing.T) {
 		{name: "unrelated failure", want: true, mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
 			run.Problem = ptr("preparation failed: unrelated error")
 		}},
-		{name: "unconfirmed failure", want: true, mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
+		{name: "unconfirmed failure", mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
 			run.Observation = db.ObservationUnconfirmed
 		}},
 		{name: "harness started", want: true, mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {

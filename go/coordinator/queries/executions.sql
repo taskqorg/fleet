@@ -267,7 +267,7 @@ WITH failed AS (
  JOIN task t ON t.id=coalesce(e.task_id,s.task_id,parent.task_id,ps.task_id)
   AND t.project_id IS NOT DISTINCT FROM e.project_id
  LEFT JOIN task_delivery_result dr ON dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
- WHERE e.id=$1 AND e.state='failed' AND e.ended_at IS NOT NULL
+ WHERE e.id=$1 AND e.state='failed' AND e.observation='confirmed' AND e.ended_at IS NOT NULL
 )
 UPDATE execution e SET data=e.data||'{"lateDeliveryFailure":true}'::jsonb
 FROM failed f WHERE e.id=f.id

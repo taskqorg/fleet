@@ -633,7 +633,7 @@ func installedSupersedingDelivery(pr deliveryMergedPR, policy deliveryProjectPol
 const nativeBindingPreparationFailure = "preparation failed: native account/session binding mismatch"
 
 func taskDeliveredBeforeFailure(t db.Task, run db.TaskAcceptanceExecutionRow, proof db.TaskDeliveryResult, pr deliveryMergedPR, policy deliveryProjectPolicy) bool {
-	if run.State != db.ExecutionStateFailed || run.EndedAt == nil {
+	if run.State != db.ExecutionStateFailed || run.Observation != db.ObservationConfirmed || run.EndedAt == nil {
 		return false
 	}
 	if t.AcceptedAt != nil && t.AcceptedAt.Before(*run.EndedAt) {
@@ -692,7 +692,7 @@ func withdrawLateDeliveryFailureCard(q *Request, t db.Task, run db.TaskAcceptanc
 	}
 	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: run.SessionID})
 	if err != nil || reply {
-		return reply, err
+		return false, err
 	}
 	ids, err := q.db().TaskBindingFailureQuestions(q.ctx(), db.TaskBindingFailureQuestionsParams{TaskID: &t.ID, ExecutionID: &run.ID})
 	if err != nil {
@@ -715,7 +715,17 @@ func withdrawLateDeliveryFailureCard(q *Request, t db.Task, run db.TaskAcceptanc
 			}
 		}
 	}
-	return true, nil
+	recovery, err := q.db().TaskRecoveryProblems(q.ctx(), t.ID)
+	if err != nil {
+		return false, err
+	}
+	var obsolete []string
+	for _, problem := range recovery {
+		if problem.ExecutionID == run.ID && problem.QuestionID == nil {
+			obsolete = append(obsolete, problem.ID)
+		}
+	}
+	return true, problemsCloseIDs(q, obsolete, "cleared")
 }
 
 func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {
@@ -1471,14 +1481,14 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		return awaitingAcceptancePolicy, time.Time{}, deliveredTaskDecision(q, t, e, awaitingAcceptancePolicy)
 	}
 	if needsDesignSelection(t) && proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
-		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
+		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement, lateFailure)
 	}
 	verified, err := taskDeliveryVerified(q, t, requirement, pr)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if !verified {
-		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
+		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement, lateFailure)
 	}
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
@@ -1523,7 +1533,7 @@ func deliveryCheckRetryUnavailable(installed bool, attempts []db.TaskDeliveryVer
 	return len(attempts) == 1 && (!installed || latestID != attempts[0].ExecutionID)
 }
 
-func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, requirement string) (string, time.Time, error) {
+func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, requirement string, lateFailure bool) (string, time.Time, error) {
 	var recoveryBlocked string
 	if e != nil {
 		refused, err := taskRetryRefused(q, t.ID, e.ID)
@@ -1554,10 +1564,10 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		return "", time.Time{}, err
 	}
 	nativeInstalled, installed := deliveryCheckInstallation(pr)
-	fresh := installed && len(attempts) == 0 && e != nil && e.Problem == "unknown:abandoned"
+	fresh := installed && len(attempts) == 0 && e != nil && (lateFailure || e.Problem == "unknown:abandoned")
 	if fresh {
-		// A refusal to replay the abandoned run does not authorize or block
-		// the first isolated check of the newly installed target.
+		// A refusal to replay the failed run is separate from the first isolated
+		// check of the installed target.
 		recoveryBlocked = ""
 	}
 	recover := func(reason string) (string, time.Time, error) {

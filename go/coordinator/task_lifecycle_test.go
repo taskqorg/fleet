@@ -875,7 +875,7 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 						return err
 					}
 					now := time.Now()
-					disposition, _, err := reconcileDeliveryCheck(q, now, task, &x, db.TaskDeliveryResult{}, deliveryMergedPR{}, "fixture")
+					disposition, _, err := reconcileDeliveryCheck(q, now, task, &x, db.TaskDeliveryResult{}, deliveryMergedPR{}, "fixture", false)
 					if err != nil || disposition != "retry prerequisite" {
 						return fmt.Errorf("delivery recovery: %s, %v", disposition, err)
 					}
