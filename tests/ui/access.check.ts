@@ -212,8 +212,8 @@ export async function checkAccessSubscription(page: Page, origin: string) {
   }
 }
 
-// An unbound host must use the discovered binding. A missing slot offers no write, and
-// closing the inline form returns to the account's original action and scroll position.
+// Fleet selects the discovered binding for this unbound host. A missing slot on an
+// executor without preparation support offers no write. Close restores the original action and scroll.
 export async function checkAccountRunsOn(page: Page, origin: string) {
   const path = '/system/accounts/fixture-login';
   const hosts = '**/api/ops/account_hosts';
@@ -258,7 +258,7 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
   });
   await page.route(onboard, route => {
     starts.push(route.request().postDataJSON());
-    return route.fulfill({ json: { kind: 'login', steps: [], started: true } });
+    return route.fulfill({ json: { kind: 'login', binding: 'windows-binding', steps: [], started: true } });
   });
   try {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -277,11 +277,14 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
     await open.press('Enter');
     const code = detail.getByLabel('Authorization code', { exact: true });
     await code.waitFor();
+    const provider = detail.getByRole('link', { name: 'Provider sign-in', exact: true });
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Provider sign-in');
+    await provider.press('Tab');
     await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'code');
     assert.equal(await code.getAttribute('type'), 'password');
     assert.ok(await code.evaluate(el => el.closest('.account-host-row')?.textContent?.includes('Sign in on windows')));
     assert.ok(await detail.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-    assert.deepEqual(starts, [{ kind: 'login', accountId: 'fixture-login', hostId: 'windows', binding: 'windows-binding', start: true }]);
+    assert.deepEqual(starts, [{ kind: 'login', accountId: 'fixture-login', hostId: 'windows', start: true }]);
     await detail.locator('.access-host-login').getByRole('button', { name: 'Close', exact: true }).click();
     await code.waitFor({ state: 'detached' });
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-return-key') === 'account-sign-in:windows');
