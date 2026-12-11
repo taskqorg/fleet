@@ -114,6 +114,13 @@ func executionTransition(q *Request, id string, ev executionEvent) (bool, error)
 		SetProblem: ev.Problem != nil, Problem: ev.Problem, Ends: ends && !ev.KeepEnd, Reopens: executionEnds(from) && !ends && !ev.RestoreReceipt}); err != nil {
 		return false, err
 	}
+	var lateFailure bool
+	if ev.To == "failed" && cur.Kind != db.ExecutionKindToolRun {
+		lateFailure, err = q.db().ExecutionMarkLateDeliveryFailure(q.ctx(), id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+	}
 	if ends {
 		if cur.Kind == db.ExecutionKindAgentRun {
 			status := map[string]string{"succeeded": "completed", "failed": "failed", "cancelled": "stopped"}[ev.To]
@@ -121,7 +128,7 @@ func executionTransition(q *Request, id string, ev executionEvent) (bool, error)
 				return false, err
 			}
 		}
-		if cur.Kind == db.ExecutionKindAgentRun && ev.To == "failed" {
+		if cur.Kind == db.ExecutionKindAgentRun && ev.To == "failed" && !lateFailure {
 			if err := confirmedBotLaunchFailure(q, id); err != nil {
 				return false, err
 			}

@@ -1,6 +1,6 @@
 # Tasks (operator)
 
-**Preview sources:** [scene directory](../../../packages/ui/book/scenes/pages/tasks/list). Existing mockups are reference fixtures.
+**Preview sources:** [Tasks list](../../../packages/ui/book/scenes/pages/tasks/list) and [delivery and proof](../../../packages/ui/book/scenes/pages/tasks/delivery-proof). Existing mockups are reference fixtures.
 
 **Target home.** The Tasks facet of a project: `/projects/<code>/tasks` and `/projects/<code>/tasks/T-FLT-42` ([projects](projects.md#target)); the rail item Tasks leaves ([OR-46](../owner-rules.md)). The list and detail below keep their rules inside the facet.
 
@@ -22,6 +22,10 @@
 | Share the task or a result | Share icon in the detail head |
 
 Catalogue and Bot Tasks links open the canonical Projects task. Back and Close return to the originating list with its filters, scroll and selected row focus. Results lists the task’s artifacts and opens any retained image in the shared full-screen viewer. Keep History accessible.
+
+The [2026-12-09 task-state decision](../../contracts/task-lifecycle.md#delivery-and-proof)
+sets the task label and proof mark. A paused task with active runs shows their
+count in its label and offers Stop in Details and the row menu.
 
 **Current work first:** show the backend task state and reason, linked deliverable and open decision text/options before the full outcome. Show the latest execution problem separately, including when that execution has no report. Show the latest available stored worker report with its report time with its reported outcome and summary; an execution report does not establish task completion, verification or publication. Withdrawn questions are history, never answerable next steps. Label answered decisions as previous answers. Preserve the complete outcome in the shared inline disclosure.
 

@@ -36,6 +36,15 @@ func recordTaskFailure(q *Request, t db.Task, reason string) error {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	if last.State == db.ExecutionStateFailed {
+		late, err := q.db().ExecutionMarkLateDeliveryFailure(q.ctx(), last.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if late {
+			return nil
+		}
+	}
 	if reason == "" {
 		reason = noTaskFailureReason
 		if last.Observation == db.ObservationConfirmed && last.State == db.ExecutionStateFailed {

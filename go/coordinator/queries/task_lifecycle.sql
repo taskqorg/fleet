@@ -886,3 +886,7 @@ WHERE (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
     AND (c.data ? 'designOffer' OR c.data->'productChoice' ? 'unsealedArtifacts' OR c.data ? 'designUnsealedSelection')
     AND (c.state='open' OR c.state='answered' AND c.answer IS DISTINCT FROM sqlc.arg(rework)::text)))
 ORDER BY t.id;
+
+-- name: TaskOpenFailureTriage :many
+SELECT id FROM question WHERE task_id=$1 AND state='open' AND tombstoned_at IS NULL
+ AND data ? 'taskFailureTriage' ORDER BY seq;

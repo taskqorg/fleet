@@ -23,6 +23,7 @@ import { scopeIds, noProject, prefsRead, prefs } from '../prefs.ts';
 import type { SessionRow, QuestionRow, HomeBlocker, HomePausedProblem } from '../../../contracts/generated/ops.ts';
 import type { BotListItem } from '../../../contracts/generated/ops-bots.ts';
 import { botPicture, botColor, reasonLabel } from '../bot-view.ts';
+import { taskOutcomeLabel } from '../../../packages/ui/src/index.ts';
 import { problemPath, problemPausedOwnerLabel } from './problem-signals.ts';
 
 /** Chromium's deferred fetch (Fetch spec, deferred fetching): the browser sends it when the page goes away. Not in TypeScript's DOM lib yet. */
@@ -191,7 +192,9 @@ function HomePage() {
       const l = lifeOfCard(s);
       // Waiting for you holds only a question to this person (home.md); a session waiting on other work (its task, a
       // worker, a review) is in work, so it is Working, and its card still says what it waits for.
-      const group = mine.length ? 'waiting' : l === 'waiting' ? 'working' : GROUPS.find(g => g.id === l)?.id;
+      const task = view.data?.taskOutcomes?.[s.id];
+      const group = mine.length || task?.state === 'waiting_for_you' && !task.paused
+        ? 'waiting' : l === 'waiting' ? 'working' : GROUPS.find(g => g.id === l)?.id;
       if (!group) continue;
       // A bot's failed conversation is that bot's problem (run-failed:<bot>:<cause>), not a card here: Failed lists the
       // person's own sessions; an aggregated failure shows only as the pulse line's chip.
@@ -429,16 +432,19 @@ function HomePage() {
       );
     }
     const s = () => c().s!, w = createMemo(() => who(s(), botOf(s())));
+    const outcome = () => view.data?.taskOutcomes?.[s().id];
     return (
       <SessionCard
         name={w().name}
         project={s().projectId ?? undefined}
         avatar={w().avatar}
-        state={c().qs.length && s().state !== 'failed' ? 'waiting' : lifeOfCard(s())}
+        state={c().group === 'waiting' ? 'waiting' : outcome()?.state === 'delivered' ? 'done' : lifeOfCard(s())}
+        stateLabel={taskOutcomeLabel(outcome(), outcome()?.paused ?? false)}
         now={(s().state === 'failed' ? failureOf().get(s().id)?.text : undefined) || s().now || (w().name === s().title ? 'No message yet' : s().title || 'No message yet')}
         facts={cardFacts(c())}
         question={question()}
-        onOpen={() => go(sessionPath(s()))}
+        returnKey={s().code ?? s().id}
+        onOpen={opener => go(sessionPath(s()), { retainSource: true, opener })}
       />
     );
   };

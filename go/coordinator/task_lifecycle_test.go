@@ -2267,7 +2267,7 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 		{name: "human acceptance", policy: `{"acceptance":"human"}`, abandoned: true, want: "offer"},
 		{name: "requires artifacts", policy: `{"artifacts":["report.txt"]}`, want: "recovery"},
 		{name: "installed result precedes expired reply", policy: "{}", pendingReply: true, want: "complete"},
-		{name: "later binding failure with expired lease", policy: `{"liveCheck":"Read installed status"}`, bindingFailure: true, want: "recovery"},
+		{name: "later binding failure with expired lease", policy: `{"liveCheck":"Read installed status"}`, bindingFailure: true, want: "verify"},
 		{name: "refused mandatory artifact", policy: `{"artifacts":["report.txt"]}`, refusedArtifact: true, want: "recovery"},
 		{name: "refused mandatory artifact before abandoned tail", policy: "{}", refusedArtifact: true, tail: true, abandoned: true, want: "recovery"},
 		{name: "optional upload refusal", policy: "{}", optionalRefusal: true, want: "complete"},
@@ -2367,7 +2367,7 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if (oldProblems != 0) != (tc.postMerge || tc.bindingFailure) {
+			if (oldProblems != 0) != tc.postMerge {
 				t.Fatalf("retained recovery Problems = %d, post-merge = %t", oldProblems, tc.postMerge)
 			}
 			switch tc.want {

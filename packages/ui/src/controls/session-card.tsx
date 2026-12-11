@@ -17,7 +17,7 @@ const BORDER: Partial<Record<Life, string>> = { waiting: 'attention', failed: 'd
  * the session (OR-26); the question acts in place. No model, tokens, cost or ids (OR-54).
  */
 export function SessionCard(p: {
-  name: string; project?: string; avatar: AvatarMark; state: Life; now: string;
+  name: string; project?: string; avatar: AvatarMark; state: Life; now: string; stateLabel?: string;
   progress?: { step: number; of: number };
   /** Facts in order: step, host, next timer. */
   meta?: JSX.Element[];
@@ -27,13 +27,14 @@ export function SessionCard(p: {
   question?: JSX.Element;
   /** Last confirmed time when the card's data is not current: the card dims and shows the offline marker age. */
   staleSince?: number; clock?: number;
-  onOpen?: () => void;
+  returnKey?: string;
+  onOpen?: (opener: HTMLElement) => void;
 }) {
-  const word = createMemo(() => states.life[p.state].label);
+  const word = createMemo(() => p.stateLabel ?? states.life[p.state].label);
   const meta = createMemo(() => p.meta ?? []);
   const open = (e: KeyboardEvent | MouseEvent) => {
     if (e instanceof KeyboardEvent && (e.key !== 'Enter' || e.target !== e.currentTarget)) return;
-    p.onOpen?.();
+    p.onOpen?.(e.currentTarget as HTMLElement);
   };
   return (
     <article
@@ -41,6 +42,7 @@ export function SessionCard(p: {
       data-ui="session-card"
       data-state={p.state}
       tabindex={0}
+      data-return-key={p.returnKey}
       aria-label={`${p.name}, ${word()}${p.staleSince !== undefined ? `, last seen ${age(p.staleSince, p.clock ?? Date.now()).long}` : ''}`}
       onClick={open}
       onKeyDown={open}
@@ -49,7 +51,7 @@ export function SessionCard(p: {
         <Avatar {...p.avatar} />
         <div class="scard-who">
           <div class="scard-name"><b>{p.name}</b><Show when={p.project} keyed>{pr => <ProjectChip name={pr} />}</Show></div>
-          <StateDot state={p.state} />
+          <StateDot state={p.state} label={p.stateLabel} />
         </div>
         <Show when={p.staleSince !== undefined}><OfflineMarker state="offline" since={p.staleSince} now={p.clock ?? Date.now()} /></Show>
       </div>

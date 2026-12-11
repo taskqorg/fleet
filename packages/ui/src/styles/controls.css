@@ -183,7 +183,22 @@
      row narrower than 480 px, where the title keeps 60% (OR-60). */
   .vl-row:has(.row-now) { container-type: inline-size; }
   /* Runner rows (pages/runners.md): in a narrow pane the facts wrap under the title with the time strip, time last (OR-23, OR-64). */
+  .task-outcome-list .vl-row.dyn:not(.grp) { display: grid; min-block-size: var(--size-row); border-bottom: 1px solid var(--line-soft); }
+  .task-outcome-list .vl-row:has(> .task-outcome-fact) { column-gap: var(--space-2); row-gap: 0; padding-block: var(--space-1); }
+  .task-outcome-list .task-outcome-fact { grid-column: -3 / -1; overflow-wrap: anywhere; font-size: var(--font-size-sm); }
+  @media (max-width: 600px) {
+    .task-outcome-list .vl-row.dyn:not(.grp) { min-block-size: var(--size-hit-phone); }
+    .task-outcome-list .vl-row:has(> .task-outcome-fact) > .tt { grid-column: -3 / -1; }
+    .task-outcome-list .vl-row:has(> .task-outcome-fact) > .rz { grid-column: -2; grid-row: 2; }
+    .task-outcome-list .task-outcome-fact { grid-column: -3 / -2; grid-row: 2; }
+  }
   .runner-rows { container-type: inline-size; }
+  .runner-rows > .vl-row.runner-late { height: auto; padding-block: var(--space-2); }
+  .runner-late-note { grid-column: 2 / -1; white-space: normal; overflow-wrap: anywhere; align-self: start; }
+  @media (max-width: 600px) {
+    .runner-late .row-link { line-height: var(--size-hit-phone); }
+    .btn.late-delivery-link { min-block-size: var(--size-hit-phone); }
+  }
   @container (width < 40rem) {
     .runner-rows > .vl-row.static { grid-template-columns: 1.25rem minmax(0, 1fr) auto; row-gap: var(--space-1); height: auto; min-height: var(--size-row); padding-block: var(--space-1); }
     .runner-rows > .vl-row.static > .tt { grid-column: 2 / -1; }
@@ -330,6 +345,12 @@
   .problem .facts { grid-column: 2 / -1; color: var(--fg-muted); }
   .problem .acts { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .problem .acts:empty { display: none; }
+  @media (max-width: 600px) {
+    .task-delivery-detail .detail-h { flex-wrap: wrap; }
+    .task-delivery-detail .detail-h .btn, .task-stop-card .btn { min-block-size: var(--size-hit-phone); }
+    .task-delivery-detail .task-session-link { min-inline-size: var(--size-hit-phone); justify-content: center; }
+    .task-delivery-detail .task-session-link > span:not(.icon) { display: none; }
+  }
 
   .skeleton { padding: var(--space-2) 0; }
   .sk-row { display: flex; gap: var(--space-5); align-items: center; height: var(--size-row); padding: 0 var(--space-4); }

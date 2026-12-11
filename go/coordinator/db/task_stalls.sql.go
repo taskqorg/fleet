@@ -240,7 +240,7 @@ WITH signals AS (
       CASE WHEN jsonb_typeof(ex.data->'report'->'at')='number'
         THEN to_timestamp((ex.data->'report'->>'at')::double precision / 1000)
         ELSE coalesce(ex.ended_at,ex.updated_at) END AS reported_at,
-      ex.observation = 'confirmed' AND
+      ex.observation = 'confirmed' AND NOT (ex.data @> '{"lateDeliveryFailure":true}') AND
         (ex.state = 'failed' OR
           (ex.state IN ('succeeded','cancelled') AND ex.data->'report'->>'outcome' = 'failed'))
         AND NOT EXISTS (

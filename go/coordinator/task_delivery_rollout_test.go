@@ -9,9 +9,8 @@ import (
 	"fleet/coordinator/db"
 )
 
-// Only the exact installed PR and a confirmed pre-start binding failure may
-// supersede the generic decision for the latest run.
-func TestInstalledDeliveryBeforeBindingFailure(t *testing.T) {
+// A confirmed earlier merge or acceptance makes a later run failure a late error.
+func TestTaskDeliveredBeforeFailure(t *testing.T) {
 	landed := time.Date(2026, 11, 28, 14, 0, 0, 0, time.UTC)
 	task := db.Task{
 		ID: "task", ProjectID: ptr("fleet"), CreatedAt: landed.Add(-time.Hour),
@@ -33,28 +32,34 @@ func TestInstalledDeliveryBeforeBindingFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mutate func(*db.Task, *db.TaskAcceptanceExecutionRow, *db.TaskDeliveryResult, *deliveryMergedPR)
+		want   bool
 	}{
-		{name: "exact match"},
+		{name: "exact match", want: true},
 		{name: "wrong task", mutate: func(_ *db.Task, _ *db.TaskAcceptanceExecutionRow, proof *db.TaskDeliveryResult, _ *deliveryMergedPR) {
 			proof.TaskID = "other"
 		}},
 		{name: "wrong PR", mutate: func(t *db.Task, _ *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
 			t.CompletionRequirements = []byte(`{"prNumber":43,"branch":"fleet/task","liveCheck":"Check the installed service"}`)
 		}},
-		{name: "unverified deployment", mutate: func(_ *db.Task, _ *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, pr *deliveryMergedPR) {
+		{name: "unverified deployment", want: true, mutate: func(_ *db.Task, _ *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, pr *deliveryMergedPR) {
 			pr.InstalledOn = nil
 		}},
 		{name: "protected stage", mutate: func(_ *db.Task, _ *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, pr *deliveryMergedPR) {
-			pr.Stage = "mq_failed"
+			pr.MergeSHA = ""
 		}},
-		{name: "unrelated failure", mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
+		{name: "unrelated failure", want: true, mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
 			run.Problem = ptr("preparation failed: unrelated error")
 		}},
-		{name: "unconfirmed failure", mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
+		{name: "unconfirmed failure", want: true, mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
 			run.Observation = db.ObservationUnconfirmed
 		}},
-		{name: "harness started", mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
+		{name: "harness started", want: true, mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
 			run.StartedAt = ptr(landed)
+		}},
+		{name: "accepted without a change", want: true, mutate: func(t *db.Task, _ *db.TaskAcceptanceExecutionRow, proof *db.TaskDeliveryResult, pr *deliveryMergedPR) {
+			t.AcceptedAt = ptr(landed)
+			proof.TaskID = ""
+			pr.MergeSHA = ""
 		}},
 		{name: "delivery after failure", mutate: func(_ *db.Task, run *db.TaskAcceptanceExecutionRow, _ *db.TaskDeliveryResult, _ *deliveryMergedPR) {
 			run.EndedAt = ptr(landed.Add(-time.Minute))
@@ -66,7 +71,7 @@ func TestInstalledDeliveryBeforeBindingFailure(t *testing.T) {
 				tc.mutate(&task, &run, &proof, &pr)
 			}
 			proof.VerificationKey = deliveryCheckKey(task.ID, "Check the installed service", pr)
-			if got := installedDeliveryBeforeBindingFailure(task, run, proof, pr, policy); got != (tc.mutate == nil) {
+			if got := taskDeliveredBeforeFailure(task, run, proof, pr, policy); got != tc.want {
 				t.Fatalf("matching installed proof = %v", got)
 			}
 		})

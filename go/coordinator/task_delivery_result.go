@@ -83,6 +83,14 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			return err
 		}
 		pr := applyGitLabInstallation(deployments[match.projectID], match.pr, repo.gitLabInstalls[match.projectID][match.pr.MergeSHA])
+		if t.State == db.TaskStateFailed {
+			if taskDeliveryInstalled(pr) {
+				if err := retainTaskDelivery(q, t, pr); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		fact, observed := taskBlockerDeliveryFact(pr, repo.ci)
 		if err := observeTaskBlockerDelivery(q, t.ID, pr, observed, fact); err != nil {
 			return err
@@ -158,6 +166,9 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 	})
 	if err != nil {
 		return err
+	}
+	if t.State == db.TaskStateFailed {
+		return nil // The historical operator transition owns relabeling and gap records.
 	}
 	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
 		if !landing.Delivered {
@@ -621,27 +632,20 @@ func installedSupersedingDelivery(pr deliveryMergedPR, policy deliveryProjectPol
 
 const nativeBindingPreparationFailure = "preparation failed: native account/session binding mismatch"
 
-func isNativeBindingPreparationFailure(run db.TaskAcceptanceExecutionRow) bool {
-	return run.Kind == db.ExecutionKindAgentRun && run.State == db.ExecutionStateFailed &&
-		run.Observation == db.ObservationConfirmed && run.StartedAt == nil && run.EndedAt != nil &&
-		deref(run.SessionID) != "" && run.Outcome == "" && deref(run.Problem) == nativeBindingPreparationFailure
-}
-
-func installedDeliveryBeforeBindingFailure(t db.Task, run db.TaskAcceptanceExecutionRow, proof db.TaskDeliveryResult, pr deliveryMergedPR, policy deliveryProjectPolicy) bool {
-	if !isNativeBindingPreparationFailure(run) || proof.TaskID != t.ID || deref(proof.ProjectID) != deref(t.ProjectID) ||
-		!pr.Delivered || pr.Stage != string(contract.DeliveryStageInstalled) || pr.RollbackConfirmed ||
-		!pr.ReleaseCovered || !validCommitSHA(pr.ReleaseTarget) || !validCommitSHA(pr.HeadSHA) ||
-		!validCommitSHA(pr.MergeSHA) || pr.Number <= 0 || !deliveryRepositoryAllowed(policy, pr) ||
-		!releaseVersionRe.MatchString(releaseVersionOf(pr.Release)) || uiOnlyRelease(pr.Release) ||
-		!slices.ContainsFunc(pr.InstalledOn, func(host taskDeliveryHostProof) bool { return host.Target == "coordinator" }) {
+func taskDeliveredBeforeFailure(t db.Task, run db.TaskAcceptanceExecutionRow, proof db.TaskDeliveryResult, pr deliveryMergedPR, policy deliveryProjectPolicy) bool {
+	if run.State != db.ExecutionStateFailed || run.EndedAt == nil {
 		return false
 	}
-	deliveredAt, err := time.Parse(time.RFC3339, pr.DeliveredAt)
-	if err != nil || !deliveredAt.Before(*run.EndedAt) {
+	if t.AcceptedAt != nil && t.AcceptedAt.Before(*run.EndedAt) {
+		return true
+	}
+	if proof.TaskID != t.ID || deref(proof.ProjectID) != deref(t.ProjectID) ||
+		!validCommitSHA(pr.MergeSHA) || !validCommitSHA(pr.HeadSHA) || pr.Number <= 0 ||
+		!deliveryRepositoryAllowed(policy, pr) {
 		return false
 	}
-	requirement, err := taskLiveCheck(t)
-	if err != nil || proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
+	mergedAt, err := time.Parse(time.RFC3339, pr.MergedAt)
+	if err != nil || !mergedAt.Before(*run.EndedAt) {
 		return false
 	}
 	req, err := taskAcceptancePolicy(t)
@@ -666,13 +670,20 @@ func taskSelectsRetainedDelivery(t db.Task, req taskCompletionReq, pr deliveryMe
 	return true
 }
 
-func withdrawDeliveredBindingFailureCard(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow, proof db.TaskDeliveryResult) (bool, error) {
-	if proof.TaskID == "" || !isNativeBindingPreparationFailure(run) ||
+func withdrawLateDeliveryFailureCard(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow, proof db.TaskDeliveryResult) (bool, error) {
+	if run.State != db.ExecutionStateFailed ||
 		(t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
 		return false, nil
 	}
-	pr, err := scopedRetainedDelivery(q, proof)
-	if err != nil || !installedDeliveryBeforeBindingFailure(t, run, proof, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
+	var pr deliveryMergedPR
+	var err error
+	if proof.TaskID != "" {
+		pr, err = scopedRetainedDelivery(q, proof)
+	}
+	if err != nil || !taskDeliveredBeforeFailure(t, run, proof, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
+		return false, err
+	}
+	if _, err := q.db().ExecutionMarkLateDeliveryFailure(q.ctx(), run.ID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
@@ -687,7 +698,7 @@ func withdrawDeliveredBindingFailureCard(q *Request, t db.Task, run db.TaskAccep
 	if err != nil {
 		return false, err
 	}
-	reason := fmt.Sprintf("The exact task delivery in PR #%d was verified installed before the native binding failure.", pr.Number)
+	reason := "The task was delivered before this execution failed."
 	withdrawal := jsonBytes(struct {
 		Reason string `json:"reason"`
 		Actor  string `json:"actor"`
@@ -705,43 +716,6 @@ func withdrawDeliveredBindingFailureCard(q *Request, t db.Task, run db.TaskAccep
 		}
 	}
 	return true, nil
-}
-
-func reportDeliveredBindingFailure(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow, proof db.TaskDeliveryResult) error {
-	blocked, err := waitReason(q, t.ID)
-	if err != nil || blocked != "" {
-		return err
-	}
-	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: run.SessionID})
-	if err != nil || reply {
-		return err
-	}
-	pr, err := scopedRetainedDelivery(q, proof)
-	if err != nil {
-		return err
-	}
-	requirement, err := taskLiveCheck(t)
-	if err != nil {
-		return err
-	}
-	verified, err := taskDeliveryVerified(q, t, requirement, pr)
-	if err != nil {
-		return err
-	}
-	reason := fmt.Sprintf("PR #%d was verified installed in %s. A later turn stopped during preparation because its native account and session binding did not match.", pr.Number, pr.Release)
-	if verified {
-		offered, err := earlierDeliveryOffer(q, t, pr)
-		var conflict *HTTPError
-		if err != nil && (!errors.As(err, &conflict) || conflict.Code != 409) {
-			return err
-		}
-		if offered {
-			return problemClose(q, taskRecoveryCause(t.ID, "delivery"))
-		}
-	} else {
-		reason += " The required live check is still open."
-	}
-	return taskRecoveryProblem(q, t, run.ID, deref(run.SessionID), reason, "delivery")
 }
 
 func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {
@@ -1457,14 +1431,14 @@ func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data question
 	return selected, err
 }
 
-func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, latest db.TaskAcceptanceExecutionRow, bindingFailure bool) (string, time.Time, error) {
+func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, lateFailure bool) (string, time.Time, error) {
 	if deref(proof.ProjectID) != deref(t.ProjectID) {
 		return "delivery project mismatch", time.Time{}, deliveredTaskDecision(q, t, e, "The retained delivery evidence belongs to a different project.")
 	}
-	if bindingFailure {
-		return "native binding recovery", time.Time{}, reportDeliveredBindingFailure(q, t, latest, proof)
-	}
 	if !pr.Delivered {
+		if lateFailure && !taskDeliveryPending(contract.DeliveryStage(pr.Stage)) && !pr.RollbackConfirmed {
+			return "delivered before late execution failure", time.Time{}, nil
+		}
 		if pr.RollbackConfirmed {
 			return "delivery rolled back", time.Time{}, deliveredTaskDecision(q, t, e,
 				"The observed rollout no longer meets the verified release requirement for the linked pull request.")
@@ -1509,6 +1483,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
 	if errors.As(err, &conflict) && conflict.Code == 409 {
+		if lateFailure {
+			return "delivered before late execution failure", time.Time{}, nil
+		}
 		return "delivery requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, conflict.Msg)
 	}
 	if err != nil {

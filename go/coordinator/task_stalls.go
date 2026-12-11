@@ -480,6 +480,19 @@ func installedDeliverySupersedesStall(q *Request, taskID, executionID string) (b
 	if err != nil {
 		return false, err
 	}
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return false, err
+	}
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{
+		TaskID: &taskID, ExecutionID: &executionID,
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if run.LateDeliveryFailure || taskDeliveredBeforeFailure(t, run, proof, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
+		return true, nil
+	}
 	return deliverySupersedesRecovery(q, taskID, executionID, pr)
 }
 

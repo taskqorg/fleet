@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/tasks.md",
+  "route": "/tasks",
+  "states": {
+    "default": "/tasks/delivery-proof",
+    "stop": "/tasks/paused-stop",
+    "late": "/tasks/late-delivery"
+  },
+  "landmark": "[aria-label='Task delivery and proof']"
+}

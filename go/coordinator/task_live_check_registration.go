@@ -307,7 +307,7 @@ func omittedLiveCheckSession(q *Request, t db.Task, sessionID string) (*agentSes
 	if err != nil {
 		return nil, err
 	}
-	active, err := q.db().TaskHasActiveLinkedExecutions(q.ctx(), &t.ID)
+	active, err := q.db().TaskActiveLinkedExecutionCount(q.ctx(), &t.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +315,7 @@ func omittedLiveCheckSession(q *Request, t db.Task, sessionID string) (*agentSes
 	if err != nil {
 		return nil, err
 	}
-	if pending || active || len(offers) > 0 {
+	if pending || active > 0 || len(offers) > 0 {
 		return nil, fail(409, "The task has pending work or an acceptance offer")
 	}
 	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: &sessionID})

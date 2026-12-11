@@ -288,6 +288,31 @@ func (q *Queries) ExecutionLockState(ctx context.Context, id string) (ExecutionL
 	return i, err
 }
 
+const executionMarkLateDeliveryFailure = `-- name: ExecutionMarkLateDeliveryFailure :one
+WITH failed AS (
+ SELECT e.id, e.ended_at, t.accepted_at, dr.proof->>'mergedAt' AS merged_at,
+        dr.proof->>'mergeSha' AS merge_sha
+ FROM execution e
+ LEFT JOIN session s ON s.id=e.session_id AND s.project_id IS NOT DISTINCT FROM e.project_id
+ JOIN task t ON t.id=coalesce(e.task_id,s.task_id) AND t.project_id IS NOT DISTINCT FROM e.project_id
+ LEFT JOIN task_delivery_result dr ON dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+ WHERE e.id=$1 AND e.state='failed' AND e.ended_at IS NOT NULL
+)
+UPDATE execution e SET data=e.data||'{"lateDeliveryFailure":true}'::jsonb
+FROM failed f WHERE e.id=f.id
+ AND (f.accepted_at < f.ended_at OR (f.merge_sha ~ '^[0-9a-f]{40}$'
+  AND CASE WHEN pg_input_is_valid(f.merged_at,'timestamp with time zone')
+    THEN f.merged_at::timestamptz < f.ended_at ELSE false END))
+RETURNING true
+`
+
+func (q *Queries) ExecutionMarkLateDeliveryFailure(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, executionMarkLateDeliveryFailure, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const executionMove = `-- name: ExecutionMove :exec
 UPDATE execution SET state=$1,
  observation=coalesce($2::observation,observation),

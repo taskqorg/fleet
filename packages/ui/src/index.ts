@@ -24,3 +24,4 @@ export * from './controls/daily-summary.tsx';
 export { openResultImage } from './controls/overlays.tsx';
 export * from './patterns/configuration-comparison.tsx';
 export * from './patterns/readiness.tsx';
+export { StopWorkCard, taskOutcomeLabel } from './controls/task-delivery.tsx';

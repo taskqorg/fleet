@@ -8,7 +8,7 @@ import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, cause, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, openStates,
   timeOf, usdOf,
@@ -174,6 +174,7 @@ export function Live(props: { wall: boolean }) {
     };
   });
   const runs = createMemo(() => runnersOp.data?.runs ?? []);
+  const lateRuns = createMemo(() => runs().filter(r => r.lateDeliveryFailure && (r.endedAt ?? 0) > now() - RECENT));
   const runById = createMemo(() => new Map(runs().map(r => [r.id, r])));
   const failures = createMemo(() => new Map((failuresOp.data?.executions ?? []).filter(e => e.failure).map(e => [e.id, e])));
   const taskById = createMemo(() => new Map([...(openTasks.data?.tasks ?? []), ...(doneTasks.data?.tasks ?? [])].map(t => [t.id, t])));
@@ -201,7 +202,7 @@ export function Live(props: { wall: boolean }) {
     for (const r of runs()) {
       // A tool call row sums a connection's calls: a refused key shows on System as the connection's problem, and an
       // agent's bad call (unknown tool, invalid request) is its own turn's business, not Live's.
-      if (r.state !== 'failed' || r.kind === 'tool_run') continue;
+      if (r.state !== 'failed' || r.lateDeliveryFailure || r.kind === 'tool_run') continue;
       const at = r.endedAt ?? r.startedAt;
       if (at == null || t - at > RECENT || (r.hostId && (r.startedAt ?? at) <= (recovered.get(r.hostId) ?? 0))) continue;
       const f = causeOf(failures().get(r.id)?.failure, r.problem);
@@ -276,7 +277,7 @@ export function Live(props: { wall: boolean }) {
           name: h.id, state: (offline ? 'offline' : trouble ? 'problem' : 'normal') as HostBandProps['state'], facts, gauges,
           day: day.length ? `${day.length} runs · ${duration(active).text}` : undefined,
           problem: problemLine, slots, seen: h.lastSeenAt ? h.lastSeenAt - offset() : undefined,
-          strip: { now: t - offset(), runs: mine.filter(r => r.startedAt != null).map(r => ({ start: r.startedAt! - offset(), end: ACTIVE.has(r.state) ? null : (r.endedAt ?? r.startedAt! + (r.wallMs ?? 0)) - offset(), failed: r.state === 'failed' })) },
+          strip: { now: t - offset(), runs: mine.filter(r => r.startedAt != null).map(r => ({ start: r.startedAt! - offset(), end: ACTIVE.has(r.state) ? null : (r.endedAt ?? r.startedAt! + (r.wallMs ?? 0)) - offset(), failed: r.state === 'failed' && !r.lateDeliveryFailure })) },
           // A red band leads to System, where the host's problem row names its cause and fix (J5); a healthy one opens the host.
           onOpen: open(trouble ? '/system' : `/hosts/${encodeURIComponent(h.id)}`),
         },
@@ -303,7 +304,7 @@ export function Live(props: { wall: boolean }) {
   const agentRuns = createMemo(() => runs().filter(r => r.kind === 'agent_run' || r.kind === 'child_agent'));
   const done = createMemo(() => { const from = startOfDay(now() - offset()); return (doneTasks.data?.tasks ?? []).filter(x => ms(x.stateAt) >= from); });
   // Starts on hosts (agent runs and host jobs), not tool calls: a provider refusing a call is not a failed start.
-  const failedStarts = createMemo(() => runs().filter(r => r.state === 'failed' && !!r.hostId && (r.startedAt ?? r.endedAt ?? 0) > now() - 6 * HOUR));
+  const failedStarts = createMemo(() => runs().filter(r => r.state === 'failed' && !r.lateDeliveryFailure && !!r.hostId && (r.startedAt ?? r.endedAt ?? 0) > now() - 6 * HOUR));
   const figures = createMemo(() => {
     const t = now(), b = bands();
     const busy = sum(b.map(x => x.busy)), slots = sum(b.map(x => x.slots));
@@ -481,6 +482,18 @@ export function Live(props: { wall: boolean }) {
           </section>
         </div>
         <aside class="live-side" aria-label="Now">
+          <Show when={lateRuns().length}>
+            <section aria-label="Recent delivery notes">
+              {head('Recent delivery notes', lateRuns().length, '/runners')}
+              <ul class="live-list">
+                <For each={feed(lateRuns())}>{r => <LiveRow kind="task" state="done" code={r.taskCode ?? undefined}
+                  title={r.taskTitle ?? 'Delivered work'}
+                  workStatus={`Delivered, late error: ${r.lateDeliveryCause ?? (r.problem ? cause(r.problem).text : 'Cause pending')}`}
+                  returnKey={r.id} stale={stale()} onOpen={props.wall || !r.taskCode ? undefined : opener => go(`/tasks/${r.taskCode}`, { retainSource: true, opener })} />}
+                </For>
+              </ul>
+            </section>
+          </Show>
           <Show when={projectRows().length}>
             <section aria-label="Projects now">
               {head('Projects · now', projectRows().length, '/projects')}

@@ -1756,15 +1756,16 @@ func (v *HomeProblems) Validate() error {
 }
 
 type HomeViewReply struct {
-	Blockers    []HomeBlocker       `json:"blockers"`
-	Bots        []BotListItem       `json:"bots"`
-	Counts      HomeCounts          `json:"counts"`
-	FailedTasks *HomeFailedTasks    `json:"failedTasks,omitempty"`
-	Failures    []HomeFailure       `json:"failures"`
-	Problems    *HomeProblems       `json:"problems,omitempty"`
-	Questions   []QuestionRow       `json:"questions"`
-	Recovery    []WorkStallRecovery `json:"recovery,omitempty"`
-	Sessions    []SessionRow        `json:"sessions"`
+	Blockers     []HomeBlocker               `json:"blockers"`
+	Bots         []BotListItem               `json:"bots"`
+	Counts       HomeCounts                  `json:"counts"`
+	FailedTasks  *HomeFailedTasks            `json:"failedTasks,omitempty"`
+	Failures     []HomeFailure               `json:"failures"`
+	Problems     *HomeProblems               `json:"problems,omitempty"`
+	Questions    []QuestionRow               `json:"questions"`
+	Recovery     []WorkStallRecovery         `json:"recovery,omitempty"`
+	Sessions     []SessionRow                `json:"sessions"`
+	TaskOutcomes map[string]TaskOutcomeFacts `json:"taskOutcomes,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

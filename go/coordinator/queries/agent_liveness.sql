@@ -41,6 +41,7 @@ WITH closed AS (
   SELECT e.id, e.seq, coalesce(e.problem, '')::text AS problem, e.ended_at
   FROM execution e JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
   WHERE e.bot_id = @bot_id::text AND e.kind = 'agent_run' AND e.state = 'failed' AND e.observation = 'confirmed'
+    AND NOT (e.data @> '{"lateDeliveryFailure":true}')
     AND e.ended_at > (SELECT at FROM closed)
     AND NOT EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND fleet_native_launch_work(ev.type, ev.payload))
     AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'start' AND c.status = 'completed')

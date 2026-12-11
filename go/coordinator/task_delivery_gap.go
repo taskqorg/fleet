@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -87,6 +88,85 @@ func planRecoveryDeliveredGap(q *Request, t db.Task) (deliveredGap, error) {
 		return deliveredGap{}, err
 	}
 	return planDeliveredGap(q, t, pr, check, key, deliveryPolicyForProject(q, deref(t.ProjectID)), attempts, true)
+}
+
+const historicalDeliveryCriterion = "Verify the historical delivery on its installed target."
+
+func planHistoricalDeliveredGap(q *Request, t db.Task, reason string) (deliveredGap, error) {
+	var none deliveredGap
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, errAcceptanceDeliveryProof
+	}
+	if err != nil {
+		return none, err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil {
+		return none, err
+	}
+	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+	req, err := taskAcceptancePolicy(t)
+	if err != nil {
+		return none, err
+	}
+	_, installed := deliveryCheckInstallation(pr)
+	if deref(proof.ProjectID) != deref(t.ProjectID) || !installed || !taskDeliveryInstalled(pr) ||
+		!deliveryRepositoryAllowed(policy, pr) || !taskSelectsRetainedDelivery(t, req, pr, policy) {
+		return none, errAcceptanceDeliveryProof
+	}
+	if strings.EqualFold(pr.Repo, githubPublicRepo) {
+		if err := checkHistoricalFleetInstall(q, pr); err != nil {
+			return none, err
+		}
+	}
+	check, err := taskLiveCheck(t)
+	if err != nil {
+		return none, err
+	}
+	if check != "" {
+		verified, err := taskDeliveryVerified(q, t, check, pr)
+		if err != nil {
+			return none, err
+		}
+		if verified {
+			return none, fail(409, "The installed delivery already has an affirmative live check")
+		}
+	}
+	key := proof.VerificationKey
+	if check == "" {
+		check = historicalDeliveryCriterion
+		key = taskDeliveryCheckKey(t, check, pr)
+	}
+	return deliveredGap{delivery: pr, check: check,
+		key: key, gap: contract.LiveCheckGapUnavailableEvidence, detail: reason}, nil
+}
+
+func checkHistoricalFleetInstall(q *Request, pr deliveryMergedPR) error {
+	if !pr.ReleaseCovered || !validCommitSHA(pr.ReleaseTarget) {
+		return errAcceptanceDeliveryProof
+	}
+	raw, err := q.db().EntDeliveryRelease(q.ctx(), pr.Release)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errAcceptanceDeliveryProof
+	}
+	if err != nil {
+		return err
+	}
+	var release contract.DeliveryRelease
+	if err := json.Unmarshal(raw, &release); err != nil {
+		return err
+	}
+	installation := release.Installed["coordinator"]
+	if uiOnlyRelease(pr.Release) {
+		installation = deref(release.UiOnSite)
+	}
+	at, installErr := time.Parse(time.RFC3339, installation)
+	merged, mergeErr := time.Parse(time.RFC3339, pr.MergedAt)
+	if installErr != nil || mergeErr != nil || at.Before(merged) || release.Target != pr.ReleaseTarget {
+		return errAcceptanceDeliveryProof
+	}
+	return nil
 }
 
 func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, allowUnadmitted bool) (deliveredGap, error) {
@@ -245,7 +325,23 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 	if _, err := settleTask(q, t.ID, ""); err != nil {
 		return err
 	}
-	if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts); err != nil {
+	if t.State == db.TaskStateFailed {
+		if _, err := taskTransition(q, t.ID, "complete_with_gap", ""); err != nil {
+			return err
+		}
+		if err := q.db().TaskDeliveryProofRekey(q.ctx(), db.TaskDeliveryProofRekeyParams{TaskID: t.ID, VerificationKey: plan.key}); err != nil {
+			return err
+		}
+		ids, err := q.db().TaskOpenFailureTriage(q.ctx(), &t.ID)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := withdrawLifecycleDecision(q, id, t.ProjectID, "Verified historical delivery"); err != nil {
+				return err
+			}
+		}
+	} else if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts); err != nil {
 		return err
 	}
 	pr := plan.delivery

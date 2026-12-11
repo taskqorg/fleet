@@ -1342,6 +1342,31 @@ func (q *Queries) TaskNeedsRecoveryWake(ctx context.Context, taskID string) (boo
 	return column_1, err
 }
 
+const taskOpenFailureTriage = `-- name: TaskOpenFailureTriage :many
+SELECT id FROM question WHERE task_id=$1 AND state='open' AND tombstoned_at IS NULL
+ AND data ? 'taskFailureTriage' ORDER BY seq
+`
+
+func (q *Queries) TaskOpenFailureTriage(ctx context.Context, taskID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskOpenFailureTriage, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskPreMergeBriefMessage = `-- name: TaskPreMergeBriefMessage :one
 SELECT coalesce(m.text,'')::text
 FROM task t JOIN session s ON s.task_id=t.id AND s.project_id=t.project_id

@@ -37,8 +37,8 @@ SELECT payload FROM delivery_release ORDER BY id;
 WITH waiting AS (
  SELECT t.id,t.project_id,t.completion_requirements,t.result_destination,d.proof
  FROM task t LEFT JOIN task_delivery_result d ON d.task_id=t.id
- WHERE t.project_id=ANY(sqlc.arg(project_ids)::text[]) AND t.state='waiting'
-  AND t.wait_reason IN ('awaiting result','awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
+ WHERE t.project_id=ANY(sqlc.arg(project_ids)::text[]) AND (t.state='failed' AND coalesce(d.proof->>'delivered','false')<>'true' OR
+  t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)'))
   AND t.accepted_at IS NULL AND t.tombstoned_at IS NULL
 ), refs AS (
  SELECT DISTINCT ON (a.value->>'headSha') a.value->>'headSha' AS head,a.value->>'branch' AS branch

@@ -157,8 +157,9 @@ func (q *Queries) TaskAcceptanceContext(ctx context.Context, ids []string) ([]Ta
 }
 
 const taskAcceptanceExecution = `-- name: TaskAcceptanceExecution :one
-SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
- WHERE x.task_id= $1 AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
+SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome,
+ (x.state='failed' AND x.data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure
+ FROM execution x WHERE x.task_id= $1 AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND ($2::text IS NULL OR x.id = $2)
  AND ($3::text IS NULL OR x.session_id = $3)
  AND task_primary_attempt(x)
@@ -183,19 +184,20 @@ type TaskAcceptanceExecutionParams struct {
 }
 
 type TaskAcceptanceExecutionRow struct {
-	ID            string
-	Kind          ExecutionKind
-	State         ExecutionState
-	Observation   Observation
-	Problem       *string
-	SessionID     *string
-	StartedAt     *time.Time
-	EndedAt       *time.Time
-	DirectedBy    *string
-	ProjectID     *string
-	ProfileID     string
-	AutomaticStop string
-	Outcome       string
+	ID                  string
+	Kind                ExecutionKind
+	State               ExecutionState
+	Observation         Observation
+	Problem             *string
+	SessionID           *string
+	StartedAt           *time.Time
+	EndedAt             *time.Time
+	DirectedBy          *string
+	ProjectID           *string
+	ProfileID           string
+	AutomaticStop       string
+	Outcome             string
+	LateDeliveryFailure bool
 }
 
 // The task's latest primary run; with earlier, its latest run with a confirmed success.
@@ -225,6 +227,7 @@ func (q *Queries) TaskAcceptanceExecution(ctx context.Context, arg TaskAcceptanc
 		&i.ProfileID,
 		&i.AutomaticStop,
 		&i.Outcome,
+		&i.LateDeliveryFailure,
 	)
 	return i, err
 }
@@ -378,6 +381,31 @@ func (q *Queries) TaskAcceptedResult(ctx context.Context, arg TaskAcceptedResult
 	return result, err
 }
 
+const taskActiveLinkedExecutionCount = `-- name: TaskActiveLinkedExecutionCount :one
+WITH roots AS (
+ SELECT r.id,r.kind FROM execution r WHERE r.task_id= $1
+ UNION ALL
+ SELECT r.id,r.kind FROM session s JOIN execution r ON r.session_id=s.id
+ WHERE s.task_id= $1 AND r.task_id IS NULL
+)
+SELECT count(*)::bigint FROM execution e
+WHERE e.state IN ('preparing','running','waiting')
+AND NOT (e.data ? 'receiptHistoryOnly')
+AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
+ (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
+ e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
+))) AND e.kind IN ('pipeline_run','agent_run','host_job')
+`
+
+// Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
+// Split the disjoint roots so PostgreSQL can use task and session indexes without scanning unrelated taskless executions.
+func (q *Queries) TaskActiveLinkedExecutionCount(ctx context.Context, taskID *string) (int64, error) {
+	row := q.db.QueryRow(ctx, taskActiveLinkedExecutionCount, taskID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskAgentQuestionProject = `-- name: TaskAgentQuestionProject :one
 SELECT coalesce(q.project_id,s.project_id,'')::text AS project_id FROM question q LEFT JOIN session s ON s.id=q.session_id WHERE q.id=$1 AND q.kind='agent_question'
 `
@@ -491,7 +519,9 @@ SELECT id,coalesce(code,'')::text AS code,coalesce(project_id,'')::text AS proje
  coalesce(expected_outcome,'')::text AS expected_outcome,state::text AS state,
  completion_requirements,coalesce(result_destination,'')::text AS result_destination,created_at
 FROM task
-WHERE state IN ('queued','in_progress','waiting','paused')
+WHERE (state IN ('queued','in_progress','waiting','paused') OR (state='failed' AND NOT EXISTS (
+ SELECT 1 FROM task_delivery_result d WHERE d.task_id=task.id AND d.proof->>'delivered'='true'
+)))
  AND accepted_at IS NULL AND tombstoned_at IS NULL
 ORDER BY created_at
 `
@@ -842,7 +872,8 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
   THEN to_timestamp(((data->>'finishedAt')::bigint/1000)::double precision)
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
  definitions,(data->'report')::jsonb AS report,(data#>'{runHealth,work}')::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
- THEN data->>'error' ELSE '' END)::text AS failure_detail
+ THEN data->>'error' ELSE '' END)::text AS failure_detail,
+ (state='failed' AND data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure
 FROM execution_observation execution
 WHERE ($1::text IS NULL OR id = $1)
  AND ($2::text IS NULL OR task_id = $2)
@@ -854,7 +885,7 @@ WHERE ($1::text IS NULL OR id = $1)
  AND (NOT $8::boolean OR problem IS NOT NULL)
  -- Needs you: tool calls are per-call gateway records (a dead key asks its own question). A step shows through its run
  -- when the run carries a problem. A binding problem holds only while the execution is open.
- AND (NOT $9::boolean OR (problem IS NOT NULL AND problem NOT IN ('unknown:abandoned','cancelled') AND kind<>'tool_run'
+ AND (NOT $9::boolean OR (NOT (state='failed' AND data @> '{"lateDeliveryFailure":true}') AND problem IS NOT NULL AND problem NOT IN ('unknown:abandoned','cancelled') AND kind<>'tool_run'
   AND NOT EXISTS (SELECT 1 FROM problem_dismissal x WHERE x.execution_id=execution.id)
   AND NOT (state IN ('succeeded','failed','cancelled') AND (problem LIKE 'unregistered host %' OR problem LIKE 'unregistered account %' OR problem LIKE 'no registered environment of project %'))
   AND NOT (kind='pipeline_step' AND EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.problem IS NOT NULL AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))))
@@ -886,33 +917,34 @@ type TaskExecutionsPageParams struct {
 }
 
 type TaskExecutionsPageRow struct {
-	ID                *string
-	Kind              *ExecutionKind
-	State             *ExecutionState
-	Observation       *Observation
-	LastSeenAt        *time.Time
-	ProjectID         *string
-	TaskID            *string
-	ExperimentID      *string
-	Variant           *string
-	ParentExecutionID *string
-	SessionID         *string
-	AccountID         *string
-	HostID            *string
-	EnvironmentID     *string
-	Harness           *string
-	HarnessVersion    *string
-	Model             *string
-	ConfigRef         []byte
-	Problem           *string
-	StartedAt         *time.Time
-	EndAt             pgtype.Timestamptz
-	Definitions       []byte
-	Report            []byte
-	RunWork           []byte
-	SystemActor       *string
-	Seq               *int64
-	FailureDetail     string
+	ID                  *string
+	Kind                *ExecutionKind
+	State               *ExecutionState
+	Observation         *Observation
+	LastSeenAt          *time.Time
+	ProjectID           *string
+	TaskID              *string
+	ExperimentID        *string
+	Variant             *string
+	ParentExecutionID   *string
+	SessionID           *string
+	AccountID           *string
+	HostID              *string
+	EnvironmentID       *string
+	Harness             *string
+	HarnessVersion      *string
+	Model               *string
+	ConfigRef           []byte
+	Problem             *string
+	StartedAt           *time.Time
+	EndAt               pgtype.Timestamptz
+	Definitions         []byte
+	Report              []byte
+	RunWork             []byte
+	SystemActor         *string
+	Seq                 *int64
+	FailureDetail       string
+	LateDeliveryFailure bool
 }
 
 // Execution rows (executions_list) in (seq, id) order after the cursor, each filter optional. system: include, only
@@ -973,6 +1005,7 @@ func (q *Queries) TaskExecutionsPage(ctx context.Context, arg TaskExecutionsPage
 			&i.SystemActor,
 			&i.Seq,
 			&i.FailureDetail,
+			&i.LateDeliveryFailure,
 		); err != nil {
 			return nil, err
 		}
@@ -1051,33 +1084,6 @@ func (q *Queries) TaskGet(ctx context.Context, id string) (Task, error) {
 		&i.NormalizedTitle,
 	)
 	return i, err
-}
-
-const taskHasActiveLinkedExecutions = `-- name: TaskHasActiveLinkedExecutions :one
-WITH roots AS (
- SELECT r.id,r.kind FROM execution r WHERE r.task_id= $1
- UNION ALL
- SELECT r.id,r.kind FROM session s JOIN execution r ON r.session_id=s.id
- WHERE s.task_id= $1 AND r.task_id IS NULL
-)
-SELECT EXISTS (
-SELECT 1 FROM execution e
-WHERE e.state IN ('preparing','running','waiting')
-AND NOT (e.data ? 'receiptHistoryOnly')
-AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
- (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
- e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
-))) AND e.kind IN ('pipeline_run','agent_run','host_job')
-)::boolean
-`
-
-// Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
-// Split the disjoint roots so PostgreSQL can use task and session indexes without scanning unrelated taskless executions.
-func (q *Queries) TaskHasActiveLinkedExecutions(ctx context.Context, taskID *string) (bool, error) {
-	row := q.db.QueryRow(ctx, taskHasActiveLinkedExecutions, taskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const taskHasEarlierRequiredOriginal = `-- name: TaskHasEarlierRequiredOriginal :one
@@ -1390,7 +1396,11 @@ func (q *Queries) TaskInsert(ctx context.Context, arg TaskInsertParams) error {
 const taskList = `-- name: TaskList :many
 SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
 WHERE ($1::text IS NULL OR t.project_id = $1)
- AND ($2::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END) = $2)
+ AND ($2::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held'
+ WHEN t.state='failed' AND (t.accepted_at IS NOT NULL OR EXISTS (
+  SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+   AND dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$' AND pg_input_is_valid(dr.proof->>'mergedAt','timestamp with time zone')
+ )) THEN 'completed' ELSE t.state::text END) = $2)
 ORDER BY t.seq
 `
 
@@ -1575,6 +1585,94 @@ func (q *Queries) TaskOpenHeldByTitle(ctx context.Context, arg TaskOpenHeldByTit
 	var i TaskOpenHeldByTitleRow
 	err := row.Scan(&i.ID, &i.Code)
 	return i, err
+}
+
+const taskOutcomeEvidence = `-- name: TaskOutcomeEvidence :many
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, dr.proof, coalesce(dr.verification_key,'')::text AS verification_key,
+ coalesce(gap.data->>'reason','')::text AS gap_reason,
+ coalesce(gap.data->>'requirement','')::text AS gap_requirement,
+ EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL
+  AND q.kind IN ('operator_decision','agent_question','acceptance','secret')
+  AND (lower(q.addressed_to)=lower($1::text)
+    OR (q.kind='acceptance' AND q.addressed_to IS NULL AND lower(t.directed_by)=lower($1::text))))::boolean AS waits_for_reader
+FROM task t
+LEFT JOIN task_delivery_result dr ON dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+LEFT JOIN LATERAL (
+ SELECT p.data FROM problem p WHERE p.cause='delivery-verification-gap:' || t.id
+ ORDER BY p.seq DESC LIMIT 1
+) gap ON true
+WHERE t.id=ANY($2::text[])
+`
+
+type TaskOutcomeEvidenceParams struct {
+	Actor   string
+	TaskIds []string
+}
+
+type TaskOutcomeEvidenceRow struct {
+	Task            Task
+	Proof           []byte
+	VerificationKey string
+	GapReason       string
+	GapRequirement  string
+	WaitsForReader  bool
+}
+
+func (q *Queries) TaskOutcomeEvidence(ctx context.Context, arg TaskOutcomeEvidenceParams) ([]TaskOutcomeEvidenceRow, error) {
+	rows, err := q.db.Query(ctx, taskOutcomeEvidence, arg.Actor, arg.TaskIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskOutcomeEvidenceRow
+	for rows.Next() {
+		var i TaskOutcomeEvidenceRow
+		if err := rows.Scan(
+			&i.Task.ID,
+			&i.Task.ProjectID,
+			&i.Task.Title,
+			&i.Task.ExpectedOutcome,
+			&i.Task.State,
+			&i.Task.StateBeforePause,
+			&i.Task.WaitReason,
+			&i.Task.Priority,
+			&i.Task.CompletionRequirements,
+			&i.Task.ResultDestination,
+			&i.Task.DeliveryMethod,
+			&i.Task.AcceptedBy,
+			&i.Task.AcceptedAt,
+			&i.Task.AcceptedArtifactIds,
+			&i.Task.CreatedBy,
+			&i.Task.CreatedAt,
+			&i.Task.UpdatedAt,
+			&i.Task.Seq,
+			&i.Task.DirectedBy,
+			&i.Task.RequestedBy,
+			&i.Task.TakenFrom,
+			&i.Task.PauseReason,
+			&i.Task.Code,
+			&i.Task.StateAt,
+			&i.Task.CreatedBySessionID,
+			&i.Task.CreatedByExecutionID,
+			&i.Task.TombstonedAt,
+			&i.Task.HeldBy,
+			&i.Task.HeldByName,
+			&i.Task.DuplicateAnchor,
+			&i.Task.NormalizedTitle,
+			&i.Proof,
+			&i.VerificationKey,
+			&i.GapReason,
+			&i.GapRequirement,
+			&i.WaitsForReader,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskPipelineRerunIdleDecisions = `-- name: TaskPipelineRerunIdleDecisions :many
@@ -2353,4 +2451,71 @@ func (q *Queries) TaskView(ctx context.Context, taskID *string) (TaskViewRow, er
 		&i.OpenQuestions,
 	)
 	return i, err
+}
+
+const unattendedTasks = `-- name: UnattendedTasks :many
+WITH scoped AS (
+ SELECT t.id, t.code, t.title, t.state_at, t.state, t.accepted_at, t.pause_reason,t.held_by FROM task t
+ WHERE t.tombstoned_at IS NULL AND ($1::text IS NULL OR t.project_id=$1)
+), unattended AS (
+ SELECT t.id, t.code, t.title, t.state_at, 'paused'::text AS kind,
+  coalesce(CASE WHEN t.pause_reason='held' THEN 'Held' END, (SELECT a.payload->>'reason' FROM audit_log a WHERE a.target='task:'||t.id
+   AND a.field='pause' ORDER BY a.seq DESC LIMIT 1), t.pause_reason, 'Pause reason unavailable')::text AS reason,
+  coalesce(CASE WHEN t.pause_reason='held' THEN t.held_by END,
+   (SELECT coalesce(a.on_behalf_of,a.actor) FROM audit_log a WHERE a.target='task:'||t.id
+   AND a.field='pause' ORDER BY a.seq DESC LIMIT 1), '')::text AS actor
+ FROM scoped t WHERE t.state='paused'
+ UNION ALL
+ SELECT t.id, t.code, t.title, t.state_at, 'stopped_addressee', 'The question addressee is stopped',
+  coalesce((SELECT coalesce(br.name, 'Bot name unavailable') FROM question q LEFT JOIN bot b ON q.addressed_to='bot:'||b.id
+   LEFT JOIN bot_revision br ON br.bot_id=b.id AND br.revision=b.revision
+   WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
+   AND (b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL) ORDER BY q.seq LIMIT 1), '')::text
+ FROM scoped t WHERE t.state='waiting'
+ UNION ALL
+ SELECT t.id, t.code, t.title, t.state_at, 'lost', 'No triage question', ''
+ FROM scoped t WHERE t.state='failed' AND t.accepted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id AND dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$'
+   AND pg_input_is_valid(dr.proof->>'mergedAt','timestamp with time zone'))
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.data ? 'taskFailureTriage' AND q.tombstoned_at IS NULL)
+)
+SELECT id, coalesce(code,'')::text AS code, title, kind, reason, actor FROM unattended
+WHERE kind <> 'stopped_addressee' OR actor <> ''
+ORDER BY state_at DESC, id
+`
+
+type UnattendedTasksRow struct {
+	ID     string
+	Code   string
+	Title  string
+	Kind   string
+	Reason string
+	Actor  string
+}
+
+func (q *Queries) UnattendedTasks(ctx context.Context, projectID *string) ([]UnattendedTasksRow, error) {
+	rows, err := q.db.Query(ctx, unattendedTasks, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UnattendedTasksRow
+	for rows.Next() {
+		var i UnattendedTasksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.Title,
+			&i.Kind,
+			&i.Reason,
+			&i.Actor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

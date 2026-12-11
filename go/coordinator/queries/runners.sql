@@ -17,6 +17,9 @@ WITH pick AS MATERIALIZED (
  ORDER BY (e.state IN ('preparing','running','waiting')) DESC,e.seq DESC LIMIT 500
 )
 SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.task_id,coalesce(t.title,'')::text AS title,t.code AS task_code,s.title AS session_title,s.code AS session_code,e.session_id,e.parent_execution_id,e.problem,
+ (e.state='failed' AND e.data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure,
+ (CASE WHEN e.problem='unknown:abandoned' AND starts_with(e.data->>'error','abandoned: reconciled (process_closed_')
+       THEN e.data->>'error' ELSE '' END)::text AS failure_detail,
  (SELECT count(*) FROM execution a WHERE e.task_id IS NOT NULL AND a.task_id=e.task_id AND a.seq<=e.seq AND NOT (a.data ? 'resumeReplacedBy'))::bigint AS attempt,
  e.ended_at,e.last_seen_at,x.wall_ms,x.cpu_ms,x.peak_memory_bytes,
  (coalesce(e.data->>'connection','')||'/'||coalesce(e.data->>'tool',''))::text AS subject,x.connection_cost,

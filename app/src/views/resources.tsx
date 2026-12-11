@@ -4,7 +4,7 @@ import { useLocation } from '../router.ts';
 import { readValue, type MaybeAccessor } from '../signal.ts';
 import {
   InfiniteList, createWindow, StatusLine, AgeChip, Button, DataTable, Disclosure, SearchBox, SearchField, VirtualList, Empty, ROW2, type VirtualListHandle, CostFigures, DetailSection, EntityCode, Icon, Num, StateBadge, Totals, CopyButton,
-  cause, formatRowSpend, msMeasured, numMeasured, splitCostFigures,
+  cause, causeOf, formatRowSpend, msMeasured, numMeasured, splitCostFigures,
   type CostFigureLike, type Measured, type StateOf, type TotalItem, type TreeNode,
   isFinished,
   timeOf,
@@ -376,7 +376,7 @@ export function buildExecTree(executions: readonly ExecutionRow[]): TreeNode[] {
       return {
         id: e.id,
         name: labelOf(e),
-        note: (e.problem ? cause(e.problem).text : undefined) ?? (e.configRef && typeof e.configRef === 'object' && 'publicationAuthority' in e.configRef ? `Publication authority: ${String(e.configRef.publicationAuthority)} (configured role)` : e.sessionId ? 'session' : undefined),
+        note: (e.problem ? (e.lateDeliveryFailure ? 'Delivered, late error: ' : '') + (causeOf(e.failure, e.problem)?.text ?? cause(e.problem).text) : undefined) ?? (e.configRef && typeof e.configRef === 'object' && 'publicationAuthority' in e.configRef ? `Publication authority: ${String(e.configRef.publicationAuthority)} (configured role)` : e.sessionId ? 'session' : undefined),
         state: execState(e.state),
         lastSeen: e.observation === 'unconfirmed' ? ms(e.lastSeenAt) ?? undefined : undefined,
         time: leafTime(e),
@@ -399,7 +399,7 @@ export function buildExecTree(executions: readonly ExecutionRow[]): TreeNode[] {
         return {
           id: e.id,
           name: labelOf(e),
-          note: e.problem ? cause(e.problem).text : undefined,
+          note: e.problem ? (e.lateDeliveryFailure ? 'Delivered, late error: ' : '') + (causeOf(e.failure, e.problem)?.text ?? cause(e.problem).text) : undefined,
           state: st,
           lastSeen: e.observation === 'unconfirmed' ? ms(e.lastSeenAt) ?? undefined : undefined,
           time: leafTime(e),

@@ -30,6 +30,8 @@ type operationsSignals struct {
 	receiptsKnown    bool
 	readerWatch      []db.RulesReaderWatchRow
 	readerWatchKnown bool
+	unattended       []db.UnattendedTasksRow
+	unattendedKnown  bool
 	questions        ownerQuestionSignals
 }
 
@@ -124,6 +126,12 @@ func readOperationsSignals(q *Request, at time.Time, project *string) (operation
 				break
 			}
 		}
+	}
+	out.unattended, out.unattendedKnown, err = readDigestSignal(q, "unattended tasks", func() ([]db.UnattendedTasksRow, error) {
+		return readUnattendedTasks(q, project)
+	})
+	if err != nil {
+		return out, err
 	}
 	out.indices, err = readDigestIndices(q, at, project)
 	return out, err
@@ -350,6 +358,22 @@ func (s operationsSignals) digest() string {
 	digest := fmt.Sprintf("Fleet operations digest\nActivity 3h: %s\nIndices 6h: %s\nFlow 24h: %s, %s\nStale YouTrack: %d\nStuck: %d clusters, %d victims",
 		firstString(strings.Join(activity, ", "), "no activity"), s.indices.summary(), s.flowSummary(), s.receiptSummary(), s.youtrack, len(s.clusters), victims)
 	rw := s.readerWatchSummary()
+	if s.unattendedKnown {
+		rw += fmt.Sprintf("\nUnattended tasks: %d", len(s.unattended))
+		for _, row := range s.unattended {
+			line := "\n" + digestLabel(firstString(row.Code, row.Title), 40) + " · " + digestLabel(row.Reason, 90)
+			if row.Actor != "" {
+				line += " · " + digestLabel(row.Actor, 50)
+			}
+			if len(digest)+len(rw)+len(line) > 770 {
+				rw += "\nSee task_unattended for the full list"
+				break
+			}
+			rw += line
+		}
+	} else {
+		rw += "\nUnattended tasks: unknown"
+	}
 	qBudget := max(950-len(digest)-1-(len(rw)+1), 0)
 	digest += "\n" + s.questions.summary(qBudget) + "\n" + rw
 	for idx, cluster := range s.clusters {

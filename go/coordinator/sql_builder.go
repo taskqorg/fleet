@@ -1022,7 +1022,13 @@ func sqlJSONTime(col string) string { return "(to_jsonb(" + col + ")#>>'{}')" }
 // Tasks (tasks.go task_page, taskMembership, taskSummary; nav_counts.go).
 
 // sqlTaskState: a task's list state; "held" is a paused task with pause_reason 'held' (fleet-pm-agent.md §4).
-const sqlTaskState = "(CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END)"
+const sqlTaskState = `(CASE
+ WHEN t.state='paused' AND t.pause_reason='held' THEN 'held'
+ WHEN t.state='failed' AND (t.accepted_at IS NOT NULL OR EXISTS (
+  SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+   AND dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$' AND pg_input_is_valid(dr.proof->>'mergedAt','timestamp with time zone')
+ )) THEN 'completed'
+ ELSE t.state::text END)`
 
 type taskGroup struct {
 	sql     string
@@ -1086,7 +1092,7 @@ var taskSearchFields = map[string]string{"agent": "(SELECT last_agent FROM task_
 func taskWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 	c := f.projectConds(p, "t.project_id", "", []string{})
 	if f.Untriaged {
-		c = append(c, `t.state='failed' AND EXISTS (SELECT 1 FROM question triage WHERE
+		c = append(c, sqlTaskState+`='failed' AND EXISTS (SELECT 1 FROM question triage WHERE
 			triage.task_id=t.id AND triage.state='open' AND triage.tombstoned_at IS NULL AND triage.data ? 'taskFailureTriage')`)
 	}
 	if withState {
@@ -1261,7 +1267,7 @@ var sqlSessionListCols = "x.id,x.code,x.title,x.first_message,x.state,x.harness,
 var sqlSessionWork = sqlJSONTime("(SELECT min(q.asked_at) FROM question q WHERE q.session_id=x.id AND q.state='open')") + ` AS waiting_since,` +
 	sqlJSONTime("(SELECT e.started_at FROM execution e WHERE e.session_id=x.id AND e.kind<>'tool_run' AND e.state IN ('preparing','running') ORDER BY e.seq DESC LIMIT 1)") + ` AS run_started_at,` +
 	sqlJSONTime("(SELECT e.started_at FROM execution e WHERE e.session_id=x.id AND e.kind<>'tool_run' ORDER BY e.seq DESC LIMIT 1)") + ` AS last_started_at,
- (SELECT count(*) FROM execution e WHERE e.session_id=x.id AND e.kind<>'tool_run' AND e.state='failed'
+ (SELECT count(*) FROM execution e WHERE e.session_id=x.id AND e.kind<>'tool_run' AND e.state='failed' AND NOT (e.data @> '{"lateDeliveryFailure":true}')
   AND e.seq>coalesce((SELECT max(o.seq) FROM execution o WHERE o.session_id=x.id AND o.kind<>'tool_run' AND o.state<>'failed'),-1)) AS failed_starts`
 
 // sessionModelCols: a session's conversation model fields over d (fleet-conversations.md#entities), for sessionWhere

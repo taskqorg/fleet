@@ -148,7 +148,7 @@ func checkDesignPromotion(q *Request, task string) error {
 	if err != nil {
 		return err
 	}
-	active, err := q.db().TaskHasActiveLinkedExecutions(q.ctx(), &task)
+	active, err := q.db().TaskActiveLinkedExecutionCount(q.ctx(), &task)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func checkDesignPromotion(q *Request, task string) error {
 	if err != nil {
 		return err
 	}
-	if pending || active || blocked || deliveries[task] != "" {
+	if pending || active > 0 || blocked || deliveries[task] != "" {
 		return fail(409, "Promotion requires confirmed closure of linked work and an unpublished task without publishing commands")
 	}
 	offers, err := q.db().TaskOpenAcceptances(q.ctx(), &task)

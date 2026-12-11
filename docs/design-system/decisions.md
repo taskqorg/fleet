@@ -735,3 +735,16 @@ The owner answered “launch all of them” to the coordinator’s five balancin
 The owner directed Fleet to “create all of them at once” after the reviewed brainstorm about faults found by hand (T-FLT-758). The Problem ledger had recorded the pds18 disk problem for days without action, and delivered and lost work both read as failed. The agreed product outcome is one daily summary in the owner’s Telegram and the same block at the top of Home, backed by one read-only coordinator operation (`daily_summary_view`).
 
 The visual layout follows the owner's selection of the designer's pictures (decision Q-FLT-1397). See [Home](pages/home.md#daily-summary) and [Telegram cards](../contracts/telegram-cards.md#daily-summary).
+## 2026-12-09: Task delivery and proof
+
+The owner selected the full batch in [T-FLT-759](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-759). Tasks and Home show Moving, Waiting for you, Delivered with any proof gap marked, or Lost. Delivery, proof and lifecycle are separate facts. Later proof clears the mark. Reconcile installed historic deliveries through the existing recovery action and include overlooked work in the daily summary.
+
+The same-day pause amendment keeps existing runs going and fences new work. Show the active count on a paused task and offer Stop.
+
+## 2026-12-10: Late errors after delivery
+
+The owner accepted item 11 of the batch recorded in [T-FLT-759](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-759). Delivery starts at merge or acceptance. Show “delivered, late error” with the cause and keep the execution diagnostic and Bugsink link. The failure stays in history and is excluded from operational failure signals and recovery.
+
+## 2026-12-11: Task delivery and paused-run Stop design
+
+In [Q-FLT-1399](https://fleet.ufobe.com/questions/Q-FLT-1399), the owner selected Keep full scope, including both Stop entry points and their confirmation and return paths. [T-FLT-834](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-834) carries that scope. In [Q-FLT-1406](https://fleet.ufobe.com/questions/Q-FLT-1406), the owner selected the designer's pictures covering Tasks, Home, Live, Runners, host detail and the retained execution diagnostic.

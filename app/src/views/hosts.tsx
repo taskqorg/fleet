@@ -10,7 +10,7 @@ import { useLocation } from '../router.ts';
 import {
   AgeChip, Button, CatalogueTree, ContextMenu, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, Fact, FactCount, HostBand,
   KvRow, ListDetail, Num, OfflineMarker, ProblemRow, QuestionCard, RowFacts, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
-  actions, copyText, duration, harnesses, matchSearch, money, sandboxWriteText,
+  actions, cause, copyText, duration, harnesses, matchSearch, money, sandboxWriteText,
   type CatalogueTreeNode, type CostFigureLike, type GaugeProps, type SandboxProof, type WorkerSlotProps, type VirtualListHandle,
   timeOf,
   useTick,
@@ -540,6 +540,7 @@ function hostSlots(h: HostRow, runs: readonly RunnerRun[], onOpen: (path: string
 
 function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOffsetMs: number; fullAccess: boolean; onGone: () => void; onOpen: (path: string) => void }) {
   // Spans change without change rows: readings and processes are re-read every 30 s; the day's runs on a timer, like Runners.
+  const [, go] = useLocation();
   const tele = useOp('telemetry_summary', { window: '1h' }, { every: 30000 });
   const found = useOp('telemetry_findings', {}, { every: 30000 });
   const runners = useOp('executions_runners', {}, { every: 15000 });
@@ -622,7 +623,16 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
       gauges={gauges()} problem={problemLine()} seen={h().lastSeenAt ?? undefined}
       day={runners.data ? `${dayRuns().length} runs · ${duration(active() / 1000).text}` : undefined}
       slots={hostSlots(h(), dayRuns(), props.onOpen)}
-      strip={runners.data ? { now: props.now, runs: dayRuns().filter(r => r.startedAt != null && props.now - r.startedAt < DAY).map(r => ({ start: r.startedAt!, end: r.endedAt, failed: r.state === 'failed' })) } : undefined} />
+      strip={runners.data ? { now: props.now, runs: dayRuns().filter(r => r.startedAt != null && props.now - r.startedAt < DAY).map(r => ({ start: r.startedAt!, end: r.endedAt, failed: r.state === 'failed' && !r.lateDeliveryFailure })) } : undefined} />
+    <Show when={dayRuns().some(r => r.lateDeliveryFailure)}>
+      <DetailSection title="Recent delivery notes">
+        <For each={dayRuns().filter(r => r.lateDeliveryFailure)}>{run =>
+          <KvRow label={`Delivered, late error: ${run.lateDeliveryCause ?? (run.problem ? cause(run.problem).text : 'Cause pending')}`}
+            meta={run.taskTitle} value={run.taskCode ? <Button label="Open task" icon={actions.open} kind="quiet" cls="late-delivery-link"
+              onClick={event => go(`/tasks/${run.taskCode}`, { retainSource: true, opener: event.currentTarget as HTMLElement })} /> : undefined} />}
+        </For>
+      </DetailSection>
+    </Show>
     <Show when={props.fullAccess}><HostHealth host={h().id} now={props.now} /></Show>
     <HostDiskCapacity reading={h().diskCapacity} now={props.now} clockOffsetMs={props.clockOffsetMs} />
     {/* Frame 2A: one line per kind, name and version; a version off its pin in attention with the pin beside it. */}

@@ -177,7 +177,7 @@ An open linked Problem's owner, project duty bot or project PM bot can use `exec
 
 Home, Needs you and [Telegram](telegram-cards.md) share [answer authority](../designs/fleet-people-access.md#question-answer-authority), acceptance eligibility and [choices](../design-system/controls/decision-block.md#card). Telegram verifies instant cards.
 
-After verified installation of the task's exact PR, a confirmed native account/session binding failure that blocks a later turn triggers audit and withdrawal of its generated fail-only card. Track remaining work in one technical Problem without automatic replay.
+A late failure after delivery withdraws the execution’s obsolete fail-only card. Pending delivery and proof still use the task’s existing delivery and verification policy.
 
 Required live checks, eligible earlier results, pending work, delivery gates, Holds and genuine decisions retain their authority.
 
@@ -229,6 +229,39 @@ Every create reply includes up to three other visible open tasks in the same pro
 
 The [Fleet contract](../../fleet.md#task-states) defines the shared state meanings.
 
+### Delivery and proof
+
+A task is delivered when its change merges or its result is accepted. The
+[owner decisions](../design-system/decisions.md#2026-12-09-task-delivery-and-proof)
+record the scope and subsequent amendments.
+
+- Delivery records the observed change stage as not delivered, merged or
+  installed. Acceptance can establish delivery without a forge change.
+- Proof records proven, not yet proven or cannot be proven. A named evidence
+  gap explains why proof is missing. A later successful check clears the
+  mark when it proves the same delivery under the task's verification policy.
+- Lists and Home show Moving, Waiting for you, Delivered or Lost. Delivered
+  carries an unproven mark when proof is missing. An undelivered task is
+  Lost when its lifecycle ends in failure or cancellation. Human decisions
+  and pauses need attention. Other open work is Moving.
+- Historical reconciliation uses `complete_with_gap` after confirming merge
+  in the forge and installation in the release record. Keep the named gap
+  and report unconfirmed deliveries in the audit. The delivery observer can
+  retain newly matched evidence for a failed task without reopening it.
+  On the task-code path a project operator confirms the named gap, and Fleet
+  keeps a check key bound to the installed change for later observations.
+- The daily summary reads one list of unattended tasks. It includes lost
+  failures without triage, pauses with actor and reason, and waits addressed
+  to a stopped bot.
+
+A failure after the merge or acceptance reads “delivered, late error:
+<cause>”. The run retains its failed state, cause and Bugsink link. Late
+errors count in execution history and are excluded from failure counts,
+run-health failure rates, the burst breaker and task-failure triage. They
+start no recovery.
+
+### Lifecycle transitions
+
 Show wait reasons and release conditions. Missing executors, environments, access or capacity keep unstarted tasks queued and show the prerequisite.
 
 An idle conversation does not prevent automatic worker start on an otherwise eligible queued task. Preserve existing or queued work and the linked Fleet designer reservation used by the attach-then-send flow.
@@ -257,7 +290,11 @@ Projects define operations and transition conditions; shared state meanings do n
 
 After execution failure, retain the error and follow project rules: continue automatically where safe and authorized, wait for a required decision, or mark the task failed when work ends without its result.
 
-Pause and cancellation prevent new steps. Show running operations and whether they can be stopped; cancellation requests their stop. Neither action proves immediate execution termination.
+Pause and cancellation prevent new steps. A paused task with live work shows
+“Paused; 1 run still working” or the corresponding count and offers Stop,
+which cancels the task. Cancellation requests the stop and the run remains
+visible until execution evidence confirms it. The Stop confirmation submits the
+observed active count and requires a refresh if the task or count changed.
 
 A host command issued before cancellation may already be in flight. Withhold further delivery of work for that execution, request stop on its owning host, and keep its last known state until execution evidence arrives.
 
