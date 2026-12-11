@@ -42,7 +42,7 @@ Each field belongs to the item it concerns. Each carries `until` (a time, or non
 
 | Field | On | Values | Effect on new work |
 |---|---|---|---|
-| **intake** (B1) | host, account | `in`, `out`; a host also `spare` | `out`: no new start on it. `spare`: only work no other host can take now. People-access settings store `all`/`paused`, read here as `in`/`out`. See the [canonical terms](designs/fleet-people-access.md#terms). |
+| **intake** (B1) | host, subscription routing record | `in`, `out`; a host also `spare` | See the [canonical intake terms](designs/fleet-people-access.md#terms). |
 | **only** (B2) | project settings `placement` | `{hosts?: [host], subscriptions?: [subscription]}` | The project's work starts only on listed hosts and subscriptions. An empty or absent list leaves that side open. |
 | **preference** (B5) | subscription; harness and model in the director's person settings | `prefer`, `default`, `avoid` | Reorders candidates that pass every requirement (see below). `avoid` is used only when no `prefer` or `default` candidate can start now. |
 | **take** (B3) | subscription | `{projects: [project]}` | Enables work for the listed projects to take the subscription under the existing access rules. |
@@ -57,9 +57,9 @@ Who may set them follows existing authority: a host's or subscription's holder (
 
 Use [people-access terms](designs/fleet-people-access.md#terms) for **subscription (quota group)**, **login (binding)** and **routing record**. The balance read combines a real account and its host logins (B11):
 
-The balance view shows the subscription's holder, harness, intake, preference, take rule, `switchPct` and readings, plus each host login's state (`ready`, `not logged in` or `expired`). Provider limits belong to the quota group, not an individual host login. Planned (owner decision, 2026-12-09): per `(host, agent kind, account, project)` combination readiness (`works`: `yes`, `no` with cause, or `unknown`) in `balance_view`.
+The balance view shows each subscription group's holder, harness, intake, preference, take rule and quota readings, plus each host login's state (`ready`, `not logged in`, `unavailable` or `unknown`) and any reason. Provider limits belong to the quota group, not an individual host login. Planned (owner decision, 2026-12-09): per `(host, agent kind, account, project)` combination readiness (`works`: `yes`, `no` with cause, or `unknown`) in `balance_view`.
 
-Placement picks a routing record and a ready login. Fleet groups records linked by `account_quotas_link` while their native identity proof remains valid. The canonical account supplies combined readings and subscription preference. Setting its intake to out pauses the pool. A linked routing record can also pause its own login independently. The read reports holder and take rules from visible records.
+Placement picks a routing record and a ready login. Fleet groups records linked by `account_quotas_link` while their native identity proof remains valid. The canonical record supplies combined readings and subscription preference. Setting its intake to out pauses the pool. A linked routing record can also pause its own login independently. The read reports holder and take rules from visible records.
 
 ### Model classes
 
