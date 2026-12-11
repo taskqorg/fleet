@@ -13,7 +13,7 @@ INSERT INTO access_server (id, address, via, host_key) VALUES (@id, @address, @v
 -- Keep the last observed version for legacy bootstrap eligibility when the latest check has no version.
 UPDATE access_server SET payload = jsonb_set(payload, '{checked}', @checked::jsonb)
  || jsonb_strip_nulls(jsonb_build_object('lastObservedVersion',
-      coalesce(@checked::jsonb ->> 'version', payload #>> '{checked,version}', payload ->> 'lastObservedVersion'))),
+      coalesce(nullif(@observed_version::text, ''), payload #>> '{checked,version}', payload ->> 'lastObservedVersion'))),
  enrolled_at = CASE WHEN @ok::boolean THEN coalesce(enrolled_at, clock_timestamp()) ELSE enrolled_at END,
  updated_at = clock_timestamp()
 WHERE id = @id;

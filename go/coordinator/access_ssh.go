@@ -353,9 +353,15 @@ func fleetProvisionVersion(script []byte) string {
 	return string(m[1])
 }
 
+type accessProvisionCheck struct {
+	observedVersion string
+	versionKnown    bool
+	steps           []string
+}
+
 // accessCheckProvision reads the installed version and reconciles it through the same pinned SSH connection.
-// The version read after an update attempt is authoritative even if the update's acknowledgement was lost.
-func accessCheckProvision(script []byte, run func([]string, string) (string, error)) (version string, steps []string, err error) {
+// After an update attempt, only readback establishes the current version.
+func accessCheckProvision(script []byte, run func([]string, string) (string, error)) (accessProvisionCheck, error) {
 	readVersion := func() (string, int, error) {
 		out, err := run([]string{"version"}, "")
 		if err != nil {
@@ -371,29 +377,34 @@ func accessCheckProvision(script []byte, run func([]string, string) (string, err
 
 	version, installed, err := readVersion()
 	if err != nil {
-		return "", nil, err
+		return accessProvisionCheck{}, err
 	}
+	result := accessProvisionCheck{observedVersion: version, versionKnown: true}
 	current, err := strconv.Atoi(fleetProvisionVersion(script))
 	if err != nil {
-		return version, nil, errors.New("invalid version in the embedded fleet-provision script")
+		return result, errors.New("invalid version in the embedded fleet-provision script")
 	}
 	if installed >= current {
-		return version, nil, nil
+		return result, nil
 	}
 	if installed < fleetProvisionFirstSelfUpdate {
-		return version, []string{"fleet-provision " + version + " needs the one-time enrollment command to enable self-update"}, nil
+		result.steps = []string{"fleet-provision " + version + " needs the one-time enrollment command to enable self-update"}
+		return result, nil
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(script))
 	_, updateErr := run([]string{"self-update", digest}, string(script))
 	observed, after, err := readVersion()
-	if err == nil && after >= current {
-		return observed, []string{"fleet-provision changed from " + version + " to " + observed}, nil
-	}
 	if err != nil {
-		return "", nil, fmt.Errorf("self-update version readback: %w", errors.Join(updateErr, err))
+		result.versionKnown = false
+		return result, fmt.Errorf("self-update version readback: %w", errors.Join(updateErr, err))
+	}
+	result.observedVersion = observed
+	if after >= current {
+		result.steps = []string{"fleet-provision changed from " + version + " to " + observed}
+		return result, nil
 	}
 	if updateErr != nil {
-		return observed, nil, updateErr
+		return result, updateErr
 	}
-	return observed, nil, fmt.Errorf("self-update expected fleet-provision %d, observed %s", current, observed)
+	return result, fmt.Errorf("self-update expected fleet-provision %d, observed %s", current, observed)
 }

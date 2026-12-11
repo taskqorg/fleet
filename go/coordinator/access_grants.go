@@ -397,18 +397,22 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 	}
 	ctx, cancel := context.WithTimeout(q.ctx(), accessCallBudget)
 	defer cancel()
+	var observedVersion string
 	if c, err := accessDial(ctx, hops, "root", signer, nil); err != nil {
 		res.Error = new(err.Error())
 	} else {
-		version, steps, err := accessCheckProvision(fleetProvisionScript, func(args []string, stdin string) (string, error) {
+		check, err := accessCheckProvision(fleetProvisionScript, func(args []string, stdin string) (string, error) {
 			return accessRun(c, args, stdin)
 		})
-		res.Ok, res.Steps = err == nil, steps
+		observedVersion = check.observedVersion
+		res.Ok, res.Steps = err == nil, check.steps
 		if err != nil {
 			res.Error = new(err.Error())
 		}
-		if version != "" {
-			res.Version = &version
+		if check.versionKnown {
+			res.Version = &observedVersion
+		}
+		if observedVersion != "" {
 			for _, recipe := range []string{"mysql-databases", "pg-databases"} {
 				out, err := accessRun(c, []string{recipe}, "")
 				if err != nil {
@@ -428,7 +432,9 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 	}
 	var out contract.AccessServerView
 	err = q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
-		if err := q.db().AccessServerChecked(q.ctx(), db.AccessServerCheckedParams{ID: r.Id, Checked: jsonBytes(res), Ok: res.Ok}); err != nil {
+		if err := q.db().AccessServerChecked(q.ctx(), db.AccessServerCheckedParams{
+			ID: r.Id, Checked: jsonBytes(res), ObservedVersion: observedVersion, Ok: res.Ok,
+		}); err != nil {
 			return err
 		}
 		s, err := accessServerGet(q, r.Id)
