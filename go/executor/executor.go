@@ -423,7 +423,7 @@ func (e *executor) reportStoresUntil(ctx context.Context, every time.Duration) {
 		}
 		a := sendWithClient(ctx, outboxClient, e.url, e.token, route, route, contract.StoreReportRequest{
 			HostId: e.host,
-			Stores: storeReport(e.storeCfg),
+			Stores: storeReportWithReachability(e.storeCfg, storeBucketReachable(e.storeCfg)),
 		})
 		if a.status == 404 || (a.status == 410 && strings.Contains(a.text, "host-removed")) {
 			return false

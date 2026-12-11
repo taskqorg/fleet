@@ -172,8 +172,22 @@ func s3EncodeSegment(s string) string {
 	return b.String()
 }
 
-// storeReachable probes the store's loopback endpoint with a SigV4-authenticated S3 HEAD on its bucket.
+// storeReachable keeps the ordinary poll's process reachability check.
 func storeReachable(cfg *storeFile) bool {
+	u := str0(cfg.LocalEndpoint)
+	if u == "" {
+		return false
+	}
+	r, err := httpClient(2 * time.Second).Get(u)
+	if err != nil {
+		return false
+	}
+	r.Body.Close()
+	return true
+}
+
+// storeBucketReachable probes the loopback bucket with a SigV4-authenticated S3 HEAD.
+func storeBucketReachable(cfg *storeFile) bool {
 	u := str0(cfg.LocalEndpoint)
 	bucket := str0(cfg.Bucket)
 	if u == "" || bucket == "" {
@@ -229,5 +243,9 @@ func storeRegistration(cfg *storeFile, host string) *contract.StoresRequest {
 }
 
 func storeReport(cfg *storeFile) []contract.StoreReport {
-	return []contract.StoreReport{{Id: cfg.Id, Reachable: storeReachable(cfg), CapacityBytes: effectiveCapacity(cfg)}}
+	return storeReportWithReachability(cfg, storeReachable(cfg))
+}
+
+func storeReportWithReachability(cfg *storeFile, reachable bool) []contract.StoreReport {
+	return []contract.StoreReport{{Id: cfg.Id, Reachable: reachable, CapacityBytes: effectiveCapacity(cfg)}}
 }

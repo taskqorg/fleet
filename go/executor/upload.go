@@ -327,8 +327,16 @@ func (c *transferClient) storeDoContext(ctx context.Context, method, url string,
 	if statusClass(r.StatusCode, false) == classReject {
 		edgeOK(key)
 		msg := fmt.Sprintf("store %d %s", r.StatusCode, b)
-		var storeError struct{ Code string }
-		missingKey := r.StatusCode == http.StatusNotFound && xml.Unmarshal(b, &storeError) == nil && storeError.Code == "NoSuchKey"
+		var storeError struct{ Code, Message string }
+		hasStoreError := xml.Unmarshal(b, &storeError) == nil
+		message := strings.ToLower(storeError.Message)
+		if method == http.MethodGet && r.StatusCode == http.StatusForbidden &&
+			(artifactURLExpired(url) || hasStoreError && (storeError.Code == "ExpiredToken" ||
+				storeError.Code == "RequestHasExpired" || strings.Contains(message, "request has expired") ||
+				strings.Contains(message, "signature expired"))) {
+			return nil, permanentf("artifact download URL expired")
+		}
+		missingKey := r.StatusCode == http.StatusNotFound && hasStoreError && storeError.Code == "NoSuchKey"
 		return nil, &failure{storeTransport: r.StatusCode == 401 || r.StatusCode == 403 || r.StatusCode == 408, recoverable: isRecoverableUploadText(msg), missingKey: missingKey, msg: msg}
 	}
 	return nil, &failure{retry: true, storeTransport: r.StatusCode >= 500, msg: fmt.Sprintf("store %d %s", r.StatusCode, b)}
@@ -346,14 +354,6 @@ func (c *transferClient) putPart(url string, b []byte) (string, *failure) {
 		return "", retryf("part without ETag")
 	}
 	return e, nil
-}
-
-func (c *transferClient) get(url string) (io.ReadCloser, *failure) {
-	r, f := c.storeDo("GET", url, nil)
-	if f != nil {
-		return nil, f
-	}
-	return r.Body, nil
 }
 
 func hashReader(r io.Reader) (string, int64, error) {
@@ -451,14 +451,18 @@ func sendParts(c *transferClient, db *sql.DB, jobID, file, artifactID, storeID s
 		if v.ArtifactId != "" {
 			a = v.ArtifactId
 		}
-		return verifyArtifact(c, a, v.StoreId, v.Url, v.StagingKey)
+		verifySize := int64(size)
+		if v.Size != nil {
+			verifySize = *v.Size
+		}
+		return verifyArtifact(context.Background(), c, a, v.StoreId, v.Url, v.StagingKey, verifySize)
 	}
 	return commit, nil
 }
 
-func verifyArtifact(c *transferClient, artifactID, storeID, url string, stagingKey *string) (contract.ArtifactStateReply, *failure) {
+func verifyArtifact(ctx context.Context, c *transferClient, artifactID, storeID, url string, stagingKey *string, size int64) (contract.ArtifactStateReply, *failure) {
 	req := contract.ArtifactVerifiedRequest{HostId: c.host, ArtifactId: artifactID, StoreId: storeID, StagingKey: stagingKey}
-	r, f := c.get(url)
+	r, f := c.getArtifactCopies(ctx, "", []contract.ArtifactDownloadCandidate{{Url: url}}, contract.HostArtifactGetRequest{}, size)
 	if f != nil {
 		if f.missingKey {
 			// A previous receipt may have committed promotion and removed staging before its reply arrived.
@@ -633,7 +637,7 @@ func runJob(c *transferClient, db *sql.DB, id, kind string, body transferJob) (a
 	case "upload":
 		return runUpload(c, db, id, &body)
 	case "verify":
-		return verifyArtifact(c, str0(body.ArtifactId), body.StoreId, body.Url, body.StagingKey)
+		return verifyArtifact(context.Background(), c, str0(body.ArtifactId), body.StoreId, body.Url, body.StagingKey, int64(orU64(body.Size, ^uint64(0))))
 	case "copy":
 		// Download the source object next to the journal, then upload it to this host's store.
 		tmp := filepath.Join(body.Spool, id+".part")

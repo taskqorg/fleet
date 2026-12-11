@@ -546,6 +546,7 @@ func (v *ArtifactVerifiedRequest) Validate() error {
 // ArtifactVerify: a presigned read of the staged object for the store host to hash
 type ArtifactVerify struct {
 	ArtifactId string  `json:"artifactId"`
+	Size       *int64  `json:"size,omitempty"`
 	StagingKey *string `json:"stagingKey,omitempty"`
 	StoreId    string  `json:"storeId"`
 	Url        string  `json:"url"`

@@ -141,6 +141,13 @@ func TestArtifactGetReadsVerifiedObjectsByEvidence(t *testing.T) {
 	if n, err := objectSizeProbe(e.ctx, e.app, store, "hello-world/prod/"+invalidSizeHash); err == nil || n == -1 {
 		t.Fatalf("negative size could be mistaken for a missing object: %d, %v", n, err)
 	}
+	client, err := tunnel(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := promote(e.ctx, e.app, client, store, "in-use-staging", "hello-world/prod/"+headlessHash, int64(len(payload)+1)); !errors.Is(err, errArtifactReadSize) {
+		t.Fatalf("wrong-sized destination was accepted for promotion: %v", err)
+	}
 	body, err := openArtifactBody(e.ctx, store, "hello-world/prod/"+unterminatedHash, int64(len(payload)), nil, false)
 	if err != nil {
 		t.Fatal(err)

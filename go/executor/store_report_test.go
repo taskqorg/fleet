@@ -19,9 +19,9 @@ import (
 	"fleet/contract"
 )
 
-// Requirement: storeReachable performs a SigV4-authenticated S3 HEAD on the bucket,
+// Requirement: the startup probe performs a SigV4-authenticated S3 HEAD on the bucket,
 // returning false on non-2xx or unauthenticated answers rather than accepting any HTTP response.
-func TestStoreReachableRequiresAuthenticatedHead(t *testing.T) {
+func TestStoreBucketReachableRequiresAuthenticatedHead(t *testing.T) {
 	var status atomic.Int32
 	status.Store(200)
 	var lastMethod, lastPath, lastAuth, lastDate, lastSHA string
@@ -55,8 +55,8 @@ func TestStoreReachableRequiresAuthenticatedHead(t *testing.T) {
 		KeyFile:       keyFile,
 	}
 
-	if !storeReachable(cfg) {
-		t.Fatal("expected storeReachable=true for 200 signed HEAD")
+	if !storeBucketReachable(cfg) {
+		t.Fatal("expected reachable for 200 signed HEAD")
 	}
 	mu.Lock()
 	if lastMethod != "HEAD" || lastPath != "/fleet" || !strings.HasPrefix(lastAuth, "AWS4-HMAC-SHA256 Credential=GK1/") || lastDate == "" || lastSHA != s3EmptySHA256 {
@@ -66,9 +66,12 @@ func TestStoreReachableRequiresAuthenticatedHead(t *testing.T) {
 
 	for _, code := range []int32{403, 404, 500, 503} {
 		status.Store(code)
-		if storeReachable(cfg) {
-			t.Fatalf("expected storeReachable=false for HTTP %d", code)
+		if storeBucketReachable(cfg) {
+			t.Fatalf("expected signed HEAD probe to reject HTTP %d", code)
 		}
+	}
+	if !storeReport(cfg)[0].Reachable {
+		t.Fatal("ordinary poll must retain process reachability on an HTTP response")
 	}
 }
 
@@ -279,6 +282,9 @@ func TestArtifactDownloadFallsBackAndReportsOnlyCompleteReads(t *testing.T) {
 			w.WriteHeader(503)
 		case "/missing":
 			w.WriteHeader(404)
+		case "/expired":
+			w.WriteHeader(403)
+			_, _ = io.WriteString(w, "<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>")
 		case "/short":
 			w.WriteHeader(200)
 			w.(http.Flusher).Flush()
@@ -372,4 +378,56 @@ func TestArtifactDownloadFallsBackAndReportsOnlyCompleteReads(t *testing.T) {
 		t.Fatalf("same store next object: bytes=%q observations=%d err=%v", got, observations.Load(), err)
 	}
 
+	expired := candidate("/expired")
+	fresh := candidate("/healthy")
+	fresh.StoreId = expired.StoreId
+	body, f = client.getArtifactCopies(ctx, "", []contract.ArtifactDownloadCandidate{expired, fresh}, req, int64(len(payload)))
+	if f != nil {
+		t.Fatalf("expired URL poisoned the next object on the same store: %v", f)
+	}
+	got, err = io.ReadAll(body)
+	body.Close()
+	if err != nil || string(got) != payload || tunnelBackingOff(expired.StoreId) {
+		t.Fatalf("expired signature affected the store: bytes=%q err=%v", got, err)
+	}
+
+	expired.Url += "?X-Amz-Date=20000101T000000Z&X-Amz-Expires=60"
+	size := uint64(len(payload))
+	_, f = runJob(client, nil, "expired", "copy", transferJob{
+		Spool: t.TempDir(), Size: &size, Source: transferSource{Candidates: []contract.ArtifactDownloadCandidate{expired}},
+	})
+	if f == nil || f.retry || f.storeTransport {
+		t.Fatalf("expired journaled URL must end the copy command: %v", f)
+	}
+
+}
+
+func TestArtifactVerificationBoundsStalledFraming(t *testing.T) {
+	const payload = "invented staged artifact"
+	sent := make(chan struct{})
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("unfinished framing reached the verification receipt")
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		_, _ = io.WriteString(w, payload)
+		w.(http.Flusher).Flush()
+		close(sent)
+		<-r.Context().Done()
+	}))
+	defer store.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	client := newTransferClient(store.URL, "invented", "reader", nil)
+	_, f := verifyArtifact(ctx, client, "invented", "invented", store.URL, nil, int64(len(payload)))
+	if f == nil || !f.retry {
+		t.Fatalf("verification of an unterminated response did not return a retryable error: %v", f)
+	}
+	select {
+	case <-sent:
+	default:
+		t.Fatal("store did not send the declared bytes before the deadline")
+	}
 }

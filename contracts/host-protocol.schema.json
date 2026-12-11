@@ -2990,6 +2990,11 @@
         "stagingKey": {
           "type": "string",
           "$comment": "The reservation the digest belongs to. Omitted by older senders."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "$comment": "Expected staged byte count. Omitted by older coordinators."
         }
       },
       "$comment": "a presigned read of the staged object for the store host to hash"

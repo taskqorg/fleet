@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"sync"
 	"time"
 
@@ -61,6 +63,10 @@ func (d *artifactDownload) nextCopy() *failure {
 		if err := d.ctx.Err(); err != nil {
 			return retryf("%s", err)
 		}
+		if artifactURLExpired(candidate.Url) {
+			last = permanentf("artifact download URL expired")
+			continue
+		}
 		if candidate.StoreId != "" && !candidate.Loopback && tunnelBackingOff(candidate.StoreId) {
 			d.retry = retryf("a verified artifact copy is waiting for store backoff")
 			continue
@@ -83,6 +89,18 @@ func (d *artifactDownload) nextCopy() *failure {
 		return last
 	}
 	return retryf("no verified artifact copy could be read")
+}
+
+func artifactURLExpired(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	query := u.Query()
+	signedAt, err := time.Parse("20060102T150405Z", query.Get("X-Amz-Date"))
+	seconds, parseErr := strconv.ParseInt(query.Get("X-Amz-Expires"), 10, 64)
+	return err == nil && parseErr == nil && seconds >= 0 && seconds <= 7*24*60*60 &&
+		!time.Now().Before(signedAt.Add(time.Duration(seconds)*time.Second))
 }
 
 func tunnelBackingOff(store string) bool {

@@ -1142,7 +1142,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 	if size != x.Size {
 		return contract.ArtifactStateReply{State: "failed"}, reject(ctx, a, x, s, *c.StagingKey, fmt.Sprintf("size %d differs from reserved %d", size, x.Size), c)
 	}
-	verify, err := verificationFor(s, x.ID, c)
+	verify, err := verificationFor(s, x, c)
 	if err != nil {
 		return nil, err
 	}
@@ -1247,12 +1247,12 @@ func verificationOpen(ctx context.Context, a *App, artifactID string, s *StoreRo
 	return connDB(ctx, a).ArtVerifyQueued(ctx, db.ArtVerifyQueuedParams{HostID: &s.HostID, ArtifactID: artifactID, StoreID: s.ID})
 }
 
-func verificationFor(s *StoreRow, artifactID string, c *copyRow) (*contract.ArtifactVerify, error) {
+func verificationFor(s *StoreRow, x *Artifact, c *copyRow) (*contract.ArtifactVerify, error) {
 	url, err := presignFor(s, s.HostID, "GET", *c.StagingKey, nil)
 	if err != nil {
 		return nil, err
 	}
-	return &contract.ArtifactVerify{ArtifactId: artifactID, StoreId: s.ID, Url: url, StagingKey: c.StagingKey}, nil
+	return &contract.ArtifactVerify{ArtifactId: x.ID, StoreId: s.ID, Url: url, StagingKey: c.StagingKey, Size: &x.Size}, nil
 }
 
 // Keep main's retry budget for failed verifications of one staging object in the last hour.
@@ -1314,7 +1314,7 @@ func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, 
 			state = "failed"
 			return rejectCopy(tctx, d, x.ID, s.ID, fmt.Sprintf("the store host failed to verify the upload %d times", failed))
 		}
-		verify, err := verificationFor(s, x.ID, c)
+		verify, err := verificationFor(s, x, c)
 		if err != nil {
 			return err
 		}
@@ -2141,8 +2141,14 @@ func keys(m map[string]bool) []string {
 func promote(ctx context.Context, a *App, t *S3, s *StoreRow, staging, final string, size int64) error {
 	bucket := s.Bucket
 	n, err := objectSizeProbe(ctx, a, s, final)
-	if err != nil || n >= 0 {
+	if err != nil {
 		return err
+	}
+	if n >= 0 {
+		if n != size {
+			return fmt.Errorf("%w: promotion destination has %d bytes, expected %d", errArtifactReadSize, n, size)
+		}
+		return nil
 	}
 	src := bucket + "/" + staging
 	if size <= copyLimit {
