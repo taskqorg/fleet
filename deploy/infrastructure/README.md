@@ -7,7 +7,7 @@ Host service definitions and administrative scripts for coordinator storage, ori
 ## Interface
 
 - [fleet-postgres.sql](fleet-postgres.sql): psql setup for the `fleet` database owner and non-owner `fleet_app` runtime role; peer-authentication setup is documented in its header.
-- [fleet-backup.sh](../../go/update/fleet-backup.sh): nightly ClickHouse backup, Garage mirror and optional age-encrypted secret archive; keeps the 2 newest dated trees (`FLEET_BACKUP_KEEP_DAYS`). The PDS18 updater refreshes the script for the existing backup timer.
+- [fleet-backup.sh](../../go/update/fleet-backup.sh): nightly ClickHouse backup, Garage mirror and optional age-encrypted secret archive; keeps the two newest Garage trees and the latest ClickHouse copy. The PDS18 updater refreshes the script for the existing backup timer.
 - [agent-access-smoke.sh](agent-access-smoke.sh): site page and API access checks, including the `site-agents` identity.
 - [fleet-project-publisher.socket](fleet-project-publisher.socket) owns the host Unix listener for [fleet-project-publisher.service](fleet-project-publisher.service), which mediates scoped GitHub App publication on PDS18.
 - [fleet-browser-chrome.apparmor](fleet-browser-chrome.apparmor): the AppArmor profile that lets the pinned Chromium on PDS18 create its user-namespace sandbox.
@@ -20,7 +20,7 @@ Host service definitions and administrative scripts for coordinator storage, ori
 ## Invariants
 
 - `fleet-postgres.sql` gives the runtime role no table ownership or RLS bypass; migrations use the owner role. Peer rules must be configured separately.
-- `fleet-backup.sh` uses private host env files, sends ClickHouse credentials through stdin headers, and removes its temporary plaintext archive on exit. A repeated backup to the same day's existing ClickHouse destination fails; it is not an overwrite operation.
+- `fleet-backup.sh` uses private host env files, sends ClickHouse credentials through stdin headers, and removes its temporary plaintext archive on exit. A same-day retry reuses the ClickHouse copy recorded as complete by the job.
 - `agent-browser-open.sh:call` removes Access credentials from the CLI child's environment. Its temporary header configuration is deleted after navigation; identity must be `site-agents` before success.
 - `sse-smoke.sh` checks readiness, event arrival and pings; it requires an explicit test-task ID because it changes the task title.
 

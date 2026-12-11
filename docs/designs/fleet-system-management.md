@@ -268,15 +268,12 @@ All numbers are settings with these defaults: `breaker.factor` 10, `breaker.wind
 
 ### Backups
 
-Copy the pattern of `pg_dump` with daily and weekly rotation (as in common `pg_dump` cron scripts and Postgres docs), plus a restore test, which is what makes a backup real.
+The [operations contract](../contracts/fleet-operations.md#pds18-database-backup) defines backup coverage and retention.
 
-*   **Nightly job:** the pds18 updater installs a system timer at 03:30 UTC. The job runs a full `pg_dump -Fc --compress=lz4 -d fleet` as `postgres` with nice 19 and idle I/O priority and streams it into a private temporary file as `fleet`. A successful dump is synced and renamed to `/backup/fleet/daily/fleet-<YYYYMMDD>.dump`. The coordinator reads these completed files directly. Pre-deploy dumps and incomplete writes do not count.
-*   **Rotation:** keep 7 daily, 4 weekly (Sunday's daily is hard-linked into `weekly/`), and the pre-deploy dumps of current and previous (self-update keeps that rule). Prune after a good dump only.
-*   **Restore check:** the nightly service qualifies its first archive by running `pg_restore` in an isolated PostgreSQL instance over a private socket and reading Fleet tables. It records success in the backup directory and in the service journal.
-*   **Off-host copy (target):** after a good dump, put it into the artifact store as a system artifact with a replica on a second host (data foundation §3 placement); rotation removes the store copy too. This uses the existing store; no new service.
-*   **Recurring restore drill (target)** `backup_drill {id?}` (owner, also weekly by the pass after the Sunday dump): `createdb fleet_drill`, `pg_restore -d fleet_drill <dump>`, run the coordinator's migration check and three counts (`task`, `execution`, `journal`) against the live database's counts at dump time stored in the `backup` row, `dropdb fleet_drill`. Outcome in a `backup` row of kind `drill`. Failure opens `problem:backup:drill-failed`.
-*   **Restore** stays a runbook step (stop coordinator, `pg_restore` into `fleet`), linked from the screen. An in-app restore would replace the database that runs the app.
-*   **`backups_list` (target)** returns rows of `backup` with the last drill.
+* The PDS18 updater installs a 03:30 UTC PostgreSQL timer. The job runs a full LZ4 custom-format dump as `postgres`, with low CPU and idle I/O priority, and publishes a synced private archive at `/backup/fleet/daily/fleet-<YYYYMMDD>.dump`. Rotation follows a successful dump.
+* A separate 05:05 UTC timer restores the newest nightly archive and the newest full pre-deploy archive if it is still within 24 hours. The drill runs in an isolated PostgreSQL instance over a private socket. It records archive size, restored table count, and row counts for `schema_migration`, `task`, and `execution`. The proof identifies the exact archive verified. An old one-time marker cannot qualify an archive.
+* The PDS18 jobs spool completed backup and proof outcomes for the coordinator. Fleet records them under `backup:pds18` in the audit log and opens a Problem for a failed run or proof. A later successful result of the same kind clears the failure. The nightly freshness Problem remains separate.
+* Production restore stays a runbook step with the coordinator stopped.
 
 ### System screen
 

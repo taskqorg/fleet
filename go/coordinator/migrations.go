@@ -111,8 +111,8 @@ func migrationIDs(backupMetadata bool) (string, error) {
 	for i, m := range ms {
 		ids[i] = m.id
 		firstLine, _, _ := strings.Cut(m.body, "\n")
-		if backupMetadata && firstLine == "-- fleet: event-independent" {
-			ids[i] += " event-independent"
+		if backupMetadata && firstLine == "-- fleet: backup-reuse" {
+			ids[i] += " backup-reuse"
 		}
 	}
 	return strings.Join(ids, "\n"), nil

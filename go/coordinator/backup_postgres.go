@@ -7,10 +7,14 @@ import (
 	"io/fs"
 	"os"
 	"os/user"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 const postgresBackupCause = "problem:backup:missing"
@@ -31,9 +35,10 @@ func init() {
 			if text != "" {
 				problems = []Problem{{Cause: postgresBackupCause, Text: text, RefreshText: true, Severity: contract.ProblemSeverityCritical}}
 			}
-			return a.store.Write(ctx, nil, []string{"problems:postgres-backup"}, func(q *Request) error {
+			freshnessErr := a.store.Write(ctx, nil, []string{"problems:postgres-backup"}, func(q *Request) error {
 				return problemsSync(q, "postgres-backup", problems)
 			})
+			return errors.Join(freshnessErr, ingestBackupReports(ctx, a, "/backup/fleet/.reports"))
 		})
 	})
 }
@@ -79,4 +84,72 @@ func latestPostgresDump(dir string) (time.Time, error) {
 		}
 	}
 	return latest, nil
+}
+
+var backupReportName = regexp.MustCompile(`^([0-9]{19})\.(postgres|postgres-restore|pre-deploy|pre-deploy-restore|pre-deploy-prune|pre-deploy-reuse|garage|garage-restore)\.[0-9]+\.report$`)
+
+type backupReport struct {
+	ID     string    `json:"id"`
+	At     time.Time `json:"at"`
+	Status string    `json:"status"`
+	Detail string    `json:"detail"`
+}
+
+func ingestBackupReports(ctx context.Context, a *App, dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, entry := range entries {
+		match := backupReportName.FindStringSubmatch(entry.Name())
+		if match == nil || !entry.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		if err := ingestBackupReport(ctx, a, path, match[1], match[2]); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func ingestBackupReport(ctx context.Context, a *App, path, timestamp, kind string) error {
+	at, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil {
+		return err
+	}
+	bytes, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	status, detail, _ := strings.Cut(string(bytes), "\n")
+	if status != "ok" && status != "error" {
+		return fmt.Errorf("invalid backup report %s", filepath.Base(path))
+	}
+	report := backupReport{filepath.Base(path), time.Unix(0, at).UTC(), status, strings.TrimSpace(detail)}
+	cause := "problem:backup:" + kind + ":failed"
+	err = a.store.Write(ctx, nil, []string{"backup:" + kind}, func(q *Request) error {
+		seen, err := q.db().AuditBackupReported(q.ctx(), db.AuditBackupReportedParams{Kind: kind, ReportID: report.ID})
+		if err != nil || seen {
+			return err
+		}
+		if err := audit(q, "backup:pds18", kind, nil, report, auditExtra{}); err != nil {
+			return err
+		}
+		if status == "ok" {
+			return problemClose(q, cause)
+		}
+		return problemRaise(q, "backup-reports", Problem{
+			Cause: cause, Text: fmt.Sprintf("PDS18 %s failed. %s", kind, report.Detail),
+			Severity: contract.ProblemSeverityCritical, RefreshText: true,
+		})
+	})
+	if err != nil {
+		return err
+	}
+	return os.Remove(path)
 }

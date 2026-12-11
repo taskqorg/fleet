@@ -26,6 +26,25 @@ func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]b
 	return value, err
 }
 
+const auditBackupReported = `-- name: AuditBackupReported :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target = 'backup:pds18' AND field = $1::text AND value->>'id' = $2::text
+)
+`
+
+type AuditBackupReportedParams struct {
+	Kind     string
+	ReportID string
+}
+
+func (q *Queries) AuditBackupReported(ctx context.Context, arg AuditBackupReportedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditBackupReported, arg.Kind, arg.ReportID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const auditBranchHeadPublished = `-- name: AuditBranchHeadPublished :one
 SELECT EXISTS (
  SELECT 1 FROM audit_log

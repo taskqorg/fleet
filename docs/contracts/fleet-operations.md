@@ -44,4 +44,6 @@ When the protected capture broker client fails, Fleet retains its first failed s
 
 [Nightly backups](../designs/fleet-system-management.md#backups) are full private LZ4 dumps with retention and a restore drill. A missing nightly backup or one older than 26 hours raises `problem:backup:missing`. An unreadable directory reports unknown.
 
-[Pre-deploy dumps](../designs/fleet-self-update.md) omit event rows only when every pending migration declares it safe.
+The recovery objective is at most 24 hours of data loss after server loss or a corrupting update. The provider pulls `/backup` from PDS18 daily. Fleet's dedicated job is the source of Fleet PostgreSQL dumps. Host retention is two daily PostgreSQL and Garage backups, one ClickHouse copy, and no weekly copies.
+
+For every project, a [migration install](../designs/fleet-self-update.md) can reuse a full nightly or pre-deploy archive that has passed restore and is at most 24 hours old. A data-deleting migration requires a fresh full pre-deploy archive. Keep pre-deploy archives for the last two dump-bearing migration releases, and prune refused releases and superseded older archives. Record backup runs and restore proofs in Fleet, with a Problem for failures.

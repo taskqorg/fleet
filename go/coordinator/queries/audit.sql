@@ -127,3 +127,9 @@ SELECT EXISTS (
  WHERE project_id = @project_id::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'republish_draft')
    AND value->>'error' IS NULL AND value->>'branch' = @branch::text AND value->>'headSha' = @head_sha::text
 );
+
+-- name: AuditBackupReported :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target = 'backup:pds18' AND field = @kind::text AND value->>'id' = @report_id::text
+);

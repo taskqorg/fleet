@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -232,32 +233,35 @@ func TestExecutorHealth(t *testing.T) {
 	}
 }
 
+// Keep the last two completed dump-bearing migrations across code-only releases.
 func TestPruneDumps(t *testing.T) {
-	root, dumps := t.TempDir(), t.TempDir()
-	os.Symlink("1.261111.2", filepath.Join(root, "current"))
-	os.Symlink("1.261111.1", filepath.Join(root, "previous"))
-	for _, v := range []string{"1.261111.0", "1.261111.1", "1.261111.2"} {
-		for _, omitEvent := range []bool{false, true} {
-			if err := os.WriteFile(filepath.Join(dumps, dumpName(v, omitEvent)), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := os.WriteFile(filepath.Join(dumps, "fleet-pre-1.261111.3-without-event.dump"), nil, 0o600); err != nil {
+	root := t.TempDir()
+	dumps := filepath.Join(root, "pre-deploy")
+	if err := os.Mkdir(dumps, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r, _ := os.OpenRoot(root)
-	defer r.Close()
-	pruneDumps(dumps, r, &State{Refused: map[string]string{"1.261111.3": "unhealthy"}})
-	for _, omitEvent := range []bool{false, true} {
-		if exists(filepath.Join(dumps, dumpName("1.261111.0", omitEvent))) ||
-			!exists(filepath.Join(dumps, dumpName("1.261111.1", omitEvent))) ||
-			!exists(filepath.Join(dumps, dumpName("1.261111.2", omitEvent))) {
-			t.Fatal("wrong dumps pruned")
+	files := map[string]bool{
+		"fleet-pre-1.261111.7.dump":               false, // older successful migration
+		"fleet-pre-1.261111.9-without-event.dump": true,
+		"fleet-pre-1.261111.10.dump":              true,
+		"fleet-pre-1.261111.11.dump":              false, // refused
+		"fleet-pre-1.261111.21.dump":              false, // replaced before activation
+		"fleet-pre-1.261111.22.dump":              true,  // pending
+		"fleet-pre-not-a-release.dump":            true,
+	}
+	for name := range files {
+		if err := os.WriteFile(filepath.Join(dumps, name), []byte("invented archive"), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if !exists(filepath.Join(dumps, "fleet-pre-1.261111.3-without-event.dump")) {
-		t.Fatal("refused release's dump pruned")
+	_, err := pruneDumps(root, "1.261111.21", "1.261111.22", "1.261111.21", map[string]string{"1.261111.11": "unhealthy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range files {
+		if got := exists(filepath.Join(dumps, name)); got != want {
+			t.Errorf("%s exists = %t, want %t", name, got, want)
+		}
 	}
 }
 
@@ -501,39 +505,117 @@ func TestLatestConditionalGet(t *testing.T) {
 	}
 }
 
-// The pre-deploy dump runs only for a release that carries a migration the database lacks, or when that cannot be told.
+// Reuse only a current full restore proof for a data-preserving migration.
 func TestDumpOnlyForMigrations(t *testing.T) {
 	for _, c := range []struct {
-		name, carried, applied string
-		want                   backupMode
+		name, carried, applied          string
+		age                             time.Duration
+		proof, changed, preDeploy, dump bool
 	}{
-		{"all applied", "1\n2 event-independent", "1\n2", backupSkip},
-		{"old coordinator", "1\n2", "1", backupFull},
-		{"event independent", "1\n2 event-independent", "1", backupWithoutEvent},
-		{"mixed pending migrations", "1\n2 event-independent\n3", "1", backupFull},
-		{"unreadable list", "", "1", backupFull},
-		{"invalid metadata", "1\n2 unexpected", "1", backupFull},
+		{name: "all applied", carried: "1\n2 backup-reuse", applied: "1\n2"},
+		{name: "fresh nightly", carried: "1\n2 backup-reuse", applied: "1", age: time.Hour, proof: true},
+		{name: "fresh pre-deploy", carried: "1\n2 backup-reuse", applied: "1", age: 24 * time.Hour, proof: true, preDeploy: true},
+		{name: "stale", carried: "1\n2 backup-reuse", applied: "1", age: 24*time.Hour + time.Second, proof: true, dump: true},
+		{name: "future", carried: "1\n2 backup-reuse", applied: "1", age: -time.Second, proof: true, dump: true},
+		{name: "unverified", carried: "1\n2 backup-reuse", applied: "1", dump: true},
+		{name: "replaced archive", carried: "1\n2 backup-reuse", applied: "1", proof: true, changed: true, dump: true},
+		{name: "destructive alongside safe migration", carried: "1\n2 backup-reuse\n3", applied: "1", proof: true, dump: true},
+		{name: "legacy metadata", carried: "1\n2 event-independent", applied: "1", proof: true, dump: true},
+		{name: "unreadable list", applied: "1", proof: true, dump: true},
+		{name: "invalid metadata", carried: "1\n2 unexpected", applied: "1", proof: true, dump: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.p.dump = true
-			got := backupSkip
-			f.u.dumpCmd = func(ver, file string, omitEvent bool) error {
-				got = backupFull
-				if omitEvent {
-					got = backupWithoutEvent
+			f.u.backupDir = t.TempDir()
+			now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+			f.u.now = func() time.Time { return now }
+			dir, name := "daily", "fleet-20261211.dump"
+			if c.preDeploy {
+				dir, name = "pre-deploy", "fleet-pre-1.261110.0.dump"
+			}
+			for _, sub := range []string{dir, ".proofs"} {
+				if err := os.Mkdir(filepath.Join(f.u.backupDir, sub), 0o700); err != nil {
+					t.Fatal(err)
 				}
-				if filepath.Base(file) != dumpName(ver, omitEvent) {
+			}
+			path := filepath.Join(f.u.backupDir, dir, name)
+			if err := os.WriteFile(path, []byte("invented archive"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			at := now.Add(-c.age)
+			if err := os.Chtimes(path, at, at); err != nil {
+				t.Fatal(err)
+			}
+			if c.proof {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := writeJSON(filepath.Join(f.u.backupDir, ".proofs", name), (postgresArchive{path, info}).identity(), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.changed {
+				if err := os.WriteFile(path, []byte("invented replacement archive"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dumped := false
+			f.u.dumpCmd = func(ver, file string) error {
+				dumped = true
+				if filepath.Base(file) != "fleet-pre-"+ver+".dump" {
 					t.Fatalf("wrong archive name: %s", file)
 				}
 				return nil
 			}
 			f.u.migrates = func(string) (backupMode, error) { return migrationBackup(c.carried, c.applied) }
-			f.release("1.261111.0", 0)
-			if r := f.run("1.261111.0"); r.State != "ok" || got != c.want {
-				t.Fatalf("%+v, backup mode %v, want %v", r, got, c.want)
+			const candidate = "1.261111.0"
+			f.release(candidate, 0)
+			if r := f.run(candidate); r == nil || r.State != "ok" || dumped != c.dump {
+				t.Fatalf("%+v, dumped %t, want %t", r, dumped, c.dump)
 			}
 		})
+	}
+}
+
+func TestGarageRestoreReadsStandaloneTree(t *testing.T) {
+	if _, err := exec.LookPath("sha256sum"); err != nil {
+		t.Skip("GNU backup tools are used on PDS18")
+	}
+	script := `
+		source "$1"
+		work=$2
+		mkdir "$work/day" "$work/source" "$work/yesterday"
+		rclone() {
+			case $1 in
+				check) [[ $2 == "$work/day" && $4 == --download ]] && diff -rq -- "$2" "$work/source" ;;
+				cat) cat -- "$work/source/${2##*/}" ;;
+				*) return 1 ;;
+			esac
+		}
+		touch "$work/day/empty" "$work/source/empty"
+		if prove_restore "$work/day" "$work/yesterday"; then exit 10; fi
+		printf 'invented payload' > "$work/yesterday/reused"
+		ln "$work/yesterday/reused" "$work/day/reused"
+		cp "$work/day/reused" "$work/source/reused"
+		printf 'invented new payload' > "$work/day/new"
+		cp "$work/day/new" "$work/source/new"
+		prove_restore "$work/day" "$work/yesterday"
+		rm -rf -- "$work/yesterday"
+		prove_restore "$work/day" "$work/yesterday"
+		rm "$work/day/new"
+		if prove_restore "$work/day" "$work/yesterday"; then exit 11; fi
+		echo done
+	`
+	cmd := exec.Command("bash", "-euo", "pipefail", "-c", script, "_", "./fleet-backup.sh", t.TempDir())
+	output, err := cmd.CombinedOutput()
+	if err != nil || strings.Count(string(output), "status=match") != 3 || !strings.Contains(string(output), "reason=no_nonempty_object") ||
+		!strings.Contains(string(output), "reason=tree_check_failed") || !strings.HasSuffix(string(output), "done\n") {
+		t.Fatalf("standalone proof: %v\n%s", err, output)
 	}
 }
 

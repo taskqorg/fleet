@@ -62,7 +62,16 @@ func main() {
 }
 
 func run(args []string) error {
-	const usage = "usage: fleet-update pds18 | executor | backup-postgres | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json>"
+	const usage = "usage: fleet-update pds18 | executor | backup-postgres | prove-postgres | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json>"
+	// Backup reports and proofs are written by the unprivileged fleet user.
+	switch {
+	case len(args) == 4 && args[0] == "backup-report":
+		return writeBackupReport(args[1], args[2], args[3])
+	case len(args) == 3 && args[0] == "record-backup-proof":
+		return changeBackupProof(args[1], args[2])
+	case len(args) == 2 && args[0] == "revoke-backup-proof":
+		return changeBackupProof(args[1], "")
+	}
 	if len(args) != 1 && (len(args) != 3 || args[0] != "install-local") && (len(args) != 5 || args[0] != "stage-candidate") {
 		return errors.New(usage)
 	}
@@ -116,6 +125,8 @@ func run(args []string) error {
 		return u.runExecutor()
 	case "backup-postgres":
 		return backupPostgres()
+	case "prove-postgres":
+		return provePostgres()
 	}
 	return errors.New(usage)
 }
@@ -234,7 +245,6 @@ func (u *updater) runPDS18() error {
 		return err
 	}
 	defer execR.Close()
-	pruneDumps("/backup/fleet/pre-deploy", coordR, &st.Coordinator)
 	save := func() error { return writeJSON(stateFile, st, 0o644) }
 	coord := &part{r: coordR, name: "coordinator", root: coordRoot, stage: stage, dump: true, app: "dist/app", uiPool: "/home/fleet/ui",
 		bins: []string{"fleet-coordinator", "fleet-gateway", "fleet-executor", "fleet-update"}, drainHome: "/home/fleet",
@@ -246,7 +256,12 @@ func (u *updater) runPDS18() error {
 	// host, so a hold on PDS18's work host must not freeze it: 2026-11-26 a hold set to let pds18-native's executor take
 	// work kept a coordinator fix from the hosts that needed it. FLEET_RELEASE_PAUSE stops new releases for all.
 	_, autoUpdate := u.coordinatorSelf()
+	prior, current := coord.st.Last, rootVersion(coordR, "current")
+	replaced := ""
 	if r := u.cycle(coord, "on", u.latest); r != nil {
+		if prior != nil && prior.Version != current && prior.Version != r.Version && (prior.State == "pending" || prior.State == "error") {
+			replaced = prior.Version
+		}
 		coord.st.Last = r
 		if err := save(); err != nil {
 			return err
@@ -256,6 +271,18 @@ func (u *updater) runPDS18() error {
 			if err := installUpdater(src, "/opt/fleet/update/fleet-update"); err != nil {
 				log.Print("copy fleet-update to /opt/fleet/update: ", err)
 			}
+		}
+	}
+	pending := ""
+	if r := st.Coordinator.Last; r != nil && (r.State == "pending" || r.State == "error") {
+		pending = r.Version
+	}
+	freed, pruneErr := pruneDumps(fleetBackupDir, rootVersion(coordR, "current"), pending, replaced, st.Coordinator.Refused)
+	if freed > 0 || pruneErr != nil {
+		detail := fmt.Sprintf("pruned_allocated_bytes=%d", freed)
+		log.Printf("pre-deploy retention: %s (%v)", detail, pruneErr)
+		if err := reportAsFleet("pre-deploy-prune", backupStatus(pruneErr), detail); err != nil {
+			log.Printf("report pre-deploy retention: %v", err)
 		}
 	}
 	// UI state is independent; native rollout and discovery retain their own versions.
