@@ -8,7 +8,7 @@ import {
   ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, WorkFacts, peerFence,
   SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
   OpsSummary, StatStrip, StateCounters, KvRow, Num, TabBar, useTick,
-  QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts,
+  QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts, PausedRunStop,
   type TreeNode, type Harness, type StateOf, type Stat, type TaskOutcomeFacts, states as states_, isFinished, openStates,
   type Tone, life, answerReceiptText, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, actor, fileLabel, viewOf, ShellStatus, causeOf,
 } from '../../../packages/ui/src/index.ts';
@@ -365,6 +365,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   const [busy, setBusy] = createSignal<string | null>(null, { ownedWrite: true });
   const [failure, setFailure] = createSignal<string | null>(null, { ownedWrite: true });
   const answers = useAnswers(tDoc.reload);
+  let detail: HTMLElement | undefined;
   const [confirming, setConfirming] = createSignal(false, { ownedWrite: true });
   const pins = usePins('tasks');
   createEffect(
@@ -379,12 +380,20 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   );
   const now = () => Date.now();
   const off = () => !online.value;
-  const act = async (action: string) => {
-    setBusy(action);
+  const act = async (action: string, expectedPausedRuns?: number) => {
+    if (busy() || off()) return;
+    setBusy(expectedPausedRuns === undefined ? action : 'paused-stop');
     setFailure(null);
-    try { await op('task_update', { taskId: props.id, action }); }
+    try { await op('task_update', { taskId: props.id, action, expectedPausedRuns }); }
     catch (e) { setFailure(e instanceof Error ? e.message : String(e)); }
-    finally { setBusy(null); setConfirming(false); }
+    finally {
+      if (expectedPausedRuns !== undefined) {
+        try { await tDoc.refresh(); }
+        catch { /* The detail read exposes its own error. */ }
+      }
+      setBusy(null);
+      setConfirming(false);
+    }
   };
 
   const settleResult = async (action: 'task_accept' | 'task_reopen', resultId: string) => {
@@ -404,6 +413,16 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   const display = () => taskDisplayOutcome(t());
   const lifecycle = () => t()!.pauseReason === 'held' ? 'held' : t()!.state;
   const fault = () => workFault('Task', tDoc.status);
+  const pausedWork = () => t()?.state === 'paused' ? t()?.pausedActiveRuns : undefined;
+  const stopSupported = () => t()?.canControl === true && !!pausedWork() && !tDoc.restored && !tDoc.error;
+  const showPausedWork = () => !!pausedWork() || !!t()?.pausedRunStop;
+  const outcomeReason = () => {
+    const task = t()!;
+    const reason = task.outcome?.reason ?? undefined;
+    if (task.deliveredResult && task.outcome?.state !== 'delivered') return;
+    if (showPausedWork() && (reason === 'Paused' || reason === 'Held')) return;
+    return reason;
+  };
   useTalkContext(() => t() ? { project: t()?.projectId } : undefined);
   const activeTab = () => (tab() === 'swarm' && !hasSwarm() ? 'details' : tab());
   const swarmCount = createMemo(() => board.data ? board.data.summary.messagesTotal || board.data.roster.length : 0);
@@ -580,7 +599,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   return (
     <Switch
       fallback={
-        <article class="detail" data-ui="detail" tabindex={-1} aria-label={t()!.title}>
+        <article ref={detail} class="detail" data-ui="detail" tabindex={-1} aria-label={t()!.title}>
           <header class="detail-h">
             <Button label="Close" icon="x" iconOnly onClick={props.onClose} />
             <Show when={t()!.projectId} fallback={<span class="muted">No project</span>}>
@@ -600,7 +619,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                 </Show>
               }
             >
-              <Button label={t()!.pauseReason === 'held' ? 'Release' : 'Continue'} icon="rotate-cw" busy={busy() === 'resume'} disabledReason={disabled()} onClick={() => act('resume')} />
+              <Button label={t()!.pauseReason === 'held' ? 'Release' : 'Continue'} icon="rotate-cw" busy={busy() === 'resume'} disabledReason={busy() ? 'Task action in progress' : disabled()} onClick={() => act('resume')} />
             </Show></Show>
           </header>
           <Show when={confirming()}>
@@ -617,8 +636,11 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           <Show when={failure()}>{f => <ErrorBanner text={f()} />}</Show>
           <h2 class="detail-title">{t()!.title}<EntityCode code={t()!.code} id={t()!.id} kind="task" form="code" /></h2>
           <div class="state-line">
+            <Show when={showPausedWork() && display()}>
+              <StateBadge family="task" state={lifecycle()} />
+            </Show>
             <Show when={display()} fallback={<StateBadge family="task" state={lifecycle()} unconfirmed={unconfirmed()} reason={t()!.waitReason ?? undefined} />}>
-              {state => <StateBadge family="life" state={state().indicator} label={state().label} unconfirmed={unconfirmed()} reason={t()!.deliveredResult && t()!.outcome?.state !== 'delivered' ? undefined : t()!.outcome?.reason} />}
+              {state => <StateBadge family="life" state={state().indicator} label={state().label} unconfirmed={unconfirmed()} reason={outcomeReason()} />}
             </Show>
             <Show when={t()!.pauseReason === 'held' && t()!.heldByName}>{who => <span class="muted">by {who()}</span>}</Show>
             <Show when={t()!.createdBy && !(t()!.pauseReason === 'held' && t()!.heldByName && t()!.heldBy === t()!.createdBy)}>
@@ -627,6 +649,10 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             <Show when={ms(t()!.createdAt)}>{at => <AgeChip t={at()} />}</Show>
             <Show when={(!t()!.outcome || t()!.outcome!.delivery === 'not_delivered') && !deliveryUnknown() && prs()[0]}>{pr => <StageChip stage={CHIP_STAGE[pr().stage]} />}</Show>
           </div>
+          <PausedRunStop taskName={t()!.code ?? t()!.title} activeRuns={pausedWork()} result={t()!.pausedRunStop}
+            disabledReason={busy() && busy() !== 'paused-stop' ? 'Task action in progress' : disabled()}
+            onStop={stopSupported() ? count => act('cancel', count) : undefined}
+            onReturnFocus={() => detail?.focus({ preventScroll: true })} />
           <Show when={t()?.stall} keyed>{stall =>
             <p class="state-line">
               <LiveStallReason reason={stall.reason} tone={stall.kind === 'question' ? 'attention' : 'danger'} />

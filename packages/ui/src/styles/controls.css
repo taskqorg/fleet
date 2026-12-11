@@ -340,6 +340,20 @@
   .problem .acts { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .problem .acts:empty { display: none; }
 
+  .paused-run-stop > .state-line { flex-wrap: wrap; }
+  .paused-run-confirm {
+    padding: var(--space-3);
+    background: var(--surface-sunken);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    overflow-wrap: anywhere;
+  }
+  .paused-run-confirm h3, .paused-run-confirm p { margin: 0 0 var(--space-2); }
+  .paused-run-confirm:focus { outline: 2px solid var(--fg); outline-offset: 2px; }
+  @media (max-width: 600px) {
+    .paused-run-stop .btn { min-block-size: var(--size-hit-phone); }
+  }
+
   .skeleton { padding: var(--space-2) 0; }
   .sk-row { display: flex; gap: var(--space-5); align-items: center; height: var(--size-row); padding: 0 var(--space-4); }
   .sk-row i { display: block; height: var(--space-3); border-radius: var(--radius-sm); background: var(--neutral-bg); }

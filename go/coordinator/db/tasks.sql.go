@@ -384,6 +384,31 @@ func (q *Queries) TaskAcceptedResult(ctx context.Context, arg TaskAcceptedResult
 	return result, err
 }
 
+const taskActiveLinkedExecutionCount = `-- name: TaskActiveLinkedExecutionCount :one
+WITH roots AS (
+ SELECT r.id,r.kind FROM execution r WHERE r.task_id= $1
+ UNION ALL
+ SELECT r.id,r.kind FROM session s JOIN execution r ON r.session_id=s.id
+ WHERE s.task_id= $1 AND r.task_id IS NULL
+)
+SELECT count(*) FROM execution e
+WHERE e.state IN ('preparing','running','waiting')
+AND NOT (e.data ? 'receiptHistoryOnly')
+AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
+ (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
+ e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
+))) AND e.kind IN ('pipeline_run','agent_run','host_job')
+`
+
+// Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
+// Split the disjoint roots so PostgreSQL can use task and session indexes without scanning unrelated taskless executions.
+func (q *Queries) TaskActiveLinkedExecutionCount(ctx context.Context, taskID *string) (int64, error) {
+	row := q.db.QueryRow(ctx, taskActiveLinkedExecutionCount, taskID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const taskAgentQuestionProject = `-- name: TaskAgentQuestionProject :one
 SELECT coalesce(q.project_id,s.project_id,'')::text AS project_id FROM question q LEFT JOIN session s ON s.id=q.session_id WHERE q.id=$1 AND q.kind='agent_question'
 `
@@ -1578,6 +1603,41 @@ func (q *Queries) TaskOpenHeldByTitle(ctx context.Context, arg TaskOpenHeldByTit
 	row := q.db.QueryRow(ctx, taskOpenHeldByTitle, arg.ProjectID, arg.Title)
 	var i TaskOpenHeldByTitleRow
 	err := row.Scan(&i.ID, &i.Code)
+	return i, err
+}
+
+const taskPausedRunStopCounts = `-- name: TaskPausedRunStopCounts :one
+WITH targets AS (
+ SELECT e.state, e.observation, e.data->'taskStopReceipt'->>'status' AS host_receipt
+ FROM audit_log a
+ CROSS JOIN LATERAL jsonb_array_elements_text(a.value) run(id)
+ LEFT JOIN execution e ON e.id=run.id
+ WHERE a.target='task:'||$1::text AND a.field='paused_run_stop'
+)
+SELECT count(*) AS total,
+ -- A provisional terminal state does not replace the active observation retained by the audited request.
+ count(*) FILTER (WHERE host_receipt IS NULL AND (observation IS DISTINCT FROM 'confirmed' OR state IN ('preparing','running','waiting'))) AS active,
+ count(*) FILTER (WHERE host_receipt = 'stopped' OR (host_receipt IS NULL AND state = 'cancelled' AND observation = 'confirmed')) AS stopped,
+ count(*) FILTER (WHERE host_receipt IS NULL AND observation IS DISTINCT FROM 'confirmed') AS unconfirmed
+FROM targets
+`
+
+type TaskPausedRunStopCountsRow struct {
+	Total       int64
+	Active      int64
+	Stopped     int64
+	Unconfirmed int64
+}
+
+func (q *Queries) TaskPausedRunStopCounts(ctx context.Context, taskID string) (TaskPausedRunStopCountsRow, error) {
+	row := q.db.QueryRow(ctx, taskPausedRunStopCounts, taskID)
+	var i TaskPausedRunStopCountsRow
+	err := row.Scan(
+		&i.Total,
+		&i.Active,
+		&i.Stopped,
+		&i.Unconfirmed,
+	)
 	return i, err
 }
 

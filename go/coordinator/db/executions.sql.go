@@ -339,6 +339,26 @@ func (q *Queries) ExecutionPipelineRef(ctx context.Context, id string) (Executio
 	return i, err
 }
 
+const executionRetainTaskStopReceipt = `-- name: ExecutionRetainTaskStopReceipt :exec
+UPDATE execution
+SET data = data || jsonb_build_object('taskStopReceipt', jsonb_build_object(
+ 'commandId', $1::text, 'status', $2::text))
+WHERE id = $3 AND data @> '{"taskStopRequested":true}'
+  AND NOT (data ? 'taskStopReceipt')
+`
+
+type ExecutionRetainTaskStopReceiptParams struct {
+	CommandID   string
+	Status      string
+	ExecutionID string
+}
+
+// A late authenticated terminal receipt is evidence for task Stop without rewriting the prior execution result.
+func (q *Queries) ExecutionRetainTaskStopReceipt(ctx context.Context, arg ExecutionRetainTaskStopReceiptParams) error {
+	_, err := q.db.Exec(ctx, executionRetainTaskStopReceipt, arg.CommandID, arg.Status, arg.ExecutionID)
+	return err
+}
+
 const executionSessionHasOtherRun = `-- name: ExecutionSessionHasOtherRun :one
 SELECT EXISTS (SELECT 1 FROM execution WHERE session_id= $1 AND id<> $2 AND kind IN ('agent_run','host_job'))
 `
