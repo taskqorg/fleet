@@ -556,11 +556,21 @@ func taskSessionBusy(q *Request, sid string) (bool, error) {
 
 func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Time, error) {
 	t, err := taskLoad(q, w.SourceID)
-	if errors.Is(err, errNotFound) || err == nil && !openTask[string(t.State)] {
+	if errors.Is(err, errNotFound) {
 		return "task closed", time.Time{}, nil
 	}
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	if t.State == db.TaskStateFailed {
+		if _, _, installed, err := retainedTaskInstallation(q, t, nil); err != nil || !installed {
+			return "task closed", time.Time{}, err
+		}
+		return "historical installed delivery needs recovery", time.Time{}, taskRecoveryProblem(q, t, "", "",
+			"Fleet recorded a failure despite a retained installation. Review the remaining evidence and complete with a gap.", "delivery")
+	}
+	if !openTask[string(t.State)] {
+		return "task closed", time.Time{}, nil
 	}
 	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
 		return "", time.Time{}, err
@@ -664,7 +674,30 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return "", time.Time{}, err
 		}
 		if taskDeliveryInstalled(pr) {
-			return decideDeliveredTask(q, now, t, e, proof, pr, latest, bindingFailure)
+			disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, bindingFailure)
+			if err != nil || !due.IsZero() || reply || deref(proof.ProjectID) != deref(t.ProjectID) {
+				return disposition, due, err
+			}
+			if !lease.IsZero() {
+				done, err := tryInstalledDisposition(q, t, deliveredGap{delivery: pr, kind: gapRecoveryLease,
+					detail: "The recovery lease expired after installation. " + disposition + "."})
+				if err != nil || done {
+					return "delivered with expired recovery lease gap", time.Time{}, err
+				}
+			} else {
+				current, err := taskLoad(q, t.ID)
+				if err != nil {
+					return "", time.Time{}, err
+				}
+				if taskCanReviewResult(current) && deref(current.WaitReason) != deliveredResult {
+					due = recoveryLeaseDeadline(current, recovery, latest)
+					if !due.After(now) && !due.IsZero() {
+						// The task entered its result wait on this reducer pass.
+						due = now.Add(time.Second)
+					}
+				}
+			}
+			return disposition, due, nil
 		}
 	}
 	if reply && lease.IsZero() {
@@ -838,7 +871,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 
 // Older waits can predate the recovery row. Use the point when the task
 // stopped making progress so a missing row cannot hold them indefinitely.
-func expiredRecoveryLease(now time.Time, t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow) time.Time {
+func recoveryLeaseDeadline(t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow) time.Time {
 	deadline := r.Deadline
 	if deadline.IsZero() && taskCanReviewResult(t) && deref(t.WaitReason) != awaitingImplementation {
 		last := t.StateAt
@@ -847,6 +880,11 @@ func expiredRecoveryLease(now time.Time, t db.Task, r db.TaskRecovery, latest db
 		}
 		deadline = last.Add(recoveryWindow)
 	}
+	return deadline
+}
+
+func expiredRecoveryLease(now time.Time, t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow) time.Time {
+	deadline := recoveryLeaseDeadline(t, r, latest)
 	if !deadline.IsZero() && !now.Before(deadline) {
 		return deadline
 	}
@@ -1389,6 +1427,9 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	if err != nil {
 		return err
 	}
+	if len(deadEndActions) > 0 {
+		next = ""
+	}
 	text := subject + " · " + strings.TrimSuffix(reason, ".") + "." + next + summary
 	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: data}
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
@@ -1445,7 +1486,7 @@ func taskRecoveryProblemSummaryFor(q *Request, t db.Task, candidate db.Problem, 
 	} else if perr != nil && (q.ctx().Err() != nil || retryable(perr)) {
 		return "", nil, perr
 	}
-	if !openTask[string(cur.State)] || cur.State == db.TaskStatePaused || cur.HeldBy != nil {
+	if !openTask[string(cur.State)] && cur.State != db.TaskStateFailed || cur.State == db.TaskStatePaused || cur.HeldBy != nil {
 		return b.String(), nil, nil
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &cur.ID})
@@ -1453,7 +1494,7 @@ func taskRecoveryProblemSummaryFor(q *Request, t db.Task, candidate db.Problem, 
 		return "", nil, err
 	}
 	candidate.ProjectID = cur.ProjectID
-	if eid != "" && latest.ID != eid && !isClosedChangeProblem(candidate, kind) {
+	if eid != "" && latest.ID != eid && !isClosedChangeProblem(candidate, kind) && cur.State != db.TaskStateFailed {
 		return b.String(), nil, nil
 	}
 	actions, err := evaluateRecoveryActions(q, candidate, cur, latest, kind,

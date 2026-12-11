@@ -159,10 +159,13 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest, humanOperator)
 	case "complete_with_gap":
 		var plan deliveredGap
-		plan, err = planRecoveryDeliveredGap(q, t)
+		plan, err = planRecoveryDeliveredGapFor(q, t, nil)
 		if err == nil {
-			if plan.runID == "" {
-				plan.detail = "No live check was admitted. " + reason
+			if plan.detail == "" {
+				plan.detail = reason
+				if plan.key != "" {
+					plan.detail = "No live check was admitted. " + reason
+				}
 			}
 			err = completeDeliveredWithGap(q, t, plan)
 		}
@@ -305,7 +308,7 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 		return t, latest, "", err
 	}
 	kind, matches := strings.CutPrefix(p.Cause, taskRecoveryCause(t.ID, ""))
-	if !matches || deref(t.ProjectID) != deref(p.ProjectID) || !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+	if !matches || deref(t.ProjectID) != deref(p.ProjectID) || !openTask[string(t.State)] && t.State != db.TaskStateFailed || t.State == db.TaskStatePaused || t.HeldBy != nil {
 		return t, latest, "", fail(409, "The Problem no longer matches an open, unpaused task")
 	}
 	closedProblem := isClosedChangeProblem(p, kind)
@@ -318,7 +321,7 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return t, latest, "", err
 	}
-	if evidence.ExecutionID != "" && latest.ID != evidence.ExecutionID && !closedProblem {
+	if evidence.ExecutionID != "" && latest.ID != evidence.ExecutionID && !closedProblem && t.State != db.TaskStateFailed {
 		return t, latest, "", fail(409, "The Problem describes an earlier execution")
 	}
 	return t, latest, kind, nil
@@ -425,8 +428,8 @@ func (c *recoveryReadinessCache) loadProof(q *Request, t db.Task) (db.TaskDelive
 }
 
 func checkTaskFailureDelivery(q *Request, t db.Task, cache *recoveryReadinessCache) error {
-	proof, pr, found, err := cache.loadProof(q, t)
-	if err == nil && found && deref(proof.ProjectID) == deref(t.ProjectID) && taskDeliveryInstalled(pr) {
+	_, _, installed, err := retainedTaskInstallation(q, t, cache)
+	if err == nil && installed {
 		return fail(409, "The task has an installed delivery. Reconcile the delivered result and record any verification gap.")
 	}
 	return err
@@ -437,6 +440,9 @@ func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExec
 }
 
 func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string, cache *recoveryReadinessCache) error {
+	if t.State == db.TaskStateFailed && action != "complete_with_gap" {
+		return fail(409, "Only delivery gap recovery can change a failed task")
+	}
 	if cache != nil && cache.linkedChecked {
 		for qid := range cache.openQuestions {
 			if ignoreQuestionID != "" && qid == ignoreQuestionID {

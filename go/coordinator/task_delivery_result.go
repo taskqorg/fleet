@@ -1620,6 +1620,12 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	}
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
+	if errors.Is(err, errRetainedResultReconciliation) && taskDeliveryInstalled(pr) {
+		done, err := tryInstalledDisposition(q, t, deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: retainedResultReconciliation})
+		if err != nil || done {
+			return "delivered with required original gap", time.Time{}, err
+		}
+	}
 	if errors.As(err, &conflict) && conflict.Code == 409 {
 		return "delivery requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, conflict.Msg)
 	}
@@ -1732,6 +1738,18 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		}
 	}
 	windowEnd, exhausted := deliveryCheckBudget(now, installed, attempts)
+	if installed && taskDeliveryInstalled(pr) {
+		run, err := checkMissingFixture(q, t, key, attempts)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if run != nil {
+			done, err := tryInstalledDisposition(q, t, missingFixtureDisposition(pr, requirement, key, run))
+			if err != nil || done {
+				return "delivered with verification gap", time.Time{}, err
+			}
+		}
+	}
 	if exhausted && installed && nativeInstalled {
 		// Replay fences still prevent new turns. Settlement uses only retained
 		// installation and check reports.

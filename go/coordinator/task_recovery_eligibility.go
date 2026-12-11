@@ -113,7 +113,7 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 			humanOperator := operator && checkHumanAcceptance(q, t, "", true) == nil
 			err = previewTaskRecoveryOffer(q, t, latest, humanOperator)
 		case "complete_with_gap":
-			_, err = planRecoveryDeliveredGap(q, t)
+			_, err = planRecoveryDeliveredGapFor(q, t, cache)
 		case "supersede":
 			if sourceID == "" || prURL == "" {
 				item.Status, item.Reason = "needs_input", ptr(recoverySupersedeInputs)
