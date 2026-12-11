@@ -56,18 +56,22 @@ func (p deliverySnapPR) deliveryMerge() deliveryMergedPR {
 func snapshotOf(s deliveryState) deliverySnapshot {
 	out := deliverySnapshot{RefreshedAt: s.refreshedAt, Source: s.source, Repos: map[string]deliverySnapRepo{}, Samples: s.samples}
 	for key, r := range s.repos {
-		prs := []deliverySnapPR{}
-		for _, pr := range r.delivered {
-			p := deliverySnapPR{deliveryMergedPR: pr, SnapBody: pr.Body, SnapDelivered: pr.Delivered,
-				SnapGitLabTarget: pr.gitLabTarget, SnapGitLabSource: pr.gitLabSource, SnapOwnedHead: pr.ownedHead}
-			if pr.gitLabSource > 0 {
-				p.SnapGitLabOpened = pr.OpenedAt // Coordinators from before openedAt still read the GitLab snapshot.
-			}
-			prs = append(prs, p)
-		}
-		out.Repos[key] = deliverySnapRepo{Projects: r.projects, Items: r.items, CI: r.ci, CheckedAt: r.checkedAt, Landing: r.landing, Problem: r.problem, Delivered: prs, GitLabInstalls: r.gitLabInstalls}
+		out.Repos[key] = snapshotDeliveryRepo(r)
 	}
 	return out
+}
+
+func snapshotDeliveryRepo(r *deliveryRepo) deliverySnapRepo {
+	prs := []deliverySnapPR{}
+	for _, pr := range r.delivered {
+		p := deliverySnapPR{deliveryMergedPR: pr, SnapBody: pr.Body, SnapDelivered: pr.Delivered,
+			SnapGitLabTarget: pr.gitLabTarget, SnapGitLabSource: pr.gitLabSource, SnapOwnedHead: pr.ownedHead}
+		if pr.gitLabSource > 0 {
+			p.SnapGitLabOpened = pr.OpenedAt // Coordinators from before openedAt still read the GitLab snapshot.
+		}
+		prs = append(prs, p)
+	}
+	return deliverySnapRepo{Projects: r.projects, Items: r.items, CI: r.ci, CheckedAt: r.checkedAt, Landing: r.landing, Problem: r.problem, Delivered: prs, GitLabInstalls: r.gitLabInstalls}
 }
 
 func (s deliverySnapshot) state() deliveryState {

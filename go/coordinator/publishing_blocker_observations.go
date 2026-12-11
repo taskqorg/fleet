@@ -26,17 +26,18 @@ type deliveryEvidence struct {
 }
 
 type deliveryRevision struct {
-	Branch   string        `json:"branch"`
-	Head     string        `json:"head"`
-	Closed   bool          `json:"closed,omitempty"`
-	Pipeline *glMRPipeline `json:"pipeline,omitempty"`
+	Branch     string        `json:"branch"`
+	Head       string        `json:"head"`
+	Closed     bool          `json:"closed,omitempty"`
+	ObservedAt time.Time     `json:"observedAt,omitzero"`
+	Pipeline   *glMRPipeline `json:"pipeline,omitempty"`
 }
 
 func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 	e := deliveryEvidence{ReadAt: readAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
 	closures := make(map[int64]time.Time, len(g.closed))
 	for _, p := range g.closed {
-		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, Closed: true}
+		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, Closed: true, ObservedAt: g.closedReadAt}
 		updated, closedAt := publishingGCTime(p.UpdatedAt), publishingGCTime(p.ClosedAt)
 		if closedAt.After(updated) {
 			updated = closedAt
@@ -49,7 +50,7 @@ func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 		if closed, ok := closures[p.Number]; ok && (closed.IsZero() || !publishingGCTime(p.UpdatedAt).After(closed)) {
 			continue
 		}
-		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA}
+		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, ObservedAt: g.openReadAt}
 	}
 	for _, r := range g.runs {
 		if m := queueBranch.FindStringSubmatch(r.Branch); r.Event == "merge_group" && r.Status != "in_progress" && m != nil {

@@ -129,8 +129,9 @@ func (s *Store) readDeliveryPublication(ctx context.Context, q *Request, p db.De
 type deliveryRecoveryTarget struct {
 	ref          contract.RepoRef
 	worker       db.DeliveryCIWorkersRow
-	sole         bool // the task's only open change in this repository
-	latestChange bool // the task's newest published change in this repository
+	sole         bool              // the task's only open change in this repository
+	latestChange bool              // the task's newest published change in this repository
+	evidence     *deliverySnapRepo // qualified evidence from this poll, before its snapshot is stored
 }
 
 func (t deliveryRecoveryTarget) key() string {
@@ -227,6 +228,10 @@ func matchesLegacyRebaseFingerprint(fp, currentMergeState string) bool {
 type deliveryRecoveryRead func(context.Context, string, string, map[string]string) ([]byte, error)
 
 func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, projects []string, queue []int64, read deliveryRecoveryRead) {
+	deliveryCIWorkerPassWithEvidence(ctx, a, ref, projects, queue, read, nil)
+}
+
+func deliveryCIWorkerPassWithEvidence(ctx context.Context, a *App, ref contract.RepoRef, projects []string, queue []int64, read deliveryRecoveryRead, evidence *deliverySnapRepo) {
 	var workers []db.DeliveryCIWorkersRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		workers, err = q.db().DeliveryCIWorkers(q.ctx(), db.DeliveryCIWorkersParams{
@@ -252,7 +257,7 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 	for _, worker := range workers {
 		tid := deref(worker.TaskID)
 		latestChange := worker.Number == newestChange[tid].Number
-		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1, latestChange: latestChange}
+		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1, latestChange: latestChange, evidence: evidence}
 		var err error
 		switch {
 		case worker.Abandoned:
@@ -344,6 +349,16 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 		return read(ctx, deref(target.worker.ProjectID), tool, args)
 	}
 	o, err := observeDeliveryRecovery(ctx, target, queue, readProject)
+	if target.evidence != nil && o.head != "" && !o.readAt.IsZero() {
+		number := workerNumber(target.worker.Number)
+		previous := target.evidence.CI.Changes[number]
+		closed := o.closed || o.merged
+		if (closed || o.base.Head == o.head) && (o.readAt.After(previous.ObservedAt) || closed && o.readAt.Equal(previous.ObservedAt)) {
+			target.evidence.CI.Changes[number] = deliveryRevision{
+				Branch: target.worker.Branch, Head: o.head, Closed: closed, ObservedAt: o.readAt,
+			}
+		}
+	}
 	if isDeferredDeliveryReadError(err) && pendingReopen == nil {
 		return recordDeliveryRecoverySkip(ctx, a, target, o.head, "forge-read-deferred")
 	}
@@ -403,7 +418,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	retainedOpen := o.head == "" && readErr != nil && isForgeAuthorityObservationReason(readErr.Error())
 	if target.ref == fleetDeliveryRepo && !o.closed && !o.merged && (observedOpen || retainedOpen) {
 		head := firstString(o.head, w.Head)
-		superseded, err := supersededRecoveryRevision(q, t, target.key(), w.Branch, head, retainedOpen)
+		superseded, err := supersededRecoveryRevision(q, t, target.key(), w.Branch, head, retainedOpen, target.evidence)
 		if err != nil {
 			return err
 		}
@@ -1064,7 +1079,7 @@ func checkDeliveryCancel(q *Request, row db.Question, d workStallDecision, lock 
 		return p, fail(409, "The delivery recovery decision has no verified change")
 	}
 	if provider == fleetDeliveryRepo.Provider && host == fleetDeliveryRepo.Host && repo == fleetDeliveryRepo.Slug {
-		superseded, err := supersededRecoveryRevision(q, t, evidence.Change, "", evidence.Head, false)
+		superseded, err := supersededRecoveryRevision(q, t, evidence.Change, "", evidence.Head, false, nil)
 		if err != nil {
 			return p, err
 		}
