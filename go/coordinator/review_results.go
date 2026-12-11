@@ -183,11 +183,16 @@ func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status 
 		if artifactID != nil {
 			result = fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *artifactID)
 		}
-		if err := wakeRequester(q, s, e, status, result); err != nil {
+		frozen, err := reviewResultSuperseded(q, s, e)
+		if err != nil {
 			return err
 		}
-		var err error
-		if artifactID == nil {
+		if !frozen {
+			if err := wakeRequester(q, s, e, status, result); err != nil {
+				return err
+			}
+		}
+		if artifactID == nil && !frozen {
 			err = reviewResultProblems(q, e, s, true, missingReason)
 		} else {
 			err = problemsClose(q, []string{reviewResultCause(e.ID), reviewRequesterCause(e.ID)})
@@ -202,6 +207,24 @@ func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status 
 		}
 	}
 	return q.db().ReviewResultDelivered(q.ctx(), e.ID)
+}
+
+// A late result remains stored evidence, but it cannot wake the writer
+// with findings from before the applied replan.
+func reviewResultSuperseded(q *Request, s *agentSession, e *agentExecution) (bool, error) {
+	task, err := reviewResultTask(q, s, e.ProjectID, optStr(e.TaskID))
+	if err != nil || task == nil {
+		return false, err
+	}
+	_, replan, err := reviewReplanLoad(q, *task)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	requested := e.CreatedAt
+	if requested == 0 {
+		requested = s.CreatedAt
+	}
+	return replan.AppliedAt != nil && requested < replan.AppliedAt.UnixMilli(), err
 }
 
 func reviewResultTask(q *Request, s *agentSession, project string, reviewTask *string) (*string, error) {

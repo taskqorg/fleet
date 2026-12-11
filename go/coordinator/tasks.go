@@ -700,6 +700,10 @@ func settleTask(q *Request, id, target string) (string, error) {
 
 func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	id := t.ID
+	if deref(t.WaitReason) == awaitingReviewReplan {
+		return awaitingReviewReplan, nil
+	}
+
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
 	if err != nil || pending && !needsDesignSelection(t) {
 		return "", err
@@ -1058,6 +1062,10 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if deref(task.WaitReason) == awaitingReviewReplan {
+		return false, nil
+	}
+
 	if err := withdrawUnsupportedAcceptanceOffers(q, id); err != nil {
 		return false, err
 	}
@@ -3246,6 +3254,17 @@ func init() {
 		if r.ExpectedPausedRuns != nil && (deref(r.Action) != "cancel" || *r.ExpectedPausedRuns < 1) {
 			return none, fail(400, "expectedPausedRuns requires cancel and a positive run count")
 		}
+		if p, replan, err := reviewReplanExecution(q); err != nil {
+			return none, err
+		} else if p.ID != "" {
+			if err := reviewReplanUpdate(q, t, r, p, replan); err != nil {
+				return none, err
+			}
+			return taskDetail(q, id)
+		} else if r.ReviewReplan != nil {
+			return none, fail(403, "Only the admitted replan execution may record a proposal")
+		}
+
 		if r.Action != nil {
 			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail"}[*r.Action]
 			if trig == "" {
@@ -3283,7 +3302,7 @@ func init() {
 			name string
 			v    *string
 			to   **string
-		}{{"title", r.Title, &set.Title}, {"expectedOutcome", r.ExpectedOutcome, &set.ExpectedOutcome}, {"priority", r.Priority, &set.Priority}, {"resultDestination", r.ResultDestination, &set.ResultDestination}} {
+		}{{"title", r.Title, &set.Title}, {"expectedOutcome", r.ExpectedOutcome, &set.ExpectedOutcome}, {"priority", r.Priority, &set.Priority}, {"resultDestination", r.ResultDestination, &set.ResultDestination}, {"liveCheck", r.LiveCheck, &set.LiveCheck}} {
 			if f.v == nil {
 				continue
 			}
@@ -3298,7 +3317,13 @@ func init() {
 			}
 			*f.to = &v
 		}
-		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil {
+		if set.LiveCheck != nil {
+			*set.LiveCheck = strings.TrimSpace(*set.LiveCheck)
+			if registration := registeredLiveCheck(t); registration != nil && *set.LiveCheck != registration.Request.Criterion {
+				return none, fail(409, "The live check is bound to a registered installation.")
+			}
+		}
+		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil {
 			if err := q.db().TaskUpdateFields(q.ctx(), set); err != nil {
 				return none, err
 			}

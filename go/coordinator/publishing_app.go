@@ -426,7 +426,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		})
 	}
 	if op.Action == projectpublisher.ClosePR {
-		allowed, err := mayRetirePublishingBranch(q, person, projectID, payload.RequestId)
+		allowed, err := mayRetirePublishingBranch(q, person, payload)
 		if err != nil {
 			return g, err
 		}
@@ -912,7 +912,7 @@ const republishSelfReviewRefusal = "Rebase recovery requires a passing review fr
 // republishReviewedIndependently: rebase-recovery evidence comes from an independent branchless reviewer
 // session running a non-publishing reviewer profile, never the writer or another writing session.
 func republishReviewedIndependently(q *Request, writer agentSession, review agentExecution, op *projectpublisher.Operation) error {
-	if review.SessionID == "" || review.SessionID == writer.ID {
+	if !independentReviewIdentity(review, "", writer.ID) {
 		return fail(409, republishSelfReviewRefusal)
 	}
 	reviewer, err := sessionByID(q, review.SessionID)

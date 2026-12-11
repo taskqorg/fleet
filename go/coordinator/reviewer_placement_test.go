@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Requirement: Auto picks an eligible provider before launch. Pins, concurrent retries and an existing choice
@@ -793,11 +794,12 @@ func TestPipelineProjectReviewer(t *testing.T) {
 				if err != nil {
 					return err
 				}
+				const reviewIndex = 1
+				definition.Steps[reviewIndex].Output = nil
 				run, err := startRun(q, pipelineStartOptions{File: "coding-task-reviewed.json", ProjectID: &tc.id, draft: definition})
 				if err != nil {
 					return err
 				}
-				const reviewIndex = 1
 				if err := run.selectStep(q, reviewIndex); err != nil {
 					return err
 				}
@@ -831,8 +833,12 @@ func TestPipelineProjectReviewer(t *testing.T) {
 					return err
 				}
 				profile, _ := session.profile()
-				if profile.ID != tc.profile || session.Access != "read" || session.Branch == nil || *session.Branch || session.ReviewPending {
-					t.Fatalf("queued reviewer = %s, access = %s, branch = %v, auto = %v", profile.ID, session.Access, session.Branch, session.ReviewPending)
+				if profile.ID != tc.profile || session.Role != "reviewer" || session.Access != "read" || session.Branch == nil || *session.Branch || session.ReviewPending {
+					t.Fatalf("queued reviewer = %s, role = %s, access = %s, branch = %v, auto = %v", profile.ID, session.Role, session.Access, session.Branch, session.ReviewPending)
+				}
+				n, err := q.db().ReviewResultAdd(q.ctx(), db.ReviewResultAddParams{ExecutionID: id, Status: "completed"})
+				if err != nil || n != 1 {
+					t.Fatalf("ordinary reviewer terminal result was not admitted: count=%d err=%v", n, err)
 				}
 				return nil
 			}); err != nil {
