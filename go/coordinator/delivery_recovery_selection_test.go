@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -151,6 +152,15 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 		}, auditExtra{ProjectID: ptr(project)})
 	}); err != nil {
 		t.Fatal(err)
+	}
+	var refusal *HTTPError
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+run
+		return recordDeliveryRecoverySelection(q, id, contract.TaskDeliveryRecoverySelection{
+			SelectedNumber: 41, SelectedHead: pr.HeadSHA, SupersededNumber: 42, SupersededHead: head,
+		})
+	}); !errors.As(err, &refusal) || refusal.Code != 403 {
+		t.Fatalf("own-revision selection returned %v, want 403", err)
 	}
 
 	register(200, "")
