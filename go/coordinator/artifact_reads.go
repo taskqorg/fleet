@@ -220,7 +220,7 @@ func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, 
 	if err != nil {
 		timely := timer.Stop()
 		cancel()
-		if !timely && ctx.Err() == nil {
+		if !timely && ctx.Err() == nil && errors.Is(err, context.Canceled) {
 			return nil, context.DeadlineExceeded
 		}
 		return nil, err
@@ -244,7 +244,7 @@ func openArtifactBody(ctx context.Context, s *StoreRow, key string, size int64, 
 			}
 		}
 	}
-	if !timer.Stop() && ctx.Err() == nil {
+	if !timer.Stop() && ctx.Err() == nil && (err == nil || errors.Is(err, context.Canceled)) {
 		err = context.DeadlineExceeded
 	}
 	if err == nil {
