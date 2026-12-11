@@ -52,7 +52,7 @@ type reviewConvergenceData struct {
 	LastPassedHead          string                        `json:"lastPassedHead,omitempty"`
 	LastPassedArtifactID    string                        `json:"lastPassedArtifactId,omitempty"`
 	WriterSessionID         string                        `json:"writerSessionId,omitempty"`
-	AuthorizedOwnerEmail    string                        `json:"authorizedOwnerEmail,omitempty"`
+	AuthorizedActorEmail    string                        `json:"authorizedOwnerEmail,omitempty"`
 	Recommendation          string                        `json:"recommendation"`
 	AppliedAction           string                        `json:"appliedAction,omitempty"`
 	AppliedAt               *time.Time                    `json:"appliedAt,omitempty"`
@@ -570,7 +570,7 @@ func recordReviewConvergenceRefusal(ctx context.Context, a *App, ref *reviewConv
 			if data.ReviewConvergence != nil && data.ReviewConvergence.ExtraRoundsGranted && !data.ReviewConvergence.RecommendationApplied {
 				rc := data.ReviewConvergence
 				now := time.Now().UTC()
-				if err := applyReviewConvergenceNarrowScope(wq, t, existing.ID, rc, firstString(rc.AuthorizedOwnerEmail, deref(existing.AnsweredBy))); err != nil {
+				if err := applyReviewConvergenceNarrowScope(wq, t, existing.ID, rc, firstString(rc.AuthorizedActorEmail, deref(existing.AnsweredBy))); err != nil {
 					return err
 				}
 				rc.RecommendationApplied = true
@@ -619,11 +619,8 @@ func stopReviewConvergenceWriter(q *Request, execID string) error {
 	return err
 }
 
-// answerReviewConvergence handles owner answers to a review-not-converging escalation question.
+// answerReviewConvergence applies a decision after answerQuestion checks the actor’s authority.
 func answerReviewConvergence(q *Request, row db.Question, data questionData, answer, by string) (json.RawMessage, error) {
-	if q.person == nil || !q.person.Owner {
-		return nil, fail(403, "Only the Fleet owner can answer a review convergence decision")
-	}
 	rc := data.ReviewConvergence
 	if err := kitLock(q, DISPATCH); err != nil {
 		return nil, err
@@ -673,7 +670,7 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 	}
 
 	now := time.Now().UTC()
-	rc.AuthorizedOwnerEmail = q.person.Email
+	rc.AuthorizedActorEmail = q.person.Email
 	rc.AppliedAction = answer
 	rc.AppliedAt = &now
 
@@ -685,7 +682,7 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 	case reviewConvergenceThreeMore:
 		rc.ExtraRoundsGranted = true
 		if err := continueReviewConvergenceWriter(q, t, row.ID, continueSid,
-			"Owner granted 3 more review rounds for this task. Fix only the named blocking findings within scope; if 3 more rounds fail, Fleet will close the PR and restart from "+firstString(rc.PRBaseBranch, "main")+"."); err != nil {
+			"The review convergence decision grants 3 more review rounds for this task. Fix only the named blocking findings within scope; if 3 more rounds fail, Fleet will close the PR and restart from "+firstString(rc.PRBaseBranch, "main")+"."); err != nil {
 			return nil, err
 		}
 	case publishOpt:
@@ -693,12 +690,12 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 			return nil, fail(400, "No passed head is available to publish")
 		}
 		if err := continueReviewConvergenceWriter(q, t, row.ID, continueSid,
-			fmt.Sprintf("Owner chose to publish the last passed head %s (verified review artifact %s). Check out or publish that exact head, call record_code_review with artifact %s, mark_ready, and request_merge. The code-review Pass gate remains required.",
+			fmt.Sprintf("The review convergence decision is to publish the last passed head %s (verified review artifact %s). Check out or publish that exact head, call record_code_review with artifact %s, mark_ready, and request_merge. The code-review Pass gate remains required.",
 				rc.LastPassedHead, rc.LastPassedArtifactID, rc.LastPassedArtifactID)); err != nil {
 			return nil, err
 		}
 	case reviewConvergenceCancel:
-		pending, err := queueReviewConvergencePRClose(q, t, row.ID, rc, true, "Closed by owner after review non-convergence (task cancelled; branch kept).", "")
+		pending, err := queueReviewConvergencePRClose(q, t, row.ID, rc, true, "Closed after a review convergence decision (task cancelled; branch kept).", "")
 		if err != nil {
 			return nil, err
 		}
@@ -729,9 +726,9 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 	return questionRecord(q, row.ID)
 }
 
-func applyReviewConvergenceNarrowScope(q *Request, t db.Task, questionID string, rc *reviewConvergenceData, authorizedOwner string) error {
+func applyReviewConvergenceNarrowScope(q *Request, t db.Task, questionID string, rc *reviewConvergenceData, authorizedActor string) error {
 	comment := fmt.Sprintf("Closed after review non-convergence; restarting from %s using the original task text.", firstString(rc.PRBaseBranch, "main"))
-	pending, err := queueReviewConvergencePRClose(q, t, questionID, rc, false, comment, authorizedOwner)
+	pending, err := queueReviewConvergencePRClose(q, t, questionID, rc, false, comment, authorizedActor)
 	if err != nil {
 		return err
 	}
@@ -788,7 +785,7 @@ func liveReviewConvergencePR(q *Request, taskID, projectID string) (db.TaskLates
 	return pr, true, nil
 }
 
-func queueReviewConvergencePRClose(q *Request, t db.Task, questionID string, rc *reviewConvergenceData, keepBranch bool, comment, authorizedOwner string) (bool, error) {
+func queueReviewConvergencePRClose(q *Request, t db.Task, questionID string, rc *reviewConvergenceData, keepBranch bool, comment, authorizedActor string) (bool, error) {
 	pid := deref(t.ProjectID)
 	pr, open, err := liveReviewConvergencePR(q, t.ID, pid)
 	if err != nil || !open {
@@ -809,19 +806,19 @@ func queueReviewConvergencePRClose(q *Request, t db.Task, questionID string, rc 
 		return false, fail(409, "The task has no project")
 	}
 	operator := q.person
-	if operator == nil && authorizedOwner != "" {
-		ownerKey := authorizedOwner
-		if execID, ok := strings.CutPrefix(ownerKey, "execution:"); ok && execID != "" {
+	if operator == nil && authorizedActor != "" {
+		actorKey := authorizedActor
+		if execID, ok := strings.CutPrefix(actorKey, "execution:"); ok && execID != "" {
 			if ex, err := q.db().ExecutionByID(q.ctx(), execID); err == nil && deref(ex.DirectedBy) != "" {
-				ownerKey = *ex.DirectedBy
+				actorKey = *ex.DirectedBy
 			}
 		}
-		if p, err := resolvePersonLive(q, ownerKey); err == nil {
+		if p, err := resolvePersonLive(q, actorKey); err == nil {
 			operator = p
 		}
 	}
-	if operator == nil || !fullAccess(operator) || !mayAccessProjectID(operator, pid) {
-		return false, fail(403, "Closing the PR requires Fleet owner authority")
+	if isViewer(operator) || !mayAccessProjectID(operator, pid) {
+		return false, fail(403, "Closing the PR for this decision requires project access with write permission")
 	}
 	req := *q
 	req.person = operator

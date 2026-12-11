@@ -389,7 +389,11 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		})
 	}
 	if op.Action == projectpublisher.ClosePR {
-		if !hostJob || person == nil || !fullAccess(person) || deref(payload.Prefix) != prefix || op.Number <= 0 ||
+		allowed, err := mayRetirePublishingBranch(q, person, projectID, payload.RequestId)
+		if err != nil {
+			return g, err
+		}
+		if !hostJob || !allowed || deref(payload.Prefix) != prefix || op.Number <= 0 ||
 			!contract.ValidPublishingSHA(op.Head) || !validForgeBranch(op.Branch) ||
 			!projectpublisher.ManagedCloseBranch(op.Branch, prefix, op.Base) {
 			return g, fail(403, "Publishing close is outside the authorized managed branch")
