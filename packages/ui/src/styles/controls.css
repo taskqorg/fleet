@@ -182,6 +182,15 @@
      text in the DOM and its tooltip), at most a quarter of the row so the title keeps the most space (OR-21); hidden on a
      row narrower than 480 px, where the title keeps 60% (OR-60). */
   .vl-row:has(.row-now) { container-type: inline-size; }
+  .task-outcome-list .vl-row.dyn:not(.grp) { display: grid; min-block-size: var(--size-row); border-bottom: 1px solid var(--line-soft); }
+  .task-outcome-list .vl-row:has(> .task-outcome-fact) { padding-block: var(--space-1); }
+  .task-outcome-list .task-outcome-fact { grid-column: -3 / -1; overflow-wrap: anywhere; font-size: var(--font-size-sm); }
+  @media (max-width: 600px) {
+    .task-outcome-list .vl-row.dyn:not(.grp) { min-block-size: var(--size-hit-phone); }
+    .task-outcome-list .vl-row:has(> .task-outcome-fact) > .tt { grid-column: -3 / -1; }
+    .task-outcome-list .vl-row:has(> .task-outcome-fact) > .rz { grid-column: -2; grid-row: 2; }
+    .task-outcome-list .task-outcome-fact { grid-column: -3 / -2; grid-row: 2; }
+  }
   /* Runner rows (pages/runners.md): in a narrow pane the facts wrap under the title with the time strip, time last (OR-23, OR-64). */
   .runner-rows { container-type: inline-size; }
   @container (width < 40rem) {

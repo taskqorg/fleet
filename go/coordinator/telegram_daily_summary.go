@@ -119,7 +119,7 @@ func telegramDailySummary(q *Request, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	summary, err := buildDailySummary(q, owner, settings, bounds)
+	summary, err := buildDailySummary(q, owner, settings, bounds, false)
 	if err != nil {
 		return err
 	}
@@ -187,7 +187,7 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 	if err != nil {
 		return err
 	}
-	summary, err := buildDailySummary(q, owner, settings, bounds)
+	summary, err := buildDailySummary(q, owner, settings, bounds, false)
 	if err != nil {
 		return err
 	}

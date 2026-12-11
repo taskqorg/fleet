@@ -219,12 +219,12 @@ export async function nextPage(key: string) {
   }
 }
 
-// Task rows read task and task_derived (both emit task changes). Session projections also read
-// execution, question, message and non-delta event data. The feed's event kind covers messages too.
+// Task rows also read delivery checks and addressed questions. Session projections read
+// execution, question, message and non-delta events. The feed's event kind covers messages too.
 function affectedRow(c: Change, kind: Kind): string | null | undefined {
   // A delivery pass names a project, not the tasks whose pull request moved (task rows carry its stage): reread the list.
   if (kind === 'tasks') {
-    if (c.kind === 'question') return c.taskId || undefined;
+    if (c.kind === 'question' || c.kind === 'execution') return c.taskId || undefined;
     return c.kind === 'task' ? c.taskId || c.id || null : c.kind === 'delivery' ? null : undefined;
   }
   if (c.kind === 'session') return c.sessionId || c.id || null;
@@ -598,6 +598,8 @@ export function setIdentity(read: () => string | undefined) { identityKey = read
 export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
   if (!c.touches?.includes(name)) return false;
   const r = { ...(request && typeof request === 'object' ? request as Record<string, unknown> : {}) };
+  // A delivery observation may name only the project, while task_get is keyed by task.
+  if (name === 'task_get' && c.kind === 'delivery' && !c.taskId) return true;
   if (name === 'questions_list' && c.kind !== 'question') {
     const task = c.kind === 'task' ? c.id : c.taskId;
     return typeof r.questionId === 'string' && typeof r.taskId === 'string' && task === r.taskId;

@@ -8,7 +8,7 @@ import {
   ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, WorkFacts, peerFence,
   SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
   OpsSummary, StatStrip, StateCounters, KvRow, Num, TabBar, useTick,
-  QuestionImages, ListEnd, resultImageReturnPending,
+  QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts,
   type TreeNode, type Harness, type StateOf, type Stat, states as states_, isFinished, openStates,
   type Tone, life, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, actor, fileLabel, viewOf, ShellStatus, causeOf,
 } from '../../../packages/ui/src/index.ts';
@@ -119,19 +119,25 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
         }
         listLabel="Tasks"
         retainOnOpen
+        cls="task-outcome-list"
+        dynamic
+        after={t => <Show when={taskOutcomeDisplay(t().outcome)}>{display =>
+          <span class="task-outcome-fact muted">{display().label}</span>
+        }</Show>}
         title={t => t.title}
         groupIcon={g => (g === 'priority' ? 'list-ordered' : 'folder-open')}
         state={t => {
           const unconfirmed = createMemo(() => isUnconfirmedActiveTask(t()));
           return (
-            <StateBadge
-              family="task"
-              state={t().pauseReason === 'held' ? 'held' : t().state}
-              reason={t().waitReason ?? undefined}
-              unconfirmed={unconfirmed()}
-              lastSeen={unconfirmed() ? (ms(t().activeLastSeenAt) ?? undefined) : undefined}
-              compact
-            />
+            <Show when={taskOutcomeDisplay(t().outcome)} fallback={
+              <StateBadge family="task" state={t().pauseReason === 'held' ? 'held' : t().state}
+                reason={t().waitReason ?? undefined} unconfirmed={unconfirmed()}
+                lastSeen={unconfirmed() ? (ms(t().activeLastSeenAt) ?? undefined) : undefined} compact />
+            }>
+              {display => <StateBadge family="life" state={display().indicator} label={display().label}
+                reason={t().outcome?.reason} unconfirmed={unconfirmed()}
+                lastSeen={unconfirmed() ? (ms(t().activeLastSeenAt) ?? undefined) : undefined} compact />}
+            </Show>
           );
         }}
         before={t => (page.rowsGroup !== 'priority' ? <PriorityChip p={t().priority} /> : undefined)}
@@ -375,6 +381,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   };
 
   const t = createMemo(() => tDoc.status === 403 || tDoc.status === 404 ? undefined : tDoc.data);
+  const display = () => taskOutcomeDisplay(t()?.outcome);
+  const lifecycle = () => t()!.pauseReason === 'held' ? 'held' : t()!.state;
   const fault = () => workFault('Task', tDoc.status);
   useTalkContext(() => t() ? { project: t()?.projectId } : undefined);
   const activeTab = () => (tab() === 'swarm' && !hasSwarm() ? 'details' : tab());
@@ -420,6 +428,9 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
     const task = () => t()!;
     return (
       <>
+        <Show when={task().outcome && task().outcome!.delivery !== 'not_delivered' ? task().outcome : undefined}>{outcome =>
+          <TaskDeliveryFacts outcome={outcome()} />
+        }</Show>
         <Show when={runWorkText(task().runWork, now())}>{line => <p class="muted">{line()}</p>}</Show>
         <Show when={unconfirmed()}>
           <ProblemRow
@@ -506,7 +517,12 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           </DetailSection>
         </Show>
         <DetailSection title="Task facts">
-          <Show when={deliveryFact()}>{fact => <KvRow label="Delivery" value={fact()} />}</Show>
+          <Show when={display()}>
+            <KvRow label="Lifecycle" value={<StateBadge family="task" state={lifecycle()} />} />
+          </Show>
+          <Show when={(!task().outcome || task().outcome!.delivery === 'not_delivered') && deliveryFact()}>{fact =>
+            <KvRow label="Delivery" value={fact()} />
+          }</Show>
           <KvRow label="Executions" value={task().executions.length} />
           <KvRow label="Task controls" value={task().canControl === true ? 'Available to you' : task().canControl === false ? 'Read-only' : 'Unknown'} />
         </DetailSection>
@@ -555,13 +571,15 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           <Show when={failure()}>{f => <ErrorBanner text={f()} />}</Show>
           <h2 class="detail-title">{t()!.title}<EntityCode code={t()!.code} id={t()!.id} kind="task" form="code" /></h2>
           <div class="state-line">
-            <StateBadge family="task" state={t()!.pauseReason === 'held' ? 'held' : t()!.state} unconfirmed={unconfirmed()} reason={t()!.waitReason ?? undefined} />
+            <Show when={display()} fallback={<StateBadge family="task" state={lifecycle()} unconfirmed={unconfirmed()} reason={t()!.waitReason ?? undefined} />}>
+              {state => <StateBadge family="life" state={state().indicator} label={state().label} unconfirmed={unconfirmed()} reason={t()!.outcome?.reason} />}
+            </Show>
             <Show when={t()!.pauseReason === 'held' && t()!.heldByName}>{who => <span class="muted">by {who()}</span>}</Show>
             <Show when={t()!.createdBy && !(t()!.pauseReason === 'held' && t()!.heldByName && t()!.heldBy === t()!.createdBy)}>
               <span class="muted">{t()!.pauseReason === 'held' ? 'created by' : 'by'} {actor(t()!.createdBy!)}</span>
             </Show>
             <Show when={ms(t()!.createdAt)}>{at => <AgeChip t={at()} />}</Show>
-            <Show when={!deliveryUnknown() && prs()[0]}>{pr => <StageChip stage={CHIP_STAGE[pr().stage]} />}</Show>
+            <Show when={(!t()!.outcome || t()!.outcome!.delivery === 'not_delivered') && !deliveryUnknown() && prs()[0]}>{pr => <StageChip stage={CHIP_STAGE[pr().stage]} />}</Show>
           </div>
           <Show when={t()?.stall} keyed>{stall =>
             <p class="state-line">

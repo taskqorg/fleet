@@ -43,7 +43,7 @@ One card per session; the board shows its anatomy ([design board](#design-board)
 
 * **Head:** avatar (the bot's mark, or `P` for a project PM in the project's colour), name and project chip.
 * **State:** the word and dot from the [state vocabulary](../owner-rules.md) (OR-55).
-  A task-linked card shows the [task delivery outcome and proof mark](../../contracts/task-lifecycle.md#delivery-and-proof-states) alongside its session state. Addressed decisions and Problems keep their existing paths on Home.
+  A task-linked card shows the [task delivery outcome and proof mark](../../contracts/task-lifecycle.md#delivery-and-proof-states) in the state line of its existing card. The card facts show a confirmed merge awaiting installation or the recorded proof reason. The group and border still follow the session. Addressed decisions and Problems keep their existing paths on Home. The [Home book scene](../../../packages/ui/book/scenes/pages/home/delivery-proof/scene.json) shows the four outcomes.
 * **Now:** one line saying what the session does now.
 * **Progress:** a thin bar, only when the session has a plan with steps.
 * **Meta line:** step, host, and the next timer when one is set; at its right end the [work facts](../controls/work-facts.md) with the time last ([OR-64](../owner-rules.md)): how long the card waits for you, else its run's time in work, else a failing start's `×N` and latest start, else the last activity. No agent mark: the avatar and the name say who. Long times stand out against the cards of the same group (`peerFence`).
@@ -136,7 +136,7 @@ The [Balance line scene](../../../packages/ui/book/scenes/pages/home/balance/sce
 
 ## Daily summary
 
-Show the owner’s Daily summary first in Home’s work area (2026-12-09 owner decision; visual choice Q-FLT-1397). The [daily summary scene](../../../packages/ui/book/scenes/pages/home/daily-summary/scene.json) shows populated, no-owner-actions and clear states. Telegram and Home use the same read-only coordinator operation (`daily_summary_view`) and ordered text. The block uses the private Telegram summary’s scope across the owner’s visible projects, with ignored projects excluded. The Home focus continues to scope the session groups.
+Show the owner’s Daily summary first in Home’s work area (2026-12-09 owner decision; visual choice Q-FLT-1397). The [daily summary scene](../../../packages/ui/book/scenes/pages/home/daily-summary/scene.json) shows populated, no-owner-actions and clear states. Home and Telegram share the summary read and ordering. Home reads the current [proof state](../../contracts/task-lifecycle.md#delivery-and-proof-states) for delivery marks. The block uses the private Telegram summary’s scope across the owner’s visible projects, with ignored projects excluded. The Home focus continues to scope the session groups.
 
 - **Only you** shows up to three open owner-only actions, oldest first. Each row is one action and opens its question. The count of additional actions links to Questions filtered to the same owner-only class and scope (`/questions?class=only-you&sort=asked`).
 - **Degraded** shows each computer or account, the work it currently cannot take and when the current restriction began (or “Start time unknown” when onset is absent).

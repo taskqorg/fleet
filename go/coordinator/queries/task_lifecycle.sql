@@ -942,3 +942,65 @@ WHERE (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
     AND (c.data ? 'designOffer' OR c.data->'productChoice' ? 'unsealedArtifacts' OR c.data ? 'designUnsealedSelection')
     AND (c.state='open' OR c.state='answered' AND c.answer IS DISTINCT FROM sqlc.arg(rework)::text)))
 ORDER BY t.id;
+
+-- name: TaskOutcomeInputs :many
+SELECT sqlc.embed(t), p.proof, coalesce(p.verification_key, '')::text AS verification_key,
+ EXISTS (
+  SELECT 1 FROM question q
+  WHERE q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
+   AND q.state='open' AND q.tombstoned_at IS NULL AND sqlc.arg(viewer)::text<>''
+   AND q.addressed_to=sqlc.arg(viewer)::text AND (q.data->>'blockerBot') IS NULL
+ ) AS waits_for_viewer
+FROM task t LEFT JOIN task_delivery_result p
+ ON p.task_id=t.id AND p.project_id IS NOT DISTINCT FROM t.project_id
+WHERE t.id=ANY(sqlc.arg(task_ids)::text[]) AND t.tombstoned_at IS NULL AND t.created_at>sqlc.arg(since)::timestamptz;
+
+-- name: TaskOutcomeChecks :many
+-- A failed ordinary check reports without a key. Its admission binds the failure to the delivery.
+SELECT e.id, e.ended_at AS observed_at,
+ CASE WHEN e.data->'report'->>'liveCheckGap' IS NOT NULL THEN 'cannot_be_proven'
+      WHEN e.state='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict,
+ coalesce(e.data->'report'->>'summary', '')::text AS summary
+FROM execution e
+LEFT JOIN task_delivery_verification v ON v.execution_id=e.id AND v.task_id=e.task_id
+ AND v.project_id IS NOT DISTINCT FROM e.project_id AND v.verification_key=sqlc.arg(verification_key)::text
+WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
+ AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ AND e.ended_at>=sqlc.arg(installed_at)::timestamptz
+ AND (sqlc.narg(registered_execution)::text IS NULL OR (
+   e.id=sqlc.narg(registered_execution)::text AND e.started_at>=sqlc.arg(installed_at)::timestamptz
+   AND e.ended_at<=v.deadline
+ ))
+ AND (
+  (e.observation='confirmed' AND e.data->'report'->>'liveCheckGap' IS NULL AND (
+   (e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
+    AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text)
+   OR (e.state='failed' AND v.execution_id IS NOT NULL AND e.data->'report'->>'outcome'='failed')
+  ))
+  OR (e.state IN ('succeeded','failed','cancelled') AND v.execution_id IS NOT NULL
+   AND e.data->'report'->>'outcome'='failed'
+   AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
+   AND e.data->'report'->>'liveCheckGap' IN ('missing_fixture','expired_observation_window','unavailable_evidence')
+   AND nullif(btrim(e.data->'report'->>'summary'), '') IS NOT NULL
+   AND (e.observation='confirmed' OR EXISTS (
+    SELECT 1 FROM worker_done w
+    WHERE w.execution_id=e.id AND w.project_id IS NOT DISTINCT FROM e.project_id
+     AND w.payload->>'action'='accepted' AND w.payload->'report'=e.data->'report'
+   )))
+ );
+
+-- name: TaskOutcomeGaps :many
+-- A report-backed Problem records a disposition of an earlier observation.
+-- For a disposition made directly by an operator, opened_at is the observation.
+SELECT p.id, coalesce(e.ended_at, p.opened_at)::timestamptz AS observed_at, (p.data->>'reason')::text AS reason
+FROM problem p
+LEFT JOIN execution e ON e.id=p.data->>'executionId' AND e.task_id=sqlc.arg(task_id)::text
+ AND e.project_id IS NOT DISTINCT FROM p.project_id AND e.kind='agent_run'
+ AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
+ AND e.ended_at>=sqlc.arg(installed_at)::timestamptz AND e.tombstoned_at IS NULL
+WHERE p.cause='delivery-verification-gap:'||sqlc.arg(task_id)::text
+ AND p.project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
+ AND p.source='delivery-verification-gap' AND p.tombstoned_at IS NULL
+ AND p.data->>'taskId'=sqlc.arg(task_id)::text AND p.data->>'liveCheck'=sqlc.arg(verification_key)::text
+ AND p.opened_at>=sqlc.arg(installed_at)::timestamptz AND nullif(btrim(p.data->>'reason'), '') IS NOT NULL
+ AND (nullif(p.data->>'executionId', '') IS NULL OR e.id IS NOT NULL);

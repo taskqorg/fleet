@@ -70,7 +70,7 @@ export function Button(p: ButtonProps) {
 /* ---------- State badge (OR-1, D7) ---------- */
 
 type BadgeProps<F extends Family> = {
-  family: F; state: StateOf<F>; reason?: string;
+  family: F; state: StateOf<F>; reason?: string; label?: string;
   /** Last contact time when the observation is unconfirmed. */
   lastSeen?: number; unconfirmed?: boolean; now?: number;
   /** Icon only, word in tooltip: for dense columns. */
@@ -80,7 +80,8 @@ export function StateBadge<F extends Family>(p: BadgeProps<F>) {
   const d = createMemo(() => states[p.family][p.state] as StateDef);
   const unconf = createMemo(() => p.unconfirmed || p.lastSeen !== undefined);
   const seen = createMemo(() => p.lastSeen !== undefined ? exact(p.lastSeen) : null);
-  const name = createMemo(() => [d().label, unconf() && 'unconfirmed', seen() && `last seen ${seen()}`, p.reason].filter(Boolean).join(', '));
+  const label = () => p.label ?? d().label;
+  const name = createMemo(() => [label(), unconf() && 'unconfirmed', seen() && `last seen ${seen()}`, p.reason].filter(Boolean).join(', '));
   return (
     <span class="state" data-ui="state-badge">
       <span
@@ -90,7 +91,7 @@ export function StateBadge<F extends Family>(p: BadgeProps<F>) {
         data-tip={p.compact || unconf() ? name() : undefined}
       >
         <Icon name={d().icon} />
-        <Show when={!p.compact}><span>{d().label}</span></Show>
+        <Show when={!p.compact}><span>{label()}</span></Show>
       </span>
       <Show when={(unconf() || p.reason) && !p.compact}>
         <span class={['reason', { unconf: unconf() }]} aria-hidden="true">

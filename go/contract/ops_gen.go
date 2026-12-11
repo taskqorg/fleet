@@ -827,40 +827,59 @@ func (v SystemActivity) Valid() bool {
 	return false
 }
 
+type TaskOutcomeFacts struct {
+	Delivery    string  `json:"delivery"`
+	Proof       *string `json:"proof,omitempty"`
+	ProofReason *string `json:"proofReason,omitempty"`
+	Reason      *string `json:"reason,omitempty"`
+	State       string  `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskOutcomeFacts) Validate() error {
+	return nil
+}
+
 // TaskRow: A row of task_page and list_membership (tasks.go taskListRow); sortKey: [group key, sort key, id]. state is a list state (held included).
 type TaskRow struct {
-	ActiveLastSeenAt  *string        `json:"activeLastSeenAt,omitempty"`
-	ActiveObservation *string        `json:"activeObservation,omitempty"`
-	ActiveStalled     *bool          `json:"activeStalled,omitempty"`
-	ActiveStartedAt   *string        `json:"activeStartedAt,omitempty"`
-	ActiveState       *string        `json:"activeState,omitempty"`
-	Agent             *string        `json:"agent"`
-	Code              *string        `json:"code"`
-	CreatedAt         string         `json:"createdAt"`
-	Executions        int64          `json:"executions"`
-	HeldBy            *string        `json:"heldBy,omitempty"`
-	HeldByName        *string        `json:"heldByName,omitempty"`
-	Host              *string        `json:"host"`
-	Id                string         `json:"id"`
-	LastAgent         *string        `json:"lastAgent"`
-	LastStartedAt     *string        `json:"lastStartedAt,omitempty"`
-	OpenQuestions     int64          `json:"openQuestions"`
-	PauseReason       *string        `json:"pauseReason"`
-	Priority          string         `json:"priority"`
-	ProjectId         *string        `json:"projectId"`
-	RunWork           *RunWork       `json:"runWork,omitempty"`
-	SortKey           []SortKeyPart  `json:"sortKey"`
-	Stage             *DeliveryStage `json:"stage,omitempty"`
-	StartedAt         *string        `json:"startedAt"`
-	State             string         `json:"state"`
-	StateAt           *string        `json:"stateAt"`
-	Title             string         `json:"title"`
-	UpdatedAt         string         `json:"updatedAt"`
-	WaitReason        *string        `json:"waitReason"`
+	ActiveLastSeenAt  *string           `json:"activeLastSeenAt,omitempty"`
+	ActiveObservation *string           `json:"activeObservation,omitempty"`
+	ActiveStalled     *bool             `json:"activeStalled,omitempty"`
+	ActiveStartedAt   *string           `json:"activeStartedAt,omitempty"`
+	ActiveState       *string           `json:"activeState,omitempty"`
+	Agent             *string           `json:"agent"`
+	Code              *string           `json:"code"`
+	CreatedAt         string            `json:"createdAt"`
+	Executions        int64             `json:"executions"`
+	HeldBy            *string           `json:"heldBy,omitempty"`
+	HeldByName        *string           `json:"heldByName,omitempty"`
+	Host              *string           `json:"host"`
+	Id                string            `json:"id"`
+	LastAgent         *string           `json:"lastAgent"`
+	LastStartedAt     *string           `json:"lastStartedAt,omitempty"`
+	OpenQuestions     int64             `json:"openQuestions"`
+	Outcome           *TaskOutcomeFacts `json:"outcome,omitempty"`
+	PauseReason       *string           `json:"pauseReason"`
+	Priority          string            `json:"priority"`
+	ProjectId         *string           `json:"projectId"`
+	RunWork           *RunWork          `json:"runWork,omitempty"`
+	SortKey           []SortKeyPart     `json:"sortKey"`
+	Stage             *DeliveryStage    `json:"stage,omitempty"`
+	StartedAt         *string           `json:"startedAt"`
+	State             string            `json:"state"`
+	StateAt           *string           `json:"stateAt"`
+	Title             string            `json:"title"`
+	UpdatedAt         string            `json:"updatedAt"`
+	WaitReason        *string           `json:"waitReason"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskRow) Validate() error {
+	if v.Outcome != nil {
+		if err := Check(v.Outcome, "outcome"); err != nil {
+			return err
+		}
+	}
 	if v.RunWork != nil {
 		if err := Check(v.RunWork, "runWork"); err != nil {
 			return err

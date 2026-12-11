@@ -71,7 +71,7 @@ func dailySummaryView(q *Request, _ *contract.DailySummaryViewRequest) (contract
 	if err != nil {
 		return out, err
 	}
-	return buildDailySummary(q, q.person, settings, bounds)
+	return buildDailySummary(q, q.person, settings, bounds, true)
 }
 
 func dailySummaryLocation(settings contract.PersonSettings) *time.Location {
@@ -187,7 +187,7 @@ func dailySummarySendBounds(q *Request, email, slot string, now time.Time, loc *
 }
 
 // buildDailySummary computes the four daily summary sections at one coordinator read boundary.
-func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettings, bounds dailySummaryBounds) (contract.DailySummaryViewReply, error) {
+func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettings, bounds dailySummaryBounds, currentProof bool) (contract.DailySummaryViewReply, error) {
 	out := contract.DailySummaryViewReply{
 		OwnerActions:  []contract.DailySummaryOwnerAction{},
 		Degraded:      []contract.DailySummaryDegraded{},
@@ -233,7 +233,7 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	out.Degraded = degraded
 
 	// 3. Delivered since the last summary
-	delivered, err := dailySummaryDelivered(q, scoped, projects, includeOutside, excludedProjects, excludeOutside, bounds.WindowStart, bounds.WindowEnd)
+	delivered, err := dailySummaryDelivered(q, scoped, projects, includeOutside, excludedProjects, excludeOutside, bounds.WindowStart, bounds.WindowEnd, currentProof)
 	if err != nil {
 		return out, err
 	}
@@ -633,32 +633,56 @@ func dailySummaryProblemHost(cause string) string {
 }
 
 func dailySummaryDelivered(
-	q *Request, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool, windowStart, windowEnd time.Time,
+	q *Request, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool, windowStart, windowEnd time.Time, currentProof bool,
 ) (contract.DailySummaryDelivered, error) {
+	var legacyCompletionCutoff *time.Time
+	if currentProof {
+		legacyCompletionCutoff = &taskOutcomeSince
+	}
 	rows, err := q.db().DailySummaryDeliveredTasks(q.ctx(), db.DailySummaryDeliveredTasksParams{
-		Scoped:         scoped,
-		Projects:       projects,
-		IncludeOutside: includeOutside,
-		Excluded:       excluded,
-		ExcludeOutside: excludeOutside,
-		WindowStart:    tsOf(&windowStart),
-		WindowEnd:      tsOf(&windowEnd),
+		LegacyCompletionCutoff: tsOf(legacyCompletionCutoff),
+		Scoped:                 scoped,
+		Projects:               projects,
+		IncludeOutside:         includeOutside,
+		Excluded:               excluded,
+		ExcludeOutside:         excludeOutside,
+		WindowStart:            tsOf(&windowStart),
+		WindowEnd:              tsOf(&windowEnd),
 	})
 	if err != nil {
 		return contract.DailySummaryDelivered{}, err
 	}
-	out := contract.DailySummaryDelivered{
-		Count: int64(len(rows)),
-		Rows:  make([]contract.DailySummaryDelivery, 0, min(dailySummaryMaxDeliver, len(rows))),
+	var outcomes map[string]contract.TaskOutcomeFacts
+	if currentProof {
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.CreatedAt.After(taskOutcomeSince) {
+				ids = append(ids, row.ID)
+			}
+		}
+		outcomes, err = taskOutcomes(q, ids)
+		if err != nil {
+			return contract.DailySummaryDelivered{}, err
+		}
 	}
-	for i := 0; i < len(rows) && i < dailySummaryMaxDeliver; i++ {
-		item := contract.DailySummaryDelivery{
-			Title: dailySummaryCleanLine(rows[i].Title),
+	out := contract.DailySummaryDelivered{
+		Rows: make([]contract.DailySummaryDelivery, 0, min(dailySummaryMaxDeliver, len(rows))),
+	}
+	for _, row := range rows {
+		unproven := row.Unproven
+		if currentProof && row.CreatedAt.After(taskOutcomeSince) {
+			outcome := outcomes[row.ID]
+			if outcome.State != "delivered" {
+				continue
+			}
+			unproven = deref(outcome.Proof) != "proven"
 		}
-		if item.Title == "" {
-			item.Title = firstString(rows[i].Code, "Delivered task")
+		out.Count++
+		if len(out.Rows) == dailySummaryMaxDeliver {
+			continue
 		}
-		if rows[i].Unproven {
+		item := contract.DailySummaryDelivery{Title: firstString(dailySummaryCleanLine(row.Title), row.Code, "Delivered task")}
+		if unproven {
 			item.Unproven = ptr(true)
 		}
 		out.Rows = append(out.Rows, item)

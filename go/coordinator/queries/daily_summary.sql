@@ -16,6 +16,7 @@ SELECT
   t.id::text AS id,
   coalesce(t.code, '')::text AS code,
   t.title::text AS title,
+  t.created_at,
   coalesce(
     CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
       THEN (dr.proof->>'deliveredAt')::timestamptz END,
@@ -54,7 +55,9 @@ WHERE t.tombstoned_at IS NULL
   AND (NOT @scoped::boolean OR t.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY(@excluded::text[]), false)
   AND (NOT @exclude_outside::boolean OR t.project_id IS NOT NULL)
-  AND (t.state = 'completed' OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
+  AND ((t.state = 'completed' AND (sqlc.narg(legacy_completion_cutoff)::timestamptz IS NULL
+        OR t.created_at <= sqlc.narg(legacy_completion_cutoff)::timestamptz))
+       OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
   AND coalesce(
     CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
       THEN (dr.proof->>'deliveredAt')::timestamptz END,

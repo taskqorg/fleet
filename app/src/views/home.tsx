@@ -9,7 +9,7 @@ import {
   DailySummary, PulseLine, Composer, TargetPicker, SessionCard, SessionCardSkeleton, QuestionCard, OpenQuestion, BotTile, GroupHeader, Ago,
   OfflineMarker, ErrorBanner, Button, ShellStatus, FailedTasks, ProblemRow, actor, life, statesOf, states, dayStart, causeOf, linkCodes,
   type Blocker, type PulseProblems, type Target, type Life, type AvatarMark,
-  timeOf, WorkFacts, peerFence, Fact,
+  timeOf, WorkFacts, peerFence, Fact, taskOutcomeDisplay,
 } from '../../../packages/ui/src/index.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
 import { formatView } from '../../../packages/view-url/view-url.ts';
@@ -429,16 +429,22 @@ function HomePage() {
       );
     }
     const s = () => c().s!, w = createMemo(() => who(s(), botOf(s())));
+    const outcome = () => view.data?.taskOutcomes?.[s().id];
+    const display = () => taskOutcomeDisplay(outcome());
     return (
       <SessionCard
         name={w().name}
         project={s().projectId ?? undefined}
         avatar={w().avatar}
         state={c().qs.length && s().state !== 'failed' ? 'waiting' : lifeOfCard(s())}
-        now={(s().state === 'failed' ? failureOf().get(s().id)?.text : undefined) || s().now || (w().name === s().title ? 'No message yet' : s().title || 'No message yet')}
+        stateLabel={display()?.label}
+        stateIndicator={display()?.indicator}
+        now={(s().state === 'failed' ? failureOf().get(s().id)?.text : undefined) || outcome()?.reason || s().now || (w().name === s().title ? 'No message yet' : s().title || 'No message yet')}
+        meta={display()?.details}
         facts={cardFacts(c())}
         question={question()}
-        onOpen={() => go(sessionPath(s()))}
+        returnKey={s().code ?? s().id}
+        onOpen={opener => go(sessionPath(s()), { retainSource: true, opener })}
       />
     );
   };
