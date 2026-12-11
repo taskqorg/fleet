@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -165,20 +166,71 @@ func sharedWorktreeHead(top, work, branchRef string, project contract.ProjectCon
 		}
 		return head, nil
 	}
-	branch := strings.TrimPrefix(branchRef, "refs/heads/")
-	originRef := "refs/remotes/origin/" + branch
-	_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
-	if boundRepo == nil && len(project.Repos) > 0 {
-		return "", fmt.Errorf("existing shared Antigravity worktree retained: cannot compare %s with %s: checkout does not match a configured repository", branchRef, originRef)
-	}
-	if err := fetchOriginBranch(top, project, boundRepo, branch); err != nil {
-		return "", fmt.Errorf("existing shared Antigravity worktree retained: cannot compare %s with %s: %w", branchRef, originRef, err)
-	}
-	published, err := teardownGit(top, "rev-parse", "--verify", originRef+"^{commit}")
-	if err != nil || hardenedGit("--no-replace-objects", "-C", work, "merge-base", "--is-ancestor", head, published).Run() != nil {
-		return "", fmt.Errorf("existing shared Antigravity worktree retained: %s at %s is not verified as an ancestor of %s at %q", branchRef, head, originRef, published)
+	remoteRef := "origin:" + branchRef
+	_, repo := hostEnvironmentForCheckout(project, host, top, explicit)
+	if err := verifyPublishedWorktreeHead(project, repo, top, branchRef, head); err != nil {
+		return "", fmt.Errorf("existing shared Antigravity worktree retained: cannot verify %s at %s against %s: %w", branchRef, head, remoteRef, err)
 	}
 	return head, nil
+}
+
+// Use the project remote and a fresh Git directory so a worker's checkout
+// cannot supply transport configuration to a host-side fetch.
+func verifyPublishedWorktreeHead(project contract.ProjectContext, repo *contract.ProjectRepo, top, branchRef, head string) error {
+	if repo == nil || repo.Remote == nil {
+		return errors.New("checkout has no bound repository")
+	}
+	want, ok := contract.ParseRepoRemote(*repo.Remote, str0(repo.Forge), str0(repo.Host))
+	if !ok {
+		return errors.New("bound repository remote is unverified")
+	}
+	origin, err := teardownGit(top, "remote", "get-url", "origin")
+	got, ok := contract.ParseRepoRemote(origin, str0(repo.Forge), str0(repo.Host))
+	if err != nil || !ok || got.Provider != want.Provider || !strings.EqualFold(got.Host, want.Host) || !strings.EqualFold(got.Slug, want.Slug) {
+		return errors.New("checkout origin does not match the bound repository")
+	}
+	access, err := gitEnv(project, repo, connectionsDir())
+	if err != nil {
+		return err
+	}
+	format, err := teardownGit(top, "rev-parse", "--show-object-format")
+	if err != nil {
+		return errors.New("source Git object format could not be resolved")
+	}
+	stage, err := os.MkdirTemp("", "fleet-published-worktree-")
+	if err != nil {
+		return errors.New("publication verification repository could not be created")
+	}
+	defer removeTree(stage)
+	if hardenedGit("-C", stage, "init", "--bare", "--template=", "--object-format="+format, ".").Run() != nil {
+		return errors.New("publication verification repository could not be initialized")
+	}
+	remoteGit := func(args ...string) *exec.Cmd {
+		c := cleanCmd("git", append([]string{"-C", stage, "-c", "protocol.allow=never",
+			"-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
+			"-c", "http.followRedirects=false"}, args...)...)
+		gitApply(c, access)
+		return c
+	}
+	out, err := remoteGit("ls-remote", "--exit-code", "--refs", "--", *repo.Remote, branchRef).Output()
+	if err != nil {
+		return errors.New("could not read the published branch")
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 2 && fields[0] == head && fields[1] == branchRef {
+		return nil
+	}
+	if remoteGit("fetch", "--no-tags", "--recurse-submodules=no", "--", *repo.Remote, branchRef+":"+branchRef).Run() != nil {
+		return errors.New("could not fetch the published branch")
+	}
+	published, err := teardownGit(stage, "rev-parse", "--verify", branchRef+"^{commit}")
+	if err != nil {
+		return errors.New("published commit could not be read")
+	}
+	if hardenedGit("-C", stage, "merge-base", "--is-ancestor", head, published).Run() != nil {
+		return fmt.Errorf("checkout commit could not be verified in the history of published commit %s", published)
+	}
+	return nil
 }
 
 func makePrivateWorktree(top, work, base, branchRef string, existing bool) error {
