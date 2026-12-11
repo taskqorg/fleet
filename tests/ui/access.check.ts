@@ -224,6 +224,7 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
   const at = Date.now();
   const starts: Ops['access_onboard']['request'][] = [];
   const refreshed = Promise.withResolvers<void>();
+  let checkLedger = false;
   const candidate = { inspector: null, lastSeenAt: at, platform: 'linux', connectivity: 'online',
     eligible: true, onboardingSupported: true, state: 'not-signed-in', readiness: 'unknown' } as const;
   await page.route(accounts, route => route.fulfill({ json: { catalogues: [], accounts: [{
@@ -245,14 +246,14 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
     const fixture = accessSubscriptionFixture(at, starts.length ? 'waiting' : 'idle');
     const paused = { ...fixture.items[0], id: 'account:fixture-linked', name: 'Fixture linked login',
       state: 'paused' as const, stateText: 'Paused with fixture-quota-subscription', pausedWith: 'fixture-quota-subscription' };
-    const account = {
+    const account = checkLedger ? {
       ...fixture.items[0],
       hosts: [
         { hostId: 'windows', binding: 'windows-binding', readiness: 'unknown', reason: 'auth-failed' },
         { hostId: 'linux-backup', binding: 'linux-binding', readiness: 'unavailable', reason: 'auth-failed' },
         { hostId: 'pds18-native', binding: '', readiness: 'unknown', reason: 'login-absent' },
       ],
-    };
+    } : fixture.items[0];
     return route.fulfill({ json: { ...fixture, items: [account, paused] } });
   });
   await page.route(onboard, route => {
@@ -295,6 +296,7 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
     await page.waitForFunction(() => document.activeElement?.classList.contains('account-host-row'));
     assert.equal(await detail.evaluate(el => el.scrollTop), top);
 
+    checkLedger = true;
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(origin + '/system/access');
     const failed = page.getByRole('button', { name: 'windows · Sign-in failed · Fixture subscription', exact: true });
