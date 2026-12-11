@@ -462,17 +462,25 @@ type accountHostLogin struct {
 	FreeSlot  bool    `json:"freeSlot"`
 }
 
-// accountHostCandidates returns the candidate hosts and the subset that runs agent work.
+// accountHostCandidates returns registered login candidates and the subset that runs agent work.
 func accountHostCandidates(q *Request) (ids, exec []string, err error) {
-	pub, err := hostWithRole(q, "publication")
+	hosts, err := hostsLive(q)
 	if err != nil {
 		return nil, nil, err
 	}
-	exec, err = executionHostIDs(q)
-	if err != nil {
-		return nil, nil, err
+	var local, pub string
+	for _, host := range hosts {
+		if host.ID == defaultHostID(q) {
+			local = host.ID
+		}
+		if pub == "" && slices.Contains(host.Roles, "publication") {
+			pub = host.ID
+		}
+		if host.executes() {
+			exec = append(exec, host.ID)
+		}
 	}
-	for _, id := range append([]string{defaultHostID(q), pub}, exec...) {
+	for _, id := range append([]string{local, pub}, exec...) {
 		if id != "" && !inList(ids, id) {
 			ids = append(ids, id)
 		}
@@ -485,6 +493,10 @@ func accountHosts(q *Request, harness string) ([]accountHost, error) {
 	ids, exec, err := accountHostCandidates(q)
 	if err != nil {
 		return nil, err
+	}
+	// Account onboarding can discover the configured local inspector before host registration.
+	if local := defaultHostID(q); local != "" && !inList(ids, local) {
+		ids = append([]string{local}, ids...)
 	}
 	accounts, err := accountRecs(q)
 	if err != nil {
