@@ -201,11 +201,21 @@ func answerLoginCoverage(q *Request, questionID, answer string, data rawObject) 
 	if p.State != "open" || deref(p.QuestionID) != questionID {
 		return true, fail(409, "Login coverage decision is no longer current")
 	}
+	k, err := loadDispatchContext(q, q.ctx())
+	if err != nil {
+		return true, err
+	}
+	now := nowMs()
+	current := loginCoverageSnapshot(k, now)[loginCoverageKey{t.HostID, t.Harness}]
+	if !k.hostOnline(q.app, t.HostID, now) || current.ready || !current.eligible || current.target.AccountID != t.AccountID {
+		return true, fail(409, "Host login coverage changed. Recheck the Problem before acting.")
+	}
+	t.Binding = current.target.Binding
 	var phase, note string
 	var until *time.Time
 	switch answer {
 	case leaveLoginEmpty:
-		if t.ResetAt <= nowMs() {
+		if t.ResetAt <= now || t.ResetAt != current.target.ResetAt {
 			return true, fail(409, "The subscription already reset. Recheck login coverage.")
 		}
 		phase, note, until = "snoozed", answer, new(time.UnixMilli(t.ResetAt))
@@ -247,8 +257,8 @@ func answerLoginCoverage(q *Request, questionID, answer string, data rawObject) 
 	})
 }
 
-// coverageDiscoveredBinding only selects a protected slot explicitly named for
-// the subscription. Account login rechecks that nobody else owns it.
+// coverageDiscoveredBinding identifies a free protected slot from the host
+// catalogue. When several are free, an exact subscription name is unambiguous.
 func coverageDiscoveredBinding(q *Request, a accountRec, host string) (*string, error) {
 	rows, err := q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{HostID: &host, Harness: &a.Harness})
 	if err != nil || len(rows) == 0 {
@@ -258,10 +268,34 @@ func coverageDiscoveredBinding(q *Request, a accountRec, host string) (*string, 
 	if err := lenientDecode(rows[0].Payload, &catalogue); err != nil {
 		return nil, err
 	}
+	accounts, err := accountRecs(q)
+	if err != nil {
+		return nil, err
+	}
+	taken := map[string]bool{}
+	for _, other := range accounts {
+		if other.ID != a.ID {
+			for _, b := range other.bindings() {
+				if deref(b.HostID) == host {
+					taken[deref(b.Binding)] = true
+				}
+			}
+		}
+	}
+	var available []string
 	for _, raw := range catalogue.Bindings {
-		if b, ok := jsonAs[catalogueBinding](raw); ok && deref(b.Name) == a.Name {
+		b, ok := jsonAs[catalogueBinding](raw)
+		name := deref(b.Name)
+		if !ok || name == "" || taken[name] {
+			continue
+		}
+		if name == a.Name {
 			return b.Name, nil
 		}
+		available = append(available, name)
+	}
+	if len(available) == 1 {
+		return &available[0], nil
 	}
 	return nil, nil
 }
