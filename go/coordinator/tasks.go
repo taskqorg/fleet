@@ -3116,7 +3116,11 @@ func init() {
 				}
 			} else if ds := deliveredStateOut(updated.DeliveredState); ds != nil {
 				row.ExecutionId = ds.ExecutionId
-				row.ArtifactIds = jsonBytes(ds.ArtifactIds)
+				if len(ds.ArtifactIds) == 0 {
+					row.ArtifactIds = []byte("[]")
+				} else {
+					row.ArtifactIds = jsonBytes(ds.ArtifactIds)
+				}
 			}
 			return row, nil
 		}

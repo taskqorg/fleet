@@ -265,9 +265,13 @@ func deliveredStateOut(raw []byte) *contract.TaskDeliveredState {
 	if json.Unmarshal(raw, &ds) != nil || ds.At.IsZero() {
 		return nil
 	}
+	arts := ds.ArtifactIds
+	if arts == nil {
+		arts = []string{}
+	}
 	out := &contract.TaskDeliveredState{
 		At:          ds.At.UTC().Format(time.RFC3339Nano),
-		ArtifactIds: ds.ArtifactIds,
+		ArtifactIds: arts,
 	}
 	if ds.ExecutionID != "" {
 		out.ExecutionId = ptr(ds.ExecutionID)
