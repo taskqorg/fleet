@@ -301,11 +301,7 @@ func (e *executor) finishLaunchDrain(ctx context.Context, start []orphanedLaunch
 		n := min(attempts, e.drainLaunchAttempts[launch.execution]+1)
 		next[launch.execution] = n
 		if n == attempts {
-			pids, err := e.launchDrainDetail(ctx, launch)
-			if err != nil {
-				pids = "Recorded PID details unavailable."
-			}
-			detail := fmt.Sprintf("Launch %s still blocks the executor update after three drain timeouts. %s", launch.execution, pids)
+			detail := fmt.Sprintf("Launch %s still blocks the executor update after three drain timeouts. %s", launch.execution, e.launchDrainDetail(ctx, launch))
 			problems = append(problems, drainLaunchProblem{execution: launch.execution, detail: detail})
 		}
 	}
@@ -317,7 +313,7 @@ func (e *executor) finishLaunchDrain(ctx context.Context, start []orphanedLaunch
 	}
 }
 
-func (e *executor) launchDrainDetail(ctx context.Context, l orphanedLaunch) (string, error) {
+func (e *executor) launchDrainDetail(ctx context.Context, l orphanedLaunch) string {
 	wdir := workerDirFor(e.root, l.execution)
 	type recordedProcess struct {
 		pid   int
@@ -325,27 +321,32 @@ func (e *executor) launchDrainDetail(ctx context.Context, l orphanedLaunch) (str
 		group bool
 	}
 	recorded := make(map[recordedProcess]bool)
-	for pid, id := range readWorkerPIDLines(filepath.Join(wdir, "owned.jsonl")) {
+	owned, ownedErr := workerPIDLines(filepath.Join(wdir, "owned.jsonl"))
+	mcp, mcpErr := workerPIDLines(filepath.Join(wdir, "mcp_groups.jsonl"))
+	incomplete := (ownedErr != nil && !errors.Is(ownedErr, os.ErrNotExist)) ||
+		(mcpErr != nil && !errors.Is(mcpErr, os.ErrNotExist))
+	for pid, id := range owned {
 		recorded[recordedProcess{pid, id, false}] = true
 	}
-	for pid, id := range readWorkerPIDLines(filepath.Join(wdir, "mcp_groups.jsonl")) {
+	for pid, id := range mcp {
 		recorded[recordedProcess{pid, id, true}] = true
 	}
 	rows, err := e.db.QueryContext(ctx, `SELECT pid, identity, 0 FROM owned WHERE execution=?
 		UNION ALL SELECT pid, identity, 1 FROM mcp_groups WHERE execution=?`, l.execution, l.execution)
 	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var p recordedProcess
-		if err := rows.Scan(&p.pid, &p.id, &p.group); err != nil {
-			return "", err
+		incomplete = true
+	} else {
+		for rows.Next() {
+			var p recordedProcess
+			if err := rows.Scan(&p.pid, &p.id, &p.group); err != nil {
+				incomplete = true
+				continue
+			}
+			recorded[p] = true
 		}
-		recorded[p] = true
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
+		if err := rows.Close(); err != nil || rows.Err() != nil {
+			incomplete = true
+		}
 	}
 	// Finish reading the journal before checking processes. Share one fallback
 	// snapshot across all unresolved identities and keep that scan off SQLite.
@@ -370,9 +371,15 @@ func (e *executor) launchDrainDetail(ctx context.Context, l orphanedLaunch) (str
 		detail = fmt.Sprintf("Process group %d remains unresolved. ", l.group)
 	}
 	if len(pids) == 0 {
-		return detail + "No recorded PID could be confirmed as blocking.", nil
+		if incomplete {
+			return detail + "Recorded PID details unavailable."
+		}
+		return detail + "No recorded PID could be confirmed as blocking."
 	}
-	return detail + fmt.Sprintf("Unresolved PIDs %v.", pids), nil
+	if incomplete {
+		detail += "Some recorded PID details are unavailable. "
+	}
+	return detail + fmt.Sprintf("Unresolved PIDs %v.", pids)
 }
 
 func (e *executor) updateDrainBlocker(ctx context.Context) *string {

@@ -170,11 +170,25 @@ func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
 			t.Fatalf("attempt %d: unexpected blocker %v", n, detail)
 		}
 		if n >= 3 && (!strings.Contains(*detail, "Launch abandoned") ||
-			!strings.Contains(*detail, "Launch unreadable still blocks the executor update after three drain timeouts. Recorded PID details unavailable.") ||
-			strings.Count(*detail, fmt.Sprintf("PIDs [%d]", pid)) != 2*n-5 ||
+			strings.Count(*detail, fmt.Sprintf("PIDs [%d]", pid)) != 3*n-8 ||
 			strings.Contains(*detail, "Launch late") != (n == 4) ||
 			strings.Contains(*detail, "Launch lock-error") != (n == 4)) {
 			t.Fatalf("attempt %d: wrong launch or PID evidence: %s", n, *detail)
+		}
+		if n == 3 {
+			if !strings.Contains(*detail, "Launch unreadable still blocks the executor update after three drain timeouts. Recorded PID details unavailable.") {
+				t.Fatalf("attempt %d: missing unavailable PID evidence: %s", n, *detail)
+			}
+			dir := workerDirFor(e.root, "unreadable")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "owned.jsonl"), []byte(enc(M{"pid": pid, "identity": id})+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n == 4 && !strings.Contains(*detail, "Launch unreadable still blocks the executor update after three drain timeouts. Some recorded PID details are unavailable. "+fmt.Sprintf("Unresolved PIDs [%d].", pid)) {
+			t.Fatalf("attempt %d: missing readable PID evidence: %s", n, *detail)
 		}
 	}
 	if err := e.release("abandoned"); err != nil {
