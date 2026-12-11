@@ -7,25 +7,28 @@ export LC_ALL=C
 write_backup_receipt() (
     set -e
     umask 077
-    local dir=$1 job=$2 status=$3 detail=$4 tmp
+    local dir=$1 job=$2 status=$3 detail=$4 receipt=$5 tmp
     mkdir -p -- "$dir" || return
     tmp=$(mktemp -- "$dir/.receipt.XXXXXXXX") || return
     trap 'rm -f -- "$tmp"' EXIT
     printf '%s\t%s\t%s\n' "$job" "$status" "$detail" > "$tmp" || return
     sync -- "$tmp" || return
-    mv -T -- "$tmp" "$dir/${EPOCHREALTIME/./}-${tmp##*.}.receipt" || return
+    mv -T -- "$tmp" "$dir/$receipt" || return
     sync -- "$dir" "${dir%/*}"
 )
 
 backup_receipt() {
+    local receipt
+    printf -v receipt '%s-%04x%04x.receipt' "${EPOCHREALTIME/./}" "$RANDOM" "$RANDOM"
     if [[ -n $1 ]]; then
-        write_backup_receipt "$1" "$2" "$3" "$4"
+        write_backup_receipt "$1" "$2" "$3" "$4" "$receipt"
         return
     fi
     # Keep receipts across reboots. The separate runtime filesystem remains
     # writable when host storage is full or read-only.
-    write_backup_receipt "$HOME/data/backup-receipts" "$2" "$3" "$4" ||
-        write_backup_receipt "${5:-/run/user/$(id -u)/fleet-backup-receipts}" "$2" "$3" "$4"
+    # Reuse the name if the durable copy becomes visible before its sync fails.
+    write_backup_receipt "$HOME/data/backup-receipts" "$2" "$3" "$4" "$receipt" ||
+        write_backup_receipt "${5:-/run/user/$(id -u)/fleet-backup-receipts}" "$2" "$3" "$4" "$receipt"
 }
 
 # The updater invokes the same writer as fleet for its PostgreSQL jobs.

@@ -174,16 +174,16 @@ func TestBackupReceiptUsesDurableSpoolWithFallback(t *testing.T) {
 	dir := t.TempDir()
 	fallback := filepath.Join(dir, "runtime", "receipts")
 	home := filepath.Join(dir, "home")
-	send := func(home string) {
+	send := func(home, fallback, failSyncDir string) {
 		t.Helper()
 		cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", "--receipt", "",
 			"postgres-restore", "failed", "restore archive=fixture", fallback)
-		cmd.Env = append(os.Environ(), "HOME="+home)
+		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+dir+":"+os.Getenv("PATH"), "FAIL_SYNC_DIR="+failSyncDir)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("receipt write: %v\n%s", err, out)
 		}
 	}
-	verify := func(dir string) {
+	verify := func(dir string) string {
 		t.Helper()
 		matches, err := filepath.Glob(filepath.Join(dir, "*.receipt"))
 		if err != nil || len(matches) != 1 {
@@ -193,8 +193,9 @@ func TestBackupReceiptUsesDurableSpoolWithFallback(t *testing.T) {
 		if err != nil || string(data) != "postgres-restore\tfailed\trestore archive=fixture\n" {
 			t.Fatalf("unexpected receipt: %q, %v", data, err)
 		}
+		return filepath.Base(matches[0])
 	}
-	send(home)
+	send(home, fallback, "")
 	verify(filepath.Join(home, "data", "backup-receipts"))
 	if _, err := os.Stat(fallback); !os.IsNotExist(err) {
 		t.Fatalf("durable write should leave the volatile fallback unused: %v", err)
@@ -203,7 +204,22 @@ func TestBackupReceiptUsesDurableSpoolWithFallback(t *testing.T) {
 	if err := os.WriteFile(unavailable, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	send(unavailable)
+	send(unavailable, fallback, "")
 	verify(fallback)
 	verify(filepath.Join(home, "data", "backup-receipts"))
+
+	// A failed directory sync can leave a visible durable copy as well as the
+	// fallback copy. Fleet must see one receipt identity across both spools.
+	syncStub := "#!/bin/sh\nif [ \"$2\" = \"$FAIL_SYNC_DIR\" ]; then exit 1; fi\nexec /usr/bin/sync \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "sync"), []byte(syncStub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secondHome := filepath.Join(dir, "second-home")
+	secondDurable := filepath.Join(secondHome, "data", "backup-receipts")
+	secondFallback := filepath.Join(dir, "second-runtime", "receipts")
+	send(secondHome, secondFallback, secondDurable)
+	if durable, fallback := verify(secondDurable), verify(secondFallback); durable != fallback {
+		t.Fatalf("one job produced two receipt identities: %s and %s", durable, fallback)
+	}
+
 }
