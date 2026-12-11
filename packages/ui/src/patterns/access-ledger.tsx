@@ -53,7 +53,10 @@ export function AccessLedger(props: {
   const interventions = createMemo(() => items().flatMap<{ item: Item; host?: AccessHost; label: string; reason: string }>(item => {
     if (item.group === 'subscription') {
       if (!canSignIn(item) || item.state === 'paused') return [];
-      return (item.hosts ?? []).filter(host => ['expired', 'needs-login'].includes(hostState(host)))
+      return (item.hosts ?? []).filter(host => {
+        const state = hostState(host);
+        return state === 'expired' || state === 'needs-login' || (state === 'failed' && host.readiness === 'unavailable');
+      })
         .map(host => ({
           item, host, label: `Sign in · ${item.name} · ${host.hostId}`,
           reason: host.stateText || states.accessHost[hostState(host)].label,

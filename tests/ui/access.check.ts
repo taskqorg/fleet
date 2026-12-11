@@ -249,6 +249,7 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
       ...fixture.items[0],
       hosts: [
         { hostId: 'windows', binding: 'windows-binding', readiness: 'unknown', reason: 'auth-failed' },
+        { hostId: 'linux-backup', binding: 'linux-binding', readiness: 'unavailable', reason: 'auth-failed' },
         { hostId: 'pds18-native', binding: '', readiness: 'unknown', reason: 'login-absent' },
       ],
     };
@@ -299,6 +300,9 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
     const failed = page.getByRole('button', { name: 'windows · Sign-in failed · Fixture subscription', exact: true });
     await failed.press('Enter');
     await page.getByRole('img', { name: 'Sign-in failed', exact: true }).waitFor();
+    const needs = page.getByRole('region', { name: 'Needs you' });
+    await needs.getByRole('button', { name: 'Sign in · Fixture subscription · linux-backup', exact: true }).waitFor();
+    assert.equal(await needs.getByRole('button', { name: 'Sign in · Fixture subscription · windows', exact: true }).count(), 0);
     const unbound = page.getByRole('button', { name: 'pds18-native · Not signed in · Fixture subscription', exact: true });
     await unbound.press('Enter');
     const detailId = await unbound.getAttribute('aria-controls');
