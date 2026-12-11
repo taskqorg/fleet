@@ -3,6 +3,10 @@ package main
 import (
 	"encoding/binary"
 	"io"
+	"os"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"strings"
 	"testing"
 
@@ -170,5 +174,38 @@ func TestAccessSFTPClient(t *testing.T) {
 	}
 	if got.String() != content {
 		t.Fatalf("read %q", got.String())
+	}
+}
+
+// Requirement: authentication, availability and transport failures remain health evidence.
+func TestAccessDriverErrorClasses(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&pgconn.PgError{Code: "42601"}, "query-refused"},
+		{&pgconn.PgError{Code: "22000"}, "query-refused"},
+		{&pgconn.PgError{Code: "21000"}, "query-refused"},
+		{&pgconn.PgError{Code: "57014"}, "query-refused"},
+		{&pgconn.PgError{Code: "28P01"}, "access-db-unavailable"},
+		{&pgconn.PgError{Code: "08006"}, "access-db-unavailable"},
+		{&pgconn.PgError{Code: "53300"}, "access-db-unavailable"},
+		{&pgconn.PgError{Code: "57P03"}, "access-db-unavailable"},
+		{&pgconn.PgError{Code: "3D000"}, "access-db-unavailable"},
+		{&mysql.MySQLError{Number: 1045}, "access-db-unavailable"},
+		{&mysql.MySQLError{Number: 1049}, "access-db-unavailable"},
+		{&mysql.MySQLError{Number: 1040}, "access-db-unavailable"},
+		{&mysql.MySQLError{Number: 1064, SQLState: [5]byte{'4', '2', '0', '0', '0'}}, "query-refused"},
+		{io.ErrUnexpectedEOF, "access-failed"},
+	} {
+		if got := accessQueryError(tc.err); got != tc.want {
+			t.Errorf("%v: %s, want %s", tc.err, got, tc.want)
+		}
+	}
+	if got := accessFileError(os.ErrNotExist); got != "file-not-found" {
+		t.Errorf("missing file: %s", got)
+	}
+	if got := accessFileError(os.ErrPermission); got != "file-refused" {
+		t.Errorf("refused file: %s", got)
 	}
 }

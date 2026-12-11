@@ -142,21 +142,48 @@ func (q *Queries) AccessConnectionChecked(ctx context.Context, arg AccessConnect
 const accessLastCalls = `-- name: AccessLastCalls :many
 SELECT c.name::text AS connection,
  coalesce(l.id, '')::text AS last_id, coalesce(l.state, '')::text AS last_state, coalesce(l.problem, '')::text AS last_problem,
+ coalesce(l.code, '')::text AS last_code, coalesce(l.caller, '')::text AS last_caller,
+ coalesce(h.started_ms, 0)::bigint AS health_started_at, coalesce(h.state, '')::text AS health_state, coalesce(h.problem, '')::text AS health_problem, coalesce(h.code, '')::text AS health_code,
+ CASE WHEN l.state IN ('failed', 'cancelled') AND l.code = ANY($1::text[]) THEN (
+  SELECT count(*) FROM execution_spend s JOIN execution e ON e.id=s.execution_id
+  WHERE s.connection=c.name AND s.kind='tool_run' AND s.state IN ('failed', 'cancelled')
+   AND s.started_at >= date_trunc('day', now(), 'UTC')
+   AND s.started_at < date_trunc('day', now(), 'UTC') + interval '24 hours'
+   AND coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1))=l.code
+   AND coalesce(e.profile_id, e.system_actor, e.data->>'tokenName', e.directed_by, '')=coalesce(l.caller, '')
+ ) ELSE 0 END::bigint AS rejected_today,
  coalesce(l.tool, '')::text AS last_tool, coalesce(l.started_ms, 0)::bigint AS last_started_at,
  coalesce(o.started_ms, 0)::bigint AS ok_started_at
-FROM unnest($1::text[]) AS c(name)
+FROM unnest($2::text[]) AS c(name)
 LEFT JOIN LATERAL (
- SELECT x.id, x.state, x.problem, x.tool, x.started_ms FROM (
-  (SELECT e.id, s.state::text AS state, e.problem, e.data->>'tool' AS tool, (e.data->>'startedAt')::bigint AS started_ms, s.started_at
+ SELECT x.id, x.state, x.problem, x.tool, x.started_ms, x.code, x.caller FROM (
+  (SELECT e.id, s.state::text AS state, e.problem, e.data->>'tool' AS tool, (e.data->>'startedAt')::bigint AS started_ms, s.started_at,
+   coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code,
+   coalesce(e.profile_id, e.system_actor, e.data->>'tokenName', e.directed_by) AS caller
    FROM execution_spend s JOIN execution e ON e.id=s.execution_id
    WHERE s.connection=c.name AND s.kind='tool_run'
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL
-  (SELECT r.id,'succeeded',NULL,r.tool,(extract(epoch FROM r.started_at)*1000)::bigint,r.started_at
+  (SELECT r.id,'succeeded',NULL,r.tool,(extract(epoch FROM r.started_at)*1000)::bigint,r.started_at,NULL,NULL
    FROM tool_call_receipt r WHERE r.connection=c.name
    ORDER BY r.started_at DESC,r.id COLLATE "C" DESC LIMIT 1)
  ) x ORDER BY x.started_at DESC,x.id COLLATE "C" DESC LIMIT 1
 ) l ON true
+LEFT JOIN LATERAL (
+ SELECT x.state, x.problem, x.code, x.started_ms FROM (
+  (SELECT e.id, s.state::text AS state, e.problem, s.started_at, (e.data->>'startedAt')::bigint AS started_ms,
+   coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code
+   FROM execution_spend s JOIN execution e ON e.id=s.execution_id
+   WHERE s.connection=c.name AND s.kind='tool_run'
+    AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
+     AND NOT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1), '') = ANY($3::text[])))
+   ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
+  UNION ALL
+  (SELECT r.id,'succeeded',NULL,r.started_at,(extract(epoch FROM r.started_at)*1000)::bigint,NULL
+   FROM tool_call_receipt r WHERE r.connection=c.name
+   ORDER BY r.started_at DESC,r.id COLLATE "C" DESC LIMIT 1)
+ ) x ORDER BY x.started_at DESC,x.id COLLATE "C" DESC LIMIT 1
+) h ON true
 LEFT JOIN LATERAL (
  SELECT x.started_ms FROM (
   (SELECT e.id,(e.data->>'startedAt')::bigint AS started_ms,s.started_at
@@ -171,19 +198,32 @@ LEFT JOIN LATERAL (
 ) o ON true
 `
 
+type AccessLastCallsParams struct {
+	CallerCodes    []string
+	Names          []string
+	NonHealthCodes []string
+}
+
 type AccessLastCallsRow struct {
-	Connection    string
-	LastID        string
-	LastState     string
-	LastProblem   string
-	LastTool      string
-	LastStartedAt int64
-	OkStartedAt   int64
+	Connection      string
+	LastID          string
+	LastState       string
+	LastProblem     string
+	LastCode        string
+	LastCaller      string
+	HealthStartedAt int64
+	HealthState     string
+	HealthProblem   string
+	HealthCode      string
+	RejectedToday   int64
+	LastTool        string
+	LastStartedAt   int64
+	OkStartedAt     int64
 }
 
 // Each source can use its connection/start index. Compare only the latest candidate from each source.
-func (q *Queries) AccessLastCalls(ctx context.Context, names []string) ([]AccessLastCallsRow, error) {
-	rows, err := q.db.Query(ctx, accessLastCalls, names)
+func (q *Queries) AccessLastCalls(ctx context.Context, arg AccessLastCallsParams) ([]AccessLastCallsRow, error) {
+	rows, err := q.db.Query(ctx, accessLastCalls, arg.CallerCodes, arg.Names, arg.NonHealthCodes)
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +236,13 @@ func (q *Queries) AccessLastCalls(ctx context.Context, names []string) ([]Access
 			&i.LastID,
 			&i.LastState,
 			&i.LastProblem,
+			&i.LastCode,
+			&i.LastCaller,
+			&i.HealthStartedAt,
+			&i.HealthState,
+			&i.HealthProblem,
+			&i.HealthCode,
+			&i.RejectedToday,
 			&i.LastTool,
 			&i.LastStartedAt,
 			&i.OkStartedAt,

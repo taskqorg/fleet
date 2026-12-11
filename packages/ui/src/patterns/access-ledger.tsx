@@ -147,7 +147,7 @@ export function AccessLedger(props: {
                       <Show when={usage()}><span class="access-usage muted">{usage()}</span></Show>
                     </div></td>
                     <td class="access-verified muted"><div class="access-check-age">
-                      <Show when={item().state === 'works'}>
+                      <Show when={item().state === 'works' && !item().guide?.checkUnavailable}>
                         <Button label={`Check ${item().name}`} icon="rotate-cw" iconOnly kind="quiet"
                           disabledReason={props.checking ? 'Checking' : undefined}
                           onClick={event => { event.stopPropagation(); props.check(item()); }} />
@@ -163,11 +163,12 @@ export function AccessLedger(props: {
                           <Show when={item().note}><span class="muted">{item().note}</span></Show>
                           <Show when={item().guide?.login && id.startsWith('forge:')}><code>{item().guide!.login}</code></Show>
                           <Show when={item().usedBy?.length}><span class="muted">Profiles · {item().usedBy!.join(', ')}</span></Show>
-                          <Show when={item().lastCheck && !item().lastCheck!.ok && item().lastCheck!.text && !item().stateText.includes(item().lastCheck!.text)}><span class="muted">Last check · {item().lastCheck!.text}</span></Show>
+                          <Show when={item().lastCheck?.callerRejection}>{text => <span class="muted">{text()}</span>}</Show>
+                          <Show when={!item().lastCheck?.callerRejection && item().lastCheck && !item().lastCheck!.ok && item().lastCheck!.text && !item().stateText.includes(item().lastCheck!.text)}><span class="muted">Last check · {item().lastCheck!.text}</span></Show>
                         </div>
                         <div class="access-actions">
                           <Show when={item().next && item().next?.action !== 'login' && item().next?.action !== 'check'} fallback={
-                            <Show when={item().state !== 'not-added' && item().state !== 'works'}>
+                            <Show when={item().state !== 'not-added' && item().state !== 'works' && !item().guide?.checkUnavailable}>
                               <Button label="Check" kind="quiet" disabledReason={props.checking ? 'Checking' : undefined} onClick={() => props.check(item())} />
                             </Show>
                           }>

@@ -44,11 +44,13 @@ func (v *AccessBudget) Validate() error {
 }
 
 type AccessCheck struct {
-	At       int64   `json:"at"`
-	LastOkAt *int64  `json:"lastOkAt,omitempty"`
-	Ok       bool    `json:"ok"`
-	Text     string  `json:"text"`
-	Tool     *string `json:"tool,omitempty"`
+	At              int64   `json:"at"`
+	CallerRejection *string `json:"callerRejection,omitempty"`
+	HealthAt        *int64  `json:"healthAt,omitempty"`
+	LastOkAt        *int64  `json:"lastOkAt,omitempty"`
+	Ok              bool    `json:"ok"`
+	Text            string  `json:"text"`
+	Tool            *string `json:"tool,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -282,11 +284,12 @@ func (v AccessGroup) Valid() bool {
 }
 
 type AccessGuide struct {
-	BillingUrl *string `json:"billingUrl,omitempty"`
-	DocsUrl    *string `json:"docsUrl,omitempty"`
-	KeyUrl     *string `json:"keyUrl,omitempty"`
-	Login      *string `json:"login,omitempty"`
-	Note       *string `json:"note,omitempty"`
+	BillingUrl       *string `json:"billingUrl,omitempty"`
+	CheckUnavailable *string `json:"checkUnavailable,omitempty"`
+	DocsUrl          *string `json:"docsUrl,omitempty"`
+	KeyUrl           *string `json:"keyUrl,omitempty"`
+	Login            *string `json:"login,omitempty"`
+	Note             *string `json:"note,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

@@ -1897,7 +1897,7 @@ const providersJSON = `
     "unit": "queries",
     "idempotent": true,
     "description": "Tables and columns this grant may read: table, column, type, key, nullable.",
-    "inputSchema": {"type": "object", "properties": {}}
+    "inputSchema": {"type": "object", "properties": {"maxRows": {"type": "integer", "description": "stop after this many rows (optional)"}}}
    },
    "sql_query": {
     "path": "/sql/query",
@@ -1918,7 +1918,7 @@ const providersJSON = `
     "unit": "queries",
     "idempotent": true,
     "description": "Tables and columns this grant may read: table, column, type, nullable.",
-    "inputSchema": {"type": "object", "properties": {}}
+    "inputSchema": {"type": "object", "properties": {"maxRows": {"type": "integer", "description": "stop after this many rows (optional)"}}}
    },
    "sql_query": {
     "path": "/sql/query",

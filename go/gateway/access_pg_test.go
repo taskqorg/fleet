@@ -185,7 +185,7 @@ func TestAccessPostgresReadGrant(t *testing.T) {
 		t.Fatalf("write statement: %+v", a)
 	}
 	// A write hidden in a read statement reaches the server and is refused there (read-only transaction, no privilege).
-	if a := call("sql_query", "WITH x AS (INSERT INTO schema_migration VALUES ('x') RETURNING id) SELECT * FROM x"); a.err != "query-refused" {
+	if a := call("sql_query", "WITH x AS (INSERT INTO schema_migration VALUES ('x') RETURNING id) SELECT * FROM x"); a.err != "bad-query" {
 		t.Fatalf("write in WITH: %+v", a)
 	}
 	if a := call("sql_query", "SELECT pg_sleep(30)"); a.status == 200 {

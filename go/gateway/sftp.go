@@ -14,6 +14,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -29,27 +30,28 @@ type httpWriter = http.ResponseWriter
 func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
 const (
-	fxpInit     = 1
-	fxpVersion  = 2
-	fxpOpen     = 3
-	fxpClose    = 4
-	fxpRead     = 5
-	fxpOpendir  = 11
-	fxpReaddir  = 12
-	fxpStat     = 17
-	fxpStatus   = 101
-	fxpHandle   = 102
-	fxpData     = 103
-	fxpName     = 104
-	fxpAttrs    = 105
-	fxfRead     = 1
-	fxEOF       = 1
-	attrSize    = 1
-	attrUIDGID  = 2
-	attrPerms   = 4
-	attrTimes   = 8
-	attrExtends = 0x80000000
-	sftpChunk   = 32 << 10
+	fxpInit      = 1
+	fxpVersion   = 2
+	fxpOpen      = 3
+	fxpClose     = 4
+	fxpRead      = 5
+	fxpOpendir   = 11
+	fxpReaddir   = 12
+	fxpStat      = 17
+	fxpStatus    = 101
+	fxpHandle    = 102
+	fxpData      = 103
+	fxpName      = 104
+	fxpAttrs     = 105
+	fxfRead      = 1
+	fxEOF        = 1
+	fxNoSuchFile = 2
+	attrSize     = 1
+	attrUIDGID   = 2
+	attrPerms    = 4
+	attrTimes    = 8
+	attrExtends  = 0x80000000
+	sftpChunk    = 32 << 10
 )
 
 type sftpSession struct {
@@ -222,11 +224,17 @@ func (f *sftpSession) call(kind byte, payload []byte) (byte, *reader, error) {
 	if t == fxpStatus {
 		code := r.u32()
 		msg := string(r.str())
+		if r.err != nil {
+			return 0, nil, r.err
+		}
 		if code == 0 {
 			return t, r, nil
 		}
 		if code == fxEOF {
 			return t, r, io.EOF
+		}
+		if code == fxNoSuchFile {
+			return t, r, fmt.Errorf("sftp: %s (status %d): %w", msg, code, os.ErrNotExist)
 		}
 		return t, r, fmt.Errorf("sftp: %s (status %d)", msg, code)
 	}
@@ -307,6 +315,13 @@ func (f *sftpSession) stat(p string) (sftpAttrs, error) {
 
 // streamSFTP sends one file as a download (the X-Fleet-File stream the connection client saves), with a started and
 // a completed spool line like an HTTP download.
+func accessFileError(err error) string {
+	if errors.Is(err, os.ErrNotExist) {
+		return "file-not-found"
+	}
+	return "file-refused"
+}
+
 func (g *gateway) streamSFTP(w httpWriter, q *request, f *sftpSession, p string, replyCap int64) *answer {
 	g.transfers.Add(1)
 	defer g.transfers.Add(-1)
@@ -318,7 +333,7 @@ func (g *gateway) streamSFTP(w httpWriter, q *request, f *sftpSession, p string,
 	}
 	a, err := f.stat(p)
 	if err != nil {
-		return fail(404, "file-refused", err.Error())
+		return fail(404, accessFileError(err), err.Error())
 	}
 	if a.perms&0o170000 != 0o100000 {
 		return fail(400, "bad-path", p+" is not a file; list it with files_list")
@@ -329,7 +344,7 @@ func (g *gateway) streamSFTP(w httpWriter, q *request, f *sftpSession, p string,
 	}
 	h, err := f.handle(fxpOpen, append(append(sftpString(p), binary.BigEndian.AppendUint32(nil, fxfRead)...), 0, 0, 0, 0))
 	if err != nil {
-		return fail(404, "file-refused", err.Error())
+		return fail(404, accessFileError(err), err.Error())
 	}
 	defer f.closeHandle(h)
 	name := path.Base(p)

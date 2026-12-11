@@ -102,7 +102,7 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
     if (checking()) return;
     setErr('');
     for (const it of items()) {
-      if (it.state === 'not-added' || it.state === 'needs-key') continue;
+      if (it.state === 'not-added' || it.state === 'needs-key' || it.guide?.checkUnavailable) continue;
       setChecking(it.id);
       try { await op('access_check', { id: it.id }); } catch (e) { setErr(`${it.name}: ${String((e as Error).message ?? e)}`); }
     }
@@ -225,9 +225,10 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
   const [late, setLate] = createSignal(false);
   const live = useOp('access_status', {});
   const item = () => live.data?.items.find(i => i.id === `connection:${guide()?.connection}`) ?? null;
+  const healthAt = () => item()?.lastCheck?.healthAt ?? item()?.lastCheck?.at ?? 0;
   const result = createMemo(() => {
     const before = added(), it = item();
-    return before !== null && it && (late() || (it.lastCheck && it.lastCheck.at > before)) ? it : null;
+    return before !== null && it && (late() || healthAt() > before) ? it : null;
   });
   let timer = 0;
   let closed = false;
@@ -241,7 +242,7 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
     const g = guide(); const v = value().trim();
     if (!g?.connection || !v) return;
     setBusy(true); setErr('');
-    const before = item()?.lastCheck?.at ?? 0;
+    const before = healthAt();
     // The value goes once to connections_key_add and is dropped here; only its fingerprint comes back.
     void op('connections_key_add', { connection: g.connection, value: v })
       .then(() => {
@@ -272,8 +273,9 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
       </Show>
       <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
       <Show when={result()}>{r => <>
-        <div><StateBadge family="access" state={r().state} /> <span>{r().stateText}{r().lastCheck && !r().lastCheck!.ok ? `: ${r().lastCheck!.text}` : ''}</span></div>
-        <Show when={!(r().lastCheck && r().lastCheck!.at > added()!)}><span class="muted">Key added. Fleet has not recorded a new check yet.</span></Show>
+        <div><StateBadge family="access" state={r().state} /> <span>{r().stateText}</span></div>
+        <Show when={r().lastCheck?.callerRejection}>{text => <span class="muted">{text()}</span>}</Show>
+        <Show when={healthAt() <= added()!}><span class="muted">Key added. Fleet has not recorded a new check yet.</span></Show>
         <Show when={r().state !== 'works' && r().guide?.billingUrl}>{u => <Button label="Open billing" icon="external-link" onClick={() => window.open(u(), '_blank', 'noopener')} />}</Show>
         <div class="res-bar"><Button label="Done" kind="primary" onClick={props.onDone} /></div>
       </>}</Show>

@@ -5,8 +5,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"io"
+	"maps"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	osexec "os/exec"
 	"regexp"
 	"strings"
@@ -312,8 +316,8 @@ func TestAccessConnectionAfterReplacingKey(t *testing.T) {
 	active := connKey{Fingerprint: "new", State: "active", AddedAt: 2000}
 	problem := active
 	problem.Problem = &keyProblem{Status: 403, At: 4000}
-	passed := db.AccessLastCallsRow{LastID: "call:1", LastState: "succeeded", LastStartedAt: 3000, OkStartedAt: 3000}
-	failed := db.AccessLastCallsRow{LastID: "call:2", LastState: "failed", LastStartedAt: 4000, OkStartedAt: 3000}
+	passed := db.AccessLastCallsRow{LastID: "call:1", LastState: "succeeded", HealthState: "succeeded", LastStartedAt: 3000, OkStartedAt: 3000}
+	failed := db.AccessLastCallsRow{LastID: "call:2", LastState: "failed", HealthState: "failed", LastStartedAt: 4000, OkStartedAt: 3000}
 	for _, tc := range []struct {
 		name string
 		keys []connKey
@@ -322,7 +326,7 @@ func TestAccessConnectionAfterReplacingKey(t *testing.T) {
 		text string
 	}{
 		{"replacement passed", []connKey{old, active}, passed, contract.AccessStateWorks, "Works"},
-		{"replacement failed", []connKey{old, active}, failed, contract.AccessStateFailing, "Last call failed: failed"},
+		{"replacement failed", []connKey{old, active}, failed, contract.AccessStateFailing, "Last health check failed: Fleet did not record why"},
 		{"active key problem", []connKey{old, problem}, passed, contract.AccessStateFailing, "Key new: HTTP 403"},
 		{"no active key", []connKey{old}, passed, contract.AccessStateNeedsKey, "No active key"},
 	} {
@@ -341,23 +345,159 @@ func TestAccessGrantItem(t *testing.T) {
 	c := apiConnection{Name: "fleet-postgres", Provider: "project-postgres", Access: connAccess{Projects: []string{"fleet"}}}
 	g := accessGrant{}
 	g.ServerID, g.Level, g.State = "pds18", "read", "ready"
-	it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), g, true, false)
+	passed := db.AccessLastCallsRow{HealthState: "succeeded"}
+	it := accessGrantItem(accessConnection(c, nil, passed, nil, nil), passed, g, true, false)
 	if it.State != contract.AccessStateWorks || it.Kind != "grant" || it.Keys != nil || it.Next != nil || !strings.Contains(it.StateText, "pds18") {
-		t.Fatalf("ready: %+v", it)
+		t.Fatalf("ready with passing check: %+v", it)
 	}
-	failed := accessConnection(c, nil, db.AccessLastCallsRow{LastID: "call:1", LastState: "failed", LastStartedAt: 2}, nil, nil)
-	if it := accessGrantItem(failed, g, true, false); it.State != contract.AccessStateFailing {
+	failed := db.AccessLastCallsRow{LastID: "call:1", LastState: "failed", LastStartedAt: 2, HealthState: "failed"}
+	if it := accessGrantItem(accessConnection(c, nil, failed, nil, nil), failed, g, true, false); it.State != contract.AccessStateFailing {
 		t.Fatalf("failed call: %+v", it)
 	}
 	g.State = "revoked"
-	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), g, true, false); it.State != contract.AccessStatePaused {
+	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), db.AccessLastCallsRow{}, g, true, false); it.State != contract.AccessStatePaused {
 		t.Fatalf("revoked: %+v", it)
 	}
-	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), accessGrant{}, false, false); it.State != contract.AccessStateFailing || it.Next != nil {
+	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), db.AccessLastCallsRow{}, accessGrant{}, false, false); it.State != contract.AccessStateFailing || it.Next != nil {
 		t.Fatalf("no grant: %+v", it)
 	}
 	g.State = "ready"
-	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), g, true, true); it.State != contract.AccessStatePaused {
+	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), db.AccessLastCallsRow{}, g, true, true); it.State != contract.AccessStatePaused {
 		t.Fatalf("paused intake: %+v", it)
+	}
+}
+
+// Requirement: each caller error leaves the prior health and owner action intact.
+func TestAccessCallerFailuresDoNotChangeHealth(t *testing.T) {
+	c := apiConnection{Name: "tavily", Provider: "tavily"}
+	active := connKey{State: "active"}
+	keyProblem := connKey{State: "active", Problem: &keyProblem{Status: 401, At: 10}}
+	for _, tc := range []struct {
+		name, health, code string
+		key                connKey
+		state              contract.AccessState
+		action             string
+	}{
+		{"passing", "succeeded", "", active, contract.AccessStateWorks, ""},
+		{"no evidence", "", "", active, contract.AccessStateUnknown, "Check"},
+		{"unreachable", "failed", "access-unreachable", active, contract.AccessStateFailing, "Check again"},
+		{"database unavailable", "failed", "access-db-unavailable", active, contract.AccessStateFailing, "Check again"},
+		{"upstream 503", "failed", "provider-503", active, contract.AccessStateFailing, "Check again"},
+		{"timeout", "failed", "provider-timeout", active, contract.AccessStateFailing, "Check again"},
+		{"billing", "failed", "provider-429", active, contract.AccessStateFailing, "Check billing"},
+		{"unlisted", "failed", "new-code", active, contract.AccessStateFailing, "Check again"},
+		{"bad key", "succeeded", "", keyProblem, contract.AccessStateFailing, "Replace the key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := db.AccessLastCallsRow{HealthState: tc.health, HealthCode: tc.code}
+			keys := []connKey{tc.key}
+			want := accessConnection(c, keys, call, nil, nil)
+			if want.State != tc.state || (tc.action != "" && (want.Next == nil || want.Next.Label != tc.action)) {
+				t.Fatalf("health: %s, action: %+v", want.State, want.Next)
+			}
+			if tc.code == "provider-429" && deref(want.Next.Url) != accessGuides[c.Provider].keyURL && deref(want.Next.Url) != accessGuides[c.Provider].billingURL {
+				t.Fatalf("billing link: %v", want.Next.Url)
+			}
+			for _, code := range accessCallerCodes {
+				call.LastID, call.LastState, call.LastCode = "caller", "failed", code
+				call.LastCaller, call.RejectedToday = "fixture-agent", 3
+				got := accessConnection(c, keys, call, nil, nil)
+				if got.State != want.State || got.StateText != want.StateText ||
+					(got.Next == nil) != (want.Next == nil) || (got.Next != nil && got.Next.Label != want.Next.Label) ||
+					got.LastCheck == nil || !strings.HasPrefix(deref(got.LastCheck.CallerRejection), "3 rejected calls today from fixture-agent (") {
+					t.Errorf("%s changed health or lacks caller information: %+v", code, got)
+				}
+			}
+		})
+	}
+}
+
+// Requirement: every project access transport has a probe with arguments from its provider catalogue.
+func TestAccessProbeCatalogue(t *testing.T) {
+	for provider := range maps.Keys(gatewayProviders) {
+		if isAccessProvider(provider) && accessGuides[provider].probe == "" {
+			t.Errorf("%s is missing a probe", provider)
+		}
+	}
+	for provider, guide := range accessGuides {
+		if guide.probe == "" {
+			continue
+		}
+		var catalogue struct {
+			Tools map[string]struct {
+				InputSchema struct {
+					Required   []string
+					Properties map[string]json.RawMessage
+				}
+			}
+		}
+		if err := json.Unmarshal(providerCatalogue[provider], &catalogue); err != nil {
+			t.Errorf("%s: invalid catalogue: %v", provider, err)
+			continue
+		}
+		tool, ok := catalogue.Tools[guide.probe]
+		if !ok {
+			t.Errorf("%s: probe %s not in provider catalogue", provider, guide.probe)
+			continue
+		}
+		schema := tool.InputSchema
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(guide.probeArgs, &args); err != nil {
+			t.Errorf("%s: invalid probe arguments: %v", provider, err)
+			continue
+		}
+		for _, field := range schema.Required {
+			if _, ok := args[field]; !ok {
+				t.Errorf("%s: probe missing required argument %s", provider, field)
+			}
+		}
+		for field := range args {
+			if _, ok := schema.Properties[field]; !ok {
+				t.Errorf("%s: probe argument %s is absent from the schema", provider, field)
+			}
+		}
+	}
+}
+
+// Requirement: Check probes a ready grant through the gateway and returns an unready grant without calling it.
+func TestAccessCheckProjectPostgres(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+	t.Setenv("FLEET_GATEWAY_DIR", t.TempDir())
+	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('probe-host', '127.0.0.1', 'ssh-ed25519 AAAA', now());
+		INSERT INTO api_connection (id, name, provider, holder, payload)
+		VALUES ('connection:probe-postgres', 'probe-postgres', 'project-postgres', 'owner@trial.test', '{"access":{"projects":["fleet"]},"intake":"all","tools":["sql_schema","sql_query"]}');
+		INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload)
+		VALUES ('probe-grant', 'fleet', 'probe-host', 'postgres', 'read', 'probe', 'agent:worker', 'provisioning',
+			'{"connection":"probe-postgres","scope":{"database":"probe","tables":["*"]}}');`)
+	calls := make(chan string, 2)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		calls <- r.URL.Path + " " + string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"columns":[],"rows":[]}`))
+	}))
+	t.Cleanup(gateway.Close)
+	t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
+	var reply contract.AccessCheckReply
+	check := func() {
+		e.opInto(t, "access_check", doc{"id": "connection:probe-postgres"}, map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": testOwnerEmail}, &reply)
+	}
+	check()
+	if reply.Item.State != contract.AccessStateUnknown || !strings.Contains(reply.Item.StateText, "provisioning") || len(calls) != 0 {
+		t.Fatalf("unready grant was probed or lost its state: %+v", reply.Item)
+	}
+	lifecycleSQL(t, e, `UPDATE access_grant SET state='ready' WHERE id='probe-grant'`)
+	check()
+	select {
+	case got := <-calls:
+		if got != `/v1/call/probe-postgres/sql_schema {"maxRows":1}` {
+			t.Fatalf("probe: %s", got)
+		}
+	default:
+		t.Fatal("access_check did not call the gateway")
 	}
 }
