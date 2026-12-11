@@ -19,6 +19,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/errtrack"
+	"fleet/obs"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -581,10 +582,15 @@ func hostProblems(list []contract.EdgeProblem) []hostProblem {
 }
 
 func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string) ([]contract.Command, error) {
+	pt := pollTraceFrom(ctx)
 	var pipelinePending bool
 	var hasPending bool
 	var removed bool
-	if err := a.store.Read(ctx, nil, func(rq *Request) error {
+	pt.enter("commands_read")
+	readStart := time.Now()
+	var readBegun time.Time
+	err := a.store.Read(ctx, nil, func(rq *Request) error {
+		readBegun = time.Now()
 		if h, err := hostRecordByID(rq, host); err != nil {
 			return err
 		} else if h != nil && h.removed() {
@@ -597,11 +603,28 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 		}
 		hasPending, pipelinePending = n.N > 0, n.Pipeline
 		return nil
-	}); err != nil {
+	})
+	if pt != nil {
+		readDone := time.Now()
+		pt.commandsReadCalled = true
+		pt.commandsReadDur += readDone.Sub(readStart)
+		if readBegun.IsZero() {
+			pt.commandsReadAdmission += readDone.Sub(readStart)
+		} else {
+			pt.commandsReadAdmission += readBegun.Sub(readStart)
+			pt.commandsReadBegun = true
+			pt.commandsReadWork += readDone.Sub(readBegun)
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	if removed {
 		return nil, fail(410, "host-removed")
+	}
+	if pt != nil {
+		pt.commandsPendingSet = true
+		pt.commandsPending = pt.commandsPending || hasPending
 	}
 	if !hasPending {
 		return []contract.Command{}, nil
@@ -612,7 +635,15 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 	if pipelinePending {
 		locks = append([]string{GLOBAL}, locks...)
 	}
-	err := a.store.Write(ctx, nil, locks, func(wq *Request) error {
+	writeCtx := ctx
+	if pt != nil {
+		pt.enter("commands_write")
+		pt.commandsWriteCalled = true
+		pt.commandsWriteGlobalLock = pt.commandsWriteGlobalLock || pipelinePending
+		writeCtx = context.WithValue(ctx, storeWriteTimingKey{}, &pt.commandsWriteTiming)
+	}
+	writeStart := time.Now()
+	err = a.store.Write(writeCtx, nil, locks, func(wq *Request) error {
 		h, err := hostRecordByID(wq, host)
 		if err != nil {
 			return err
@@ -766,6 +797,9 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 		}
 		return nil
 	})
+	if pt != nil {
+		pt.commandsWriteDur += time.Since(writeStart)
+	}
 	return out, err
 }
 
@@ -1299,15 +1333,24 @@ type pipelineRefused struct {
 // host is seen before its body is read: a host whose every poll fails still shows as polling (with pollError).
 func pollObserved(q *Request, run func() (any, error)) (any, error) {
 	a, host := q.app, hostOf(q)
+	var pt *pollTrace
+	if span := obs.From(q.ctx()); span != nil {
+		pt = newPollTrace(host, parsePollWait(q.r))
+		defer func() { pt.record(span) }()
+		q.r = q.r.WithContext(context.WithValue(q.r.Context(), pollTraceKey{}, pt))
+	}
 	a.enterHostPoll(host)
 	defer a.exitHostPoll(host)
+	pt.enter("decode")
 	out, err := run()
 	if err != nil && q.ctx().Err() != nil {
 		// The host left (a restart mid long-poll): whatever error that surfaced as, it is not a failure to record.
 	} else if err != nil {
 		a.notePollFailure(q.ctx(), host, q.host.Holder, err)
 	} else {
+		pt.enter("poll_health")
 		a.notePollSuccess(q.ctx(), host)
+		pt.enter("done")
 	}
 	return out, err
 }
@@ -1360,6 +1403,8 @@ func observeAntigravitySandboxProblem(q *Request, host string, probe *contract.A
 }
 
 func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*string, uint64, error) {
+	pt := pollTraceFrom(q.ctx())
+	pt.enter("observe_prepare")
 	host := hostOf(q)
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
@@ -1442,7 +1487,13 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	// Keep the cache check, SQL write and commit callback in order for this
 	// host. The transaction releases its host lock before the callback runs.
 	entry := a.hostWakeEntryFor(host)
+	pt.enter("observe_lock")
+	lockStart := time.Now()
 	entry.observationMu.Lock()
+	if pt != nil {
+		pt.observeLockReached = true
+		pt.observeLockDur = time.Since(lockStart)
+	}
 	defer entry.observationMu.Unlock()
 	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, outboxSig, now)
 	loadObs := hostLoadFromContract(b.Load, now)
@@ -1464,9 +1515,21 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 
 	var flushGen uint64
 	ctx := q.ctx()
+	if pt != nil {
+		pt.observeFlushSet = true
+		pt.observeFlush = flushObs || flushStores
+		pt.observeFlushStores = flushStores
+	}
 	if flushObs || flushStores {
 		obs.LastSeenAt = now
-		if err := a.store.Write(ctx, nil, []string{"host:" + host}, func(wq *Request) error {
+		writeCtx := ctx
+		if pt != nil {
+			pt.enter("observe_write")
+			pt.observeWriteCalled = true
+			writeCtx = context.WithValue(ctx, storeWriteTimingKey{}, &pt.observeWriteTiming)
+		}
+		writeStart := time.Now()
+		err := a.store.Write(writeCtx, nil, []string{"host:" + host}, func(wq *Request) error {
 			if flushObs {
 				type previousPoll struct {
 					Update         json.RawMessage                     `json:"update"`
@@ -1566,7 +1629,11 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				}
 			})
 			return nil
-		}); err != nil {
+		})
+		if pt != nil {
+			pt.observeWriteDur += time.Since(writeStart)
+		}
+		if err != nil {
 			return nil, 0, err
 		}
 	}
@@ -1574,12 +1641,14 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 }
 
 func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract.PollReply, error) {
+	pt := pollTraceFrom(q.ctx())
 	host := hostOf(q)
 	a.observeLoginPoll(host, b.ActiveAccountLogins)
 	target, flushGen, err := a.observeHostPoll(q, b, now)
 	if err != nil {
 		return contract.PollReply{}, err
 	}
+	pt.enter("diagnosis")
 	if err := recordDiagnosis(q, host, b.Diagnosis); err != nil {
 		return contract.PollReply{}, err
 	}
@@ -1594,7 +1663,20 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 			target = cur
 		}
 		if target > 0 || !a.dispatchLoopStarted.Load() {
-			if err := a.waitDispatchCaughtUp(ctx, target); err != nil {
+			pt.enter("dispatch_wait")
+			waitStart := time.Now()
+			if pt != nil {
+				pt.dispatchWaitCalled = true
+				pt.dispatchFlushGen = flushGen
+				pt.dispatchTargetGen = target
+				pt.dispatchDoneBeforeGen = a.currentDispatchDoneGen()
+			}
+			err := a.waitDispatchCaughtUp(ctx, target)
+			if pt != nil {
+				pt.dispatchDoneAfterGen = a.currentDispatchDoneGen()
+				pt.dispatchWaitDur = time.Since(waitStart)
+			}
+			if err != nil {
 				return contract.PollReply{}, err
 			}
 		}
@@ -1615,23 +1697,46 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 			if len(out) > 0 || len(loginCodes) > 0 || pollWantsDiagnosis(q, host) {
 				break
 			}
+			pt.enter("long_poll_wait")
+			waitStart := time.Now()
 			select {
 			case <-ctx.Done():
+				if pt != nil {
+					pt.longPollWaitCalled = true
+					pt.longPollCycles++
+					pt.longPollWaitDur += time.Since(waitStart)
+				}
 				return contract.PollReply{}, ctx.Err()
 			case <-a.stoppedCh():
+				if pt != nil {
+					pt.longPollWaitCalled = true
+					pt.longPollCycles++
+					pt.longPollWaitDur += time.Since(waitStart)
+				}
 				out = []contract.Command{}
 				goto replyNow
 			case <-deadline.C:
+				if pt != nil {
+					pt.longPollWaitCalled = true
+					pt.longPollCycles++
+					pt.longPollWaitDur += time.Since(waitStart)
+				}
 				out, err = a.pollReadyCommands(ctx, host, b.Capabilities)
 				if err != nil {
 					return contract.PollReply{}, err
 				}
 				goto replyNow
 			case <-wakeCh:
+				if pt != nil {
+					pt.longPollWaitCalled = true
+					pt.longPollCycles++
+					pt.longPollWaitDur += time.Since(waitStart)
+				}
 			}
 		}
 	}
 replyNow:
+	pt.enter("reply")
 	if len(loginCodes) == 0 && ctx.Err() == nil {
 		loginCodes = a.takeLoginCodes(host, b.ActiveAccountLogins)
 	}
