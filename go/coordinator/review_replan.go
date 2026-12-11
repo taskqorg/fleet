@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -190,6 +191,22 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 	}
 	check, _ := taskLiveCheck(t)
 	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check}
+	materials, err := reviewReplanReadInputs(q, t, &r)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	forge := replanForgeInputs{Diffstat: "unknown (no exact-head PR comparison)"}
+	if claim := q.reviewReplanWake; claim != nil && ref.PRNumber != 0 {
+		seen, available := claim.Result.(replanForgeInputs)
+		if !available || seen.Head != ref.PRHead || seen.Brief != materials.Citations {
+			app := q.app
+			claim.Call = func(ctx context.Context) any {
+				return reviewReplanForgeEvidence(ctx, app, ref, materials.Citations)
+			}
+			return "collecting review replan evidence", time.Time{}, nil
+		}
+		forge = seen
+	}
 	p := Problem{Cause: reviewReplanCause(t.ID), ProjectID: deref(t.ProjectID),
 		Text: "Review did not converge on " + firstString(deref(t.Code), t.ID), Data: r}
 	id, err := problemRaiseID(q, reviewReplanSource, p)
@@ -205,7 +222,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 	}
 	var inputs []string
 	if err := withSavepoint(q, func(q *Request) (err error) {
-		inputs, err = reviewReplanInputs(q, t, &r)
+		inputs, err = reviewReplanSaveInputs(q, t, &r, materials, forge)
 		return err
 	}); err != nil {
 		r.OldTextArtifact = ""
@@ -299,7 +316,55 @@ func reviewReplanPrompt(taskID string) string {
 		"Any follow-up uses task_create with held true and dependsOn this task. Do not edit design documents, modify dependencies on the current task, publish, close a PR, answer an owner decision or cancel. End after the proposal."
 }
 
-func reviewReplanInputs(q *Request, t db.Task, r *reviewReplan) ([]string, error) {
+type replanReportInput struct {
+	ArtifactID string
+	Text       string
+}
+
+type replanTaskInputs struct {
+	Evidence  string
+	Citations string
+	Reports   []replanReportInput
+}
+
+func reviewReplanReadInputs(q *Request, t db.Task, r *reviewReplan) (replanTaskInputs, error) {
+	var out replanTaskInputs
+	answers, err := q.db().TaskReviewOwnerAnswers(q.ctx(), db.TaskReviewOwnerAnswersParams{TaskID: t.ID, OwnerEmail: ownerEmail(q)})
+	if err != nil {
+		return out, err
+	}
+	var evidence strings.Builder
+	fmt.Fprintf(&evidence, "Task: %s\nPR: %s\nLast passed head: %s\nStored live check: %s\nRepeating theme: %s\n", t.Title, firstString(r.Refusal.PRURL, "unknown"),
+		firstString(r.Refusal.LastPassedHead, "unknown"), firstString(r.OldLiveCheck, "none"), firstString(r.Refusal.Theme, "unknown"))
+	for _, a := range answers {
+		fmt.Fprintf(&evidence, "\n%s\n\nAnswer by %s: %s\n", a.Text, a.AnsweredBy, a.Answer)
+	}
+	out.Evidence = evidence.String()
+	var citations strings.Builder
+	citations.WriteString(r.OldText)
+	citations.WriteString(out.Evidence)
+	rounds, err := q.db().TaskReviewRounds(q.ctx(), t.ID)
+	if err != nil {
+		return out, err
+	}
+	for _, round := range rounds {
+		report, err := reviewRoundText(q, round, true)
+		if err != nil {
+			return out, err
+		}
+		citations.WriteByte('\n')
+		citations.WriteString(report)
+		if round.ArtifactStored && round.ArtifactID != "" {
+			out.Reports = append(out.Reports, replanReportInput{ArtifactID: round.ArtifactID})
+		} else if _, verdict, _ := reviewVerdictDetail(report); verdict != "" {
+			out.Reports = append(out.Reports, replanReportInput{Text: report})
+		}
+	}
+	out.Citations = citations.String()
+	return out, nil
+}
+
+func reviewReplanSaveInputs(q *Request, t db.Task, r *reviewReplan, materials replanTaskInputs, forge replanForgeInputs) ([]string, error) {
 	save := func(name, body string) (string, error) {
 		id, _, err := saveTaskObject(withTx(q), q.app, t.ProjectID, &t.ID, "prod", r.Refusal.WriterExecutionID, name, []byte(body), "text/markdown")
 		return id, err
@@ -310,52 +375,27 @@ func reviewReplanInputs(q *Request, t db.Task, r *reviewReplan) ([]string, error
 	}
 	r.OldTextArtifact = old
 	ids := []string{old}
-	answers, err := q.db().TaskReviewOwnerAnswers(q.ctx(), db.TaskReviewOwnerAnswersParams{TaskID: t.ID, OwnerEmail: ownerEmail(q)})
-	if err != nil {
-		return nil, err
-	}
-	var evidence strings.Builder
-	fmt.Fprintf(&evidence, "Task: %s\nPR: %s\nLast passed head: %s\nStored live check: %s\nRepeating theme: %s\n", t.Title, firstString(r.Refusal.PRURL, "unknown"),
-		firstString(r.Refusal.LastPassedHead, "unknown"), firstString(r.OldLiveCheck, "none"), firstString(r.Refusal.Theme, "unknown"))
-	for _, a := range answers {
-		fmt.Fprintf(&evidence, "\n%s\n\nAnswer by %s: %s\n", a.Text, a.AnsweredBy, a.Answer)
-	}
-	var citations strings.Builder
-	citations.WriteString(r.OldText)
-	citations.WriteString(evidence.String())
-	rounds, err := q.db().TaskReviewRounds(q.ctx(), t.ID)
-	if err != nil {
-		return nil, err
-	}
-	for i, round := range rounds {
-		report, err := reviewRoundText(q, round, true)
+	for i, report := range materials.Reports {
+		if report.ArtifactID != "" {
+			if !slices.Contains(ids, report.ArtifactID) {
+				ids = append(ids, report.ArtifactID)
+			}
+			continue
+		}
+		id, err := save(fmt.Sprintf("review-round-%d.md", i+1), report.Text)
 		if err != nil {
 			return nil, err
 		}
-		citations.WriteByte('\n')
-		citations.WriteString(report)
-		if round.ArtifactStored && round.ArtifactID != "" {
-			if !slices.Contains(ids, round.ArtifactID) {
-				ids = append(ids, round.ArtifactID)
-			}
-		} else if _, verdict, _ := reviewVerdictDetail(report); verdict != "" {
-			id, err := save(fmt.Sprintf("review-round-%d.md", i+1), report)
-			if err != nil {
-				return nil, err
-			}
-			ids = append(ids, id)
-		}
+		ids = append(ids, id)
 	}
-	diffstat, designs, complete := reviewReplanForgeEvidence(q, r.Refusal, citations.String())
-	r.CompleteDiff = complete
-	fmt.Fprintf(&evidence, "\nDiffstat against merge base:\n%s\n", diffstat)
-	id, err := save("replan-evidence.md", evidence.String())
+	r.CompleteDiff = forge.Complete
+	id, err := save("replan-evidence.md", materials.Evidence+"\nDiffstat against merge base:\n"+forge.Diffstat+"\n")
 	if err != nil {
 		return nil, err
 	}
 	ids = append(ids, id)
-	if designs != "" {
-		id, err := save("replan-design-documents.md", designs)
+	if forge.Designs != "" {
+		id, err := save("replan-design-documents.md", forge.Designs)
 		if err != nil {
 			return nil, err
 		}
@@ -453,8 +493,16 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 }
 
 func droppedReviewOutcome(old, next string) bool {
+	protected := strings.Join(reviewOutcomeLines(next), "\n")
+	return slices.ContainsFunc(reviewOutcomeLines(old), func(line string) bool {
+		return !briefHasLiveCriterion(protected, line)
+	})
+}
+
+func reviewOutcomeLines(text string) []string {
+	var lines []string
 	amendable := false
-	for line := range strings.SplitSeq(old, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -475,11 +523,11 @@ func droppedReviewOutcome(old, next string) bool {
 				amendable = false
 			}
 		}
-		if !amendable && !briefHasLiveCriterion(next, line) {
-			return true
+		if !amendable {
+			lines = append(lines, line)
 		}
 	}
-	return false
+	return lines
 }
 
 func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, reason string) error {
@@ -495,6 +543,15 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	}
 	rc := &r.Change
 	rc.ReplanProblemID = p.ID
+	if rc.PRNumber != 0 && rc.LastPassedArtifactID != "" {
+		pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
+		if err != nil {
+			return err
+		}
+		if !open || !reviewReplanSamePR(pr, *rc) {
+			rc.LastPassedArtifactID = ""
+		}
+	}
 	text := fmt.Sprintf("Review not converging on %s (%s). %s\n", firstString(deref(t.Code), t.ID), t.Title, reason)
 	if r.Proposal != nil {
 		text += "\nReplan: " + r.Proposal.Summary + "\n"
@@ -672,6 +729,19 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 		return reviewReplanNote(q, p, "The pull request changed after the replan. The current branch owner and head need verification before continuing.")
 	}
 	if open && r.Proposal != nil && deref(r.Proposal.KeepHead) == rc.PRHead && rc.PRHead != "" {
+		claim := q.reviewReplanWake
+		if claim == nil {
+			return wakeTask(q, t.ID)
+		}
+		observed, ok := claim.Result.(replanLiveHead)
+		if !ok || !reviewReplanSamePR(pr, observed.Binding) || observed.Binding.PRBaseBranch != rc.PRBaseBranch {
+			app, project, binding := q.app, deref(t.ProjectID), *rc
+			claim.Call = func(ctx context.Context) any { return reviewReplanObserveHead(ctx, app, project, binding) }
+			return nil
+		}
+		if !observed.Matches {
+			return reviewReplanNote(q, p, "The forge did not confirm the open pull request and exact narrowed head. The writer is waiting for that binding to be verified.")
+		}
 		continued, err := reviewReplanContinue(q, t, p, *rc)
 		if err != nil {
 			return err
@@ -869,6 +939,15 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 	}
 	if answer == reviewConvergenceCancel && !q.person.Owner {
 		return nil, fail(403, "Cancelling after a replan requires the Fleet owner")
+	}
+	if answer == reviewConvergencePublishChoice(r.Change) && r.Change.PRNumber != 0 {
+		pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
+		if err != nil {
+			return nil, err
+		}
+		if !open || !reviewReplanSamePR(pr, r.Change) {
+			return nil, fail(409, "The pull request binding changed. The retained Pass needs the same live publishing lease.")
+		}
 	}
 	if answer == reviewReplanNarrow && r.EscalationHash != "" && r.EscalationHash == replanTaskScopeHash(t) {
 		return nil, fail(409, "Edit the task with the narrowed text before choosing Narrow.")

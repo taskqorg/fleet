@@ -426,11 +426,46 @@ func TestReviewReplanRetainsOriginalBranchOwner(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		head := strings.Repeat("a", 40)
 		change := reviewConvergenceData{WriterSessionID: newerSession, PRProvider: "github", PRHost: "github.com",
-			PRRepo: projectpublisher.Repo, PRBranch: "fleet/" + ownerSession, PRHead: strings.Repeat("a", 40)}
-		next, err := reviewReplanContinue(q, task, db.Problem{ID: newID()}, change)
-		if err != nil || next == nil || next.SessionID != ownerSession || !next.FreshReviewContext || next.Dispatch == nil || deref(next.Dispatch.Host) != hostID {
-			t.Fatalf("expected pinned continuation in original branch owner, got %+v, %v", next, err)
+			PRRepo: projectpublisher.Repo, PRBranch: "fleet/" + ownerSession, PRHead: head, PRNumber: 1929, PRBaseBranch: "main"}
+		if err := audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+			Provider: change.PRProvider, Host: change.PRHost, Repo: change.PRRepo, Number: change.PRNumber,
+			Branch: change.PRBranch, HeadSha: head, BaseBranch: &change.PRBaseBranch, State: "OPEN", SourceExecutionId: &ownerExecution,
+		}, auditExtra{ProjectID: task.ProjectID}); err != nil {
+			return err
+		}
+		plan := reviewReplan{TaskID: taskID, Change: change, AppliedAt: ptr(time.Now()),
+			Proposal: &contract.TaskReviewReplanProposal{KeepHead: &head}}
+		id, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
+			Text: "Verify the retained pull request", Data: plan})
+		if err != nil {
+			return err
+		}
+		problem, err := problemFind(q, id, "")
+		if err != nil {
+			return err
+		}
+		claim := &kitClaim{}
+		q.reviewReplanWake = claim
+		if err := reviewReplanResume(q, task, problem, &plan); err != nil || claim.Call == nil || plan.Finished {
+			t.Fatalf("retained head needs a fresh forge read: finished=%t err=%v", plan.Finished, err)
+		}
+		claim.Result, claim.Call = replanLiveHead{Binding: change}, nil
+		if err := reviewReplanResume(q, task, problem, &plan); err != nil || claim.Call != nil || plan.Finished {
+			t.Fatalf("unconfirmed forge head must wait: finished=%t err=%v", plan.Finished, err)
+		}
+		claim.Result = replanLiveHead{Binding: change, Matches: true}
+		if err := reviewReplanResume(q, task, problem, &plan); err != nil || !plan.Finished {
+			t.Fatalf("confirmed retained head should resume: finished=%t err=%v", plan.Finished, err)
+		}
+		runs, err := agentExecutions(q, ownerSession)
+		if err != nil || len(runs) != 2 {
+			t.Fatalf("expected a new turn in the original branch owner, got %d, %v", len(runs), err)
+		}
+		next := runs[1]
+		if !next.FreshReviewContext || next.Dispatch == nil || deref(next.Dispatch.Host) != hostID {
+			t.Fatalf("expected pinned fresh context in the branch owner, got %+v", next)
 		}
 		return nil
 	}); err != nil {
@@ -472,5 +507,23 @@ func TestReviewReplanRetirementFences(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
+	report := "F1 [brief-design] docs/brief.md#goal: Real finding.\n" +
+		"````text\nF2 [brief-design] docs/brief.md#example: Quoted example.\n```\n" +
+		"F3 [brief-design] docs/brief.md#nested: Still quoted.\n````\n"
+	if want := []string{"docs/brief.md#goal"}; !slices.Equal(designThemeClauses(report), want) {
+		t.Fatalf("themes = %v want %v", designThemeClauses(report), want)
+	}
+	text := "https://github.com/taskqorg/fleet/blob/main/docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded docs/contracts/task-lifecycle.md"
+	if want := []string{"docs/designs/fleet-delivery-pipeline.md", "docs/contracts/task-lifecycle.md"}; !slices.Equal(replanDesignPaths(text), want) {
+		t.Fatalf("design inputs = %v want %v", replanDesignPaths(text), want)
+	}
+	const old = "Expected outcome:\nKeep the receipt.\n\nAcceptance checks:\nCheck the route."
+	const dropped = "Expected outcome:\n\nOut list:\nKeep the receipt."
+	if !droppedReviewOutcome(old, dropped) || droppedReviewOutcome(old, strings.ReplaceAll(old, "Check the route.", "Check the receipt.")) {
+		t.Fatal("replan must preserve outcome lines in the outcome scope and allow changing acceptance checks")
 	}
 }

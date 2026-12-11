@@ -316,7 +316,11 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	case "reply":
 		disposition, due, err = deliverTaskReply(q, now, w)
 	case "task":
+		q.reviewReplanWake = c
 		disposition, due, err = decideTaskAction(q, now, w)
+		if c.Call != nil {
+			return err
+		}
 		if err == nil && due.IsZero() && disposition != "" && disposition != "operator pause" {
 			err = clearSupersededTaskRecovery(q, w.SourceID)
 		}

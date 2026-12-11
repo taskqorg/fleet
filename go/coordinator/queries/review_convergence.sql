@@ -19,6 +19,7 @@ SELECT
   COALESCE(NULLIF(w.review_head, ''), NULLIF(s.payload->>'reviewHead', ''), '')::text AS review_head,
   COALESCE(w.verdict, '')::text AS verdict,
   COALESCE(w.verdict_summary, '')::text AS verdict_summary,
+  COALESCE((s.payload->'reviewRecovery')::text, 'null')::text AS review_recovery,
   COALESCE(
     NULLIF(w.artifact_id, ''),
     (SELECT a.id FROM artifact a
@@ -58,7 +59,7 @@ WHERE e.tombstoned_at IS NULL
     OR s.subject = 'task:' || sqlc.arg(task_id)::text
     OR s.created_by_session_id IN (SELECT id FROM task_sessions)
     OR s.created_by_execution_id IN (SELECT id FROM task_execs)
-    OR s.payload->>'pipelineRunId' IN (SELECT id FROM task_pipeline_runs)
+    OR s.pipeline_run_id IN (SELECT id FROM task_pipeline_runs)
   )
 ORDER BY COALESCE(e.ended_at, w.delivered_at, e.started_at, e.updated_at) ASC, e.id ASC;
 

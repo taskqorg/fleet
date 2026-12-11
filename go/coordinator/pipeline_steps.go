@@ -1181,8 +1181,8 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 			return "", fail(409, reviewConvergenceRefusalMessage)
 		}
 	}
-	if step.Role == "reviewer" || reviewStep {
-		s.Access, s.Branch = "read", new(false)
+	if step.Role == "reviewer" || reviewStep || outputMode == pipelineReviewReply {
+		s.Access, s.Branch, s.Role = "read", new(false), "reviewer"
 	}
 	if choice != "" {
 		s.Account, s.ReviewChoice, s.ReviewPending = "", choice, true

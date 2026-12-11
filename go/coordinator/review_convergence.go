@@ -241,6 +241,12 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 		return nil, err
 	}
 	since, restartAt := reviewConvergenceWatermark(lastUsedPassAt, existing)
+	legacyExtra := false
+	if existing != nil && existing.State == db.QuestionStateAnswered {
+		var data questionData
+		_ = json.Unmarshal(existing.Data, &data)
+		legacyExtra = data.ReviewConvergence != nil && data.ReviewConvergence.ExtraRoundsGranted && !data.ReviewConvergence.RecommendationApplied
+	}
 
 	published, err := q.db().TaskReviewPublishedChanges(q.ctx(), taskID)
 	if err != nil {
@@ -303,6 +309,15 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 		if verdict == reviewPass && forgeSHAPattern.MatchString(parsedHead) && r.ArtifactID != "" && r.ArtifactStored {
 			lastPassedHead = parsedHead
 			lastPassedArt = r.ArtifactID
+			// A recovery Pass can only move the PR under the lease it reviewed.
+			// It remains valid history even when its original lease is obsolete.
+			if parsedHead != pr.HeadSha {
+				var binding *reviewRecoveryBinding
+				if json.Unmarshal([]byte(r.ReviewRecovery), &binding) != nil ||
+					binding != nil && (binding.Lease != pr.HeadSha || binding.Branch != pr.Branch || binding.Number != pr.Number) {
+					lastPassedArt = ""
+				}
+			}
 		}
 		if !r.FinishedAt.After(since) {
 			continue
@@ -314,6 +329,9 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 		}
 		if verdict == reviewFail {
 			fails = append(fails, round)
+		}
+		if legacyExtra {
+			continue
 		}
 		for _, clause := range designThemeClauses(final) {
 			if themes[clause] && theme == "" {
@@ -394,8 +412,20 @@ var reviewDesignFinding = regexp.MustCompile(`^F[1-9][0-9]* \[brief-design\] (.+
 
 func designThemeClauses(report string) []string {
 	var clauses []string
+	var fence string
 	for line := range strings.SplitSeq(report, "\n") {
-		m := reviewDesignFinding.FindStringSubmatch(strings.TrimSpace(line))
+		trimmed := strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(trimmed, fence) && strings.TrimRight(trimmed, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fence = trimmed[:len(trimmed)-len(strings.TrimLeft(trimmed, trimmed[:1]))]
+			continue
+		}
+		m := reviewDesignFinding.FindStringSubmatch(strings.TrimRight(line, " \t\r"))
 		if len(m) == 2 && !slices.Contains(clauses, m[1]) {
 			clauses = append(clauses, m[1])
 		}

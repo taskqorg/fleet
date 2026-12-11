@@ -278,13 +278,25 @@ func TestReviewConvergenceUsedPassResetsCount(t *testing.T) {
 	seedReviewRound(t, e, taskID, writerSessionID, writerExecID, strings.Repeat("1", 40), reviewFail, "Fail 1", base, true)
 	seedReviewRound(t, e, taskID, writerSessionID, writerExecID, strings.Repeat("2", 40), reviewFail, "Fail 2", base.Add(2*time.Minute), true)
 	passHead := strings.Repeat("3", 40)
-	_, passArt := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, passHead, reviewPass, "Looks good", base.Add(4*time.Minute), true)
+	passExecution, passArt := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, passHead, reviewPass, "Looks good", base.Add(4*time.Minute), true)
 	seedReviewRound(t, e, taskID, writerSessionID, writerExecID, strings.Repeat("4", 40), reviewFail, "Fail 3", base.Add(6*time.Minute), true)
 
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, taskID, "fleet", writerExecID, writerSessionID, "", "session_start")
 		if err != nil || ref == nil || ref.FailCount != 3 || ref.LastPassedHead != passHead || ref.LastPassedArtifactID != passArt {
 			t.Fatalf("with unused Pass: ref=%+v err=%v; want refusal with FailCount=3 and LastPassedHead=%s", ref, err, passHead)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	lifecycleSQL(t, e, `UPDATE session SET payload=payload || $2::jsonb WHERE id=(SELECT session_id FROM execution WHERE id=$1)`,
+		passExecution, jsonBytes(doc{"reviewRecovery": doc{"lease": strings.Repeat("c", 40), "branch": "fleet/" + writerSessionID, "number": 1857}}))
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		ref, err := reviewConvergenceCheck(q, taskID, "fleet", writerExecID, writerSessionID, "", "session_start")
+		if err != nil || ref == nil || ref.LastPassedHead != passHead || ref.LastPassedArtifactID != "" {
+			t.Fatalf("a Pass on an obsolete lease is evidence without a publish option: ref=%+v err=%v", ref, err)
 		}
 		return nil
 	}); err != nil {
@@ -603,8 +615,11 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 
 		// Verify 2 more Fails are admitted.
 		afterAns := time.Now().UTC().Add(2 * time.Second)
-		seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("d", 40), reviewFail, "Extra fail 1", afterAns, true)
-		seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("e", 40), reviewFail, "Extra fail 2", afterAns.Add(time.Minute), true)
+		extra1, _ := seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("d", 40), reviewFail, "Extra fail 1", afterAns, true)
+		extra2, _ := seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("e", 40), reviewFail, "Extra fail 2", afterAns.Add(time.Minute), true)
+		for _, execution := range []string{extra1, extra2} {
+			seedReviewText(t, e, execution, "## Verdict\nFail: defect\nF1 [brief-design] docs/brief.md#design: Repeated design concern.")
+		}
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			ref, err := reviewConvergenceCheck(q, taskID, "fleet", "", writerSessionID, "", "session_start")
 			if err != nil || ref != nil {

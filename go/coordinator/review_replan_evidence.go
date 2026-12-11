@@ -12,7 +12,28 @@ import (
 	"time"
 )
 
-var replanDesignPath = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./-])(docs/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.md)(?:$|[^A-Za-z0-9_./-])`)
+var replanDesignPath = regexp.MustCompile(`docs/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.md`)
+
+func replanDesignPaths(text string) []string {
+	var paths []string
+	for _, bounds := range replanDesignPath.FindAllStringIndex(text, -1) {
+		start, end := bounds[0], bounds[1]
+		// A slash can introduce a path in a forge link. A letter, number,
+		// dash or underscore continues the surrounding filename.
+		if start > 0 && replanPathWord(text[start-1]) || end < len(text) && replanPathWord(text[end]) {
+			continue
+		}
+		path := text[start:end]
+		if !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func replanPathWord(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+}
 
 type replanDiffFile struct {
 	Filename         string `json:"filename"`
@@ -28,15 +49,21 @@ type replanComparison struct {
 	Complete        bool
 }
 
-func reviewReplanForgeEvidence(q *Request, ref reviewConvergenceRefusal, brief string) (string, string, bool) {
+type replanForgeInputs struct {
+	Head, Brief, Diffstat, Designs string
+	Complete                       bool
+}
+
+func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConvergenceRefusal, brief string) replanForgeInputs {
+	out := replanForgeInputs{Head: ref.PRHead, Brief: brief, Diffstat: "unknown (no exact-head PR comparison)"}
 	if ref.PRNumber == 0 || !forgeSHAPattern.MatchString(ref.PRHead) {
-		return "unknown (no exact-head PR comparison)", "Design document originals unavailable from this PR binding.", false
+		return out
 	}
 	owner, repo, ok := strings.Cut(ref.PRRepo, "/")
 	if !ok {
-		return "unknown (repository binding unavailable)", "Design document originals unavailable from this PR binding.", false
+		return out
 	}
-	ctx, cancel := context.WithTimeout(q.ctx(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var cmp replanComparison
 	var document func(string, string) ([]byte, error)
@@ -44,7 +71,7 @@ func reviewReplanForgeEvidence(q *Request, ref reviewConvergenceRefusal, brief s
 	case "github":
 		read := func(tool string, params map[string]string) ([]byte, error) {
 			params["owner"], params["repo"] = owner, repo
-			return githubReadKeyed(ctx, q.app, ref.ProjectID, tool, params)
+			return githubReadKeyed(ctx, app, ref.ProjectID, tool, params)
 		}
 		cmp = replanGitHubComparison(read, ref)
 		document = func(path, base string) ([]byte, error) {
@@ -53,14 +80,14 @@ func reviewReplanForgeEvidence(q *Request, ref reviewConvergenceRefusal, brief s
 	case "gitlab":
 		read := func(tool string, params map[string]string) ([]byte, error) {
 			params["project_id"] = url.PathEscape(ref.PRRepo)
-			return readGitlab(ctx, q.app, ref.ProjectID, ref.PRHost, owner, "", tool, params, 0)
+			return readGitlab(ctx, app, ref.ProjectID, ref.PRHost, owner, "", tool, params, 0)
 		}
 		cmp = replanGitLabComparison(read, ref)
 		document = func(path, base string) ([]byte, error) {
 			return read("review_replan_document", map[string]string{"path": url.PathEscape(path), "ref": base})
 		}
 	default:
-		return "unknown (forge comparison unavailable)", "Design document originals unavailable from this PR binding.", false
+		return out
 	}
 
 	diffstat := "unknown (merge-base comparison unavailable)"
@@ -84,14 +111,8 @@ func reviewReplanForgeEvidence(q *Request, ref reviewConvergenceRefusal, brief s
 		}
 		diffstat = b.String()
 	}
-	var paths []string
-	for _, match := range replanDesignPath.FindAllStringSubmatch(brief+"\n"+ref.Theme, -1) {
-		if !slices.Contains(paths, match[1]) {
-			paths = append(paths, match[1])
-		}
-	}
 	var designs strings.Builder
-	for _, path := range paths {
+	for _, path := range replanDesignPaths(brief + "\n" + ref.Theme) {
 		if cmp.Base == "" {
 			fmt.Fprintf(&designs, "\n## %s\n\nOriginal unavailable because the base commit is unknown.\n", path)
 			continue
@@ -105,7 +126,44 @@ func reviewReplanForgeEvidence(q *Request, ref reviewConvergenceRefusal, brief s
 			designs.WriteByte('\n')
 		}
 	}
-	return diffstat, designs.String(), cmp.Complete
+	out.Diffstat, out.Designs, out.Complete = diffstat, designs.String(), cmp.Complete
+	return out
+}
+
+type replanLiveHead struct {
+	Binding reviewConvergenceData
+	Matches bool
+}
+
+func reviewReplanObserveHead(ctx context.Context, app *App, project string, binding reviewConvergenceData) replanLiveHead {
+	result := replanLiveHead{Binding: binding}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	owner, repo, ok := strings.Cut(binding.PRRepo, "/")
+	if !ok {
+		return result
+	}
+	number := strconv.FormatInt(binding.PRNumber, 10)
+	switch binding.PRProvider {
+	case "github":
+		raw, err := readGitHubKeyed(ctx, app, project, "pull_get", map[string]string{"owner": owner, "repo": repo, "number": number}, 0)
+		var pr ghPull
+		if err == nil && json.Unmarshal(raw, &pr) == nil {
+			result.Matches = pr.Number == binding.PRNumber && pr.State == "open" &&
+				pr.Head.SHA == binding.PRHead && pr.Head.Ref == binding.PRBranch &&
+				strings.EqualFold(pr.Head.Repo.FullName, binding.PRRepo) && pr.Base.Ref == binding.PRBaseBranch
+		}
+	case "gitlab":
+		raw, err := readGitlab(ctx, app, project, binding.PRHost, owner, "", "delivery_mr",
+			map[string]string{"project_id": url.PathEscape(binding.PRRepo), "mr_iid": number}, 0)
+		var mr glMR
+		if err == nil && json.Unmarshal(raw, &mr) == nil {
+			result.Matches = mr.IID == binding.PRNumber && mr.State == "opened" &&
+				mr.SourceProjectID > 0 && mr.SourceProjectID == mr.TargetProjectID &&
+				mr.SHA == binding.PRHead && mr.SourceBranch == binding.PRBranch && mr.TargetBranch == binding.PRBaseBranch
+		}
+	}
+	return result
 }
 
 func replanGitHubComparison(read func(string, map[string]string) ([]byte, error), ref reviewConvergenceRefusal) replanComparison {
