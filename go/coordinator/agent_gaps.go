@@ -549,14 +549,17 @@ func runEditClassification(ctx context.Context, d *db.Queries, executionID strin
 	if err != nil {
 		return "", nil, err
 	}
-	link := strings.TrimRight(browserOrigin, "/") + "/results/" + url.PathEscape(artifactID)
+	link := "/results/" + url.PathEscape(artifactID)
+	if strings.HasPrefix(browserOrigin, "https://") {
+		link = strings.TrimRight(browserOrigin, "/") + link
+	}
 	return "Blocked, diagnostic kept", map[string]string{"class": "blocked, diagnostic kept", "url": link}, nil
 }
 
 // Runs under the same execution lock as worktree observation ingestion.
 func refreshRunEditDiagnostic(ctx context.Context, d *db.Queries, executionID string) error {
 	text, classification, err := runEditClassification(ctx, d, executionID)
-	if err != nil || classification["url"] == "" {
+	if err != nil {
 		return err
 	}
 	return d.ProblemRunEditDiagnostic(ctx, db.ProblemRunEditDiagnosticParams{

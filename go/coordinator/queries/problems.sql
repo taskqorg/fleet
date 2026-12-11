@@ -15,9 +15,9 @@ INSERT INTO problem(id, cause, source, rule, project_id, text, data, owner_bot_i
 VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb, sqlc.narg(owner_bot_id), @severity);
 
 -- name: ProblemRunEditDiagnostic :exec
-UPDATE problem SET text = @text, data=data || @classification::jsonb
+UPDATE problem SET text = @text, data=(data - 'url') || @classification::jsonb
 WHERE cause = @cause AND tombstoned_at IS NULL
- AND (text IS DISTINCT FROM @text OR NOT data @> @classification::jsonb);
+ AND (text IS DISTINCT FROM @text OR data IS DISTINCT FROM (data - 'url') || @classification::jsonb);
 
 -- name: ProblemLinkAutoWork :exec
 UPDATE problem SET work = @work::text, phase = 'watching', phase_at = now(), wake_reason = NULL,

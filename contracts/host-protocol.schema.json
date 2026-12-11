@@ -2280,6 +2280,10 @@
           "$comment": "The owning session's native command when reserving a blocked diagnostic.",
           "type": "string"
         },
+        "existingOnly": {
+          "$comment": "Resume an admitted blocked diagnostic by ID. Refuse if the reservation does not exist.",
+          "type": "boolean"
+        },
         "artifactId": {
           "type": "string"
         },

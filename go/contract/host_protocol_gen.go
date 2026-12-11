@@ -472,6 +472,7 @@ type ArtifactReserveRequest struct {
 	CommandId          *string `json:"commandId,omitempty"`
 	DerivedFrom        *string `json:"derivedFrom,omitempty"`
 	ExecutionId        string  `json:"executionId"`
+	ExistingOnly       *bool   `json:"existingOnly,omitempty"`
 	HostId             string  `json:"hostId"`
 	MediaType          string  `json:"mediaType"`
 	Name               string  `json:"name"`

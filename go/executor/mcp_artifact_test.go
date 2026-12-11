@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -171,6 +172,39 @@ func TestArtifactSaveBlockedDiagnostic(t *testing.T) {
 	_, err = artifactCall(ctx, "artifact_save", args, dbExec{db})
 	if err == nil || err.Error() != "Invalid artifact tool arguments" {
 		t.Fatalf("artifact_save with a caller-selected execution returned %v", err)
+	}
+}
+
+// A transfer queued by a native process can run after that process has
+// exited, even when the executor has not journaled or sent the close yet.
+func TestBlockedDiagnosticFirstReserveAfterNativeExit(t *testing.T) {
+	db := artifactJournal(t)
+	cmd := exec.Command("sh", "-c", "read line || true")
+	stdin, err := cmd.StdinPipe()
+	noErr(t, err)
+	noErr(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	pid := cmd.Process.Pid
+	ident, err := identity(pid)
+	noErr(t, err)
+	_, err = db.Exec(`INSERT INTO commands (id, body) VALUES ('this-command', '{}')`)
+	noErr(t, err)
+	_, err = db.Exec(`INSERT INTO launches (execution, command, session, grp) VALUES ('this-run', 'this-command', 'session', ?)`, pid)
+	noErr(t, err)
+	_, err = db.Exec(`INSERT INTO owned (execution, pid, identity) VALUES ('this-run', ?, ?)`, pid, ident)
+	noErr(t, err)
+	if f := checkDiagnosticLaunch(db, "this-run", "this-command"); f != nil {
+		t.Fatalf("live native run was refused: %+v", f)
+	}
+
+	noErr(t, stdin.Close())
+	noErr(t, cmd.Wait())
+	path := filepath.Join(t.TempDir(), "diagnostic.txt")
+	noErr(t, os.WriteFile(path, []byte("sandbox blocked the edit"), 0600))
+	body := transferJob{Path: path, ExecutionId: "this-run", CommandID: new("this-command"), Role: contract.BlockedDiagnosticRole}
+	// A nil client fails if runUpload attempts a coordinator request.
+	if _, f := runUpload(nil, db, "diagnostic", &body); f == nil || !f.refused {
+		t.Fatalf("first reservation after native exit: %+v", f)
 	}
 }
 

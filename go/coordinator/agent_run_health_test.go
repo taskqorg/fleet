@@ -114,6 +114,11 @@ func TestRunEditProblemBlockedDiagnostic(t *testing.T) {
 		{name: "no diagnostic", initialClass: noEdits},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.late {
+				origin := browserOrigin
+				browserOrigin = ""
+				t.Cleanup(func() { browserOrigin = origin })
+			}
 			task, session, run := newID(), newID(), newID()
 			lifecycleTask(t, e, task, session, run, "running")
 			nativeCommand := func(executionID, sessionID string) string {
@@ -243,6 +248,14 @@ func TestRunEditProblemBlockedDiagnostic(t *testing.T) {
 				}
 				if after := readProblem(kept); after != before {
 					t.Fatalf("late diagnostic changed Problem fields outside text and data: before=%s after=%s", before, after)
+				}
+				var purge contract.ArtifactPurgeReply
+				e.opInto(t, "artifact_purge", doc{"contentHash": digest, "reason": "test diagnostic purge"}, e.ownerHeaders(), &purge)
+				if purge.Artifacts != 1 || purge.Deleted != 1 {
+					t.Fatalf("linked diagnostic was not purged: %+v", purge)
+				}
+				if after := readProblem(noEdits); after != before {
+					t.Fatalf("purge changed Problem fields outside text and data: before=%s after=%s", before, after)
 				}
 			}
 		})

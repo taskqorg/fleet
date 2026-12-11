@@ -517,6 +517,35 @@ func recoverUpload(db *sql.DB, id, path string, body *transferJob, digest *strin
 	return nil, true
 }
 
+// A queued transfer can outlive its native turn before PostgreSQL receives
+// the close receipt. Require the journal's open command and its live process
+// incarnation before sending this diagnostic's first reserve.
+func checkDiagnosticLaunch(db *sql.DB, executionID, commandID string) *failure {
+	if db == nil {
+		return permanentf("Blocked diagnostic needs an executor journal")
+	}
+	var pid int
+	var ownedIdentity string
+	err := db.QueryRow(`SELECT l.grp, p.identity FROM launches l
+		JOIN owned p ON p.execution=l.execution AND p.pid=l.grp
+		JOIN commands c ON c.id=l.command
+		WHERE l.execution=? AND l.command=? AND l.mcp_fenced=0 AND c.terminal=0`, executionID, commandID).Scan(&pid, &ownedIdentity)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return retryf("reading the diagnostic launch: %v", err)
+	}
+	if err == nil {
+		table, err := processes()
+		if err != nil {
+			return retryf("reading the diagnostic process: %v", err)
+		}
+		actualIdentity, err := identity(pid)
+		if err == nil && running(table, pid) && actualIdentity == ownedIdentity {
+			return nil
+		}
+	}
+	return &failure{refused: true, msg: "Blocked diagnostic was not bound before its native run ended"}
+}
+
 // runUpload keeps the multipart and verification continuation in the caller's
 // state. Durable uploads journal it and private capture retains it while the
 // anonymous source exists. Remote verification is owned by the store host.
@@ -557,8 +586,18 @@ func runUpload(c *transferClient, db *sql.DB, id string, body *transferJob) (any
 			}
 		}
 		if body.ArtifactId == nil || *body.ArtifactId == "" {
+			// A journaled digest is returned by an admitted reservation. Recovery
+			// can re-open that same artifact ID after the native process ends.
+			var existingOnly *bool
+			if body.Role == contract.BlockedDiagnosticRole {
+				if body.Digest != "" {
+					existingOnly = new(true)
+				} else if f := checkDiagnosticLaunch(db, body.ExecutionId, str0(body.CommandID)); f != nil {
+					return nil, f
+				}
+			}
 			req := contract.ArtifactReserveRequest{HostId: c.host, ExecutionId: body.ExecutionId, CommandId: body.CommandID, ArtifactId: optStr(id), Name: body.Name, MediaType: body.MediaType,
-				Size: int64(size), Sha256: digest, Required: &required, DerivedFrom: optStr(body.DerivedFrom), Role: optStr(body.Role)}
+				Size: int64(size), Sha256: digest, Required: &required, DerivedFrom: optStr(body.DerivedFrom), Role: optStr(body.Role), ExistingOnly: existingOnly}
 			r, f := transferReply(c, contract.RouteArtifactsReserve, req)
 			if f != nil {
 				if !f.retry {

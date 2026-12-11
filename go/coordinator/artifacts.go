@@ -840,6 +840,9 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		}
 		return out, nil
 	}
+	if diagnostic && isTrue(b.ExistingOnly) {
+		return nil, fail(404, "Blocked diagnostic reservation is missing")
+	}
 	size := b.Size
 	if size < 0 {
 		return nil, fail(400, "Expected size")
@@ -2012,8 +2015,21 @@ func artifactPurge(ctx context.Context, a *App, hash string, projectID, scope *s
 				return none, err
 			}
 		}
-		if err := artWrite(ctx, a, func(d *db.Queries) error {
-			return d.ArtMarkDeleted(ctx, db.ArtMarkDeletedParams{ID: x.ID, DeletedBy: ptr("purge:" + reason)})
+		if err := txCtx(ctx, a, func(tx pgx.Tx) error {
+			diagnostic := x.Role == contract.BlockedDiagnosticRole && x.ExecutionID != nil
+			if diagnostic {
+				if err := acquireTxLocks(ctx, tx, "execution:"+*x.ExecutionID); err != nil {
+					return err
+				}
+			}
+			d := db.New(tx)
+			if err := d.ArtMarkDeleted(ctx, db.ArtMarkDeletedParams{ID: x.ID, DeletedBy: ptr("purge:" + reason)}); err != nil {
+				return err
+			}
+			if diagnostic {
+				return refreshRunEditDiagnostic(ctx, d, *x.ExecutionID)
+			}
+			return nil
 		}); err != nil {
 			return none, err
 		}

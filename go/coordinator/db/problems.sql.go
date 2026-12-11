@@ -1239,9 +1239,9 @@ func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) er
 }
 
 const problemRunEditDiagnostic = `-- name: ProblemRunEditDiagnostic :exec
-UPDATE problem SET text = $1, data=data || $2::jsonb
+UPDATE problem SET text = $1, data=(data - 'url') || $2::jsonb
 WHERE cause = $3 AND tombstoned_at IS NULL
- AND (text IS DISTINCT FROM $1 OR NOT data @> $2::jsonb)
+ AND (text IS DISTINCT FROM $1 OR data IS DISTINCT FROM (data - 'url') || $2::jsonb)
 `
 
 type ProblemRunEditDiagnosticParams struct {
