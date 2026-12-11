@@ -82,7 +82,7 @@ func TestInstalledAbandonedPublisherSettlesExactResult(t *testing.T) {
 			}
 			runLifecycleWake(t, e, "task:"+id, now.Add(2*time.Second))
 			var state, qid, offered string
-			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,coalesce(q.id,''),coalesce(q.execution_id,'')
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,coalesce(q.id,''),coalesce(t.delivered_result->>'executionId','')
 				FROM task t LEFT JOIN question q ON q.task_id=t.id AND q.kind='acceptance' AND q.state='open' WHERE t.id=$1`, id).Scan(&state, &qid, &offered)
 			if err != nil {
 				t.Fatal(err)
@@ -101,10 +101,15 @@ func TestInstalledAbandonedPublisherSettlesExactResult(t *testing.T) {
 				if state != "waiting" || offered != run {
 					t.Fatalf("expected offer for exact publisher, got state %s and execution %q", state, offered)
 				}
-				var answer contract.QuestionRow
-				e.opInto(t, "question_answer", doc{"questionId": qid, "answer": "accepted"}, e.ownerHeaders(), &answer)
-				if answer.State != "answered" {
-					t.Fatalf("offer could not be accepted: %+v", answer)
+				var detail contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
+				if detail.DeliveredResult == nil || qid != "" {
+					t.Fatalf("expected Delivered with no open question: %+v, %q", detail.DeliveredResult, qid)
+				}
+				var answer contract.TaskDetail
+				e.opInto(t, "task_accept", doc{"taskId": id, "resultId": detail.DeliveredResult.ResultId}, e.ownerHeaders(), &answer)
+				if answer.State != "completed" || answer.AcceptanceEvidence == nil {
+					t.Fatalf("result could not be accepted: %+v", answer)
 				}
 			default:
 				if state == "completed" || qid != "" {

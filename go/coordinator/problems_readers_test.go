@@ -753,7 +753,7 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 		}
 		reply, err := createProblemDecision(q, p, questionAsk{
 			Kind: "operator_decision", Text: "Replacement after pending withdrawal", AskedBy: ptr("fleet"), ProjectID: "fleet",
-			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+			Data: jsonBytes(map[string]any{"problemId": p.ID, "blocker": "authority"}),
 		}, testOwnerEmail)
 		if err != nil {
 			return err

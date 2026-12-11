@@ -286,8 +286,13 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 				// A matching confirmed check after installation permits a human offer.
 				write(t, func(q *Request) error { return wakeTask(q, task.Id) })
 				runLifecycleWake(t, e, "task:"+task.Id, time.Now().Add(time.Second))
-				assertOpenOffers(1)
-				t.Log("incomplete observation: zero offers, stale automatic offer withdrawn with audit; eligible keyed observation: one human offer")
+				assertOpenOffers(0)
+				var delivered contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &delivered)
+				if delivered.DeliveredResult == nil || !delivered.DeliveredResult.CanSettle {
+					t.Fatalf("confirmed check did not unlock Delivered: %+v", delivered.DeliveredResult)
+				}
+				t.Log("incomplete observation blocked acceptance, matching keyed observation retained a human-settleable result")
 				return
 			}
 			sql(`UPDATE execution SET data=data||jsonb_build_object('report',jsonb_build_object(

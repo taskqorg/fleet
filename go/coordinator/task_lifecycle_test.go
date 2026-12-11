@@ -1768,13 +1768,18 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		recover(dutyRun, problem, "offer", 409)
 		lifecycleSQL(t, e, "UPDATE task SET expected_outcome=NULL WHERE id=$1", taskID)
 		offered := recover(dutyRun, problem, "offer", 200)
-		if offered.QuestionId == nil || offered.Problem.State != "closed" {
-			t.Fatalf("missing human result offer or Problem settlement: %+v", offered)
+		if offered.QuestionId != nil || offered.Problem.State != "closed" {
+			t.Fatalf("unexpected question or unsettled Problem: %+v", offered)
+		}
+		var delivered contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": taskID}, h, &delivered)
+		if delivered.DeliveredResult == nil || deref(delivered.DeliveredResult.ExecutionId) != run || !delivered.DeliveredResult.CanSettle {
+			t.Fatalf("exact retained result missing from Delivered: %+v", delivered.DeliveredResult)
 		}
 		var qrows contract.QuestionsListReply
 		e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "forPeople": true}, h, &qrows)
-		if len(qrows.Questions) != 1 || qrows.Questions[0].Id != *offered.QuestionId || deref(qrows.Questions[0].ExecutionId) != run {
-			t.Fatalf("exact retained result missing from the people inbox: %+v", qrows)
+		if len(qrows.Questions) != 0 {
+			t.Fatalf("Delivered result leaked into people inbox: %+v", qrows)
 		}
 
 		taskID, sid, run = newID(), newID(), newID()
@@ -2399,17 +2404,18 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 					t.Fatalf("state %s offers %d attempts %d", state, offers, attempts)
 				}
 			case "offer":
-				if state != "waiting" || offers != 1 {
-					t.Fatalf("state %s offers %d", state, offers)
+				if state != "waiting" || offers != 0 {
+					t.Fatalf("state %s open acceptance questions %d", state, offers)
 				}
-				var questionID string
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open' AND kind='acceptance'`, id).Scan(&questionID); err != nil {
+				var resultID string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT delivered_result->>'resultId' FROM task
+					WHERE id=$1 AND delivered_result->'delivery'->>'stage'='installed'`, id).Scan(&resultID); err != nil {
 					t.Fatal(err)
 				}
-				var answer contract.QuestionRow
-				e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": "accepted"}, e.ownerHeaders(), &answer)
-				if answer.State != "answered" {
-					t.Fatalf("installed result answer = %+v", answer)
+				var answer contract.TaskDetail
+				e.opInto(t, "task_accept", doc{"taskId": id, "resultId": resultID}, e.ownerHeaders(), &answer)
+				if answer.State != "completed" || answer.AcceptanceEvidence == nil {
+					t.Fatalf("installed result acceptance = %+v", answer)
 				}
 			case "verify", "verify_recovery":
 				if state == "completed" || attempts != 1 || checkSession == "" || checkSession == sid {
@@ -2542,7 +2548,7 @@ func TestInstalledLiveCheckAfterCompletedReplyFollowup(t *testing.T) {
 				VALUES($1,$2,$3,1,$4)`, id, project, lease, asker)
 			if tc.ownerDecision {
 				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,state,asked_by,addressed_to,data)
-					VALUES($1,'operator_decision',$2,$3,'Approve a scope change?','open','fleet',$4,'{"humanOnly":true}')`,
+					VALUES($1,'operator_decision',$2,$3,'Approve a scope change?','open','fleet',$4,'{"humanOnly":true,"blocker":"product","productChoice":true}')`,
 					newID(), project, id, testOwnerEmail)
 			}
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -2760,8 +2766,8 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				runLifecycleWake(t, e, "task:"+id, now.Add(time.Second))
 			}
 			var offers int
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1
-				AND state='open' AND kind='acceptance'`, id).Scan(&offers); err != nil || offers != tc.wantOffers {
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task WHERE id=$1 AND wait_reason='delivered'
+				AND delivered_result ? 'resultId'`, id).Scan(&offers); err != nil || offers != tc.wantOffers {
 				t.Fatalf("offers = %d, want %d (%v)", offers, tc.wantOffers, err)
 			}
 			if !tc.wantStall {

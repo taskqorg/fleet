@@ -78,7 +78,7 @@ func deliveredTaskResultOf(t db.Task) (deliveredTaskResult, bool) {
 
 func maySettleDeliveredResult(q *Request, t db.Task) bool {
 	return q.person != nil && !isViewer(q.person) && mayAccessProjectID(q.person, deref(t.ProjectID)) &&
-		checkHumanAcceptance(q, t, q.person.Email, false) == nil
+		checkHumanAcceptance(q, t, q.person.Email, true) == nil
 }
 
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
@@ -102,7 +102,7 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 		return err
 	}
 	before, exists := deliveredTaskResultOf(t)
-	if exists && before.EarlierResult {
+	if exists && before.EarlierResult && (before.FailedCheckExecutionID == "" || data.FailedCheckExecutionID == "") {
 		return nil
 	}
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
@@ -129,7 +129,7 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 			return err
 		}
 		_, err := unscoped(q, func() (struct{}, error) { return struct{}{}, wakeBlocker(q, taskID) })
-		return err
+		return errors.Join(err, closeTaskRecoveryKind(q, taskID, "stalled"))
 	}
 	return nil
 }
@@ -161,9 +161,6 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
 	}
 	if reopen {
-		if err := checkHumanAcceptance(q, t, q.person.Email, true); err != nil {
-			return empty, err
-		}
 		if err := audit(q, "task:"+t.ID, "result_reopened", nil, offer, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return empty, err
 		}
@@ -181,9 +178,6 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	}
 	selected, err := eligibleOfferedTaskResult(q, t.ID, "", offer.questionData, pending, offer.OfferedBy)
 	if err != nil {
-		return empty, err
-	}
-	if err := checkHumanAcceptance(q, t, q.person.Email, selected.requireHuman); err != nil {
 		return empty, err
 	}
 	if selected.id != offer.ExecutionID || !selected.matches(offer.ArtifactIds) {
@@ -225,7 +219,8 @@ func checkedAcceptanceBasis(q *Request, t db.Task, pr *deliveryMergedPR, policy 
 
 func isEvidenceOnlyResult(t db.Task, policy deliveryProjectPolicy) bool {
 	req, err := taskAcceptancePolicy(t)
-	return err == nil && !taskRequiresHuman(t) && (req.AutoAccept == nil || *req.AutoAccept) &&
+	impact := designImpactOf(t.CompletionRequirements)
+	return err == nil && impact != "visual" && impact != "unknown" && impact != minorUIImpact && !taskRequiresHuman(t) && (req.AutoAccept == nil || *req.AutoAccept) &&
 		(!policy.autoAcceptConfigured || policy.autoAccept) &&
 		!taskRequiresPR(t, req) && req.LiveCheck == nil &&
 		!needsDesignSelection(t) && !minorUITask(t) &&

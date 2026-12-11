@@ -353,11 +353,8 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 		t.Fatalf("the routing addressee changed recovery eligibility: %+v", home.Recovery)
 	}
 	lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, *owner.QuestionID, testOwnerEmail)
-	// Verify the FLT-82 check against the private outbox, including the web
-	// fallback during an outage, a confirmed rejection, retry and acknowledgement.
-	previousOrigin := browserOrigin
-	browserOrigin = "https://fleet.example.test"
-	t.Cleanup(func() { browserOrigin = previousOrigin })
+	// Existing stall recovery remains visible on the web. Generic operational
+	// stalls may no longer open or resend a Telegram owner card.
 	lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(chat, 0), chat)
 	write := func(action func(*Request) error) {
 		t.Helper()
@@ -367,40 +364,13 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	}
 	checkAt := now.Add(10 * time.Minute)
 	write(func(q *Request) error { return telegramWatchStallsUnavailable(q, checkAt) })
-	var questionCode string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM question WHERE id=$1", *owner.QuestionID).Scan(&questionCode); err != nil {
-		t.Fatal(err)
+	write(func(q *Request) error { return telegramCheckDecisionDelivery(q, checkAt) })
+	var attempted bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM telegram_outbox WHERE id LIKE 'qp:' || $1 || '%')
+		OR EXISTS (SELECT 1 FROM problem p JOIN question q ON p.cause='telegram-card:' || q.code WHERE q.id=$1)`,
+		*owner.QuestionID).Scan(&attempted); err != nil || attempted {
+		t.Fatalf("generic stall produced an owner delivery attempt: %t (%v)", attempted, err)
 	}
-	checkDeliveryProblem := func(state string) {
-		t.Helper()
-		var seenState, notified string
-		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,coalesce(owner_bot_id,'') FROM problem
-		    WHERE cause=$1 ORDER BY seq DESC LIMIT 1`, "telegram-card:"+questionCode).Scan(&seenState, &notified)
-		if err != nil || seenState != state || notified != hal0 {
-			t.Fatalf("delivery Problem state %q bot %q: %v", seenState, notified, err)
-		}
-	}
-	checkDeliveryProblem("open")
-	checkDelivery := func() {
-		write(func(q *Request) error { return telegramCheckDecisionDelivery(q, checkAt) })
-	}
-	checkDelivery()
-	outboxID := "qp:" + *owner.QuestionID + ":resend"
-	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='failed',sent_at=now()-interval '6 minutes' WHERE id=$1`, outboxID)
-	checkDelivery()
-	var pending, text, markup string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,text,payload FROM telegram_outbox WHERE id=$1 AND chat_id=$2`, outboxID, chat).Scan(&pending, &text, &markup); err != nil ||
-		pending != "pending" || !strings.HasPrefix(text, questionCode+" · "+code+"\n") ||
-		!strings.Contains(text, "Не удалось запустить исполнителя.") ||
-		!strings.Contains(text, "Отчёт исполнителя: "+reason) || !strings.Contains(text, "Заметка дежурного бота: "+dutyNote) ||
-		!strings.Contains(markup, retry) || !strings.Contains(markup, diagnose) || !strings.Contains(markup, cancel) ||
-		!strings.Contains(markup, "qp:"+*owner.QuestionID+":") {
-		t.Fatalf("failed stall card did not retry with actionable copy: %q %q %q (%v)", pending, text, markup, err)
-	}
-	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='sent',sent_at=now(),telegram_message_id=26 WHERE id=$1`, outboxID)
-	checkDelivery()
-	checkDelivery()
-	checkDeliveryProblem("closed")
 	qid := *owner.QuestionID
 	machine := siteAgentsTestHeaders(t, e)
 	for _, op := range []string{"question_answer", "questions_answer"} {
