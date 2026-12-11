@@ -52,9 +52,16 @@ DELETE FROM project_person_group WHERE project_id=$1 AND group_id=$2;
 SELECT project_id FROM project_person_group WHERE group_id=$1 ORDER BY project_id;
 
 -- name: PersonGroupResourceGrants :many
-SELECT id, project_id, kind, level FROM access_grant
+SELECT id, project_id, kind, level, coalesce(payload->>'connection', '')::text AS connection FROM access_grant
 WHERE deleted_at IS NULL AND (payload->'groups') ? sqlc.arg(group_id)::text
 AND state NOT IN ('declined','withdrawn','revoked') ORDER BY project_id,kind,level,id;
 
 -- name: PersonGroupConnectors :many
 SELECT name FROM api_connection WHERE tombstoned_at IS NULL AND (payload->'access'->'groups') ? sqlc.arg(group_id)::text ORDER BY name;
+
+
+-- name: PersonGroupRevokeRunTokens :exec
+UPDATE run_token SET revoked_at=now(), updated_at=now()
+WHERE directed_by=sqlc.arg(email)::text AND revoked_at IS NULL AND (
+    project_id = ANY(sqlc.arg(projects)::text[]) OR (payload->'connections') ?| sqlc.arg(connections)::text[]
+);

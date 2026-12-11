@@ -64,10 +64,10 @@ func accessGrantAudience(q *Request, g accessGrant, via string) (contract.Access
 }
 
 func myAccess(q *Request, r *contract.MyAccessRequest) (contract.MyAccessReply, error) {
-	return myAccessFor(q, q.person, deref(r.ProjectId), false)
+	return myAccessFor(q, q.person, deref(r.ProjectId), nil)
 }
 
-func myAccessFor(q *Request, p *Person, project string, outside bool) (contract.MyAccessReply, error) {
+func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentHubProject) (contract.MyAccessReply, error) {
 	out := contract.MyAccessReply{Projects: []contract.MyAccessProject{}}
 	if p == nil {
 		return out, fail(403, "Person required")
@@ -86,13 +86,18 @@ func myAccessFor(q *Request, p *Person, project string, outside bool) (contract.
 	if err != nil {
 		return out, err
 	}
+	outside := outsideProjects != nil
+	offered := map[string][]string{}
+	for _, project := range outsideProjects {
+		offered[project.ID] = project.readable()
+	}
 	grants := map[string][]contract.MyAccessGrant{}
 	for _, row := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(row))
 		if g.State != "ready" || g.ExpiresAt != nil && g.ExpiresAt.UnixMilli() <= nowMs() {
 			continue
 		}
-		if outside && (g.Kind == "files" || g.Kind == "mysql" && g.Level == "write") {
+		if outside && !slices.Contains(offered[g.ProjectID], deref(g.connection())) {
 			continue
 		}
 		source := grantAccessSource(g, p)
@@ -102,7 +107,8 @@ func myAccessFor(q *Request, p *Person, project string, outside bool) (contract.
 		}
 	}
 	for _, h := range heads {
-		if (project != "" && h.id != project) || !mayAccessProjectID(p, h.id) || outside && !outsideAgentsAllowed(q, h.id) {
+		_, offeredOutside := offered[h.id]
+		if (project != "" && h.id != project) || !mayAccessProjectID(p, h.id) || outside && !offeredOutside {
 			continue
 		}
 		out.Projects = append(out.Projects, contract.MyAccessProject{Id: h.id, Name: firstString(projectSettingsOf(q, h.id).text("name"), h.id),
@@ -122,6 +128,13 @@ func connectorAudiences(q *Request, p *Person, project string, manage bool) ([]c
 	if err != nil {
 		return nil, err
 	}
+	var projectGroups []string
+	if manage && project != "" {
+		projectGroups, err = q.db().ProjectPersonGroups(q.ctx(), project)
+		if err != nil {
+			return nil, err
+		}
+	}
 	out := []contract.ConnectorGrantView{}
 	for _, c := range connections {
 		if isAccessProvider(c.Provider) || c.Provider == contract.ProjectHTTPProvider ||
@@ -137,7 +150,10 @@ func connectorAudiences(q *Request, p *Person, project string, manage bool) ([]c
 		if !manage && (c.Intake != "all" || !(hasNamedSource(source) || source.Project)) {
 			continue
 		}
-		if manage && project != "" && !hasNamedSource(source) && !source.Project && deref(c.ProjectID) != project {
+		assignedToProjectGroup := slices.ContainsFunc(c.Access.groupIDs(), func(id string) bool {
+			return slices.Contains(projectGroups, id)
+		})
+		if manage && project != "" && !assignedToProjectGroup && !hasNamedSource(source) && !source.Project && deref(c.ProjectID) != project {
 			continue
 		}
 		view := contract.ConnectorGrantView{Name: c.Name, Provider: c.Provider, Source: source}

@@ -191,12 +191,44 @@ func changeGroupMember(q *Request, id, email string, add bool) error {
 		return err
 	}
 	if !add {
+		if err := revokeGroupRunTokens(q, id, email); err != nil {
+			return err
+		}
 		if _, err := agentConnectionsRevokePerson(q, &contract.AgentConnectionsRevokePersonRequest{Email: email}); err != nil {
 			return err
 		}
 	}
 	publish(q)
 	return audit(q, "person-group:"+id, "member:"+email, !add, add, auditExtra{})
+}
+
+func revokeGroupRunTokens(q *Request, groupID, email string) error {
+	ctx, d := q.ctx(), q.db()
+	projectIDs, err := d.PersonGroupProjects(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	person, err := resolveAccessTx(ctx, q.tx, email)
+	if err != nil {
+		return err
+	}
+	projects := slices.DeleteFunc(projectIDs, func(id string) bool { return mayAccessProjectID(person, id) })
+	connections, err := d.PersonGroupConnectors(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	grants, err := d.PersonGroupResourceGrants(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	for _, grant := range grants {
+		if grant.Connection != "" {
+			connections = append(connections, grant.Connection)
+		}
+	}
+	return d.PersonGroupRevokeRunTokens(ctx, db.PersonGroupRevokeRunTokensParams{
+		Email: email, Projects: projects, Connections: connections,
+	})
 }
 
 func projectPersonGroups(q *Request, r *contract.ProjectPersonGroupsRequest) (contract.ProjectPersonGroupsReply, error) {

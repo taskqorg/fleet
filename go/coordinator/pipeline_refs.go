@@ -230,7 +230,7 @@ func pipelineRefStage(ctx context.Context, a *App, p *Person, projectID string, 
 		return "", 0, err
 	}
 	defer os.RemoveAll(dir)
-	file, meta, err := pipelineRefFetch(ctx, a, projectID, in.Path, contract.PipelineRunRef{Connection: in.Connection, Path: in.File}, dir)
+	file, meta, err := pipelineRefFetch(ctx, a, projectID, p.Email, in.Path, contract.PipelineRunRef{Connection: in.Connection, Path: in.File}, dir)
 	if err != nil {
 		return "", 0, err
 	}
@@ -246,8 +246,8 @@ type refFile struct {
 }
 
 // pipelineRefRead downloads ref into dir with a read token of projectID and answers the local file.
-func pipelineRefRead(ctx context.Context, a *App, projectID, input string, ref contract.PipelineRunRef, dir string) (string, refFile, error) {
-	token, release, err := readTokenFor(ctx, a, ref.Connection, projectID)
+func pipelineRefRead(ctx context.Context, a *App, projectID, director, input string, ref contract.PipelineRunRef, dir string) (string, refFile, error) {
+	token, release, err := readTokenForPerson(ctx, a, ref.Connection, projectID, director)
 	if err != nil {
 		return "", refFile{}, refInputRetry(input, err.Error())
 	}

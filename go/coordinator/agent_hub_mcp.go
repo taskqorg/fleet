@@ -813,7 +813,7 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 			if err != nil {
 				return err
 			}
-			access, err = myAccessFor(q, p, "", true)
+			access, err = myAccessFor(q, p, "", projects)
 			return err
 		})
 		if err != nil {

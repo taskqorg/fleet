@@ -206,16 +206,17 @@ func (q *Queries) PersonGroupRename(ctx context.Context, arg PersonGroupRenamePa
 }
 
 const personGroupResourceGrants = `-- name: PersonGroupResourceGrants :many
-SELECT id, project_id, kind, level FROM access_grant
+SELECT id, project_id, kind, level, coalesce(payload->>'connection', '')::text AS connection FROM access_grant
 WHERE deleted_at IS NULL AND (payload->'groups') ? $1::text
 AND state NOT IN ('declined','withdrawn','revoked') ORDER BY project_id,kind,level,id
 `
 
 type PersonGroupResourceGrantsRow struct {
-	ID        string
-	ProjectID string
-	Kind      string
-	Level     string
+	ID         string
+	ProjectID  string
+	Kind       string
+	Level      string
+	Connection string
 }
 
 func (q *Queries) PersonGroupResourceGrants(ctx context.Context, groupID string) ([]PersonGroupResourceGrantsRow, error) {
@@ -232,6 +233,7 @@ func (q *Queries) PersonGroupResourceGrants(ctx context.Context, groupID string)
 			&i.ProjectID,
 			&i.Kind,
 			&i.Level,
+			&i.Connection,
 		); err != nil {
 			return nil, err
 		}
@@ -241,6 +243,24 @@ func (q *Queries) PersonGroupResourceGrants(ctx context.Context, groupID string)
 		return nil, err
 	}
 	return items, nil
+}
+
+const personGroupRevokeRunTokens = `-- name: PersonGroupRevokeRunTokens :exec
+UPDATE run_token SET revoked_at=now(), updated_at=now()
+WHERE directed_by=$1::text AND revoked_at IS NULL AND (
+    project_id = ANY($2::text[]) OR (payload->'connections') ?| $3::text[]
+)
+`
+
+type PersonGroupRevokeRunTokensParams struct {
+	Email       string
+	Projects    []string
+	Connections []string
+}
+
+func (q *Queries) PersonGroupRevokeRunTokens(ctx context.Context, arg PersonGroupRevokeRunTokensParams) error {
+	_, err := q.db.Exec(ctx, personGroupRevokeRunTokens, arg.Email, arg.Projects, arg.Connections)
+	return err
 }
 
 const personGroupsForEmail = `-- name: PersonGroupsForEmail :many

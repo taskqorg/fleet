@@ -185,17 +185,17 @@ export function ProjectGroupMembership(props: { projectId: string }) {
   const all = useOp('person_groups', () => edit() ? {} : null);
   const selected = () => read.data?.groups ?? [];
   let opener: HTMLElement | undefined;
+  let original: string[] = [];
   const close = () => {
     setEdit(false);
     queueMicrotask(() => opener?.focus({ preventScroll: true }));
   };
   const save = async () => {
-    const previous = selected().map(g => g.id);
     setBusy(true);
     setError('');
     try {
       await op('project_person_groups_change', { projectId: props.projectId,
-        add: draft().filter(id => !previous.includes(id)), remove: previous.filter(id => !draft().includes(id)) });
+        add: draft().filter(id => !original.includes(id)), remove: original.filter(id => !draft().includes(id)) });
       read.reload();
       close();
     } catch (e) {
@@ -208,7 +208,8 @@ export function ProjectGroupMembership(props: { projectId: string }) {
     <DetailSection title="Project membership · Operator" action={<Button label="Edit project membership" icon="pencil" iconOnly
       expanded={edit()} disabledReason={read.data ? undefined : 'Project membership is loading'} onClick={e => {
         opener = e.currentTarget as HTMLElement;
-        setDraft(selected().map(g => g.id)); setError(''); setEdit(true);
+        original = selected().map(g => g.id);
+        setDraft(original); setError(''); setEdit(true);
       }} />}>
       <Show when={read.error || all.error || error()}>{err => <ErrorBanner text={err()} />}</Show>
       <Show when={read.data}><KvRow label="Groups" value={<span>{selected().map(g => g.name).join(', ') || 'No group assignments'}</span>} /></Show>

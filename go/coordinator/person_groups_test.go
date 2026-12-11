@@ -92,6 +92,42 @@ func TestPersonGroupMembershipAndRevocation(t *testing.T) {
 	if len(access.Grants) != 2 || len(access.Connectors) != 1 || len(access.Connectors[0].Source.Groups) != 1 {
 		t.Fatalf("member's grant listing: %+v", access)
 	}
+	e.opInto(t, "access_grants", doc{"projectId": "group-fixture"}, owner, &access)
+	if len(access.Connectors) != 1 || len(access.Connectors[0].Groups) != 1 {
+		t.Fatalf("owner's group-only connector listing: %+v", access.Connectors)
+	}
+	// A file-by-reference stage must mint under the director's current audience.
+	token, release, err := readTokenForPerson(e.ctx, e.app, "fixture-files", "group-fixture", email)
+	if err != nil || token == "" {
+		t.Fatalf("staging token for permitted member: %v", err)
+	}
+	release()
+	if _, _, err := readTokenForPerson(e.ctx, e.app, "fixture-files", "group-fixture", testOwnerEmail); err == nil {
+		t.Fatal("a project owner's personal staging bypassed the named audience")
+	}
+	if err := readTokensEnd(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	e.opInto(t, "connections_set_intake", doc{"connection": "fixture-db", "intake": "paused"}, owner, &doc{})
+	p, err := e.app.resolveAccess(e.ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.app.dispatchHubTool(e.ctx, nil, &hubAuthContext{person: p}, "my_access", jsonBytes(doc{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outside struct {
+		Effective []contract.MyAccessProject `json:"effectiveAccess"`
+	}
+	if err := lenientDecode(jsonBytes(out.result), &outside); err != nil {
+		t.Fatal(err)
+	}
+	if len(outside.Effective) != 1 || len(outside.Effective[0].Grants) != 0 {
+		t.Fatalf("paused connector still shown as usable outside access: %+v", outside)
+	}
+	e.opInto(t, "connections_set_intake", doc{"connection": "fixture-db", "intake": "all"}, owner, &doc{})
+
 	const oauth = "fixture-oauth-bearer"
 	const gatewaySHA = "fixture-hub-token"
 	const runSHA = "fixture-run-token"
@@ -137,6 +173,11 @@ func TestPersonGroupMembershipAndRevocation(t *testing.T) {
 	if status, _ := e.callJSON(t, "POST", "/api/ops/my_access", doc{"projectId": "group-fixture"}, member); status != 404 {
 		t.Fatalf("former member can still inspect the project, status %d", status)
 	}
+	change(doc{"action": "addMember", "group": group.Id, "email": email})
+	if snapshot(runSHA) != nil || snapshot(gatewaySHA) != nil {
+		t.Fatal("re-adding a member restored a credential issued before revocation")
+	}
+	change(doc{"action": "removeMember", "group": group.Id, "email": email})
 	if status, _ := e.callJSON(t, "POST", "/api/ops/access_grant_people", doc{"grant": "fixture-files", "removeGroups": []string{group.Id}}, owner); status != 409 {
 		t.Fatalf("removing an empty group opened a restricted read grant, status %d", status)
 	}
@@ -152,7 +193,7 @@ func TestPersonGroupMembershipAndRevocation(t *testing.T) {
 	}
 	var audits int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND actor=$2`,
-		"person-group:"+group.Id, testOwnerEmail).Scan(&audits); err != nil || audits != 7 {
-		t.Fatalf("group audits: got %d, want 7 (%v)", audits, err)
+		"person-group:"+group.Id, testOwnerEmail).Scan(&audits); err != nil || audits != 9 {
+		t.Fatalf("group audits: got %d, want 9 (%v)", audits, err)
 	}
 }
