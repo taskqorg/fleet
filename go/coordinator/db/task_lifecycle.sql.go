@@ -2067,6 +2067,53 @@ func (q *Queries) TaskVisualInstalledEvidence(ctx context.Context, arg TaskVisua
 	return items, nil
 }
 
+const taskVisualRecoveryInstalledEvidence = `-- name: TaskVisualRecoveryInstalledEvidence :one
+SELECT EXISTS (
+ SELECT 1 FROM task_delivery_result p
+ JOIN execution e ON e.task_id=p.task_id AND e.project_id=p.project_id
+ JOIN artifact a ON a.execution_id=e.id AND a.task_id=p.task_id AND a.project_id=p.project_id
+ WHERE p.task_id=$1 AND e.id=$2
+  AND p.proof->>'stage'='installed' AND p.proof->>'delivered'='true'
+  AND p.proof->>'url'=$3::text AND p.proof->>'headSha'=$4::text
+  AND p.proof->>'mergeSha'=$5::text AND p.proof->>'release'=$6::text
+  AND p.proof->>'releaseTarget'=$7::text
+  AND a.name='installed-verification-'||$4::text||'.md'
+  AND split_part(a.media_type,';',1)='text/markdown' AND a.size>0
+  AND a.state='stored' AND a.role='original' AND a.required
+  AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.code IS NOT NULL
+  AND a.created_at BETWEEN greatest(p.stage_since,e.started_at) AND e.ended_at
+  AND ARRAY(SELECT (token)[1] FROM regexp_matches(e.data->'report'->>'summary',
+   '[[:alnum:]-]+(?:\.[[:alnum:]-]+)*','g') AS token)
+   @> ARRAY[a.code,$6::text,$7::text]
+)::boolean
+`
+
+type TaskVisualRecoveryInstalledEvidenceParams struct {
+	TaskID        string
+	ExecutionID   string
+	Url           string
+	HeadSha       string
+	MergeSha      string
+	ReleaseTag    string
+	ReleaseTarget string
+}
+
+// stage_since records Fleet's installed observation. deliveredAt is release publication time.
+func (q *Queries) TaskVisualRecoveryInstalledEvidence(ctx context.Context, arg TaskVisualRecoveryInstalledEvidenceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskVisualRecoveryInstalledEvidence,
+		arg.TaskID,
+		arg.ExecutionID,
+		arg.Url,
+		arg.HeadSha,
+		arg.MergeSha,
+		arg.ReleaseTag,
+		arg.ReleaseTarget,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskWakeAdvance = `-- name: TaskWakeAdvance :exec
 UPDATE task_wake SET cursor_id=$2 WHERE id=$1
 `

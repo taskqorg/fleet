@@ -1279,8 +1279,8 @@ func visualAbandonedPublisherContinuation(q *Request, t db.Task, pr deliveryMerg
 		return none, false, nil
 	}
 	merged, mergeErr := time.Parse(time.RFC3339, pr.MergedAt)
-	landed, landErr := time.Parse(time.RFC3339, pr.DeliveredAt)
-	if mergeErr != nil || landErr != nil || landed.Before(merged) {
+	published, publishErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	if mergeErr != nil || publishErr != nil || published.Before(merged) {
 		return none, false, nil
 	}
 	reviewed, err := q.db().TaskVisualHasIndependentReview(q.ctx(), db.TaskVisualHasIndependentReviewParams{
@@ -1304,7 +1304,7 @@ func visualAbandonedPublisherContinuation(q *Request, t db.Task, pr deliveryMerg
 		deref(latest.ProjectID) != deref(t.ProjectID) || latest.SessionID == nil || *latest.SessionID != *run.SessionID ||
 		latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" ||
 		latest.StartedAt == nil || run.EndedAt == nil || latest.StartedAt.Before(*run.EndedAt) ||
-		latest.EndedAt == nil || latest.EndedAt.Before(landed) {
+		latest.EndedAt == nil || latest.EndedAt.Before(published) {
 		return none, false, nil
 	}
 	rejected, err := deliveryRejectedEarlier(q, t.ID, run.ID, pr)
@@ -1323,8 +1323,15 @@ func visualAbandonedPublisherContinuation(q *Request, t db.Task, pr deliveryMerg
 	if err != nil {
 		return none, false, err
 	}
-	if len(result.required) == 0 {
-		return none, false, fail(409, "The recovery continuation has no stored required originals")
+	verified, err := q.db().TaskVisualRecoveryInstalledEvidence(q.ctx(), db.TaskVisualRecoveryInstalledEvidenceParams{
+		TaskID: t.ID, ExecutionID: latest.ID, Url: pr.URL, HeadSha: pr.HeadSHA,
+		MergeSha: pr.MergeSHA, ReleaseTag: pr.Release, ReleaseTarget: pr.ReleaseTarget,
+	})
+	if err != nil {
+		return none, false, err
+	}
+	if !verified {
+		return none, false, fail(409, "The recovery continuation has no required original confirming the exact release after verified installation")
 	}
 	result.delivery = &pr
 	result.requireHuman = true

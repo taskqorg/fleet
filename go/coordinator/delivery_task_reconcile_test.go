@@ -1267,6 +1267,8 @@ func TestVisualAbandonedPublisherContinuation(t *testing.T) {
 		"non-independent review",
 		"other session continuation",
 		"pre-install continuation",
+		"missing installed-verification original",
+		"wrong release in report",
 		"no work report",
 		"missing exact-head minor-ui original",
 		"uninstalled delivery",
@@ -1279,7 +1281,8 @@ func TestVisualAbandonedPublisherContinuation(t *testing.T) {
 			task, session, otherSession := newID(), newID(), newID()
 			publisher, reviewerCont, recovery := newID(), newID(), newID()
 			pr := installedRecoveryTestPR(session, merged)
-			installedAt, _ := time.Parse(time.RFC3339, pr.DeliveredAt)
+			publishedAt, _ := time.Parse(time.RFC3339, pr.DeliveredAt)
+			installedAt := publishedAt.Add(time.Minute)
 			if name == "uninstalled delivery" {
 				pr.Stage = "merged"
 				pr.Delivered = false
@@ -1316,26 +1319,41 @@ func TestVisualAbandonedPublisherContinuation(t *testing.T) {
 			}
 			recStart, recEnd := installedAt.Add(time.Minute), installedAt.Add(2*time.Minute)
 			if name == "pre-install continuation" {
-				recStart, recEnd = merged.Add(20*time.Second), installedAt.Add(-time.Second)
+				recStart, recEnd = publishedAt.Add(time.Second), installedAt.Add(-time.Second)
 			}
-			recData := doc{"report": doc{"outcome": "succeeded", "summary": "Verified installed release"}}
-			if name == "no work report" {
-				recData = doc{}
+			release := pr.Release
+			if name == "wrong release in report" {
+				release = "v1.261207.2"
 			}
-			addRun(recovery, recSession, "succeeded", "confirmed", "", recStart, recEnd, recData)
+			addRun(recovery, recSession, "succeeded", "confirmed", "", recStart, recEnd, doc{})
 
+			verificationCode := "R-TEST-MISSING"
+			verificationName := "installed-verification-" + pr.HeadSHA + ".md"
 			for _, file := range []struct{ name, media string }{
 				{"ui-before-" + pr.HeadSHA + ".png", "image/png"},
 				{"ui-after-" + pr.HeadSHA + ".png", "image/png"},
 				{"ui-regression-" + pr.HeadSHA + ".md", "text/markdown"},
-				{"installed-verification-" + pr.HeadSHA + ".md", "text/markdown"},
+				{verificationName, "text/markdown"},
 			} {
 				if name == "missing exact-head minor-ui original" && strings.HasPrefix(file.name, "ui-after-") {
 					continue
 				}
-				insert(`INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state,required,role)
-					VALUES($1,'prod',$2,32,$3,$4,$5,$6,'fleet','stored',true,'original')`,
-					newID(), sha256hex([]byte(file.name)), file.media, file.name, recovery, task)
+				if name == "missing installed-verification original" && file.name == verificationName {
+					continue
+				}
+				var code string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state,required,role,created_at)
+					VALUES($1,'prod',$2,32,$3,$4,$5,$6,'fleet','stored',true,'original',$7) RETURNING code`,
+					newID(), sha256hex([]byte(file.name)), file.media, file.name, recovery, task, recStart.Add(time.Second)).Scan(&code); err != nil {
+					t.Fatal(err)
+				}
+				if file.name == verificationName {
+					verificationCode = code
+				}
+			}
+			if name != "no work report" {
+				summary := fmt.Sprintf("Verified installed release %s at %s. See %s.", release, pr.ReleaseTarget, verificationCode)
+				insert(`UPDATE execution SET data=$2 WHERE id=$1`, recovery, jsonBytes(doc{"report": doc{"outcome": "succeeded", "summary": summary}}))
 			}
 
 			if name == "rejected publisher" {
@@ -1373,6 +1391,7 @@ func TestVisualAbandonedPublisherContinuation(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			insert(`UPDATE task_delivery_result SET stage_since=$2 WHERE task_id=$1`, task, installedAt)
 
 			var selected taskAcceptanceResult
 			err := write(func(q *Request) error {

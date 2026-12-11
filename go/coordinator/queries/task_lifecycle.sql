@@ -426,6 +426,27 @@ SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
  ))
  ORDER BY e.ended_at LIMIT 1;
 
+-- name: TaskVisualRecoveryInstalledEvidence :one
+-- stage_since records Fleet's installed observation. deliveredAt is release publication time.
+SELECT EXISTS (
+ SELECT 1 FROM task_delivery_result p
+ JOIN execution e ON e.task_id=p.task_id AND e.project_id=p.project_id
+ JOIN artifact a ON a.execution_id=e.id AND a.task_id=p.task_id AND a.project_id=p.project_id
+ WHERE p.task_id=sqlc.arg(task_id) AND e.id=sqlc.arg(execution_id)
+  AND p.proof->>'stage'='installed' AND p.proof->>'delivered'='true'
+  AND p.proof->>'url'=sqlc.arg(url)::text AND p.proof->>'headSha'=sqlc.arg(head_sha)::text
+  AND p.proof->>'mergeSha'=sqlc.arg(merge_sha)::text AND p.proof->>'release'=sqlc.arg(release_tag)::text
+  AND p.proof->>'releaseTarget'=sqlc.arg(release_target)::text
+  AND a.name='installed-verification-'||sqlc.arg(head_sha)::text||'.md'
+  AND split_part(a.media_type,';',1)='text/markdown' AND a.size>0
+  AND a.state='stored' AND a.role='original' AND a.required
+  AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.code IS NOT NULL
+  AND a.created_at BETWEEN greatest(p.stage_since,e.started_at) AND e.ended_at
+  AND ARRAY(SELECT (token)[1] FROM regexp_matches(e.data->'report'->>'summary',
+   '[[:alnum:]-]+(?:\.[[:alnum:]-]+)*','g') AS token)
+   @> ARRAY[a.code,sqlc.arg(release_tag)::text,sqlc.arg(release_target)::text]
+)::boolean;
+
 -- name: TaskVisualInstalledEvidence :many
 -- The current native verification names the retained turn that supplied the live originals.
 WITH attempt AS (
