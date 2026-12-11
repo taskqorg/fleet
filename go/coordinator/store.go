@@ -733,7 +733,7 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 			case DISPATCH:
 				name = "tx.lock-wait.dispatch"
 			default:
-				if obs.From(ctx) != nil {
+				if ctx.Value(phaseKey{}) != nil && obs.From(ctx) != nil {
 					name = "tx.lock-wait.entity"
 				}
 			}
