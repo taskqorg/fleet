@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
@@ -75,6 +77,17 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	if len(cmd.Args) != 2 || cmd.Args[0] != "--add-dir" || cmd.Args[1] != privateRepo || under(siblingGit, privateRepo) {
 		t.Fatal("wrong writable Git scope", cmd.Args)
 	}
+	special := filepath.Join(privateRepo, "objects", "pack", "pack-"+strings.Repeat("a", 40)+".idx")
+	if err := unix.Mkfifo(special, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, cleanup, err := privatePublishingCheckout(forgeContext{Workdir: w, Branch: branch}); err == nil {
+		cleanup()
+		t.Fatal("publication snapshot accepted a special object file")
+	}
+	if err := os.Remove(special); err != nil {
+		t.Fatal(err)
+	}
 	workLink := filepath.Join(w, ".git")
 	ownLink, err := os.ReadFile(workLink)
 	if err != nil {
@@ -116,6 +129,14 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 		t.Fatal("host publication inherited mutable private config")
 	}
 	git("-C", w, "config", "--unset", "filter.private-check.clean")
+	git("-C", w, "commit", "-qm", "advanced during publication", "--allow-empty")
+	if err := forgeVerifyBranchHead(stage, head); err == nil {
+		t.Fatal("provider publication accepted a stale snapshot")
+	}
+	if err := checkAppLocalHead(stage, head, true); err == nil {
+		t.Fatal("App publication accepted a stale snapshot")
+	}
+	git("-C", w, "update-ref", "refs/heads/"+branch, head)
 	git("-C", w, "-c", "protocol.file.allow=always", "push", "-q", "origin", branch)
 	if got := git("-C", remote, "rev-parse", "refs/heads/"+branch); got != head {
 		t.Fatal("pushed branch has wrong head", got)
@@ -156,8 +177,14 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	if got := git("-C", top, "show", str0(result.KeptRef)+":local"); got != "retained edit" {
 		t.Fatal("retained source mismatch", got)
 	}
-	if reopened, created, err := prepare(true); err != nil || !created || git("-C", reopened, "rev-parse", "HEAD") != head {
+	reopened, created, err := prepare(true)
+	if err != nil || !created || git("-C", reopened, "rev-parse", "HEAD") != head {
 		t.Fatal("fresh workspace did not restore the session branch", created, err)
+	}
+	git("-C", reopened, "update-ref", str0(result.KeptRef), head)
+	discarded := teardownWith(dir, session, top, project, teardownOptions{release: true, discardSource: true, refSession: session})
+	if !discarded.Removed {
+		t.Fatal("authorized discard attempted to export the divergent local recovery ref", discarded)
 	}
 }
 

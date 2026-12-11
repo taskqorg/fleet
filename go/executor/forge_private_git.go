@@ -2,10 +2,13 @@ package main
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // Publication runs while the turn can still change its Git directory. Use a
@@ -75,11 +78,7 @@ func privatePublishingCheckout(ctx forgeContext) (forgeContext, func(), error) {
 			return ctx, noop, unverified
 		}
 		path := filepath.Join("objects", name)
-		tree, err := fs.Sub(source.FS(), path)
-		if err != nil {
-			return ctx, noop, err
-		}
-		if err := os.CopyFS(filepath.Join(stage, path), tree); err != nil {
+		if err := copyPrivateGitObjects(source, stage, path, name, len(head)); err != nil {
 			return ctx, noop, err
 		}
 	}
@@ -89,21 +88,113 @@ func privatePublishingCheckout(ctx forgeContext) (forgeContext, func(), error) {
 		hardenedGit("-C", stage, "symbolic-ref", "HEAD", ref).Run() != nil {
 		return ctx, noop, unverified
 	}
+	ctx.privateWorkdir, ctx.privateHead = ctx.Workdir, head
 	ctx.Workdir = stage
 	ok = true
 	return ctx, cleanup, nil
 }
 
+func openPrivateGitRegular(repo *os.Root, path string) (*os.File, error) {
+	f, err := repo.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.New("private Git file is not regular")
+	}
+	return f, nil
+}
+
+func readPrivateGitRegular(repo *os.Root, path string) ([]byte, error) {
+	f, err := openPrivateGitRegular(repo, path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+func copyPrivateGitObjects(source *os.Root, stage, path, dir string, hashLength int) error {
+	entries, err := fs.ReadDir(source.FS(), path)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(stage, path), 0700); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		object := name
+		if dir == "pack" {
+			stem, suffix, _ := strings.Cut(name, ".")
+			if suffix != "idx" && suffix != "pack" {
+				continue
+			}
+			var hasPrefix bool
+			object, hasPrefix = strings.CutPrefix(stem, "pack-")
+			if !hasPrefix {
+				continue
+			}
+		} else {
+			object = dir + name
+		}
+		if len(object) != hashLength || !isHex(object) {
+			continue
+		}
+		rel := filepath.Join(path, name)
+		in, err := openPrivateGitRegular(source, rel)
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(filepath.Join(stage, rel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			in.Close()
+			return err
+		}
+		_, err = io.Copy(out, in)
+		if err := errors.Join(err, out.Close(), in.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkLivePrivatePublishingHead(ctx forgeContext) error {
+	if ctx.privateWorkdir == "" {
+		return nil
+	}
+	repo, admin, err := privateWorktreeRegistration(ctx.privateWorkdir)
+	if err != nil {
+		return err
+	}
+	source, err := os.OpenRoot(repo)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	adminRel, err := filepath.Rel(repo, admin)
+	if err != nil {
+		return err
+	}
+	head, err := privatePublishingHead(source, filepath.Join(adminRel, "HEAD"), "refs/heads/"+ctx.Branch)
+	if err != nil || head != ctx.privateHead {
+		return errors.New("private publishing head changed")
+	}
+	return nil
+}
+
 func privatePublishingHead(repo *os.Root, headFile, ref string) (string, error) {
 	unverified := errors.New("private publishing branch is unverified")
-	symbolic, err := repo.ReadFile(headFile)
+	symbolic, err := readPrivateGitRegular(repo, headFile)
 	if err != nil || strings.TrimSuffix(string(symbolic), "\n") != "ref: "+ref {
 		return "", unverified
 	}
-	raw, err := repo.ReadFile(ref)
+	raw, err := readPrivateGitRegular(repo, ref)
 	head := strings.TrimSuffix(string(raw), "\n")
 	if os.IsNotExist(err) {
-		packed, err := repo.ReadFile("packed-refs")
+		packed, err := readPrivateGitRegular(repo, "packed-refs")
 		if err != nil {
 			return "", unverified
 		}

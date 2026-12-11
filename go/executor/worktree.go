@@ -732,7 +732,7 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		if err != nil {
 			return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
 		}
-		if privateGitHasAdditionalWork(w, top, "refs/heads/"+contract.SessionBranch(project, session), "refs/fleet-kept/"+opt.refSession) {
+		if privateGitHasAdditionalWork(w, top, "refs/heads/"+contract.SessionBranch(project, session), "refs/fleet-kept/"+opt.refSession, opt.discardSource) {
 			return refusedTeardown("unpushed"), contract.InventoryOutcomeUnpushed
 		}
 	}

@@ -39,6 +39,9 @@ func privateWorktreeGit(work string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := verifyPrivateGitConfig(repo); err != nil {
+		return "", err
+	}
 	roots, err := nativeGitRoots(repo, work)
 	if err != nil || len(roots) != 2 || roots[0] != repo || roots[1] != admin {
 		return "", errors.New("private Git worktree registration is unverified")
@@ -67,20 +70,23 @@ func privateWorktreeRegistration(work string) (string, string, error) {
 		return "", "", unverified
 	}
 	admin := filepath.Join(adminRoot, entries[0].Name())
-	back, err := readRegular(filepath.Join(admin, "gitdir"))
-	if err != nil || back != filepath.Join(work, ".git") {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		return "", "", unverified
 	}
-	link, err := readRegular(filepath.Join(work, ".git"))
-	if err != nil || link != "gitdir: "+admin {
+	defer root.Close()
+	adminRel := filepath.Join(privateGitName, "worktrees", entries[0].Name())
+	back, err := readPrivateGitRegular(root, filepath.Join(adminRel, "gitdir"))
+	if err != nil || strings.TrimSuffix(string(back), "\n") != filepath.Join(work, ".git") {
 		return "", "", unverified
 	}
-	commonLink, err := readRegular(filepath.Join(admin, "commondir"))
-	if err != nil || commonLink != "../.." {
+	link, err := readPrivateGitRegular(root, filepath.Join(filepath.Base(work), ".git"))
+	if err != nil || strings.TrimSuffix(string(link), "\n") != "gitdir: "+admin {
 		return "", "", unverified
 	}
-	if err := verifyPrivateGitConfig(repo); err != nil {
-		return "", "", err
+	commonLink, err := readPrivateGitRegular(root, filepath.Join(adminRel, "commondir"))
+	if err != nil || strings.TrimSuffix(string(commonLink), "\n") != "../.." {
+		return "", "", unverified
 	}
 	return repo, admin, nil
 }
@@ -262,7 +268,7 @@ func retainPrivateGitRef(dst, source, ref string) error {
 	return nil
 }
 
-func privateGitHasAdditionalWork(work, top, sessionRef, keptRef string) bool {
+func privateGitHasAdditionalWork(work, top, sessionRef, keptRef string, discard bool) bool {
 	refs, err := teardownGit(work, "for-each-ref", "--format=%(refname) %(objectname)")
 	if err != nil {
 		return true
@@ -278,7 +284,7 @@ func privateGitHasAdditionalWork(work, top, sessionRef, keptRef string) bool {
 		if ref == keptRef {
 			// A clean retry can follow a failed export of a dirty snapshot.
 			// Retain or verify that snapshot before deleting its repository.
-			if retainPrivateGitRef(top, work, ref) != nil {
+			if !discard && retainPrivateGitRef(top, work, ref) != nil {
 				return true
 			}
 			continue
