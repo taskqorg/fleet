@@ -244,6 +244,8 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		count != 1 || !slices.Equal(options, []string{reviewReplanNarrow, reviewConvergenceCancel}) {
 		t.Fatalf("owner questions = %d, options %v, err %v", count, options, err)
 	}
+	newerCheck := "Read the owner-confirmed live receipt."
+	e.opInto(t, "task_update", doc{"taskId": taskID, "liveCheck": newerCheck}, e.ownerHeaders(), &contract.TaskDetail{})
 	e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": reviewReplanNarrow}, e.ownerHeaders(), &contract.QuestionRow{})
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		_, r, err := reviewReplanLoad(q, taskID)
@@ -254,8 +256,12 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 			t.Fatalf("owner Narrow did not start a fresh writer: %+v", r.Change)
 		}
 		task, err := taskLoad(q, taskID)
-		if err == nil && (deref(task.ExpectedOutcome) != designFirstReplanText(next) || deref(task.ExpectedOutcome) == next) {
-			t.Fatalf("owner Narrow did not apply a new scope: %q", deref(task.ExpectedOutcome))
+		if err != nil {
+			return err
+		}
+		check, err := taskLiveCheck(task)
+		if deref(task.ExpectedOutcome) != designFirstReplanText(next) || check != newerCheck {
+			t.Fatalf("owner Narrow did not apply new scope while retaining the newer check: outcome=%q check=%q", deref(task.ExpectedOutcome), check)
 		}
 		return err
 	}); err != nil {
@@ -292,11 +298,26 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	lifecycleSQL(t, e, `INSERT INTO audit_log(id, actor, target, project_id, field, at, value)
-		VALUES ($1, 'host:test', 'publishing:taskqorg/fleet', 'fleet', 'status', $2, $3::jsonb)`,
-		newID(), start.Add(4*time.Minute), jsonBytes(doc{"sourceExecutionId": executionID, "number": 1911,
-			"provider": "github", "host": "github.com", "repo": "taskqorg/fleet", "headSha": oldHead,
-			"branch": "fleet/" + writer, "state": "CLOSED"}))
+	status := func(receivedAt, observedAt time.Time, state string) {
+		t.Helper()
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id, actor, target, project_id, field, at, value)
+			VALUES ($1, 'host:test', 'publishing:taskqorg/fleet', 'fleet', 'status', $2, $3::jsonb)`,
+			newID(), receivedAt, jsonBytes(doc{"sourceExecutionId": executionID, "number": 1911,
+				"provider": "github", "host": "github.com", "repo": "taskqorg/fleet", "headSha": oldHead,
+				"branch": "fleet/" + writer, "state": state, "result": doc{"observedAt": observedAt}}))
+	}
+	status(start.Add(4*time.Minute), start.Add(3*time.Minute), "OPEN")
+	status(start.Add(5*time.Minute), start.Add(2*time.Minute), "CLOSED")
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		ref, err := reviewConvergenceCheck(q, taskID, "fleet", executionID, writer, newHead, "session_start")
+		if ref == nil || ref.FailCount != 3 {
+			t.Fatalf("delayed CLOSED receipt superseded a newer open observation: %+v, %v", ref, err)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status(start.Add(6*time.Minute), start.Add(5*time.Minute), "CLOSED")
 	for i, head := range []string{"", strings.Repeat("c", 40), oldHead} {
 		eid, _ := seedReviewRound(t, e, taskID, writer, executionID, head, reviewFail, "Late PR 1911 result",
 			start.Add(time.Duration(i+5)*time.Minute), false)
@@ -586,11 +607,24 @@ func TestReviewReplanRetirementFences(t *testing.T) {
 }
 
 func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
-	noPR := reviewReplanForgeEvidence(context.Background(), nil, reviewConvergenceRefusal{},
+	noPR := reviewReplanForgeEvidence(context.Background(), nil, reviewConvergenceRefusal{}, nil,
 		"Read docs/contracts/task-lifecycle.md#delivery-and-proof-states.")
 	if noPR.Complete || !strings.Contains(noPR.Designs, "docs/contracts/task-lifecycle.md") ||
 		!strings.Contains(noPR.Designs, "Original unavailable") {
 		t.Fatalf("design evidence without a bound repository = %+v", noPR)
+	}
+	revision := strings.Repeat("1", 40)
+	explicit := replanDesignPaths("https://github.com/taskqorg/specq/blob/" + revision + "/docs/decisions.md")
+	repos := []projectRepo{{Remote: "https://github.com/taskqorg/fleet"}, {Remote: "https://github.com/taskqorg/specq"}}
+	if len(explicit) != 1 {
+		t.Fatalf("explicit link did not parse: %+v", explicit)
+	}
+	repo, found := replanDesignRepo(explicit[0], contract.RepoRef{}, repos)
+	if !found || repo.Slug != "taskqorg/specq" || explicit[0].Revision != revision {
+		t.Fatalf("explicit design citation did not bind its configured repository: %+v", explicit)
+	}
+	if _, found := replanDesignRepo(explicit[0], contract.RepoRef{}, repos[:1]); found {
+		t.Fatal("unconfigured design repository was accepted")
 	}
 	report := "F1 [brief-design] docs/brief.md#goal: Real finding.\n" +
 		"````text\nF2 [brief-design] docs/brief.md#example: Quoted example.\n```\n" +
@@ -613,8 +647,11 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 		t.Fatalf("design inputs = %+v want %+v", got, want)
 	}
 	binding := reviewConvergenceRefusal{PRHost: "github.com", PRRepo: "taskqorg/fleet"}
-	if !got[0].boundTo(binding) || !got[1].boundTo(binding) || got[2].boundTo(binding) {
-		t.Fatalf("cross-repository link matched the PR binding: %+v", got)
+	primary := contract.RepoRef{Provider: binding.PRProvider, Host: binding.PRHost, Slug: binding.PRRepo}
+	for i, design := range got {
+		if _, found := replanDesignRepo(design, primary, nil); found != (i != 2) {
+			t.Fatalf("unexpected project repository binding for %+v", design)
+		}
 	}
 	const old = "Expected outcome:\nKeep the receipt.\n\nAcceptance checks:\nCheck the route."
 	const dropped = "Expected outcome:\n\nOut list:\nKeep the receipt."

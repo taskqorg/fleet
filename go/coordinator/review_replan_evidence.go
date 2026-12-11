@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"fleet/contract"
 )
 
 var replanDesignPath = regexp.MustCompile(`docs/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.md`)
@@ -49,11 +51,6 @@ func replanDesignPaths(text string) []replanDesignReference {
 	return refs
 }
 
-func (d replanDesignReference) boundTo(ref reviewConvergenceRefusal) bool {
-	return !d.Linked || strings.EqualFold(d.Host, ref.PRHost) &&
-		strings.EqualFold(d.Repository, ref.PRRepo) && d.Revision != ""
-}
-
 func replanPathWord(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
 }
@@ -85,60 +82,77 @@ func replanUnavailableDesigns(brief string) string {
 	return b.String()
 }
 
-func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConvergenceRefusal, brief string) replanForgeInputs {
-	out := replanForgeInputs{Head: ref.PRHead, Brief: brief, Diffstat: "unknown (no exact-head PR comparison)",
-		Designs: replanUnavailableDesigns(brief + "\n" + ref.Theme)}
-	comparedHead := ref.PRNumber != 0 && forgeSHAPattern.MatchString(ref.PRHead)
-	owner, repo, ok := strings.Cut(ref.PRRepo, "/")
-	if !ok {
-		return out
+func replanDesignRepo(design replanDesignReference, primary contract.RepoRef, repos []projectRepo) (contract.RepoRef, bool) {
+	if !design.Linked {
+		return primary, primary.Slug != ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	var cmp replanComparison
-	var document func(string, string) ([]byte, error)
-	var resolveRevision func(string) string
-	switch ref.PRProvider {
+	matches := func(repo contract.RepoRef) bool {
+		return design.Revision != "" && strings.EqualFold(repo.Host, design.Host) &&
+			strings.EqualFold(repo.Slug, design.Repository)
+	}
+	if matches(primary) {
+		return primary, true
+	}
+	for _, repo := range repos {
+		if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok && matches(ref) {
+			return ref, true
+		}
+	}
+	return contract.RepoRef{}, false
+}
+
+func replanRepositoryRead(ctx context.Context, app *App, project string, ref contract.RepoRef) func(string, map[string]string) ([]byte, error) {
+	owner, repo, ok := strings.Cut(ref.Slug, "/")
+	if !ok {
+		return nil
+	}
+	switch ref.Provider {
 	case "github":
-		read := func(tool string, params map[string]string) ([]byte, error) {
+		return func(tool string, params map[string]string) ([]byte, error) {
 			params["owner"], params["repo"] = owner, repo
-			return githubReadKeyed(ctx, app, ref.ProjectID, tool, params)
-		}
-		if comparedHead {
-			cmp = replanGitHubComparison(read, ref)
-		}
-		resolveRevision = func(revision string) string {
-			raw, err := read("delivery_required_branch", map[string]string{"ref": revision})
-			var branch struct{ Commit struct{ SHA string } }
-			if err != nil || json.Unmarshal(raw, &branch) != nil {
-				return ""
-			}
-			return branch.Commit.SHA
-		}
-		document = func(path, base string) ([]byte, error) {
-			return read("review_replan_document", map[string]string{"path": path, "ref": base})
+			return githubReadKeyed(ctx, app, project, tool, params)
 		}
 	case "gitlab":
-		read := func(tool string, params map[string]string) ([]byte, error) {
-			params["project_id"] = url.PathEscape(ref.PRRepo)
-			return readGitlab(ctx, app, ref.ProjectID, ref.PRHost, owner, "", tool, params, 0)
-		}
-		if comparedHead {
-			cmp = replanGitLabComparison(read, ref)
-		}
-		resolveRevision = func(revision string) string {
-			raw, err := read("delivery_branch", map[string]string{"branch": revision})
-			var branch struct{ Commit struct{ ID string } }
-			if err != nil || json.Unmarshal(raw, &branch) != nil {
-				return ""
-			}
-			return branch.Commit.ID
-		}
-		document = func(path, base string) ([]byte, error) {
-			return read("review_replan_document", map[string]string{"path": url.PathEscape(path), "ref": base})
+		return func(tool string, params map[string]string) ([]byte, error) {
+			params["project_id"] = url.PathEscape(ref.Slug)
+			return readGitlab(ctx, app, project, ref.Host, owner, "", tool, params, 0)
 		}
 	default:
-		return out
+		return nil
+	}
+}
+
+func replanDesignRevision(read func(string, map[string]string) ([]byte, error), provider, revision string) string {
+	if revision == "" || forgeSHAPattern.MatchString(revision) {
+		return revision
+	}
+	tool, key := "delivery_required_branch", "ref"
+	if provider == "gitlab" {
+		tool, key = "delivery_branch", "branch"
+	}
+	raw, err := read(tool, map[string]string{key: revision})
+	var branch struct{ Commit struct{ SHA, ID string } }
+	if err != nil || json.Unmarshal(raw, &branch) != nil {
+		return ""
+	}
+	return firstString(branch.Commit.SHA, branch.Commit.ID)
+}
+
+func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConvergenceRefusal, repos []projectRepo, brief string) replanForgeInputs {
+	out := replanForgeInputs{Head: ref.PRHead, Brief: brief, Diffstat: "unknown (no exact-head PR comparison)"}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	primary := contract.RepoRef{Provider: ref.PRProvider, Host: ref.PRHost, Slug: ref.PRRepo}
+	var cmp replanComparison
+	if ref.PRNumber != 0 && forgeSHAPattern.MatchString(ref.PRHead) {
+		if read := replanRepositoryRead(ctx, app, ref.ProjectID, primary); read != nil {
+			switch primary.Provider {
+			case "github":
+				cmp = replanGitHubComparison(read, ref)
+			case "gitlab":
+				cmp = replanGitLabComparison(read, ref)
+			}
+		}
 	}
 
 	diffstat := "unknown (merge-base comparison unavailable)"
@@ -164,26 +178,26 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 	}
 	var designs strings.Builder
 	for _, design := range replanDesignPaths(brief + "\n" + ref.Theme) {
-		if !design.boundTo(ref) {
-			fmt.Fprintf(&designs, "\n## %s\n\nOriginal unavailable for linked repository %s/%s at %s.\n",
-				design.Path, design.Host, design.Repository, design.Revision)
+		repo, bound := replanDesignRepo(design, primary, repos)
+		read := replanRepositoryRead(ctx, app, ref.ProjectID, repo)
+		if !bound || read == nil {
+			fmt.Fprintf(&designs, "\n## %s\n\nOriginal unavailable because the repository or revision was not verified.\n", design.Path)
 			continue
 		}
-		revision := cmp.Base
-		if revision == "" && !design.Linked && ref.PRBaseBranch != "" {
-			revision = resolveRevision(ref.PRBaseBranch)
+		revision := design.Revision
+		if !design.Linked {
+			revision = firstString(cmp.Base, ref.PRBaseBranch)
 		}
-		if design.Linked {
-			revision = design.Revision
-			if !forgeSHAPattern.MatchString(revision) {
-				revision = resolveRevision(revision)
-			}
-		}
+		revision = replanDesignRevision(read, repo.Provider, revision)
 		if !forgeSHAPattern.MatchString(revision) {
 			fmt.Fprintf(&designs, "\n## %s\n\nOriginal unavailable because the linked revision could not be resolved.\n", design.Path)
 			continue
 		}
-		doc, err := document(design.Path, revision)
+		path := design.Path
+		if repo.Provider == "gitlab" {
+			path = url.PathEscape(path)
+		}
+		doc, err := read("review_replan_document", map[string]string{"path": path, "ref": revision})
 		fmt.Fprintf(&designs, "\n## %s at %s\n\n", design.Path, revision)
 		if err != nil {
 			designs.WriteString("Original unavailable.\n")
