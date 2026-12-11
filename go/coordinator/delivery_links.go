@@ -345,6 +345,13 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 	if err != nil {
 		return nil, err
 	}
+	var selections map[string]taskDeliverySelection
+	if useCurrentObservations {
+		selections, err = taskDeliverySelections(q, taskIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, p := range prs {
 		if !p.stage.Valid() {
 			continue
@@ -356,6 +363,15 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 		}
 		if !ok || !slices.Contains(taskIDs, t) {
 			continue
+		}
+		if selection, selected := selections[t]; selected && openRecoveryDeliveryStage(p.stage) {
+			excluded, err := selection.excludesActivity(q, t, p.repoKey, p.number, p.branch, p.head)
+			if err != nil {
+				return nil, err
+			}
+			if excluded {
+				continue
+			}
 		}
 		if recovery != nil && openRecoveryDeliveryStage(p.stage) && validCommitSHA(p.head) {
 			retiredAt := recovery.retainedClosedAt

@@ -3033,6 +3033,16 @@ func init() {
 		if !idOK(id) {
 			return none, fail(400, "Expected taskId")
 		}
+		if r.DeliverySelection != nil {
+			if r.Action != nil || r.Title != nil || r.ExpectedOutcome != nil || r.Priority != nil ||
+				r.ResultDestination != nil || r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil || r.VisualImpact != nil {
+				return none, fail(400, "Record the delivery selection in a separate request")
+			}
+			if err := recordTaskDeliverySelection(q, id, *r.DeliverySelection); err != nil {
+				return none, err
+			}
+			return taskDetail(q, id)
+		}
 		t, err := taskLoad(q, id)
 		if err != nil {
 			return none, err
@@ -3490,6 +3500,10 @@ func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDe
 	for i, c := range candidates {
 		taskIDs[i] = c.ID
 	}
+	selections, err := taskDeliverySelections(q, taskIDs)
+	if err != nil {
+		return nil, err
+	}
 	sessions, err := q.db().TaskDeliverySessions(q.ctx(), taskIDs)
 	if err != nil {
 		return nil, err
@@ -3522,7 +3536,18 @@ func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDe
 			pol = deliveryPolicyForProject(q, t.ProjectID)
 			policies[t.ProjectID] = pol
 		}
-		pr, matched := matchTaskDeliveredPR(t, pol, sessionsByTask[t.ID], forgeByTask[t.ID], delivered)
+		eligible := delivered
+		task := db.Task{CompletionRequirements: t.CompletionRequirements, ResultDestination: &t.ResultDestination}
+		if selection, ok := selections[t.ID]; ok {
+			req, err := taskAcceptancePolicy(task)
+			if err == nil && taskSelectsRetainedDelivery(task, req, selection.Selected, pol) {
+				eligible = slices.DeleteFunc(slices.Clone(delivered), func(pr deliveryMergedPR) bool {
+					return selection.Request.DuplicatePrUrl == pr.URL && selection.DuplicateBranch == pr.Branch &&
+						selection.Request.DuplicateHeadSha == pr.HeadSHA && openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage))
+				})
+			}
+		}
+		pr, matched := matchTaskDeliveredPR(t, pol, sessionsByTask[t.ID], forgeByTask[t.ID], eligible)
 		if !matched {
 			continue
 		}

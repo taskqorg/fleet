@@ -58,6 +58,7 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if pr.State != "open" {
 		return o, errors.New("GitHub returned an unknown pull request state")
 	}
+	o.open = true
 	mergeable := ""
 	if pr.Mergeable != nil {
 		mergeable = strconv.FormatBool(*pr.Mergeable)
@@ -382,6 +383,7 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if mr.State != "opened" {
 		return o, errors.New("GitLab returned an unknown merge request state")
 	}
+	o.open = true
 	o.baseBranch = firstString(mr.TargetBranch, w.BaseBranch)
 	o.base = forgeBaseState("gitlab", "", mr.DetailedMergeStatus, mr.HasConflicts, o.head, o.readAt)
 	recordDeliveryBaseObservation(deref(w.ProjectID), target.ref.Provider, target.ref.Host, target.ref.Slug, mr.IID, w.Branch, o.baseBranch, o.base)

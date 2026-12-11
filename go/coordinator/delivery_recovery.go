@@ -94,7 +94,7 @@ type deliveryRecoveryObservation struct {
 	baseBranch            string
 	base                  baseStateObservation
 	draft, rebase         bool
-	closed, merged        bool
+	open, closed, merged  bool
 	branchPresent         bool
 	branchErr             error
 	running, queued       bool
@@ -337,6 +337,18 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	var retainedErr error
 	if proof, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
 		retained, retainedErr = scopedRetainedDelivery(q, proof)
+		if retainedErr == nil && o.open && !o.merged && !o.closed {
+			selection, err := installedTaskDeliverySelection(q, t, proof, retained)
+			if err != nil {
+				return err
+			}
+			if selection.excludes(target.key(), w.Branch, o.head) {
+				if err := retireSupersededDeliveryProblem(q, t, target.key(), o.head); err != nil {
+					return err
+				}
+				return skip("change-superseded")
+			}
+		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
@@ -968,6 +980,7 @@ func checkDeliveryCancel(q *Request, row db.Question, d workStallDecision, lock 
 	}
 	var evidence struct {
 		Change string `json:"change"`
+		Head   string `json:"head"`
 	}
 	if err := json.Unmarshal(p.Data, &evidence); err != nil {
 		return p, err
@@ -987,6 +1000,19 @@ func checkDeliveryCancel(q *Request, row db.Question, d workStallDecision, lock 
 	}
 	if newer {
 		return p, fail(409, "A newer published change has superseded this delivery decision")
+	}
+	if proof, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
+		if pr, err := scopedRetainedDelivery(q, proof); err == nil {
+			selection, err := installedTaskDeliverySelection(q, t, proof, pr)
+			if err != nil {
+				return p, err
+			}
+			if selection.DuplicateChange == evidence.Change && selection.Request.DuplicateHeadSha == evidence.Head {
+				return p, fail(409, "The installed delivery selection supersedes this delivery decision")
+			}
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return p, err
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

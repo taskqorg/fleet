@@ -20,6 +20,10 @@ import (
 
 // observeTaskDeliveries records authoritative correlations in the same transaction as the delivery snapshot.
 func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
+	return observeTaskDeliveriesFor(q, repos, "")
+}
+
+func observeTaskDeliveriesFor(q *Request, repos map[string]*deliveryRepo, taskID string) error {
 	var candidates []deliveryMergedPR
 	reposByURL := map[string]*deliveryRepo{}
 	deployments := map[string]*gitLabDeployment{}
@@ -42,12 +46,16 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 				for _, pr := range repo.delivered {
 					prs = append(prs, applyGitLabInstallation(d, pr, repo.gitLabInstalls[project][pr.MergeSHA]))
 				}
-				if err := wakeLandedProblemFixes(q, []string{project}, prs); err != nil {
-					return err
+				if taskID == "" {
+					if err := wakeLandedProblemFixes(q, []string{project}, prs); err != nil {
+						return err
+					}
 				}
 			}
-		} else if err := wakeLandedProblemFixes(q, repo.projects, repo.delivered); err != nil {
-			return err
+		} else if taskID == "" {
+			if err := wakeLandedProblemFixes(q, repo.projects, repo.delivered); err != nil {
+				return err
+			}
 		}
 		for _, it := range repo.items {
 			if reposByURL[it.Url] != nil {
@@ -71,6 +79,9 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 	}
 	slices.SortFunc(matches, func(a, b taskDeliveryMatch) int { return strings.Compare(a.taskID, b.taskID) })
 	for _, match := range matches {
+		if taskID != "" && match.taskID != taskID {
+			continue
+		}
 		repo := reposByURL[match.pr.URL]
 		if !slices.Contains(repo.projects, match.projectID) {
 			continue

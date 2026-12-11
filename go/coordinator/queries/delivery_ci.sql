@@ -276,3 +276,10 @@ WHERE q.state = 'open'
   AND p.data->>'code' = 'delivery-observation-unavailable'
   AND p.data->>'change' = sqlc.arg(change)::text
 ORDER BY q.seq;
+
+-- name: TaskDeliverySelections :many
+SELECT DISTINCT ON (t.id) t.id AS task_id, a.value AS selection
+FROM task t
+JOIN audit_log a ON a.target = 'task:' || t.id AND a.project_id = t.project_id
+WHERE t.id = ANY(sqlc.arg(task_ids)::text[]) AND a.field = 'delivery-selection'
+ORDER BY t.id, a.seq DESC;
