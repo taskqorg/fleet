@@ -8,7 +8,7 @@ What people must be able to do, in the owner's words where possible. Each line n
 
 | # | Requirement | Today |
 |---|---|---|
-| B1 | **Take a resource out.** "Nobody touches the Mac now": a host or a subscription takes no new work while the others keep working. Running work finishes where it is. It comes back on command or at a time given with the command. | `balance_set` changes host or subscription intake with an optional return time and reason. A spare host takes work only when no other host can take it. |
+| B1 | **Take a resource out.** "Nobody touches the Mac now": a host or a subscription takes no new work while the others keep working. Running work finishes where it is. It comes back on command or at a time given with the command. | `balance_set` changes host or subscription intake with an optional return time and reason. See the [canonical intake terms](designs/fleet-people-access.md#terms), including `spare` behavior. |
 | B2 | **Pin a project.** "This project runs only here, only on this account": a project lists the hosts and subscriptions it may use; nothing else runs it. | `placement.only` restricts agent placement. Its host list also applies to script steps. The project's `subscriptions[]` bounds and orders subscription candidates when set and `environments[]` names checkouts. |
 | B3 | **Personal subscriptions stay personal.** A person who connects their own subscription uses only it, and nobody else's work runs on it unless that person lists the project in its take rule. | Dispatch applies the holder and take rules. `balance_view` returns the holder, visible `take.projects` and whether the caller can use the subscription. [People and access](designs/fleet-people-access.md#6-dispatch) |
 | B4 | **See quota that will go unused.** A subscription with quota left that resets before current use would spend it is visible, with how much and when, together with the work it could take. | `balance_view` exposes the expected-unused figure and queued work through the agent tool. Readings and burn come from `subscription_limits`. The Balancing screen shows these suggestions. |
@@ -59,7 +59,7 @@ Use [people-access terms](designs/fleet-people-access.md#terms) for **subscripti
 
 The balance view shows each subscription group's holder, harness, intake, preference, take rule and quota readings, plus each host login's state (`ready`, `not logged in`, `unavailable` or `unknown`) and any reason. Provider limits belong to the quota group, not an individual host login. Planned (owner decision, 2026-12-09): per `(host, agent kind, account, project)` combination readiness (`works`: `yes`, `no` with cause, or `unknown`) in `balance_view`.
 
-Placement picks a routing record and a ready login. Fleet groups records linked by `account_quotas_link` while their native identity proof remains valid. The canonical record supplies combined readings and subscription preference. Setting its intake to out pauses the pool. A linked routing record can also pause its own login independently. The read reports holder and take rules from visible records.
+Placement picks a routing record and a ready login. Fleet groups records linked by `account_quotas_link` while their native identity proof remains valid. The canonical record supplies combined readings and subscription preference. Intake effects for the quota group and each routing record follow the [canonical terms](designs/fleet-people-access.md#terms). The read reports holder and take rules from visible records.
 
 ### Model classes
 
