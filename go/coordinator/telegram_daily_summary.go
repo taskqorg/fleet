@@ -37,6 +37,34 @@ var telegramDocumentCall = func(ctx context.Context, a *App, caption contract.Te
 	return telegramUnwrapUpload(line)
 }
 
+// telegramQuietNextCheck returns the next time to re-check a quiet-hours deferred daily summary:
+// min(now+5m, next quiet-hours end) so narrow delivery windows (e.g. 09:01-09:00) are never overshot
+// while still noticing early quiet-hours cancellation within 5 minutes.
+func telegramQuietNextCheck(h *contract.TelegramQuietHours, now time.Time) time.Time {
+	fallback := now.Add(5 * time.Minute)
+	if h == nil {
+		return fallback
+	}
+	loc, err := time.LoadLocation(h.Timezone)
+	if err != nil {
+		return fallback
+	}
+	endMin := telegramClock(h.End)
+	if endMin < 0 {
+		return fallback
+	}
+	local := now.In(loc)
+	endHour, endM := endMin/60, endMin%60
+	end := time.Date(local.Year(), local.Month(), local.Day(), endHour, endM, 0, 0, loc)
+	if !end.After(now) {
+		end = time.Date(local.Year(), local.Month(), local.Day()+1, endHour, endM, 0, 0, loc)
+	}
+	if end.Before(fallback) {
+		return end
+	}
+	return fallback
+}
+
 func telegramDailySummary(q *Request, now time.Time) error {
 	email := ownerEmail(q)
 	if email == "" {
@@ -160,10 +188,11 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 	}
 	if telegramQuiet(settings.TelegramNotify.QuietHours, now) {
 		// Defer in place rather than dropping: TelegramOutboxDue skips deferred daily-summary rows so later
-		// private messages are not head-of-line blocked, while preserving the slot across midnight.
+		// private messages are not head-of-line blocked, while clamping next_attempt_at to quiet-hours end
+		// so narrow delivery windows (e.g. 09:01-09:00) are never overshot.
 		return q.db().DailySummaryDefer(q.ctx(), db.DailySummaryDeferParams{
 			ID:            o.ID,
-			NextAttemptAt: now.Add(5 * time.Minute),
+			NextAttemptAt: telegramQuietNextCheck(settings.TelegramNotify.QuietHours, now),
 		})
 	}
 	loc := dailySummaryLocation(settings)
