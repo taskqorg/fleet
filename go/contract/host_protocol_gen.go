@@ -2866,6 +2866,7 @@ type PollRequest struct {
 	Stores                  []StoreReport              `json:"stores"`
 	ToolVersions            []ToolVersion              `json:"toolVersions,omitempty"`
 	Update                  *UpdateResult              `json:"update,omitempty"`
+	UpdateDrainBlocker      *string                    `json:"updateDrainBlocker,omitempty"`
 	UtcOffsetMinutes        *int64                     `json:"utcOffsetMinutes,omitempty"`
 	Version                 *string                    `json:"version,omitempty"`
 }

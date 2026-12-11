@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/ebitengine/purego"
+	"golang.org/x/sys/unix"
 )
 
 // Seatbelt already enforces the socket policy on macOS.
@@ -45,20 +46,38 @@ func init() {
 	}
 }
 
-// processIdentity is the start time from PROC_PIDTBSDINFO (pbi_pid at 12, pbi_start_tvsec at 120, usec at 128).
+var sysctlKinfoProc = unix.SysctlKinfoProc
+
+// kern.proc.pid also exposes the start time of processes owned by other users.
+// Keep the same seconds-microseconds identity as PROC_PIDTBSDINFO for existing journals.
 func processIdentity(pid int) (string, error) {
-	if procPidinfo == nil {
-		return "", errors.New("proc_pidinfo unavailable")
+	info, err := sysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil {
+		return "", err
 	}
-	var b [136]byte
-	if n := procPidinfo(int32(pid), 3, 0, &b[0], 136); n != 136 {
-		return "", fmt.Errorf("proc_pidinfo: no process %d", pid)
-	}
-	sec, usec := binary.LittleEndian.Uint64(b[120:]), binary.LittleEndian.Uint64(b[128:])
-	if binary.LittleEndian.Uint32(b[12:]) != uint32(pid) || sec == 0 {
+	return darwinStartIdentity(pid, info)
+}
+
+func darwinStartIdentity(pid int, info *unix.KinfoProc) (string, error) {
+	start := info.Proc.P_starttime
+	if pid <= 0 || int(info.Proc.P_pid) != pid || start.Sec <= 0 || start.Usec < 0 || start.Usec >= 1_000_000 {
 		return "", errors.New("invalid creation identity")
 	}
-	return fmt.Sprintf("%d-%d", sec, usec), nil
+	return fmt.Sprintf("%d-%d", start.Sec, start.Usec), nil
+}
+
+// A live leader of a different incarnation proves this is a new group.
+// Read its group and start time from the same kernel snapshot.
+func processGroupReused(group int, expected string) bool {
+	if expected == "" {
+		return false
+	}
+	info, err := sysctlKinfoProc("kern.proc.pid", group)
+	if err != nil || int(info.Eproc.Pgid) != group {
+		return false
+	}
+	actual, err := darwinStartIdentity(group, info)
+	return err == nil && actual != expected
 }
 
 // signalOwned delivers sig only to the incarnation named by expected: the audit token carries the pid version, which the

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -410,6 +412,10 @@ func (l *live) aliveOwned() (bool, error) {
 // gone checks whether a failed signal raced with exit. A zombie can still hold
 // its PID even when libproc can no longer read its identity.
 func gone(pid int, ident string) bool {
+	return goneWithSnapshot(pid, ident, processes)
+}
+
+func goneWithSnapshot(pid int, ident string, snapshot func() ([]proc, error)) bool {
 	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 		return true
 	}
@@ -417,7 +423,7 @@ func gone(pid int, ident string) bool {
 	if err == nil && id != ident {
 		return true
 	}
-	table, err := processes()
+	table, err := snapshot()
 	if err != nil {
 		return false
 	}
@@ -565,33 +571,40 @@ func (e *executor) release(execution string) error {
 	return err
 }
 
+type orphanedLaunch struct {
+	execution string
+	group     int
+}
+
+func (e *executor) orphanedLaunches(ctx context.Context) ([]orphanedLaunch, error) {
+	rows, err := e.db.QueryContext(ctx, `SELECT l.execution, l.grp FROM launches l LEFT JOIN commands c ON c.id=l.command
+		WHERE c.id IS NULL OR c.terminal=1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var orphans []orphanedLaunch
+	for rows.Next() {
+		var l orphanedLaunch
+		if err := rows.Scan(&l.execution, &l.group); err != nil {
+			return nil, err
+		}
+		orphans = append(orphans, l)
+	}
+	return orphans, rows.Err()
+}
+
 // Reap on the command loop, which owns e.live and serializes launch, stop and
 // release. The drain listener can keep reading the journal without racing them.
 func (e *executor) reapOrphanedLaunches() error {
-	type launch struct {
-		execution string
-		group     int
-	}
-	rows, err := e.db.Query(`SELECT l.execution, l.grp FROM launches l LEFT JOIN commands c ON c.id=l.command
-		WHERE c.id IS NULL OR c.terminal=1`)
+	orphans, err := e.orphanedLaunches(context.Background())
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	var orphans []launch
-	for rows.Next() {
-		var l launch
-		if err := rows.Scan(&l.execution, &l.group); err != nil {
-			return err
-		}
-		if e.live[l.execution] == nil {
-			orphans = append(orphans, l)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
 	for _, l := range orphans {
+		if e.live[l.execution] != nil {
+			continue
+		}
 		ready, err := e.orphanedLaunchGone(l.execution, l.group)
 		if err != nil {
 			return err
@@ -613,7 +626,8 @@ func (e *executor) orphanedLaunchGone(execution string, group int) (bool, error)
 	if alive, err := workerLockAlive(wdir); alive || err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	if group < 0 || group > 0 && !errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) {
+	groupPresent := group > 0 && !errors.Is(syscall.Kill(-group, 0), syscall.ESRCH)
+	if group < 0 || groupPresent && runtime.GOOS != "darwin" {
 		return false, nil
 	}
 	// The worker can record descendants and guardians before the poller
@@ -622,6 +636,7 @@ func (e *executor) orphanedLaunchGone(execution string, group int) (bool, error)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
+	groupIdentity := owned[group]
 	for pid, id := range owned {
 		if !gone(pid, id) {
 			return false, nil
@@ -654,10 +669,16 @@ func (e *executor) orphanedLaunchGone(execution string, group int) (bool, error)
 			return false, nil
 		}
 		hasOwned = hasOwned || !guardian
+		if pid == group && !guardian {
+			groupIdentity = id
+		}
 	}
 	// A launch without process identities can still be in the spawn window.
 	if err := rows.Err(); err != nil || !hasOwned {
 		return false, err
+	}
+	if groupPresent && !processGroupReused(group, groupIdentity) && !errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) {
+		return false, nil
 	}
 	if exit, ok, err := readWorkerExit(wdir); err != nil {
 		return false, nil

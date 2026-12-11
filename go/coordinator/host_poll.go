@@ -1372,6 +1372,20 @@ func reportsCaptureStage(b *contract.PollRequest) bool {
 		})
 }
 
+func updateDrainCause(host string) string { return "problem:host-update-drain:" + host }
+
+func observeUpdateDrainProblem(q *Request, host, detail string) error {
+	cause := updateDrainCause(host)
+	if detail == "" {
+		return problemClose(q, cause)
+	}
+	return problemRaise(q, "direct", Problem{
+		Cause: cause, RefreshText: true,
+		Text: "Executor update blocked on " + host + ". " + detail,
+		Data: map[string]string{"hostId": host},
+	})
+}
+
 func observeAntigravitySandboxProblem(q *Request, host string, probe *contract.AntigravitySandboxProbe) error {
 	const kind = antigravitySandboxWrite
 	cause := antigravitySandboxWriteCause(host)
@@ -1481,6 +1495,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	pace := paceUpdate(offered, offeredRel, b.Version)
 	obs.Pacing = pace.view
 	obs.Problems = ps
+	if b.Platform == contract.PlatformDarwin {
+		obs.UpdateDrainBlocker = b.UpdateDrainBlocker
+	}
 	upd := rawAny(open.Update)
 	if host != "" && host == pds18Host() {
 		upd = mergeUpdate(upd) // PDS18: the coordinator side's result from fleet-update joins the executor's
@@ -1545,6 +1562,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					PollError      json.RawMessage                     `json:"pollError"`
 					BrowserTargets []contract.BrowserTargetObservation `json:"browserTargets"`
 
+					UpdateDrainBlocker      *string                           `json:"updateDrainBlocker"`
 					AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
 				}
 				var prev *previousPoll
@@ -1578,6 +1596,11 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					// A recorded poll failure stays until a successful poll clears it (host_poll_health.go).
 					if !isNull(prev.PollError) {
 						row.PollError = prev.PollError
+					}
+				}
+				if row.UpdateDrainBlocker != nil && (prev == nil || prev.UpdateDrainBlocker == nil || *prev.UpdateDrainBlocker != *row.UpdateDrainBlocker) {
+					if err := observeUpdateDrainProblem(wq, host, *row.UpdateDrainBlocker); err != nil {
+						return err
 					}
 				}
 				probe := row.AntigravitySandboxProbe
@@ -1887,6 +1910,7 @@ type hostPollObservationPayload struct {
 	Pacing           *contract.HostUpdatePacing          `json:"pacing,omitempty"`
 	PollError        json.RawMessage                     `json:"pollError,omitempty"`
 
+	UpdateDrainBlocker      *string                           `json:"updateDrainBlocker,omitempty"`
 	AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe,omitempty"`
 	// AntigravitySandboxProbeCurrent: the host's last poll carried the probe.
 	AntigravitySandboxProbeCurrent bool                           `json:"antigravitySandboxProbeCurrent,omitempty"`

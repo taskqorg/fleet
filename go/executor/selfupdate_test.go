@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -118,6 +120,90 @@ func TestUpdateDrainReapsOrphanedLaunch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
+	db := journal(t)
+	defer db.Close()
+	e := &executor{db: db, ex: db, root: t.TempDir()}
+	ctx := context.Background()
+	pid := os.Getpid()
+	id, err := identity(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert := func(run string) {
+		t.Helper()
+		if _, err := db.Exec("INSERT INTO launches(execution,command,session) VALUES(?,'cmd','session')", run); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO owned VALUES(?,?,?)", run, pid, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("abandoned")
+	insert("unreadable")
+	if _, err := db.Exec("UPDATE owned SET pid='corrupt' WHERE execution='unreadable'"); err != nil {
+		t.Fatal(err)
+	}
+	insert("lock-error")
+	wdir := workerDirFor(e.root, "lock-error")
+	if err := os.MkdirAll(wdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(wdir, "worker.lock")
+	if err := os.Symlink("worker.lock", lockPath); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= 4; n++ {
+		finish := e.observeLaunchDrain(ctx)
+		if n == 1 {
+			insert("late")
+			if err := os.Remove(lockPath); err != nil {
+				t.Fatal(err)
+			}
+		}
+		finish(ctx, true)
+		detail := e.updateDrainBlocker(ctx)
+		if (detail != nil) != (n >= 3) {
+			t.Fatalf("attempt %d: unexpected blocker %v", n, detail)
+		}
+		if n >= 3 && (!strings.Contains(*detail, "Launch abandoned") ||
+			strings.Count(*detail, fmt.Sprintf("PIDs [%d]", pid)) != 3*n-8 ||
+			strings.Contains(*detail, "Launch late") != (n == 4) ||
+			strings.Contains(*detail, "Launch lock-error") != (n == 4)) {
+			t.Fatalf("attempt %d: wrong launch or PID evidence: %s", n, *detail)
+		}
+		if n == 3 {
+			if !strings.Contains(*detail, "Launch unreadable still blocks the executor update after three drain timeouts. Recorded PID details unavailable.") {
+				t.Fatalf("attempt %d: missing unavailable PID evidence: %s", n, *detail)
+			}
+			dir := workerDirFor(e.root, "unreadable")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "owned.jsonl"), []byte(enc(M{"pid": pid, "identity": id})+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n == 4 && !strings.Contains(*detail, "Launch unreadable still blocks the executor update after three drain timeouts. Some recorded PID details are unavailable. "+fmt.Sprintf("Unresolved PIDs [%d].", pid)) {
+			t.Fatalf("attempt %d: missing readable PID evidence: %s", n, *detail)
+		}
+	}
+	if err := e.release("abandoned"); err != nil {
+		t.Fatal(err)
+	}
+	if detail := e.updateDrainBlocker(ctx); detail == nil || strings.Contains(*detail, "Launch abandoned") || !strings.Contains(*detail, "Launch late") {
+		t.Fatalf("wrong remaining blocker: %v", detail)
+	}
+	for _, run := range []string{"late", "lock-error", "unreadable"} {
+		if err := e.release(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if detail := e.updateDrainBlocker(ctx); detail == nil || *detail != "" {
+		t.Fatalf("removed launch still blocks: %v", detail)
 	}
 }
 

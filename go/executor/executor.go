@@ -69,6 +69,9 @@ type executor struct {
 	accountLogins  sync.Map             // AccountLoginAttempt -> *runningAccountLogin
 	loginStartedAt int64                // last login timestamp allocated by the process loop
 	nativeBun      nativeBunPreparation // owned by the command loop
+
+	drainLaunchAttempts map[string]int // only the serialized drain result callback writes this
+	drainLaunchProblems atomic.Pointer[[]drainLaunchProblem]
 }
 
 // inTx runs fn with every journal write of the executor inside one transaction.
@@ -303,6 +306,9 @@ func runExecutor() error {
 		return nil
 	}
 	if version != "dev" {
+		if runtime.GOOS == "darwin" {
+			e.updateDrain.ObserveAttempt = e.observeLaunchDrain
+		}
 		if err := updatedrain.Listen(stopCtx, "executor", &e.updateDrain, e.updateIdle, e.activateIdle); err != nil {
 			fmt.Fprintln(os.Stderr, "executor: update drain listener:", err)
 		}
@@ -531,6 +537,9 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	}
 	update := localUpdateState(e.root)
 	body.Update = update.Last
+	if runtime.GOOS == "darwin" {
+		body.UpdateDrainBlocker = e.updateDrainBlocker(ctx)
+	}
 	if diagnoseNext.Swap(false) {
 		body.Diagnosis = diagnosis(e.db)
 		body.Diagnosis.Inventory = e.lastInventory.Load()

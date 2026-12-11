@@ -73,9 +73,11 @@ func hostsRemove(q *Request, b *contract.HostsRemoveRequest) (contract.HostsRemo
 			return none, err
 		}
 	}
-	// A removed host polls no more: its poll-failure problem goes with it (host_poll_health.go).
+	// A removed host polls no more, so clear the Problems its polls would settle.
 	// Unscoped: a holder removing their own host cannot see the owner's question under row-level security.
-	if _, err := unscoped(q, func() (struct{}, error) { return struct{}{}, problemClose(q, hostPollCause(b.Id)) }); err != nil {
+	if _, err := unscoped(q, func() (struct{}, error) {
+		return struct{}{}, problemsClose(q, []string{hostPollCause(b.Id), updateDrainCause(b.Id)})
+	}); err != nil {
 		return none, err
 	}
 	// Commands the host will never fetch (teardown, readiness, stops of finished runs) are settled.

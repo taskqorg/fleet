@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"fleet/contract"
@@ -243,4 +245,169 @@ func (e *executor) activateIdle(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+type drainLaunchProblem struct {
+	execution string
+	detail    string
+}
+
+// Both sockets serialize attempts through the same gate. A launch must
+// be abandoned before the grace starts and still abandoned at expiry.
+func (e *executor) observeLaunchDrain(ctx context.Context) func(context.Context, bool) {
+	// Leave time for the updater's two-second drain acknowledgement deadline.
+	sample, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	start, err := e.drainingOrphans(sample)
+	return func(ctx context.Context, expired bool) {
+		e.finishLaunchDrain(ctx, start, err, expired)
+	}
+}
+
+func (e *executor) drainingOrphans(ctx context.Context) ([]orphanedLaunch, error) {
+	launches, err := e.orphanedLaunches(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(launches, func(l orphanedLaunch) bool {
+		alive, err := workerLockAlive(workerDirFor(e.root, l.execution))
+		return alive || err != nil && !errors.Is(err, os.ErrNotExist)
+	}), nil
+}
+
+func (e *executor) finishLaunchDrain(ctx context.Context, start []orphanedLaunch, startErr error, expired bool) {
+	if !expired {
+		e.drainLaunchAttempts = nil
+		e.drainLaunchProblems.Store(&[]drainLaunchProblem{})
+		return
+	}
+	launches, err := e.drainingOrphans(ctx)
+	if startErr != nil || err != nil {
+		e.drainLaunchAttempts = nil
+		return
+	}
+	started := make(map[string]bool, len(start))
+	for _, l := range start {
+		started[l.execution] = true
+	}
+	slices.SortFunc(launches, func(a, b orphanedLaunch) int { return strings.Compare(a.execution, b.execution) })
+	const attempts = 3
+	next := make(map[string]int)
+	var problems []drainLaunchProblem
+	for _, launch := range launches {
+		if !started[launch.execution] {
+			continue
+		}
+		n := min(attempts, e.drainLaunchAttempts[launch.execution]+1)
+		next[launch.execution] = n
+		if n == attempts {
+			detail := fmt.Sprintf("Launch %s still blocks the executor update after three drain timeouts. %s", launch.execution, e.launchDrainDetail(ctx, launch))
+			problems = append(problems, drainLaunchProblem{execution: launch.execution, detail: detail})
+		}
+	}
+	e.drainLaunchAttempts = next
+	if len(problems) == 0 {
+		e.drainLaunchProblems.Store(nil)
+	} else {
+		e.drainLaunchProblems.Store(&problems)
+	}
+}
+
+func (e *executor) launchDrainDetail(ctx context.Context, l orphanedLaunch) string {
+	wdir := workerDirFor(e.root, l.execution)
+	type recordedProcess struct {
+		pid   int
+		id    string
+		group bool
+	}
+	recorded := make(map[recordedProcess]bool)
+	owned, ownedErr := workerPIDLines(filepath.Join(wdir, "owned.jsonl"))
+	mcp, mcpErr := workerPIDLines(filepath.Join(wdir, "mcp_groups.jsonl"))
+	incomplete := (ownedErr != nil && !errors.Is(ownedErr, os.ErrNotExist)) ||
+		(mcpErr != nil && !errors.Is(mcpErr, os.ErrNotExist))
+	for pid, id := range owned {
+		recorded[recordedProcess{pid, id, false}] = true
+	}
+	for pid, id := range mcp {
+		recorded[recordedProcess{pid, id, true}] = true
+	}
+	rows, err := e.db.QueryContext(ctx, `SELECT pid, identity, 0 FROM owned WHERE execution=?
+		UNION ALL SELECT pid, identity, 1 FROM mcp_groups WHERE execution=?`, l.execution, l.execution)
+	if err != nil {
+		incomplete = true
+	} else {
+		for rows.Next() {
+			var p recordedProcess
+			if err := rows.Scan(&p.pid, &p.id, &p.group); err != nil {
+				incomplete = true
+				continue
+			}
+			recorded[p] = true
+		}
+		if err := rows.Close(); err != nil || rows.Err() != nil {
+			incomplete = true
+		}
+	}
+	// Finish reading the journal before checking processes. Share one fallback
+	// snapshot across all unresolved identities and keep that scan off SQLite.
+	snapshot := sync.OnceValues(processes)
+	blocked := make(map[int]bool)
+	var groupReused bool
+	for p := range recorded {
+		if p.pid == l.group && !p.group && !groupReused {
+			groupReused = processGroupReused(l.group, p.id)
+		}
+		if p.pid > 0 && (p.id == "" || !goneWithSnapshot(p.pid, p.id, snapshot) || p.group && !errors.Is(syscall.Kill(-p.pid, 0), syscall.ESRCH)) {
+			blocked[p.pid] = true
+		}
+	}
+	pids := make([]int, 0, len(blocked))
+	for pid := range blocked {
+		pids = append(pids, pid)
+	}
+	slices.Sort(pids)
+	var detail string
+	if l.group > 0 && !groupReused && !errors.Is(syscall.Kill(-l.group, 0), syscall.ESRCH) {
+		detail = fmt.Sprintf("Process group %d remains unresolved. ", l.group)
+	}
+	if len(pids) == 0 {
+		if incomplete {
+			return detail + "Recorded PID details unavailable."
+		}
+		return detail + "No recorded PID could be confirmed as blocking."
+	}
+	if incomplete {
+		detail += "Some recorded PID details are unavailable. "
+	}
+	return detail + fmt.Sprintf("Unresolved PIDs %v.", pids)
+}
+
+func (e *executor) updateDrainBlocker(ctx context.Context) *string {
+	detail := ""
+	if reports := e.drainLaunchProblems.Load(); reports == nil {
+		// After a poller restart the timeout count is unknown. An orphan
+		// still present must not clear the previous poller's Problem.
+		var orphan bool
+		if err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launches l LEFT JOIN commands c ON c.id=l.command
+			WHERE c.id IS NULL OR c.terminal=1)`).Scan(&orphan); err != nil || orphan {
+			return nil
+		}
+	} else if len(*reports) > 0 {
+		launches, err := e.orphanedLaunches(ctx)
+		if err != nil {
+			return nil
+		}
+		remaining := make(map[string]bool, len(launches))
+		for _, l := range launches {
+			remaining[l.execution] = true
+		}
+		var details []string
+		for _, report := range *reports {
+			if remaining[report.execution] {
+				details = append(details, report.detail)
+			}
+		}
+		detail = strings.Join(details, "\n")
+	}
+	return &detail
 }
