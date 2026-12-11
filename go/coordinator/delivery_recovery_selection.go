@@ -100,8 +100,7 @@ func recordDeliveryRecoverySelection(q *Request, taskID string, r contract.TaskD
 	if err != nil {
 		return err
 	}
-	if q.person == nil || q.agent != "" ||
-		(!fullAccess(q.person) && (deref(t.DirectedBy) != q.person.Email || !mayWriteProject(q.person))) {
+	if q.person == nil || (!fullAccess(q.person) && (deref(t.DirectedBy) != q.person.Email || !mayWriteProject(q.person))) {
 		return fail(403, "An authorized task director or full-access operator must record the selection")
 	}
 	if t.State != db.TaskStateWaiting && t.State != db.TaskStateInProgress {
@@ -128,6 +127,15 @@ func recordDeliveryRecoverySelection(q *Request, taskID string, r contract.TaskD
 	if selected.Branch == "" || selected.Head != r.SelectedHead || superseded.Branch == "" ||
 		superseded.Head != r.SupersededHead || superseded.State != "open" {
 		return fail(409, "Both exact revisions must have managed publications on this task")
+	}
+	if executionID, ok := strings.CutPrefix(actor(q, ""), "execution:"); ok {
+		run, err := getExecution(q, executionID)
+		if err != nil {
+			return err
+		}
+		if run.SessionID != "" && (run.SessionID == deref(selected.SessionID) || run.SessionID == deref(superseded.SessionID)) {
+			return fail(403, "A publishing conversation cannot select its own delivery revision")
+		}
 	}
 	selection := deliveryRecoverySelection{
 		Selected:         deliverySnapPR{deliveryMergedPR: deliveryMergedPR{Number: r.SelectedNumber, HeadSHA: r.SelectedHead, Branch: selected.Branch}},
