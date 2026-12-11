@@ -761,28 +761,29 @@ func (v *BrowserTargetRef) Validate() error {
 type Capability string
 
 const (
-	CapabilityCodex                      Capability = "codex"
-	CapabilityGpt61Sol                   Capability = "gpt-6.1-sol"
-	CapabilityLow                        Capability = "low"
-	CapabilityStaticOutput               Capability = "static-output"
-	CapabilitySteer                      Capability = "steer"
-	CapabilityNativeFork                 Capability = "native-fork"
-	CapabilityArtifactStore              Capability = "artifact-store"
-	CapabilityScript                     Capability = "script"
-	CapabilityWorkspaceKeyV1             Capability = "workspace-key-v1"
-	CapabilityStartAccessV1              Capability = "start-access-v1"
-	CapabilityAttachments                Capability = "attachments"
-	CapabilityPublishingCiRerunV1        Capability = "publishing-ci-rerun-v1"
-	CapabilityPublishingMergeAdmissionV1 Capability = "publishing-merge-admission-v1"
-	CapabilityPublishingClosePrV2        Capability = "publishing-close-pr-v2"
-	CapabilityAgentSiteAccessV1          Capability = "agent-site-access-v1"
-	CapabilityRetentionTeardownV1        Capability = "retention-teardown-v1"
-	CapabilityWorkspaceReleaseV1         Capability = "workspace-release-v1"
-	CapabilityWorktreeObservationV1      Capability = "worktree-observation-v1"
+	CapabilityCodex                         Capability = "codex"
+	CapabilityGpt61Sol                      Capability = "gpt-6.1-sol"
+	CapabilityLow                           Capability = "low"
+	CapabilityStaticOutput                  Capability = "static-output"
+	CapabilitySteer                         Capability = "steer"
+	CapabilityNativeFork                    Capability = "native-fork"
+	CapabilityArtifactStore                 Capability = "artifact-store"
+	CapabilityScript                        Capability = "script"
+	CapabilityWorkspaceKeyV1                Capability = "workspace-key-v1"
+	CapabilityStartAccessV1                 Capability = "start-access-v1"
+	CapabilityAttachments                   Capability = "attachments"
+	CapabilityPublishingCiRerunV1           Capability = "publishing-ci-rerun-v1"
+	CapabilityPublishingMergeAdmissionV1    Capability = "publishing-merge-admission-v1"
+	CapabilityPublishingClosePrV2           Capability = "publishing-close-pr-v2"
+	CapabilityPublishingClosePrKeepBranchV1 Capability = "publishing-close-pr-keep-branch-v1"
+	CapabilityAgentSiteAccessV1             Capability = "agent-site-access-v1"
+	CapabilityRetentionTeardownV1           Capability = "retention-teardown-v1"
+	CapabilityWorkspaceReleaseV1            Capability = "workspace-release-v1"
+	CapabilityWorktreeObservationV1         Capability = "worktree-observation-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -3707,6 +3708,7 @@ type PublishingCommandPayload struct {
 	Description       *string              `json:"description,omitempty"`
 	ExpectedHeadSha   *string              `json:"expectedHeadSha,omitempty"`
 	Host              string               `json:"host"`
+	KeepBranch        *bool                `json:"keepBranch,omitempty"`
 	Lease             *string              `json:"lease,omitempty"`
 	MergeMethod       string               `json:"mergeMethod"`
 	Number            *int64               `json:"number,omitempty"`

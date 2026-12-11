@@ -95,6 +95,7 @@ type Operation struct {
 	MergeMethod          string
 	Description          string
 	TargetURL            string
+	KeepBranch           bool `json:",omitempty"`
 }
 
 type Reply struct {

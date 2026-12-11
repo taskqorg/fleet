@@ -38,7 +38,8 @@ func retirementMatches(row db.ForgeRetirement, payload contract.PublishingComman
 		row.Provider == payload.Provider && row.ForgeHost == payload.Host && row.Repo == payload.Repo &&
 		row.RepoID == deref(payload.RepoId) && row.RequestNumber == valueOr(payload.Number) &&
 		row.SourceRef == deref(payload.Branch) && row.BaseRef == payload.BaseBranch && row.BranchPrefix == deref(payload.Prefix) &&
-		row.ExpectedHeadSha == deref(payload.ExpectedHeadSha) && deref(row.ClosingComment) == deref(payload.Body)
+		row.ExpectedHeadSha == deref(payload.ExpectedHeadSha) && deref(row.ClosingComment) == deref(payload.Body) &&
+		row.KeepBranch == isTrue(payload.KeepBranch)
 }
 
 func retirementRef(p contract.PublishingCommandPayload) contract.RepoRef {
@@ -141,7 +142,7 @@ func applyRetirementCheckpoint(q *Request, b *contract.PublishingRetirementReque
 				ID: id, ProjectID: p.ProjectId, RequestID: p.RequestId, Provider: p.Provider, ForgeHost: p.Host, Repo: p.Repo,
 				RepoID: deref(p.RepoId), ProviderRepositoryID: *b.ProviderRepositoryId, RequestNumber: *p.Number,
 				SourceRef: deref(p.Branch), BaseRef: p.BaseBranch, BranchPrefix: deref(p.Prefix),
-				ExpectedHeadSha: deref(p.ExpectedHeadSha), DirectedBy: operator, ClosingComment: p.Body, CommandID: &b.CommandId,
+				ExpectedHeadSha: deref(p.ExpectedHeadSha), DirectedBy: operator, ClosingComment: p.Body, CommandID: &b.CommandId, KeepBranch: isTrue(p.KeepBranch),
 			})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return none, fail(409, "A retirement already owns this request")
@@ -177,7 +178,11 @@ func applyRetirementCheckpoint(q *Request, b *contract.PublishingRetirementReque
 	case "finish":
 		var reason *string
 		if strings.TrimSpace(deref(row.ClosingComment)) != "" {
-			reason = ptr("close_pr removed the branch; the requested closing comment is unconfirmed")
+			if row.KeepBranch {
+				reason = ptr("close_pr closed the request; the requested closing comment is unconfirmed")
+			} else {
+				reason = ptr("close_pr removed the branch; the requested closing comment is unconfirmed")
+			}
 		}
 		row, err = advanceRetirement(q, row, "done", nil, nil, reason)
 		return retirementReply(row), err
@@ -231,10 +236,18 @@ func advanceRetirement(q *Request, current db.ForgeRetirement, next string, at, 
 				delete(pubRecords, key)
 			}
 		})
+		if strings.HasPrefix(row.RequestID, reviewConvergenceClosePrefix) {
+			if err := completeReviewConvergenceAfterPRClose(q, row); err != nil {
+				return row, err
+			}
+		}
 	}
 	if next == "blocked" {
 		err = audit(q, "publishing:"+row.Repo, "retirement_blocked", current.State, row.State,
 			auditExtra{ProjectID: &row.ProjectID, Reason: deref(reason)})
+		if err == nil && strings.HasPrefix(row.RequestID, reviewConvergenceClosePrefix) {
+			err = failReviewConvergencePRClose(q, row, deref(reason))
+		}
 	}
 	if next == "closed" && strings.HasPrefix(row.RequestID, publishingGCRequestPrefix) {
 		err = auditPublishingGCClosure(q, row)
@@ -351,7 +364,7 @@ func reconcilePublishingRetirement(q *Request, _ time.Time, claim *kitClaim) err
 	_, host, _, err := resolvePublishingTarget(&request, publishingMutationParams{
 		action: projectpublisher.ClosePR, requestID: row.RequestID, projectID: &row.ProjectID,
 		repoID: &row.RepoID, repo: &row.Repo, branch: &row.SourceRef, number: &row.RequestNumber,
-		expectedHeadSha: &row.ExpectedHeadSha, body: row.ClosingComment,
+		expectedHeadSha: &row.ExpectedHeadSha, body: row.ClosingComment, keepBranch: row.KeepBranch,
 	})
 	if err != nil {
 		return fmt.Errorf("dispatch confirmed retirement: %w", err)

@@ -1326,6 +1326,7 @@ type ForgeRetirement struct {
 	NextAttemptAt        time.Time
 	LastError            *string
 	DeletedAt            *time.Time
+	KeepBranch           bool
 }
 
 type Handoff struct {
@@ -1986,13 +1987,16 @@ type ResourceWorkScope struct {
 }
 
 type ReviewResultWork struct {
-	ExecutionID   string
-	Status        string
-	ArtifactID    *string
-	DeliveredAt   *time.Time
-	Attempts      int32
-	NextAttemptAt time.Time
-	LastError     *string
+	ExecutionID    string
+	Status         string
+	ArtifactID     *string
+	DeliveredAt    *time.Time
+	Attempts       int32
+	NextAttemptAt  time.Time
+	LastError      *string
+	ReviewHead     *string
+	Verdict        *string
+	VerdictSummary *string
 }
 
 type RouteDecision struct {

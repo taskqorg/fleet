@@ -50,7 +50,8 @@ const reviewResultAdd = `-- name: ReviewResultAdd :execrows
 INSERT INTO review_result_work(execution_id,status)
 SELECT e.id, $1
 FROM execution e JOIN session s ON s.id=e.session_id
-WHERE e.id=$2 AND s.created_by_session_id IS NOT NULL
+WHERE e.id=$2
+  AND (s.created_by_session_id IS NOT NULL OR s.task_id IS NOT NULL OR e.task_id IS NOT NULL OR s.subject LIKE 'task:%')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND s.payload->'branch'='false'::jsonb
   AND (s.payload->>'preset'='review' OR s.payload->>'role'='reviewer' OR s.payload->>'reviewChoice'<>'')
@@ -81,7 +82,7 @@ func (q *Queries) ReviewResultDelivered(ctx context.Context, executionID string)
 }
 
 const reviewResultGet = `-- name: ReviewResultGet :one
-SELECT w.execution_id, w.status, w.artifact_id, w.delivered_at, w.attempts, w.next_attempt_at, w.last_error, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored') AS artifact_stored
+SELECT w.execution_id, w.status, w.artifact_id, w.delivered_at, w.attempts, w.next_attempt_at, w.last_error, w.review_head, w.verdict, w.verdict_summary, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored') AS artifact_stored
 FROM review_result_work w WHERE w.execution_id=$1
 `
 
@@ -93,6 +94,9 @@ type ReviewResultGetRow struct {
 	Attempts       int32
 	NextAttemptAt  time.Time
 	LastError      *string
+	ReviewHead     *string
+	Verdict        *string
+	VerdictSummary *string
 	ArtifactStored bool
 }
 
@@ -107,9 +111,53 @@ func (q *Queries) ReviewResultGet(ctx context.Context, executionID string) (Revi
 		&i.Attempts,
 		&i.NextAttemptAt,
 		&i.LastError,
+		&i.ReviewHead,
+		&i.Verdict,
+		&i.VerdictSummary,
 		&i.ArtifactStored,
 	)
 	return i, err
+}
+
+const reviewResultRecordPipeline = `-- name: ReviewResultRecordPipeline :exec
+INSERT INTO review_result_work(execution_id, status, artifact_id, delivered_at, review_head, verdict, verdict_summary)
+VALUES (
+  $1,
+  $2,
+  NULLIF($3::text, ''),
+  now(),
+  NULLIF($4::text, ''),
+  NULLIF($5::text, ''),
+  NULLIF($6::text, '')
+)
+ON CONFLICT (execution_id) DO UPDATE SET
+  status = EXCLUDED.status,
+  artifact_id = COALESCE(EXCLUDED.artifact_id, review_result_work.artifact_id),
+  delivered_at = COALESCE(review_result_work.delivered_at, EXCLUDED.delivered_at),
+  review_head = COALESCE(EXCLUDED.review_head, review_result_work.review_head),
+  verdict = COALESCE(EXCLUDED.verdict, review_result_work.verdict),
+  verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary)
+`
+
+type ReviewResultRecordPipelineParams struct {
+	ExecutionID    string
+	Status         string
+	ArtifactID     string
+	ReviewHead     string
+	Verdict        string
+	VerdictSummary string
+}
+
+func (q *Queries) ReviewResultRecordPipeline(ctx context.Context, arg ReviewResultRecordPipelineParams) error {
+	_, err := q.db.Exec(ctx, reviewResultRecordPipeline,
+		arg.ExecutionID,
+		arg.Status,
+		arg.ArtifactID,
+		arg.ReviewHead,
+		arg.Verdict,
+		arg.VerdictSummary,
+	)
+	return err
 }
 
 const reviewResultReopen = `-- name: ReviewResultReopen :execrows
@@ -147,6 +195,31 @@ func (q *Queries) ReviewResultReserveArtifact(ctx context.Context, arg ReviewRes
 	var artifact_id *string
 	err := row.Scan(&artifact_id)
 	return artifact_id, err
+}
+
+const reviewResultSetVerdict = `-- name: ReviewResultSetVerdict :exec
+UPDATE review_result_work
+SET review_head = NULLIF($1::text, ''),
+    verdict = NULLIF($2::text, ''),
+    verdict_summary = NULLIF($3::text, '')
+WHERE execution_id = $4
+`
+
+type ReviewResultSetVerdictParams struct {
+	ReviewHead     string
+	Verdict        string
+	VerdictSummary string
+	ExecutionID    string
+}
+
+func (q *Queries) ReviewResultSetVerdict(ctx context.Context, arg ReviewResultSetVerdictParams) error {
+	_, err := q.db.Exec(ctx, reviewResultSetVerdict,
+		arg.ReviewHead,
+		arg.Verdict,
+		arg.VerdictSummary,
+		arg.ExecutionID,
+	)
+	return err
 }
 
 const reviewResultsDue = `-- name: ReviewResultsDue :many

@@ -1639,7 +1639,8 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
-	TaskFailureTriage      *taskFailureTriage `json:"taskFailureTriage,omitempty"`
+	TaskFailureTriage      *taskFailureTriage     `json:"taskFailureTriage,omitempty"`
+	ReviewConvergence      *reviewConvergenceData `json:"reviewConvergence,omitempty"`
 	BlockerBot             string             `json:"blockerBot,omitempty"`
 	BlockerDelivery        map[string]string  `json:"blockerDelivery,omitempty"`
 	UnansweredExecution    string             `json:"unansweredExecution,omitempty"`
@@ -1867,6 +1868,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if data.TaskFailureTriage != nil {
 		return answerTaskFailure(q, cur, data, answer, by)
+	}
+	if data.ReviewConvergence != nil {
+		return answerReviewConvergence(q, cur, data, answer, by)
 	}
 	if len(data.SiteAccessKeys) > 0 && answer != approveSiteAccess && answer != declineOwnerAction {
 		return nil, fail(400, "Choose Approve site access or Decline")

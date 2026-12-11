@@ -17,13 +17,14 @@ func TestCloseManagedPR(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			for _, tc := range []struct {
 				name, state, branch, defaultBranch                                      string
-				protected, absent, fork, moved                                          bool
+				protected, absent, fork, moved, keepBranch                              bool
 				deleteFails, ambiguous, wrongActor, commentLost                         bool
 				resume, moveOnResume, protectAfter, vanishBeforeClose, vanishAfterClose bool
 				wantErr                                                                 string
 				writes                                                                  []string
 			}{
 				{name: "open", writes: []string{"close", "delete", "comment"}},
+				{name: "open keep branch", keepBranch: true, writes: []string{"close", "comment"}},
 				{name: "already closed", state: "closed"},
 				{name: "already closed and deleted", state: "closed", absent: true},
 				{name: "open request missing its source branch", absent: true, wantErr: "source branch is absent"},
@@ -46,7 +47,7 @@ func TestCloseManagedPR(t *testing.T) {
 					ref := contract.RepoRef{Provider: provider, Host: provider + ".example", Slug: "invented/project"}
 					op := Operation{
 						Action: ClosePR, Number: 42, Branch: "fleet/work", Prefix: "fleet", Base: "main",
-						Head: strings.Repeat("a", 40), Body: "Invented closing comment",
+						Head: strings.Repeat("a", 40), Body: "Invented closing comment", KeepBranch: tc.keepBranch,
 					}
 					if tc.branch != "" {
 						op.Branch = tc.branch
@@ -91,8 +92,8 @@ func TestCloseManagedPR(t *testing.T) {
 							}
 							retirement.State, retirement.ClosedAt, retirement.ClosedBy = "closed", req.ClosedAt, req.ClosedBy
 						case "finish":
-							if retirement.State != "closed" || !absent {
-								t.Fatal("retirement finished without observed branch absence")
+							if retirement.State != "closed" || (!tc.keepBranch && !absent) || (tc.keepBranch && absent) {
+								t.Fatalf("invalid finish state=%s absent=%v keepBranch=%v", retirement.State, absent, tc.keepBranch)
 							}
 							retirement.State = "done"
 							retirement.Reason = textPointer("close_pr removed the branch; the requested closing comment is unconfirmed")
@@ -179,7 +180,7 @@ func TestCloseManagedPR(t *testing.T) {
 							return closeTestJSON(out, map[string]any{"name": op.Branch, "protected": tc.protected || (tc.protectAfter && state == "closed"),
 								"commit": map[string]any{"id": head, "sha": head}})
 						case method == http.MethodPost && path == repo+comment:
-							if state != "closed" || !absent || payload.(map[string]string)["body"] != op.Body {
+							if state != "closed" || (!tc.keepBranch && !absent) || (tc.keepBranch && absent) || payload.(map[string]string)["body"] != op.Body {
 								t.Fatal("closing comment is out of order or does not match")
 							}
 							writes = append(writes, "comment")

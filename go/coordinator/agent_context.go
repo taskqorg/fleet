@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1566,6 +1567,16 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, err
 		} else if held {
 			return none, fail(409, "Task is Held: release it first")
+		}
+	}
+	if reviewSession || machineReview || role == "reviewer" || reviewer != "" || mappedReviewer || (pre != nil && pre.ID == "review") {
+		convTaskID, writerExecID, writerSessionID := resolveSessionStartReviewTask(q, taskID, deref(r.Subject), pid, deref(r.CallerExecutionId), deref(r.CallerSessionId))
+		if ref, err := reviewConvergenceCheck(q, convTaskID, pid, writerExecID, writerSessionID, reviewHead, "session_start"); err != nil {
+			return none, err
+		} else if ref != nil {
+			app, baseCtx := q.app, context.WithoutCancel(q.ctx())
+			afterRollback(q, func() { recordReviewConvergenceRefusal(baseCtx, app, ref) })
+			return none, fail(409, reviewConvergenceRefusalMessage)
 		}
 	}
 	// A subject: one open conversation per agent (profile and role) and subject (fleet-conversations.md#entities).

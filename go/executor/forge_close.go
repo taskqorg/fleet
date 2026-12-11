@@ -49,7 +49,7 @@ func closeForgeRequest(ctx forgeContext, ref contract.RepoRef, head, requestID, 
 
 	op := projectpublisher.Operation{
 		Action: projectpublisher.ClosePR, Number: ctx.Number, Branch: ctx.Branch, Prefix: ctx.Prefix,
-		Base: ctx.Base, Head: head, Body: comment,
+		Base: ctx.Base, Head: head, Body: comment, KeepBranch: ctx.KeepBranch,
 	}
 	result, err := projectpublisher.RunRetirement(ref, op, func(step projectpublisher.Operation) (projectpublisher.RetirementObservation, error) {
 		return projectpublisher.ManagedRetirementStep(ref, step, api, "", func(branch, head string) error {

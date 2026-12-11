@@ -14,8 +14,8 @@ SELECT coalesce((
 -- name: ForgeRetirementBegin :one
 INSERT INTO forge_retirement (id, project_id, request_id, provider, forge_host, repo, repo_id,
  provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha,
- directed_by, closing_comment, command_id, state)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'closing')
+ directed_by, closing_comment, command_id, keep_branch, state)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 'closing')
 ON CONFLICT DO NOTHING RETURNING *;
 
 -- name: ForgeRetirementAdvance :one

@@ -930,6 +930,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		}
 		sourceID := execID
 		commandResult := false
+		verifiedConvergenceClose := false
 		var command agentCommand
 		if cmdID != "" {
 			cmd, err := commandOf(wq, b.HostId, execID, cmdID, "Publishing record rejected")
@@ -943,16 +944,28 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
 					return err
 				}
-				if payload.Action == projectpublisher.ClosePR && (action != payload.Action || b.Number != valueOr(payload.Number) ||
-					b.Branch != deref(payload.Branch) || deref(b.RequestId) != payload.RequestId ||
-					b.Repo != payload.Repo || b.Provider != payload.Provider || b.Host != payload.Host || rec.ProjectId != payload.ProjectId ||
-					(outcome == "completed" && (b.State != "CLOSED" || b.HeadSha != deref(payload.ExpectedHeadSha)))) {
-					return fail(403, "Publishing close receipt does not match its command")
+				if payload.Action == projectpublisher.ClosePR {
+					if action != payload.Action || b.Number != valueOr(payload.Number) ||
+						b.Branch != deref(payload.Branch) || deref(b.RequestId) != payload.RequestId ||
+						b.Repo != payload.Repo || b.Provider != payload.Provider || b.Host != payload.Host || rec.ProjectId != payload.ProjectId ||
+						(outcome == "completed" && (b.State != "CLOSED" || b.HeadSha != deref(payload.ExpectedHeadSha))) {
+						return fail(403, "Publishing close receipt does not match its command")
+					}
+					if strings.HasPrefix(payload.RequestId, reviewConvergenceClosePrefix) {
+						verifiedConvergenceClose = true
+					}
 				}
 				sourceID = deref(payload.SourceExecutionId)
 			}
 		} else if execID != "" {
 			if err := ownedBody(wq, b.HostId, execID); err != nil {
+				return err
+			}
+		}
+		if verifiedConvergenceClose {
+			// Acquire DISPATCH before observePublishingBlockers (which may lock bot:*)
+			// so settling convergence preserves GLOBAL < DISPATCH < bot:* < task:*.
+			if err := kitLock(wq, DISPATCH); err != nil {
 				return err
 			}
 		}
@@ -1001,6 +1014,24 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 			Holder:    wq.host.Holder,
 		}); err != nil {
 			return err
+		}
+		if verifiedConvergenceClose {
+			if outcome == "completed" {
+				if err := completeReviewConvergenceAfterPRCloseByRequest(wq, deref(b.RequestId), observationTime.UTC().Format(time.RFC3339)); err != nil {
+					return err
+				}
+			} else {
+				retRow, rerr := wq.db().ForgeRetirementGet(wq.ctx(), retirementID(rec.ProjectId, deref(b.RequestId)))
+				if rerr != nil && !errors.Is(rerr, pgx.ErrNoRows) {
+					return rerr
+				}
+				// Preserve ClosePending while forge_retirement can still retry ('closing' or 'closed').
+				if errors.Is(rerr, pgx.ErrNoRows) || (retRow.State != "closing" && retRow.State != "closed") {
+					if err := failReviewConvergencePRCloseByRequest(wq, deref(b.RequestId), firstString(deref(b.Error), "close_pr failed")); err != nil {
+						return err
+					}
+				}
+			}
 		}
 		if rec.ProjectId != "" {
 			if err := wq.db().DeliveryStatePut(wq.ctx(), db.DeliveryStatePutParams{
@@ -1078,6 +1109,7 @@ type publishingMutationParams struct {
 	sourceExecutionID *string
 	requireLocalHost  bool
 	requireAutoMerge  bool
+	keepBranch        bool
 	excludeHosts      map[string]bool
 }
 
@@ -1279,6 +1311,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			(len(envHosts) == 0 || envHosts[h.id]) &&
 			(p.action != "request_merge" || app || contract.HasCapability(h.caps, string(contract.CapabilityPublishingMergeAdmissionV1))) &&
 			(p.action != projectpublisher.ClosePR || contract.HasCapability(h.caps, string(contract.CapabilityPublishingClosePrV2))) &&
+			(p.action != projectpublisher.ClosePR || !p.keepBranch || contract.HasCapability(h.caps, string(contract.CapabilityPublishingClosePrKeepBranchV1))) &&
 			hostHolderAllowsProject(q, h.holder, projectID)
 	})
 	if targetHost == "" {
@@ -1323,6 +1356,9 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		MergeMethod:       mergeMethod,
 		SourceExecutionId: p.sourceExecutionID,
 		AutoMerge:         autoMerge,
+	}
+	if p.keepBranch {
+		payload.KeepBranch = ptr(true)
 	}
 
 	var decision string
