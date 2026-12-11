@@ -11,7 +11,8 @@ let timer: ReturnType<typeof setTimeout> | undefined, frame = 0, started = false
 let pending: Change[] = [];
 let syncing: Promise<void> | undefined;
 let rebasing = false, feedEpoch = 0;
-const history = new Map<number, Promise<{ cursor: number; changes: Change[]; resync?: boolean }>>();
+const HELD_RETRY_MS = 250;
+const history = new Map<string, Promise<{ cursor: number; changes: Change[]; resync?: boolean; held?: boolean }>>();
 let unregisterBaseline: (() => void) | undefined;
 const seen = new Set<number>(), subs = new Set<Sub>();
 export function subscribe(s: Sub) { subs.add(s); return () => { subs.delete(s); }; }
@@ -70,22 +71,23 @@ export async function rebaseFeed() {
   }
 }
 /** Shared for restores from the same position. Positions follow transaction order and are never compared numerically. */
-export function readSince(from: number) {
-  const existing = history.get(from);
+export function readSince(from: number, waitForHeld = true) {
+  const key = from + ':' + waitForHeld;
+  const existing = history.get(key);
   if (existing) return existing;
   const read = (async () => {
     const signal = AbortSignal.timeout(5000);
     let position = from;
-    let heldWait = 250;
+    let heldWait = HELD_RETRY_MS;
     const changes: Change[] = [];
     for (;;) {
       const r = await op('changes_since', { cursor: position, limit: 1000 }, { signal });
       changes.push(...r.changes);
-      if (r.resync || !r.held && (r.changes.length < 1000 || r.cursor === position)) {
-        return { cursor: r.cursor, changes, resync: r.resync };
+      if (r.resync || (!waitForHeld || !r.held) && (r.changes.length < 1000 || r.cursor === position)) {
+        return { cursor: r.cursor, changes, resync: r.resync, held: r.held };
       }
       position = r.cursor;
-      if (r.held) {
+      if (r.held && waitForHeld) {
         // Use the stream's held-transaction interval as the first retry and share the request deadline.
         await new Promise(resolve => setTimeout(resolve, Math.min(heldWait, 1000)));
         signal.throwIfAborted();
@@ -93,8 +95,8 @@ export function readSince(from: number) {
       }
     }
   })();
-  history.set(from, read);
-  const clear = () => { if (history.get(from) === read) history.delete(from); };
+  history.set(key, read);
+  const clear = () => { if (history.get(key) === read) history.delete(key); };
   void read.then(clear, clear);
   return read;
 }
@@ -106,14 +108,18 @@ export function syncFeed() {
   const stream = source, epoch = feedEpoch;
   const work: Promise<void> = (async () => {
     try {
-      const r = await readSince(from);
+      const r = await readSince(from, false);
       if (!isAccessCurrent(generation) || source !== stream || epoch !== feedEpoch) return;
       if (r.resync) { resync(); return; }
       r.changes.forEach(c => deliver(c, generation));
       // SSE can advance while the request runs. Never move it back to an older HTTP snapshot.
       if (cursor === from) cursor = r.cursor;
       if (!source && typeof EventSource !== 'undefined') connect(generation);
-      else if (source) { clearTimeout(timer); timer = undefined; failures = 0; }
+      else if (source) {
+        clearTimeout(timer); timer = undefined; failures = 0;
+        // Deliver the visible prefix now. Recheck a held suffix even if the open stream is buffered.
+        if (r.held) timer = setTimeout(() => { void syncFeed(); }, HELD_RETRY_MS);
+      }
     } catch {
       if (isAccessCurrent(generation) && source === stream && epoch === feedEpoch) { failures++; reconnect(generation); }
     }

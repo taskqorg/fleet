@@ -42,11 +42,14 @@ function positionRead(name?: OpName, request?: unknown) {
 }
 export const QUESTIONS_COLD_DEADLINE_MS = 9500;
 let useInitialQuestionsDeadline = typeof location !== 'undefined' && /^\/questions(?:\/|$)/.test(location.pathname);
+export function initialQuestionsRemaining() {
+  return useInitialQuestionsDeadline ? QUESTIONS_COLD_DEADLINE_MS - performance.now() : null;
+}
+export function resetQuestionsReadDeadline() { useInitialQuestionsDeadline = false; }
 function questionsReadSignal() {
-  const elapsed = performance.now();
-  const remaining = useInitialQuestionsDeadline && elapsed < QUESTIONS_COLD_DEADLINE_MS ? QUESTIONS_COLD_DEADLINE_MS - elapsed : 9000;
-  useInitialQuestionsDeadline = false;
-  return AbortSignal.timeout(Math.max(1, Math.floor(remaining)));
+  const remaining = initialQuestionsRemaining() ?? 9000;
+  resetQuestionsReadDeadline();
+  return AbortSignal.timeout(Math.max(0, Math.floor(remaining)));
 }
 const MAX_UNMOUNTED_DOCS = 100;
 const MAX_UNMOUNTED_LISTS = 30;
@@ -809,7 +812,7 @@ function readOrDefer(x: Mounted, queueWhileHidden = true) {
   else { deferred.delete(x); x.read(); }
 }
 /** A receipt can remove a known open question, or replace an exact question by id. Feed refreshes related facts. */
-function patchQuestion(id: string, reply?: QuestionRow) {
+function patchQuestion(id: string, sentAt: number, reply?: QuestionRow) {
   let open: QuestionRow | undefined;
   for (const [key, d] of docs) {
     const shown = d.signal.peek();
@@ -835,16 +838,17 @@ function patchQuestion(id: string, reply?: QuestionRow) {
     // The receipt only updates this question. Replay from the original read position.
     persist(key, patched, d.cursor);
   }
-  if (open) patchQuestionCounter(open);
+  if (open) patchQuestionCounter(open, sentAt);
 }
 
 /** Adjust the fallback count once for a known open inbox row. The scheduled read reconciles concurrent changes. */
-function patchQuestionCounter(q: QuestionRow) {
+function patchQuestionCounter(q: QuestionRow, sentAt: number) {
   if (q.cause || q.addressedTo?.startsWith('bot:') || q.class !== 'owner_action' && q.class !== 'owner_decision') return;
   const key = opKey('nav_counts', {}), entry = docs.get(key), snapshot = entry?.signal.peek();
   const data = snapshot?.data as Ops['nav_counts']['reply'] | undefined;
   const count = data?.sections.questions;
-  if (!entry || !snapshot || !data || !count) return;
+  // A count received during the write can already include its effect.
+  if (!entry?.fetchedAt || !snapshot || snapshot.error || !data || !count || entry.fetchedAt >= sentAt) return;
 
   const project = q.projectId ?? '-';
   if (scopeIds(false).excludeProjectIds?.includes(project)) return;
@@ -861,24 +865,24 @@ function patchQuestionCounter(q: QuestionRow) {
 }
 
 /** Status writes refresh their affected work reads without waiting for SSE or the interaction lock. */
-function applyReceipt(name: OpName, body: unknown, reply: unknown) {
+function applyReceipt(name: OpName, body: unknown, reply: unknown, sentAt: number) {
   const ids = body as { taskId?: string; sessionId?: string; questionId?: string };
   let change: Change;
   if (name === 'questions_answer') {
     const row = reply as QuestionRow;
-    if (row.id && row.state === 'answered') patchQuestion(row.id, row);
+    if (row.id && row.state === 'answered') patchQuestion(row.id, sentAt, row);
     readDoc(opKey('nav_counts', {}));
     void syncFeed();
     return;
   }
   if (name === 'connections_key_add' && ids.questionId) {
-    patchQuestion(ids.questionId);
+    patchQuestion(ids.questionId, sentAt);
     readDoc(opKey('nav_counts', {}));
     void syncFeed();
     return;
   }
   if (name === 'questions_withdraw') {
-    for (const id of (reply as Ops['questions_withdraw']['reply']).withdrawn ?? []) patchQuestion(id);
+    for (const id of (reply as Ops['questions_withdraw']['reply']).withdrawn ?? []) patchQuestion(id, sentAt);
     readDoc(opKey('nav_counts', {}));
     void syncFeed();
     return;
@@ -904,8 +908,7 @@ function applyReceipt(name: OpName, body: unknown, reply: unknown) {
   for (const [key, d] of docs) {
     if (!d.name) continue;
     const data = d.signal.peek()?.data;
-    const boundTask = unknownTask && d.name === 'task_get' &&
-      (!data || (data as Ops['task_get']['reply']).executions.some(execution => execution.id === change.id));
+    const boundTask = unknownTask && d.name === 'task_get';
     if (!boundTask && !touchedBy(change, d.name, decisionRequest(d.name, d.request, data))) continue;
     invalidateDoc(d);
     readDoc(key);

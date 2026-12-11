@@ -14,7 +14,7 @@ import { access, accessGeneration, accessSignal, ensureAccessGeneration, invalid
 import { op, accessControlOp, signedOut, OpError, type Ops } from './api.ts';
 import { parseView, formatView, VIEWS, type ViewName } from '../../packages/view-url/view-url.ts';
 import { prefs, prefsRead, loadPrefs, savePrefs, setWidth, setPanel, panelsOf, setFocus, setIgnored, saveFocusPreset, removeFocusPreset, noteView, sectionPath, saveOnLeave, scopeIds, primePrefs } from './prefs.ts';
-import { useOp, touchedBy, setIdentity, startStore, QUESTIONS_COLD_DEADLINE_MS } from './store.ts';
+import { useOp, touchedBy, setIdentity, startStore, QUESTIONS_COLD_DEADLINE_MS, initialQuestionsRemaining, resetQuestionsReadDeadline } from './store.ts';
 import { useNavCounts } from './nav-counts.ts';
 import { useRailPinned } from './rail-pinned.ts';
 import { restorePane } from './route-return.ts';
@@ -286,7 +286,7 @@ function App() {
         if (accessGeneration() === generation && current() === 'questions') setQuestionsAccessFailed(true);
       });
     };
-    retryQuestionsAccess = validate;
+    retryQuestionsAccess = () => { resetQuestionsReadDeadline(); validate(); };
     // Focus and online check the person quietly: the same identity and grants keep everything on screen (the change
     // stream brings what happened meanwhile); a different person, changed grants or a closed gate fence and validate as
     // at start (docs/designs/fleet-analytics.md, the access gate). Offline keeps what is shown; signed out has its own path.
@@ -468,6 +468,17 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
 const Spend = lazy(() => import('./views/spend.tsx'), { export: 'Spend' });
 const Balancing = lazy(() => import('./views/balancing.tsx').then(m => ({ default: m.Balancing })));
 
+function QuestionsChunkLoading() {
+  const [expired, setExpired] = createSignal(false);
+  onSettled(() => {
+    const timer = setTimeout(() => setExpired(true), Math.max(0, initialQuestionsRemaining() ?? QUESTIONS_COLD_DEADLINE_MS));
+    return () => clearTimeout(timer);
+  });
+  return <Show when={expired()} fallback={<Empty text="Loading…" />}>
+    <ErrorBanner text="Questions unavailable." onRetry={() => location.reload()} />
+  </Show>;
+}
+
 function PrivateRoutes() {
   const [loc, go] = useLocation();
   const search = useSearch();
@@ -521,7 +532,7 @@ function PrivateRoutes() {
   const screen = createMemo(() => screenMatch()?.screen ?? null);
   const itemId = createMemo(() => projectsMatch()?.[2] ? decodeSegment(projectsMatch()![2]) : screenMatch()?.id);
   return (
-    <Loading fallback={<Empty text="Loading…" />}>
+    <Loading fallback={/^\/questions(?:\/|$)/.test(loc()) ? <QuestionsChunkLoading /> : <Empty text="Loading…" />}>
       <Show when={!!(libSection() || suspendedLibrary())}>
         <Library section={libSection() ?? 'bots'} id={libId() ?? suspendedLibrary()?.bot}
           suspended={!!suspendedLibrary()} search={suspendedLibrary()?.query ?? search()} />

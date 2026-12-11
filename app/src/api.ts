@@ -21,7 +21,7 @@ export const readAccessLost = (status?: number | null) => status === 401 || stat
 export type { Ops };
 export type OpName = keyof Ops;
 
-export const opReceipts = new Set<(name: OpName, body: unknown, reply: unknown) => void>();
+export const opReceipts = new Set<(name: OpName, body: unknown, reply: unknown, sentAt: number) => void>();
 
 // op calls one operation of contracts/ops-<domain>.schema.json: the name picks the request and reply types.
 // keepalive: the request outlives the page (a save sent on pagehide).
@@ -29,9 +29,10 @@ export async function op<K extends OpName>(name: K, body: Ops[K]['request'], opt
   const generation = accessGeneration();
   await ensureAccessGeneration(); assertAccessGeneration(generation);
   const signal = opts.signal ? AbortSignal.any([opts.signal, accessSignal(generation)]) : accessSignal(generation);
+  const sentAt = Date.now();
   const reply = await request(name, body, signal, () => assertAccessGeneration(generation), undefined, opts.keepalive);
   assertAccessGeneration(generation);
-  for (const receive of opReceipts) receive(name, body, reply);
+  for (const receive of opReceipts) receive(name, body, reply, sentAt);
   return reply;
 }
 
