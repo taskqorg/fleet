@@ -3,9 +3,9 @@ import {
   Ago, Button, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, FilterBar, ListDetail, ListFrame, OfflineMarker, actor, answerChoices,
   OpenQuestion, QuestionCard, Skeleton, SortControl, StateBadge, VirtualList, catalogueRow, matchSearch,
 } from '../../../packages/ui/src/index.ts';
-import type { QuestionRow } from '../../../contracts/generated/ops.ts';
 import { markContent } from '../content-timing.ts';
 import { decisionEligibility, useAnswers } from '../answers.ts';
+import { inboxRequest, inboxQuestion } from '../nav-counts.ts';
 import { isCode } from '../codes.ts';
 import { prefsRead, scopeIds } from '../prefs.ts';
 import { hasWorkOrigin, useLocation, useSearch, useTalkContext, useWorkSelection } from '../router.ts';
@@ -14,7 +14,6 @@ import { useSearchBox } from '../url.ts';
 import { WorkReturn, workFault } from '../work-return.tsx';
 
 const sorts = [['asked', 'Asked']] as const;
-const ordinary = (q: QuestionRow) => !q.cause;
 
 export function Questions(props: { id?: string }) {
   return <QuestionQueue detail={props.id} />;
@@ -36,12 +35,13 @@ function QuestionQueue(props: { detail?: string }) {
   const read = useOp('questions_list', () => prefsRead.value
     ? questionClass() === 'only-you'
       ? { ...scopeIds(false), state: 'open', ownerOnly: true, includeEligibility: false }
-      : { ...scopeIds(), state: 'open', forPeople: true, includeFailureTriage: true, includeEligibility: false }
+      : inboxRequest()
     : null);
   markContent('/questions', read, () => read.status !== 403);
   const all = createMemo(() => {
     const base = read.data?.questions ?? [];
-    return questionClass() === 'only-you' ? base : base.filter(ordinary);
+    const focus = scopeIds().projectIds;
+    return questionClass() === 'only-you' ? base : base.filter(q => inboxQuestion(q) && (!focus || focus.includes(q.projectId ?? '-')));
   });
   const rows = createMemo(() => all().filter(q => matchSearch(query(), q.text + ' ' + (q.code ?? ''), { project: q.projectId, state: q.state }))
     .sort((a, b) => (sort() === 'asked' ? 1 : -1) * a.askedAt.localeCompare(b.askedAt)));

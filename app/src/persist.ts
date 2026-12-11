@@ -4,7 +4,8 @@
 // is a no-op and the app reads from the network as before.
 const DB = 'fleet-data', STORE = 'reads', OWNER_KEY = 'fleet-data-owner', WRITE_DELAY_MS = 1000;
 export type Owner = { identityKey: string; grantsVersion: string };
-type Stored = { data: unknown; at: number };
+const READ_CONTRACT_VERSION = 1;
+type Stored = { data: unknown; at: number; cursor?: number };
 
 /**
  * The owner as a key: a 64-bit FNV-1a hash of person and grants, so neither the email nor the grants are stored in the
@@ -12,7 +13,7 @@ type Stored = { data: unknown; at: number };
  */
 function ownerOf(o: Owner): string {
   let h = 0xcbf29ce484222325n;
-  for (const b of new TextEncoder().encode(o.identityKey + '\n' + o.grantsVersion)) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
+  for (const b of new TextEncoder().encode(o.identityKey + '\n' + o.grantsVersion + '\n' + READ_CONTRACT_VERSION)) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
   return h.toString(36);
 }
 function readHint(): string | null { try { return localStorage.getItem(OWNER_KEY); } catch { return null; } }
@@ -56,14 +57,14 @@ export async function restore(key: string): Promise<Stored | undefined> {
 
 const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; write: () => Promise<void> }>();
 /** Keep the newest answer of key for the current owner (written after a second of quiet, so bursts write once). */
-export function persist(key: string, data: unknown) {
+export function persist(key: string, data: unknown, cursor?: number) {
   const o = owner, e = epoch; if (o === null) return;
   const prev = pending.get(key);
   if (prev) clearTimeout(prev.timer);
   const write = () => {
     pending.delete(key);
     if (e !== epoch || o !== owner) return Promise.resolve();
-    return run('readwrite', s => s.put({ data, at: Date.now() } satisfies Stored, o + '\u0000' + key)).then(() => {});
+    return run('readwrite', s => s.put({ data, at: Date.now(), cursor } satisfies Stored, o + '\u0000' + key)).then(() => {});
   };
   pending.set(key, { timer: setTimeout(() => { void write(); }, WRITE_DELAY_MS), write });
 }
