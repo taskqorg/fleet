@@ -19,6 +19,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -665,7 +666,7 @@ func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID stri
 		return nil, err
 	}
 	if target == nil {
-		return nil, failCode(409, "No reachable store in the project locations", "no_store")
+		return nil, reserveNoStore(ctx)
 	}
 	staging := newStagingKey(x, target.ID)
 	t, err := tunnel(target)
@@ -734,8 +735,23 @@ func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID stri
 
 var artifactIDPattern = regexp.MustCompile(`^[a-zA-Z0-9-]{8,80}$`)
 
+const reserveRefusalAttr = "fleet.reserve_refusal"
+
+func reserveNoStore(ctx context.Context) error {
+	const reason = "no_store"
+	obs.From(ctx).Set(reserveRefusalAttr, reason)
+	return failCode(409, "No reachable store in the project locations", reason)
+}
+
 func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error) {
 	a, ctx := q.app, q.ctx()
+	owned, err := ownedExecution(q, b.ExecutionId)
+	if err != nil {
+		return nil, err
+	}
+	if span := obs.From(ctx); span != nil && span.Kind == obs.KindServer {
+		span.ExecutionID, span.ProjectID = &owned.ID, owned.ProjectID
+	}
 	id := deref(b.ArtifactId)
 	if !artifactIDPattern.MatchString(id) {
 		id = newID()
@@ -746,6 +762,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	} else if err == nil {
 		// A retry of the same reservation only: another execution's artifact id is refused, not described.
 		if deref(old.ExecutionID) != b.ExecutionId {
+			obs.From(ctx).Set(reserveRefusalAttr, "id_conflict")
 			return nil, fail(409, "Artifact id in use")
 		}
 		ps := int64(partSize)
@@ -791,14 +808,16 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if purged, err := d.ArtPurged(ctx, db.ArtPurgedParams{ProjectID: projectKey(e.ProjectID), Scope: scope, ContentHash: hash}); err != nil {
 		return nil, err
 	} else if purged {
-		return nil, failCode(409, "Content was purged", "purged")
+		const reason = "purged"
+		obs.From(ctx).Set(reserveRefusalAttr, reason)
+		return nil, failCode(409, "Content was purged", reason)
 	}
 	target, err := selectStore(ctx, a, artifactLocations(a, e.ProjectID), q.hostID())
 	if err != nil {
 		return nil, err
 	}
 	if target == nil {
-		return nil, failCode(409, "No reachable store in the project locations", "no_store")
+		return nil, reserveNoStore(ctx)
 	}
 	media := b.MediaType
 	if media == "" || len(media) >= 200 {
