@@ -1188,6 +1188,10 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		return hubToolOutcome{projectID: &pid, connection: connName, status: 503, errorCode: new("token-unavailable")}, fail(503, err.Error())
 	}
 	var gwArgs any = struct{}{}
+	writeNonce := ""
+	if tool == "sql_execute" {
+		writeNonce = strings.ReplaceAll(newID(), "-", "")
+	}
 	if tool == "sql_query" || tool == "sql_execute" {
 		if strings.TrimSpace(args.SQL) == "" {
 			return hubToolOutcome{projectID: &pid, connection: connName}, fail(400, "sql is required")
@@ -1197,9 +1201,10 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 			maxRows = min(*args.MaxRows, 500)
 		}
 		gwArgs = struct {
-			SQL     string `json:"sql"`
-			MaxRows int    `json:"maxRows"`
-		}{SQL: args.SQL, MaxRows: maxRows}
+			SQL        string `json:"sql"`
+			MaxRows    int    `json:"maxRows"`
+			WriteNonce string `json:"writeNonce,omitempty"`
+		}{SQL: args.SQL, MaxRows: maxRows, WriteNonce: writeNonce}
 	}
 	callCtx := ctx
 	if tool == "sql_execute" {
@@ -1211,6 +1216,9 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		callCtx = context.WithoutCancel(ctx)
 	}
 	line := gatewayCall(callCtx, tok, connName, tool, gwArgs, tool != "sql_execute")
+	if writeNonce != "" && line.CallId == "" {
+		line.CallId = contract.GatewayWriteCallID(tok, writeNonce)
+	}
 	out := hubToolOutcome{
 		callID:     line.CallId,
 		connection: connName,

@@ -245,12 +245,21 @@ func testPGWriteGateway(t *testing.T) (call func(tool, sql, actor string) *answe
 		Database: new("app"), ActorSettings: []string{"app.actor_email"}, DenyFunctions: []string{"merge_events"}}}}
 	return func(tool, sql, actor string) *answer {
 		q.tool, q.run = tool, nil
+		q.id, q.bearer = "", "fixture-token"
 		if actor != "" {
 			q.run = &token{GatewayRunToken: contract.GatewayRunToken{DirectedBy: actor}}
 		}
 		args := map[string]json.RawMessage{}
 		args["sql"], _ = json.Marshal(sql)
-		return g.serveAccess(nil, context.Background(), q, args, "application/json")
+		const nonce = "11111111111111111111111111111111"
+		if tool == "sql_execute" && actor != "" {
+			args["writeNonce"], _ = json.Marshal(nonce)
+		}
+		a := g.serveAccess(nil, context.Background(), q, args, "application/json")
+		if tool == "sql_execute" && actor != "" && g.line(q, a).CallId != contract.GatewayWriteCallID(q.bearer, nonce) {
+			t.Fatalf("write spool ID did not use the preassigned ID: %q", q.id)
+		}
+		return a
 	}, psql
 }
 

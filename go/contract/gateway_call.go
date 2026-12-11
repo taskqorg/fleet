@@ -3,6 +3,7 @@ package contract
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,12 @@ const GatewayAdmissionHeader = "X-Fleet-Gateway-Admitted-Ms"
 
 // GatewayTelegramKeyHeader identifies the key used on coordinator-only Telegram poll and menu replies.
 const GatewayTelegramKeyHeader = "X-Fleet-Telegram-Key-Fingerprint"
+
+// GatewayWriteCallID gives the hub and gateway the same audit ID before a write's receipt exists.
+// The bearer scopes the nonce to this token without putting the bearer in either audit record.
+func GatewayWriteCallID(token, nonce string) string {
+	return fmt.Sprintf("write-%x", sha256.Sum256([]byte(token+":"+nonce)))
+}
 
 // GatewayTarget is where and as whom a call goes: the gateway URL, the bearer, extra headers (Cloudflare Access on
 // https) and whether the tool may be repeated (it decides how an answer from the edge, not the gateway, reads).

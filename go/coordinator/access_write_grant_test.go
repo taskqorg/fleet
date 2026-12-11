@@ -144,6 +144,7 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 
 	// sql_execute through a stand-in gateway: simon's call goes out and is recorded; bob's never leaves the hub.
 	var gwCalls atomic.Int32
+	lostReceiptID := make(chan string, 1)
 	executeCtx, cancelBeforeReceipt := context.WithCancel(e.ctx)
 	defer cancelBeforeReceipt()
 	sql := "UPDATE events SET name = 'x' WHERE id = 7 RETURNING id /* " + strings.Repeat("a", 8100) + " */"
@@ -156,10 +157,24 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 		if r.URL.Path != "/v1/call/cs-write/sql_execute" || !strings.Contains(string(body), "UPDATE events") {
 			t.Errorf("gateway call %s %s", r.URL.Path, body)
 		}
+		var args struct{ WriteNonce string }
+		if err := json.Unmarshal(body, &args); err != nil || len(args.WriteNonce) != 32 {
+			t.Errorf("missing preassigned write nonce: %v", err)
+		}
+		id := contract.GatewayWriteCallID(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), args.WriteNonce)
 		if gwCalls.Add(1) == 1 {
 			cancelBeforeReceipt() // The client disconnects while the gateway can still return its receipt.
+		} else {
+			lostReceiptID <- id // The gateway has the audit ID even when its receipt is lost.
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
 		}
-		w.Header().Set("X-Fleet-Call-Id", "call:w1")
+		w.Header().Set("X-Fleet-Call-Id", id)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(jsonBytes(doc{"columns": []string{"id"}, "rows": [][]string{{strings.Repeat("7", agentHubMaxReplyBytes)}},
 			"rowCount": 1, "rowsAffected": 1, "committed": true}))
@@ -193,7 +208,7 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 		t.Fatal(err)
 	}
 	if directed != simon || project != "wg" || deref(data.McpSessionID) != "mcp-conn-simon" || data.Connection != "cs-write" ||
-		!strings.Contains(deref(data.Detail), sql) || !strings.Contains(deref(data.Detail), "rows: 1") || !strings.Contains(deref(data.Detail), "call:w1") {
+		!strings.Contains(deref(data.Detail), sql) || !strings.Contains(deref(data.Detail), "rows: 1") || !strings.Contains(deref(data.Detail), "call: write-") {
 		t.Fatalf("write audit row: %s %s %+v detail %q", directed, project, data, deref(data.Detail))
 	}
 	if res := execute(bob, "conn-bob"); !res.IsError || gwCalls.Load() != 1 {
@@ -212,8 +227,14 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 		t.Fatalf("an expired write grant is offered: %+v", p)
 	}
 	lifecycleSQL(t, e, `UPDATE access_grant SET expires_at = NULL WHERE id = 'gw'`)
-	if res := execute(simon, "conn-simon"); res.IsError || gwCalls.Load() != 2 {
-		t.Fatalf("simon's write after re-adding: %+v", res)
+	if res := execute(simon, "conn-simon"); !res.IsError || gwCalls.Load() != 2 || !strings.Contains(res.Content[0].Text, "outcome is unknown") {
+		t.Fatalf("simon's write after re-adding should reach the gateway once and lose its receipt: %+v", res)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM execution WHERE kind = 'tool_run' AND data->>'tool' = 'sql_execute' AND data->>'outcome' = 'unknown'`).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(deref(data.Detail), "call: "+<-lostReceiptID+"; rows: unknown") {
+		t.Fatalf("lost receipt audit row: %q", deref(data.Detail))
 	}
 	// Revoke: the next call is refused.
 	var revoked contract.AccessGrantView
