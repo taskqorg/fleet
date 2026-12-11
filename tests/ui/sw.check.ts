@@ -25,7 +25,7 @@ export async function checkShellWorker(browser: Browser, origin: string, fixture
   page.setDefaultTimeout(15_000);
   try {
     const questions = origin + '/questions';
-    const route = questions + '?probe=a%20b~#kept';
+    const route = questions + '??signin=keep&probe=a%20b~#kept';
     await page.goto(route);
     await page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated');
     await page.evaluate(url => history.replaceState({ probe: 'kept' }, '', url), route.replace('#', '&_fleet_update=1#'));

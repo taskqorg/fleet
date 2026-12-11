@@ -46,7 +46,8 @@ if (typeof location !== 'undefined') {
   const url = new URL(location.href);
   if (url.searchParams.has('signin') || url.searchParams.has(__FLEET_UPDATE_QUERY__)) {
     url.search = url.search.slice(1).split('&').filter(part => {
-      const key = new URLSearchParams(part).keys().next().value;
+      // Give the parser its own delimiter so a literal leading '?' in the key survives.
+      const key = new URLSearchParams('?' + part).keys().next().value;
       return key !== 'signin' && key !== __FLEET_UPDATE_QUERY__;
     }).join('&');
     history.replaceState(history.state, '', url);
