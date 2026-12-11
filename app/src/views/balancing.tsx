@@ -51,10 +51,10 @@ export function Balancing() {
     <Show when={readbackError()} fallback={
       <Show when={read.error}>{error => <ErrorBanner text={error()} onRetry={read.reload} />}</Show>
     }>
-      <ErrorBanner text="The change was saved. Refresh Balancing to see the latest value." onRetry={refreshAfterWrite} />
+      <ErrorBanner text="The change was saved. Refresh Balancing before editing again." onRetry={refreshAfterWrite} />
     </Show>
     <Show when={overview() != null} fallback={<Skeleton rows={5} />}>
-      <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock}
+      <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock} readbackBlocked={readbackError()}
         preview={async c => {
           const r = await mutate(c, true);
           return r.preview.length ? 'The queued runs would be evaluated with this setting. Running work stays assigned.' : 'No queued runs would move. Running work stays assigned.';

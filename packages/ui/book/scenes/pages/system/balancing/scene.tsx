@@ -22,6 +22,7 @@ export function BalancingStageOne(p: {
   window: Window;
   setWindow: (window: Window) => void;
   clock: number;
+  readbackBlocked?: boolean;
   preview: (change: Change) => Promise<string>;
   apply: (change: Change) => Promise<void>;
   undo: () => Promise<void>;
@@ -50,7 +51,7 @@ export function BalancingStageOne(p: {
   })));
 
   function begin(kind: RowKind, row: Row, value: string, group?: HTMLElement) {
-    if (busy() || value === row.value) return;
+    if (busy() || p.readbackBlocked || value === row.value) return;
     const active = document.activeElement;
     const opener = active instanceof HTMLElement && group?.contains(active) ? active : group?.querySelector('button');
     let pane = group?.parentElement ?? undefined;
@@ -62,8 +63,9 @@ export function BalancingStageOne(p: {
     requestAnimationFrame(() => editor?.focus());
   }
 
-  function selectedSwitch(kind: RowKind, id: string) {
-    return page?.querySelector<HTMLElement>(`[data-bal-switch=${CSS.escape(kind + ':' + id)}] [aria-pressed="true"]`);
+  function restoreControl(kind: RowKind, id: string) {
+    const row = page?.querySelector(`[data-bal-switch=${CSS.escape(kind + ':' + id)}]`);
+    return row?.querySelector<HTMLElement>(p.readbackBlocked ? '[data-bal-undo] button' : '[aria-pressed="true"]');
   }
 
   function close(applied = false) {
@@ -72,7 +74,7 @@ export function BalancingStageOne(p: {
     setReview(undefined);
     setError('');
     requestAnimationFrame(() => {
-      const selected = applied && source ? selectedSwitch(source.kind, source.row.id) : undefined;
+      const selected = applied && source ? restoreControl(source.kind, source.row.id) : undefined;
       (applied ? selected ?? source?.opener : source?.opener)?.focus({ preventScroll: true });
       if (source?.pane) source.pane.scrollTop = source.top;
     });
@@ -100,17 +102,17 @@ export function BalancingStageOne(p: {
   function switchFor(kind: RowKind, row: Row) {
     let group: HTMLDivElement | undefined;
     return <div ref={el => { group = el; }} data-bal-switch={kind + ':' + row.id}>
-      <Show when={row.canEdit !== false}
+      <Show when={row.canEdit !== false && !p.readbackBlocked}
         fallback={<span>{options[kind].find(option => option.id === row.value)?.label}</span>}>
         <Choice label={row.name + ' setting'} options={options[kind]} value={row.value} onChange={value => begin(kind, row, value, group)} />
       </Show>
       <Show when={row.until}>{at => <div class="muted">Returns {stamp(at())}</div>}</Show>
-      <Show when={undoRow() === row.id}><Button label="Undo" icon="rotate-ccw" kind="quiet" busy={busy()} onClick={() => run(async () => {
+      <Show when={undoRow() === row.id}><span data-bal-undo><Button label="Undo" icon="rotate-ccw" kind="quiet" busy={busy()} onClick={() => run(async () => {
         await p.undo();
         setUndoRow(undefined);
         setNotice('Previous setting and return time restored.');
-        requestAnimationFrame(() => selectedSwitch(kind, row.id)?.focus({ preventScroll: true }));
-      })} /></Show>
+        requestAnimationFrame(() => restoreControl(kind, row.id)?.focus({ preventScroll: true }));
+      })} /></span></Show>
     </div>;
   }
 
