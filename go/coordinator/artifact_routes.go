@@ -34,8 +34,7 @@ import (
 
 func init() {
 	// Long routes: each takes short transactions around its store calls.
-	hostRoute(contract.RouteArtifactsReserve, executionOwned(func(b *contract.ArtifactReserveRequest) string { return b.ExecutionId },
-		replyOf[contract.ArtifactReserveRequest, contract.ArtifactReserveReply](artifactReserve)))
+	hostRoute(contract.RouteArtifactsReserve, replyOf[contract.ArtifactReserveRequest, contract.ArtifactReserveReply](artifactReserve))
 	hostRoute(contract.RouteArtifactsParts, replyOf[contract.ArtifactPartsRequest, contract.ArtifactPartsReply](artifactParts))
 	hostRoute(contract.RouteArtifactsCommit, replyOf[contract.ArtifactCommitRequest, contract.ArtifactStateReply](artifactCommit))
 	hostRoute(contract.RouteArtifactsVerified, replyOf[contract.ArtifactVerifiedRequest, contract.ArtifactStateReply](artifactVerified))

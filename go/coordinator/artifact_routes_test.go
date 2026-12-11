@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,7 +16,97 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
+
+// Verify the reserve route records only safe refusal metadata after checking host ownership.
+func TestArtifactReserveRefusalSpan(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.registerHost(t, "reserve-owner")
+	other := e.registerHost(t, "reserve-other")
+	insert := func(query string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(`INSERT INTO execution (id, kind, state, host_id, project_id, started_at, data, observation, config_ref)
+		VALUES ('reserve-run', 'host_job', 'running', 'reserve-owner', 'hello-world', now(), '{}', 'confirmed', '{}'),
+		       ('reserve-foreign', 'host_job', 'running', 'reserve-other', NULL, now(), '{}', 'confirmed', '{}')`)
+	hash := strings.Repeat("ab", 32)
+	purged := strings.Repeat("cd", 32)
+	insert(`INSERT INTO purged_hash (project_id, scope, content_hash, reason) VALUES ('hello-world', 'prod', $1, 'invented fixture')`, purged)
+	insert(`INSERT INTO artifact (id, project_id, scope, content_hash, size, media_type, name, execution_id, state)
+		VALUES ('reserve-conflict', NULL, 'prod', $1, 10, 'text/plain', 'other.txt', 'reserve-foreign', 'pending'),
+		       ('reserve-pending', 'hello-world', 'prod', $1, 10, 'text/plain', 'pending.txt', 'reserve-run', 'pending'),
+		       ('reserve-existing', 'hello-world', 'prod', $1, 10, 'text/plain', 'existing.txt', 'reserve-run', 'deleted')`, hash)
+
+	path := contract.RouteArtifactsReserve.Path
+	route := "POST " + path
+	handler := obs.Handler(e.app.routes(), spanName)
+	var spans []*obs.Span
+	obs.SetSink(func(span *obs.Span) {
+		if span.Kind == obs.KindServer {
+			spans = append(spans, span)
+		}
+	})
+	t.Cleanup(func() { obs.SetSink(nil) })
+	for _, tc := range []struct {
+		name, artifactID, hash, host, secret, executionID, projectID string
+		status                                                       int
+		reason, message                                              string
+	}{
+		{"no store", "reserve-new", hash, "reserve-owner", owner, "reserve-run", "hello-world", 409, "no_store", "No reachable store in the project locations"},
+		{"no store on reopen", "reserve-pending", hash, "reserve-owner", owner, "reserve-run", "hello-world", 409, "no_store", "No reachable store in the project locations"},
+		{"purged", "reserve-new", purged, "reserve-owner", owner, "reserve-run", "hello-world", 409, "purged", "Content was purged"},
+		{"id conflict", "reserve-conflict", hash, "reserve-owner", owner, "reserve-run", "hello-world", 409, "id_conflict", "Artifact id in use"},
+		{"existing reservation", "reserve-existing", hash, "reserve-owner", owner, "reserve-run", "hello-world", 200, "", ""},
+		{"projectless", "reserve-new", hash, "reserve-other", other, "reserve-foreign", "", 409, "no_store", "No reachable store in the project locations"},
+		{"wrong host", "reserve-new", hash, "reserve-other", other, "reserve-run", "", 403, "", "Execution rejected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spans = nil
+			body := contract.ArtifactReserveRequest{HostId: tc.host, ExecutionId: tc.executionID,
+				ArtifactId: &tc.artifactID, Name: "invented-private.txt", MediaType: "text/plain", Sha256: tc.hash, Size: 10}
+			req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(jsonBytes(body)))
+			req.Header.Set("Authorization", "Bearer "+tc.secret)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.status {
+				t.Fatalf("HTTP status = %d, want %d", rec.Code, tc.status)
+			}
+			if tc.message != "" {
+				var reply errorBody
+				if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || reply.Message != tc.message {
+					t.Fatalf("response message = %q, want %q, decode error = %v", reply.Message, tc.message, err)
+				}
+			}
+			if len(spans) != 1 {
+				t.Fatalf("got %d server spans, want one", len(spans))
+			}
+			span := spans[0]
+			attrs := map[string]string{"http.route": route, "http.response.status_code": fmt.Sprint(tc.status)}
+			if tc.reason != "" {
+				attrs["fleet.reserve_refusal"] = tc.reason
+			}
+			if span.Name != route || !maps.Equal(span.Attrs, attrs) {
+				t.Fatalf("server span name or safe attributes differ from expected values")
+			}
+			wantExecution := ptr(tc.executionID)
+			if tc.status == http.StatusForbidden {
+				wantExecution = nil
+			}
+			if deref(span.ExecutionID) != deref(wantExecution) || (span.ExecutionID == nil) != (wantExecution == nil) ||
+				deref(span.ProjectID) != tc.projectID || (span.ProjectID == nil) != (tc.projectID == "") {
+				t.Fatalf("server span attribution = execution %q, project %q", deref(span.ExecutionID), deref(span.ProjectID))
+			}
+			if tc.status == http.StatusConflict && (span.Outcome != obs.Error || span.ErrorClass != "http_4xx") {
+				t.Fatalf("HTTP 409 span outcome = %q, class = %q", span.Outcome, span.ErrorClass)
+			}
+		})
+	}
+}
 
 // A generated report and a declared legacy encoding must keep their MIME metadata on the raw route,
 // even when a byte range splits a UTF-8 character. Unlabeled text and unrelated media retain their types.
