@@ -53,8 +53,7 @@ func deliveryCIObservation(pr ghPull, ready, now time.Time, run ghRun, jobs []de
 	}
 	for _, job := range jobs {
 		// Fleet's ruleset requires the go and app CI jobs. Other jobs are advisory.
-		if (job.Name != "go" && job.Name != "app") || job.ID <= 0 || job.HeadSHA != pr.Head.SHA ||
-			job.RunID != run.ID || job.RunAttempt != 0 && job.RunAttempt != run.Attempt || job.Status != "completed" || !failedRequiredCI(job.Conclusion) {
+		if !matchesCompletedRequiredCIJob(pr.Head.SHA, run, job) || !failedRequiredCI(job.Conclusion) {
 			continue
 		}
 		name := job.Name
@@ -68,6 +67,11 @@ func deliveryCIObservation(pr ghPull, ready, now time.Time, run ghRun, jobs []de
 			URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, run.ID, job.ID)}
 	}
 	return nil
+}
+
+func matchesCompletedRequiredCIJob(head string, run ghRun, job deliveryCIJob) bool {
+	return (job.Name == "go" || job.Name == "app") && job.ID > 0 && job.HeadSHA == head &&
+		job.RunID == run.ID && (job.RunAttempt == 0 || job.RunAttempt == run.Attempt) && job.Status == "completed"
 }
 
 // A granted rerun already tracks this head while it runs and hands the

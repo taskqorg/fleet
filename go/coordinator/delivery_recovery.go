@@ -22,6 +22,8 @@ const deliveryRecoveryCause = "delivery-nonconvergence"
 
 type deliveryRecoveryCode string
 
+const deliveryCheckCancelled deliveryRecoveryCode = "delivery-check-cancelled"
+
 const (
 	deliveryDraft        deliveryRecoveryCode = "delivery-draft"
 	deliveryRebase       deliveryRecoveryCode = "delivery-rebase"
@@ -98,6 +100,7 @@ type deliveryRecoveryObservation struct {
 	running, queued       bool
 	check, firstLine      string
 	checkURL              string
+	checkCancelled        bool
 	readAt                time.Time
 }
 
@@ -122,8 +125,10 @@ func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 			return deliveryRecoveryWork{code: deliveryRebase, evidence: advice}
 		}
 		return deliveryRecoveryWork{code: deliveryRebase, evidence: "The forge reports " + o.mergeState}
+	case o.checkCancelled:
+		return deliveryRecoveryWork{code: deliveryCheckCancelled, evidence: "Cancelled required check " + o.check + ". Details: " + o.checkURL}
 	case o.check != "":
-		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: "Failed required check " + o.check + ". Details: " + o.checkURL}
+		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: o.failedCheckEvidence()}
 	case o.running || o.queued:
 		return deliveryRecoveryWork{}
 	case !reviewed:
@@ -131,6 +136,10 @@ func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 	default:
 		return deliveryRecoveryWork{code: deliveryMerge, evidence: "No merge is in flight. Forge state: " + o.mergeState}
 	}
+}
+
+func (o deliveryRecoveryObservation) failedCheckEvidence() string {
+	return "Failed required check " + o.check + ". Details: " + o.checkURL
 }
 
 func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) string {
@@ -360,10 +369,10 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return skip("change-superseded")
 	}
 	latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) && !o.checkCancelled {
 		return problem(deliveryCustody, "Fleet cannot find the task's primary worker for this published change")
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if t.HeldBy != nil {
@@ -374,6 +383,12 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		if err := retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), "Fresh forge observation succeeded for "+target.key()); err != nil {
 			return err
 		}
+	}
+	if o.checkCancelled && readErr == nil && !o.closed && !retainedUnread {
+		if !freshObserved || o.running || o.queued {
+			return skip("cancelled-check-observation-deferred")
+		}
+		return routeCancelledDeliveryCheck(q, t, target, latest, o)
 	}
 	if o.work(true).code == "" && o.head != "" && !o.closed && readErr == nil {
 		return closeDeliveryProblemForChange(q, id, target.key())
@@ -625,6 +640,93 @@ var deliveryProblemRoutes = map[deliveryRecoveryCode]deliveryProblemRoute{
 	deliveryCustody:      {"A project operator can restore an authorized worker's custody of the branch", true},
 	deliveryRoute:        {"A project operator can restore an eligible worker route or take over the task", true},
 	deliveryExhausted:    {"A project operator can take over this delivery", true},
+
+	deliveryCheckCancelled: {"Problems duty can investigate the cancelled required check", false},
+}
+
+func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryTarget, latest db.TaskAcceptanceExecutionRow, o deliveryRecoveryObservation) error {
+	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), t.ID); err != nil {
+		return err
+	}
+	if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil || pending {
+		return err
+	}
+	if active, err := q.db().TaskHasActiveLinkedExecutions(q.ctx(), &t.ID); err != nil || active {
+		return err
+	}
+	if owned, err := publishingCIHandlesHead(q, target, o.head); err != nil || owned {
+		return err
+	}
+	w := target.worker
+	number := workerNumber(w.Number)
+	newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+		Repo: target.ref.Slug, ProjectID: deref(t.ProjectID), TaskID: t.ID,
+		Provider: target.ref.Provider, Host: target.ref.Host, Number: number,
+	})
+	if err != nil || newer {
+		return err
+	}
+	open, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, deliveryRecoveryCause))
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if open.QuestionID != nil {
+		retired, err := retireCancelledCheckQuestion(q, t, target, o, open)
+		if err != nil {
+			return err
+		}
+		if !retired {
+			return nil // The linked decision keeps custody of this recovery Problem.
+		}
+	}
+	ps, err := q.db().OpenDeliveryProblems(q.ctx(), db.OpenDeliveryProblemsParams{Host: &target.ref.Host, Repo: &target.ref.Slug, ProjectID: t.ProjectID})
+	if err != nil {
+		return err
+	}
+	for _, p := range ps {
+		var data publishingBlockerData
+		if err := json.Unmarshal(p.Data, &data); err != nil {
+			return err
+		}
+		d := data.Delivery
+		if d.Operation == "rerun_failed" && d.Provider == target.ref.Provider && d.Task == t.ID &&
+			d.Number == number && d.Branch == w.Branch && d.Head == o.head && d.Run > 0 && d.Attempt > 0 && d.Job > 0 &&
+			fmt.Sprintf("https://%s/%s/actions/runs/%d/job/%d", d.Host, d.Repo, d.Run, d.Job) == o.checkURL {
+			return auditDeliveryRecoverySkip(q, target, o.head, "cancelled-check-owned-by-publishing-problem")
+		}
+	}
+	work := o.work(false)
+	return deliveryRecoveryProblemWith(q, t, target, latest, o, work.code, work.evidence)
+}
+
+func retireCancelledCheckQuestion(q *Request, t db.Task, target deliveryRecoveryTarget, o deliveryRecoveryObservation, p db.Problem) (bool, error) {
+	var evidence struct {
+		Change, Head, Reason string
+		Code                 deliveryRecoveryCode
+	}
+	if json.Unmarshal(p.Data, &evidence) != nil || evidence.Change != target.key() || evidence.Head != o.head ||
+		(evidence.Code != deliveryRoute && evidence.Code != deliveryExhausted) ||
+		o.checkURL == o.url+"/checks" || !strings.HasPrefix(evidence.Reason, o.failedCheckEvidence()+". ") {
+		return false, nil
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var decision workStallDecision
+	if row.State != db.QuestionStateOpen || deref(row.TaskID) != t.ID || deref(row.ProjectID) != deref(t.ProjectID) ||
+		row.SessionID != nil || row.ExecutionID != nil || lenientDecode(row.Data, &decision) != nil ||
+		decision.ProblemID != p.ID || !isDeliveryCancelDecision(row, decision) || decision.ClosedChange != nil {
+		return false, nil
+	}
+	reason := "The required check was cancelled and its recovery belongs to Problems duty"
+	if err := withdrawLifecycleDecision(q, row.ID, t.ProjectID, reason); err != nil {
+		return false, err
+	}
+	return true, problemsCloseIDsWithNote(q, []string{p.ID}, "cleared", reason)
 }
 
 func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarget, head string, code deliveryRecoveryCode, reason string) error {

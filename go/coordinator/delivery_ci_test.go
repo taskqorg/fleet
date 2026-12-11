@@ -413,8 +413,8 @@ func TestDeliveryRecoveryRefusalsHaveAnAuthorizedControl(t *testing.T) {
 		}
 		if !route.person {
 			switch code {
-			case deliveryHeld, deliveryVeto, deliveryDecision, deliveryReplyPending:
-				// An existing release, resume, decision or reply owns the task.
+			case deliveryHeld, deliveryVeto, deliveryDecision, deliveryReplyPending, deliveryCheckCancelled:
+				// An existing control or Problems duty owns recovery.
 			default:
 				t.Errorf("%s has neither an existing authorized control nor a person", code)
 			}

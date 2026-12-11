@@ -203,6 +203,7 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 	}
 	slices.SortFunc(required, func(a, b deliveryRequiredCheck) int { return strings.Compare(a.Context, b.Context) })
 	var missing []deliveryRequiredCheck
+	var cancelled deliveryGitHubCheck
 	for _, name := range required {
 		if name.Context == "code-review" {
 			continue // Verified review has a separate custody and completion path.
@@ -221,7 +222,10 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 			o.running = true
 			continue
 		}
-		if !failedRequiredCI(latest.Conclusion) && latest.Conclusion != "cancelled" {
+		if latest.Conclusion == "cancelled" && cancelled.ID == 0 {
+			cancelled = latest
+		}
+		if !failedRequiredCI(latest.Conclusion) {
 			continue
 		}
 		var providerAnnotations []struct {
@@ -243,7 +247,18 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		o.firstLine = firstString(o.firstLine, latest.Conclusion)
 		break
 	}
-	if o.check != "" || len(missing) == 0 {
+	if o.check != "" {
+		return o, nil
+	}
+	checked, err := observeGitHubRecoveryStatuses(ctx, read, o, missing)
+	if err == nil && checked.check == "" && cancelled.ID != 0 {
+		checked.check, checked.checkURL, checked.checkCancelled = cancelled.Name, firstString(cancelled.URL, o.url+"/checks"), true
+	}
+	return checked, err
+}
+
+func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead, o deliveryRecoveryObservation, missing []deliveryRequiredCheck) (deliveryRecoveryObservation, error) {
+	if len(missing) == 0 {
 		return o, nil
 	}
 	// GitHub supports both Checks API runs and classic commit statuses.
@@ -321,6 +336,14 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 		pr.Head.SHA, pr.Head.Repo.FullName, pr.Base.Ref = o.head, githubPublicRepo, target.worker.BaseBranch
 		if fail := deliveryCIObservation(pr, target.worker.ReadyAt, o.readAt, latest, jobs.Jobs); fail != nil {
 			o.check, o.checkURL = fail.Check, fail.URL
+		} else if latest.Status == "completed" && latest.Conclusion == "cancelled" {
+			for _, job := range jobs.Jobs {
+				if matchesCompletedRequiredCIJob(o.head, latest, job) && job.Conclusion == "cancelled" {
+					o.check, o.checkCancelled = job.Name, true
+					o.checkURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, latest.ID, job.ID)
+					break
+				}
+			}
 		}
 		o.running = latest.Status != "completed"
 	}
