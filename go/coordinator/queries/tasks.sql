@@ -475,6 +475,10 @@ WHERE id=sqlc.arg(task_id);
 UPDATE task SET completion_requirements=jsonb_set(completion_requirements,'{visualImpact}',to_jsonb(sqlc.arg(impact)::text)),updated_at=now()
 WHERE id=sqlc.arg(task_id);
 
+-- name: TaskDesignImpactReduced :one
+SELECT EXISTS (SELECT 1 FROM task t JOIN audit_log a ON a.target='task:'||t.id AND a.field='designImpactReduction'
+ WHERE t.id=$1 AND t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('minor-ui','nonvisual'));
+
 -- name: TaskPriorDesignWriterSessions :many
 SELECT DISTINCT coalesce(e.session_id,'')::text AS session_id FROM execution e LEFT JOIN session s ON s.id=e.session_id
  WHERE (e.task_id=sqlc.arg(task_id) OR s.task_id=sqlc.arg(task_id) OR e.data->>'deliveryId'=sqlc.arg(task_id)

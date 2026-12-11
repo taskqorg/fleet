@@ -42,6 +42,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 | Grants, access administration and people changes | `access` |
 | Publishing actions `publish_draft`, `mark_ready`, `record_code_review`, `request_merge` and `cancel_merge_request` | `delivery` |
 | A host switching to a new release | `release` |
+| A task moving from visual to minor UI or nonvisual | `task` |
 
 All audit records stay in `audit_log`. Publishing status reads, problem stall checks, merge admissions, design verifier observations, personal preferences and other audit changes outside the allowlist have no activity entry. The design verifier retains its latest observations in `design_verifier_state`.
 

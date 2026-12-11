@@ -15,23 +15,135 @@ import (
 func designStageTask(t *testing.T, e *testCoordEnv, title string) (task contract.TaskDetail, session, designer, picture string) {
 	t.Helper()
 	e.opInto(t, "task_create", doc{"title": title, "projectId": "fleet", "completionRequirements": doc{"visualImpact": "visual"}}, e.ownerHeaders(), &task)
+	session, designer, picture = retainDesignStageRun(t, e, task.Id)
+	return task, session, designer, picture
+}
+
+func retainDesignStageRun(t *testing.T, e *testCoordEnv, taskID string) (session, designer, picture string) {
+	t.Helper()
 	session, designer, picture = newID(), newID(), newID()
-	lifecycleSQL(t, e, "INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", session, task.Id, testOwnerEmail)
+	lifecycleSQL(t, e, "INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", session, taskID, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,profile_id,started_at,ended_at,data)
 		VALUES ($1,'agent_run','succeeded','confirmed','fleet',$2,$3,$4,now(),now(),'{"report":{"outcome":"succeeded","summary":"Prepared design previews"}}')`,
-		designer, task.Id, session, designProfileID)
+		designer, taskID, session, designProfileID)
 	lifecycleSQL(t, e, `INSERT INTO artifact (id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state)
-		VALUES ($1,'fleet',$2,$3,'prod',$4,9,'image/png','draft.png','stored')`, picture, task.Id, designer, strings.Repeat("a", 64))
-	return task, session, designer, picture
+		VALUES ($1,'fleet',$2,$3,'prod',$4,9,'image/png','draft.png','stored')`, picture, taskID, designer, strings.Repeat("a", 64))
+	return session, designer, picture
 }
 
 func fleetDesignProject(t *testing.T, e *testCoordEnv) {
 	t.Helper()
 	var project projectWriteResult
 	e.opInto(t, "project_create", doc{"requestId": "one-path-project", "id": "fleet", "content": doc{
-		"settings":     doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}},
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
+			"roles": doc{"designer": designProfileID, "worker": "coding-worker"}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented one-path design fixture."}},
 	}}, e.ownerHeaders(), &project)
+}
+
+// T-FLT-859: pending design work can be skipped, but any recorded owner choice fences reclassification.
+func TestVisualImpactReduction(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	owner := e.app.peopleSnapshot().person(testOwnerEmail)
+	for _, impact := range []string{"minor-ui", "nonvisual"} {
+		t.Run(impact, func(t *testing.T) {
+			initial := "visual"
+			if impact == "nonvisual" {
+				initial = "nonvisual"
+			}
+			var task contract.TaskDetail
+			e.opInto(t, "task_create", doc{"title": "Reclassify after design triage", "projectId": "fleet",
+				"completionRequirements": doc{"visualImpact": initial}}, e.ownerHeaders(), &task)
+			if initial == "nonvisual" {
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, taskAutoStart); err != nil {
+					t.Fatal(err)
+				}
+				var orphan string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution
+					WHERE task_id=$1 AND state='preparing'`, task.Id).Scan(&orphan); err != nil {
+					t.Fatalf("original writer was not admitted: %v", err)
+				}
+				e.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "visual"}, e.ownerHeaders(), &task)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					writer, err := executionGetAs[dispatchExecution](q, orphan)
+					if err != nil {
+						return err
+					}
+					retired, err := retireOrphanedDesignWriter(q, &writer, designWaitsForDesigner)
+					if err == nil && !retired {
+						t.Error("unstarted writer was not retired")
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			session, _, _ := retainDesignStageRun(t, e, task.Id)
+			card := newID()
+			lifecycleSQL(t, e, `UPDATE session SET payload='{"role":"designer","agentConfig":{"id":"codex-designer"}}' WHERE id=$1`, session)
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting' WHERE id=$1`, task.Id)
+			lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,task_id,text,options,data)
+				VALUES ($1,'operator_decision','fleet',$2,'Choose a design','["draft"]','{"productChoice":{"options":["draft"],"unsealedArtifacts":{"draft":[]}}}')`, card, task.Id)
+
+			update := doc{"taskId": task.Id, "visualImpact": impact}
+			task = contract.TaskDetail{}
+			e.opInto(t, "task_update", update, e.ownerHeaders(), &task)
+			e.opInto(t, "task_update", update, e.ownerHeaders(), &task)
+			if got := designImpactOf(task.CompletionRequirements); got != impact {
+				t.Fatalf("stored impact %q, want %q", got, impact)
+			}
+			if impact == "minor-ui" && (task.VisualStage == nil || *task.VisualStage != contract.TaskVisualStageImplement) ||
+				impact == "nonvisual" && task.VisualStage != nil {
+				t.Fatalf("wrong stage after reclassification: %v", task.VisualStage)
+			}
+			if status, body := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": card, "answer": "draft"}, e.ownerHeaders()); status != 409 || body["message"] != "Question withdrawn" {
+				t.Fatalf("retired design card answered with HTTP %d %v", status, body)
+			}
+			var history contract.HistoryViewReply
+			e.opInto(t, "history_view", doc{"taskId": task.Id, "kinds": []string{"task"}}, e.ownerHeaders(), &history)
+			if len(history.Entries) == 0 {
+				t.Fatal("missing task history")
+			}
+			entry := history.Entries[0]
+			if entry.Verb != "changed" || entry.N != 1 || deref(entry.Actor) != testOwnerEmail ||
+				string(entry.Detail["previous"]) != `"visual"` || string(entry.Detail["value"]) != string(jsonBytes(impact)) {
+				t.Fatalf("missing attributed change in task history: %+v", history.Entries)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, taskAutoStart); err != nil {
+				t.Fatal(err)
+			}
+			var writer string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.id FROM execution e JOIN session s ON s.id=e.session_id
+				WHERE e.task_id=$1 AND s.payload->>'role'='worker' AND e.state='preparing'`, task.Id).Scan(&writer); err != nil {
+				t.Fatalf("first implementation writer was not admitted: %v", err)
+			}
+			if status, body := e.callJSON(t, "POST", "/api/ops/message_send",
+				doc{"sessionId": session, "requestId": newID(), "text": "Continue the old design."}, e.ownerHeaders()); status != 409 ||
+				body["message"] != errDesignImpactReduced.Error() {
+				t.Fatalf("old designer conversation accepted a new turn: HTTP %d, message %v", status, body["message"])
+			}
+			if impact == "nonvisual" {
+				lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', started_at=now(), ended_at=now(),
+					data=data || '{"report":{"outcome":"succeeded"}}'::jsonb WHERE id=$1`, writer)
+				if err := e.appStore.Write(e.ctx, &Request{app: e.app, person: owner}, nil, func(q *Request) error {
+					_, err := acceptanceResult(q, task.Id, false, false, true)
+					return err
+				}); err != nil {
+					t.Fatalf("implementation became ineligible for acceptance: %v", err)
+				}
+			}
+		})
+	}
+
+	selected, _, _, picture := designStageTask(t, e, "Keep the selected design")
+	var selection contract.DesignUnsealedSelectReply
+	e.opInto(t, "design_unsealed_select", doc{"taskId": selected.Id, "artifactIds": []string{picture}}, e.ownerHeaders(), &selection)
+	for _, impact := range []string{"minor-ui", "nonvisual"} {
+		if status, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": selected.Id, "visualImpact": impact}, e.ownerHeaders()); status != 409 {
+			t.Fatalf("reclassified a task after selection to %s: HTTP %d %v", impact, status, body)
+		}
+	}
 }
 
 // The owner's choice of the designer's pictures admits the writer with no renderer and after an older sealed answer.

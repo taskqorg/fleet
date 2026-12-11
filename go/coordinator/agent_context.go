@@ -1210,7 +1210,7 @@ func sessionAttach(q *Request, r *contract.SessionTaskAttachRequest) (contract.S
 				return none, fail(409, "Start a task-bound implementation conversation so Fleet can admit its writer")
 			}
 		}
-		if err := taskAllowsWork(q, tid); err != nil {
+		if err := taskAllowsSessionTurn(q, &s, tid); err != nil {
 			return none, err
 		}
 	}

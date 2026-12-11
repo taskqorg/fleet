@@ -172,7 +172,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	extra := agentView[struct {
 		DeliveryID string `json:"deliveryId"`
 	}](execution)
-	if err := taskAllowsWork(q, firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)); err != nil {
+	if err := taskAllowsSessionTurn(q, s, firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)); err != nil {
 		return none, err
 	}
 	if s.ProjectID == "" && s.DirectorAccessRevokedAt != nil {
@@ -775,7 +775,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			return none, fail(409, changedComposerTarget)
 		}
 	}
-	if err := taskAllowsWork(q, firstString(s.DeliveryID, s.TaskID)); err != nil {
+	if err := taskAllowsSessionTurn(q, &s, firstString(s.DeliveryID, s.TaskID)); err != nil {
 		return none, err
 	}
 	// A repeated request answered above without checking its files again; a new one checks them now.
@@ -1194,7 +1194,8 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		}()
 		endPromoteSpan(es, err, m)
 		if err != nil {
-			if errors.Is(err, errBotRuleDisabled) || (errors.Is(err, errBotAutomationsPaused) && !addressedBotRequest(m.TriggerID, m.RequestID, m.BotWake)) {
+			if errors.Is(err, errDesignImpactReduced) || errors.Is(err, errBotRuleDisabled) ||
+				(errors.Is(err, errBotAutomationsPaused) && !addressedBotRequest(m.TriggerID, m.RequestID, m.BotWake)) {
 				m.State, queued[i].State, m.Error = "cancelled", "cancelled", err.Error()
 				if err := queuedMessagePut(q, &m); err != nil {
 					return err

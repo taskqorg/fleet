@@ -115,6 +115,43 @@ func (q *Queries) AssignDesignWriter(ctx context.Context, arg AssignDesignWriter
 	return err
 }
 
+const designImpactQuestions = `-- name: DesignImpactQuestions :many
+SELECT id, state FROM question
+WHERE task_id=$1 AND (data ? 'designOffer' OR data ? 'designUnsealedSelection' OR data->'productChoice' ? 'unsealedArtifacts')
+AND (state='open' OR (state='answered' AND answered_by<>'' AND answer<>'' AND answer<>$2))
+`
+
+type DesignImpactQuestionsParams struct {
+	TaskID *string
+	Rework *string
+}
+
+type DesignImpactQuestionsRow struct {
+	ID    string
+	State QuestionState
+}
+
+// A historical selection still counts after a later card is opened, withdrawn or answered with rework.
+func (q *Queries) DesignImpactQuestions(ctx context.Context, arg DesignImpactQuestionsParams) ([]DesignImpactQuestionsRow, error) {
+	rows, err := q.db.Query(ctx, designImpactQuestions, arg.TaskID, arg.Rework)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DesignImpactQuestionsRow
+	for rows.Next() {
+		var i DesignImpactQuestionsRow
+		if err := rows.Scan(&i.ID, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const designOfferArtifact = `-- name: DesignOfferArtifact :one
 SELECT id, project_id, scope, content_hash, size, media_type, name, execution_id, task_id, required, previous_artifact_id, derived_from_artifact_id, role, state, last_error, deleted_at, deleted_by, legacy_id, created_at, updated_at, seq, approved_at, tombstoned_at, session_id, code, use_case_id, summary FROM artifact WHERE id=$1 AND tombstoned_at IS NULL AND state='stored' FOR SHARE
 `
