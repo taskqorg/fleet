@@ -91,19 +91,14 @@ func (q *Queries) AccountBindingAuthPut(ctx context.Context, arg AccountBindingA
 }
 
 const accountBindingQuotaIdentity = `-- name: AccountBindingQuotaIdentity :one
-WITH proof_commands AS NOT MATERIALIZED (
- SELECT execution_id, host_id, kind, seq,
-  CASE WHEN kind='start' THEN payload #>> '{payload,account}' ELSE payload #>> '{payload,binding}' END AS binding
- FROM command
- WHERE (kind='account-inspect' AND payload #>> '{payload,mode}'='limits')
-    OR (kind='start' AND payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb)
-), binding_commands AS MATERIALIZED (
+WITH binding_commands AS MATERIALIZED (
  SELECT x.id, x.kind='agent_run' AS is_run, x.started_at, x.data, c.seq
- FROM proof_commands c JOIN execution x ON x.id=c.execution_id AND x.host_id=c.host_id
- WHERE c.host_id=$1::text AND md5(c.binding)=md5($2::text)
- AND c.binding=$2::text AND x.account_id=$3::text
- AND ((c.kind='account-inspect' AND x.kind IN ('host_job','tool_run'))
-   OR (c.kind='start' AND x.kind='agent_run'))
+ FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.account_id = $1::text AND c.host_id = $2::text AND c.host_id=x.host_id
+ AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
+       AND c.payload #>> '{payload,binding}' = $3::text AND c.payload #>> '{payload,mode}'='limits')
+  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = $3::text
+      AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
 )
 SELECT coalesce(CASE WHEN c.is_run THEN e.payload #>> '{data,quotaIdentityFingerprint}'
   WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
@@ -122,9 +117,9 @@ SELECT coalesce(CASE WHEN c.is_run THEN e.payload #>> '{data,quotaIdentityFinger
 `
 
 type AccountBindingQuotaIdentityParams struct {
+	AccountID string
 	HostID    string
 	Binding   string
-	AccountID string
 }
 
 type AccountBindingQuotaIdentityRow struct {
@@ -135,7 +130,7 @@ type AccountBindingQuotaIdentityRow struct {
 // Use only a native limits response for this exact account, host and binding.
 // Finish matching the binding's commands before touching their limit readings.
 func (q *Queries) AccountBindingQuotaIdentity(ctx context.Context, arg AccountBindingQuotaIdentityParams) (AccountBindingQuotaIdentityRow, error) {
-	row := q.db.QueryRow(ctx, accountBindingQuotaIdentity, arg.HostID, arg.Binding, arg.AccountID)
+	row := q.db.QueryRow(ctx, accountBindingQuotaIdentity, arg.AccountID, arg.HostID, arg.Binding)
 	var i AccountBindingQuotaIdentityRow
 	err := row.Scan(&i.Fingerprint, &i.ProbeStartedAt)
 	return i, err
