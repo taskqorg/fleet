@@ -45,11 +45,12 @@ const Infrastructure = lazy(() => import('./views/hosts.tsx'), { export: 'Hosts'
 if (typeof location !== 'undefined') {
   const url = new URL(location.href);
   if (url.searchParams.has('signin') || url.searchParams.has(__FLEET_UPDATE_QUERY__)) {
-    url.search = url.search.slice(1).split('&').filter(part => {
+    const query = url.search.slice(1).split('&').filter(part => {
       // Give the parser its own delimiter so a literal leading '?' in the key survives.
       const key = new URLSearchParams('?' + part).keys().next().value;
       return key !== 'signin' && key !== __FLEET_UPDATE_QUERY__;
     }).join('&');
+    url.search = query ? '?' + query : '';
     history.replaceState(history.state, '', url);
     syncLocation();
   }
