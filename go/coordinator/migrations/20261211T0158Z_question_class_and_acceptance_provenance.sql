@@ -17,13 +17,16 @@ UPDATE question SET class = CASE
     OR data->>'escalation' = 'only-you'
     OR data->>'blocker' IN ('access','authority')
     THEN 'owner_action'
-  WHEN data ?| ARRAY['designOffer','unsealedDesign','productChoice','deliveryAuthority','taskFailureTriage','stallEscalation']
+  WHEN data ?| ARRAY['designOffer','unsealedDesign','productChoice','deliveryAuthority','taskFailureTriage','stallEscalation','problemId']
     OR data->>'escalation' IN ('product','authority','work-stall','closed-change')
     OR data->>'blocker' = 'product'
     OR kind = 'rating'
     THEN 'owner_decision'
   WHEN asked_by = 'fleet' AND kind = 'operator_decision' THEN 'information'
-  WHEN options IS NOT NULL AND jsonb_typeof(options) = 'array' AND jsonb_array_length(options) >= 2 THEN 'owner_decision'
+  WHEN options IS NOT NULL AND (
+      (jsonb_typeof(options) = 'array' AND jsonb_array_length(options) >= 2)
+      OR (jsonb_typeof(options) = 'object' AND jsonb_typeof(options->'choices') = 'array' AND jsonb_array_length(options->'choices') >= 2)
+    ) THEN 'owner_decision'
   ELSE 'information'
 END
 WHERE class IS NOT NULL;
@@ -39,13 +42,15 @@ SET delivered_state = jsonb_strip_nulls(jsonb_build_object(
       'executionId', q.execution_id,
       'artifactIds', q.data->'artifactIds',
       'summary', q.text,
+      'askedBy', q.asked_by,
+      'earlierResult', CASE WHEN coalesce((q.data->>'earlierResult')::boolean, false) THEN true ELSE NULL END,
       'delivery', q.data->'delivery',
       'failedCheckExecutionId', q.data->>'failedCheckExecutionId',
       'failedCheckSummary', q.data->>'failedCheckSummary'
     )),
     wait_reason = CASE WHEN t.state = 'waiting' THEN 'delivered' ELSE t.wait_reason END
 FROM (
-  SELECT DISTINCT ON (task_id) task_id, asked_at, execution_id, text, data
+  SELECT DISTINCT ON (task_id) task_id, asked_at, asked_by, execution_id, text, data
   FROM question
   WHERE kind = 'acceptance' AND state = 'open' AND task_id IS NOT NULL AND tombstoned_at IS NULL
   ORDER BY task_id, seq DESC

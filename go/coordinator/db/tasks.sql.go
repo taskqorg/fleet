@@ -1322,6 +1322,8 @@ WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.kind='acceptance'
  AND qq.state='answered' AND qq.answer='rejected' AND qq.execution_id IS NOT DISTINCT FROM l.id)
+AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target=t.id AND a.field='task_reopened'
+ AND coalesce(a.value->>'executionId','') IS NOT DISTINCT FROM l.id)
 `
 
 type TaskIdleRow struct {

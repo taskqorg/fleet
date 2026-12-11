@@ -132,7 +132,9 @@ FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution
 WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery')))
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.kind='acceptance'
- AND qq.state='answered' AND qq.answer='rejected' AND qq.execution_id IS NOT DISTINCT FROM l.id);
+ AND qq.state='answered' AND qq.answer='rejected' AND qq.execution_id IS NOT DISTINCT FROM l.id)
+AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target=t.id AND a.field='task_reopened'
+ AND coalesce(a.value->>'executionId','') IS NOT DISTINCT FROM l.id);
 
 -- name: TaskStartupSettlementIDs :many
 SELECT t.id FROM task t WHERE t.state IN ('in_progress','waiting') OR EXISTS (

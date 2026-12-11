@@ -232,4 +232,18 @@ func TestTaskAcceptRefusesUndeliveredAndStaleSnapshotAndReopenRecordsRejection(t
 	if len(rejectedExecs) == 0 || rejectedExecs[0] != runID {
 		t.Fatalf("expected TaskDeliveryRejections to include reopened execution %s, got %v", runID, rejectedExecs)
 	}
+
+	// Verify idle settlement does NOT re-deliver the same execution after reopen (even with no newer failed run).
+	lifecycleSQL(t, e, `DELETE FROM execution WHERE id=$1`, pendingRun)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := settleIdleTask(q, taskID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var afterIdle contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, headers, &afterIdle)
+	if afterIdle.Delivered != nil {
+		t.Fatalf("idle settlement re-delivered reopened execution %s: %+v", runID, afterIdle.Delivered)
+	}
 }

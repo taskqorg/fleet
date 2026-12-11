@@ -99,16 +99,20 @@ test('a sealed review read confirms absence only for a visible task (risk: false
   assert.deepEqual(ok(await review(taskId, OWNER)), {state: 'absent', taskId});
 });
 
-test('an external acceptance keeps its task reference when no linked evidence was supplied', async () => {
+test('an external acceptance moves the task to Delivered without opening an acceptance question', async () => {
+  // Owner decision 2026-12-09 (T-FLT-756): acceptance is a Delivered task state, not an open question.
   const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
   const task = await op('task_create', {projectId: 'hello-world', title: 'External result acceptance smoke'});
   const offer = await op('task_request_acceptance', {taskId: task.id});
-  assert.match(offer.acceptance.taskCode, /^T-/);
-  assert.deepEqual(offer.acceptance, {taskCode: offer.acceptance.taskCode});
+  assert.equal(offer.state, 'delivered');
   assert.deepEqual(offer.artifactIds, []);
-  const {questions} = await op('questions_list', {taskId: task.id, kind: 'acceptance'});
-  assert.deepEqual(questions[0].acceptance, offer.acceptance);
-  await op('questions_answer', {questionId: offer.id, answer: 'accepted'});
+  const detail = await op('task_get', {taskId: task.id});
+  assert.ok(detail.delivered);
+  assert.deepEqual(detail.delivered.artifactIds, []);
+  const {questions} = await op('questions_list', {taskId: task.id, kind: 'acceptance', state: 'open'});
+  assert.equal(questions.length, 0);
+  const accepted = await op('task_accept', {taskId: task.id});
+  assert.equal(accepted.state, 'completed');
 });
 
 test('SL4 a message queues one execution with no host yet; a repeated requestId returns the same execution; a bad body changes nothing (risk: duplicate work on client retry)', async () => {

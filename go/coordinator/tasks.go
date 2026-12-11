@@ -1090,7 +1090,10 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if selErr != nil {
 			return false, selErr
 		}
-		if err := markTaskDelivered(q, t.ID, selected.id, selected.artifacts, "", false, selected.delivery, "", ""); err != nil {
+		if rejected, rErr := taskResultRejected(q, t.ID, selected.id); rErr != nil || rejected {
+			return false, rErr
+		}
+		if err := markTaskDelivered(q, t.ID, selected.id, selected.artifacts, "", "fleet", false, selected.delivery, "", ""); err != nil {
 			return false, err
 		}
 		if task.State == db.TaskStateInProgress {
@@ -1568,7 +1571,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		return autoAcceptRequestedResult(q, t, ask, ids, open, delivery)
 	}
 	// Owner decision 2026-12-09 (T-FLT-756): acceptance is recorded on task.delivered_state, never as an open question.
-	if err := markTaskDelivered(q, t.ID, selected.id, ids, body, t.EarlierResult, delivery, t.FailedCheckExecutionID, t.FailedCheckSummary); err != nil {
+	if err := markTaskDelivered(q, t.ID, selected.id, ids, body, askedBy, t.EarlierResult, delivery, t.FailedCheckExecutionID, t.FailedCheckSummary); err != nil {
 		return "", err
 	}
 	if len(open) > 0 {

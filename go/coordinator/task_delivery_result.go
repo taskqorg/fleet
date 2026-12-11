@@ -1955,7 +1955,7 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 	if pr.Release != "" {
 		summary = fmt.Sprintf("PR #%d (%s) merged and delivered (%s)", pr.Number, pr.Repo, pr.Release)
 	}
-	if err := markTaskDelivered(q, taskID, selected.id, selected.artifacts, summary, earlier, &pr, "", ""); err != nil {
+	if err := markTaskDelivered(q, taskID, selected.id, selected.artifacts, summary, deliveryActor, earlier, &pr, "", ""); err != nil {
 		return false, err
 	}
 	if t.State == db.TaskStateQueued || t.State == db.TaskStateInProgress {

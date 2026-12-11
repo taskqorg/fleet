@@ -134,9 +134,11 @@ type taskAcceptanceEvidence struct {
 }
 
 func isPersonActor(q *Request, by string) bool {
-	_ = q
 	if strings.HasPrefix(by, "fleet") || strings.HasPrefix(by, "bot:") || strings.HasPrefix(by, "execution:") || by == "site-agents" || by == "" {
 		return false
+	}
+	if q != nil {
+		return checkHumanAcceptance(q, db.Task{}, by, true) == nil
 	}
 	return strings.Contains(by, "@") && !strings.HasPrefix(by, "fleet-machine-")
 }
@@ -248,6 +250,7 @@ type taskDeliveredState struct {
 	ExecutionID            string            `json:"executionId,omitempty"`
 	ArtifactIds            []string          `json:"artifactIds,omitempty"`
 	Summary                string            `json:"summary,omitempty"`
+	AskedBy                string            `json:"askedBy,omitempty"`
 	EarlierResult          bool              `json:"earlierResult,omitempty"`
 	Delivery               *deliveryMergedPR `json:"delivery,omitempty"`
 	FailedCheckExecutionID string            `json:"failedCheckExecutionId,omitempty"`
@@ -292,12 +295,13 @@ func deliveredStateOut(raw []byte) *contract.TaskDeliveredState {
 	return out
 }
 
-func markTaskDelivered(q *Request, taskID, executionID string, artifacts []string, summary string, earlierResult bool, delivery *deliveryMergedPR, failedExecID, failedSummary string) error {
+func markTaskDelivered(q *Request, taskID, executionID string, artifacts []string, summary, askedBy string, earlierResult bool, delivery *deliveryMergedPR, failedExecID, failedSummary string) error {
 	ds := taskDeliveredState{
 		At:                     time.Now().UTC(),
 		ExecutionID:            executionID,
 		ArtifactIds:            append([]string{}, artifacts...),
 		Summary:                summary,
+		AskedBy:                askedBy,
 		EarlierResult:          earlierResult,
 		Delivery:               delivery,
 		FailedCheckExecutionID: failedExecID,
@@ -380,6 +384,15 @@ func init() {
 				return none, err
 			}
 			if !ok {
+				return none, fail(409, "The delivered result is no longer eligible for acceptance")
+			}
+		} else if ds.EarlierResult && ds.Delivery != nil && ds.AskedBy == deliveryActor {
+			var earlier bool
+			selected, earlier, err = selectDeliveredResult(q, t, *ds.Delivery, pending)
+			if err != nil {
+				return none, err
+			}
+			if !earlier {
 				return none, fail(409, "The delivered result is no longer eligible for acceptance")
 			}
 		} else {

@@ -1312,7 +1312,7 @@ func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExec
 		// Owner decision 2026-12-09 (T-FLT-756): move legacy open acceptance offers to task.delivered_state and withdraw the question.
 		var data questionData
 		_ = json.Unmarshal(existing.Data, &data)
-		if err := markTaskDelivered(q, t.ID, deref(existing.ExecutionID), data.ArtifactIds, "Accept the result of: "+t.Title, data.EarlierResult, data.Delivery, data.FailedCheckExecutionID, data.FailedCheckSummary); err != nil {
+		if err := markTaskDelivered(q, t.ID, deref(existing.ExecutionID), data.ArtifactIds, "Accept the result of: "+t.Title, deref(existing.AskedBy), data.EarlierResult, data.Delivery, data.FailedCheckExecutionID, data.FailedCheckSummary); err != nil {
 			return nil, err
 		}
 		if err := questionsWithdrawReason(q, []string{existing.ID}, "Replaced by task delivered state (owner decision 2026-12-09)"); err != nil {
