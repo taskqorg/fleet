@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/ssh"
 
 	"fleet/contract"
@@ -317,7 +319,7 @@ func TestAccessPostgresWriteRefusals(t *testing.T) {
 		}
 	}
 	// Keywords inside values do not count.
-	if a := call("sql_execute", "INSERT INTO events(name) VALUES ('create table, set role -- into') RETURNING id", "simon@x"); a.status != 200 {
+	if a := call("sql_execute", "INSERT INTO events(name) VALUES ('create table; set role -- into') RETURNING id", "simon@x"); a.status != 200 {
 		t.Errorf("literal with keywords: %d %s", a.status, a.body)
 	}
 	for _, sql := range []string{
@@ -360,5 +362,14 @@ func TestWriteStatementGuard(t *testing.T) {
 		if _, err := writeStatement(s, []string{"my_fn"}); err == nil {
 			t.Errorf("%q passed", s)
 		}
+	}
+}
+
+func TestWriteCommitError(t *testing.T) {
+	if err := writeCommitError(io.ErrUnexpectedEOF); !errors.Is(err, errWriteCommitUnknown) {
+		t.Fatalf("lost acknowledgement must be unknown: %v", err)
+	}
+	if err := writeCommitError(pgx.ErrTxCommitRollback); !errors.Is(err, pgx.ErrTxCommitRollback) || errors.Is(err, errWriteCommitUnknown) {
+		t.Fatalf("explicit rollback must stay known: %v", err)
 	}
 }

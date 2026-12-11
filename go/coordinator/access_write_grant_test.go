@@ -14,7 +14,7 @@ import (
 	"fleet/contract"
 )
 
-// Requirement: a per-person write grant (owner decision 2026-12-11, docs/designs/fleet-project-access.md#people-on-a-grant):
+// Requirement: a per-person write grant (owner decision 2026-12-11, docs/designs/fleet-project-access.md#people-on-a-grant-and-writes):
 // only the people a write grant names see sql_execute on the outside agent hub and can call it; a write grant that names
 // nobody serves nobody while read grants that name nobody keep serving the roster; the owner alone adds and removes
 // people, each change in the grant's history; removing the person, expiry and revoke take effect on the next call; every
@@ -143,6 +143,7 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 
 	// sql_execute through a stand-in gateway: simon's call goes out and is recorded; bob's never leaves the hub.
 	var gwCalls atomic.Int32
+	sql := "UPDATE events SET name = 'x' WHERE id = 7 RETURNING id /* " + strings.Repeat("a", 8100) + " */"
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
@@ -155,7 +156,8 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 		gwCalls.Add(1)
 		w.Header().Set("X-Fleet-Call-Id", "call:w1")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"columns":["id"],"rows":[["7"]],"rowCount":1,"rowsAffected":1,"committed":true}`))
+		_, _ = w.Write(jsonBytes(doc{"columns": []string{"id"}, "rows": [][]string{{strings.Repeat("7", agentHubMaxReplyBytes)}},
+			"rowCount": 1, "rowsAffected": 1, "committed": true}))
 	}))
 	t.Cleanup(gateway.Close)
 	t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
@@ -168,13 +170,15 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 		t.Helper()
 		auth := &hubAuthContext{person: person(email), connID: conn, label: "laptop", clientClaim: "claude-code"}
 		res, rpcErr := e.app.agentHubToolCall(e.ctx, nil, auth, "mcp-"+conn, "sql_execute",
-			json.RawMessage(`{"projectId":"wg","sql":"UPDATE events SET name = 'x' WHERE id = 7 RETURNING id"}`))
+			jsonBytes(doc{"projectId": "wg", "sql": sql}))
 		if rpcErr != nil {
 			t.Fatalf("rpc error: %+v", rpcErr)
 		}
 		return res
 	}
-	if res := execute(simon, "conn-simon"); res.IsError || !strings.Contains(res.Content[0].Text, `"rowsAffected":1`) || gwCalls.Load() != 1 {
+	if res := execute(simon, "conn-simon"); res.IsError || !json.Valid([]byte(res.Content[0].Text)) ||
+		len(res.Content[0].Text) > agentHubMaxReplyBytes || !strings.Contains(res.Content[0].Text, `"rowsAffected":1`) ||
+		!strings.Contains(res.Content[0].Text, `"committed":true`) || !strings.Contains(res.Content[0].Text, `"truncated":true`) || gwCalls.Load() != 1 {
 		t.Fatalf("simon's write: %+v (gateway calls %d)", res, gwCalls.Load())
 	}
 	var data callData
@@ -183,7 +187,7 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 		t.Fatal(err)
 	}
 	if directed != simon || project != "wg" || deref(data.McpSessionID) != "mcp-conn-simon" || data.Connection != "cs-write" ||
-		!strings.Contains(deref(data.Detail), "UPDATE events SET name = 'x' WHERE id = 7") || !strings.Contains(deref(data.Detail), "rows: 1") || !strings.Contains(deref(data.Detail), "call:w1") {
+		!strings.Contains(deref(data.Detail), sql) || !strings.Contains(deref(data.Detail), "rows: 1") || !strings.Contains(deref(data.Detail), "call:w1") {
 		t.Fatalf("write audit row: %s %s %+v detail %q", directed, project, data, deref(data.Detail))
 	}
 	if res := execute(bob, "conn-bob"); !res.IsError || gwCalls.Load() != 1 {

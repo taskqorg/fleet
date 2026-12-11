@@ -54,7 +54,8 @@ func TestFleetProvisionPGWriteRecipe(t *testing.T) {
 		return run("psql", "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-h", dir, "-p", port, "-U", "postgres", "-d", db, "-c", sql)
 	}
 	psql("postgres", "CREATE DATABASE app")
-	psql("app", `CREATE TABLE events(id serial PRIMARY KEY, name text); CREATE TABLE sessions(token text);
+	psql("app", `CREATE TABLE events(id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text, name_len int GENERATED ALWAYS AS (length(name)) STORED);
+		CREATE TABLE sessions(token text); CREATE VIEW session_report AS SELECT token FROM sessions;
 		CREATE TABLE email_sends(id int); CREATE TABLE app_users(id int PRIMARY KEY, email text, banned_until text, password_hash text);
 		INSERT INTO app_users VALUES (1, 'a@x', NULL, 'h'); INSERT INTO email_sends VALUES (1); INSERT INTO sessions VALUES ('s');
 		REVOKE CREATE ON SCHEMA public FROM PUBLIC`)
@@ -83,22 +84,33 @@ func TestFleetProvisionPGWriteRecipe(t *testing.T) {
 	}
 	priv := func(sql string) string { return strings.TrimSpace(psql("app", sql)) }
 	checks := map[string]string{
-		"SELECT has_table_privilege('fleet_app_abc123', 'events', 'INSERT, UPDATE, DELETE')":       "t",
-		"SELECT has_sequence_privilege('fleet_app_abc123', 'events_id_seq', 'USAGE')":              "t",
-		"SELECT has_table_privilege('fleet_app_abc123', 'sessions', 'SELECT')":                     "f",
-		"SELECT has_table_privilege('fleet_app_abc123', 'email_sends', 'SELECT')":                  "t",
-		"SELECT has_table_privilege('fleet_app_abc123', 'email_sends', 'INSERT')":                  "f",
-		"SELECT has_table_privilege('fleet_app_abc123', 'app_users', 'DELETE')":                    "f",
-		"SELECT has_table_privilege('fleet_app_abc123', 'app_users', 'INSERT')":                    "f",
-		"SELECT has_column_privilege('fleet_app_abc123', 'app_users', 'banned_until', 'UPDATE')":   "t",
-		"SELECT has_column_privilege('fleet_app_abc123', 'app_users', 'email', 'UPDATE')":          "f",
-		"SELECT has_column_privilege('fleet_app_abc123', 'app_users', 'email', 'SELECT')":          "t",
-		"SELECT has_column_privilege('fleet_app_abc123', 'app_users', 'password_hash', 'SELECT')":  "f",
+		"SELECT has_table_privilege('fleet_app_abc123', 'events', 'INSERT, UPDATE, DELETE')":                                 "t",
+		"SELECT has_sequence_privilege('fleet_app_abc123', 'events_id_seq', 'USAGE')":                                        "t",
+		"SELECT has_table_privilege('fleet_app_abc123', 'sessions', 'SELECT')":                                               "f",
+		"SELECT has_table_privilege('fleet_app_abc123', 'session_report', 'SELECT')":                                         "f",
+		"SELECT has_table_privilege('fleet_app_abc123', 'session_report', 'UPDATE')":                                         "f",
+		"SELECT has_table_privilege('fleet_app_abc123', 'email_sends', 'SELECT')":                                            "t",
+		"SELECT has_table_privilege('fleet_app_abc123', 'email_sends', 'INSERT')":                                            "f",
+		"SELECT has_table_privilege('fleet_app_abc123', 'app_users', 'DELETE')":                                              "f",
+		"SELECT has_table_privilege('fleet_app_abc123', 'app_users', 'INSERT')":                                              "f",
+		"SELECT has_column_privilege('fleet_app_abc123', 'app_users', 'banned_until', 'UPDATE')":                             "t",
+		"SELECT has_column_privilege('fleet_app_abc123', 'app_users', 'email', 'UPDATE')":                                    "f",
+		"SELECT has_column_privilege('fleet_app_abc123', 'app_users', 'email', 'SELECT')":                                    "t",
+		"SELECT has_column_privilege('fleet_app_abc123', 'app_users', 'password_hash', 'SELECT')":                            "f",
 		"SELECT rolconfig::text LIKE '%default_transaction_read_only=off%' FROM pg_roles WHERE rolname = 'fleet_app_abc123'": "t",
 	}
 	for sql, want := range checks {
 		if got := priv(sql); got != want {
 			t.Errorf("%s: %s, want %s", sql, got, want)
+		}
+	}
+	invalid := "*,-sessions,=email_sends,%app_users:missing_column:!password_hash"
+	if out, err := recipe("pg-user fleet_app_abc123 app " + invalid + " write"); err == nil || !strings.Contains(out, "missing_column") {
+		t.Fatalf("invalid replacement should fail during privilege update: %v\n%s", err, out)
+	}
+	for sql, want := range checks {
+		if got := priv(sql); got != want {
+			t.Errorf("after failed replacement, %s: %s, want %s", sql, got, want)
 		}
 	}
 	// The read grant's recipe still makes a role that writes nothing.

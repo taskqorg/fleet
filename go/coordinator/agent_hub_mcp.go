@@ -657,7 +657,9 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		out.connection = "agent-hub"
 	}
 	if callErr != nil {
-		out.outcome = contract.CallOutcomeError
+		if out.outcome == "" || out.outcome == contract.CallOutcomeOk {
+			out.outcome = contract.CallOutcomeError
+		}
 		if out.status == 0 {
 			out.status = 400
 			var he *HTTPError
@@ -674,7 +676,12 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 			out.status = 200
 		}
 	}
-	if err := a.recordHubToolRun(ctx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs); err != nil {
+	auditCtx := ctx
+	if tool == "sql_execute" {
+		// The database may have committed even when the client disconnects.
+		auditCtx = context.WithoutCancel(ctx)
+	}
+	if err := a.recordHubToolRun(auditCtx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs); err != nil {
 		return hubCallResult{}, &hubRPCError{Code: -32603, Message: "Could not record tool call"}
 	}
 	if callErr != nil {
@@ -1214,11 +1221,50 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		}
 		if tool == "sql_execute" && json.Unmarshal(line.Output, &refusal) == nil && refusal.Reason != "" {
 			msg += ": " + refusal.Reason // the database's own refusal, so the agent can correct the statement
+		} else if tool == "sql_execute" && line.Outcome == contract.CallOutcomeUnknown {
+			msg += ": Database write outcome is unknown. Verify the write before retrying."
 		}
 		return out, fail(int(max(line.Status, 502)), "Database call failed: "+msg)
 	}
 	out.result = line.Output
+	if tool == "sql_execute" {
+		out.result = boundedHubWriteReply(line.Output)
+	}
 	return out, nil
+}
+
+// boundedHubWriteReply keeps the commit receipt and trims whole rows within the hub's reply cap.
+func boundedHubWriteReply(output json.RawMessage) json.RawMessage {
+	if len(jsonBytes(output)) <= agentHubMaxReplyBytes {
+		return output
+	}
+	var reply struct {
+		Columns      []string          `json:"columns"`
+		Rows         []json.RawMessage `json:"rows"`
+		RowCount     int               `json:"rowCount"`
+		RowsAffected int64             `json:"rowsAffected"`
+		Committed    bool              `json:"committed"`
+		Truncated    bool              `json:"truncated"`
+	}
+	if err := json.Unmarshal(output, &reply); err != nil {
+		return json.RawMessage(`{"truncated":true,"outcome":"unknown"}`)
+	}
+	rows := reply.Rows
+	reply.Rows, reply.RowCount, reply.Truncated = []json.RawMessage{}, 0, true
+	size := len(jsonBytes(reply)) + len(fmt.Sprint(len(rows)))
+	if size > agentHubMaxReplyBytes {
+		reply.Columns = []string{}
+		return jsonBytes(reply)
+	}
+	for _, row := range rows {
+		size += len(jsonBytes(row)) + 1
+		if size > agentHubMaxReplyBytes {
+			break
+		}
+		reply.Rows = append(reply.Rows, row)
+	}
+	reply.RowCount = len(reply.Rows)
+	return jsonBytes(reply)
 }
 
 // hubWriteDetail: the audit text of one sql_execute call on its tool_run row: the connection (its grant), the gateway
@@ -1231,9 +1277,6 @@ func hubWriteDetail(conn string, line contract.CallLine, sql string) *string {
 	rows := "unknown"
 	if reply.RowsAffected != nil {
 		rows = fmt.Sprint(*reply.RowsAffected)
-	}
-	if len(sql) > 8000 {
-		sql = sql[:8000] + "…"
 	}
 	d := fmt.Sprintf("connection: %s; call: %s; rows: %s; sql: %s", conn, line.CallId, rows, sql)
 	return &d

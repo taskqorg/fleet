@@ -269,18 +269,27 @@ r_pg_user() {
 	pg_tables_split "$tables"
 	local grants=""
 	if [[ $PG_ALL == 1 ]]; then
-		grants="GRANT $privs ON ALL TABLES IN SCHEMA public TO $u;"
-		# Inserts into serial columns need the sequences.
-		[[ "$level" == write ]] && grants+=$'\n'"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO $u;"
+		if [[ "$level" == write ]]; then
+			# A view can reach restricted tables using its owner's privileges.
+			grants="SELECT format('GRANT $privs ON TABLE public.%I TO $u', relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') \\gexec"
+			grants+=$'\n'"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO $u;"
+		else
+			grants="GRANT SELECT ON ALL TABLES IN SCHEMA public TO $u;"
+		fi
 		for t in "${PG_EXCLUDE[@]+"${PG_EXCLUDE[@]}"}"; do grants+=$'\n'"REVOKE ALL ON TABLE public.\"$t\" FROM $u;"; done
-		for t in "${PG_RO[@]+"${PG_RO[@]}"}"; do grants+=$'\n'"REVOKE ALL ON TABLE public.\"$t\" FROM $u;"$'\n'"GRANT SELECT ON TABLE public.\"$t\" TO $u;"; done
+		for t in "${PG_RO[@]+"${PG_RO[@]}"}"; do
+			grants+=$'\n'"REVOKE ALL ON TABLE public.\"$t\" FROM $u;"
+			grants+=$'\n'"SELECT format('GRANT SELECT ON TABLE public.%I TO $u', relname) FROM pg_class WHERE oid = 'public.\"$t\"'::regclass AND relkind IN ('r', 'p') \\gexec"
+		done
 		for c in "${PG_COLS[@]+"${PG_COLS[@]}"}"; do
 			pg_col_split "$c"; t=$PGC_TABLE
 			grants+=$'\n'"REVOKE ALL ON TABLE public.\"$t\" FROM $u;"
-			grants+=$'\n'"SELECT format('GRANT SELECT (%s) ON TABLE public.%I TO $u', string_agg(quote_ident(attname), ', ' ORDER BY attnum), '$t') FROM pg_attribute WHERE attrelid = 'public.\"$t\"'::regclass AND attnum > 0 AND NOT attisdropped AND attname NOT IN ($(pg_quote_list "${PGC_HIDE[@]+"${PGC_HIDE[@]}"}")) HAVING count(*) > 0 \\gexec"
+			local relation="attrelid = 'public.\"$t\"'::regclass"
+			[[ "$level" == write ]] && relation+=" AND relkind IN ('r', 'p')"
+			grants+=$'\n'"SELECT format('GRANT SELECT (%s) ON TABLE public.%I TO $u', string_agg(quote_ident(attname), ', ' ORDER BY attnum), '$t') FROM pg_attribute JOIN pg_class ON oid = attrelid WHERE $relation AND attnum > 0 AND NOT attisdropped AND attname NOT IN ($(pg_quote_list "${PGC_HIDE[@]+"${PGC_HIDE[@]}"}")) HAVING count(*) > 0 \\gexec"
 			if [[ "$level" == write && ${#PGC_UPDATE[@]} -gt 0 ]]; then
 				local cols="" x; for x in "${PGC_UPDATE[@]}"; do cols+="${cols:+, }\"$x\""; done
-				grants+=$'\n'"GRANT UPDATE ($cols) ON TABLE public.\"$t\" TO $u;"
+				grants+=$'\n'"SELECT 'GRANT UPDATE ($cols) ON TABLE public.\"$t\" TO $u' FROM pg_class WHERE oid = 'public.\"$t\"'::regclass AND relkind IN ('r', 'p') \\gexec"
 			fi
 		done
 	else
@@ -294,10 +303,12 @@ ALTER ROLE $u SET default_transaction_read_only = $ro;
 ALTER ROLE $u SET statement_timeout = '$PG_TIMEOUT';
 GRANT CONNECT ON DATABASE "$database" TO $u;
 \connect "$database"
+BEGIN;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM $u;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM $u;
 GRANT USAGE ON SCHEMA public TO $u;
 $grants
+COMMIT;
 SQL
 	pg_hba_set "$u" "$database"
 	echo "ok pg-user $u"
@@ -326,20 +337,20 @@ r_probe_pg() {
 	echo "SELECT 1 FROM public.\"$table\" LIMIT 1" | as_user >/dev/null || die "probe: $u cannot read $database.$table"
 	echo "read ok $database.$table"
 	if [[ "$level" == write ]]; then
-		# An insert of no rows into a table the grant writes must work (it changes nothing).
+		# A write affecting no rows works even on a table with generated columns.
 		wt=$table
 		if [[ $PG_ALL == 1 ]]; then
 			wt=$(echo "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND has_table_privilege(c.oid, 'INSERT') ORDER BY 1 LIMIT 1" | as_user) || die "probe: $u cannot list its tables"
 		fi
 		if [[ -n "$wt" ]]; then
 			want "$wt" "$P_PGNAME" table
-			printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$wt" "$wt" | as_user >/dev/null || die "probe: $u cannot write $database.$wt"
+			printf 'BEGIN READ WRITE;\nDELETE FROM public."%s" WHERE false;\nROLLBACK;\n' "$wt" | as_user >/dev/null || die "probe: $u cannot write $database.$wt"
 			wrote=1
 			echo "write ok $database.$wt"
 		fi
 		for t in "${PG_RO[@]+"${PG_RO[@]}"}"; do
 			echo "SELECT 1 FROM public.\"$t\" LIMIT 1" | as_user >/dev/null || die "probe: $u cannot read read-only $database.$t"
-			if printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$t" "$t" | as_user >/dev/null 2>&1; then
+			if printf 'BEGIN READ WRITE;\nDELETE FROM public."%s" WHERE false;\nROLLBACK;\n' "$t" | as_user >/dev/null 2>&1; then
 				die "probe: $u may write read-only $database.$t"
 			fi
 			echo "read only $database.$t"

@@ -29,7 +29,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+	pg "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 	"golang.org/x/crypto/ssh"
+	"google.golang.org/protobuf/reflect/protopath"
+	"google.golang.org/protobuf/reflect/protorange"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"fleet/contract"
 )
@@ -461,7 +466,13 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 				return failed(400, "bad-query", err, "sql: "+in.SQL)
 			}
 			out, err := g.runWrite(ctx, db, a, actor, text, in.MaxRows, replyCap-1024)
-			detail := fmt.Sprintf("sql: %s; rows: %d; actor: %s", text, out.RowsAffected, actor)
+			detail := fmt.Sprintf("sql: %s; rows: %d; actor: %s", in.SQL, out.RowsAffected, actor)
+			if errors.Is(err, errWriteCommitUnknown) {
+				g.drop(q.connection, l)
+				a := refusal(502, "unknown", "commit-unconfirmed", "Database commit outcome is unknown. Verify the write before retrying.")
+				a.detail = detail + "; commit unconfirmed"
+				return a
+			}
 			if err != nil {
 				code := accessQueryError(err)
 				if !errors.Is(callerCtx.Err(), context.Canceled) && contract.CallErrorClass(code) == contract.CallService {
@@ -545,11 +556,7 @@ func chrootPath(granted []string, given string) (string, error) {
 	return "", fmt.Errorf("%s is outside the granted folders %s", given, strings.Join(granted, ", "))
 }
 
-// --- writes (docs/designs/fleet-project-access.md#writes) ---------------------------------------------------------
-
-// writeFirst: the statements sql_execute runs. Everything else (DDL, GRANT, REVOKE, SET, RESET, COPY, CALL, DO, LOCK,
-// TRUNCATE, VACUUM, LISTEN, PREPARE, ...) is refused before it reaches the database.
-var writeFirst = map[string]bool{"select": true, "insert": true, "update": true, "delete": true, "with": true}
+// --- writes (docs/designs/fleet-project-access.md#people-on-a-grant-and-writes) ----------------------------------
 
 // writeDenied: functions sql_execute refuses whatever the database role may do: changing settings (the actor fields),
 // reaching server files or programs, other sessions, session-wide locks left on a pooled connection, and running
@@ -565,129 +572,60 @@ var writeDenied = []string{
 	"pg_switch_wal", "pg_create_restore_point", "pg_promote", "pg_logical_emit_message",
 }
 
-// sqlWord: one token of a statement as the write guard sees it: a word (identifier or keyword, lowercased, a quoted
-// identifier unquoted) and whether "(" follows it.
-type sqlWord struct {
-	text  string
-	call  bool
-	quote bool
-}
-
-// sqlWords splits a statement into words, skipping string literals, dollar-quoted bodies and comments, so a keyword
-// inside a value never counts. It refuses a statement it cannot read to the end (an unclosed literal or comment).
-func sqlWords(s string) ([]sqlWord, error) {
-	var out []sqlWord
-	isWord := func(c byte) bool { return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80 }
-	nextCall := func(i int) bool {
-		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
-			i++
-		}
-		return i < len(s) && s[i] == '('
-	}
-	for i := 0; i < len(s); {
-		c := s[i]
-		switch {
-		case c == '-' && i+1 < len(s) && s[i+1] == '-':
-			nl := strings.IndexByte(s[i:], '\n')
-			if nl < 0 {
-				return out, nil
-			}
-			i += nl + 1
-		case c == '/' && i+1 < len(s) && s[i+1] == '*':
-			end := strings.Index(s[i+2:], "*/")
-			if end < 0 {
-				return nil, errors.New("unclosed comment")
-			}
-			i += end + 4
-		case c == '\'':
-			j := i + 1
-			// E'...' only when the e stands alone: name'...' is an identifier and a plain string.
-			escapes := i > 0 && (s[i-1] == 'e' || s[i-1] == 'E') && (i < 2 || !isWord(s[i-2]))
-			for {
-				if j >= len(s) {
-					return nil, errors.New("unclosed string literal")
-				}
-				if escapes && s[j] == '\\' {
-					j += 2
-					continue
-				}
-				if s[j] == '\'' {
-					if j+1 < len(s) && s[j+1] == '\'' {
-						j += 2
-						continue
-					}
-					break
-				}
-				j++
-			}
-			i = j + 1
-		case c == '"':
-			end := strings.IndexByte(s[i+1:], '"')
-			if end < 0 {
-				return nil, errors.New("unclosed quoted identifier")
-			}
-			out = append(out, sqlWord{text: strings.ToLower(s[i+1 : i+1+end]), call: nextCall(i + end + 2), quote: true})
-			i += end + 2
-		case c == '$' && (i == 0 || !isWord(s[i-1])):
-			// $tag$ ... $tag$ (a positional $1 has no closing $ before a non-word byte and is skipped as a word)
-			j := i + 1
-			for j < len(s) && s[j] != '$' && (s[j] == '_' || s[j] >= 'a' && s[j] <= 'z' || s[j] >= 'A' && s[j] <= 'Z' || s[j] >= '0' && s[j] <= '9') {
-				j++
-			}
-			if j < len(s) && s[j] == '$' {
-				tag := s[i : j+1]
-				end := strings.Index(s[j+1:], tag)
-				if end < 0 {
-					return nil, errors.New("unclosed dollar-quoted string")
-				}
-				i = j + 1 + end + len(tag)
-				continue
-			}
-			i = j
-		case isWord(c):
-			j := i
-			for j < len(s) && isWord(s[j]) {
-				j++
-			}
-			out = append(out, sqlWord{text: strings.ToLower(s[i:j]), call: nextCall(j)})
-			i = j
-		default:
-			i++
-		}
-	}
-	return out, nil
-}
-
-// writeStatement: the statement sql_execute runs: one statement (sqlText), starting with SELECT, INSERT, UPDATE,
-// DELETE or WITH, no INTO but INSERT INTO (SELECT INTO creates a table), and no call of a refused function.
+// writeStatement uses PostgreSQL's parser so quoting and statement boundaries agree with the server.
 func writeStatement(text string, deny []string) (string, error) {
-	s, err := sqlText(text, contract.GatewayAccessLevelWrite)
+	s := strings.TrimSpace(text)
+	tree, err := pgquery.Parse(s)
 	if err != nil {
 		return "", err
 	}
-	words, err := sqlWords(s)
-	if err != nil {
-		return "", err
+	if len(tree.Stmts) != 1 {
+		return "", errors.New("one statement per call")
 	}
-	if len(words) == 0 || words[0].quote || !writeFirst[words[0].text] {
+	stmt := tree.Stmts[0].Stmt
+	switch stmt.Node.(type) {
+	case *pg.Node_SelectStmt, *pg.Node_InsertStmt, *pg.Node_UpdateStmt, *pg.Node_DeleteStmt:
+	default:
 		return "", errors.New("sql_execute runs one INSERT, UPDATE, DELETE or SELECT statement (or a WITH of those); schema, role and setting changes go through the project's migrations")
 	}
-	for i, w := range words {
-		// A refused name is refused wherever it stands: a comment or form feed between the name and "(" still calls it.
-		if slices.Contains(writeDenied, w.text) || slices.Contains(deny, w.text) {
-			return "", fmt.Errorf("function %s is refused on this grant", w.text)
+	err = protorange.Range(stmt.ProtoReflect(), func(path protopath.Values) error {
+		message, ok := path.Index(-1).Value.Interface().(protoreflect.Message)
+		if !ok {
+			return nil
 		}
-		if !w.quote && w.text == "into" && (i == 0 || words[i-1].text != "insert") {
-			return "", errors.New("SELECT INTO creates a table: refused (INSERT INTO ... SELECT writes into an existing one)")
+		switch node := message.Interface().(type) {
+		case *pg.MergeStmt:
+			return errors.New("MERGE is not supported by sql_execute")
+		case *pg.SelectStmt:
+			if node.IntoClause != nil {
+				return errors.New("SELECT INTO creates a table: refused")
+			}
+		case *pg.FuncCall:
+			name := strings.ToLower(node.Funcname[len(node.Funcname)-1].GetString_().Sval)
+			if slices.Contains(writeDenied, name) || slices.Contains(deny, name) {
+				return fmt.Errorf("function %s is refused on this grant", name)
+			}
 		}
+		return nil
+	})
+	return s, err
+}
+
+var errWriteCommitUnknown = errors.New("database commit outcome unknown")
+
+func writeCommitError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err) ||
+		(errors.As(err, &pgErr) && pgErr.SeverityUnlocalized == "ERROR" && pgErr.Code != "40003") {
+		return err
 	}
-	return s, nil
+	return fmt.Errorf("%w: %w", errWriteCommitUnknown, err)
 }
 
 // runWrite runs one write statement for actor (the caller's Fleet person) and commits it: statement_timeout to the
 // call's remaining time, fleet.actor, application_name and the grant's actorSettings set to the person for this
-// transaction only, so the application's triggers and logs see who wrote. Values come back as text (the simple
-// protocol), the count from the command tag. Any error rolls the transaction back.
+// transaction only, so the application's triggers and logs see who wrote. Values come back as text and the count comes from the command tag.
+// A lost commit acknowledgement leaves the write outcome unknown.
 func (g *gateway) runWrite(ctx context.Context, db *sql.DB, a *contract.GatewayAccess, actor, text string, maxRows int64, cap int64) (sqlReply, error) {
 	out := sqlReply{Columns: []string{}, Rows: [][]any{}}
 	if maxRows <= 0 || maxRows > 500 {
@@ -720,7 +658,7 @@ func (g *gateway) runWrite(ctx context.Context, db *sql.DB, a *contract.GatewayA
 				return err
 			}
 		}
-		rows, err := tx.Query(ctx, text, pgx.QueryExecModeSimpleProtocol)
+		rows, err := tx.Query(ctx, text, pgx.QueryExecModeExec)
 		if err != nil {
 			return err
 		}
@@ -754,7 +692,7 @@ func (g *gateway) runWrite(ctx context.Context, db *sql.DB, a *contract.GatewayA
 		}
 		out.RowsAffected = rows.CommandTag().RowsAffected()
 		if err := tx.Commit(ctx); err != nil {
-			return err
+			return writeCommitError(err)
 		}
 		out.Committed = true
 		return nil
