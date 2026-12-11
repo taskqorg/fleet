@@ -269,6 +269,8 @@ Pass a `requestId` of up to 200 characters once per intended task. The same dire
 
 A `youtrackIssue` already linked to an open task the caller can see returns that task with `created: false`. If its task is closed or outside the caller's scope, the 409 names the task code.
 
+If a prerequisite ID in `dependsOn` or `replaceDependencyId` is missing, Fleet returns 404 with “Prerequisite task not found” and rolls back the entire create or update.
+
 Every create reply includes up to three other visible open tasks in the same project created in the last 24 hours with the same title after trimming, collapsing whitespace and ignoring case. Each match includes its code, state, creator and creation time. Similarity never prevents or delays dispatch. A Problem keyed to the group's oldest task lists the codes, creators and whether agent runs started, and asks the operator to cancel the newer one if it is not needed. Further matches update that Problem and increase its count. The Problem clears when at most one member is open and stays closed after a person closes it.
 
 ## Task states

@@ -99,6 +99,20 @@ test('a sealed review read confirms absence only for a visible task (risk: false
   assert.deepEqual(ok(await review(taskId, OWNER)), {state: 'absent', taskId});
 });
 
+test('a missing task prerequisite returns 404 and rolls back creation', async () => {
+  const create = (body: object) => browser('POST', '/api/ops/task_create', {projectId: 'hello-world', ...body});
+  const prerequisite = ok(await create({title: 'Dependency smoke prerequisite'}));
+  const request = {title: 'Dependency smoke dependent', requestId: randomUUID()};
+  const failed = await create({...request, dependsOn: [prerequisite.id, randomUUID()]});
+  assert.equal(failed.status, 404);
+  assert.equal(failed.body.message, 'Prerequisite task not found');
+
+  const created = ok(await create({...request, dependsOn: [prerequisite.id]}));
+  assert.equal(created.created, true);
+  assert.deepEqual(created.similarOpenTasks, []);
+  assert.deepEqual(created.dependencies.map((dep: {id: string}) => dep.id), [prerequisite.id]);
+});
+
 test('a delivered external result can be accepted without an owner question', async () => {
   const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
   const task = await op('task_create', {projectId: 'hello-world', title: 'External result acceptance smoke'});
