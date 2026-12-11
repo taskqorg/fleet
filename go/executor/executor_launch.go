@@ -364,6 +364,16 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if hasW {
 		work = w
 	}
+	antigravityConfig := cfg
+	if !hasCfg {
+		antigravityConfig = p
+	}
+	if name == "antigravity" && hasW && !jIsTrue(p, "readOnly") &&
+		jAt(antigravityConfig, "settings", "mode") == "accept-edits" && jIsTrue(antigravityConfig, "settings", "sandbox") {
+		if err := addAntigravityGitWorkspace(cmd, checkoutTop, work); err != nil {
+			return fail(1, "could not verify the Antigravity worktree's Git directory")
+		}
+	}
 	// Output collected when the run ends, and the folder artifact_get downloads into.
 	outputDir, inputDir := filepath.Join(work, "output"), filepath.Join(dir, "input")
 	handedOff := false

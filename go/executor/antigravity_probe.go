@@ -27,6 +27,7 @@ const (
 	gitfileFailure              = "fatal: gitfile does not point to a valid repository"
 	gitObjectWriteFailure       = "insufficient permission for adding an object to repository database"
 	antigravityProofFile        = "antigravity-sandbox-probe.json"
+	antigravityProofRevision    = 1 // the sandbox launch includes the verified Git common directory
 	antigravityToolFailure      = "Antigravity reported a failed tool during the sandbox probe"
 )
 
@@ -64,6 +65,7 @@ type persistedAntigravityProof struct {
 	Ok           bool                         `json:"ok"`
 	Detail       string                       `json:"detail,omitempty"`
 	QuotaChecked bool                         `json:"quotaChecked,omitempty"`
+	Revision     int                          `json:"revision"`
 }
 
 type antigravityWriteCache struct {
@@ -131,7 +133,7 @@ func loadPersistedAntigravityProof(path string, key antigravityProbeKey) (*contr
 		detail := contract.AntigravityLegacySandboxFailure
 		return &contract.AntigravitySandboxProbe{State: &state, Detail: &detail}, time.Time{}, true
 	}
-	if saved.Executable != key.executable || saved.Version != key.version ||
+	if saved.Revision != antigravityProofRevision || saved.Executable != key.executable || saved.Version != key.version ||
 		saved.Account != key.account || saved.Sandbox != key.sandbox {
 		return nil, time.Time{}, false
 	}
@@ -167,6 +169,7 @@ func savePersistedAntigravityProof(path string, key antigravityProbeKey, p *cont
 		CheckedAt:    *p.CheckedAt,
 		Ok:           state == contract.ReadinessProbeStatePassed,
 		QuotaChecked: true,
+		Revision:     antigravityProofRevision,
 	}
 	if p.Detail != nil {
 		rec.Detail = *p.Detail
@@ -515,6 +518,16 @@ const antigravityProbeCommand = "printf 'fleet-probe\\n' > fleet-probe.txt && " 
 	"git add -- fleet-probe.txt output/status && " +
 	"git -c user.name=Fleet -c user.email=fleet@localhost -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -m fleet-sandbox-probe"
 
+func addAntigravityGitWorkspace(cmd *exec.Cmd, checkout, work string) error {
+	roots, err := nativeGitRoots(checkout, work)
+	if err != nil {
+		return err
+	}
+	// The common directory contains the worktree's admin directory, objects and refs.
+	cmd.Args = append(cmd.Args, "--add-dir", roots[0].(string))
+	return nil
+}
+
 func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key antigravityProbeKey, sendPrompt func(context.Context, func() error) error) error {
 	repo, err := os.MkdirTemp(root, ".antigravity-probe-repo-")
 	if err != nil {
@@ -557,6 +570,9 @@ func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key 
 	}
 	if cmd.Path != key.executable {
 		return antigravityProbeUnavailable("Antigravity executable changed before the probe")
+	}
+	if err := addAntigravityGitWorkspace(cmd, repo, work); err != nil {
+		return antigravityProbeUnavailable("could not verify the probe worktree's Git directory")
 	}
 	setEnv(cmd, "FLEET_OUTPUT_DIR", filepath.Join(work, "output"))
 	protocol := newACPSession(work, "", profile, nil)

@@ -49,11 +49,15 @@ func TestAntigravitySandboxProbeChecksGitEvidence(t *testing.T) {
 			script := `#!/bin/sh
 set -eu
 test "$1" = acp
+next_is_git_directory=false
 for arg; do
   if [ "$arg" = --sandbox=true ]; then sandbox=true; fi
+  if [ "$next_is_git_directory" = true ]; then git_directory=$arg; fi
+  if [ "$arg" = --add-dir ]; then next_is_git_directory=true; else next_is_git_directory=false; fi
 done
 test "${sandbox:-}" = true
 test -f .git
+test "${git_directory:-}" = "$(git rev-parse --path-format=absolute --git-common-dir)"
 IFS= read -r line
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r line
