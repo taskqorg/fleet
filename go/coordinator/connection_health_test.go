@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,8 +42,13 @@ func TestConnectionHealthProblem(t *testing.T) {
 	t.Setenv("FLEET_GATEWAY_DIR", dir)
 	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
 	probes := make(chan string, 4)
+	var noReceipt atomic.Bool
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		probes <- r.URL.Path
+		if noReceipt.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		hash := secretHash(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		line := contract.CallLine{CallId: "health-confirmation", Connection: name, Tool: "balance",
 			TokenSha256: &hash, ExecutionId: ptr("fixture"), Outcome: contract.CallOutcomeError,
@@ -62,10 +68,9 @@ func TestConnectionHealthProblem(t *testing.T) {
 	t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
 
 	cause := connectionServiceCause(name)
-	attempted := map[string]int64{}
 	check := func(want bool) db.Problem {
 		t.Helper()
-		if err := connectionHealthPass(e.ctx, e.app, attempted); err != nil {
+		if err := connectionHealthPass(e.ctx, e.app); err != nil {
 			t.Fatal(err)
 		}
 		var p db.Problem
@@ -107,8 +112,21 @@ func TestConnectionHealthProblem(t *testing.T) {
 	if deref(p.OwnerBotID) != "health-holder" || len(probes) != 0 {
 		t.Fatalf("holder did not regain the Problem or the probe repeated: %+v", p)
 	}
-	record("health-success", "succeeded", "", time.Now().Add(time.Second))
+	success := time.Now().Add(time.Second)
+	record("health-success", "succeeded", "", success)
 	check(false)
+
+	// A probe with no gateway receipt still claims the outage durably.
+	noReceipt.Store(true)
+	record("health-next-failure", "failed", "provider-timeout", success.Add(time.Millisecond))
+	if err := connectionHealthPass(e.ctx, e.app); err == nil || len(probes) != 1 {
+		t.Fatalf("unconfirmed probe: probes=%d, err=%v", len(probes), err)
+	}
+	<-probes
+	check(false)
+	if len(probes) != 0 {
+		t.Fatal("unconfirmed probe was repeated")
+	}
 }
 
 func TestConnectionHealthStaleness(t *testing.T) {

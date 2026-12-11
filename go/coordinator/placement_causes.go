@@ -482,6 +482,33 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 	return "", ""
 }
 
+// Use fresh gateway evidence when placement already found the required
+// connection unavailable on the host. A caller rejection cannot explain it.
+func (k *dispatchContext) connectionFailureCode(q *Request, name string, now int64) (string, error) {
+	if code, ok := k.connectionFailureCodes[name]; ok {
+		return code, nil
+	}
+	rows, err := connectionLastCalls(q, []string{name}, true)
+	if err != nil {
+		return "", err
+	}
+	code := ""
+	if len(rows) == 1 {
+		row := rows[0]
+		if row.HealthState == "failed" && row.HealthStartedAt > 0 && now-row.HealthStartedAt <= connectionEvidenceMaxAge.Milliseconds() {
+			switch contract.CallErrorClass(row.HealthCode) {
+			case contract.CallService, contract.CallKey:
+				code = row.HealthCode
+			}
+		}
+	}
+	if k.connectionFailureCodes == nil {
+		k.connectionFailureCodes = map[string]string{}
+	}
+	k.connectionFailureCodes[name] = code
+	return code, nil
+}
+
 // connectionPlacementRefusal also reads historical host connection causes
 // that carry no gateway code; they still describe a missing connection.
 func connectionPlacementRefusal(code string) RefusalCode {

@@ -18,11 +18,8 @@ const connectionHealthSource = "connection-health"
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
-		// Also remembers attempts that never produced a gateway receipt, for
-		// example when the coordinator cannot reach the gateway to probe.
-		attempted := map[string]int64{}
 		every(ctx, connectionHealthSource, time.Minute, func(ctx context.Context) error {
-			return connectionHealthPass(ctx, a, attempted)
+			return connectionHealthPass(ctx, a)
 		})
 	})
 }
@@ -36,7 +33,7 @@ type connectionProblemEvidence struct {
 
 func connectionServiceCause(name string) string { return "problem:connection:" + name + ":service" }
 
-func connectionHealthPass(ctx context.Context, a *App, attempted map[string]int64) error {
+func connectionHealthPass(ctx context.Context, a *App) error {
 	type observation struct {
 		connection apiConnection
 		call       db.AccessLastCallsRow
@@ -84,7 +81,7 @@ func connectionHealthPass(ctx context.Context, a *App, attempted map[string]int6
 		}
 		confirmed := false
 		if !o.open && freshConnectionFailure(o.connection, o.call, time.Now()) {
-			confirmed, err = confirmConnectionFailure(ctx, a, o.connection, o.call, attempted)
+			confirmed, err = confirmConnectionFailure(ctx, a, o.connection, o.call)
 			if err != nil {
 				failures = append(failures, err)
 				continue
@@ -122,7 +119,7 @@ func freshConnectionFailure(c apiConnection, call db.AccessLastCallsRow, now tim
 		contract.CallErrorClass(call.HealthCode) == contract.CallService
 }
 
-func confirmConnectionFailure(ctx context.Context, a *App, c apiConnection, call db.AccessLastCallsRow, attempted map[string]int64) (bool, error) {
+func confirmConnectionFailure(ctx context.Context, a *App, c apiConnection, call db.AccessLastCallsRow) (bool, error) {
 	g := accessGuides[c.Provider]
 	if g.probe == "" || !slices.Contains(c.Tools, g.probe) {
 		return true, nil
@@ -132,7 +129,7 @@ func confirmConnectionFailure(ctx context.Context, a *App, c apiConnection, call
 	}
 	var code string
 	err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		since := time.UnixMilli(max(call.OkStartedAt+1, time.Now().Add(-connectionEvidenceMaxAge).UnixMilli()))
+		since := time.UnixMilli(call.OkStartedAt + 1)
 		code, err = q.db().ConnectionHealthProbe(q.ctx(), db.ConnectionHealthProbeParams{Connection: &c.Name, Since: tstz(since)})
 		return err
 	})
@@ -142,7 +139,7 @@ func confirmConnectionFailure(ctx context.Context, a *App, c apiConnection, call
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
-	if last, ok := attempted[c.Name]; ok && last == call.OkStartedAt {
+	if c.healthProbeAfter != nil && *c.healthProbeAfter >= call.OkStartedAt {
 		return false, nil
 	}
 	project := ""
@@ -154,7 +151,15 @@ func confirmConnectionFailure(ctx context.Context, a *App, c apiConnection, call
 		return false, err
 	}
 	defer release()
-	attempted[c.Name] = call.OkStartedAt
+	var claimed int64
+	if err := a.store.Write(ctx, nil, nil, func(q *Request) (err error) {
+		claimed, err = q.db().ConnectionHealthClaimProbe(q.ctx(), db.ConnectionHealthClaimProbeParams{
+			ID: c.ID, AfterSuccess: call.OkStartedAt,
+		})
+		return err
+	}); err != nil || claimed == 0 {
+		return false, err
+	}
 	// Allow the provider to report its own timeout. The default JSON
 	// client stall wait is shorter than the gateway's default answer wait.
 	target := gatewayTarget(token, false)

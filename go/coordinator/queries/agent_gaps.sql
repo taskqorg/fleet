@@ -26,8 +26,8 @@ WHERE g.source = 'gateway' AND g.at >= @since::timestamptz
 -- The failures of a window with the run they belong to, newest first (the reply groups them).
 SELECT g.id, g.execution_id, g.project_id, g.source, g.at, g.class, g.family, g.tool, g.line, g.rules,
   x.host_id, x.harness, coalesce(x.config_ref->>'profileId', x.data->>'profileId', '')::text AS profile_id, x.session_id, x.task_id, x.experiment_id,
-  coalesce(nullif(c.data->>'agentConnectionId', ''), c.profile_id, c.system_actor,
-    nullif(c.data->>'tokenName', ''), x.config_ref->>'profileId', c.directed_by, '')::text AS caller
+  coalesce(nullif(c.data->>'agentConnectionId', ''), 'bot:' || x.bot_id, c.system_actor,
+    nullif(c.data->>'tokenName', ''), c.profile_id, x.config_ref->>'profileId', c.directed_by, '')::text AS caller
 FROM agent_gap g JOIN execution x ON x.id = g.execution_id
 LEFT JOIN execution c ON g.source = 'gateway' AND c.id = g.id
 WHERE g.at >= @since::timestamptz AND g.at < @until::timestamptz
@@ -63,6 +63,7 @@ SELECT id, parent_execution_id, project_id, coalesce(started_at, updated_at)::ti
   coalesce((data->>'callFailureClasses')::bigint, 0)::bigint AS failure_classes
 FROM execution
 WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= @since::timestamptz
+ AND coalesce(data->>'phase', '') <> 'started'
  AND (id NOT LIKE 'call:hub:%' OR data ? 'errorClass');
 
 -- name: AgentGapLegacyCallTime :one
@@ -109,8 +110,8 @@ SELECT coalesce(sum(n), 0)::int FROM (
  WHERE g.class = @class::text AND g.at >= @since::timestamptz AND g.at < @until::timestamptz
  GROUP BY g.family, g.line
  HAVING g.family <> 'gateway-rejected' OR count(DISTINCT nullif(
-   coalesce(nullif(c.data->>'agentConnectionId', ''), c.profile_id, c.system_actor,
-     nullif(c.data->>'tokenName', ''), x.config_ref->>'profileId', c.directed_by, ''), '')) >= 2
+   coalesce(nullif(c.data->>'agentConnectionId', ''), 'bot:' || x.bot_id, c.system_actor,
+     nullif(c.data->>'tokenName', ''), c.profile_id, x.config_ref->>'profileId', c.directed_by, ''), '')) >= 2
 ) observations;
 
 -- name: AgentGapRunCount :one

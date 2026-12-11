@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const RunOutcomeSuccess = "success"
@@ -79,18 +82,12 @@ func ClassifyRunOutcome(status, detail string) (cause string, checkName string) 
 	if status == "succeeded" {
 		return RunOutcomeSuccess, ""
 	}
-	// Gateway refusals use the same classification as their call records.
-	// Agent lifecycle causes still use the shared execution vocabulary.
-	_, code, scoped := strings.Cut(strings.TrimPrefix(detail, "connection:"), ":")
-	if !strings.HasPrefix(detail, "connection:") || !scoped {
-		code = detail
-	}
-	if class := contract.CallErrorClass(code); class != contract.CallUnknown {
-		return "connection-" + string(class), ""
-	}
 	f := contract.PlainCause(detail, detail)
 	if f == nil {
 		return "other", ""
+	}
+	if class := runGatewayErrorClass(detail); class != contract.CallUnknown && f.Cause != "provider-limit" {
+		return "connection-" + string(class), ""
 	}
 	if strings.HasPrefix(detail, readinessCheckPrefix) {
 		rest := strings.TrimPrefix(detail, readinessCheckPrefix)
@@ -101,6 +98,17 @@ func ClassifyRunOutcome(status, detail string) (cause string, checkName string) 
 		}
 	}
 	return f.Cause, checkName
+}
+
+func runGatewayErrorClass(detail string) contract.CallClass {
+	code := detail
+	switch prefix, rest, ok := strings.Cut(detail, ":"); {
+	case ok && (prefix == "step" || prefix == "infra" || prefix == "unknown"):
+		code = rest
+	case ok && prefix == "connection":
+		_, code, _ = strings.Cut(rest, ":")
+	}
+	return contract.CallErrorClass(code)
 }
 
 // IsDeterministicCause reports whether a vocabulary.json cause ID is a
@@ -142,18 +150,27 @@ func NewCombinationTracker() *CombinationTracker {
 var defaultCombinationTracker = NewCombinationTracker()
 
 // ingestRunOutcome records the terminal outcome of an agent run into defaultCombinationTracker.
-func ingestRunOutcome(e db.Execution) {
+func ingestRunOutcome(q *Request, e db.Execution) error {
 	if e.Kind != db.ExecutionKindAgentRun {
-		return
+		return nil
 	}
 	if e.State != db.ExecutionStateSucceeded && e.State != db.ExecutionStateFailed {
-		return
+		return nil
 	}
 	status := "failed"
 	if e.State == db.ExecutionStateSucceeded {
 		status = "succeeded"
 	}
 	cause, check := ClassifyRunOutcome(status, deref(e.Problem))
+	if status == "failed" && runGatewayErrorClass(deref(e.Problem)) != contract.CallUnknown {
+		class, err := q.db().RunAttributeGatewayFailure(q.ctx(), e.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if class != "" && strings.HasPrefix(cause, "connection-") {
+			cause = "connection-" + class
+		}
+	}
 	defaultCombinationTracker.RecordOutcome(RunOutcomeRecord{
 		Host:      deref(e.HostID),
 		AgentKind: deref(e.Harness),
@@ -162,6 +179,7 @@ func ingestRunOutcome(e db.Execution) {
 		Cause:     cause,
 		CheckName: check,
 	}, nowMs())
+	return nil
 }
 
 // RecordOutcome updates the combination's readiness state and returns:

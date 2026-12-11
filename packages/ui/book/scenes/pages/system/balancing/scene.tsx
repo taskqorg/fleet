@@ -23,7 +23,7 @@ export function BalancingStageOne(p: {
   setWindow: (window: Window) => void;
   clock: number;
   preview: (change: Change) => Promise<string>;
-  apply: (change: Change) => Promise<void>;
+  apply: (change: Change) => Promise<string | void>;
   undo: () => Promise<void>;
   openSpend: (opener: HTMLElement) => void;
   startPreset?: boolean;
@@ -33,6 +33,7 @@ export function BalancingStageOne(p: {
   const [preset, setPreset] = createSignal(p.startPreset ? 'reset' : 'manual');
   const [review, setReview] = createSignal<{ change: Change; result: string }>();
   const [notice, setNotice] = createSignal('');
+  const [appliedWarning, setAppliedWarning] = createSignal('');
   const [error, setError] = createSignal('');
   const [undoRow, setUndoRow] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
@@ -103,9 +104,11 @@ export function BalancingStageOne(p: {
       <Show when={undoRow() === row.id}><Button label="Undo" icon="rotate-ccw" kind="quiet" busy={busy()} onClick={() => run(async () => {
         await p.undo();
         setUndoRow(undefined);
+        setAppliedWarning('');
         setNotice('Previous setting and return time restored.');
         requestAnimationFrame(() => group?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true }));
       })} /></Show>
+      <Show when={undoRow() === row.id && appliedWarning()}>{warning => <p class="t-attention">{warning()}</p>}</Show>
     </div>;
   }
 
@@ -139,9 +142,10 @@ export function BalancingStageOne(p: {
             setReview({ change, result: await p.preview(change) });
             requestAnimationFrame(() => editor?.querySelector<HTMLElement>('[data-bal-apply] button')?.focus({ preventScroll: true }));
           })} />}>{r => <span data-bal-apply><Button label="Apply" kind="primary" busy={busy()} onClick={() => run(async () => {
-            await p.apply(r().change);
+            const warning = await p.apply(r().change);
             setUndoRow(row.id);
-            setNotice('Change applied to ' + row.name + '.');
+            setAppliedWarning(warning || '');
+            setNotice(warning || ('Change applied to ' + row.name + '.'));
             close(true);
           })} /></span>}</Show>
           <Button label="Cancel" kind="quiet" disabledReason={busy() ? 'Change in progress' : undefined} onClick={() => close()} />

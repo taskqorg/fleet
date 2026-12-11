@@ -382,6 +382,9 @@ type callExecution struct {
 	Data              callData `json:"data"`
 }
 
+// An opaque attribution ID, separate from the token verifier.
+func callTokenRef(tokenID string) string { return sha256hex([]byte(tokenID)) }
+
 func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	if l.CallId == "" || l.TokenSha256 == nil || l.ExecutionId == nil {
 		return false, nil
@@ -407,7 +410,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, CallFailureClasses: l.CallFailureClasses, Status: l.Status, RetriedAfterStatus: l.RetriedAfterStatus,
 		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
 		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
-	data.TokenRef = sha256hex([]byte(t.ID)) // an opaque attribution ID, separate from the token verifier
+	data.TokenRef = callTokenRef(t.ID)
 	if l.Outcome != contract.CallOutcomeOk {
 		data.ErrorClass = contract.RecordedCallErrorClass(deref(l.ErrorCode), l.CallFailureClasses)
 	}
@@ -476,8 +479,15 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		if err := q.db().ConnCallProblem(q.ctx(), db.ConnCallProblemParams{ID: id, Problem: problemOf(string(l.Outcome), deref(l.ErrorCode))}); err != nil {
 			return false, err
 		}
-		if err := ingestCallGap(q, id, parent, t.ProjectID, startedAt, l); err != nil {
-			return false, err
+		if l.Phase == nil || *l.Phase != contract.CallPhaseStarted {
+			if parent != nil && data.ErrorClass != contract.CallUnknown {
+				if _, err := q.db().RunAttributeGatewayFailure(q.ctx(), *parent); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return false, err
+				}
+			}
+			if err := ingestCallGap(q, id, parent, t.ProjectID, startedAt, l); err != nil {
+				return false, err
+			}
 		}
 	}
 	if err := connAccount(q, id, l, t.Step); err != nil {
@@ -623,6 +633,24 @@ func connComplete(q *Request, l contract.CallLine) (recorded bool, err error) {
 	if n == 1 {
 		if _, err := executionTransition(q, id, executionEvent{To: state, KeepEnd: true, Correct: true}); err != nil {
 			return false, err
+		}
+		if l.Outcome != contract.CallOutcomeOk {
+			source, err := q.db().ConnToolLineage(q.ctx(), id)
+			if err != nil {
+				return false, err
+			}
+			var start *int64
+			if source.StartedAt != nil {
+				start = ptr(source.StartedAt.UnixMilli())
+			}
+			if source.ParentExecutionID != nil && patch.ErrorClass != contract.CallUnknown {
+				if _, err := q.db().RunAttributeGatewayFailure(q.ctx(), *source.ParentExecutionID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return false, err
+				}
+			}
+			if err := ingestCallGap(q, id, source.ParentExecutionID, source.ProjectID, start, l); err != nil {
+				return false, err
+			}
 		}
 		if upload {
 			// A file upload has no usageOnce. Its usage and key effects are known only after the POST.

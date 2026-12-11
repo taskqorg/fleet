@@ -1067,7 +1067,7 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	by := actor(q, "fleet")
 	data := workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: string(r.Kind)}
 	if p.Source == loginCoverageSource {
-		data.CoverageAccount = jsonPathString(p.Data, "accountId")
+		data.CoverageSignInPath = jsonPathString(p.Data, "signInPath")
 	}
 	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind)))
 	if p.StallStage != nil {
@@ -1586,12 +1586,12 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 }
 
 func snoozeLoginCoverage(q *Request, p db.Problem, reset int64) error {
-	var until *time.Time
-	if reset > nowMs() {
-		until = ptr(time.UnixMilli(reset))
+	if reset <= nowMs() {
+		return fail(409, "The recorded quota reset has passed. Check current coverage before leaving the login empty.")
 	}
+	until := time.UnixMilli(reset)
 	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
-		ID: p.ID, Phase: ptr("snoozed"), SnoozedUntil: tsOf(until), ClearQuestion: true,
+		ID: p.ID, Phase: ptr("snoozed"), SnoozedUntil: tsOf(&until), ClearQuestion: true,
 		Note: ptr(coverageWaitOption),
 	}); err != nil {
 		return err

@@ -26,7 +26,9 @@ func (k coverageKey) cause() string { return "problem:coverage:" + k.host + ":" 
 
 type loginCoverage struct {
 	ready   int
+	pending bool
 	account string
+	path    string
 	resetAt int64
 }
 
@@ -111,16 +113,27 @@ func measureLoginCoverage(q *Request, k *dispatchContext, now int64, includeCand
 			key := coverageKey{id, harness}
 			current := out[key]
 			b := bindingOn(&a, id)
-			if usable && b.AuthFailedAt == 0 && deref(b.Readiness) == "ready" {
+			if usable && limitLeft && b.AuthFailedAt == 0 && deref(b.Readiness) == "ready" {
 				current.ready++
-			} else if online := accountHostOf(hosts, id); online != nil && online.Eligible &&
-				online.OnboardingSupported && online.Connectivity == "online" &&
-				(online.FreeSlot || bindingLoginMetadata(&b, harness) != nil) && current.account == "" {
-				current.account = a.ID
 			}
-			// The reset of the displaced login is relevant even while its
-			// subscription is out. Choose the earliest observed future reset.
-			if deref(b.Readiness) == "ready" {
+			if usable && limitLeft && accountLoginWaiting(&b) {
+				current.pending = true
+			}
+			online := accountHostOf(hosts, id)
+			path := ""
+			if online != nil && online.Eligible && online.OnboardingSupported && online.Connectivity == "online" {
+				switch {
+				case online.State == "not-signed-in" && online.FreeSlot && online.Reason == "":
+					path = "/system/accounts/" + url.PathEscape(a.ID)
+				case online.State == "failed" && bindingLoginMetadata(&b, harness) != nil:
+					path = "/system/access?item=" + url.QueryEscape("account:"+a.ID)
+				}
+			}
+			if path != "" && current.account == "" {
+				current.account, current.path = a.ID, path
+			}
+			// Use the next reset that can affect either side of the gap.
+			if path != "" || deref(b.Readiness) == "ready" {
 				for _, r := range readings {
 					if r.ResetsAt != nil && *r.ResetsAt > float64(now) && (current.resetAt == 0 || *r.ResetsAt < float64(current.resetAt)) {
 						current.resetAt = int64(*r.ResetsAt)
@@ -143,12 +156,17 @@ func syncLoginCoverage(q *Request, coverage map[coverageKey]loginCoverage, first
 		held[p.Cause] = true
 	}
 	next := map[string]time.Time{}
+	pending := map[string]bool{}
 	var current []Problem
 	for key, coverage := range coverage {
-		if coverage.ready != 0 || coverage.account == "" {
+		cause := key.cause()
+		if coverage.ready != 0 {
 			continue
 		}
-		cause := key.cause()
+		if coverage.account == "" {
+			pending[cause] = coverage.pending
+			continue
+		}
 		since := firstMissing[cause]
 		if since.IsZero() {
 			since = now
@@ -163,12 +181,14 @@ func syncLoginCoverage(q *Request, coverage map[coverageKey]loginCoverage, first
 			Text: fmt.Sprintf("%s has no usable %s login. Choose %s or %s.", key.host, coverageHarnessLabel(key.harness), label, coverageWaitOption),
 			Data: coverageProblemEvidence{
 				HostID: key.host, Harness: key.harness, AccountID: coverage.account, ResetAt: coverage.resetAt,
-				SignInLabel: label, SignInPath: "/system/accounts/" + url.PathEscape(coverage.account),
+				SignInLabel: label, SignInPath: coverage.path,
 			},
 		})
 	}
 	slices.SortFunc(current, func(a, b Problem) int { return strings.Compare(a.Cause, b.Cause) })
-	return next, problemsSync(q, loginCoverageSource, current)
+	return next, problemsSyncExcept(q, loginCoverageSource, current, func(cause string) (*Problem, bool) {
+		return nil, pending[cause]
+	})
 }
 
 func coverageHarnessLabel(harness string) string {
@@ -203,5 +223,5 @@ func balanceCoverageWarning(k *dispatchContext, apply func(*dispatchContext), no
 func loginCoverageDecision(p db.Problem) (text string, options []string) {
 	label := jsonPathString(p.Data, "signInLabel")
 	path := jsonPathString(p.Data, "signInPath")
-	return fmt.Sprintf("%s Open the account at %s and select %s.", p.Text, path, label), []string{label, coverageWaitOption}
+	return fmt.Sprintf("%s Open %s, then select %s.", p.Text, path, label), []string{label, coverageWaitOption}
 }

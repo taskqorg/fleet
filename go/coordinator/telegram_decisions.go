@@ -21,7 +21,7 @@ type telegramDecisionData struct {
 	blockedAnswers         []string
 	TaskFailureTriage      *taskFailureTriage                     `json:"taskFailureTriage"`
 	HumanOnly              bool                                   `json:"humanOnly"`
-	CoverageAccount        string                                 `json:"coverageAccount"`
+	CoverageSignInPath     string                                 `json:"coverageSignInPath"`
 	StallEscalation        bool                                   `json:"stallEscalation"`
 	StallActions           []string                               `json:"stallActions"`
 	StallTaskCode          string                                 `json:"stallTaskCode"`
@@ -664,8 +664,8 @@ func telegramFleetLink(path, id string) string {
 
 func telegramDecisionLink(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) string {
 	switch {
-	case data.CoverageAccount != "":
-		return telegramFleetLink("/system/accounts/", data.CoverageAccount)
+	case strings.HasPrefix(data.CoverageSignInPath, "/system/accounts/") || strings.HasPrefix(data.CoverageSignInPath, "/system/access?item=account%3A"):
+		return telegramFleetLink(data.CoverageSignInPath, "")
 	case len(data.SiteAccessKeys) > 0:
 		return telegramFleetLink("/home?question=", row.ID)
 	case data.StallTaskCode != "":

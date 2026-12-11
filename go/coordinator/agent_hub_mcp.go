@@ -637,6 +637,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 type hubToolOutcome struct {
 	callID         string
 	failureClasses *int64
+	tokenRef       string
 	connection     string
 	projectID      *string
 	status         int64
@@ -722,6 +723,7 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 		Outcome:            out.outcome,
 		ErrorCode:          out.errorCode,
 		CallFailureClasses: out.failureClasses,
+		TokenRef:           out.tokenRef,
 		Status:             out.status,
 		DirectedBy:         &auth.person.Email,
 		StartedAt:          startedAtMs,
@@ -1234,6 +1236,7 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 	out := hubToolOutcome{
 		callID:         line.CallId,
 		failureClasses: line.CallFailureClasses,
+		tokenRef:       callTokenRef("run-token:" + secretHash(tok)),
 		connection:     connName,
 		projectID:      &pid,
 		status:         line.Status,
@@ -1433,6 +1436,7 @@ func (a *App) dispatchHubBugsinkTool(ctx context.Context, auth *hubAuthContext, 
 	out := hubToolOutcome{
 		callID:         line.CallId,
 		failureClasses: line.CallFailureClasses,
+		tokenRef:       callTokenRef("run-token:" + secretHash(tok)),
 		connection:     bugsinkConn,
 		projectID:      &pid,
 		status:         line.Status,
