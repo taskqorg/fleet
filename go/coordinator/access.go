@@ -220,9 +220,11 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 		}
 		quotaID := quotaAccountID(a.ID, links.aliases)
 		item := accessSubscription(a, left[quotaID], profiles)
-		for _, host := range hosts {
-			if !slices.ContainsFunc(item.Hosts, func(h contract.AccessHost) bool { return h.HostId == host }) {
-				item.Hosts = append(item.Hosts, contract.AccessHost{HostId: host, Readiness: "unknown", Reason: ptr("login-absent")})
+		if quotaID == a.ID {
+			for _, host := range hosts {
+				if !slices.ContainsFunc(item.Hosts, func(h contract.AccessHost) bool { return h.HostId == host }) {
+					item.Hosts = append(item.Hosts, contract.AccessHost{HostId: host, Readiness: "unknown", Reason: ptr("login-absent")})
+				}
 			}
 		}
 		if name := paused[quotaID]; quotaID != a.ID && name != "" {
