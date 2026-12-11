@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -13,6 +14,20 @@ import (
 
 	"fleet/obs"
 )
+
+type failingFlushWriter struct {
+	rec     *httptest.ResponseRecorder
+	flushed bool
+	err     error
+}
+
+func (w *failingFlushWriter) Header() http.Header         { return w.rec.Header() }
+func (w *failingFlushWriter) Write(p []byte) (int, error) { return w.rec.Write(p) }
+func (w *failingFlushWriter) WriteHeader(code int)        { w.rec.WriteHeader(code) }
+func (w *failingFlushWriter) FlushError() error {
+	w.flushed = true
+	return w.err
+}
 
 // Requirement: POST /api/hosts/poll records bounded coordinator stage attribution and
 // dispatch-generation join metadata on the existing server span, and pass.dispatch records
@@ -341,6 +356,25 @@ func TestPollStageAndDispatchGenerationTelemetry(t *testing.T) {
 		lockUs, err := strconv.ParseInt(lockSpan.Attrs["fleet.poll.observe_lock_us"], 10, 64)
 		if err != nil || lockUs <= 0 {
 			t.Fatalf("observe_lock_us = %q (err=%v), want > 0", lockSpan.Attrs["fleet.poll.observe_lock_us"], err)
+		}
+		takeSpans()
+
+		// A flush failure during response write keeps stage at write_reply instead of done.
+		fw := &failingFlushWriter{rec: httptest.NewRecorder(), err: errors.New("broken pipe")}
+		h := obs.Handler(env.app.routes(), spanName)
+		flushReq := httptest.NewRequest("POST", "/api/hosts/poll", bytes.NewReader(body))
+		flushReq.Header.Set("Content-Type", "application/json")
+		flushReq.Header.Set("Authorization", "Bearer "+secret)
+		h.ServeHTTP(fw, flushReq)
+		if !fw.flushed {
+			t.Fatal("expected poll response write to flush before recording done")
+		}
+		flushSpan := waitPollSpan(t, obs.OK)
+		if got := flushSpan.Attrs["fleet.poll.stage"]; got != "write_reply" {
+			t.Fatalf("stage after flush error = %q, want write_reply (attrs=%v)", got, flushSpan.Attrs)
+		}
+		if flushSpan.Attrs["fleet.poll.stage_us"] == "" {
+			t.Fatalf("missing stage_us after flush error (attrs=%v)", flushSpan.Attrs)
 		}
 	})
 }

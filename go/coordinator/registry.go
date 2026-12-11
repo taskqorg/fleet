@@ -401,6 +401,7 @@ func (a *App) serve(w http.ResponseWriter, hr *http.Request, kind int, h handler
 			a.wakeDispatch()
 		}
 	}
+	flushOK := true
 	if err == nil {
 		pt.enter(q.ctx(), "write_reply")
 		if r, ok := out.(raw); ok {
@@ -408,8 +409,13 @@ func (a *App) serve(w http.ResponseWriter, hr *http.Request, kind int, h handler
 		} else {
 			err = writeJSONReply(w, hr, out)
 		}
+		if err == nil && pt != nil {
+			if ferr := http.NewResponseController(w).Flush(); ferr != nil && !errors.Is(ferr, http.ErrNotSupported) {
+				flushOK = false
+			}
+		}
 	}
-	if err == nil && pt != nil && q.r.Context().Err() == nil {
+	if err == nil && flushOK && pt != nil && q.r.Context().Err() == nil {
 		pt.enter(q.ctx(), "done")
 	}
 	var he *HTTPError

@@ -367,6 +367,9 @@ func (r *Recorder) Flush() {
 		f.Flush()
 	}
 }
+func (r *Recorder) FlushError() error {
+	return http.NewResponseController(r.ResponseWriter).Flush()
+}
 func (r *Recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // MarkRefused marks the response a refusal by design, when w is a Recorder.
