@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -534,6 +535,35 @@ type fleetReadGapData struct {
 	Detail       string   `json:"detail,omitempty"`
 }
 
+const unobservedEdit = "unobserved-edit"
+
+func runGapCause(executionID, class string) string {
+	return "gap:run:" + executionID + ":" + class
+}
+
+func runEditClassification(ctx context.Context, d *db.Queries, executionID string) (string, map[string]string, error) {
+	artifactID, err := d.ArtRunBlockedDiagnostic(ctx, &executionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "No source edits", map[string]string{"class": "no source edits"}, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	link := strings.TrimRight(browserOrigin, "/") + "/results/" + url.PathEscape(artifactID)
+	return "Blocked, diagnostic kept", map[string]string{"class": "blocked, diagnostic kept", "url": link}, nil
+}
+
+// Runs under the same execution lock as worktree observation ingestion.
+func refreshRunEditDiagnostic(ctx context.Context, d *db.Queries, executionID string) error {
+	text, classification, err := runEditClassification(ctx, d, executionID)
+	if err != nil || classification["url"] == "" {
+		return err
+	}
+	return d.ProblemRunEditDiagnostic(ctx, db.ProblemRunEditDiagnosticParams{
+		Cause: runGapCause(executionID, unobservedEdit), Text: text, Classification: jsonBytes(classification),
+	})
+}
+
 func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
 	if gapFamilyOf(class) == "fleet-read" {
 		cause := gapCause(class)
@@ -569,15 +599,23 @@ func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
 			},
 		})
 	}
-	cause := "gap:run:" + e.ID + ":" + class
+	cause := runGapCause(e.ID, class)
 	exists, err := q.db().AgentGapRunProblemExists(q.ctx(), cause)
 	if err != nil || exists {
 		return err
 	}
+	data := map[string]string{"executionId": e.ID, "taskId": deref(e.TaskID), "class": class, "hostId": deref(e.HostID),
+		"harness": deref(e.Harness), "accountId": deref(e.AccountID), "detail": detail}
+	if class == unobservedEdit {
+		var classification map[string]string
+		text, classification, err = runEditClassification(q.ctx(), q.db(), e.ID)
+		if err != nil {
+			return err
+		}
+		maps.Copy(data, classification)
+	}
 	return problemRaise(q, gapSource, Problem{
-		Cause: cause, ProjectID: deref(e.ProjectID), Text: text, Rule: "agent-run-gap",
-		Data: map[string]string{"executionId": e.ID, "taskId": deref(e.TaskID), "class": class, "hostId": deref(e.HostID),
-			"harness": deref(e.Harness), "accountId": deref(e.AccountID), "detail": detail},
+		Cause: cause, ProjectID: deref(e.ProjectID), Text: text, Rule: "agent-run-gap", Data: data,
 	})
 }
 

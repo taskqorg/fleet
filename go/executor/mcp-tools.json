@@ -491,6 +491,11 @@
         "media_type": {
           "type": "string"
         },
+        "role": {
+          "type": "string",
+          "enum": ["blocked-diagnostic"],
+          "description": "Retain optional evidence of this run's sandbox block for its no-source-edits Problem."
+        },
         "required": {
           "type": "boolean"
         }
