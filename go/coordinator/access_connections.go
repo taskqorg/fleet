@@ -139,21 +139,27 @@ func runConnections(profile []string) []string {
 	return append(append([]string{}, profile...), accessGrantAll)
 }
 
-// workerBugsinkScopes uses the same live project settings as the hub's mapping.
-func workerBugsinkScopes(q *Request, run mintRun) ([]string, error) {
-	if !run.ProjectWorker || deref(run.ProjectID) == "" {
-		return nil, nil
-	}
-	project := *run.ProjectID
+func bugsinkProjectSettings(q *Request, project string) (rawObject, error) {
 	head, ok, err := headText(q, "project", project)
 	if err != nil || !ok {
 		return nil, err
 	}
-	return projectBugsinkNames(projectHeadSettings(project, head)), nil
+	return projectHeadSettings(project, head), nil
 }
 
-func projectWorkerSession(role, task string) bool {
-	return role == "worker" || (role == "" && task != "")
+// Resolve an explicit profile against the project's worker role when no role was assigned.
+func workerBugsinkScopes(q *Request, run mintRun) (bool, []string, error) {
+	if deref(run.ProjectID) == "" || run.SessionRole != "worker" && (run.SessionRole != "" || run.SessionProfile == "") {
+		return false, nil, nil
+	}
+	settings, err := bugsinkProjectSettings(q, *run.ProjectID)
+	if err != nil {
+		return false, nil, err
+	}
+	if run.SessionRole == "worker" || presetSettingsOf(settings).Roles["worker"] == run.SessionProfile {
+		return true, projectBugsinkNames(settings), nil
+	}
+	return false, nil, nil
 }
 
 // accessExpand replaces project-access with the run project's access connections, and expands the provider alias

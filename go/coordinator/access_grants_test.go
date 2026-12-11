@@ -178,14 +178,28 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const mapped, unmapped = "mapped-errors", "unmapped-errors"
 	h := e.ownerHeaders()
+	operator := e.ownerHeaders()
+	operator["X-Fleet-Person"] = "outsider@trial.test"
+	code, body := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": mapped, "requestId": "unapproved-mapping", "content": doc{
+		"settings":     doc{"id": mapped, "name": mapped, "contextFiles": []string{"rules.md"}, "errors": doc{"bugsink": []string{"other-errors"}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Bugsink fixture."}},
+	}}, operator)
+	if code != 403 || body["message"] != "Changing the Bugsink project mapping requires Fleet administration access" {
+		t.Fatalf("operator could grant an external Bugsink project: %d %v", code, body)
+	}
+	var mappedRevision int64
 	for _, project := range []string{mapped, unmapped} {
-		settings := doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}}
+		settings := doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}, "roles": doc{"worker": "coding-worker", "pm": "pm"}}
 		if project == mapped {
 			settings["errors"] = doc{"bugsink": []string{"fixture-errors"}}
 		}
+		var created projectWriteResult
 		e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
 			"settings": settings, "contextFiles": []doc{{"path": "rules.md", "text": "Bugsink fixture."}},
-		}}, h, &doc{})
+		}}, h, &created)
+		if project == mapped {
+			mappedRevision = created.Revision
+		}
 	}
 	e.opInto(t, "connections_create", doc{"name": "bugsink", "provider": "bugsink"}, h, &doc{})
 	e.opInto(t, "connections_set_access", doc{"connection": "bugsink", "access": doc{"projects": []string{"*"}}}, h, &doc{})
@@ -197,14 +211,21 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,data='{"report":{"outcome":"failed","blockedConnection":{"connection":"bugsink","tool":"issue_get"}}}' WHERE id=$1`, prior, mapped)
 
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-		denied, err := mintSpecs(q, mintRun{ProjectID: new(unmapped), ProjectWorker: true}, runConnections([]string{"bugsink"}))
+		denied, err := mintSpecs(q, mintRun{ProjectID: new(unmapped), SessionRole: "worker"}, runConnections([]string{"bugsink"}))
 		if err != nil {
 			return err
 		}
 		if slices.Contains(denied.names, bugsinkConn) {
 			t.Fatal("worker without errors.bugsink received Bugsink from its profile")
 		}
-		m, err := mintGrantFor(q, mintRun{ProjectID: new(mapped), ExecutionID: &prior, ProjectWorker: true}, runConnections([]string{"youtrack"}))
+		pm, err := mintSpecs(q, mintRun{ProjectID: new(unmapped), SessionProfile: "pm"}, runConnections([]string{"bugsink"}))
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(pm.names, bugsinkConn) || len(pm.bugsinkProjects) != 0 {
+			t.Fatal("an explicit PM profile was treated as a scoped worker")
+		}
+		m, err := mintGrantFor(q, mintRun{ProjectID: new(mapped), ExecutionID: &prior, SessionProfile: "coding-worker"}, runConnections([]string{"youtrack"}))
 		if err != nil {
 			return err
 		}
@@ -234,5 +255,19 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 	var retries int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE session_id=$1 AND id<>$2`, sid, prior).Scan(&retries); err != nil || retries != 1 {
 		t.Fatalf("stall audit queued %d retries, want 1 (%v)", retries, err)
+	}
+
+	e.opInto(t, "project_update", doc{"projectId": mapped, "requestId": "narrow-bugsink", "baseRevision": mappedRevision, "content": doc{
+		"settings":     doc{"id": mapped, "name": mapped, "contextFiles": []string{"rules.md"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Bugsink fixture."}},
+	}}, h, &doc{})
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		allowed, err := activeTaskConnectionsCovered(q, &Person{Email: "operator@fixture.invalid"}, prior, mapped)
+		if err == nil && allowed {
+			t.Error("retained turn admitted direction after the operator's Bugsink scope narrowed")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

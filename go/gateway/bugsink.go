@@ -83,7 +83,8 @@ func (g *gateway) scopedBugsinkProjects(ctx context.Context, q *request) ([]bugs
 		return nil, refusal(502, "error", "bugsink-scope-unavailable", "Bugsink does not offer a project lookup")
 	}
 	path := t.Path
-	seen := map[string]bool{}
+	seenCursors := map[string]bool{}
+	seenProjects := map[string]int64{}
 	projects := []bugsinkProject{}
 	visible := []json.RawMessage{}
 	for {
@@ -101,6 +102,13 @@ func (g *gateway) scopedBugsinkProjects(ctx context.Context, q *request) ([]bugs
 		for _, row := range page.Results {
 			var project bugsinkProject
 			if json.Unmarshal(row, &project) == nil && project.ID > 0 && slices.Contains(q.run.BugsinkProjects, project.Name) {
+				if prior := seenProjects[project.Name]; prior != 0 {
+					if prior != project.ID {
+						return nil, refusal(403, "error", "bugsink-scope-ambiguous", "a mapped Bugsink project name matches multiple projects")
+					}
+					continue
+				}
+				seenProjects[project.Name] = project.ID
 				projects = append(projects, project)
 				visible = append(visible, row)
 			}
@@ -118,10 +126,10 @@ func (g *gateway) scopedBugsinkProjects(ctx context.Context, q *request) ([]bugs
 			return nil, refusal(502, "error", "bugsink-scope-unavailable", "Bugsink returned an invalid project cursor")
 		}
 		cursor := next.Query().Get("cursor")
-		if cursor == "" || seen[cursor] {
+		if cursor == "" || seenCursors[cursor] {
 			return nil, refusal(502, "error", "bugsink-scope-unavailable", "Bugsink returned an invalid project cursor")
 		}
-		seen[cursor] = true
+		seenCursors[cursor] = true
 		path = t.Path + "?cursor=" + url.QueryEscape(cursor)
 	}
 }

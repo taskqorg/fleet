@@ -901,6 +901,7 @@ type projectSnapshot struct {
 
 // dispatchAgentProfile: the agentConfig fields dispatch reads.
 type dispatchAgentProfile struct {
+	ID              string          `json:"id"`
 	FleetOperations bool            `json:"fleetOperations"`
 	Connections     json.RawMessage `json:"connections"`
 }
@@ -3108,7 +3109,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if !design && e.PipelineRunID == nil {
 		minted, err := mintGrantFor(q, mintRun{ExecutionID: &e.ID, DirectedBy: e.DirectedBy, SubscriptionHolder: subscriptionHolder, ProjectID: d.ProjectID,
 			ExperimentID: e.ExperimentID, PipelineRunID: liveSession.PipelineRunID,
-			ProjectWorker: projectWorkerSession(deref(liveSession.Role), liveSession.TaskID)}, granted)
+			SessionRole: deref(liveSession.Role), SessionProfile: prof.ID}, granted)
 		if err != nil {
 			return none, err
 		}

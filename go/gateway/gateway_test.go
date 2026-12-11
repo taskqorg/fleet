@@ -568,12 +568,16 @@ func TestBugsinkCatalogue(t *testing.T) {
 	got := make(chan seen, 1)
 	const issue = "0f8fad5b-d9cb-469f-a165-70867728950e"
 	const event = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
-	var scoped atomic.Bool
+	var scoped, ambiguous atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if scoped.Load() {
 			switch r.URL.RequestURI() {
 			case "/api/canonical/0/projects/":
-				io.WriteString(w, `{"results":[{"id":3,"name":"other"}],"next":"https://fixture.invalid/api/canonical/0/projects/?cursor=next"}`)
+				name := "other"
+				if ambiguous.Load() {
+					name = "mapped"
+				}
+				fmt.Fprintf(w, `{"results":[{"id":3,"name":%q}],"next":"https://fixture.invalid/api/canonical/0/projects/?cursor=next"}`, name)
 			case "/api/canonical/0/projects/?cursor=next":
 				io.WriteString(w, `{"results":[{"id":7,"name":"mapped"}],"next":null}`)
 			case "/api/canonical/0/issues/?project=7&state=all&sort=last_seen&order=desc":
@@ -679,6 +683,9 @@ func TestBugsinkCatalogue(t *testing.T) {
 	if status, _, _ := gw.raw("POST", "/v1/call/bugsink/projects", "Bearer invented-unmapped-token", `{}`); status != 403 {
 		t.Fatalf("unmapped token read Bugsink: %d", status)
 	}
+	ambiguous.Store(true)
+	status, _, response = gw.raw("POST", "/v1/call/bugsink/issue_get", "Bearer "+testToken, `{"issue":"`+issue+`"}`)
+	expect(t, []any{status, response["error"]}, []any{403, "bugsink-scope-ambiguous"}, "ambiguous mapping")
 }
 
 // Requirement: fleet-connections.md §5 path fields and §8 YouTrack: each youtrack catalogue tool (coordinator providers.go) reaches the

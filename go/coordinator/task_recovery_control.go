@@ -1055,7 +1055,7 @@ func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s
 	if s.ProjectID != e.ProjectID || s.TaskID != taskID || s.PipelineRunID != "" || s.BotID != "" {
 		return block, nil
 	}
-	run := mintRun{DirectedBy: strPtr(s.DirectedBy), ProjectID: strPtr(s.ProjectID), ProjectWorker: projectWorkerSession(s.Role, s.TaskID)}
+	run := mintRun{DirectedBy: strPtr(s.DirectedBy), ProjectID: strPtr(s.ProjectID), SessionRole: s.Role}
 	project := firstString(s.ProjectID, "(no project)")
 	need := blocked.Connection
 	if blocked.Tool != nil {
@@ -1086,12 +1086,13 @@ func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s
 			return block, err
 		}
 	}
+	run.SessionProfile = profile.ID
 	granted, err := mintSpecs(q, run, runConnections(jsonStrings(profile.Connections)))
 	if err != nil {
 		return block, err
 	}
 	if !slices.Contains(granted.names, conn.Name) {
-		if run.ProjectWorker && s.ProjectID != "" && conn.Name == bugsinkConn {
+		if granted.projectWorker && conn.Name == bugsinkConn {
 			return recoveryConnectionBlock{reason: scope + " The project has no scoped Bugsink grant."}, nil
 		}
 		return recoveryConnectionBlock{

@@ -118,7 +118,8 @@ func connectionsTokenRevoke(q *Request, r *contract.ConnectionsTokenRevokeReques
 type mintRun struct {
 	ExecutionID, DirectedBy, ProjectID, ExperimentID, PipelineRunID, Personal, SystemActor *string
 	SubscriptionHolder                                                                     *string
-	Step, ProjectWorker                                                                    bool
+	SessionRole, SessionProfile                                                            string
+	Step                                                                                   bool
 }
 
 // mintRunOf: a run record's fields (dispatch.go passes the execution's); a field that is not text is
@@ -251,14 +252,14 @@ func mintGrantFor(q *Request, run mintRun, requested []string) (mintGrant, error
 type mintedSpecs struct {
 	mintGrant
 	names, fileDownloads, bugsinkProjects []string
+	projectWorker                         bool
 }
 
 func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error) {
-	bugsinkProjects, err := workerBugsinkScopes(q, run)
+	projectWorker, bugsinkProjects, err := workerBugsinkScopes(q, run)
 	if err != nil {
 		return mintedSpecs{}, err
 	}
-	projectWorker := run.ProjectWorker && deref(run.ProjectID) != ""
 	if projectWorker {
 		requested = slices.DeleteFunc(slices.Clone(requested), func(name string) bool { return name == bugsinkConn })
 		if len(bugsinkProjects) > 0 {
@@ -320,7 +321,7 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 		bugsinkProjects = nil
 	}
 	return mintedSpecs{mintGrant: mintGrant{Refused: refused, Connections: specs}, names: names, fileDownloads: fileDownloads,
-		bugsinkProjects: bugsinkProjects}, nil
+		bugsinkProjects: bugsinkProjects, projectWorker: projectWorker}, nil
 }
 
 func runConnectionAllowed(q *Request, c apiConnection, run mintRun) bool {

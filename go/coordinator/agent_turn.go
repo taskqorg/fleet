@@ -529,8 +529,9 @@ func mayDirectTaskRun(q *Request, sender *Person, s agentSession, holder *string
 
 // A nil holder means placement has yet to choose an eligible subscription.
 func taskRunConnectionsCovered(q *Request, sender string, s agentSession, holder *string) (bool, error) {
-	requested := runConnections(jsonStrings(recOf(s.AgentConfig)["connections"]))
-	source := mintRun{DirectedBy: &sender, ProjectID: strPtr(s.ProjectID), ProjectWorker: projectWorkerSession(s.Role, s.TaskID)}
+	profile := recOf(s.AgentConfig)
+	requested := runConnections(jsonStrings(profile["connections"]))
+	source := mintRun{DirectedBy: &sender, ProjectID: strPtr(s.ProjectID), SessionRole: s.Role, SessionProfile: rawText(profile["id"])}
 	use := source
 	use.DirectedBy, use.SubscriptionHolder = &s.DirectedBy, holder
 	permitted, err := mintSpecs(q, source, requested)
@@ -582,7 +583,19 @@ func activeTaskConnectionsCovered(q *Request, sender *Person, executionID, proje
 				return false, nil
 			}
 		}
-		return true, nil
+		if !slices.Contains(names, bugsinkConn) {
+			return true, nil
+		}
+		scope, err := q.db().ExecutionTokenBugsinkProjects(q.ctx(), executionID)
+		if err != nil || len(scope) == 0 {
+			return err == nil, err
+		}
+		settings, err := bugsinkProjectSettings(q, project)
+		if err != nil {
+			return false, err
+		}
+		current := projectBugsinkNames(settings)
+		return !slices.ContainsFunc(scope, func(p string) bool { return !slices.Contains(current, p) }), nil
 	})
 }
 
