@@ -753,7 +753,7 @@ func TestReviewReplanReportsConfirmedRetirementRefusal(t *testing.T) {
 	const refusal = "close_pr fence: current closure event could not be attributed"
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		plan := reviewReplan{TaskID: taskID, AppliedAt: ptr(time.Now()),
-			Change: reviewConvergenceData{PRNumber: 2020, CloseRequestID: "invented-retirement-request", CloseError: refusal}}
+			Change: reviewConvergenceData{PRRepo: projectpublisher.Repo, PRNumber: 2020, CloseRequestID: "invented-retirement-request", CloseError: refusal}}
 		return problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Review replan", Data: plan})
 	}); err != nil {
 		t.Fatal(err)
@@ -766,7 +766,8 @@ func TestReviewReplanReportsConfirmedRetirementRefusal(t *testing.T) {
 	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
 	action := detail.NextAction
 	if action == nil || action.Kind != contract.TaskNextActionKindReconcile ||
-		!strings.Contains(action.ReleaseCondition, "event attribution through project publishing") ||
+		!strings.Contains(action.ReleaseCondition, "Fleet Delivery must confirm that this exact change closed without merge") ||
+		!strings.Contains(action.ReleaseCondition, projectpublisher.Repo+"#2020") ||
 		!strings.Contains(action.ReleaseCondition, refusal) {
 		t.Fatalf("expected the publishing prerequisite, got %+v", action)
 	}

@@ -89,8 +89,20 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 	})
 
-	t.Run("start fresh from main after closed status receipt", func(t *testing.T) {
-		project, repo, taskID, sid, runID, head, branch, _, ref, read := setupClosedChangeFixture(t, e, "start-fresh", "main", true)
+	startFresh := func(t *testing.T, slug string, replanStopped bool) {
+		project, repo, taskID, sid, runID, head, branch, _, ref, read := setupClosedChangeFixture(t, e, slug, "main", true)
+		if replanStopped {
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				plan := reviewReplan{TaskID: taskID, AppliedAt: ptr(time.Now()), Change: reviewConvergenceData{
+					PRProvider: ref.Provider, PRHost: ref.Host, PRRepo: repo, PRNumber: 42, PRBranch: branch, PRHead: head,
+					CloseRequestID: "invented-retirement-request", CloseError: "invented closure refusal",
+				}}
+				return problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: project, Text: "Review replan", Data: plan})
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// Even if the worker recorded a CLOSED status receipt before the recovery poll, the decision still appears.
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			return audit(q, "publishing:"+repo, "status", nil, contract.PublishingHostRecord{
@@ -147,6 +159,12 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("after start fresh: q=%s p=%s task=%s wait=%q newSid=%q abandoned=%v",
 				qState, pState, tState, waitReason, newSid, abandoned)
 		}
+		if replanStopped {
+			var state string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM problem WHERE cause=$1`, reviewReplanCause(taskID)).Scan(&state); err != nil || state != "closed" {
+				t.Fatalf("superseded replan Problem = %q, err=%v", state, err)
+			}
+		}
 		if !strings.Contains(newInput, "Deliver the updated feature cleanly from main.") || !strings.Contains(newInput, "abandoned") {
 			t.Fatalf("fresh writer prompt missing expected outcome or abandonment context: %q", newInput)
 		}
@@ -171,6 +189,12 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		if openProblems != 0 || totalQuestions != 1 {
 			t.Fatalf("after subsequent passes on abandoned PR: openProblems=%d totalQuestions=%d, want 0 and 1", openProblems, totalQuestions)
 		}
+	}
+	t.Run("start fresh from main after closed status receipt", func(t *testing.T) {
+		startFresh(t, "start-fresh", false)
+	})
+	t.Run("start fresh after a stopped replan has confirmed closed change evidence", func(t *testing.T) {
+		startFresh(t, "start-fresh-after-replan", true)
 	})
 
 	t.Run("reopen closed change verifies forge reopen outside tx and never repeats", func(t *testing.T) {

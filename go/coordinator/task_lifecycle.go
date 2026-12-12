@@ -1887,8 +1887,10 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 				return nil, err
 			}
 			if err == nil && replan.Change.CloseError != "" {
+				change := replan.Change
 				return makeAction(contract.TaskNextActionKindReconcile, director, problemCode(p.Seq),
-					"Verify the exact pull request's retirement state and event attribution through project publishing. Publisher refusal was "+replan.Change.CloseError), nil
+					fmt.Sprintf("Fenced retirement of %s#%d stopped. Publisher refusal was %s. Fleet Delivery must confirm that this exact change closed without merge before an authorized operator can use the closed-change decision.",
+						change.PRRepo, change.PRNumber, change.CloseError)), nil
 			}
 		}
 	}
