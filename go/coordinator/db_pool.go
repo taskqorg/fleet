@@ -73,10 +73,13 @@ func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 	if t.name != "write" {
 		return ctx
 	}
-	var name string
+	var name, executionID string
 	switch {
 	case strings.HasPrefix(data.SQL, "-- name: DispLockExecutionTask :exec\n"):
 		name = "tx.row-lock-wait.execution-task"
+		if len(data.Args) == 1 {
+			executionID, _ = data.Args[0].(string)
+		}
 	case strings.HasPrefix(data.SQL, "-- name: TaskLifecycleLock :exec\n"):
 		name = "tx.row-lock-wait.task-lifecycle"
 	default:
@@ -89,6 +92,9 @@ func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 	_, span := obs.Start(ctx, name, obs.KindInternal)
 	if parent := obs.From(ctx); parent != nil {
 		span.ExecutionID, span.TaskID = parent.ExecutionID, parent.TaskID
+	}
+	if executionID != "" {
+		span.ExecutionID = &executionID
 	}
 	return context.WithValue(ctx, dbRowLockSpanKey{}, span)
 }

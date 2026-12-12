@@ -3869,10 +3869,28 @@ func TestGlobalLockHoldLogging(t *testing.T) {
 
 	logged.Reset()
 	lifecycleTask(t, e, newID(), newID(), execution, "succeeded")
+	rowLocks := make(chan *obs.Span, 1)
+	obs.SetSink(func(span *obs.Span) {
+		if span.Name == "tx.row-lock-wait.execution-task" {
+			select {
+			case rowLocks <- span:
+			default:
+			}
+		}
+	})
+	defer obs.SetSink(nil)
 	code, body := e.callJSON(t, "POST", "/api/ops/execution_stop", doc{"executionId": execution}, e.ownerHeaders())
 	want = fmt.Sprintf(`by execution_stop route="POST /api/ops/{name}" execution_id=%q lock_wait=`, execution)
 	if code != 200 || !strings.Contains(logged.String(), want) {
 		t.Fatalf("operator stop status=%d reply=%v, log=%s", code, body, logged.String())
+	}
+	select {
+	case span := <-rowLocks:
+		if deref(span.ExecutionID) != execution {
+			t.Fatalf("row-lock wait execution = %q, want %q", deref(span.ExecutionID), execution)
+		}
+	default:
+		t.Fatal("operator stop emitted no execution-task row-lock wait span")
 	}
 }
 
