@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -137,7 +139,7 @@ func TestDesignRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	found := map[string]map[string][]token.Pos{} // file -> rule -> positions
+	found := map[string]map[string][]string{} // file -> rule -> positions
 	for _, p := range paths {
 		if strings.HasSuffix(p, "_test.go") {
 			continue
@@ -153,24 +155,122 @@ func TestDesignRules(t *testing.T) {
 		if ast.IsGenerated(f) {
 			continue
 		}
-		if hits := designRuleHits(f); len(hits) > 0 {
-			found[p] = hits
-		}
-	}
-	for file, rules := range found {
-		for rule, pos := range rules {
-			if designRulesOwned[file][rule] == "" {
-				t.Errorf("%s: breaks %s (DESIGN_RULES.md, %d places in the file); move it onto the standard", fset.Position(pos[0]), rule, len(pos))
+		for rule, pos := range designRuleHits(f) {
+			for _, at := range pos {
+				designAddHit(found, p, rule, fset.Position(at).String())
 			}
 		}
 	}
-	for file, rules := range designRulesOwned {
-		for rule := range rules {
+	for _, msg := range designRulesVerdict(found, designRuleOwner) {
+		t.Error(msg)
+	}
+	known := func(file, rule string) {
+		if designRuleOwner[rule] == "" && !slices.ContainsFunc(designFamilies, func(f designFamily) bool { return f.id == rule }) {
+			t.Errorf("%s: designRulesOwned or designRulesDebt names unknown rule %s", file, rule)
+		}
+	}
+	for file, byRule := range designRulesOwned {
+		for rule := range byRule {
+			known(file, rule)
+		}
+	}
+	for file, byRule := range designRulesDebt {
+		for rule := range byRule {
+			known(file, rule)
+		}
+	}
+}
+
+func designAddHit(found map[string]map[string][]string, file, rule, at string) {
+	if found[file] == nil {
+		found[file] = map[string][]string{}
+	}
+	found[file][rule] = append(found[file][rule], at)
+}
+
+// designRuleOwner: rule ID -> the owner symbol a copy must use instead; every failure names it, so the fix is to
+// call the owner. A family in designFamilies names its own (TestDesignFamilies).
+var designRuleOwner = map[string]string{
+	"R-SQL": "a named query in queries/<area>.sql through q.db() (sqlc), or sql_builder.go for a statement whose shape follows the request",
+	"R-MAP": "a typed struct, or rawObject / json.RawMessage for open JSON",
+	"R-GO":  "every() or everyWake() (background.go), or a work kit queue (kitRegister)",
+	"R-TX":  "store.Read or store.Write with declared entity locks (tx.go), effects through afterCommit / afterRollback",
+	"R-OP":  `op("name", handler) with the operation declared in contracts/ops-*.schema.json`,
+}
+
+// designRulesDebt: file -> rule -> the exact number of places the file still breaks the rule. Temporary, and kept apart
+// from designRulesOwned: a count may only fall. The check fails above the count (a new copy) and below it (lower the
+// count, or remove the entry at zero), so the number is always the live debt (DESIGN_RULES.md).
+var designRulesDebt = map[string]map[string]int{}
+
+// designRulesVerdict: the failures of found (file -> rule -> positions) against rules (ID -> owner symbol) and the
+// entries of designRulesOwned and designRulesDebt for those rules.
+func designRulesVerdict(found map[string]map[string][]string, rules map[string]string) []string {
+	owned, debt := map[string]map[string]string{}, map[string]map[string]int{}
+	for file, byRule := range designRulesOwned {
+		for rule, why := range byRule {
+			if rules[rule] != "" {
+				if owned[file] == nil {
+					owned[file] = map[string]string{}
+				}
+				owned[file][rule] = why
+			}
+		}
+	}
+	for file, byRule := range designRulesDebt {
+		for rule, n := range byRule {
+			if rules[rule] != "" {
+				if debt[file] == nil {
+					debt[file] = map[string]int{}
+				}
+				debt[file][rule] = n
+			}
+		}
+	}
+	return designRulesCheck(found, rules, owned, debt)
+}
+
+func designRulesCheck(found map[string]map[string][]string, rules map[string]string, owned map[string]map[string]string, debt map[string]map[string]int) []string {
+	var out []string
+	for file, byRule := range found {
+		for rule, pos := range byRule {
+			owner := rules[rule]
+			if owner == "" {
+				out = append(out, fmt.Sprintf("%s: rule %s has no owner symbol in designRuleOwner", pos[0], rule))
+				continue
+			}
+			max, owes := debt[file][rule]
+			switch {
+			case owned[file][rule] != "":
+			case !owes:
+				out = append(out, fmt.Sprintf("%s: breaks %s (DESIGN_RULES.md, %d places in the file); use %s", pos[0], rule, len(pos), owner))
+			case len(pos) > max:
+				out = append(out, fmt.Sprintf("%s: breaks %s in %d places, above its designRulesDebt of %d; use %s", pos[0], rule, len(pos), max, owner))
+			}
+		}
+	}
+	for file, byRule := range owned {
+		for rule := range byRule {
 			if len(found[file][rule]) == 0 {
-				t.Errorf("%s no longer breaks %s: remove it from designRulesOwned", file, rule)
+				out = append(out, fmt.Sprintf("%s no longer breaks %s: remove it from designRulesOwned", file, rule))
 			}
 		}
 	}
+	for file, byRule := range debt {
+		for rule, max := range byRule {
+			n := len(found[file][rule])
+			switch {
+			case owned[file][rule] != "":
+				out = append(out, fmt.Sprintf("%s both owns %s and owes debt on it: keep it in one of designRulesOwned and designRulesDebt", file, rule))
+			case n == 0:
+				out = append(out, fmt.Sprintf("%s no longer breaks %s: remove it from designRulesDebt", file, rule))
+			case n < max:
+				out = append(out, fmt.Sprintf("%s breaks %s in %d places, below its designRulesDebt of %d: lower the count to %d", file, rule, n, max, n))
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // The S5/S6 checks of the work kit and its queues (DESIGN_RULES.md). designKitAreas: the file-name prefixes of the
@@ -873,4 +973,142 @@ var designRulesOwned = map[string]map[string]string{
 	"sql_builder.go": {
 		"R-SQL": "S2: the one place SQL is assembled at run time (resource item pages, analytics_query grouping and filters, list pages and their counts, delete and purge cascades), from allowlisted identifiers with bind parameters; sqlc cannot vary a statement's table, comparison, grouping or conditions",
 	},
+}
+
+// designFamily: one rule written once (docs/designs/fleet-standard.md, engineering principles): a copy of it in Go or in
+// a query outside its owner file breaks the family's rule ID. Owner files are named in designRulesOwned; a copy still
+// being migrated is counted in designRulesDebt.
+type designFamily struct {
+	id, owner string              // rule ID; the owner symbol a copy must call instead
+	goHit     func(ast.Node) bool // a copy in a non-test, non-generated Go file
+	sqlHit    *regexp.Regexp      // a copy in one queries/*.sql statement
+}
+
+// designFamilies: the duplicated-rule families checked across the coordinator, the executor and the project publisher.
+var designFamilies []designFamily
+
+// designFamilyRoots: the source trees a family is checked in, relative to this package; queries are queries/*.sql.
+var designFamilyRoots = []string{".", "../executor", "../projectpublisher"}
+
+// designFamilyScan: file -> rule -> positions of every family copy; per root, the Go files read, and the statements read.
+func designFamilyScan(t *testing.T, families []designFamily) (map[string]map[string][]string, map[string]int, int) {
+	t.Helper()
+	found, files, statements := map[string]map[string][]string{}, map[string]int{}, 0
+	fset := token.NewFileSet()
+	for _, root := range designFamilyRoots {
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			if d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+				return nil
+			}
+			f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+			if err != nil || ast.IsGenerated(f) {
+				return err
+			}
+			files[root]++
+			for _, fam := range families {
+				if fam.goHit == nil {
+					continue
+				}
+				ast.Inspect(f, func(n ast.Node) bool {
+					if _, imp := n.(*ast.ImportSpec); imp {
+						return false
+					}
+					if n != nil && fam.goHit(n) {
+						designAddHit(found, p, fam.id, fset.Position(n.Pos()).String())
+					}
+					return true
+				})
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	sqlFiles, err := filepath.Glob("queries/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range sqlFiles {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range strings.Split(string(raw), "-- name: ")[1:] {
+			statements++
+			name, _, _ := strings.Cut(part, "\n")
+			for _, fam := range families {
+				if fam.sqlHit != nil && fam.sqlHit.MatchString(part) {
+					designAddHit(found, p, fam.id, p+": "+strings.Fields(name)[0])
+				}
+			}
+		}
+	}
+	return found, files, statements
+}
+
+// Families: every copy outside its owner fails with the owner's name. A probe family that matches every file and
+// statement proves the scan reads each root and the queries, so a moved tree cannot silently drop out of the check.
+func TestDesignFamilies(t *testing.T) {
+	probe := designFamily{id: "R-PROBE", owner: "none", sqlHit: regexp.MustCompile(`\S`),
+		goHit: func(n ast.Node) bool { _, ok := n.(*ast.File); return ok }}
+	found, files, statements := designFamilyScan(t, append(slices.Clone(designFamilies), probe))
+	probed, read := 0, statements
+	for _, root := range designFamilyRoots {
+		if files[root] == 0 {
+			t.Errorf("the family scan read no Go file in %s", root)
+		}
+		read += files[root]
+	}
+	for file := range found {
+		probed += len(found[file]["R-PROBE"])
+		delete(found[file], "R-PROBE")
+	}
+	if statements == 0 || probed != read {
+		t.Errorf("the family scan matched %d of %d files and statements (%d statements in queries/*.sql)", probed, read, statements)
+	}
+	rules := map[string]string{}
+	for _, f := range designFamilies {
+		if f.id == "" || f.owner == "" || rules[f.id] != "" || designRuleOwner[f.id] != "" || f.goHit == nil && f.sqlHit == nil {
+			t.Errorf("designFamilies: %q needs a new ID, an owner symbol and a Go or SQL matcher", f.id)
+		}
+		rules[f.id] = f.owner
+	}
+	for _, msg := range designRulesVerdict(found, rules) {
+		t.Error(msg)
+	}
+}
+
+// The verdict itself: owners, debt above, at and below its count, stale entries and the owner symbol in each message.
+func TestDesignRulesVerdict(t *testing.T) {
+	rules := map[string]string{"R-X": "ownerX()"}
+	at := func(n int) []string { return slices.Repeat([]string{"f.go:1:1"}, n) }
+	owned := map[string]map[string]string{"own.go": {"R-X": "why"}, "gone.go": {"R-X": "why"}}
+	debt := map[string]map[string]int{"exact.go": {"R-X": 2}, "above.go": {"R-X": 1}, "below.go": {"R-X": 3},
+		"paid.go": {"R-X": 1}, "own.go": {"R-X": 1}}
+	found := map[string]map[string][]string{"own.go": {"R-X": at(1)}, "exact.go": {"R-X": at(2)}, "above.go": {"R-X": at(2)},
+		"below.go": {"R-X": at(1)}, "new.go": {"R-X": at(1)}, "anon.go": {"R-Z": at(1)}}
+	got := strings.Join(designRulesCheck(found, rules, owned, debt), "\n")
+	for _, want := range []string{
+		"breaks R-X in 2 places, above its designRulesDebt of 1; use ownerX()",
+		"below.go breaks R-X in 1 places, below its designRulesDebt of 3: lower the count to 1",
+		"breaks R-X (DESIGN_RULES.md, 1 places in the file); use ownerX()",
+		"paid.go no longer breaks R-X: remove it from designRulesDebt",
+		"gone.go no longer breaks R-X: remove it from designRulesOwned",
+		"own.go both owns R-X and owes debt on it",
+		"rule R-Z has no owner symbol",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("verdict misses %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "exact.go") || strings.Count(got, "\n")+1 != 7 {
+		t.Errorf("verdict has extra failures:\n%s", got)
+	}
 }
