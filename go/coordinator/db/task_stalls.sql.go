@@ -213,19 +213,22 @@ func (q *Queries) TaskStallPausedPrerequisite(ctx context.Context, taskID string
 const taskStallSignals = `-- name: TaskStallSignals :many
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,
-    coalesce(lease.execution_id,e.id,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
+    coalesce(lease.execution_id,e.id,CASE WHEN age.kind <> '' THEN age.id END,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
     coalesce(q.kind::text,'')::text AS question_kind,
-    coalesce(lease.kind,e.recovery_kind,'')::text AS recovery_kind,
+    coalesce(lease.kind,e.recovery_kind,CASE WHEN age.kind <> '' THEN 'stalled' END,'')::text AS recovery_kind,
     coalesce(e.blocker,'')::text AS blocker,
     CASE WHEN q.id IS NOT NULL THEN 'question'
          WHEN lease.kind IS NOT NULL THEN lease.kind
          WHEN e.id IS NOT NULL THEN 'blocked'
+         WHEN age.kind <> '' THEN age.kind
          ELSE '' END::text AS stall_kind,
     CASE WHEN q.id IS NOT NULL THEN 'Waiting for an overdue human answer'
          WHEN lease.kind IS NOT NULL THEN lease.reason
          WHEN e.id IS NOT NULL THEN coalesce(nullif(e.summary,''), 'The worker could not continue')
+         WHEN age.kind <> '' THEN age.reason
          ELSE '' END::text AS reason,
-    coalesce(q.asked_at + interval '30 minutes', lease.since, e.reported_at)::timestamptz AS since
+    coalesce(q.asked_at + interval '30 minutes', lease.since, e.reported_at,
+      CASE WHEN age.kind <> '' THEN age.since END)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
     SELECT ex.id, CASE WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'Nothing delivered' ELSE coalesce(nullif(ex.data->'report'->>'summary',''),
@@ -290,16 +293,52 @@ WITH signals AS (
       AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
         WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
   ) lease ON true
+  LEFT JOIN LATERAL (
+    -- Execution age (state deadlines, S3): the latest primary agent run, live or cancelled at its handoff limit.
+    -- A placed run with no event past the handoff limit, or one cancelled there, is a handoff stall; a running
+    -- run with no event past the silent limit is a silent stall. A live run no longer hides its task.
+    SELECT ax.id,
+      CASE WHEN ax.state='preparing' AND ax.host_id IS NOT NULL AND placed.at IS NOT NULL AND last_ev.at IS NULL
+             AND GREATEST(placed.at, $2::timestamptz) <= $1::timestamptz - make_interval(secs => $3::float8) THEN 'handoff'
+           WHEN ax.state='cancelled' AND ax.observation='confirmed' AND ax.data->>'automaticStop'='handoff-limit'
+             AND last_ev.at IS NULL THEN 'handoff'
+           WHEN ax.state='running'
+             AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), $2::timestamptz) <= $1::timestamptz - make_interval(secs => $4::float8) THEN 'silent'
+           ELSE '' END::text AS kind,
+      CASE WHEN ax.state='running' THEN 'The run sent no progress for an hour'
+           WHEN ax.state='cancelled' THEN 'The run never started on its host and was cancelled at its handoff limit'
+           ELSE 'The run was placed on a host and sent no event within its handoff limit' END::text AS reason,
+      CASE WHEN ax.state='running' THEN coalesce(last_ev.at, ax.started_at, ax.updated_at)
+           WHEN ax.state='cancelled' THEN placed.at
+           ELSE placed.at END::timestamptz AS since
+    FROM execution ax
+    LEFT JOIN LATERAL (SELECT c.updated_at AS at FROM command c
+      WHERE c.execution_id=ax.id AND c.kind='start' AND c.host_id IS NOT NULL ORDER BY c.seq LIMIT 1) placed ON true
+    LEFT JOIN LATERAL (SELECT ev.updated_at AS at FROM event ev
+      WHERE ev.execution_id=ax.id ORDER BY ev.seq DESC LIMIT 1) last_ev ON true
+    WHERE ax.task_id=t.id AND ax.kind='agent_run' AND ax.tombstoned_at IS NULL
+      AND task_primary_attempt(ax)
+      AND NOT EXISTS (
+        SELECT 1 FROM session s WHERE s.id=ax.session_id
+          AND s.payload @> '{"access":"read","branch":false}'
+          AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review'
+            OR coalesce(s.payload->>'reviewChoice','')<>'')
+      )
+    ORDER BY ax.seq DESC LIMIT 1
+  ) age ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
-    AND ($2::text IS NULL OR t.id=$2::text)
+    AND ($5::text IS NULL OR t.id=$5::text)
 )
 SELECT task_id, project_id, code, title, execution_id, question_id, question_kind, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
 `
 
 type TaskStallSignalsParams struct {
-	NowAt  pgtype.Timestamptz
-	TaskID *string
+	NowAt       pgtype.Timestamptz
+	Started     pgtype.Timestamptz
+	HandoffSecs float64
+	SilentSecs  float64
+	TaskID      *string
 }
 
 type TaskStallSignalsRow struct {
@@ -318,7 +357,13 @@ type TaskStallSignalsRow struct {
 }
 
 func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsParams) ([]TaskStallSignalsRow, error) {
-	rows, err := q.db.Query(ctx, taskStallSignals, arg.NowAt, arg.TaskID)
+	rows, err := q.db.Query(ctx, taskStallSignals,
+		arg.NowAt,
+		arg.Started,
+		arg.HandoffSecs,
+		arg.SilentSecs,
+		arg.TaskID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -626,6 +671,7 @@ func (q *Queries) WorkStallStage(ctx context.Context, arg WorkStallStageParams) 
 }
 
 const workStallsView = `-- name: WorkStallsView :many
+SELECT id, code, title, stall_since, reason, kind FROM (
 SELECT t.id, t.code, t.title, p.stall_since,
   coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
@@ -633,12 +679,32 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
   AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
-ORDER BY p.stall_since,t.id
+UNION ALL
+SELECT t.id, t.code, t.title, x.updated_at AS stall_since,
+  CASE WHEN x.state='preparing' THEN 'The run waits for a host'
+       ELSE 'The run waits: '||coalesce(nullif(x.wait_reason,''),nullif(x.data->>'waitReason',''),'no reason recorded') END::text AS reason,
+  x.state::text AS kind
+FROM task t JOIN LATERAL (
+  SELECT ax.id, ax.state, ax.updated_at, ax.wait_reason, ax.data FROM execution ax
+  WHERE ax.task_id=t.id AND ax.kind='agent_run' AND ax.tombstoned_at IS NULL AND task_primary_attempt(ax)
+  ORDER BY ax.seq DESC LIMIT 1
+) x ON (x.state='preparing' AND x.updated_at <= now() - make_interval(secs => $3::float8)
+    AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=x.id AND c.kind='start' AND c.host_id IS NOT NULL))
+  OR (x.state='waiting' AND x.updated_at <= now() - make_interval(secs => $4::float8))
+WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+  AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
+  AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
+  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.data->>'taskId'=t.id AND p.state='open'
+    AND p.source='task-recovery' AND p.stall_since IS NOT NULL)
+) stalls
+ORDER BY stall_since,id
 `
 
 type WorkStallsViewParams struct {
-	Include []string
-	Exclude []string
+	Include          []string
+	Exclude          []string
+	DispatchWaitSecs float64
+	WaitingSecs      float64
 }
 
 type WorkStallsViewRow struct {
@@ -650,8 +716,15 @@ type WorkStallsViewRow struct {
 	Kind       string
 }
 
+// Open stall Problems, then (state deadlines, S3) tasks whose live primary run is past its dispatch-wait or
+// waiting limit without a stall Problem: a run waiting for a host, or a run waiting, is visible here too.
 func (q *Queries) WorkStallsView(ctx context.Context, arg WorkStallsViewParams) ([]WorkStallsViewRow, error) {
-	rows, err := q.db.Query(ctx, workStallsView, arg.Include, arg.Exclude)
+	rows, err := q.db.Query(ctx, workStallsView,
+		arg.Include,
+		arg.Exclude,
+		arg.DispatchWaitSecs,
+		arg.WaitingSecs,
+	)
 	if err != nil {
 		return nil, err
 	}

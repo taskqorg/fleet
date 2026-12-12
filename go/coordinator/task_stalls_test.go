@@ -46,7 +46,7 @@ func TestWorkStallSelectsPrimaryAttempt(t *testing.T) {
 
 			var signals []db.TaskStallSignalsRow
 			if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
-				signals, err = q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{TaskID: &task, NowAt: tsOf(new(time.Now()))})
+				signals, err = q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(time.Now(), &task))
 				return err
 			}); err != nil {
 				t.Fatal(err)
