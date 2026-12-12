@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -581,6 +583,65 @@ func TestWorkReceiptCommitsProcessCloseAtomically(t *testing.T) {
 	}
 }
 
+// These standalone jobs settle independently of shared writes. A replay under
+// the same contention must leave the first terminal transition intact.
+func TestStandaloneJobTerminalReceiptUnderSharedLocks(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	secret := e.registerHost(t, host)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,data) VALUES
+		('verify-job','host_job','running','windows','{"actor":"program-worker"}'),
+		('status-job','host_job','running','windows','{"actor":"program-worker"}');
+		INSERT INTO command(id,execution_id,host_id,kind,status,payload) VALUES
+		('verify-command','verify-job','windows','artifact-verify','started','{}'),
+		('status-command','status-job','windows','account-inspect','started','{"payload":{"mode":"status"}}')`)
+
+	blocker, err := e.ownerStore.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(e.ctx)
+	for _, lock := range []string{GLOBAL, DISPATCH} {
+		if err := db.New(blocker).AdvisoryXactLock(e.ctx, lock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serve := e.app.routes()
+	for _, kind := range []string{"verify", "status"} {
+		b := contract.Receipt{HostId: host, ExecutionId: kind + "-job", CommandId: kind + "-command", Status: contract.ReceiptStatusCompleted}
+		send := func(want int) {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(e.ctx, 3*time.Second)
+			defer cancel()
+			r := httptest.NewRequest(http.MethodPost, contract.RouteReceipts.Path, bytes.NewReader(jsonBytes(b))).WithContext(ctx)
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Authorization", "Bearer "+secret)
+			resp := httptest.NewRecorder()
+			serve.ServeHTTP(resp, r)
+			if resp.Code != want {
+				t.Fatalf("%s receipt %s: got %d, want %d: %s", kind, b.Status, resp.Code, want, resp.Body)
+			}
+		}
+		send(http.StatusOK)
+		var firstEnd time.Time
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT ended_at FROM execution WHERE id=$1`, b.ExecutionId).Scan(&firstEnd); err != nil {
+			t.Fatal(err)
+		}
+		send(http.StatusOK)
+		b.Status = contract.ReceiptStatusFailed
+		send(http.StatusConflict)
+		var state, status string
+		var end time.Time
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.state::text,c.status::text,e.ended_at FROM execution e
+			JOIN command c ON c.execution_id=e.id WHERE e.id=$1 AND c.id=$2`, b.ExecutionId, b.CommandId).Scan(&state, &status, &end); err != nil {
+			t.Fatal(err)
+		}
+		if state != "succeeded" || status != "completed" || !end.Equal(firstEnd) {
+			t.Fatalf("%s job after replay: execution=%s command=%s end=%s, want succeeded/completed at %s", kind, state, status, end, firstEnd)
+		}
+	}
+}
+
 func TestDispatchWakeBurstDuringTerminalReceipt(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const host, run = "windows", "finishing-run"
@@ -807,5 +868,32 @@ func TestTerminalReceiptRejectsStaleLockScope(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAccountStatusReceiptRejectsStaleCommandMode(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,data)
+		VALUES ('status-job','host_job','running','windows','{"actor":"program-worker"}');
+		INSERT INTO command(id,execution_id,host_id,kind,status,payload)
+		VALUES ('inspect','status-job','windows','account-inspect','started','{"payload":{"mode":"status"}}')`)
+	b := contract.Receipt{HostId: "windows", ExecutionId: "status-job", CommandId: "inspect", Status: contract.ReceiptStatusFailed}
+	q := &Request{app: e.app, host: &authHost{HostID: b.HostId}, r: httptest.NewRequest(http.MethodPost, contract.RouteReceipts.Path, nil).WithContext(e.ctx)}
+	locks, err := hostReceiptLocks(q, &b)
+	if err != nil || len(locks) != 1 || locks[0] != "execution:status-job" {
+		t.Fatalf("status lock plan: %v, %v", locks, err)
+	}
+	lifecycleSQL(t, e, `UPDATE command SET payload='{"payload":{"mode":"limits"}}' WHERE id='inspect'`)
+	err = e.appStore.Write(e.ctx, q, locks, func(q *Request) error {
+		_, _, err := e.app.statusReceiptIn(q, &b, locks)
+		return err
+	})
+	var he *HTTPError
+	if !errors.As(err, &he) || he.Code != http.StatusServiceUnavailable {
+		t.Fatalf("receipt under stale locks returned %v, want retryable HTTP 503", err)
+	}
+	locks, err = hostReceiptLocks(q, &b)
+	if err != nil || len(locks) != 2 || locks[0] != GLOBAL || locks[1] != DISPATCH {
+		t.Fatalf("quota probe lock plan: %v, %v", locks, err)
 	}
 }

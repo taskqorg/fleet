@@ -26,6 +26,10 @@ SELECT DISTINCT sid::text FROM (
 -- executionStop's row lock: an overlapping started or accepted receipt cannot overwrite a durable stop request.
 SELECT 1 FROM execution WHERE id=$1 FOR UPDATE;
 
+-- name: HostReceiptJobCommandLocked :one
+-- Fence the scoped job's command against changes that do not take its execution advisory lock.
+SELECT * FROM command WHERE id = @id AND execution_id = @execution_id AND host_id = @host_id FOR UPDATE;
+
 -- name: HostPollPending :many
 -- A host's pending commands in order (one of them with id), without their payloads: only what the poll's gates read of
 -- the command's payload (the record's payload field, held in the payload column with the record's other fields).
