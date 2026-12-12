@@ -933,7 +933,8 @@ func closedChangeFreshRequest(q *Request, t db.Task, questionID string, cc *clos
 		RequestId: &reqID,
 		Text:      &text,
 	}
-	if profileForRole(projectSettingsOf(q, pid), "worker") {
+	profileID := presetSettingsOf(projectSettingsOf(q, pid)).Roles["worker"]
+	if profileID != "" {
 		role := "worker"
 		r.Role = &role
 	} else {
@@ -959,7 +960,11 @@ func closedChangeFreshRequest(q *Request, t db.Task, questionID string, cc *clos
 		}
 		access := contract.SessionAccessWrite
 		branch := true
-		r.ProfileId, r.Access, r.Branch = &profile.ID, &access, &branch
+		profileID = profile.ID
+		r.ProfileId, r.Access, r.Branch = &profileID, &access, &branch
+	}
+	if _, err := readTrustedProfile(q, profileID); err != nil {
+		return empty, nil, err
 	}
 	return r, director, nil
 }

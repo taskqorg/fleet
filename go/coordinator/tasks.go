@@ -1906,13 +1906,41 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 }
 
 // A failed authority read leaves the question readable and leaves eligibility unknown.
-func observeQuestionEligibility(q *Request, id string, blocked *[]string) *string {
-	state, err := exactQuestionEligibility(q, id, blocked)
+func observeQuestionEligibility(q *Request, id string, blocked *[]string) (*string, bool) {
+	row, err := q.db().TaskQuestion(q.ctx(), id)
 	if err != nil {
 		slog.Warn("question eligibility unavailable", "question", id, "error", err)
-		return ptr("unknown")
+		return ptr("unknown"), false
 	}
-	return optStr(state)
+	var stall workStallDecision
+	_ = lenientDecode(row.Data, &stall)
+	_, delivery := deliveryAuthorityOf(row.Data)
+	recovery := delivery || stall.ClosedChange != nil || isDeliveryCancelDecision(row, stall) ||
+		stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
+	state, err := questionEligibility(q, row, blocked)
+	if err != nil {
+		slog.Warn("question eligibility unavailable", "question", id, "error", err)
+		return ptr("unknown"), recovery
+	}
+	return optStr(state), recovery
+}
+
+func webRecoveryChoices(choices, blocked []string, eligibility *string) []string {
+	if deref(eligibility) != "eligible" {
+		return []string{}
+	}
+	return slices.DeleteFunc(choices, func(choice string) bool {
+		return slices.Contains(blocked, choice)
+	})
+}
+
+func webRecoveryOptions(raw []byte, blocked []string, eligibility *string) []byte {
+	var authority deliveryAuthorityOptions
+	if json.Unmarshal(raw, &authority) == nil && authority.DeliveryAuthority {
+		authority.Choices = webRecoveryChoices(authority.Choices, blocked, eligibility)
+		return jsonBytes(authority)
+	}
+	return jsonBytes(webRecoveryChoices(tgChoices(raw), blocked, eligibility))
 }
 
 // resolveQuestionForAnswer loads question id for answering. If id was withdrawn and another
@@ -2326,7 +2354,11 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 			if r.RetiredRecoveryOffer {
 				row.AnswerEligibility = ptr("unavailable")
 			} else if row.State == "open" {
-				row.AnswerEligibility = observeQuestionEligibility(q, row.Id, &row.BlockedAnswers)
+				var recovery bool
+				row.AnswerEligibility, recovery = observeQuestionEligibility(q, row.Id, &row.BlockedAnswers)
+				if recovery {
+					row.Options = webRecoveryOptions(row.Options, row.BlockedAnswers, row.AnswerEligibility)
+				}
 			}
 		}
 		out = append(out, row)

@@ -142,7 +142,11 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 			question.Options, question.DeliveryAuthority = authority.Choices, ptr(true)
 		}
 		if question.MachineAnswer == nil {
-			question.AnswerEligibility = observeQuestionEligibility(q, x.ID, &question.BlockedAnswers)
+			var recovery bool
+			question.AnswerEligibility, recovery = observeQuestionEligibility(q, x.ID, &question.BlockedAnswers)
+			if recovery {
+				question.Options = webRecoveryChoices(question.Options, question.BlockedAnswers, question.AnswerEligibility)
+			}
 		}
 		out.Questions = append(out.Questions, question)
 	}

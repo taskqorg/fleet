@@ -107,6 +107,7 @@ func TestPublishingAppAPI(t *testing.T) {
 	permissionsJSON := baselineFixture
 	repositoryJSON := fmt.Sprintf(`{"id":%d,"full_name":%q}`, RepoID, Repo)
 
+	var p *publisher
 	installation := &installation{app: 123, id: 456, key: key, do: func(r *http.Request) (*http.Response, error) {
 		if r.URL.Scheme != "https" || (r.URL.Host != "api.github.com" && r.URL.Host != "github.com") {
 			t.Fatalf("unexpected provider origin %s", r.URL)
@@ -227,6 +228,10 @@ func TestPublishingAppAPI(t *testing.T) {
 			}
 			switch {
 			case strings.Contains(req.Query, "markPullRequestReadyForReview"):
+				if p.recoveryMu.TryLock() {
+					p.recoveryMu.Unlock()
+					t.Fatal("mark ready can race a leased draft push")
+				}
 				ready = true
 				return reply(`{"data":{"markPullRequestReadyForReview":{"pullRequest":{"id":"PR_fixture"}}}}`), nil
 			case strings.Contains(req.Query, "dequeuePullRequest"):
@@ -252,7 +257,7 @@ func TestPublishingAppAPI(t *testing.T) {
 			return nil, nil
 		}
 	}}
-	p := publisher{installation: installation, coordinator: 1, executor: 2, tickets: map[string]pushTicket{}}
+	p = &publisher{installation: installation, coordinator: 1, executor: 2, tickets: map[string]pushTicket{}}
 	serve := func(uid uint32, path string, op Operation) *httptest.ResponseRecorder {
 		t.Helper()
 		body, _ := json.Marshal(op)

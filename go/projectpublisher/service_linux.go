@@ -215,7 +215,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{Ticket: ticket}, nil)
 			return
 		}
-		if op.Action == FenceRecovery || op.Action == "cancel_merge_request" || op.Action == "request_merge" || op.Action == ClosePR {
+		if op.Action == FenceRecovery || op.Action == "cancel_merge_request" || op.Action == "request_merge" || op.Action == "mark_ready" || op.Action == ClosePR {
 			p.recoveryMu.Lock()
 			defer p.recoveryMu.Unlock()
 		}

@@ -72,6 +72,23 @@ func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug, baseBranch st
 func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	e := openTestCoordinator(t, false)
 
+	t.Run("stale worker role leaves a duty problem", func(t *testing.T) {
+		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "stale-worker-profile", "main", false)
+		lifecycleSQL(t, e, `UPDATE definition_revision r
+			SET content=jsonb_set(r.content::jsonb,'{settings,roles,worker}',to_jsonb('invented-removed-profile'::text))::text
+			FROM definition d WHERE d.id=$1 AND d.kind='project' AND r.id=d.id AND r.kind=d.kind AND r.revision=d.head`, project)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		var fault string
+		var card *string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'cardFault', question_id FROM problem
+			WHERE cause=$1 AND state='open'`, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&fault, &card); err != nil {
+			t.Fatal(err)
+		}
+		if fault != "no_eligible_controls" || card != nil {
+			t.Fatalf("removed worker profile produced a recovery card: fault %q, card %v", fault, card)
+		}
+	})
+
 	t.Run("start fresh from main after closed status receipt", func(t *testing.T) {
 		project, repo, taskID, sid, runID, head, branch, _, ref, read := setupClosedChangeFixture(t, e, "start-fresh", "main", true)
 		// Even if the worker recorded a CLOSED status receipt before the recovery poll, the decision still appears.

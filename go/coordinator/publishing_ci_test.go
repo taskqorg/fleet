@@ -272,16 +272,19 @@ func TestCIRerunDurableCoordinator(t *testing.T) {
 			Task: task.Id, Session: sid, Execution: source, Operation: "ci_logs", Reason: "diagnostics_unavailable"}
 		const observedRun = 155
 		var questionID, problemID string
-		write(func(q *Request) error {
+		saveBase := func(q *Request, base string) error {
 			snapshot := deliverySnapshot{Repos: map[string]deliverySnapRepo{"example/repo": {
 				Projects: []string{proj}, CI: deliveryEvidence{
 					ReadAt:  time.Now(),
-					Changes: map[int64]deliveryRevision{13: {Branch: target.Branch, Head: target.Head}},
+					Changes: map[int64]deliveryRevision{13: {Branch: target.Branch, Base: base, Head: target.Head}},
 					Runs: []ghRun{{ID: observedRun, Attempt: 1, Event: "pull_request", Status: "completed", Conclusion: "failure",
 						HeadSHA: target.Head, Branch: target.Branch, Path: policy.Workflow}},
 				},
 			}}}
-			if err := q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(snapshot)); err != nil {
+			return q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(snapshot))
+		}
+		write(func(q *Request) error {
+			if err := saveBase(q, "release"); err != nil {
 				return err
 			}
 			p, err := raiseDeliveryBlocker(q, proj, "CI fixture", target)
@@ -302,6 +305,11 @@ func TestCIRerunDurableCoordinator(t *testing.T) {
 			questionID = card.QuestionId
 			return err
 		})
+		if status, body := e.callJSON(t, "POST", "/api/ops/question_answer",
+			contract.QuestionAnswerRequest{QuestionId: questionID, Answer: rerunCIAnswer}, h); status != 409 {
+			t.Fatalf("retargeted PR accepted a rerun: %d %v", status, body)
+		}
+		write(func(q *Request) error { return saveBase(q, "main") })
 		for range 2 {
 			if status, body := e.callJSON(t, "POST", "/api/ops/question_answer",
 				contract.QuestionAnswerRequest{QuestionId: questionID, Answer: rerunCIAnswer}, h); status != 200 {

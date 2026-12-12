@@ -664,6 +664,15 @@ func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAutho
 	if err != nil {
 		return err
 	}
+	if recoveryCancellation(answer) {
+		eligible, err := eligibleDeliveryAuthorityControls(q, p, asked, data, tgChoices(asked.Options))
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(eligible, answer) {
+			return fail(409, "This delivery no longer has an eligible recovery route")
+		}
+	}
 	sid, err := deliveryAuthoritySession(q, p, asked)
 	if err != nil {
 		return err

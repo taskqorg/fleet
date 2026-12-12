@@ -917,6 +917,18 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 							if err != nil || item.State != "open" || item.QuestionID != nil || jsonPathString(item.Data, "cardFault") != "no_eligible_controls" {
 								return fmt.Errorf("refused retry should retain a Fleet fault without a Cancel-only card: state=%s question=%v error=%v", item.State, item.QuestionID, err)
 							}
+							var evidence workStallEvidence
+							if err := lenientDecode(item.Data, &evidence); err != nil {
+								return err
+							}
+							evidence.RecoveryKind, evidence.Reason = "run_failed", "The same stall has updated evidence."
+							if err := recordWorkStall(q, now, *item.StallSince, "", "", evidence); err != nil {
+								return err
+							}
+							item, err = q.db().ProblemGet(q.ctx(), stall.ID)
+							if err != nil || jsonPathString(item.Data, "cardFault") != "no_eligible_controls" {
+								return fmt.Errorf("refresh lost the same stall's Fleet fault: %s (%v)", item.Data, err)
+							}
 							if err := advanceWorkStall(q, now, stall, false, false); err != nil {
 								return err
 							}
