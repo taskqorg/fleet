@@ -3734,9 +3734,9 @@ func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDe
 	if err != nil {
 		return nil, err
 	}
-	currentByTask := map[string]db.DeliveryReplacementPublicationsRow{}
-	for _, publication := range publications {
-		currentByTask[publication.TaskID] = publication
+	currentByTask := map[string]*db.DeliveryReplacementPublicationsRow{}
+	for i := range publications {
+		currentByTask[publications[i].TaskID] = &publications[i]
 	}
 	policies := map[string]deliveryProjectPolicy{}
 	var matches []taskDeliveryMatch
@@ -3746,18 +3746,7 @@ func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDe
 			pol = deliveryPolicyForProject(q, t.ProjectID)
 			policies[t.ProjectID] = pol
 		}
-		observed := delivered
-		if current, ok := currentByTask[t.ID]; ok {
-			observed = nil
-			for _, pr := range delivered {
-				ref, err := url.Parse(pr.URL)
-				if err == nil && strings.EqualFold(ref.Hostname(), current.Host) && strings.EqualFold(pr.Repo, current.Repo) &&
-					pr.Number == current.Number && strings.EqualFold(pr.HeadSHA, current.HeadSha) {
-					observed = append(observed, pr)
-				}
-			}
-		}
-		pr, matched := matchTaskDeliveredPR(t, pol, sessionsByTask[t.ID], forgeByTask[t.ID], observed)
+		pr, matched := matchTaskDeliveryObservations(t, pol, sessionsByTask[t.ID], forgeByTask[t.ID], currentByTask[t.ID], delivered)
 		if !matched {
 			continue
 		}
@@ -3810,6 +3799,17 @@ func matchTaskDeliveredPR(
 	forgeRefs []db.TaskDeliveryForgeRefsRow,
 	delivered []deliveryMergedPR,
 ) (deliveryMergedPR, bool) {
+	return matchTaskDeliveryObservations(t, pol, sessionIDs, forgeRefs, nil, delivered)
+}
+
+func matchTaskDeliveryObservations(
+	t db.TaskDeliveryCandidatesRow,
+	pol deliveryProjectPolicy,
+	sessionIDs []string,
+	forgeRefs []db.TaskDeliveryForgeRefsRow,
+	current *db.DeliveryReplacementPublicationsRow,
+	delivered []deliveryMergedPR,
+) (deliveryMergedPR, bool) {
 	var req taskCompletionReq
 	validRequirements := len(t.CompletionRequirements) == 0 || json.Unmarshal(t.CompletionRequirements, &req) == nil
 	var destRefs []deliveryPRRef
@@ -3825,9 +3825,19 @@ func matchTaskDeliveredPR(
 		return cmp.Compare(a.number, b.number)
 	})
 	destRefs = slices.Compact(destRefs)
+	inferred := validRequirements && len(destRefs) == 0 &&
+		req.PrNumber == nil && req.PullRequest == nil && req.PrURL == "" && req.Branch == "" &&
+		!strings.Contains(t.ResultDestination, "/-/merge_requests/")
 	var matched []deliveryMergedPR
 	for _, pr := range delivered {
-		if prMatchesTask(t, req, pol, destRefs, sessionIDs, forgeRefs, pr) {
+		if current != nil {
+			ref, err := url.Parse(pr.URL)
+			if err != nil || !strings.EqualFold(ref.Hostname(), current.Host) || !strings.EqualFold(pr.Repo, current.Repo) ||
+				pr.Number != current.Number || !strings.EqualFold(pr.HeadSHA, current.HeadSha) {
+				continue
+			}
+		}
+		if prMatchesTask(t, req, pol, destRefs, sessionIDs, forgeRefs, pr, inferred && current != nil) {
 			matched = append(matched, pr)
 		}
 	}
@@ -3837,9 +3847,7 @@ func matchTaskDeliveredPR(
 	if len(matched) == 0 {
 		return deliveryMergedPR{}, false
 	}
-	if len(matched) > 1 && len(destRefs) == 0 && validRequirements &&
-		req.PrNumber == nil && req.PullRequest == nil && req.PrURL == "" && req.Branch == "" &&
-		!strings.Contains(t.ResultDestination, "/-/merge_requests/") {
+	if len(matched) > 1 && inferred {
 		if last, ok := latestSequentialGitLabMerge(matched, sessionIDs); ok {
 			return last, true
 		}
@@ -3903,10 +3911,14 @@ func prMatchesTask(
 	sessionIDs []string,
 	forgeRefs []db.TaskDeliveryForgeRefsRow,
 	pr deliveryMergedPR,
+	managedMatch bool,
 ) bool {
 	if pr.Number <= 0 || !validCommitSHA(pr.HeadSHA) || pr.Delivered && !validCommitSHA(pr.MergeSHA) ||
 		!deliveryRepositoryAllowed(pol, pr) {
 		return false
+	}
+	if managedMatch {
+		return true // The exact managed publication supplies the task link.
 	}
 	if s, _ := req.PullRequest.(string); pr.URL == strings.TrimSpace(t.ResultDestination) || pr.URL == strings.TrimSpace(req.PrURL) || pr.URL == strings.TrimSpace(s) {
 		return true

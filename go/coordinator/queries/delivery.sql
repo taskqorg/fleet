@@ -38,7 +38,9 @@ WITH publications AS (
   split_part(a.target,':',2)::text AS repo, (a.value->>'host')::text AS host,
   (a.value->>'number')::bigint AS number, (a.value->>'headSha')::text AS head_sha,
   coalesce(a.value->>'branch','')::text AS branch,
-  row_number() OVER (PARTITION BY t.id ORDER BY a.at DESC,a.seq DESC) AS latest,
+  row_number() OVER (PARTITION BY t.id ORDER BY coalesce(
+   CASE WHEN pg_input_is_valid(a.value#>>'{result,observedAt}','timestamp with time zone')
+    THEN (a.value#>>'{result,observedAt}')::timestamptz END,a.at) DESC,a.seq DESC) AS latest,
   count(*) OVER (PARTITION BY t.id) AS total
  FROM audit_log a
  JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId')

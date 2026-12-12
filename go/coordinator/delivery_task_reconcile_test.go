@@ -453,6 +453,7 @@ func TestDeliveryObserverFollowsReplacementPublication(t *testing.T) {
 			worker[1], worker[0], task, project, testOwnerEmail, merged.Add(2*time.Minute))
 	}
 	current := installedRecoveryTestPR(secondSession, merged)
+	current.Branch = "fleet/" + contract.WorkspaceSession(secondSession, "invented-workspace")
 	old := deliveryMergedPR{Repo: current.Repo, Number: 41, URL: "https://github.com/taskqorg/fleet/pull/41",
 		HeadSHA: strings.Repeat("c", 40), Branch: "fleet/" + firstSession, Stage: "pr_open"}
 	stale := deliveryMergedPR{Repo: current.Repo, Number: current.Number, URL: current.URL,
@@ -464,15 +465,19 @@ func TestDeliveryObserverFollowsReplacementPublication(t *testing.T) {
 		}
 	}
 	write(func(q *Request) error {
-		publish := func(action, source string, pr deliveryMergedPR, problem *string) error {
+		publish := func(action, source string, pr deliveryMergedPR, observed time.Time, problem *string) error {
 			return audit(q, "publishing:"+pr.Repo, action, nil, contract.PublishingHostRecord{
 				ProjectId: &project, SourceExecutionId: &source, Repo: pr.Repo, Host: "github.com", Provider: "github",
 				Number: pr.Number, Branch: pr.Branch, HeadSha: pr.HeadSHA, Url: pr.URL, State: "OPEN", Error: problem,
+				Result: jsonBytes(doc{"observedAt": observed}),
 			}, auditExtra{ProjectID: &project})
 		}
-		return errors.Join(publish("publish_draft", firstRun, old, nil),
-			publish("publish_draft", secondRun, stale, nil), publish("republish_draft", secondRun, current, nil),
-			publish("republish_draft", firstRun, old, ptr("Invented publication failure")))
+		previous := merged.Add(-3 * time.Minute)
+		return errors.Join(publish("publish_draft", firstRun, old, previous, nil),
+			publish("publish_draft", secondRun, stale, merged.Add(-2*time.Minute), nil),
+			publish("republish_draft", secondRun, current, merged.Add(-time.Minute), nil),
+			publish("publish_draft", firstRun, old, previous, nil), // Redelivered after the replacement.
+			publish("republish_draft", firstRun, old, merged, ptr("Invented publication failure")))
 	})
 	observe := func(prs ...deliveryMergedPR) {
 		write(func(q *Request) error {
