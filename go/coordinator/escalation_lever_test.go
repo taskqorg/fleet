@@ -312,7 +312,10 @@ func TestEscalationWithoutLeverIsMissingOperation(t *testing.T) {
 	// A work stall follows its own escalation rule and needs no lever.
 	lifecycleSQL(t, e, `INSERT INTO problem (id, cause, source, rule, project_id, text, owner_bot_id, stall_stage, stall_since, data)
 		VALUES ('invented-lever-stall','invented-lever-stall','test','test',$1,'Missing evidence',$2,'diagnosis',now(),'{}'::jsonb)`, project, bot)
-	if _, err := escalate(doc{"id": "invented-lever-stall", "kind": "only-you", "text": "Post the evidence."}); func() bool { r, ok := errors.AsType[*HTTPError](err); return ok && r.Code == 409 && r.Extra == (reasonExtra{missingOperationReason}) }() {
+	if _, err := escalate(doc{"id": "invented-lever-stall", "kind": "only-you", "text": "Post the evidence."}); func() bool {
+		r, ok := errors.AsType[*HTTPError](err)
+		return ok && r.Code == 409 && r.Extra == (reasonExtra{missingOperationReason})
+	}() {
 		t.Errorf("work-stall escalation refused as a missing operation: %v", err)
 	}
 }
