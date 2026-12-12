@@ -345,7 +345,7 @@ func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
 		return say(lang, "stall_"+e.Kind, stallTaskName(t))
 	}
 	text := say(lang, "stall_"+firstString(e.Blocker, "failed"), stallTaskName(t))
-	if _, reason, ok := strings.Cut(e.Reason, " Automatic retry refused: "); ok {
+	if _, reason, ok := strings.Cut(" "+e.Reason, " Automatic retry refused: "); ok {
 		text += "\n\n" + say(lang, "stall_retry_refused", reason)
 	}
 	return text
