@@ -310,6 +310,15 @@ func raiseMissingReviewResult(q *Request, e *agentExecution, s *agentSession, re
 }
 
 func finishMissingReviewReport(q *Request, e *agentExecution, s *agentSession, reportID string) error {
+	data, err := reviewProblemData(q, e, s)
+	if err != nil {
+		return err
+	}
+	if task := data["taskId"]; task != "" {
+		if err := q.db().TaskLifecycleLock(q.ctx(), task); err != nil {
+			return err
+		}
+	}
 	superseded, err := reviewResultSuperseded(q, s, e)
 	if err != nil {
 		return err
@@ -318,10 +327,6 @@ func finishMissingReviewReport(q *Request, e *agentExecution, s *agentSession, r
 	if superseded {
 		causes = append(causes, reviewResultCause(e.ID))
 	} else {
-		data, err := reviewProblemData(q, e, s)
-		if err != nil {
-			return err
-		}
 		data["unstoredReportId"] = reportID
 		if err := raiseMissingReviewResult(q, e, s, "the report was not stored within 30 minutes and no final reply was retained", data); err != nil {
 			return err

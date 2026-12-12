@@ -83,6 +83,14 @@ ORDER BY (native_reply IS NOT NULL OR final_item) DESC, event_seq DESC NULLS LAS
 UPDATE review_result_work SET status=sqlc.arg(status), delivered_at=NULL
 WHERE execution_id=sqlc.arg(execution_id) AND delivered_at IS NOT NULL;
 
+-- name: ReviewRetryProblemsForTask :many
+SELECT id FROM problem
+WHERE state = 'open' AND source = 'review-result'
+  AND data->>'taskId' = sqlc.arg(task_id)::text
+  AND cause = 'review-result-missing:' || (data->>'executionId')
+  AND COALESCE(data->>'unstoredReportId', '') <> ''
+ORDER BY id FOR UPDATE;
+
 -- name: ReviewResultSetVerdict :exec
 UPDATE review_result_work
 SET review_head = NULLIF(sqlc.arg(review_head)::text, ''),

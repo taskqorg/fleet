@@ -108,6 +108,11 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		VALUES ($1, $2, $3, 'fleet', 'queued', 'An earlier queued request.')`, newID(), writer, taskID)
 	lifecycleSQL(t, e, `INSERT INTO queued_message(id, session_id, task_id, project_id, state, text, request_id, source)
 		VALUES ($1, $2, $3, 'fleet', 'queued', 'A frozen review result.', $4, 'wake')`, newID(), writer, taskID, "wake:"+oldReview)
+	pendingRetry := newID()
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data)
+		VALUES ($1,$2,$3,'fleet','An expired review report.',$4)`,
+		pendingRetry, reviewResultCause(oldReview), reviewResultQueue,
+		jsonBytes(doc{"taskId": taskID, "executionId": oldReview, "unstoredReportId": "invented-pending-report"}))
 	stop := func(eid, state string) {
 		t.Helper()
 		lifecycleSQL(t, e, `UPDATE execution SET state=$2, observation='confirmed', ended_at=now() WHERE id=$1`, eid, state)
@@ -162,6 +167,10 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	stop(plan.ExecutionID, "succeeded")
 	if got := step(); got != "review replan applied" {
 		t.Fatalf("apply replan step = %q", got)
+	}
+	var retryState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM problem WHERE id=$1`, pendingRetry).Scan(&retryState); err != nil || retryState != "closed" {
+		t.Fatalf("pre-replan retry Problem state = %q (%v), want closed", retryState, err)
 	}
 	var stored, check, state, wait string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT expected_outcome, completion_requirements->>'liveCheck',state::text,coalesce(wait_reason,'')

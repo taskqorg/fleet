@@ -278,6 +278,35 @@ func (q *Queries) ReviewResultsDue(ctx context.Context, arg ReviewResultsDuePara
 	return items, nil
 }
 
+const reviewRetryProblemsForTask = `-- name: ReviewRetryProblemsForTask :many
+SELECT id FROM problem
+WHERE state = 'open' AND source = 'review-result'
+  AND data->>'taskId' = $1::text
+  AND cause = 'review-result-missing:' || (data->>'executionId')
+  AND COALESCE(data->>'unstoredReportId', '') <> ''
+ORDER BY id FOR UPDATE
+`
+
+func (q *Queries) ReviewRetryProblemsForTask(ctx context.Context, taskID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, reviewRetryProblemsForTask, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reviewUnstoredReport = `-- name: ReviewUnstoredReport :one
 SELECT a.id, e.ended_at
 FROM review_result_work w

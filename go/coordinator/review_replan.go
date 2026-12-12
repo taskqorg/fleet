@@ -756,6 +756,14 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		if err := discardFrozenReviewWakes(q, t.ID); err != nil {
 			return err
 		}
+		// TaskUpdateFields holds the same task row lock as report expiry.
+		retries, err := q.db().ReviewRetryProblemsForTask(q.ctx(), t.ID)
+		if err != nil {
+			return err
+		}
+		if err := problemsCloseIDs(q, retries, "cleared"); err != nil {
+			return err
+		}
 		change := "Scope confirmed by the owner"
 		if changedDuringReplan {
 			change = "Preserved newer task edits and restarted review from the resulting scope"

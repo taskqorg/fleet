@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"fleet/contract"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // A terminal native review must deliver its exact report without an artifact tool call.
@@ -245,7 +247,22 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 			if tc.replanBeforeTimeout {
 				applyReplan()
 			}
-			if err := kit.passQueue(e.ctx, queue); err != nil {
+			if tc.name == "pending-report-without-reply" {
+				err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+					if err := reviewResultStep(q, now, &kitClaim{Key: run}); err != nil {
+						return err
+					}
+					_, err := e.ownerStore.pool.Exec(e.ctx, `SELECT 1 FROM task WHERE id=$1 FOR UPDATE NOWAIT`, task.Id)
+					var pgErr *pgconn.PgError
+					if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+						return fmt.Errorf("expiry must hold the task row against replan application, got %v", err)
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err := kit.passQueue(e.ctx, queue); err != nil {
 				t.Fatal(err)
 			}
 			var storedID *string
