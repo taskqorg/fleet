@@ -6,11 +6,17 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/githubapp"
@@ -102,5 +108,79 @@ func TestGitHubAppConnectionKey(t *testing.T) {
 	e.opInto(t, "problem_get", doc{"id": problem.Problem.Id}, h, &problem)
 	if problem.Problem.State != "closed" {
 		t.Fatal("successful recovery did not close the key Problem")
+	}
+}
+
+// A gateway snapshot can adopt the App while the coordinator's read is in
+// flight with an earlier personal-token observation. The gateway's error
+// must survive even if a usable response is already in the public cache.
+func TestGitHubAppAuthFailureDoesNotUsePublicFallback(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+	t.Setenv("FLEET_GATEWAY_DIR", t.TempDir())
+	h := e.ownerHeaders()
+	var ignored doc
+	e.opInto(t, "connections_create", doc{"name": "github", "provider": "github"}, h, &ignored)
+	e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{"fleet"}}}, h, &ignored)
+	e.opInto(t, "connections_key_add", doc{"connection": "github", "value": "invented-personal-token"}, h, &ignored)
+
+	githubMu.Lock()
+	priorRefusal, hadRefusal := githubRefused["pull_get"]
+	delete(githubRefused, "pull_get")
+	githubMu.Unlock()
+	t.Cleanup(func() {
+		githubMu.Lock()
+		defer githubMu.Unlock()
+		if hadRefusal {
+			githubRefused["pull_get"] = priorRefusal
+		} else {
+			delete(githubRefused, "pull_get")
+		}
+	})
+
+	codes := []string{"github-app-mint-failed", "github-app-permission-mismatch"}
+	var calls atomic.Int32
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/call/github/pull_get" {
+			t.Error("unexpected gateway route")
+			w.WriteHeader(404)
+			return
+		}
+		n := int(calls.Add(1))
+		if n > len(codes) {
+			t.Error("unexpected repeated gateway request")
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Set("X-Fleet-Call-Id", fmt.Sprintf("invented-app-auth-failure-%d", n))
+		w.Header().Set("X-Fleet-Outcome", "error")
+		w.Header().Set("X-Fleet-Error", codes[n-1])
+		w.WriteHeader(502)
+		fmt.Fprint(w, `{}`)
+	}))
+	defer gw.Close()
+	t.Setenv("FLEET_GATEWAY_URL", gw.URL)
+	for i, code := range codes {
+		args := map[string]string{"owner": "taskqorg", "repo": "fleet", "number": fmt.Sprint(954000 + i)}
+		key, err := githubReadKey("pull_get", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		githubMu.Lock()
+		githubCache["public "+key] = githubCached{at: time.Now(), body: []byte(`{"id":"invented-public-reply"}`)}
+		githubMu.Unlock()
+		t.Cleanup(func() {
+			githubMu.Lock()
+			delete(githubCache, "public "+key)
+			githubMu.Unlock()
+		})
+		body, keyed, err := githubRead(e.ctx, e.app, "fleet", "pull_get", args)
+		if !keyed || len(body) != 0 || !errors.Is(err, errGitHubAppAuth) || !strings.Contains(err.Error(), code) {
+			t.Fatalf("read hid %s: keyed=%v, body=%s, error=%v", code, keyed, body, err)
+		}
+		wantCalls := int32(i + 1)
+		if calls.Load() != wantCalls {
+			t.Fatalf("gateway calls: got %d, want %d", calls.Load(), wantCalls)
+		}
 	}
 }

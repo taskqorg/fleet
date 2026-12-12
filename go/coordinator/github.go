@@ -27,6 +27,8 @@ import (
 // githubPublicRepo: the one repository read without a key.
 const githubPublicRepo = "taskqorg/fleet"
 
+var errGitHubAppAuth = errors.New("GitHub App authentication failed")
+
 // keyedEntry holds the per-key mutex and active holder/waiter reference count for keyedLock.
 type keyedEntry struct {
 	mu   sync.Mutex
@@ -236,6 +238,11 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 	if errors.Is(err, errNotGranted) {
 		// A grant gap is the connection's settings, not a refused key: the keyless API would hide it behind its 60
 		// reads an hour (403 for hours, 2026-11-26). The call is recorded and problem problem:grant:<connection> names the fix.
+		return nil, true, err
+	}
+	// The gateway may adopt an App key after we resolved the connection.
+	// Its actual auth failure takes precedence over the earlier key observation.
+	if errors.Is(err, errGitHubAppAuth) {
 		return nil, true, err
 	}
 	if err != nil && isPublic && !appOnly && ctx.Err() == nil {
@@ -731,6 +738,9 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 			code := deref(line.ErrorCode)
 			if provider == "github" && code == "unknown-tool" {
 				return nil, reply, fmt.Errorf("github %s: %w: connection %s lacks it (connections_set_tools)", tool, errNotGranted, connection)
+			}
+			if provider == "github" && strings.HasPrefix(code, githubapp.Kind+"-") {
+				return nil, reply, fmt.Errorf("github %s: %w (%s, HTTP %d)", tool, errGitHubAppAuth, code, line.Status)
 			}
 			if isTransientForgeGatewayFailure(code, int(line.Status)) {
 				return nil, reply, &forgeTransientError{provider: provider, tool: tool, code: code, status: int(line.Status)}
