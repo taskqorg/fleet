@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1144,10 +1146,10 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 			lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
 				VALUES($1,'Consecutive subscription takes',$2,'queued',$3,$3)`, taskID, project, original)
 			var runID, sessionID string
+			if err := e.app.taskAutoStart(e.ctx); err != nil {
+				t.Fatal(err)
+			}
 			write(func(q *Request) error {
-				if err := taskAutoStart(q); err != nil {
-					return err
-				}
 				first, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
 				runID, sessionID = first.ID, deref(first.SessionID)
 				return err
@@ -1205,10 +1207,10 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		}, hostHeaders)
 	}
 	var takenCommand dispatchStartCommand
+	if err := e.app.taskAutoStart(e.ctx); err != nil {
+		t.Fatal(err)
+	}
 	write(func(q *Request) error {
-		if err := taskAutoStart(q); err != nil {
-			return err
-		}
 		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
 		if err != nil {
 			return err
@@ -1234,10 +1236,10 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		task := newID()
 		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
 			VALUES($1,'Reassigned before dispatch',$2,'queued',$3,$3)`, task, project, original)
+		if err := e.app.taskAutoStart(e.ctx); err != nil {
+			t.Fatal(err)
+		}
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			if err := taskAutoStart(q); err != nil {
-				return err
-			}
 			latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task})
 			if err != nil {
 				return err
@@ -1549,10 +1551,10 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	directTask := newID()
 	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
 		VALUES($1,'Already machine-directed',$2,'queued',$3,$3)`, directTask, project, machine)
+	if err := e.app.taskAutoStart(e.ctx); err != nil {
+		t.Fatal(err)
+	}
 	write(func(q *Request) error {
-		if err := taskAutoStart(q); err != nil {
-			return err
-		}
 		run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &directTask})
 		if err != nil {
 			return err
@@ -1577,7 +1579,7 @@ func TestTaskAutostartWaitsForProjectPermission(t *testing.T) {
 		task := newID()
 		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by)
 			VALUES($1,'Unavailable authority',$2,'queued',$3)`, task, project, director)
-		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, taskAutoStart); err != nil {
+		if err := e.app.taskAutoStart(e.ctx); err != nil {
 			t.Fatal(err)
 		}
 		var reason string
@@ -3472,15 +3474,15 @@ func TestTaskWakeOverdueWaitsOnGlobalLock(t *testing.T) {
 			}
 		}()
 	}
-	waitForBlockingPIDCount(t, e, ctx, holderPID, 3)
+	waitForLocalLockQueue(t, ctx, &e.appStore.globalQueue, 3)
 
-	// Start pass 1 while GLOBAL is held and 3 writers are queued; the oldest overdue wake must join the wait queue.
+	// Start pass 1 while GLOBAL is held and 3 writers are queued; the oldest overdue wake must wait in PostgreSQL.
 	k := newWorkKit(e.app, time.Now, 1)
 	passStarted = true
 	go func() {
 		passDone <- k.passQueue(ctx, k.queue(taskWakeQueue))
 	}()
-	waitForBlockingPIDCount(t, e, ctx, holderPID, 4)
+	waitForBlockingPIDCount(t, e, ctx, holderPID, 1)
 
 	// Release the initial holder while the stream of other writers continues contending for GLOBAL.
 	release()
@@ -3801,22 +3803,13 @@ func TestSettleIdleTaskAudits409RefusalOncePerExecution(t *testing.T) {
 // Risk: long GLOBAL holders remain invisible during lock-contention diagnosis.
 func TestGlobalLockHoldLogging(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	prevThresh, prevLog := globalHoldLogThreshold, logGlobalHold
+	var logged bytes.Buffer
+	previousThreshold, previousWriter := globalHoldLogThreshold, log.Writer()
 	globalHoldLogThreshold = 30 * time.Millisecond
-	type holdEntry struct {
-		caller string
-		held   time.Duration
-	}
-	var mu sync.Mutex
-	var logged []holdEntry
-	logGlobalHold = func(caller string, held time.Duration, _ error) {
-		mu.Lock()
-		logged = append(logged, holdEntry{caller: caller, held: held})
-		mu.Unlock()
-	}
+	log.SetOutput(&logged)
 	t.Cleanup(func() {
-		globalHoldLogThreshold = prevThresh
-		logGlobalHold = prevLog
+		globalHoldLogThreshold = previousThreshold
+		log.SetOutput(previousWriter)
 	})
 
 	// Short hold: not logged.
@@ -3826,7 +3819,11 @@ func TestGlobalLockHoldLogging(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Long hold with explicit operation label.
-	if err := e.appStore.Write(withWriteOperation(e.ctx, "slow_global_op"), nil, []string{GLOBAL}, func(*Request) error {
+	execution := newID()
+	ctx := context.WithValue(withWriteOperation(e.ctx, "slow_global_op"), actorKey{}, "execution:"+execution)
+	q := backgroundRequest(ctx, e.app, nil)
+	q.r.Pattern = "POST /api/hosts/agent-tools"
+	if err := e.appStore.Write(ctx, q, []string{GLOBAL}, func(*Request) error {
 		time.Sleep(45 * time.Millisecond)
 		return nil
 	}); err != nil {
@@ -3840,16 +3837,18 @@ func TestGlobalLockHoldLogging(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(logged) != 2 {
-		t.Fatalf("logged %d GLOBAL holds (%+v), want 2", len(logged), logged)
+	var holds []string
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, "store: GLOBAL lock held") {
+			holds = append(holds, line)
+		}
 	}
-	if logged[0].caller != "slow_global_op" || logged[0].held <= globalHoldLogThreshold {
-		t.Fatalf("first logged hold = %+v, want caller slow_global_op and held > %s", logged[0], globalHoldLogThreshold)
+	if len(holds) != 2 {
+		t.Fatalf("logged %d GLOBAL holds (%v), want 2", len(holds), holds)
 	}
-	if !strings.Contains(logged[1].caller, "TestGlobalLockHoldLogging") || logged[1].held <= globalHoldLogThreshold {
-		t.Fatalf("second logged hold = %+v, want caller naming TestGlobalLockHoldLogging", logged[1])
+	want := fmt.Sprintf("by slow_global_op route=%q execution_id=%q lock_wait=", q.r.Pattern, execution)
+	if !strings.Contains(holds[0], want) || !strings.Contains(holds[1], "TestGlobalLockHoldLogging") {
+		t.Fatalf("unexpected GLOBAL hold lines: %v", holds)
 	}
 }
 
@@ -4143,14 +4142,14 @@ func TestTaskWakeOverdueWaitsOnDispatchLock(t *testing.T) {
 			}
 		}()
 	}
-	waitForBlockingPIDCount(t, e, ctx, holderPID, 3)
+	waitForLocalLockQueue(t, ctx, &e.appStore.dispatchQueue, 3)
 
 	k := newWorkKit(e.app, time.Now, 1)
 	passStarted = true
 	go func() {
 		passDone <- k.passQueue(ctx, k.queue(taskWakeQueue))
 	}()
-	waitForBlockingPIDCount(t, e, ctx, holderPID, 4)
+	waitForBlockingPIDCount(t, e, ctx, holderPID, 1)
 
 	release()
 	if err := <-holderDone; err != nil {

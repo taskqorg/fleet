@@ -46,7 +46,7 @@ The coordinator is one Go binary, `fleet-coordinator`, built from `go/coordinato
 
 The application pools use the defaults when a timeout is unset or invalid. Schema migrations use their own connection.
 
-Routes are registered in `go/coordinator/registry.go` (the one router) from the domain files; `main.go` holds the credential check. `GET /api/health` is public and shows `commit`, `built` and `database`. `GET /api/stream` is the SSE change stream. A request runs in one transaction: a read snapshot for GET, a write otherwise, scoped to the person's projects by row-level security (a write outside scope answers 403).
+Routes are registered in `go/coordinator/registry.go` (the one router) from the domain files; `main.go` holds the credential check. `GET /api/health` is public and shows `commit`, `built` and `database`. Once started, it probes PostgreSQL independently of the transaction pools and reports `database: unreachable` with HTTP 503 when the probe fails. Its diagnostic `writes` object reports `waiters` queued for GLOBAL in this process, `oldestWaitMs` (zero when empty) and `poolInUse` write connections checked out. The updater uses `database` for health. `GET /api/stream` is the SSE change stream. A request runs in one transaction: a read snapshot for GET, a write otherwise, scoped to the person's projects by row-level security (a write outside scope answers 403).
 
 The schema is `go/coordinator/schema.sql` (embedded in the binary); [fleet-data-foundation.md](designs/fleet-data-foundation.md) is its specification.
 

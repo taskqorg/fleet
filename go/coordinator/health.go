@@ -7,22 +7,32 @@ import (
 	"os"
 	"runtime/debug"
 	"time"
+
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // GET /api/health: public, no secrets. The commit comes from the Go build's VCS stamp, the build time from the
-// binary's file time (ponytail: an -ldflags stamp if the file time ever stops meaning build time), and database is
-// one round trip through the pool.
+// binary's file time (ponytail: an -ldflags stamp if the file time ever stops meaning build time).
 var healthApp *App
 
 // healthReply: GET /api/health's body, fields in the byte order the map reply wrote them; a value not known is null.
 type healthReply struct {
-	AutoUpdate string  `json:"autoUpdate"`
-	Built      *string `json:"built"`
-	Commit     *string `json:"commit"`
-	CommitTime *string `json:"commitTime"`
-	Database   string  `json:"database"`
-	Dirty      *bool   `json:"dirty"`
-	Version    string  `json:"version"`
+	AutoUpdate string        `json:"autoUpdate"`
+	Built      *string       `json:"built"`
+	Commit     *string       `json:"commit"`
+	CommitTime *string       `json:"commitTime"`
+	Database   string        `json:"database"`
+	Dirty      *bool         `json:"dirty"`
+	Version    string        `json:"version"`
+	Writes     *healthWrites `json:"writes"`
+}
+
+type healthWrites struct {
+	Waiters      int   `json:"waiters"`
+	OldestWaitMs int64 `json:"oldestWaitMs"`
+	PoolInUse    int32 `json:"poolInUse"`
 }
 
 func init() {
@@ -50,11 +60,15 @@ func init() {
 		}
 		code := 503 // still starting until startAll ran
 		if a := healthApp; a != nil {
+			waiters, oldest := a.store.globalQueue.waiting()
+			out.Writes = &healthWrites{
+				Waiters: waiters, OldestWaitMs: oldest.Milliseconds(), PoolInUse: a.store.pool.Stat().AcquiredConns(),
+			}
 			code = 200
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			defer cancel()
-			if a.store.pool.Ping(ctx) == nil {
-				out.Database, out.AutoUpdate = "ok", a.ownAutoUpdate(ctx)
+			if autoUpdate, err := a.store.probeDatabase(ctx); err == nil {
+				out.Database, out.AutoUpdate = "ok", autoUpdate
 			} else {
 				out.Database, code = "unreachable", 503
 			}
@@ -64,4 +78,24 @@ func init() {
 		w.WriteHeader(code)
 		json.NewEncoder(w).Encode(out)
 	})
+}
+
+func (s *Store) probeDatabase(ctx context.Context) (string, error) {
+	// Neither pool's checkout pressure should determine PostgreSQL reachability.
+	cfg := s.pool.Config().ConnConfig
+	cfg.Tracer = nil
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close(ctx)
+	if err := conn.Ping(ctx); err != nil {
+		return "", err
+	}
+	if host := pds18Host(); host != "" {
+		if setting, err := db.New(conn).HostAutoUpdate(ctx, "host:"+host); err == nil {
+			return setting, nil
+		}
+	}
+	return "on", nil
 }

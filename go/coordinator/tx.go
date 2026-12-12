@@ -92,13 +92,18 @@ func (s *Store) appOf() *App {
 	return runningApp
 }
 
+type writeRouteKey struct{}
+
 func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string, retry bool, fn func(q *Request) error) error {
 	if q == nil {
 		return s.txLocks(ctx, nil, write, locks, retry, func(tx pgx.Tx) error { return fn(backgroundRequest(ctx, s.appOf(), tx)) })
 	}
 	sc := databaseScopeOf(q.person)
-	if write && q.r != nil && q.r.Pattern != "" && ctx.Value(writeOperationKey{}) == nil {
-		ctx = withWriteOperation(ctx, q.r.Pattern)
+	if write && q.r != nil && q.r.Pattern != "" {
+		ctx = context.WithValue(ctx, writeRouteKey{}, q.r.Pattern)
+		if ctx.Value(writeOperationKey{}) == nil {
+			ctx = withWriteOperation(ctx, q.r.Pattern)
+		}
 	}
 	return s.txLocks(ctx, sc, write, locks, retry, func(tx pgx.Tx) error {
 		q.tx = tx
@@ -216,6 +221,7 @@ func withSavepoint(q *Request, apply func(*Request) error) (err error) {
 	locks.held, locks.hasMax, locks.maxRank, locks.maxKey = local.held, local.hasMax, local.maxRank, local.maxKey
 	if !local.globalHeldAt.IsZero() && locks.globalHeldAt.IsZero() {
 		locks.globalHeldAt, locks.globalCaller = local.globalHeldAt, local.globalCaller
+		locks.globalWait = local.globalWait
 	}
 	if !local.dispatchHeldAt.IsZero() && locks.dispatchHeldAt.IsZero() {
 		locks.dispatchHeldAt, locks.dispatchCaller = local.dispatchHeldAt, local.dispatchCaller

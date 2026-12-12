@@ -30,6 +30,8 @@ type Store struct {
 	readPool       *pgxpool.Pool
 	backgroundPool *pgxpool.Pool
 	app            *App
+	globalQueue    writeLockQueue
+	dispatchQueue  writeLockQueue
 	authMu         sync.Mutex
 	authWrites     int
 	authGeneration uint64
@@ -157,18 +159,29 @@ type txLockState struct {
 	maxKey         string
 	globalHeldAt   time.Time
 	globalCaller   string
+	globalWait     time.Duration
 	dispatchHeldAt time.Time
 	dispatchCaller string
 }
 
 var (
 	globalHoldLogThreshold = time.Second
-	logGlobalHold          = func(caller string, held time.Duration, err error) {
-		if err != nil {
-			log.Printf("store: GLOBAL lock held %s by %s (err=%v)", held.Round(time.Millisecond), caller, err)
-			return
+	logGlobalHold          = func(ctx context.Context, caller string, held, wait time.Duration, err error) {
+		route, _ := ctx.Value(writeRouteKey{}).(string)
+		actor, _ := ctx.Value(actorKey{}).(string)
+		execution := strings.TrimPrefix(actor, "execution:")
+		if span := obs.From(ctx); execution == "" && span != nil {
+			execution = firstString(deref(span.ExecutionID), span.Attrs["fleet.execution.id"])
 		}
-		log.Printf("store: GLOBAL lock held %s by %s", held.Round(time.Millisecond), caller)
+		if execution == "" {
+			execution = obs.RunOf(ctx).ExecutionID
+		}
+		result := ""
+		if err != nil {
+			result = fmt.Sprintf(" (err=%v)", err)
+		}
+		log.Printf("store: GLOBAL lock held %s by %s%s route=%q execution_id=%q lock_wait=%s",
+			held.Round(time.Millisecond), caller, result, route, execution, wait.Round(time.Millisecond))
 	}
 	dispatchHoldLogThreshold = time.Second
 	logDispatchHold          = func(caller string, held time.Duration, err error) {
@@ -180,10 +193,11 @@ var (
 	}
 )
 
-func recordLockHeld(st *txLockState, ctx context.Context, k string) {
+func recordLockHeld(st *txLockState, ctx context.Context, k string, started time.Time) {
 	if k == GLOBAL && st.globalHeldAt.IsZero() {
 		st.globalHeldAt = time.Now()
 		st.globalCaller = globalLockCaller(ctx)
+		st.globalWait += st.globalHeldAt.Sub(started)
 	}
 	if k == DISPATCH && st.dispatchHeldAt.IsZero() {
 		st.dispatchHeldAt = time.Now()
@@ -307,6 +321,7 @@ func acquireTxLocksWait(ctx context.Context, tx pgx.Tx, noWait bool, timeout tim
 		}
 	}
 	for _, k := range pending {
+		start := time.Now()
 		if noWait {
 			held, err := tryAdvisoryLock(ctx, tx, k)
 			if err != nil {
@@ -317,10 +332,6 @@ func acquireTxLocksWait(ctx context.Context, tx pgx.Tx, noWait bool, timeout tim
 			}
 		} else {
 			timing, _ := ctx.Value(storeWriteTimingKey{}).(*storeWriteTiming)
-			var start time.Time
-			if timing != nil {
-				start = time.Now()
-			}
 			lock := db.New(tx).AdvisoryXactLock
 			var err error
 			if timing != nil && timing.lockObserver != nil && strings.HasPrefix(k, "execution:") {
@@ -340,7 +351,7 @@ func acquireTxLocksWait(ctx context.Context, tx pgx.Tx, noWait bool, timeout tim
 		}
 		r, _ := lockRank(k)
 		st.held[k] = true
-		recordLockHeld(st, ctx, k)
+		recordLockHeld(st, ctx, k, start)
 		st.maxRank = r
 		st.maxKey = k
 		st.hasMax = true
@@ -398,10 +409,7 @@ func acquireTxLocksWaitOneTryRest(ctx context.Context, tx pgx.Tx, timeout time.D
 			return err
 		}
 		timing, _ := ctx.Value(storeWriteTimingKey{}).(*storeWriteTiming)
-		var start time.Time
-		if timing != nil {
-			start = time.Now()
-		}
+		start := time.Now()
 		err := db.New(tx).AdvisoryXactLock(ctx, waitKey)
 		if timing != nil {
 			timing.writeLock += time.Since(start)
@@ -416,12 +424,13 @@ func acquireTxLocksWaitOneTryRest(ctx context.Context, tx pgx.Tx, timeout time.D
 			return err
 		}
 		st.held[waitKey] = true
-		recordLockHeld(st, ctx, waitKey)
+		recordLockHeld(st, ctx, waitKey, start)
 	}
 	for _, k := range pending {
 		if k == waitKey {
 			continue
 		}
+		start := time.Now()
 		held, err := tryAdvisoryLock(ctx, tx, k)
 		if err != nil {
 			return err
@@ -430,7 +439,7 @@ func acquireTxLocksWaitOneTryRest(ctx context.Context, tx pgx.Tx, timeout time.D
 			return advisoryTryBusyError(k)
 		}
 		st.held[k] = true
-		recordLockHeld(st, ctx, k)
+		recordLockHeld(st, ctx, k, start)
 	}
 	last := pending[len(pending)-1]
 	lastRank, _ := lockRank(last)
@@ -619,7 +628,31 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 		}
 	}
 	for attempt := 0; ; attempt++ {
-		err := s.once(ctx, sc, write, sorted, timing, fn)
+		var releaseGlobal, releaseDispatch func()
+		var globalWait, dispatchWait time.Duration
+		var err error
+		if slices.Contains(sorted, GLOBAL) {
+			releaseGlobal, globalWait, err = s.globalQueue.enter(ctx, "tx.queue-wait.global")
+		}
+		if err == nil && slices.Contains(sorted, DISPATCH) {
+			releaseDispatch, dispatchWait, err = s.dispatchQueue.enter(ctx, "tx.queue-wait.dispatch")
+		}
+		release := func() {
+			if releaseDispatch != nil {
+				releaseDispatch()
+			}
+			if releaseGlobal != nil {
+				releaseGlobal()
+			}
+		}
+		if timing != nil {
+			timing.writeAdmission += globalWait + dispatchWait
+		}
+		if err != nil {
+			release()
+			return err
+		}
+		err = s.once(ctx, sc, write, sorted, timing, globalWait, release, fn)
 		if err == nil || !retry || !retryable(err) {
 			return err
 		}
@@ -645,7 +678,13 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 	}
 }
 
-func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []string, timing *storeWriteTiming, fn func(pgx.Tx) error) error {
+func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []string, timing *storeWriteTiming, globalWait time.Duration, release func(), fn func(pgx.Tx) error) error {
+	// A panic still rolls back through BeginTxFunc before releasing local admission.
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	opts := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	if !write {
 		opts = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
@@ -720,7 +759,7 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 				s.lockObserver.active.Store(backend, active)
 			}
 		}
-		txLockStates.Store(tx, &txLockState{write: write, held: map[string]bool{}})
+		txLockStates.Store(tx, &txLockState{write: write, held: map[string]bool{}, globalWait: globalWait})
 		q := db.New(tx)
 		if a, _ := ctx.Value(actorKey{}).(string); a != "" {
 			if err := q.TxSetActor(ctx, a); err != nil {
@@ -779,6 +818,9 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		}
 		return cbErr
 	})
+	settledAt := time.Now()
+	release()
+	release = nil
 	spendAdmission.End(err)
 	endOperation()
 	if !watchCommitStart.IsZero() {
@@ -802,16 +844,16 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		if v, ok := txLockStates.LoadAndDelete(t); ok {
 			st := v.(*txLockState)
 			st.mu.Lock()
-			globalAt, globalCaller := st.globalHeldAt, st.globalCaller
+			globalAt, globalCaller, globalWait := st.globalHeldAt, st.globalCaller, st.globalWait
 			dispatchAt, dispatchCaller := st.dispatchHeldAt, st.dispatchCaller
 			st.mu.Unlock()
 			if !globalAt.IsZero() {
-				if held := time.Since(globalAt); held > globalHoldLogThreshold {
-					logGlobalHold(globalCaller, held, err)
+				if held := settledAt.Sub(globalAt); held > globalHoldLogThreshold {
+					logGlobalHold(ctx, globalCaller, held, globalWait, err)
 				}
 			}
 			if !dispatchAt.IsZero() {
-				if held := time.Since(dispatchAt); held > dispatchHoldLogThreshold {
+				if held := settledAt.Sub(dispatchAt); held > dispatchHoldLogThreshold {
 					logDispatchHold(dispatchCaller, held, err)
 				}
 			}

@@ -654,7 +654,8 @@ Phase 1 moved handlers written for synchronous SQLite onto Postgres. On SQLite o
 *   **Write** (`write` true): `READ COMMITTED` inside a **scope lock** held for the whole transaction. Each statement sees the latest committed data. Writers in the same scope run one at a time, so a handler's read, decide and write is as atomic and isolated as it was on SQLite.
     *   **GLOBAL** is the default scope.
     *   **Execution scope** `execution:<id>` is for host ingest of one execution.
-    *   Inside the process, a queue per key orders waiters before they take a pool connection, so waiters hold no connection. The transaction then takes `pg_advisory_xact_lock` on the key, which also orders writers in other processes (the migration tool, a second coordinator during a deploy).
+    *   A write that declares GLOBAL or DISPATCH queues in process for each declared shared key in lock order before pool checkout. Queued callers hold no database connection and leave the queue when their context ends. The transaction still takes `pg_advisory_xact_lock` for cross-process ordering. Dynamic locks still follow the transaction lock hierarchy.
+    *   Long GLOBAL holds log the caller, route, execution ID when known and time spent waiting for GLOBAL. The execution-task and task lifecycle row-lock queries have their own wait spans.
     *   Lock order is GLOBAL, then an execution scope. An execution-scope writer never takes GLOBAL, so the two scopes cannot deadlock.
     *   An execution-scope writer never writes `task_id`, `state`, `host_id`, `harness`, `started_at` or `seq` of an execution, nor `task_id` or `state` of a question. Those columns fire the `task_derived` recompute (migration 10), so only GLOBAL writers, which run one at a time, recompute. The recompute also locks the task's `task_derived` row before reading (two task ids in ascending order) as a second guard if this rule is ever broken.
     *   A `put` outside a transaction is a one-statement GLOBAL write, so it never lands inside another writer's transaction.
@@ -680,6 +681,7 @@ Throughput is not the constraint. A write transaction takes a few milliseconds (
 | Ops `/api/ops/:name`, MCP `/api/tools`, project and recovery routes | Same as the operation's own group. | `READ_OPERATIONS` run as reads. `LONG_OPERATIONS` (pipeline and delivery generation) open short GLOBAL transactions around their synchronous steps. All others are one GLOBAL write. |
 | UI reads (every GET and HEAD) | A consistent view. | Read snapshot. A static scan and the read-only transaction both confirm that none of them writes. |
 | Startup recovery (`onReady`) | Runs once, before traffic. | GLOBAL write |
+| Task autostart | Snapshots candidates in a read and rechecks eligibility under the task row lock before admission. | One GLOBAL and DISPATCH write per task |
 
 **Phase 2 additions.**
 

@@ -206,22 +206,9 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
 	if !needsSweep {
 		return nil
 	}
-	var tasksStartable bool
-	startableCtx, startableRead := obs.Start(startupCtx, "dispatch.startup.startable-read", obs.KindCheck)
-	err = a.store.Read(ctx, nil, func(q *Request) error {
-		_, startable := obs.Start(startableCtx, "dispatch.startup.startable-tasks", obs.KindCheck)
-		ts, err := q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{DesignerProfile: designProfileID})
-		startable.End(err)
-		tasksStartable = len(ts) > 0
-		return err
-	})
-	startableRead.End(err)
-	if err != nil {
-		return err
-	}
 	// Steps in transactions of their own, so no step holds DISPATCH (and GLOBAL) while the next one works: reconcile
-	// and problems under DISPATCH; promotion of queued messages, one transaction per pending session; the task
-	// autostart under GLOBAL (it creates sessions, serialized with task_create, session_start and project_archive); then
+	// and problems under DISPATCH; promotion of queued messages, one transaction per pending session; each task
+	// autostart under GLOBAL and DISPATCH (it creates sessions, serialized with task_create, session_start and project_archive); then
 	// the placement of each queued execution (dispatchRun, GLOBAL for a pipeline step). A step sees what the earlier ones committed.
 	if err := dispatchStep(ctx, "dispatch.prepare", func(ctx context.Context) error {
 		var ids []string
@@ -298,12 +285,8 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
 	}); err != nil {
 		return err
 	}
-	if tasksStartable {
-		if err := dispatchStep(ctx, "dispatch.autostart", func(ctx context.Context) error {
-			return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, taskAutoStart)
-		}); err != nil {
-			return err
-		}
+	if err := dispatchStep(ctx, "dispatch.autostart", a.taskAutoStart); err != nil {
+		return err
 	}
 	return dispatchStep(ctx, "dispatch.place", func(ctx context.Context) error {
 		reachedPlacement = true
