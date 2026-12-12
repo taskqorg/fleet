@@ -15,12 +15,13 @@ SELECT w.execution_id, w.attempts FROM review_result_work w
 JOIN execution e ON e.id = w.execution_id
 WHERE w.delivered_at IS NULL
   AND (w.next_attempt_at <= sqlc.arg(due_at) OR (w.attempts=0 AND EXISTS (
-    SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored')))
+    SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored' AND a.tombstoned_at IS NULL)))
   AND NOT (e.state='waiting' AND e.data ? 'receiptRestoredAt')
 ORDER BY w.next_attempt_at, w.execution_id LIMIT sqlc.arg(batch_size);
 
 -- name: ReviewResultGet :one
-SELECT w.*, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored') AS artifact_stored
+SELECT w.*, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored'
+  AND a.tombstoned_at IS NULL) AS artifact_stored
 FROM review_result_work w WHERE w.execution_id=$1;
 
 -- name: ReviewUnstoredReport :one
@@ -30,11 +31,15 @@ JOIN execution e ON e.id=w.execution_id
 JOIN artifact a ON a.execution_id=e.id
 WHERE w.execution_id=$1 AND e.state IN ('succeeded','failed','cancelled') AND e.ended_at IS NOT NULL
   AND a.project_id IS NOT DISTINCT FROM e.project_id
-  AND a.state IN ('pending','failed') AND a.tombstoned_at IS NULL AND a.role='original'
-  AND (a.id=w.artifact_id OR (split_part(a.media_type,';',1) IN ('text/markdown','text/plain')
-    AND (a.name IN ('review.md','review-reply.md','review-report.md','code-review.md')
-      OR a.name LIKE '%-code-review.md' OR a.name LIKE '%-review-report.md'
-      OR a.name LIKE 'code-review-%.md')))
+  AND a.role='original'
+  AND (
+    (a.id=w.artifact_id AND (a.state <> 'stored' OR a.tombstoned_at IS NOT NULL))
+    OR (a.state IN ('pending','failed') AND a.tombstoned_at IS NULL
+      AND split_part(a.media_type,';',1) IN ('text/markdown','text/plain')
+      AND (a.name IN ('review.md','review-reply.md','review-report.md','code-review.md')
+        OR a.name LIKE '%-code-review.md' OR a.name LIKE '%-review-report.md'
+        OR a.name LIKE 'code-review-%.md'))
+  )
 ORDER BY (a.id IS NOT DISTINCT FROM w.artifact_id) DESC, a.seq DESC
 LIMIT 1;
 

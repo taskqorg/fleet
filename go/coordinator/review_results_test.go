@@ -173,10 +173,12 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 		name             string
 		retainedReply    bool
 		storesDuringWait bool
+		purgedDuringWait bool
 	}{
 		{name: "pending-report-with-reply", retainedReply: true},
 		{name: "pending-report-without-reply"},
 		{name: "report-stored-during-wait", storesDuringWait: true},
+		{name: "report-purged-during-wait", retainedReply: true, purgedDuringWait: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := tc.name
@@ -191,7 +193,7 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 				(id,project_id,scope,content_hash,size,media_type,name,execution_id,required,role,state)
 				VALUES ($1,'hello-world','prod',$2,12,'text/markdown','code-review-example.md',$3,false,'original','pending')`,
 				pending, strings.Repeat("a", 64), run)
-			if tc.retainedReply {
+			if tc.retainedReply && !tc.purgedDuringWait {
 				lifecycleSQL(t, e, `UPDATE review_result_work SET artifact_id=$2 WHERE execution_id=$1`, run, pending)
 			}
 			now := time.Now()
@@ -215,6 +217,11 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 				checkProblems(run, 0)
 				return
 			}
+			wantState := "pending"
+			if tc.purgedDuringWait {
+				lifecycleSQL(t, e, `UPDATE artifact SET state='deleted', deleted_at=now(), tombstoned_at=now() WHERE id=$1`, pending)
+				wantState = "deleted"
+			}
 			now = now.Add(31 * time.Minute)
 			if err := kit.passQueue(e.ctx, queue); err != nil {
 				t.Fatal(err)
@@ -225,8 +232,8 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			var state string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM artifact WHERE id=$1`, pending).Scan(&state); err != nil || state != "pending" {
-				t.Fatalf("old report reservation: %q (%v)", state, err)
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM artifact WHERE id=$1`, pending).Scan(&state); err != nil || state != wantState {
+				t.Fatalf("old report reservation: got %q, want %q (%v)", state, wantState, err)
 			}
 			if tc.retainedReply {
 				if storedID == nil || *storedID == pending {
