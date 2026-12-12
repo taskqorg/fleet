@@ -68,6 +68,33 @@ func questionTransition(q *Request, id string, ev questionEvent) (bool, error) {
 	return err == nil, err
 }
 
+// withdrawnQuestionRefusal is returned only after the withdrawal and its audit
+// have been written. The store commits them before returning the conflict.
+type withdrawnQuestionRefusal struct{ reason string }
+
+func (e *withdrawnQuestionRefusal) Error() string { return e.reason }
+
+func staleQuestionAnswerReason(q *Request, row db.Question) (string, error) {
+	if row.TaskID == nil {
+		return "", nil
+	}
+	task, err := q.db().TaskGet(q.ctx(), *row.TaskID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	var decision workStallDecision
+	_ = lenientDecode(row.Data, &decision)
+	closedChange := decision.ClosedChange != nil
+	if task.State == db.TaskStateCompleted || task.State == db.TaskStateCancelled ||
+		(task.State == db.TaskStateFailed && closedChange) {
+		if closedChange {
+			return "The task is no longer open for this closed-change decision", nil
+		}
+		return "Task reached a terminal state: " + string(task.State), nil
+	}
+	return staleDeliveryQuestionReason(q, row)
+}
+
 // recordQuestionAnswer records the winning answer and the authenticated actor in the same transaction.
 func recordQuestionAnswer(q *Request, row db.Question, answer, by string) (bool, error) {
 	project := row.ProjectID

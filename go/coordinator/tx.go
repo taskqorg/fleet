@@ -61,13 +61,22 @@ func (s *Store) write(ctx context.Context, q *Request, locks []string, retry boo
 		return s.run(ctx, q, true, locks, false, fn)
 	}
 	var publications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
+	var withdrawn *withdrawnQuestionRefusal
 	run := func(wq *Request) error {
 		wq.deliveryPublications = publications
 		defer func() { wq.deliveryPublications = nil }()
-		return fn(wq)
+		withdrawn = nil
+		err := fn(wq)
+		if errors.As(err, &withdrawn) {
+			return nil
+		}
+		return err
 	}
 	for {
 		err := s.run(ctx, q, true, locks, retry, run)
+		if err == nil && withdrawn != nil {
+			return fail(409, withdrawn.reason)
+		}
 		var need *deliveryPublicationNeeded
 		if !errors.As(err, &need) {
 			return err

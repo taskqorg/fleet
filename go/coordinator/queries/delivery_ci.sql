@@ -266,6 +266,19 @@ SELECT coalesce((SELECT seq FROM audit_log
              WHERE task_id = sqlc.arg(task_id)::text AND project_id = sqlc.arg(project_id)::text
                AND kind = 'agent_run' AND tombstoned_at IS NULL ORDER BY id)::text[] AS execution_ids;
 
+-- name: DeliveryQuestionPublication :one
+-- Latest publishing observation of the exact change owned by the question's task.
+SELECT lower(a.value->>'state')::text AS state, coalesce(a.value->>'headSha', '')::text AS head, a.at
+FROM execution e JOIN audit_log a ON a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
+WHERE e.task_id = sqlc.arg(task_id)::text AND e.project_id = sqlc.arg(project_id)::text
+ AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+ AND a.target = 'publishing:' || sqlc.arg(repo)::text
+ AND a.value->>'provider' = sqlc.arg(provider)::text AND a.value->>'host' = sqlc.arg(host)::text
+ AND a.value->>'number' = sqlc.arg(number)::text
+ AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+ AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
+ORDER BY a.seq DESC LIMIT 1;
+
 -- name: DeliveryStaleObservationCards :many
 -- Open Fleet-generated delivery-observation-unavailable questions for one task and change,
 -- whether their recovery Problem is still open or was already closed.

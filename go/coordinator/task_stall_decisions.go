@@ -261,6 +261,10 @@ func recoveryQuestionActions(q *Request, row db.Question, d workStallDecision) (
 		return nil, err
 	}
 	if cc := d.ClosedChange; cc != nil {
+		reason, err := deliveryPremiseOf(d, p).recordedInvalidation(q, row, true)
+		if err != nil || reason != "" {
+			return nil, err
+		}
 		return checkedRecoveryControls(cc.Actions, func(action string) error {
 			_, err := checkClosedChangeAction(q, p, deref(row.TaskID), cc, action, cc.SessionID)
 			return err

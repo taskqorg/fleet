@@ -1982,7 +1982,7 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 		return cur, nil
 	}
 	var stall workStallDecision
-	if lenientDecode(cur.Data, &stall) == nil && isDeliveryCancelDecision(cur, stall) {
+	if lenientDecode(cur.Data, &stall) == nil && (stall.DeliveryPremise != nil || stall.ClosedChange != nil || isDeliveryCancelDecision(cur, stall)) {
 		return cur, nil
 	}
 	var prob struct {
@@ -2037,6 +2037,18 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if err := questionAnswerAuthority(q, cur); err != nil {
 		return nil, err
 	}
+	if cur.State == db.QuestionStateOpen {
+		reason, err := staleQuestionAnswerReason(q, cur)
+		if err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			if err := withdrawLifecycleDecision(q, cur.ID, cur.ProjectID, reason); err != nil {
+				return nil, err
+			}
+			return nil, &withdrawnQuestionRefusal{reason: reason}
+		}
+	}
 	ownerAction := ownerActionOf(cur.Options)
 	if ownerAction != nil && answer != approveVisualPromotion && answer != declineOwnerAction {
 		return nil, fail(400, "Choose Promote to full design or Decline")
@@ -2083,6 +2095,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		return questionRecord(q, id)
 	}
 	if cur.State != db.QuestionStateOpen {
+		if closedChange || deliveryCancel {
+			if reason := jsonPathString(cur.Data, "withdrawal.reason"); reason != "" {
+				return nil, fail(409, reason)
+			}
+		}
 		return nil, fail(409, "Question withdrawn")
 	}
 	if answer == coverageWaitOption && coverageResetExpired(stall.CoverageResetAt, nowMs()) {

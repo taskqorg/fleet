@@ -632,8 +632,8 @@ SELECT * FROM question WHERE id=$1 AND kind IN ('agent_question','operator_decis
 
 -- name: TaskWakeQuestionTask :one
 SELECT q.task_id FROM question q WHERE q.id=$1
- AND NOT (task_recovery_offer_retired(q.id)
-  AND EXISTS (SELECT 1 FROM task t WHERE t.id=q.task_id AND t.state IN ('paused','completed','failed','cancelled')));
+ AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=q.task_id
+  AND (t.state IN ('completed','cancelled') OR (t.state IN ('paused','failed') AND task_recovery_offer_retired(q.id))));
 
 -- name: TaskWakeForAction :one
 SELECT * FROM task_wake WHERE task_id=$1 AND disposition IS NULL
@@ -670,7 +670,7 @@ SELECT coalesce(max(seq),0)::bigint FROM question;
 -- name: StaleLifecycleDecisions :many
 -- A generated stall card can have only a problemId and stall key, without question.task_id.
 -- The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
-SELECT decision.id,decision.seq,decision.project_id,decision.reason,decision.close_problem_id FROM (
+SELECT DISTINCT ON (decision.seq) decision.id,decision.seq,decision.project_id,decision.reason,decision.close_problem_id FROM (
 SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
   ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason,
  (CASE WHEN t.id=q.task_id AND t.state='cancelled'
@@ -679,7 +679,7 @@ SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Pro
    AND p.state='open' AND p.source='task-recovery'
    AND p.cause='problem:task-recovery:' || t.id || ':delivery-nonconvergence'
    AND p.question_id=q.id
-  THEN p.id ELSE '' END)::text AS close_problem_id
+  THEN p.id ELSE '' END)::text AS close_problem_id, 0 AS priority
 FROM question q
 LEFT JOIN problem p ON p.id=q.data->>'problemId' AND p.project_id IS NOT DISTINCT FROM q.project_id
 LEFT JOIN task t ON t.id=coalesce(nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId',q.task_id)
@@ -691,6 +691,7 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
   OR (t.id=q.task_id AND t.state IN ('completed','failed','cancelled')
     AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
+  OR (t.id=q.task_id AND p.state='closed' AND q.data ? 'closedChange')
   OR (t.id=q.task_id AND t.state='cancelled'
     AND q.session_id IS NULL AND q.execution_id IS NULL
     AND q.data->>'escalation' IN ('authority','closed-change')
@@ -701,7 +702,7 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
  AND (sqlc.narg(problem_ids)::text[] IS NULL OR p.id=ANY(sqlc.narg(problem_ids)::text[]))
 UNION ALL
 -- The validated question target stays fixed when the asking conversation attaches to another task.
-SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason,''::text AS close_problem_id
+SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason,''::text AS close_problem_id, 0 AS priority
 FROM question q JOIN task t ON t.id=q.task_id
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND q.kind IN ('agent_question','operator_decision') AND q.data @> '{"taskLaunch":true}'::jsonb
@@ -710,7 +711,7 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND sqlc.narg(problem_ids)::text[] IS NULL
 UNION ALL
 -- Draft selection and rework belong to the card's bound task, regardless of any task named in the prose.
-SELECT q.id,q.project_id,q.seq,'Design handoff withdrawn because its design task was cancelled'::text AS reason,''::text AS close_problem_id
+SELECT q.id,q.project_id,q.seq,'Design handoff withdrawn because its design task was cancelled'::text AS reason,''::text AS close_problem_id, 0 AS priority
 FROM question q JOIN task t ON t.id=q.task_id AND t.project_id=q.project_id
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled' AND t.tombstoned_at IS NULL
  AND q.project_id='fleet' AND q.kind='operator_decision' AND q.class='owner_decision'
@@ -720,23 +721,41 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled' AND t.t
  AND sqlc.narg(problem_ids)::text[] IS NULL
 UNION ALL
 -- Retired acceptance offers are withdrawn without scheduling work, including on paused and terminal tasks.
-SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason,''::text AS close_problem_id
+SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason,''::text AS close_problem_id, 0 AS priority
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='acceptance' AND q.asked_by='fleet:recovery'
  AND task_recovery_offer_retired(q.id)
  AND (sqlc.narg(task_id)::text IS NULL OR q.task_id=sqlc.narg(task_id)::text)
  AND sqlc.narg(problem_ids)::text[] IS NULL
 UNION ALL
-SELECT q.id,q.project_id,q.seq,'Fleet reconciled the installed delivery'::text AS reason,''::text AS close_problem_id
+SELECT q.id,q.project_id,q.seq,'Fleet reconciled the installed delivery'::text AS reason,''::text AS close_problem_id, 0 AS priority
 FROM question q JOIN task t ON t.id=q.task_id AND t.project_id IS NOT DISTINCT FROM q.project_id
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='completed' AND q.data ? 'taskFailureTriage'
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND sqlc.narg(problem_ids)::text[] IS NULL
+UNION ALL
+SELECT q.id,q.project_id,q.seq,
+ (CASE WHEN q.data ? 'closedChange' THEN 'The task is no longer open for this closed-change decision'
+   ELSE 'Task reached a terminal state: ' || t.state::text END)::text, ''::text, 1
+FROM question q JOIN task t ON t.id=q.task_id
+WHERE q.state='open' AND t.state IN ('completed','cancelled')
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
+ AND sqlc.narg(problem_ids)::text[] IS NULL
+UNION ALL
+-- The audit rechecks the delivery premise in the write transaction against retained evidence.
+SELECT q.id,q.project_id,q.seq,''::text,''::text, 2
+FROM question q
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.task_id IS NOT NULL
+ AND q.kind='operator_decision' AND q.asked_by='fleet'
+ AND (q.data ? 'deliveryPremise' OR q.data ? 'closedChange'
+      OR (q.data->>'escalation'='authority' AND q.data->'stallActions'='["cancel"]'::jsonb))
+ AND sqlc.narg(task_id)::text IS NULL AND sqlc.narg(problem_ids)::text[] IS NULL
+ AND sqlc.arg(audit_delivery)::boolean
 ) decision
 WHERE decision.seq > sqlc.arg(after_seq)::bigint
  AND (sqlc.narg(through_seq)::bigint IS NULL OR decision.seq <= sqlc.narg(through_seq)::bigint)
  AND (sqlc.narg(decision_id)::text IS NULL OR decision.id=sqlc.narg(decision_id)::text)
-ORDER BY decision.seq LIMIT sqlc.narg(lim)::int;
+ORDER BY decision.seq, decision.priority LIMIT sqlc.narg(lim)::int;
 
 -- name: TaskRecoveryTaskLock :one
 -- Serialize recovery controls with the task share lock acquired by new messages.

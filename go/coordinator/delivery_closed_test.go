@@ -629,7 +629,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 	})
 
-	t.Run("existing closed-change card is refused on answer and withdrawn on poll after replacement merges", func(t *testing.T) {
+	t.Run("answer withdraws the superseded closed-change card before the poll", func(t *testing.T) {
 		project, _, taskID, _, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "withdraw-superseded", "main", false)
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 
@@ -653,10 +653,19 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 
 		// Even before the next poll, answering Cancel on the superseded card is refused and leaves the task open.
-		if code, _ := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+		if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
 			"questionId": qid, "answer": closedChangeCancel,
-		}, e.ownerHeaders()); code != 409 {
-			t.Fatalf("superseded cancel status = %d, want 409", code)
+		}, e.ownerHeaders()); code != 409 || reply["message"] != supersededClosedQuestion {
+			t.Fatalf("superseded answer = %d %v", code, reply)
+		}
+		var state, reason string
+		var audited bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, data->'withdrawal'->>'reason',
+			EXISTS (SELECT 1 FROM audit_log WHERE target='question:'||q.id AND value='"withdrawn"'
+			  AND payload->>'reason'=q.data->'withdrawal'->>'reason')
+			FROM question q WHERE id=$1`, qid).Scan(&state, &reason, &audited); err != nil ||
+			state != "withdrawn" || reason != supersededClosedQuestion || !audited {
+			t.Fatalf("answer withdrawal = %s, %q, audited=%t: %v", state, reason, audited, err)
 		}
 		var taskState string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM task WHERE id=$1`, taskID).Scan(&taskState); err != nil {
@@ -666,7 +675,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatal("superseded card cancelled the task")
 		}
 
-		// The next poll proactively closes the superseded Problem and withdraws the stale card.
+		// The next poll closes the superseded Problem and preserves the withdrawal.
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 
 		var qState, pState string

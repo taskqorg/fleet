@@ -383,9 +383,10 @@ func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o 
 	options = append(options, closedChangeCancel)
 	actions = append(actions, closedActionCancel)
 	return options, workStallDecision{
-		ProblemID:  open.ID,
-		Problem:    problemCode(open.Seq),
-		Escalation: "closed-change",
+		ProblemID:       open.ID,
+		Problem:         problemCode(open.Seq),
+		Escalation:      "closed-change",
+		DeliveryPremise: target.questionPremise(head),
 		ClosedChange: &closedChangeDecision{
 			Change:     target.key(),
 			Provider:   target.ref.Provider,

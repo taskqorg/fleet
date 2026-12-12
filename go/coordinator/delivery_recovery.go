@@ -422,6 +422,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			landed = true
 		}
 	}
+	if readErr == nil && (landed || o.head != "") {
+		if err := withdrawStaleRecoveryDecisions(q, target, o, landed); err != nil {
+			return err
+		}
+	}
 	if landed {
 		if readErr != nil {
 			return skip("retained-merge-proof")
@@ -836,7 +841,7 @@ func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarge
 }
 
 func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryTarget, latest db.TaskAcceptanceExecutionRow, o deliveryRecoveryObservation, code deliveryRecoveryCode, reason string) error {
-	if t.State == db.TaskStateCancelled {
+	if t.State == db.TaskStateCancelled || t.State == db.TaskStateCompleted {
 		return nil
 	}
 	route, registered := deliveryProblemRoutes[code]
@@ -1076,8 +1081,7 @@ func retireStaleDeliveryObservationCard(q *Request, taskID string, projectID *st
 	return nil
 }
 
-// reconcileMergedWorkerObservationCard retires an orphaned transient delivery-observation-unavailable
-// card when the latest publishing receipt for the change already recorded state "merged".
+// reconcileMergedWorkerObservationCard retires stale decisions after a recorded merge.
 func reconcileMergedWorkerObservationCard(ctx context.Context, a *App, target deliveryRecoveryTarget) {
 	id := deref(target.worker.TaskID)
 	if id == "" {
@@ -1085,6 +1089,11 @@ func reconcileMergedWorkerObservationCard(ctx context.Context, a *App, target de
 	}
 	var hasStale bool
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		_, reason, err := staleObservedRecoveryDecision(q, target, deliveryRecoveryObservation{}, true)
+		if err != nil || reason != "" {
+			hasStale = reason != ""
+			return err
+		}
 		cards, err := q.db().DeliveryStaleObservationCards(q.ctx(), db.DeliveryStaleObservationCardsParams{
 			TaskID: id, Change: target.key(),
 		})
@@ -1110,6 +1119,9 @@ func reconcileMergedWorkerObservationCard(ctx context.Context, a *App, target de
 			return nil
 		}
 		if err != nil || deref(t.ProjectID) != deref(target.worker.ProjectID) {
+			return err
+		}
+		if err := withdrawStaleRecoveryDecisions(q, target, deliveryRecoveryObservation{}, true); err != nil {
 			return err
 		}
 		return retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), "Recorded merge receipt confirmed "+target.key()+" merged")

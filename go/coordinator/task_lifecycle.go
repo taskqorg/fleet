@@ -168,12 +168,12 @@ func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 				page.through = through
 			}
 			return q.db().StaleLifecycleDecisions(q.ctx(), db.StaleLifecycleDecisionsParams{
-				AfterSeq: page.after, ThroughSeq: &page.through, Lim: ptr(int32(taskWakeCohort)),
+				AfterSeq: page.after, ThroughSeq: &page.through, Lim: ptr(int32(taskWakeCohort)), AuditDelivery: true,
 			})
 		},
 		func(row db.StaleLifecycleDecisionsRow) (int64, string) { return row.Seq, row.ID },
 		func(q *Request, row db.StaleLifecycleDecisionsRow) error {
-			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{DecisionID: &row.ID})
+			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{DecisionID: &row.ID, AuditDelivery: true})
 		})
 	closeErr := runPassItems(ctx, a, "cancelled-delivery-problems", &a.staleDeliveryProblemCursor, taskWakeCohort, []string{GLOBAL},
 		func(q *Request, page *passCursor) ([]db.CancelledDeliveryRecoveryProblemsRow, error) {
@@ -246,7 +246,21 @@ func withdrawStaleLifecycleDecisions(q *Request, filter db.StaleLifecycleDecisio
 	}
 	var closeProblems []string
 	for _, row := range rows {
-		if err := withdrawLifecycleDecision(q, row.ID, row.ProjectID, row.Reason); err != nil {
+		reason := row.Reason
+		if reason == "" {
+			card, err := q.db().TaskQuestion(q.ctx(), row.ID)
+			if err != nil {
+				return err
+			}
+			reason, err = staleDeliveryQuestionReason(q, card)
+			if err != nil {
+				return err
+			}
+			if reason == "" {
+				continue
+			}
+		}
+		if err := withdrawLifecycleDecision(q, row.ID, row.ProjectID, reason); err != nil {
 			return err
 		}
 		if row.CloseProblemID != "" && !slices.Contains(closeProblems, row.CloseProblemID) {

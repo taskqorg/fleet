@@ -216,7 +216,7 @@ func TestDesignerPicturesReachOwnerChoiceWithoutRenderer(t *testing.T) {
 }
 
 // T-FLT-929: a cancelled design handoff leaves no owner action, while its replacement keeps its choice.
-func TestCancelledDesignHandoffRetiresOnlyItsDraftChoice(t *testing.T) {
+func TestCancelledDesignHandoffRetiresTaskBoundChoices(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	fleetDesignProject(t, e)
 	headers := e.ownerHeaders()
@@ -310,10 +310,11 @@ func TestCancelledDesignHandoffRetiresOnlyItsDraftChoice(t *testing.T) {
 	if got := question(replacement); got.State != "open" || deref(got.AnswerEligibility) != "eligible" || len(got.BlockedAnswers) != 0 {
 		t.Errorf("replacement draft is no longer selectable: %+v", got)
 	}
-	for _, id := range []string{"product-choice", "queue-plan"} {
-		if got := question(id).State; got != "open" {
-			t.Errorf("ordinary owner decision %s is %s", id, got)
-		}
+	if got := question("product-choice").State; got != "withdrawn" {
+		t.Errorf("choice bound to the cancelled task stayed %s", got)
+	}
+	if got := question("queue-plan").State; got != "open" {
+		t.Errorf("taskless choice changed to %s", got)
 	}
 }
 

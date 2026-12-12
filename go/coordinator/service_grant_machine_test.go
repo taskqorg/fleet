@@ -370,6 +370,8 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 		t.Fatal("eligible acceptance lost its machine attribution")
 	}
 
+	var questionTask contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": project, "title": "Invented work with a pending decision", "held": false}, machine, &questionTask)
 	var cursor, feed contract.ChangesSinceReply
 	e.opInto(t, "changes_since", doc{}, machine, &cursor)
 	questions := map[string]string{}
@@ -378,7 +380,7 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 			qkind, taskID, data := "agent_question", "", doc{}
 			switch kind {
 			case "human":
-				qkind, taskID = "operator_decision", work.Id
+				qkind, taskID = "operator_decision", questionTask.Id
 				data["humanOnly"] = true
 			case "product":
 				qkind, data = "operator_decision", doc{"productChoice": doc{"options": []string{"Choose"}}}
