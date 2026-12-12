@@ -1209,6 +1209,7 @@ const providersJSON = `
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "workflow": "^[A-Za-z0-9_.-]+$", "event": "^[a-z_]+$", "sha": "^[0-9a-f]{40}$"}
    },
    "org_runners": {
+    "forbiddenIsCall": true,
     "method": "GET",
     "path": "/orgs/{owner}/actions/runners?per_page=100",
     "unit": "requests",
