@@ -1009,6 +1009,9 @@ func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {
 	if err != nil || !pr.Delivered || proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
 		return "", err
 	}
+	if current, err := taskDeliveryIsCurrent(q, t.ID, pr); err != nil || !current {
+		return "", err
+	}
 	return deliveryCheckInput(t, pr, requirement, proof.VerificationKey, false), nil
 }
 
