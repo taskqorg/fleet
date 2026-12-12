@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -28,14 +29,23 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		CREATE FUNCTION events_audit() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN
 			INSERT INTO i18n_audit_log(event_id, hash) VALUES (NEW.id, i18n_source_hash(NEW.name)); RETURN NEW; END$$;
 		CREATE TRIGGER events_audit AFTER UPDATE ON events FOR EACH ROW EXECUTE FUNCTION events_audit();
-		CREATE TABLE sessions(token text); CREATE VIEW session_report AS SELECT token FROM sessions; CREATE VIEW session_count AS SELECT count(*) FROM session_report;
+		CREATE TABLE a_conditional(id int, name text);
+		CREATE TRIGGER audit_conditional AFTER UPDATE ON a_conditional FOR EACH ROW WHEN (OLD.name <> NEW.name) EXECUTE FUNCTION events_audit();
+		CREATE TABLE a_replica(id int, name text);
+		CREATE TRIGGER audit_replica AFTER UPDATE ON a_replica FOR EACH ROW EXECUTE FUNCTION events_audit();
+		ALTER TABLE a_replica ENABLE REPLICA TRIGGER audit_replica;
+		INSERT INTO a_conditional VALUES (1, 'a'); INSERT INTO a_replica VALUES (1, 'a');
+		CREATE TABLE sessions(id serial, token text); CREATE VIEW session_report AS SELECT token FROM sessions; CREATE VIEW session_count AS SELECT count(*) FROM session_report;
 		CREATE TABLE app_users(id int PRIMARY KEY, email text, password_hash text);
 		CREATE VIEW user_emails AS SELECT id, email FROM app_users; CREATE VIEW user_secrets AS SELECT id, password_hash FROM app_users;
+		CREATE VIEW user_row AS SELECT id, to_jsonb(u) AS row_data FROM app_users u;
 		CREATE TABLE profiles(id int, bio text, verified bool);
 		CREATE TABLE auth_tokens(id int, t text) PARTITION BY RANGE (id); CREATE TABLE auth_tokens_p1 PARTITION OF auth_tokens FOR VALUES FROM (0) TO (100);
-		INSERT INTO events(name) VALUES ('a'), ('b'); INSERT INTO app_users VALUES (1, 'a@x', 'h'); INSERT INTO sessions VALUES ('s');
-		GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON events, i18n_audit_log, sessions, app_users, auth_tokens, auth_tokens_p1 TO app_rw;
-		GRANT SELECT ON session_report, session_count, user_emails, user_secrets TO app_rw;
+		INSERT INTO events(name) VALUES ('a'), ('b'); INSERT INTO app_users VALUES (1, 'a@x', 'h'); INSERT INTO sessions(token) VALUES ('s');
+		GRANT SELECT(name), UPDATE(name) ON events TO app_rw;
+		GRANT INSERT, DELETE, TRUNCATE ON events TO app_rw;
+		GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON a_conditional, a_replica, i18n_audit_log, sessions, app_users, auth_tokens, auth_tokens_p1 TO app_rw;
+		GRANT SELECT ON session_report, session_count, user_emails, user_secrets, user_row TO app_rw;
 		GRANT SELECT (id, bio), UPDATE (bio) ON profiles TO app_rw;
 		GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO app_rw;
 		GRANT EXECUTE ON FUNCTION i18n_source_hash(text), events_audit() TO app_rw`)
@@ -72,7 +82,9 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		}
 	}
 	expect("after mirror", map[string]string{
-		"SELECT has_table_privilege('" + login + "', 'events', 'SELECT, INSERT, UPDATE, DELETE')":                        "t",
+		"SELECT has_column_privilege('" + login + "', 'events', 'name', 'SELECT')":                                       "t",
+		"SELECT has_column_privilege('" + login + "', 'events', 'name', 'UPDATE')":                                       "t",
+		"SELECT has_table_privilege('" + login + "', 'events', 'SELECT, UPDATE')":                                        "f",
 		"SELECT has_table_privilege('" + login + "', 'events', 'TRUNCATE')":                                              "f",
 		"SELECT has_table_privilege('" + login + "', 'i18n_audit_log', 'INSERT')":                                        "t",
 		"SELECT has_sequence_privilege('" + login + "', 'i18n_audit_log_id_seq', 'USAGE')":                               "t",
@@ -81,6 +93,8 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		"SELECT has_table_privilege('" + login + "', 'session_report', 'SELECT')":                                        "f",
 		"SELECT has_table_privilege('" + login + "', 'session_count', 'SELECT')":                                         "f",
 		"SELECT has_table_privilege('" + login + "', 'user_secrets', 'SELECT')":                                          "f",
+		"SELECT has_table_privilege('" + login + "', 'user_row', 'SELECT')":                                              "f",
+		"SELECT has_sequence_privilege('" + login + "', 'sessions_id_seq', 'USAGE, SELECT, UPDATE')":                     "f",
 		"SELECT has_table_privilege('" + login + "', 'user_emails', 'SELECT')":                                           "t",
 		"SELECT has_table_privilege('" + login + "', 'auth_tokens_p1', 'SELECT')":                                        "f",
 		"SELECT has_column_privilege('" + login + "', 'app_users', 'email', 'SELECT')":                                   "t",
@@ -97,6 +111,21 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		"SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a WHERE a.grantee = '" + login + "'::regrole":             "0",
 		"SELECT shobj_description('" + group + "'::regrole, 'pg_authid')":                                                "fleet group: app write mirror of app_rw",
 	})
+	for name, want := range map[string]string{"user_row": "t", "user_emails": "f", "auth_tokens_p1": "t", "sessions_id_seq": "t"} {
+		if out, err := recipe(fmt.Sprintf("pg-closed app %s %x", rules, name)); err != nil || strings.TrimSpace(out) != want {
+			t.Errorf("Closed classification for %s: %v\n%s", name, err, out)
+		}
+	}
+	for _, privilege := range []string{"SELECT ON user_row", "USAGE ON SEQUENCE sessions_id_seq", "SELECT (password_hash) ON app_users"} {
+		migrate("GRANT " + privilege + " TO PUBLIC")
+		if out, err := recipe("pg-group " + group + " app app_rw " + rules + " write"); err == nil || !strings.Contains(out, "accessible through PUBLIC") {
+			t.Errorf("mirror accepted a PUBLIC grant on Closed: %v\n%s", err, out)
+		}
+		if out, err := probe(login, rules, "write", group); err == nil || !strings.Contains(out, "has privileges on Closed object") {
+			t.Errorf("probe accepted a PUBLIC grant on Closed: %v\n%s", err, out)
+		}
+		migrate("REVOKE " + privilege + " FROM PUBLIC")
+	}
 	// A second run changes nothing.
 	if out, err := recipe("pg-group " + group + " app app_rw " + rules + " write"); err != nil || strings.Contains(out, "drift") || !strings.Contains(out, "0 granted, 0 revoked") {
 		t.Fatalf("pg-group again: %v\n%s", err, out)
@@ -161,11 +190,27 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		t.Fatalf("probe read: %v\n%s", err, out)
 	}
 	expect("read group", map[string]string{
-		"SELECT has_table_privilege('" + reader + "', 'events', 'SELECT')":                      "t",
+		"SELECT has_column_privilege('" + reader + "', 'events', 'name', 'SELECT')":             "t",
 		"SELECT has_table_privilege('" + reader + "', 'events', 'INSERT')":                      "f",
 		"SELECT has_function_privilege('" + reader + "', 'venue_slug(text)', 'EXECUTE')":        "f",
 		"SELECT has_column_privilege('" + reader + "', 'app_users', 'password_hash', 'SELECT')": "t", // no columns rule on this read grant
 	})
+	// Grants whose only write privilege is INSERT prove their permission without claiming a trigger ran.
+	psql("app", "CREATE ROLE app_insert NOLOGIN")
+	migrate("CREATE TABLE insert_only(value integer); GRANT SELECT(name) ON events TO app_insert; GRANT INSERT(value) ON insert_only TO app_insert")
+	const insertGroup, inserter = "fleet_app_insert_write", "fleet_app_ddd444"
+	if out, err := recipe("pg-group " + insertGroup + " app app_insert * write"); err != nil {
+		t.Fatalf("pg-group insert only: %v\n%s", err, out)
+	}
+	if out, err := recipe("pg-member " + inserter + " app " + insertGroup + " write"); err != nil {
+		t.Fatalf("pg-member insert only: %v\n%s", err, out)
+	}
+	if out, err := probe(inserter, "*", "write", insertGroup); err != nil || !strings.Contains(out, "write privilege ok app (trigger execution unverified)") {
+		t.Fatalf("probe insert only: %v\n%s", err, out)
+	}
+	if out, err := recipe("revoke-pg " + inserter + " app " + insertGroup); err != nil {
+		t.Fatalf("revoke inserter: %v\n%s", err, out)
+	}
 	// Revoke: the group stays while a member is left, and goes with its last member.
 	if out, err := recipe("pg-member fleet_app_ccc333 app " + group + " write"); err != nil {
 		t.Fatalf("second member: %v\n%s", err, out)
@@ -176,12 +221,15 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 	if out, err := recipe("revoke-pg fleet_app_ccc333 app " + group); err != nil || !strings.Contains(out, "group "+group+" dropped") {
 		t.Fatalf("revoke the last member: %v\n%s", err, out)
 	}
+	if out, err := recipe("pg-group " + group + " app app_rw " + rules + " write fleet_app_ccc333"); err == nil || !strings.Contains(out, "no longer belongs to group") {
+		t.Fatalf("a pending self-heal recreated a revoked group: %v\n%s", err, out)
+	}
 	if out, err := recipe("revoke-pg " + reader + " app " + readGroup); err != nil || !strings.Contains(out, "dropped") {
 		t.Fatalf("revoke reader: %v\n%s", err, out)
 	}
 	expect("after revoke", map[string]string{
-		"SELECT count(*) FROM pg_roles WHERE rolname LIKE 'fleet_%'":                                                                   "0",
-		"SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a WHERE a.grantee::regrole::text LIKE 'fleet_%'":                        "0",
-		"SELECT has_table_privilege('app_rw', 'events', 'UPDATE') AND has_function_privilege('app_rw', 'venue_slug(text)', 'EXECUTE')": "t",
+		"SELECT count(*) FROM pg_roles WHERE rolname LIKE 'fleet_%'":                                                                            "0",
+		"SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a WHERE a.grantee::regrole::text LIKE 'fleet_%'":                                 "0",
+		"SELECT has_column_privilege('app_rw', 'events', 'name', 'UPDATE') AND has_function_privilege('app_rw', 'venue_slug(text)', 'EXECUTE')": "t",
 	})
 }

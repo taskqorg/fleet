@@ -1258,7 +1258,7 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 	selfHeal, healNote := "", ""
 	if tool == "sql_execute" && line.Outcome != contract.CallOutcomeOk {
 		if denied, ok := accessDeniedObject(line); ok {
-			line, healNote, selfHeal = a.accessSelfHeal(callCtx, auth.person.Email, connName, denied, line, func() contract.CallLine {
+			line, healNote, selfHeal = a.accessSelfHeal(callCtx, auth.person.Email, connName, args.SQL, denied, line, func() contract.CallLine {
 				writeNonce = strings.ReplaceAll(newID(), "-", "") // the retry is a call of its own
 				target.Header[contract.GatewayWriteNonceHeader] = writeNonce
 				return call()

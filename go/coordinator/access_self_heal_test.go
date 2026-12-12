@@ -37,6 +37,11 @@ func TestAccessMirrorSelfHeal(t *testing.T) {
 		  '{"connection":"cs-write","people":["simon@trial.test"],"scope":{"database":"cyprusbz","tables":["*"],"appRole":"cyprusbz_app","exclude":["sessions"],"columns":[{"table":"app_users","hide":["password_hash"]}]}}');`)
 
 	var mirrors atomic.Int32
+	checkClosed := accessCheckClosed
+	t.Cleanup(func() { accessCheckClosed = checkClosed })
+	accessCheckClosed = func(_ context.Context, _ accessGrant, _ []accessHop, name string) (bool, error) {
+		return name == "session_report" || name == "sessions_id_seq" || name == "sessions_child", nil
+	}
 	mirror := accessMirrorNow
 	t.Cleanup(func() { accessMirrorNow = mirror })
 	accessMirrorNow = func(_ context.Context, g accessGrant, hops []accessHop) (string, error) {
@@ -100,13 +105,22 @@ func TestAccessMirrorSelfHeal(t *testing.T) {
 	if res := execute("SELECT password_hash FROM app_users", "table app_users"); !res.IsError || !strings.Contains(res.Content[0].Text, "Closed on purpose") || mirrors.Load() != 0 {
 		t.Fatalf("hidden column: %+v", res)
 	}
+	for _, object := range []string{"view session_report", "sequence sessions_id_seq", "table sessions_child"} {
+		if res := execute("UPDATE events SET name = 'x' WHERE id = 7", object); !res.IsError ||
+			!strings.Contains(res.Content[0].Text, "Closed on purpose (sign-in secrets): "+object) || calls.Load() != 1 || mirrors.Load() != 0 {
+			t.Fatalf("derived Closed object %s: %+v calls %d mirrors %d", object, res, calls.Load(), mirrors.Load())
+		}
+	}
+	if res := execute("UPDATE app_users AS u SET email = u.email", "table app_users", "ok"); res.IsError || calls.Load() != 2 || mirrors.Load() != 1 {
+		t.Fatalf("open column on a partially Closed table: %+v calls %d mirrors %d", res, calls.Load(), mirrors.Load())
+	}
 	// Self-heal: the mirror fixes it and the retry is the answer.
 	if res := execute("UPDATE events SET name = 'x' WHERE id = 7", "table i18n_audit_log", "ok"); res.IsError || calls.Load() != 2 || mirrors.Load() != 1 ||
 		!strings.Contains(res.Content[0].Text, `"committed":true`) {
 		t.Fatalf("self-heal: %+v calls %d mirrors %d", res, calls.Load(), mirrors.Load())
 	}
 	var detail string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'detail' FROM execution WHERE kind = 'tool_run' AND data->>'tool' = 'sql_execute' AND data->>'outcome' = 'ok'`).Scan(&detail); err != nil ||
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'detail' FROM execution WHERE kind = 'tool_run' AND data->>'tool' = 'sql_execute' AND data->>'outcome' = 'ok' AND data->>'detail' LIKE '%UPDATE events%'`).Scan(&detail); err != nil ||
 		!strings.Contains(detail, "self-heal: call write-") || !strings.Contains(detail, "drift grant EXECUTE on routine public.i18n_source_hash(text) | mirror") || !strings.Contains(detail, "UPDATE events") {
 		t.Fatalf("self-heal audit: %q %v", detail, err)
 	}

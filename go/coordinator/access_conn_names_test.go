@@ -103,4 +103,15 @@ func TestAccessConnectionNamesUnique(t *testing.T) {
 	if _, intake := state(); intake["cz-pds20-postgres"] != "paused" || intake["cz-pds20-postgres-write"] != "all" {
 		t.Fatalf("after the last holder's revoke: %v", intake)
 	}
+	lifecycleSQL(t, e, `UPDATE api_connection SET payload = jsonb_set(payload, '{tools}', '["sql_query","sql_schema"]')
+		WHERE id = 'connection:cz-pds20-postgres-write';
+		INSERT INTO api_connection (id, name, provider, payload)
+		VALUES ('connection:cz-files', 'cz-files', 'project-files', '{"intake":"all"}');
+		UPDATE access_grant SET payload = payload - 'connection' WHERE id = 'g0';
+		UPDATE access_grant SET state = 'ready', payload = jsonb_set(payload, '{connection}', '"cz-files"') WHERE id = 'rd'`)
+	repair()
+	names, intake = state()
+	if names["g0"] != "cz-postgres" || names["rd"] != "cz-pds20-postgres" || intake[names["g0"]] != "all" || intake[names["rd"]] != "all" {
+		t.Fatalf("repair of missing and mismatched connections: %v %v", names, intake)
+	}
 }

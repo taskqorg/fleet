@@ -251,7 +251,7 @@ func accessRecipe(g accessGrant, via string) []string {
 	if group := accessGroupRole(g); group != "" {
 		probe = "Probe: mirrors " + deref(g.Scope.AppRole) + " again and reports drift, reading works"
 		if g.Level == "write" {
-			probe += ", one row of a table with triggers is updated in a rolled-back transaction"
+			probe += ", when a suitable row is available, one row of a table with triggers is updated in a rolled-back transaction"
 		} else {
 			probe += ", writing is refused"
 		}
@@ -602,7 +602,7 @@ func accessScopeCheck(kind string, s *contract.AccessScope) error {
 			}
 		}
 	case "postgres":
-		if len(s.ReadOnly) > 0 {
+		if s.ReadOnly != nil {
 			return fail(400, "readOnly was removed (owner decision 2026-12-12): triggers write audit tables, so a read-only table broke every update of its source; leave such tables writable, put sign-in secrets in exclude, and name appRole to mirror the application role")
 		}
 		if s.Database == nil || !accessPGName.MatchString(*s.Database) || len(s.Tables) == 0 || len(s.Tables) > 200 || len(s.Paths) > 0 ||
@@ -927,6 +927,19 @@ func accessQuestionEnded(q *Request, questionID string, ev questionEvent) error 
 	}
 	switch {
 	case ev.To == "answered" && deref(ev.Answer) == approvalYes:
+		r, err := q.db().AccessGrantGet(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		g := accessGrantOf(r)
+		if g.Scope.AppRole != nil {
+			if err := acquireTxLocks(q.ctx(), q.tx, "project:"+g.ProjectID); err != nil {
+				return err
+			}
+		}
+		if err := accessGroupConflict(q, g.ProjectID, g.ServerID, g.ID, g.Kind, g.Level, g.Scope); err != nil {
+			return err
+		}
 		return accessQueue(q, id, "provisioning", "provision")
 	case ev.To == "answered":
 		return accessGrantTransition(q, id, "declined")

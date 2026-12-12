@@ -220,5 +220,5 @@ var accessMirrorNow = func(ctx context.Context, g accessGrant, hops []accessHop)
 		return "", err
 	}
 	defer c.Close()
-	return accessRun(c, accessMirrorArgs(g), "")
+	return accessRun(c, append(accessMirrorArgs(g), accessDBUser(g.ProjectID, g.ID)), "")
 }

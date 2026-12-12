@@ -68,12 +68,17 @@ func accessConnHolders(q *Request, name, self string) ([]db.AccessGrantsNamingCo
 // still holds (two grants once shared a name) is replaced by a free one.
 func accessConnectionUp(q *Request, g accessGrant) error {
 	name := deref(g.connection())
+	var old *apiConnection
 	if name != "" {
 		rows, err := q.db().AccessGrantsNamingConnection(q.ctx(), name)
 		if err != nil {
 			return err
 		}
-		if len(rows) > 0 && rows[0].ID != g.ID {
+		old, err = apiConnectionMaybe(q, "connection:"+name)
+		if err != nil {
+			return err
+		}
+		if (len(rows) > 0 && rows[0].ID != g.ID) || (old != nil && old.Provider != accessProvider(g.Kind)) {
 			name = ""
 		}
 	}
@@ -85,17 +90,13 @@ func accessConnectionUp(q *Request, g accessGrant) error {
 		if err := q.db().AccessGrantNote(q.ctx(), db.AccessGrantNoteParams{ID: g.ID, Field: "connection", Value: jsonBytes(name)}); err != nil {
 			return err
 		}
-	}
-	old, err := apiConnectionMaybe(q, "connection:"+name)
-	if err != nil {
-		return err
-	}
-	tools := toolNames(accessProvider(g.Kind))
-	if g.Level != "write" { // sql_execute serves write grants only
-		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "sql_execute" })
+		old, err = apiConnectionMaybe(q, "connection:"+name)
+		if err != nil {
+			return err
+		}
 	}
 	c := apiConnection{ID: "connection:" + name, Name: name, Provider: accessProvider(g.Kind), Holder: ownerEmail(q),
-		Access: connAccess{Projects: []string{g.ProjectID}}.stored(), Intake: "all", Tools: tools,
+		Access: connAccess{Projects: []string{g.ProjectID}}.stored(), Intake: "all", Tools: accessConnectionTools(g),
 		Comment: "Project access grant " + g.ID + " on " + g.ServerID, CreatedAt: jsonBytes(nowMs())}
 	if old != nil {
 		c.CreatedAt, c.Limits, c.KeyPolicy = old.CreatedAt, old.Limits, old.KeyPolicy
@@ -105,6 +106,14 @@ func accessConnectionUp(q *Request, g accessGrant) error {
 	}
 	publish(q)
 	return nil
+}
+
+func accessConnectionTools(g accessGrant) []string {
+	tools := toolNames(accessProvider(g.Kind))
+	if g.Level != "write" {
+		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "sql_execute" })
+	}
+	return tools
 }
 
 // accessConnectionDown pauses grant g's connection (revoked); the gateway refuses its calls at once. A connection
@@ -154,19 +163,19 @@ func accessConnectionsRepair(q *Request) error {
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
 		name := deref(g.connection())
-		if name == "" {
-			continue
-		}
-		holders, err := q.db().AccessGrantsNamingConnection(q.ctx(), name)
-		if err != nil {
-			return err
-		}
-		c, err := apiConnectionMaybe(q, "connection:"+name)
-		if err != nil {
-			return err
-		}
-		if len(holders) > 0 && holders[0].ID == g.ID && c != nil && c.Intake != "paused" && c.Provider == accessProvider(g.Kind) {
-			continue
+		if name != "" {
+			holders, err := q.db().AccessGrantsNamingConnection(q.ctx(), name)
+			if err != nil {
+				return err
+			}
+			c, err := apiConnectionMaybe(q, "connection:"+name)
+			if err != nil {
+				return err
+			}
+			if len(holders) > 0 && holders[0].ID == g.ID && c != nil && c.Intake == "all" && c.Provider == accessProvider(g.Kind) &&
+				slices.Equal(slices.Sorted(slices.Values(c.Tools)), accessConnectionTools(g)) {
+				continue
+			}
 		}
 		if err := accessConnectionUp(q, g); err != nil {
 			return err

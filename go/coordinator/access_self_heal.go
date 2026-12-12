@@ -7,14 +7,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	pg "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protopath"
+	"google.golang.org/protobuf/reflect/protorange"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
 // accessDenial: the object a permission denied names, as PostgreSQL's message words it ("table", "events").
@@ -22,14 +28,14 @@ type accessDenial struct{ Kind, Name string }
 
 func (d accessDenial) String() string { return d.Kind + " " + d.Name }
 
-var accessDeniedText = regexp.MustCompile(`permission denied for (table|relation|view|materialized view|foreign table|sequence|function|procedure|routine|schema|column|type|large object) ("[^"]+"|[^\s()]+)`)
+var accessDeniedText = regexp.MustCompile(`permission denied for (table|relation|view|materialized view|foreign table|sequence|function|procedure|routine|schema|column|type|large object) ([^\r\n]+) \(SQLSTATE 42501\)$`)
 
 // accessDeniedObject reads the object out of a gateway refusal of a write.
 func accessDeniedObject(line contract.CallLine) (accessDenial, bool) {
 	var refusal struct {
 		Reason string `json:"reason"`
 	}
-	if json.Unmarshal(line.Output, &refusal) != nil || !strings.Contains(refusal.Reason, "SQLSTATE 42501") {
+	if json.Unmarshal(line.Output, &refusal) != nil {
 		return accessDenial{}, false
 	}
 	m := accessDeniedText.FindStringSubmatch(refusal.Reason)
@@ -39,18 +45,136 @@ func accessDeniedObject(line contract.CallLine) (accessDenial, bool) {
 	return accessDenial{Kind: m[1], Name: strings.Trim(m[2], `"`)}, true
 }
 
-// accessClosed: the object is Closed by the grant's scope: an excluded table, or a table with hidden columns.
-func accessClosed(s contract.AccessScope, d accessDenial) bool {
-	name := d.Name[strings.LastIndex(d.Name, ".")+1:]
-	if slices.Contains(s.Exclude, name) {
+// PostgreSQL can name the table when a column privilege check fails. Use the parsed statement
+// to recognize explicit hidden columns and whole-row references on that table.
+func accessHiddenColumn(sql, table string, hidden []string) bool {
+	tree, err := pgquery.Parse(sql)
+	if err != nil {
+		return false
+	}
+	aliases := map[string]bool{}
+	relations := 0
+	var refs []*pg.ColumnRef
+	isTable := func(r *pg.RangeVar) bool {
+		return r != nil && r.Relname == table && (r.Schemaname == "" || r.Schemaname == "public")
+	}
+	hiddenTarget := false
+	_ = protorange.Range(tree.ProtoReflect(), func(path protopath.Values) error {
+		message, ok := path.Index(-1).Value.Interface().(protoreflect.Message)
+		if !ok {
+			return nil
+		}
+		switch node := message.Interface().(type) {
+		case *pg.RangeVar:
+			relations++
+			if isTable(node) {
+				aliases[firstString(node.GetAlias().GetAliasname(), node.Relname)] = true
+			}
+		case *pg.ColumnRef:
+			refs = append(refs, node)
+		case *pg.InsertStmt:
+			if isTable(node.Relation) {
+				for _, target := range node.Cols {
+					hiddenTarget = hiddenTarget || slices.Contains(hidden, target.GetResTarget().GetName())
+				}
+			}
+		case *pg.UpdateStmt:
+			if isTable(node.Relation) {
+				for _, target := range node.TargetList {
+					hiddenTarget = hiddenTarget || slices.Contains(hidden, target.GetResTarget().GetName())
+				}
+			}
+		}
+		return nil
+	})
+	if hiddenTarget {
 		return true
 	}
-	for _, c := range s.Columns {
-		if c.Table == name && len(c.Hide) > 0 {
-			return true
+	for _, ref := range refs {
+		if len(ref.Fields) == 0 {
+			continue
+		}
+		last := ref.Fields[len(ref.Fields)-1]
+		name := last.GetString_().GetSval()
+		star := last.GetAStar() != nil
+		switch len(ref.Fields) {
+		case 1:
+			if relations == 1 && len(aliases) == 1 && (star || aliases[name] || slices.Contains(hidden, name)) {
+				return true
+			}
+		case 2:
+			if aliases[ref.Fields[0].GetString_().GetSval()] && (star || slices.Contains(hidden, name)) {
+				return true
+			}
+		case 3:
+			if ref.Fields[0].GetString_().GetSval() == "public" && ref.Fields[1].GetString_().GetSval() == table &&
+				(star || slices.Contains(hidden, name)) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func accessClosed(ctx context.Context, g accessGrant, hops []accessHop, hopsErr error, d accessDenial, sql string) (bool, error) {
+	name := strings.TrimPrefix(d.Name, "public.")
+	if d.Kind == "column" {
+		for _, rule := range g.Scope.Columns {
+			for _, col := range rule.Hide {
+				if name == rule.Table+"."+col || (name == col && accessHiddenColumn(sql, rule.Table, rule.Hide)) {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	}
+	switch d.Kind {
+	case "table", "relation", "view", "materialized view", "foreign table", "sequence":
+	default:
+		return false, nil
+	}
+	if strings.Contains(name, ".") {
+		return false, nil
+	}
+	if slices.Contains(g.Scope.Exclude, name) {
+		return true, nil
+	}
+	for _, rule := range g.Scope.Columns {
+		if rule.Table == name && len(rule.Hide) > 0 {
+			return accessHiddenColumn(sql, name, rule.Hide), nil
+		}
+	}
+	if accessGroupRole(g) == "" || len(g.Scope.Exclude)+len(g.Scope.Columns) == 0 {
+		return false, nil
+	}
+	if hopsErr != nil {
+		return false, hopsErr
+	}
+	return accessCheckClosed(ctx, g, hops, name)
+}
+
+var accessCheckClosed = func(ctx context.Context, g accessGrant, hops []accessHop, name string) (bool, error) {
+	prov, err := accessKey("provisioner")
+	if err != nil {
+		return false, err
+	}
+	c, err := accessDial(ctx, hops, "root", prov, nil)
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	answer, err := accessRun(c, []string{"pg-closed", deref(g.Scope.Database), accessPGTables(g.Scope), fmt.Sprintf("%x", name)}, "")
+	if err != nil {
+		return false, err
+	}
+	switch answer {
+	case "t":
+		return true, nil
+	case "f":
+		return false, nil
+	default:
+		return false, fmt.Errorf("pg-closed returned no classification")
+	}
 }
 
 func accessSetupGapCause(grant string, d accessDenial) string {
@@ -80,40 +204,44 @@ func accessMirrorDue(grant string) bool {
 // retry's when there was one), a note for the call's audit (the first call and the mirror's drift lines when it
 // retried), and the message for the agent ("" when the retry worked or failed for another reason, which the caller
 // reports as usual). Only objects of schema public are mirrored; others go to the Problem at once.
-func (a *App) accessSelfHeal(ctx context.Context, person, conn string, d accessDenial, first contract.CallLine, retry func() contract.CallLine) (contract.CallLine, string, string) {
-	var g accessGrant
+func (a *App) accessSelfHeal(ctx context.Context, person, conn, sql string, d accessDenial, first contract.CallLine, retry func() contract.CallLine) (contract.CallLine, string, string) {
+	var g *accessGrant
 	var hops []accessHop
 	var hopsErr error
-	found := false
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		r, err := q.db().AccessGrantByConnection(q.ctx(), conn)
-		if err != nil {
+		var err error
+		g, err = accessGrantServing(q, conn)
+		if err != nil || g == nil {
 			return err
 		}
-		g = accessGrantOf(db.AccessGrantGetRow(r))
-		found = true
 		hops, _, hopsErr = accessHops(q, g.ServerID)
 		return nil
-	}); err != nil || !found {
+	}); err != nil || g == nil {
 		return first, "", ""
 	}
-	if accessClosed(g.Scope, d) {
-		return first, "", "Closed on purpose (sign-in secrets): " + d.String() + " is not open to agents on " + conn + ". Do not work around it."
+	closedMessage := func(d accessDenial) string {
+		return "Closed on purpose (sign-in secrets): " + d.String() + " is not open to agents on " + conn + ". Do not work around it."
+	}
+	closed, closedErr := accessClosed(ctx, *g, hops, hopsErr, d, sql)
+	if closed {
+		return first, "", closedMessage(d)
 	}
 	what := "this grant names no application role to mirror"
 	line, note := first, ""
 	public := !strings.Contains(d.Name, ".") || strings.HasPrefix(d.Name, "public.")
 	switch {
-	case accessGroupRole(g) == "":
+	case accessGroupRole(*g) == "":
 	case hopsErr != nil:
 		what = "Fleet could not reach " + g.ServerID + " to mirror the application role: " + hopsErr.Error()
+	case closedErr != nil:
+		what = "Fleet could not classify the refused object"
 	case !public:
 		what = "the object is outside schema public, which the grant does not mirror"
 	case !accessMirrorDue(g.ID):
 		what = "the application role was mirrored again moments ago"
 	default:
 		mctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-		steps, err := accessMirrorNow(mctx, g, hops)
+		steps, err := accessMirrorNow(mctx, *g, hops)
 		cancel()
 		if err != nil {
 			what = "mirroring the application role " + deref(g.Scope.AppRole) + " again failed: " + err.Error()
@@ -128,11 +256,21 @@ func (a *App) accessSelfHeal(ctx context.Context, person, conn string, d accessD
 		if !denied {
 			return line, note, ""
 		}
+		if again != d {
+			closed, closedErr = accessClosed(ctx, *g, hops, hopsErr, again, sql)
+			if closed {
+				return line, note, closedMessage(again)
+			}
+		}
 		d = again
 		what = "Fleet mirrored the application role " + deref(g.Scope.AppRole) + " again and retried once"
 	}
+	classification := "which is not Closed"
+	if closedErr != nil {
+		classification = "whose Closed status Fleet could not verify: " + closedErr.Error()
+	}
 	text := "Agent database setup gap on " + conn + " (grant " + g.ID + " on " + g.ServerID + ", application role " + firstString(deref(g.Scope.AppRole), "none") + "): permission denied for " + d.String() +
-		", which is not Closed. " + strings.ToUpper(what[:1]) + what[1:] + ". Fix the application role's grants (or Closed set) in the project, then probe the grant (access_grant_check)."
+		", " + classification + ". " + strings.ToUpper(what[:1]) + what[1:] + ". Fix the application role's grants (or Closed set) in the project, then probe the grant (access_grant_check)."
 	var id string
 	err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) (err error) {
 		id, err = problemRaiseID(q, "direct", Problem{Cause: accessSetupGapCause(g.ID, d), ProjectID: g.ProjectID, Text: text, RefreshText: true, RefreshData: true,
@@ -143,5 +281,5 @@ func (a *App) accessSelfHeal(ctx context.Context, person, conn string, d accessD
 	if err != nil {
 		reported = "Fleet could not record the Problem (" + err.Error() + "); tell the owner"
 	}
-	return line, note, "Setup gap: permission denied for " + d.String() + ", which is not a Closed object; " + what + ". It is " + reported + ". Do not work around it; continue with other work."
+	return line, note, "Setup gap: permission denied for " + d.String() + ", " + classification + "; " + what + ". It is " + reported + ". Do not work around it; continue with other work."
 }

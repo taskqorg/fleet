@@ -284,6 +284,10 @@ func TestAccessWriteGrantAsk(t *testing.T) {
 	if status, body := ask("write", bad, nil); status != 400 || !strings.Contains(fmtJSON(body), "readOnly was removed") {
 		t.Fatalf("the removed readOnly list: %d %v", status, body)
 	}
+	bad["readOnly"] = []string{}
+	if status, body := ask("write", bad, nil); status != 400 || !strings.Contains(fmtJSON(body), "readOnly was removed") {
+		t.Fatalf("an explicit empty readOnly list: %d %v", status, body)
+	}
 	delete(bad, "readOnly")
 	bad["exclude"] = []string{"sessions", "sessions"}
 	if status, _ := ask("write", bad, nil); status != 400 {
@@ -324,11 +328,23 @@ func TestAccessWriteGrantAsk(t *testing.T) {
 	if status != 200 || !strings.Contains(fmtJSON(body["recipe"]), "Read and change: what the application role cyprusbz_app may do") {
 		t.Fatalf("mirror ask: %d %v", status, body)
 	}
-	lifecycleSQL(t, e, `UPDATE access_grant SET state = 'ready' WHERE request_id = 'm-1'`)
+	firstQuestion := body["questionId"]
 	same := map[string]any{}
 	for k, v := range mirror {
 		same[k] = v
 	}
+	same["exclude"] = []string{"sessions"}
+	status, pending := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": "wg", "requestId": "m-pending", "server": "pds20",
+		"kind": "postgres", "level": "write", "scope": same, "reason": "Requested before the first approval"}, e.ownerHeaders())
+	if status != 200 {
+		t.Fatalf("pending mirror ask: %d %v", status, pending)
+	}
+	e.opInto(t, "question_answer", doc{"questionId": firstQuestion, "answer": approvalYes}, e.ownerHeaders(), &contract.QuestionAnswerReply{})
+	if status, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": pending["questionId"], "answer": approvalYes},
+		e.ownerHeaders()); status != 409 || !strings.Contains(fmtJSON(body), "fleet_wg_cyprusbz_write") {
+		t.Fatalf("approval of conflicting pending mirror: %d %v", status, body)
+	}
+	lifecycleSQL(t, e, `UPDATE access_grant SET state = 'ready' WHERE request_id = 'm-1'`)
 	same["exclude"] = []string{"auth_tokens", "sessions"}
 	if status, body := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": "wg", "requestId": "m-2", "server": "pds20",
 		"kind": "postgres", "level": "write", "scope": same, "reason": "Bob's agent too"}, e.ownerHeaders()); status != 200 {

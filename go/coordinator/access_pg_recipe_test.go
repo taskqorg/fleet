@@ -27,7 +27,7 @@ func TestFleetProvisionPGWriteRecipe(t *testing.T) {
 	if out, err := recipe("pg-user fleet_app_abc123 app " + tables + " write"); err != nil {
 		t.Fatalf("pg-user: %v\n%s", err, out)
 	}
-	if out, err := recipe("probe-pg fleet_app_abc123 app " + tables + " write"); err != nil || !strings.Contains(out, "write ok") ||
+	if out, err := recipe("probe-pg fleet_app_abc123 app " + tables + " write"); err != nil || !strings.Contains(out, "write privilege ok app (trigger execution unverified)") ||
 		!strings.Contains(out, "hidden refused app.app_users.password_hash") || !strings.Contains(out, "excluded refused app.sessions") {
 		t.Fatalf("probe-pg: %v\n%s", err, out)
 	}
@@ -76,7 +76,7 @@ func TestFleetProvisionPGWriteRecipe(t *testing.T) {
 	if out, err := recipe("pg-user fleet_app_ghi789 app " + columnOnly + " write"); err != nil {
 		t.Fatalf("pg-user column-only writer: %v\n%s", err, out)
 	}
-	if out, err := recipe("probe-pg fleet_app_ghi789 app " + columnOnly + " write"); err != nil || !strings.Contains(out, "write ok app.app_users") {
+	if out, err := recipe("probe-pg fleet_app_ghi789 app " + columnOnly + " write"); err != nil || !strings.Contains(out, "write privilege ok app (trigger execution unverified)") {
 		t.Fatalf("probe-pg column-only writer: %v\n%s", err, out)
 	}
 }
