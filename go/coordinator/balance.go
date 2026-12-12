@@ -885,11 +885,20 @@ func stageOneHarnessAvailability(k *dispatchContext, harness string, subs []cont
 }
 
 func stageOneQuotaBlock(k *dispatchContext, sub contract.BalanceSubscription, login contract.BalanceLogin, harness string, order []contract.ModelClassCandidate, now int64) string {
+	index := slices.IndexFunc(k.accounts, func(a dispatchAccountRec) bool { return a.ID == login.AccountId })
+	if index < 0 {
+		return "Account login unavailable"
+	}
+	binding := bindingOn(&k.accounts[index], login.HostId)
 	quota := quotaAccountID(login.AccountId, k.quotaAliases)
 	readings := placementReadings(k.readings[quota], k.localReadings[login.AccountId], sub.SwitchPct)
-	var reason string
+	var quotaReason, modelReason string
 	for _, model := range order {
 		if string(model.Harness) != harness {
+			continue
+		}
+		if refusal := binding.classModelRefusal(harness, model.Model); refusal != "" {
+			modelReason = "Login " + refusal
 			continue
 		}
 		applicable := readings
@@ -906,9 +915,15 @@ func stageOneQuotaBlock(k *dispatchContext, sub contract.BalanceSubscription, lo
 		if blocked == "" {
 			return ""
 		}
-		reason = blocked
+		quotaReason = blocked
 	}
-	return reason
+	if quotaReason != "" {
+		return quotaReason
+	}
+	if modelReason != "" {
+		return modelReason
+	}
+	return "No ordinary coding model is configured"
 }
 
 func stageOneNowSplit(running map[string]int64) []int64 {
