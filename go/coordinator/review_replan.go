@@ -643,7 +643,7 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	return reviewReplanSave(q, p, *r)
 }
 
-var replanDesignFirstItem = regexp.MustCompile(`(?i)^\s*(?:[-+*]|[0-9]+[.)])\s+(?:\[[ x]\]\s+)?[*_]*design[*_]*(?:-|\s+)[*_]*first\b`)
+var replanDesignFirstItem = regexp.MustCompile(`(?i)^\s*(?:[-+*]|[0-9]+[.)])\s+(?:\[[ x]\]\s+)?[*_]*design[*_]*(?:-|\s+)[*_]*first[*_]*(?:$|[^[:alnum:]_*])`)
 
 func designFirstReplanText(text string) string {
 	const line = "- Design first. Establish the smallest slice that preserves the expected outcome before implementation."
@@ -676,6 +676,7 @@ func replanCloseRequestID(problemID string, rc reviewConvergenceData) string {
 
 type reviewReplanAudit struct {
 	Task, Theme, Level, Change, OldTextHash, NewTextHash string
+	OriginalTextHash                                     string `json:",omitempty"`
 	ProposedTextHash                                     string `json:",omitempty"`
 	RoundCount                                           int
 	ExecutionID                                          string
@@ -683,11 +684,11 @@ type reviewReplanAudit struct {
 	Spend                                                json.RawMessage
 }
 
-func reviewReplanRecord(q *Request, t db.Task, r *reviewReplan, change string) error {
+func reviewReplanRecord(q *Request, t db.Task, r *reviewReplan, change, oldTextHash string) error {
 	if r.AuditRecorded {
 		return nil
 	}
-	if err := auditReviewReplan(q, t, r, "review-replan", sha256hex([]byte(r.OldText)), change); err != nil {
+	if err := auditReviewReplan(q, t, r, "review-replan", firstString(oldTextHash, sha256hex([]byte(r.OldText))), change); err != nil {
 		return err
 	}
 	r.AuditRecorded = true
@@ -711,6 +712,9 @@ func auditReviewReplan(q *Request, t db.Task, r *reviewReplan, field, oldTextHas
 		Change: change, RoundCount: r.Refusal.RoundCount, OldTextHash: oldTextHash,
 		NewTextHash: sha256hex([]byte(deref(t.ExpectedOutcome))), ExecutionID: r.ExecutionID,
 		OldTextArtifact: r.OldTextArtifact, Spend: spend}
+	if original := sha256hex([]byte(r.OldText)); r.OldTextArtifact != "" && original != oldTextHash {
+		record.OriginalTextHash = original
+	}
 	if r.ProposedText != nil && *r.ProposedText != deref(t.ExpectedOutcome) {
 		record.ProposedTextHash = sha256hex([]byte(*r.ProposedText))
 	}
@@ -731,7 +735,7 @@ func reviewReplanDiagnosis(r reviewReplan) (theme, level string) {
 
 func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, authorizedActor string) error {
 	if r.AppliedAt == nil {
-		oldTextHash := sha256hex([]byte(deref(t.ExpectedOutcome)))
+		currentTextHash := sha256hex([]byte(deref(t.ExpectedOutcome)))
 		next, changedDuringReplan := reviewReplanFields(t, r)
 		if changedDuringReplan && r.Proposal != nil {
 			r.Proposal.KeepHead = nil
@@ -760,18 +764,22 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		} else if r.ProposedText != nil {
 			change = "The owner put design-first at the top of the checklist"
 		}
+		var escalationTextHash string
 		if authorizedActor != "" && r.EscalationHash != "" {
-			oldTextHash = r.EscalationTextHash
+			escalationTextHash = r.EscalationTextHash
 			change = replanOwnerEditSummary(t, *r)
 		}
 		if r.AuditRecorded && authorizedActor != "" {
 			// The second trip is an owner amendment rather than a second replanner run.
 			ownerAmendment := *r
 			ownerAmendment.ExecutionID, ownerAmendment.OldTextArtifact = "", ""
-			if err := auditReviewReplan(q, t, &ownerAmendment, "review-replan-owner-amendment", oldTextHash, change); err != nil {
+			if r.EscalationHash != "" {
+				currentTextHash = escalationTextHash
+			}
+			if err := auditReviewReplan(q, t, &ownerAmendment, "review-replan-owner-amendment", currentTextHash, change); err != nil {
 				return err
 			}
-		} else if err := reviewReplanRecord(q, t, r, change); err != nil {
+		} else if err := reviewReplanRecord(q, t, r, change, escalationTextHash); err != nil {
 			return err
 		}
 	}
@@ -1235,7 +1243,7 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 			return nil, err
 		}
 	} else if answer == reviewConvergenceCancel {
-		if err := reviewReplanRecord(q, t, &r, "The owner cancelled the task"); err != nil {
+		if err := reviewReplanRecord(q, t, &r, "The owner cancelled the task", ""); err != nil {
 			return nil, err
 		}
 		r.RestartKey = row.ID
@@ -1251,7 +1259,7 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 			return nil, err
 		}
 	} else {
-		if err := reviewReplanRecord(q, t, &r, "The owner selected the last passed head"); err != nil {
+		if err := reviewReplanRecord(q, t, &r, "The owner selected the last passed head", ""); err != nil {
 			return nil, err
 		}
 		input := fmt.Sprintf("The owner selected the last passed head %s (review artifact %s). Publish only that exact head through the ordinary exact-head Pass and CI checks.",

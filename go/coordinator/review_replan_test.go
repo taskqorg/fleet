@@ -149,7 +149,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT COALESCE(parent_execution_id, '') FROM execution WHERE id=$1`, plan.ExecutionID).Scan(&parent); err != nil || parent != executionID {
 		t.Fatalf("replan should remain ancillary to the stopped writer: parent=%s err=%v", parent, err)
 	}
-	next := "Expected outcome:\nReturn a delivery receipt.\n\nAcceptance checks:\nRead the matching receipt.\n\nChecklist:\n- **Design** first: agree on the slice."
+	next := "Expected outcome:\nReturn a delivery receipt.\n\nAcceptance checks:\nRead the matching receipt.\n\nChecklist:\n- **Design** _first_: agree on the slice."
 	newCheck := "Read the installed receipt."
 	request := &Request{app: e.app, agent: "execution:" + plan.ExecutionID}
 	request.person = e.app.people.Load().person(testOwnerEmail)
@@ -363,6 +363,12 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('createdAt',$2::bigint) WHERE id=$1`,
 			eid, start.Add(3*time.Minute).UnixMilli())
 	}
+	for i := range 3 {
+		eid, _ := seedReviewRound(t, e, taskID, writer, executionID, movedHead, reviewFail, "Retired PR's final head",
+			start.Add(time.Duration(7+i)*time.Minute), false)
+		lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('createdAt',$2::bigint) WHERE id=$1`,
+			eid, start.Add(6*time.Minute).UnixMilli())
+	}
 	assertReplacementAdmitted := func() {
 		t.Helper()
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
@@ -550,6 +556,46 @@ func TestReviewReplanOwnerAmendmentAuditsAppliedText(t *testing.T) {
 		FROM audit_log WHERE target='task:'||$1 AND field='review-replan'`, taskID).Scan(&count, &hash, &change); err != nil ||
 		count != 1 || hash != sha256hex([]byte("Owner-approved requirement.")) || change != "Owner narrowed the requirement" {
 		t.Fatalf("owner-scoped audit count=%d hash=%q change=%q err=%v", count, hash, change, err)
+	}
+}
+
+func TestReviewReplanFirstOwnerEditUsesEscalationBaseline(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	const original = "Original requirement."
+	const beforeApproval = "Revised requirement.\n\nChecklist:\n- Design first: agree on the slice."
+	const amended = "Owner-approved requirement."
+	taskID, sid, eid := seedWriterTask(t, e, "Owner scope decision", beforeApproval)
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed', ended_at=now() WHERE id=$1`, eid)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		r := reviewReplan{TaskID: taskID, OldText: original, ExecutionID: eid, Change: reviewConvergenceData{WriterSessionID: sid}}
+		id, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Review replan", Data: r})
+		if err != nil {
+			return err
+		}
+		row, err := problemFind(q, id, "")
+		if err != nil {
+			return err
+		}
+		return reviewReplanEscalate(q, task, row, &r, "The replan ended without a task_update.")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	e.opInto(t, "task_update", doc{"taskId": taskID, "expectedOutcome": amended}, e.ownerHeaders(), &contract.TaskDetail{})
+	e.opInto(t, "question_answer", doc{"questionId": id, "answer": reviewReplanNarrow}, e.ownerHeaders(), &contract.QuestionRow{})
+	var before, after, change string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'OldTextHash',value->>'NewTextHash',value->>'Change'
+		FROM audit_log WHERE target='task:'||$1 AND field='review-replan'`, taskID).Scan(&before, &after, &change); err != nil ||
+		before != sha256hex([]byte(beforeApproval)) || after != sha256hex([]byte(amended)) || change != "The owner revised the task text" {
+		t.Fatalf("first escalation edit audit: before=%q after=%q change=%q err=%v", before, after, change, err)
 	}
 }
 

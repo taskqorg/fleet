@@ -262,7 +262,7 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 	}
 	passPR := pr
 	passPR.SourceExecutionID = firstString(passPR.SourceExecutionID, writerExecID)
-	replacementAt, previousHeads, err := reviewChangeWatermark(q, projectID, published)
+	replacementAt, previousHeads, err := reviewChangeWatermark(q, projectID, published, pr.HeadSha)
 	if err != nil {
 		return nil, err
 	}
@@ -406,13 +406,13 @@ func reviewChangeKeyOf(c db.TaskReviewPublishedChangesRow) reviewChangeKey {
 
 // A different PR only resets the series when all its predecessors have
 // confirmed retirement. Keep round accounting across still-open requests.
-func reviewChangeWatermark(q *Request, project string, changes []db.TaskReviewPublishedChangesRow) (time.Time, map[string]bool, error) {
+func reviewChangeWatermark(q *Request, project string, changes []db.TaskReviewPublishedChangesRow, currentHead string) (time.Time, map[string]bool, error) {
 	if len(changes) < 2 {
 		return time.Time{}, nil, nil
 	}
 	current := reviewChangeKeyOf(changes[len(changes)-1])
 	previous := make(map[string]bool)
-	active := make(map[string]bool)
+	active := map[string]bool{currentHead: true}
 	retired := make(map[reviewChangeKey]bool)
 	var currentSince time.Time
 	allRetired := true
@@ -431,9 +431,17 @@ func reviewChangeWatermark(q *Request, project string, changes []db.TaskReviewPu
 				Number: change.Number, Branch: change.Branch, HeadSha: change.HeadSha, State: change.State, PublishedAt: change.PublishedAt,
 			}
 			var err error
-			_, closed, err = observedReviewConvergencePR(q, project, pr)
+			observed, isClosed, err := observedReviewConvergencePR(q, project, pr)
 			if err != nil {
 				return time.Time{}, nil, err
+			}
+			closed = isClosed
+			if observed.HeadSha != "" {
+				if closed {
+					previous[observed.HeadSha] = true
+				} else {
+					active[observed.HeadSha] = true
+				}
 			}
 			retired[key] = closed
 		}
