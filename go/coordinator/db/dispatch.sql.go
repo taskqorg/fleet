@@ -749,6 +749,11 @@ WITH flagged AS (
    AND NOT coalesce(queued.terminal_queued,false)) AS closed_missing,
   (coalesce(closed.updated_at,queued.closed_at) IS NOT NULL AND coalesce(ho.last_seen_at,closed.updated_at) <
    clock_timestamp() - make_interval(secs => $1::float8)) AS closed_offline,
+  (kind='agent_run' AND coalesce((CASE
+   WHEN jsonb_typeof(ho.payload #> '{outbox,retainedLaunches,executions}')='array'
+    THEN ho.payload #> '{outbox,retainedLaunches,executions}'
+   ELSE ho.payload #> '{lastCompleteOutbox,retainedLaunches,executions}'
+  END) ? execution.id,false)) AS has_retained_launch,
   coalesce(queued.pending,false)::boolean AS reported_outbox_pending,
   coalesce(queued.terminal_queued AND ho.last_seen_at >= clock_timestamp() - make_interval(secs => $1::float8),false) AS terminal_queued,
   (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
@@ -770,8 +775,6 @@ WITH flagged AS (
       OR (c.kind='publishing' AND c.status='pending' AND c.handed_out AND c.payload->'payload'->>'action'='close_pr')))))
    AND ho.last_seen_at > now() - interval '300 seconds'
    AND jsonb_typeof(ho.payload->'activeExecutions')='array' AND NOT (ho.payload->'activeExecutions' ? execution.id)
-   AND (kind<>'agent_run' OR state<>'running'
-    OR NOT coalesce((ho.payload #> '{outbox,retainedLaunches,executions}') ? execution.id,false))
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < ho.last_seen_at - make_interval(secs => $2::float8)
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => $2::float8)
    -- For a running agent with a stop request, absence must cover retained launches.
@@ -844,17 +847,18 @@ SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolea
   WHEN is_terminal_cmd THEN 'terminal_command_open_execution'
   WHEN is_teardown THEN 'workspace_teardown'
   WHEN is_host_removed THEN 'host_removed'
-  WHEN closed_missing THEN 'process_closed_host_missing'
-  WHEN closed_offline THEN 'process_closed_host_offline'
-  WHEN closed_at IS NULL AND NOT terminal_queued AND is_missing_active THEN 'missing_from_host_active_executions'
+  WHEN NOT has_retained_launch AND closed_missing THEN 'process_closed_host_missing'
+  WHEN NOT has_retained_launch AND closed_offline THEN 'process_closed_host_offline'
+  WHEN NOT has_retained_launch AND closed_at IS NULL AND NOT terminal_queued AND is_missing_active THEN 'missing_from_host_active_executions'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_silent_host_job THEN 'silent_host_job'
   WHEN closed_at IS NULL AND lost_retirement_host THEN 'retirement_host_offline'
-  WHEN closed_at IS NULL AND NOT terminal_queued AND is_unconfirmed THEN 'unconfirmed_expired'
+  WHEN NOT has_retained_launch AND closed_at IS NULL AND NOT terminal_queued AND is_unconfirmed THEN 'unconfirmed_expired'
   WHEN is_orphan_step THEN 'orphan_pipeline_step'
  END::text AS cause
 FROM flagged
-WHERE is_outbox_failed OR is_terminal_cmd OR is_teardown OR is_host_removed OR closed_missing OR closed_offline
- OR (closed_at IS NULL AND (lost_retirement_host OR (NOT terminal_queued AND (is_missing_active OR is_silent_host_job OR is_unconfirmed))))
+WHERE is_outbox_failed OR is_terminal_cmd OR is_teardown OR is_host_removed
+ OR (NOT has_retained_launch AND (closed_missing OR closed_offline
+  OR (closed_at IS NULL AND (lost_retirement_host OR (NOT terminal_queued AND (is_missing_active OR is_silent_host_job OR is_unconfirmed))))))
  OR is_orphan_step
 ORDER BY seq
 `
