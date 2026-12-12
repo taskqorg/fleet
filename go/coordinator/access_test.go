@@ -49,6 +49,14 @@ func TestAccessNamesMatchRecipes(t *testing.T) {
 			t.Errorf("project %s: jump label %s refused by the script", p, l)
 		}
 	}
+	for _, c := range []struct{ project, database, level string }{{"cs", "cyprusbz", "write"}, {"a-very-long-project-name", "a_long_database_name", "read"}, {"x_y.z", "fleet", "write"}} {
+		if g := accessGroupName(c.project, c.database, c.level); !dbUser.MatchString(g) || len(g) > 32 {
+			t.Errorf("group role %s refused by the script or too long", g)
+		}
+	}
+	if accessGroupName("cs", "cyprusbz", "write") != "fleet_cs_cyprusbz_write" || accessGroupName("cs", "cyprusbz", "read") == accessGroupName("cs", "cyprusbz", "write") {
+		t.Errorf("group role names: %s", accessGroupName("cs", "cyprusbz", "write"))
+	}
 	if accessDBUser("dam", "grant:a") == accessDBUser("dam", "grant:b") {
 		t.Error("two grants share a database user")
 	}
@@ -81,6 +89,13 @@ func TestAccessScopeCheck(t *testing.T) {
 		{"mysql", contract.AccessScope{Database: &db, Tables: []string{star}, Exclude: []string{"x"}}, false},
 		{"postgres", contract.AccessScope{Database: new("fleet"), Tables: []string{star}, Exclude: []string{star}}, false},
 		{"postgres", contract.AccessScope{Database: new("fleet"), Tables: []string{star, "task"}}, false},
+		{"postgres", contract.AccessScope{Database: new("cyprusbz"), Tables: []string{star}, AppRole: new("cyprusbz_app"), Exclude: []string{"sessions"}}, true},
+		{"postgres", contract.AccessScope{Database: new("cyprusbz"), Tables: []string{"events"}, AppRole: new("cyprusbz_app")}, false},
+		{"postgres", contract.AccessScope{Database: new("cyprusbz"), Tables: []string{star}, AppRole: new("postgres")}, false},
+		{"postgres", contract.AccessScope{Database: new("cyprusbz"), Tables: []string{star}, AppRole: new("fleet_cs_x")}, false},
+		{"postgres", contract.AccessScope{Database: new("cyprusbz"), Tables: []string{star}, AppRole: new("App")}, false},
+		{"postgres", contract.AccessScope{Database: new("cyprusbz"), Tables: []string{star}, ReadOnly: []string{"email_sends"}}, false},
+		{"mysql", contract.AccessScope{Database: &db, Tables: []string{star}, AppRole: new("app")}, false},
 	} {
 		if err := accessScopeCheck(c.kind, &c.scope); (err == nil) != c.ok {
 			t.Errorf("%s %+v: err %v, want ok %v", c.kind, c.scope, err, c.ok)
@@ -111,6 +126,30 @@ func TestAccessRecipeText(t *testing.T) {
 	}
 	if got := accessPGTables(g.Scope); got != "*,-host,-run_token" {
 		t.Errorf("pg tables argument %q", got)
+	}
+	fleetProvisionTablesOK(t, accessPGTables(g.Scope))
+
+	// A mirror grant: the level in words, the Closed set, migrations follow, then the roles.
+	g.ProjectID, g.ServerID, g.Level = "cs", "pds20", "write"
+	g.Scope = contract.AccessScope{Database: new("cyprusbz"), Tables: []string{"*"}, AppRole: new("cyprusbz_app"), Exclude: []string{"sessions", "auth_tokens"},
+		Columns: []contract.AccessColumnRule{{Table: "app_users", Hide: []string{"password_hash"}}}, ReadOnly: []string{"email_sends"}}
+	text = strings.Join(accessRecipe(g, ""), "\n")
+	for _, want := range []string{"Read and change: what the application role cyprusbz_app may do with data in cyprusbz.public, minus Closed",
+		"Closed (sign-in secrets): sessions, auth_tokens, app_users.password_hash", "New tables and functions from migrations follow the application role automatically (except Closed)",
+		"group role fleet_cs_cyprusbz_write", "never of cyprusbz_app or the owner", "one row of a table with triggers is updated in a rolled-back transaction"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("mirror recipe lacks %q:\n%s", want, text)
+		}
+	}
+	if got := accessPGTables(g.Scope); got != "*,-sessions,-auth_tokens,%app_users:!password_hash" {
+		t.Errorf("mirror rules %q (a stored readOnly list is ignored)", got)
+	}
+	if got := strings.Join(accessMirrorArgs(g), " "); got != "pg-group fleet_cs_cyprusbz_write cyprusbz cyprusbz_app *,-sessions,-auth_tokens,%app_users:!password_hash write" {
+		t.Errorf("mirror args %q", got)
+	}
+	g.Level = "read"
+	if text = strings.Join(accessRecipe(g, ""), "\n"); !strings.Contains(text, "Read: what the application role") || strings.Contains(text, "Read and change") {
+		t.Errorf("read mirror recipe:\n%s", text)
 	}
 	fleetProvisionTablesOK(t, accessPGTables(g.Scope))
 }
@@ -296,7 +335,7 @@ func TestAccessSSH(t *testing.T) {
 // Requirement: every recipe the provisioner names is one fleet-provision dispatches.
 func TestAccessRecipesKnown(t *testing.T) {
 	script := string(fleetProvisionScript)
-	for _, r := range []string{"version", "self-update", "os-user", "revoke-os-user", "mysql-user", "revoke-mysql", "probe-mysql", "probe-files", "jump-allow", "jump-deny", "mysql-databases", "pg-databases", "pg-user", "probe-pg", "revoke-pg"} {
+	for _, r := range []string{"version", "self-update", "os-user", "revoke-os-user", "mysql-user", "revoke-mysql", "probe-mysql", "probe-files", "jump-allow", "jump-deny", "mysql-databases", "pg-databases", "pg-user", "pg-group", "pg-member", "probe-pg", "revoke-pg"} {
 		if !strings.Contains(script, "\n\t"+r+") ") {
 			t.Errorf("fleet-provision does not dispatch %s", r)
 		}
