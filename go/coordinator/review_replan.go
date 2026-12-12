@@ -24,6 +24,8 @@ const (
 	reviewReplanSource      = "review-convergence"
 	reviewReplanNarrow      = "Narrow with the replan text"
 	reviewReplanClosePrefix = reviewConvergenceClosePrefix + "replan:"
+	// reviewReplanStopGrace bounds the wait for a timed-out replan run to stop.
+	reviewReplanStopGrace = 15 * time.Minute
 )
 
 type reviewReplan struct {
@@ -129,7 +131,21 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 				return "", time.Time{}, err
 			}
 		}
-		return "review replan timed out, awaiting stop", time.Time{}, stopReviewConvergenceWriter(q, e.ID)
+		if err := stopReviewConvergenceWriter(q, e.ID); err != nil {
+			return "", time.Time{}, err
+		}
+		// The replan Problem has no owner bot: waiting on a run that never
+		// started, or that does not stop, would leave nobody able to act.
+		// A run still preparing goes to the owner at once; a started run
+		// gets one stop grace, then goes to the owner while its stop stands.
+		if e.State != "preparing" && now.Before(deadline.Add(reviewReplanStopGrace)) {
+			return "review replan timed out, awaiting stop", deadline.Add(reviewReplanStopGrace), nil
+		}
+		reason := "The replan did not stop within " + reviewReplanStopGrace.String() + " of its limit."
+		if e.State == "preparing" {
+			reason = "The replan never started within its limit."
+		}
+		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, reason)
 	}
 	switch {
 	case r.TimedOut:
