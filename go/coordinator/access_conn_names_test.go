@@ -138,9 +138,10 @@ func TestAccessConnectionNamesUnique(t *testing.T) {
 
 	readRoute()
 
-	// Normal provisioning settlement allocates the next free name.
+	// Normal provisioning settlement allocates the next free name even when it races a startup repair
+	// retry and has a legacy reservation for the open read route.
 	lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload)
-		VALUES ('w3', 'cz', 'pds20', 'postgres', 'write', 'w3', 'owner@trial.test', 'provisioning', '{"scope":{"database":"third"}}')`)
+		VALUES ('w3', 'cz', 'pds20', 'postgres', 'write', 'w3', 'owner@trial.test', 'provisioning', '{"connection":"cz-pds20-postgres","scope":{"database":"third"}}')`)
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		g, _, err := accessGrantGet(q, "w3")
 		if err != nil {
@@ -153,6 +154,7 @@ func TestAccessConnectionNamesUnique(t *testing.T) {
 	if names, intake := state(); names["w3"] != "cz-pds20-postgres-write-2" || intake[names["w3"]] != "all" {
 		t.Fatalf("new grant's connection: %v %v", names, intake)
 	}
+	readRoute()
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		g, _, err := accessGrantGet(q, "w3")
 		if err != nil {

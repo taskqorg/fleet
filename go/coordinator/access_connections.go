@@ -79,7 +79,9 @@ func accessConnectionUp(q *Request, g accessGrant, repair bool) error {
 		if err != nil {
 			return err
 		}
-		if len(holders) != 0 && holders[0].ID == g.ID {
+		// Normal settlement can keep a stored name only when the grant holds it alone. Repair can keep a
+		// shared name on its current route because it also separates the other holders in this transaction.
+		if len(holders) != 0 && holders[0].ID == g.ID && (repair || len(holders) == 1) {
 			old, err := apiConnectionMaybe(q, "connection:"+name)
 			if err != nil {
 				return err
