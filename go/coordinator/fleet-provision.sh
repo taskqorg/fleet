@@ -557,7 +557,7 @@ Q
 		while read -r t c; do
 			[[ -n "$t" ]] || continue
 			want "$t" "$P_PGNAME" table; want "$c" "$P_PGNAME" column
-			out=$(printf 'BEGIN READ WRITE;\nSET LOCAL lock_timeout = '"'"'2s'"'"';\nWITH one AS (SELECT ctid FROM public."%s" LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE public."%s" SET "%s" = "%s" WHERE ctid IN (SELECT ctid FROM one) RETURNING 1;\nROLLBACK;\n' "$t" "$t" "$c" "$c" | as_user 2>"$PROBE_ERR") \
+			out=$(printf 'BEGIN READ WRITE;\nSET LOCAL lock_timeout = '"'"'2s'"'"';\nWITH one AS (SELECT tableoid, ctid FROM public."%s" LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE public."%s" SET "%s" = "%s" WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM one) RETURNING 1;\nROLLBACK;\n' "$t" "$t" "$c" "$c" | as_user 2>"$PROBE_ERR") \
 				|| die "probe: $u cannot update $database.$t through its triggers: $(grep -m1 'ERROR' "$PROBE_ERR" || head -1 "$PROBE_ERR")"
 			if grep -qx 1 <<< "$out"; then
 				wrote=1

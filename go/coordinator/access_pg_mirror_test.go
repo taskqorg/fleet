@@ -20,7 +20,9 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		ALTER DATABASE app OWNER TO app_owner; GRANT CREATE ON SCHEMA public TO app_owner`)
 	migrate := func(sql string) { psql("app", "SET ROLE app_owner; "+sql) }
 	migrate(`ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
-		CREATE TABLE events(id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text, name_len int GENERATED ALWAYS AS (length(name)) STORED);
+		CREATE TABLE events(id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text, name_len int GENERATED ALWAYS AS (length(name)) STORED) PARTITION BY RANGE (id);
+		CREATE TABLE events_first PARTITION OF events FOR VALUES FROM (1) TO (2);
+		CREATE TABLE events_rest PARTITION OF events FOR VALUES FROM (2) TO (MAXVALUE);
 		CREATE TABLE i18n_audit_log(id serial PRIMARY KEY, event_id int, hash text);
 		CREATE FUNCTION i18n_source_hash(t text) RETURNS text LANGUAGE sql AS 'SELECT md5(t)';
 		CREATE FUNCTION events_audit() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN
@@ -55,6 +57,10 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 	}
 	if got := strings.TrimSpace(psql("app", "SELECT count(*) FROM i18n_audit_log")); got != "0" {
 		t.Fatalf("the probe's write was not rolled back: %s audit rows", got)
+	}
+	// The audit sequence advances outside the rollback. Both partitions have a row at the same ctid.
+	if got := strings.TrimSpace(psql("app", "SELECT last_value, is_called FROM i18n_audit_log_id_seq")); got != "1|t" {
+		t.Fatalf("the probe must fire the trigger for exactly one row: audit sequence = %s", got)
 	}
 	priv := func(sql string) string { return strings.TrimSpace(psql("app", sql)) }
 	expect := func(when string, checks map[string]string) {
