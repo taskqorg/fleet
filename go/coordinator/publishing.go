@@ -1248,7 +1248,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		}
 	}
 	if app && sourceExec != nil {
-		sourceSessionBranch = publicationExecutionBranch(prefix, *sourceExec)
+		sourceSessionBranch = resolveDelivery(*sourceExec, prefix).Branch()
 	}
 	branch := deref(p.branch)
 	if branch == "" && sourceSessionBranch != "" {

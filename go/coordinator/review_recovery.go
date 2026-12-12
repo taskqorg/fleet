@@ -77,7 +77,7 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 			return nil, fail(403, "Review recovery requires the Fleet repository publishing grant")
 		}
 	}
-	if prefix != frozenPrefix || branch != publicationExecutionBranch(prefix, caller) {
+	if prefix != frozenPrefix || !resolveDelivery(caller, prefix).Is(branch) {
 		return nil, fail(403, "Review recovery branch differs from the current grant")
 	}
 	owned, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
@@ -102,7 +102,7 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 	if err != nil {
 		return nil, err
 	}
-	if source.ProjectID != project || source.TaskID != task || source.SessionID != writer.ID || publicationExecutionBranch(prefix, source) != branch {
+	if source.ProjectID != project || source.TaskID != task || source.SessionID != writer.ID || !resolveDelivery(source, prefix).Is(branch) {
 		return nil, fail(403, "Review recovery bundle must come from the owning managed workspace")
 	}
 	op := projectpublisher.Operation{Branch: branch, Number: recovery.Number, Head: recovery.ExpectedRemoteHeadSha, Base: "main"}
