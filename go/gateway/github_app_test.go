@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,13 +52,22 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 				http.Error(w, auth, http.StatusServiceUnavailable) // the JWT must stay out of replies and spool
 				return
 			}
-			permissions := maps.Clone(githubReadPermissions)
-			if mintMode.Load() == 1 {
+			permissions := map[string]string{
+				"metadata": "read", "contents": "read", "pull_requests": "read",
+				"checks": "read", "actions": "read", "statuses": "read",
+			}
+			if n > 1 { // GitHub grants the runner permission after the first mint.
+				permissions["organization_self_hosted_runners"] = "read"
+			}
+			switch mintMode.Load() {
+			case 1:
 				permissions["contents"] = "write"
-			} else if mintMode.Load() == 3 {
+			case 3:
 				delete(permissions, "actions")
-			} else if mintMode.Load() == 4 {
+			case 4:
 				permissions["issues"] = "read"
+			case 5:
+				permissions["organization_self_hosted_runners"] = "write"
 			}
 			expires := time.Now().Add(time.Hour)
 			if n == 2 {
@@ -78,7 +86,11 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 			if stopped := reject.Load(); stopped == n || stopped == -1 {
 				w.WriteHeader(http.StatusUnauthorized)
 			} else if r.URL.Path == runnerPath {
-				http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+				if n == 1 {
+					http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+					return
+				}
+				fmt.Fprint(w, `{"total_count":1,"runners":[{"id":42,"name":"example-runner"}]}`)
 				return
 			} else if r.URL.Path == runsPath {
 				fmt.Fprint(w, `{"workflow_runs":[{"id":41,"status":"in_progress"}]}`)
@@ -143,9 +155,14 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 				w.Code, w.Header().Get("X-Fleet-Error"), mints.Load(), reads.Load(), wantCode, wantError, wantMints, wantReads)
 		}
 		if wantCode == http.StatusOK {
-			wantBody := `"title":"Example pull request"`
-			if tool == "runs_in_progress" {
+			var wantBody string
+			switch tool {
+			case "pull_get":
+				wantBody = `"title":"Example pull request"`
+			case "runs_in_progress":
 				wantBody = `"workflow_runs":[{"id":41,"status":"in_progress"}]`
+			case "org_runners":
+				wantBody = `"runners":[{"id":42,"name":"example-runner"}]`
 			}
 			if !strings.Contains(w.Body.String(), wantBody) {
 				t.Errorf("the gateway did not return the requested %s data", tool)
@@ -180,16 +197,17 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 	expect(t, line["retriedAfterStatus"], 401, "only one read retry on 401")
 
 	reject.Store(0)
-	for idx, mode := range []int32{1, 3, 4} {
+	for idx, mode := range []int32{1, 3, 4, 5} {
 		mintMode.Store(mode)
 		line = check("pull_get", 502, "github-app-permission-mismatch", 5+int32(idx), 8)
 		expect(t, field(line, "keyProblem", "key"), appID, "permission mismatch is visible")
 	}
 	mintMode.Store(2)
-	line = check("pull_get", 502, "github-app-mint-failed", 8, 8)
+	line = check("pull_get", 502, "github-app-mint-failed", 9, 8)
 	expect(t, field(line, "keyProblem", "status"), 503, "mint refusal is visible")
 	mintMode.Store(0)
-	check("pull_get", 200, "", 9, 9)
+	check("org_runners", 200, "", 10, 9)
+	check("pull_get", 200, "", 10, 10)
 }
 
 func validFixtureAppJWT(jwt string, key *rsa.PublicKey) bool {

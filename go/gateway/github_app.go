@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,9 +12,27 @@ import (
 	"fleet/githubapp"
 )
 
-var githubReadPermissions = map[string]string{
-	"metadata": "read", "contents": "read", "pull_requests": "read",
-	"checks": "read", "actions": "read", "statuses": "read",
+var githubReadRepositoryPermissions = [...]string{
+	"metadata", "contents", "pull_requests", "checks", "actions", "statuses",
+}
+
+func validGitHubReadPermissions(permissions map[string]string) bool {
+	expectedCount := len(githubReadRepositoryPermissions)
+	if access, granted := permissions["organization_self_hosted_runners"]; granted {
+		if access != "read" {
+			return false
+		}
+		expectedCount++
+	}
+	if len(permissions) != expectedCount {
+		return false
+	}
+	for _, permission := range githubReadRepositoryPermissions {
+		if permissions[permission] != "read" {
+			return false
+		}
+	}
+	return true
 }
 
 type githubAppToken struct {
@@ -112,8 +129,8 @@ func (g *gateway) mintGitHubAppToken(ctx context.Context, p provider, i *githubA
 	if json.Unmarshal(data, &t) != nil || t.Value == "" || strings.ContainsAny(t.Value, " \t\r\n") || !t.ExpiresAt.After(time.Now()) {
 		return nil, githubAppFailure(id, at, 502, mintFailed, "GitHub returned an invalid or expired installation token")
 	}
-	if !maps.Equal(t.Permissions, githubReadPermissions) {
-		return nil, githubAppFailure(id, at, 502, "github-app-permission-mismatch", "GitHub installation token permissions must be read-only for actions, checks, contents, metadata, pull requests and commit statuses, with no other permissions")
+	if !validGitHubReadPermissions(t.Permissions) {
+		return nil, githubAppFailure(id, at, 502, "github-app-permission-mismatch", "GitHub installation token permissions must include read access to actions, checks, contents, metadata, pull requests and commit statuses. The only additional permission allowed is organization self-hosted runners with read access.")
 	}
 	return &t, nil
 }
