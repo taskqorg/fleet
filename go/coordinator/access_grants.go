@@ -13,6 +13,7 @@ import (
 	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,7 +56,8 @@ type accessGrantPayload struct {
 
 // accessServerPayload: access_server.payload.
 type accessServerPayload struct {
-	Checked *contract.AccessCheckResult `json:"checked,omitempty"`
+	Checked             *contract.AccessCheckResult `json:"checked,omitempty"`
+	LastObservedVersion string                      `json:"lastObservedVersion,omitempty"`
 }
 
 // accessGrant: one grant row as the code reads it.
@@ -373,13 +375,15 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 			}
 		}
 		out = cur.view()
+		if cur.needsEnroll() {
+			out.Enroll = new(accessEnrollCommand(body))
+		}
 		return nil
 	})
-	out.Enroll = new(accessEnrollCommand(body))
 	return out, err
 }
 
-// accessServerCheck: the provisioner logs in and runs version; the first success marks the server enrolled.
+// accessServerCheck reconciles the installed script and records the SSH observations.
 func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contract.AccessServerCheckReply, error) {
 	var no contract.AccessServerCheckReply
 	var hops []accessHop
@@ -393,17 +397,22 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 	}
 	ctx, cancel := context.WithTimeout(q.ctx(), accessCallBudget)
 	defer cancel()
+	var observedVersion string
 	if c, err := accessDial(ctx, hops, "root", signer, nil); err != nil {
 		res.Error = new(err.Error())
 	} else {
-		v, err := accessRun(c, []string{"version"}, "")
+		check, err := accessCheckProvision(fleetProvisionScript, func(args []string, stdin string) (string, error) {
+			return accessRun(c, args, stdin)
+		})
+		observedVersion = check.observedVersion
+		res.Ok, res.Steps = err == nil, check.steps
 		if err != nil {
 			res.Error = new(err.Error())
-		} else {
-			res.Ok, res.Version = true, new(strings.TrimPrefix(v, "fleet-provision "))
-			if *res.Version != fleetProvisionVersion() {
-				res.Steps = []string{"fleet-provision " + *res.Version + " is installed, " + fleetProvisionVersion() + " is current: run the enroll command again"}
-			}
+		}
+		if check.versionKnown {
+			res.Version = &observedVersion
+		}
+		if observedVersion != "" {
 			for _, recipe := range []string{"mysql-databases", "pg-databases"} {
 				out, err := accessRun(c, []string{recipe}, "")
 				if err != nil {
@@ -423,7 +432,9 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 	}
 	var out contract.AccessServerView
 	err = q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
-		if err := q.db().AccessServerChecked(q.ctx(), db.AccessServerCheckedParams{ID: r.Id, Checked: jsonBytes(res), Ok: res.Ok}); err != nil {
+		if err := q.db().AccessServerChecked(q.ctx(), db.AccessServerCheckedParams{
+			ID: r.Id, Checked: jsonBytes(res), ObservedVersion: observedVersion, Ok: res.Ok,
+		}); err != nil {
 			return err
 		}
 		s, err := accessServerGet(q, r.Id)
@@ -435,11 +446,16 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 	return out, err
 }
 
-// accessNeedsEnroll: the server has never been enrolled, its last check failed (fleet-provision may be missing or too
-// old to answer), or it found another fleet-provision version.
-func accessNeedsEnroll(s contract.AccessServerView) bool {
-	c := s.Checked
-	return s.EnrolledAt == nil || (c != nil && (!c.Ok || (c.Version != nil && *c.Version != fleetProvisionVersion())))
+// needsEnroll covers first enrollment and one-time legacy bootstrap, even after a failed check.
+func (s *accessServer) needsEnroll() bool {
+	version := s.LastObservedVersion
+	if s.Checked != nil && s.Checked.Version != nil {
+		version = *s.Checked.Version
+	}
+	if installed, err := strconv.Atoi(version); err == nil && installed > 0 {
+		return installed < fleetProvisionFirstSelfUpdate
+	}
+	return s.EnrolledAt == nil
 }
 
 func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessGrantsReply, error) {
@@ -462,7 +478,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		sv := v.view()
 		// A server that needs enrollment shows its public provisioning command to Fleet administrators.
 		// The read only loads the provisioner key (access_server_add makes it); without it the read answers without the command.
-		if accessNeedsEnroll(sv) && fullAccess(q.person) {
+		if v.needsEnroll() && fullAccess(q.person) {
 			if enroll == "" {
 				if signer, err := accessKeyLoad("provisioner"); err == nil {
 					body, _ := accessPublic(signer)

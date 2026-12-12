@@ -27,7 +27,7 @@ func TestAccessGrantsScopeEnrollAndChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(`INSERT INTO access_server (id, address, host_key, enrolled_at, payload) VALUES ('jump', '10.0.0.1', 'ssh-ed25519 AAAA', now(), $1)`,
-		`{"checked": {"at": 1, "ok": true, "version": "`+fleetProvisionVersion()+`"}}`)
+		`{"checked": {"at": 1, "ok": true, "version": "`+fleetProvisionVersion(fleetProvisionScript)+`"}}`)
 	exec(`INSERT INTO access_server (id, address, via) VALUES ('pds9', '10.0.0.9', 'jump')`)
 	for _, g := range [][2]string{{"ag-1", "desiign"}, {"ag-2", "hello-world"}} {
 		exec(`INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, payload)

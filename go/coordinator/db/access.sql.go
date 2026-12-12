@@ -397,21 +397,29 @@ func (q *Queries) AccessGrantSetQuestion(ctx context.Context, arg AccessGrantSet
 }
 
 const accessServerChecked = `-- name: AccessServerChecked :exec
-UPDATE access_server SET payload = jsonb_set(payload, '{checked}', $1::jsonb),
- enrolled_at = CASE WHEN $2::boolean THEN coalesce(enrolled_at, clock_timestamp()) ELSE enrolled_at END,
+UPDATE access_server SET payload = jsonb_set(payload, '{checked}', $1::jsonb)
+ || jsonb_strip_nulls(jsonb_build_object('lastObservedVersion',
+      coalesce(nullif($2::text, ''), payload #>> '{checked,version}', payload ->> 'lastObservedVersion'))),
+ enrolled_at = CASE WHEN $3::boolean THEN coalesce(enrolled_at, clock_timestamp()) ELSE enrolled_at END,
  updated_at = clock_timestamp()
-WHERE id = $3
+WHERE id = $4
 `
 
 type AccessServerCheckedParams struct {
-	Checked []byte
-	Ok      bool
-	ID      string
+	Checked         []byte
+	ObservedVersion string
+	Ok              bool
+	ID              string
 }
 
-// The last check (payload.checked); a success sets enrolled_at once.
+// Keep the last observed version for legacy bootstrap eligibility when the latest check has no version.
 func (q *Queries) AccessServerChecked(ctx context.Context, arg AccessServerCheckedParams) error {
-	_, err := q.db.Exec(ctx, accessServerChecked, arg.Checked, arg.Ok, arg.ID)
+	_, err := q.db.Exec(ctx, accessServerChecked,
+		arg.Checked,
+		arg.ObservedVersion,
+		arg.Ok,
+		arg.ID,
+	)
 	return err
 }
 
