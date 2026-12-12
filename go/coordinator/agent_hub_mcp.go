@@ -1247,13 +1247,33 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		}
 		target.Header[contract.GatewayWriteNonceHeader] = writeNonce
 	}
-	line := gatewayCallTarget(callCtx, target, connName, tool, gwArgs)
-	if writeNonce != "" && line.CallId == "" {
-		line.CallId = contract.GatewayWriteCallID(tok, writeNonce)
+	call := func() contract.CallLine {
+		line := gatewayCallTarget(callCtx, target, connName, tool, gwArgs)
+		if writeNonce != "" && line.CallId == "" {
+			line.CallId = contract.GatewayWriteCallID(tok, writeNonce)
+		}
+		return line
+	}
+	line := call()
+	selfHeal, healNote := "", ""
+	if tool == "sql_execute" && line.Outcome != contract.CallOutcomeOk {
+		if denied, ok := accessDeniedObject(line); ok {
+			line, healNote, selfHeal = a.accessSelfHeal(callCtx, auth.person.Email, connName, denied, line, func() contract.CallLine {
+				writeNonce = strings.ReplaceAll(newID(), "-", "") // the retry is a call of its own
+				target.Header[contract.GatewayWriteNonceHeader] = writeNonce
+				return call()
+			})
+		}
 	}
 	out := hubGatewayOutcome(line, tok, &pid)
 	if tool == "sql_execute" {
 		out.detail = hubWriteDetail(connName, line, args.SQL)
+		if healNote != "" {
+			*out.detail += "; " + healNote
+		}
+	}
+	if selfHeal != "" {
+		return out, fail(int(max(line.Status, 403)), "Database call refused: "+selfHeal)
 	}
 	if line.Outcome != contract.CallOutcomeOk {
 		msg := firstString(deref(line.ErrorCode), string(line.Outcome))

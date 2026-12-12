@@ -94,6 +94,9 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 			args := []string{"revoke-mysql", p.DBUser}
 			if g.Kind == "postgres" {
 				args = []string{"revoke-pg", p.DBUser, deref(g.Scope.Database)}
+				if group := accessGroupRole(g); group != "" {
+					args = append(args, group) // the group goes with its last member
+				}
 			}
 			if err := run("", args...); err != nil {
 				return failed(err)
@@ -134,10 +137,23 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 			out.Credential += " " + accessSecretFingerprint(password)
 		}
 		if g.Kind == "postgres" {
-			if err := run(password+"\n", "pg-user", p.DBUser, deref(g.Scope.Database), accessPGTables(g.Scope), g.Level); err != nil {
+			if group := accessGroupRole(g); group != "" {
+				// The mirror of the application role into the group, then the login role as its member.
+				if err := run("", accessMirrorArgs(g)...); err != nil {
+					return failed(err)
+				}
+				if err := run(password+"\n", "pg-member", p.DBUser, deref(g.Scope.Database), group, g.Level); err != nil {
+					return failed(err)
+				}
+			} else if err := run(password+"\n", "pg-user", p.DBUser, deref(g.Scope.Database), accessPGTables(g.Scope), g.Level); err != nil {
 				return failed(err)
 			}
 			out.Credential += " " + accessSecretFingerprint(password)
+		}
+	} else if group := accessGroupRole(g); group != "" {
+		// A probe mirrors again first, so objects a migration added follow the application role.
+		if err := run("", accessMirrorArgs(g)...); err != nil {
+			return failed(err)
 		}
 	}
 	// Probes: as root for the grant's level, then a login as the OS user over the agents' path.
@@ -147,7 +163,11 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 			return failed(err)
 		}
 	case "postgres":
-		if err := run(password+"\n", "probe-pg", p.DBUser, deref(g.Scope.Database), accessPGTables(g.Scope), g.Level); err != nil {
+		args := []string{"probe-pg", p.DBUser, deref(g.Scope.Database), accessPGTables(g.Scope), g.Level}
+		if group := accessGroupRole(g); group != "" {
+			args = append(args, group)
+		}
+		if err := run(password+"\n", args...); err != nil {
 			return failed(err)
 		}
 	case "files":
@@ -181,4 +201,24 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 		out.Steps = append(out.Steps, p.OSUser+" login opens SFTP")
 	}
 	return out
+}
+
+// accessMirrorArgs: the pg-group recipe of a grant that mirrors the application role.
+func accessMirrorArgs(g accessGrant) []string {
+	return []string{"pg-group", accessGroupRole(g), deref(g.Scope.Database), deref(g.Scope.AppRole), accessPGTables(g.Scope), g.Level}
+}
+
+// accessMirrorNow mirrors the application role into grant g's group again, outside any transaction (the self-heal of a
+// refused write), and answers the recipe's lines (drift and summary). A variable so tests stand in for the server.
+var accessMirrorNow = func(ctx context.Context, g accessGrant, hops []accessHop) (string, error) {
+	prov, err := accessKey("provisioner")
+	if err != nil {
+		return "", err
+	}
+	c, err := accessDial(ctx, hops, "root", prov, nil)
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	return accessRun(c, accessMirrorArgs(g), "")
 }
