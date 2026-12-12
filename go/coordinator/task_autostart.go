@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -10,6 +11,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -25,28 +27,21 @@ const workerStartRefused = "worker start refused"
 
 // taskAutoStart advances eligible tasks under the director's identity. Each
 // start has a durable request ID and a refusal leaves the other tasks eligible.
-func taskAutoStart(q *Request) error {
-	rows, err := q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{DesignerProfile: designProfileID})
-	if err != nil || len(rows) == 0 {
+func (a *App) taskAutoStart(ctx context.Context) error {
+	var rows []db.DispStartableTasksRow
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		_, span := obs.Start(q.ctx(), "dispatch.startup.startable-tasks", obs.KindCheck)
+		var err error
+		rows, err = q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{DesignerProfile: designProfileID})
+		span.End(err)
+		return err
+	}); err != nil {
 		return err
 	}
 	for _, t := range rows {
-		if err := exec(q, "SAVEPOINT task_autostart"); err != nil {
-			return err
-		}
-		if err := autoStartTask(q, t); err != nil {
-			if e := exec(q, "ROLLBACK TO SAVEPOINT task_autostart"); e != nil {
-				return e
-			}
-			if t.WaitReason != workerStartRefused {
-				log.Printf("task autostart %s: %v", firstString(t.Code, t.ID), err)
-			}
-			if err := q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID, WaitReason: ptr(workerStartRefused)}); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := exec(q, "RELEASE SAVEPOINT task_autostart"); err != nil {
+		if err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return autoStartTask(q, t.ID)
+		}); err != nil {
 			return err
 		}
 	}
@@ -57,17 +52,29 @@ func profileForRole(settings rawObject, role string) bool {
 	return settings != nil && presetSettingsOf(settings).Roles[role] != ""
 }
 
-func autoStartTask(q *Request, t db.DispStartableTasksRow) error {
+func autoStartTask(q *Request, id string) error {
 	// message_send can admit a first turn in an existing session without GLOBAL. Recheck under the
 	// task row lock that fences new task-bound turns.
-	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
+	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 		return err
 	}
-	startable, err := q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{DesignerProfile: designProfileID, TaskID: &t.ID})
+	startable, err := q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{DesignerProfile: designProfileID, TaskID: &id})
 	if err != nil || len(startable) == 0 {
 		return err
 	}
-	t = startable[0]
+	t := startable[0]
+	if err := withSavepoint(q, func(q *Request) error {
+		return admitAutostartTask(q, t)
+	}); err != nil {
+		if t.WaitReason != workerStartRefused {
+			log.Printf("task autostart %s: %v", firstString(t.Code, t.ID), err)
+		}
+		return q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID, WaitReason: ptr(workerStartRefused)})
+	}
+	return nil
+}
+
+func admitAutostartTask(q *Request, t db.DispStartableTasksRow) error {
 	role, key := "worker", "autostart:"+t.ID
 	if t.FullDesign {
 		var err error

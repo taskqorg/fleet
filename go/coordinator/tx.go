@@ -199,6 +199,7 @@ func withSavepoint(q *Request, apply func(*Request) error) (err error) {
 	sub.tx, sub.accessTx = tx, tx
 	committed := false
 	defer func() {
+		locks.globalExecution = firstString(locks.globalExecution, local.globalExecution)
 		txLockStates.Delete(tx)
 		if !committed {
 			rollback := tx.Rollback(q.ctx())
@@ -225,6 +226,7 @@ func withSavepoint(q *Request, apply func(*Request) error) (err error) {
 	locks.held, locks.hasMax, locks.maxRank, locks.maxKey = local.held, local.hasMax, local.maxRank, local.maxKey
 	if !local.globalHeldAt.IsZero() && locks.globalHeldAt.IsZero() {
 		locks.globalHeldAt, locks.globalCaller = local.globalHeldAt, local.globalCaller
+		locks.globalWait = local.globalWait
 	}
 	if !local.dispatchHeldAt.IsZero() && locks.dispatchHeldAt.IsZero() {
 		locks.dispatchHeldAt, locks.dispatchCaller = local.dispatchHeldAt, local.dispatchCaller

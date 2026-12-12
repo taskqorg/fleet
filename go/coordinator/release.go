@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fleet/contract"
@@ -145,26 +144,6 @@ func pds18Host() string {
 		return ""
 	}
 	return *st.HostId
-}
-
-// ownAutoUpdate reads autoUpdate of the coordinator machine's host record for /api/health (no request context there).
-func (a *App) ownAutoUpdate(ctx context.Context) string {
-	host := pds18Host()
-	if host == "" {
-		return "on"
-	}
-	s := "on"
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		v, err := q.db().HostAutoUpdate(q.ctx(), "host:"+host) // no host, or no autoUpdate (NULL): on
-		if err != nil {
-			return err
-		}
-		s = v
-		return nil
-	}); err != nil {
-		return "on"
-	}
-	return s
 }
 
 // pds18StateFile is written by fleet-update on PDS18; the coordinator merges it into its own host's row.

@@ -28,6 +28,8 @@ Architecture standard: [docs/designs/fleet-standard.md](../../docs/designs/fleet
 
 ## Interface
 
+[`GET /api/health`](../../docs/coordinator-build.md#http-and-storage) probes PostgreSQL and reports local write pressure.
+
 `design_renderer_readiness` reads the PDS18 updater's typed, point-in-time renderer qualification receipt for project `fleet`. Agent reads are fenced to executions assigned to PDS18. The read starts no renderer work.
 
 `design_review_get` confirms absence only after resolving a visible task and finding no sealed offer row. Missing and hidden tasks return the same opaque 404. See the [visual delivery contract](../../docs/contracts/operator-interface.md#visual-delivery).

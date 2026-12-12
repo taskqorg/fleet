@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,13 +65,44 @@ type dbCheckout struct {
 	cancel  context.CancelFunc
 }
 
-// pgx installs its pool hooks through the connection's query tracer. Queries
-// keep their existing instrumentation and operation context after checkout.
-func (*dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
+type dbRowLockSpanKey struct{}
+
+// Trace the row-lock queries at the pool boundary so all callers, including
+// terminal receipts and savepoints, retain their existing lock scopes.
+func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if t.name != "write" {
+		return ctx
+	}
+	var name, executionID string
+	switch {
+	case strings.HasPrefix(data.SQL, "-- name: DispLockExecutionTask :exec\n"):
+		name = "tx.row-lock-wait.execution-task"
+		if len(data.Args) == 1 {
+			executionID, _ = data.Args[0].(string)
+		}
+	case strings.HasPrefix(data.SQL, "-- name: TaskLifecycleLock :exec\n"):
+		name = "tx.row-lock-wait.task-lifecycle"
+	default:
+		return ctx
+	}
+	tx, _ := ctx.Value(txKey{}).(pgx.Tx)
+	if !txHasLock(tx, GLOBAL) {
+		return ctx
+	}
+	_, span := obs.Start(ctx, name, obs.KindInternal)
+	if parent := obs.From(ctx); parent != nil {
+		span.ExecutionID, span.TaskID = parent.ExecutionID, parent.TaskID
+	}
+	if executionID != "" {
+		span.ExecutionID = &executionID
+	}
+	return context.WithValue(ctx, dbRowLockSpanKey{}, span)
 }
 
-func (*dbPoolTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*dbPoolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	span, _ := ctx.Value(dbRowLockSpanKey{}).(*obs.Span)
+	span.End(data.Err)
+}
 
 func (t *dbPoolTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	ctx, cancel := context.WithTimeoutCause(ctx, t.timeout, errDBAcquireTimeout)

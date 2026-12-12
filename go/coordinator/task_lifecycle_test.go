@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -1144,10 +1147,10 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 			lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
 				VALUES($1,'Consecutive subscription takes',$2,'queued',$3,$3)`, taskID, project, original)
 			var runID, sessionID string
+			if err := e.app.taskAutoStart(e.ctx); err != nil {
+				t.Fatal(err)
+			}
 			write(func(q *Request) error {
-				if err := taskAutoStart(q); err != nil {
-					return err
-				}
 				first, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
 				runID, sessionID = first.ID, deref(first.SessionID)
 				return err
@@ -1205,10 +1208,10 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		}, hostHeaders)
 	}
 	var takenCommand dispatchStartCommand
+	if err := e.app.taskAutoStart(e.ctx); err != nil {
+		t.Fatal(err)
+	}
 	write(func(q *Request) error {
-		if err := taskAutoStart(q); err != nil {
-			return err
-		}
 		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
 		if err != nil {
 			return err
@@ -1234,10 +1237,10 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		task := newID()
 		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
 			VALUES($1,'Reassigned before dispatch',$2,'queued',$3,$3)`, task, project, original)
+		if err := e.app.taskAutoStart(e.ctx); err != nil {
+			t.Fatal(err)
+		}
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			if err := taskAutoStart(q); err != nil {
-				return err
-			}
 			latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task})
 			if err != nil {
 				return err
@@ -1549,10 +1552,10 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	directTask := newID()
 	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
 		VALUES($1,'Already machine-directed',$2,'queued',$3,$3)`, directTask, project, machine)
+	if err := e.app.taskAutoStart(e.ctx); err != nil {
+		t.Fatal(err)
+	}
 	write(func(q *Request) error {
-		if err := taskAutoStart(q); err != nil {
-			return err
-		}
 		run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &directTask})
 		if err != nil {
 			return err
@@ -1577,7 +1580,7 @@ func TestTaskAutostartWaitsForProjectPermission(t *testing.T) {
 		task := newID()
 		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by)
 			VALUES($1,'Unavailable authority',$2,'queued',$3)`, task, project, director)
-		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, taskAutoStart); err != nil {
+		if err := e.app.taskAutoStart(e.ctx); err != nil {
 			t.Fatal(err)
 		}
 		var reason string
@@ -3472,15 +3475,15 @@ func TestTaskWakeOverdueWaitsOnGlobalLock(t *testing.T) {
 			}
 		}()
 	}
-	waitForBlockingPIDCount(t, e, ctx, holderPID, 3)
+	waitForLocalLockQueue(t, ctx, &e.appStore.globalQueue, 3)
 
-	// Start pass 1 while GLOBAL is held and 3 writers are queued; the oldest overdue wake must join the wait queue.
+	// Start pass 1 while GLOBAL is held and 3 writers are queued; the oldest overdue wake must wait in PostgreSQL.
 	k := newWorkKit(e.app, time.Now, 1)
 	passStarted = true
 	go func() {
 		passDone <- k.passQueue(ctx, k.queue(taskWakeQueue))
 	}()
-	waitForBlockingPIDCount(t, e, ctx, holderPID, 4)
+	waitForBlockingPIDCount(t, e, ctx, holderPID, 1)
 
 	// Release the initial holder while the stream of other writers continues contending for GLOBAL.
 	release()
@@ -3797,26 +3800,17 @@ func TestSettleIdleTaskAudits409RefusalOncePerExecution(t *testing.T) {
 	}
 }
 
-// Requirement: GLOBAL holds longer than 1s are logged with the caller.
+// Requirement: long GLOBAL holds log the caller, route, execution and lock wait.
 // Risk: long GLOBAL holders remain invisible during lock-contention diagnosis.
 func TestGlobalLockHoldLogging(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	prevThresh, prevLog := globalHoldLogThreshold, logGlobalHold
+	var logged bytes.Buffer
+	previousThreshold, previousWriter := globalHoldLogThreshold, log.Writer()
 	globalHoldLogThreshold = 30 * time.Millisecond
-	type holdEntry struct {
-		caller string
-		held   time.Duration
-	}
-	var mu sync.Mutex
-	var logged []holdEntry
-	logGlobalHold = func(caller string, held time.Duration, _ error) {
-		mu.Lock()
-		logged = append(logged, holdEntry{caller: caller, held: held})
-		mu.Unlock()
-	}
+	log.SetOutput(&logged)
 	t.Cleanup(func() {
-		globalHoldLogThreshold = prevThresh
-		logGlobalHold = prevLog
+		globalHoldLogThreshold = previousThreshold
+		log.SetOutput(previousWriter)
 	})
 
 	// Short hold: not logged.
@@ -3826,7 +3820,11 @@ func TestGlobalLockHoldLogging(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Long hold with explicit operation label.
-	if err := e.appStore.Write(withWriteOperation(e.ctx, "slow_global_op"), nil, []string{GLOBAL}, func(*Request) error {
+	execution := newID()
+	ctx := withWriteOperation(e.ctx, "slow_global_op")
+	ctx = context.WithValue(ctx, actorKey{}, "execution:"+execution)
+	ctx = context.WithValue(ctx, writeRouteKey{}, "POST /api/hosts/agent-tools")
+	if err := e.appStore.Write(ctx, nil, []string{GLOBAL}, func(*Request) error {
 		time.Sleep(45 * time.Millisecond)
 		return nil
 	}); err != nil {
@@ -3840,16 +3838,59 @@ func TestGlobalLockHoldLogging(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(logged) != 2 {
-		t.Fatalf("logged %d GLOBAL holds (%+v), want 2", len(logged), logged)
+	var holds []string
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, "store: GLOBAL lock held") {
+			holds = append(holds, line)
+		}
 	}
-	if logged[0].caller != "slow_global_op" || logged[0].held <= globalHoldLogThreshold {
-		t.Fatalf("first logged hold = %+v, want caller slow_global_op and held > %s", logged[0], globalHoldLogThreshold)
+	if len(holds) != 2 {
+		t.Fatalf("logged %d GLOBAL holds (%v), want 2", len(holds), holds)
 	}
-	if !strings.Contains(logged[1].caller, "TestGlobalLockHoldLogging") || logged[1].held <= globalHoldLogThreshold {
-		t.Fatalf("second logged hold = %+v, want caller naming TestGlobalLockHoldLogging", logged[1])
+	want := fmt.Sprintf("by slow_global_op route=%q execution_id=%q lock_wait=", "POST /api/hosts/agent-tools", execution)
+	if !strings.Contains(holds[0], want) || !strings.Contains(holds[1], "TestGlobalLockHoldLogging") {
+		t.Fatalf("unexpected GLOBAL hold lines: %v", holds)
+	}
+
+	// Exercise the real raw route and operator path without slowing either down.
+	globalHoldLogThreshold = 0
+	e.app.agentHubOrigin = "https://mcp.fleet.example"
+	logged.Reset()
+	resp, err := http.PostForm(e.server.URL+"/oauth/token", url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {"invented-expired-token"}, "client_id": {"invented-client"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(logged.String(), `route="POST /oauth/token"`) {
+		t.Fatalf("raw route status=%d, log=%s", resp.StatusCode, logged.String())
+	}
+
+	logged.Reset()
+	lifecycleTask(t, e, newID(), newID(), execution, "succeeded")
+	rowLocks := make(chan *obs.Span, 1)
+	obs.SetSink(func(span *obs.Span) {
+		if span.Name == "tx.row-lock-wait.execution-task" {
+			select {
+			case rowLocks <- span:
+			default:
+			}
+		}
+	})
+	defer obs.SetSink(nil)
+	code, body := e.callJSON(t, "POST", "/api/ops/execution_stop", doc{"executionId": execution}, e.ownerHeaders())
+	want = fmt.Sprintf(`by execution_stop route="POST /api/ops/{name}" execution_id=%q lock_wait=`, execution)
+	if code != 200 || !strings.Contains(logged.String(), want) {
+		t.Fatalf("operator stop status=%d reply=%v, log=%s", code, body, logged.String())
+	}
+	select {
+	case span := <-rowLocks:
+		if deref(span.ExecutionID) != execution {
+			t.Fatalf("row-lock wait execution = %q, want %q", deref(span.ExecutionID), execution)
+		}
+	default:
+		t.Fatal("operator stop emitted no execution-task row-lock wait span")
 	}
 }
 
@@ -4143,14 +4184,14 @@ func TestTaskWakeOverdueWaitsOnDispatchLock(t *testing.T) {
 			}
 		}()
 	}
-	waitForBlockingPIDCount(t, e, ctx, holderPID, 3)
+	waitForLocalLockQueue(t, ctx, &e.appStore.dispatchQueue, 3)
 
 	k := newWorkKit(e.app, time.Now, 1)
 	passStarted = true
 	go func() {
 		passDone <- k.passQueue(ctx, k.queue(taskWakeQueue))
 	}()
-	waitForBlockingPIDCount(t, e, ctx, holderPID, 4)
+	waitForBlockingPIDCount(t, e, ctx, holderPID, 1)
 
 	release()
 	if err := <-holderDone; err != nil {
@@ -4536,7 +4577,7 @@ func TestTaskWakeOverdueUnderMixedContention(t *testing.T) {
 		}
 	})
 
-	var dispPID, globPID int32
+	var dispPID int32
 	select {
 	case dispPID = <-dispReady:
 	case err := <-dispDone:
@@ -4546,7 +4587,7 @@ func TestTaskWakeOverdueUnderMixedContention(t *testing.T) {
 		t.Fatalf("timed out waiting for DISPATCH holder: %v", ctx.Err())
 	}
 	select {
-	case globPID = <-globReady:
+	case <-globReady:
 	case err := <-globDone:
 		globJoined = true
 		t.Fatalf("GLOBAL holder exited before readiness: %v", err)
@@ -4578,8 +4619,8 @@ func TestTaskWakeOverdueUnderMixedContention(t *testing.T) {
 	startContender([]string{GLOBAL, DISPATCH}, 20*time.Millisecond)
 
 	// Confirm both lock queues are occupied before starting pass 1.
-	waitForBlockingPIDCount(t, e, ctx, dispPID, 1)
-	waitForBlockingPIDCount(t, e, ctx, globPID, 2)
+	waitForLocalLockQueue(t, ctx, &e.appStore.dispatchQueue, 1)
+	waitForLocalLockQueue(t, ctx, &e.appStore.globalQueue, 2)
 
 	k := newWorkKit(e.app, time.Now, 1)
 	passDone := make(chan error, 1)
@@ -4587,7 +4628,7 @@ func TestTaskWakeOverdueUnderMixedContention(t *testing.T) {
 		passDone <- k.passQueue(ctx, k.queue(taskWakeQueue))
 	}()
 	// Confirm the wake joined the DISPATCH wait queue behind the DISPATCH holder.
-	waitForBlockingPIDCount(t, e, ctx, dispPID, 2)
+	waitForBlockingPIDCount(t, e, ctx, dispPID, 1)
 
 	releaseAll()
 	if err := <-dispDone; err != nil {

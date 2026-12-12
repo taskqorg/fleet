@@ -56,7 +56,7 @@ func TestVisualImpactReduction(t *testing.T) {
 			e.opInto(t, "task_create", doc{"title": "Reclassify after design triage", "projectId": "fleet",
 				"completionRequirements": doc{"visualImpact": initial}}, e.ownerHeaders(), &task)
 			if initial == "nonvisual" {
-				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, taskAutoStart); err != nil {
+				if err := e.app.taskAutoStart(e.ctx); err != nil {
 					t.Fatal(err)
 				}
 				var orphan string
@@ -110,7 +110,7 @@ func TestVisualImpactReduction(t *testing.T) {
 				string(entry.Detail["previous"]) != `"visual"` || string(entry.Detail["value"]) != string(jsonBytes(impact)) {
 				t.Fatalf("missing attributed change in task history: %+v", history.Entries)
 			}
-			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, taskAutoStart); err != nil {
+			if err := e.app.taskAutoStart(e.ctx); err != nil {
 				t.Fatal(err)
 			}
 			var writer string

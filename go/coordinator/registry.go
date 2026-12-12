@@ -282,12 +282,15 @@ func startAll(ctx context.Context, a *App) {
 
 var errInboxReadDeadline = errors.New("inbox read deadline exceeded")
 
+type writeRouteKey struct{}
+
 // registered builds the mux of every registered route, with the /api/ops dispatcher when any operation exists.
 func (a *App) registered() *http.ServeMux {
 	mux := http.NewServeMux()
 	register := func(pattern string, h http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, hr *http.Request) {
-			h(w, hr.WithContext(withDBPoolOperation(hr.Context(), pattern)))
+			ctx := context.WithValue(hr.Context(), writeRouteKey{}, pattern)
+			h(w, hr.WithContext(withDBPoolOperation(ctx, pattern)))
 		})
 	}
 	for _, rt := range routeTable {
