@@ -129,8 +129,12 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 	}
 	pr.OpenedAt, pr.MergedAt = deliveryTimestamp(pr.OpenedAt), deliveryTimestamp(pr.MergedAt)
 	landing := pr
+	// A merge-only GitLab observation can be marked delivered when no deployment
+	// policy is configured. It cannot replace a retained installation receipt.
+	gitLabMergeOnly := deref(previous.ProjectID) == deref(t.ProjectID) &&
+		old.GitLab != nil && taskDeliveryInstalled(old) && gitLabMerge(pr) && pr.GitLab == nil
 	if previous.TaskID != "" && pr.Stage != "ambiguous" &&
-		(!pr.Delivered || pr.GitLab != nil || strings.EqualFold(pr.Repo, githubPublicRepo)) {
+		(!pr.Delivered || gitLabMergeOnly || pr.GitLab != nil || strings.EqualFold(pr.Repo, githubPublicRepo)) {
 		if old.Delivered && !pr.Delivered && pr.Stage == "closed" && old.URL != pr.URL {
 			return nil // A discarded branch cannot supersede confirmed delivery.
 		}
@@ -144,7 +148,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 				if !pr.Delivered {
 					pr.RollbackConfirmed = true
 				}
-			} else if !pr.Delivered || sameGitLabInstallationPolicy(old, pr) || laterNativeDeliveryRelease(old, pr) {
+			} else if !pr.Delivered || gitLabMergeOnly || sameGitLabInstallationPolicy(old, pr) || laterNativeDeliveryRelease(old, pr) {
 				old.OpenedAt = firstString(old.OpenedAt, pr.OpenedAt)
 				pr = old
 			}
@@ -169,7 +173,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		return err
 	}
 	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
-		if !landing.Delivered {
+		if gitLabMergeOnly || !landing.Delivered {
 			landing = pr
 		}
 		landing.URL = *t.Code
