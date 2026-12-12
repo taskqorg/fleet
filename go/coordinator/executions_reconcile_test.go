@@ -527,16 +527,20 @@ func TestStaleHostOutboxOpensOneProblem(t *testing.T) {
 
 	// A diagnosis can surface an old queue even without a poll snapshot, and
 	// retain the timeout evidence on the same Problem after the queue drains.
-	at := time.Now().UTC()
+	at := time.Now().UTC().Add(-time.Minute)
 	lifecycleSQL(t, e, `UPDATE host_observation SET payload='{}', last_seen_at=$1 WHERE id='windows'`, at.Add(time.Second))
-	lifecycleSQL(t, e, `INSERT INTO host_diagnosis(host_id,reported_at,report) VALUES('windows',$1,$2)`, at, jsonBytes(contract.HostDiagnosis{
+	diagnosis := contract.HostDiagnosis{
 		At:     at.UnixMilli(),
 		Outbox: contract.DiagnosisOutbox{Rows: 1, OldestAt: ptr(at.Add(-61 * time.Minute).UnixMilli())},
 		OutboxFailed: []contract.DiagnosisOutboxFailed{{
 			Route: "/api/hosts/agent-tools", ExecutionId: ptr("fixture-run"), At: at.UnixMilli(),
 			Reason: contract.PreviousOutboxTimeoutReasonPrefix + "14 (3 consecutive timeouts). Outcome unknown.",
 		}},
-	}))
+	}
+	q := &Request{app: e.app, r: httptest.NewRequestWithContext(e.ctx, "POST", contract.RoutePoll.Path, nil)}
+	if err := recordDiagnosis(q, "windows", &diagnosis, at); err != nil {
+		t.Fatal(err)
+	}
 	readProblem := func() string {
 		t.Helper()
 		if err := rulesPass(e.ctx, e.app); err != nil {
@@ -556,6 +560,10 @@ func TestStaleHostOutboxOpensOneProblem(t *testing.T) {
 		at.Add(2*time.Second))
 	if text := readProblem(); strings.Contains(text, "oldest queued row") || !strings.Contains(text, "journal row 14") {
 		t.Fatalf("newer empty poll must supersede queue age and retain set-aside evidence: %s", text)
+	}
+	// This older poll reaches diagnosis storage after the newer complete poll.
+	if err := recordDiagnosis(q, "windows", &diagnosis, at); err != nil {
+		t.Fatal(err)
 	}
 	if err := connDB(e.ctx, e.app).HostObservationPut(e.ctx, db.HostObservationPutParams{
 		ID: "windows", LastSeenAt: ptr(at.Add(3 * time.Second)), Payload: []byte(`{}`),

@@ -1780,7 +1780,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 		return contract.PollReply{}, err
 	}
 	pt.enter(q.ctx(), "diagnosis")
-	if err := recordDiagnosis(q, host, b.Diagnosis); err != nil {
+	if err := recordDiagnosis(q, host, b.Diagnosis, time.UnixMilli(now)); err != nil {
 		return contract.PollReply{}, err
 	}
 	ctx := q.ctx()

@@ -309,18 +309,20 @@ func (q *Queries) HostDiagnosisGet(ctx context.Context, hostID string) (HostDiag
 }
 
 const hostDiagnosisPut = `-- name: HostDiagnosisPut :exec
-INSERT INTO host_diagnosis(host_id, reported_at, report) VALUES ($1::text, now(), $2::jsonb)
-ON CONFLICT (host_id) DO UPDATE SET reported_at = now(), report = EXCLUDED.report
+INSERT INTO host_diagnosis(host_id, reported_at, report) VALUES ($1::text, $2, $3::jsonb)
+ON CONFLICT (host_id) DO UPDATE SET reported_at = EXCLUDED.reported_at, report = EXCLUDED.report
+WHERE host_diagnosis.reported_at IS NULL OR EXCLUDED.reported_at >= host_diagnosis.reported_at
 `
 
 type HostDiagnosisPutParams struct {
-	HostID string
-	Report []byte
+	HostID     string
+	ReportedAt *time.Time
+	Report     []byte
 }
 
 // The report a host sent in its poll (PollRequest.diagnosis).
 func (q *Queries) HostDiagnosisPut(ctx context.Context, arg HostDiagnosisPutParams) error {
-	_, err := q.db.Exec(ctx, hostDiagnosisPut, arg.HostID, arg.Report)
+	_, err := q.db.Exec(ctx, hostDiagnosisPut, arg.HostID, arg.ReportedAt, arg.Report)
 	return err
 }
 

@@ -452,6 +452,7 @@ func (w *agentToolDeadlineWriter) WriteHeader(status int) {
 	// TimeoutHandler writes its default 503. Both mean the same deadline.
 	if errors.Is(w.ctx.Err(), context.DeadlineExceeded) {
 		w.timedOut = true
+		w.Header().Del("Content-Encoding")
 		w.Header().Del("Content-Length")
 		writeError(w.ResponseWriter, fail(http.StatusGatewayTimeout, contract.AgentToolDeliveryTimeout))
 		return

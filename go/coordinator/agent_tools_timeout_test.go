@@ -56,10 +56,11 @@ func TestAgentToolDeadlineReplacesHandlerCancellation(t *testing.T) {
 	defer cancel()
 	rec := httptest.NewRecorder()
 	w := &agentToolDeadlineWriter{ResponseWriter: rec, ctx: ctx}
+	w.Header().Set("Content-Encoding", "gzip")
 	writeError(w, fail(499, "Request cancelled"))
 	var body contract.OpError
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusGatewayTimeout ||
-		body.Message != contract.AgentToolDeliveryTimeout {
+		body.Message != contract.AgentToolDeliveryTimeout || rec.Result().Header.Get("Content-Encoding") != "" {
 		t.Fatalf("cancelled handler response = %d %q, decode error %v", rec.Code, rec.Body.String(), err)
 	}
 }

@@ -185,8 +185,9 @@ SELECT EXISTS (SELECT 1 FROM host_diagnosis WHERE host_id = @host_id::text AND r
 
 -- name: HostDiagnosisPut :exec
 -- The report a host sent in its poll (PollRequest.diagnosis).
-INSERT INTO host_diagnosis(host_id, reported_at, report) VALUES (@host_id::text, now(), @report::jsonb)
-ON CONFLICT (host_id) DO UPDATE SET reported_at = now(), report = EXCLUDED.report;
+INSERT INTO host_diagnosis(host_id, reported_at, report) VALUES (@host_id::text, @reported_at, @report::jsonb)
+ON CONFLICT (host_id) DO UPDATE SET reported_at = EXCLUDED.reported_at, report = EXCLUDED.report
+WHERE host_diagnosis.reported_at IS NULL OR EXCLUDED.reported_at >= host_diagnosis.reported_at;
 
 -- name: HostDiagnosisGet :one
 SELECT host_id, requested_at, reported_at, report FROM host_diagnosis WHERE host_id = @host_id::text;

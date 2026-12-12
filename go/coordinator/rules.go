@@ -703,7 +703,7 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 					if known && row.LastSeenAt != nil {
 						completeAt = *row.LastSeenAt
 					}
-					useAge := completeAt.IsZero() || !row.ReportedAt.Before(completeAt)
+					useAge := completeAt.IsZero() || row.ReportedAt.After(completeAt)
 					finding = outboxDiagnosisFinding(row.ID, finding, diagnosis, useAge, time.Since(*row.ReportedAt))
 				}
 			}
