@@ -105,6 +105,10 @@ func TestInboxReadBudget(t *testing.T) {
 				} else if scan := inboxSequentialScan.FindString(stmt.Plan); scan != "" {
 					t.Errorf("hot relation: %s\n%s\n%s", scan, stmt.Sql, stmt.Plan)
 				}
+				// Materializing conversation rows evaluates their origins and project sets before filtering for Running.
+				if probe.op == "nav_counts" && strings.Contains(stmt.Sql, "session_summary") && strings.Contains(stmt.Plan, "CTE Scan on x") {
+					t.Errorf("conversation counter materialized list rows:\n%s", stmt.Plan)
+				}
 			}
 			p95, err := checkInboxReadBudget(e.server.Config.Handler, e.ownerHeaders(), probe.op, probe.args, inboxReadBudgetSamples)
 			if err != nil {
