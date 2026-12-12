@@ -89,14 +89,14 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 	})
 
-	startFresh := func(t *testing.T, slug string, replanStopped bool) {
+	startFresh := func(t *testing.T, slug string, replanAction *string) {
 		project, repo, taskID, sid, runID, head, branch, _, ref, read := setupClosedChangeFixture(t, e, slug, "main", true)
-		if replanStopped {
+		if replanAction != nil {
 			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 				plan := reviewReplan{TaskID: taskID, AppliedAt: ptr(time.Now()), Change: reviewConvergenceData{
 					PRProvider: ref.Provider, PRHost: ref.Host, PRRepo: repo, PRNumber: 42, PRBranch: branch, PRHead: head,
-					CloseRequestID: "invented-retirement-request", CloseError: "invented closure refusal",
+					CloseRequestID: "invented-retirement-request", CloseError: "invented closure refusal", AppliedAction: *replanAction,
 				}}
 				return problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: project, Text: "Review replan", Data: plan})
 			}); err != nil {
@@ -113,6 +113,16 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatal(err)
 		}
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		if deref(replanAction) == reviewConvergenceCancel {
+			var freshChoices, attempts int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+				(SELECT count(*) FROM question WHERE task_id=$1 AND state='open' AND options ? $2),
+				(SELECT count(*) FROM execution WHERE task_id=$1)`, taskID, closedChangeStartFresh).
+				Scan(&freshChoices, &attempts); err != nil || freshChoices != 0 || attempts != 1 {
+				t.Fatalf("stopped cancellation start-fresh choices=%d attempts=%d err=%v", freshChoices, attempts, err)
+			}
+			return
+		}
 
 		var qid, problemID string
 		var rawOptions []byte
@@ -159,7 +169,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("after start fresh: q=%s p=%s task=%s wait=%q newSid=%q abandoned=%v",
 				qState, pState, tState, waitReason, newSid, abandoned)
 		}
-		if replanStopped {
+		if replanAction != nil {
 			var state string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM problem WHERE cause=$1`, reviewReplanCause(taskID)).Scan(&state); err != nil || state != "closed" {
 				t.Fatalf("superseded replan Problem = %q, err=%v", state, err)
@@ -191,10 +201,13 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 	}
 	t.Run("start fresh from main after closed status receipt", func(t *testing.T) {
-		startFresh(t, "start-fresh", false)
+		startFresh(t, "start-fresh", nil)
 	})
 	t.Run("start fresh after a stopped replan has confirmed closed change evidence", func(t *testing.T) {
-		startFresh(t, "start-fresh-after-replan", true)
+		startFresh(t, "start-fresh-after-replan", ptr(""))
+	})
+	t.Run("a stopped cancellation fences a fresh writer after confirmed closure", func(t *testing.T) {
+		startFresh(t, "no-start-after-cancel", ptr(reviewConvergenceCancel))
 	})
 
 	t.Run("reopen closed change verifies forge reopen outside tx and never repeats", func(t *testing.T) {

@@ -983,6 +983,9 @@ func closedChangeReplan(q *Request, t db.Task, cc *closedChangeDecision) (db.Pro
 		return p, replan, err
 	}
 	rc := replan.Change
+	if rc.AppliedAction == reviewConvergenceCancel {
+		return p, replan, fail(409, "The owner chose to cancel this task after review replan")
+	}
 	if p.State != "open" || replan.AppliedAt == nil || replan.Finished || replan.Escalated || rc.ClosePending || rc.CloseError == "" ||
 		rc.PRProvider != cc.Provider || !strings.EqualFold(rc.PRHost, cc.Host) || !strings.EqualFold(rc.PRRepo, cc.Repo) ||
 		rc.PRNumber != workerNumber(cc.Number) || rc.PRBranch != cc.Branch || rc.PRHead != cc.Head || !contract.ValidPublishingSHA(cc.Head) {
