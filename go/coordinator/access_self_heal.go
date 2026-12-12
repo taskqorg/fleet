@@ -56,6 +56,7 @@ func accessHiddenColumn(sql, table string, hidden []string) bool {
 		aliases  map[string]bool
 		parent   *block
 		hasTable bool
+		fromless bool
 		refs     []*pg.ColumnRef
 	}
 	blocks := map[protoreflect.ProtoMessage]*block{}
@@ -70,7 +71,8 @@ func accessHiddenColumn(sql, table string, hidden []string) bool {
 			switch node.(type) {
 			case *pg.SelectStmt, *pg.InsertStmt, *pg.UpdateStmt, *pg.DeleteStmt:
 				if blocks[node] == nil {
-					blocks[node] = &block{aliases: map[string]bool{}}
+					selectStmt, _ := node.(*pg.SelectStmt)
+					blocks[node] = &block{aliases: map[string]bool{}, fromless: selectStmt != nil && len(selectStmt.FromClause) == 0}
 				}
 				if child == nil {
 					nearest = blocks[node]
@@ -131,8 +133,17 @@ func accessHiddenColumn(sql, table string, hidden []string) bool {
 			switch len(ref.Fields) {
 			case 1:
 				// A name shared by two visible relations would have failed as ambiguous before the ACL check.
-				if b.hasTable && (slices.Contains(hidden, name) || (len(b.aliases) == 1 && (star || b.aliases[name]))) {
+				if b.hasTable && len(b.aliases) == 1 && (star || b.aliases[name]) {
 					return true
+				}
+				if slices.Contains(hidden, name) {
+					scope := b
+					for scope != nil && scope.fromless {
+						scope = scope.parent
+					}
+					if scope != nil && scope.hasTable {
+						return true
+					}
 				}
 			case 2:
 				if star || slices.Contains(hidden, name) {

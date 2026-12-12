@@ -77,6 +77,16 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 	if got := strings.TrimSpace(psql("app", "SELECT last_value, is_called FROM i18n_audit_log_id_seq")); got != "1|t" {
 		t.Fatalf("the probe must fire the trigger for exactly one row: audit sequence = %s", got)
 	}
+	migrate(`ALTER TABLE ONLY events_first DISABLE TRIGGER events_audit;
+		ALTER TABLE ONLY events_rest DISABLE TRIGGER events_audit;
+		CREATE TRIGGER leaf_audit AFTER UPDATE ON events_first FOR EACH ROW EXECUTE FUNCTION events_audit();
+		CREATE TRIGGER leaf_audit AFTER UPDATE ON events_rest FOR EACH ROW EXECUTE FUNCTION events_audit();`)
+	if out, err := probe(login, rules, "write", group); err != nil || !strings.Contains(out, "write ok app.events (one row updated, its triggers ran, rolled back)") {
+		t.Fatalf("the probe missed a row trigger owned by the selected leaf: %v\n%s", err, out)
+	}
+	migrate(`DROP TRIGGER leaf_audit ON events_first; DROP TRIGGER leaf_audit ON events_rest;
+		ALTER TABLE ONLY events_first ENABLE TRIGGER events_audit;
+		ALTER TABLE ONLY events_rest ENABLE TRIGGER events_audit;`)
 	priv := func(sql string) string { return strings.TrimSpace(psql("app", sql)) }
 	expect := func(when string, checks map[string]string) {
 		t.Helper()

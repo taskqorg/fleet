@@ -113,6 +113,10 @@ func TestAccessMirrorSelfHeal(t *testing.T) {
 		!strings.Contains(res.Content[0].Text, "Closed on purpose") || calls.Load() != 1 || mirrors.Load() != 0 {
 		t.Fatalf("qualified hidden column in a correlated query: %+v", res)
 	}
+	if res := execute("UPDATE app_users AS u SET email = (SELECT password_hash)", "table app_users"); !res.IsError ||
+		!strings.Contains(res.Content[0].Text, "Closed on purpose") || calls.Load() != 1 || mirrors.Load() != 0 {
+		t.Fatalf("unqualified hidden column in a correlated query: %+v", res)
+	}
 	for _, object := range []string{"view session_report", "sequence sessions_id_seq", "table sessions_child"} {
 		if res := execute("UPDATE events SET name = 'x' WHERE id = 7", object); !res.IsError ||
 			!strings.Contains(res.Content[0].Text, "Closed on purpose (sign-in secrets): "+object) || calls.Load() != 1 || mirrors.Load() != 0 {

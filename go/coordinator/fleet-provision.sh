@@ -364,10 +364,25 @@ WITH RECURSIVE hidden(relname, attname) AS ($hidden), closed(oid) AS (
 	WHERE t.relnamespace = 'public'::regnamespace AND r.ev_class <> t.oid AND (
 		d.refobjsubid = a.attnum
 		-- PostgreSQL records a whole-row read as bitmap member 7, even alongside column reads.
-		-- The bits live on the relation's range table entry before PG16, or its permission node from PG16.
-		OR r.ev_action::text ~ (
-			'([{]RTEPERMISSIONINFO |:rtekind 0 ):relid ' || t.oid ||
-			' ((?!:selectedCols |[{]RANGETBLENTRY |[{]RTEPERMISSIONINFO ).)*:selectedCols [(]b( [0-9]+)* 7( [0-9]+)*[)]'
+		-- Pair the relation with the next permission field at the same node depth. Before PG16
+		-- a TABLESAMPLE argument can contain a nested query before the range entry's bitmap.
+		OR EXISTS (
+			WITH tokens AS (
+				SELECT value[1] AS token, ord
+				FROM regexp_matches(r.ev_action::text, '(' || repeat(chr(92), 2) ||
+					'.|[{}]|:relid [0-9]+|:selectedCols [(]b( [0-9]+)*[)])', 'g')
+					WITH ORDINALITY AS part(value, ord)
+			), scoped AS (
+				SELECT token, ord, sum(CASE token WHEN '{' THEN 1 WHEN '}' THEN -1 ELSE 0 END)
+					OVER (ORDER BY ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS depth
+				FROM tokens
+			)
+			SELECT FROM (
+				SELECT token, lead(token) OVER (PARTITION BY depth ORDER BY ord) AS permissions
+				FROM scoped WHERE token <> '{' AND left(token, 1) <> chr(92)
+			) relation_permissions
+			WHERE token = ':relid ' || t.oid
+				AND permissions ~ '^:selectedCols [(]b( [0-9]+)* 7( [0-9]+)*[)]$'
 		)
 	)
 	UNION
@@ -652,9 +667,16 @@ Q
 ) || die "probe: $u cannot update $database.$t through its triggers: $(grep -m1 'ERROR' "$PROBE_ERR" || head -1 "$PROBE_ERR")"
 			[[ -n "$out" ]] || continue
 			verified=$(as_user -v plan="$out" -v tbl="$t" <<'Q'
+WITH RECURSIVE targets(oid) AS (
+	SELECT format('public.%I', :'tbl')::regclass::oid
+	UNION ALL
+	SELECT i.inhrelid FROM targets p JOIN pg_inherits i ON i.inhparent = p.oid
+)
 SELECT (p->'Plan'->>'Actual Rows')::numeric = 1 AND EXISTS (
 	SELECT FROM jsonb_array_elements(p->'Triggers') fired
-	JOIN pg_trigger t ON t.tgrelid = format('public.%I', :'tbl')::regclass AND t.tgname::text = fired->>'Trigger Name'
+	JOIN pg_class c ON c.relname::text = fired->>'Relation'
+	JOIN targets target ON target.oid = c.oid
+	JOIN pg_trigger t ON t.tgrelid = c.oid AND t.tgname::text = fired->>'Trigger Name'
 	WHERE NOT t.tgisinternal AND t.tgtype & 17 = 17 AND (fired->>'Calls')::int > 0
 ) FROM (SELECT (:'plan'::jsonb)->0 AS p) EXPLAIN_RESULT;
 Q
