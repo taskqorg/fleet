@@ -6,7 +6,10 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -27,27 +30,53 @@ func isAccessProvider(p string) bool {
 	return p == "project-mysql" || p == "project-postgres" || p == "project-files"
 }
 
-// accessConnName: <project>-<kind>; when another live grant already serves that name, <project>-<server>-<kind>.
+// accessConnName: a connection name no other grant holds: <project>-<kind>, then <project>-<server>-<kind>, then with
+// the level, then with a number. A grant holds its name from provisioning until it is revoked.
 func accessConnName(q *Request, g accessGrant) (string, error) {
 	base := strings.TrimPrefix(accessOSUser(g.ProjectID), "fleet-")
 	if base == "" || base[0] < 'a' || base[0] > 'z' {
 		base = "p" + base
 	}
-	name := base + "-" + g.Kind
-	r, err := q.db().AccessGrantByConnection(q.ctx(), name)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && r.ID == g.ID {
-		return name, nil
-	}
-	if err != nil {
-		return "", err
-	}
 	server := strings.Trim(accessNameStrip.ReplaceAllString(g.ServerID, "-"), "-")
-	return base + "-" + server + "-" + g.Kind, nil
+	names := []string{base + "-" + g.Kind, base + "-" + server + "-" + g.Kind, base + "-" + server + "-" + g.Kind + "-" + g.Level}
+	for i := 2; i <= 99; i++ {
+		names = append(names, fmt.Sprintf("%s-%s-%s-%s-%d", base, server, g.Kind, g.Level, i))
+	}
+	for _, name := range names {
+		holders, err := accessConnHolders(q, name, g.ID)
+		if err != nil {
+			return "", err
+		}
+		other, err := apiConnectionMaybe(q, "connection:"+name)
+		if err != nil {
+			return "", err
+		}
+		if len(holders) == 0 && (other == nil || other.Provider == accessProvider(g.Kind)) { // never a connection of another kind
+			return name, nil
+		}
+	}
+	return "", fail(409, "No free connection name for grant "+g.ID)
 }
 
-// accessConnectionUp opens grant g's connection to its project's runs (on ready).
+// accessConnHolders: the grants other than self that hold connection name (not ended), oldest first.
+func accessConnHolders(q *Request, name, self string) ([]db.AccessGrantsNamingConnectionRow, error) {
+	rows, err := q.db().AccessGrantsNamingConnection(q.ctx(), name)
+	return slices.DeleteFunc(rows, func(r db.AccessGrantsNamingConnectionRow) bool { return r.ID == self }), err
+}
+
+// accessConnectionUp opens grant g's connection to its project's runs (on ready). A stored name another, older grant
+// still holds (two grants once shared a name) is replaced by a free one.
 func accessConnectionUp(q *Request, g accessGrant) error {
 	name := deref(g.connection())
+	if name != "" {
+		rows, err := q.db().AccessGrantsNamingConnection(q.ctx(), name)
+		if err != nil {
+			return err
+		}
+		if len(rows) > 0 && rows[0].ID != g.ID {
+			name = ""
+		}
+	}
 	if name == "" {
 		var err error
 		if name, err = accessConnName(q, g); err != nil {
@@ -78,11 +107,21 @@ func accessConnectionUp(q *Request, g accessGrant) error {
 	return nil
 }
 
-// accessConnectionDown pauses grant g's connection (revoked); the gateway refuses its calls at once.
+// accessConnectionDown pauses grant g's connection (revoked); the gateway refuses its calls at once. A connection
+// another grant still holds stays open.
 func accessConnectionDown(q *Request, g accessGrant) error {
 	name := deref(g.connection())
 	if name == "" {
 		return nil
+	}
+	holders, err := accessConnHolders(q, name, g.ID)
+	if err != nil {
+		return err
+	}
+	for _, h := range holders {
+		if h.State != "revoking" {
+			return nil
+		}
 	}
 	c, err := apiConnectionMaybe(q, "connection:"+name)
 	if err != nil || c == nil || c.Provider != accessProvider(g.Kind) {
@@ -93,6 +132,46 @@ func accessConnectionDown(q *Request, g accessGrant) error {
 		return err
 	}
 	publish(q)
+	return nil
+}
+
+func init() {
+	onStart(func(ctx context.Context, a *App) {
+		if err := a.store.Write(ctx, nil, []string{GLOBAL}, accessConnectionsRepair); err != nil {
+			log.Printf("repair access connections: %v", err)
+		}
+	})
+}
+
+// accessConnectionsRepair gives every ready grant its own open connection: a grant whose name an older grant also
+// holds gets a free one, and a connection paused or missing under a ready grant opens again (a revoke once paused a
+// name two grants shared). It changes connections only; no recipe runs on a server.
+func accessConnectionsRepair(q *Request) error {
+	rows, err := q.db().AccessGrantsReady(q.ctx())
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		g := accessGrantOf(db.AccessGrantGetRow(r))
+		name := deref(g.connection())
+		if name == "" {
+			continue
+		}
+		holders, err := q.db().AccessGrantsNamingConnection(q.ctx(), name)
+		if err != nil {
+			return err
+		}
+		c, err := apiConnectionMaybe(q, "connection:"+name)
+		if err != nil {
+			return err
+		}
+		if len(holders) > 0 && holders[0].ID == g.ID && c != nil && c.Intake != "paused" && c.Provider == accessProvider(g.Kind) {
+			continue
+		}
+		if err := accessConnectionUp(q, g); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

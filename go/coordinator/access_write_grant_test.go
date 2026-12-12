@@ -254,8 +254,9 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 }
 
 // Requirement: access_grant_ask validates the deny-list scope and the people it names: write-only rules on a read grant,
-// a table named twice, a bad actor setting and a person off the roster are refused; a valid write ask's card states
-// the people, the read-only tables and the column rules, and fleet-provision accepts the tables argument Fleet derives.
+// the removed readOnly list, a table named twice, a bad actor setting and a person off the roster are refused; a valid
+// write ask's card states the people and the column rules, and fleet-provision accepts the tables argument Fleet
+// derives. Two grants that would share a group role must mirror the same application role minus the same Closed set.
 func TestAccessWriteGrantAsk(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
@@ -265,7 +266,7 @@ func TestAccessWriteGrantAsk(t *testing.T) {
 	var r contract.PeopleUpdateReply
 	e.opInto(t, "people_update", map[string]any{"email": "simon@trial.test", "baseVersion": "", "name": "Simon", "roles": []string{"operator"}, "projects": []string{"wg"}}, e.ownerHeaders(), &r)
 	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('pds20', '10.0.0.20', 'ssh-ed25519 AAAA', now())`)
-	scope := map[string]any{"database": "cyprusbz", "tables": []string{"*"}, "exclude": []string{"sessions", "auth_tokens"}, "readOnly": []string{"email_sends"},
+	scope := map[string]any{"database": "cyprusbz", "tables": []string{"*"}, "exclude": []string{"sessions", "auth_tokens"},
 		"columns":       []any{map[string]any{"table": "app_users", "update": []string{"email_confirmed_at", "banned_until"}, "hide": []string{"password_hash"}}},
 		"actorSettings": []string{"app.actor_email", "app.actor"}}
 	ask := func(level string, scope map[string]any, people []string) (int, map[string]any) {
@@ -279,11 +280,16 @@ func TestAccessWriteGrantAsk(t *testing.T) {
 	for k, v := range scope {
 		bad[k] = v
 	}
-	bad["readOnly"] = []string{"sessions"}
-	if status, _ := ask("write", bad, nil); status != 400 {
-		t.Fatalf("a table both excluded and read only: %d", status)
+	bad["readOnly"] = []string{"email_sends"}
+	if status, body := ask("write", bad, nil); status != 400 || !strings.Contains(fmtJSON(body), "readOnly was removed") {
+		t.Fatalf("the removed readOnly list: %d %v", status, body)
 	}
-	bad["readOnly"], bad["actorSettings"] = []string{"email_sends"}, []string{"statement_timeout"}
+	delete(bad, "readOnly")
+	bad["exclude"] = []string{"sessions", "sessions"}
+	if status, _ := ask("write", bad, nil); status != 400 {
+		t.Fatalf("a table excluded twice: %d", status)
+	}
+	bad["exclude"], bad["actorSettings"] = []string{"sessions"}, []string{"statement_timeout"}
 	if status, _ := ask("write", bad, nil); status != 400 {
 		t.Fatalf("a server setting as actor setting: %d", status)
 	}
@@ -295,7 +301,7 @@ func TestAccessWriteGrantAsk(t *testing.T) {
 		t.Fatalf("valid write ask: %d %v", status, body)
 	}
 	recipe, _ := json.Marshal(body["recipe"])
-	for _, want := range []string{"People: simon@trial.test", "read only (SELECT) on email_sends", "app_users: no INSERT or DELETE; UPDATE only (email_confirmed_at, banned_until); SELECT on every column but password_hash",
+	for _, want := range []string{"People: simon@trial.test", "app_users: no INSERT or DELETE; UPDATE only (email_confirmed_at, banned_until); SELECT on every column but password_hash",
 		"except sessions, auth_tokens", "sql_execute through the outside agent hub only", "app.actor_email, app.actor"} {
 		if !strings.Contains(string(recipe), want) {
 			t.Errorf("card lacks %q: %s", want, recipe)
@@ -305,8 +311,38 @@ func TestAccessWriteGrantAsk(t *testing.T) {
 	raw, _ := json.Marshal(body["scope"])
 	_ = json.Unmarshal(raw, &g)
 	got := accessPGTables(g)
-	if got != "*,-sessions,-auth_tokens,=email_sends,%app_users:email_confirmed_at:banned_until:!password_hash" {
+	if got != "*,-sessions,-auth_tokens,%app_users:email_confirmed_at:banned_until:!password_hash" {
 		t.Fatalf("tables argument %q", got)
 	}
 	fleetProvisionTablesOK(t, got)
+
+	// Mirror grants of one project database and level share a group role: the same mirror is accepted, another refused.
+	mirror := map[string]any{"database": "cyprusbz", "tables": []string{"*"}, "appRole": "cyprusbz_app", "exclude": []string{"sessions", "auth_tokens"},
+		"columns": []any{map[string]any{"table": "app_users", "hide": []string{"password_hash"}}}}
+	status, body = e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": "wg", "requestId": "m-1", "server": "pds20",
+		"kind": "postgres", "level": "write", "scope": mirror, "reason": "Simon's agent edits events", "people": []string{"simon@trial.test"}}, e.ownerHeaders())
+	if status != 200 || !strings.Contains(fmtJSON(body["recipe"]), "Read and change: what the application role cyprusbz_app may do") {
+		t.Fatalf("mirror ask: %d %v", status, body)
+	}
+	lifecycleSQL(t, e, `UPDATE access_grant SET state = 'ready' WHERE request_id = 'm-1'`)
+	same := map[string]any{}
+	for k, v := range mirror {
+		same[k] = v
+	}
+	same["exclude"] = []string{"auth_tokens", "sessions"}
+	if status, body := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": "wg", "requestId": "m-2", "server": "pds20",
+		"kind": "postgres", "level": "write", "scope": same, "reason": "Bob's agent too"}, e.ownerHeaders()); status != 200 {
+		t.Fatalf("the same mirror for another person: %d %v", status, body)
+	}
+	same["exclude"] = []string{"sessions"}
+	if status, body := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": "wg", "requestId": "m-3", "server": "pds20",
+		"kind": "postgres", "level": "write", "scope": same, "reason": "Bob's agent too"}, e.ownerHeaders()); status != 409 || !strings.Contains(fmtJSON(body), "fleet_wg_cyprusbz_write") {
+		t.Fatalf("a different Closed set on the shared group role: %d %v", status, body)
+	}
+	if status, _ := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": "wg", "requestId": "m-4", "server": "pds20",
+		"kind": "postgres", "level": "read", "scope": same, "reason": "Reads"}, e.ownerHeaders()); status != 200 {
+		t.Fatalf("a read mirror has its own group role: %d", status)
+	}
 }
+
+func fmtJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
