@@ -73,6 +73,12 @@ type stateLimit struct {
 	Then   string   // what happens at the limit, in words
 	Actors []string // the actor chain; the owner closes every chain
 	Owner  string
+	// LimitName: the constant holding Limit; the owner function reads it,
+	// directly or through a few helpers or variables (state_limits_test.go).
+	LimitName string
+	// SetBy: when the owner acts on a stored deadline, the function that
+	// stores it from LimitName.
+	SetBy string
 }
 
 // stateLimits: every non-terminal state value of the state enums and CHECKs that
@@ -82,23 +88,23 @@ var stateLimits = map[stateKey]stateLimit{
 	{"execution", "preparing"}: {Class: "Handoff", Clock: "its placement on a host, with no event since",
 		Limit: executionHandoffLimit, Action: limitAbandonRetryOnce,
 		Then:   "the run that never started is cancelled and the task retried once",
-		Actors: []string{"dispatch", "the duty bot", "the owner"}, Owner: "settleHandoffExpiry"},
+		Actors: []string{"dispatch", "the duty bot", "the owner"}, Owner: "settleHandoffExpiry", LimitName: "executionHandoffLimit"},
 	{"execution-unplaced", "preparing"}: {Class: "Dispatch wait", Clock: "its last update, with no host placement",
 		Limit: executionDispatchWaitLimit, Action: limitShow,
 		Then:   "the run shows on the stalls view",
-		Actors: []string{"dispatch", "the duty bot", "the owner"}, Owner: "workStallsView"},
+		Actors: []string{"dispatch", "the duty bot", "the owner"}, Owner: "workStallsView", LimitName: "executionDispatchWaitLimit"},
 	{"execution", "running"}: {Class: "Silent run", Clock: "its last event",
 		Limit: executionSilentLimit, Action: limitRaiseProblem,
 		Then:   "a stall Problem is raised and the run is never stopped",
-		Actors: []string{"the task's managing bot", "the duty bot", "the owner"}, Owner: "recordTaskStallSignal"},
+		Actors: []string{"the task's managing bot", "the duty bot", "the owner"}, Owner: "recordTaskStallSignal", LimitName: "executionSilentLimit"},
 	{"execution", "waiting"}: {Class: "Silent run", Clock: "its last update",
 		Limit: executionSilentLimit, Action: limitShow,
 		Then:   "the run shows on the stalls view",
-		Actors: []string{"the task's managing bot", "the duty bot", "the owner"}, Owner: "workStallsView"},
+		Actors: []string{"the task's managing bot", "the duty bot", "the owner"}, Owner: "workStallsView", LimitName: "executionSilentLimit"},
 	{"observation", "unconfirmed"}: {Class: "Lost run", Clock: "its last host report",
 		Limit: lostRunLimit, Action: limitAbandonRetryOnce,
 		Then:   "the run is abandoned and its task continued once when that is safe",
-		Actors: []string{"the lost-run pass", "the duty bot", "the owner"}, Owner: "reconcileLostExecutions"},
+		Actors: []string{"the lost-run pass", "the duty bot", "the owner"}, Owner: "reconcileLostExecutions", LimitName: "lostRunLimit"},
 	{"task", "queued"}:      taskIdleEntry,
 	{"task", "in_progress"}: taskIdleEntry,
 	{"task", "waiting"}:     taskIdleEntry,
@@ -107,7 +113,7 @@ var stateLimits = map[stateKey]stateLimit{
 		Actors: []string{"the owner"}, Owner: "taskTransition"},
 	{"question", "open"}: {Class: "Question", Clock: "the question", Limit: questionStallLimit, Action: limitEscalate,
 		Then:   "the task counts as stalled and the stall ladder starts",
-		Actors: []string{"the asker's managing bot", "the duty bot", "the owner"}, Owner: "recordTaskStallSignal"},
+		Actors: []string{"the asker's managing bot", "the duty bot", "the owner"}, Owner: "recordTaskStallSignal", LimitName: "questionStallLimit"},
 	{"command", "pending"}:  commandEntry,
 	{"command", "accepted"}: commandEntry,
 	{"command", "started"}:  commandEntry,
@@ -118,13 +124,13 @@ var stateLimits = map[stateKey]stateLimit{
 	{"problem-progress", "working"}: {Class: "Problem progress", Clock: "its last phase change",
 		Limit: problemStuckLimit, Action: limitEscalate,
 		Then:   "the Problem turns stuck and shows loud",
-		Actors: []string{"the owner bot", "the duty bot", "the owner"}, Owner: "problemsWatch"},
+		Actors: []string{"the owner bot", "the duty bot", "the owner"}, Owner: "problemsWatch", LimitName: "problemStuckLimit"},
 	{"problem", "review"}: {Class: "Problem under review", Clock: "its last phase change", Action: limitHold,
 		Then:   "nothing: its owner bot holds it with the linked fix",
 		Actors: []string{"the owner bot", "the owner"}, Owner: "problemUpdateOp"},
 	{"problem", "watching"}: {Class: "Problem watch", Clock: "entry into watching", Limit: problemWatchTTL, Action: limitEscalate,
 		Then:   "the Problem returns to working and its owner bot is woken",
-		Actors: []string{"the owner bot", "the duty bot", "the owner"}, Owner: "problemsWatch"},
+		Actors: []string{"the owner bot", "the duty bot", "the owner"}, Owner: "problemsWatch", LimitName: "problemWatchTTL"},
 	{"problem", "escalated"}: {Class: "Problem decision", Clock: "the owner card", Action: limitHold,
 		Then:   "nothing: the open owner card carries it",
 		Actors: []string{"the owner"}, Owner: "createProblemDecision"},
@@ -139,28 +145,28 @@ var stateLimits = map[stateKey]stateLimit{
 		Actors: []string{"the owner"}, Owner: "askWorkStallDecision"},
 	{"recovery", "lease"}: {Class: "Recovery", Clock: "the lease start", Limit: recoveryWindow, Action: limitEscalate,
 		Then:   "the task takes the stall ladder as recovery exhausted",
-		Actors: []string{"the task's managing bot", "the duty bot", "the owner"}, Owner: "settleExpiredRecovery"},
+		Actors: []string{"the task's managing bot", "the duty bot", "the owner"}, Owner: "settleExpiredRecovery", LimitName: "recoveryWindow", SetBy: "taskRecoveryBudget"},
 	{"review-replan", "running"}: {Class: "Review replan", Clock: "the replan start", Limit: recoveryWindow, Action: limitAskOwner,
 		Then:   "the replan run is stopped; one still preparing goes to the owner card at once",
-		Actors: []string{"the replan run", "the owner"}, Owner: "reviewReplanStep"},
+		Actors: []string{"the replan run", "the owner"}, Owner: "reviewReplanStep", LimitName: "recoveryWindow"},
 	{"review-replan", "stopping"}: {Class: "Review replan stop", Clock: "the stop request", Limit: reviewReplanStopGrace, Action: limitAskOwner,
 		Then:   "the owner card opens while the stop stands",
-		Actors: []string{"the host", "the owner"}, Owner: "reviewReplanStep"},
+		Actors: []string{"the host", "the owner"}, Owner: "reviewReplanStep", LimitName: "reviewReplanStopGrace"},
 }
 
 var (
 	taskIdleEntry = stateLimit{Class: "Task without mover", Clock: "its last movement, with no live run, question, scheduled event or hold",
 		Limit: taskIdleLimit, Action: limitEscalate, Then: "an idle stall starts the stall ladder",
-		Actors: []string{"the task's managing bot", "the duty bot", "the owner"}, Owner: "auditTaskLiveness"}
+		Actors: []string{"the task's managing bot", "the duty bot", "the owner"}, Owner: "auditTaskLiveness", LimitName: "taskIdleLimit"}
 	commandEntry = stateLimit{Class: "Host command", Clock: "its last status change", Limit: lostRunLimit,
 		Action: limitAbandonRetryOnce, Then: "its run is settled by the lost-run pass",
-		Actors: []string{"the lost-run pass", "the duty bot", "the owner"}, Owner: "reconcileLostExecutions"}
+		Actors: []string{"the lost-run pass", "the duty bot", "the owner"}, Owner: "reconcileLostExecutions", LimitName: "lostRunLimit"}
 	problemOwnerEntry = stateLimit{Class: "Problem owner", Clock: "its last phase change, with no owner bot, card or live run",
 		Limit: problemOwnerLimit, Action: limitEscalate, Then: "the next actor of the chain takes it",
-		Actors: []string{"the Problems duty bot", "the project's bot", "the owner"}, Owner: "assignDueProblemOwners"}
+		Actors: []string{"the Problems duty bot", "the project's bot", "the owner"}, Owner: "assignDueProblemOwners", LimitName: "problemOwnerLimit"}
 	stallStageEntry = stateLimit{Class: "Stall stage", Clock: "entry into the stage", Limit: workStallPassWindow,
 		Action: limitEscalate, Then: "the stall moves to its next stage; stuck moves to the owner stage",
-		Actors: []string{"the stage's bot", "the duty bot", "the owner"}, Owner: "advanceWorkStall"}
+		Actors: []string{"the stage's bot", "the duty bot", "the owner"}, Owner: "advanceWorkStall", LimitName: "workStallPassWindow"}
 )
 
 // stateTerminal: the values of each state enum or CHECK that end their row.

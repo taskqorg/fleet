@@ -138,8 +138,12 @@ func TestStateLimitsEntriesAreComplete(t *testing.T) {
 		if len(l.Actors) == 0 || l.Actors[len(l.Actors)-1] != "the owner" {
 			t.Errorf("%s: actor chain %v must end in the owner", name, l.Actors)
 		}
-		if !funcs[l.Owner] {
+		if refs, ok := funcs[l.Owner]; !ok {
 			t.Errorf("%s: owner function %q is not defined in package main", name, l.Owner)
+		} else if setBy, ok := funcs[l.SetBy]; l.SetBy != "" && !ok {
+			t.Errorf("%s: deadline setter %q is not defined in package main", name, l.SetBy)
+		} else if timed && !readsLimit(funcs, refs, l.LimitName) && !readsLimit(funcs, setBy, l.LimitName) {
+			t.Errorf("%s: owner function %q does not read its limit constant %q (directly or through at most %d helpers or variables)", name, l.Owner, l.LimitName, readsLimitDepth)
 		}
 		if l.Class == "" || l.Clock == "" || l.Then == "" {
 			t.Errorf("%s: class, clock and outcome are required", name)
@@ -181,13 +185,25 @@ func TestStateLimitsNumbers(t *testing.T) {
 	}
 }
 
-func packageFuncs(t *testing.T) map[string]bool {
+// packageFuncs: every top-level function, variable and constant of the
+// package with the identifiers its declaration reads.
+func packageFuncs(t *testing.T) map[string]map[string]bool {
 	t.Helper()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := map[string]bool{}
+	out := map[string]map[string]bool{}
+	idents := func(n ast.Node) map[string]bool {
+		seen := map[string]bool{}
+		ast.Inspect(n, func(x ast.Node) bool {
+			if id, ok := x.(*ast.Ident); ok {
+				seen[id.Name] = true
+			}
+			return true
+		})
+		return seen
+	}
 	fset := token.NewFileSet()
 	for _, entry := range entries {
 		n := entry.Name()
@@ -199,12 +215,55 @@ func packageFuncs(t *testing.T) map[string]bool {
 			t.Fatal(err)
 		}
 		for _, d := range f.Decls {
-			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil {
-				out[fn.Name.Name] = true
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil && d.Body != nil {
+					out[d.Name.Name] = idents(d.Body)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					if v, ok := spec.(*ast.ValueSpec); ok {
+						for _, name := range v.Names {
+							out[name.Name] = map[string]bool{}
+							for _, value := range v.Values {
+								maps.Copy(out[name.Name], idents(value))
+							}
+						}
+					}
+				}
 			}
 		}
 	}
 	return out
+}
+
+// readsLimitDepth: how many helper or variable hops the guard follows from
+// the owner function to its limit constant.
+const readsLimitDepth = 3
+
+// readsLimit: refs name the constant, or reach it through at most
+// readsLimitDepth package functions or variables.
+func readsLimit(decls map[string]map[string]bool, refs map[string]bool, limit string) bool {
+	if limit == "" {
+		return false
+	}
+	seen := map[string]bool{}
+	frontier := refs
+	for range readsLimitDepth + 1 {
+		if frontier[limit] {
+			return true
+		}
+		next := map[string]bool{}
+		for ref := range frontier {
+			if seen[ref] {
+				continue
+			}
+			seen[ref] = true
+			maps.Copy(next, decls[ref])
+		}
+		frontier = next
+	}
+	return false
 }
 
 func mapKeys(m map[string]string) func(func(string) bool) {
@@ -214,5 +273,16 @@ func mapKeys(m map[string]string) func(func(string) bool) {
 				return
 			}
 		}
+	}
+}
+
+// The constant-reference check fails for a function that never reads the constant.
+func TestStateLimitsGuardCatchesWrongConstant(t *testing.T) {
+	funcs := packageFuncs(t)
+	if !readsLimit(funcs, funcs["assignDueProblemOwners"], "problemOwnerLimit") {
+		t.Fatal("guard misses a direct read")
+	}
+	if readsLimit(funcs, funcs["assignDueProblemOwners"], "problemWatchTTL") {
+		t.Fatal("guard accepts a constant the owner never reads")
 	}
 }
