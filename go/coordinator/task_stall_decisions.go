@@ -186,12 +186,21 @@ func checkedRecoveryControls(actions []string, check func(string) error) ([]stri
 			return nil, err
 		}
 		eligible = append(eligible, action)
-		hasRecovery = hasRecovery || action != "cancel"
+		hasRecovery = hasRecovery || !recoveryCancellation(action)
 	}
 	if !hasRecovery {
 		return nil, nil
 	}
 	return eligible, nil
+}
+
+func recoveryCancellation(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "cancel", "cancel task", "cancel the task", "cancel this task", "отменить задачу":
+		return true
+	default:
+		return false
+	}
 }
 
 func linkedRecoveryQuestion(q *Request, p db.Problem) (db.Question, error) {

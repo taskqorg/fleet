@@ -48,6 +48,7 @@ type workStallEvidence struct {
 	Reason           string          `json:"reason"`
 	Blocker          string          `json:"blocker,omitempty"`
 	Key              *workStallKey   `json:"stallKey,omitempty"`
+	CardFault        string          `json:"cardFault,omitempty"`
 	BlockedTaskCodes []string        `json:"blockedTaskCodes,omitempty"`
 
 	connectionProfileOmission bool
@@ -220,6 +221,8 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 			if reroute && open.Phase == "snoozed" {
 				return nil
 			}
+			evidence.CardFault = old.CardFault
+			p.Data = evidence
 			data, err := problemData(source, p)
 			if err != nil {
 				return err

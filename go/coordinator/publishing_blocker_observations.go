@@ -27,6 +27,7 @@ type deliveryEvidence struct {
 
 type deliveryRevision struct {
 	Branch   string        `json:"branch"`
+	Base     string        `json:"base,omitempty"`
 	Head     string        `json:"head"`
 	Closed   bool          `json:"closed,omitempty"`
 	Pipeline *glMRPipeline `json:"pipeline,omitempty"`
@@ -35,10 +36,10 @@ type deliveryRevision struct {
 func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 	e := deliveryEvidence{ReadAt: readAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
 	for _, p := range g.closed {
-		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, Closed: true}
+		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Base: p.Base.Ref, Head: p.Head.SHA, Closed: true}
 	}
 	for _, p := range g.open {
-		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA}
+		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Base: p.Base.Ref, Head: p.Head.SHA}
 	}
 	for _, r := range g.runs {
 		if m := queueBranch.FindStringSubmatch(r.Branch); r.Event == "merge_group" && r.Status != "in_progress" && m != nil {

@@ -156,6 +156,17 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		}
 		return x.(contract.ProblemEscalateReply).QuestionId
 	}
+	unavailable := ask
+	cancelOnly := *decision
+	cancelOnly.Choices = []contract.DeliveryAuthorityChoice{
+		{Label: rerunCIAnswer, Consequence: "Fleet starts the eligible CI run."},
+		{Label: "Cancel task", Consequence: "Duty receives the cancellation decision."},
+	}
+	cancelOnly.Recommendation = rerunCIAnswer
+	unavailable.DeliveryAuthority = &cancelOnly
+	if id := escalate(unavailable); id != "" {
+		t.Fatalf("unavailable rerun produced a Cancel-only card %s", id)
+	}
 	first := escalate(ask)
 	reusedReply, err := asAgent(botRun, "problem_escalate", ask)
 	if err != nil {
@@ -204,11 +215,57 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	card := detail.Questions[0]
 	if card.Id != first || view.Questions[0].Id != first || home.Questions[0].Id != first ||
 		card.Text != view.Questions[0].Text || card.Text != home.Questions[0].Text ||
-		!slices.Equal(view.Questions[0].Options, choices) || !slices.Equal(tgChoices(card.Options), choices) ||
+		!slices.Equal(view.Questions[0].Options, choices) || !slices.Equal(tgChoices(card.Options), choices) || !slices.Equal(tgChoices(home.Questions[0].Options), choices) ||
 		!strings.Contains(card.Text, p.Code) || !strings.Contains(card.Text, "HAL0") ||
 		!strings.Contains(card.Text, "Recommended: Keep current scope") || strings.Contains(card.Text, sha) {
 		t.Fatalf("inconsistent decision presentation: %+v", card)
 	}
+	// Simulate an initially recommended rerun whose run readiness has since
+	// expired. The stored card retains the original terms for audit and replay.
+	var stored db.Question
+	const consequence = "Fleet dispatches the original failed CI attempt."
+	write(func(q *Request) error {
+		var err error
+		stored, err = q.db().TaskQuestion(q.ctx(), first)
+		if err != nil {
+			return err
+		}
+		data, err := recordMap(stored.Data)
+		if err != nil {
+			return err
+		}
+		typed, _ := deliveryAuthorityOf(stored.Data)
+		typed.Decision.Choices = append(typed.Decision.Choices, contract.DeliveryAuthorityChoice{Label: rerunCIAnswer, Consequence: consequence})
+		typed.Decision.Recommendation = rerunCIAnswer
+		data["deliveryAuthority"] = jsonBytes(typed.Decision)
+		return q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+			ID: first, Data: jsonBytes(data),
+			Options: jsonBytes(deliveryAuthorityOptions{Choices: append([]string{rerunCIAnswer}, choices...), DeliveryAuthority: true}),
+			Text:    strings.Replace(stored.Text, "Recommended: Keep current scope", rerunCIAnswer+" — "+consequence+"\nRecommended: "+rerunCIAnswer, 1),
+		})
+	})
+	e.opInto(t, "task_get", doc{"taskId": task}, h, &detail)
+	e.opInto(t, "session_view", doc{"sessionId": duty}, h, &view)
+	e.opInto(t, "home_view", doc{}, h, &home)
+	for _, web := range []struct {
+		text    string
+		options []string
+	}{
+		{detail.Questions[0].Text, tgChoices(detail.Questions[0].Options)},
+		{view.Questions[0].Text, view.Questions[0].Options},
+		{home.Questions[0].Text, tgChoices(home.Questions[0].Options)},
+	} {
+		if !slices.Equal(web.options, choices) || strings.Contains(web.text, rerunCIAnswer) ||
+			strings.Contains(web.text, consequence) || !strings.Contains(web.text, "Keep current scope — ") {
+			t.Fatalf("stale CI choice leaked into a web card: %v, %q", web.options, web.text)
+		}
+	}
+	write(func(q *Request) error {
+		return q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+			ID: first, Text: stored.Text, Options: stored.Options, Data: stored.Data,
+		})
+	})
+
 	write(func(q *Request) error {
 		ordinary, err := q.db().TelegramQuestionsToPush(q.ctx())
 		if err != nil {

@@ -317,6 +317,9 @@ func checkOwnerCIRerun(q *Request, p db.Problem, d deliveryBlocker, questionID s
 		return empty, err
 	}
 	target := payload.Target
+	if change.Base == "" || change.Base != target.BaseBranch || d.Base != "" && d.Base != change.Base {
+		return empty, fail(409, "Fleet has no current observation of the granted CI base branch")
+	}
 	if payload.Task != d.Task || payload.Session != d.Session || target.Repo != d.Repo || target.Host != d.Host ||
 		target.Provider != d.Provider || deref(target.Branch) != d.Branch {
 		return empty, fail(409, "The CI run does not belong to the granted worker branch")
@@ -515,6 +518,14 @@ func ciCheckSource(q *Request, row db.PublishingCiRecovery, p ciRecoveryPayload)
 			decision.Target.Number != row.Number || decision.Target.Run != 0 && decision.Target.Run != row.RunNumber ||
 			decision.Target.Attempt != 0 && decision.Target.Attempt != row.OriginalAttempt {
 			return fail(409, "The owner CI rerun receipt no longer matches")
+		}
+		snapshot, err := savedDeliverySnapshot(q)
+		if err != nil {
+			return err
+		}
+		change := snapshot.Repos[decision.Target.repositoryKey()].CI.Changes[row.Number]
+		if change.Base != p.Target.BaseBranch {
+			return fail(409, "The owner CI rerun base branch is no longer current")
 		}
 		decision.Target.Run, decision.Target.Attempt = row.RunNumber, row.OriginalAttempt
 		if err := validateReportedDelivery(q, row.ProjectID, decision.Target, answer.AskedAt); err != nil {
