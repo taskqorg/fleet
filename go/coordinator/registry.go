@@ -304,7 +304,11 @@ func (a *App) registered() *http.ServeMux {
 			continue
 		}
 		rt := rt
-		register(rt.pattern, func(w http.ResponseWriter, hr *http.Request) { a.serve(w, hr, rt.tx, rt.h) })
+		serve := func(w http.ResponseWriter, hr *http.Request) { a.serve(w, hr, rt.tx, rt.h) }
+		if rt.pattern == "POST "+contract.RouteAgentTools.Path {
+			serve = agentToolResponseDeadline(http.HandlerFunc(serve))
+		}
+		register(rt.pattern, serve)
 	}
 	if len(operations) > 0 {
 		// Every operation, long or not, through the one dispatcher (runOp opens its transaction).

@@ -692,10 +692,23 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 			var outbox contract.OutboxSnapshot
 			known := row.Outbox != "" && json.Unmarshal([]byte(row.Outbox), &outbox) == nil && outbox.Executions != nil
 			outboxKnown[row.ID] = known
+			var finding *contract.Finding
 			if known {
-				if f := outboxStallFinding(row.ID, outbox.Oldest); f != nil {
-					out = append(out, *f)
+				finding = outboxStallFinding(row.ID, outbox.Oldest)
+			}
+			if row.ReportedAt != nil {
+				var diagnosis contract.HostDiagnosis
+				if json.Unmarshal(row.Diagnosis, &diagnosis) == nil {
+					completeAt, _ := time.Parse(time.RFC3339Nano, row.LastCompleteOutboxAt)
+					if known && row.LastSeenAt != nil {
+						completeAt = *row.LastSeenAt
+					}
+					useAge := completeAt.IsZero() || row.ReportedAt.After(completeAt)
+					finding = outboxDiagnosisFinding(row.ID, finding, diagnosis, useAge, time.Since(*row.ReportedAt))
 				}
+			}
+			if finding != nil {
+				out = append(out, *finding)
 			}
 		}
 		return nil
@@ -718,14 +731,52 @@ func outboxStallFinding(host string, row *contract.OutboxOldest) *contract.Findi
 	if row == nil || row.AgeMs < outboxStallAge.Milliseconds() {
 		return nil
 	}
-	f := contract.Finding{
-		Rule: "host-outbox", Cause: outboxStallPrefix + host, Subject: host,
-		HostId: &host, Value: float64(row.AgeMs) / 1000, Exemplars: []string{},
-	}
+	f := newOutboxFinding(host)
+	f.Value = float64(row.AgeMs) / 1000
 	text(&f, fmt.Sprintf("Host %s outbox is delayed. Oldest row %s is %s old. Failed attempts %d. Last error %s.",
 		host, row.Route, (time.Duration(row.AgeMs)*time.Millisecond).Round(time.Second),
 		row.Attempts, firstString(deref(row.LastError), "unobserved")))
 	return &f
+}
+
+func newOutboxFinding(host string) contract.Finding {
+	return contract.Finding{Rule: "host-outbox", Cause: outboxStallPrefix + host, Subject: host, HostId: &host, Exemplars: []string{}}
+}
+
+func outboxDiagnosisFinding(host string, finding *contract.Finding, report contract.HostDiagnosis, useAge bool, sinceReport time.Duration) *contract.Finding {
+	var details []string
+	if finding != nil {
+		details = append(details, deref(finding.Text))
+	}
+	age := time.Duration(0)
+	if oldest := report.Outbox.OldestAt; useAge && report.Outbox.Rows > 0 && oldest != nil && *oldest > 0 && *oldest < report.At {
+		age = time.Duration(report.At-*oldest) * time.Millisecond
+		if finding == nil && age > time.Hour {
+			details = append(details, fmt.Sprintf("Host %s outbox diagnosis observed an oldest queued row aged %s.", host, age.Round(time.Second)))
+		}
+	}
+	for _, row := range report.OutboxFailed {
+		if row.At <= 0 || row.At > report.At || report.At-row.At+max(sinceReport, 0).Milliseconds() >= (24*time.Hour).Milliseconds() ||
+			!(strings.HasPrefix(row.Reason, contract.OutboxTimeoutReasonPrefix) ||
+				strings.HasPrefix(row.Reason, contract.PreviousOutboxTimeoutReasonPrefix)) {
+			continue
+		}
+		subject := row.Route
+		if execution := deref(row.ExecutionId); execution != "" {
+			subject += " for execution " + execution
+		}
+		details = append(details, fmt.Sprintf("Host %s set aside %s. %s", host, subject, row.Reason))
+	}
+	if len(details) == 0 {
+		return nil
+	}
+	if finding == nil {
+		f := newOutboxFinding(host)
+		f.Value = age.Seconds()
+		finding = &f
+	}
+	text(finding, strings.Join(details, "\n"))
+	return finding
 }
 
 // cleanName: an operation name (and a client span's server.address) as it goes into a cause and a question: the span

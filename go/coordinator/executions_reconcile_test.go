@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -522,5 +523,54 @@ func TestStaleHostOutboxOpensOneProblem(t *testing.T) {
 	}
 	if count != 1 || rows.Err() != nil {
 		t.Fatalf("outbox Problems %d, error %v", count, rows.Err())
+	}
+
+	// A diagnosis can surface an old queue even without a poll snapshot, and
+	// retain the timeout evidence on the same Problem after the queue drains.
+	at := time.Now().UTC().Add(-time.Minute)
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload='{}', last_seen_at=$1 WHERE id='windows'`, at.Add(time.Second))
+	diagnosis := contract.HostDiagnosis{
+		At:     at.UnixMilli(),
+		Outbox: contract.DiagnosisOutbox{Rows: 1, OldestAt: ptr(at.Add(-61 * time.Minute).UnixMilli())},
+		OutboxFailed: []contract.DiagnosisOutboxFailed{{
+			Route: "/api/hosts/agent-tools", ExecutionId: ptr("fixture-run"), At: at.UnixMilli(),
+			Reason: contract.PreviousOutboxTimeoutReasonPrefix + "14 (3 consecutive timeouts). Outcome unknown.",
+		}},
+	}
+	q := &Request{app: e.app, r: httptest.NewRequestWithContext(e.ctx, "POST", contract.RoutePoll.Path, nil)}
+	if err := recordDiagnosis(q, "windows", &diagnosis, at); err != nil {
+		t.Fatal(err)
+	}
+	readProblem := func() string {
+		t.Helper()
+		if err := rulesPass(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		var text string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE state='open' AND cause=$1`,
+			outboxStallPrefix+"windows").Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	if text := readProblem(); !strings.Contains(text, "1h1m0s") || !strings.Contains(text, "journal row 14") {
+		t.Fatalf("missing age or set-aside evidence: %s", text)
+	}
+	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=$1, payload='{"outbox":{"depth":0,"executions":[]}}' WHERE id='windows'`,
+		at.Add(2*time.Second))
+	if text := readProblem(); strings.Contains(text, "oldest queued row") || !strings.Contains(text, "journal row 14") {
+		t.Fatalf("newer empty poll must supersede queue age and retain set-aside evidence: %s", text)
+	}
+	// This older poll reaches diagnosis storage after the newer complete poll.
+	if err := recordDiagnosis(q, "windows", &diagnosis, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := connDB(e.ctx, e.app).HostObservationPut(e.ctx, db.HostObservationPutParams{
+		ID: "windows", LastSeenAt: ptr(at.Add(3 * time.Second)), Payload: []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if text := readProblem(); strings.Contains(text, "oldest queued row") || !strings.Contains(text, "journal row 14") {
+		t.Fatalf("later incomplete poll restored superseded queue age: %s", text)
 	}
 }

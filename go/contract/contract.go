@@ -39,6 +39,12 @@ import (
 // BoardReadMaxWaitSeconds is the board_read waitSeconds cap in contracts/ops-board.schema.json.
 const BoardReadMaxWaitSeconds = 45
 
+const (
+	AgentToolDeliveryTimeout          = "Agent tool delivery timed out"
+	OutboxTimeoutReasonPrefix         = "Set aside after delivery timeout for journal row "
+	PreviousOutboxTimeoutReasonPrefix = "Delivery timed out repeatedly for journal row "
+)
+
 // Operation is one entry of an "operations" list in contracts/ops-<domain>.schema.json: a read snapshot or a write, long (no surrounding
 // transaction), the status codes its handler returns besides 401, 403 and 500, who may call it (Auth: person, project:<path>
 // of the project id in the request, holder:<kind> of the named object, architect, owner or system), how a host agent calls

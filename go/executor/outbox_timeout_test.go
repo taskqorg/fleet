@@ -4,10 +4,102 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
+
+// A timed-out tool must leave the lane after bounded retries so the run can
+// report its remaining events and completion in order, even across a restart.
+func TestTimedOutToolDoesNotStrandTerminalReceipt(t *testing.T) {
+	resetRetryRows(t)
+	shortDelivery(t)
+	var mu sync.Mutex
+	var delivered []string
+	toolAttempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/api/hosts/agent-tools" {
+			mu.Lock()
+			toolAttempts++
+			first := toolAttempts == 1
+			mu.Unlock()
+			if first {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				io.WriteString(w, enc(M{"message": contract.AgentToolDeliveryTimeout}))
+				return
+			}
+			<-r.Context().Done()
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/api/hosts/receipts" {
+			delivered = append(delivered, "completed")
+		} else {
+			for _, ev := range jArr(decM(string(body)), "events") {
+				delivered = append(delivered, jStr(ev, "id"))
+			}
+		}
+		io.WriteString(w, "{}")
+	}))
+	defer server.Close()
+	db := journal(t)
+	defer db.Close()
+	tool := M{"executionId": "fixture-run", "commandId": "fixture-start", "agentToolKey": "fixture-tool"}
+	if err := journalOnce(db, "fixture-tool", enc(tool), "/api/hosts/agent-tools", "fixture-run"); err != nil {
+		t.Fatal(err)
+	}
+	var toolRow int64
+	if err := db.QueryRow("SELECT rowid FROM outbox").Scan(&toolRow); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue(db, "/api/hosts/events", M{"executionId": "fixture-run", "events": []M{{"id": "last-report"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := range 2 {
+		if err := flush(db, server.URL, "invented-token", "fixture-host"); err == nil {
+			t.Fatal("expected a timeout while the tool can still retry")
+		}
+		if count(db, "outbox") != 2 || count(db, "outbox_failed") != 0 {
+			t.Fatal("the report passed a row that was still retryable")
+		}
+		if !retryWait(toolRow) {
+			t.Fatal("expected the timed-out tool to be in backoff")
+		}
+		if attempt == 0 {
+			retryDone(toolRow) // the backoff is in memory and disappears on restart
+		}
+	}
+	if err := queue(db, "/api/hosts/receipts", M{"executionId": "fixture-run", "commandId": "fixture-start", "status": "completed"}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // deliver the receipt, then the generated outbox.failed report
+		if err := flush(db, server.URL, "invented-token", "fixture-host"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"last-report", "completed", "outbox-failed-1"}; !slices.Equal(delivered, want) {
+		t.Fatalf("delivered %v, want %v", delivered, want)
+	}
+	var reason, response string
+	if err := db.QueryRow("SELECT reason FROM outbox_failed WHERE body=?", enc(tool)).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT response FROM delegation_requests WHERE id='fixture-tool'").Scan(&response); err != nil {
+		t.Fatal(err)
+	}
+	if pending := count(db, "outbox"); toolAttempts != 2 || pending != 0 || !strings.Contains(reason, "row 1") ||
+		!strings.Contains(response, "Outcome unknown") {
+		t.Fatalf("attempts=%d, pending=%d, reason=%q, response=%q", toolAttempts, pending, reason, response)
+	}
+}
 
 // Requirement: terminal receipts follow acknowledged events; risk: an oversized slow batch retries forever and leaves a physically closed execution running.
 func TestEventBatchTimeoutFallsBackWithoutLosingTerminal(t *testing.T) {

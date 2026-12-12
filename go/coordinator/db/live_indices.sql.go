@@ -38,18 +38,18 @@ WITH hours AS (
 ), window_runs AS MATERIALIZED (
     -- Resolve run ownership once. Under RLS the task join can otherwise rescan the execution window for each task.
     SELECT coalesce(s.task_id, e.task_id) AS task_id,
-           e.started_at, e.ended_at, e.state, e.observation, e.updated_at, e.wait_reason, e.seq
+           e.started_at, e.ended_at, e.last_seen_at, e.state, e.observation, e.updated_at, e.wait_reason, e.seq
     FROM execution e LEFT JOIN session s ON s.id=e.session_id
     WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL
       AND (e.ended_at > $1::pg_catalog.timestamptz OR e.ended_at IS NULL)
       AND (e.started_at < $2::pg_catalog.timestamptz OR e.state = 'preparing')
 ), task_runs AS (
-    SELECT r.task_id, r.started_at, r.ended_at, r.state, r.observation, r.updated_at, r.wait_reason, r.seq FROM window_runs r JOIN tasks t ON t.id = r.task_id
+    SELECT r.task_id, r.started_at, r.ended_at, r.last_seen_at, r.state, r.observation, r.updated_at, r.wait_reason, r.seq FROM window_runs r JOIN tasks t ON t.id = r.task_id
 ), runs AS (
-    SELECT task_id, range_agg(tstzrange(started_at, ended_at, '[)')) AS during
+    SELECT task_id, range_agg(tstzrange(started_at, coalesce(ended_at, last_seen_at), '[)')) AS during
     FROM task_runs
     WHERE started_at IS NOT NULL AND (ended_at > started_at
-       OR (ended_at IS NULL AND state = 'running' AND observation = 'confirmed'))
+       OR (ended_at IS NULL AND state = 'running' AND observation = 'confirmed' AND last_seen_at > started_at))
     GROUP BY task_id
 ), preparing AS MATERIALIZED (
     SELECT task_id, updated_at, wait_reason, seq FROM task_runs WHERE state = 'preparing'

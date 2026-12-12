@@ -6,14 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/mcpserve"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -418,18 +421,79 @@ func hostAgentPerson(q *Request, director, takenFrom string, effectiveAccount js
 	return person, nil
 }
 
+var errAgentToolDeliveryDeadline = errors.New("agent-tool delivery deadline exceeded")
+
+// Bound the whole HTTP exchange even when an invoked operation cannot cancel a
+// synchronously running dependency. The client can still read back its effects.
+func agentToolResponseDeadline(h http.Handler) http.HandlerFunc {
+	budget := (contract.BoardReadMaxWaitSeconds + 8) * time.Second
+	bounded := http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// This goroutine may outlive the HTTP response. Its span must outlive
+		// the operation too and cannot share the outer server span's fields.
+		ctx, span := obs.Start(r.Context(), "agent-tools.handle", obs.KindInternal)
+		defer span.End(nil)
+		h.ServeHTTP(w, r.WithContext(ctx))
+	}), budget, "")
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), budget)
+		defer cancel()
+		bounded.ServeHTTP(&agentToolDeadlineWriter{ResponseWriter: w, ctx: ctx}, r.WithContext(ctx))
+	}
+}
+
+type agentToolDeadlineWriter struct {
+	http.ResponseWriter
+	ctx      context.Context
+	timedOut bool
+}
+
+func (w *agentToolDeadlineWriter) WriteHeader(status int) {
+	// The inner handler may return its own cancellation response before
+	// TimeoutHandler writes its default 503. Both mean the same deadline.
+	if errors.Is(w.ctx.Err(), context.DeadlineExceeded) {
+		w.timedOut = true
+		w.Header().Del("Content-Encoding")
+		w.Header().Del("Content-Length")
+		writeError(w.ResponseWriter, fail(http.StatusGatewayTimeout, contract.AgentToolDeliveryTimeout))
+		return
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *agentToolDeadlineWriter) Write(body []byte) (int, error) {
+	if w.timedOut {
+		return len(body), nil
+	}
+	return w.ResponseWriter.Write(body)
+}
+
 func init() {
 	// /api/hosts/agent-tools: an executor's agent calls a tool (mcpserve); every call is bound to the calling execution's
 	// session and runs through runOp, under the director's person gate.
-	hostRoute(contract.RouteAgentTools, func(q *Request, b *contract.AgentToolsRequest) (any, error) {
+	hostRoute(contract.RouteAgentTools, func(q *Request, b *contract.AgentToolsRequest) (out any, err error) {
 		executionID := ""
 		if b.ExecutionId != nil {
 			executionID = *b.ExecutionId
 		}
 		rpc := mcpserve.Parse(b.Request)
+		budget := 30 * time.Second
+		if rpc.Method == "tools/call" && rpc.Params.Name == "board_read" {
+			var args contract.BoardReadRequest
+			if json.Unmarshal(rpc.Params.Arguments, &args) == nil && args.WaitSeconds != nil && *args.WaitSeconds > 0 {
+				wait := min(*args.WaitSeconds, contract.BoardReadMaxWaitSeconds)
+				budget = time.Duration(wait+8) * time.Second
+			}
+		}
+		ctx, cancel := context.WithTimeoutCause(q.ctx(), budget, errAgentToolDeliveryDeadline)
+		defer cancel()
+		defer func() {
+			if errors.Is(context.Cause(ctx), errAgentToolDeliveryDeadline) {
+				out, err = nil, fail(http.StatusGatewayTimeout, contract.AgentToolDeliveryTimeout)
+			}
+		}()
 		// The director's rights, the execution as actor (docs/designs/fleet-pm-agent.md §1).
 		q.agent = "execution:" + executionID
-		q.r = q.r.WithContext(context.WithValue(q.ctx(), actorKey{}, q.agent))
+		q.r = q.r.WithContext(context.WithValue(ctx, actorKey{}, q.agent))
 		var focus []string                   // nil: no focus or "*"
 		sessionProject, focused := "", false // the calling session's own project; whether it has any focus
 		designer := false

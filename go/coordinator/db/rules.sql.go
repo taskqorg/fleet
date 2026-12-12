@@ -305,15 +305,23 @@ func (q *Queries) RulesFlowReceiptRates(ctx context.Context, arg RulesFlowReceip
 }
 
 const rulesHostOutboxes = `-- name: RulesHostOutboxes :many
-SELECT o.id, coalesce(o.payload->>'outbox','')::text AS outbox
+SELECT o.id, o.last_seen_at, coalesce(o.payload->>'outbox','')::text AS outbox,
+       coalesce(o.payload->>'lastCompleteOutboxAt','')::text AS last_complete_outbox_at,
+       d.reported_at, jsonb_build_object('at',d.report->'at','outbox',d.report->'outbox',
+           'outboxFailed',d.report->'outboxFailed') AS diagnosis
 FROM host_observation o
 LEFT JOIN host h ON h.host_id=o.id
+LEFT JOIN host_diagnosis d ON d.host_id=o.id
 WHERE h.state IS DISTINCT FROM 'removed'
 `
 
 type RulesHostOutboxesRow struct {
-	ID     string
-	Outbox string
+	ID                   string
+	LastSeenAt           *time.Time
+	Outbox               string
+	LastCompleteOutboxAt string
+	ReportedAt           *time.Time
+	Diagnosis            []byte
 }
 
 func (q *Queries) RulesHostOutboxes(ctx context.Context) ([]RulesHostOutboxesRow, error) {
@@ -325,7 +333,14 @@ func (q *Queries) RulesHostOutboxes(ctx context.Context) ([]RulesHostOutboxesRow
 	var items []RulesHostOutboxesRow
 	for rows.Next() {
 		var i RulesHostOutboxesRow
-		if err := rows.Scan(&i.ID, &i.Outbox); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.LastSeenAt,
+			&i.Outbox,
+			&i.LastCompleteOutboxAt,
+			&i.ReportedAt,
+			&i.Diagnosis,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

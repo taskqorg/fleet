@@ -159,7 +159,10 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload || jsonb_strip_nulls(json
  'inventoryDiagnostics', host_observation.payload->'inventoryDiagnostics',
  'lastCompleteOutbox', CASE WHEN jsonb_typeof(excluded.payload->'outbox'->'executions') IS DISTINCT FROM 'array'
   THEN CASE WHEN jsonb_typeof(host_observation.payload->'outbox'->'executions')='array'
-   THEN host_observation.payload->'outbox' ELSE host_observation.payload->'lastCompleteOutbox' END END)), updated_at=now(),
+   THEN host_observation.payload->'outbox' ELSE host_observation.payload->'lastCompleteOutbox' END END,
+ 'lastCompleteOutboxAt', CASE WHEN jsonb_typeof(excluded.payload->'outbox'->'executions') IS DISTINCT FROM 'array'
+  THEN CASE WHEN jsonb_typeof(host_observation.payload->'outbox'->'executions')='array'
+   THEN to_jsonb(host_observation.last_seen_at) ELSE host_observation.payload->'lastCompleteOutboxAt' END END)), updated_at=now(),
  holder=excluded.holder, last_seen_at=excluded.last_seen_at, project_id=excluded.project_id;
 
 -- name: RouteDecisionsOfSubscription :many
@@ -182,8 +185,9 @@ SELECT EXISTS (SELECT 1 FROM host_diagnosis WHERE host_id = @host_id::text AND r
 
 -- name: HostDiagnosisPut :exec
 -- The report a host sent in its poll (PollRequest.diagnosis).
-INSERT INTO host_diagnosis(host_id, reported_at, report) VALUES (@host_id::text, now(), @report::jsonb)
-ON CONFLICT (host_id) DO UPDATE SET reported_at = now(), report = EXCLUDED.report;
+INSERT INTO host_diagnosis(host_id, reported_at, report) VALUES (@host_id::text, @reported_at, @report::jsonb)
+ON CONFLICT (host_id) DO UPDATE SET reported_at = EXCLUDED.reported_at, report = EXCLUDED.report
+WHERE host_diagnosis.reported_at IS NULL OR EXCLUDED.reported_at >= host_diagnosis.reported_at;
 
 -- name: HostDiagnosisGet :one
 SELECT host_id, requested_at, reported_at, report FROM host_diagnosis WHERE host_id = @host_id::text;

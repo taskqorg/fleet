@@ -153,7 +153,7 @@ func firstNonZero(xs ...int64) int64 {
 }
 
 // recordDiagnosis stores the report a poll carried; pollWantsDiagnosis answers PollReply.diagnose.
-func recordDiagnosis(q *Request, host string, r *contract.HostDiagnosis) error {
+func recordDiagnosis(q *Request, host string, r *contract.HostDiagnosis, pollAt time.Time) error {
 	if r == nil || host == "" {
 		return nil
 	}
@@ -180,7 +180,7 @@ func recordDiagnosis(q *Request, host string, r *contract.HostDiagnosis) error {
 			}
 		}
 	}
-	return connDB(q.ctx(), q.app).HostDiagnosisPut(q.ctx(), db.HostDiagnosisPutParams{HostID: host, Report: jsonBytes(r)})
+	return connDB(q.ctx(), q.app).HostDiagnosisPut(q.ctx(), db.HostDiagnosisPutParams{HostID: host, ReportedAt: &pollAt, Report: jsonBytes(r)})
 }
 
 func pollWantsDiagnosis(q *Request, host string) bool {
