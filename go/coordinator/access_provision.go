@@ -152,7 +152,7 @@ func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 		}
 	} else if group := accessGroupRole(g); group != "" {
 		// A probe mirrors again first, so objects a migration added follow the application role.
-		if err := run("", accessMirrorArgs(g)...); err != nil {
+		if err := run("", append(accessMirrorArgs(g), p.DBUser)...); err != nil {
 			return failed(err)
 		}
 	}
@@ -220,5 +220,5 @@ var accessMirrorNow = func(ctx context.Context, g accessGrant, hops []accessHop)
 		return "", err
 	}
 	defer c.Close()
-	return accessRun(c, accessMirrorArgs(g), "")
+	return accessRun(c, append(accessMirrorArgs(g), accessDBUser(g.ProjectID, g.ID)), "")
 }

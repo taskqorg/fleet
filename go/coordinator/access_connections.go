@@ -30,6 +30,14 @@ func isAccessProvider(p string) bool {
 	return p == "project-mysql" || p == "project-postgres" || p == "project-files"
 }
 
+func accessConnectionTools(g accessGrant) []string {
+	tools := toolNames(accessProvider(g.Kind))
+	if g.Level != "write" {
+		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "sql_execute" })
+	}
+	return tools
+}
+
 // accessConnName: a connection name no other grant holds: <project>-<kind>, then <project>-<server>-<kind>, then with
 // the level, then with a number. A grant holds its name from provisioning until it is revoked.
 func accessConnName(q *Request, g accessGrant) (string, error) {
@@ -90,12 +98,8 @@ func accessConnectionUp(q *Request, g accessGrant) error {
 	if err != nil {
 		return err
 	}
-	tools := toolNames(accessProvider(g.Kind))
-	if g.Level != "write" { // sql_execute serves write grants only
-		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "sql_execute" })
-	}
 	c := apiConnection{ID: "connection:" + name, Name: name, Provider: accessProvider(g.Kind), Holder: ownerEmail(q),
-		Access: connAccess{Projects: []string{g.ProjectID}}.stored(), Intake: "all", Tools: tools,
+		Access: connAccess{Projects: []string{g.ProjectID}}.stored(), Intake: "all", Tools: accessConnectionTools(g),
 		Comment: "Project access grant " + g.ID + " on " + g.ServerID, CreatedAt: jsonBytes(nowMs())}
 	if old != nil {
 		c.CreatedAt, c.Limits, c.KeyPolicy = old.CreatedAt, old.Limits, old.KeyPolicy
@@ -165,7 +169,9 @@ func accessConnectionsRepair(q *Request) error {
 		if err != nil {
 			return err
 		}
-		if len(holders) > 0 && holders[0].ID == g.ID && c != nil && c.Intake != "paused" && c.Provider == accessProvider(g.Kind) {
+		if len(holders) > 0 && holders[0].ID == g.ID && c != nil && c.Intake == "all" && c.Provider == accessProvider(g.Kind) &&
+			slices.Equal(c.Tools, accessConnectionTools(g)) && slices.Equal(c.Access.Projects, []string{g.ProjectID}) &&
+			len(c.Access.People)+len(c.Access.Experiments)+len(c.Access.groupIDs()) == 0 {
 			continue
 		}
 		if err := accessConnectionUp(q, g); err != nil {

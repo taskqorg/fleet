@@ -25,7 +25,7 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		CREATE FUNCTION i18n_source_hash(t text) RETURNS text LANGUAGE sql AS 'SELECT md5(t)';
 		CREATE FUNCTION events_audit() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN
 			INSERT INTO i18n_audit_log(event_id, hash) VALUES (NEW.id, i18n_source_hash(NEW.name)); RETURN NEW; END$$;
-		CREATE TRIGGER events_audit AFTER UPDATE ON events FOR EACH ROW EXECUTE FUNCTION events_audit();
+		CREATE CONSTRAINT TRIGGER events_audit AFTER UPDATE ON events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION events_audit();
 		CREATE TABLE sessions(token text); CREATE VIEW session_report AS SELECT token FROM sessions; CREATE VIEW session_count AS SELECT count(*) FROM session_report;
 		CREATE TABLE app_users(id int PRIMARY KEY, email text, password_hash text);
 		CREATE VIEW user_emails AS SELECT id, email FROM app_users; CREATE VIEW user_secrets AS SELECT id, password_hash FROM app_users;
@@ -49,13 +49,19 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		return recipe(strings.TrimSpace("probe-pg " + role + " app " + tables + " " + level + " " + group))
 	}
 	out, err = probe(login, rules, "write", group)
-	if err != nil || !strings.Contains(out, "member of "+group) || !strings.Contains(out, "write ok app.events (one row updated, its triggers ran, rolled back)") ||
+	if err != nil || !strings.Contains(out, "member of "+group) || !strings.Contains(out, "write ok app.events (one row updated, a trigger ran, rolled back)") ||
 		!strings.Contains(out, "excluded refused app.sessions") || !strings.Contains(out, "hidden refused app.app_users.password_hash") || strings.Contains(out, "drift") {
 		t.Fatalf("probe-pg: %v\n%s", err, out)
 	}
 	if got := strings.TrimSpace(psql("app", "SELECT count(*) FROM i18n_audit_log")); got != "0" {
 		t.Fatalf("the probe's write was not rolled back: %s audit rows", got)
 	}
+	migrate("GRANT SELECT ON session_report TO PUBLIC")
+	if out, err := recipe("pg-group " + group + " app app_rw " + rules + " write " + login); err == nil ||
+		!strings.Contains(out, "Closed object public.session_report is accessible to PUBLIC") {
+		t.Fatalf("PUBLIC exposes a Closed view: %v\n%s", err, out)
+	}
+	migrate("REVOKE SELECT ON session_report FROM PUBLIC")
 	priv := func(sql string) string { return strings.TrimSpace(psql("app", sql)) }
 	expect := func(when string, checks map[string]string) {
 		t.Helper()
@@ -130,6 +136,27 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		t.Fatalf("probe passes with a trigger that cannot run: %v\n%s", err, out)
 	}
 	migrate("GRANT EXECUTE ON FUNCTION i18n_source_hash(text) TO app_rw")
+	migrate(`DROP TRIGGER events_audit ON events;
+		CREATE TRIGGER events_audit AFTER UPDATE ON events FOR EACH ROW WHEN (OLD.name IS DISTINCT FROM NEW.name) EXECUTE FUNCTION events_audit()`)
+	if out, err := probe(login, rules, "write", group); err == nil || !strings.Contains(out, "updated a row but no UPDATE trigger was observed") {
+		t.Fatalf("probe claimed the conditional trigger ran: %v\n%s", err, out)
+	}
+	migrate(`DROP TRIGGER events_audit ON events;
+		CREATE TABLE part_events (id int, data text) PARTITION BY RANGE (id);
+		CREATE TABLE part_events_a PARTITION OF part_events FOR VALUES FROM (0) TO (10);
+		CREATE TABLE part_events_b PARTITION OF part_events FOR VALUES FROM (10) TO (20);
+		INSERT INTO part_events VALUES (1, 'a'), (11, 'b');
+		CREATE FUNCTION part_audit() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN
+			IF EXISTS (SELECT FROM i18n_audit_log) THEN RAISE EXCEPTION 'probe touched more than one row'; END IF;
+			INSERT INTO i18n_audit_log(event_id) VALUES (NEW.id); RETURN NEW; END$$;
+		CREATE TRIGGER part_audit AFTER UPDATE ON part_events FOR EACH ROW EXECUTE FUNCTION part_audit();
+		GRANT SELECT, UPDATE ON part_events TO app_rw; GRANT EXECUTE ON FUNCTION part_audit() TO app_rw`)
+	if out, err := recipe("pg-group " + group + " app app_rw " + rules + " write " + login); err != nil {
+		t.Fatalf("mirror the partitioned table: %v\n%s", err, out)
+	}
+	if out, err := probe(login, rules, "write", group); err != nil || !strings.Contains(out, "write ok app.part_events (one row updated, a trigger ran, rolled back)") {
+		t.Fatalf("probe across partitions: %v\n%s", err, out)
+	}
 	// Refused application roles: the owner, a member of it, a superuser; a group of another mirror.
 	psql("app", "CREATE ROLE app_ownerish NOLOGIN IN ROLE app_owner")
 	for app, want := range map[string]string{"app_owner": "owner of app", "app_ownerish": "owner of app", "app_admin": "superuser", "missing_role": "does not exist"} {
@@ -172,6 +199,24 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 	}
 	if out, err := recipe("revoke-pg " + reader + " app " + readGroup); err != nil || !strings.Contains(out, "dropped") {
 		t.Fatalf("revoke reader: %v\n%s", err, out)
+	}
+	if out, err := recipe("pg-group " + group + " app app_rw " + rules + " write " + login); err == nil ||
+		!strings.Contains(out, "is no longer a member of "+group) {
+		t.Fatalf("stale mirror after last member's revoke: %v\n%s", err, out)
+	}
+	psql("app", "CREATE ROLE app_insert NOLOGIN")
+	migrate("CREATE TABLE insert_only (id int); GRANT SELECT, INSERT ON insert_only TO app_insert")
+	if out, err := recipe("pg-group " + group + " app app_insert * write"); err != nil {
+		t.Fatalf("mirror INSERT without DELETE: %v\n%s", err, out)
+	}
+	if out, err := recipe("pg-member " + login + " app " + group + " write"); err != nil {
+		t.Fatalf("login for INSERT without DELETE: %v\n%s", err, out)
+	}
+	if out, err := probe(login, "*", "write", group); err != nil || !strings.Contains(out, "write ok app.insert_only (empty write:") {
+		t.Fatalf("probe for INSERT without DELETE: %v\n%s", err, out)
+	}
+	if out, err := recipe("revoke-pg " + login + " app " + group); err != nil {
+		t.Fatalf("revoke INSERT grant: %v\n%s", err, out)
 	}
 	expect("after revoke", map[string]string{
 		"SELECT count(*) FROM pg_roles WHERE rolname LIKE 'fleet_%'":                                                                   "0",

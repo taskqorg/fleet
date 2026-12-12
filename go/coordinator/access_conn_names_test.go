@@ -103,4 +103,24 @@ func TestAccessConnectionNamesUnique(t *testing.T) {
 	if _, intake := state(); intake["cz-pds20-postgres"] != "paused" || intake["cz-pds20-postgres-write"] != "all" {
 		t.Fatalf("after the last holder's revoke: %v", intake)
 	}
+
+	// The older writer keeps the shared name, but a newer reader populated the active connection's settings.
+	lifecycleSQL(t, e, `UPDATE access_grant SET state = 'ready', created_at = now() WHERE id = 'rd';
+		UPDATE access_grant SET payload = jsonb_set(payload, '{connection}', '"cz-pds20-postgres"') WHERE id = 'w2';
+		UPDATE api_connection SET payload = '{"access":{"projects":["elsewhere"]},"intake":"all","tools":["sql_query","sql_schema"]}'
+		WHERE name = 'cz-pds20-postgres';`)
+	repair()
+	names, _ = state() // also checks the writer's sql_execute tool
+	if names["w2"] != "cz-pds20-postgres" || names["rd"] == names["w2"] {
+		t.Fatalf("repair with an older writer: %v", names)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		c, err := apiConnectionMaybe(q, "connection:"+names["w2"])
+		if err == nil && (c == nil || !slices.Equal(c.Access.Projects, []string{"cz"})) {
+			t.Errorf("writer connection project scope: %+v", c)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

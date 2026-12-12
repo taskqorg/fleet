@@ -147,6 +147,10 @@ func TestAccessRecipeText(t *testing.T) {
 	if got := strings.Join(accessMirrorArgs(g), " "); got != "pg-group fleet_cs_cyprusbz_write cyprusbz cyprusbz_app *,-sessions,-auth_tokens,%app_users:!password_hash write" {
 		t.Errorf("mirror args %q", got)
 	}
+	if accessGroupName("cs", "app_db", "write") == accessGroupName("cs", "app__db", "write") ||
+		accessGroupName("cs-blue", "db", "write") == accessGroupName("cs", "blue_db", "write") {
+		t.Error("distinct project databases share a group name")
+	}
 	g.Level = "read"
 	if text = strings.Join(accessRecipe(g, ""), "\n"); !strings.Contains(text, "Read: what the application role") || strings.Contains(text, "Read and change") {
 		t.Errorf("read mirror recipe:\n%s", text)

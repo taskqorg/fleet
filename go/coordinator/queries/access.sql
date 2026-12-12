@@ -6,6 +6,10 @@ SELECT id, address, via, host_key, enrolled_at, payload FROM access_server WHERE
 -- name: AccessServerList :many
 SELECT id, address, via, host_key, enrolled_at, payload FROM access_server WHERE deleted_at IS NULL ORDER BY id;
 
+-- name: AccessServerLock :exec
+-- Serialize approval of mirrors that may share a group role on one server.
+SELECT id FROM access_server WHERE id = $1 FOR UPDATE;
+
 -- name: AccessServerInsert :exec
 INSERT INTO access_server (id, address, via, host_key) VALUES (@id, @address, @via, @host_key);
 

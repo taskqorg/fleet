@@ -324,7 +324,24 @@ func TestAccessWriteGrantAsk(t *testing.T) {
 	if status != 200 || !strings.Contains(fmtJSON(body["recipe"]), "Read and change: what the application role cyprusbz_app may do") {
 		t.Fatalf("mirror ask: %d %v", status, body)
 	}
+	pending := map[string]any{"database": "cyprusbz", "tables": []string{"*"}, "appRole": "cyprusbz_app", "exclude": []string{"sessions"}}
+	status, body = e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": "wg", "requestId": "m-pending", "server": "pds20",
+		"kind": "postgres", "level": "write", "scope": pending, "reason": "Another pending write grant"}, e.ownerHeaders())
+	if status != 200 {
+		t.Fatalf("second pending mirror ask: %d %v", status, body)
+	}
 	lifecycleSQL(t, e, `UPDATE access_grant SET state = 'ready' WHERE request_id = 'm-1'`)
+	var pendingQuestion string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT question_id FROM access_grant WHERE request_id = 'm-pending'`).Scan(&pendingQuestion); err != nil {
+		t.Fatal(err)
+	}
+	err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := questionTransition(q, pendingQuestion, questionEvent{To: "answered", Answer: new(approvalYes), AnsweredNow: true})
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "already sets group role") {
+		t.Fatalf("approval recheck with a conflicting live mirror: %v", err)
+	}
 	same := map[string]any{}
 	for k, v := range mirror {
 		same[k] = v

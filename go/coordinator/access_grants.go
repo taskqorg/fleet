@@ -103,18 +103,15 @@ func accessGroupRole(g accessGrant) string {
 }
 
 func accessGroupName(project, database, level string) string {
-	slug := func(v string) string {
-		return strings.Trim(accessNameStrip.ReplaceAllString(strings.ToLower(v), "_"), "_")
-	}
-	p, d := slug(project), slug(database)
-	if name := "fleet_" + p + "_" + d + "_" + level; p != "" && d != "" && len(name) <= 32 {
+	p := strings.Trim(accessNameStrip.ReplaceAllString(strings.ToLower(project), "_"), "_")
+	if name := "fleet_" + p + "_" + database + "_" + level; p == project && p != "" && !strings.Contains(p, "_") && len(name) <= 32 {
 		return name
 	}
-	if len(p) > 14 {
-		p = strings.TrimRight(p[:14], "_")
+	if len(p) > 7 {
+		p = strings.TrimRight(p[:7], "_")
 	}
 	sum := sha256.Sum256([]byte(project + "/" + database))
-	return "fleet_" + p + "_" + hex.EncodeToString(sum[:3]) + "_" + level[:1]
+	return "fleet_" + p + "_" + hex.EncodeToString(sum[:8]) + "_" + level[:1]
 }
 
 func accessKeyName(project, server string) string { return project + "@" + server }
@@ -927,6 +924,18 @@ func accessQuestionEnded(q *Request, questionID string, ev questionEvent) error 
 	}
 	switch {
 	case ev.To == "answered" && deref(ev.Answer) == approvalYes:
+		g, _, err := accessGrantGet(q, id)
+		if err != nil {
+			return err
+		}
+		if accessGroupRole(g) != "" {
+			if err := q.db().AccessServerLock(q.ctx(), g.ServerID); err != nil {
+				return err
+			}
+			if err := accessGroupConflict(q, g.ProjectID, g.ServerID, g.ID, g.Kind, g.Level, g.Scope); err != nil {
+				return err
+			}
+		}
 		return accessQueue(q, id, "provisioning", "provision")
 	case ev.To == "answered":
 		return accessGrantTransition(q, id, "declined")

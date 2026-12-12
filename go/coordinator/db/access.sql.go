@@ -604,6 +604,16 @@ func (q *Queries) AccessServerList(ctx context.Context) ([]AccessServerListRow, 
 	return items, nil
 }
 
+const accessServerLock = `-- name: AccessServerLock :exec
+SELECT id FROM access_server WHERE id = $1 FOR UPDATE
+`
+
+// Serialize approval of mirrors that may share a group role on one server.
+func (q *Queries) AccessServerLock(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, accessServerLock, id)
+	return err
+}
+
 const accessWorkDelete = `-- name: AccessWorkDelete :exec
 DELETE FROM access_work WHERE grant_id = $1 AND op = $2
 `

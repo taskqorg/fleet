@@ -97,7 +97,7 @@ func TestAccessMirrorSelfHeal(t *testing.T) {
 		calls.Load() != 1 || mirrors.Load() != 0 {
 		t.Fatalf("closed table: %+v calls %d mirrors %d", res, calls.Load(), mirrors.Load())
 	}
-	if res := execute("SELECT password_hash FROM app_users", "table app_users"); !res.IsError || !strings.Contains(res.Content[0].Text, "Closed on purpose") || mirrors.Load() != 0 {
+	if res := execute("SELECT password_hash FROM app_users", "column app_users.password_hash"); !res.IsError || !strings.Contains(res.Content[0].Text, "Closed on purpose") || mirrors.Load() != 0 {
 		t.Fatalf("hidden column: %+v", res)
 	}
 	// Self-heal: the mirror fixes it and the retry is the answer.
@@ -109,6 +109,13 @@ func TestAccessMirrorSelfHeal(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'detail' FROM execution WHERE kind = 'tool_run' AND data->>'tool' = 'sql_execute' AND data->>'outcome' = 'ok'`).Scan(&detail); err != nil ||
 		!strings.Contains(detail, "self-heal: call write-") || !strings.Contains(detail, "drift grant EXECUTE on routine public.i18n_source_hash(text) | mirror") || !strings.Contains(detail, "UPDATE events") {
 		t.Fatalf("self-heal audit: %q %v", detail, err)
+	}
+	if res := execute("UPDATE app_users SET email = 'x'", "table app_users", "ok"); res.IsError || calls.Load() != 2 || mirrors.Load() != 1 {
+		t.Fatalf("refusal on a table with an open column: %+v", res)
+	}
+	if res := execute("UPDATE events SET name = 'x'", "an unclassified PostgreSQL refusal"); !res.IsError || mirrors.Load() != 0 ||
+		!strings.Contains(res.Content[0].Text, "reported to the owner as Problem") {
+		t.Fatalf("42501 without a recognized object: %+v", res)
 	}
 	// A gap the mirror does not fix: one Problem for the grant and object, and the agent is told.
 	for range 2 {
