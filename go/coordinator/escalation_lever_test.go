@@ -104,21 +104,57 @@ func TestEscalationOwnerQuestionsNeedLever(t *testing.T) {
 	if op == nil {
 		t.Fatal("problemEscalateOp not found")
 	}
-	// The check is a top-level statement of the op, so it runs before every later statement.
+	// The check is a top-level `lever, missing, err := escalationLever(...)` of the op, so it runs before
+	// every later statement; the next statement returns err, and the generic ask carries missing.
 	var checked token.Pos
-	for _, stmt := range op.Body.List {
-		ast.Inspect(stmt, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok && designCalleeName(call.Fun) == escalationLeverCheck && !checked.IsValid() {
-				checked = stmt.Pos()
-			}
-			return !checked.IsValid()
-		})
-		if checked.IsValid() {
-			break
+	var missing, errName string
+	for i, stmt := range op.Body.List {
+		assign, ok := stmt.(*ast.AssignStmt)
+		if !ok || len(assign.Rhs) != 1 || len(assign.Lhs) != 3 {
+			continue
 		}
+		if call, ok := assign.Rhs[0].(*ast.CallExpr); !ok || designCalleeName(call.Fun) != escalationLeverCheck {
+			continue
+		}
+		missing, errName = identName(assign.Lhs[1]), identName(assign.Lhs[2])
+		if i+1 >= len(op.Body.List) || !returnsOnError(op.Body.List[i+1], errName, errName) {
+			t.Fatalf("%s: the statement after %s must return its error", positions.Position(stmt.Pos()), escalationLeverCheck)
+		}
+		checked = stmt.Pos()
+		break
 	}
-	if !checked.IsValid() {
-		t.Fatalf("problemEscalateOp calls %s in no top-level statement", escalationLeverCheck)
+	if !checked.IsValid() || missing == "" || missing == "_" {
+		t.Fatalf("problemEscalateOp has no top-level lever, missing, err := %s(...)", escalationLeverCheck)
+	}
+	carried := false
+	ast.Inspect(op.Body, func(n ast.Node) bool {
+		if kv, ok := n.(*ast.KeyValueExpr); ok && identName(kv.Key) == "LeverRefusal" && identName(kv.Value) == missing {
+			carried = true
+		}
+		return true
+	})
+	if !carried {
+		t.Errorf("problemEscalateOp's owner question does not carry LeverRefusal: %s", missing)
+	}
+	// createProblemDecision returns the refusal before it inserts a new question (reuse above it is allowed).
+	create := decls["createProblemDecision"]
+	if create == nil {
+		t.Fatal("createProblemDecision not found")
+	}
+	var refused, inserted token.Pos
+	for _, stmt := range create.Body.List {
+		if !refused.IsValid() && returnsOnError(stmt, "ask.LeverRefusal", "ask.LeverRefusal") {
+			refused = stmt.Pos()
+		}
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok && designCalleeName(call.Fun) == "askQuestionAs" && !inserted.IsValid() {
+				inserted = call.Pos()
+			}
+			return true
+		})
+	}
+	if !refused.IsValid() || !inserted.IsValid() || refused > inserted {
+		t.Errorf("createProblemDecision must return ask.LeverRefusal before askQuestionAs")
 	}
 	for _, pos := range sites["problemEscalateOp"] {
 		if pos < checked {
@@ -141,6 +177,33 @@ func TestEscalationOwnerQuestionsNeedLever(t *testing.T) {
 			}
 		}
 	}
+}
+
+// identName: an identifier's name, or x.y for a selector of an identifier.
+func identName(e ast.Expr) string {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.SelectorExpr:
+		if id, ok := x.X.(*ast.Ident); ok {
+			return id.Name + "." + x.Sel.Name
+		}
+	}
+	return ""
+}
+
+// returnsOnError: stmt is `if <cond> != nil { return ..., <ret> }`.
+func returnsOnError(stmt ast.Stmt, cond, ret string) bool {
+	branch, ok := stmt.(*ast.IfStmt)
+	if !ok || branch.Init != nil || len(branch.Body.List) == 0 {
+		return false
+	}
+	test, ok := branch.Cond.(*ast.BinaryExpr)
+	if !ok || test.Op != token.NEQ || identName(test.X) != cond || identName(test.Y) != "nil" {
+		return false
+	}
+	result, ok := branch.Body.List[0].(*ast.ReturnStmt)
+	return ok && len(result.Results) > 0 && identName(result.Results[len(result.Results)-1]) == ret
 }
 
 func astTrue(e ast.Expr) bool {
@@ -182,7 +245,6 @@ func TestEscalationWithoutLeverIsMissingOperation(t *testing.T) {
 	}{
 		{"authority without lever", doc{"kind": "authority", "text": "Approve the missing review step."}},
 		{"only-you without lever", doc{"kind": "only-you", "text": "Post the review for PR 2004."}},
-		{"lever naming nothing", doc{"kind": "authority", "text": "Approve.", "lever": doc{"kind": "grant", "changes": "  "}}},
 	} {
 		id := "invented-lever-" + strings.ReplaceAll(tc.name, " ", "-")
 		raise(id)
@@ -227,5 +289,30 @@ func TestEscalationWithoutLeverIsMissingOperation(t *testing.T) {
 		if lever, _ := tc.args["lever"].(doc); lever != nil && !strings.Contains(text, "An answer changes: "+lever["changes"].(string)) {
 			t.Errorf("%s: question %q does not state what an answer changes", tc.name, text)
 		}
+	}
+
+	// A lever that names nothing is malformed input.
+	raise("invented-lever-empty")
+	if _, err := escalate(doc{"id": "invented-lever-empty", "kind": "authority", "text": "Approve.",
+		"lever": doc{"kind": "grant", "changes": "  "}}); func() bool { r, ok := errors.AsType[*HTTPError](err); return !ok || r.Code != 400 }() {
+		t.Errorf("empty lever.changes: got %v, want 400", err)
+	}
+
+	// The check covers new questions only: a follow-up on the cause's open question is updated in place.
+	raise("invented-lever-follow-up")
+	first, err := escalate(doc{"id": "invented-lever-follow-up", "kind": "authority", "text": "Grant the log read.",
+		"lever": doc{"kind": "grant", "changes": "the github connection grant"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := escalate(doc{"id": "invented-lever-follow-up", "kind": "authority", "text": "Grant the log read, with new evidence."}); err != nil || again.QuestionId != first.QuestionId {
+		t.Errorf("follow-up without a lever: got %+v, %v, want the open question %s", again, err, first.QuestionId)
+	}
+
+	// A work stall follows its own escalation rule and needs no lever.
+	lifecycleSQL(t, e, `INSERT INTO problem (id, cause, source, rule, project_id, text, owner_bot_id, stall_stage, stall_since, data)
+		VALUES ('invented-lever-stall','invented-lever-stall','test','test',$1,'Missing evidence',$2,'diagnosis',now(),'{}'::jsonb)`, project, bot)
+	if _, err := escalate(doc{"id": "invented-lever-stall", "kind": "only-you", "text": "Post the evidence."}); func() bool { r, ok := errors.AsType[*HTTPError](err); return ok && r.Code == 409 && r.Extra == (reasonExtra{missingOperationReason}) }() {
+		t.Errorf("work-stall escalation refused as a missing operation: %v", err)
 	}
 }
