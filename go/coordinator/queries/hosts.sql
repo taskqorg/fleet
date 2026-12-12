@@ -159,7 +159,10 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload || jsonb_strip_nulls(json
  'inventoryDiagnostics', host_observation.payload->'inventoryDiagnostics',
  'lastCompleteOutbox', CASE WHEN jsonb_typeof(excluded.payload->'outbox'->'executions') IS DISTINCT FROM 'array'
   THEN CASE WHEN jsonb_typeof(host_observation.payload->'outbox'->'executions')='array'
-   THEN host_observation.payload->'outbox' ELSE host_observation.payload->'lastCompleteOutbox' END END)), updated_at=now(),
+   THEN host_observation.payload->'outbox' ELSE host_observation.payload->'lastCompleteOutbox' END END,
+ 'lastCompleteOutboxAt', CASE WHEN jsonb_typeof(excluded.payload->'outbox'->'executions') IS DISTINCT FROM 'array'
+  THEN CASE WHEN jsonb_typeof(host_observation.payload->'outbox'->'executions')='array'
+   THEN to_jsonb(host_observation.last_seen_at) ELSE host_observation.payload->'lastCompleteOutboxAt' END END)), updated_at=now(),
  holder=excluded.holder, last_seen_at=excluded.last_seen_at, project_id=excluded.project_id;
 
 -- name: RouteDecisionsOfSubscription :many

@@ -16,6 +16,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/mcpserve"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -426,29 +427,43 @@ var errAgentToolDeliveryDeadline = errors.New("agent-tool delivery deadline exce
 // synchronously running dependency. The client can still read back its effects.
 func agentToolResponseDeadline(h http.Handler) http.HandlerFunc {
 	budget := (contract.BoardReadMaxWaitSeconds + 8) * time.Second
-	body := jsonBytes(errorBody{StatusCode: http.StatusGatewayTimeout, Error: http.StatusText(http.StatusGatewayTimeout), Message: contract.AgentToolDeliveryTimeout})
-	bounded := http.TimeoutHandler(h, budget, string(body))
+	bounded := http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// This goroutine may outlive the HTTP response. Its span must outlive
+		// the operation too and cannot share the outer server span's fields.
+		ctx, span := obs.Start(r.Context(), "agent-tools.handle", obs.KindInternal)
+		defer span.End(nil)
+		h.ServeHTTP(w, r.WithContext(ctx))
+	}), budget, "")
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
-		bounded.ServeHTTP(agentToolDeadlineWriter{ResponseWriter: w, ctx: ctx}, r.WithContext(ctx))
+		bounded.ServeHTTP(&agentToolDeadlineWriter{ResponseWriter: w, ctx: ctx}, r.WithContext(ctx))
 	}
 }
 
 type agentToolDeadlineWriter struct {
 	http.ResponseWriter
-	ctx context.Context
+	ctx      context.Context
+	timedOut bool
 }
 
-func (w agentToolDeadlineWriter) WriteHeader(status int) {
-	// TimeoutHandler writes its own 503 without copying the inner response
-	// headers. Keep real handler responses and their headers intact.
-	if status == http.StatusServiceUnavailable && errors.Is(w.ctx.Err(), context.DeadlineExceeded) &&
-		w.Header().Get("Content-Type") == "" {
-		status = http.StatusGatewayTimeout
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+func (w *agentToolDeadlineWriter) WriteHeader(status int) {
+	// The inner handler may return its own cancellation response before
+	// TimeoutHandler writes its default 503. Both mean the same deadline.
+	if errors.Is(w.ctx.Err(), context.DeadlineExceeded) {
+		w.timedOut = true
+		w.Header().Del("Content-Length")
+		writeError(w.ResponseWriter, fail(http.StatusGatewayTimeout, contract.AgentToolDeliveryTimeout))
+		return
 	}
 	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *agentToolDeadlineWriter) Write(body []byte) (int, error) {
+	if w.timedOut {
+		return len(body), nil
+	}
+	return w.ResponseWriter.Write(body)
 }
 
 func init() {

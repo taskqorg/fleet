@@ -217,8 +217,8 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 	}
 	if rs, err := db.Query(`SELECT route,body,status,reason,failed_at FROM (
 		SELECT rowid,route,body,status,reason,failed_at FROM outbox_failed WHERE failed_at > ?
-		ORDER BY (reason LIKE ?) DESC, rowid DESC LIMIT 20
-	) ORDER BY rowid DESC`, nowMs()-24*time.Hour.Milliseconds(), contract.OutboxTimeoutReasonPrefix+"%"); err == nil {
+		ORDER BY (reason LIKE ? OR reason LIKE ?) DESC, rowid DESC LIMIT 20
+	) ORDER BY rowid DESC`, nowMs()-24*time.Hour.Milliseconds(), contract.OutboxTimeoutReasonPrefix+"%", contract.PreviousOutboxTimeoutReasonPrefix+"%"); err == nil {
 		for rs.Next() {
 			var f contract.DiagnosisOutboxFailed
 			var body string

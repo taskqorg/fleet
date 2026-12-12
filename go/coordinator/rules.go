@@ -699,7 +699,11 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 			if row.ReportedAt != nil {
 				var diagnosis contract.HostDiagnosis
 				if json.Unmarshal(row.Diagnosis, &diagnosis) == nil {
-					useAge := !known || row.LastSeenAt == nil || !row.ReportedAt.Before(*row.LastSeenAt)
+					completeAt, _ := time.Parse(time.RFC3339Nano, row.LastCompleteOutboxAt)
+					if known && row.LastSeenAt != nil {
+						completeAt = *row.LastSeenAt
+					}
+					useAge := completeAt.IsZero() || !row.ReportedAt.Before(completeAt)
 					finding = outboxDiagnosisFinding(row.ID, finding, diagnosis, useAge, time.Since(*row.ReportedAt))
 				}
 			}
@@ -753,7 +757,8 @@ func outboxDiagnosisFinding(host string, finding *contract.Finding, report contr
 	}
 	for _, row := range report.OutboxFailed {
 		if row.At <= 0 || row.At > report.At || report.At-row.At+max(sinceReport, 0).Milliseconds() >= (24*time.Hour).Milliseconds() ||
-			!strings.HasPrefix(row.Reason, contract.OutboxTimeoutReasonPrefix) {
+			!(strings.HasPrefix(row.Reason, contract.OutboxTimeoutReasonPrefix) ||
+				strings.HasPrefix(row.Reason, contract.PreviousOutboxTimeoutReasonPrefix)) {
 			continue
 		}
 		subject := row.Route

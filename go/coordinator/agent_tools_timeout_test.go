@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // The host gets a retryable timeout even if authorization or a dependency
@@ -16,10 +17,13 @@ import (
 func TestAgentToolResponseDeadlineCoversBlockedHandler(t *testing.T) {
 	unblock := make(chan struct{})
 	defer close(unblock)
-	handler := agentToolResponseDeadline(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	inner := make(chan *obs.Span, 1)
+	handler := agentToolResponseDeadline(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		inner <- obs.From(r.Context())
 		<-unblock
 	}))
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	parent, outer := obs.Start(context.Background(), "fixture HTTP route", obs.KindServer)
+	ctx, cancel := context.WithTimeout(parent, 20*time.Millisecond)
 	defer cancel()
 	rec := httptest.NewRecorder()
 	done := make(chan struct{})
@@ -32,9 +36,30 @@ func TestAgentToolResponseDeadlineCoversBlockedHandler(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("a blocked agent-tool handler held the HTTP response past its deadline")
 	}
+	select {
+	case s := <-inner:
+		if s == nil || s == outer || s.ParentSpanID != outer.SpanID {
+			t.Fatal("the bounded handler must own a child span")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the bounded handler did not start")
+	}
 	var body contract.OpError
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusGatewayTimeout ||
 		body.Message != contract.AgentToolDeliveryTimeout {
 		t.Fatalf("deadline response = %d %q, decode error %v", rec.Code, rec.Body.String(), err)
+	}
+}
+
+func TestAgentToolDeadlineReplacesHandlerCancellation(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	rec := httptest.NewRecorder()
+	w := &agentToolDeadlineWriter{ResponseWriter: rec, ctx: ctx}
+	writeError(w, fail(499, "Request cancelled"))
+	var body contract.OpError
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusGatewayTimeout ||
+		body.Message != contract.AgentToolDeliveryTimeout {
+		t.Fatalf("cancelled handler response = %d %q, decode error %v", rec.Code, rec.Body.String(), err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -533,7 +534,7 @@ func TestStaleHostOutboxOpensOneProblem(t *testing.T) {
 		Outbox: contract.DiagnosisOutbox{Rows: 1, OldestAt: ptr(at.Add(-61 * time.Minute).UnixMilli())},
 		OutboxFailed: []contract.DiagnosisOutboxFailed{{
 			Route: "/api/hosts/agent-tools", ExecutionId: ptr("fixture-run"), At: at.UnixMilli(),
-			Reason: contract.OutboxTimeoutReasonPrefix + "14 (3 consecutive timeouts). Outcome unknown.",
+			Reason: contract.PreviousOutboxTimeoutReasonPrefix + "14 (3 consecutive timeouts). Outcome unknown.",
 		}},
 	}))
 	readProblem := func() string {
@@ -555,5 +556,13 @@ func TestStaleHostOutboxOpensOneProblem(t *testing.T) {
 		at.Add(2*time.Second))
 	if text := readProblem(); strings.Contains(text, "oldest queued row") || !strings.Contains(text, "journal row 14") {
 		t.Fatalf("newer empty poll must supersede queue age and retain set-aside evidence: %s", text)
+	}
+	if err := connDB(e.ctx, e.app).HostObservationPut(e.ctx, db.HostObservationPutParams{
+		ID: "windows", LastSeenAt: ptr(at.Add(3 * time.Second)), Payload: []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if text := readProblem(); strings.Contains(text, "oldest queued row") || !strings.Contains(text, "journal row 14") {
+		t.Fatalf("later incomplete poll restored superseded queue age: %s", text)
 	}
 }

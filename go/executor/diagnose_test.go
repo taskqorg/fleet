@@ -47,7 +47,7 @@ func TestDiagnosisReport(t *testing.T) {
 	if d.Outbox.Rows != 2 || len(d.Outbox.Routes) != 2 || d.Outbox.OldestAt == nil || *d.Outbox.OldestAt != oldest {
 		t.Fatalf("outbox %+v", d.Outbox)
 	}
-	reason := contract.OutboxTimeoutReasonPrefix + "17"
+	reason := contract.PreviousOutboxTimeoutReasonPrefix + "17"
 	if _, err := db.Exec(`INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,?)`,
 		"/api/hosts/agent-tools", `{"executionId":"timed-out-run"}`, 0, reason, nowMs()); err != nil {
 		t.Fatal(err)

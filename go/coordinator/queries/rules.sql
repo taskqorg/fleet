@@ -124,6 +124,7 @@ WHERE NOT b.disconnected AND b.tombstoned_at IS NULL
 
 -- name: RulesHostOutboxes :many
 SELECT o.id, o.last_seen_at, coalesce(o.payload->>'outbox','')::text AS outbox,
+       coalesce(o.payload->>'lastCompleteOutboxAt','')::text AS last_complete_outbox_at,
        d.reported_at, jsonb_build_object('at',d.report->'at','outbox',d.report->'outbox',
            'outboxFailed',d.report->'outboxFailed') AS diagnosis
 FROM host_observation o
