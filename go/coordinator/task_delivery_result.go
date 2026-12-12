@@ -844,6 +844,25 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 	}
 	requireReport = requireReport && (delivery == nil || !deliverySuppliesResult(t, *delivery))
 	result, err := acceptanceResult(q, taskID, earlier, pending, requireReport)
+	if err == nil && retained != nil && taskDeliveryInstalled(*retained) && !earlier && len(result.required) > 0 {
+		// A required log from a verification turn is not a replacement for
+		// an earlier required implementation original.
+		checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), result.id)
+		if err != nil {
+			return taskAcceptanceResult{}, err
+		}
+		if checkTurn {
+			earlierRequired, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
+				TaskID: &taskID, ExecutionID: result.id,
+			})
+			if err != nil {
+				return taskAcceptanceResult{}, err
+			}
+			if earlierRequired {
+				return taskAcceptanceResult{}, errRetainedResultReconciliation
+			}
+		}
+	}
 	return checkInstalledArtifactRefusals(q, t, delivery, result, err)
 }
 
@@ -998,13 +1017,13 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(),
 		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
 	})
-	if errors.Is(err, pgx.ErrNoRows) || publisher == latest.ID {
+	if errors.Is(err, pgx.ErrNoRows) || publisher.ExecutionID == latest.ID {
 		return none, nil
 	}
 	if err != nil {
 		return none, err
 	}
-	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher})
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher.ExecutionID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
 	}
@@ -1013,16 +1032,12 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		(!deliverySuppliesResult(t, pr) && run.Outcome != "succeeded") {
 		return none, err
 	}
-	rules, err := q.db().ArtTaskArtifactRules(q.ctx(), t.ID)
-	if err != nil {
-		return none, err
-	}
-	continued, err := q.db().TaskInstalledCheckContinuesPublisher(q.ctx(), db.TaskInstalledCheckContinuesPublisherParams{
+	continuation, err := q.db().TaskInstalledCheckContinuesPublisher(q.ctx(), db.TaskInstalledCheckContinuesPublisherParams{
 		PublisherID: run.ID, VerifierID: latest.ID, VerificationKey: deliveryCheckKey(t.ID, requirement, pr),
-		DeliveredAt: tsOf(&landed), HasArtifactRules: len(jsonStrings(rules)) > 0,
+		DeliveredAt: tsOf(&landed), PublishedAt: tsOf(&publisher.PublishedAt),
 		Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
 	})
-	if err != nil || !continued {
+	if err != nil || !continuation.Continued {
 		return none, err
 	}
 	reviewed, err := q.db().TaskDeliveryHasIndependentReview(q.ctx(), db.TaskDeliveryHasIndependentReviewParams{
@@ -1035,19 +1050,10 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	if err != nil || !reviewed {
 		return none, err
 	}
-	latestReq, err := artifactRequirement(withTx(q), q.app, latest.ID, nil)
-	if err != nil || len(latestReq.storedRequired) > 0 {
-		return none, err
-	}
-	// Only the publisher can satisfy an absent task-wide pattern. A failed,
-	// refused or pending artifact of the check itself still blocks selection.
-	if latestReq.requiredRefused || len(latestReq.Pending)+len(latestReq.Failed) > 0 {
-		return none, fail(409, "Required artifacts are unavailable for the installed check")
-	}
 	if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
 		return none, err
 	}
-	deleted, err := q.db().TaskPublisherHasDeletedRequiredOriginal(q.ctx(), db.TaskPublisherHasDeletedRequiredOriginalParams{
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
 		ExecutionID: &run.ID, TaskID: &t.ID, ProjectID: t.ProjectID,
 	})
 	if err != nil {
@@ -1060,7 +1066,54 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	if err != nil || len(result.required) == 0 {
 		return none, err
 	}
+	for _, executionID := range continuation.InterveningIds {
+		required, err := installedContinuationOriginals(q, t, executionID)
+		if err != nil {
+			return none, err
+		}
+		if len(required) > 0 {
+			return none, fail(409, "Intervening work needs its own required result evidence")
+		}
+	}
+	required, err := installedContinuationOriginals(q, t, latest.ID)
+	if err != nil {
+		return none, err
+	}
+	result.artifacts = append(result.artifacts, required...)
+	result.required = append(result.required, required...)
 	return result, nil
+}
+
+func installedContinuationOriginals(q *Request, t db.Task, executionID string) ([]string, error) {
+	// Task-wide patterns are already satisfied by the publisher. Check every
+	// continuation's own required artifacts without treating optional diagnostics
+	// or the absence of the publisher's files as work from that continuation.
+	requirements, err := artifactRequirement(withTx(q), q.app, executionID, nil)
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+		ExecutionID: &executionID, TaskID: &t.ID, ProjectID: t.ProjectID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if deleted || requirements.requiredRefused || len(requirements.Pending)+len(requirements.Failed) > 0 {
+		return nil, fail(409, "Required artifacts are unavailable for the delivery continuation")
+	}
+	if len(requirements.storedRequired) == 0 {
+		return nil, nil
+	}
+	stored, err := q.db().TaskAcceptanceArtifacts(q.ctx(), db.TaskAcceptanceArtifactsParams{
+		ExecutionID: &executionID, TaskID: &t.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(requirements.storedRequired, func(id string) bool { return !slices.Contains(stored, id) }) {
+		return nil, fail(409, "Required artifacts are unavailable for the delivery continuation")
+	}
+	return requirements.storedRequired, nil
 }
 
 // A tail turn that lacks a report or only confirms delivery without replacing
@@ -1225,7 +1278,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 			ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo,
 			Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA, Number: fmt.Sprint(pr.Number),
 		})
-		if errors.Is(findErr, pgx.ErrNoRows) || findErr == nil && publisher == "" {
+		if errors.Is(findErr, pgx.ErrNoRows) || findErr == nil && publisher.ExecutionID == "" {
 			return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 		}
 		if findErr != nil {
@@ -1241,7 +1294,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 		if revErr != nil {
 			return none, false, revErr
 		}
-		run, findErr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher})
+		run, findErr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher.ExecutionID})
 		if errors.Is(findErr, pgx.ErrNoRows) {
 			return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 		}

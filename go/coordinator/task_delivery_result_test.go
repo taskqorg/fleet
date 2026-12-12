@@ -15,21 +15,24 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 	project := installedRecoveryTestProject(t, e)
 	const check = "Observe the exact installed change"
 	for _, name := range []string{
-		"automatic", "human", "task artifact rule", "admitted retry", "different head", "different review head", "later different head",
-		"unrelated session", "unrelated intervening turn", "unrelated original", "unadmitted check",
-		"wrong key", "late check", "missing original", "deleted original", "refused check artifact", "rejected publisher",
+		"automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original",
+		"optional followup artifacts", "different head", "different review head", "later different head",
+		"unrelated session", "unrelated intervening turn", "unrelated turn with verifier original", "unrelated original", "unadmitted check",
+		"wrong key", "late check", "missing original", "missing publisher with verifier original", "deleted original",
+		"refused check artifact", "rejected publisher",
 	} {
 		t.Run(name, func(t *testing.T) {
 			task, session, other, publisher, followup, verifier, artifact := newID(), newID(), newID(), newID(), newID(), newID(), newID()
 			now := time.Now().UTC().Truncate(time.Second)
 			merged := now.Add(-10 * time.Minute)
 			pr := installedRecoveryTestPR(session, merged)
+			published := merged.Add(-15 * time.Second)
 			key := deliveryCheckKey(task, check, pr)
 			req := doc{"liveCheck": check, "visualImpact": "nonvisual"}
 			if name == "human" {
 				req["acceptance"] = "human"
 			}
-			if name == "task artifact rule" {
+			if name == "task artifact rule" || name == "optional followup artifacts" {
 				req["artifacts"] = []string{"proof.*"}
 			}
 			sql := func(query string, args ...any) { lifecycleSQL(t, e, query, args...) }
@@ -51,8 +54,11 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				work["requiredArtifacts"] = []string{"proof.txt"}
 			}
 			addRun(publisher, session, merged.Add(-time.Minute), merged, work)
+			if name == "earlier overlap" {
+				addRun(newID(), other, merged.Add(-55*time.Second), merged.Add(-30*time.Second), doc{})
+			}
 			followupSession, verifierSession, reportKey := session, session, key
-			if name == "unrelated intervening turn" {
+			if name == "unrelated intervening turn" || name == "unrelated turn with verifier original" {
 				followupSession = other
 			}
 			if name == "unrelated session" {
@@ -61,7 +67,19 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			if name == "wrong key" {
 				reportKey = strings.Repeat("c", 64)
 			}
-			addRun(followup, followupSession, merged.Add(time.Second), merged.Add(30*time.Second), doc{})
+			followupData := doc{}
+			if name == "optional followup artifacts" {
+				followupData["refusedArtifacts"] = []doc{{"name": "extra-debug.txt", "error": "fixture refusal"}}
+			}
+			addRun(followup, followupSession, merged.Add(time.Second), merged.Add(30*time.Second), followupData)
+			saveArtifact := func(id, run, filename string, required bool) {
+				sql(`INSERT INTO artifact(id,scope,project_id,task_id,execution_id,name,media_type,content_hash,size,state,role,required)
+					VALUES($1,'prod',$2,$3,$4,$5,'text/plain',$6,12,'stored','original',$7)`,
+					id, project, task, run, filename, strings.Repeat("a", 64), required)
+			}
+			if name == "optional followup artifacts" {
+				saveArtifact(newID(), followup, "debug.txt", false)
+			}
 			attempt := 1
 			if name == "admitted retry" {
 				prior := newID()
@@ -72,10 +90,8 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 					VALUES($1,$2,$3,$4,$5,1)`, key, task, project, prior, merged.Add(3*time.Minute))
 				attempt = 2
 			}
-			if name != "missing original" {
-				sql(`INSERT INTO artifact(id,scope,project_id,task_id,execution_id,name,media_type,content_hash,size,state,role,required)
-					VALUES($1,'prod',$2,$3,$4,'proof.txt','text/plain',$5,12,'stored','original',true)`,
-					artifact, project, task, originalOwner, strings.Repeat("a", 64))
+			if name != "missing original" && name != "missing publisher with verifier original" {
+				saveArtifact(artifact, originalOwner, "proof.txt", true)
 			}
 			if name == "deleted original" {
 				sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", artifact, merged)
@@ -88,6 +104,11 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				report["refusedArtifacts"] = []doc{{"name": "check.txt", "error": "fixture refusal"}}
 			}
 			addRun(verifier, verifierSession, now.Add(-time.Minute), now, report)
+			var verifierOriginal string
+			if name == "required verifier original" || name == "missing publisher with verifier original" || name == "unrelated turn with verifier original" {
+				verifierOriginal = newID()
+				saveArtifact(verifierOriginal, verifier, "check.txt", true)
+			}
 			if name != "unadmitted check" {
 				deadline := now.Add(time.Minute)
 				if name == "late check" {
@@ -101,22 +122,22 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 					VALUES($1,'acceptance',$2,$3,$4,'Reject this result','answered','rejected',$5)`,
 					newID(), project, task, publisher, merged)
 			}
+			publishedHead := pr.HeadSHA
+			if name == "different head" {
+				publishedHead = strings.Repeat("c", 40)
+			}
+			publication := doc{"host": "github.com", "branch": pr.Branch, "headSha": publishedHead, "number": pr.Number, "sourceExecutionId": publisher}
+			sql(`INSERT INTO audit_log(id,target,field,value,actor,project_id,at,payload)
+				VALUES($1,$2,'publish_draft',$3,'fleet',$4,$5,'{}')`,
+				newID(), "publishing:"+pr.Repo, jsonBytes(publication), project, published)
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				head := pr.HeadSHA
-				if name == "different head" {
-					head = strings.Repeat("c", 40)
-				}
-				publication := doc{"host": "github.com", "branch": pr.Branch, "headSha": head, "number": pr.Number, "sourceExecutionId": publisher}
-				if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, publication, auditExtra{ProjectID: &project}); err != nil {
-					return err
-				}
 				if name == "later different head" {
 					publication["sourceExecutionId"], publication["headSha"] = followup, strings.Repeat("c", 40)
 					if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, publication, auditExtra{ProjectID: &project}); err != nil {
 						return err
 					}
 				}
-				head = pr.HeadSHA
+				head := pr.HeadSHA
 				if name == "different review head" {
 					head = strings.Repeat("c", 40)
 				}
@@ -147,10 +168,15 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT accepted_artifact_ids FROM task WHERE id=$1", task).Scan(&accepted); err != nil {
 				t.Fatal(err)
 			}
-			if name == "automatic" || name == "human" || name == "task artifact rule" || name == "admitted retry" {
-				if row.State != "completed" || !slices.Equal(accepted, []string{artifact}) || row.AcceptanceEvidence == nil ||
+			switch name {
+			case "automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original", "optional followup artifacts":
+				expected := []string{artifact}
+				if verifierOriginal != "" {
+					expected = append(expected, verifierOriginal)
+				}
+				if row.State != "completed" || !slices.Equal(accepted, expected) || row.AcceptanceEvidence == nil ||
 					!slices.Contains(row.AcceptanceEvidence.Checked, "live check "+check) {
-					t.Fatalf("state=%s accepted=%v evidence=%+v, want exact original %s and installed check", row.State, accepted, row.AcceptanceEvidence, artifact)
+					t.Fatalf("state=%s accepted=%v evidence=%+v, want exact originals %v and installed check", row.State, accepted, row.AcceptanceEvidence, expected)
 				}
 				var owner, digest string
 				var size int
@@ -158,8 +184,10 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				if err != nil || owner != publisher || digest != strings.Repeat("a", 64) || size != 12 {
 					t.Fatalf("publisher original owner=%s digest=%s size=%d (%v)", owner, digest, size, err)
 				}
-			} else if len(accepted) != 0 || row.DeliveredResult != nil || row.AcceptanceEvidence != nil {
-				t.Fatalf("ineligible result selected: state=%s accepted=%v offer=%+v evidence=%+v", row.State, accepted, row.DeliveredResult, row.AcceptanceEvidence)
+			default:
+				if len(accepted) != 0 || row.DeliveredResult != nil || row.AcceptanceEvidence != nil {
+					t.Fatalf("ineligible result selected: state=%s accepted=%v offer=%+v evidence=%+v", row.State, accepted, row.DeliveredResult, row.AcceptanceEvidence)
+				}
 			}
 		})
 	}

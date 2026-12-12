@@ -856,7 +856,7 @@ WITH sources AS MATERIALIZED (
  WHERE e.task_id=$7::text AND e.project_id=$1::text
   AND e.kind='agent_run' AND e.tombstoned_at IS NULL
 )
-SELECT sources.id::text AS execution_id
+SELECT sources.id::text AS execution_id, a.at AS published_at
 FROM audit_log a
 JOIN sources ON sources.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
 WHERE a.project_id=$1::text AND split_part(a.target,':',1)='publishing'
@@ -878,9 +878,14 @@ type TaskDeliveryPublisherParams struct {
 	TaskID    string
 }
 
+type TaskDeliveryPublisherRow struct {
+	ExecutionID string
+	PublishedAt time.Time
+}
+
 // Scope task agent runs before checking publishing audit JSON so RLS cannot
 // scan unrelated executions, and filter by target prefix to use audit_log_target_kind.
-func (q *Queries) TaskDeliveryPublisher(ctx context.Context, arg TaskDeliveryPublisherParams) (string, error) {
+func (q *Queries) TaskDeliveryPublisher(ctx context.Context, arg TaskDeliveryPublisherParams) (TaskDeliveryPublisherRow, error) {
 	row := q.db.QueryRow(ctx, taskDeliveryPublisher,
 		arg.ProjectID,
 		arg.Repo,
@@ -890,9 +895,9 @@ func (q *Queries) TaskDeliveryPublisher(ctx context.Context, arg TaskDeliveryPub
 		arg.Number,
 		arg.TaskID,
 	)
-	var execution_id string
-	err := row.Scan(&execution_id)
-	return execution_id, err
+	var i TaskDeliveryPublisherRow
+	err := row.Scan(&i.ExecutionID, &i.PublishedAt)
+	return i, err
 }
 
 const taskDeliveryReviewPublisher = `-- name: TaskDeliveryReviewPublisher :one
@@ -1110,6 +1115,29 @@ func (q *Queries) TaskDependencyWouldCycle(ctx context.Context, arg TaskDependen
 	return column_1, err
 }
 
+const taskExecutionHasDeletedRequiredOriginal = `-- name: TaskExecutionHasDeletedRequiredOriginal :one
+SELECT EXISTS (
+ SELECT 1 FROM artifact a WHERE a.execution_id=$1 AND a.project_id=$2
+  AND (a.task_id IS NULL OR a.task_id=$3) AND a.role='original' AND a.required
+  AND a.name NOT LIKE 'mcp-lifecycle-%'
+  AND (a.state='deleted' OR a.deleted_at IS NOT NULL)
+)::boolean
+`
+
+type TaskExecutionHasDeletedRequiredOriginalParams struct {
+	ExecutionID *string
+	ProjectID   *string
+	TaskID      *string
+}
+
+// A deleted required original still identifies a result the execution owed.
+func (q *Queries) TaskExecutionHasDeletedRequiredOriginal(ctx context.Context, arg TaskExecutionHasDeletedRequiredOriginalParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskExecutionHasDeletedRequiredOriginal, arg.ExecutionID, arg.ProjectID, arg.TaskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskFailureDecisions = `-- name: TaskFailureDecisions :one
 SELECT coalesce(array_agg(id),'{}')::text[] FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet'
@@ -1310,8 +1338,11 @@ func (q *Queries) TaskInactiveInProgress(ctx context.Context, limit int32) ([]st
 }
 
 const taskInstalledCheckContinuesPublisher = `-- name: TaskInstalledCheckContinuesPublisher :one
-SELECT EXISTS (
- SELECT 1 FROM execution publisher
+WITH checked AS (
+ SELECT publisher.seq AS publisher_seq,publisher.task_id,publisher.project_id,publisher.session_id,
+  publisher.ended_at AS publisher_ended_at,verifier.seq AS verifier_seq,verifier.started_at AS verifier_started_at,
+  v.verification_key,v.attempt
+ FROM execution publisher
  JOIN execution verifier ON verifier.id=$1 AND verifier.seq>publisher.seq
   AND verifier.task_id=publisher.task_id AND verifier.project_id=publisher.project_id
   AND verifier.session_id=publisher.session_id
@@ -1322,75 +1353,73 @@ SELECT EXISTS (
   AND verifier.started_at>=$4::timestamptz AND verifier.started_at>=publisher.ended_at
   AND verifier.ended_at BETWEEN verifier.started_at AND v.deadline
   AND NOT EXISTS (
-   SELECT 1 FROM execution x
-   WHERE x.task_id=publisher.task_id AND x.seq>publisher.seq AND x.seq<verifier.seq
-    AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run') AND task_primary_attempt(x)
-    AND (
-     x.kind='agent_run' AND x.session_id=publisher.session_id AND x.project_id=publisher.project_id
-     AND x.started_at>=publisher.ended_at AND x.ended_at BETWEEN x.started_at AND verifier.started_at
-     AND (
-      x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
-      OR x.state IN ('succeeded','failed','cancelled') AND x.started_at>=$4::timestamptz
-       AND coalesce(x.data->'report'->>'liveCheck',v.verification_key)=v.verification_key
-       AND EXISTS (
-        SELECT 1 FROM task_delivery_verification prior
-        WHERE prior.execution_id=x.id AND prior.task_id=v.task_id AND prior.project_id=v.project_id
-         AND prior.verification_key=v.verification_key AND prior.attempt<v.attempt
-       )
-     )
-     AND coalesce(x.data->'requiredArtifacts','[]'::jsonb)='[]'::jsonb
-     AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
-     AND NOT EXISTS (
-      SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.role='original'
-       AND a.tombstoned_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
-       AND (a.required OR $5::boolean)
-     )
-    ) IS NOT TRUE
-  )
-  AND NOT EXISTS (
    SELECT 1 FROM execution x JOIN audit_log a ON a.project_id=x.project_id
     AND coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')=x.id
    WHERE x.task_id=publisher.task_id AND x.seq>publisher.seq AND x.seq<=verifier.seq
     AND split_part(a.target,':',1)='publishing' AND a.field IN ('publish_draft','republish_draft')
-    AND coalesce(a.value->>'error','')=''
+    AND coalesce(a.value->>'error','')='' AND a.at>=$5::timestamptz
     AND (lower(a.target),lower(a.value->>'host'),a.value->>'number',a.value->>'branch',a.value->>'headSha')
         IS DISTINCT FROM (lower('publishing:'||$6::text),lower($7::text),
          $8::text,$9::text,$10::text)
   )
-)::boolean
+), intervening AS (
+ SELECT x.id, (
+  x.kind='agent_run' AND x.session_id=c.session_id AND x.project_id=c.project_id
+  AND x.started_at>=c.publisher_ended_at AND x.ended_at BETWEEN x.started_at AND c.verifier_started_at
+  AND (
+   x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
+   OR x.state IN ('succeeded','failed','cancelled') AND x.started_at>=$4::timestamptz
+    AND coalesce(x.data->'report'->>'liveCheck',c.verification_key)=c.verification_key
+    AND EXISTS (
+     SELECT 1 FROM task_delivery_verification prior
+     WHERE prior.execution_id=x.id AND prior.task_id=c.task_id AND prior.project_id=c.project_id
+      AND prior.verification_key=c.verification_key AND prior.attempt<c.attempt
+    )
+  )) AS related
+ FROM checked c JOIN execution x ON x.task_id=c.task_id AND x.seq>c.publisher_seq AND x.seq<c.verifier_seq
+ WHERE x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run') AND task_primary_attempt(x)
+  AND (x.ended_at IS NULL OR x.ended_at>=$5::timestamptz)
+)
+SELECT (EXISTS (SELECT 1 FROM checked) AND NOT EXISTS (SELECT 1 FROM intervening WHERE related IS NOT TRUE))::boolean AS continued,
+ ARRAY(SELECT id FROM intervening)::text[] AS intervening_ids
 `
 
 type TaskInstalledCheckContinuesPublisherParams struct {
-	VerifierID       string
-	PublisherID      string
-	VerificationKey  string
-	DeliveredAt      pgtype.Timestamptz
-	HasArtifactRules bool
-	Repo             string
-	Host             string
-	Number           string
-	Branch           string
-	HeadSha          string
+	VerifierID      string
+	PublisherID     string
+	VerificationKey string
+	DeliveredAt     pgtype.Timestamptz
+	PublishedAt     pgtype.Timestamptz
+	Repo            string
+	Host            string
+	Number          string
+	Branch          string
+	HeadSha         string
+}
+
+type TaskInstalledCheckContinuesPublisherRow struct {
+	Continued      bool
+	InterveningIds []string
 }
 
 // The latest primary result is an admitted check, with only reportless turns
 // or earlier admissions for that key in the publisher's conversation.
-func (q *Queries) TaskInstalledCheckContinuesPublisher(ctx context.Context, arg TaskInstalledCheckContinuesPublisherParams) (bool, error) {
+func (q *Queries) TaskInstalledCheckContinuesPublisher(ctx context.Context, arg TaskInstalledCheckContinuesPublisherParams) (TaskInstalledCheckContinuesPublisherRow, error) {
 	row := q.db.QueryRow(ctx, taskInstalledCheckContinuesPublisher,
 		arg.VerifierID,
 		arg.PublisherID,
 		arg.VerificationKey,
 		arg.DeliveredAt,
-		arg.HasArtifactRules,
+		arg.PublishedAt,
 		arg.Repo,
 		arg.Host,
 		arg.Number,
 		arg.Branch,
 		arg.HeadSha,
 	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
+	var i TaskInstalledCheckContinuesPublisherRow
+	err := row.Scan(&i.Continued, &i.InterveningIds)
+	return i, err
 }
 
 const taskLandedProblems = `-- name: TaskLandedProblems :many
@@ -1946,29 +1975,6 @@ func (q *Queries) TaskProblemWake(ctx context.Context, problemIds []string) ([]s
 		return nil, err
 	}
 	return items, nil
-}
-
-const taskPublisherHasDeletedRequiredOriginal = `-- name: TaskPublisherHasDeletedRequiredOriginal :one
-SELECT EXISTS (
- SELECT 1 FROM artifact a WHERE a.execution_id=$1 AND a.project_id=$2
-  AND (a.task_id IS NULL OR a.task_id=$3) AND a.role='original' AND a.required
-  AND a.name NOT LIKE 'mcp-lifecycle-%'
-  AND (a.state='deleted' OR a.deleted_at IS NOT NULL)
-)::boolean
-`
-
-type TaskPublisherHasDeletedRequiredOriginalParams struct {
-	ExecutionID *string
-	ProjectID   *string
-	TaskID      *string
-}
-
-// A deleted required original still identifies a result the publisher owed.
-func (q *Queries) TaskPublisherHasDeletedRequiredOriginal(ctx context.Context, arg TaskPublisherHasDeletedRequiredOriginalParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskPublisherHasDeletedRequiredOriginal, arg.ExecutionID, arg.ProjectID, arg.TaskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const taskRecoveryAdmit = `-- name: TaskRecoveryAdmit :exec
