@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { RequestListener } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Browser } from 'playwright';
 
 export function shellWorkerFixture() {
@@ -27,7 +28,7 @@ export async function checkShellWorker(browser: Browser, origin: string, fixture
     const questions = origin + '/questions';
     const route = questions + '??signin=keep&probe=a%20b~#kept';
     await page.goto(route);
-    await page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated');
+    await page.waitForFunction(() => navigator.serviceWorker.ready);
     await page.evaluate(url => history.replaceState({ probe: 'kept' }, '', url), route.replace('#', '&_fleet_update=1#'));
     assert.equal((await page.reload())?.fromServiceWorker(), false, 'network bypass on the first tab update reload');
     await page.waitForURL(route);
@@ -57,8 +58,17 @@ export async function checkShellWorker(browser: Browser, origin: string, fixture
 
     await page.evaluate(() => caches.open('unrelated'));
     fixture.shipCleanup();
-    await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.update());
-    await page.waitForFunction(async () => !(await navigator.serviceWorker.getRegistration()));
+    await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      if (!registration) throw new Error('Expected an active shell worker before shipping the cleanup stub');
+      await registration.update();
+    });
+    const cleanupDeadline = Date.now() + 15_000;
+    // Playwright waitForFunction stops on a truthy Promise even if the Promise resolves to false.
+    while (await page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration()))) {
+      assert.ok(Date.now() < cleanupDeadline, 'the cleanup stub unregisters the worker');
+      await delay(50);
+    }
     assert.deepEqual(await page.evaluate(() => caches.keys()), ['unrelated']);
     const after = await page.goto(questions);
     assert.equal(after?.fromServiceWorker(), false, 'the cleanup stub restores network launches');
