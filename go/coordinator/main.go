@@ -543,6 +543,8 @@ type errorBody struct {
 
 // Request: the credential check's outcome and the route's transaction.
 type Request struct {
+	// limitBudget: the deadline hand-offs this pass may still make (nil: no cap).
+	limitBudget        *int
 	app                *App
 	r                  *http.Request
 	person             *Person
