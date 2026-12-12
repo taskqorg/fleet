@@ -1,8 +1,9 @@
+import { QuotaHeadline } from '../../../packages/ui/book/scenes/pages/spend/quota-headline/scene.tsx';
 // Spend breakdown and efficiency ("What it bought") screen (FLT-7, docs/designs/fleet-analytics.md).
 import { For, Show, createMemo, createSignal } from 'solid-js';
 import {
   Button, Choice, ConfigurationComparison, DataTable, DetailSection, Empty, EntityCode, ErrorBanner, GroupControl, Icon, Num,
-  ShellStatus, OfflineMarker, Skeleton, SortColHead, Sparkline, StateBadge, count, healthRange, money, states, utcClock, utcDayLabel,
+  ShellStatus, OfflineMarker, Skeleton, SortColHead, Sparkline, StateBadge, count, healthRange, money, states, duration, utcClock, utcDayLabel,
   type CostFigureLike, type StateOf,
 } from '../../../packages/ui/src/index.ts';
 import { accessGeneration } from '../access.ts';
@@ -235,13 +236,15 @@ export function Spend() {
 
   const totalCost = () => data()?.totals.cost ?? [];
   const totalUsd = () => listPriceValue(totalCost()).value;
-  const billedUsd = () => totalCost().filter(c => c.basis === 'measured' && c.currency === 'USD' && c.value != null);
+  const quotaAccounts = () => overview()?.quotaAccounts?.map(account => ({
+    ...account,
+    resetText: account.reset == null ? 'Reset unknown' : `Resets in ${duration(Math.max(0, account.reset - Date.now()) / 1000).text}`,
+  }));
   const previousUsd = () => overview()?.previousUsd;
   const previousDates = () => {
     const value = overview();
     return value?.previousFrom ? periodLabel({ from: value.previousFrom, to: value.from }, selected()?.period === 'restart') : '';
   };
-  const comparisonMax = () => Math.max(totalUsd() ?? 0, previousUsd() ?? 0);
   const perHour = () => {
     const window = selected()?.window;
     const usd = totalUsd();
@@ -315,20 +318,10 @@ export function Spend() {
       <Show when={summary.error}>{err => <ErrorBanner text={err()} onRetry={summary.reload} />}</Show>
       <Show when={!data() && !summary.error}><Skeleton rows={6} /></Show>
       <Show when={data()}>
-        <section class="panel spend-lead" aria-label="Period totals">
-          <div>
-            <div class="spend-date"><b>Spend at list price</b><span>{selectedDates()}</span></div>
-            <div class="spend-total"><SpendAmount value={totalUsd()} /></div>
-            <div class="muted">API billed <strong>{billedUsd().length ? money(usdOf(billedUsd())).text : '—'}</strong> · Subscriptions, flat</div>
-          </div>
-          <div class="spend-compare">
-            <b>Period comparison</b>
-            <div class="spend-compare-row"><span>This period</span><SpendBar value={totalUsd()} max={comparisonMax()} /><b><SpendAmount value={totalUsd()} /></b></div>
-            <div class="spend-compare-row">
-              <span>Previous<Show when={previousDates()}><small>{previousDates()}</small></Show></span>
-              <SpendBar value={previousUsd()} max={comparisonMax()} quiet /><b><SpendAmount value={previousUsd()} /></b>
-            </div>
-          </div>
+        <QuotaHeadline accounts={quotaAccounts()} delivered={data()?.bought.completedTasks ?? null} coverage={overview()?.coverage}
+          dates={selectedDates()} previousDates={previousDates()} usd={totalUsd()} previousUsd={previousUsd()} />
+        <section class="panel spend-lead" aria-label="Task spend">
+          <div class="muted">{paidSpend(totalCost())}</div>
           <Show when={overview()?.outcomeSpend}>{amounts =>
             <div class="spend-task-totals">
               <div class="spend-task-heading"><b>Task spend</b><span class="muted">State now</span></div>

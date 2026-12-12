@@ -10,7 +10,7 @@ import { Button, Icon, StateBadge, Num, CostFigures, Ago, HarnessCounts } from '
 type FillProps = {
   total: number | null; segments: { label: string; bytes: number }[]; warnAt?: number; stale?: number; now?: number;
   /** Units of total and segments: bytes (stores) or percent (quota windows). */
-  unit?: 'bytes' | 'percent';
+  unit?: 'bytes' | 'percent'; lineAt?: number;
 };
 export function FillBar(p: FillProps) {
   return (
@@ -18,7 +18,9 @@ export function FillBar(p: FillProps) {
       when={p.total !== null}
       fallback={
         <span class="fill-wrap" data-ui="fill-bar">
-          <span class="fill" role="img" aria-label="unavailable" />
+          <span class="fill" role="img" aria-label="unavailable">
+            <Show when={p.lineAt !== undefined}><b class="quota-marker" style={{ left: `${p.lineAt}%` }} /></Show>
+          </span>
           <span class="legend muted">— unavailable</span>
         </span>
       }
@@ -43,6 +45,7 @@ export function FillBar(p: FillProps) {
                   />
                 )}
               </For>
+              <Show when={p.lineAt !== undefined}><b class="quota-marker" style={{ left: `${p.lineAt}%` }} /></Show>
               <Show when={p.warnAt !== undefined}>
                 <b class="mark" style={{ left: `${(1 - p.warnAt! / total()) * 100}%` }} />
               </Show>

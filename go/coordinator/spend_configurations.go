@@ -308,7 +308,7 @@ func spendConfigurationComparison(q *Request, project string, split contract.Spe
 	costByRun := map[string]*spendBucketAcc{}
 	if len(runIDs) != 0 {
 		costs, err := q.db().AnalyticsSpendSummary(q.ctx(), db.AnalyticsSpendSummaryParams{
-			WinFrom: earliest, WinTo: to, ProjectID: &project, ExecutionIds: runIDs, GroupBy: "execution", SystemMode: "include",
+			WinFrom: earliest, WinTo: to, ProjectID: &project, ExecutionIds: runIDs, GroupBy: "execution", SystemMode: "include", TokenOnlyGemini: true,
 		})
 		if err != nil {
 			return nil, err

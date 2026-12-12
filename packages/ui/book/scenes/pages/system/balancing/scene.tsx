@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createStore, createUniqueId, For, onSettled, Show } from 'solid-js';
-import { Button, Choice, DetailSection, Disclosure, ErrorBanner, FillBar, Icon, ShareBar, duration, zonedTime } from '../../../../../src/index.ts';
+import { Button, Choice, DetailSection, Disclosure, ErrorBanner, AccountQuota, ConversationShares, Icon, ShareBar, duration, zonedTime, type AmountActions, type Weights } from '../../../../../src/index.ts';
 import { clock, hour, initial, options, type Change, type Overview, type RowKind, type Window } from './fixture.ts';
 
 const periods = [{ id: 'now', label: 'Now' }, { id: '24h', label: '24h' }, { id: '7d', label: '7d' }];
@@ -26,8 +26,10 @@ export function BalancingStageOne(p: {
   apply: (change: Change) => Promise<string | void>;
   undo: () => Promise<void>;
   openSpend: (opener: HTMLElement) => void;
+  amounts?: AmountActions;
   startPreset?: boolean;
   startComputers?: boolean;
+  startAccounts?: boolean;
 }) {
   const [edit, setEdit] = createSignal<Edit | undefined>(p.startPreset ? { kind: 'accounts', row: p.data.accounts[2], value: 'out', top: 0 } : undefined);
   const [preset, setPreset] = createSignal(p.startPreset ? 'reset' : 'manual');
@@ -40,9 +42,11 @@ export function BalancingStageOne(p: {
   const codingEffectId = createUniqueId();
   let editor: HTMLElement | undefined;
   let computers: HTMLDivElement | undefined;
+  let accounts: HTMLDivElement | undefined;
   onSettled(() => {
     if (p.startPreset) editor?.scrollIntoView({ block: 'center' });
     if (p.startComputers) computers?.scrollIntoView({ block: 'start' });
+    if (p.startAccounts) accounts?.scrollIntoView({ block: 'start' });
   });
   const availablePresets = () => presets.filter(x => x.id !== 'reset' || (edit()?.row.reset ?? 0) > p.clock);
   const split = createMemo(() => p.data.split[p.window].map((v, i) => ({
@@ -155,6 +159,10 @@ export function BalancingStageOne(p: {
   }
 
   const runs = (n: number) => <span style={cluster} aria-label={n + ' running'}><Icon name="activity" label="Running" /><span class="mono">{n}</span></span>;
+  const initialWeights = (): Weights => {
+    const first = p.data.agents.find(a => a.value === 'prefer') ?? p.data.agents[0];
+    return first?.id === 'antigravity' ? [0, 10, 0] : first?.id === 'claude' ? [0, 0, 10] : [10, 0, 0];
+  };
   const scope = () => <p class="muted" style={{ margin: '0 0 var(--space-1)' }}>Changes apply to new conversations only.</p>;
 
   return <article class="detail live" data-ui="balancing" data-balancing-ready aria-label="Balancing" style={{ ...column, gap: 'var(--space-3)' }}>
@@ -174,6 +182,8 @@ export function BalancingStageOne(p: {
         }</For>
       </div>
     </section>
+    <Show when={p.amounts}><ConversationShares weights={p.data.weights ?? null} initialWeights={initialWeights()} picks={p.data.picks ?? null}
+      actions={p.amounts!} editable={p.data.installationEditable !== false} /></Show>
     <DetailSection title="Actual split" action={<Choice label="Split window" options={periods} value={p.window} onChange={id => p.setWindow(id as Window)} />}>
       <ShareBar label="Actual split by subscription-equivalent value" parts={split()} value={String} percentOnly
         note="Locked work includes continuations and conversations tied to one agent kind." />
@@ -194,18 +204,26 @@ export function BalancingStageOne(p: {
         </div>{switchFor('agents', a)}
       </div>{editorFor('agents', a)}</li>}</For></ul>
     </DetailSection>
-    <DetailSection title={sectionTitles.accounts}>{scope()}
-      <ul class="bal-list"><For each={p.data.accounts}>{a => <li><div class="bal-row">
-        <strong>{a.name}</strong>
-        <div class="bal-account">
-          <div><FillBar total={100} unit="percent" segments={[{ label: 'Used', bytes: a.used }]} />
-            <span class="muted">Resets in {duration((a.reset - p.clock) / 1000).text}</span></div>
-          <div class="bal-login"><div>Signed in · {a.ready.join(', ') || 'None'}</div>
-            <Show when={a.unfinished.length}><div class="muted">Sign-in unfinished · {a.unfinished.join(', ')}</div></Show>
-          </div>{runs(a.running)}
-        </div>{switchFor('accounts', a)}
-      </div>{editorFor('accounts', a)}</li>}</For></ul>
+    <div ref={el => { accounts = el; }} data-bal-accounts><DetailSection title={sectionTitles.accounts}>{scope()}
+      <ul class="bal-list"><For each={p.data.accounts.map(account => account.id)}>{id => {
+        const account = () => p.data.accounts.find(a => a.id === id)!;
+        const quota = () => {
+          const a = account();
+          return { id: a.id, name: a.name, used: a.used, switchPct: a.switchPct,
+            resetText: a.reset ? 'Resets in ' + duration((a.reset - p.clock) / 1000).text : 'Reset unknown' };
+        };
+        return <li><div class="bal-row">
+          <strong>{account().name}</strong>
+          <div class="bal-account">
+            <AccountQuota quota={quota()} actions={(account().canEditQuota ?? (p.data.installationEditable !== false)) ? p.amounts : undefined} />
+            <div class="bal-login"><div>Signed in · {account().ready.join(', ') || 'None'}</div>
+              <Show when={account().unfinished.length}><div class="muted">Sign-in unfinished · {account().unfinished.join(', ')}</div></Show>
+            </div>{runs(account().running)}
+          </div>{switchFor('accounts', account())}
+        </div>{editorFor('accounts', account())}</li>;
+      }}</For></ul>
     </DetailSection>
+    </div>
     <div ref={el => { computers = el; }} data-bal-computers><DetailSection title={sectionTitles.computers}>{scope()}
       <ul class="bal-list"><For each={p.data.computers}>{c => <li><div class="bal-row">
         <strong>{c.name}</strong><span style={cluster}><Icon name="activity" label="Running" /> <span class="mono">{c.running} / {c.slots}</span> slots</span>
@@ -221,8 +239,29 @@ export function BalancingStageOne(p: {
 
 export default function Scene(props: { path: string }) {
   const [window, setWindow] = createSignal<Window>('24h');
-  const [data, setData] = createStore(structuredClone(initial));
+  const [data, setData] = createStore<Overview>(structuredClone(initial));
   let previous: Change | undefined;
+  let undoAmount: (() => void) | undefined;
+  const amounts: AmountActions = {
+    preview: async change => change.field === 'weights'
+      ? (change.value ? 'Claude cannot start while Mac is out. Its draw goes to ' + (change.value[0] >= change.value[1] ? 'Codex.' : 'Antigravity.') : 'New conversations use the preference order.')
+      : change.value == null ? 'Clear the quota line. Running work stays assigned.'
+      : 'Stop assigning new conversations to this account at ' + change.value + '%. Running work stays assigned.',
+    apply: async change => {
+      if (change.field === 'weights') {
+        const original = data.weights;
+        undoAmount = () => setData(state => { state.weights = original; });
+        setData(state => { state.weights = change.value; });
+      } else {
+        const original = data.accounts.find(account => account.id === change.id)?.switchPct;
+        const update = (value: number | null | undefined) => setData(state => { const account = state.accounts.find(a => a.id === change.id); if (account) account.switchPct = value; });
+        undoAmount = () => update(original);
+        update(change.value);
+      }
+      return 'fixture-change';
+    },
+    undo: async () => { undoAmount?.(); undoAmount = undefined; },
+  };
   const row = (c: Change) => data[c.kind].find(item => item.id === c.id);
   function update(c: Change) {
     setData(draft => {
@@ -231,6 +270,7 @@ export default function Scene(props: { path: string }) {
     });
   }
   return <BalancingStageOne data={data} window={window()} setWindow={setWindow} clock={clock}
+    amounts={amounts} startAccounts={props.path.endsWith('-accounts')}
     startPreset={props.path.endsWith('-preset')} startComputers={props.path.endsWith('-computers')}
     preview={async () => 'No queued runs would move. Running work stays assigned.'}
     apply={async c => {
@@ -240,5 +280,5 @@ export default function Scene(props: { path: string }) {
       update(c);
     }}
     undo={async () => { if (previous) update(previous); previous = undefined; }}
-    openSpend={() => {}} />;
+    openSpend={() => { location.hash = '/spend/quota-headline'; }} />;
 }

@@ -176,6 +176,9 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	if len(out) == 0 {
 		return []*candidate{{Skipped: "No model belongs to the selected tier", Cause: "placement:model-class:" + class.Id}}, nil
 	}
+	if shouldDrawBalance(e, installation) {
+		return orderBalanceDraw(e.SessionID, *installation.Weights, out), nil
+	}
 	return out, nil
 }
 

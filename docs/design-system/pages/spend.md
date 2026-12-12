@@ -18,3 +18,9 @@
 * **Agent configurations.** Owner decision, 2026-12-09, T-FLT-773. Add one observational table in **What it bought** for a chosen project within the page's selected UTC period. The [comparison scene](../../../packages/ui/book/scenes/pages/spend/configuration-comparison/) covers the table and its adjacent controls. The table shows profile, revision, model, sample size (completed tasks), cost and runs per task, recovery/retry share, and average model and calendar time per task. Optional Harness and Host splits may be combined. Label the figures observational and link to Lab for controlled comparisons. Load the comparison only while its disclosure is open. Show data or an error for the selected project, including a validation error for No project. The display threshold is 10 completed tasks. Show the threshold note only when a displayed row falls below it. Weaken the emphasis on smaller samples while preserving contrast, label them **Too few tasks**, and keep a stable configuration order with no ranks. Explain how the result and attempt records were counted in a disclosure.
 
 Monetary figures keep their currency and basis. Show a dash with an accessible reason for unavailable figures.
+
+## Quota headline
+
+Target for T-FLT-843, absorbed into T-FLT-928. The [selected scene](../../../packages/ui/book/scenes/pages/spend/quota-headline/) shows the quota headline. The headline shows current quota used for each verified subscription account from Balance, with its reset and quota line when known, alongside delivered tasks for the selected UTC period. The quota snapshot stays current as the period changes. Show list-price spend and the change from the previous comparable period below the headline.
+
+Coverage shows unpriced runs and tokens by model, and the shares of known spend with unknown bot and category attribution. Gemini and Antigravity usage appears as tokens and quota. Keep existing price entries.

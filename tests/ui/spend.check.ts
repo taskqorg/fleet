@@ -50,9 +50,10 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
 
   await page.goto(origin + '/system/spend');
   const pageRoot = page.getByRole('article', { name: 'Spend' });
-  const figures = pageRoot.getByRole('region', { name: 'Period totals' });
+  const figures = pageRoot.getByRole('region', { name: 'Spend headline' });
   await figures.waitFor();
-  await figures.getByText('Spend at list price', { exact: true }).waitFor();
+  await figures.getByRole('heading', { name: 'Subscription quota used' }).waitFor();
+  await figures.getByText(/at list price/).waitFor();
   assert.equal(summaries.length, 1);
   assert.equal(summaries[0].configuration, undefined);
   assert.equal(comparisons.length, 0);
@@ -145,7 +146,8 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
     const freshRequest = page.waitForRequest(request => requests('spend_summary')(request) && !!request.postDataJSON().includeDaily);
     await open();
     await freshRequest;
-    await figures.getByText('Spend at list price', { exact: true }).waitFor();
+    await figures.getByRole('heading', { name: 'Subscription quota used' }).waitFor();
+    await figures.getByText(/at list price/).waitFor();
     await updating.waitFor();
     assert.equal(summaries.length, before + 1);
     const route = blocked;

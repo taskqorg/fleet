@@ -114,6 +114,9 @@ export const actions = {
 /** Harnesses (agents' programs), shown as their mark (OR-1). */
 // One list with the coordinator: contracts/vocabulary.json (accounts, host versions and the profiles read the same file).
 export const harnesses: Record<string, { label: string; icon: IconName }> = Object.fromEntries(vocabulary.harnesses.map(h => [h.id, { label: h.label, icon: h.icon as IconName }]));
+// Stable token positions shared by the Balance editor and its operation payload.
+export const balanceHarnesses = vocabulary.harnesses.filter(h => h.balanceOrder !== undefined)
+  .sort((a, b) => (a.balanceOrder ?? 0) - (b.balanceOrder ?? 0));
 export type Harness = string;
 
 /** Delivery stages shown on a task alongside its state (fleet.md: review, merge and deployment as stages). */

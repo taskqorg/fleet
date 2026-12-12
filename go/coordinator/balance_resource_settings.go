@@ -59,6 +59,26 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 			return out, fail(400, "cap must be a positive integer or null")
 		}
 		field = "maxConcurrent"
+	case field == "weights" && kind == "installation":
+		if !isNull(value) {
+			weights, ok := jsonAs[[]*int64](value)
+			if !ok || slices.Contains(weights, nil) {
+				return out, fail(400, "Expected ten whole tokens across Codex, Antigravity and Claude")
+			}
+			tokens := make([]int64, len(weights))
+			for i, weight := range weights {
+				tokens[i] = *weight
+			}
+			if !validBalanceWeights(tokens) {
+				return out, fail(400, "Expected ten whole tokens across Codex, Antigravity and Claude")
+			}
+			value = jsonBytes(tokens)
+		}
+	case field == "switchPct" && kind == "subscription":
+		pct, ok := jsonAs[float64](value)
+		if !isNull(value) && (!ok || !(pct > 0 && pct <= 100)) {
+			return out, fail(400, "switchPct: a positive percentage up to 100 or null")
+		}
 	case field == "take" && kind == "subscription":
 		// The account holder and both rule values are checked after loading the target.
 	case field == "only" && kind == "project":
@@ -69,7 +89,14 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 		return out, fail(400, "Unsupported balance field on this item")
 	}
 	dryRun := isTrue(r.DryRun)
-	resource, err := loadBalanceResource(q, kind, r.Item.Id, field, !dryRun)
+	visible, err := loadDispatchContext(q, context.Background())
+	if err != nil {
+		return out, err
+	}
+	if kind == "subscription" && field == "switchPct" {
+		out.Item.Id = quotaAccountID(out.Item.Id, visible.quotaAliases)
+	}
+	resource, err := loadBalanceResource(q, kind, out.Item.Id, field, !dryRun)
 	if err != nil {
 		return out, err
 	}
@@ -82,11 +109,7 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 			return out, err
 		}
 	}
-	visible, err := loadDispatchContext(q, context.Background())
-	if err != nil {
-		return out, err
-	}
-	resource.extra.Until, err = balanceUntil(r.Until, r.Item, visible, nowMs())
+	resource.extra.Until, err = balanceUntil(r.Until, out.Item, visible, nowMs())
 	if err != nil {
 		return out, err
 	}
@@ -164,6 +187,33 @@ func loadBalanceResource(q *Request, kind, id, field string, lock bool) (balance
 				h.MaxConcurrent, _ = jsonAs[*int64](value)
 			}
 			k.hosts[id] = h
+		}
+	case kind == "installation" && field == "weights":
+		if id != "balancing" {
+			return r, fail(404, "Unknown installation setting")
+		}
+		return loadBalanceWeights(q, lock)
+	case kind == "subscription" && field == "switchPct":
+		a, err := accountGet(q, id)
+		if lock {
+			a, err = accountGetForUpdate(q, id)
+		}
+		if err != nil {
+			return r, err
+		}
+		if q.person != nil && !fullAccess(q.person) && q.person.Email != a.Holder {
+			return r, fail(403, "Only the holder or the owner changes this subscription")
+		}
+		r.target, r.extra.Holder, r.extra.ProjectID = "account:"+id, a.Holder, a.ProjectID
+		r.previous = nullRaw(a.SwitchPct)
+		r.put = func(value json.RawMessage) error {
+			a.SwitchPct = value
+			return accountPut(q, a)
+		}
+		r.apply = func(k *dispatchContext, value json.RawMessage) {
+			if index := slices.IndexFunc(k.accounts, func(a dispatchAccountRec) bool { return a.ID == id }); index >= 0 {
+				k.accounts[index].SwitchPct, _ = jsonAs[*float64](value)
+			}
 		}
 	case kind == "subscription" && (field == "intake" || field == "take"):
 		a, err := accountGet(q, id)
@@ -403,7 +453,7 @@ func expireBalanceResource(q *Request, change db.BalanceAuditChangeRow) error {
 }
 
 func balanceResourceField(field string) bool {
-	return field == "intake" || field == "maxConcurrent" || field == "only" || field == "take"
+	return field == "intake" || field == "maxConcurrent" || field == "only" || field == "take" || field == "weights" || field == "switchPct"
 }
 
 // Dispatch refreshes a pass snapshot after a balance write. The pending flag

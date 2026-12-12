@@ -26,3 +26,5 @@ export * from './patterns/configuration-comparison.tsx';
 export * from './patterns/readiness.tsx';
 export * from './controls/task-outcome.tsx';
 export * from './controls/paused-run-stop.tsx';
+
+export * from './controls/balance-amounts.tsx';

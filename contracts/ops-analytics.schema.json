@@ -7,7 +7,7 @@
     "analytics_work_report": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "delivery"], "description": "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded."},
     "list_spend": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "session", "definition", "api-connection"], "description": "Cumulative visible spend for a batch of task, conversation or project list rows"},
     "spend_configurations": {"read": true, "errors": [400, 403, 404], "auth": "person", "agent": "bound:focus", "changes": ["execution", "task", "delivery", "artifact", "question"], "description": "Observational configuration comparison for completed tasks in one project and window"},
-    "spend_summary": {"read": true, "view": true, "errors": [400], "auth": "person", "agent": "bound:focus", "changes": ["execution", "task", "session", "delivery", "artifact", "question"], "description": "Spend and recorded execution duration for a window (by purpose, project, category, profile, model, host, bot, or UTC day: key YYYY-MM-DD), with completed tasks, conversation runs, and per-project cost per task"}
+    "spend_summary": {"read": true, "view": true, "errors": [400], "auth": "person", "agent": "bound:focus", "changes": ["execution", "task", "session", "delivery", "artifact", "question", "managed-account", "setting-change", "definition"], "description": "Spend and recorded execution duration for a window (by purpose, project, category, profile, model, host, bot, or UTC day: key YYYY-MM-DD), with completed tasks, conversation runs, and per-project cost per task"}
   },
   "$defs": {
     "AnalyticsLiveIndicesRequest": {
@@ -442,6 +442,9 @@
       },
       "additionalProperties": false
     },
+    "SpendUnpricedModel": {"type": "object", "required": ["model", "tokens", "runs"], "properties": {"model": {"type": "string"}, "tokens": {"type": ["integer", "null"]}, "runs": {"type": "integer"}}},
+    "SpendCoverage": {"type": "object", "required": ["unpriced", "unknownBot", "unknownCategory"], "properties": {"unpriced": {"type": "array", "items": {"$ref": "#/$defs/SpendUnpricedModel"}}, "unknownBot": {"type": ["number", "null"]}, "unknownCategory": {"type": ["number", "null"]}}},
+    "SpendQuotaAccount": {"type": "object", "required": ["id", "name", "used", "reset"], "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "used": {"type": ["number", "null"]}, "reset": {"type": ["number", "null"]}, "switchPct": {"type": "number"}}},
     "SpendOverview": {
       "type": "object",
       "required": ["from", "to", "restartAt", "previousUsd", "lastHourUsd", "activeRuns", "activeUsd", "items"],
@@ -449,6 +452,8 @@
         "from": {"type": "string"},
         "to": {"type": "string"},
         "restartAt": {"type": "string"},
+        "quotaAccounts": {"type": "array", "items": {"$ref": "#/$defs/SpendQuotaAccount"}},
+        "coverage": {"$ref": "#/$defs/SpendCoverage"},
         "previousUsd": {"type": ["number", "null"]},
         "previousFrom": {"type": "string"},
         "outcomeSpend": {"$ref": "#/$defs/SpendOutcomeAmounts"},

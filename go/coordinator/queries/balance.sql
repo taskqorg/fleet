@@ -81,3 +81,24 @@ SELECT id, project_id, code FROM task WHERE id = ANY(@ids::text[]);
 -- name: BalanceAccountTakeSet :exec
 UPDATE managed_account SET payload = jsonb_set(payload, '{take}', @take::jsonb), updated_at = now()
 WHERE id = @id::text AND tombstoned_at IS NULL;
+
+-- name: BalanceNewStarts :many
+-- The first started agent execution of a root conversation contributes once.
+SELECT d.winner FROM route_decision d
+JOIN execution e ON e.id = d.execution_id
+JOIN session s ON s.id = e.session_id
+WHERE d.winner IS NOT NULL
+  AND d.winner->>'harness' IN ('codex', 'antigravity', 'claude')
+  AND s.parent_execution_id IS NULL AND s.source_session_id IS NULL
+  AND s.tombstoned_at IS NULL
+  AND e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.parent_execution_id IS NULL
+  AND (sqlc.narg(project_id)::text IS NULL OR d.project_id = sqlc.narg(project_id))
+  AND NOT EXISTS (
+    SELECT 1 FROM execution prior WHERE prior.session_id = e.session_id AND prior.kind = 'agent_run'
+      AND prior.seq < e.seq AND prior.started_at IS NOT NULL
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM route_decision prior WHERE prior.execution_id = e.id
+      AND prior.winner IS NOT NULL AND (prior.at, prior.id) < (d.at, d.id)
+  )
+ORDER BY e.started_at DESC, d.id DESC LIMIT 10;

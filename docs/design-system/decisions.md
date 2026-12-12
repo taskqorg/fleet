@@ -740,3 +740,11 @@ The visual layout follows the owner's selection of the designer's pictures (deci
 ## 2026-12-09: Installation balancing preferences
 
 The owner answered “launch all of them” to the coordinator’s five balancing changes. [T-FLT-902](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-902) records one installation preference per agent kind and model, with director narrowing for personal work. On 2026-12-09, site-agents directed 41 of 84 Fleet tasks over 24 hours, accounting for 80% of task value. The installation scope applies the same starting preference to owner and coordinator work. [Work allocation](../work-allocation.md#balance-state) and [Balancing](pages/balancing.md) specify the behavior.
+
+## 2026-12-09: Balancing amounts
+
+The owner answered “launch all of them” to the coordinator’s five balancing changes. [T-FLT-928](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-928) applies this decision to new-conversation shares and account quota lines. [Work allocation](../work-allocation.md#owner-set-shares-and-account-lines) and [Balancing](pages/balancing.md#balancing-amounts) specify the behavior.
+
+## 2026-12-11: Spend quota headline
+
+The owner selected Spend Concept B with defaults Q1 b, Q2 b, Q3 a, Q4 a and Q5 a. [Spend](pages/spend.md#quota-headline) records the T-FLT-843 quota headline and coverage decisions absorbed by T-FLT-928. Both screens follow the owner's selection of the designer's pictures in [Q-FLT-1565](https://fleet.ufobe.com/questions/Q-FLT-1565).

@@ -1416,17 +1416,17 @@ func (a *spendBucketAcc) add(row db.AnalyticsSpendSummaryRow) error {
 	a.activeHave += row.ActiveHave
 	a.wallFallback += row.WallFallback
 	a.unpriced += row.Unpriced
-	if row.CostCurrency != nil && row.CostBasis != nil {
-		k := spendCostKey{currency: *row.CostCurrency, basis: contract.ResourceBasis(*row.CostBasis)}
+	if row.CostCurrency != "" && row.CostBasis != "" {
+		k := spendCostKey{currency: row.CostCurrency, basis: contract.ResourceBasis(row.CostBasis)}
 		cv := a.costs[k]
 		if cv == nil {
 			cv = &spendCostVal{prices: map[contract.CostPriceRef]struct{}{}}
 			a.costs[k] = cv
 		}
 		cv.value += row.CostVal
-		if row.CostPriceRefs != nil && *row.CostPriceRefs != "" {
+		if row.CostPriceRefs != "" {
 			var refs []contract.CostPriceRef
-			if err := json.Unmarshal([]byte(*row.CostPriceRefs), &refs); err != nil {
+			if err := json.Unmarshal([]byte(row.CostPriceRefs), &refs); err != nil {
 				return err
 			}
 			for _, ref := range refs {
@@ -1633,6 +1633,7 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 		GroupBy:         string(r.By),
 		IncludeDaily:    overview != nil || (r.IncludeDaily != nil && *r.IncludeDaily),
 		IncludeOverview: overview != nil,
+		TokenOnlyGemini: overview != nil,
 		IncludeOutcome:  true,
 	}
 	summaryRows, err := q.db().AnalyticsSpendSummary(q.ctx(), params)
@@ -1642,7 +1643,7 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 	}
 
 	var catByProfile map[string]string
-	if r.By == contract.SpendGroupByCategory {
+	if r.By == contract.SpendGroupByCategory || overview != nil {
 		catRows, err := q.db().AnalyticsAgentCategories(q.ctx())
 		if err != nil {
 			return out, err
@@ -1701,7 +1702,7 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 			day := dayFor(row.DayKey)
 			day.AgentRuns += row.AgentRuns
 			day.Unpriced += row.Unpriced
-			if deref(row.CostCurrency) == "USD" {
+			if row.CostCurrency == "USD" {
 				day.Usd += row.CostVal
 				day.Priced = ptr(true)
 			}
@@ -1734,6 +1735,24 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 
 	totalCost := totalAcc.costFigures()
 	totalUsd, _ := costUsdAndUnpriced(totalCost)
+	if overview != nil {
+		coverage := contract.SpendCoverage{Unpriced: append([]contract.SpendUnpricedModel{}, details.CoverageModels...)}
+		if totalUsd > 0 {
+			var unknownCategory float64
+			for _, profile := range details.CoverageProfiles {
+				if catByProfile[profile.Profile] == "" {
+					unknownCategory += profile.USD
+				}
+			}
+			coverage.UnknownBot = ptr(100 * details.UnknownBotUSD / totalUsd)
+			coverage.UnknownCategory = ptr(100 * unknownCategory / totalUsd)
+		}
+		overview.Coverage = &coverage
+		overview.QuotaAccounts, err = spendQuotaAccounts(q)
+		if err != nil {
+			return out, err
+		}
+	}
 
 	execVal := float64(totalAcc.runs)
 	failVal := float64(totalAcc.failed)
@@ -1940,7 +1959,7 @@ func spendKnownUsd(rows []db.AnalyticsSpendSummaryRow) (*float64, int64) {
 	var runs int64
 	for _, row := range rows {
 		runs += row.AgentRuns
-		if deref(row.CostCurrency) == "USD" {
+		if row.CostCurrency == "USD" {
 			usd += row.CostVal
 			priced = true
 		}
