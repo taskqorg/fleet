@@ -372,10 +372,7 @@ func homeFailedTasks(q *Request, projects, exclude []string) (*contract.HomeFail
 
 // homeDone: the succeeded sessions of the scope with activity since today and since since.
 func homeDone(q *Request, f rowFilter, today, since time.Time) (int64, int64, error) {
-	sql, p, err := sqlSessionDone(f, today, since)
-	if err != nil {
-		return 0, 0, err
-	}
+	sql, p := sqlSessionDone(f, today, since)
 	type row struct {
 		Today int64 `db:"today"`
 		Since int64 `db:"since"`
