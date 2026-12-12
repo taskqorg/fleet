@@ -162,7 +162,24 @@ func (r taskDeliveryRollout) observed() []taskDeliveryHostProof {
 func supplementFleetTaskMerges(ctx context.Context, a *App, projects []string, recent []deliveryMergedPR, rollout taskDeliveryRollout) ([]deliveryMergedPR, error) {
 	var history []db.DeliveryTaskMergeHistoryRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		history, err = q.db().DeliveryTaskMergeHistory(q.ctx(), projects)
+		publications, err := q.db().DeliveryReplacementPublications(q.ctx(), projects)
+		if err != nil {
+			return err
+		}
+		type replacement struct {
+			Number int64  `json:"number"`
+			Head   string `json:"head"`
+			Branch string `json:"branch"`
+		}
+		replacements := []replacement{}
+		for _, publication := range publications {
+			if strings.EqualFold(publication.Host, "github.com") && strings.EqualFold(publication.Repo, githubPublicRepo) {
+				replacements = append(replacements, replacement{Number: publication.Number, Head: publication.HeadSha, Branch: publication.Branch})
+			}
+		}
+		history, err = q.db().DeliveryTaskMergeHistory(q.ctx(), db.DeliveryTaskMergeHistoryParams{
+			ProjectIds: projects, Replacements: jsonBytes(replacements),
+		})
 		return err
 	}); err != nil {
 		return recent, err
