@@ -92,14 +92,21 @@ func minorUITask(t db.Task) bool {
 var errDesignImpactReduced = fail(409, "Task was reclassified and no longer needs a design turn")
 
 func taskAllowsSessionTurn(q *Request, s *agentSession, task string) error {
-	if err := taskAllowsWork(q, task); err != nil || task == "" || s.ProjectID != "fleet" {
+	if err := taskAllowsWork(q, task); err != nil {
 		return err
+	}
+	// taskAllowsWork share-locks the task against an impact update until turn admission commits.
+	return taskDesignAllowsSessionTurn(q, s, task)
+}
+
+func taskDesignAllowsSessionTurn(q *Request, s *agentSession, task string) error {
+	if task == "" || s.ProjectID != "fleet" {
+		return nil
 	}
 	profile, _ := s.profile()
 	if !fleetDesigner(s.ProjectID, profile.ID) {
 		return nil
 	}
-	// taskAllowsWork share-locks the task against an impact update until turn admission commits.
 	reduced, err := q.db().TaskDesignImpactReduced(q.ctx(), task)
 	if err == nil && reduced {
 		return errDesignImpactReduced
