@@ -1103,17 +1103,23 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		if decisionID != "" || p.QuestionID != nil {
 			compatibleOpen := false
 			if p.QuestionID != nil {
-				if prev, qerr := q.db().TaskQuestion(q.ctx(), *p.QuestionID); qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+				prev, qerr := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+				switch {
+				case errors.Is(qerr, pgx.ErrNoRows):
+					// The historical match remains available when the link is outside scope.
+				case qerr != nil:
 					return contract.ProblemEscalateReply{}, qerr
-				} else if qerr == nil && prev.State == db.QuestionStateOpen {
+				case prev.State == db.QuestionStateOpen:
 					if !sameQuestionOptions(prev.Options, options) {
 						return contract.ProblemEscalateReply{}, escalationConflict(prev.ID, "The stall already has an escalation with different answer options")
 					}
 					compatibleOpen = true
+				case prev.Code != nil && prev.TombstonedAt == nil:
+					decisionID = prev.ID
 				}
 			}
 			if !compatibleOpen {
-				return contract.ProblemEscalateReply{}, escalationConflict(firstString(decisionID, deref(p.QuestionID)), "The stall already has an escalation")
+				return contract.ProblemEscalateReply{}, escalationConflict(decisionID, "The stall already has an escalation")
 			}
 		}
 
@@ -1157,9 +1163,13 @@ func escalationConflict(id, message string) *problemEscalationConflict {
 }
 
 func explainProblemEscalationConflict(q *Request, conflict *problemEscalationConflict) error {
+	fallback := conflict.Msg + ". Check the Problem and its linked task's visible questions."
+	if conflict.questionID == "" {
+		return fail(409, fallback)
+	}
 	row, err := q.db().TaskQuestion(q.ctx(), conflict.questionID)
 	if err != nil || row.Code == nil || row.TombstonedAt != nil {
-		return fail(409, conflict.Msg+". Check the Problem and its linked task's visible questions.")
+		return fail(409, fallback)
 	}
 	switch row.State {
 	case db.QuestionStateAnswered:

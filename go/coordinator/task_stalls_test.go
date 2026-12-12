@@ -457,6 +457,10 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	if problem("owner", "").QuestionID != nil {
 		t.Fatal("withdrawal did not suppress a new card for the same stall after reopening the Problem")
 	}
+	newerAnswer := newID()
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,task_id,text,options,asked_by,state,answer,data)
+		SELECT $2,kind,project_id,task_id,text,options,asked_by,'answered',$3,data FROM question WHERE id=$1`, qid, newerAnswer, diagnose)
+	checkEscalationConflict(newerAnswer, false, "Read the recorded answer")
 	checkEscalationConflict(qid, true, "was withdrawn. Recheck the current Problem and question history")
 	qid = newFailure()
 	for range 2 {
