@@ -588,6 +588,9 @@ func checkClosedChangeAction(q *Request, p db.Problem, tid string, cc *closedCha
 	}
 	switch action {
 	case closedActionStartFresh:
+		if _, _, err := closedChangeReplan(q, t, cc); err != nil {
+			return t, err
+		}
 		_, _, err := closedChangeFreshRequest(q, t, "", cc)
 		return t, err
 	case closedActionReopen:
@@ -970,10 +973,47 @@ func closedChangeFreshRequest(q *Request, t db.Task, questionID string, cc *clos
 	return r, director, nil
 }
 
+// Only a decision for the exact confirmed closed change can take over a stopped replan.
+func closedChangeReplan(q *Request, t db.Task, cc *closedChangeDecision) (db.Problem, reviewReplan, error) {
+	if deref(t.WaitReason) != awaitingReviewReplan {
+		return db.Problem{}, reviewReplan{}, nil
+	}
+	p, replan, err := reviewReplanLoad(q, t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return p, replan, err
+	}
+	rc := replan.Change
+	if p.State != "open" || replan.AppliedAt == nil || replan.Finished || replan.Escalated || rc.ClosePending || rc.CloseError == "" ||
+		rc.PRProvider != cc.Provider || !strings.EqualFold(rc.PRHost, cc.Host) || !strings.EqualFold(rc.PRRepo, cc.Repo) ||
+		rc.PRNumber != workerNumber(cc.Number) || rc.PRBranch != cc.Branch || rc.PRHead != cc.Head || !contract.ValidPublishingSHA(cc.Head) {
+		return p, replan, errTaskWaitingReviewReplan
+	}
+	if blocked, err := openDependency(q, t.ID); err != nil {
+		return p, replan, err
+	} else if blocked {
+		return p, replan, fail(409, "The task has an open blocking dependency")
+	}
+	if active, err := q.db().TaskReviewReplanActiveWork(q.ctx(), &t.ID); err != nil {
+		return p, replan, err
+	} else if active {
+		return p, replan, fail(409, "The task still has active work")
+	}
+	return p, replan, nil
+}
+
 func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *closedChangeDecision) error {
 	r, director, err := closedChangeFreshRequest(q, t, questionID, cc)
 	if err != nil {
 		return err
+	}
+	replanProblem, replan, err := closedChangeReplan(q, t, cc)
+	if err != nil {
+		return err
+	}
+	if replanProblem.ID != "" {
+		sub := *q
+		sub.reviewReplanTask = t.ID
+		q = &sub
 	}
 	person, body, agent := q.person, q.body, q.agent
 	q.person, q.body, q.agent = director, jsonBytes(r), ""
@@ -1005,6 +1045,9 @@ func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *cl
 		if err := q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID}); err != nil {
 			return err
 		}
+	}
+	if replanProblem.ID != "" {
+		return reviewReplanFinish(q, replanProblem, &replan)
 	}
 	return nil
 }

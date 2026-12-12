@@ -145,7 +145,7 @@ SELECT question.id, coalesce(question.data->>'reworkNote','')::text AS rework_no
  coalesce(CASE
   WHEN e.id IS NOT NULL THEN coalesce(nullif(e.data->>'waitDetail',''),e.wait_reason::text,
    CASE WHEN e.state IN ('failed','cancelled') THEN 'reply run ended before starting' ELSE 'host placement' END)
-  WHEN w.disposition IN ('read by asking session','design selection advances implementation') THEN w.disposition
+  WHEN w.disposition IN ('read by asking session','design selection advances implementation','decision recorded') THEN w.disposition
   WHEN qm.state IN ('failed','cancelled') THEN coalesce(nullif(qm.payload->>'error',''),'reply requires recovery')
   WHEN qm.id IS NOT NULL THEN coalesce(nullif(qm.payload->>'error',''),'earlier conversation work')
   WHEN w.id IS NOT NULL THEN coalesce(w.wait_reason,w.disposition,w.last_error,'reply scheduling')

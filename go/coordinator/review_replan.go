@@ -105,6 +105,11 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if r.Change.CloseError != "" {
 		return "review replan PR retirement blocked", time.Time{}, nil
 	}
+	if r.Change.ClosedAt != "" || r.AppliedAt != nil {
+		if active, err := q.db().TaskReviewReplanActiveWork(q.ctx(), &t.ID); err != nil || active {
+			return "review replan awaits active work", time.Time{}, err
+		}
+	}
 	if r.Change.ClosedAt != "" {
 		return "review replan PR retired", time.Time{}, reviewReplanFresh(q, t, p, &r)
 	}
@@ -797,6 +802,9 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 	r.Escalated = false
 	if err := reviewReplanSave(q, p, *r); err != nil {
 		return err
+	}
+	if authorizedActor != "" {
+		return wakeTask(q, t.ID)
 	}
 	return reviewReplanResume(q, t, p, r)
 }
