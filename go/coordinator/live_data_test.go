@@ -41,6 +41,9 @@ func TestLiveFlowResolvesRunsUnderRLS(t *testing.T) {
 		('flow-direct-run','agent_run','succeeded','desiign','flow-direct-task',NULL,$2,$3),
 		('flow-hidden-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-hidden',$3,$4)`,
 		hour(0), hour(1), hour(2), hour(3))
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,last_seen_at) VALUES
+		('flow-reporting-run','agent_run','running','confirmed','desiign','flow-session-task',$1,$2),
+		('flow-unseen-run','agent_run','running','confirmed','desiign','flow-session-task',$2,NULL)`, hour(1), hour(2))
 
 	args := map[string]any{
 		"projectId": "desiign",
@@ -57,7 +60,7 @@ func TestLiveFlowResolvesRunsUnderRLS(t *testing.T) {
 		headers["X-Fleet-Person"] = tc.person
 		var got contract.AnalyticsLiveIndicesReply
 		e.opInto(t, "analytics_live_indices", args, headers, &got)
-		wantMoving, wantEligible := []int64{1, 1, tc.lastMove}, []int64{1, 2, 2}
+		wantMoving, wantEligible := []int64{1, 2, tc.lastMove}, []int64{1, 2, 2}
 		if len(got.Flow) != len(wantMoving) {
 			t.Fatalf("%s: got %d flow hours", tc.person, len(got.Flow))
 		}

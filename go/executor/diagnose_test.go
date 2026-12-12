@@ -28,7 +28,9 @@ func TestDiagnosisReport(t *testing.T) {
 		`{"artifactId":"a1","executionId":"x1"}`, 404, `coordinator 404 {"message":"Unknown artifact"}`, nowMs())
 	db.Exec("INSERT INTO transfers(id,kind,body,state,response,created_at) VALUES(?,?,?,?,?,?)", "t1", "upload",
 		`{"name":"pages/p1.jpg","executionId":"x1"}`, "failed", `{"state":"failed","error":"409 Content was purged"}`, nowMs())
-	db.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", "/api/hosts/events", `{"executionId":"x1"}`)
+	oldest := nowMs() - 3_600_000
+	db.Exec("INSERT INTO outbox(route,body,enqueued_at) VALUES(?,?,?),(?,?,?)",
+		"/api/hosts/events", `{"executionId":"x1"}`, nowMs(), "/api/hosts/agent-tools", `{"executionId":"x1"}`, oldest)
 	d := diagnosis(db)
 	tail := strings.Join(d.LogTail, "\n")
 	if len(d.LogTail) != 2 || strings.Contains(tail, "abc.def") || strings.Contains(tail, "glpat-0123") || !strings.Contains(tail, "[REDACTED]") {
@@ -40,7 +42,7 @@ func TestDiagnosisReport(t *testing.T) {
 	if len(d.TransfersFailed) != 1 || d.TransfersFailed[0].Error != "409 Content was purged" || deref(d.TransfersFailed[0].Name) != "pages/p1.jpg" {
 		t.Fatalf("transfers %+v", d.TransfersFailed)
 	}
-	if d.Outbox.Rows != 1 || len(d.Outbox.Routes) != 1 {
+	if d.Outbox.Rows != 2 || len(d.Outbox.Routes) != 2 || d.Outbox.OldestAt == nil || *d.Outbox.OldestAt != oldest {
 		t.Fatalf("outbox %+v", d.Outbox)
 	}
 }

@@ -191,12 +191,16 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 	if logPath != "" {
 		d.LogPath = &logPath
 	}
-	if rs, err := db.Query("SELECT route,count(*) FROM outbox GROUP BY route ORDER BY count(*) DESC"); err == nil {
+	if rs, err := db.Query("SELECT route,count(*),min(enqueued_at) FROM outbox GROUP BY route ORDER BY count(*) DESC"); err == nil {
 		for rs.Next() {
 			var r contract.DiagnosisRoute
-			if rs.Scan(&r.Route, &r.Rows) == nil {
+			var oldest sql.NullInt64
+			if rs.Scan(&r.Route, &r.Rows, &oldest) == nil {
 				d.Outbox.Routes = append(d.Outbox.Routes, r)
 				d.Outbox.Rows += r.Rows
+				if oldest.Valid && oldest.Int64 > 0 && (d.Outbox.OldestAt == nil || oldest.Int64 < *d.Outbox.OldestAt) {
+					d.Outbox.OldestAt = &oldest.Int64
+				}
 			}
 		}
 		rs.Close()

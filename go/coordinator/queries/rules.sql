@@ -123,9 +123,12 @@ WHERE NOT b.disconnected AND b.tombstoned_at IS NULL
 
 
 -- name: RulesHostOutboxes :many
-SELECT o.id, coalesce(o.payload->>'outbox','')::text AS outbox
+SELECT o.id, o.last_seen_at, coalesce(o.payload->>'outbox','')::text AS outbox,
+       d.reported_at, jsonb_build_object('at',d.report->'at','outbox',d.report->'outbox',
+           'outboxFailed',d.report->'outboxFailed') AS diagnosis
 FROM host_observation o
 LEFT JOIN host h ON h.host_id=o.id
+LEFT JOIN host_diagnosis d ON d.host_id=o.id
 WHERE h.state IS DISTINCT FROM 'removed';
 
 -- name: RulesFlow :one

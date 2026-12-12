@@ -523,4 +523,37 @@ func TestStaleHostOutboxOpensOneProblem(t *testing.T) {
 	if count != 1 || rows.Err() != nil {
 		t.Fatalf("outbox Problems %d, error %v", count, rows.Err())
 	}
+
+	// A diagnosis can surface an old queue even without a poll snapshot, and
+	// retain the timeout evidence on the same Problem after the queue drains.
+	at := time.Now().UTC()
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload='{}', last_seen_at=$1 WHERE id='windows'`, at)
+	lifecycleSQL(t, e, `INSERT INTO host_diagnosis(host_id,reported_at,report) VALUES('windows',$1,$2)`, at, jsonBytes(contract.HostDiagnosis{
+		At:     at.UnixMilli(),
+		Outbox: contract.DiagnosisOutbox{Rows: 1, OldestAt: ptr(at.Add(-61 * time.Minute).UnixMilli())},
+		OutboxFailed: []contract.DiagnosisOutboxFailed{{
+			Route: "/api/hosts/agent-tools", ExecutionId: ptr("fixture-run"), At: at.UnixMilli(),
+			Reason: contract.OutboxTimeoutReasonPrefix + "14 (3 consecutive timeouts). Outcome unknown.",
+		}},
+	}))
+	readProblem := func() string {
+		t.Helper()
+		if err := rulesPass(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		var text string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE state='open' AND cause=$1`,
+			outboxStallPrefix+"windows").Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	if text := readProblem(); !strings.Contains(text, "1h1m0s") || !strings.Contains(text, "journal row 14") {
+		t.Fatalf("missing age or set-aside evidence: %s", text)
+	}
+	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=$1, payload='{"outbox":{"depth":0,"executions":[]}}' WHERE id='windows'`,
+		at.Add(time.Second))
+	if text := readProblem(); strings.Contains(text, "oldest queued row") || !strings.Contains(text, "journal row 14") {
+		t.Fatalf("newer empty poll must supersede queue age and retain set-aside evidence: %s", text)
+	}
 }
