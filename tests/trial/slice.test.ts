@@ -379,7 +379,7 @@ test('SL12 session_view reads the conversation screen as summaries; thread_entri
   assert.equal((await browser('POST', '/api/ops/tool_output', {callId: call.callId}, OUTSIDER)).status, 404, 'nor its calls');
 });
 
-test('cancellation withdraws both launch question kinds and preserves other decisions', async () => {
+test('cancellation withdraws task-bound questions and preserves decisions on other tasks', async () => {
   const projectId = 'hello-world-alt';
   const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
   const botId = randomUUID();
@@ -437,7 +437,9 @@ test('cancellation withdraws both launch question kinds and preserves other deci
     assert.equal(row.text, original.text ?? original.question);
     assert.equal(row.answer, null);
   }
-  assert.equal((await read(shared.id)).state, 'open');
+  const sharedRow = await read(shared.id);
+  assert.equal(sharedRow.taskId, taskId);
+  assert.equal(sharedRow.state, 'withdrawn');
   assert.equal((await read(live.id)).state, 'open');
   const replay = await tool(pm, 'ask', agentArgs);
   assert.equal(replay.id, agent.id);
