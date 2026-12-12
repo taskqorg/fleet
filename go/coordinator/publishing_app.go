@@ -14,6 +14,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/delivery"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -450,7 +451,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		return g, nil
 	}
 	if !hostJob {
-		op.Branch = prefix + "/" + contract.WorkspaceSession(c.SessionID, deref(start.WorkspaceKey))
+		op.Branch = resolveWorkspaceDelivery(prefix, c.SessionID, deref(start.WorkspaceKey)).Branch()
 	} else if g.source != "" {
 		e, err = getExecution(q, g.source)
 	} else if !push && op.Action != "record_code_review" {
@@ -461,7 +462,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		return g, err
 	}
 	if e.ID == "" || e.SessionID == "" || firstString(e.dispatchProject(), e.ProjectID) != projectID ||
-		!validForgeBranch(op.Branch) || (hostJob && op.Branch != publicationExecutionBranch(prefix, e)) {
+		!validForgeBranch(op.Branch) || (hostJob && !resolveDelivery(e, prefix).Is(op.Branch)) {
 		return g, fail(403, "Publishing source does not match the managed branch")
 	}
 	session, err := sessionByID(q, e.SessionID)
@@ -578,29 +579,18 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	return g, nil
 }
 
-func publicationExecutionBranch(prefix string, e agentExecution) string {
-	var key string
-	if e.Dispatch != nil {
-		key = deref(e.Dispatch.WorkspaceKey)
-	}
-	return prefix + "/" + contract.WorkspaceSession(e.SessionID, key)
-}
-
 func appBranchExecution(q *Request, prefix, branch string) (agentExecution, error) {
 	var none agentExecution
-	sid, ok := strings.CutPrefix(branch, prefix+"/")
-	if !ok || sid == "" || strings.Contains(sid, "/") {
+	sid, ok := delivery.SessionOf(prefix, branch)
+	if !ok {
 		return none, fail(403, "Repository App publication requires a managed branch")
-	}
-	if i := strings.LastIndexByte(sid, '-'); i >= 0 && len(sid)-i == 65 {
-		sid = sid[:i]
 	}
 	es, err := executionsAs[agentExecution](q, &sid)
 	if err != nil {
 		return none, err
 	}
 	for i := len(es) - 1; i >= 0; i-- {
-		if deref(es[i].HostID) != "" && publicationExecutionBranch(prefix, es[i]) == branch {
+		if deref(es[i].HostID) != "" && resolveDelivery(es[i], prefix).Is(branch) {
 			return es[i], nil
 		}
 	}
@@ -675,7 +665,7 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 		if err != nil {
 			return "", err
 		}
-		if prior.SessionID != g.packSession || publicationExecutionBranch("", prior) != g.packWorkspace ||
+		if prior.SessionID != g.packSession || !resolveDelivery(prior, "").Is(g.packWorkspace) ||
 			firstString(prior.dispatchProject(), prior.ProjectID) != "fleet" ||
 			(prior.TaskID != "" && prior.TaskID != g.packTask) {
 			return "", fail(403, "Publishing pack does not match the owning task session and workspace")
@@ -740,7 +730,7 @@ func existingAppPackRelay(q *Request, g appPublishingGrant, cmdID string) (strin
 	var found string
 	for _, e := range prior {
 		if deref(e.HostID) == "" || (e.TaskID != "" && e.TaskID != g.packTask) ||
-			publicationExecutionBranch("", e) != g.packWorkspace {
+			!resolveDelivery(e, "").Is(g.packWorkspace) {
 			continue
 		}
 		id := appPackCommandID(e.ID, g.request)

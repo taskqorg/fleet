@@ -88,7 +88,7 @@ func publishingReportBlocker(q *Request, r *contract.PublishingReportBlockerRequ
 	}
 	ref, bound := forgeSelectedRepoRef(settings, deref(e.HostID))
 	d := deliveryBlocker{
-		Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, Branch: prefix + "/" + s.ID,
+		Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, Branch: resolveDelivery(e, prefix).Branch(),
 		Number: valueOr(r.Number), Head: deref(r.ExpectedHeadSha), Run: valueOr(r.RunId),
 		Attempt: valueOr(r.Attempt), Job: valueOr(r.JobId), Task: tid, Session: s.ID, Execution: e.ID,
 		Mediator: deref(e.HostID), Operation: string(r.Operation), Reason: string(r.Reason),

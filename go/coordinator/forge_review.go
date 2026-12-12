@@ -642,7 +642,7 @@ func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, 
 	if err != nil {
 		return "", err
 	}
-	if branch != publicationExecutionBranch(prefix, caller) {
+	if !resolveDelivery(caller, prefix).Is(branch) {
 		return "", fail(403, "reviewBranch is not the calling agent's own branch")
 	}
 	if r.ReviewRecovery != nil {
