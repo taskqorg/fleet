@@ -26,9 +26,9 @@ func isAccessProvider(p string) bool {
 	return p == "project-mysql" || p == "project-postgres" || p == "project-files"
 }
 
-// The gateway accepts connection names up to 64 bytes. Preserve the kind and disambiguating suffix when shortening
+// The coordinator connection operations accept names up to 63 bytes. Preserve the kind and suffix when shortening
 // a long server name.
-const accessConnectionNameLimit = 64
+const accessConnectionNameLimit = 63
 
 // accessConnName finds a name that is neither held by a live grant nor assigned to an existing connection.
 func accessConnName(q *Request, g accessGrant) (string, error) {
@@ -74,7 +74,7 @@ func accessConnName(q *Request, g accessGrant) (string, error) {
 // unshared connection needs no write.
 func accessConnectionUp(q *Request, g accessGrant, repair bool) error {
 	name := deref(g.connection())
-	if name != "" && len(name) <= accessConnectionNameLimit {
+	if connName.MatchString(name) {
 		holders, err := q.db().AccessGrantsNamingConnection(q.ctx(), name)
 		if err != nil {
 			return err
@@ -145,6 +145,7 @@ func accessConnectionDown(q *Request, g accessGrant) error {
 	}
 	for _, h := range holders {
 		if h.ID != g.ID && h.State != "revoking" {
+			publish(q) // The same name may now serve a different grant.
 			return nil
 		}
 	}
@@ -161,7 +162,7 @@ func accessConnectionDown(q *Request, g accessGrant) error {
 }
 
 // accessConnectionsRepair opens ready grants' connections and clears duplicate reservations from other live grants.
-// Ready grants take precedence over other holders of a legacy name. No server recipe runs.
+// The grant selected by the existing serving lookup keeps its legacy name when possible. No server recipe runs.
 func accessConnectionsRepair(q *Request) error {
 	rows, err := q.db().AccessGrantsForConnectionRepair(q.ctx())
 	if err != nil {

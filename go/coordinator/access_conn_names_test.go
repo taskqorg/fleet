@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,13 +23,13 @@ func TestAccessConnectionNamesUnique(t *testing.T) {
 		e.ownerHeaders(), &map[string]any{})
 	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('pds20', '10.0.0.20', 'ssh-ed25519 AAAA', now()), ('pds18', '127.0.0.1', 'ssh-ed25519 AAAA', now());
 		INSERT INTO api_connection (id, name, provider, holder, payload) VALUES
-		 ('connection:cz-postgres', 'cz-postgres', 'project-postgres', 'owner@trial.test', '{"access":{"projects":["cz"]},"intake":"all","tools":["sql_schema","sql_query"]}'),
+		 ('connection:cz-postgres', 'cz-postgres', 'project-postgres', 'owner@trial.test', '{"access":{"projects":["cz"]},"intake":"paused","tools":["sql_schema","sql_query"]}'),
 		 ('connection:cz-pds20-postgres', 'cz-pds20-postgres', 'project-postgres', 'owner@trial.test', '{"access":{"projects":["cz"]},"intake":"paused","tools":["sql_execute","sql_schema","sql_query"]}');
 		INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload, created_at) VALUES
 		 ('g0', 'cz', 'pds18', 'postgres', 'read', 'g0', 'owner@trial.test', 'ready', '{"connection":"cz-postgres","scope":{"database":"cz","tables":["*"]}}', now() - interval '4 day'),
-		 ('rd', 'cz', 'pds20', 'postgres', 'read', 'rd', 'owner@trial.test', 'ready', '{"connection":"cz-pds20-postgres","scope":{"database":"cyprusbz_dev","tables":["*"]}}', now() - interval '3 day'),
+		 ('rd', 'cz', 'pds20', 'postgres', 'read', 'rd', 'owner@trial.test', 'ready', '{"connection":"cz-pds20-postgres","scope":{"database":"cyprusbz_dev","tables":["*"]}}', now() - interval '1 day'),
 		 ('w1', 'cz', 'pds20', 'postgres', 'write', 'w1', 'owner@trial.test', 'revoked', '{"connection":"cz-pds20-postgres","people":["simon@trial.test"],"scope":{"database":"cyprusbz","tables":["*"]}}', now() - interval '2 day'),
-		 ('w2', 'cz', 'pds20', 'postgres', 'write', 'w2', 'owner@trial.test', 'ready', '{"connection":"cz-pds20-postgres","people":["simon@trial.test"],"scope":{"database":"cyprusbz","tables":["*"]}}', now() - interval '1 day'),
+		 ('w2', 'cz', 'pds20', 'postgres', 'write', 'w2', 'owner@trial.test', 'ready', '{"connection":"cz-pds20-postgres","people":["simon@trial.test"],"scope":{"database":"cyprusbz","tables":["*"]}}', now() - interval '3 day'),
 		 ('failed', 'cz', 'pds20', 'postgres', 'read', 'failed', 'owner@trial.test', 'failed', '{"connection":"cz-pds20-postgres","scope":{"database":"extra"}}', now() - interval '5 day'),
 		 ('missing', 'cz', 'pds20', 'postgres', 'read', 'missing', 'owner@trial.test', 'ready', '{"scope":{"database":"extra"}}', now())`)
 	state := func() (names map[string]string, intake map[string]string) {
@@ -88,9 +89,26 @@ func TestAccessConnectionNamesUnique(t *testing.T) {
 		t.Fatalf("revoking w1 paused the read grant's connection: %v", intake)
 	}
 
-	// Reproduce an old revoke that left the shared connection paused.
-	lifecycleSQL(t, e, `UPDATE api_connection SET payload = jsonb_set(payload, '{intake}', '"paused"')
-		WHERE name = 'cz-pds20-postgres'`)
+	// Make the read grant the current route even though the write grant is older. The open name must keep
+	// serving the same database when repaired. The first, separate connection is paused and must reopen.
+	lifecycleSQL(t, e, `UPDATE access_grant SET updated_at = now() WHERE id = 'rd'`)
+	readRoute := func() {
+		t.Helper()
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			snapshot, err := connSnapshot(q)
+			if err != nil {
+				return err
+			}
+			c := snapshot.Connections["cz-pds20-postgres"]
+			if c.Intake != "all" || c.Access == nil || c.Access.Grant != "rd" || deref(c.Access.Database) != "cyprusbz_dev" {
+				t.Error("the existing connection must serve the dev read grant")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readRoute()
 	repair()
 	names, intake := state()
 	if names["rd"] != "cz-pds20-postgres" || names["w2"] != "cz-pds20-postgres-write" || names["g0"] != "cz-postgres" ||
@@ -118,6 +136,8 @@ func TestAccessConnectionNamesUnique(t *testing.T) {
 		t.Fatalf("second repair renamed a grant: %v", again)
 	}
 
+	readRoute()
+
 	// Normal provisioning settlement allocates the next free name.
 	lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload)
 		VALUES ('w3', 'cz', 'pds20', 'postgres', 'write', 'w3', 'owner@trial.test', 'provisioning', '{"scope":{"database":"third"}}')`)
@@ -132,6 +152,20 @@ func TestAccessConnectionNamesUnique(t *testing.T) {
 	}
 	if names, intake := state(); names["w3"] != "cz-pds20-postgres-write-2" || intake[names["w3"]] != "all" {
 		t.Fatalf("new grant's connection: %v %v", names, intake)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		g, _, err := accessGrantGet(q, "w3")
+		if err != nil {
+			return err
+		}
+		g.ServerID = strings.Repeat("a", 80)
+		name, err := accessConnName(q, g)
+		if err == nil && !connName.MatchString(name) {
+			t.Errorf("operator tools reject the allocated connection name %q", name)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	// Restore the write tool set even when intake was already open. Leave another provider's connection alone.
 	lifecycleSQL(t, e, `UPDATE api_connection SET payload = jsonb_set(payload, '{tools}', '["sql_query","sql_schema"]')

@@ -13,7 +13,7 @@ import (
 const accessGrantByConnection = `-- name: AccessGrantByConnection :one
 SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE payload->>'connection' = $1::text AND state = 'ready' AND deleted_at IS NULL
-ORDER BY updated_at DESC LIMIT 1
+ORDER BY updated_at DESC, created_at, id LIMIT 1
 `
 
 type AccessGrantByConnectionRow struct {
@@ -400,8 +400,7 @@ const accessGrantsForConnectionRepair = `-- name: AccessGrantsForConnectionRepai
 SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE deleted_at IS NULL
  AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
-ORDER BY (state = 'ready' AND (expires_at IS NULL OR expires_at > now())) DESC,
- (state = 'ready') DESC, created_at, id
+ORDER BY (state = 'ready') DESC, created_at, id
 `
 
 type AccessGrantsForConnectionRepairRow struct {
@@ -460,8 +459,7 @@ func (q *Queries) AccessGrantsForConnectionRepair(ctx context.Context) ([]Access
 const accessGrantsNamingConnection = `-- name: AccessGrantsNamingConnection :many
 SELECT id, state FROM access_grant WHERE payload->>'connection' = $1::text AND deleted_at IS NULL
  AND state IN ('provisioning', 'ready', 'failed', 'revoking')
-ORDER BY (state = 'ready' AND (expires_at IS NULL OR expires_at > now())) DESC,
- (state = 'ready') DESC, created_at, id
+ORDER BY (state = 'ready') DESC, CASE WHEN state = 'ready' THEN updated_at END DESC NULLS LAST, created_at, id
 `
 
 type AccessGrantsNamingConnectionRow struct {
@@ -469,7 +467,7 @@ type AccessGrantsNamingConnectionRow struct {
 	State string
 }
 
-// The grants that hold connection name @connection: prefer serving grants, then other ready grants, then other live reservations.
+// Put the current ready route first using the AccessGrantByConnection order, ahead of other live reservations.
 func (q *Queries) AccessGrantsNamingConnection(ctx context.Context, connection string) ([]AccessGrantsNamingConnectionRow, error) {
 	rows, err := q.db.Query(ctx, accessGrantsNamingConnection, connection)
 	if err != nil {
