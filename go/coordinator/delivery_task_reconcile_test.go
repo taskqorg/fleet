@@ -880,9 +880,12 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 						if got := stallRetryRefusal(err); got != refusal {
 							return fmt.Errorf("stall retry refusal = %q, want %q (error %v)", got, refusal, err)
 						}
-						card := workStallCardText(workStallEvidence{Reason: "Worker failed. Automatic retry refused: " + refusal}, task, "en")
-						if !strings.Contains(card, refusal) {
-							return fmt.Errorf("owner card omitted the stall retry refusal: %s", card)
+						for _, summary := range []string{"Worker failed.", "  "} {
+							reason := strings.TrimSpace(summary + " Automatic retry refused: " + refusal)
+							card := workStallCardText(workStallEvidence{Reason: reason}, task, "en")
+							if !strings.Contains(card, refusal) {
+								return fmt.Errorf("owner card omitted the stall retry refusal for summary %q: %s", summary, card)
+							}
 						}
 						return nil
 					}); err != nil {
