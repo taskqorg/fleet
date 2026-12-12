@@ -364,10 +364,11 @@ WITH RECURSIVE hidden(relname, attname) AS ($hidden), closed(oid) AS (
 	WHERE t.relnamespace = 'public'::regnamespace AND r.ev_class <> t.oid AND (
 		d.refobjsubid = a.attnum
 		-- PostgreSQL records a whole-row read as bitmap member 7, even alongside column reads.
-		OR r.ev_action::text ~ (':relid ' || t.oid || ' [^{}]*:selectedCols [(]b( [0-9]+)* 7( [0-9]+)*[)]')
-		-- Before PG16 the permission bits live on a range table entry, which can contain nested nodes.
-		OR (current_setting('server_version_num')::int < 160000 AND
-		    r.ev_action::text ~ ':selectedCols [(]b( [0-9]+)* 7( [0-9]+)*[)]')
+		-- The bits live on the relation's range table entry before PG16, or its permission node from PG16.
+		OR r.ev_action::text ~ (
+			'([{]RTEPERMISSIONINFO |:rtekind 0 ):relid ' || t.oid ||
+			' ((?!:selectedCols |[{]RANGETBLENTRY |[{]RTEPERMISSIONINFO ).)*:selectedCols [(]b( [0-9]+)* 7( [0-9]+)*[)]'
+		)
 	)
 	UNION
 	SELECT y.oid FROM closed x CROSS JOIN LATERAL (
@@ -592,7 +593,7 @@ r_probe_pg() {
 	printf '127.0.0.1:5432:%s:%s:%s\n' "$database" "$u" "$pw" > "$PROBE_PASS"
 	as_user() { (cd / && PGPASSFILE="$PROBE_PASS" psql -X -q -A -t -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U "$u" -d "$database" -w "$@"); }
 	pg_tables_split "$tables"
-	local table t wt="" wrote=0 out
+	local table t c x partitioned wt="" wrote=0 out verified
 	if [[ -n "$g" ]]; then
 		[[ "$(echo "SELECT pg_has_role(current_user, '$g', 'USAGE')" | as_user)" == t ]] || die "probe: $u is not a member of $g"
 		echo "member of $g"
@@ -615,8 +616,8 @@ r_probe_pg() {
 		# A positioned update needs SELECT and UPDATE only on the probed column. The cursor locks exactly one row.
 		local cands
 		cands=$(as_user <<'Q'
-SELECT relname || ' ' || attname FROM (
-	SELECT DISTINCT ON (c.relname) c.relname, a.attname
+SELECT relname || ' ' || attname || ' ' || partitioned FROM (
+	SELECT DISTINCT ON (c.relname) c.relname, a.attname, (c.relkind = 'p') AS partitioned
 	FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = '' AND a.attidentity <> 'a'
 	JOIN pg_trigger t ON t.tgrelid = c.oid AND NOT t.tgisinternal AND t.tgtype & 17 = 17 AND t.tgqual IS NULL
 		AND NOT t.tgdeferrable AND (t.tgenabled = 'A' OR
@@ -628,21 +629,37 @@ SELECT relname || ' ' || attname FROM (
 ) x ORDER BY relname LIMIT 20
 Q
 ) || die "probe: $u cannot list its tables"
-		while read -r t c; do
+		while read -r t c partitioned; do
 			[[ -n "$t" ]] || continue
 			want "$t" "$P_PGNAME" table; want "$c" "$P_PGNAME" column
-			out=$(as_user -v tbl="$t" -v col="$c" 2>"$PROBE_ERR" <<'Q'
+			out=$(as_user -v tbl="$t" -v col="$c" -v partitioned="$partitioned" 2>"$PROBE_ERR" <<'Q'
 BEGIN READ WRITE;
 SET LOCAL lock_timeout = '2s';
+\if :partitioned
 DECLARE fleet_probe CURSOR FOR SELECT true FROM public.:"tbl" LIMIT 1 FOR UPDATE SKIP LOCKED;
+\else
+DECLARE fleet_probe CURSOR FOR SELECT true FROM ONLY public.:"tbl" LIMIT 1 FOR UPDATE SKIP LOCKED;
+\endif
+\o /dev/null
 FETCH 1 FROM fleet_probe;
+\o
 \if :ROW_COUNT
+EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF, TIMING OFF, SUMMARY OFF)
 UPDATE public.:"tbl" SET :"col" = :"col" WHERE CURRENT OF fleet_probe RETURNING 1;
 \endif
 ROLLBACK;
 Q
 ) || die "probe: $u cannot update $database.$t through its triggers: $(grep -m1 'ERROR' "$PROBE_ERR" || head -1 "$PROBE_ERR")"
-			if grep -qx 1 <<< "$out"; then
+			[[ -n "$out" ]] || continue
+			verified=$(as_user -v plan="$out" -v tbl="$t" <<'Q'
+SELECT (p->'Plan'->>'Actual Rows')::numeric = 1 AND EXISTS (
+	SELECT FROM jsonb_array_elements(p->'Triggers') fired
+	JOIN pg_trigger t ON t.tgrelid = format('public.%I', :'tbl')::regclass AND t.tgname::text = fired->>'Trigger Name'
+	WHERE NOT t.tgisinternal AND t.tgtype & 17 = 17 AND (fired->>'Calls')::int > 0
+) FROM (SELECT (:'plan'::jsonb)->0 AS p) EXPLAIN_RESULT;
+Q
+) || die "probe: cannot verify that the update fired a row trigger on $database.$t"
+			if [[ "$verified" == t ]]; then
 				wrote=1
 				echo "write ok $database.$t (one row updated, its triggers ran, rolled back)"
 				break
@@ -653,13 +670,13 @@ Q
 			wt=$(as_user <<'Q'
 SELECT CASE
 	WHEN has_table_privilege(c.oid, 'DELETE') THEN format('DELETE FROM public.%I WHERE false', c.relname)
+	WHEN a.attnum IS NULL THEN format('INSERT INTO public.%I DEFAULT VALUES', c.relname)
 	WHEN has_column_privilege(c.oid, a.attnum, 'UPDATE') THEN format('UPDATE public.%I SET %I = DEFAULT WHERE false', c.relname, a.attname)
-	ELSE format('INSERT INTO public.%I (%I) SELECT NULL WHERE false', c.relname, a.attname)
+	ELSE format('INSERT INTO public.%I (%I) VALUES (DEFAULT)', c.relname, a.attname)
 END
 FROM pg_class c LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
 WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
-	AND (has_table_privilege(c.oid, 'DELETE') OR (a.attgenerated = '' AND a.attidentity <> 'a' AND
-		has_column_privilege(c.oid, a.attnum, 'INSERT, UPDATE')))
+	AND (has_table_privilege(c.oid, 'DELETE, INSERT') OR has_column_privilege(c.oid, a.attnum, 'INSERT, UPDATE'))
 ORDER BY c.relname, a.attnum LIMIT 1
 Q
 ) || die "probe: $u cannot list its write privileges"
@@ -670,7 +687,6 @@ Q
 			fi
 		fi
 	fi
-	local c x
 	for c in "${PG_COLS[@]+"${PG_COLS[@]}"}"; do
 		pg_col_split "$c"
 		if [[ "$level" == write && $wrote == 0 && ${#PGC_UPDATE[@]} -gt 0 ]]; then

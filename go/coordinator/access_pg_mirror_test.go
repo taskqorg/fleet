@@ -29,6 +29,10 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		CREATE FUNCTION events_audit() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN
 			INSERT INTO i18n_audit_log(event_id, hash) VALUES (NEW.id, i18n_source_hash(NEW.name)); RETURN NEW; END$$;
 		CREATE TRIGGER events_audit AFTER UPDATE ON events FOR EACH ROW EXECUTE FUNCTION events_audit();
+		CREATE TABLE a_inherited(id int, name text);
+		CREATE TABLE a_inherited_child() INHERITS (a_inherited);
+		CREATE TRIGGER audit_inherited AFTER UPDATE ON a_inherited FOR EACH ROW EXECUTE FUNCTION events_audit();
+		INSERT INTO a_inherited_child VALUES (1, 'a');
 		CREATE TABLE a_conditional(id int, name text);
 		CREATE TRIGGER audit_conditional AFTER UPDATE ON a_conditional FOR EACH ROW WHEN (OLD.name <> NEW.name) EXECUTE FUNCTION events_audit();
 		CREATE TABLE a_replica(id int, name text);
@@ -39,13 +43,14 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		CREATE TABLE app_users(id int PRIMARY KEY, email text, password_hash text);
 		CREATE VIEW user_emails AS SELECT id, email FROM app_users; CREATE VIEW user_secrets AS SELECT id, password_hash FROM app_users;
 		CREATE VIEW user_row AS SELECT id, to_jsonb(u) AS row_data FROM app_users u;
+		CREATE VIEW user_open_row AS SELECT u.email, to_jsonb(e) AS event_data FROM app_users u CROSS JOIN events e;
 		CREATE TABLE profiles(id int, bio text, verified bool);
 		CREATE TABLE auth_tokens(id int, t text) PARTITION BY RANGE (id); CREATE TABLE auth_tokens_p1 PARTITION OF auth_tokens FOR VALUES FROM (0) TO (100);
 		INSERT INTO events(name) VALUES ('a'), ('b'); INSERT INTO app_users VALUES (1, 'a@x', 'h'); INSERT INTO sessions(token) VALUES ('s');
 		GRANT SELECT(name), UPDATE(name) ON events TO app_rw;
 		GRANT INSERT, DELETE, TRUNCATE ON events TO app_rw;
-		GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON a_conditional, a_replica, i18n_audit_log, sessions, app_users, auth_tokens, auth_tokens_p1 TO app_rw;
-		GRANT SELECT ON session_report, session_count, user_emails, user_secrets, user_row TO app_rw;
+		GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON a_conditional, a_inherited, a_replica, i18n_audit_log, sessions, app_users, auth_tokens, auth_tokens_p1 TO app_rw;
+		GRANT SELECT ON session_report, session_count, user_emails, user_secrets, user_row, user_open_row TO app_rw;
 		GRANT SELECT (id, bio), UPDATE (bio) ON profiles TO app_rw;
 		GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO app_rw;
 		GRANT EXECUTE ON FUNCTION i18n_source_hash(text), events_audit() TO app_rw`)
@@ -111,7 +116,7 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		"SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a WHERE a.grantee = '" + login + "'::regrole":             "0",
 		"SELECT shobj_description('" + group + "'::regrole, 'pg_authid')":                                                "fleet group: app write mirror of app_rw",
 	})
-	for name, want := range map[string]string{"user_row": "t", "user_emails": "f", "auth_tokens_p1": "t", "sessions_id_seq": "t"} {
+	for name, want := range map[string]string{"user_row": "t", "user_emails": "f", "user_open_row": "f", "auth_tokens_p1": "t", "sessions_id_seq": "t"} {
 		if out, err := recipe(fmt.Sprintf("pg-closed app %s %x", rules, name)); err != nil || strings.TrimSpace(out) != want {
 			t.Errorf("Closed classification for %s: %v\n%s", name, err, out)
 		}
@@ -197,7 +202,7 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 	})
 	// Grants whose only write privilege is INSERT prove their permission without claiming a trigger ran.
 	psql("app", "CREATE ROLE app_insert NOLOGIN")
-	migrate("CREATE TABLE insert_only(value integer); GRANT SELECT(name) ON events TO app_insert; GRANT INSERT(value) ON insert_only TO app_insert")
+	migrate("CREATE TABLE insert_only(value int GENERATED ALWAYS AS IDENTITY); GRANT SELECT(name) ON events TO app_insert; GRANT INSERT(value) ON insert_only TO app_insert")
 	const insertGroup, inserter = "fleet_app_insert_write", "fleet_app_ddd444"
 	if out, err := recipe("pg-group " + insertGroup + " app app_insert * write"); err != nil {
 		t.Fatalf("pg-group insert only: %v\n%s", err, out)

@@ -52,9 +52,36 @@ func accessHiddenColumn(sql, table string, hidden []string) bool {
 	if err != nil {
 		return false
 	}
-	aliases := map[string]bool{}
-	relations := 0
-	var refs []*pg.ColumnRef
+	type block struct {
+		aliases  map[string]bool
+		parent   *block
+		hasTable bool
+		refs     []*pg.ColumnRef
+	}
+	blocks := map[protoreflect.ProtoMessage]*block{}
+	blockFor := func(path protopath.Values) *block {
+		var nearest, child *block
+		for i := path.Len() - 2; i >= 0; i-- {
+			message, ok := path.Index(i).Value.Interface().(protoreflect.Message)
+			if !ok {
+				continue
+			}
+			node := message.Interface()
+			switch node.(type) {
+			case *pg.SelectStmt, *pg.InsertStmt, *pg.UpdateStmt, *pg.DeleteStmt:
+				if blocks[node] == nil {
+					blocks[node] = &block{aliases: map[string]bool{}}
+				}
+				if child == nil {
+					nearest = blocks[node]
+				} else {
+					child.parent = blocks[node]
+				}
+				child = blocks[node]
+			}
+		}
+		return nearest
+	}
 	isTable := func(r *pg.RangeVar) bool {
 		return r != nil && r.Relname == table && (r.Schemaname == "" || r.Schemaname == "public")
 	}
@@ -66,12 +93,15 @@ func accessHiddenColumn(sql, table string, hidden []string) bool {
 		}
 		switch node := message.Interface().(type) {
 		case *pg.RangeVar:
-			relations++
-			if isTable(node) {
-				aliases[firstString(node.GetAlias().GetAliasname(), node.Relname)] = true
+			if b := blockFor(path); b != nil {
+				matched := isTable(node)
+				b.hasTable = b.hasTable || matched
+				b.aliases[firstString(node.GetAlias().GetAliasname(), node.Relname)] = matched
 			}
 		case *pg.ColumnRef:
-			refs = append(refs, node)
+			if b := blockFor(path); b != nil {
+				b.refs = append(b.refs, node)
+			}
 		case *pg.InsertStmt:
 			if isTable(node.Relation) {
 				for _, target := range node.Cols {
@@ -90,26 +120,37 @@ func accessHiddenColumn(sql, table string, hidden []string) bool {
 	if hiddenTarget {
 		return true
 	}
-	for _, ref := range refs {
-		if len(ref.Fields) == 0 {
-			continue
-		}
-		last := ref.Fields[len(ref.Fields)-1]
-		name := last.GetString_().GetSval()
-		star := last.GetAStar() != nil
-		switch len(ref.Fields) {
-		case 1:
-			if relations == 1 && len(aliases) == 1 && (star || aliases[name] || slices.Contains(hidden, name)) {
-				return true
+	for _, b := range blocks {
+		for _, ref := range b.refs {
+			if len(ref.Fields) == 0 {
+				continue
 			}
-		case 2:
-			if aliases[ref.Fields[0].GetString_().GetSval()] && (star || slices.Contains(hidden, name)) {
-				return true
-			}
-		case 3:
-			if ref.Fields[0].GetString_().GetSval() == "public" && ref.Fields[1].GetString_().GetSval() == table &&
-				(star || slices.Contains(hidden, name)) {
-				return true
+			last := ref.Fields[len(ref.Fields)-1]
+			name := last.GetString_().GetSval()
+			star := last.GetAStar() != nil
+			switch len(ref.Fields) {
+			case 1:
+				// A name shared by two visible relations would have failed as ambiguous before the ACL check.
+				if b.hasTable && (slices.Contains(hidden, name) || (len(b.aliases) == 1 && (star || b.aliases[name]))) {
+					return true
+				}
+			case 2:
+				if star || slices.Contains(hidden, name) {
+					alias := ref.Fields[0].GetString_().GetSval()
+					for scope := b; scope != nil; scope = scope.parent {
+						if matches, ok := scope.aliases[alias]; ok {
+							if matches {
+								return true
+							}
+							break
+						}
+					}
+				}
+			case 3:
+				if ref.Fields[0].GetString_().GetSval() == "public" && ref.Fields[1].GetString_().GetSval() == table &&
+					(star || slices.Contains(hidden, name)) {
+					return true
+				}
 			}
 		}
 	}

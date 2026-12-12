@@ -288,6 +288,10 @@ func TestAccessWriteGrantAsk(t *testing.T) {
 	if status, body := ask("write", bad, nil); status != 400 || !strings.Contains(fmtJSON(body), "readOnly was removed") {
 		t.Fatalf("an explicit empty readOnly list: %d %v", status, body)
 	}
+	bad["readOnly"] = nil
+	if status, body := ask("write", bad, nil); status != 400 || !strings.Contains(fmtJSON(body), "readOnly was removed") {
+		t.Fatalf("an explicit null readOnly field: %d %v", status, body)
+	}
 	delete(bad, "readOnly")
 	bad["exclude"] = []string{"sessions", "sessions"}
 	if status, _ := ask("write", bad, nil); status != 400 {

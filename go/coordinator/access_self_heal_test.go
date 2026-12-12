@@ -105,6 +105,14 @@ func TestAccessMirrorSelfHeal(t *testing.T) {
 	if res := execute("SELECT password_hash FROM app_users", "table app_users"); !res.IsError || !strings.Contains(res.Content[0].Text, "Closed on purpose") || mirrors.Load() != 0 {
 		t.Fatalf("hidden column: %+v", res)
 	}
+	if res := execute("UPDATE app_users AS u SET email = e.email FROM emails AS e WHERE password_hash IS NULL", "table app_users"); !res.IsError ||
+		!strings.Contains(res.Content[0].Text, "Closed on purpose") || calls.Load() != 1 || mirrors.Load() != 0 {
+		t.Fatalf("unqualified hidden column in a joined update: %+v", res)
+	}
+	if res := execute("UPDATE app_users AS u SET email = (SELECT u.password_hash)", "table app_users"); !res.IsError ||
+		!strings.Contains(res.Content[0].Text, "Closed on purpose") || calls.Load() != 1 || mirrors.Load() != 0 {
+		t.Fatalf("qualified hidden column in a correlated query: %+v", res)
+	}
 	for _, object := range []string{"view session_report", "sequence sessions_id_seq", "table sessions_child"} {
 		if res := execute("UPDATE events SET name = 'x' WHERE id = 7", object); !res.IsError ||
 			!strings.Contains(res.Content[0].Text, "Closed on purpose (sign-in secrets): "+object) || calls.Load() != 1 || mirrors.Load() != 0 {
@@ -113,6 +121,10 @@ func TestAccessMirrorSelfHeal(t *testing.T) {
 	}
 	if res := execute("UPDATE app_users AS u SET email = u.email", "table app_users", "ok"); res.IsError || calls.Load() != 2 || mirrors.Load() != 1 {
 		t.Fatalf("open column on a partially Closed table: %+v calls %d mirrors %d", res, calls.Load(), mirrors.Load())
+	}
+	if res := execute("UPDATE app_users AS u SET email = (SELECT password_hash FROM delivery_emails LIMIT 1)", "table app_users", "ok"); res.IsError ||
+		calls.Load() != 2 || mirrors.Load() != 1 {
+		t.Fatalf("a same-named column in a separate query block: %+v calls %d mirrors %d", res, calls.Load(), mirrors.Load())
 	}
 	// Self-heal: the mirror fixes it and the retry is the answer.
 	if res := execute("UPDATE events SET name = 'x' WHERE id = 7", "table i18n_audit_log", "ok"); res.IsError || calls.Load() != 2 || mirrors.Load() != 1 ||

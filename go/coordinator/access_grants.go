@@ -603,7 +603,7 @@ func accessScopeCheck(kind string, s *contract.AccessScope) error {
 		}
 	case "postgres":
 		if s.ReadOnly != nil {
-			return fail(400, "readOnly was removed (owner decision 2026-12-12): triggers write audit tables, so a read-only table broke every update of its source; leave such tables writable, put sign-in secrets in exclude, and name appRole to mirror the application role")
+			return fail(400, accessReadOnlyRemoved)
 		}
 		if s.Database == nil || !accessPGName.MatchString(*s.Database) || len(s.Tables) == 0 || len(s.Tables) > 200 || len(s.Paths) > 0 ||
 			len(s.Exclude)+len(s.Columns) > 199 {
@@ -728,6 +728,8 @@ func accessPeopleCheck(q *Request, project string, people []string) ([]string, e
 	return out, nil
 }
 
+const accessReadOnlyRemoved = "readOnly was removed (owner decision 2026-12-12): triggers write audit tables, so a read-only table broke every update of its source; leave such tables writable, put sign-in secrets in exclude, and name appRole to mirror the application role"
+
 // accessGrantAsk creates a grant asked with its approval card, or reads it again by requestId.
 func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.AccessGrantAskReply, error) {
 	var no contract.AccessGrantAskReply
@@ -737,6 +739,17 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	}
 	if _, err := projectContext(q, r.ProjectId); err != nil {
 		return no, err
+	}
+	// The typed scope cannot distinguish an explicitly null field from an omitted one.
+	if r.Kind == "postgres" && r.Scope.ReadOnly == nil {
+		var sent struct {
+			Scope struct {
+				ReadOnly json.RawMessage `json:"readOnly"`
+			} `json:"scope"`
+		}
+		if json.Unmarshal(q.body, &sent) == nil && sent.Scope.ReadOnly != nil {
+			return no, fail(400, accessReadOnlyRemoved)
+		}
 	}
 	if err := accessScopeCheck(string(r.Kind), &r.Scope); err != nil {
 		return no, err
