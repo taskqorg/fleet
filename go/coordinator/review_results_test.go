@@ -170,15 +170,19 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 	checkWake(run, id)
 
 	for _, tc := range []struct {
-		name             string
-		retainedReply    bool
-		storesDuringWait bool
-		purgedDuringWait bool
+		name                string
+		retainedReply       bool
+		storesDuringWait    bool
+		purgedDuringWait    bool
+		replanBeforeTimeout bool
+		replanBeforeRetry   bool
 	}{
 		{name: "pending-report-with-reply", retainedReply: true},
 		{name: "pending-report-without-reply"},
 		{name: "report-stored-during-wait", storesDuringWait: true},
 		{name: "report-purged-during-wait", retainedReply: true, purgedDuringWait: true},
+		{name: "report-expired-after-replan", replanBeforeTimeout: true},
+		{name: "retry-requested-after-replan", replanBeforeRetry: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := tc.name
@@ -230,6 +234,17 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 				wantState = "deleted"
 			}
 			now = now.Add(31 * time.Minute)
+			applyReplan := func() {
+				id := newID()
+				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,state,text,data)
+					VALUES ($1,$2,$3,'hello-world','closed','Invented applied replan',$4)`,
+					id, reviewReplanCause(task.Id), reviewReplanSource,
+					jsonBytes(reviewReplan{TaskID: task.Id, AppliedAt: &now, Finished: true}))
+				t.Cleanup(func() { lifecycleSQL(t, e, `DELETE FROM problem WHERE id=$1`, id) })
+			}
+			if tc.replanBeforeTimeout {
+				applyReplan()
+			}
 			if err := kit.passQueue(e.ctx, queue); err != nil {
 				t.Fatal(err)
 			}
@@ -264,6 +279,15 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 			if storedID != nil && *storedID != pending {
 				t.Fatalf("missing reply created a result artifact: %q", *storedID)
 			}
+			if tc.replanBeforeTimeout {
+				checkProblems(run, 0)
+				var woke bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (
+					SELECT 1 FROM queued_message WHERE session_id='requester' AND request_id=$1)`, "wake:"+run).Scan(&woke); err != nil || woke {
+					t.Fatalf("superseded review woke its requester: %t (%v)", woke, err)
+				}
+				return
+			}
 			checkProblems(run, 1)
 			var detail contract.ProblemGetReply
 			e.opInto(t, "problem_get", doc{"cause": reviewResultCause(run)}, e.ownerHeaders(), &detail)
@@ -272,6 +296,19 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 				t.Fatalf("missing report recovery: %+v", detail.Recovery)
 			}
 			args := doc{"id": detail.Problem.Id, "action": requestReviewAgain, "reason": "Review still needed"}
+			if tc.replanBeforeRetry {
+				applyReplan()
+				var refreshed contract.ProblemGetReply
+				e.opInto(t, "problem_get", doc{"id": detail.Problem.Id}, e.ownerHeaders(), &refreshed)
+				if refreshed.Recovery == nil || len(refreshed.Recovery.Actions) != 1 ||
+					refreshed.Recovery.Actions[0].Status != "blocked" {
+					t.Errorf("superseded review retry eligibility: %+v", refreshed.Recovery)
+				}
+				if status, body := e.callJSON(t, "POST", "/api/ops/problem_recover", args, e.ownerHeaders()); status != http.StatusConflict {
+					t.Fatalf("superseded review retry returned %d: %v", status, body)
+				}
+				return
+			}
 			var retried contract.ProblemRecoverReply
 			e.opInto(t, "problem_recover", args, e.ownerHeaders(), &retried)
 			if retried.Problem.State != "closed" {
