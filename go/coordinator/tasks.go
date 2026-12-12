@@ -62,11 +62,12 @@ var taskTransitions = map[string][]string{
 	"waiting":     {"queued", "in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
 	"paused":      {"queued", "in_progress", "waiting", "cancelled"},
 	"completed":   nil,
-	"failed":      nil,
+	"failed":      {"completed"},
 	"cancelled":   nil,
 }
 
 var taskRules = map[string]taskRule{
+	"delivered_with_gap":  {[]string{"queued", "in_progress", "waiting", "failed"}, "completed"},
 	"first_execution":     {[]string{"queued"}, "in_progress"},
 	"blocked":             {[]string{"queued", "in_progress", "waiting"}, "waiting"},
 	"unblocked":           {[]string{"waiting"}, "in_progress"},
@@ -281,7 +282,8 @@ func openDependency(q *Request, id string) (bool, error) {
 
 func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	failing := trigger == "operator_fail" || trigger == "recovery_fail"
-	if failing {
+	withGap := trigger == "delivered_with_gap"
+	if failing || withGap {
 		if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 			return "", err
 		}
@@ -299,6 +301,15 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if failing {
 		if err := checkTaskFailureDelivery(q, t, nil); err != nil {
 			return "", err
+		}
+	}
+	if withGap {
+		_, _, installed, err := retainedTaskInstallation(q, t, nil)
+		if err != nil {
+			return "", err
+		}
+		if !installed {
+			return "", errAcceptanceDeliveryProof
 		}
 	}
 	if trigger == "first_execution" {
@@ -386,7 +397,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 				err = wakeTask(q, id)
 			}
 		}
-	case "accepted", "operator_fail", "recovery_fail", "cancel":
+	case "accepted", "delivered_with_gap", "operator_fail", "recovery_fail", "cancel":
 		// A closed task has no continuation left to unblock.
 		if t.DuplicateAnchor != nil {
 			if err := refreshTaskDuplicateProblem(q, *t.DuplicateAnchor); err != nil {
@@ -411,7 +422,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		_, err = unscoped(q, func() (struct{}, error) {
 			return struct{}{}, wakeBlocker(q, id)
 		})
-		if err == nil && trigger != "accepted" && trigger != "cancel" {
+		if err == nil && rule.to == "failed" {
 			err = deliveredTeardown(q, id)
 		}
 	case "resume", "release":
@@ -2869,7 +2880,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	if missingReport {
 		d.CompletionReportMissing = ptr(true)
 	}
-	if t.State == db.TaskStateCompleted && deref(t.AcceptedBy) == deliveryActor {
+	if t.State == db.TaskStateCompleted && (t.AcceptedAt == nil || deref(t.AcceptedBy) == deliveryActor) {
 		seq, err := q.db().ProblemLatestSeqForCause(q.ctx(), deliveryGapCause(id))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return none, err

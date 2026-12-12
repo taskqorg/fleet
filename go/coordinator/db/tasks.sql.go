@@ -1185,7 +1185,7 @@ func (q *Queries) TaskHasLinkedExecution(ctx context.Context, taskID *string) (b
 
 const taskHasOpenBlockingQuestion = `-- name: TaskHasOpenBlockingQuestion :one
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind IN ('operator_decision','agent_question','secret')
- AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean
+ AND NOT (data ? 'taskFailureTriage') AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean
 `
 
 func (q *Queries) TaskHasOpenBlockingQuestion(ctx context.Context, taskID *string) (bool, error) {
@@ -1197,7 +1197,7 @@ func (q *Queries) TaskHasOpenBlockingQuestion(ctx context.Context, taskID *strin
 
 const taskHasOpenBlockingQuestionExcept = `-- name: TaskHasOpenBlockingQuestionExcept :one
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND kind IN ('operator_decision','agent_question','secret')
- AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean
+ AND NOT (data ? 'taskFailureTriage') AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean
 `
 
 type TaskHasOpenBlockingQuestionExceptParams struct {

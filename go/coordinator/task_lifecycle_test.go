@@ -2283,7 +2283,7 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 		{name: "human acceptance", policy: `{"acceptance":"human"}`, abandoned: true, want: "offer"},
 		{name: "requires artifacts", policy: `{"artifacts":["report.txt"]}`, want: "recovery"},
 		{name: "installed result waits for pending owner answer", policy: "{}", pendingReply: true, want: "pending_reply"},
-		{name: "later binding failure with expired lease", policy: `{"liveCheck":"Read installed status"}`, bindingFailure: true, want: "recovery"},
+		{name: "later binding failure with expired lease", policy: `{"liveCheck":"Read installed status"}`, bindingFailure: true, want: "lease_gap"},
 		{name: "refused mandatory artifact", policy: `{"artifacts":["report.txt"]}`, refusedArtifact: true, want: "recovery"},
 		{name: "refused mandatory artifact before abandoned tail", policy: "{}", refusedArtifact: true, tail: true, abandoned: true, want: "recovery"},
 		{name: "optional upload refusal", policy: "{}", optionalRefusal: true, want: "complete"},
@@ -2349,6 +2349,9 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 					reply, id, project)
 			}
 			deadline := now.Add(-time.Minute)
+			if tc.want == "recovery" || tc.want == "verify_recovery" {
+				deadline = now.Add(recoveryWindow)
+			}
 			lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
 				VALUES ($1,$2,$3,1,$4)`, id, project, deadline, run)
 			legacyCard := seedLegacyRecoveryDeadline(t, e, id, project, run, deadline)
@@ -2385,7 +2388,7 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if (oldProblems != 0) != (tc.postMerge || tc.bindingFailure) {
+			if (oldProblems != 0) != (tc.postMerge && tc.want == "recovery") {
 				t.Fatalf("retained recovery Problems = %d, post-merge = %t", oldProblems, tc.postMerge)
 			}
 			switch tc.want {
@@ -2398,6 +2401,15 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM message WHERE session_id=$1 AND request_id=$2", sid, "reply:"+reply).Scan(&input); err != nil ||
 					!strings.HasSuffix(input, "\nProceed") {
 					t.Fatalf("installed task reply input %q: %v", input, err)
+				}
+			case "lease_gap":
+				var gap string
+				var accepted bool
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.data->>'gapKind',t.accepted_at IS NOT NULL
+					FROM task t JOIN problem p ON p.cause=$2 AND p.state='open' WHERE t.id=$1`, id, deliveryGapCause(id)).
+					Scan(&gap, &accepted)
+				if err != nil || state != "completed" || accepted || gap != gapRecoveryLease || attempts != 0 {
+					t.Fatalf("state %s accepted %t gap %q attempts %d, error %v", state, accepted, gap, attempts, err)
 				}
 			case "complete":
 				if state != "completed" || offers != 0 || attempts != 0 {

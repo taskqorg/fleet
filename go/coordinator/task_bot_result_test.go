@@ -445,17 +445,18 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 				VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now(),'{"report":{"outcome":"succeeded","summary":"Follow-up without original"}}')`,
 				followUp, project, id, sessionID, testOwnerEmail)
 			if kind == "reconciliation-with-delivery" {
-				prData := jsonBytes(deliveryMergedPR{
+				pr := deliveryMergedPR{
 					Repo: "cs/app", Number: 177, URL: "https://gitlab.example.com/cs/app/-/merge_requests/177",
 					MergedAt: "2026-12-10T12:08:00Z", DeliveredAt: "2026-12-10T12:14:00Z",
-					Stage: "installed",
+					Stage: "installed", Delivered: true,
+					HeadSHA: strings.Repeat("b", 40), MergeSHA: strings.Repeat("a", 40),
 					GitLab: &gitLabInstallation{
 						Policy: "deploy", Branch: "main", SHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 						Pipeline: 42, At: "2026-12-10T12:14:00Z",
 					},
-				})
+				}
 				lifecycleSQL(t, e, `INSERT INTO task_delivery_result (task_id,project_id,proof,verification_key) VALUES ($1,$2,$3,$4)`,
-					id, project, prData, "key-"+id)
+					id, project, jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true}), deliveryCheckKey(id, "", pr))
 			}
 			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='awaiting result' WHERE id=$1`, id)
 			if err := e.appStore.Write(e.ctx, nil, []string{"task:" + id}, func(q *Request) error {
@@ -559,8 +560,8 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 		},
 		{
 			name:         "reconciliation-with-delivery",
-			wantEligible: []string{"fail"},
-			wantText:     []string{"Delivery: MR !177 (cs/app), merged 2026-12-10T12:08:00Z, deployed 2026-12-10T12:14:00Z.", "Eligible controls: fail."},
+			wantEligible: []string{"complete_with_gap"},
+			wantText:     []string{"Delivery: MR !177 (cs/app), merged 2026-12-10T12:08:00Z, deployed 2026-12-10T12:14:00Z.", "Eligible controls: complete_with_gap."},
 		},
 		{
 			name:         "awaiting-recovery",

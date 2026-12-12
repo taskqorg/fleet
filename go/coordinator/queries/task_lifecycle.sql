@@ -1,7 +1,10 @@
 -- name: TaskWakeDirty :exec
 INSERT INTO task_wake(id,kind,source_id,task_id,project_id)
 SELECT 'task:'||t.id,'task',t.id,t.id,t.project_id FROM task t
-WHERE t.id=$1 AND t.state IN ('queued','in_progress','waiting','paused')
+WHERE t.id=$1 AND (t.state IN ('queued','in_progress','waiting','paused')
+ OR (t.state='failed' AND EXISTS (SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
+  AND dr.project_id=t.project_id AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
+  AND coalesce(dr.proof->>'rollbackConfirmed','false')<>'true')))
 ON CONFLICT (id) DO UPDATE SET revision=task_wake.revision+1,disposition=NULL;
 
 -- name: TaskWakeAnswer :exec
@@ -201,7 +204,8 @@ SELECT (NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||sqlc.arg(task_
     AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=sqlc.arg(task_id)::text))::boolean;
 
 -- name: TaskWakeAuditTasks :many
-SELECT t.id FROM task t
+SELECT candidate.id FROM (
+SELECT t.id,t.updated_at FROM task t
 LEFT JOIN LATERAL (
  SELECT e.kind,e.state,e.observation,e.ended_at
  FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND e.tombstoned_at IS NULL
@@ -268,7 +272,15 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))
   )
  )
-ORDER BY t.updated_at,t.id LIMIT sqlc.arg(lim)::int;
+UNION ALL
+SELECT t.id,t.updated_at FROM task_delivery_result dr JOIN task t ON t.id=dr.task_id AND t.project_id=dr.project_id
+WHERE t.state='failed' AND t.tombstoned_at IS NULL
+ AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
+ AND coalesce(dr.proof->>'rollbackConfirmed','false')<>'true'
+ AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id
+  AND (w.disposition IS NULL OR w.disposition='historical installed delivery needs recovery'))
+) candidate
+ORDER BY candidate.updated_at,candidate.id LIMIT sqlc.arg(lim)::int;
 
 -- name: TaskUnresolvableDependency :one
 SELECT EXISTS (
@@ -707,6 +719,12 @@ FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='acceptance' AND q.asked_by='fleet:recovery'
  AND task_recovery_offer_retired(q.id)
  AND (sqlc.narg(task_id)::text IS NULL OR q.task_id=sqlc.narg(task_id)::text)
+ AND sqlc.narg(problem_ids)::text[] IS NULL
+UNION ALL
+SELECT q.id,q.project_id,q.seq,'Fleet reconciled the installed delivery'::text AS reason,''::text AS close_problem_id
+FROM question q JOIN task t ON t.id=q.task_id AND t.project_id IS NOT DISTINCT FROM q.project_id
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='completed' AND q.data ? 'taskFailureTriage'
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND sqlc.narg(problem_ids)::text[] IS NULL
 ) decision
 WHERE decision.seq > sqlc.arg(after_seq)::bigint

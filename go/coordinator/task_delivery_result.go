@@ -113,6 +113,15 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		if err != nil {
 			return err
 		}
+		if !old.Delivered && gitLabMerge(old) && deref(previous.ProjectID) == deref(t.ProjectID) {
+			recorded, err := retainedDelivery(previous)
+			if err != nil {
+				return err
+			}
+			if taskDeliveryInstalled(recorded) {
+				old = recorded // Current deploy policy does not erase prior installation.
+			}
+		}
 	}
 	if strings.EqualFold(pr.Repo, githubPublicRepo) && (!pr.ReleaseCovered ||
 		!validCommitSHA(pr.ReleaseTarget) || len(pr.InstalledOn) == 0) {
@@ -120,8 +129,12 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 	}
 	pr.OpenedAt, pr.MergedAt = deliveryTimestamp(pr.OpenedAt), deliveryTimestamp(pr.MergedAt)
 	landing := pr
+	// A merge-only GitLab observation can be marked delivered when no deployment
+	// policy is configured. It cannot replace a retained installation receipt.
+	gitLabMergeOnly := deref(previous.ProjectID) == deref(t.ProjectID) &&
+		old.GitLab != nil && taskDeliveryInstalled(old) && gitLabMerge(pr) && pr.GitLab == nil
 	if previous.TaskID != "" && pr.Stage != "ambiguous" &&
-		(!pr.Delivered || pr.GitLab != nil || strings.EqualFold(pr.Repo, githubPublicRepo)) {
+		(!pr.Delivered || gitLabMergeOnly || pr.GitLab != nil || strings.EqualFold(pr.Repo, githubPublicRepo)) {
 		if old.Delivered && !pr.Delivered && pr.Stage == "closed" && old.URL != pr.URL {
 			return nil // A discarded branch cannot supersede confirmed delivery.
 		}
@@ -135,7 +148,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 				if !pr.Delivered {
 					pr.RollbackConfirmed = true
 				}
-			} else if !pr.Delivered || old.GitLab != nil || laterNativeDeliveryRelease(old, pr) {
+			} else if !pr.Delivered || gitLabMergeOnly || sameGitLabInstallationPolicy(old, pr) || laterNativeDeliveryRelease(old, pr) {
 				old.OpenedAt = firstString(old.OpenedAt, pr.OpenedAt)
 				pr = old
 			}
@@ -160,7 +173,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		return err
 	}
 	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
-		if !landing.Delivered {
+		if gitLabMergeOnly || !landing.Delivered {
 			landing = pr
 		}
 		landing.URL = *t.Code
@@ -172,6 +185,10 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		return nil
 	}
 	return wakeTask(q, t.ID)
+}
+
+func sameGitLabInstallationPolicy(old, next deliveryMergedPR) bool {
+	return old.GitLab != nil && next.GitLab != nil && old.GitLab.Policy == next.GitLab.Policy
 }
 
 // The rolling release read can lose the first covering release while still seeing its PR.
@@ -1620,6 +1637,12 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	}
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
+	if errors.Is(err, errRetainedResultReconciliation) && taskDeliveryInstalled(pr) {
+		done, err := tryInstalledDisposition(q, t, deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: retainedResultReconciliation})
+		if err != nil || done {
+			return "delivered with required original gap", time.Time{}, err
+		}
+	}
 	if errors.As(err, &conflict) && conflict.Code == 409 {
 		return "delivery requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, conflict.Msg)
 	}
@@ -1688,7 +1711,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	nativeInstalled, installed := deliveryCheckInstallation(pr)
+	_, installed := deliveryCheckInstallation(pr)
 	superseded, err := q.db().TaskDeliveryVerificationSuperseded(q.ctx(), db.TaskDeliveryVerificationSupersededParams{
 		VerificationKey: key, Attempt: int32(len(attempts) + 1),
 	})
@@ -1732,7 +1755,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		}
 	}
 	windowEnd, exhausted := deliveryCheckBudget(now, installed, attempts)
-	if exhausted && installed && nativeInstalled {
+	if exhausted && installed {
 		// Replay fences still prevent new turns. Settlement uses only retained
 		// installation and check reports.
 		completed, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
