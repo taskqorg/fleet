@@ -19,7 +19,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 		"optional followup artifacts", "different head", "different review head", "later different head",
 		"unrelated session", "unrelated intervening turn", "unrelated turn with verifier original", "unrelated original", "unadmitted check",
 		"wrong key", "late check", "missing original", "missing publisher with verifier original", "deleted original",
-		"refused check artifact", "rejected publisher",
+		"unrelated turn with deleted publisher original", "duplicate publication after unrelated turn", "refused check artifact", "rejected publisher",
 	} {
 		t.Run(name, func(t *testing.T) {
 			task, session, other, publisher, followup, verifier, artifact := newID(), newID(), newID(), newID(), newID(), newID(), newID()
@@ -48,9 +48,10 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			}
 			work := doc{"report": doc{"outcome": "succeeded"}}
 			originalOwner := publisher
+			deletedOriginal := name == "deleted original" || name == "unrelated turn with deleted publisher original"
 			if name == "unrelated original" {
 				originalOwner = followup
-			} else if name != "deleted original" {
+			} else if !deletedOriginal {
 				work["requiredArtifacts"] = []string{"proof.txt"}
 			}
 			addRun(publisher, session, merged.Add(-time.Minute), merged, work)
@@ -58,7 +59,8 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				addRun(newID(), other, merged.Add(-55*time.Second), merged.Add(-30*time.Second), doc{})
 			}
 			followupSession, verifierSession, reportKey := session, session, key
-			if name == "unrelated intervening turn" || name == "unrelated turn with verifier original" {
+			if name == "unrelated intervening turn" || name == "unrelated turn with verifier original" ||
+				name == "unrelated turn with deleted publisher original" || name == "duplicate publication after unrelated turn" {
 				followupSession = other
 			}
 			if name == "unrelated session" {
@@ -93,7 +95,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			if name != "missing original" && name != "missing publisher with verifier original" {
 				saveArtifact(artifact, originalOwner, "proof.txt", true)
 			}
-			if name == "deleted original" {
+			if deletedOriginal {
 				sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", artifact, merged)
 			}
 			report := doc{
@@ -105,7 +107,8 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			}
 			addRun(verifier, verifierSession, now.Add(-time.Minute), now, report)
 			var verifierOriginal string
-			if name == "required verifier original" || name == "missing publisher with verifier original" || name == "unrelated turn with verifier original" {
+			if name == "required verifier original" || name == "missing publisher with verifier original" ||
+				name == "unrelated turn with verifier original" || name == "unrelated turn with deleted publisher original" {
 				verifierOriginal = newID()
 				saveArtifact(verifierOriginal, verifier, "check.txt", true)
 			}
@@ -130,6 +133,11 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			sql(`INSERT INTO audit_log(id,target,field,value,actor,project_id,at,payload)
 				VALUES($1,$2,'publish_draft',$3,'fleet',$4,$5,'{}')`,
 				newID(), "publishing:"+pr.Repo, jsonBytes(publication), project, published)
+			if name == "duplicate publication after unrelated turn" {
+				sql(`INSERT INTO audit_log(id,target,field,value,actor,project_id,at,payload)
+					VALUES($1,$2,'publish_draft',$3,'fleet',$4,$5,'{}')`,
+					newID(), "publishing:"+pr.Repo, jsonBytes(publication), project, merged.Add(45*time.Second))
+			}
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				if name == "later different head" {
 					publication["sourceExecutionId"], publication["headSha"] = followup, strings.Repeat("c", 40)

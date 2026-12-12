@@ -856,7 +856,7 @@ WITH sources AS MATERIALIZED (
  WHERE e.task_id=$7::text AND e.project_id=$1::text
   AND e.kind='agent_run' AND e.tombstoned_at IS NULL
 )
-SELECT sources.id::text AS execution_id, a.at AS published_at
+SELECT sources.id::text AS execution_id, min(a.at)::timestamptz AS published_at
 FROM audit_log a
 JOIN sources ON sources.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
 WHERE a.project_id=$1::text AND split_part(a.target,':',1)='publishing'
@@ -865,7 +865,8 @@ WHERE a.project_id=$1::text AND split_part(a.target,':',1)='publishing'
  AND lower(coalesce(a.value->>'host',''))=lower($3::text)
  AND a.value->>'branch'=$4::text AND a.value->>'headSha'=$5::text
  AND a.value->>'number'=$6::text
-ORDER BY a.seq DESC LIMIT 1
+GROUP BY sources.id
+ORDER BY max(a.seq) DESC LIMIT 1
 `
 
 type TaskDeliveryPublisherParams struct {
@@ -880,11 +881,12 @@ type TaskDeliveryPublisherParams struct {
 
 type TaskDeliveryPublisherRow struct {
 	ExecutionID string
-	PublishedAt time.Time
+	PublishedAt pgtype.Timestamptz
 }
 
 // Scope task agent runs before checking publishing audit JSON so RLS cannot
 // scan unrelated executions, and filter by target prefix to use audit_log_target_kind.
+// A repeated audit receipt does not move the selected publisher's first publication.
 func (q *Queries) TaskDeliveryPublisher(ctx context.Context, arg TaskDeliveryPublisherParams) (TaskDeliveryPublisherRow, error) {
 	row := q.db.QueryRow(ctx, taskDeliveryPublisher,
 		arg.ProjectID,

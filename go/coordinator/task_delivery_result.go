@@ -1013,6 +1013,10 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" || designStageExecution(latest) || latest.SessionID == nil {
 		return none, err
 	}
+	checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID)
+	if err != nil || !checkTurn {
+		return none, err
+	}
 	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(),
 		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
@@ -1032,9 +1036,24 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		(!deliverySuppliesResult(t, pr) && run.Outcome != "succeeded") {
 		return none, err
 	}
+	// An admitted verifier cannot supply an implementation original the exact
+	// publisher still owes, even if a later provenance check rules out the pair.
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+		ExecutionID: &run.ID, TaskID: &t.ID, ProjectID: t.ProjectID,
+	})
+	if err != nil {
+		return none, err
+	}
+	if deleted {
+		return none, fail(409, "A required publisher original is no longer available")
+	}
+	result, err := installedPublisherArtifacts(q, t, run, pr)
+	if err != nil || len(result.required) == 0 {
+		return none, err
+	}
 	continuation, err := q.db().TaskInstalledCheckContinuesPublisher(q.ctx(), db.TaskInstalledCheckContinuesPublisherParams{
 		PublisherID: run.ID, VerifierID: latest.ID, VerificationKey: deliveryCheckKey(t.ID, requirement, pr),
-		DeliveredAt: tsOf(&landed), PublishedAt: tsOf(&publisher.PublishedAt),
+		DeliveredAt: tsOf(&landed), PublishedAt: publisher.PublishedAt,
 		Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
 	})
 	if err != nil || !continuation.Continued {
@@ -1051,19 +1070,6 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		return none, err
 	}
 	if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
-		return none, err
-	}
-	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
-		ExecutionID: &run.ID, TaskID: &t.ID, ProjectID: t.ProjectID,
-	})
-	if err != nil {
-		return none, err
-	}
-	if deleted {
-		return none, fail(409, "A required publisher original is no longer available")
-	}
-	result, err := installedPublisherArtifacts(q, t, run, pr)
-	if err != nil || len(result.required) == 0 {
 		return none, err
 	}
 	for _, executionID := range continuation.InterveningIds {

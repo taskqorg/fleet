@@ -371,12 +371,13 @@ SELECT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=$1)::boole
 -- name: TaskDeliveryPublisher :one
 -- Scope task agent runs before checking publishing audit JSON so RLS cannot
 -- scan unrelated executions, and filter by target prefix to use audit_log_target_kind.
+-- A repeated audit receipt does not move the selected publisher's first publication.
 WITH sources AS MATERIALIZED (
  SELECT e.id FROM execution e
  WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
   AND e.kind='agent_run' AND e.tombstoned_at IS NULL
 )
-SELECT sources.id::text AS execution_id, a.at AS published_at
+SELECT sources.id::text AS execution_id, min(a.at)::timestamptz AS published_at
 FROM audit_log a
 JOIN sources ON sources.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
 WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='publishing'
@@ -385,7 +386,8 @@ WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='pu
  AND lower(coalesce(a.value->>'host',''))=lower(sqlc.arg(host)::text)
  AND a.value->>'branch'=sqlc.arg(branch)::text AND a.value->>'headSha'=sqlc.arg(head_sha)::text
  AND a.value->>'number'=sqlc.arg(number)::text
-ORDER BY a.seq DESC LIMIT 1;
+GROUP BY sources.id
+ORDER BY max(a.seq) DESC LIMIT 1;
 
 -- name: TaskDeliveryReviewPublisher :one
 SELECT coalesce(nullif(value->>'sourceExecutionId',''),value->>'executionId','')::text AS execution_id
