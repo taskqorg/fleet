@@ -15,7 +15,7 @@ WITH signals AS (
          WHEN e.id IS NOT NULL THEN coalesce(nullif(e.summary,''), 'The worker could not continue')
          WHEN age.kind <> '' THEN age.reason
          ELSE '' END::text AS reason,
-    coalesce(q.asked_at + interval '30 minutes', lease.since, e.reported_at,
+    coalesce(q.asked_at + make_interval(secs => sqlc.arg(question_secs)::float8), lease.since, e.reported_at,
       CASE WHEN age.kind <> '' THEN age.since END)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
@@ -59,7 +59,7 @@ WITH signals AS (
       AND NOT (qq.data ? 'stallEscalation')
       AND (qq.data->'deliveryTarget'->>'reason') IS DISTINCT FROM 'project-forge-permission-denied'
       AND task_recovery_question_cause(qq.kind::text, qq.asked_by, qq.data) IS NULL
-      AND qq.asked_at <= sqlc.arg(now_at)::timestamptz - interval '30 minutes'
+      AND qq.asked_at <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(question_secs)::float8)
     ORDER BY qq.asked_at, qq.seq LIMIT 1
   ) q ON true
   LEFT JOIN LATERAL (

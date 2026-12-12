@@ -27,8 +27,6 @@ import (
 const (
 	problemReopenHours = 24 // problems.reopenHours
 	problemStuckWakes  = 3  // problems.stuckWakes
-	problemStuckHours  = 48 // problems.stuckHours
-	problemWatchTTL    = 24 * time.Hour
 	problemCriticalSLA = 15 * time.Minute
 )
 
@@ -1682,7 +1680,7 @@ func problemsWatch(q *Request) error {
 	if err := refreshTaskDuplicateProblems(q); err != nil {
 		return err
 	}
-	if err := q.db().ProblemsStale(q.ctx(), problemStuckHours); err != nil {
+	if err := q.db().ProblemsStale(q.ctx(), int32(problemStuckLimit/time.Hour)); err != nil {
 		return err
 	}
 	now := time.Now()

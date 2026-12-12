@@ -24,8 +24,6 @@ const (
 	reviewReplanSource      = "review-convergence"
 	reviewReplanNarrow      = "Narrow with the replan text"
 	reviewReplanClosePrefix = reviewConvergenceClosePrefix + "replan:"
-	// reviewReplanStopGrace bounds the wait for a timed-out replan run to stop.
-	reviewReplanStopGrace = 15 * time.Minute
 )
 
 type reviewReplan struct {

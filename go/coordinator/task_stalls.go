@@ -17,7 +17,6 @@ import (
 
 const (
 	recoveryExhaustedStall = "recovery_exhausted"
-	workStallPassWindow    = 25 * time.Minute
 	systemWorkStallCause   = "problem:work-stall:system"
 	automaticStallRetry    = "stall-retry-automatic"
 	ownerStallRetry        = "stall-retry-owner"

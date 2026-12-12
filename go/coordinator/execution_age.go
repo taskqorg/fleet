@@ -14,15 +14,11 @@ import (
 // limitPassCap new age stalls. A live run no longer hides its task:
 // a run placed on a host that sends no event within executionHandoffLimit is
 // a handoff stall, and a running run with no event for executionSilentLimit
+// (both in stateLimits, state_limits.go)
 // is a silent stall. Only the handoff stall cancels anything, and only a run
 // that never started; a silent run is reported to the stall ladder and never
 // stopped by Fleet.
 const (
-	executionHandoffLimit = 15 * time.Minute
-	executionSilentLimit  = 60 * time.Minute
-	// executionDispatchWaitLimit: a run not yet placed on a host shows on the stalls view past it.
-	executionDispatchWaitLimit = 30 * time.Minute
-
 	handoffStall     = "handoff"
 	silentStall      = "silent"
 	handoffLimitStop = "handoff-limit"
@@ -31,7 +27,8 @@ const (
 
 func taskStallSignalParams(now time.Time, taskID *string) db.TaskStallSignalsParams {
 	return db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: taskID, Started: tsOf(&coordinatorStart),
-		HandoffSecs: executionHandoffLimit.Seconds(), SilentSecs: executionSilentLimit.Seconds()}
+		HandoffSecs: executionHandoffLimit.Seconds(), SilentSecs: executionSilentLimit.Seconds(),
+		QuestionSecs: questionStallLimit.Seconds()}
 }
 
 // settleHandoffExpiry cancels a placed run that sent no event within its

@@ -22,7 +22,6 @@ const (
 	taskWakeCohort           = 48
 	taskLifecycleAuditPeriod = time.Minute
 	recoveryLimit            = 2
-	recoveryWindow           = 90 * time.Minute
 
 	recoveryContinuationBlocked = "continuation_blocked"
 	recoveryRetryRefused        = "retry_refused"
