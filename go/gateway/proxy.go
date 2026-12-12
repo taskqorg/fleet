@@ -544,7 +544,8 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			a.key, a.disabled, a.attemptedAt = id, status, attemptedAt
 			return a
 		}
-		if hasFailoverStatus(c.KeyPolicy, status) {
+		callForbidden := status == http.StatusForbidden && t.ForbiddenIsCall != nil && *t.ForbiddenIsCall
+		if hasFailoverStatus(c.KeyPolicy, status) && !(c.Provider == "github" && callForbidden) {
 			cdSec := cooldownDurationSec(c.KeyPolicy, status, response.Header.Get("Retry-After"))
 			now := nowMs()
 			g.setCooldown(id, now, now+cdSec*1000)
@@ -601,7 +602,7 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			// The provider may have completed the action before reporting a server error.
 			a.outcome = "unknown"
 		}
-		if status == 401 || (installation != nil && status == 402) || (status == 403 && (t.ForbiddenIsCall == nil || !*t.ForbiddenIsCall)) || status == 432 || status == 433 {
+		if status == 401 || (installation != nil && status == 402) || (status == http.StatusForbidden && !callForbidden) || status == 432 || status == 433 {
 			// Redact over the whole body first, so a key cut at the 500-character mark cannot leave a prefix behind.
 			message := []rune(strings.ReplaceAll(strings.ToValidUTF8(string(data), "\ufffd"), value, "[key]"))
 			text := string(message[:min(len(message), 500)])

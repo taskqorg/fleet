@@ -34,6 +34,9 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 	pemKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 	value := githubapp.Prefix + "123:456:" + base64.StdEncoding.EncodeToString(pemKey)
 	const personal = "invented-personal-token"
+	const pullPath = "/repos/taskqorg/example/pulls/3"
+	const runsPath = "/repos/taskqorg/example/actions/runs"
+	const runnerPath = "/orgs/taskqorg/actions/runners"
 	var mints, reads, reject atomic.Int32
 	var mintMode atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +67,7 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(githubAppToken{Value: fmt.Sprintf("invented-installation-%d", n), ExpiresAt: expires, Permissions: permissions})
-		case "/repos/taskqorg/example/pulls/3":
+		case pullPath, runsPath, runnerPath:
 			reads.Add(1)
 			n := mints.Load()
 			if r.Method != http.MethodGet || auth != fmt.Sprintf("invented-installation-%d", n) {
@@ -74,6 +77,12 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 			}
 			if stopped := reject.Load(); stopped == n || stopped == -1 {
 				w.WriteHeader(http.StatusUnauthorized)
+			} else if r.URL.Path == runnerPath {
+				http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+				return
+			} else if r.URL.Path == runsPath {
+				fmt.Fprint(w, `{"workflow_runs":[{"id":41,"status":"in_progress"}]}`)
+				return
 			}
 			json.NewEncoder(w).Encode(map[string]string{"title": "Example pull request", "echo": auth})
 		default:
@@ -105,11 +114,14 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 	snap := contract.GatewaySnapshot{
 		Schema: 2, GeneratedMs: nowMs(),
 		Providers: map[string]contract.GatewayProvider{"github": {BaseUrl: provider.URL, Tools: map[string]contract.GatewayTool{
-			"pull_get": {Method: http.MethodGet, Path: "/repos/taskqorg/example/pulls/3", Idempotent: true},
+			"pull_get":         {Method: http.MethodGet, Path: pullPath, Idempotent: true},
+			"runs_in_progress": {Method: http.MethodGet, Path: runsPath, Idempotent: true},
+			"org_runners":      {Method: http.MethodGet, Path: runnerPath, Idempotent: true, ForbiddenIsCall: ptr(true)},
 		}}},
 		Connections: map[string]contract.GatewayConnection{connectionName: {
-			Provider: "github", Tools: []string{"pull_get"}, Intake: "all",
-			Keys: []contract.GatewayKey{{Id: fp(personal), State: "active"}, {Id: appID, Kind: ptr(githubapp.Kind), State: "active"}},
+			Provider: "github", Tools: []string{"pull_get", "runs_in_progress", "org_runners"}, Intake: "all",
+			Keys:      []contract.GatewayKey{{Id: fp(personal), State: "active"}, {Id: appID, Kind: ptr(githubapp.Kind), State: "active"}},
+			KeyPolicy: &contract.GatewayKeyPolicy{FailoverStatuses: []int64{http.StatusForbidden}},
 		}},
 		Tokens: []contract.GatewayRunToken{{Sha256: sha(testToken), ExecutionId: "invented-run", Connections: []string{connectionName}}},
 	}
@@ -120,9 +132,9 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	check := func(wantCode int, wantError string, wantMints, wantReads int32) map[string]any {
+	check := func(tool string, wantCode int, wantError string, wantMints, wantReads int32) map[string]any {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/v1/call/"+connectionName+"/pull_get", strings.NewReader("{}"))
+		req := httptest.NewRequest(http.MethodPost, "/v1/call/"+connectionName+"/"+tool, strings.NewReader("{}"))
 		req.Header.Set("Authorization", "Bearer "+testToken)
 		w := httptest.NewRecorder()
 		g.ServeHTTP(w, req)
@@ -130,8 +142,17 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 			t.Fatalf("response HTTP %d cause %q, mints %d, reads %d, want HTTP %d cause %q, mints %d, reads %d",
 				w.Code, w.Header().Get("X-Fleet-Error"), mints.Load(), reads.Load(), wantCode, wantError, wantMints, wantReads)
 		}
-		if wantCode == http.StatusOK && !strings.Contains(w.Body.String(), `"title":"Example pull request"`) {
-			t.Error("the gateway did not return the requested pull request")
+		if wantCode == http.StatusOK {
+			wantBody := `"title":"Example pull request"`
+			if tool == "runs_in_progress" {
+				wantBody = `"workflow_runs":[{"id":41,"status":"in_progress"}]`
+			}
+			if !strings.Contains(w.Body.String(), wantBody) {
+				t.Errorf("the gateway did not return the requested %s data", tool)
+			}
+		}
+		if wantCode == http.StatusForbidden && !strings.Contains(w.Body.String(), "Resource not accessible by integration") {
+			t.Error("the gateway did not preserve the runner permission denial")
 		}
 		lines, spool := fixture.spool()
 		if strings.Contains(spool+w.Body.String(), "invented-installation-") || strings.Contains(spool+w.Body.String(), sealed) ||
@@ -143,15 +164,17 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 		return line
 	}
 
-	check(200, "", 1, 1)
-	check(200, "", 1, 2)
+	check("pull_get", 200, "", 1, 1)
+	line := check("org_runners", 403, "provider-403", 1, 2)
+	expect(t, []any{line["outcome"], line["keyProblem"], line["disabled"]}, []any{"error", nil, nil}, "runner denial affects only the call")
+	check("runs_in_progress", 200, "", 1, 3)
 	reject.Store(1)
-	line := check(200, "", 2, 4)
+	line = check("pull_get", 200, "", 2, 5)
 	expect(t, line["retriedAfterStatus"], 401, "401 refresh recorded")
-	check(200, "", 3, 5) // token 2 is inside the early-refresh window
+	check("pull_get", 200, "", 3, 6) // token 2 is inside the early-refresh window
 
 	reject.Store(-1)
-	line = check(502, "github-app-token-rejected", 4, 7)
+	line = check("org_runners", 502, "github-app-token-rejected", 4, 8)
 	expect(t, field(line, "keyProblem", "status"), 401, "second 401 makes an active key Problem")
 	expect(t, line["disabled"], nil, "the long-lived credential remains active")
 	expect(t, line["retriedAfterStatus"], 401, "only one read retry on 401")
@@ -159,14 +182,14 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 	reject.Store(0)
 	for idx, mode := range []int32{1, 3, 4} {
 		mintMode.Store(mode)
-		line = check(502, "github-app-permission-mismatch", 5+int32(idx), 7)
+		line = check("pull_get", 502, "github-app-permission-mismatch", 5+int32(idx), 8)
 		expect(t, field(line, "keyProblem", "key"), appID, "permission mismatch is visible")
 	}
 	mintMode.Store(2)
-	line = check(502, "github-app-mint-failed", 8, 7)
+	line = check("pull_get", 502, "github-app-mint-failed", 8, 8)
 	expect(t, field(line, "keyProblem", "status"), 503, "mint refusal is visible")
 	mintMode.Store(0)
-	check(200, "", 9, 8)
+	check("pull_get", 200, "", 9, 9)
 }
 
 func validFixtureAppJWT(jwt string, key *rsa.PublicKey) bool {

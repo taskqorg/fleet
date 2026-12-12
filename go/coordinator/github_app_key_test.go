@@ -81,6 +81,9 @@ func TestGitHubAppConnectionKey(t *testing.T) {
 			}) {
 			t.Error("snapshot did not publish only the App key metadata")
 		}
+		if scope := snapshot.Providers["github"].Tools["org_runners"].ForbiddenIsCall; scope == nil || !*scope {
+			t.Error("runner inventory denial must be scoped to the call in the gateway snapshot")
+		}
 		return nil
 	})
 	if err != nil {
