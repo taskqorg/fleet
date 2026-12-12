@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -409,6 +410,30 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	if problem("owner", "").QuestionID != nil {
 		t.Fatal("answer did not suppress a new card for the same stall after reopening the Problem")
 	}
+	checkEscalationConflict := func(questionID string, linked bool, nextAction string) {
+		t.Helper()
+		p := problem("owner", "")
+		var questionCode string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM question WHERE id=$1`, questionID).Scan(&questionCode); err != nil {
+			t.Fatal(err)
+		}
+		var link *string
+		if linked {
+			link = &questionID
+		}
+		lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2,question_id=$3 WHERE id=$1`, p.ID, hal0, link)
+		q := &Request{app: e.app, person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:" + *focused.StallPassID}
+		_, err := e.app.runOp(q, "problem_escalate", jsonBytes(doc{
+			"id": problemCode(p.Seq), "kind": "product", "text": "Choose the workspace baseline.",
+		}), nil)
+		var conflict *HTTPError
+		if !errors.As(err, &conflict) || conflict.Code != 409 ||
+			!strings.Contains(conflict.Msg, questionCode) || !strings.Contains(conflict.Msg, nextAction) {
+			t.Fatalf("stall conflict should name %s and explain the next action, got %v", questionCode, err)
+		}
+		lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=NULL,question_id=NULL WHERE id=$1`, p.ID)
+	}
+	checkEscalationConflict(qid, false, "Read the recorded answer")
 	lifecycleSQL(t, e, `UPDATE question SET data=data-'stallKey'-'stallActions' WHERE id=$1`, qid)
 	closeAndEscalate()
 	if problem("owner", "").QuestionID != nil {
@@ -432,6 +457,7 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	if problem("owner", "").QuestionID != nil {
 		t.Fatal("withdrawal did not suppress a new card for the same stall after reopening the Problem")
 	}
+	checkEscalationConflict(qid, true, "was withdrawn. Recheck the current Problem and question history")
 	qid = newFailure()
 	for range 2 {
 		e.opInto(t, "question_answer", doc{"questionId": qid, "answer": retry}, headers, &doc{})

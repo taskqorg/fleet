@@ -303,8 +303,8 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStallKey) (bool, error) {
 	if p.QuestionID == nil {
 		// A cleared link can mean an owner already admitted a diagnosis.
-		_, _, _, seen, err := stallDecisionContext(q, p, "", true)
-		return !seen, err
+		_, _, _, decisionID, err := stallDecisionContext(q, p, "", true)
+		return decisionID == "", err
 	}
 	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
 	if errors.Is(err, pgx.ErrNoRows) {

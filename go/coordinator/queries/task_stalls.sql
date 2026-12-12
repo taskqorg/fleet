@@ -172,11 +172,11 @@ SELECT (EXISTS (
     AND (e.data->'report'->>'outcome') IS DISTINCT FROM 'failed'
 ))::boolean;
 
--- name: WorkStallDecisionSeen :one
+-- name: WorkStallMatchingDecision :one
 -- An execution failure survives task state and wait-reason changes for generated cards.
 -- Old cards without a source key use their task code or linked Problem and creation time.
-SELECT EXISTS (
-  SELECT 1 FROM question q
+SELECT coalesce((
+  SELECT q.id FROM question q
   WHERE q.data ? 'stallEscalation' AND q.id <> @exclude_id::text
   AND NOT (q.state = 'withdrawn' AND q.asked_by IS NOT DISTINCT FROM 'fleet'
     AND q.data->'withdrawal'->>'kind' IS NOT DISTINCT FROM 'connection_profile_recovery')
@@ -188,7 +188,9 @@ SELECT EXISTS (
       OR (@task_code::text <> '' AND q.data->>'stallTaskCode' = @task_code::text))
     AND q.asked_at >= @since::timestamptz
   ))
-)::boolean;
+  ORDER BY (q.state = 'open') DESC, q.seq DESC
+  LIMIT 1
+), '')::text;
 
 -- name: WorkStallRetrySeen :one
 SELECT EXISTS (

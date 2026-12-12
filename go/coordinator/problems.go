@@ -1096,11 +1096,11 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	}
 	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind)))
 	if p.StallStage != nil {
-		e, t, stall, seen, err := stallDecisionContext(q, p, "", false)
+		e, t, stall, decisionID, err := stallDecisionContext(q, p, "", false)
 		if err != nil {
 			return contract.ProblemEscalateReply{}, err
 		}
-		if seen || p.QuestionID != nil {
+		if decisionID != "" || p.QuestionID != nil {
 			compatibleOpen := false
 			if p.QuestionID != nil {
 				if prev, qerr := q.db().TaskQuestion(q.ctx(), *p.QuestionID); qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
@@ -1113,10 +1113,7 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 				}
 			}
 			if !compatibleOpen {
-				if p.QuestionID != nil {
-					return contract.ProblemEscalateReply{}, escalationConflict(*p.QuestionID, "The stall already has an escalation")
-				}
-				return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation")
+				return contract.ProblemEscalateReply{}, escalationConflict(firstString(decisionID, deref(p.QuestionID)), "The stall already has an escalation")
 			}
 		}
 
@@ -1164,13 +1161,19 @@ func explainProblemEscalationConflict(q *Request, conflict *problemEscalationCon
 	if err != nil || row.Code == nil || row.TombstonedAt != nil {
 		return fail(409, conflict.Msg+". Check the Problem and its linked task's visible questions.")
 	}
-	if row.State == db.QuestionStateAnswered {
+	switch row.State {
+	case db.QuestionStateAnswered:
 		return failf(409, "This escalation conflicts with an answered question. Read the recorded answer in %s and verify its scope before acting.", *row.Code)
+	case db.QuestionStateWithdrawn:
+		return failf(409, "Question %s was withdrawn. Recheck the current Problem and question history before acting.", *row.Code)
+	case db.QuestionStateOpen:
+		if row.Class == "information" {
+			return failf(409, "Information question %s conflicts with this escalation. Check its addressee and answer eligibility. Follow its existing route, then recheck the Problem.", *row.Code)
+		}
+		return failf(409, "%s. Follow %s and preserve its answer route and choices while waiting for an authorized answer.", conflict.Msg, *row.Code)
+	default:
+		return failf(409, "%s. Recheck %s and the current Problem before acting.", conflict.Msg, *row.Code)
 	}
-	if row.Class == "information" {
-		return failf(409, "Information question %s conflicts with this escalation. Check its addressee and answer eligibility. Follow its existing route, then recheck the Problem.", *row.Code)
-	}
-	return failf(409, "%s. Follow %s and preserve its answer route and choices while waiting for an authorized answer.", conflict.Msg, *row.Code)
 }
 
 const supersededSameCauseReason = "superseded-same-cause"
