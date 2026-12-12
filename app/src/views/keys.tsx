@@ -221,8 +221,11 @@ export function KeyDetail(props: {
           <For each={sel().keys}>{k => (
             <KvRow
               icon="shield"
-              label={k.kind === 'github-app' ? `GitHub App · ${k.fingerprint}` : k.fingerprint}
-              meta={k.disabledReason ?? (k.problem ? `HTTP ${k.problem.status}: ${k.problem.message}` : undefined)}
+              label={k.fingerprint}
+              meta={[
+                k.kind === 'github-app' ? 'GitHub App' : undefined,
+                k.disabledReason ?? (k.problem ? `HTTP ${k.problem.status}: ${k.problem.message}` : undefined),
+              ].filter(Boolean).join(' · ')}
               value={<>
                 <StateBadge family="key" state={k.state as StateOf<'key'>} compact />
                 <AgeChip t={k.addedAt} />
