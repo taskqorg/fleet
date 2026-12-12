@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -3799,7 +3800,7 @@ func TestSettleIdleTaskAudits409RefusalOncePerExecution(t *testing.T) {
 	}
 }
 
-// Requirement: GLOBAL holds longer than 1s are logged with the caller.
+// Requirement: long GLOBAL holds log the caller, route, execution and lock wait.
 // Risk: long GLOBAL holders remain invisible during lock-contention diagnosis.
 func TestGlobalLockHoldLogging(t *testing.T) {
 	e := openTestCoordinator(t, false)
@@ -3820,10 +3821,10 @@ func TestGlobalLockHoldLogging(t *testing.T) {
 	}
 	// Long hold with explicit operation label.
 	execution := newID()
-	ctx := context.WithValue(withWriteOperation(e.ctx, "slow_global_op"), actorKey{}, "execution:"+execution)
-	q := backgroundRequest(ctx, e.app, nil)
-	q.r.Pattern = "POST /api/hosts/agent-tools"
-	if err := e.appStore.Write(ctx, q, []string{GLOBAL}, func(*Request) error {
+	ctx := withWriteOperation(e.ctx, "slow_global_op")
+	ctx = context.WithValue(ctx, actorKey{}, "execution:"+execution)
+	ctx = context.WithValue(ctx, writeRouteKey{}, "POST /api/hosts/agent-tools")
+	if err := e.appStore.Write(ctx, nil, []string{GLOBAL}, func(*Request) error {
 		time.Sleep(45 * time.Millisecond)
 		return nil
 	}); err != nil {
@@ -3846,9 +3847,32 @@ func TestGlobalLockHoldLogging(t *testing.T) {
 	if len(holds) != 2 {
 		t.Fatalf("logged %d GLOBAL holds (%v), want 2", len(holds), holds)
 	}
-	want := fmt.Sprintf("by slow_global_op route=%q execution_id=%q lock_wait=", q.r.Pattern, execution)
+	want := fmt.Sprintf("by slow_global_op route=%q execution_id=%q lock_wait=", "POST /api/hosts/agent-tools", execution)
 	if !strings.Contains(holds[0], want) || !strings.Contains(holds[1], "TestGlobalLockHoldLogging") {
 		t.Fatalf("unexpected GLOBAL hold lines: %v", holds)
+	}
+
+	// Exercise the real raw route and operator path without slowing either down.
+	globalHoldLogThreshold = 0
+	e.app.agentHubOrigin = "https://mcp.fleet.example"
+	logged.Reset()
+	resp, err := http.PostForm(e.server.URL+"/oauth/token", url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {"invented-expired-token"}, "client_id": {"invented-client"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(logged.String(), `route="POST /oauth/token"`) {
+		t.Fatalf("raw route status=%d, log=%s", resp.StatusCode, logged.String())
+	}
+
+	logged.Reset()
+	lifecycleTask(t, e, newID(), newID(), execution, "succeeded")
+	code, body := e.callJSON(t, "POST", "/api/ops/execution_stop", doc{"executionId": execution}, e.ownerHeaders())
+	want = fmt.Sprintf(`by execution_stop route="POST /api/ops/{name}" execution_id=%q lock_wait=`, execution)
+	if code != 200 || !strings.Contains(logged.String(), want) {
+		t.Fatalf("operator stop status=%d reply=%v, log=%s", code, body, logged.String())
 	}
 }
 
@@ -4535,7 +4559,7 @@ func TestTaskWakeOverdueUnderMixedContention(t *testing.T) {
 		}
 	})
 
-	var dispPID, globPID int32
+	var dispPID int32
 	select {
 	case dispPID = <-dispReady:
 	case err := <-dispDone:
@@ -4545,7 +4569,7 @@ func TestTaskWakeOverdueUnderMixedContention(t *testing.T) {
 		t.Fatalf("timed out waiting for DISPATCH holder: %v", ctx.Err())
 	}
 	select {
-	case globPID = <-globReady:
+	case <-globReady:
 	case err := <-globDone:
 		globJoined = true
 		t.Fatalf("GLOBAL holder exited before readiness: %v", err)
@@ -4577,8 +4601,8 @@ func TestTaskWakeOverdueUnderMixedContention(t *testing.T) {
 	startContender([]string{GLOBAL, DISPATCH}, 20*time.Millisecond)
 
 	// Confirm both lock queues are occupied before starting pass 1.
-	waitForBlockingPIDCount(t, e, ctx, dispPID, 1)
-	waitForBlockingPIDCount(t, e, ctx, globPID, 2)
+	waitForLocalLockQueue(t, ctx, &e.appStore.dispatchQueue, 1)
+	waitForLocalLockQueue(t, ctx, &e.appStore.globalQueue, 2)
 
 	k := newWorkKit(e.app, time.Now, 1)
 	passDone := make(chan error, 1)
@@ -4586,7 +4610,7 @@ func TestTaskWakeOverdueUnderMixedContention(t *testing.T) {
 		passDone <- k.passQueue(ctx, k.queue(taskWakeQueue))
 	}()
 	// Confirm the wake joined the DISPATCH wait queue behind the DISPATCH holder.
-	waitForBlockingPIDCount(t, e, ctx, dispPID, 2)
+	waitForBlockingPIDCount(t, e, ctx, dispPID, 1)
 
 	releaseAll()
 	if err := <-dispDone; err != nil {

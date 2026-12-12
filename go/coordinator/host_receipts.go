@@ -14,7 +14,6 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
-	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -428,9 +427,6 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	}
 	if err := ownedBody(q, b.HostId, b.ExecutionId); err != nil {
 		return nil, "", err
-	}
-	if span := obs.From(q.ctx()); span != nil {
-		span.ExecutionID = &b.ExecutionId
 	}
 	if err := lockExecutionTask(q, b.ExecutionId); err != nil {
 		return nil, "", err

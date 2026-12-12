@@ -841,6 +841,14 @@ func init() {
 
 // lockExecutionTask keeps execution writers in task-before-execution order.
 func lockExecutionTask(q *Request, id string) error {
+	if v, ok := txLockStates.Load(q.tx); ok {
+		st := v.(*txLockState)
+		st.mu.Lock()
+		if st.held[GLOBAL] && st.globalExecution == "" {
+			st.globalExecution = id
+		}
+		st.mu.Unlock()
+	}
 	return q.db().DispLockExecutionTask(q.ctx(), id)
 }
 

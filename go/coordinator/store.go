@@ -151,25 +151,26 @@ func sortLocks(keys []string) ([]string, error) {
 }
 
 type txLockState struct {
-	mu             sync.Mutex
-	write          bool
-	held           map[string]bool
-	hasMax         bool
-	maxRank        int
-	maxKey         string
-	globalHeldAt   time.Time
-	globalCaller   string
-	globalWait     time.Duration
-	dispatchHeldAt time.Time
-	dispatchCaller string
+	mu              sync.Mutex
+	write           bool
+	held            map[string]bool
+	hasMax          bool
+	maxRank         int
+	maxKey          string
+	globalHeldAt    time.Time
+	globalCaller    string
+	globalWait      time.Duration
+	globalExecution string
+	dispatchHeldAt  time.Time
+	dispatchCaller  string
 }
 
 var (
 	globalHoldLogThreshold = time.Second
-	logGlobalHold          = func(ctx context.Context, caller string, held, wait time.Duration, err error) {
+	logGlobalHold          = func(ctx context.Context, caller, target string, held, wait time.Duration, err error) {
 		route, _ := ctx.Value(writeRouteKey{}).(string)
 		actor, _ := ctx.Value(actorKey{}).(string)
-		execution := strings.TrimPrefix(actor, "execution:")
+		execution := firstString(strings.TrimPrefix(actor, "execution:"), target)
 		if span := obs.From(ctx); execution == "" && span != nil {
 			execution = firstString(deref(span.ExecutionID), span.Attrs["fleet.execution.id"])
 		}
@@ -844,12 +845,12 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		if v, ok := txLockStates.LoadAndDelete(t); ok {
 			st := v.(*txLockState)
 			st.mu.Lock()
-			globalAt, globalCaller, globalWait := st.globalHeldAt, st.globalCaller, st.globalWait
+			globalAt, globalCaller, globalWait, globalExecution := st.globalHeldAt, st.globalCaller, st.globalWait, st.globalExecution
 			dispatchAt, dispatchCaller := st.dispatchHeldAt, st.dispatchCaller
 			st.mu.Unlock()
 			if !globalAt.IsZero() {
 				if held := settledAt.Sub(globalAt); held > globalHoldLogThreshold {
-					logGlobalHold(ctx, globalCaller, held, globalWait, err)
+					logGlobalHold(ctx, globalCaller, globalExecution, held, globalWait, err)
 				}
 			}
 			if !dispatchAt.IsZero() {

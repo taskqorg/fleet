@@ -92,18 +92,13 @@ func (s *Store) appOf() *App {
 	return runningApp
 }
 
-type writeRouteKey struct{}
-
 func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string, retry bool, fn func(q *Request) error) error {
 	if q == nil {
 		return s.txLocks(ctx, nil, write, locks, retry, func(tx pgx.Tx) error { return fn(backgroundRequest(ctx, s.appOf(), tx)) })
 	}
 	sc := databaseScopeOf(q.person)
-	if write && q.r != nil && q.r.Pattern != "" {
-		ctx = context.WithValue(ctx, writeRouteKey{}, q.r.Pattern)
-		if ctx.Value(writeOperationKey{}) == nil {
-			ctx = withWriteOperation(ctx, q.r.Pattern)
-		}
+	if write && q.r != nil && q.r.Pattern != "" && ctx.Value(writeOperationKey{}) == nil {
+		ctx = withWriteOperation(ctx, q.r.Pattern)
 	}
 	return s.txLocks(ctx, sc, write, locks, retry, func(tx pgx.Tx) error {
 		q.tx = tx
@@ -195,6 +190,7 @@ func withSavepoint(q *Request, apply func(*Request) error) (err error) {
 	sub.tx, sub.accessTx = tx, tx
 	committed := false
 	defer func() {
+		locks.globalExecution = firstString(locks.globalExecution, local.globalExecution)
 		txLockStates.Delete(tx)
 		if !committed {
 			rollback := tx.Rollback(q.ctx())

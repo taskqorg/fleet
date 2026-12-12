@@ -141,7 +141,7 @@ func TestTaskAutostartSeparateGlobalHolds(t *testing.T) {
 	previousThreshold, previousLog := globalHoldLogThreshold, logGlobalHold
 	globalHoldLogThreshold = 0
 	holds := 0
-	logGlobalHold = func(_ context.Context, caller string, _, _ time.Duration, err error) {
+	logGlobalHold = func(_ context.Context, caller, _ string, _, _ time.Duration, err error) {
 		if caller != "dispatch.autostart" || err != nil {
 			t.Errorf("unexpected GLOBAL hold: caller=%q, err=%v", caller, err)
 		}
