@@ -46,7 +46,8 @@ func TestProblemOwnerDeadlineWalksTheChain(t *testing.T) {
 	nobody := seedUnownedProblem(t, e, "review-convergence", "hello-world", `{}`, old)
 	watchdog := seedUnownedProblem(t, e, "watchdog", "", `{}`, old)
 	// A Problem whose own run is still live has a mover.
-	host := e.registerHost(t, "deadline-live-host")
+	host := "deadline-live-host"
+	e.registerHost(t, host)
 	live := newID()
 	lifecycleTask(t, e, newID(), newID(), live, "running")
 	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, live, host)
