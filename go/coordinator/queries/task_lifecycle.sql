@@ -414,7 +414,7 @@ WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='fo
  AND a.value->>'headSha'=sqlc.arg(head_sha)::text
 ORDER BY a.seq DESC LIMIT 1;
 
--- name: TaskVisualHasIndependentReview :one
+-- name: TaskDeliveryHasIndependentReview :one
 -- Confirm an independent managed review of the exact delivered head recorded
 -- by an agent run in the same task and conversation.
 SELECT coalesce(
@@ -515,6 +515,67 @@ SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
     AND v.verification_key=sqlc.arg(verification_key)::text AND e.ended_at<=v.deadline)
  ))
  ORDER BY e.ended_at LIMIT 1;
+
+-- name: TaskInstalledCheckContinuesPublisher :one
+-- The latest primary result is an admitted check, with only reportless turns
+-- or earlier admissions for that key in the publisher's conversation.
+SELECT EXISTS (
+ SELECT 1 FROM execution publisher
+ JOIN execution verifier ON verifier.id=sqlc.arg(verifier_id) AND verifier.seq>publisher.seq
+  AND verifier.task_id=publisher.task_id AND verifier.project_id=publisher.project_id
+  AND verifier.session_id=publisher.session_id
+ JOIN session s ON s.id=publisher.session_id AND s.task_id=publisher.task_id AND s.project_id=publisher.project_id
+ JOIN task_delivery_verification v ON v.execution_id=verifier.id AND v.task_id=verifier.task_id AND v.project_id=verifier.project_id
+ WHERE publisher.id=sqlc.arg(publisher_id) AND s.tombstoned_at IS NULL
+  AND v.verification_key=sqlc.arg(verification_key)::text AND verifier.data->'report'->>'liveCheck'=v.verification_key
+  AND verifier.started_at>=sqlc.arg(delivered_at)::timestamptz AND verifier.started_at>=publisher.ended_at
+  AND verifier.ended_at BETWEEN verifier.started_at AND v.deadline
+  AND NOT EXISTS (
+   SELECT 1 FROM execution x
+   WHERE x.task_id=publisher.task_id AND x.seq>publisher.seq AND x.seq<verifier.seq
+    AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run') AND task_primary_attempt(x)
+    AND (
+     x.kind='agent_run' AND x.session_id=publisher.session_id AND x.project_id=publisher.project_id
+     AND x.started_at>=publisher.ended_at AND x.ended_at BETWEEN x.started_at AND verifier.started_at
+     AND (
+      x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
+      OR x.state IN ('succeeded','failed','cancelled') AND x.started_at>=sqlc.arg(delivered_at)::timestamptz
+       AND coalesce(x.data->'report'->>'liveCheck',v.verification_key)=v.verification_key
+       AND EXISTS (
+        SELECT 1 FROM task_delivery_verification prior
+        WHERE prior.execution_id=x.id AND prior.task_id=v.task_id AND prior.project_id=v.project_id
+         AND prior.verification_key=v.verification_key AND prior.attempt<v.attempt
+       )
+     )
+     AND coalesce(x.data->'requiredArtifacts','[]'::jsonb)='[]'::jsonb
+     AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
+     AND NOT EXISTS (
+      SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.role='original'
+       AND a.tombstoned_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
+       AND (a.required OR sqlc.arg(has_artifact_rules)::boolean)
+     )
+    ) IS NOT TRUE
+  )
+  AND NOT EXISTS (
+   SELECT 1 FROM execution x JOIN audit_log a ON a.project_id=x.project_id
+    AND coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')=x.id
+   WHERE x.task_id=publisher.task_id AND x.seq>publisher.seq AND x.seq<=verifier.seq
+    AND split_part(a.target,':',1)='publishing' AND a.field IN ('publish_draft','republish_draft')
+    AND coalesce(a.value->>'error','')=''
+    AND (lower(a.target),lower(a.value->>'host'),a.value->>'number',a.value->>'branch',a.value->>'headSha')
+        IS DISTINCT FROM (lower('publishing:'||sqlc.arg(repo)::text),lower(sqlc.arg(host)::text),
+         sqlc.arg(number)::text,sqlc.arg(branch)::text,sqlc.arg(head_sha)::text)
+  )
+)::boolean;
+
+-- name: TaskPublisherHasDeletedRequiredOriginal :one
+-- A deleted required original still identifies a result the publisher owed.
+SELECT EXISTS (
+ SELECT 1 FROM artifact a WHERE a.execution_id=sqlc.arg(execution_id) AND a.project_id=sqlc.arg(project_id)
+  AND (a.task_id IS NULL OR a.task_id=sqlc.arg(task_id)) AND a.role='original' AND a.required
+  AND a.name NOT LIKE 'mcp-lifecycle-%'
+  AND (a.state='deleted' OR a.deleted_at IS NOT NULL)
+)::boolean;
 
 -- name: TaskVisualRecoveryInstalledEvidence :one
 -- stage_since records Fleet's installed observation. deliveredAt is release publication time.

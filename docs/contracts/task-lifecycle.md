@@ -42,7 +42,9 @@ Exact task-linked delivery supplies a result after verification of the [required
 
 For nonvisual work with known completion requirements, verified installation can settle an abandoned publisher that did not report failure. Link the result to that execution only when managed review evidence identifies it as the publisher of the exact installed head. Prior rejection of the execution or delivery still blocks acceptance.
 
-When a human acceptance destination describes a reviewed PR in prose, an offer can use the confirmed publisher of the verified head if the latest turn lacks a work report or only confirms delivery without replacing the publisher's required originals. The offer retains the publisher's required originals. Named live checks and contradictory reports still gate the offer.
+For nonvisual work with known completion requirements, an admitted check of the exact installed delivery can verify the result of an earlier successful publisher in the same task conversation. Keep the publisher's stored required originals under their producing execution and the live report under its admitted verification execution. Require managed publication and independent review of the delivered head and a confirmed successful latest primary turn reporting the current key within its admission. Intervening primary turns must be confirmed reportless turns or earlier admissions for the same key, in the same conversation and without new required results. A different delivery, unrelated turn, missing required original or prior rejection cannot supply this result. Apply the current task and project acceptance policy.
+
+When a human acceptance destination describes a reviewed PR in prose, an offer can use the confirmed publisher of the verified head if the latest turn lacks a work report or only confirms delivery without replacing the publisher's required originals. A successful report for a named installed check follows the admitted-check rule above. Named live checks and contradictory reports still gate the offer.
 
 A `visualImpact: nonvisual` declaration classifies the work. It adds no result evidence requirement.
 

@@ -708,6 +708,49 @@ func (q *Queries) TaskDeliveryGapHasNewerWork(ctx context.Context, arg TaskDeliv
 	return column_1, err
 }
 
+const taskDeliveryHasIndependentReview = `-- name: TaskDeliveryHasIndependentReview :one
+SELECT coalesce(
+ a.value->'independent'='true'::jsonb AND a.value->>'sessionId'=e.session_id
+  AND e.session_id=$1::text
+  AND e.task_id=$2::text AND e.project_id=$3::text
+  AND e.kind='agent_run' AND e.tombstoned_at IS NULL,
+ false)::boolean AS matched
+FROM audit_log a
+LEFT JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
+WHERE a.project_id=$3::text AND split_part(a.target,':',1)='forge' AND a.field='code-review'
+ AND a.value->>'taskId'=$2::text AND lower(a.value->>'repo')=lower($4::text)
+ AND a.value->>'host'=$5::text AND a.value->>'branch'=$6::text
+ AND a.value->>'headSha'=$7::text
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type TaskDeliveryHasIndependentReviewParams struct {
+	SessionID string
+	TaskID    string
+	ProjectID string
+	Repo      string
+	Host      string
+	Branch    string
+	HeadSha   string
+}
+
+// Confirm an independent managed review of the exact delivered head recorded
+// by an agent run in the same task and conversation.
+func (q *Queries) TaskDeliveryHasIndependentReview(ctx context.Context, arg TaskDeliveryHasIndependentReviewParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryHasIndependentReview,
+		arg.SessionID,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Repo,
+		arg.Host,
+		arg.Branch,
+		arg.HeadSha,
+	)
+	var matched bool
+	err := row.Scan(&matched)
+	return matched, err
+}
+
 const taskDeliveryOwnedChecks = `-- name: TaskDeliveryOwnedChecks :many
 SELECT v.execution_id, v.deadline, v.verification_key FROM task_delivery_verification v
 JOIN execution e ON e.id=v.execution_id WHERE v.task_id=$1 AND e.state IN ('preparing','running','waiting')
@@ -1266,6 +1309,90 @@ func (q *Queries) TaskInactiveInProgress(ctx context.Context, limit int32) ([]st
 	return items, nil
 }
 
+const taskInstalledCheckContinuesPublisher = `-- name: TaskInstalledCheckContinuesPublisher :one
+SELECT EXISTS (
+ SELECT 1 FROM execution publisher
+ JOIN execution verifier ON verifier.id=$1 AND verifier.seq>publisher.seq
+  AND verifier.task_id=publisher.task_id AND verifier.project_id=publisher.project_id
+  AND verifier.session_id=publisher.session_id
+ JOIN session s ON s.id=publisher.session_id AND s.task_id=publisher.task_id AND s.project_id=publisher.project_id
+ JOIN task_delivery_verification v ON v.execution_id=verifier.id AND v.task_id=verifier.task_id AND v.project_id=verifier.project_id
+ WHERE publisher.id=$2 AND s.tombstoned_at IS NULL
+  AND v.verification_key=$3::text AND verifier.data->'report'->>'liveCheck'=v.verification_key
+  AND verifier.started_at>=$4::timestamptz AND verifier.started_at>=publisher.ended_at
+  AND verifier.ended_at BETWEEN verifier.started_at AND v.deadline
+  AND NOT EXISTS (
+   SELECT 1 FROM execution x
+   WHERE x.task_id=publisher.task_id AND x.seq>publisher.seq AND x.seq<verifier.seq
+    AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run') AND task_primary_attempt(x)
+    AND (
+     x.kind='agent_run' AND x.session_id=publisher.session_id AND x.project_id=publisher.project_id
+     AND x.started_at>=publisher.ended_at AND x.ended_at BETWEEN x.started_at AND verifier.started_at
+     AND (
+      x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
+      OR x.state IN ('succeeded','failed','cancelled') AND x.started_at>=$4::timestamptz
+       AND coalesce(x.data->'report'->>'liveCheck',v.verification_key)=v.verification_key
+       AND EXISTS (
+        SELECT 1 FROM task_delivery_verification prior
+        WHERE prior.execution_id=x.id AND prior.task_id=v.task_id AND prior.project_id=v.project_id
+         AND prior.verification_key=v.verification_key AND prior.attempt<v.attempt
+       )
+     )
+     AND coalesce(x.data->'requiredArtifacts','[]'::jsonb)='[]'::jsonb
+     AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
+     AND NOT EXISTS (
+      SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.role='original'
+       AND a.tombstoned_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
+       AND (a.required OR $5::boolean)
+     )
+    ) IS NOT TRUE
+  )
+  AND NOT EXISTS (
+   SELECT 1 FROM execution x JOIN audit_log a ON a.project_id=x.project_id
+    AND coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')=x.id
+   WHERE x.task_id=publisher.task_id AND x.seq>publisher.seq AND x.seq<=verifier.seq
+    AND split_part(a.target,':',1)='publishing' AND a.field IN ('publish_draft','republish_draft')
+    AND coalesce(a.value->>'error','')=''
+    AND (lower(a.target),lower(a.value->>'host'),a.value->>'number',a.value->>'branch',a.value->>'headSha')
+        IS DISTINCT FROM (lower('publishing:'||$6::text),lower($7::text),
+         $8::text,$9::text,$10::text)
+  )
+)::boolean
+`
+
+type TaskInstalledCheckContinuesPublisherParams struct {
+	VerifierID       string
+	PublisherID      string
+	VerificationKey  string
+	DeliveredAt      pgtype.Timestamptz
+	HasArtifactRules bool
+	Repo             string
+	Host             string
+	Number           string
+	Branch           string
+	HeadSha          string
+}
+
+// The latest primary result is an admitted check, with only reportless turns
+// or earlier admissions for that key in the publisher's conversation.
+func (q *Queries) TaskInstalledCheckContinuesPublisher(ctx context.Context, arg TaskInstalledCheckContinuesPublisherParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskInstalledCheckContinuesPublisher,
+		arg.VerifierID,
+		arg.PublisherID,
+		arg.VerificationKey,
+		arg.DeliveredAt,
+		arg.HasArtifactRules,
+		arg.Repo,
+		arg.Host,
+		arg.Number,
+		arg.Branch,
+		arg.HeadSha,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskLandedProblems = `-- name: TaskLandedProblems :many
 SELECT DISTINCT p.id,p.work FROM problem p
 LEFT JOIN task_wake prev ON prev.id='problem:'||p.id||':'||(p.reopened-1)||':closed'
@@ -1821,6 +1948,29 @@ func (q *Queries) TaskProblemWake(ctx context.Context, problemIds []string) ([]s
 	return items, nil
 }
 
+const taskPublisherHasDeletedRequiredOriginal = `-- name: TaskPublisherHasDeletedRequiredOriginal :one
+SELECT EXISTS (
+ SELECT 1 FROM artifact a WHERE a.execution_id=$1 AND a.project_id=$2
+  AND (a.task_id IS NULL OR a.task_id=$3) AND a.role='original' AND a.required
+  AND a.name NOT LIKE 'mcp-lifecycle-%'
+  AND (a.state='deleted' OR a.deleted_at IS NOT NULL)
+)::boolean
+`
+
+type TaskPublisherHasDeletedRequiredOriginalParams struct {
+	ExecutionID *string
+	ProjectID   *string
+	TaskID      *string
+}
+
+// A deleted required original still identifies a result the publisher owed.
+func (q *Queries) TaskPublisherHasDeletedRequiredOriginal(ctx context.Context, arg TaskPublisherHasDeletedRequiredOriginalParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskPublisherHasDeletedRequiredOriginal, arg.ExecutionID, arg.ProjectID, arg.TaskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskRecoveryAdmit = `-- name: TaskRecoveryAdmit :exec
 UPDATE task_recovery SET
  turns=CASE WHEN $3::boolean THEN least(turns+1,2) ELSE turns+1 END,
@@ -2324,49 +2474,6 @@ func (q *Queries) TaskUnresolvableDependency(ctx context.Context, taskID string)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
-}
-
-const taskVisualHasIndependentReview = `-- name: TaskVisualHasIndependentReview :one
-SELECT coalesce(
- a.value->'independent'='true'::jsonb AND a.value->>'sessionId'=e.session_id
-  AND e.session_id=$1::text
-  AND e.task_id=$2::text AND e.project_id=$3::text
-  AND e.kind='agent_run' AND e.tombstoned_at IS NULL,
- false)::boolean AS matched
-FROM audit_log a
-LEFT JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
-WHERE a.project_id=$3::text AND split_part(a.target,':',1)='forge' AND a.field='code-review'
- AND a.value->>'taskId'=$2::text AND lower(a.value->>'repo')=lower($4::text)
- AND a.value->>'host'=$5::text AND a.value->>'branch'=$6::text
- AND a.value->>'headSha'=$7::text
-ORDER BY a.seq DESC LIMIT 1
-`
-
-type TaskVisualHasIndependentReviewParams struct {
-	SessionID string
-	TaskID    string
-	ProjectID string
-	Repo      string
-	Host      string
-	Branch    string
-	HeadSha   string
-}
-
-// Confirm an independent managed review of the exact delivered head recorded
-// by an agent run in the same task and conversation.
-func (q *Queries) TaskVisualHasIndependentReview(ctx context.Context, arg TaskVisualHasIndependentReviewParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskVisualHasIndependentReview,
-		arg.SessionID,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.Repo,
-		arg.Host,
-		arg.Branch,
-		arg.HeadSha,
-	)
-	var matched bool
-	err := row.Scan(&matched)
-	return matched, err
 }
 
 const taskVisualInstalledEvidence = `-- name: TaskVisualInstalledEvidence :many
