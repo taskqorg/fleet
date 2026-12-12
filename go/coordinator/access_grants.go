@@ -91,6 +91,32 @@ func accessDBUser(project, grantID string) string {
 	return "fleet_" + s + "_" + hex.EncodeToString(sum[:3])
 }
 
+// accessGroupRole: the group role of a project database and level that mirrors the application role
+// (docs/designs/fleet-project-access.md#mirror-of-the-application-role): fleet_<project>_<database>_<level>, or with a
+// short hash of project and database when that is longer than fleet-provision's 32 characters. "" for a grant that
+// names no application role.
+func accessGroupRole(g accessGrant) string {
+	if g.Kind != "postgres" || deref(g.Scope.AppRole) == "" {
+		return ""
+	}
+	return accessGroupName(g.ProjectID, deref(g.Scope.Database), g.Level)
+}
+
+func accessGroupName(project, database, level string) string {
+	slug := func(v string) string {
+		return strings.Trim(accessNameStrip.ReplaceAllString(strings.ToLower(v), "_"), "_")
+	}
+	p, d := slug(project), slug(database)
+	if name := "fleet_" + p + "_" + d + "_" + level; p != "" && d != "" && len(name) <= 32 {
+		return name
+	}
+	if len(p) > 14 {
+		p = strings.TrimRight(p[:14], "_")
+	}
+	sum := sha256.Sum256([]byte(project + "/" + database))
+	return "fleet_" + p + "_" + hex.EncodeToString(sum[:3]) + "_" + level[:1]
+}
+
 func accessKeyName(project, server string) string { return project + "@" + server }
 
 // accessJumpLabel: the name of a project's key on a jump server (fleet-provision's label pattern).
@@ -116,15 +142,13 @@ func accessPathItems(level string, scope contract.AccessScope) []string {
 }
 
 // accessPGTables: a postgres scope's tables as fleet-provision takes them: names, or * followed by rules: -name (no
-// access), =name (read only), %name:col:...:!col (by column: UPDATE on the plain columns, no SELECT on the ! ones).
+// access), %name:col:...:!col (by column: UPDATE on the plain columns, no SELECT on the ! ones). A stored readOnly list
+// (removed 2026-12-12) is ignored.
 func accessPGTables(scope contract.AccessScope) string {
 	if len(scope.Tables) == 1 && scope.Tables[0] == "*" {
 		out := "*"
 		for _, t := range scope.Exclude {
 			out += ",-" + t
-		}
-		for _, t := range scope.ReadOnly {
-			out += ",=" + t
 		}
 		for _, c := range scope.Columns {
 			out += ",%" + c.Table
@@ -140,12 +164,10 @@ func accessPGTables(scope contract.AccessScope) string {
 	return strings.Join(scope.Tables, ",")
 }
 
-// accessPGRules: the deny-list rules of a postgres scope in words, for the card and access_grants.
+// accessPGRules: the deny-list rules of a postgres scope without an application role in words, for the card and
+// access_grants.
 func accessPGRules(s contract.AccessScope) []string {
 	var out []string
-	if len(s.ReadOnly) > 0 {
-		out = append(out, "read only (SELECT) on "+strings.Join(s.ReadOnly, ", "))
-	}
 	for _, c := range s.Columns {
 		line := c.Table + ": no INSERT or DELETE"
 		if len(c.Update) > 0 {
@@ -186,6 +208,10 @@ func accessRecipe(g accessGrant, via string) []string {
 			fmt.Sprintf("On %s: OS user %s, no shell, may forward only to 127.0.0.1:3306", g.ServerID, user),
 			fmt.Sprintf("MySQL: CREATE USER %s@127.0.0.1; GRANT %s ON %s; nothing else", accessDBUser(g.ProjectID, g.ID), privs, strings.Join(on, ", ")))
 	case "postgres":
+		if group := accessGroupRole(g); group != "" {
+			out = append(out, accessMirrorRecipe(g, user, group)...)
+			break
+		}
 		privs, ro := "SELECT", ", read-only by default"
 		if g.Level == "write" {
 			privs, ro = "SELECT, INSERT, UPDATE, DELETE", ""
@@ -222,12 +248,64 @@ func accessRecipe(g accessGrant, via string) []string {
 		}
 	}
 	probe := "Probe: reading works"
-	if g.Level == "read" {
+	if group := accessGroupRole(g); group != "" {
+		probe = "Probe: mirrors " + deref(g.Scope.AppRole) + " again and reports drift, reading works"
+		if g.Level == "write" {
+			probe += ", one row of a table with triggers is updated in a rolled-back transaction"
+		} else {
+			probe += ", writing is refused"
+		}
+		probe += ", Closed tables and hidden columns are refused"
+	} else if g.Level == "read" {
 		probe += ", writing is refused"
 	} else if g.Kind == "postgres" {
 		probe += ", an empty write works, read-only tables and hidden columns are refused"
 	}
 	return append(out, probe, "Credentials stay on PDS18 (fleet secrets); only fingerprints are stored")
+}
+
+// accessMirrorRecipe: the card lines of a grant that mirrors the application role: the level in words, the Closed set,
+// that migrations follow, then the roles.
+func accessMirrorRecipe(g accessGrant, user, group string) []string {
+	app, database := deref(g.Scope.AppRole), deref(g.Scope.Database)
+	level, copied := "Read", "SELECT"
+	if g.Level == "write" {
+		level, copied = "Read and change", "SELECT, INSERT, UPDATE, DELETE, sequences and EXECUTE on functions"
+	}
+	out := []string{
+		fmt.Sprintf("%s: what the application role %s may do with data in %s.public, minus Closed", level, app, database),
+	}
+	var closed []string
+	if len(g.Scope.Exclude) > 0 {
+		closed = append(closed, strings.Join(g.Scope.Exclude, ", "))
+	}
+	for _, c := range g.Scope.Columns {
+		for _, col := range c.Hide {
+			closed = append(closed, c.Table+"."+col)
+		}
+	}
+	if len(closed) > 0 {
+		out = append(out, "Closed (sign-in secrets): "+strings.Join(closed, ", ")+", and the views that read them")
+	} else {
+		out = append(out, "Closed: nothing")
+	}
+	out = append(out, "New tables and functions from migrations follow the application role automatically (except Closed)")
+	for _, c := range g.Scope.Columns {
+		if len(c.Update) > 0 && g.Level == "write" {
+			out = append(out, c.Table+": UPDATE only ("+strings.Join(c.Update, ", ")+")")
+		}
+	}
+	out = append(out,
+		fmt.Sprintf("On %s: OS user %s, no shell, may forward only to 127.0.0.1:5432", g.ServerID, user),
+		fmt.Sprintf("PostgreSQL details: group role %s holds a copy of %s's privileges in %s.public (%s; never TRUNCATE or DDL) and is a member of no role; login role %s (login from 127.0.0.1 to %s only, reads whole tables past row policies, statement timeout) is a member of %s only, never of %s or the owner",
+			group, app, database, copied, accessDBUser(g.ProjectID, g.ID), database, group, app))
+	if g.Level == "write" {
+		out = append(out, "Writes: sql_execute through the outside agent hub only, one INSERT, UPDATE, DELETE or SELECT per call, committed; DDL, roles, settings and COPY refused; every statement recorded with the person; a refusal outside Closed mirrors again and retries once, then is reported to the owner as a Problem")
+		if len(g.Scope.ActorSettings) > 0 {
+			out = append(out, "Each write sets fleet.actor and "+strings.Join(g.Scope.ActorSettings, ", ")+" to the person's email")
+		}
+	}
+	return out
 }
 
 func accessGrantView(g accessGrant, via string) contract.AccessGrantView {
@@ -524,13 +602,22 @@ func accessScopeCheck(kind string, s *contract.AccessScope) error {
 			}
 		}
 	case "postgres":
+		if len(s.ReadOnly) > 0 {
+			return fail(400, "readOnly was removed (owner decision 2026-12-12): triggers write audit tables, so a read-only table broke every update of its source; leave such tables writable, put sign-in secrets in exclude, and name appRole to mirror the application role")
+		}
 		if s.Database == nil || !accessPGName.MatchString(*s.Database) || len(s.Tables) == 0 || len(s.Tables) > 200 || len(s.Paths) > 0 ||
-			len(s.Exclude)+len(s.ReadOnly)+len(s.Columns) > 199 {
-			return fail(400, "A postgres scope names database and tables (lowercase table names, or [\"*\"] with optional exclude, readOnly and columns lists)")
+			len(s.Exclude)+len(s.Columns) > 199 {
+			return fail(400, "A postgres scope names database and tables (lowercase table names, or [\"*\"] with an optional appRole and exclude and columns lists)")
 		}
 		all := len(s.Tables) == 1 && s.Tables[0] == "*"
-		if (len(s.Exclude) > 0 || len(s.ReadOnly) > 0 || len(s.Columns) > 0) && !all {
-			return fail(400, "exclude, readOnly and columns go with tables [\"*\"] only")
+		if (len(s.Exclude) > 0 || len(s.Columns) > 0 || s.AppRole != nil) && !all {
+			return fail(400, "appRole, exclude and columns go with tables [\"*\"] only")
+		}
+		if s.AppRole != nil {
+			app := *s.AppRole
+			if !accessPGName.MatchString(app) || strings.HasPrefix(app, "fleet_") || strings.HasPrefix(app, "pg_") || app == "postgres" || app == "public" {
+				return fail(400, "appRole names the application's own database role (lowercase, not postgres, public, pg_* or fleet_*)")
+			}
 		}
 		seen := map[string]bool{}
 		named := func(t string) error {
@@ -538,12 +625,12 @@ func accessScopeCheck(kind string, s *contract.AccessScope) error {
 				return fail(400, "Bad table name "+t)
 			}
 			if seen[t] {
-				return fail(400, "Table "+t+" is named twice in exclude, readOnly or columns")
+				return fail(400, "Table "+t+" is named twice in exclude or columns")
 			}
 			seen[t] = true
 			return nil
 		}
-		for _, t := range append(append([]string{}, s.Exclude...), s.ReadOnly...) {
+		for _, t := range s.Exclude {
 			if err := named(t); err != nil {
 				return err
 			}
@@ -595,17 +682,16 @@ func accessScopeCheck(kind string, s *contract.AccessScope) error {
 
 // accessPGOnly: the scope uses a field only postgres grants take.
 func accessPGOnly(s *contract.AccessScope) bool {
-	return len(s.ReadOnly) > 0 || len(s.Columns) > 0 || len(s.ActorSettings) > 0 || len(s.DenyFunctions) > 0
+	return len(s.ReadOnly) > 0 || len(s.Columns) > 0 || len(s.ActorSettings) > 0 || len(s.DenyFunctions) > 0 || s.AppRole != nil
 }
 
-// accessLevelCheck: rules that only make sense for one level. A read grant has no UPDATE columns, read-only list or
-// write settings.
+// accessLevelCheck: rules that only make sense for one level. A read grant has no UPDATE columns or write settings.
 func accessLevelCheck(level string, s contract.AccessScope) error {
 	if level == "write" {
 		return nil
 	}
-	if len(s.ReadOnly) > 0 || len(s.ActorSettings) > 0 || len(s.DenyFunctions) > 0 {
-		return fail(400, "readOnly, actorSettings and denyFunctions belong to a write grant")
+	if len(s.ActorSettings) > 0 || len(s.DenyFunctions) > 0 {
+		return fail(400, "actorSettings and denyFunctions belong to a write grant")
 	}
 	for _, c := range s.Columns {
 		if len(c.Update) > 0 {
@@ -675,6 +761,13 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return no, err
 	}
+	self := ""
+	if err == nil {
+		self = prev.ID
+	}
+	if err := accessGroupConflict(q, r.ProjectId, r.Server, self, string(r.Kind), string(r.Level), r.Scope); err != nil {
+		return no, err
+	}
 	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups}
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
@@ -717,6 +810,45 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	}
 	g.QuestionID = &qid
 	return accessGrantView(g, via), nil
+}
+
+// accessGroupConflict: grants that share a group role (one per project database and level) must mirror the same
+// application role minus the same Closed set; a scope that differs from a live grant's is refused.
+func accessGroupConflict(q *Request, project, server, self, kind, level string, s contract.AccessScope) error {
+	if kind != "postgres" || s.AppRole == nil {
+		return nil
+	}
+	live, err := q.db().AccessGrantLiveForUser(q.ctx(), db.AccessGrantLiveForUserParams{ProjectID: project, ServerID: server, ID: self})
+	if err != nil {
+		return err
+	}
+	group := accessGroupName(project, deref(s.Database), level)
+	for _, o := range live {
+		var pl accessGrantPayload
+		lenientDecode(o.Payload, &pl)
+		if o.Kind != "postgres" || o.Level != level || pl.Scope.AppRole == nil || deref(pl.Scope.Database) != deref(s.Database) {
+			continue
+		}
+		if string(accessMirrorInputs(pl.Scope)) != string(accessMirrorInputs(s)) {
+			return fail(409, "Grant "+o.ID+" already sets group role "+group+" for application role "+deref(pl.Scope.AppRole)+" and its Closed set; ask with the same appRole, exclude and columns, or revoke that grant first")
+		}
+	}
+	return nil
+}
+
+// accessMirrorInputs: what decides a group role's privileges, in a form two scopes compare by.
+func accessMirrorInputs(s contract.AccessScope) []byte {
+	exclude := slices.Sorted(slices.Values(s.Exclude))
+	columns := make([]contract.AccessColumnRule, 0, len(s.Columns))
+	for _, c := range s.Columns {
+		columns = append(columns, contract.AccessColumnRule{Table: c.Table, Update: slices.Sorted(slices.Values(c.Update)), Hide: slices.Sorted(slices.Values(c.Hide))})
+	}
+	slices.SortFunc(columns, func(a, b contract.AccessColumnRule) int { return strings.Compare(a.Table, b.Table) })
+	return jsonBytes(struct {
+		AppRole string                      `json:"appRole"`
+		Exclude []string                    `json:"exclude"`
+		Columns []contract.AccessColumnRule `json:"columns"`
+	}{deref(s.AppRole), exclude, columns})
 }
 
 // questionsWithdrawKeep withdraws a card without ending its grant (the grant asks again at once).
