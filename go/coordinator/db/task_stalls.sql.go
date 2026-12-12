@@ -227,7 +227,7 @@ WITH signals AS (
          WHEN e.id IS NOT NULL THEN coalesce(nullif(e.summary,''), 'The worker could not continue')
          WHEN age.kind <> '' THEN age.reason
          ELSE '' END::text AS reason,
-    coalesce(q.asked_at + interval '30 minutes', lease.since, e.reported_at,
+    coalesce(q.asked_at + make_interval(secs => $1::float8), lease.since, e.reported_at,
       CASE WHEN age.kind <> '' THEN age.since END)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
@@ -271,7 +271,7 @@ WITH signals AS (
       AND NOT (qq.data ? 'stallEscalation')
       AND (qq.data->'deliveryTarget'->>'reason') IS DISTINCT FROM 'project-forge-permission-denied'
       AND task_recovery_question_cause(qq.kind::text, qq.asked_by, qq.data) IS NULL
-      AND qq.asked_at <= $1::timestamptz - interval '30 minutes'
+      AND qq.asked_at <= $2::timestamptz - make_interval(secs => $1::float8)
     ORDER BY qq.asked_at, qq.seq LIMIT 1
   ) q ON true
   LEFT JOIN LATERAL (
@@ -279,7 +279,7 @@ WITH signals AS (
     SELECT 'recovery_exhausted'::text AS kind, p.data->>'executionId' AS execution_id,
       p.data->>'reason' AS reason, p.stall_since AS since
     FROM task_recovery r JOIN problem p ON p.cause='problem:task-recovery:'||r.task_id||':recovery_exhausted'
-    WHERE r.task_id=t.id AND r.deadline=p.stall_since AND r.deadline<=$1::timestamptz
+    WHERE r.task_id=t.id AND r.deadline=p.stall_since AND r.deadline<=$2::timestamptz
       AND p.state='open' AND t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery',
       'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
       AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
@@ -299,11 +299,11 @@ WITH signals AS (
     -- run with no event past the silent limit is a silent stall. A live run no longer hides its task.
     SELECT ax.id,
       CASE WHEN ax.state='preparing' AND ax.host_id IS NOT NULL AND placed.at IS NOT NULL AND last_ev.at IS NULL
-             AND GREATEST(placed.at, $2::timestamptz) <= $1::timestamptz - make_interval(secs => $3::float8) THEN 'handoff'
+             AND GREATEST(placed.at, $3::timestamptz) <= $2::timestamptz - make_interval(secs => $4::float8) THEN 'handoff'
            WHEN ax.state='cancelled' AND ax.observation='confirmed' AND ax.data->>'automaticStop'='handoff-limit'
              AND last_ev.at IS NULL THEN 'handoff'
            WHEN ax.state='running'
-             AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), $2::timestamptz) <= $1::timestamptz - make_interval(secs => $4::float8) THEN 'silent'
+             AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), $3::timestamptz) <= $2::timestamptz - make_interval(secs => $5::float8) THEN 'silent'
            ELSE '' END::text AS kind,
       CASE WHEN ax.state='running' THEN 'The run sent no progress for an hour'
            WHEN ax.state='cancelled' THEN 'The run never started on its host and was cancelled at its handoff limit'
@@ -328,17 +328,18 @@ WITH signals AS (
   ) age ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
-    AND ($5::text IS NULL OR t.id=$5::text)
+    AND ($6::text IS NULL OR t.id=$6::text)
 )
 SELECT task_id, project_id, code, title, execution_id, question_id, question_kind, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
 `
 
 type TaskStallSignalsParams struct {
-	NowAt       pgtype.Timestamptz
-	Started     pgtype.Timestamptz
-	HandoffSecs float64
-	SilentSecs  float64
-	TaskID      *string
+	QuestionSecs float64
+	NowAt        pgtype.Timestamptz
+	Started      pgtype.Timestamptz
+	HandoffSecs  float64
+	SilentSecs   float64
+	TaskID       *string
 }
 
 type TaskStallSignalsRow struct {
@@ -358,6 +359,7 @@ type TaskStallSignalsRow struct {
 
 func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsParams) ([]TaskStallSignalsRow, error) {
 	rows, err := q.db.Query(ctx, taskStallSignals,
+		arg.QuestionSecs,
 		arg.NowAt,
 		arg.Started,
 		arg.HandoffSecs,

@@ -235,7 +235,7 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 }
 
 func taskIdleInterval() time.Duration {
-	return max(time.Millisecond, envMs("FLEET_TASK_LIVENESS_IDLE_MS", 2*60*60*1000))
+	return max(time.Millisecond, envMs("FLEET_TASK_LIVENESS_IDLE_MS", int(taskIdleLimit/time.Millisecond)))
 }
 
 func idleStallSince(t db.Task, latest db.TaskAcceptanceExecutionRow, idle time.Duration) time.Time {

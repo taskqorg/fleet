@@ -12,9 +12,6 @@ import (
 )
 
 const (
-	// problemOwnerLimit: how long an open Problem may sit with nobody able to act
-	// on it before the next actor takes it (state deadlines, Problem owner).
-	problemOwnerLimit = 30 * time.Minute
 	// limitPassCap: the most deadline hand-offs one minute pass makes, so a
 	// backlog drains over minutes instead of waking every bot at once.
 	limitPassCap = 10

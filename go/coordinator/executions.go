@@ -1293,7 +1293,7 @@ func init() {
 
 // lostAfter: an unfinished run whose host lost track of it (observation unconfirmed) or that has not answered its
 // stop is ended after this long without a receipt; no host will finish it and its questions cannot be acted on.
-var lostAfter = envMs("FLEET_LOST_AFTER_MS", int(time.Hour/time.Millisecond))
+var lostAfter = envMs("FLEET_LOST_AFTER_MS", int(lostRunLimit/time.Millisecond))
 
 func init() {
 	op("executions_abandon", func(q *Request, r *contract.ExecutionsAbandonRequest) (contract.ExecutionsAbandonReply, error) {
