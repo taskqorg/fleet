@@ -697,7 +697,7 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		every(ctx, "problems-watch", envMs("FLEET_PROBLEMS_WATCH_TICK_MS", 60_000), func(ctx context.Context) error {
 			watchErr := a.store.Write(ctx, nil, []string{"problems:watch"}, problemsWatch)
-			return errors.Join(watchErr, a.reconcileProjectSiteProblems(ctx))
+			return errors.Join(watchErr, assignDueProblemOwners(ctx, a, time.Now()), a.reconcileProjectSiteProblems(ctx))
 		})
 	})
 	op("problems_list", problemsList)
@@ -1702,9 +1702,6 @@ func problemsWatch(q *Request) error {
 		afterCommit(q, q.app.wakeBots)
 	}
 	if err := syncStuckProblemClusters(q, now); err != nil {
-		return err
-	}
-	if err := assignDueProblemOwners(q, now); err != nil {
 		return err
 	}
 	if err := botBreaker(q, now); err != nil {

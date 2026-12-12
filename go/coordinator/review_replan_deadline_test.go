@@ -89,9 +89,14 @@ func TestReviewReplanPreparingAtLimitGoesToOwner(t *testing.T) {
 	if got := replanDeadlineStep(t, e, taskID, limit.Add(-time.Minute)); got != "" {
 		t.Fatalf("before the limit = %q", got)
 	}
-	if got := replanDeadlineStep(t, e, taskID, limit.Add(time.Minute)); got != "review replan timed out" {
-		t.Fatalf("at the limit = %q", got)
+	// The old coordinator settled the wake after requesting the stop.
+	wakeID := "task:" + taskID
+	lifecycleSQL(t, e, `UPDATE problem SET data=data||'{"timedOut":true}'::jsonb WHERE cause=$1`, reviewReplanCause(taskID))
+	lifecycleSQL(t, e, `UPDATE task_wake SET disposition='review replan timed out, awaiting stop' WHERE id=$1`, wakeID)
+	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+		t.Fatal(err)
 	}
+	runLifecycleWake(t, e, wakeID, limit.Add(time.Minute))
 	if n := replanOwnerCards(t, e, taskID); n != 1 {
 		t.Fatalf("owner cards after a preparing replan expired = %d, want 1", n)
 	}

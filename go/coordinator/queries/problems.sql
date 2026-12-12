@@ -800,7 +800,7 @@ UPDATE problem SET owner_bot_id = sqlc.narg(bot), woken_at = NULL,
 WHERE id = @id AND state = 'open' AND source = 'connection-health'
  AND (owner_bot_id IS DISTINCT FROM sqlc.narg(bot)::text OR data->>'reader' IS DISTINCT FROM @reader::text);
 
--- name: ProblemsOwnerDue :many
+-- name: ProblemsOwnerDue :one
 -- Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot, no open owner card,
 -- no stall ladder of their own and no live run named in their evidence. Owner-only sources keep their own route.
 SELECT p.* FROM problem p
@@ -815,7 +815,7 @@ WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bo
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId'
     AND e.state IN ('preparing', 'running', 'waiting'))
 ORDER BY p.phase_at, p.seq
-LIMIT @lim;
+LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED;
 
 -- name: ProblemMarkOwnerDeadline :exec
 -- Records the hand-off attempt and its rung in the Problem's evidence.

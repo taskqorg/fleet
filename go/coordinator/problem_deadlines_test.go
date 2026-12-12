@@ -25,9 +25,7 @@ func sinceDeploy(t *testing.T) {
 
 func runOwnerDeadlines(t *testing.T, e *testCoordEnv, now time.Time) {
 	t.Helper()
-	if err := e.app.store.Write(e.ctx, nil, []string{"problems:watch"}, func(q *Request) error {
-		return assignDueProblemOwners(q, now)
-	}); err != nil {
+	if err := assignDueProblemOwners(e.ctx, e.app, now); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -90,6 +88,10 @@ func TestProblemOwnerDeadlineWalksTheChain(t *testing.T) {
 	runOwnerDeadlines(t, e, now)
 	if owner, card := problemActor(t, e, projectOnly); owner != "deadline-pm" || card {
 		t.Fatalf("PM bot rung: owner=%q card=%v", owner, card)
+	}
+	var pmRuns int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM execution WHERE bot_id='deadline-pm'").Scan(&pmRuns); err != nil || pmRuns != 1 {
+		t.Fatalf("PM wake without a Problems trigger = %d (%v), want 1", pmRuns, err)
 	}
 	if owner, card := problemActor(t, e, recovery); owner != "" || !card {
 		t.Fatalf("task recovery without duty: owner=%q card=%v, want an owner card", owner, card)

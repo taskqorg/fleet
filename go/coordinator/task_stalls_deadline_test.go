@@ -67,8 +67,8 @@ func TestWorkStallDiagnosisWithoutBotGoesToOwner(t *testing.T) {
 	now := time.Now().UTC()
 	id := seedStuckSystemStall(t, e, "system", "working", now.Add(-time.Hour))
 	lifecycleSQL(t, e, `UPDATE problem SET stall_deadline=$2 WHERE id=$1`, id, now.Add(-time.Minute))
-	if stage, _ := advanceSeededStall(t, e, id, now); stage != "owner" {
-		t.Fatalf("system stage expired without a bot: stage=%q, want owner", stage)
+	if stage, card := advanceSeededStall(t, e, id, now); stage != "owner" || !card {
+		t.Fatalf("system stage expired without a bot: stage=%q card=%v, want an owner card", stage, card)
 	}
 }
 

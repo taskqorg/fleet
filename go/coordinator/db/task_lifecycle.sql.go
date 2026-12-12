@@ -2617,6 +2617,14 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IN ('queued','in_progress','waiting','paused')
   ))
   OR EXISTS (
+   -- The previous replan timeout settled its wake while waiting for a stop.
+   SELECT 1 FROM task_wake w JOIN problem p ON p.cause='review-nonconvergent:'||t.id
+   WHERE w.id='task:'||t.id AND w.disposition='review replan timed out, awaiting stop'
+     AND p.state='open' AND p.tombstoned_at IS NULL AND p.data->>'timedOut'='true'
+     AND p.data->>'escalated' IS DISTINCT FROM 'true' AND p.data->>'finished' IS DISTINCT FROM 'true'
+     AND t.held_by IS NULL
+  )
+  OR EXISTS (
    SELECT 1 FROM question q JOIN execution e ON e.id=q.execution_id
    WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open'
     AND (task_recovery_offer_retired(q.id) OR NOT (e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
