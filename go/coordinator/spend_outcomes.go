@@ -33,9 +33,15 @@ type spendTaskDay struct {
 }
 
 type spendOverviewDetails struct {
-	Items     []contract.SpendTopItem
-	TaskSpend []spendTaskDay
-	BadRuns   spendAmount
+	Items            []contract.SpendTopItem
+	TaskSpend        []spendTaskDay
+	BadRuns          spendAmount
+	CoverageModels   []contract.SpendUnpricedModel
+	CoverageProfiles []struct {
+		Profile string
+		USD     float64
+	}
+	UnknownBotUSD float64
 }
 
 type spendTaskOutcome struct {

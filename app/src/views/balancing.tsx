@@ -1,6 +1,5 @@
-// Private T-FLT-748 normal-route preview adapter.
 import { createSignal, Show } from 'solid-js';
-import { Button, ErrorBanner, Skeleton } from '../../../packages/ui/src/index.ts';
+import { ErrorBanner, Skeleton, type AmountChange, harnesses, kinds, type Weights } from '../../../packages/ui/src/index.ts';
 import { BalancingStageOne } from '../../../packages/ui/book/scenes/pages/system/balancing/scene.tsx';
 import { clock, type Change, type Overview, type Window } from '../../../packages/ui/book/scenes/pages/system/balancing/fixture.ts';
 import { op } from '../api.ts';
@@ -19,15 +18,19 @@ export function Balancing() {
   const request = () => ({ project: new URLSearchParams(search()).get('project') || undefined, window: window() });
   const read = useView('balance_view', request);
   const overview = (): Overview | undefined => {
-    const raw = (read.data as unknown as { stageOne?: Omit<Overview, 'split'> & { split: { now: number[]; h24?: number[]; d7?: number[]; '24h'?: number[]; '7d'?: number[] } } } | undefined)?.stageOne;
+    const raw = read.data?.stageOne;
     if (!raw) return undefined;
+    const weights = raw.weights?.length === 3 ? raw.weights as Weights : null;
     return {
       ...raw,
-      split: {
-        now: raw.split.now,
-        '24h': raw.split['24h'] ?? raw.split.h24 ?? [0, 0, 0, 0],
-        '7d': raw.split['7d'] ?? raw.split.d7 ?? [0, 0, 0, 0],
-      },
+      weights,
+      picks: (raw.starts ?? []).flatMap(start => {
+        const kind = kinds.find(kind => kind === start.harness);
+        if (!kind) return [];
+        const drawn = kinds.find(kind => kind === start.drawn);
+        return [{ kind, reason: drawn ? `Drawn ${harnesses[drawn].label} · ${start.reason ?? 'No eligible route'} · went to ${harnesses[kind].label}.` : undefined }];
+      }),
+      split: { now: raw.split.now, '24h': raw.split.h24, '7d': raw.split.d7 },
     };
   };
   let receipt: string | undefined;
@@ -37,11 +40,31 @@ export function Balancing() {
     field: change.kind === 'agents' ? 'preference' : 'intake',
     value: change.value as BalanceSetRequest['value'], until: change.until ?? undefined, dryRun,
   });
+  const amountMutation = async (change: AmountChange, dryRun: boolean) => {
+    const { field, value } = change;
+    return op('balance_set', {
+      item: change.field === 'weights' ? { kind: 'installation', id: 'balancing' } : { kind: 'subscription', id: change.id },
+      field, value, dryRun, until: change.field === 'weights' ? change.until : undefined,
+    });
+  };
   return <>
     <Show when={hasWorkOrigin()}><WorkReturn parent="/system" close={false} /></Show>
     <Show when={read.error}>{error => <ErrorBanner text={error()} onRetry={read.reload} />}</Show>
     <Show when={overview() != null} fallback={<Skeleton rows={5} />}>
       <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock}
+        amounts={{
+          preview: async change => {
+            const result = await amountMutation(change, true);
+            const moved = result.preview.length;
+            return result.warning ?? (moved ? `${moved} queued ${moved === 1 ? 'route would change' : 'routes would change'}. Running work stays assigned.` : 'No queued routes would change. Running work stays assigned.');
+          },
+          apply: async change => {
+            const response = await amountMutation(change, false);
+            await read.reload();
+            return response.changeId ?? '';
+          },
+          undo: async change => { await op('balance_undo', { change }); await read.reload(); },
+        }}
         preview={async c => {
           const r = await mutate(c, true);
           return r.warning ?? (r.preview.length ? 'The queued runs would be evaluated with this setting. Running work stays assigned.' : 'No queued runs would move. Running work stays assigned.');

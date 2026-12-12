@@ -19,3 +19,11 @@ On a phone, each row stacks its facts above its controls. Explain “Changes app
 ## Scene
 
 [Private stage-one scene](../../../packages/ui/book/scenes/pages/system/balancing/scene.json). The coordinator contract lives in [Work allocation](../../work-allocation.md#interface).
+
+## Balancing amounts
+
+Target for T-FLT-928. Show the next ten shares as ten labeled, color-coded tokens and a percentage sum. Show the last ten real starts alongside it on desktop and below it on a phone, newest first. Mark each fallback without relying on color and name the drawn kind, the reason it could not start and the actual kind. Show the preference order when shares are unset.
+
+Editing makes each token a button that changes its kind. A draggable boundary changes adjacent counts and also works from the keyboard. Both strips fit the phone viewport and editable tokens wrap into two rows of five.
+
+On the account used bar, mark the account's existing switch percentage. Drag the line or type the value. Both editors offer inline Preview, Apply, Cancel and Undo, with focus and scroll restored when the editor closes. See [Work allocation](../../work-allocation.md#owner-set-shares-and-account-lines).

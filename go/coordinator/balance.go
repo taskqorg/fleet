@@ -245,12 +245,7 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		if len(group) > 1 {
 			sub.QuotaAccountId = &id
 		}
-		readings := k.readings[quotaID]
-		grouped := deref(sub.Harness) == "antigravity" && slices.ContainsFunc(readings, Reading.antigravityGrouped)
-		for _, reading := range readings {
-			if grouped && !reading.antigravityGrouped() {
-				continue
-			}
+		for _, reading := range balanceAccountReadings(k, account) {
 			if !slices.Contains(hostIDs, deref(reading.HostID)) {
 				reading.HostID = nil
 			}
@@ -332,6 +327,35 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		coding = contract.ModelClassDefinition{}
 	}
 	stageOne := balanceStageOne(&out, coding, installation, settings, o.now)
+	if installation.Weights != nil && validBalanceWeights(*installation.Weights) {
+		stageOne.Weights = installation.Weights
+		var ready, blocked []string
+		for i, kind := range balanceWeightKinds {
+			if (*installation.Weights)[i] == 0 {
+				continue
+			}
+			for _, entry := range stageOne.Agents {
+				if entry.Id != kind {
+					continue
+				}
+				switch {
+				case entry.Availability == "Yes":
+					ready = append(ready, entry.Name)
+				case strings.HasPrefix(entry.Availability, "No · "):
+					blocked = append(blocked, entry.Name+" cannot start. "+strings.TrimPrefix(entry.Availability, "No · "))
+				}
+			}
+		}
+		stageOne.Next = "No configured kind is confirmed ready."
+		if len(ready) > 0 {
+			stageOne.Next = strings.Join(ready, ", ") + " can start now."
+		}
+		stageOne.PreferredBlocked = strings.Join(blocked, " ")
+	}
+	stageOne.Starts, err = balanceNewStarts(q, r.Project)
+	if err != nil {
+		return out, err
+	}
 	stageOne.InstallationEditable = ptr(q.person != nil && fullAccess(q.person))
 	out.StageOne = &stageOne
 	return out, nil
@@ -367,7 +391,7 @@ func balanceTakeVisible(assigned, visible []string) bool {
 func balanceSubscription(q *Request, account dispatchAccountRec, project string, projects, hostIDs []string) contract.BalanceSubscription {
 	director := directorOf(q)
 	sub := contract.BalanceSubscription{
-		Id: account.ID, Name: account.Name, Harness: account.Harness, Intake: balanceIntake(account.Intake),
+		Id: account.ID, Name: account.Name, Harness: account.Harness, Intake: balanceIntake(account.Intake), SwitchPct: account.SwitchPct,
 		Preference: "default", Holder: account.Holder, TakeProjects: []string{}, Logins: []contract.BalanceLogin{},
 		Periods: []contract.BalancePeriod{}, QuotaState: "unknown",
 		CallerMayUse: deref(account.Holder) == director || mayTakeAccount(q, director, project, account.takeProjects),
@@ -735,6 +759,7 @@ func balanceStageOne(out *contract.BalanceViewReply, coding contract.ModelClassD
 		accounts = append(accounts, contract.BalanceStageOneAccount{
 			Id: s.Id, Name: name, Running: subRunning, Value: s.Intake,
 			Used: used, Reset: reset, Ready: ready, Unfinished: unfinished,
+			SwitchPct: s.SwitchPct, CanEditQuota: s.CanEdit,
 		})
 	}
 

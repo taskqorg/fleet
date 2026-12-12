@@ -351,6 +351,7 @@ type candidate struct {
 	Effort           *string `json:"effort,omitempty"`
 	modelProfile     json.RawMessage
 	modelClassRef    *contract.DefinitionRef
+	drawnKind        string
 	Subscription     *candidateSubscription `json:"subscription"`
 	Host             string                 `json:"host"`
 	Skipped          string                 `json:"skipped,omitempty"`
@@ -1533,14 +1534,20 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 				quota := quotaAccountID(s.ID, k.quotaAliases)
-				readings := placementReadings(k.readings[quota], k.localReadings[s.ID], s.SwitchPct)
+				switchPct := s.SwitchPct
+				if quota != s.ID {
+					if i := slices.IndexFunc(k.accounts, func(a dispatchAccountRec) bool { return a.ID == quota }); i >= 0 {
+						switchPct = k.accounts[i].SwitchPct
+					}
+				}
+				readings := placementReadings(k.readings[quota], k.localReadings[s.ID], switchPct)
 				var over string
 				var since time.Time
 				if harness == "antigravity" {
 					readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
 						return !r.antigravityGrouped() || !r.appliesToModel(e.Model)
 					})
-					over, c.limitReading, since = placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
+					over, c.limitReading, since = placementLimit(switchPct, readings, limitNow, limitInterval)
 					if len(readings) == 0 {
 						since = time.UnixMilli(limitNow - limitInterval.Milliseconds())
 					}
@@ -1551,9 +1558,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 							return !r.appliesToClaudeModel(model)
 						})
 					}
-					over, c.limitReading, since = placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
+					over, c.limitReading, since = placementLimit(switchPct, readings, limitNow, limitInterval)
 				} else {
-					over, c.limitReading, since = reviewQuota(s.SwitchPct, readings, limitNow, limitInterval, e.Model)
+					over, c.limitReading, since = reviewQuota(switchPct, readings, limitNow, limitInterval, e.Model)
 				}
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
@@ -1756,7 +1763,8 @@ func recordDecision(q *Request, e *dispatchExecution, polling string, cs []*cand
 			Move         *placementMove         `json:"move,omitempty"`
 			Reason       string                 `json:"reason,omitempty"`
 			TraceID      string                 `json:"traceId,omitempty"`
-		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move, reason, traceID})
+			Draw         *balanceDraw           `json:"draw,omitempty"`
+		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move, reason, traceID, describeBalanceDraw(cs, winner)})
 	}
 	err := q.db().DispRouteDecision(q.ctx(), db.DispRouteDecisionParams{ExecutionID: e.ID, ProjectID: e.projectID(), HostID: strPtr(polling), Candidates: jsonBytes(cs), Winner: w})
 	span.End(err)

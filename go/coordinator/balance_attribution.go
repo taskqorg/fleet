@@ -356,3 +356,35 @@ func placementSubscriptionAllowed(only contract.BalanceOnly, account *dispatchAc
 	return account != nil && (slices.Contains(only.Subscriptions, account.ID) ||
 		slices.Contains(only.Subscriptions, quotaAccountID(account.ID, aliases)))
 }
+
+// Spend shows the same account groups and current readings as Balancing,
+// independently of the requested spend window.
+func spendQuotaAccounts(q *Request) ([]contract.SpendQuotaAccount, error) {
+	k, err := loadDispatchContext(q, q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	_, groups := balanceAccountGroups(k.accounts, k.quotaAliases, "")
+	out := make([]contract.SpendQuotaAccount, 0, len(groups))
+	for _, group := range groups {
+		a := group[0]
+		row := contract.SpendQuotaAccount{Id: a.ID, Name: deref(a.Name), SwitchPct: a.SwitchPct}
+		if row.Name == "" {
+			row.Name = a.ID
+		}
+		for _, reading := range balanceAccountReadings(k, a) {
+			row.Used, row.Reset = reading.Pct, reading.ResetsAt
+			break
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+func balanceAccountReadings(k *dispatchContext, a dispatchAccountRec) []Reading {
+	readings := k.readings[quotaAccountID(a.ID, k.quotaAliases)]
+	if deref(a.Harness) == "antigravity" && slices.ContainsFunc(readings, Reading.antigravityGrouped) {
+		return slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool { return !r.antigravityGrouped() })
+	}
+	return readings
+}

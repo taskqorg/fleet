@@ -5,11 +5,13 @@
   "states": {
     "default": "/system/balancing",
     "preset": "/system/balancing-preset",
-    "computers": "/system/balancing-computers"
+    "computers": "/system/balancing-computers",
+    "accounts": "/system/balancing-accounts"
   },
   "landmark": "[data-balancing-ready]",
   "stateLandmarks": {
     "preset": ".bal-review",
-    "computers": "[data-bal-computers]"
+    "computers": "[data-bal-computers]",
+    "accounts": "[data-bal-accounts]"
   }
 }

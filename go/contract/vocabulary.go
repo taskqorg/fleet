@@ -13,6 +13,7 @@ type VocabularyData struct {
 		ID, Model, Label, Icon, Login string
 		LoginArgv                     []string
 		Assets                        bool
+		BalanceOrder                  int
 	}
 	Views []string
 	Lists map[string]struct {

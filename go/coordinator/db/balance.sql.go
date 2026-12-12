@@ -199,6 +199,48 @@ func (q *Queries) BalanceLatestChange(ctx context.Context, arg BalanceLatestChan
 	return i, err
 }
 
+const balanceNewStarts = `-- name: BalanceNewStarts :many
+SELECT d.winner FROM route_decision d
+JOIN execution e ON e.id = d.execution_id
+JOIN session s ON s.id = e.session_id
+WHERE d.winner IS NOT NULL
+  AND d.winner->>'harness' IN ('codex', 'antigravity', 'claude')
+  AND s.parent_execution_id IS NULL AND s.source_session_id IS NULL
+  AND s.tombstoned_at IS NULL
+  AND e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.parent_execution_id IS NULL
+  AND ($1::text IS NULL OR d.project_id = $1)
+  AND NOT EXISTS (
+    SELECT 1 FROM execution prior WHERE prior.session_id = e.session_id AND prior.kind = 'agent_run'
+      AND prior.seq < e.seq AND prior.started_at IS NOT NULL
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM route_decision prior WHERE prior.execution_id = e.id
+      AND prior.winner IS NOT NULL AND (prior.at, prior.id) < (d.at, d.id)
+  )
+ORDER BY d.at DESC, d.id DESC LIMIT 10
+`
+
+// The first started agent execution of a root conversation contributes once.
+func (q *Queries) BalanceNewStarts(ctx context.Context, projectID *string) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, balanceNewStarts, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var winner []byte
+		if err := rows.Scan(&winner); err != nil {
+			return nil, err
+		}
+		items = append(items, winner)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const balancePreviousChangePayload = `-- name: BalancePreviousChangePayload :one
 SELECT value, payload FROM audit_log
 WHERE target = $1::text AND field = $2::text AND seq < $3::bigint
