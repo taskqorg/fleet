@@ -61,17 +61,22 @@ func TestTimedOutToolDoesNotStrandTerminalReceipt(t *testing.T) {
 	if err := queue(db, "/api/hosts/events", M{"executionId": "fixture-run", "events": []M{{"id": "last-report"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := queue(db, "/api/hosts/receipts", M{"executionId": "fixture-run", "commandId": "fixture-start", "status": "completed"}); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
+	for attempt := range 2 {
 		if err := flush(db, server.URL, "invented-token", "fixture-host"); err == nil {
 			t.Fatal("expected a timeout while the tool can still retry")
 		}
-		if count(db, "outbox") != 3 || count(db, "outbox_failed") != 0 {
-			t.Fatal("the report or receipt passed a row that was still retryable")
+		if count(db, "outbox") != 2 || count(db, "outbox_failed") != 0 {
+			t.Fatal("the report passed a row that was still retryable")
 		}
-		retryDone(toolRow) // the backoff is in memory and disappears on restart
+		if !retryWait(toolRow) {
+			t.Fatal("expected the timed-out tool to be in backoff")
+		}
+		if attempt == 0 {
+			retryDone(toolRow) // the backoff is in memory and disappears on restart
+		}
+	}
+	if err := queue(db, "/api/hosts/receipts", M{"executionId": "fixture-run", "commandId": "fixture-start", "status": "completed"}); err != nil {
+		t.Fatal(err)
 	}
 	for range 2 { // deliver the receipt, then the generated outbox.failed report
 		if err := flush(db, server.URL, "invented-token", "fixture-host"); err != nil {
@@ -90,7 +95,7 @@ func TestTimedOutToolDoesNotStrandTerminalReceipt(t *testing.T) {
 	if err := db.QueryRow("SELECT response FROM delegation_requests WHERE id='fixture-tool'").Scan(&response); err != nil {
 		t.Fatal(err)
 	}
-	if pending := count(db, "outbox"); toolAttempts != 3 || pending != 0 || !strings.Contains(reason, "row 1") ||
+	if pending := count(db, "outbox"); toolAttempts != 2 || pending != 0 || !strings.Contains(reason, "row 1") ||
 		!strings.Contains(response, "Outcome unknown") {
 		t.Fatalf("attempts=%d, pending=%d, reason=%q, response=%q", toolAttempts, pending, reason, response)
 	}

@@ -422,6 +422,35 @@ func hostAgentPerson(q *Request, director, takenFrom string, effectiveAccount js
 
 var errAgentToolDeliveryDeadline = errors.New("agent-tool delivery deadline exceeded")
 
+// Bound the whole HTTP exchange even when an invoked operation cannot cancel a
+// synchronously running dependency. The client can still read back its effects.
+func agentToolResponseDeadline(h http.Handler) http.HandlerFunc {
+	budget := (contract.BoardReadMaxWaitSeconds + 8) * time.Second
+	body := jsonBytes(errorBody{StatusCode: http.StatusGatewayTimeout, Error: http.StatusText(http.StatusGatewayTimeout), Message: contract.AgentToolDeliveryTimeout})
+	bounded := http.TimeoutHandler(h, budget, string(body))
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), budget)
+		defer cancel()
+		bounded.ServeHTTP(agentToolDeadlineWriter{ResponseWriter: w, ctx: ctx}, r.WithContext(ctx))
+	}
+}
+
+type agentToolDeadlineWriter struct {
+	http.ResponseWriter
+	ctx context.Context
+}
+
+func (w agentToolDeadlineWriter) WriteHeader(status int) {
+	// TimeoutHandler writes its own 503 without copying the inner response
+	// headers. Keep real handler responses and their headers intact.
+	if status == http.StatusServiceUnavailable && errors.Is(w.ctx.Err(), context.DeadlineExceeded) &&
+		w.Header().Get("Content-Type") == "" {
+		status = http.StatusGatewayTimeout
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
 func init() {
 	// /api/hosts/agent-tools: an executor's agent calls a tool (mcpserve); every call is bound to the calling execution's
 	// session and runs through runOp, under the director's person gate.

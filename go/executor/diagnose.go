@@ -215,7 +215,10 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 		}
 		return nil
 	}
-	if rs, err := db.Query("SELECT route,body,status,reason,failed_at FROM outbox_failed WHERE failed_at > ? ORDER BY rowid DESC LIMIT 20", nowMs()-24*time.Hour.Milliseconds()); err == nil {
+	if rs, err := db.Query(`SELECT route,body,status,reason,failed_at FROM (
+		SELECT rowid,route,body,status,reason,failed_at FROM outbox_failed WHERE failed_at > ?
+		ORDER BY (reason LIKE ?) DESC, rowid DESC LIMIT 20
+	) ORDER BY rowid DESC`, nowMs()-24*time.Hour.Milliseconds(), contract.OutboxTimeoutReasonPrefix+"%"); err == nil {
 		for rs.Next() {
 			var f contract.DiagnosisOutboxFailed
 			var body string

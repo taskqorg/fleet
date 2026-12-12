@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fleet/contract"
 )
 
 // Requirement: host_diagnose reads the executor log tail with credentials redacted and the journal's refused outbox
@@ -44,6 +46,19 @@ func TestDiagnosisReport(t *testing.T) {
 	}
 	if d.Outbox.Rows != 2 || len(d.Outbox.Routes) != 2 || d.Outbox.OldestAt == nil || *d.Outbox.OldestAt != oldest {
 		t.Fatalf("outbox %+v", d.Outbox)
+	}
+	reason := contract.OutboxTimeoutReasonPrefix + "17"
+	if _, err := db.Exec(`INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,?)`,
+		"/api/hosts/agent-tools", `{"executionId":"timed-out-run"}`, 0, reason, nowMs()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`WITH RECURSIVE newer(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM newer WHERE n < 20)
+		INSERT INTO outbox_failed(route,body,status,reason,failed_at)
+		SELECT '/api/hosts/events','{}',400,'invalid event',? FROM newer`, nowMs()); err != nil {
+		t.Fatal(err)
+	}
+	if failures := diagnosis(db).OutboxFailed; len(failures) != 20 || failures[19].Reason != reason {
+		t.Fatalf("newer refusals hid the timed-out row: %+v", failures)
 	}
 }
 

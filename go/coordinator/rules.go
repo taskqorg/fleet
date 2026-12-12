@@ -699,8 +699,8 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 			if row.ReportedAt != nil {
 				var diagnosis contract.HostDiagnosis
 				if json.Unmarshal(row.Diagnosis, &diagnosis) == nil {
-					newest := row.LastSeenAt == nil || !row.ReportedAt.Before(*row.LastSeenAt)
-					finding = outboxDiagnosisFinding(row.ID, finding, diagnosis, newest, time.Since(*row.ReportedAt))
+					useAge := !known || row.LastSeenAt == nil || !row.ReportedAt.Before(*row.LastSeenAt)
+					finding = outboxDiagnosisFinding(row.ID, finding, diagnosis, useAge, time.Since(*row.ReportedAt))
 				}
 			}
 			if finding != nil {
@@ -739,13 +739,13 @@ func newOutboxFinding(host string) contract.Finding {
 	return contract.Finding{Rule: "host-outbox", Cause: outboxStallPrefix + host, Subject: host, HostId: &host, Exemplars: []string{}}
 }
 
-func outboxDiagnosisFinding(host string, finding *contract.Finding, report contract.HostDiagnosis, newest bool, sinceReport time.Duration) *contract.Finding {
+func outboxDiagnosisFinding(host string, finding *contract.Finding, report contract.HostDiagnosis, useAge bool, sinceReport time.Duration) *contract.Finding {
 	var details []string
 	if finding != nil {
 		details = append(details, deref(finding.Text))
 	}
 	age := time.Duration(0)
-	if oldest := report.Outbox.OldestAt; newest && report.Outbox.Rows > 0 && oldest != nil && *oldest > 0 && *oldest < report.At {
+	if oldest := report.Outbox.OldestAt; useAge && report.Outbox.Rows > 0 && oldest != nil && *oldest > 0 && *oldest < report.At {
 		age = time.Duration(report.At-*oldest) * time.Millisecond
 		if finding == nil && age > time.Hour {
 			details = append(details, fmt.Sprintf("Host %s outbox diagnosis observed an oldest queued row aged %s.", host, age.Round(time.Second)))

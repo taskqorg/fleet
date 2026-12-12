@@ -41,7 +41,7 @@ const BoardReadMaxWaitSeconds = 45
 
 const (
 	AgentToolDeliveryTimeout  = "Agent tool delivery timed out"
-	OutboxTimeoutReasonPrefix = "Delivery timed out repeatedly for journal row "
+	OutboxTimeoutReasonPrefix = "Set aside after delivery timeout for journal row "
 )
 
 // Operation is one entry of an "operations" list in contracts/ops-<domain>.schema.json: a read snapshot or a write, long (no surrounding

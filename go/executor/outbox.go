@@ -492,6 +492,7 @@ type outboxRow struct {
 	route, body, execution, ln string
 	boardWait                  int
 	timeoutStreak              int
+	completion                 bool
 	loaded                     bool // its body was read: still queued
 	queuedAt                   sql.NullInt64
 	queuedBehind               sql.NullBool
@@ -620,8 +621,11 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 	// A span batch (up to 1000 spans) has no execution: its body is not parsed on every scan.
 	rs, err := db.Query(`SELECT rowid,route,CASE WHEN route=? THEN '' WHEN json_valid(body) THEN CASE WHEN json_type(body,'$.executionId')='text'
 		THEN json_extract(body,'$.executionId') ELSE '' END ELSE '' END,
-		`+outboxBoardWaitSQL+`, tool_queued_at, tool_queued_behind, timeout_streak
-		FROM outbox ORDER BY rowid`, contract.RouteSpans.Path, contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds)
+		`+outboxBoardWaitSQL+`, tool_queued_at, tool_queued_behind, timeout_streak,
+		CASE WHEN route=? AND json_valid(body) THEN
+			coalesce(json_extract(body,'$.status') IN ('completed','failed','stopped','unknown')
+			OR json_type(body,'$.processClosed')='object',false) ELSE false END
+		FROM outbox ORDER BY rowid`, contract.RouteSpans.Path, contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds, contract.RouteReceipts.Path)
 	if err != nil {
 		laneMu.Unlock()
 		return nil, err
@@ -631,7 +635,7 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 	empty := true
 	for rs.Next() {
 		var r outboxRow
-		if err := rs.Scan(&r.n, &r.route, &r.execution, &r.boardWait, &r.queuedAt, &r.queuedBehind, &r.timeoutStreak); err != nil {
+		if err := rs.Scan(&r.n, &r.route, &r.execution, &r.boardWait, &r.queuedAt, &r.queuedBehind, &r.timeoutStreak, &r.completion); err != nil {
 			rs.Close()
 			laneMu.Unlock()
 			return nil, err
@@ -750,6 +754,12 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 	db := p.db
 	single, read := false, false
 	nextTool := 0
+	lastCompletion := -1
+	for i, r := range rows {
+		if r.completion {
+			lastCompletion = i
+		}
+	}
 	for i := 0; i < len(rows); {
 		if p.stopped() {
 			p.mu.Lock()
@@ -758,6 +768,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			return nil
 		}
 		r := rows[i]
+		releaseCompletion := i < lastCompletion && !r.completion
+		setAside := releaseCompletion && r.timeoutStreak > 0
 		// hold ends the lane; route also holds the route for this pass's other lanes.
 		hold := func(route bool) {
 			p.mu.Lock()
@@ -767,11 +779,11 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			p.held = true
 			p.mu.Unlock()
 		}
-		if p.routeHeld(r.route) || edgeWait(r.route) {
+		if !setAside && (p.routeHeld(r.route) || edgeWait(r.route)) {
 			hold(true)
 			return nil
 		}
-		if retryWait(r.n) {
+		if !setAside && retryWait(r.n) {
 			hold(false)
 			return nil
 		}
@@ -790,6 +802,15 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			continue
 		}
 		value := decM(r.body)
+		if setAside {
+			a := answer{kind: answerRetry, timeout: true}
+			if err := p.poisoned(r, value, a, timeoutReason(r.n, r.timeoutStreak)); err != nil {
+				return err
+			}
+			retryDone(r.n)
+			i++
+			continue
+		}
 		var readDeadline time.Time
 		var readAttempt time.Duration
 		if r.queuedAt.Valid && (r.route == contract.RouteAgentTools.Path || r.route == contract.RouteProjectOperations.Path) &&
@@ -915,7 +936,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				}
 			}
 		}
-		if len(batch) == 1 && timeoutStreak >= timeoutAttemptLimit && !r.protectsCompletion(value) {
+		if len(batch) == 1 && timeoutStreak > 0 && !r.completion && (releaseCompletion || timeoutStreak >= timeoutAttemptLimit) {
 			err := p.poisoned(r, value, a, timeoutReason(r.n, timeoutStreak))
 			span.End(err)
 			if err != nil {
@@ -1079,22 +1100,8 @@ func outboxReplyKey(value M) string {
 	return ""
 }
 
-func (r outboxRow) protectsCompletion(value M) bool {
-	if r.route != contract.RouteReceipts.Path {
-		return false
-	}
-	if _, hasClose := value["processClosed"].(map[string]any); hasClose {
-		return true
-	}
-	switch value["status"] {
-	case "completed", "failed", "stopped", "unknown":
-		return true
-	}
-	return false
-}
-
 func timeoutReason(rowID int64, streak int) string {
-	return fmt.Sprintf("%s%d (%d consecutive timeouts). Outcome unknown.", contract.OutboxTimeoutReasonPrefix, rowID, streak)
+	return fmt.Sprintf("%s%d. Consecutive timeouts %d. Outcome unknown.", contract.OutboxTimeoutReasonPrefix, rowID, streak)
 }
 
 func legacyReceiptBody(a answer) bool {
