@@ -122,9 +122,15 @@ SELECT (EXISTS (
  AND NOT EXISTS (
   SELECT 1 FROM audit_log a WHERE a.target='publishing:taskqorg/fleet' AND a.project_id=intent.project_id
   AND a.seq>intent.seq AND a.value->>'sourceExecutionId'=sqlc.arg(execution_id)::text
-  AND a.field=intent.value->>'action' AND a.value->>'commandId'=intent.value->>'commandId'
-  AND a.value->'result'->>'appAuthorizationKey'=intent.value->>'authorizationKey'
-  AND coalesce(a.value->>'requestId','')=intent.value->>'requestId'
+  AND a.field=intent.value->>'action'
+  AND (
+   (a.value->>'commandId'=intent.value->>'commandId'
+    AND a.value->'result'->>'appAuthorizationKey'=intent.value->>'authorizationKey'
+    AND coalesce(a.value->>'requestId','')=intent.value->>'requestId')
+   OR (intent.value->>'draftRebase'='true' AND a.value->'result'->>'draftRebase'='true'
+       AND a.value->>'number'=intent.value->>'number'
+       AND a.value->'result'->>'expectedRemoteHeadSha'=intent.value->>'lease')
+  )
   AND a.value->>'branch'=intent.value->>'branch'
   AND (intent.value->>'head'='' OR a.value->>'headSha'=intent.value->>'head')
   AND coalesce(a.value->>'error','')=''

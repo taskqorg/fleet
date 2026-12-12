@@ -83,6 +83,7 @@ func TestPublishingAppAPI(t *testing.T) {
 	runGit(worktree, "push", remote, "HEAD:"+ref)
 	runGit(worktree, "switch", "main")
 	commit("upstream")
+	baseHead := runGit(worktree, "rev-parse", "HEAD")
 	runGit(worktree, "switch", branch)
 	if _, err := git(context.Background(), worktree, nil, "", "rebase", "main"); err == nil {
 		t.Fatal("fixture must conflict during the rebase")
@@ -175,6 +176,8 @@ func TestPublishingAppAPI(t *testing.T) {
 				Repo, !ready, author, head, branch, repositoryJSON, repositoryJSON)
 		}
 		switch r.Method + " " + r.URL.Path {
+		case "GET " + repoPath + "/git/ref/heads/main":
+			return reply(fmt.Sprintf(`{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, baseHead)), nil
 		case "GET " + repoPath + "/git/ref/heads/" + branch:
 			if !branchExists {
 				missing := reply("{}")
@@ -216,6 +219,9 @@ func TestPublishingAppAPI(t *testing.T) {
 			statusWrites++
 			return reply("{}"), nil
 		case "GET " + repoPath + "/commits/" + head + "/statuses":
+			if statusWrites == 0 {
+				return reply("[]"), nil
+			}
 			return reply(fmt.Sprintf(`[{"context":"code-review","state":"success","description":%q,"target_url":%q,"creator":{"login":%q}}]`,
 				description, target, Actor)), nil
 		case "POST /graphql":
@@ -342,9 +348,10 @@ func TestPublishingAppAPI(t *testing.T) {
 		t.Fatalf("draft readback failed or duplicated publication: %s (writes %d)", w.Body, draftWrites)
 	}
 	op.Action = "mark_ready"
-	if w := serve(1, "/operation", op); !ready || !strings.Contains(w.Body.String(), `"isDraft":false`) {
-		t.Fatalf("ready state unconfirmed: %s", w.Body)
+	if w := serve(1, "/operation", op); ready || !strings.Contains(w.Body.String(), "record an independent Pass") {
+		t.Fatalf("draft became ready without an independent review: %s", w.Body)
 	}
+	ready = true // Fixture for the existing reviewed-rebase route on ready pull requests.
 	recovery := Operation{Action: RepublishDraft, Branch: branch, Number: 42, Base: "main", Head: rebased, Lease: head}
 	var pushCalls int
 	gitPush := func(context.Context) error {
@@ -374,10 +381,22 @@ func TestPublishingAppAPI(t *testing.T) {
 	if _, err := repo.republish(context.Background(), recovery, func(context.Context) error { return pushUnconfirmed }); !strings.Contains(fmt.Sprint(err), "read status before retrying") || head != recovery.Lease {
 		t.Fatalf("a Git lease race was reported as published: %v, head=%s", err, head)
 	}
-	draftRecovery := recovery
-	draftRecovery.DraftOnly = true
-	if _, err := repo.republish(context.Background(), draftRecovery, gitPush); err == nil || !strings.Contains(err.Error(), "remain a draft") || pushCalls != 0 {
-		t.Fatalf("unreviewed recovery reached Git on a ready PR: %v, calls=%d", err, pushCalls)
+	draftRebase := recovery
+	draftRebase.DraftOnly = true
+	if _, err := repo.republish(context.Background(), draftRebase, gitPush); err == nil ||
+		!strings.Contains(err.Error(), "requires a draft PR") || pushCalls != 0 {
+		t.Fatalf("ready PR reached Git without review: %v, calls=%d", err, pushCalls)
+	}
+	ready = false
+	// A valid candidate built before main advanced must fail before the Git network write.
+	staleBase := draftRebase
+	staleBase.Head, staleBase.Lease = draftRebase.Lease, runGit(worktree, "rev-parse", draftRebase.Lease+"^")
+	pack, err := git(t.Context(), worktree, strings.NewReader(staleBase.Head+"\n"), "", "pack-objects", "--stdout", "--revs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := push(t.Context(), staleBase, bytes.NewReader(pack), repo); err == nil || !strings.Contains(err.Error(), "does not contain current main") {
+		t.Fatalf("stale base passed the draft rebase push check: %v", err)
 	}
 	var pullReads int
 	readPull = func(body string) string {
@@ -387,22 +406,32 @@ func TestPublishingAppAPI(t *testing.T) {
 		}
 		return body
 	}
-	ready = false
-	result, err := repo.republish(context.Background(), draftRecovery, gitPush)
+	result, err := repo.republish(context.Background(), draftRebase, func(ctx context.Context) error {
+		if err := gitPush(ctx); err != nil {
+			return err
+		}
+		return pushUnconfirmed
+	})
 	readPull = nil
-	if err != nil || result["headSha"] != recovery.Head || result["number"] != int64(42) || result["existing"] != true || pushCalls != 1 {
+	if err != nil || result["headSha"] != recovery.Head || result["number"] != int64(42) || result["existing"] != true || result["isDraft"] != true || result["draftRebase"] != true || statusWrites != 0 || pushCalls != 1 {
 		t.Fatalf("existing PR failed to republish: %v, %v, calls=%d", result, err, pushCalls)
 	}
-	assertReadback := func(result map[string]any) {
+	assertReadback := func(result map[string]any, reason string) {
 		t.Helper()
 		readback, _ := result["publicationReadback"].(map[string]any)
 		refusal, _ := readback["initialRefusal"].(map[string]any)
 		if readback["branchHeadSha"] != recovery.Head || readback["pullRequestId"] != "PR_fixture" ||
-			refusal["headSha"] != recovery.Lease || refusal["error"] != "pull request is not open on the reviewed head" {
+			refusal["headSha"] != recovery.Lease || refusal["error"] != reason {
 			t.Fatalf("receipt did not retain the initial refusal and exact branch proof: %v", result)
 		}
 	}
-	assertReadback(result)
+	assertReadback(result, pushUnconfirmed.Error())
+	draftRebase.RecoverDraftReceipt = true
+	reconciled, err := repo.republish(context.Background(), draftRebase, gitPush)
+	if err != nil || pushCalls != 1 || reconciled["draftRebase"] != true {
+		t.Fatalf("readback of a completed draft rebase tried to push again: %v, %v, calls=%d", reconciled, err, pushCalls)
+	}
+	assertReadback(reconciled, "earlier managed draft rebase receipt requires readback")
 
 	update := approved
 	update.Head = recovery.Head
@@ -439,7 +468,7 @@ func TestPublishingAppAPI(t *testing.T) {
 				if err != nil || got["number"] != int64(42) || got["headSha"] != recovery.Head {
 					t.Fatalf("exact draft update did not settle: %v, %v", got, err)
 				}
-				assertReadback(got)
+				assertReadback(got, publicationHeadUnconfirmed.Error())
 			} else if err == nil || got != nil {
 				t.Fatalf("unrelated readback settled publication: %v, %v", got, err)
 			}
@@ -459,7 +488,7 @@ func TestPublishingAppAPI(t *testing.T) {
 	}
 	op.Action = "mark_ready"
 	if w := serve(1, "/operation", op); !ready || !strings.Contains(w.Body.String(), `"isDraft":false`) {
-		t.Fatalf("rebased, reviewed draft could not become ready: %s", w.Body)
+		t.Fatalf("rebased draft could not be marked ready after review: %s", w.Body)
 	}
 	op.Action, op.MergeMethod = "request_merge", "squash"
 	if w := serve(1, "/operation", op); !queued || !strings.Contains(w.Body.String(), `"autoMergeEnabled":true`) {
@@ -476,7 +505,7 @@ func TestPublishingAppAPI(t *testing.T) {
 	permissionsJSON = baselineFixture
 	p.installation.invalidate(operational)
 	checkReadiness(baselineFixture)
-	recoveryTicket := p.issue(recovery)
+	recoveryTicket := p.issue(draftRebase)
 	unrelated := recovery
 	unrelated.Number, unrelated.Branch = 43, "fleet/invented-unrelated"
 	otherTicket := p.issue(unrelated)

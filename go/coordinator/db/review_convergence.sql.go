@@ -148,7 +148,8 @@ SELECT
   COALESCE(a.value->'result'->>'observedAt', '')::text AS observed_at
 FROM audit_log a
 WHERE a.target LIKE 'publishing:%'
-  AND a.field IN ('record_code_review', 'republish_draft')
+  AND (a.field = 'record_code_review' OR
+       (a.field = 'republish_draft' AND a.value->'result'->>'draftRebase' IS DISTINCT FROM 'true'))
   AND COALESCE(a.value->>'outcome', 'completed') = 'completed'
   AND COALESCE(a.value->>'error', '') = ''
   AND COALESCE(a.value->>'headSha', '') <> ''

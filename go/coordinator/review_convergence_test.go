@@ -303,10 +303,18 @@ func TestReviewConvergenceUsedPassResetsCount(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return audit(q, "publishing:taskqorg/fleet", "republish_draft", nil, contract.PublishingHostRecord{
+			HeadSha: strings.Repeat("8", 40), SourceExecutionId: ptr(writerExecID),
+			Result: jsonBytes(doc{"draftRebase": true}),
+		}, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, taskID, "fleet", writerExecID, writerSessionID, "", "session_start")
 		if err != nil || ref == nil || ref.FailCount != 3 {
-			t.Fatalf("after failed record_code_review: ref=%+v err=%v; want refusal FailCount=3", ref, err)
+			t.Fatalf("after failed review recording and draft rebase: ref=%+v err=%v; want refusal FailCount=3", ref, err)
 		}
 		return nil
 	}); err != nil {

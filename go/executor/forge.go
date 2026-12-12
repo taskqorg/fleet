@@ -338,7 +338,7 @@ var publishingTools = []any{
 	},
 	M{
 		"name":        "publish_draft",
-		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery of an existing Fleet PR, also supply number, expectedRemoteHeadSha and the review artifactId.",
+		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery, supply number and expectedRemoteHeadSha. Omit artifactId for a managed Fleet draft rebase and request review after push. For a ready PR/MR, supply the stored passing review artifactId.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -1804,7 +1804,8 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 	defer db.Close()
 	key := "pub:" + ctx.CommandId + ":" + newID()
 	awaitReply := action == contract.ForgeMergeScopeCheck || action == "record_code_review" || failure != nil ||
-		(projectpublisher.PushAction(action) && rawResult["publicationReadback"] != nil)
+		(projectpublisher.PushAction(action) && rawResult["publicationReadback"] != nil) ||
+		rawResult["draftRebase"] == true
 	if awaitReply {
 		rec.AgentToolKey = &key
 	}
@@ -2209,6 +2210,9 @@ func publishingCall(name string, arguments, context any) (any, error) {
 		_, number := keys["number"]
 		_, artifact := keys["artifactId"]
 		_, pack := keys["packArtifactId"]
+		if artifact && a.ArtifactId == nil {
+			return nil, errors.New("invalid review artifact ID")
+		}
 		if pack && a.PackArtifactId == nil {
 			return nil, errors.New("invalid publishing pack artifact ID")
 		}

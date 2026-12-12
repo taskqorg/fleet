@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/projectpublisher"
 )
 
 type deliveryGitHubCheck struct {
@@ -66,6 +67,7 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	o.base = forgeBaseState("github", mergeable, pr.MergeState, false, o.head, o.readAt)
 	recordDeliveryBaseObservation(deref(w.ProjectID), target.ref.Provider, target.ref.Host, target.ref.Slug, pr.Number, w.Branch, o.baseBranch, o.base)
 	o.draft = pr.Draft
+	o.managedDraft = o.draft && projectpublisher.Required(target.ref) && o.baseBranch == "main"
 	o.rebase = o.base.Class == baseStateConflict || o.base.Class == baseStateBehind
 	if o.draft || o.rebase {
 		return o, nil

@@ -1,6 +1,6 @@
 # Fleet repository publisher
 
-This package implements the PDS18 GitHub App path for Fleet publishing. The coordinator authorizes the project's managed branch and action. A Linux peer-credential check admits only the coordinator's OS user to the operation endpoint. The executor can read readiness and redeem a single-use ticket to stream Git objects for an authorized draft. The service account loads the systemd credential and keeps installation tokens private.
+This package implements the PDS18 GitHub App path for Fleet publishing. The coordinator authorizes the project's managed branch and action. A Linux peer-credential check admits only the coordinator's OS user to the operation endpoint. The executor can read readiness and redeem a single-use ticket to stream Git objects for an authorized draft. A draft rebase ticket requires an open draft, an inactive merge state, an exact ref lease, and a candidate containing the observed current base. The service account loads the systemd credential and keeps installation tokens private.
 
 The publisher requires one named systemd listener on fd 3 before loading the credential. The socket unit binds the fixed filesystem Unix stream on the host. The service validates the activation process, descriptor, listening address and root-owned endpoint, then closes its inherited descriptor after adopting a close-on-exec copy. The socket unit retains the pathname and listener across service restarts. The publisher authenticates the original connecting peer with `SO_PEERCRED` on each accepted connection.
 

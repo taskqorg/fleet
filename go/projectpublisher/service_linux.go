@@ -34,7 +34,7 @@ type publisher struct {
 	installation          *installation
 	coordinator, executor uint32
 	mu                    sync.Mutex
-	// ponytail: serialize recovery and vetoes across this publisher; use per-PR locks if operations contend.
+	// ponytail: serialize pushes, readiness, and recovery across this publisher; use per-PR locks if operations contend.
 	recoveryMu   sync.Mutex
 	tickets      map[string]pushTicket
 	activePushes map[string]int
@@ -248,13 +248,10 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p.run(w, r, op, nil)
 	case r.Method == http.MethodPost && r.URL.Path == "/push" && uid == p.executor:
+		// A push must not move the head between mark_ready's review check and mutation.
 		p.recoveryMu.Lock()
+		defer p.recoveryMu.Unlock()
 		op, ok := p.consume(r.Header.Get("X-Fleet-Publish-Ticket"))
-		if ok && op.Action == RepublishDraft {
-			defer p.recoveryMu.Unlock()
-		} else {
-			p.recoveryMu.Unlock()
-		}
 		if !ok {
 			writeReply(w, Reply{}, errors.New("publisher-push-ticket-invalid; read the current PR status before retrying"))
 			return
@@ -343,7 +340,7 @@ func (p *publisher) revokeRecoveries(veto Operation) {
 }
 
 func validOperation(op Operation) bool {
-	if op.Base != "main" || op.Number < 0 || (op.DraftOnly && op.Action != RepublishDraft) || (op.Lease != "" && op.Action != RepublishDraft) || (op.Head != "" && !validSHA(op.Head)) ||
+	if op.Base != "main" || op.Number < 0 || (op.DraftOnly && op.Action != RepublishDraft) || (op.RecoverDraftReceipt && !op.DraftOnly) || (op.Lease != "" && op.Action != RepublishDraft) || (op.Head != "" && !validSHA(op.Head)) ||
 		strings.ContainsAny(op.Branch, " ~^:?*[\\\x00\t\n\r") || strings.Contains(op.Branch, "..") {
 		return false
 	}
@@ -395,7 +392,7 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 	}
 	g := github{installation: p.installation, token: t}
 	pushPack := func(ctx context.Context) error {
-		err := push(ctx, op, pack, t)
+		err := push(ctx, op, pack, g)
 		if errors.Is(err, pushUnconfirmed) {
 			p.installation.invalidate(t.value)
 		}
@@ -434,7 +431,7 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 	writeReply(w, Reply{Result: body}, err)
 }
 
-func push(ctx context.Context, op Operation, pack io.Reader, t token) error {
+func push(ctx context.Context, op Operation, pack io.Reader, g github) error {
 	dir, err := os.MkdirTemp("", "fleet-publisher-")
 	if err != nil {
 		return errors.New("publisher-object-directory-unavailable")
@@ -446,13 +443,25 @@ func push(ctx context.Context, op Operation, pack io.Reader, t token) error {
 	if _, err := git(ctx, dir, nil, "", "check-ref-format", "refs/heads/"+op.Branch); err != nil {
 		return errors.New("publisher-branch-invalid")
 	}
+	if op.DraftOnly {
+		baseHead, err := g.branchHead(ctx, op.Base)
+		if err != nil {
+			return fmt.Errorf("managed draft rebase could not confirm the current main head: %w", err)
+		}
+		if baseHead == "" {
+			return errors.New("managed draft rebase could not find current main")
+		}
+		if _, err := git(ctx, dir, nil, "", "merge-base", "--is-ancestor", baseHead, op.Head); err != nil {
+			return errors.New("managed draft rebase candidate does not contain current main; fetch and rebase before retrying")
+		}
+	}
 	ref := "refs/heads/" + op.Branch
 	args := []string{"push", "--no-follow-tags", "--recurse-submodules=no"}
 	if op.Lease != "" {
 		args = append(args, "--force-with-lease="+ref+":"+op.Lease)
 	}
 	args = append(args, "--", gitRemote, op.Head+":"+ref)
-	if _, err := git(ctx, dir, nil, t.value, args...); err != nil {
+	if _, err := git(ctx, dir, nil, g.token.value, args...); err != nil {
 		return pushUnconfirmed
 	}
 	return nil

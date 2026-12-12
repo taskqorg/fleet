@@ -48,6 +48,42 @@ func (q *Queries) AuditBranchHeadPublished(ctx context.Context, arg AuditBranchH
 	return exists, err
 }
 
+const auditDraftRebaseAttempted = `-- name: AuditDraftRebaseAttempted :one
+SELECT EXISTS (
+ SELECT 1 FROM execution source
+ JOIN execution prior ON prior.session_id = source.session_id AND prior.task_id = source.task_id AND prior.project_id = source.project_id
+ JOIN audit_log a ON a.target = 'execution:' || prior.id AND a.project_id = prior.project_id
+ WHERE source.id = $1::text AND a.field = 'publishing_intent'
+   AND a.value->>'draftRebase' = 'true' AND a.value->>'authorizationKey' <> $2::text
+   AND a.value->>'branch' = $3::text AND a.value->>'number' = $4::text
+   AND a.value->>'head' = $5::text AND a.value->>'lease' = $6::text
+)
+`
+
+type AuditDraftRebaseAttemptedParams struct {
+	SourceID         string
+	AuthorizationKey string
+	Branch           string
+	Number           string
+	Head             string
+	Lease            string
+}
+
+// A previous authorization permits exact readback only, including after a pack relay fails.
+func (q *Queries) AuditDraftRebaseAttempted(ctx context.Context, arg AuditDraftRebaseAttemptedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditDraftRebaseAttempted,
+		arg.SourceID,
+		arg.AuthorizationKey,
+		arg.Branch,
+		arg.Number,
+		arg.Head,
+		arg.Lease,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const auditFleetRepublishOwned = `-- name: AuditFleetRepublishOwned :one
 SELECT EXISTS (
  SELECT 1 FROM audit_log a

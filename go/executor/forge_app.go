@@ -231,7 +231,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		journalResult = maps.Clone(out)
 		journalResult["appAuthorizationKey"] = req.AgentToolKey
 	}
-	if push && out["publicationReadback"] != nil {
+	if push && (out["publicationReadback"] != nil || out["draftRebase"] == true) {
 		// A relay returns the original command's retained receipt. A native
 		// call must confirm its own receipt before acknowledging recovery.
 		if !remotePush && ctx.ReportPublishing && !journalPublishingRecord(ctx, ref, adapter, action, view, str0(args.RequestId), journalResult, nil).Ok {
