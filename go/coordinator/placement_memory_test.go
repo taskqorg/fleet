@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -192,10 +193,6 @@ func TestNewMemorySampleWakesWaitingScriptWithoutPipelineTick(t *testing.T) {
 	load := &hostLoadObservation{MemTotal: ptr(30.0), MemFree: ptr(4.0), UpdatedAt: now, MemSampleAt: now, MemPressureAt: now}
 	dispatched := make(chan error, 1)
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		var pid int
-		if err := q.tx.QueryRow(q.ctx(), "SELECT pg_backend_pid()").Scan(&pid); err != nil {
-			return err
-		}
 		e.app.recordHostLoad("memory-host", load, false)
 		select {
 		case <-e.app.dispatchCh:
@@ -204,7 +201,9 @@ func TestNewMemorySampleWakesWaitingScriptWithoutPipelineTick(t *testing.T) {
 		}
 		go func() { dispatched <- e.app.dispatchPass(e.ctx, true) }()
 		// A retry already read the older reading and is about to park the still-due row.
-		waitCaptureTestBlocker(t, e, pid)
+		ctx, cancel := context.WithTimeout(e.ctx, 3*time.Second)
+		defer cancel()
+		waitForLocalLockQueue(t, ctx, &e.app.store.globalQueue, 1)
 		return pipelineLater(q, "memory-pipeline")
 	}); err != nil {
 		t.Fatal(err)
