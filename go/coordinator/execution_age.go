@@ -9,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Execution age (state deadlines, S3). A live run no longer hides its task:
+// Execution age (state deadlines, S3). Clocks start no earlier than the
+// coordinator's start (limitClockStart) and one pass opens at most
+// limitPassCap new age stalls. A live run no longer hides its task:
 // a run placed on a host that sends no event within executionHandoffLimit is
 // a handoff stall, and a running run with no event for executionSilentLimit
 // is a silent stall. Only the handoff stall cancels anything, and only a run
@@ -28,7 +30,7 @@ const (
 )
 
 func taskStallSignalParams(now time.Time, taskID *string) db.TaskStallSignalsParams {
-	return db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: taskID,
+	return db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: taskID, Started: tsOf(&coordinatorStart),
 		HandoffSecs: executionHandoffLimit.Seconds(), SilentSecs: executionSilentLimit.Seconds()}
 }
 
@@ -44,6 +46,13 @@ func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow) (bool, string, er
 	if !run.terminal() {
 		if run.State != "preparing" || isTrue(run.StopRequested) {
 			return false, "", nil
+		}
+		// Events reach Fleet through the host outbox, so a handed-out start
+		// with no event may be running behind a stuck outbox. Only a start the
+		// host never took is cancelled; a handed-out one is reported only.
+		never, err := q.db().DispStartNeverHandedOut(q.ctx(), &run.ID)
+		if err != nil || !never {
+			return false, "", err
 		}
 		if _, err := requestExecutionStopWithPolicy(q, run.ID, false, handoffLimitStop); err != nil {
 			return false, stallRetryRefusal(err), stallRetryError(err)
