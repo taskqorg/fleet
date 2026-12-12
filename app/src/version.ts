@@ -248,7 +248,7 @@ export const olderThan = (a: string | null | undefined, b: string | null | undef
 };
 
 /**
- * Reload into the new app directly via HTTP (no caching service worker). Probes /ui-release.json with redirect: 'manual'
+ * Reload into the new app directly via HTTP. Probes /ui-release.json with redirect: 'manual'
  * so an expired Access session or offline coordinator aborts cleanly, flushes pending mirror and preference saves,
  * keeps scroll positions, and reloads.
  */
@@ -263,6 +263,13 @@ export async function applyUpdate(auto = false) {
     await flushPersist();
     keepScroll();
     try { if (auto) sessionStorage.setItem(RELOADED_KEY, JSON.stringify({ assets: own(), at: Date.now() })); else sessionStorage.removeItem(RELOADED_KEY); } catch { /* no loop guard */ }
+    if ('serviceWorker' in navigator) {
+      // The next navigation can be controlled even when this is the tab that installed the worker.
+      // Keep the entry state and raw query so the router and scroll restoration see the same route.
+      const url = new URL(location.href);
+      url.search += (url.search ? '&' : '?') + __FLEET_UPDATE_QUERY__ + '=1';
+      history.replaceState(history.state, '', url);
+    }
     location.reload();
   } catch (error) {
     updateError.value = error instanceof Error ? error.message : String(error);

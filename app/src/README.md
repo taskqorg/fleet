@@ -49,7 +49,7 @@
 - `api.ts` sends same-origin `POST /api/ops/:name` requests; `feed.ts` opens `EventSource('/api/stream…')` and replays `changes_since` on open, focus and reconnect with backoff after transport failures.
 - `persist.ts` reads and writes the IndexedDB database `fleet-data` and the `localStorage` key `fleet-data-owner`.
 - `offline.ts` clears in-memory stores on access invalidation; `prefs.ts` writes person settings through coordinator operations.
-- `main.tsx` updates any legacy `/sw.js` registration to its self-unregistering cleanup stub, changes browser history, and can redirect to Cloudflare Access logout.
+- `main.tsx` registers the shell worker, updates existing registrations when the [cleanup stub](../../docs/designs/fleet-operator-app.md#5-offline-sign-in-state-and-the-pwa-shell-d2-d3) ships, changes browser history, and can redirect to Cloudflare Access logout.
 
 ## Verification
 
