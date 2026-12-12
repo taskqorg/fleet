@@ -193,6 +193,9 @@ func authorizeOp(q *Request, name string) error {
 	if err := declaredAuth(q, name); err != nil {
 		return err
 	}
+	if err := reviewReplanOp(q, name); err != nil {
+		return err
+	}
 	if g := opGates[name]; g != nil {
 		return g(q)
 	}

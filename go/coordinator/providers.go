@@ -1090,6 +1090,19 @@ const providersJSON = `
     },
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "path": "^config/[a-z-]+\\.json$", "ref": "^[0-9a-f]{40}$"}
    },
+   "review_replan_document": {
+    "coordinatorRequires": "pull_get",
+    "serviceActor": "coordinator",
+    "textReply": true,
+    "method": "GET",
+    "path": "/repos/{owner}/{repo}/contents/{path}?ref={ref}",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/vnd.github.raw+json", "User-Agent": "fleet-gateway"},
+    "description": "Read a repository design document for a review replan at an exact commit.",
+    "inputSchema": {"type": "object", "required": ["owner", "repo", "path", "ref"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "path": {"type": "string"}, "ref": {"type": "string"}}},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "path": "^docs/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.md$", "ref": "^[0-9a-f]{40}$"}
+   },
    "repos_search": {
     "method": "GET",
     "path": "/search/repositories?q={q}&per_page=50",
@@ -1704,6 +1717,29 @@ const providersJSON = `
     "description": "Read the common ancestor of the merge and deploy commits.",
     "inputSchema": {"type": "object", "required": ["project_id", "merge", "head"], "properties": {"project_id": {"type": "string"}, "merge": {"type": "string"}, "head": {"type": "string"}}},
     "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "merge": "^[a-f0-9]{40}$", "head": "^[a-f0-9]{40}$"}
+   },
+   "review_replan_compare": {
+    "coordinatorRequires": "mrs_merged",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/repository/compare?from={base}&to={head}&straight=true",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "Read a review replan diff between two exact commits.",
+    "inputSchema": {"type": "object", "required": ["project_id", "base", "head"], "properties": {"project_id": {"type": "string"}, "base": {"type": "string"}, "head": {"type": "string"}}},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "base": "^[a-f0-9]{40}$", "head": "^[a-f0-9]{40}$"}
+   },
+   "review_replan_document": {
+    "coordinatorRequires": "mrs_merged",
+    "serviceActor": "coordinator",
+    "textReply": true,
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/repository/files/{path}/raw?ref={ref}",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "Read a repository design document for a review replan at an exact commit.",
+    "inputSchema": {"type": "object", "required": ["project_id", "path", "ref"], "properties": {"project_id": {"type": "string"}, "path": {"type": "string"}, "ref": {"type": "string"}}},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "path": "^docs(%2F[A-Za-z0-9_-]+)+\\.md$", "ref": "^[a-f0-9]{40}$"}
    },
    "delivery_mr": {
     "coordinatorRequires": "mrs_merged",

@@ -379,6 +379,9 @@ type agentExecution struct {
 	AutomationQuiet      *bool           `json:"automationQuiet,omitempty"`
 	ContinuationKey      string          `json:"continuationKey,omitempty"`
 	NativeSessionID      string          `json:"nativeSessionId,omitempty"`
+	ParentExecutionID    string          `json:"parentExecutionId,omitempty"`
+	ReviewReplan         bool            `json:"reviewReplan,omitempty"`
+	FreshReviewContext   bool            `json:"freshReviewContext,omitempty"`
 	ResumeReplacedBy     string          `json:"resumeReplacedBy,omitempty"`
 	// ReadinessOfSessionID: a readiness host job's caller session, which may read its result (execution_status).
 	ReadinessOfSessionID  string                 `json:"readinessOfSessionId,omitempty"`

@@ -2449,8 +2449,13 @@ func (q *Queries) TaskUnsupportedAcceptanceOffers(ctx context.Context, taskID *s
 
 const taskUpdateFields = `-- name: TaskUpdateFields :exec
 UPDATE task SET title=coalesce($1,title),expected_outcome=coalesce($2,expected_outcome),
- priority=coalesce($3,priority),result_destination=coalesce($4,result_destination),updated_at=now()
-WHERE id = $5
+ priority=coalesce($3,priority),result_destination=coalesce($4,result_destination),
+ completion_requirements=CASE
+   WHEN $5::text IS NULL THEN completion_requirements
+   WHEN $5::text = '' THEN completion_requirements - 'liveCheck'
+   ELSE jsonb_set(completion_requirements,'{liveCheck}',to_jsonb($5::text))
+ END,updated_at=now()
+WHERE id = $6
 `
 
 type TaskUpdateFieldsParams struct {
@@ -2458,16 +2463,18 @@ type TaskUpdateFieldsParams struct {
 	ExpectedOutcome   *string
 	Priority          *string
 	ResultDestination *string
+	LiveCheck         *string
 	ID                string
 }
 
-// The given fields of a task (title, expected outcome, priority, result destination); the others stay.
+// Update only supplied task fields and preserve the rest of the completion policy.
 func (q *Queries) TaskUpdateFields(ctx context.Context, arg TaskUpdateFieldsParams) error {
 	_, err := q.db.Exec(ctx, taskUpdateFields,
 		arg.Title,
 		arg.ExpectedOutcome,
 		arg.Priority,
 		arg.ResultDestination,
+		arg.LiveCheck,
 		arg.ID,
 	)
 	return err

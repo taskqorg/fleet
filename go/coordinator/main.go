@@ -543,14 +543,17 @@ type errorBody struct {
 
 // Request: the credential check's outcome and the route's transaction.
 type Request struct {
-	app             *App
-	r               *http.Request
-	person          *Person
-	peopleView      *peopleSnapshot
-	host            *authHost
-	agent           string // execution:<id> when a host agent calls on behalf of its director
-	agentRunProject string // set only after proving the project execution and its conversation match
-	hubProject      string // outside agent hub single-project RLS boundary (refreshRequestAccess)
+	app                *App
+	r                  *http.Request
+	person             *Person
+	peopleView         *peopleSnapshot
+	host               *authHost
+	agent              string    // execution:<id> when a host agent calls on behalf of its director
+	agentRunProject    string    // set only after proving the project execution and its conversation match
+	reviewReplanWake   *kitClaim // external evidence for the current task wake
+	reviewReplanTask   string    // coordinator-owned writer continuation after an applied replan
+	reviewReplanParent *string   // replan admission and its stopped writer, when one exists
+	hubProject         string    // outside agent hub single-project RLS boundary (refreshRequestAccess)
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
 	// its locks (dispatch.promote); nil checks inside the transaction (boardWakeTerminal).
 	wakeTerminal map[string]bool

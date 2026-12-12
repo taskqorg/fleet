@@ -3,7 +3,7 @@ INSERT INTO review_result_work(execution_id,status)
 SELECT e.id, sqlc.arg(status)
 FROM execution e JOIN session s ON s.id=e.session_id
 WHERE e.id=sqlc.arg(execution_id)
-  AND (s.created_by_session_id IS NOT NULL OR s.task_id IS NOT NULL OR e.task_id IS NOT NULL OR s.subject LIKE 'task:%')
+  AND (s.created_by_session_id IS NOT NULL OR s.task_id IS NOT NULL OR e.task_id IS NOT NULL OR s.subject LIKE 'task:%' OR s.pipeline_run_id IS NOT NULL)
   AND NOT (e.data ? 'resumeReplacedBy')
   AND s.payload->'branch'='false'::jsonb
   AND (s.payload->>'preset'='review' OR s.payload->>'role'='reviewer' OR s.payload->>'reviewChoice'<>'')
@@ -82,6 +82,14 @@ ORDER BY (native_reply IS NOT NULL OR final_item) DESC, event_seq DESC NULLS LAS
 -- A confirmed receipt can correct a result already delivered provisionally.
 UPDATE review_result_work SET status=sqlc.arg(status), delivered_at=NULL
 WHERE execution_id=sqlc.arg(execution_id) AND delivered_at IS NOT NULL;
+
+-- name: ReviewRetryProblemsForTask :many
+SELECT id FROM problem
+WHERE state = 'open' AND source = 'review-result'
+  AND data->>'taskId' = sqlc.arg(task_id)::text
+  AND cause = 'review-result-missing:' || (data->>'executionId')
+  AND COALESCE(data->>'unstoredReportId', '') <> ''
+ORDER BY id FOR UPDATE;
 
 -- name: ReviewResultSetVerdict :exec
 UPDATE review_result_work

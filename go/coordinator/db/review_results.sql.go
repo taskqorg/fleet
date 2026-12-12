@@ -51,7 +51,7 @@ INSERT INTO review_result_work(execution_id,status)
 SELECT e.id, $1
 FROM execution e JOIN session s ON s.id=e.session_id
 WHERE e.id=$2
-  AND (s.created_by_session_id IS NOT NULL OR s.task_id IS NOT NULL OR e.task_id IS NOT NULL OR s.subject LIKE 'task:%')
+  AND (s.created_by_session_id IS NOT NULL OR s.task_id IS NOT NULL OR e.task_id IS NOT NULL OR s.subject LIKE 'task:%' OR s.pipeline_run_id IS NOT NULL)
   AND NOT (e.data ? 'resumeReplacedBy')
   AND s.payload->'branch'='false'::jsonb
   AND (s.payload->>'preset'='review' OR s.payload->>'role'='reviewer' OR s.payload->>'reviewChoice'<>'')
@@ -271,6 +271,35 @@ func (q *Queries) ReviewResultsDue(ctx context.Context, arg ReviewResultsDuePara
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reviewRetryProblemsForTask = `-- name: ReviewRetryProblemsForTask :many
+SELECT id FROM problem
+WHERE state = 'open' AND source = 'review-result'
+  AND data->>'taskId' = $1::text
+  AND cause = 'review-result-missing:' || (data->>'executionId')
+  AND COALESCE(data->>'unstoredReportId', '') <> ''
+ORDER BY id FOR UPDATE
+`
+
+func (q *Queries) ReviewRetryProblemsForTask(ctx context.Context, taskID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, reviewRetryProblemsForTask, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

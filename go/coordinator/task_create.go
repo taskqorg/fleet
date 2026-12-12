@@ -101,6 +101,14 @@ func lookupTaskCreate(q *Request, requestID *string) (string, error) {
 
 func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, error) {
 	var none taskCreateReply
+	if p, replan, err := reviewReplanExecution(q); err != nil {
+		return none, err
+	} else if p.ID != "" && (deref(r.ProjectId) != deref(p.ProjectID) || !isTrue(r.Held) ||
+		len(r.DependsOn) != 1 || r.DependsOn[0] != replan.TaskID || r.BlocksTaskId != nil ||
+		r.BotId != nil || r.YoutrackIssue != nil) {
+		return none, fail(403, "A replan follow-up must be Held and depend on its task in the same project")
+	}
+
 	if id, err := lookupTaskCreate(q, r.RequestId); err != nil || id != "" {
 		if err != nil {
 			return none, err

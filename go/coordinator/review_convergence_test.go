@@ -22,11 +22,11 @@ func seedReviewRound(t *testing.T, e *testCoordEnv, taskID, writerSessionID, wri
 	}
 	payload := jsonBytes(doc{
 		"access": "read", "branch": false, "role": "reviewer", "preset": "review",
-		"reviewHead": head,
+		"reviewHead": head, "agentConfig": doc{"id": claudeReviewProfile},
 	})
-	lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, payload, created_by_session_id, created_by_execution_id)
-		VALUES ($1, 'fleet', $2, $3::jsonb, NULLIF($4, ''), NULLIF($5, ''))`,
-		revSessionID, taskID, string(payload), writerSessionID, writerExecID)
+	lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, payload, created_by_session_id, created_by_execution_id, created_at)
+		VALUES ($1, 'fleet', $2, $3::jsonb, NULLIF($4, ''), NULLIF($5, ''), $6)`,
+		revSessionID, taskID, string(payload), writerSessionID, writerExecID, finishedAt.Add(-time.Second))
 	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, task_id, session_id, started_at, ended_at, updated_at)
 		VALUES ($1, 'agent_run', 'succeeded', 'confirmed', 'fleet', $2, $3, $4, $4, $4)`,
 		execID, taskID, revSessionID, finishedAt)
@@ -65,9 +65,9 @@ func seedWriterTask(t *testing.T, e *testCoordEnv, title, outcome string) (taskI
 	writerExecID = newID()
 	lifecycleSQL(t, e, `INSERT INTO task(id, project_id, title, expected_outcome, state, directed_by)
 		VALUES ($1, 'fleet', $2, $3, 'in_progress', $4)`, taskID, title, outcome, testOwnerEmail)
-	lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, payload)
-		VALUES ($1, 'fleet', $2, '{"access":"write","branch":true,"role":"worker","agentConfig":{"id":"coding-worker"}}'::jsonb)`,
-		writerSessionID, taskID)
+	lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, directed_by, payload)
+		VALUES ($1, 'fleet', $2, $3, '{"access":"write","branch":true,"role":"worker","agentConfig":{"id":"coding-worker"}}'::jsonb)`,
+		writerSessionID, taskID, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, task_id, session_id, directed_by)
 		VALUES ($1, 'agent_run', 'running', 'confirmed', 'fleet', $2, $3, $4)`,
 		writerExecID, taskID, writerSessionID, testOwnerEmail)
@@ -107,7 +107,10 @@ func TestReviewConvergenceTFLT775Replay(t *testing.T) {
 		"Known changes can still skip recovery silently.", t1, true)
 	_, art2 := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, head2, reviewFail,
 		"Recovery can still audit an older head.", t2, true)
-	// After 2 Fails, a 3rd review start is still admitted.
+	unconfirmed, _ := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, head3, reviewFail,
+		"Provisional result from an unconfirmed reviewer.", t2.Add(time.Minute), false)
+	lifecycleSQL(t, e, `UPDATE execution SET observation='unconfirmed' WHERE id=$1`, unconfirmed)
+	// After 2 confirmed Fails, a 3rd review start is still admitted.
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, taskID, "fleet", writerExecID, writerSessionID, head3, "session_start")
 		if err != nil || ref != nil {
@@ -137,37 +140,33 @@ func TestReviewConvergenceTFLT775Replay(t *testing.T) {
 		t.Fatalf("writer execution stopRequested=%v err=%v; want true", stopReq, err)
 	}
 
-	// Verify task wait_reason = "question" and exactly one owner question was committed despite 409 rollback.
+	// The refusal is durable and the replan cannot start until the writer stops.
 	var waitReason string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT COALESCE(wait_reason, '') FROM task WHERE id=$1`, taskID).Scan(&waitReason); err != nil || waitReason != "question" {
-		t.Fatalf("task wait_reason=%q err=%v; want question", waitReason, err)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT COALESCE(wait_reason, '') FROM task WHERE id=$1`, taskID).Scan(&waitReason); err != nil || waitReason != awaitingReviewReplan {
+		t.Fatalf("task wait_reason=%q err=%v; want %s", waitReason, err, awaitingReviewReplan)
 	}
-
 	var qCount int
-	var qText, qAddressedTo string
-	var qOptions, qData []byte
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND kind='operator_decision' AND data ? 'reviewConvergence'`, taskID).Scan(&qCount); err != nil || qCount != 1 {
-		t.Fatalf("question count=%d err=%v; want 1", qCount, err)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1`, taskID).Scan(&qCount); err != nil || qCount != 0 {
+		t.Fatalf("question count=%d err=%v; want 0 before the replan", qCount, err)
 	}
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text, COALESCE(addressed_to,''), options, data FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&qText, &qAddressedTo, &qOptions, &qData); err != nil {
-		t.Fatal(err)
-	}
-	if qAddressedTo != testOwnerEmail {
-		t.Fatalf("addressed_to=%q; want %q", qAddressedTo, testOwnerEmail)
-	}
-	for _, want := range []string{"Known changes can still skip recovery silently", "https://github.com/taskqorg/fleet/pull/1857", art1, art2, art3, "unknown", "Narrow scope"} {
-		if !strings.Contains(qText, want) {
-			t.Fatalf("question text missing %q:\n%s", want, qText)
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+
+		raw, err := q.db().TaskReviewLatestRefusal(q.ctx(), taskID)
+		if err != nil {
+			return err
 		}
-	}
-	var opts []string
-	if err := json.Unmarshal(qOptions, &opts); err != nil {
+		var event reviewConvergenceAudit
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return err
+		}
+		got := event.Replan
+		if got == nil || got.PRNumber != 1857 || got.FailCount != 3 || len(got.Reports) != 3 ||
+			got.Reports[0].ArtifactID != art1 || got.Reports[1].ArtifactID != art2 || got.Reports[2].ArtifactID != art3 {
+			t.Fatalf("pending replay evidence = %+v", got)
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
-	}
-	// No passed head exists, so Publish last passed head X must NOT be shown.
-	wantOpts := []string{reviewConvergenceNarrowScope, reviewConvergenceThreeMore, reviewConvergenceCancel}
-	if strings.Join(opts, "|") != strings.Join(wantOpts, "|") {
-		t.Fatalf("options=%v; want %v", opts, wantOpts)
 	}
 
 	// Verify audit row was recorded for the refusal.
@@ -178,7 +177,7 @@ func TestReviewConvergenceTFLT775Replay(t *testing.T) {
 	_ = head4
 }
 
-func TestReviewConvergenceRefusalPathsAndSingleQuestion(t *testing.T) {
+func TestReviewConvergenceRefusalPathsAuditWithoutQuestions(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	seedFleetReviewProject(t, e)
 	h := e.ownerHeaders()
@@ -236,10 +235,10 @@ func TestReviewConvergenceRefusalPathsAndSingleQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Repeated refusals across all 4 paths must leave EXACTLY ONE question and 4 audit rows.
+	// Repeated refusals across all 4 paths share pending replan custody, record each refusal and ask nobody.
 	var qCount, auditCount int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&qCount); err != nil || qCount != 1 {
-		t.Fatalf("question count after 4 refusals = %d (err=%v); want 1", qCount, err)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&qCount); err != nil || qCount != 0 {
+		t.Fatalf("question count after 4 refusals = %d (err=%v); want 0", qCount, err)
 	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='review-not-converging'`, "task:"+taskID).Scan(&auditCount); err != nil || auditCount != 4 {
 		t.Fatalf("audit count after 4 refusals = %d (err=%v); want 4", auditCount, err)
@@ -281,7 +280,7 @@ func TestReviewConvergenceUsedPassResetsCount(t *testing.T) {
 	seedReviewRound(t, e, taskID, writerSessionID, writerExecID, strings.Repeat("1", 40), reviewFail, "Fail 1", base, true)
 	seedReviewRound(t, e, taskID, writerSessionID, writerExecID, strings.Repeat("2", 40), reviewFail, "Fail 2", base.Add(2*time.Minute), true)
 	passHead := strings.Repeat("3", 40)
-	_, passArt := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, passHead, reviewPass, "Looks good", base.Add(4*time.Minute), true)
+	passExecution, passArt := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, passHead, reviewPass, "Looks good", base.Add(4*time.Minute), true)
 	seedReviewRound(t, e, taskID, writerSessionID, writerExecID, strings.Repeat("4", 40), reviewFail, "Fail 3", base.Add(6*time.Minute), true)
 
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
@@ -294,6 +293,27 @@ func TestReviewConvergenceUsedPassResetsCount(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	lifecycleSQL(t, e, `UPDATE session SET payload=payload || $2::jsonb WHERE id=(SELECT session_id FROM execution WHERE id=$1)`,
+		passExecution, jsonBytes(doc{"reviewRecovery": doc{"lease": strings.Repeat("c", 40), "branch": "fleet/" + writerSessionID, "number": 1857}}))
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		ref, err := reviewConvergenceCheck(q, taskID, "fleet", writerExecID, writerSessionID, "", "session_start")
+		if err != nil || ref == nil || ref.LastPassedHead != passHead || ref.LastPassedArtifactID != "" {
+			t.Fatalf("a Pass on an obsolete lease is evidence without a publish option: ref=%+v err=%v", ref, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Older draft rebase receipts have no draftRebase marker or review artifact.
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return audit(q, "publishing:taskqorg/fleet", "republish_draft", nil, contract.PublishingHostRecord{
+			Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 1857,
+			HeadSha: strings.Repeat("8", 40), IsDraft: true, SourceExecutionId: ptr(writerExecID),
+		}, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	// A FAILED record_code_review (error non-empty) must NOT reset the counter.
 	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
 		return audit(q, "publishing:taskqorg/fleet", "record_code_review", nil, contract.PublishingHostRecord{
@@ -357,6 +377,56 @@ func TestReviewConvergenceUsedPassResetsCount(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return audit(q, "publishing:taskqorg/fleet", "republish_draft", nil, contract.PublishingHostRecord{
+			Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 1857,
+			HeadSha: passHead, IsDraft: true, SourceExecutionId: ptr(writerExecID),
+			Result: jsonBytes(doc{"artifactId": passArt}),
+		}, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		receipts, err := q.db().TaskLastUsedPassReceipts(q.ctx(), taskID)
+		if err == nil && len(receipts) != 2 {
+			t.Fatalf("expected one recorded review and one reviewed rebase, got %d used Pass receipts", len(receipts))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedLegacyConvergenceQuestion(t *testing.T, e *testCoordEnv, taskID, writerSessionID, savedPassArtifact string) {
+	t.Helper()
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		ref, err := reviewConvergenceCheck(q, taskID, "fleet", "", writerSessionID, "", "legacy fixture")
+		if err != nil || ref == nil {
+			t.Fatalf("legacy fixture requires 3 Fail rounds: %+v %v", ref, err)
+		}
+		rc := replanChange(task, *ref)
+		rc.LastPassedArtifactID = savedPassArtifact
+		rc.Recommendation = reviewConvergenceNarrowScope
+		for _, r := range ref.LastThree {
+			rc.LastFailRounds = append(rc.LastFailRounds, reviewConvergenceReportSlot{ExecutionID: r.ExecutionID, ArtifactID: r.ArtifactID})
+			if r.ArtifactID != "" {
+				rc.LastReportArtifactIDs = append(rc.LastReportArtifactIDs, r.ArtifactID)
+			}
+		}
+		_, err = askQuestionAs(q, questionAsk{
+			Kind: "operator_decision", ProjectID: "fleet", TaskID: taskID, SessionID: &writerSessionID,
+			Text: "Review not converging. Legacy question fixture.", Options: jsonBytes(reviewConvergenceOptions(rc)),
+			AskedBy: ptr("fleet"), DirectToOwner: true, Data: jsonBytes(questionData{ReviewConvergence: &rc}),
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
@@ -371,20 +441,29 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 		// Mark writer execution succeeded so continuation can start cleanly when testing 3 more rounds / publish passed head.
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1`, writerExecID)
 		base := time.Now().UTC().Add(-15 * time.Minute)
+		var savedPassArtifact string
 		if withPass {
 			passHead = "abcdef1234567890abcdef1234567890abcdef12"
-			seedReviewRound(t, e, taskID, writerSessionID, writerExecID, passHead, reviewPass, "Clean pass", base, true)
+			_, savedPassArtifact = seedReviewRound(t, e, taskID, writerSessionID, writerExecID, passHead, reviewPass, "Clean pass", base, true)
 		}
 		for i := range 3 {
 			seedReviewRound(t, e, taskID, writerSessionID, writerExecID,
 				strings.Repeat(string(rune('a'+i)), 40), reviewFail, "Still failing", base.Add(time.Duration(i+1)*time.Minute), true)
 		}
+		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID, savedPassArtifact)
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 			"callerSessionId": writerSessionID, "callerExecutionId": writerExecID,
 		}, h)
 		if code != 409 {
 			t.Fatalf("expected 409 refusal, got %d", code)
+		}
+		var options []string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT options FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&options); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(options, reviewConvergenceThreeMore) || !slices.Contains(options, reviewConvergenceNarrowScope) {
+			t.Fatalf("legacy options changed: %v", options)
 		}
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&qID); err != nil {
 			t.Fatal(err)
@@ -576,8 +655,11 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 
 		// Verify 2 more Fails are admitted.
 		afterAns := time.Now().UTC().Add(2 * time.Second)
-		seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("d", 40), reviewFail, "Extra fail 1", afterAns, true)
-		seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("e", 40), reviewFail, "Extra fail 2", afterAns.Add(time.Minute), true)
+		extra1, _ := seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("d", 40), reviewFail, "Extra fail 1", afterAns, true)
+		extra2, _ := seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("e", 40), reviewFail, "Extra fail 2", afterAns.Add(time.Minute), true)
+		for _, execution := range []string{extra1, extra2} {
+			seedReviewText(t, e, execution, "## Verdict\nFail: defect\nF1 [brief-design] docs/contracts/task-lifecycle.md#delivery-and-proof-states: Repeated design concern.")
+		}
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			ref, err := reviewConvergenceCheck(q, taskID, "fleet", "", writerSessionID, "", "session_start")
 			if err != nil || ref != nil {
@@ -686,6 +768,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 			subjExec, strings.Repeat("3", 40))
 
 		// Trigger escalation.
+		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID, "")
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 		}, h)
@@ -831,6 +914,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat(fmt.Sprintf("%d", i), 40), reviewFail, fmt.Sprintf("Fail %d", i), now.Add(time.Duration(i-4)*time.Minute), true)
 		}
+		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID, "")
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 		}, h)
@@ -885,6 +969,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat(fmt.Sprintf("%d", i), 40), reviewFail, fmt.Sprintf("Fail %d", i), now.Add(time.Duration(i-4)*time.Minute), true)
 		}
+		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID, "")
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 		}, h)
@@ -932,6 +1017,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat(fmt.Sprintf("%d", i), 40), reviewFail, fmt.Sprintf("Fail %d", i), now.Add(time.Duration(i-4)*time.Minute), true)
 		}
+		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID, "")
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 		}, h)

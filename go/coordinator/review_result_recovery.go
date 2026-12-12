@@ -74,6 +74,13 @@ func reviewRetryRequester(q *Request, p db.Problem) (string, error) {
 		review.CreatedBySessionID != rawText(data["requesterSessionId"]) {
 		return "", fail(409, "The original review has no current requester")
 	}
+	superseded, err := reviewResultSuperseded(q, review, &execution)
+	if err != nil {
+		return "", err
+	}
+	if superseded {
+		return "", fail(409, "The review was superseded by an applied replan")
+	}
 	requester, err := sessionMaybe(q, review.CreatedBySessionID)
 	if err != nil {
 		return "", err
