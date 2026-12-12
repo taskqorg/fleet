@@ -1229,10 +1229,13 @@ const sqlSessionSelect = `SELECT d.id, d.code, d.project_id, d.task_id, d.pipeli
 
 const sqlSessionBase = "WITH x AS (" + sqlSessionSelect + ")"
 
-// sqlSessionCountBase: the sessions as sqlSessionBase gives them to sessionWhere without a search (id, code, project,
-// archive, actor and state): a counter repeated on execution changes skips the message and activity scans.
-var sqlSessionCountBase = `WITH x AS (SELECT d.id, d.code, d.project_id, d.pipeline_run_id, d.bot_id, d.payload->'agentConfig'->>'id' AS profile_id,` + sessionModelCols + `, d.archived_at, d.actor, coalesce(ss.state,'idle') AS state
- FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id)`
+// sqlSessionCountCols: the session fields that sessionWhere can use without a search, apart from state.
+const sqlSessionCountCols = `d.id, d.code, d.project_id, d.pipeline_run_id, d.bot_id, d.payload->'agentConfig'->>'id' AS profile_id,` + sessionModelCols + `, d.archived_at, d.actor`
+
+const sqlSessionCountSelect = `SELECT ` + sqlSessionCountCols + `, coalesce(ss.state,'idle') AS state
+ FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id`
+
+const sqlSessionCountBase = "WITH x AS (" + sqlSessionCountSelect + ")"
 
 // sqlSessionNow: the source of a row's now line (sessions.go nowLine): the newest event of the session with an agent
 // text block (one probe of the partial index event_agent_text, migration 101, whose predicate this repeats), its last
@@ -1503,19 +1506,25 @@ func sqlSessionOrigins(f rowFilter) (string, []any, error) {
 		" UNION ALL SELECT '' AS origin, count(*) AS n FROM x" + where(hc), p, nil
 }
 
-// sqlSessionCount: the counter of the nav: the filtered sessions in the focus (focus: the condition on x.project_id)
-// and in all. Without a search the count needs only each session's state (sqlSessionCountBase).
+// sqlSessionCount counts the filtered sessions in focus and in all. A derived table lets PostgreSQL push down
+// filters and prune unused columns, even when a list row includes subqueries for its origin and project set.
 func sqlSessionCount(f rowFilter, focus func(p *[]any, col string) string) (string, []any, error) {
 	p := []any{}
 	c, err := sessionWhere(f, &p, true)
 	if err != nil {
 		return "", nil, err
 	}
-	base := sqlSessionBase
+	base := sqlSessionSelect
 	if f.Search == nil {
-		base = sqlSessionCountBase
+		base = sqlSessionCountSelect
+		if len(f.States) > 0 && !slices.Contains(f.States, "idle") {
+			// A missing summary means idle. For views that exclude idle, let the state filter reach session_summary
+			// before RLS and the join look up its session.
+			base = `SELECT ` + sqlSessionCountCols + `, ss.state
+ FROM session_summary ss JOIN session d ON d.id=ss.session_id`
+		}
 	}
-	return base + " SELECT count(*) FILTER (WHERE " + focus(&p, "x.project_id") + "),count(*) FROM x" + where(c), p, nil
+	return "SELECT count(*) FILTER (WHERE " + focus(&p, "x.project_id") + "),count(*) FROM (" + base + ") x" + where(c), p, nil
 }
 
 // Delete and purge (cleanup.go): a cascade's statements over the tables and columns of referenceMap, objectTables,

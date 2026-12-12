@@ -53,7 +53,7 @@ A list that a screen rereads reads stored facts, not a recount:
 - `runner_call_hour` (migration 115) holds tool calls summed per closed hour. The `runner_call_hours` pass sums each closed hour once, the last two closed hours each minute, and the whole last day every 10 minutes (late ingest or pricing). The current hour and active calls are read live.
 - `execution_spend` holds each execution's cost, priced once and read index-only (`spend_summary`, runners spend).
 
-Home, Conversations and Project Overview share the session page query. It applies the page filters and order before reading first messages and deriving origins, except when a filter uses those fields. Home counts done sessions from succeeded summaries and the later of the session update and summary activity. The single-bot lookup reads the latest and active runs from its own bounded queries.
+Home, Conversations and Project Overview share the session page query. It applies the page filters and order before reading first messages and deriving origins, except when a filter uses those fields. The navigation conversation counter applies the list filters without materializing list rows. A counter with an explicit state filter that excludes idle and has no search can filter summary rows before joining sessions. Views that can include idle still count sessions without a summary as idle. Home counts done sessions from succeeded summaries and the later of the session update and summary activity. The single-bot lookup reads the latest and active runs from its own bounded queries.
 
 ## Lessons
 
