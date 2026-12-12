@@ -82,7 +82,8 @@ func replanOwnerCards(t *testing.T, e *testCoordEnv, taskID string) int {
 func TestReviewReplanPreparingAtLimitGoesToOwner(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	taskID, plan := startReplanForDeadline(t, e)
-	host := e.registerHost(t, "replan-prep-host")
+	host := "replan-prep-host"
+	e.registerHost(t, host)
 	lifecycleSQL(t, e, `UPDATE execution SET state='preparing', host_id=$2, data=data-'stopRequested' WHERE id=$1`, plan.ExecutionID, host)
 	limit := plan.StartedAt.Add(recoveryWindow)
 	if got := replanDeadlineStep(t, e, taskID, limit.Add(-time.Minute)); got != "" {
@@ -107,7 +108,8 @@ func TestReviewReplanPreparingAtLimitGoesToOwner(t *testing.T) {
 func TestReviewReplanUnstoppedRunGoesToOwnerAfterGrace(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	taskID, plan := startReplanForDeadline(t, e)
-	host := e.registerHost(t, "replan-run-host")
+	host := "replan-run-host"
+	e.registerHost(t, host)
 	lifecycleSQL(t, e, `UPDATE execution SET state='running', host_id=$2 WHERE id=$1`, plan.ExecutionID, host)
 	limit := plan.StartedAt.Add(recoveryWindow)
 	if got := replanDeadlineStep(t, e, taskID, limit.Add(time.Minute)); got != "review replan timed out, awaiting stop" {
@@ -115,6 +117,9 @@ func TestReviewReplanUnstoppedRunGoesToOwnerAfterGrace(t *testing.T) {
 	}
 	if n := replanOwnerCards(t, e, taskID); n != 0 {
 		t.Fatalf("owner cards during the stop grace = %d, want 0", n)
+	}
+	if got := replanDeadlineStep(t, e, taskID, limit.Add(2*time.Minute)); got != "review replan timed out, awaiting stop" {
+		t.Fatalf("inside the stop grace = %q", got)
 	}
 	var stop bool
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((data->>'stopRequested')::boolean,false) FROM execution WHERE id=$1`, plan.ExecutionID).Scan(&stop); err != nil || !stop {
