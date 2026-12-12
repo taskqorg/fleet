@@ -244,12 +244,22 @@ func (t retirementTarget) closureActor(observed retirementRequest) (string, erro
 	if observed.node == "" {
 		return "", refusedRetirement("pull request node identity is unavailable")
 	}
-	const query = `query($id:ID!){node(id:$id){... on PullRequest{ id timelineItems(last:1,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){nodes{__typename ... on ClosedEvent{createdAt actor{__typename login}}}}}}}`
+	const query = `query($id:ID!){node(id:$id){... on PullRequest{
+		id state closedAt headRefOid
+		timelineItems(last:2,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){nodes{
+			__typename
+			... on ClosedEvent{createdAt actor{__typename login}}
+			... on ReopenedEvent{createdAt}
+		}}
+	}}}`
 	var reply struct {
 		Errors []json.RawMessage
 		Data   struct {
 			Node struct {
 				ID            string
+				State         string
+				ClosedAt      time.Time
+				HeadRefOid    string
 				TimelineItems struct {
 					Nodes []struct {
 						Type      string `json:"__typename"`
@@ -266,13 +276,30 @@ func (t retirementTarget) closureActor(observed retirementRequest) (string, erro
 	if err := t.api(http.MethodPost, "/graphql", map[string]any{"query": query, "variables": map[string]string{"id": observed.node}}, &reply); err != nil {
 		return "", err
 	}
-	nodes := reply.Data.Node.TimelineItems.Nodes
-	if len(reply.Errors) > 0 || reply.Data.Node.ID != observed.node || len(nodes) != 1 ||
-		nodes[0].Type != "ClosedEvent" || !nodes[0].CreatedAt.Equal(observed.closedAt) {
+	if len(reply.Errors) > 0 {
+		return "", refusedRetirement("closure timeline read is unconfirmed")
+	}
+	node := reply.Data.Node
+	if node.ID != observed.node || node.State != "CLOSED" || node.HeadRefOid != t.op.Head || !node.ClosedAt.Equal(observed.closedAt) {
+		return "", refusedRetirement("pull request binding changed or is unverified during closure attribution")
+	}
+	nodes := node.TimelineItems.Nodes
+	if len(nodes) == 0 || len(nodes) > 2 {
 		return "", refusedRetirement("current closure event could not be attributed")
 	}
-	login := nodes[0].Actor.Login
-	if nodes[0].Actor.Type == "Bot" && login != "" && !strings.HasSuffix(login, "[bot]") {
+	latest := nodes[len(nodes)-1]
+	// GitHub can record the timeline event a second after setting the PR's closedAt.
+	// An intervening reopen at the same timestamp would make that pair ambiguous.
+	delay := latest.CreatedAt.Sub(observed.closedAt)
+	if latest.Type != "ClosedEvent" || delay < 0 || delay > time.Second ||
+		(len(nodes) == 2 && (nodes[0].Type != "ReopenedEvent" || nodes[0].CreatedAt.IsZero() || !nodes[0].CreatedAt.Before(observed.closedAt))) {
+		return "", refusedRetirement("current closure event could not be attributed")
+	}
+	login := latest.Actor.Login
+	if login == "" {
+		return "", refusedRetirement("current closure actor is unavailable")
+	}
+	if latest.Actor.Type == "Bot" && !strings.HasSuffix(login, "[bot]") {
 		login += "[bot]"
 	}
 	return login, nil
@@ -299,7 +326,7 @@ func (t retirementTarget) close(appActor string) (RetirementObservation, error) 
 	receipt, closeErr := t.request(true)
 	after, readErr := t.request(false)
 	if closeErr != nil || readErr != nil || receipt.state != "closed" || after.state != "closed" ||
-		receipt.closedAt.IsZero() || !receipt.closedAt.Equal(after.closedAt) || before.node != after.node {
+		receipt.closedAt.IsZero() || !receipt.closedAt.Equal(after.closedAt) || before.node != receipt.node || before.node != after.node {
 		return out, refusedRetirement(fmt.Sprintf("close outcome could not be attributed (observed state %q, close error %v, read error %v)", after.state, closeErr, readErr))
 	}
 	closedBy, err := t.closureActor(after)
