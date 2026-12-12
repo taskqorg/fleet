@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -830,6 +831,19 @@ func TestTaskEscalationReusesAgentQuestion(t *testing.T) {
 	fresh := escalate()
 	if fresh.QuestionId == first.ID || isTrue(fresh.Reused) || deref(fresh.Problem.QuestionId) != fresh.QuestionId {
 		t.Fatalf("a resolved task question should allow a new escalation: %+v", fresh)
+	}
+	var freshCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM question WHERE id=$1`, fresh.QuestionId).Scan(&freshCode); err != nil {
+		t.Fatal(err)
+	}
+	q := &Request{app: e.app, person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:" + botRun}
+	_, err := e.app.runOp(q, "problem_escalate", jsonBytes(doc{
+		"id": "invented-task-problem", "kind": "product", "text": "Which baseline?", "options": []string{"New baseline"},
+	}), nil)
+	var conflict *HTTPError
+	if !errors.As(err, &conflict) || conflict.Code != 409 ||
+		!strings.Contains(conflict.Msg, "different answer options") || !strings.Contains(conflict.Msg, freshCode) {
+		t.Fatalf("option change should name the existing decision in a refusal, got %v", err)
 	}
 	args := doc{"projectId": project, "requestId": "invented-project-ask", "text": "Which timer?", "options": options}
 	if ref := call(run, "question_ask", args).(contract.QuestionAskReply); ref.Id != fresh.QuestionId || !isTrue(ref.Reused) || deref(ref.AddressedTo) != testOwnerEmail {

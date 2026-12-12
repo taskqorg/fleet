@@ -1,6 +1,8 @@
 package main
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -22,6 +24,25 @@ func TestOperationsMatchContract(t *testing.T) {
 	for name := range contract.Operations {
 		if _, ok := operations[name]; !ok {
 			t.Errorf("%s is in contracts/ops-<domain>.schema.json but not registered", name)
+		}
+	}
+}
+
+func TestProblemEscalationToolHelp(t *testing.T) {
+	tools := fleetOperations(&Person{Owner: true})
+	i := slices.IndexFunc(tools, func(op agentOperation) bool { return op.Name == "problem_escalate" })
+	if i == -1 {
+		t.Fatal("problem_escalate is missing from agent tool discovery")
+	}
+	for _, guidance := range []string{
+		"ownerBotId", "questions_list", "even when questionId is empty", "same delivery and exact head",
+		"answerEligibility", "pending owner decision", "verify its scope and current prerequisites",
+		"stop while the outcome is unknown",
+		"publishing-blocker, deliveryAuthority is required", "Omit deliveryAuthority for every other source",
+		"240 Unicode code points", "Set recommendation to the exact label",
+	} {
+		if !strings.Contains(tools[i].Description, guidance) {
+			t.Errorf("agent tool discovery lost %q", guidance)
 		}
 	}
 }

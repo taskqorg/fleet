@@ -1026,8 +1026,17 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	}
 	bot, session := problemCaller(q)
 	if bot == "" || p.OwnerBotID == nil || *p.OwnerBotID != bot {
-		return contract.ProblemEscalateReply{}, fail(403, "Only the problem's owner bot escalates it")
+		return contract.ProblemEscalateReply{}, fail(403, "Only the problem's owner bot escalates it. Check ownerBotId with problem_get and leave escalation to the assigned bot or Problems duty.")
 	}
+	reply, err := escalateOwnedProblem(q, p, r, session, bot)
+	var conflict *problemEscalationConflict
+	if errors.As(err, &conflict) {
+		err = explainProblemEscalationConflict(q, conflict)
+	}
+	return reply, err
+}
+
+func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateRequest, session, bot string) (contract.ProblemEscalateReply, error) {
 	if p.State != "open" {
 		return contract.ProblemEscalateReply{}, fail(409, "The problem is closed")
 	}
@@ -1048,9 +1057,19 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		}
 	}
 	if p.Source == publishingBlockerSource {
-		return unscoped(q, func() (contract.ProblemEscalateReply, error) {
-			return askDeliveryAuthority(q, p, r, session, bot)
+		var conflict *problemEscalationConflict
+		reply, err := unscoped(q, func() (contract.ProblemEscalateReply, error) {
+			reply, err := askDeliveryAuthority(q, p, r, session, bot)
+			if errors.As(err, &conflict) {
+				// Restore the caller's scope before looking up the question for disclosure.
+				return reply, nil
+			}
+			return reply, err
 		})
+		if err == nil && conflict != nil {
+			err = conflict
+		}
+		return reply, err
 	}
 	if r.DeliveryAuthority != nil {
 		return contract.ProblemEscalateReply{}, fail(400, "Delivery authority belongs to a CI or delivery problem")
@@ -1088,12 +1107,15 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 					return contract.ProblemEscalateReply{}, qerr
 				} else if qerr == nil && prev.State == db.QuestionStateOpen {
 					if !sameQuestionOptions(prev.Options, options) {
-						return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation with different answer options")
+						return contract.ProblemEscalateReply{}, escalationConflict(prev.ID, "The stall already has an escalation with different answer options")
 					}
 					compatibleOpen = true
 				}
 			}
 			if !compatibleOpen {
+				if p.QuestionID != nil {
+					return contract.ProblemEscalateReply{}, escalationConflict(*p.QuestionID, "The stall already has an escalation")
+				}
 				return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation")
 			}
 		}
@@ -1123,6 +1145,32 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		holder = ownerEmail(q)
 	}
 	return askProblemDecision(q, p, ask, holder)
+}
+
+// Carry the candidate question internally. Only a scoped read can name it to a caller.
+type problemEscalationConflict struct {
+	HTTPError
+	questionID string
+}
+
+func (e *problemEscalationConflict) Unwrap() error { return &e.HTTPError }
+
+func escalationConflict(id, message string) *problemEscalationConflict {
+	return &problemEscalationConflict{HTTPError: HTTPError{Code: 409, Msg: message}, questionID: id}
+}
+
+func explainProblemEscalationConflict(q *Request, conflict *problemEscalationConflict) error {
+	row, err := q.db().TaskQuestion(q.ctx(), conflict.questionID)
+	if err != nil || row.Code == nil || row.TombstonedAt != nil {
+		return fail(409, conflict.Msg+". Check the Problem and its linked task's visible questions.")
+	}
+	if row.State == db.QuestionStateAnswered {
+		return failf(409, "This escalation conflicts with an answered question. Read the recorded answer in %s and verify its scope before acting.", *row.Code)
+	}
+	if row.Class == "information" {
+		return failf(409, "Information question %s conflicts with this escalation. Check its addressee and answer eligibility. Follow its existing route, then recheck the Problem.", *row.Code)
+	}
+	return failf(409, "%s. Follow %s and preserve its answer route and choices while waiting for an authorized answer.", conflict.Msg, *row.Code)
 }
 
 const supersededSameCauseReason = "superseded-same-cause"
@@ -1213,7 +1261,7 @@ func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string
 		sameProblem := (p.Cause != "" && deref(existing.Cause) == p.Cause) || (p.QuestionID != nil && *p.QuestionID == existing.ID)
 		if !sameProblem {
 			if !sameDeliveryAuthorityTerms(existing.Data, ask.Data) {
-				return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
+				return contract.ProblemEscalateReply{}, escalationConflict(existing.ID, "The open authority decision has different terms")
 			}
 			if existing.Class == "information" && jsonPathString(existing.Data, "blocker") != "technical" {
 				data, err := recordMap(existing.Data)
@@ -1254,10 +1302,10 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 		}
 		if err == nil {
 			if !sameQuestionOptions(existing.Options, ask.Options) {
-				return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
+				return contract.ProblemEscalateReply{}, escalationConflict(existing.ID, "The open escalation has different answer options")
 			}
 			if !sameDeliveryAuthorityTerms(existing.Data, data) {
-				return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
+				return contract.ProblemEscalateReply{}, escalationConflict(existing.ID, "The open authority decision has different terms")
 			}
 			if questionNeedsCriticalNotification(p, existing.Data) {
 				if err := questionsWithdrawReason(q, []string{existing.ID}, supersededSameCauseReason); err != nil {
@@ -1292,10 +1340,10 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			if len(openRows) > 0 {
 				kept := openRows[0]
 				if !sameQuestionOptions(kept.Options, ask.Options) {
-					return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
+					return contract.ProblemEscalateReply{}, escalationConflict(kept.ID, "The open escalation has different answer options")
 				}
 				if !sameDeliveryAuthorityTerms(kept.Data, data) {
-					return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
+					return contract.ProblemEscalateReply{}, escalationConflict(kept.ID, "The open authority decision has different terms")
 				}
 				if questionNeedsCriticalNotification(p, kept.Data) {
 					ids := make([]string, 0, len(openRows))

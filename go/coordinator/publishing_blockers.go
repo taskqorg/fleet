@@ -439,7 +439,7 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 			return contract.ProblemEscalateReply{}, err
 		}
 		if open {
-			return contract.ProblemEscalateReply{}, fail(409, "This delivery already has an open authority decision")
+			return contract.ProblemEscalateReply{}, escalationConflict(*other.QuestionID, "This delivery already has an open authority decision")
 		}
 	}
 	policy, err := deliveryPolicy(q, project, bot, target)
