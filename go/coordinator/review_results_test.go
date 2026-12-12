@@ -219,7 +219,14 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 			}
 			wantState := "pending"
 			if tc.purgedDuringWait {
-				lifecycleSQL(t, e, `UPDATE artifact SET state='deleted', deleted_at=now(), tombstoned_at=now() WHERE id=$1`, pending)
+				if err := e.ownerStore.Write(e.ctx, nil, nil, func(q *Request) error {
+					if err := showDeleted(q); err != nil {
+						return err
+					}
+					return exec(q, `UPDATE artifact SET state='deleted', deleted_at=now(), tombstoned_at=now() WHERE id=$1`, pending)
+				}); err != nil {
+					t.Fatal(err)
+				}
 				wantState = "deleted"
 			}
 			now = now.Add(31 * time.Minute)
@@ -232,7 +239,13 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			var state string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM artifact WHERE id=$1`, pending).Scan(&state); err != nil || state != wantState {
+			err := e.ownerStore.Read(e.ctx, nil, func(q *Request) error {
+				if err := showDeleted(q); err != nil {
+					return err
+				}
+				return q.tx.QueryRow(q.ctx(), `SELECT state FROM artifact WHERE id=$1`, pending).Scan(&state)
+			})
+			if err != nil || state != wantState {
 				t.Fatalf("old report reservation: got %q, want %q (%v)", state, wantState, err)
 			}
 			if tc.retainedReply {
@@ -265,7 +278,7 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 				t.Fatalf("missing report Problem after retry: %+v", retried.Problem)
 			}
 			var message string
-			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM queued_message
+			err = e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM queued_message
 				WHERE session_id='requester' AND request_id=$1`, "review-retry:"+detail.Problem.Id).Scan(&message)
 			if err != nil || !strings.Contains(message, "ordinary review admission") {
 				t.Fatalf("request-again wake: %q (%v)", message, err)

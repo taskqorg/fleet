@@ -81,9 +81,17 @@ func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 	if !work.ArtifactStored {
 		var expiredReport string
 		if detachedReview(&s) {
+			// The tracked report can be tombstoned while this work waits.
+			if err := showDeleted(q); err != nil {
+				return err
+			}
 			report, err := q.db().ReviewUnstoredReport(q.ctx(), e.ID)
+			resetErr := hideDeleted(q)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
+			}
+			if resetErr != nil {
+				return resetErr
 			}
 			if report.EndedAt != nil {
 				deadline := report.EndedAt.Add(reviewReportWait)
