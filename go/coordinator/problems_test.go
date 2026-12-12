@@ -37,7 +37,8 @@ func TestWorkStallEvidenceAnswerRoute(t *testing.T) {
 	duty := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
 	duty.agent = "execution:" + dutyRun
 	oldRequest := "Please post the exact count for one hour in the task conversation."
-	out, err := e.app.runOp(duty, "problem_escalate", jsonBytes(doc{"id": problem, "kind": "only-you", "text": oldRequest}), nil)
+	out, err := e.app.runOp(duty, "problem_escalate", jsonBytes(doc{"id": problem, "kind": "only-you", "text": oldRequest,
+		"lever": doc{"kind": "outside_fleet", "changes": "the journal count posted on the task"}}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

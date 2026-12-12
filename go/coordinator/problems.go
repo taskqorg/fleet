@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -1037,15 +1038,21 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	if p.Source == readerWatchSource {
 		return contract.ProblemEscalateReply{}, fail(409, "Reader-watch problems never escalate to an owner question")
 	}
-	if r.SiteAccessTargets != nil {
-		return askProblemSiteAccess(q, p, r, session)
-	}
-	if (string(r.Kind) == "only-you" || string(r.Kind) == "authority") && p.ProjectID != nil {
+	if r.SiteAccessTargets == nil && (string(r.Kind) == "only-you" || string(r.Kind) == "authority") && p.ProjectID != nil {
+		// Reuses a stored decision and asks nothing new: the lever check covers new questions only.
 		if covered, err := problemSiteAccessDecision(q, p, nil); err != nil {
 			return contract.ProblemEscalateReply{}, err
 		} else if covered.ID != "" {
 			return reusedSiteAccessDecision(q, p, covered), nil
 		}
+	}
+	// Every owner question below names a lever from the closed list (escalation_lever_test.go guards the order).
+	lever, err := escalationLever(p, r)
+	if err != nil {
+		return contract.ProblemEscalateReply{}, err
+	}
+	if r.SiteAccessTargets != nil {
+		return askProblemSiteAccess(q, p, r, session)
 	}
 	if p.Source == publishingBlockerSource {
 		return unscoped(q, func() (contract.ProblemEscalateReply, error) {
@@ -1075,7 +1082,10 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 			data.CoverageResetAt = evidence.ResetAt
 		}
 	}
-	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind)))
+	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind), lever.Kind))
+	if lever.Changes != "" {
+		text += "\nAn answer changes: " + lever.Changes
+	}
 	if p.StallStage != nil {
 		e, t, stall, seen, err := stallDecisionContext(q, p, "", false)
 		if err != nil {
@@ -1454,15 +1464,61 @@ func linkProblemEscalation(q *Request, problemID, qid string) (contract.ProblemE
 	return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: qid}, err
 }
 
-// escalationWords: an escalation's kind in the question's words.
-func escalationWords(kind string) string {
-	switch kind {
-	case "product":
+// escalationWords: an escalation's kind and lever in the question's words.
+func escalationWords(kind string, lever contract.ProblemEscalationLeverKind) string {
+	switch {
+	case kind == "product":
 		return "a product decision"
-	case "authority":
-		return "needs your authority"
+	case lever == contract.ProblemEscalationLeverKindGrant:
+		return "needs your grant"
+	case lever == contract.ProblemEscalationLeverKindOwnerSetting:
+		return "needs your setting"
 	}
-	return "only you can do this"
+	return "needs something only you hold"
+}
+
+// missingOperationReason: the 409 reason of an owner question that names no owner lever.
+const missingOperationReason = "missing_operation"
+
+// escalationLever: the owner lever a new escalation names, from the closed list of owner decision 3 in
+// the delivery-flow brief (grant, owner setting, secret, account, money, an act outside Fleet). Kind
+// product needs none. Browser access approval is a grant, a delivery authority names its own, and login
+// coverage is an account. Anything else that would reach the owner without a lever is refused 409
+// missing_operation: Fleet lacks an operation, which duty raises as a Fleet defect, not an owner question.
+func escalationLever(p db.Problem, r *contract.ProblemEscalateRequest) (contract.ProblemEscalationLever, error) {
+	if r.Lever != nil {
+		l := contract.ProblemEscalationLever{Kind: r.Lever.Kind, Changes: strings.TrimSpace(r.Lever.Changes)}
+		if strings.ContainsAny(l.Changes, "\t\r\n") || utf8.RuneCountInString(l.Changes) > 240 {
+			return l, fail(400, "lever.changes is one line of up to 240 Unicode code points")
+		}
+		if l.Changes != "" {
+			return l, nil
+		}
+		return l, &HTTPError{Code: 409, Msg: "The lever names no stored item an answer would change: report the missing operation as a Fleet defect", Extra: reasonExtra{missingOperationReason}}
+	}
+	switch {
+	case r.SiteAccessTargets != nil:
+		return contract.ProblemEscalationLever{Kind: contract.ProblemEscalationLeverKindGrant, Changes: "the project's managed browser access grant"}, nil
+	case r.DeliveryAuthority != nil:
+		switch r.DeliveryAuthority.Authority {
+		case contract.DeliveryAuthorityKindProjectGrant:
+			return contract.ProblemEscalationLever{Kind: contract.ProblemEscalationLeverKindGrant}, nil
+		case contract.DeliveryAuthorityKindProjectPolicy:
+			return contract.ProblemEscalationLever{Kind: contract.ProblemEscalationLeverKindOwnerSetting}, nil
+		case contract.DeliveryAuthorityKindExternalAuthority:
+			return contract.ProblemEscalationLever{Kind: contract.ProblemEscalationLeverKindOutsideFleet}, nil
+		}
+		// A product decision: askDeliveryAuthority pairs it with kind product.
+		return contract.ProblemEscalationLever{}, nil
+	case p.Source == loginCoverageSource:
+		return contract.ProblemEscalationLever{Kind: contract.ProblemEscalationLeverKindAccount}, nil
+	case p.Source == publishingBlockerSource:
+		return contract.ProblemEscalationLever{}, fail(400, deliveryAuthorityRequired)
+	case r.Kind == contract.ProblemEscalationKindProduct:
+		return contract.ProblemEscalationLever{}, nil
+	}
+	return contract.ProblemEscalationLever{}, &HTTPError{Code: 409, Extra: reasonExtra{missingOperationReason},
+		Msg: "An owner question must name a lever only the owner holds (grant, owner_setting, secret, account, money or outside_fleet): report the missing operation as a Fleet defect"}
 }
 
 // problemWakeBatch renders only the pending rows locked for this delivery.
