@@ -400,7 +400,7 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 	}
 	if op.Action == ClosePR {
 		ref := contract.RepoRef{Provider: "github", Host: Host, Slug: Repo}
-		result, err := ManagedRetirementStep(ref, op, func(method, path string, payload, out any) error {
+		result, err := ManagedRetirementStep(ctx, ref, op, func(method, path string, payload, out any) error {
 			return g.rest(ctx, method, path, payload, out)
 		}, Actor, func(branch, head string) error {
 			return deleteRemoteBranch(ctx, branch, head, t)

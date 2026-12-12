@@ -1,6 +1,7 @@
 package projectpublisher
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,8 @@ const (
 const RetirementFence = "close_pr fence: "
 
 func refusedRetirement(reason string) error { return errors.New(RetirementFence + reason) }
+
+var closureEventPending = refusedRetirement("current closure event could not be attributed")
 
 // ForgeAPI uses the credential and fixed provider origin of the selected publishing route.
 type ForgeAPI func(method, path string, payload, out any) error
@@ -284,10 +287,16 @@ func (t retirementTarget) closureActor(observed retirementRequest) (string, erro
 		return "", refusedRetirement("pull request binding changed or is unverified during closure attribution")
 	}
 	nodes := node.TimelineItems.Nodes
-	if len(nodes) == 0 || len(nodes) > 2 {
+	if len(nodes) == 0 {
+		return "", closureEventPending
+	}
+	if len(nodes) > 2 {
 		return "", refusedRetirement("current closure event could not be attributed")
 	}
 	latest := nodes[len(nodes)-1]
+	if !latest.CreatedAt.IsZero() && latest.CreatedAt.Before(observed.closedAt) {
+		return "", closureEventPending
+	}
 	// GitHub can record the timeline event a second after setting the PR's closedAt.
 	// An intervening reopen at the same timestamp would make that pair ambiguous.
 	delay := latest.CreatedAt.Sub(observed.closedAt)
@@ -305,7 +314,23 @@ func (t retirementTarget) closureActor(observed retirementRequest) (string, erro
 	return login, nil
 }
 
-func (t retirementTarget) close(appActor string) (RetirementObservation, error) {
+func (t retirementTarget) readClosureActor(ctx context.Context, observed retirementRequest) (string, error) {
+	readback, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for {
+		actor, err := t.closureActor(observed)
+		if !errors.Is(err, closureEventPending) {
+			return actor, err
+		}
+		select {
+		case <-readback.Done():
+			return "", err
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (t retirementTarget) close(ctx context.Context, appActor string) (RetirementObservation, error) {
 	var out RetirementObservation
 	actor, err := t.publishingActor(appActor)
 	if err != nil {
@@ -329,7 +354,7 @@ func (t retirementTarget) close(appActor string) (RetirementObservation, error) 
 		receipt.closedAt.IsZero() || !receipt.closedAt.Equal(after.closedAt) || before.node != receipt.node || before.node != after.node {
 		return out, refusedRetirement(fmt.Sprintf("close outcome could not be attributed (observed state %q, close error %v, read error %v)", after.state, closeErr, readErr))
 	}
-	closedBy, err := t.closureActor(after)
+	closedBy, err := t.readClosureActor(ctx, after)
 	if err != nil {
 		return out, err
 	}
@@ -389,7 +414,7 @@ func (t retirementTarget) delete(deleteBranch func(branch, head string) error) (
 	return RetirementObservation{State: "closed", URL: request.url, ProviderRepositoryID: t.repo.ID, BranchAbsent: true}, nil
 }
 
-func ManagedRetirementStep(ref contract.RepoRef, op Operation, api ForgeAPI, appActor string, deleteBranch func(branch, head string) error) (RetirementObservation, error) {
+func ManagedRetirementStep(ctx context.Context, ref contract.RepoRef, op Operation, api ForgeAPI, appActor string, deleteBranch func(branch, head string) error) (RetirementObservation, error) {
 	var out RetirementObservation
 	t, err := newRetirementTarget(ref, op, api)
 	if err != nil {
@@ -414,7 +439,7 @@ func ManagedRetirementStep(ref contract.RepoRef, op Operation, api ForgeAPI, app
 		if op.ProviderRepositoryID <= 0 {
 			return out, refusedRetirement("missing verified repository identity for close")
 		}
-		return t.close(appActor)
+		return t.close(ctx, appActor)
 	case RetireDelete, RetireComment:
 		if op.ProviderRepositoryID <= 0 || op.ClosedAt == "" || op.ClosedBy == "" {
 			return out, refusedRetirement("missing confirmed closure for retirement")

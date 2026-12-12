@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"fleet/contract"
 )
@@ -211,7 +212,7 @@ func TestCloseManagedPR(t *testing.T) {
 					}
 					run := func() (map[string]any, error) {
 						return RunRetirement(ref, op, func(step Operation) (RetirementObservation, error) {
-							return ManagedRetirementStep(ref, step, api, "", deleteBranch)
+							return ManagedRetirementStep(t.Context(), ref, step, api, "", deleteBranch)
 						}, checkpoint)
 					}
 					out, err := run()
@@ -279,13 +280,14 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 	const delayedEventAt = "2026-12-11T03:51:56Z"
 	for _, tc := range []struct {
 		name, eventAt, actorType, actorLogin, priorReopenAt string
-		missing, reopened, moved                            bool
+		missing, appearsAfterFirstRead, reopened, moved     bool
 		wantErr                                             string
 	}{
 		{name: "bot login without suffix matches app actor", eventAt: closedAt, actorType: "Bot", actorLogin: Slug},
 		{name: "exact App close with event timestamp one second later", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug},
 		{name: "earlier reopen precedes the current closure", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, priorReopenAt: "2026-12-11T03:51:54Z"},
 		{name: "user login matching slug is rejected", eventAt: delayedEventAt, actorType: "User", actorLogin: Slug, wantErr: "closure actor differs"},
+		{name: "event appears on read-only recheck", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, appearsAfterFirstRead: true},
 		{name: "missing event", missing: true, wantErr: "current closure event could not be attributed"},
 		{name: "missing actor", eventAt: delayedEventAt, wantErr: "current closure actor is unavailable"},
 		{name: "stale close event", eventAt: "2026-12-11T03:51:54Z", actorType: "Bot", actorLogin: Slug, wantErr: "current closure event could not be attributed"},
@@ -294,8 +296,9 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 		{name: "same second reopen is ambiguous", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, priorReopenAt: closedAt, wantErr: "current closure event could not be attributed"},
 		{name: "head changed at timeline read", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, moved: true, wantErr: "pull request binding changed"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		check := func(t *testing.T) {
 			state := "open"
+			closeWrites, timelineReads := 0, 0
 			api := func(method, path string, payload, out any) error {
 				switch {
 				case method == http.MethodGet && path == "/repos/"+Repo:
@@ -304,6 +307,7 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 					return closeTestJSON(out, map[string]any{"name": op.Branch, "protected": false, "commit": map[string]any{"sha": op.Head}})
 				case path == "/repos/"+Repo+"/pulls/42" && (method == http.MethodGet || method == http.MethodPatch):
 					if method == http.MethodPatch {
+						closeWrites++
 						state = "closed"
 					}
 					var at any
@@ -317,6 +321,7 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 						"base": map[string]any{"ref": op.Base, "repo": map[string]any{"id": RepoID}},
 					})
 				case method == http.MethodPost && path == "/graphql":
+					timelineReads++
 					var events []any
 					if tc.priorReopenAt != "" {
 						events = append(events, map[string]any{"__typename": "ReopenedEvent", "createdAt": tc.priorReopenAt})
@@ -324,7 +329,7 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 					switch {
 					case tc.reopened:
 						events = append(events, map[string]any{"__typename": "ReopenedEvent", "createdAt": tc.eventAt})
-					case !tc.missing:
+					case !tc.missing && (!tc.appearsAfterFirstRead || timelineReads > 1):
 						events = append(events, map[string]any{"__typename": "ClosedEvent", "createdAt": tc.eventAt,
 							"actor": map[string]any{"__typename": tc.actorType, "login": tc.actorLogin}})
 					}
@@ -341,7 +346,10 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 					return nil
 				}
 			}
-			obs, err := ManagedRetirementStep(ref, op, api, Actor, nil)
+			obs, err := ManagedRetirementStep(t.Context(), ref, op, api, Actor, nil)
+			if closeWrites != 1 || (tc.appearsAfterFirstRead && timelineReads < 2) {
+				t.Fatalf("close writes = %d, timeline reads = %d", closeWrites, timelineReads)
+			}
 			if tc.wantErr != "" {
 				if err == nil || !strings.HasPrefix(err.Error(), RetirementFence) || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("expected retirement fence error, got obs=%+v err=%v", obs, err)
@@ -351,6 +359,9 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 			if err != nil || obs.ClosedBy != Actor || obs.ClosedAt != closedAt || obs.ProviderRepositoryID != RepoID {
 				t.Fatalf("expected ClosedBy=%q, got obs=%+v err=%v", Actor, obs, err)
 			}
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, check)
 		})
 	}
 }
