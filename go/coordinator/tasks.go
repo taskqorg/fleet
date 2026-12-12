@@ -1906,7 +1906,7 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 }
 
 // A failed authority read leaves the question readable and leaves eligibility unknown.
-func observeQuestionEligibility(q *Request, id string, blocked *[]string) (*string, bool) {
+func observeQuestionEligibility(q *Request, id string, blocked *[]string, text *string) (*string, bool) {
 	row, err := q.db().TaskQuestion(q.ctx(), id)
 	if err != nil {
 		slog.Warn("question eligibility unavailable", "question", id, "error", err)
@@ -1914,14 +1914,19 @@ func observeQuestionEligibility(q *Request, id string, blocked *[]string) (*stri
 	}
 	var stall workStallDecision
 	_ = lenientDecode(row.Data, &stall)
-	_, delivery := deliveryAuthorityOf(row.Data)
+	authority, delivery := deliveryAuthorityOf(row.Data)
 	recovery := delivery || stall.ClosedChange != nil || isDeliveryCancelDecision(row, stall) ||
 		stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
 	state, err := questionEligibility(q, row, blocked)
 	if err != nil {
 		slog.Warn("question eligibility unavailable", "question", id, "error", err)
-		return ptr("unknown"), recovery
+		state = "unknown"
 	}
+	if delivery {
+		choices := webRecoveryChoices(tgChoices(row.Options), *blocked, optStr(state))
+		*text = decisionCardCopy(deliveryAuthorityWebCopy(row.Text, authority.Decision, choices))
+	}
+
 	return optStr(state), recovery
 }
 
@@ -2355,7 +2360,7 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 				row.AnswerEligibility = ptr("unavailable")
 			} else if row.State == "open" {
 				var recovery bool
-				row.AnswerEligibility, recovery = observeQuestionEligibility(q, row.Id, &row.BlockedAnswers)
+				row.AnswerEligibility, recovery = observeQuestionEligibility(q, row.Id, &row.BlockedAnswers, &row.Text)
 				if recovery {
 					row.Options = webRecoveryOptions(row.Options, row.BlockedAnswers, row.AnswerEligibility)
 				}

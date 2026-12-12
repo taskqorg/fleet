@@ -203,10 +203,6 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	_, err = asAgent(botRun, "problem_escalate", otherAsk)
 	expectCode(err, 409)
 
-	// A retained card can outlive an eligible CI attempt. Its web projections
-	// must omit the stale control without rewriting the stored answer values.
-	exec(`UPDATE question SET options=jsonb_set(options,'{choices}',(options->'choices')||jsonb_build_array($2::text)) WHERE id=$1`, first, rerunCIAnswer)
-
 	var detail contract.TaskDetail
 	var view contract.SessionViewReply
 	e.opInto(t, "task_get", doc{"taskId": task}, h, &detail)
@@ -224,6 +220,52 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		!strings.Contains(card.Text, "Recommended: Keep current scope") || strings.Contains(card.Text, sha) {
 		t.Fatalf("inconsistent decision presentation: %+v", card)
 	}
+	// Simulate an initially recommended rerun whose run readiness has since
+	// expired. The stored card retains the original terms for audit and replay.
+	var stored db.Question
+	const consequence = "Fleet dispatches the original failed CI attempt."
+	write(func(q *Request) error {
+		var err error
+		stored, err = q.db().TaskQuestion(q.ctx(), first)
+		if err != nil {
+			return err
+		}
+		data, err := recordMap(stored.Data)
+		if err != nil {
+			return err
+		}
+		typed, _ := deliveryAuthorityOf(stored.Data)
+		typed.Decision.Choices = append(typed.Decision.Choices, contract.DeliveryAuthorityChoice{Label: rerunCIAnswer, Consequence: consequence})
+		typed.Decision.Recommendation = rerunCIAnswer
+		data["deliveryAuthority"] = jsonBytes(typed.Decision)
+		return q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+			ID: first, Data: jsonBytes(data),
+			Options: jsonBytes(deliveryAuthorityOptions{Choices: append([]string{rerunCIAnswer}, choices...), DeliveryAuthority: true}),
+			Text:    strings.Replace(stored.Text, "Recommended: Keep current scope", rerunCIAnswer+" — "+consequence+"\nRecommended: "+rerunCIAnswer, 1),
+		})
+	})
+	e.opInto(t, "task_get", doc{"taskId": task}, h, &detail)
+	e.opInto(t, "session_view", doc{"sessionId": duty}, h, &view)
+	e.opInto(t, "home_view", doc{}, h, &home)
+	for _, web := range []struct {
+		text    string
+		options []string
+	}{
+		{detail.Questions[0].Text, tgChoices(detail.Questions[0].Options)},
+		{view.Questions[0].Text, view.Questions[0].Options},
+		{home.Questions[0].Text, tgChoices(home.Questions[0].Options)},
+	} {
+		if !slices.Equal(web.options, choices) || strings.Contains(web.text, rerunCIAnswer) ||
+			strings.Contains(web.text, consequence) || !strings.Contains(web.text, "Keep current scope — ") {
+			t.Fatalf("stale CI choice leaked into a web card: %v, %q", web.options, web.text)
+		}
+	}
+	write(func(q *Request) error {
+		return q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+			ID: first, Text: stored.Text, Options: stored.Options, Data: stored.Data,
+		})
+	})
+
 	write(func(q *Request) error {
 		ordinary, err := q.db().TelegramQuestionsToPush(q.ctx())
 		if err != nil {

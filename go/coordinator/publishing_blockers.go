@@ -560,6 +560,24 @@ func deliveryAuthorityCopy(title string, d contract.DeliveryAuthorityDecision) (
 	return authority, labels, strings.Join(lines, "\n"), nil
 }
 
+// Keep the decision record intact while projecting the consequences and recommendation
+// that are still relevant to the available controls.
+func deliveryAuthorityWebCopy(text string, decision contract.DeliveryAuthorityDecision, choices []string) string {
+	omit := make(map[string]bool)
+	for _, choice := range decision.Choices {
+		if !slices.Contains(choices, choice.Label) {
+			omit[choice.Label+" — "+choice.Consequence] = true
+		}
+	}
+	if !slices.Contains(choices, decision.Recommendation) {
+		omit["Recommended: "+decision.Recommendation] = true
+	}
+	lines := slices.DeleteFunc(strings.Split(text, "\n"), func(line string) bool {
+		return omit[line]
+	})
+	return strings.Join(lines, "\n")
+}
+
 func deliveryAuthorityKind(kind contract.ProblemEscalationKind, scope contract.DeliveryAuthorityKind) bool {
 	switch scope {
 	case "project_grant", "project_policy":
