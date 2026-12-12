@@ -101,4 +101,4 @@ WHERE d.winner IS NOT NULL
     SELECT 1 FROM route_decision prior WHERE prior.execution_id = e.id
       AND prior.winner IS NOT NULL AND (prior.at, prior.id) < (d.at, d.id)
   )
-ORDER BY d.at DESC, d.id DESC LIMIT 10;
+ORDER BY e.started_at DESC, d.id DESC LIMIT 10;

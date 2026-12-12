@@ -190,9 +190,22 @@ export function AccountQuota(p: { quota: Quota; actions?: AmountActions }) {
     if (anchor) restore(anchor);
   }
   return <div class="quota-amount">
-    <FillBar total={p.quota.used == null ? null : 100} unit="percent"
-      segments={p.quota.used == null ? [] : [{ label: 'Used', bytes: p.quota.used }]}
-      lineAt={valid() || draft() === undefined ? line() : p.quota.switchPct ?? undefined} />
+    <div class="quota-bar">
+      <FillBar total={p.quota.used == null ? null : 100} unit="percent"
+        segments={p.quota.used == null ? [] : [{ label: 'Used', bytes: p.quota.used }]}
+        lineAt={valid() || draft() === undefined ? line() : p.quota.switchPct ?? undefined} />
+      <Show when={p.actions}>
+        <input type="range" class="quota-range" min="1" max="100" step="1"
+          value={(valid() ? line() : p.quota.switchPct) ?? 100}
+          aria-label={quotaName(p.quota) + ', drag'}
+          disabled={review()}
+          aria-valuetext={line() == null ? 'No quota line' : `${line()} percent`}
+          onInput={event => {
+            if (draft() === undefined) anchor = anchorFor(event.currentTarget);
+            setDraft(event.currentTarget.value);
+          }} />
+      </Show>
+    </div>
     <div class="amount-actions quota-note">
       <span class="muted">{p.quota.resetText}</span>
       <Show when={p.actions} fallback={<Show when={p.quota.switchPct != null}><span>Line {p.quota.switchPct}%</span></Show>}>
@@ -202,8 +215,6 @@ export function AccountQuota(p: { quota: Quota; actions?: AmountActions }) {
     </div>
     <Show when={draft() !== undefined}>
       <Show when={review()} fallback={<div class="amount-review">
-        <input type="range" class="quota-range" min="1" max="100" step="1" value={(valid() ? line() : p.quota.switchPct) ?? 100}
-          aria-label={quotaName(p.quota) + ', drag'} onInput={event => setDraft(event.currentTarget.value)} />
         <div class="amount-actions">
           <label for={id}>Do not go above</label>
           <input id={id} class="quota-number" ref={el => { input = el; }} type="number" min="0" max="100" step="any"

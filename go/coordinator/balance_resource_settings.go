@@ -60,9 +60,19 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 		}
 		field = "maxConcurrent"
 	case field == "weights" && kind == "installation":
-		weights, _ := jsonAs[[]int64](value)
-		if !isNull(value) && !validBalanceWeights(weights) {
-			return out, fail(400, "Expected ten whole tokens across Codex, Antigravity and Claude")
+		if !isNull(value) {
+			weights, ok := jsonAs[[]*int64](value)
+			if !ok || slices.Contains(weights, nil) {
+				return out, fail(400, "Expected ten whole tokens across Codex, Antigravity and Claude")
+			}
+			tokens := make([]int64, len(weights))
+			for i, weight := range weights {
+				tokens[i] = *weight
+			}
+			if !validBalanceWeights(tokens) {
+				return out, fail(400, "Expected ten whole tokens across Codex, Antigravity and Claude")
+			}
+			value = jsonBytes(tokens)
 		}
 	case field == "switchPct" && kind == "subscription":
 		pct, ok := jsonAs[float64](value)

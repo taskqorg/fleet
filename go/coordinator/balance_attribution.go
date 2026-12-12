@@ -366,6 +366,7 @@ func spendQuotaAccounts(q *Request) ([]contract.SpendQuotaAccount, error) {
 	}
 	_, groups := balanceAccountGroups(k.accounts, k.quotaAliases, "")
 	out := make([]contract.SpendQuotaAccount, 0, len(groups))
+	o := limitsDefaults(nowMs())
 	for _, group := range groups {
 		a := group[0]
 		row := contract.SpendQuotaAccount{Id: a.ID, Name: deref(a.Name), SwitchPct: a.SwitchPct}
@@ -373,8 +374,11 @@ func spendQuotaAccounts(q *Request) ([]contract.SpendQuotaAccount, error) {
 			row.Name = a.ID
 		}
 		for _, reading := range balanceAccountReadings(k, a) {
-			row.Used, row.Reset = reading.Pct, reading.ResetsAt
-			break
+			current := balancePeriod(reading, nil, o).Reading
+			if current.State == "known" && current.Pct != nil {
+				row.Used, row.Reset = current.Pct, current.ResetsAt
+				break
+			}
 		}
 		out = append(out, row)
 	}

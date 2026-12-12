@@ -326,7 +326,7 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		}
 		coding = contract.ModelClassDefinition{}
 	}
-	stageOne := balanceStageOne(&out, coding, installation, settings, o.now)
+	stageOne := balanceStageOne(&out, k, coding, installation, settings, o.now)
 	if installation.Weights != nil && validBalanceWeights(*installation.Weights) {
 		stageOne.Weights = installation.Weights
 		var ready, blocked []string
@@ -708,7 +708,7 @@ func codingPreferencePreview(class contract.ModelClassDefinition, settings contr
 	}
 }
 
-func balanceStageOne(out *contract.BalanceViewReply, coding contract.ModelClassDefinition, installation, director contract.PersonSettings, now int64) contract.BalanceStageOne {
+func balanceStageOne(out *contract.BalanceViewReply, k *dispatchContext, coding contract.ModelClassDefinition, installation, director contract.PersonSettings, now int64) contract.BalanceStageOne {
 	computers := make([]contract.BalanceStageOneComputer, 0, len(out.Hosts))
 	hostByID := make(map[string]contract.BalanceHost, len(out.Hosts))
 	for _, h := range out.Hosts {
@@ -730,15 +730,15 @@ func balanceStageOne(out *contract.BalanceViewReply, coding contract.ModelClassD
 		}
 		runningByHarness[harness] += subRunning
 		var used, reset *int64
-		if len(s.Periods) > 0 {
-			if s.Periods[0].Reading.Pct != nil {
-				v := int64(*s.Periods[0].Reading.Pct)
-				used = &v
+		for _, period := range s.Periods {
+			if period.Reading.State != "known" || period.Reading.Pct == nil {
+				continue
 			}
-			if s.Periods[0].Reading.ResetsAt != nil {
-				v := int64(*s.Periods[0].Reading.ResetsAt)
-				reset = &v
+			used = ptr(int64(*period.Reading.Pct))
+			if period.Reading.ResetsAt != nil {
+				reset = ptr(int64(*period.Reading.ResetsAt))
 			}
+			break
 		}
 		ready, unfinished := []string{}, []string{}
 		for _, l := range s.Logins {
@@ -778,7 +778,7 @@ func balanceStageOne(out *contract.BalanceViewReply, coding contract.ModelClassD
 	for _, h := range harnessOrder {
 		installed := balancePreferenceView(installation.HarnessPreferences[h.id], now)
 		effective := scopedBalancePreferenceView(installation.HarnessPreferences[h.id], director.HarnessPreferences[h.id], now)
-		avail, reason := stageOneHarnessAvailability(h.id, out.Subscriptions, hostByID, now)
+		avail, reason := stageOneHarnessAvailability(k, h.id, out.Subscriptions, hostByID, order, now)
 		if len(order) > 0 && string(order[0].Harness) == h.id && reason != "" {
 			preferredBlocked = h.name + " cannot start. " + reason
 		}
@@ -829,10 +829,10 @@ func balanceStageOne(out *contract.BalanceViewReply, coding contract.ModelClassD
 	}
 }
 
-func stageOneHarnessAvailability(harness string, subs []contract.BalanceSubscription, hosts map[string]contract.BalanceHost, now int64) (avail, reason string) {
+func stageOneHarnessAvailability(k *dispatchContext, harness string, subs []contract.BalanceSubscription, hosts map[string]contract.BalanceHost, order []contract.ModelClassCandidate, now int64) (avail, reason string) {
 	hasSub := false
 	hasIntakeSub := false
-	var pausedHost string
+	var pausedHost, quotaBlock string
 	var pausedUntil *int64
 	for _, s := range subs {
 		if deref(s.Harness) != harness {
@@ -856,6 +856,12 @@ func stageOneHarnessAvailability(harness string, subs []contract.BalanceSubscrip
 				pausedUntil = h.IntakeChange.Until
 				continue
 			}
+			if s.SwitchPct != nil {
+				if reason := stageOneQuotaBlock(k, s, l, harness, order, now); reason != "" {
+					quotaBlock = reason
+					continue
+				}
+			}
 			return "Yes", ""
 		}
 	}
@@ -865,6 +871,9 @@ func stageOneHarnessAvailability(harness string, subs []contract.BalanceSubscrip
 	if !hasIntakeSub {
 		return "No · All accounts are paused", "All accounts are paused."
 	}
+	if quotaBlock != "" {
+		return "No · " + quotaBlock, quotaBlock
+	}
 	if pausedHost != "" {
 		if pausedUntil != nil && *pausedUntil > now {
 			t := time.UnixMilli(*pausedUntil).UTC().Format("15:04")
@@ -873,6 +882,33 @@ func stageOneHarnessAvailability(harness string, subs []contract.BalanceSubscrip
 		return "No · " + pausedHost + " is paused", "It is signed in only on " + pausedHost + ", which is paused."
 	}
 	return "No · No ready login on an active computer", "No ready login on an active computer."
+}
+
+func stageOneQuotaBlock(k *dispatchContext, sub contract.BalanceSubscription, login contract.BalanceLogin, harness string, order []contract.ModelClassCandidate, now int64) string {
+	quota := quotaAccountID(login.AccountId, k.quotaAliases)
+	readings := placementReadings(k.readings[quota], k.localReadings[login.AccountId], sub.SwitchPct)
+	var reason string
+	for _, model := range order {
+		if string(model.Harness) != harness {
+			continue
+		}
+		applicable := readings
+		switch harness {
+		case "antigravity":
+			applicable = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
+				return !r.antigravityGrouped() || !r.appliesToModel(model.Model)
+			})
+		case "claude":
+			name := k.claudeQuotaModel(login.HostId, model.Model, nil)
+			applicable = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool { return !r.appliesToClaudeModel(name) })
+		}
+		blocked, _, _ := placementLimit(sub.SwitchPct, applicable, now, limitRefreshInterval())
+		if blocked == "" {
+			return ""
+		}
+		reason = blocked
+	}
+	return reason
 }
 
 func stageOneNowSplit(running map[string]int64) []int64 {

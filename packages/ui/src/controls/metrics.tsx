@@ -18,7 +18,9 @@ export function FillBar(p: FillProps) {
       when={p.total !== null}
       fallback={
         <span class="fill-wrap" data-ui="fill-bar">
-          <span class="fill" role="img" aria-label="unavailable" />
+          <span class="fill" role="img" aria-label="unavailable">
+            <Show when={p.lineAt !== undefined}><b class="quota-marker" style={{ left: `${p.lineAt}%` }} /></Show>
+          </span>
           <span class="legend muted">— unavailable</span>
         </span>
       }
