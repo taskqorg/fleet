@@ -20,12 +20,10 @@ import (
 )
 
 const (
-	awaitingReviewReplan    = "review replan"
-	reviewReplanSource      = "review-convergence"
-	reviewReplanNarrow      = "Narrow with the replan text"
-	reviewReplanClosePrefix = reviewConvergenceClosePrefix + "replan:"
-	// reviewReplanStopGrace bounds the wait for a started replan to finish before reporting it.
-	reviewReplanStopGrace    = 15 * time.Minute
+	awaitingReviewReplan     = "review replan"
+	reviewReplanSource       = "review-convergence"
+	reviewReplanNarrow       = "Narrow with the replan text"
+	reviewReplanClosePrefix  = reviewConvergenceClosePrefix + "replan:"
 	reviewReplanDeadlineStop = "review-replan-deadline"
 )
 
