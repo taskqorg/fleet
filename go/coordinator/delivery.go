@@ -324,7 +324,18 @@ func deliveryPass(ctx context.Context, a *App) error {
 						t.projects = append(t.projects, id)
 					}
 					prefix := "https://" + ref.Host + "/" + ref.Slug + "/-/merge_requests/"
-					params := db.TaskLinkedGitLabMRsParams{ProjectID: &id, Prefix: prefix, BlockersOnly: deploy == nil}
+					publications, err := q.db().DeliveryReplacementPublications(q.ctx(), []string{id})
+					if err != nil {
+						return err
+					}
+					replacements := map[string]string{}
+					for _, publication := range publications {
+						if strings.EqualFold(publication.Host, ref.Host) && strings.EqualFold(publication.Repo, ref.Slug) {
+							replacements[publication.TaskID] = prefix + strconv.FormatInt(publication.Number, 10)
+						}
+					}
+					params := db.TaskLinkedGitLabMRsParams{ProjectID: &id, Prefix: prefix, BlockersOnly: deploy == nil,
+						Replacements: jsonBytes(replacements)}
 					linked, err := q.db().TaskLinkedGitLabMRs(q.ctx(), params)
 					if err != nil {
 						return err

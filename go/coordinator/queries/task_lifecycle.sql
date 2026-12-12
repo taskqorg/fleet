@@ -956,7 +956,7 @@ SELECT EXISTS (
 -- Keep observing exact linked requests after they leave GitLab's recent lists.
 SELECT DISTINCT substring(link.url FROM length(sqlc.arg(prefix)::text) + 1)::bigint AS iid
 FROM task t LEFT JOIN task_delivery_result p ON t.id = p.task_id
-CROSS JOIN LATERAL (VALUES (p.proof->>'url'), (btrim(t.result_destination)),
+CROSS JOIN LATERAL (VALUES (coalesce(sqlc.arg(replacements)::jsonb->>t.id,p.proof->>'url')), (btrim(t.result_destination)),
  (btrim(t.completion_requirements->>'prUrl')), (btrim(t.completion_requirements->>'pullRequest'))) AS link(url)
 WHERE t.project_id = sqlc.arg(project_id) AND t.state IN ('queued','in_progress','waiting')
  AND (NOT sqlc.arg(blockers_only)::boolean OR EXISTS (SELECT 1 FROM question q

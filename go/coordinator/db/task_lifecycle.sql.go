@@ -1340,10 +1340,10 @@ func (q *Queries) TaskLifecycleLock(ctx context.Context, id string) error {
 const taskLinkedGitLabMRs = `-- name: TaskLinkedGitLabMRs :many
 SELECT DISTINCT substring(link.url FROM length($1::text) + 1)::bigint AS iid
 FROM task t LEFT JOIN task_delivery_result p ON t.id = p.task_id
-CROSS JOIN LATERAL (VALUES (p.proof->>'url'), (btrim(t.result_destination)),
+CROSS JOIN LATERAL (VALUES (coalesce($2::jsonb->>t.id,p.proof->>'url')), (btrim(t.result_destination)),
  (btrim(t.completion_requirements->>'prUrl')), (btrim(t.completion_requirements->>'pullRequest'))) AS link(url)
-WHERE t.project_id = $2 AND t.state IN ('queued','in_progress','waiting')
- AND (NOT $3::boolean OR EXISTS (SELECT 1 FROM question q
+WHERE t.project_id = $3 AND t.state IN ('queued','in_progress','waiting')
+ AND (NOT $4::boolean OR EXISTS (SELECT 1 FROM question q
   WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL AND q.data->>'blocker'='technical'))
  AND t.tombstoned_at IS NULL AND starts_with(link.url, $1::text)
  AND substring(link.url FROM length($1::text) + 1) ~ '^[0-9]{1,12}$'
@@ -1352,13 +1352,19 @@ ORDER BY iid
 
 type TaskLinkedGitLabMRsParams struct {
 	Prefix       string
+	Replacements []byte
 	ProjectID    *string
 	BlockersOnly bool
 }
 
 // Keep observing exact linked requests after they leave GitLab's recent lists.
 func (q *Queries) TaskLinkedGitLabMRs(ctx context.Context, arg TaskLinkedGitLabMRsParams) ([]int64, error) {
-	rows, err := q.db.Query(ctx, taskLinkedGitLabMRs, arg.Prefix, arg.ProjectID, arg.BlockersOnly)
+	rows, err := q.db.Query(ctx, taskLinkedGitLabMRs,
+		arg.Prefix,
+		arg.Replacements,
+		arg.ProjectID,
+		arg.BlockersOnly,
+	)
 	if err != nil {
 		return nil, err
 	}

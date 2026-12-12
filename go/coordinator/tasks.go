@@ -3730,6 +3730,14 @@ func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDe
 	for _, r := range forgeRefs {
 		forgeByTask[r.TaskID] = append(forgeByTask[r.TaskID], r)
 	}
+	publications, err := q.db().DeliveryReplacementPublications(q.ctx(), nil)
+	if err != nil {
+		return nil, err
+	}
+	currentByTask := map[string]db.DeliveryReplacementPublicationsRow{}
+	for _, publication := range publications {
+		currentByTask[publication.TaskID] = publication
+	}
 	policies := map[string]deliveryProjectPolicy{}
 	var matches []taskDeliveryMatch
 	for _, t := range candidates {
@@ -3738,7 +3746,18 @@ func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDe
 			pol = deliveryPolicyForProject(q, t.ProjectID)
 			policies[t.ProjectID] = pol
 		}
-		pr, matched := matchTaskDeliveredPR(t, pol, sessionsByTask[t.ID], forgeByTask[t.ID], delivered)
+		observed := delivered
+		if current, ok := currentByTask[t.ID]; ok {
+			observed = nil
+			for _, pr := range delivered {
+				ref, err := url.Parse(pr.URL)
+				if err == nil && strings.EqualFold(ref.Hostname(), current.Host) && strings.EqualFold(pr.Repo, current.Repo) &&
+					pr.Number == current.Number && strings.EqualFold(pr.HeadSHA, current.HeadSha) {
+					observed = append(observed, pr)
+				}
+			}
+		}
+		pr, matched := matchTaskDeliveredPR(t, pol, sessionsByTask[t.ID], forgeByTask[t.ID], observed)
 		if !matched {
 			continue
 		}

@@ -436,6 +436,89 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 	}
 }
 
+// Replay stale forge observations before the replacement's archived merge and installation arrive.
+func TestDeliveryObserverFollowsReplacementPublication(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	task, firstSession, firstRun, secondSession, secondRun := newID(), newID(), newID(), newID(), newID()
+	merged := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,created_at)
+		VALUES ($1,'Invented replacement delivery',$2,'waiting','awaiting result',$3,$4)`,
+		task, project, testOwnerEmail, merged.Add(-time.Hour))
+	for _, worker := range [][2]string{{firstSession, firstRun}, {secondSession, secondRun}} {
+		lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by) VALUES ($1,$2,$3,$4)`,
+			worker[0], task, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,task_id,project_id,directed_by,ended_at,data)
+			VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,'{"report":{"outcome":"succeeded"}}')`,
+			worker[1], worker[0], task, project, testOwnerEmail, merged.Add(2*time.Minute))
+	}
+	current := installedRecoveryTestPR(secondSession, merged)
+	old := deliveryMergedPR{Repo: current.Repo, Number: 41, URL: "https://github.com/taskqorg/fleet/pull/41",
+		HeadSHA: strings.Repeat("c", 40), Branch: "fleet/" + firstSession, Stage: "pr_open"}
+	stale := deliveryMergedPR{Repo: current.Repo, Number: current.Number, URL: current.URL,
+		HeadSHA: strings.Repeat("d", 40), Branch: current.Branch, Stage: "pr_open"}
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(q *Request) error {
+		publish := func(action, source string, pr deliveryMergedPR, problem *string) error {
+			return audit(q, "publishing:"+pr.Repo, action, nil, contract.PublishingHostRecord{
+				ProjectId: &project, SourceExecutionId: &source, Repo: pr.Repo, Host: "github.com", Provider: "github",
+				Number: pr.Number, Branch: pr.Branch, HeadSha: pr.HeadSHA, Url: pr.URL, State: "OPEN", Error: problem,
+			}, auditExtra{ProjectID: &project})
+		}
+		return errors.Join(publish("publish_draft", firstRun, old, nil),
+			publish("publish_draft", secondRun, stale, nil), publish("republish_draft", secondRun, current, nil),
+			publish("republish_draft", firstRun, old, ptr("Invented publication failure")))
+	})
+	observe := func(prs ...deliveryMergedPR) {
+		write(func(q *Request) error {
+			return observeTaskDeliveries(q, map[string]*deliveryRepo{
+				githubPublicRepo: {projects: []string{project}, delivered: prs},
+			})
+		})
+	}
+	for _, pr := range []deliveryMergedPR{old, stale} {
+		observe(pr)
+		var recorded bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS(SELECT 1 FROM task_delivery_result WHERE task_id=$1)`,
+			task).Scan(&recorded); err != nil || recorded {
+			t.Fatalf("superseded PR %d head %s recorded a task observation: %t (%v)", pr.Number, pr.HeadSHA, recorded, err)
+		}
+	}
+	write(func(q *Request) error {
+		return errors.Join(
+			dhPut(q, "delivery-pr", fmt.Sprint(current.Number), contract.DeliveryPr{
+				Number: current.Number, HeadSha: current.HeadSHA, MergeSha: current.MergeSHA, Release: &current.Release,
+				Merged: current.MergedAt, Url: current.URL,
+			}),
+			dhPut(q, "delivery-release", current.Release, contract.DeliveryRelease{
+				Tag: current.Release, Target: current.MergeSHA, Published: current.DeliveredAt,
+			}),
+		)
+	})
+	rollout := taskDeliveryRollout{coordinator: "1.261207.1", coordinatorHealthy: true, hasHostObservation: true}
+	prs, err := supplementFleetTaskMerges(e.ctx, e.app, []string{project}, nil, rollout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := qualifyFleetTaskDeliveries(e.ctx, e.app, []string{project}, prs, rollout); err != nil {
+		t.Fatal(err)
+	}
+	observe(append(prs, old)...)
+	runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(time.Second))
+	var state, head, number string
+	err = e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,p.proof->>'headSha',p.proof->>'number'
+		FROM task t JOIN task_delivery_result p ON p.task_id=t.id WHERE t.id=$1 AND p.proof->>'stage'='installed'`,
+		task).Scan(&state, &head, &number)
+	if err != nil || state != "completed" || head != current.HeadSHA || number != fmt.Sprint(current.Number) {
+		t.Fatalf("replacement delivery: state=%s, head=%s, PR=%s (%v)", state, head, number, err)
+	}
+}
+
 // Requirement: verified delivery completes eligible results without creating a question or PilotQ card.
 // Human policy, required live evidence, earlier offers and prior rejections still control acceptance.
 func TestDeliveredTaskAcceptance(t *testing.T) {
