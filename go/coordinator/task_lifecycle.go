@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -104,10 +105,14 @@ func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 
 // auditTaskLifecycle starts from source facts and repairs missing custody. The work kit still owns admission.
 func auditTaskLifecycle(ctx context.Context, a *App) error {
-	var answers, tasks, inactive []string
+	var answers, reviewReplies, tasks, inactive []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		answers, err = q.db().TaskWakeAuditAnswers(q.ctx(), taskWakeCohort)
+		if err != nil {
+			return err
+		}
+		reviewReplies, err = q.db().TaskWakeAuditReviewReplies(q.ctx(), taskWakeCohort)
 		if err != nil {
 			return err
 		}
@@ -123,6 +128,11 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		return errors.Join(err, auditStaleLifecycleDecisions(ctx, a))
 	}
 	failed := auditStaleLifecycleDecisions(ctx, a)
+	if len(reviewReplies) > 0 {
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return settleReviewDecisionReplies(q, reviewReplies)
+		}))
+	}
 	for _, id := range inactive {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
@@ -155,6 +165,39 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		}))
 	}
 	return failed
+}
+
+func settleReviewDecisionReplies(q *Request, wakeIDs []string) error {
+	tasks, err := q.db().TaskWakeSettleReviewReplies(q.ctx(), wakeIDs)
+	if err != nil {
+		return err
+	}
+	for _, taskID := range tasks {
+		id := deref(taskID)
+		if err := wakeTask(q, id); err != nil {
+			return err
+		}
+		p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "reply"))
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if p.QuestionID != nil || jsonPathString(p.Data, "reason") != errTaskWaitingReviewReplan.Msg {
+			continue
+		}
+		blocked, err := q.db().TaskReplyRecoveryBlocked(q.ctx(), db.TaskReplyRecoveryBlockedParams{TaskID: id})
+		if err != nil {
+			return err
+		}
+		if !blocked {
+			if err := problemsCloseIDs(q, []string{p.ID}, "cleared"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
@@ -382,6 +425,10 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if question.State != db.QuestionStateAnswered {
 		return "question no longer answered", time.Time{}, nil
+	}
+	var data questionData
+	if question.Kind == db.QuestionKindOperatorDecision && json.Unmarshal(question.Data, &data) == nil && data.ReviewConvergence != nil {
+		return "decision recorded", time.Time{}, settleReviewDecisionReplies(q, []string{w.ID})
 	}
 	if question.ExecutionID != nil && designAnswerStartsImplementation(question) {
 		asking, err := executionMaybe(q, *question.ExecutionID)
@@ -1827,6 +1874,22 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	for _, e := range detail.Executions {
 		if e.Kind != "child_agent" && !executionEnds(string(e.State)) {
 			return makeAction(contract.TaskNextActionKindRun, "coordinator", e.Id, "The active execution is placed or its result is observed."), nil
+		}
+	}
+	if deref(t.WaitReason) == awaitingReviewReplan {
+		blocked, err := waitReason(q, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		if blocked == "" {
+			p, replan, err := reviewReplanLoad(q, t.ID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+			if err == nil && replan.Change.CloseError != "" {
+				return makeAction(contract.TaskNextActionKindReconcile, director, problemCode(p.Seq),
+					"Verify the exact pull request's retirement state and event attribution through project publishing. Publisher refusal was "+replan.Change.CloseError), nil
+			}
 		}
 	}
 	if id, err := q.db().TaskFirstPendingMessage(q.ctx(), &t.ID); err == nil {
