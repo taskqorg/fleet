@@ -867,6 +867,27 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					if retry.Status != "blocked" || deref(retry.Reason) != refusal || status != 409 || payload["message"] != refusal {
 						t.Fatalf("exhausted check retry: preview %+v, apply %d (%v)", retry, status, payload["message"])
 					}
+					if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+						task, err := taskLoad(q, id)
+						if err != nil {
+							return err
+						}
+						run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+						if err != nil {
+							return err
+						}
+						_, err = taskResultRetryReady(q, task, run, "run_failed", "")
+						if got := stallRetryRefusal(err); got != refusal {
+							return fmt.Errorf("stall retry refusal = %q, want %q (error %v)", got, refusal, err)
+						}
+						card := workStallCardText(workStallEvidence{Reason: "Worker failed. Automatic retry refused: " + refusal}, task, "en")
+						if !strings.Contains(card, refusal) {
+							return fmt.Errorf("owner card omitted the stall retry refusal: %s", card)
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
 					var runs, attempts int
 					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 						(SELECT count(*) FROM execution WHERE task_id=$1),

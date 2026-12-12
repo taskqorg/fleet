@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -30,30 +31,37 @@ var coordinatorStart = time.Now()
 // rung's own controls (problem_update, problem_escalate, the card's answer)
 // stay under their usual checks. Each attempt is recorded on the Problem and a
 // failed row is skipped for one limit, never failing the pass.
-func assignDueProblemOwners(q *Request, now time.Time) error {
-	due, err := q.db().ProblemsOwnerDue(q.ctx(), db.ProblemsOwnerDueParams{
-		Before: tstz(now.Add(-problemOwnerLimit)), Started: tstz(coordinatorStart), Lim: limitPassCap,
-	})
-	if err != nil {
-		return err
-	}
-	woke := false
-	for _, p := range due {
-		var assigned bool
-		err := withSavepoint(q, func(q *Request) (err error) {
-			assigned, err = handOffDueProblem(q, p)
-			return err
-		})
-		if err != nil {
-			log.Printf("problem owner deadline %s: %v", problemCode(p.Seq), err)
-			if err := q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "failed"}); err != nil {
+func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
+	for range limitPassCap {
+		var handled bool
+		// Each hand-off can take its own bot conversation and session locks.
+		err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			p, err := q.db().ProblemsOwnerDue(q.ctx(), db.ProblemsOwnerDueParams{
+				Before: tstz(now.Add(-problemOwnerLimit)), Started: tstz(coordinatorStart),
+			})
+			handled = err == nil
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
 				return err
 			}
+			var wakeDuty bool
+			if err := withSavepoint(q, func(q *Request) (err error) {
+				wakeDuty, err = handOffDueProblem(q, p)
+				return err
+			}); err != nil {
+				log.Printf("problem owner deadline %s: %v", problemCode(p.Seq), err)
+				return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "failed"})
+			}
+			if wakeDuty {
+				afterCommit(q, a.wakeBots)
+			}
+			return nil
+		})
+		if err != nil || !handled {
+			return err
 		}
-		woke = woke || assigned
-	}
-	if woke && q.app != nil {
-		afterCommit(q, q.app.wakeBots)
 	}
 	return nil
 }
@@ -62,6 +70,15 @@ func handOffDueProblem(q *Request, p db.Problem) (bool, error) {
 	bot, rung, err := nextProblemActor(q, p)
 	if err != nil {
 		return false, err
+	}
+	if rung == "pm-bot" {
+		admitted, err := wakeDeadlinePM(q, p, bot)
+		if err != nil {
+			return false, err
+		}
+		if !admitted {
+			bot = ""
+		}
 	}
 	if bot == "" {
 		rung = "owner"
@@ -79,8 +96,27 @@ func handOffDueProblem(q *Request, p db.Problem) (bool, error) {
 	if err != nil || n == 0 {
 		return false, err
 	}
-	return true, audit(q, "problem:"+p.ID, "owner-deadline", nil, rung+":"+bot,
+	if rung == "pm-bot" {
+		if err := q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: []string{p.ID}, StuckWakes: problemStuckWakes}); err != nil {
+			return false, err
+		}
+	}
+	return rung == "duty", audit(q, "problem:"+p.ID, "owner-deadline", nil, rung+":"+bot,
 		auditExtra{ProjectID: p.ProjectID, Reason: problemOwnerDeadlineReason(p)})
+}
+
+// The PM may have no Problems trigger. Queue a turn in its Problem conversation.
+func wakeDeadlinePM(q *Request, p db.Problem, botID string) (bool, error) {
+	bot, err := readStallDutyBot(q, botID)
+	if err != nil || bot == nil || bot.Paused {
+		return false, err
+	}
+	_, _, admitted, err := admitBotWake(q, bot, botWakeReq{
+		Cause: "owner-deadline", DedupKey: fmt.Sprintf("owner-deadline:%s:%d", p.ID, p.Reopened),
+		Text:   problemOwnerDeadlineReason(p) + ". Use problem_get to read the evidence, then problem_update or problem_escalate.",
+		SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID),
+	})
+	return admitted, err
 }
 
 // nextProblemActor: the Problems duty bot of the project (or the system duty),
@@ -116,7 +152,7 @@ func askProblemOwnerDeadline(q *Request, p db.Problem) error {
 	}
 	code := problemCode(p.Seq)
 	data := workStallDecision{ProblemID: p.ID, Problem: code, Escalation: "only-you"}
-	text := fmt.Sprintf("%s. No bot holds the Problems duty or is the project's PM. %s (%s, %s)",
+	text := fmt.Sprintf("%s. No Problems duty or project PM bot could take it. %s (%s, %s)",
 		problemOwnerDeadlineReason(p), cutRunes(p.Text, 1200), code, escalationWords("only-you"))
 	_, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", Text: text, AskedBy: ptr("fleet"),

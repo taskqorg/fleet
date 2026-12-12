@@ -141,16 +141,19 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if len(d.Actions) == 0 {
-		return "", recoveryCardFault(q, p, "")
-	}
-
 	var options []string
 	for _, action := range d.Actions {
 		options = append(options, say(lang, "stall_"+action, ""))
 	}
 	d.Escalation = "work-stall"
 	text := workStallCardText(e, t, lang)
+	if len(d.Actions) == 0 {
+		if e.Kind != "system" || p.OwnerBotID != nil {
+			return "", recoveryCardFault(q, p, "")
+		}
+		d.Escalation = "only-you"
+		text += " " + say(lang, "stall_no_system_duty", "")
+	}
 	if e.QuestionID != "" {
 		source, err := q.db().TaskQuestion(q.ctx(), e.QuestionID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -341,7 +344,11 @@ func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
 	case "question", "idle":
 		return say(lang, "stall_"+e.Kind, stallTaskName(t))
 	}
-	return say(lang, "stall_"+firstString(e.Blocker, "failed"), stallTaskName(t))
+	text := say(lang, "stall_"+firstString(e.Blocker, "failed"), stallTaskName(t))
+	if _, reason, ok := strings.Cut(e.Reason, " Automatic retry refused: "); ok {
+		text += "\n\n" + say(lang, "stall_retry_refused", reason)
+	}
+	return text
 }
 
 func stallTaskName(t db.Task) string {
@@ -376,6 +383,9 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		return nil, err
 	}
 	if proof.TaskID != "" {
+		if err := checkDeliveryRetry(q, t, latest.ID, false); err != nil {
+			return nil, err
+		}
 		return nil, fail(409, "The task already has delivery evidence to reconcile")
 	}
 	s, err := taskRecoveryRetrySession(q, t, latest, kind, false, false, false)
@@ -591,19 +601,21 @@ func observeWorkStall(q *Request, key workStallKey, lock bool) (db.Task, error) 
 
 func init() {
 	for name, words := range map[string][2]string{
-		"stall_start":         {"%s. The worker failed to start.", "%s. Не удалось запустить исполнителя."},
-		"stall_failed":        {"%s. The last worker run failed.", "%s. Последний запуск исполнителя завершился ошибкой."},
-		"stall_incomplete":    {"%s. The worker stopped before finishing the task.", "%s. Исполнитель остановился, не завершив задачу."},
-		"stall_idle":          {"%s. The task is open and no work has progressed.", "%s. Задача открыта, но работа не продвигается."},
-		"stall_question":      {"%s. A question on this task is still waiting for an answer.", "%s. Вопрос по этой задаче остался без ответа."},
-		"stall_question_ref":  {"%s still needs an answer.", "%s всё ещё ждёт ответа."},
-		"stall_system":        {"Fleet has had eligible work for an hour without progress.", "Во Fleet уже час есть задачи, готовые к запуску, но работа не продвигается."},
-		"stall_blocked_tasks": {"Blocked tasks: %s.", "Заблокированные задачи: %s."},
-		"stall_worker_report": {"Worker report: %s", "Отчёт исполнителя: %s"},
-		"stall_duty_note":     {"Duty bot note: %s", "Заметка дежурного бота: %s"},
-		"stall_retry":         {"Retry task", "Повторить запуск"},
-		"stall_diagnose":      {"Diagnose and fix the cause", "Диагностировать и починить причину"},
-		"stall_cancel":        {"Cancel task", "Отменить задачу"},
+		"stall_start":          {"%s. The worker failed to start.", "%s. Не удалось запустить исполнителя."},
+		"stall_failed":         {"%s. The last worker run failed.", "%s. Последний запуск исполнителя завершился ошибкой."},
+		"stall_incomplete":     {"%s. The worker stopped before finishing the task.", "%s. Исполнитель остановился, не завершив задачу."},
+		"stall_idle":           {"%s. The task is open and no work has progressed.", "%s. Задача открыта, но работа не продвигается."},
+		"stall_question":       {"%s. A question on this task is still waiting for an answer.", "%s. Вопрос по этой задаче остался без ответа."},
+		"stall_question_ref":   {"%s still needs an answer.", "%s всё ещё ждёт ответа."},
+		"stall_system":         {"Fleet has had eligible work for an hour without progress.", "Во Fleet уже час есть задачи, готовые к запуску, но работа не продвигается."},
+		"stall_no_system_duty": {"Problems duty is unavailable. How should Fleet proceed?", "Дежурный бот недоступен. Как Fleet следует действовать?"},
+		"stall_blocked_tasks":  {"Blocked tasks: %s.", "Заблокированные задачи: %s."},
+		"stall_worker_report":  {"Worker report: %s", "Отчёт исполнителя: %s"},
+		"stall_duty_note":      {"Duty bot note: %s", "Заметка дежурного бота: %s"},
+		"stall_retry":          {"Retry task", "Повторить запуск"},
+		"stall_retry_refused":  {"Automatic retry refused: %s", "Автоповтор отклонён: %s"},
+		"stall_diagnose":       {"Diagnose and fix the cause", "Диагностировать и починить причину"},
+		"stall_cancel":         {"Cancel task", "Отменить задачу"},
 	} {
 		telegramWords["en"][name], telegramWords["ru"][name] = words[0], words[1]
 	}

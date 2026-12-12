@@ -2046,7 +2046,7 @@ func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, e
 	return items, nil
 }
 
-const problemsOwnerDue = `-- name: ProblemsOwnerDue :many
+const problemsOwnerDue = `-- name: ProblemsOwnerDue :one
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
 WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bot_id IS NULL
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
@@ -2059,68 +2059,54 @@ WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bo
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId'
     AND e.state IN ('preparing', 'running', 'waiting'))
 ORDER BY p.phase_at, p.seq
-LIMIT $3
+LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED
 `
 
 type ProblemsOwnerDueParams struct {
 	Started pgtype.Timestamptz
 	Before  pgtype.Timestamptz
-	Lim     int32
 }
 
 // Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot, no open owner card,
 // no stall ladder of their own and no live run named in their evidence. Owner-only sources keep their own route.
-func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDueParams) ([]Problem, error) {
-	rows, err := q.db.Query(ctx, problemsOwnerDue, arg.Started, arg.Before, arg.Lim)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Problem
-	for rows.Next() {
-		var i Problem
-		if err := rows.Scan(
-			&i.ID,
-			&i.Seq,
-			&i.Cause,
-			&i.Source,
-			&i.Rule,
-			&i.ProjectID,
-			&i.Text,
-			&i.Data,
-			&i.State,
-			&i.Phase,
-			&i.OwnerBotID,
-			&i.Note,
-			&i.Work,
-			&i.QuestionID,
-			&i.Count,
-			&i.Misses,
-			&i.QuietWakes,
-			&i.Reopened,
-			&i.OpenedAt,
-			&i.SeenAt,
-			&i.PhaseAt,
-			&i.ClosedAt,
-			&i.CloseReason,
-			&i.TombstonedAt,
-			&i.WokenAt,
-			&i.WakeReason,
-			&i.StallSince,
-			&i.StallStage,
-			&i.StallDeadline,
-			&i.StallPassID,
-			&i.Severity,
-			&i.SnoozedUntil,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDueParams) (Problem, error) {
+	row := q.db.QueryRow(ctx, problemsOwnerDue, arg.Started, arg.Before)
+	var i Problem
+	err := row.Scan(
+		&i.ID,
+		&i.Seq,
+		&i.Cause,
+		&i.Source,
+		&i.Rule,
+		&i.ProjectID,
+		&i.Text,
+		&i.Data,
+		&i.State,
+		&i.Phase,
+		&i.OwnerBotID,
+		&i.Note,
+		&i.Work,
+		&i.QuestionID,
+		&i.Count,
+		&i.Misses,
+		&i.QuietWakes,
+		&i.Reopened,
+		&i.OpenedAt,
+		&i.SeenAt,
+		&i.PhaseAt,
+		&i.ClosedAt,
+		&i.CloseReason,
+		&i.TombstonedAt,
+		&i.WokenAt,
+		&i.WakeReason,
+		&i.StallSince,
+		&i.StallStage,
+		&i.StallDeadline,
+		&i.StallPassID,
+		&i.Severity,
+		&i.SnoozedUntil,
+	)
+	return i, err
 }
 
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
