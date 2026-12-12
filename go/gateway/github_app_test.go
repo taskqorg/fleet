@@ -120,7 +120,8 @@ func TestGitHubAppGatewayRead(t *testing.T) {
 		}}},
 		Connections: map[string]contract.GatewayConnection{connectionName: {
 			Provider: "github", Tools: []string{"pull_get", "runs_in_progress", "org_runners"}, Intake: "all",
-			Keys: []contract.GatewayKey{{Id: fp(personal), State: "active"}, {Id: appID, Kind: ptr(githubapp.Kind), State: "active"}},
+			Keys:      []contract.GatewayKey{{Id: fp(personal), State: "active"}, {Id: appID, Kind: ptr(githubapp.Kind), State: "active"}},
+			KeyPolicy: &contract.GatewayKeyPolicy{FailoverStatuses: []int64{http.StatusForbidden}},
 		}},
 		Tokens: []contract.GatewayRunToken{{Sha256: sha(testToken), ExecutionId: "invented-run", Connections: []string{connectionName}}},
 	}
