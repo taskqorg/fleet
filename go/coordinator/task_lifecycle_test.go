@@ -2834,6 +2834,15 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				taskRecoveryCause(id, recoveryExhaustedStall)).Scan(&phase); err != nil || phase != "stuck" {
 				t.Fatalf("phase = %q, want stuck (%v)", phase, err)
 			}
+			// Stuck has a limit too: one window later the owner rung takes it.
+			pass(time.Now().Add(3*workStallPassWindow + time.Minute))
+			var stage string
+			var reached bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT stall_stage, question_id IS NOT NULL OR data ? 'cardFault'
+				FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, recoveryExhaustedStall)).Scan(&stage, &reached); err != nil ||
+				stage != "owner" || !reached {
+				t.Fatalf("stuck diagnosis past its limit: stage=%q card or fault=%v (%v), want the owner rung", stage, reached, err)
+			}
 		})
 	}
 }

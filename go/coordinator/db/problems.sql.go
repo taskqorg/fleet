@@ -386,6 +386,25 @@ func (q *Queries) OpenPlacementDefectCauses(ctx context.Context) ([]OpenPlacemen
 	return items, nil
 }
 
+const problemAssignDueOwner = `-- name: ProblemAssignDueOwner :execrows
+UPDATE problem SET owner_bot_id = $1::text, wake_reason = 'owner-deadline', woken_at = NULL
+WHERE id = $2 AND state = 'open' AND owner_bot_id IS NULL
+`
+
+type ProblemAssignDueOwnerParams struct {
+	Bot string
+	ID  string
+}
+
+// The deadline's next rung takes an unowned Problem and is woken for it.
+func (q *Queries) ProblemAssignDueOwner(ctx context.Context, arg ProblemAssignDueOwnerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, problemAssignDueOwner, arg.Bot, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const problemBySeq = `-- name: ProblemBySeq :one
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem WHERE seq = $1
 `
@@ -2011,6 +2030,74 @@ func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, e
 	return items, nil
 }
 
+const problemsOwnerDue = `-- name: ProblemsOwnerDue :many
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
+WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bot_id IS NULL
+  AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
+  AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
+  AND p.phase_at <= $1::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId'
+    AND e.state IN ('preparing', 'running', 'waiting'))
+ORDER BY p.phase_at, p.seq
+LIMIT 48
+`
+
+// Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot, no open owner card,
+// no stall ladder of their own and no live run named in their evidence. Owner-only sources keep their own route.
+func (q *Queries) ProblemsOwnerDue(ctx context.Context, before pgtype.Timestamptz) ([]Problem, error) {
+	rows, err := q.db.Query(ctx, problemsOwnerDue, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Problem
+	for rows.Next() {
+		var i Problem
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.Cause,
+			&i.Source,
+			&i.Rule,
+			&i.ProjectID,
+			&i.Text,
+			&i.Data,
+			&i.State,
+			&i.Phase,
+			&i.OwnerBotID,
+			&i.Note,
+			&i.Work,
+			&i.QuestionID,
+			&i.Count,
+			&i.Misses,
+			&i.QuietWakes,
+			&i.Reopened,
+			&i.OpenedAt,
+			&i.SeenAt,
+			&i.PhaseAt,
+			&i.ClosedAt,
+			&i.CloseReason,
+			&i.TombstonedAt,
+			&i.WokenAt,
+			&i.WakeReason,
+			&i.StallSince,
+			&i.StallStage,
+			&i.StallDeadline,
+			&i.StallPassID,
+			&i.Severity,
+			&i.SnoozedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
  AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
@@ -2120,6 +2207,21 @@ UPDATE problem SET woken_at = now() WHERE id = ANY($1::text[])
 func (q *Queries) ProblemsWoken(ctx context.Context, ids []string) error {
 	_, err := q.db.Exec(ctx, problemsWoken, ids)
 	return err
+}
+
+const projectFirstActiveBot = `-- name: ProjectFirstActiveBot :one
+SELECT b.id FROM bot b
+WHERE b.project_id = $1::text AND b.tombstoned_at IS NULL AND NOT b.paused
+ORDER BY b.id
+LIMIT 1
+`
+
+// The project's own bot, the rung after the Problems duty: the oldest live, unpaused bot of the project.
+func (q *Queries) ProjectFirstActiveBot(ctx context.Context, projectID string) (string, error) {
+	row := q.db.QueryRow(ctx, projectFirstActiveBot, projectID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const publishingProblemByTechnicalRequest = `-- name: PublishingProblemByTechnicalRequest :one

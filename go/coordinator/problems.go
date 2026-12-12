@@ -1765,6 +1765,9 @@ func problemsWatch(q *Request) error {
 	if err := syncStuckProblemClusters(q, now); err != nil {
 		return err
 	}
+	if err := assignDueProblemOwners(q, now); err != nil {
+		return err
+	}
 	if err := botBreaker(q, now); err != nil {
 		return err
 	}

@@ -333,6 +333,11 @@ func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStall
 }
 
 func workStallStage(q *Request, id, project string, bot *string, stage string, since, now time.Time) error {
+	// A diagnosis nobody can be admitted to is skipped: without a bot the owner
+	// gets the card at once instead of waiting out a window no one works in.
+	if bot == nil && stage == "diagnosis" {
+		stage = "owner"
+	}
 	var deadline *time.Time
 	if stage == "manager" || stage == "system" || stage == "diagnosis" {
 		deadline = new(now.Add(workStallPassWindow))
@@ -523,9 +528,14 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 	// Compatibility settlement may already hold execution locks. The audit
 	// owns automatic admission and takes the session lock first.
 	if attemptRecovery && s.StallKind == "blocked" {
-		retried, err := tryWorkStallRecovery(q, evidence, s.Since.Time)
+		retried, refusal, err := tryWorkStallRecovery(q, evidence, s.Since.Time)
 		if err != nil || retried {
 			return err
+		}
+		if refusal != "" {
+			// A refused automatic retry hands the stall to the next actor with the
+			// refusal as its evidence instead of ending silently.
+			evidence.Reason = cutRunes(strings.TrimSpace(evidence.Reason+" Automatic retry refused: "+refusal), 480)
 		}
 	}
 	return recordWorkStall(q, now, s.Since.Time, deref(s.ProjectID), title, evidence)
@@ -546,41 +556,41 @@ func installedDeliverySupersedesStall(q *Request, taskID, executionID string) (b
 	return deliverySupersedesRecovery(q, taskID, executionID, pr)
 }
 
-func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Time) (bool, error) {
+func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Time) (bool, string, error) {
 	if refused, err := taskRetryRefused(q, evidence.TaskID, evidence.ExecutionID); err != nil || refused {
-		return false, err
+		return false, "", err
 	}
 	t, err := taskLoad(q, evidence.TaskID)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	key := evidence.stallKey(t, since)
 	e, err := executionMaybe(q, key.ExecutionID)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if e == nil || e.SessionID == "" {
-		return false, nil
+		return false, "", nil
 	}
 	if err := kitLock(q, "session:"+e.SessionID); err != nil {
-		return false, err
+		return false, "", err
 	}
 	t, err = currentWorkStall(q, key)
 	if err != nil {
-		return false, stallRetryRefusal(err)
+		return false, "", stallRetryError(err)
 	}
 	latest, signature, err := stallRetryLatest(q, t, key, automaticStallRetry, "")
 	if err != nil {
-		return false, stallRetryRefusal(err)
+		return false, stallRetryRefusal(err), stallRetryError(err)
 	}
 	_, err = retryTaskRecovery(q, t, latest, evidence.RecoveryKind, "", "")
 	if err != nil {
-		return false, stallRetryRefusal(err)
+		return false, stallRetryRefusal(err), stallRetryError(err)
 	}
 	if err := recordStallRetry(q, t, automaticStallRetry, signature); err != nil {
-		return false, err
+		return false, "", err
 	}
-	return true, clearSupersededTaskRecovery(q, t.ID)
+	return true, "", clearSupersededTaskRecovery(q, t.ID)
 }
 
 func stallRequiresDiagnosis(key workStallKey, run *agentExecution) bool {
@@ -628,9 +638,18 @@ func recordStallRetry(q *Request, t db.Task, mode, signature string) error {
 	return audit(q, "task:"+t.ID, mode, nil, signature, auditExtra{ProjectID: t.ProjectID})
 }
 
-func stallRetryRefusal(err error) error {
+// stallRetryRefusal: the message of a 409 refusal, which the stall carries to its next actor.
+func stallRetryRefusal(err error) string {
 	var refusal *HTTPError
 	if errors.As(err, &refusal) && refusal.Code == 409 {
+		return refusal.Msg
+	}
+	return ""
+}
+
+// stallRetryError: err unless it is a 409 refusal.
+func stallRetryError(err error) error {
+	if stallRetryRefusal(err) != "" {
 		return nil
 	}
 	return err
@@ -756,7 +775,11 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	deadlineElapsed := p.StallDeadline != nil && !p.StallDeadline.After(now)
 	if *p.StallStage == "diagnosis" {
 		if p.StallDeadline == nil && p.Phase == "stuck" {
-			return nil
+			// Stuck is not an end: after one more window the owner gets the card.
+			if p.PhaseAt.Add(workStallPassWindow).After(now) {
+				return nil
+			}
+			return workStallStage(q, p.ID, deref(p.ProjectID), nil, "owner", *p.StallSince, now)
 		}
 		// Older diagnosis rows have no recorded window. Use the last phase
 		// date to bound the remaining wait without re-admitting their pass.
