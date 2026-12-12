@@ -79,9 +79,22 @@ DELETE FROM access_work WHERE grant_id = @grant_id AND op = @op;
 -- The ready grant a project access connection serves (payload.connection names it).
 SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE payload->>'connection' = @connection::text AND state = 'ready' AND deleted_at IS NULL
-ORDER BY updated_at DESC LIMIT 1;
+ORDER BY updated_at DESC, created_at, id LIMIT 1;
 
 -- name: AccessGrantOfConnection :one
 -- The grant a project access connection names, the ready one first, else its latest (an input by reference names one).
 SELECT id, project_id, kind, state FROM access_grant WHERE payload->>'connection' = @connection::text AND deleted_at IS NULL
 ORDER BY (state = 'ready') DESC, updated_at DESC LIMIT 1;
+
+-- name: AccessGrantsNamingConnection :many
+-- Put the current ready route first using the AccessGrantByConnection order, ahead of other live reservations.
+SELECT id, state FROM access_grant WHERE payload->>'connection' = @connection::text AND deleted_at IS NULL
+ AND state IN ('provisioning', 'ready', 'failed', 'revoking')
+ORDER BY (state = 'ready') DESC, CASE WHEN state = 'ready' THEN updated_at END DESC NULLS LAST, created_at, id;
+
+-- name: AccessGrantsForConnectionRepair :many
+-- Ready grants need open connections. Other live holders may need their duplicate reservations cleared.
+SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+FROM access_grant WHERE deleted_at IS NULL
+ AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
+ORDER BY (state = 'ready') DESC, created_at, id;

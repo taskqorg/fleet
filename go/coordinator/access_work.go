@@ -31,6 +31,10 @@ func accessWorkDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {
 }
 
 func accessWorkStep(q *Request, now time.Time, c *kitClaim) error {
+	// Connection names are global, including when project slugs share a normalized prefix.
+	if err := kitLock(q, GLOBAL); err != nil {
+		return err
+	}
 	w, err := q.db().AccessWorkGet(q.ctx(), c.Key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -121,7 +125,7 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 			err = accessGrantTransition(q, g.ID, "ready")
 		}
 		if err == nil {
-			err = accessConnectionUp(q, g)
+			err = accessConnectionUp(q, g, false)
 		}
 	default:
 		if err = note("probe", res); err == nil {
