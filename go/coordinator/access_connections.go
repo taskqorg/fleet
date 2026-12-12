@@ -1,14 +1,13 @@
 // Project access connections (docs/designs/fleet-project-access.md#how-agents-use-a-grant, option A): a ready grant
-// is served by fleet-gateway as an API connection of provider project-mysql or project-files, named <project>-mysql or
-// <project>-files, open to its project's runs. The gateway gets the grant's way and credential file names in the
-// snapshot (accessGatewayAccess), never a value. A profile grants every such connection of the run's project with the
-// one name project-access.
+// is served by fleet-gateway through its own API connection, open to its project's runs. The gateway snapshot
+// carries the route and credential file names. Profiles grant the run's project connections as project-access.
 package main
 
 import (
 	"errors"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,46 +26,103 @@ func isAccessProvider(p string) bool {
 	return p == "project-mysql" || p == "project-postgres" || p == "project-files"
 }
 
-// accessConnName: <project>-<kind>; when another live grant already serves that name, <project>-<server>-<kind>.
+// The coordinator connection operations accept names up to 63 bytes. Preserve the kind and suffix when shortening
+// a long server name.
+const accessConnectionNameLimit = 63
+
+// accessConnName finds a name that is neither held by a live grant nor assigned to an existing connection.
 func accessConnName(q *Request, g accessGrant) (string, error) {
 	base := strings.TrimPrefix(accessOSUser(g.ProjectID), "fleet-")
 	if base == "" || base[0] < 'a' || base[0] > 'z' {
 		base = "p" + base
 	}
-	name := base + "-" + g.Kind
-	r, err := q.db().AccessGrantByConnection(q.ctx(), name)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && r.ID == g.ID {
-		return name, nil
+	server := strings.Trim(accessNameStrip.ReplaceAllString(strings.ToLower(g.ServerID), "-"), "-")
+	serverBase := base + "-" + server
+	kind := "-" + g.Kind
+	level := kind + "-" + g.Level
+	for n := 0; ; n++ {
+		prefix, suffix := serverBase, level
+		switch n {
+		case 0:
+			prefix, suffix = base, kind
+		case 1:
+			suffix = kind
+		case 2:
+		default:
+			suffix += "-" + strconv.Itoa(n-1)
+		}
+		prefix = prefix[:min(len(prefix), accessConnectionNameLimit-len(suffix))]
+		name := strings.TrimRight(prefix, "-") + suffix
+		holders, err := q.db().AccessGrantsNamingConnection(q.ctx(), name)
+		if err != nil {
+			return "", err
+		}
+		if len(holders) != 0 {
+			continue
+		}
+		other, err := apiConnectionMaybe(q, "connection:"+name)
+		if err != nil {
+			return "", err
+		}
+		if other == nil {
+			return name, nil
+		}
 	}
-	if err != nil {
-		return "", err
-	}
-	server := strings.Trim(accessNameStrip.ReplaceAllString(g.ServerID, "-"), "-")
-	return base + "-" + server + "-" + g.Kind, nil
 }
 
-// accessConnectionUp opens grant g's connection to its project's runs (on ready).
-func accessConnectionUp(q *Request, g accessGrant) error {
+// accessConnectionUp opens the grant's connection to its project's runs. During repair, an already open and
+// unshared connection needs no write.
+func accessConnectionUp(q *Request, g accessGrant, repair bool) error {
 	name := deref(g.connection())
-	if name == "" {
-		var err error
-		if name, err = accessConnName(q, g); err != nil {
+	if connName.MatchString(name) {
+		holders, err := q.db().AccessGrantsNamingConnection(q.ctx(), name)
+		if err != nil {
 			return err
 		}
-		if err := q.db().AccessGrantNote(q.ctx(), db.AccessGrantNoteParams{ID: g.ID, Field: "connection", Value: jsonBytes(name)}); err != nil {
-			return err
+		// Normal settlement can keep a stored name only when the grant holds it alone. Repair can keep a
+		// shared name on its current route because it also separates the other holders in this transaction.
+		if len(holders) != 0 && holders[0].ID == g.ID && (repair || len(holders) == 1) {
+			old, err := apiConnectionMaybe(q, "connection:"+name)
+			if err != nil {
+				return err
+			}
+			switch {
+			case old != nil && (old.Provider != accessProvider(g.Kind) || !slices.Equal(old.Access.Projects, []string{g.ProjectID})):
+				// A different provider or project owns the stored name.
+			case repair && len(holders) == 1 && old != nil && old.Intake == "all" &&
+				slices.Equal(slices.Sorted(slices.Values(old.Tools)), accessConnectionTools(g)):
+				return nil
+			default:
+				return accessConnectionPut(q, g, name, old)
+			}
 		}
 	}
-	old, err := apiConnectionMaybe(q, "connection:"+name)
+
+	name, err := accessConnName(q, g)
 	if err != nil {
 		return err
 	}
+	if err := accessConnectionNamePut(q, g.ID, name); err != nil {
+		return err
+	}
+	return accessConnectionPut(q, g, name, nil)
+}
+
+func accessConnectionNamePut(q *Request, grant, name string) error {
+	return q.db().AccessGrantNote(q.ctx(), db.AccessGrantNoteParams{ID: grant, Field: "connection", Value: jsonBytes(name)})
+}
+
+func accessConnectionTools(g accessGrant) []string {
 	tools := toolNames(accessProvider(g.Kind))
 	if g.Level != "write" { // sql_execute serves write grants only
 		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "sql_execute" })
 	}
+	return tools
+}
+
+func accessConnectionPut(q *Request, g accessGrant, name string, old *apiConnection) error {
 	c := apiConnection{ID: "connection:" + name, Name: name, Provider: accessProvider(g.Kind), Holder: ownerEmail(q),
-		Access: connAccess{Projects: []string{g.ProjectID}}.stored(), Intake: "all", Tools: tools,
+		Access: connAccess{Projects: []string{g.ProjectID}}.stored(), Intake: "all", Tools: accessConnectionTools(g),
 		Comment: "Project access grant " + g.ID + " on " + g.ServerID, CreatedAt: jsonBytes(nowMs())}
 	if old != nil {
 		c.CreatedAt, c.Limits, c.KeyPolicy = old.CreatedAt, old.Limits, old.KeyPolicy
@@ -78,11 +134,22 @@ func accessConnectionUp(q *Request, g accessGrant) error {
 	return nil
 }
 
-// accessConnectionDown pauses grant g's connection (revoked); the gateway refuses its calls at once.
+// accessConnectionDown pauses grant g's connection (revoked); the gateway refuses its calls at once. A connection
+// another grant still holds stays open.
 func accessConnectionDown(q *Request, g accessGrant) error {
 	name := deref(g.connection())
 	if name == "" {
 		return nil
+	}
+	holders, err := q.db().AccessGrantsNamingConnection(q.ctx(), name)
+	if err != nil {
+		return err
+	}
+	for _, h := range holders {
+		if h.ID != g.ID && h.State != "revoking" {
+			publish(q) // The same name may now serve a different grant.
+			return nil
+		}
 	}
 	c, err := apiConnectionMaybe(q, "connection:"+name)
 	if err != nil || c == nil || c.Provider != accessProvider(g.Kind) {
@@ -93,6 +160,34 @@ func accessConnectionDown(q *Request, g accessGrant) error {
 		return err
 	}
 	publish(q)
+	return nil
+}
+
+// accessConnectionsRepair opens ready grants' connections and clears duplicate reservations from other live grants.
+// The grant selected by the existing serving lookup keeps its legacy name when possible. No server recipe runs.
+func accessConnectionsRepair(q *Request) error {
+	rows, err := q.db().AccessGrantsForConnectionRepair(q.ctx())
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		g := accessGrantOf(db.AccessGrantGetRow(r))
+		if g.State == "ready" {
+			if err := accessConnectionUp(q, g, true); err != nil {
+				return err
+			}
+			continue
+		}
+		holders, err := q.db().AccessGrantsNamingConnection(q.ctx(), deref(g.connection()))
+		if err != nil {
+			return err
+		}
+		if len(holders) > 1 && holders[0].ID != g.ID {
+			if err := accessConnectionNamePut(q, g.ID, ""); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
