@@ -1,4 +1,17 @@
 -- name: BotGet :one
+-- Read the qualifying runs in place so the outer query does not scan execution again.
+WITH conversation AS (
+  SELECT cs.id FROM session cs WHERE cs.bot_id = $1 AND cs.subject IS NULL AND cs.tombstoned_at IS NULL
+  ORDER BY cs.archived_at NULLS FIRST, cs.seq DESC LIMIT 1
+), active_run AS (
+  SELECT e.id, e.state FROM execution e JOIN session rs ON rs.id = e.session_id AND rs.bot_id = e.bot_id
+  WHERE e.bot_id = $1 AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')
+  ORDER BY e.seq DESC LIMIT 1
+), latest_run AS (
+  SELECT e.started_at, e.updated_at, e.state FROM execution e JOIN session rs ON rs.id = e.session_id AND rs.bot_id = e.bot_id
+  WHERE e.bot_id = $1 AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+  ORDER BY e.seq DESC LIMIT 1
+)
 SELECT b.id, b.code, b.project_id, b.director, b.revision, b.memory_revision,
        cv.id AS conversation_id,
        b.paused, b.paused_at, b.paused_by, b.resumed_at,
@@ -16,20 +29,9 @@ FROM bot b
 JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 LEFT JOIN artifact av ON av.id = b.avatar_artifact_id AND av.state = 'stored'
 LEFT JOIN bot_memory_revision m ON m.bot_id = b.id AND m.revision = b.memory_revision
-LEFT JOIN session cv ON cv.id = (
-  SELECT cs.id FROM session cs WHERE cs.bot_id = b.id AND cs.subject IS NULL AND cs.tombstoned_at IS NULL
-  ORDER BY cs.archived_at NULLS FIRST, cs.seq DESC LIMIT 1
-)
-LEFT JOIN execution ar ON ar.id = (
-  SELECT e.id FROM execution e JOIN session rs ON rs.id = e.session_id AND rs.bot_id = e.bot_id
-  WHERE e.bot_id = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')
-  ORDER BY e.seq DESC LIMIT 1
-)
-LEFT JOIN execution lr ON lr.id = (
-  SELECT e.id FROM execution e JOIN session rs ON rs.id = e.session_id AND rs.bot_id = e.bot_id
-  WHERE e.bot_id = b.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-  ORDER BY e.seq DESC LIMIT 1
-)
+LEFT JOIN conversation cv ON true
+LEFT JOIN active_run ar ON true
+LEFT JOIN latest_run lr ON true
 WHERE b.id = $1;
 
 -- name: BotList :many

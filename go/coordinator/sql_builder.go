@@ -1212,30 +1212,26 @@ func sqlTaskCount(f rowFilter, focus func(p *[]any, col string) string) (string,
 
 var sessionStates = []string{"idle", "preparing", "running", "waiting", "succeeded", "failed", "cancelled"}
 
-// sqlSessionBase: every session as a list row. Its state, activity, run count and open questions come from
+// sqlSessionSelect: every session as a list row. Its state, activity, run count and open questions come from
 // session_summary (migration 116), which triggers keep in the same transaction as the writes; the first message is read
 // per session by its indexed session_id (migration 77). activity_at is the latest change of the session, its messages
 // and events, or the start or end of its executions (the default sort). Not execution.updated_at: host receipts touch it on every observation,
 // which is not conversation activity. created_at and archived_at are the session record's (its columns, else its
 // payload, matching sessions.go).
-var sqlSessionBase = `WITH x AS (SELECT d.id, d.code, d.project_id, d.task_id, d.pipeline_run_id, d.bot_id, d.seq, nullif(d.title,'') AS title,` + sessionModelCols + `,
+const sqlSessionSelect = `SELECT d.id, d.code, d.project_id, d.task_id, d.pipeline_run_id, d.bot_id, d.seq, nullif(d.title,'') AS title,` + sessionModelCols + `,
  d.archived_at, d.actor, d.host_id, d.payload->'agentConfig'->>'harness' AS agent_harness, d.payload->'agentConfig'->>'id' AS profile_id,
  CASE WHEN d.created_at IS NOT NULL THEN (extract(epoch FROM d.created_at)*1000)::bigint::float8 WHEN jsonb_typeof(d.payload->'createdAt')='number' THEN (d.payload->>'createdAt')::float8 END AS created_ms,
  CASE WHEN d.archived_at IS NOT NULL THEN (extract(epoch FROM d.archived_at)*1000)::bigint::float8 WHEN jsonb_typeof(d.payload->'archivedAt')='number' THEN (d.payload->>'archivedAt')::float8 END AS archived_ms,
  coalesce(ss.state,'idle') AS state, ss.harness,
  (SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) AS first_message,
  greatest(d.updated_at,ss.activity_at) AS activity_at, coalesce(ss.executions,0) AS executions, coalesce(ss.open_questions,0) AS open_questions
- FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id)`
+ FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id`
+
+const sqlSessionBase = "WITH x AS (" + sqlSessionSelect + ")"
 
 // sqlSessionCountBase: the sessions as sqlSessionBase gives them to sessionWhere without a search (id, code, project,
 // archive, actor and state): a counter repeated on execution changes skips the message and activity scans.
 var sqlSessionCountBase = `WITH x AS (SELECT d.id, d.code, d.project_id, d.pipeline_run_id, d.bot_id, d.payload->'agentConfig'->>'id' AS profile_id,` + sessionModelCols + `, d.archived_at, d.actor, coalesce(ss.state,'idle') AS state
- FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id)`
-
-// sqlSessionDoneBase: sqlSessionCountBase with the latest activity, for Home's counts of sessions done since a time
-// (home_view.go homeDone).
-var sqlSessionDoneBase = `WITH x AS (SELECT d.id, d.code, d.project_id, d.pipeline_run_id, d.bot_id,` + sessionModelCols + `, d.archived_at, d.actor, coalesce(ss.state,'idle') AS state,
- greatest(d.updated_at,ss.activity_at) AS activity_at
  FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id)`
 
 // sqlSessionNow: the source of a row's now line (sessions.go nowLine): the newest event of the session with an agent
@@ -1269,8 +1265,10 @@ var sqlSessionWork = sqlJSONTime("(SELECT min(q.asked_at) FROM question q WHERE 
 // from the columns a start writes (sessionOrigin); the project set is the focus (focus_set, session_update), else the
 // checkout project (sessionProjects in sessions.go reads the same). listed is pipeline_run_id IS NULL.
 const sessionModelCols = ` d.subject, ` + sessionOrigin + ` AS origin,
- (CASE WHEN jsonb_typeof(d.payload->'focus'->'projectIds')='array' THEN ARRAY(SELECT jsonb_array_elements_text(d.payload->'focus'->'projectIds'))
-  WHEN d.project_id IS NOT NULL THEN ARRAY[d.project_id] ELSE '{}'::text[] END) AS project_ids`
+ ` + sessionProjectIDs + ` AS project_ids`
+
+const sessionProjectIDs = `(CASE WHEN jsonb_typeof(d.payload->'focus'->'projectIds')='array' THEN ARRAY(SELECT jsonb_array_elements_text(d.payload->'focus'->'projectIds'))
+  WHEN d.project_id IS NOT NULL THEN ARRAY[d.project_id] ELSE '{}'::text[] END)`
 
 // sessionOrigin: how a conversation began (contract SessionOrigin), first match: an agent step of a Lab trial (its
 // pipeline run has an experiment) or of a pipeline run; a fork (forkOf, session_fork); a bot's conversation, trigger
@@ -1360,7 +1358,7 @@ func sessionOrderOf(group, sort *string) (sessionOrder, error) {
 func (o sessionOrder) cols() string { return o.g + " AS g," + o.s + " AS sk" }
 func (o sessionOrder) by() string   { return o.g + "," + o.s + `,x.id COLLATE "C"` }
 
-func sessionWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
+func sessionScopeWhere(f rowFilter, p *[]any) []string {
 	// Host command sessions (program-worker: pipeline script steps, readiness checks, host tools) hold one host job and
 	// no conversation; Runners and executions list them, the Conversations list does not. Pipeline and Lab agent steps
 	// are hidden conversations (fleet-conversations.md#entities, listed false): their run and trial pages open them.
@@ -1371,7 +1369,11 @@ func sessionWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 	if f.Listed != nil && !*f.Listed {
 		c[2] = "x.pipeline_run_id IS NOT NULL"
 	}
-	c = f.projectConds(p, "x.project_id", "x.project_ids", c)
+	return f.projectConds(p, "x.project_id", "x.project_ids", c)
+}
+
+func sessionWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
+	c := sessionScopeWhere(f, p)
 	if f.PMProject != "" {
 		*p = append(*p, f.PMProject)
 		c = append(c, fmt.Sprintf("x.project_id=$%d AND x.profile_id='pm' AND x.bot_id IS NULL", len(*p)))
@@ -1408,7 +1410,9 @@ func sqlSessionPage(f rowFilter, o sessionOrder, after []any, limit int) (string
 		p = append(p, fmt.Sprint(after[0]), num(after[1]), fmt.Sprint(after[2]))
 		c = append(c, fmt.Sprintf(`(%s,%s,x.id COLLATE "C") > ($%d,$%d::float8,$%d)`, o.g, o.s, len(p)-2, len(p)-1, len(p)))
 	}
-	return fmt.Sprintf("%s SELECT %s,%s FROM x WHERE %s ORDER BY %s LIMIT %d", sqlSessionBase, sqlSessionListCols, o.cols(), strings.Join(c, " AND "), o.by(), limit), p, nil
+	// A derived table lets PostgreSQL push down page filters and defer the first-message
+	// and origin subqueries until after sorting and limiting, unless the filter needs them.
+	return fmt.Sprintf("SELECT %s,%s FROM (%s) x WHERE %s ORDER BY %s LIMIT %d", sqlSessionListCols, o.cols(), sqlSessionSelect, strings.Join(c, " AND "), o.by(), limit), p, nil
 }
 
 // sqlSessionRows: the rows of ids that the filtered list holds (list_membership), in list order.
@@ -1455,20 +1459,17 @@ func sqlProjectWorkingCounts(f rowFilter) (string, []any) {
  FROM x` + where(conditions) + " GROUP BY x.project_id", args
 }
 
-// sqlSessionDone: Home's counts (home_view.go homeDone): the filtered succeeded sessions with activity since today and
-// since since, as today and since.
-func sqlSessionDone(f rowFilter, today, since time.Time) (string, []any, error) {
-	p := []any{}
-	f.States = []string{"succeeded"}
-	c, err := sessionWhere(f, &p, true)
-	if err != nil {
-		return "", nil, err
-	}
-	p = append(p, today, since)
-	n, m := len(p)-1, len(p)
-	c = append(c, fmt.Sprintf("x.activity_at >= least($%d::timestamptz,$%d::timestamptz)", n, m))
-	return fmt.Sprintf("%s SELECT count(*) FILTER (WHERE x.activity_at >= $%d::timestamptz) AS today, count(*) FILTER (WHERE x.activity_at >= $%d::timestamptz) AS since FROM x WHERE %s",
-		sqlSessionDoneBase, n, m, strings.Join(c, " AND ")), p, nil
+// sqlSessionDone counts the scope's succeeded sessions from each of Home's two cutoffs.
+func sqlSessionDone(f rowFilter, today, since time.Time) (string, []any) {
+	p := []any{today, since}
+	c := sessionScopeWhere(f, &p)
+	c = append(c, "x.activity_at >= least($1::timestamptz,$2::timestamptz)")
+	// A missing summary means idle, so it cannot contribute to either count.
+	return `SELECT count(*) FILTER (WHERE x.activity_at >= $1::timestamptz) AS today,
+ count(*) FILTER (WHERE x.activity_at >= $2::timestamptz) AS since
+ FROM (SELECT d.project_id, d.archived_at, d.actor, d.pipeline_run_id, ` + sessionProjectIDs + ` AS project_ids,
+ greatest(d.updated_at,ss.activity_at) AS activity_at
+ FROM session_summary ss JOIN session d ON d.id=ss.session_id WHERE ss.state='succeeded') x` + where(c), p
 }
 
 // sqlSessionModel: one conversation's subject and origin (session_view's head), over the same origin rule as the list.

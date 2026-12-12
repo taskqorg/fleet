@@ -53,6 +53,8 @@ A list that a screen rereads reads stored facts, not a recount:
 - `runner_call_hour` (migration 115) holds tool calls summed per closed hour. The `runner_call_hours` pass sums each closed hour once, the last two closed hours each minute, and the whole last day every 10 minutes (late ingest or pricing). The current hour and active calls are read live.
 - `execution_spend` holds each execution's cost, priced once and read index-only (`spend_summary`, runners spend).
 
+Home, Conversations and Project Overview share the session page query. It applies the page filters and order before reading first messages and deriving origins, except when a filter uses those fields. Home counts done sessions from succeeded summaries and the later of the session update and summary activity. The single-bot lookup reads the latest and active runs from its own bounded queries.
+
 ## Lessons
 
 - **Measure under RLS through `db_explain`.** `db_explain {view, args}` (owner or full access, `go/coordinator/db_explain.go`) runs a view operation, `questions_list` or `nav_counts` as the caller in a read-only transaction under RLS, records each statement it sends and answers the handler's time and each statement's EXPLAIN (ANALYZE, BUFFERS) with a 20 s timeout. The caller names an allowed operation. Normal operation authorization still applies. Inbox reads report pool checkout and handler phases in Server-Timing and log pool checkout as a trace span. Writes report advisory lock admission on the write that takes the lock. Read transactions do not take write advisory locks.
