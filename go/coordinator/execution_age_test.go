@@ -43,6 +43,7 @@ func ageSignal(t *testing.T, e *testCoordEnv, taskID string, now time.Time) (kin
 // cancelled (it never started) and the task is retried once.
 func TestExecutionHandoffLimitCancelsAndRetriesOnce(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
 	now := time.Now().UTC()
 	young, _, _, _ := seedPlacedRun(t, e, false, now.Add(-5*time.Minute))
 	if kind, _ := ageSignal(t, e, young, now); kind != "" {
@@ -100,6 +101,7 @@ func TestExecutionHandoffLimitCancelsAndRetriesOnce(t *testing.T) {
 // A running run with no progress for an hour is reported and never stopped.
 func TestExecutionSilentRunIsReportedNotStopped(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
 	now := time.Now().UTC()
 	taskID, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, taskID, sid, run, "running")
@@ -131,6 +133,7 @@ func TestExecutionSilentRunIsReportedNotStopped(t *testing.T) {
 // stalls view without a Problem.
 func TestExecutionDispatchWaitVisibleInStallsView(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
 	taskID, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, taskID, sid, run, "preparing")
 	lifecycleSQL(t, e, `UPDATE execution SET started_at=NULL WHERE id=$1`, run)
@@ -148,10 +151,11 @@ func TestExecutionDispatchWaitVisibleInStallsView(t *testing.T) {
 	}
 }
 
-// A start the host already accepted is stopped through the host; the stall
-// stays visible and nothing is retried until the cancellation is confirmed.
+// Events reach Fleet through the host outbox: a start the host already took
+// may be running behind a stuck outbox. It is reported, never stopped.
 func TestExecutionHandoffHandedOutWaitsForHostStop(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
 	now := time.Now().UTC()
 	taskID, _, run, _ := seedPlacedRun(t, e, true, now.Add(-20*time.Minute))
 	if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
@@ -166,7 +170,51 @@ func TestExecutionHandoffHandedOutWaitsForHostStop(t *testing.T) {
 		FROM execution x WHERE x.id=$1`, run, taskID, handoffRetry).Scan(&state, &stop, &retries, &stalls); err != nil {
 		t.Fatal(err)
 	}
-	if state != "preparing" || !stop || retries != 0 || stalls != 1 {
-		t.Fatalf("handed-out handoff: state=%q stop=%v retries=%d stalls=%d", state, stop, retries, stalls)
+	if state != "preparing" || stop || retries != 0 || stalls != 1 {
+		t.Fatalf("handed-out handoff: state=%q stop=%v retries=%d stalls=%d, want a reported stall and no stop", state, stop, retries, stalls)
+	}
+}
+
+// Runs older than the coordinator's start count from the start: no burst on deploy.
+func TestExecutionAgeCountsFromDeploy(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now().UTC()
+	taskID, _, _, _ := seedPlacedRun(t, e, false, now.Add(-48*time.Hour))
+	if kind, _ := ageSignal(t, e, taskID, coordinatorStart.Add(time.Minute)); kind != "" {
+		t.Fatalf("a deploy made an old run a %q stall at once", kind)
+	}
+	if kind, _ := ageSignal(t, e, taskID, coordinatorStart.Add(executionHandoffLimit+time.Minute)); kind != handoffStall {
+		t.Fatalf("one handoff limit after the deploy: kind=%q", kind)
+	}
+}
+
+// One pass opens at most limitPassCap new execution-age stalls.
+func TestExecutionAgeStallsAreCappedPerPass(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	for range limitPassCap + 3 {
+		taskID, sid, run := newID(), newID(), newID()
+		lifecycleTask(t, e, taskID, sid, run, "running")
+		lifecycleSQL(t, e, `UPDATE execution SET started_at=$2 WHERE id=$1`, run, now.Add(-2*time.Hour))
+	}
+	count := func() int {
+		var n int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND data->>'stallKind'=$1`, silentStall).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != limitPassCap {
+		t.Fatalf("first pass opened %d silent stalls, want %d", n, limitPassCap)
+	}
+	if err := auditWorkStalls(e.ctx, e.app, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != limitPassCap+3 {
+		t.Fatalf("second pass: %d silent stalls, want %d", n, limitPassCap+3)
 	}
 }

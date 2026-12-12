@@ -457,10 +457,22 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 
 	lock := []string{GLOBAL, DISPATCH}
 	active := make(map[string]string, len(signals))
+	stalled := make(map[string]bool, len(open))
+	for _, p := range open {
+		stalled[p.TaskID] = true
+	}
+	ageBudget := limitPassCap
 	var failed error
 	for _, s := range signals {
 		if !s.Since.Valid {
 			continue
+		}
+		if (s.StallKind == handoffStall || s.StallKind == silentStall) && !stalled[s.TaskID] {
+			// A new execution-age stall spends the pass cap; the rest wait a minute.
+			if ageBudget == 0 {
+				continue
+			}
+			ageBudget--
 		}
 		active[s.TaskID] = s.StallKind
 		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {

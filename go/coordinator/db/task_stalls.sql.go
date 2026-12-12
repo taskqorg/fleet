@@ -299,11 +299,11 @@ WITH signals AS (
     -- run with no event past the silent limit is a silent stall. A live run no longer hides its task.
     SELECT ax.id,
       CASE WHEN ax.state='preparing' AND ax.host_id IS NOT NULL AND placed.at IS NOT NULL AND last_ev.at IS NULL
-             AND placed.at <= $1::timestamptz - make_interval(secs => $2::float8) THEN 'handoff'
+             AND GREATEST(placed.at, $2::timestamptz) <= $1::timestamptz - make_interval(secs => $3::float8) THEN 'handoff'
            WHEN ax.state='cancelled' AND ax.observation='confirmed' AND ax.data->>'automaticStop'='handoff-limit'
              AND last_ev.at IS NULL THEN 'handoff'
            WHEN ax.state='running'
-             AND coalesce(last_ev.at, ax.started_at, ax.updated_at) <= $1::timestamptz - make_interval(secs => $3::float8) THEN 'silent'
+             AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), $2::timestamptz) <= $1::timestamptz - make_interval(secs => $4::float8) THEN 'silent'
            ELSE '' END::text AS kind,
       CASE WHEN ax.state='running' THEN 'The run sent no progress for an hour'
            WHEN ax.state='cancelled' THEN 'The run never started on its host and was cancelled at its handoff limit'
@@ -328,13 +328,14 @@ WITH signals AS (
   ) age ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
-    AND ($4::text IS NULL OR t.id=$4::text)
+    AND ($5::text IS NULL OR t.id=$5::text)
 )
 SELECT task_id, project_id, code, title, execution_id, question_id, question_kind, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
 `
 
 type TaskStallSignalsParams struct {
 	NowAt       pgtype.Timestamptz
+	Started     pgtype.Timestamptz
 	HandoffSecs float64
 	SilentSecs  float64
 	TaskID      *string
@@ -358,6 +359,7 @@ type TaskStallSignalsRow struct {
 func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsParams) ([]TaskStallSignalsRow, error) {
 	rows, err := q.db.Query(ctx, taskStallSignals,
 		arg.NowAt,
+		arg.Started,
 		arg.HandoffSecs,
 		arg.SilentSecs,
 		arg.TaskID,

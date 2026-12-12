@@ -87,11 +87,11 @@ WITH signals AS (
     -- run with no event past the silent limit is a silent stall. A live run no longer hides its task.
     SELECT ax.id,
       CASE WHEN ax.state='preparing' AND ax.host_id IS NOT NULL AND placed.at IS NOT NULL AND last_ev.at IS NULL
-             AND placed.at <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(handoff_secs)::float8) THEN 'handoff'
+             AND GREATEST(placed.at, sqlc.arg(started)::timestamptz) <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(handoff_secs)::float8) THEN 'handoff'
            WHEN ax.state='cancelled' AND ax.observation='confirmed' AND ax.data->>'automaticStop'='handoff-limit'
              AND last_ev.at IS NULL THEN 'handoff'
            WHEN ax.state='running'
-             AND coalesce(last_ev.at, ax.started_at, ax.updated_at) <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(silent_secs)::float8) THEN 'silent'
+             AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), sqlc.arg(started)::timestamptz) <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(silent_secs)::float8) THEN 'silent'
            ELSE '' END::text AS kind,
       CASE WHEN ax.state='running' THEN 'The run sent no progress for an hour'
            WHEN ax.state='cancelled' THEN 'The run never started on its host and was cancelled at its handoff limit'
