@@ -686,6 +686,7 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 	rc.AppliedAction = answer
 	rc.AppliedAt = &now
 
+	cancelImmediately := false
 	switch answer {
 	case reviewConvergenceNarrowScope:
 		if err := applyReviewConvergenceNarrowScope(q, t, row.ID, rc, ""); err != nil {
@@ -711,11 +712,7 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 		if err != nil {
 			return nil, err
 		}
-		if !pending {
-			if err := cancelTask(q, t.ID); err != nil {
-				return nil, err
-			}
-		}
+		cancelImmediately = !pending
 	default:
 		return nil, fail(400, "Choose one of the listed review convergence options")
 	}
@@ -729,6 +726,11 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 	}
 	if !moved {
 		return nil, fail(409, "This review convergence decision has already been answered")
+	}
+	if cancelImmediately {
+		if err := cancelTask(q, t.ID); err != nil {
+			return nil, err
+		}
 	}
 	if err := audit(q, "task:"+t.ID, "review-convergence-decision", nil, rc, auditExtra{
 		ProjectID: t.ProjectID, Reason: answer,
