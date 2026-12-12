@@ -1,6 +1,7 @@
 package projectpublisher
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"fleet/contract"
 )
@@ -111,7 +113,7 @@ func TestCloseManagedPR(t *testing.T) {
 						return retirement, nil
 					}
 					var writes []string
-					api := func(method, path string, payload, out any) error {
+					api := func(_ context.Context, method, path string, payload, out any) error {
 						switch {
 						case method == http.MethodGet && path == "/user":
 							return closeTestJSON(out, map[string]any{"login": actor, "username": actor})
@@ -279,15 +281,16 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 	const closedAt = "2026-12-11T03:51:55Z"
 	const delayedEventAt = "2026-12-11T03:51:56Z"
 	for _, tc := range []struct {
-		name, eventAt, actorType, actorLogin, priorReopenAt string
-		missing, appearsAfterFirstRead, reopened, moved     bool
-		wantErr                                             string
+		name, eventAt, actorType, actorLogin, priorReopenAt   string
+		missing, appearsAfterFirstRead, late, reopened, moved bool
+		wantErr                                               string
 	}{
 		{name: "bot login without suffix matches app actor", eventAt: closedAt, actorType: "Bot", actorLogin: Slug},
 		{name: "exact App close with event timestamp one second later", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug},
 		{name: "earlier reopen precedes the current closure", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, priorReopenAt: "2026-12-11T03:51:54Z"},
 		{name: "user login matching slug is rejected", eventAt: delayedEventAt, actorType: "User", actorLogin: Slug, wantErr: "closure actor differs"},
 		{name: "event appears on read-only recheck", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, appearsAfterFirstRead: true},
+		{name: "response arrives after the readback window", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, late: true, wantErr: "current closure event could not be attributed"},
 		{name: "missing event", missing: true, wantErr: "current closure event could not be attributed"},
 		{name: "missing actor", eventAt: delayedEventAt, wantErr: "current closure actor is unavailable"},
 		{name: "stale close event", eventAt: "2026-12-11T03:51:54Z", actorType: "Bot", actorLogin: Slug, wantErr: "current closure event could not be attributed"},
@@ -299,7 +302,7 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 		check := func(t *testing.T) {
 			state := "open"
 			closeWrites, timelineReads := 0, 0
-			api := func(method, path string, payload, out any) error {
+			api := func(callCtx context.Context, method, path string, payload, out any) error {
 				switch {
 				case method == http.MethodGet && path == "/repos/"+Repo:
 					return closeTestJSON(out, map[string]any{"id": RepoID, "default_branch": "main"})
@@ -322,6 +325,15 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 					})
 				case method == http.MethodPost && path == "/graphql":
 					timelineReads++
+					if _, ok := callCtx.Deadline(); !ok {
+						t.Fatal("timeline read must use the readback deadline")
+					}
+					if tc.late {
+						time.Sleep(11 * time.Second)
+						if !errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+							t.Fatal("late provider read outlived its deadline without cancellation")
+						}
+					}
 					var events []any
 					if tc.priorReopenAt != "" {
 						events = append(events, map[string]any{"__typename": "ReopenedEvent", "createdAt": tc.priorReopenAt})
