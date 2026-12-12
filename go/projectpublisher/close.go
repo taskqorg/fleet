@@ -318,9 +318,10 @@ func (t retirementTarget) closureActor(ctx context.Context, observed retirementR
 func (t retirementTarget) readClosureActor(observed retirementRequest) (string, error) {
 	readback, cancel := context.WithTimeout(t.ctx, 10*time.Second)
 	defer cancel()
-	for readback.Err() == nil {
+	deadline, _ := readback.Deadline()
+	for readback.Err() == nil && time.Now().Before(deadline) {
 		actor, err := t.closureActor(readback, observed)
-		if readback.Err() != nil {
+		if readback.Err() != nil || !time.Now().Before(deadline) {
 			break
 		}
 		if !errors.Is(err, closureEventPending) {
