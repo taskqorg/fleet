@@ -1268,6 +1268,7 @@ type ConnectionKey struct {
 	DisabledReason *string                 `json:"disabledReason,omitempty"`
 	Fingerprint    string                  `json:"fingerprint"`
 	Id             string                  `json:"id"`
+	Kind           *string                 `json:"kind,omitempty"`
 	Problem        *ConnectionKeyProblem   `json:"problem,omitempty"`
 	Reconcile      *ConnectionKeyReconcile `json:"reconcile,omitempty"`
 	State          string                  `json:"state"`

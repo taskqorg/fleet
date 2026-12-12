@@ -19,6 +19,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/githubapp"
 	"fleet/obs"
 	"github.com/jackc/pgx/v5"
 )
@@ -569,9 +570,13 @@ func connObserveKey(q *Request, l contract.CallLine) error {
 		if err := connKeyPut(q, *k); err != nil {
 			return err
 		}
+		text := fmt.Sprintf("Active API key for %s reported a provider problem (HTTP %d).", l.Connection, p.Status)
+		if deref(k.Kind) == githubapp.Kind {
+			text = fmt.Sprintf("GitHub App key for %s: %s", l.Connection, msg)
+		}
 		return problemRaise(q, "connection-key", Problem{
 			Cause: activeKeyProblemCause(p.Key), Severity: contract.ProblemSeverityNormal, ProjectID: deref(k.ProjectID),
-			Text:        fmt.Sprintf("Active API key for %s reported a provider problem (HTTP %d).", l.Connection, p.Status),
+			Text:        text,
 			RefreshText: true, Data: map[string]string{"connection": l.Connection, "keyId": k.ID},
 		})
 	}

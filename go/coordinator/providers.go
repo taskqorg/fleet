@@ -1027,7 +1027,7 @@ const providersJSON = `
  },
  "github": {
   "baseUrl": "https://api.github.com",
-  "instructions": "Read-only GitHub REST reads of a repository (pull requests, workflow runs, releases); the coordinator also makes fixed GraphQL reads (merge queue entry). The key is a read-only fine-grained token. Find a repository with repos_search; its ssh_url is the remote for a Fleet project.",
+  "instructions": "Read-only GitHub REST reads of a repository (pull requests, workflow runs, releases); the coordinator also makes fixed GraphQL reads (merge queue entry). The connection uses a read-only GitHub App or a fine-grained token. Find a repository with repos_search; its ssh_url is the remote for a Fleet project.",
   "tools": {
    "commit_status": {
     "method": "GET",

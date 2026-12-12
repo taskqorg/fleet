@@ -138,6 +138,8 @@ type gateway struct {
 	rejected    atomic.Uint64
 	// Key values by fingerprint, read from <keys_dir>/<connection>/<fingerprint> when a snapshot names them.
 	values sync.Map
+	// App signing keys and installation tokens are process-local, keyed by fingerprint.
+	githubApps sync.Map
 	// Keys the provider refused here, persisted in <state>/disabled-keys.
 	disabledLock sync.Mutex
 	disabled     map[string]disabledKey

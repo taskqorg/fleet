@@ -20,11 +20,14 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/githubapp"
 	"fleet/obs"
 )
 
 // githubPublicRepo: the one repository read without a key.
 const githubPublicRepo = "taskqorg/fleet"
+
+var errGitHubAppAuth = errors.New("GitHub App authentication failed")
 
 // keyedEntry holds the per-key mutex and active holder/waiter reference count for keyedLock.
 type keyedEntry struct {
@@ -118,7 +121,7 @@ type githubCached struct {
 }
 
 // githubConnectionOf: the connection holding the key for a repository owner, its row and whether the gateway can serve
-// it (configured, intake open, an active key). A fine-grained token has one resource owner, so another owner's
+// it (configured, intake open, an active key). GitHub credentials are scoped to one owner, so another owner's
 // repositories use connection github-<owner> (lower case) when it exists, else github.
 // An owner connection that cannot serve (no active key yet, intake closed) falls back to github.
 func githubConnectionOf(q *Request, owner string) (name string, c *apiConnection, keyed bool, err error) {
@@ -175,8 +178,17 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 	ctx, span := deliverySpan(ctx, "forge-read")
 	defer func() { span.End(err) }()
 	var connection string
+	var appOnly bool
+	isPublic := strings.EqualFold(args["owner"]+"/"+args["repo"], githubPublicRepo)
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		connection, _, keyed, err = githubConnectionOf(q, args["owner"])
+		if err == nil && keyed && isPublic {
+			var keys []connKey
+			keys, err = connKeys(q, connection)
+			appOnly = slices.ContainsFunc(keys, func(k connKey) bool {
+				return k.State == "active" && deref(k.Kind) == githubapp.Kind
+			})
+		}
 		return
 	}); err != nil {
 		return nil, false, fmt.Errorf("github connection of %s: %w", args["owner"], err)
@@ -216,8 +228,7 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 	githubMu.Lock()
 	refused := time.Since(githubRefused[tool]) < 5*time.Minute
 	githubMu.Unlock()
-	isPublic := strings.EqualFold(args["owner"]+"/"+args["repo"], githubPublicRepo)
-	if !keyed || refused && isPublic {
+	if !keyed || refused && isPublic && !appOnly {
 		body, err = public()
 		return body, false, err
 	}
@@ -229,7 +240,12 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 		// reads an hour (403 for hours, 2026-11-26). The call is recorded and problem problem:grant:<connection> names the fix.
 		return nil, true, err
 	}
-	if err != nil && isPublic && ctx.Err() == nil {
+	// The gateway may adopt an App key after we resolved the connection.
+	// Its actual auth failure takes precedence over the earlier key observation.
+	if errors.Is(err, errGitHubAppAuth) {
+		return nil, true, err
+	}
+	if err != nil && isPublic && !appOnly && ctx.Err() == nil {
 		// A refused key (expired, wrong lifetime for the org) must not blank the public repository.
 		var deferred *providerPollDeferred
 		if !errors.As(err, &deferred) {
@@ -722,6 +738,9 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 			code := deref(line.ErrorCode)
 			if provider == "github" && code == "unknown-tool" {
 				return nil, reply, fmt.Errorf("github %s: %w: connection %s lacks it (connections_set_tools)", tool, errNotGranted, connection)
+			}
+			if provider == "github" && strings.HasPrefix(code, githubapp.Kind+"-") {
+				return nil, reply, fmt.Errorf("github %s: %w (%s, HTTP %d)", tool, errGitHubAppAuth, code, line.Status)
 			}
 			if isTransientForgeGatewayFailure(code, int(line.Status)) {
 				return nil, reply, &forgeTransientError{provider: provider, tool: tool, code: code, status: int(line.Status)}

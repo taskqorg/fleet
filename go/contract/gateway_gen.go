@@ -343,10 +343,11 @@ func (v *GatewayHop) Validate() error {
 }
 
 type GatewayKey struct {
-	EnabledAt *int64 `json:"enabledAt,omitempty"`
-	Id        string `json:"id"`
-	State     string `json:"state"`
-	Usage     *int64 `json:"usage,omitempty"`
+	EnabledAt *int64  `json:"enabledAt,omitempty"`
+	Id        string  `json:"id"`
+	Kind      *string `json:"kind,omitempty"`
+	State     string  `json:"state"`
+	Usage     *int64  `json:"usage,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

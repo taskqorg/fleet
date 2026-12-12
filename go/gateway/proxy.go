@@ -33,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	"fleet/contract"
+	"fleet/githubapp"
 )
 
 // answer is the outcome of one call, ready for the caller and for the spool.
@@ -280,13 +281,19 @@ func (g *gateway) advanceCurrent(name string) {
 	g.currentLock.Unlock()
 }
 
-// orderedKeys returns candidate key IDs in the order dictated by c.KeyPolicy, filtering out disabled and
+// orderedKeys returns candidate keys in the order dictated by c.KeyPolicy, filtering out disabled and
 // cooling-down keys. If active non-disabled keys exist but all are cooling down, it returns nil and a positive
 // Retry-After duration in seconds.
-func (g *gateway) orderedKeys(name string, c connection) ([]string, int64) {
+func (g *gateway) orderedKeys(name string, c connection) ([]contract.GatewayKey, int64) {
+	appOnly := slices.ContainsFunc(c.Keys, func(k contract.GatewayKey) bool {
+		return k.State == "active" && deref(k.Kind) == githubapp.Kind
+	})
 	g.disabledLock.Lock()
 	active := make([]contract.GatewayKey, 0, len(c.Keys))
 	for _, k := range c.Keys {
+		if appOnly && deref(k.Kind) != githubapp.Kind {
+			continue
+		}
 		if d, off := g.disabled[k.Id]; k.State == "active" && (!off || k.EnabledAt != nil && *k.EnabledAt > d.at) {
 			active = append(active, k)
 		}
@@ -322,7 +329,7 @@ func (g *gateway) orderedKeys(name string, c connection) ([]string, int64) {
 		strategy = *c.KeyPolicy.Strategy
 	}
 	n := len(ready)
-	out := make([]string, n)
+	out := make([]contract.GatewayKey, n)
 	switch strategy {
 	case contract.GatewayKeyStrategyRoundRobin:
 		g.currentLock.Lock()
@@ -331,7 +338,7 @@ func (g *gateway) orderedKeys(name string, c connection) ([]string, int64) {
 		g.currentLock.Unlock()
 		start = ((start % n) + n) % n
 		for i := range ready {
-			out[i] = ready[(start+i)%n].Id
+			out[i] = ready[(start+i)%n]
 		}
 	case contract.GatewayKeyStrategyLeastUsed:
 		g.currentLock.Lock()
@@ -340,7 +347,7 @@ func (g *gateway) orderedKeys(name string, c connection) ([]string, int64) {
 		g.currentLock.Unlock()
 		offset = ((offset % n) + n) % n
 		type candidate struct {
-			id    string
+			key   contract.GatewayKey
 			usage int64
 			tie   int
 		}
@@ -351,7 +358,7 @@ func (g *gateway) orderedKeys(name string, c connection) ([]string, int64) {
 			if k.Usage != nil {
 				u += *k.Usage
 			}
-			cands[i] = candidate{id: k.Id, usage: u, tie: (i - offset + n) % n}
+			cands[i] = candidate{key: k, usage: u, tie: (i - offset + n) % n}
 		}
 		slices.SortFunc(cands, func(a, b candidate) int {
 			if diff := cmp.Compare(a.usage, b.usage); diff != 0 {
@@ -359,10 +366,10 @@ func (g *gateway) orderedKeys(name string, c connection) ([]string, int64) {
 			}
 			return cmp.Compare(a.tie, b.tie)
 		})
-		g.used[cands[0].id]++
+		g.used[cands[0].key.Id]++
 		g.usedLock.Unlock()
 		for i, cand := range cands {
-			out[i] = cand.id
+			out[i] = cand.key
 		}
 	default:
 		g.currentLock.Lock()
@@ -370,7 +377,7 @@ func (g *gateway) orderedKeys(name string, c connection) ([]string, int64) {
 		g.currentLock.Unlock()
 		start = ((start % n) + n) % n
 		for i := range ready {
-			out[i] = ready[(start+i)%n].Id
+			out[i] = ready[(start+i)%n]
 		}
 	}
 	return out, 0
@@ -389,14 +396,39 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		return refusal(503, "error", "no-usable-key", "no active key; the holder or the owner must act")
 	}
 	lastFailure := ""
-	for step, id := range keys {
+	for step, key := range keys {
+		id := key.Id
 		hasNext := step+1 < len(keys)
-		value, ok := g.value(id)
-		if !ok {
-			lastFailure = "key " + id + " has no value file"
-			continue
-		}
 		attemptedAt := nowMs()
+		var value, rejectedAppToken string
+		var installation *githubAppInstallation
+		var appToken *githubAppToken
+		mint := func() (*githubAppToken, *answer) {
+			return g.mintGitHubAppToken(ctx, p, installation, id, attemptedAt)
+		}
+		if deref(key.Kind) == githubapp.Kind {
+			if !t.Idempotent || t.File != nil || (t.Method != http.MethodGet &&
+				(t.Method != http.MethodPost || t.Path != "/graphql" || t.Inject["query"] == nil)) {
+				return refusal(403, "error", "github-app-read-only", "GitHub App connections serve read tools only")
+			}
+			entry, ok := g.githubApps.Load(id)
+			if !ok {
+				return githubAppFailure(id, attemptedAt, 502, "github-app-credential-unavailable", "The stored GitHub App credential could not be loaded")
+			}
+			installation = entry.(*githubAppInstallation)
+			token, failure := installation.token(ctx, mint)
+			if failure != nil {
+				return failure
+			}
+			appToken, value = token, token.Value
+		} else {
+			var ok bool
+			value, ok = g.value(id)
+			if !ok {
+				lastFailure = "key " + id + " has no value file"
+				continue
+			}
+		}
 		send := func(ctx context.Context) (*http.Response, []byte, error) {
 			return g.send(ctx, t.Method, providerURL(p, value, path), deref(p.KeyHeader), keyInHeader(p, value), b, t.Headers)
 		}
@@ -422,6 +454,30 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 				err = ctx.Err()
 			}
 			cancel()
+		}
+		if installation != nil && response != nil && response.StatusCode == http.StatusUnauthorized {
+			installation.invalidate(appToken)
+			if ctx.Err() != nil {
+				return refusal(499, "error", "caller-cancelled", "the caller cancelled the GitHub read")
+			}
+			status := int64(http.StatusUnauthorized)
+			defer func() {
+				if result != nil {
+					result.retriedAfterStatus = &status
+				}
+			}()
+			attemptedAt = nowMs()
+			refreshed, failure := installation.token(ctx, mint)
+			if failure != nil {
+				return failure
+			}
+			rejectedAppToken = value
+			appToken, value = refreshed, refreshed.Value
+			response, data, err = send(ctx)
+			if response != nil && response.StatusCode == http.StatusUnauthorized {
+				installation.invalidate(appToken)
+				return githubAppFailure(id, attemptedAt, http.StatusUnauthorized, "github-app-token-rejected", "GitHub refused the refreshed installation token with HTTP 401")
+			}
 		}
 		var cut errBody
 		switch {
@@ -478,7 +534,7 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			a.key = id
 			return a
 		}
-		if (status == 401 && !isInsufficientScope401(response, data)) || status == 402 {
+		if installation == nil && ((status == 401 && !isInsufficientScope401(response, data)) || status == 402) {
 			if b.open == nil && hasNext && c.KeyPolicy != nil && len(c.KeyPolicy.FailoverStatuses) > 0 {
 				g.onDisabled(id, status, attemptedAt)
 				g.advanceCurrent(name)
@@ -503,11 +559,22 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		// Success and every other provider reply, quota and 429 included, reach the caller unchanged, except that a key
 		// value the provider echoed is replaced: the caller never sees a key.
 		data = bytes.ReplaceAll(data, []byte(value), []byte("[key]"))
+		if rejectedAppToken != "" {
+			data = bytes.ReplaceAll(data, []byte(rejectedAppToken), []byte("[key]"))
+		}
+		retryAfter := response.Header.Get("Retry-After")
+		if installation != nil {
+			if _, err := strconv.ParseInt(retryAfter, 10, 64); err != nil {
+				if _, err := http.ParseTime(retryAfter); err != nil {
+					retryAfter = ""
+				}
+			}
+		}
 		// A text tool's reply (Bugsink's Markdown stacktrace) reaches the caller as {"text": ...}: callers read JSON only.
 		if t.TextReply != nil && *t.TextReply && status >= 200 && status <= 299 && !json.Valid(data) {
 			data, _ = json.Marshal(map[string]string{"text": strings.ToValidUTF8(string(data), "\ufffd")})
 		}
-		a := &answer{status: status, body: data, retryAfter: response.Header.Get("Retry-After"), outcome: "ok", key: id, attemptedAt: attemptedAt}
+		a := &answer{status: status, body: data, retryAfter: retryAfter, outcome: "ok", key: id, attemptedAt: attemptedAt}
 		field := "usage." + t.Unit
 		if t.UsageField != nil {
 			field = *t.UsageField
@@ -534,7 +601,7 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			// The provider may have completed the action before reporting a server error.
 			a.outcome = "unknown"
 		}
-		if status == 401 || (status == 403 && (t.ForbiddenIsCall == nil || !*t.ForbiddenIsCall)) || status == 432 || status == 433 {
+		if status == 401 || (installation != nil && status == 402) || (status == 403 && (t.ForbiddenIsCall == nil || !*t.ForbiddenIsCall)) || status == 432 || status == 433 {
 			// Redact over the whole body first, so a key cut at the 500-character mark cannot leave a prefix behind.
 			message := []rune(strings.ReplaceAll(strings.ToValidUTF8(string(data), "\ufffd"), value, "[key]"))
 			text := string(message[:min(len(message), 500)])
