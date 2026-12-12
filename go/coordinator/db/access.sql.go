@@ -396,6 +396,100 @@ func (q *Queries) AccessGrantSetQuestion(ctx context.Context, arg AccessGrantSet
 	return err
 }
 
+const accessGrantsForConnectionRepair = `-- name: AccessGrantsForConnectionRepair :many
+SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+FROM access_grant WHERE deleted_at IS NULL
+ AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
+ORDER BY (state = 'ready' AND (expires_at IS NULL OR expires_at > now())) DESC,
+ (state = 'ready') DESC, created_at, id
+`
+
+type AccessGrantsForConnectionRepairRow struct {
+	ID         string
+	ProjectID  string
+	ServerID   string
+	Kind       string
+	Level      string
+	State      string
+	RequestID  string
+	AskedBy    string
+	QuestionID *string
+	Credential *string
+	ExpiresAt  *time.Time
+	Payload    []byte
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+// Ready grants need open connections. Other live holders may need their duplicate reservations cleared.
+func (q *Queries) AccessGrantsForConnectionRepair(ctx context.Context) ([]AccessGrantsForConnectionRepairRow, error) {
+	rows, err := q.db.Query(ctx, accessGrantsForConnectionRepair)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccessGrantsForConnectionRepairRow
+	for rows.Next() {
+		var i AccessGrantsForConnectionRepairRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.ServerID,
+			&i.Kind,
+			&i.Level,
+			&i.State,
+			&i.RequestID,
+			&i.AskedBy,
+			&i.QuestionID,
+			&i.Credential,
+			&i.ExpiresAt,
+			&i.Payload,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const accessGrantsNamingConnection = `-- name: AccessGrantsNamingConnection :many
+SELECT id, state FROM access_grant WHERE payload->>'connection' = $1::text AND deleted_at IS NULL
+ AND state IN ('provisioning', 'ready', 'failed', 'revoking')
+ORDER BY (state = 'ready' AND (expires_at IS NULL OR expires_at > now())) DESC,
+ (state = 'ready') DESC, created_at, id
+`
+
+type AccessGrantsNamingConnectionRow struct {
+	ID    string
+	State string
+}
+
+// The grants that hold connection name @connection: prefer serving grants, then other ready grants, then other live reservations.
+func (q *Queries) AccessGrantsNamingConnection(ctx context.Context, connection string) ([]AccessGrantsNamingConnectionRow, error) {
+	rows, err := q.db.Query(ctx, accessGrantsNamingConnection, connection)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccessGrantsNamingConnectionRow
+	for rows.Next() {
+		var i AccessGrantsNamingConnectionRow
+		if err := rows.Scan(&i.ID, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const accessServerChecked = `-- name: AccessServerChecked :exec
 UPDATE access_server SET payload = jsonb_set(payload, '{checked}', $1::jsonb)
  || jsonb_strip_nulls(jsonb_build_object('lastObservedVersion',

@@ -34,6 +34,13 @@ func init() {
 		}); err != nil {
 			log.Printf("connections sync: %v", err)
 		}
+		repair := func(ctx context.Context) error {
+			return a.store.Write(ctx, nil, []string{GLOBAL}, accessConnectionsRepair)
+		}
+		if err := repair(ctx); err != nil {
+			log.Printf("repair access connections: %v", err)
+			untilDone(ctx, "repair access connections", 3*time.Second, repair)
+		}
 		if err := writeSnapshot(ctx, a, "startup", "sync"); err != nil {
 			log.Printf("snapshot: %v", err)
 		}
