@@ -261,6 +261,24 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	amended := strings.Replace(next, "agree on the slice", "check the receipt route", 1)
 	e.opInto(t, "task_update", doc{"taskId": taskID, "liveCheck": newerCheck, "expectedOutcome": amended}, e.ownerHeaders(), &contract.TaskDetail{})
 	e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": reviewReplanNarrow}, e.ownerHeaders(), &contract.QuestionRow{})
+	e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": reviewReplanNarrow}, e.ownerHeaders(), &contract.QuestionRow{})
+	e.opInto(t, "task_update", doc{"taskId": taskID, "action": "pause"}, e.ownerHeaders(), &contract.TaskDetail{})
+	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+	var heldPlanDone bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((data->>'finished')::boolean,false)
+		FROM problem WHERE cause=$1`, reviewReplanCause(taskID)).Scan(&heldPlanDone); err != nil || heldPlanDone {
+		t.Fatalf("the pause must fence an approved replan: finished=%t err=%v", heldPlanDone, err)
+	}
+	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var compatibilityWakes int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_wake WHERE id='reply:'||$1`, questionID).
+		Scan(&compatibilityWakes); err != nil || compatibilityWakes != 0 {
+		t.Fatalf("repeated answer and lifecycle audit generated %d ordinary reply wakes, err=%v", compatibilityWakes, err)
+	}
+	e.opInto(t, "task_update", doc{"taskId": taskID, "action": "resume"}, e.ownerHeaders(), &contract.TaskDetail{})
+	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		_, r, err := reviewReplanLoad(q, taskID)
 		if err != nil {
@@ -629,6 +647,19 @@ func TestReviewReplanRetainsOriginalBranchOwner(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO host_observation(id, last_seen_at, payload) VALUES ($1,now(),'{"capabilities": []}'::jsonb)`, hostID)
 	lifecycleSQL(t, e, `INSERT INTO queued_message(id, session_id, task_id, project_id, state, text)
 		VALUES ($1,$2,$3,'fleet','queued','Retain this request.')`, newID(), ownerSession, taskID)
+	oldReply := seedObsoleteReviewReply(t, e, taskID, ownerSession, "ordinary message recorded")
+	failedReply := seedObsoleteReviewReply(t, e, taskID, ownerSession, "reply requires recovery")
+	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{oldReply: "cancelled", failedReply: "absent"} {
+		var status, state string
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT w.disposition,coalesce(m.state::text,'absent') FROM task_wake w
+			LEFT JOIN queued_message m ON m.request_id=w.id WHERE w.id=$1`, id).Scan(&status, &state)
+		if err != nil || status != "decision recorded" || state != want {
+			t.Fatalf("obsolete reply status=%q queue=%q err=%v", status, state, err)
+		}
+	}
 	newerSession := newID()
 	lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, directed_by, payload) VALUES ($1,'fleet',$2,$3,'{"access":"write","branch":true}')`,
 		newerSession, taskID, testOwnerEmail)
@@ -670,6 +701,9 @@ func TestReviewReplanRetainsOriginalBranchOwner(t *testing.T) {
 		if err := reviewReplanResume(q, task, problem, &plan); err != nil || !plan.Finished {
 			t.Fatalf("confirmed retained head should resume: finished=%t err=%v", plan.Finished, err)
 		}
+		if err := reviewReplanResume(q, task, problem, &plan); err != nil {
+			return err
+		}
 		runs, err := agentExecutions(q, ownerSession)
 		if err != nil || len(runs) != 2 {
 			t.Fatalf("expected a new turn in the original branch owner, got %d, %v", len(runs), err)
@@ -681,6 +715,64 @@ func TestReviewReplanRetainsOriginalBranchOwner(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	var outcome string
+	var director string
+	var queued int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT expected_outcome,directed_by,
+		(SELECT count(*) FROM queued_message WHERE task_id=$1 AND state='queued') FROM task WHERE id=$1`, taskID).
+		Scan(&outcome, &director, &queued); err != nil || outcome != "Keep the exact existing head." || director != testOwnerEmail || queued != 1 {
+		t.Fatalf("saved outcome=%q director=%q remaining queued=%d err=%v", outcome, director, queued, err)
+	}
+}
+
+func seedObsoleteReviewReply(t *testing.T, e *testCoordEnv, taskID, sid, disposition string) string {
+	t.Helper()
+	id := newID()
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,session_id,text,state,answer,answered_at,data)
+		VALUES ($1,'operator_decision','fleet',$2,$3,'Review convergence decision','answered',$4,now(),
+		'{"reviewConvergence":{"replanProblemId":"invented"}}')`, id, taskID, sid, reviewReplanNarrow)
+	request := "reply:" + id
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition)
+		VALUES ($1,'reply',$2,$3,'fleet',$4)`, request, id, taskID, disposition)
+	if disposition == "ordinary message recorded" {
+		lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,task_id,project_id,request_id,state,source,text)
+			VALUES ($1,$2,$3,'fleet',$4,'queued','wake','Obsolete copy of the decision')`, newID(), sid, taskID, request)
+	}
+	return request
+}
+
+func TestReviewReplanReportsConfirmedRetirementRefusal(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, sid, writer := seedWriterTask(t, e, "Narrow the task", "Already saved narrowed scope.")
+	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, writer)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
+	seedObsoleteReviewReply(t, e, taskID, sid, "ordinary message recorded")
+	seedObsoleteReviewReply(t, e, taskID, sid, "reply requires recovery")
+	const refusal = "close_pr fence: current closure event could not be attributed"
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		plan := reviewReplan{TaskID: taskID, AppliedAt: ptr(time.Now()),
+			Change: reviewConvergenceData{PRRepo: projectpublisher.Repo, PRNumber: 2020, CloseRequestID: "invented-retirement-request", CloseError: refusal}}
+		return problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Review replan", Data: plan})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+	var detail contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
+	action := detail.NextAction
+	if action == nil || action.Kind != contract.TaskNextActionKindReconcile ||
+		!strings.Contains(action.ReleaseCondition, "Fleet Delivery must confirm that this exact change closed without merge") ||
+		!strings.Contains(action.ReleaseCondition, projectpublisher.Repo+"#2020") ||
+		!strings.Contains(action.ReleaseCondition, refusal) {
+		t.Fatalf("expected the publishing prerequisite, got %+v", action)
+	}
+	if len(detail.Executions) != 1 || detail.Executions[0].Id != writer {
+		t.Fatalf("an unresolved retirement must leave the previous writer as the only attempt: %+v", detail.Executions)
 	}
 }
 

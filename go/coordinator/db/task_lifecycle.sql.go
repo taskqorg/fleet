@@ -2545,6 +2545,7 @@ SELECT 'reply:'||qq.id,'reply',qq.id,coalesce(qq.task_id,s.task_id),coalesce(qq.
 FROM question qq LEFT JOIN session s ON s.id=qq.session_id
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)
 WHERE qq.id=$1 AND qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
+ AND NOT (qq.data ? 'reviewConvergence')
  AND (qq.task_id IS NOT NULL OR (qq.session_id IS NOT NULL AND qq.asked_by='execution:'||qq.execution_id))
 ON CONFLICT (id) DO NOTHING
 `
@@ -2558,7 +2559,7 @@ const taskWakeAuditAnswers = `-- name: TaskWakeAuditAnswers :many
 SELECT qq.id FROM question qq LEFT JOIN session s ON s.id=qq.session_id AND qq.asked_by='execution:'||qq.execution_id
 LEFT JOIN task t ON t.id=coalesce(qq.task_id,s.task_id)
 WHERE qq.state='answered' AND qq.kind IN ('agent_question','operator_decision')
- AND NOT (qq.data ?| ARRAY['deliveryAuthority','stallEscalation','designUnsealedSelection'])
+ AND NOT (qq.data ?| ARRAY['deliveryAuthority','stallEscalation','designUnsealedSelection','reviewConvergence'])
  AND qq.data->>'idle' IS DISTINCT FROM 'true'
  AND (t.state IN ('queued','in_progress','waiting','paused')
   OR (s.id IS NOT NULL AND qq.task_id IS NULL AND s.task_id IS NULL
@@ -2575,6 +2576,39 @@ ORDER BY qq.answered_at,qq.id LIMIT $1
 
 func (q *Queries) TaskWakeAuditAnswers(ctx context.Context, limit int32) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskWakeAuditAnswers, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskWakeAuditReviewReplies = `-- name: TaskWakeAuditReviewReplies :many
+SELECT w.id
+FROM task_wake w JOIN question q ON w.source_id=q.id AND w.id='reply:'||q.id
+WHERE w.kind='reply' AND w.task_id=q.task_id AND q.state='answered'
+ AND q.kind='operator_decision' AND q.data ? 'reviewConvergence'
+ AND w.disposition IS DISTINCT FROM 'decision recorded'
+ AND (w.disposition IS NULL OR w.disposition IN ('reply receipt needs recovery','asking session requires recovery',
+  'asking execution unavailable','asking turn ownership requires recovery','reply requires recovery','reconciliation exhausted')
+  OR EXISTS (SELECT 1 FROM queued_message m
+   WHERE m.request_id=w.id AND m.source='wake' AND m.state='queued' AND m.tombstoned_at IS NULL))
+ORDER BY w.created_at,w.id LIMIT $1
+`
+
+func (q *Queries) TaskWakeAuditReviewReplies(ctx context.Context, limit int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskWakeAuditReviewReplies, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -2969,6 +3003,45 @@ func (q *Queries) TaskWakeReplyTarget(ctx context.Context, arg TaskWakeReplyTarg
 	var i TaskWakeReplyTargetRow
 	err := row.Scan(&i.SessionID, &i.ExecutionID)
 	return i, err
+}
+
+const taskWakeSettleReviewReplies = `-- name: TaskWakeSettleReviewReplies :many
+WITH settled AS (
+ UPDATE task_wake w SET disposition='decision recorded',wait_reason=NULL
+ FROM question q
+ WHERE w.id=ANY($1::text[]) AND w.kind='reply'
+  AND w.source_id=q.id AND w.id='reply:'||q.id AND w.task_id=q.task_id AND q.state='answered'
+  AND q.kind='operator_decision' AND q.data ? 'reviewConvergence'
+  AND w.disposition IS DISTINCT FROM 'decision recorded'
+ RETURNING w.id,w.task_id
+), cancelled AS (
+ UPDATE queued_message m SET state='cancelled'
+ FROM settled w, session s
+ WHERE s.id=m.session_id AND s.task_id=w.task_id AND m.request_id=w.id
+  AND m.source='wake' AND m.state='queued' AND m.tombstoned_at IS NULL
+)
+SELECT DISTINCT task_id FROM settled
+`
+
+// These answers already have their own admission path. Keep the wake and queue records as receipts.
+func (q *Queries) TaskWakeSettleReviewReplies(ctx context.Context, wakeIds []string) ([]*string, error) {
+	rows, err := q.db.Query(ctx, taskWakeSettleReviewReplies, wakeIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*string
+	for rows.Next() {
+		var task_id *string
+		if err := rows.Scan(&task_id); err != nil {
+			return nil, err
+		}
+		items = append(items, task_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskWakeWait = `-- name: TaskWakeWait :exec

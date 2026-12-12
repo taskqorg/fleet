@@ -91,6 +91,8 @@ func minorUITask(t db.Task) bool {
 
 var errDesignImpactReduced = fail(409, "Task was reclassified and no longer needs a design turn")
 
+var errTaskWaitingReviewReplan = &HTTPError{Code: 409, Msg: "The task is waiting for its review replan"}
+
 func taskAllowsSessionTurn(q *Request, s *agentSession, task string) error {
 	if err := taskAllowsWork(q, task); err != nil || task == "" {
 		return err
@@ -101,7 +103,7 @@ func taskAllowsSessionTurn(q *Request, s *agentSession, task string) error {
 			return err
 		}
 		if deref(t.WaitReason) == awaitingReviewReplan {
-			return fail(409, "The task is waiting for its review replan")
+			return errTaskWaitingReviewReplan
 		}
 		if deref(t.WaitReason) == "question" {
 			question, err := q.db().TaskReviewConvergenceQuestion(q.ctx(), task)

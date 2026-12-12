@@ -357,7 +357,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	set := db.TaskSetStateParams{ID: id, State: db.TaskState(to), FromState: t.State}
 	if to == "waiting" {
-		if reason == "" {
+		if reason == "" && trigger == "resume" && deref(t.WaitReason) == awaitingReviewReplan {
+			reason = awaitingReviewReplan
+		} else if reason == "" {
 			if reason, err = waitReason(q, id); err != nil {
 				return "", err
 			}
@@ -369,6 +371,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	if trigger == "pause" || trigger == "hold" {
 		set.StateBeforePause = &t.State
+		if trigger == "pause" && deref(t.WaitReason) == awaitingReviewReplan {
+			set.WaitReason = t.WaitReason
+		}
 	}
 	if trigger == "hold" {
 		set.PauseReason = strPtr("held")
@@ -622,7 +627,7 @@ func settleTask(q *Request, id, target string) (string, error) {
 		return "", err
 	}
 	state := string(t.State)
-	if !openTask[state] || state == "paused" {
+	if !openTask[state] || state == "paused" || (target == "" && deref(t.WaitReason) == awaitingReviewReplan) {
 		return state, nil
 	}
 	reason, err := waitReason(q, id)
