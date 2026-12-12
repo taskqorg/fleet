@@ -305,6 +305,15 @@ func TestReviewConvergenceUsedPassResetsCount(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Older draft rebase receipts have no draftRebase marker or review artifact.
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return audit(q, "publishing:taskqorg/fleet", "republish_draft", nil, contract.PublishingHostRecord{
+			Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 1857,
+			HeadSha: strings.Repeat("8", 40), IsDraft: true, SourceExecutionId: ptr(writerExecID),
+		}, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	// A FAILED record_code_review (error non-empty) must NOT reset the counter.
 	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
 		return audit(q, "publishing:taskqorg/fleet", "record_code_review", nil, contract.PublishingHostRecord{
@@ -365,6 +374,25 @@ func TestReviewConvergenceUsedPassResetsCount(t *testing.T) {
 			t.Fatalf("after used Pass + 3 Fails: ref=%+v err=%v; want refusal FailCount=3", ref, err)
 		}
 		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return audit(q, "publishing:taskqorg/fleet", "republish_draft", nil, contract.PublishingHostRecord{
+			Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 1857,
+			HeadSha: passHead, IsDraft: true, SourceExecutionId: ptr(writerExecID),
+			Result: jsonBytes(doc{"artifactId": passArt}),
+		}, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		receipts, err := q.db().TaskLastUsedPassReceipts(q.ctx(), taskID)
+		if err == nil && len(receipts) != 2 {
+			t.Fatalf("expected one recorded review and one reviewed rebase, got %d used Pass receipts", len(receipts))
+		}
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -166,6 +166,7 @@ WHERE a.target LIKE 'publishing:%'
   AND COALESCE(a.value->>'outcome', 'completed') = 'completed'
   AND COALESCE(a.value->>'error', '') = ''
   AND COALESCE(a.value->>'headSha', '') <> ''
+  AND (a.field <> 'republish_draft' OR COALESCE(a.value->'result'->>'artifactId', '') <> '')
   AND (
     a.value->>'sourceExecutionId' IN (SELECT id FROM task_execs)
     OR a.value->>'executionId' IN (SELECT id FROM task_execs)
