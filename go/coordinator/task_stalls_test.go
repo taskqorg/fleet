@@ -244,7 +244,9 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	var live contract.WorkStallsViewReply
 	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{"specq"}}, headers, &live)
 	index := slices.IndexFunc(live.Stalls, func(row contract.WorkStallRow) bool { return row.TaskId == id })
-	if index < 0 || live.Stalls[index].Reason != reason || live.Stalls[index].Since != first.StallSince.UnixMilli() {
+	// The refused automatic retry travels with the stall to its next actor.
+	if index < 0 || live.Stalls[index].Reason != reason+" Automatic retry refused: The same blocker was already retried without new verified progress" ||
+		live.Stalls[index].Since != first.StallSince.UnixMilli() {
 		t.Fatalf("Live missing blocked start and onset: %+v", live.Stalls)
 	}
 	pass(time.Minute)

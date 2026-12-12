@@ -799,3 +799,37 @@ UPDATE problem SET owner_bot_id = sqlc.narg(bot), woken_at = NULL,
  wake_reason = CASE WHEN phase <> 'snoozed' AND sqlc.narg(bot)::text IS NOT NULL THEN 'changed' ELSE NULL END
 WHERE id = @id AND state = 'open' AND source = 'connection-health'
  AND (owner_bot_id IS DISTINCT FROM sqlc.narg(bot)::text OR data->>'reader' IS DISTINCT FROM @reader::text);
+
+-- name: ProblemsOwnerDue :many
+-- Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot, no open owner card,
+-- no stall ladder of their own and no live run named in their evidence. Owner-only sources keep their own route.
+SELECT p.* FROM problem p
+WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bot_id IS NULL
+  AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
+  AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
+  -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
+  AND GREATEST(p.phase_at, @started::timestamptz) <= @before::timestamptz
+  -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
+  AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= @before::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId'
+    AND e.state IN ('preparing', 'running', 'waiting'))
+ORDER BY p.phase_at, p.seq
+LIMIT @lim;
+
+-- name: ProblemMarkOwnerDeadline :exec
+-- Records the hand-off attempt and its rung in the Problem's evidence.
+UPDATE problem SET data = data || jsonb_build_object('ownerDeadlineAt', now(), 'ownerDeadlineRung', @rung::text)
+WHERE id = @id;
+
+-- name: ProblemAssignDueOwner :execrows
+-- The deadline's next rung takes an unowned Problem and is woken for it.
+UPDATE problem SET owner_bot_id = @bot::text, wake_reason = 'owner-deadline', woken_at = NULL
+WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
+
+-- name: ProjectPMBot :one
+-- The project's PM bot, the rung after the Problems duty: a live, unpaused bot of the project on the pm profile.
+SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
+ORDER BY b.id
+LIMIT 1;

@@ -49,6 +49,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if action == requestReviewAgain {
 		return requestReviewAgainOp(q, p, reason)
 	}
+	if p.Source != "task-recovery" {
+		return out, otherProblemRecoverRefusal(q, p)
+	}
 	bot, _ := problemCaller(q)
 	duty := assignedRecoveryBot(q, p, bot)
 	operator := false
@@ -220,6 +223,26 @@ func failTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRo
 		return recordTaskFailure(q, t, reason)
 	}
 	return nil
+}
+
+// otherProblemRecoverRefusal: task recovery actions apply to task-recovery
+// Problems only. The refusal names the control and actor that do apply, so a
+// caller is handed on instead of meeting a dead end (state deadlines, S2).
+func otherProblemRecoverRefusal(q *Request, p db.Problem) error {
+	code := problemCode(p.Seq)
+	if p.State != "open" {
+		return fail(409, code+" is closed")
+	}
+	next := "Fleet hands it to the Problems duty, the project's bot or the owner after " + problemOwnerLimit.String() + " without an actor."
+	if p.OwnerBotID != nil {
+		next = "Its owner bot " + *p.OwnerBotID + " acts on it with problem_update or problem_escalate."
+	}
+	if p.QuestionID != nil {
+		if row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && row.State == db.QuestionStateOpen {
+			next = "Its decision " + firstString(deref(row.Code), row.ID) + " is open for the owner."
+		}
+	}
+	return fail(409, code+" is a "+p.Source+" Problem: task recovery actions do not apply. "+next)
 }
 
 func recoveryAuthorityRefusal(action string) error {
