@@ -88,6 +88,14 @@ func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 			if report.EndedAt != nil {
 				deadline := report.EndedAt.Add(reviewReportWait)
 				if now.Before(deadline) {
+					// Keep watching this report if the reviewer finishes uploading it before the deadline.
+					if work.ArtifactID == nil {
+						if _, err := q.db().ReviewResultReserveArtifact(q.ctx(), db.ReviewResultReserveArtifactParams{
+							ExecutionID: e.ID, ArtifactID: &report.ID,
+						}); err != nil {
+							return err
+						}
+					}
 					return kitSchedule(q, reviewResultQueue, e.ID, deadline)
 				}
 				expiredReport = report.ID

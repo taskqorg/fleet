@@ -100,6 +100,9 @@ func reviewRetryRequester(q *Request, p db.Problem) (string, error) {
 		if !openTask[string(task.State)] || task.State == db.TaskStatePaused || task.HeldBy != nil {
 			return "", fail(409, "The requesting task is held, paused or terminal")
 		}
+		if err := taskDesignAllowsSessionTurn(q, requester, id); err != nil {
+			return "", err
+		}
 		blocked, err := q.db().TaskHasOpenDependency(q.ctx(), id)
 		if err != nil || blocked {
 			if err == nil {

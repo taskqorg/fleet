@@ -33,7 +33,8 @@ WHERE w.execution_id=$1 AND e.state IN ('succeeded','failed','cancelled') AND e.
   AND a.state IN ('pending','failed') AND a.tombstoned_at IS NULL AND a.role='original'
   AND (a.id=w.artifact_id OR (split_part(a.media_type,';',1) IN ('text/markdown','text/plain')
     AND (a.name IN ('review.md','review-reply.md','review-report.md','code-review.md')
-      OR a.name LIKE '%-code-review.md' OR a.name LIKE '%-review-report.md')))
+      OR a.name LIKE '%-code-review.md' OR a.name LIKE '%-review-report.md'
+      OR a.name LIKE 'code-review-%.md')))
 ORDER BY (a.id IS NOT DISTINCT FROM w.artifact_id) DESC, a.seq DESC
 LIMIT 1;
 

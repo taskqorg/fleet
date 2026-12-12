@@ -170,11 +170,13 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 	checkWake(run, id)
 
 	for _, tc := range []struct {
-		name          string
-		retainedReply bool
+		name             string
+		retainedReply    bool
+		storesDuringWait bool
 	}{
-		{"pending-report-with-reply", true},
-		{"pending-report-without-reply", false},
+		{name: "pending-report-with-reply", retainedReply: true},
+		{name: "pending-report-without-reply"},
+		{name: "report-stored-during-wait", storesDuringWait: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := tc.name
@@ -187,7 +189,7 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 			pending := newID()
 			lifecycleSQL(t, e, `INSERT INTO artifact
 				(id,project_id,scope,content_hash,size,media_type,name,execution_id,required,role,state)
-				VALUES ($1,'hello-world','prod',$2,12,'text/markdown','review-report.md',$3,false,'original','pending')`,
+				VALUES ($1,'hello-world','prod',$2,12,'text/markdown','code-review-example.md',$3,false,'original','pending')`,
 				pending, strings.Repeat("a", 64), run)
 			if tc.retainedReply {
 				lifecycleSQL(t, e, `UPDATE review_result_work SET artifact_id=$2 WHERE execution_id=$1`, run, pending)
@@ -204,6 +206,15 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 				t.Fatalf("pending review delivered before the cutoff: %t (%v)", delivered, err)
 			}
 			checkProblems(run, 0)
+			if tc.storesDuringWait {
+				lifecycleSQL(t, e, `UPDATE artifact SET state='stored' WHERE id=$1`, pending)
+				if err := kit.passQueue(e.ctx, queue); err != nil {
+					t.Fatal(err)
+				}
+				checkWake(run, pending)
+				checkProblems(run, 0)
+				return
+			}
 			now = now.Add(31 * time.Minute)
 			if err := kit.passQueue(e.ctx, queue); err != nil {
 				t.Fatal(err)
@@ -230,8 +241,8 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 				return
 			}
 
-			if storedID != nil {
-				t.Fatalf("missing reply has a result artifact: %q", *storedID)
+			if storedID != nil && *storedID != pending {
+				t.Fatalf("missing reply created a result artifact: %q", *storedID)
 			}
 			checkProblems(run, 1)
 			var detail contract.ProblemGetReply
