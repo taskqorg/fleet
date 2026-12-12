@@ -20,6 +20,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/githubapp"
 	"fleet/obs"
 )
 
@@ -79,7 +80,7 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 			if k.State == "retired" && c.Provider != contract.ProjectHTTPProvider {
 				continue
 			}
-			e := contract.GatewayKey{Id: strings.TrimPrefix(k.ID, "key:"), State: k.State}
+			e := contract.GatewayKey{Id: strings.TrimPrefix(k.ID, "key:"), State: k.State, Kind: k.Kind}
 			if k.EnabledAt != nil {
 				ms := int64(*k.EnabledAt)
 				e.EnabledAt = &ms
@@ -373,7 +374,24 @@ func connSync(q *Request) error {
 				log.Printf("secret file %s %s: %v", name, f.Name(), err)
 				continue
 			}
-			if fingerprint(strings.TrimSpace(string(b))) != f.Name() {
+			value := strings.TrimSpace(string(b))
+			var kind *string
+			if strings.HasPrefix(value, githubapp.SealedPrefix) {
+				if (c == nil && name != "github") || (c != nil && c.Provider != "github") {
+					continue
+				}
+				value, err = githubapp.Open(secretDir(), f.Name(), value)
+				if err != nil {
+					log.Printf("GitHub App credential %s/%s could not be decrypted", name, f.Name())
+					continue
+				}
+				if _, err := githubapp.Parse(value); err != nil {
+					log.Printf("GitHub App credential %s/%s is invalid", name, f.Name())
+					continue
+				}
+				kind = strPtr(githubapp.Kind)
+			}
+			if fingerprint(value) != f.Name() {
 				continue // a renamed or edited file never registers under a wrong fingerprint
 			}
 			if k, err := connKeyMaybe(q, "key:"+f.Name()); err != nil {
@@ -382,7 +400,7 @@ func connSync(q *Request) error {
 				os.Remove(filepath.Join(root, name, f.Name())) // a retirement committed before a crash removed the value
 			} else if k == nil {
 				by := "import"
-				if err := connKeyPut(q, connKey{ID: "key:" + f.Name(), ConnectionID: name, Fingerprint: f.Name(), State: "active", AddedAt: float64(nowMs()), AddedBy: &by}); err != nil {
+				if err := connKeyPut(q, connKey{ID: "key:" + f.Name(), ConnectionID: name, Fingerprint: f.Name(), Kind: kind, State: "active", AddedAt: float64(nowMs()), AddedBy: &by}); err != nil {
 					return err
 				}
 			}

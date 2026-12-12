@@ -221,7 +221,7 @@ export function KeyDetail(props: {
           <For each={sel().keys}>{k => (
             <KvRow
               icon="shield"
-              label={k.fingerprint}
+              label={k.kind === 'github-app' ? `GitHub App · ${k.fingerprint}` : k.fingerprint}
               meta={k.disabledReason ?? (k.problem ? `HTTP ${k.problem.status}: ${k.problem.message}` : undefined)}
               value={<>
                 <StateBadge family="key" state={k.state as StateOf<'key'>} compact />
@@ -237,7 +237,11 @@ export function KeyDetail(props: {
               </>}
             />
           )}</For>
-          <SettingField label="Add key" value="" secret help="Owner only. Stored on the coordinator host; Fleet shows only its fingerprint." now={now} status={{ kind: 'applied', at: sel().createdAt }}
+          <SettingField label="Add key" value="" secret
+            help={sel().provider === 'github'
+              ? 'Owner only. Paste a GitHub token or an App credential prepared using the GitHub read connection setup.'
+              : 'Owner only. Stored on the coordinator host; Fleet shows only its fingerprint.'}
+            now={now} status={{ kind: 'applied', at: sel().createdAt }}
             onSave={v => { if (v.trim()) void run('connections_key_add', { connection: sel().name, value: v.trim() }); }} />
         </DetailSection>
         <DetailSection title="Access">

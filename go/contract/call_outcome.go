@@ -27,7 +27,11 @@ var callErrorCodes = map[CallClass][]string{
 		"unknown-tool", "not-granted", "caller-cancelled", "unauthenticated", "file-expected",
 		"length-required", "file-too-large", "stalled", "secret-found", "sha-mismatch", "bad-file-name",
 		"http-route-not-granted", "upload-aborted", "reply-too-large", "client-stalled",
+		"github-app-read-only",
 		"upload-id-invalid", "upload-busy", "upload-binding", "upload-offset", "upload-incomplete", "upload-committed",
+	},
+	CallKey: {
+		"github-app-credential-unavailable", "github-app-mint-failed", "github-app-permission-mismatch", "github-app-token-rejected",
 	},
 	CallService: {
 		"file-refused", "no-usable-key", "all-keys-cooling-down", "provider-timeout",

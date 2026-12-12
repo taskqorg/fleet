@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"fleet/contract"
+	"fleet/githubapp"
 )
 
 // The snapshot and call line types are the contract the coordinator writes (contracts/gateway.schema.json).
@@ -109,6 +110,9 @@ func parseSnapshot(data []byte) (*snapshot, error) {
 			if k.State == "" {
 				return nil, errors.New("key state is missing")
 			}
+			if k.Kind != nil && (*k.Kind != githubapp.Kind || c.Provider != "github") {
+				return nil, errors.New("unsupported connection key kind")
+			}
 		}
 		if _, ok := s.Providers[c.Provider]; !ok {
 			return nil, fmt.Errorf("connection %s names an unknown provider", name)
@@ -188,8 +192,16 @@ func readSnapshot(path string) ([]byte, *snapshot, error) {
 }
 
 func (g *gateway) loadValues(s *snapshot) {
+	appKeys := make(map[string]bool)
 	for name, c := range s.Connections {
 		for _, k := range c.Keys {
+			if deref(k.Kind) == githubapp.Kind {
+				if k.State == "active" {
+					appKeys[k.Id] = true
+					g.loadGitHubApp(name, k.Id)
+				}
+				continue
+			}
 			if _, ok := g.values.Load(k.Id); ok || k.State == "retired" {
 				continue
 			}
@@ -208,6 +220,34 @@ func (g *gateway) loadValues(s *snapshot) {
 			}
 		}
 	}
+	g.githubApps.Range(func(id, _ any) bool {
+		if !appKeys[id.(string)] {
+			g.githubApps.Delete(id)
+		}
+		return true
+	})
+}
+
+func (g *gateway) loadGitHubApp(name, id string) {
+	if _, ok := g.githubApps.Load(id); ok {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(g.config.KeysDir, name, id))
+	if err != nil {
+		logf("GitHub App key %s/%s: %v", name, id, err)
+		return
+	}
+	value, err := githubapp.Open(filepath.Dir(g.config.KeysDir), id, strings.TrimSpace(string(raw)))
+	if err != nil || sha(value)[:12] != id {
+		logf("GitHub App key %s/%s could not be decrypted or verified", name, id)
+		return
+	}
+	credential, err := githubapp.Parse(value)
+	if err != nil {
+		logf("GitHub App key %s/%s is invalid", name, id)
+		return
+	}
+	g.githubApps.Store(id, &githubAppInstallation{credential: credential})
 }
 
 func (g *gateway) value(id string) (string, bool) {

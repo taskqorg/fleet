@@ -98,7 +98,7 @@
       "failoverStatuses": {"$comment": "HTTP status codes (400..599) that cool down the key and fail over to the next candidate.", "type": "array", "items": {"type": "integer", "minimum": 400}},
       "cooldownSeconds": {"$comment": "Cooldown duration in seconds after a failover status.", "type": "integer", "minimum": 1},
       "quotaCooldownSeconds": {"$comment": "Cooldown duration in seconds after a quota exhaustion status (HTTP 432).", "type": "integer", "minimum": 1}}, "additionalProperties": false},
-    "GatewayKey": {"type": "object", "required": ["id", "state"], "properties": {"id": {"type": "string"}, "state": {"type": "string"}, "enabledAt": {"type": "integer"}, "usage": {"$comment": "Recorded usage for least_used key balancing.", "type": "integer", "minimum": 0}}},
+    "GatewayKey": {"type": "object", "required": ["id", "state"], "properties": {"kind": {"type": "string", "$comment": "github-app for an App credential, absent for a token."}, "id": {"type": "string"}, "state": {"type": "string"}, "enabledAt": {"type": "integer"}, "usage": {"$comment": "Recorded usage for least_used key balancing.", "type": "integer", "minimum": 0}}},
     "GatewayRunToken": {"type": "object", "required": ["sha256", "executionId", "connections", "directedBy", "projectId", "experimentId"], "properties": {
       "sha256": {"type": "string"},
       "executionId": {"type": "string"},

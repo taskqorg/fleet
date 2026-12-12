@@ -214,6 +214,7 @@ type connKey struct {
 	ID             string         `json:"id"`
 	ConnectionID   string         `json:"connectionId"`
 	Fingerprint    string         `json:"fingerprint"`
+	Kind           *string        `json:"kind,omitempty"`
 	State          string         `json:"state"`
 	ProjectID      *string        `json:"projectId,omitempty"`
 	AddedAt        float64        `json:"addedAt"`
@@ -228,6 +229,7 @@ type connKey struct {
 }
 
 type connKeyPayload struct {
+	Kind           *string        `json:"kind,omitempty"`
 	AddedBy        *string        `json:"addedBy,omitempty"`
 	UpdatedAt      *int64         `json:"updatedAt,omitempty"`
 	EnabledAt      *float64       `json:"enabledAt,omitempty"`
@@ -244,7 +246,7 @@ func connKeyOf(r db.ConnectionKey) (connKey, error) {
 		return connKey{}, err
 	}
 	return connKey{
-		ID: r.ID, ConnectionID: r.ConnectionID, Fingerprint: deref(r.Fingerprint), State: r.State,
+		ID: r.ID, ConnectionID: r.ConnectionID, Fingerprint: deref(r.Fingerprint), Kind: p.Kind, State: r.State,
 		ProjectID: r.ProjectID, AddedAt: timeMs(r.AddedAt),
 		AddedBy: p.AddedBy, UpdatedAt: p.UpdatedAt, EnabledAt: p.EnabledAt,
 		DisabledReason: p.DisabledReason, DisabledAt: p.DisabledAt, Problem: p.Problem,
@@ -298,6 +300,7 @@ func connKeyPut(q *Request, k connKey) error {
 		return fmt.Errorf("connection-key record without an id")
 	}
 	p := connKeyPayload{
+		Kind:    k.Kind,
 		AddedBy: k.AddedBy, UpdatedAt: k.UpdatedAt, EnabledAt: k.EnabledAt,
 		DisabledReason: k.DisabledReason, DisabledAt: k.DisabledAt, Problem: k.Problem,
 		Reconcile: k.Reconcile, UsageBaseline: k.UsageBaseline,

@@ -13,6 +13,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/githubapp"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -23,7 +24,16 @@ func connectionsKeyAdd(q *Request, r *contract.ConnectionsKeyAddRequest) (any, e
 		return nil, err
 	}
 	value := r.Value
-	if len(value) < 8 || len(value) > 4096 || !keyValue.MatchString(value) {
+	var kind *string
+	if strings.HasPrefix(value, githubapp.Kind+":") {
+		if c.Provider != "github" {
+			return nil, fail(400, "GitHub App credentials require a GitHub connection")
+		}
+		if _, err := githubapp.Parse(value); err != nil {
+			return nil, fail(400, err.Error())
+		}
+		kind = strPtr(githubapp.Kind)
+	} else if len(value) < 8 || len(value) > 4096 || !keyValue.MatchString(value) {
 		return nil, fail(400, "Expected one key value without spaces")
 	}
 	qid, fp := deref(r.QuestionId), fingerprint(value)
@@ -48,8 +58,14 @@ func connectionsKeyAdd(q *Request, r *contract.ConnectionsKeyAddRequest) (any, e
 	if err != nil {
 		return nil, err
 	}
+	if kind != nil {
+		value, err = githubapp.Seal(secretDir(), fp, value)
+		if err != nil {
+			return nil, err
+		}
+	}
 	by := actor(q, "operator")
-	k := connKey{ID: "key:" + fp, ConnectionID: c.Name, Fingerprint: fp, State: "active", AddedAt: float64(nowMs()), AddedBy: &by}
+	k := connKey{ID: "key:" + fp, ConnectionID: c.Name, Fingerprint: fp, Kind: kind, State: "active", AddedAt: float64(nowMs()), AddedBy: &by}
 	if err := connKeyPut(q, k); err != nil {
 		return nil, err
 	}
