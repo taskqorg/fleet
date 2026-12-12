@@ -61,15 +61,15 @@ func receiptLocks(b *contract.Receipt) []string {
 	}
 }
 
-// Plan standalone receipts under the execution and conversation locks. The
-// receipt rechecks this plan after acquiring those locks and the execution row.
+// Plan standalone receipts under entity locks. The receipt rechecks this plan
+// after acquiring those locks and the execution row.
 func hostReceiptLocks(q *Request, b *contract.Receipt) ([]string, error) {
 	locks := receiptLocks(b)
 	if locks[0] != GLOBAL {
 		return locks, nil
 	}
 	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
-		scoped, err := hostReceiptScopedLocks(q, b.ExecutionId, false)
+		scoped, err := hostReceiptScopedLocks(q, b, false)
 		if scoped != nil {
 			locks = scoped
 		}
@@ -78,19 +78,23 @@ func hostReceiptLocks(q *Request, b *contract.Receipt) ([]string, error) {
 	return locks, err
 }
 
-func hostReceiptScopedLocks(q *Request, execution string, fenceLineage bool) ([]string, error) {
+func hostReceiptScopedLocks(q *Request, b *contract.Receipt, recheck bool) ([]string, error) {
+	execution := b.ExecutionId
 	e, err := q.db().ExecutionByID(q.ctx(), execution)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	if err != nil || e.Kind != db.ExecutionKindAgentRun || e.ExperimentID != nil {
+	if err != nil || e.ExperimentID != nil || (e.Kind != db.ExecutionKindAgentRun && e.Kind != db.ExecutionKindHostJob) {
 		return nil, err
 	}
 	pipeline, err := q.db().PipelineRunOfExecution(q.ctx(), execution)
 	if err != nil || pipeline != "" {
 		return nil, err
 	}
-	if sid := deref(e.SessionID); fenceLineage && sid != "" {
+	if e.Kind == db.ExecutionKindHostJob {
+		return hostReceiptJobLocks(q, b, e, recheck)
+	}
+	if sid := deref(e.SessionID); recheck && sid != "" {
 		if !txHasLock(q.tx, "session:"+sid) {
 			return nil, nil
 		}
@@ -103,6 +107,47 @@ func hostReceiptScopedLocks(q *Request, execution string, fenceLineage bool) ([]
 	locks, err := hostReceiptEntityLocks(q, execution)
 	slices.Sort(locks)
 	return locks, err
+}
+
+// The verify and account status result routes own their domain writes. The
+// terminal command receipt just settles a standalone execution for these jobs.
+func hostReceiptJobLocks(q *Request, b *contract.Receipt, e db.Execution, recheck bool) ([]string, error) {
+	if b.ProcessClosed != nil || deref(e.HostID) != b.HostId || e.SessionID != nil ||
+		e.TaskID != nil || e.ParentExecutionID != nil || e.PipelineID != nil {
+		return nil, nil
+	}
+	var c db.Command
+	var err error
+	if recheck {
+		c, err = q.db().HostReceiptJobCommandLocked(q.ctx(), db.HostReceiptJobCommandLockedParams{
+			ID: b.CommandId, ExecutionID: &b.ExecutionId, HostID: &b.HostId,
+		})
+	} else {
+		c, err = q.db().CommandByID(q.ctx(), b.CommandId)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil || deref(c.ExecutionID) != b.ExecutionId || deref(c.HostID) != b.HostId || c.SessionID != nil {
+		return nil, err
+	}
+	switch contract.CommandKind(c.Kind) {
+	case contract.CommandKindArtifactVerify:
+		return []string{"execution:" + b.ExecutionId}, nil
+	case contract.CommandKindAccountInspect:
+		command, err := commandOfRow(c)
+		if err != nil {
+			return nil, err
+		}
+		// Keep both quota settlement and auth observation out of this path.
+		// They read the mode through the typed and raw payloads respectively.
+		var inspect contract.AccountInspectPayload
+		if json.Unmarshal(command.Payload, &inspect) == nil && deref(inspect.Mode) == "status" &&
+			rawObject(recOf(command.Payload)).text("mode") == "status" {
+			return []string{"execution:" + b.ExecutionId}, nil
+		}
+	}
+	return nil, nil
 }
 
 func hostReceiptEntityLocks(q *Request, execution string) ([]string, error) {
@@ -393,7 +438,7 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		return nil, "", err
 	}
 	if !txHasLock(q.tx, GLOBAL) && receiptLocks(b)[0] == GLOBAL {
-		current, err := hostReceiptScopedLocks(q, b.ExecutionId, true)
+		current, err := hostReceiptScopedLocks(q, b, true)
 		if err != nil {
 			return nil, "", err
 		}

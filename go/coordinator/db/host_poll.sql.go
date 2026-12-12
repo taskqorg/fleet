@@ -146,6 +146,40 @@ func (q *Queries) HostPollPending(ctx context.Context, arg HostPollPendingParams
 	return items, nil
 }
 
+const hostReceiptJobCommandLocked = `-- name: HostReceiptJobCommandLocked :one
+SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs FROM command WHERE id = $1 AND execution_id = $2 AND host_id = $3 FOR UPDATE
+`
+
+type HostReceiptJobCommandLockedParams struct {
+	ID          string
+	ExecutionID *string
+	HostID      *string
+}
+
+// Fence the scoped job's command against changes that do not take its execution advisory lock.
+func (q *Queries) HostReceiptJobCommandLocked(ctx context.Context, arg HostReceiptJobCommandLockedParams) (Command, error) {
+	row := q.db.QueryRow(ctx, hostReceiptJobCommandLocked, arg.ID, arg.ExecutionID, arg.HostID)
+	var i Command
+	err := row.Scan(
+		&i.ID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.HostID,
+		&i.ProjectID,
+		&i.Kind,
+		&i.Status,
+		&i.StopDetail,
+		&i.HandedOut,
+		&i.Traceparent,
+		&i.Payload,
+		&i.Seq,
+		&i.UpdatedAt,
+		&i.TombstonedAt,
+		&i.PayloadRefs,
+	)
+	return i, err
+}
+
 const hostReceiptLockExecution = `-- name: HostReceiptLockExecution :exec
 SELECT 1 FROM execution WHERE id=$1 FOR UPDATE
 `
