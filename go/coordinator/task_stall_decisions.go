@@ -390,7 +390,7 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	return s, nil
 }
 
-const stallDiagnosisInstructions = "Use problem_get to inspect retained evidence for this Problem, including task, execution and delivery evidence where applicable. Check uncertain effects before retrying. Use problem_recover to apply an eligible recovery action, including failing idle work with an evidence-based reason if no safe continuation or offer remains. If a prerequisite still prevents settlement, record it with problem_update. Use problem_escalate only for a product choice, an owner-only act or an authority decision."
+const stallDiagnosisInstructions = "Use problem_get to inspect retained evidence for this Problem, including task, execution and delivery evidence where applicable. Check uncertain effects before retrying. Use problem_recover to apply an eligible recovery action, including failing idle work with an evidence-based reason if no safe continuation or offer remains. If a prerequisite still prevents settlement, record it with problem_update. Use problem_escalate only for a product choice, an owner-only act or an authority decision. For only-you or authority, name the owner lever (grant, owner_setting, secret, account, money or outside_fleet) and what an answer changes; if none fits, Fleet lacks an operation: open a Fleet defect task instead of asking the owner."
 
 func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {
 	id, err := problemOwner(q, deref(p.ProjectID))

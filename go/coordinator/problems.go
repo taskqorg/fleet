@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -1037,15 +1038,23 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	if p.Source == readerWatchSource {
 		return contract.ProblemEscalateReply{}, fail(409, "Reader-watch problems never escalate to an owner question")
 	}
-	if r.SiteAccessTargets != nil {
-		return askProblemSiteAccess(q, p, r, session)
-	}
-	if (string(r.Kind) == "only-you" || string(r.Kind) == "authority") && p.ProjectID != nil {
+	if r.SiteAccessTargets == nil && (string(r.Kind) == "only-you" || string(r.Kind) == "authority") && p.ProjectID != nil {
+		// Reuses a stored decision and asks nothing new: the lever check covers new questions only.
 		if covered, err := problemSiteAccessDecision(q, p, nil); err != nil {
 			return contract.ProblemEscalateReply{}, err
 		} else if covered.ID != "" {
 			return reusedSiteAccessDecision(q, p, covered), nil
 		}
+	}
+	// Every new owner question below names a lever from the closed list: the structured paths carry
+	// their own, and the generic ask carries the refusal to createProblemDecision, which applies it only
+	// when no open question is reused (escalation_lever_test.go guards both).
+	lever, missingLever, err := escalationLever(p, r)
+	if err != nil {
+		return contract.ProblemEscalateReply{}, err
+	}
+	if r.SiteAccessTargets != nil {
+		return askProblemSiteAccess(q, p, r, session)
 	}
 	if p.Source == publishingBlockerSource {
 		return unscoped(q, func() (contract.ProblemEscalateReply, error) {
@@ -1075,7 +1084,10 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 			data.CoverageResetAt = evidence.ResetAt
 		}
 	}
-	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind)))
+	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind), lever.Kind))
+	if lever.Changes != "" {
+		text += "\nAn answer changes: " + lever.Changes
+	}
 	if p.StallStage != nil {
 		e, t, stall, seen, err := stallDecisionContext(q, p, "", false)
 		if err != nil {
@@ -1117,7 +1129,7 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	}
 	ask := questionAsk{Kind: "operator_decision", Text: text, Options: options, AskedBy: &by,
 		TaskID: task.ID, ProjectID: firstString(deref(p.ProjectID), deref(task.ProjectID)),
-		SessionID: optStr(session), Data: jsonBytes(data), DirectToOwner: true}
+		SessionID: optStr(session), Data: jsonBytes(data), DirectToOwner: true, LeverRefusal: missingLever}
 	var holder string
 	if data.StallEscalation || task.ID != "" {
 		holder = ownerEmail(q)
@@ -1333,6 +1345,10 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			}
 		}
 	}
+	// A new owner question from problem_escalate needs an owner lever (escalationLever); reuse above does not.
+	if ask.LeverRefusal != nil {
+		return contract.ProblemEscalateReply{}, ask.LeverRefusal
+	}
 	riseSeq := problemCriticalRiseSeq(p.Data)
 	notified, err := q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
 		ProblemID: p.ID, Reopened: p.Reopened, Severity: p.Severity,
@@ -1454,15 +1470,60 @@ func linkProblemEscalation(q *Request, problemID, qid string) (contract.ProblemE
 	return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: qid}, err
 }
 
-// escalationWords: an escalation's kind in the question's words.
-func escalationWords(kind string) string {
-	switch kind {
-	case "product":
+// escalationWords: an escalation's kind and lever in the question's words.
+func escalationWords(kind string, lever contract.ProblemEscalationLeverKind) string {
+	switch {
+	case kind == "product":
 		return "a product decision"
-	case "authority":
-		return "needs your authority"
+	case lever == contract.ProblemEscalationLeverKindGrant:
+		return "needs your grant"
+	case lever == contract.ProblemEscalationLeverKindOwnerSetting:
+		return "needs your setting"
 	}
-	return "only you can do this"
+	return "needs something only you hold"
+}
+
+// missingOperationReason: the 409 reason of an owner question that names no owner lever.
+const missingOperationReason = "missing_operation"
+
+// escalationLever: the owner lever a new escalation names, from the closed list of owner decision 3 in
+// the delivery-flow brief (grant, owner setting, secret, account, money, an act outside Fleet). Kind
+// product needs none, and neither does a work-stall escalation (routing rule 4 excludes the watchdog and
+// stall rules). Browser access approval is a grant, a delivery authority names its own, and login coverage
+// is an account. err refuses malformed input. missing is the 409 missing_operation refusal of an ask with
+// no lever: Fleet lacks an operation, which duty raises as a Fleet defect, not an owner question; it
+// applies only when the escalation would create a new question.
+func escalationLever(p db.Problem, r *contract.ProblemEscalateRequest) (lever contract.ProblemEscalationLever, missing, err error) {
+	if r.Lever != nil {
+		l := contract.ProblemEscalationLever{Kind: r.Lever.Kind, Changes: strings.TrimSpace(r.Lever.Changes)}
+		if l.Changes == "" || strings.ContainsAny(l.Changes, "\t\r\n") || utf8.RuneCountInString(l.Changes) > 240 {
+			return l, nil, fail(400, "lever.changes names the stored item an answer changes in one nonempty line of up to 240 Unicode code points")
+		}
+		return l, nil, nil
+	}
+	switch {
+	case r.SiteAccessTargets != nil:
+		return contract.ProblemEscalationLever{Kind: contract.ProblemEscalationLeverKindGrant, Changes: "the project's managed browser access grant"}, nil, nil
+	case r.DeliveryAuthority != nil:
+		switch r.DeliveryAuthority.Authority {
+		case contract.DeliveryAuthorityKindProjectGrant:
+			return contract.ProblemEscalationLever{Kind: contract.ProblemEscalationLeverKindGrant}, nil, nil
+		case contract.DeliveryAuthorityKindProjectPolicy:
+			return contract.ProblemEscalationLever{Kind: contract.ProblemEscalationLeverKindOwnerSetting}, nil, nil
+		case contract.DeliveryAuthorityKindExternalAuthority:
+			return contract.ProblemEscalationLever{Kind: contract.ProblemEscalationLeverKindOutsideFleet}, nil, nil
+		}
+		// A product decision: askDeliveryAuthority pairs it with kind product.
+		return contract.ProblemEscalationLever{}, nil, nil
+	case p.Source == loginCoverageSource:
+		return contract.ProblemEscalationLever{Kind: contract.ProblemEscalationLeverKindAccount}, nil, nil
+	case p.Source == publishingBlockerSource:
+		return contract.ProblemEscalationLever{}, nil, fail(400, deliveryAuthorityRequired)
+	case r.Kind == contract.ProblemEscalationKindProduct, p.StallStage != nil:
+		return contract.ProblemEscalationLever{}, nil, nil
+	}
+	return contract.ProblemEscalationLever{}, &HTTPError{Code: 409, Extra: reasonExtra{missingOperationReason},
+		Msg: "An owner question must name a lever only the owner holds (grant, owner_setting, secret, account, money or outside_fleet): report the missing operation as a Fleet defect"}, nil
 }
 
 // problemWakeBatch renders only the pending rows locked for this delivery.
@@ -1498,7 +1559,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			hasDigest = true
 		}
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For a work stall, act in this pass. If only the Fleet owner can act, use problem_escalate with the evidence and recommendation. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For a work stall, act in this pass. If only the Fleet owner can act, use problem_escalate with the evidence, recommendation and owner lever (grant, owner_setting, secret, account, money or outside_fleet); if no lever fits, Fleet lacks an operation: open a Fleet defect task instead. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
 	if hasDigest {
 		lines = append(lines, "For problem:digest:* causes: link an existing task or create a held task in the Fleet project, then set watching or snooze with a reason.")
 	}

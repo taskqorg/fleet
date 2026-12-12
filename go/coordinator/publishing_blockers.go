@@ -395,6 +395,9 @@ func closeDeliveryBlocker(q *Request, p db.Problem, closeReason, reason string) 
 	return problemsCloseIDs(q, []string{p.ID}, closeReason)
 }
 
+// deliveryAuthorityRequired: the refusal of a delivery problem's escalation without structured authority.
+const deliveryAuthorityRequired = "A delivery problem requires structured owner authority. Keep diagnostics and routine retries with Problems duty"
+
 func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateRequest, session, bot string) (contract.ProblemEscalateReply, error) {
 	var d publishingBlockerData
 	if err := json.Unmarshal(p.Data, &d); err != nil {
@@ -402,7 +405,7 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	}
 	target, decision := d.Delivery, r.DeliveryAuthority
 	if decision == nil || !deliveryAuthorityKind(r.Kind, decision.Authority) || len(r.Options) != 0 {
-		return contract.ProblemEscalateReply{}, fail(400, "A delivery problem requires structured owner authority. Keep diagnostics and routine retries with Problems duty")
+		return contract.ProblemEscalateReply{}, fail(400, deliveryAuthorityRequired)
 	}
 	if !target.mergePermission() && !contract.ValidPublishingSHA(target.Head) && (target.Number > 0 || decision.Authority != "project_grant") {
 		return contract.ProblemEscalateReply{}, fail(409, "An authority decision needs an exact delivery head")

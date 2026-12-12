@@ -777,6 +777,8 @@ type questionAsk struct {
 	AskedAt                                    *time.Time
 	DirectToOwner                              bool
 	TaskLaunch                                 bool
+	// LeverRefusal: problem_escalate's refusal of a new owner question that names no owner lever.
+	LeverRefusal error
 }
 
 // Fresh asks check launch eligibility under their existing task lock.
