@@ -395,48 +395,6 @@ func (q *Queries) TaskWorkStallProblem(ctx context.Context, dollar_1 string) (Pr
 	return i, err
 }
 
-const workStallDecisionSeen = `-- name: WorkStallDecisionSeen :one
-SELECT EXISTS (
-  SELECT 1 FROM question q
-  WHERE q.data ? 'stallEscalation' AND q.id <> $1::text
-  AND NOT (q.state = 'withdrawn' AND q.asked_by IS NOT DISTINCT FROM 'fleet'
-    AND q.data->'withdrawal'->>'kind' IS NOT DISTINCT FROM 'connection_profile_recovery')
-  AND NOT (q.data->'stallActions'->>0 IS NOT DISTINCT FROM 'wait'
-    AND (q.state = 'withdrawn' OR (q.state = 'answered' AND q.answer IS NOT DISTINCT FROM q.options->>0)))
-  AND (q.data->'stallKey' = $2::jsonb OR q.data->'stallKey' @> $3::jsonb OR (
-    NOT (q.data ? 'stallKey') AND q.state <> 'open'
-    AND (q.data->>'problemId' = $4::text
-      OR ($5::text <> '' AND q.data->>'stallTaskCode' = $5::text))
-    AND q.asked_at >= $6::timestamptz
-  ))
-)::boolean
-`
-
-type WorkStallDecisionSeenParams struct {
-	ExcludeID  string
-	StallKey   []byte
-	FailureKey []byte
-	ProblemID  string
-	TaskCode   string
-	Since      pgtype.Timestamptz
-}
-
-// An execution failure survives task state and wait-reason changes for generated cards.
-// Old cards without a source key use their task code or linked Problem and creation time.
-func (q *Queries) WorkStallDecisionSeen(ctx context.Context, arg WorkStallDecisionSeenParams) (bool, error) {
-	row := q.db.QueryRow(ctx, workStallDecisionSeen,
-		arg.ExcludeID,
-		arg.StallKey,
-		arg.FailureKey,
-		arg.ProblemID,
-		arg.TaskCode,
-		arg.Since,
-	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const workStallDiagnosisStuck = `-- name: WorkStallDiagnosisStuck :execrows
 UPDATE problem SET phase='stuck', phase_at=now(), stall_deadline=NULL, wake_reason=NULL,
   note=coalesce(nullif(note,''), $1::text)
@@ -455,6 +413,50 @@ func (q *Queries) WorkStallDiagnosisStuck(ctx context.Context, arg WorkStallDiag
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const workStallMatchingDecision = `-- name: WorkStallMatchingDecision :one
+SELECT coalesce((
+  SELECT q.id FROM question q
+  WHERE q.data ? 'stallEscalation' AND q.id <> $1::text
+  AND NOT (q.state = 'withdrawn' AND q.asked_by IS NOT DISTINCT FROM 'fleet'
+    AND q.data->'withdrawal'->>'kind' IS NOT DISTINCT FROM 'connection_profile_recovery')
+  AND NOT (q.data->'stallActions'->>0 IS NOT DISTINCT FROM 'wait'
+    AND (q.state = 'withdrawn' OR (q.state = 'answered' AND q.answer IS NOT DISTINCT FROM q.options->>0)))
+  AND (q.data->'stallKey' = $2::jsonb OR q.data->'stallKey' @> $3::jsonb OR (
+    NOT (q.data ? 'stallKey') AND q.state <> 'open'
+    AND (q.data->>'problemId' = $4::text
+      OR ($5::text <> '' AND q.data->>'stallTaskCode' = $5::text))
+    AND q.asked_at >= $6::timestamptz
+  ))
+  ORDER BY (q.state = 'open') DESC, q.seq DESC
+  LIMIT 1
+), '')::text
+`
+
+type WorkStallMatchingDecisionParams struct {
+	ExcludeID  string
+	StallKey   []byte
+	FailureKey []byte
+	ProblemID  string
+	TaskCode   string
+	Since      pgtype.Timestamptz
+}
+
+// An execution failure survives task state and wait-reason changes for generated cards.
+// Old cards without a source key use their task code or linked Problem and creation time.
+func (q *Queries) WorkStallMatchingDecision(ctx context.Context, arg WorkStallMatchingDecisionParams) (string, error) {
+	row := q.db.QueryRow(ctx, workStallMatchingDecision,
+		arg.ExcludeID,
+		arg.StallKey,
+		arg.FailureKey,
+		arg.ProblemID,
+		arg.TaskCode,
+		arg.Since,
+	)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const workStallPass = `-- name: WorkStallPass :many

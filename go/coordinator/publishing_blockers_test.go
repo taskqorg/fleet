@@ -24,6 +24,7 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		botProject  = "desiign"
 		memberEmail = "member@trial.test"
 		starEmail   = "agents@trial.test"
+		dutyEmail   = "duty@trial.test"
 		bot         = "ci-duty-bot"
 		task        = "ci-worker-task"
 		worker      = "ci-worker-session"
@@ -39,6 +40,7 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	e.opInto(t, "people_set", doc{"people": []doc{
 		{"email": testOwnerEmail, "name": "Owner", "roles": []string{"operator", "architect"}, "owner": true},
 		{"email": memberEmail, "name": "Member", "roles": []string{"operator"}, "grants": []doc{{"kind": "project", "id": project}}},
+		{"email": dutyEmail, "name": "Scoped duty", "roles": []string{"operator"}, "grants": []doc{{"kind": "project", "id": project}, {"kind": "project", "id": botProject}}},
 		{"email": starEmail, "name": "Full access", "roles": []string{"operator"}, "grants": []doc{{"kind": "*", "id": "*"}}},
 		{"email": "architect@trial.test", "name": "All projects", "roles": []string{"architect"}, "grants": []doc{{"kind": "project", "id": "*"}}},
 	}}, h, &roster)
@@ -137,15 +139,24 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		Recommendation: "Keep current scope",
 	}
 	ask := contract.ProblemEscalateRequest{Id: p.Code, Kind: "authority", Text: "May the project read Go failure evidence?", DeliveryAuthority: decision}
-	expectCode := func(err error, code int) {
+	expectCode := func(err error, code int, contains ...string) {
 		t.Helper()
 		var h *HTTPError
 		if !errors.As(err, &h) || h.Code != code {
 			t.Fatalf("got %v, want HTTP %d", err, code)
 		}
+		for _, part := range contains {
+			if !strings.Contains(h.Msg, part) {
+				t.Errorf("HTTP %d message %q is missing %q", code, h.Msg, part)
+			}
+		}
 	}
 	_, err := asAgent(run, "problem_escalate", ask)
-	expectCode(err, 403)
+	expectCode(err, 403, "ownerBotId", "problem_get")
+	exec(`UPDATE problem SET owner_bot_id=NULL WHERE id=$1`, p.Id)
+	_, err = asAgent(botRun, "problem_escalate", ask)
+	expectCode(err, 403, "Problems duty")
+	exec(`UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, p.Id, bot)
 	_, err = asAgent(botRun, "problem_escalate", contract.ProblemEscalateRequest{Id: p.Code, Kind: "authority", Text: "Copy the log or click rerun"})
 	expectCode(err, 400)
 	escalate := func(r contract.ProblemEscalateRequest) string {
@@ -167,7 +178,38 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	if id := escalate(unavailable); id != "" {
 		t.Fatalf("unavailable rerun produced a Cancel-only card %s", id)
 	}
+	// An unlinked technical question can already cover the task, even while
+	// Problem.questionId is empty. Its authorized answer releases the collision.
+	var info db.Question
+	write(func(q *Request) error {
+		id, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", TaskID: task, ProjectID: project,
+			SessionID: ptr(worker), ExecutionID: ptr(run), AskedBy: ptr("execution:" + run),
+			AddressedTo: ptr("bot:" + bot), DirectToOwner: true,
+			Text: "What does the existing CI evidence establish?", Data: jsonBytes(doc{"blocker": "technical"})})
+		if err != nil {
+			return err
+		}
+		info, err = q.db().TaskQuestion(q.ctx(), id)
+		return err
+	})
+	var before contract.ProblemGetReply
+	e.opInto(t, "problem_get", doc{"id": p.Code}, h, &before)
+	if info.Class != "information" || info.Code == nil || before.Problem.QuestionId != nil {
+		t.Fatalf("expected a coded information question and an unlinked Problem, got %s/%v", info.Class, before.Problem.QuestionId)
+	}
+	_, err = asAgent(botRun, "problem_escalate", ask)
+	expectCode(err, 409, "Information question "+*info.Code, "answer eligibility", "existing route")
+	_, err = asAgent(run, "question_answer", contract.QuestionAnswerRequest{QuestionId: info.ID, Answer: "Use retained diagnostics"})
+	expectCode(err, 403)
+	_, err = asAgent(botRun, "question_answer", contract.QuestionAnswerRequest{QuestionId: info.ID, Answer: "The provider denied the log read"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	first := escalate(ask)
+	var authorityCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM question WHERE id=$1`, first).Scan(&authorityCode); err != nil {
+		t.Fatal(err)
+	}
 	reusedReply, err := asAgent(botRun, "problem_escalate", ask)
 	if err != nil {
 		t.Fatalf("repeat escalation on same problem failed: %v", err)
@@ -196,12 +238,24 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	changedAuth.Choices[0].Consequence = "Different consequence text for the same label."
 	changedTerms.DeliveryAuthority = &changedAuth
 	_, err = asAgent(botRun, "problem_escalate", changedTerms)
-	expectCode(err, 409)
+	expectCode(err, 409, "different terms", authorityCode, "preserve its answer route and choices")
 	other := report(sha, 1, "status")
 	otherAsk := ask
 	otherAsk.Id = other.Code
 	_, err = asAgent(botRun, "problem_escalate", otherAsk)
-	expectCode(err, 409)
+	expectCode(err, 409, "already has an open authority decision", authorityCode)
+
+	// Delivery deduplication reads unscoped. A scoped caller must get the
+	// same refusal without learning the code of a question outside its grant.
+	exec(`UPDATE question SET project_id='hello-world' WHERE id=$1`, first)
+	scopedDuty := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(dutyEmail))
+	scopedDuty.agent = "execution:" + botRun
+	_, err = e.app.runOp(scopedDuty, "problem_escalate", jsonBytes(otherAsk), nil)
+	expectCode(err, 409, "already has an open authority decision", "visible questions")
+	if err != nil && (strings.Contains(err.Error(), authorityCode) || strings.Contains(err.Error(), first)) {
+		t.Fatalf("refusal exposed a question outside the caller's grant: %v", err)
+	}
+	exec(`UPDATE question SET project_id=$2 WHERE id=$1`, first, project)
 
 	var detail contract.TaskDetail
 	var view contract.SessionViewReply
@@ -209,10 +263,14 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	e.opInto(t, "session_view", doc{"sessionId": duty}, h, &view)
 	e.opInto(t, "home_view", doc{}, h, &home)
 	choices := []string{"Keep current scope", "Approve read scope"}
-	if len(detail.Questions) != 1 || len(view.Questions) != 1 || len(home.Questions) != 1 {
+	if len(detail.Questions) != 2 || len(view.Questions) != 1 || len(home.Questions) != 1 {
 		t.Fatalf("decision unavailable in a web surface: task %d, conversation %d, home %d", len(detail.Questions), len(view.Questions), len(home.Questions))
 	}
-	card := detail.Questions[0]
+	authorityIndex := slices.IndexFunc(detail.Questions, func(row contract.QuestionRow) bool { return row.Id == first })
+	if authorityIndex < 0 {
+		t.Fatal("task history is missing the new authority decision")
+	}
+	card := detail.Questions[authorityIndex]
 	if card.Id != first || view.Questions[0].Id != first || home.Questions[0].Id != first ||
 		card.Text != view.Questions[0].Text || card.Text != home.Questions[0].Text ||
 		!slices.Equal(view.Questions[0].Options, choices) || !slices.Equal(tgChoices(card.Options), choices) || !slices.Equal(tgChoices(home.Questions[0].Options), choices) ||
@@ -251,7 +309,7 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		text    string
 		options []string
 	}{
-		{detail.Questions[0].Text, tgChoices(detail.Questions[0].Options)},
+		{detail.Questions[authorityIndex].Text, tgChoices(detail.Questions[authorityIndex].Options)},
 		{view.Questions[0].Text, view.Questions[0].Options},
 		{home.Questions[0].Text, tgChoices(home.Questions[0].Options)},
 	} {
@@ -422,6 +480,16 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		return nil
 	})
 	exec(`UPDATE bot SET paused=false WHERE id=$1`, bot)
+	var answeredCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM question WHERE id=$1`, third).Scan(&answeredCode); err != nil {
+		t.Fatal(err)
+	}
+	answeredConflict := ask
+	answeredConflict.Id = report(nextSHA, 1, "status").Code
+	answeredConflict.Text = "For " + answeredCode + ", reconsider the delivery approval."
+	_, err = asAgent(botRun, "problem_escalate", answeredConflict)
+	expectCode(err, 409, "Read the recorded answer in "+answeredCode, "verify its scope")
+
 	t.Run("ForgeMergePermission", func(t *testing.T) {
 		const host = "merge-fixture-host"
 		started := time.Now()

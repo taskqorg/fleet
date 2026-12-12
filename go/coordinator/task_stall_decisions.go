@@ -63,18 +63,18 @@ func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkSt
 	return out, nil
 }
 
-func stallDecisionContext(q *Request, p db.Problem, exclude string, generated bool) (workStallEvidence, db.Task, workStallDecision, bool, error) {
+func stallDecisionContext(q *Request, p db.Problem, exclude string, generated bool) (workStallEvidence, db.Task, workStallDecision, string, error) {
 	var e workStallEvidence
 	var t db.Task
 	d := workStallDecision{ProblemID: p.ID, StallEscalation: true}
 	if err := lenientDecode(p.Data, &e); err != nil {
-		return e, t, d, false, err
+		return e, t, d, "", err
 	}
 	if e.TaskID != "" {
 		var err error
 		t, err = taskLoad(q, e.TaskID)
 		if err != nil {
-			return e, t, d, false, err
+			return e, t, d, "", err
 		}
 		d.TaskCode = deref(t.Code)
 	}
@@ -89,11 +89,11 @@ func stallDecisionContext(q *Request, p db.Problem, exclude string, generated bo
 			"TaskID": key.TaskID, "ExecutionID": key.ExecutionID, "Kind": key.Kind, "Blocker": key.Blocker,
 		})
 	}
-	seen, err := q.db().WorkStallDecisionSeen(q.ctx(), db.WorkStallDecisionSeenParams{
+	decisionID, err := q.db().WorkStallMatchingDecision(q.ctx(), db.WorkStallMatchingDecisionParams{
 		ExcludeID: exclude, StallKey: jsonBytes(d.Key), ProblemID: p.ID, TaskCode: d.TaskCode,
 		Since: tsOf(new(stallLegacySince(*p.StallSince, t))), FailureKey: failureKey,
 	})
-	return e, t, d, seen, err
+	return e, t, d, decisionID, err
 }
 
 func stallLegacySince(since time.Time, t db.Task) time.Time {
@@ -104,8 +104,8 @@ func stallLegacySince(since time.Time, t db.Task) time.Time {
 }
 
 func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, error) {
-	e, t, d, seen, err := stallDecisionContext(q, p, supersedes, true)
-	if err != nil || seen {
+	e, t, d, decisionID, err := stallDecisionContext(q, p, supersedes, true)
+	if err != nil || decisionID != "" {
 		return "", err
 	}
 	if e.TaskID != "" {
