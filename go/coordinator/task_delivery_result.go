@@ -808,6 +808,12 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 	visual := needsDesignSelection(t) || minorUITask(t)
 	if retained != nil {
 		pr := *retained
+		if !pending && !visual && !earlier && taskDeliveryInstalled(pr) && deliveryRequirementsKnown(t) {
+			result, err := installedCheckedPublisherResult(q, t, pr)
+			if err != nil || result.id != "" {
+				return result, err
+			}
+		}
 		if delivery != nil && !pending && taskDeliveryInstalled(pr) {
 			if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
 				return taskAcceptanceResult{}, err
@@ -838,6 +844,25 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 	}
 	requireReport = requireReport && (delivery == nil || !deliverySuppliesResult(t, *delivery))
 	result, err := acceptanceResult(q, taskID, earlier, pending, requireReport)
+	if err == nil && retained != nil && taskDeliveryInstalled(*retained) && !earlier && len(result.required) > 0 {
+		// A required log from a verification turn is not a replacement for
+		// an earlier required implementation original.
+		checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), result.id)
+		if err != nil {
+			return taskAcceptanceResult{}, err
+		}
+		if checkTurn {
+			earlierRequired, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
+				TaskID: &taskID, ExecutionID: result.id,
+			})
+			if err != nil {
+				return taskAcceptanceResult{}, err
+			}
+			if earlierRequired {
+				return taskAcceptanceResult{}, errRetainedResultReconciliation
+			}
+		}
+	}
 	return checkInstalledArtifactRefusals(q, t, delivery, result, err)
 }
 
@@ -968,6 +993,135 @@ func installedPublisherArtifacts(q *Request, t db.Task, run db.TaskAcceptanceExe
 	return checkInstalledArtifactRefusals(q, t, &pr, result, nil)
 }
 
+func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, error) {
+	var none taskAcceptanceResult
+	requirement, err := taskLiveCheck(t)
+	_, installed := deliveryCheckInstallation(pr)
+	if err != nil || requirement == "" || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed {
+		return none, err
+	}
+	ref, parseErr := url.Parse(pr.URL)
+	landed, timeErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	if parseErr != nil || timeErr != nil || ref.Hostname() == "" || pr.Branch == "" {
+		return none, nil
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil || latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
+		latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" || designStageExecution(latest) || latest.SessionID == nil {
+		return none, err
+	}
+	checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID)
+	if err != nil || !checkTurn {
+		return none, err
+	}
+	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(),
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || publisher.ExecutionID == latest.ID {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher.ExecutionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil || run.Kind != db.ExecutionKindAgentRun || run.State != db.ExecutionStateSucceeded ||
+		run.Observation != db.ObservationConfirmed || (run.Outcome != "" && run.Outcome != "succeeded") || designStageExecution(run) ||
+		(!deliverySuppliesResult(t, pr) && run.Outcome != "succeeded") {
+		return none, err
+	}
+	// An admitted verifier cannot supply an implementation original the exact
+	// publisher still owes, even if a later provenance check rules out the pair.
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+		ExecutionID: &run.ID, TaskID: &t.ID, ProjectID: t.ProjectID,
+	})
+	if err != nil {
+		return none, err
+	}
+	if deleted {
+		return none, fail(409, "A required publisher original is no longer available")
+	}
+	result, err := installedPublisherArtifacts(q, t, run, pr)
+	if err != nil || len(result.required) == 0 {
+		return none, err
+	}
+	continuation, err := q.db().TaskInstalledCheckContinuesPublisher(q.ctx(), db.TaskInstalledCheckContinuesPublisherParams{
+		PublisherID: run.ID, VerifierID: latest.ID, VerificationKey: deliveryCheckKey(t.ID, requirement, pr),
+		DeliveredAt: tsOf(&landed), PublishedAt: publisher.PublishedAt,
+		Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if err != nil || !continuation.Continued {
+		return none, err
+	}
+	reviewed, err := q.db().TaskDeliveryHasIndependentReview(q.ctx(), db.TaskDeliveryHasIndependentReviewParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(),
+		Branch: pr.Branch, HeadSha: pr.HeadSHA, SessionID: *latest.SessionID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil || !reviewed {
+		return none, err
+	}
+	if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
+		return none, err
+	}
+	for _, executionID := range continuation.InterveningIds {
+		required, err := installedContinuationOriginals(q, t, executionID)
+		if err != nil {
+			return none, err
+		}
+		if len(required) > 0 {
+			return none, fail(409, "Intervening work needs its own required result evidence")
+		}
+	}
+	required, err := installedContinuationOriginals(q, t, latest.ID)
+	if err != nil {
+		return none, err
+	}
+	result.artifacts = append(result.artifacts, required...)
+	result.required = append(result.required, required...)
+	return result, nil
+}
+
+func installedContinuationOriginals(q *Request, t db.Task, executionID string) ([]string, error) {
+	// Task-wide patterns are already satisfied by the publisher. Check every
+	// continuation's own required artifacts without treating optional diagnostics
+	// or the absence of the publisher's files as work from that continuation.
+	requirements, err := artifactRequirement(withTx(q), q.app, executionID, nil)
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+		ExecutionID: &executionID, TaskID: &t.ID, ProjectID: t.ProjectID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if deleted || requirements.requiredRefused || len(requirements.Pending)+len(requirements.Failed) > 0 {
+		return nil, fail(409, "Required artifacts are unavailable for the delivery continuation")
+	}
+	if len(requirements.storedRequired) == 0 {
+		return nil, nil
+	}
+	stored, err := q.db().TaskAcceptanceArtifacts(q.ctx(), db.TaskAcceptanceArtifactsParams{
+		ExecutionID: &executionID, TaskID: &t.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(requirements.storedRequired, func(id string) bool { return !slices.Contains(stored, id) }) {
+		return nil, fail(409, "Required artifacts are unavailable for the delivery continuation")
+	}
+	return requirements.storedRequired, nil
+}
+
 // A tail turn that lacks a report or only confirms delivery without replacing
 // required originals cannot displace the exact reviewed publisher on a human acceptance offer.
 func humanDeliveredPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, error) {
@@ -983,6 +1137,13 @@ func humanDeliveredPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (
 	if err != nil || latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
 		latest.Observation != db.ObservationConfirmed || (latest.Outcome != "" && latest.Outcome != "succeeded") || designStageExecution(latest) {
 		return none, err
+	}
+	// A successful installed check can retain an earlier publisher only through
+	// the admission and publication checks in installedCheckedPublisherResult.
+	if latest.Outcome == "succeeded" && taskDeliveryInstalled(pr) {
+		if requirement, err := taskLiveCheck(t); err != nil || requirement != "" {
+			return none, err
+		}
 	}
 	publisher, err := q.db().TaskDeliveryReviewPublisher(q.ctx(), db.TaskDeliveryReviewPublisherParams{
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA,
@@ -1123,7 +1284,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 			ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo,
 			Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA, Number: fmt.Sprint(pr.Number),
 		})
-		if errors.Is(findErr, pgx.ErrNoRows) || findErr == nil && publisher == "" {
+		if errors.Is(findErr, pgx.ErrNoRows) || findErr == nil && publisher.ExecutionID == "" {
 			return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 		}
 		if findErr != nil {
@@ -1139,7 +1300,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 		if revErr != nil {
 			return none, false, revErr
 		}
-		run, findErr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher})
+		run, findErr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher.ExecutionID})
 		if errors.Is(findErr, pgx.ErrNoRows) {
 			return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 		}
@@ -1305,7 +1466,7 @@ func visualAbandonedPublisherContinuation(q *Request, t db.Task, pr deliveryMerg
 	if mergeErr != nil || publishErr != nil || published.Before(merged) {
 		return none, false, nil
 	}
-	reviewed, err := q.db().TaskVisualHasIndependentReview(q.ctx(), db.TaskVisualHasIndependentReviewParams{
+	reviewed, err := q.db().TaskDeliveryHasIndependentReview(q.ctx(), db.TaskDeliveryHasIndependentReviewParams{
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: "github.com",
 		Branch: pr.Branch, HeadSha: pr.HeadSHA, SessionID: *run.SessionID,
 	})

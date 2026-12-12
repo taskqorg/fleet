@@ -1,10 +1,205 @@
 package main
 
 import (
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
+
+func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	const check = "Observe the exact installed change"
+	for _, name := range []string{
+		"automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original",
+		"optional followup artifacts", "different head", "different review head", "later different head",
+		"unrelated session", "unrelated intervening turn", "unrelated turn with verifier original", "unrelated original", "unadmitted check",
+		"wrong key", "late check", "missing original", "missing publisher with verifier original", "deleted original",
+		"unrelated turn with deleted publisher original", "duplicate publication after unrelated turn", "refused check artifact", "rejected publisher",
+	} {
+		t.Run(name, func(t *testing.T) {
+			task, session, other, publisher, followup, verifier, artifact := newID(), newID(), newID(), newID(), newID(), newID(), newID()
+			now := time.Now().UTC().Truncate(time.Second)
+			merged := now.Add(-10 * time.Minute)
+			pr := installedRecoveryTestPR(session, merged)
+			published := merged.Add(-15 * time.Second)
+			key := deliveryCheckKey(task, check, pr)
+			req := doc{"liveCheck": check, "visualImpact": "nonvisual"}
+			if name == "human" {
+				req["acceptance"] = "human"
+			}
+			if name == "task artifact rule" || name == "optional followup artifacts" {
+				req["artifacts"] = []string{"proof.*"}
+			}
+			sql := func(query string, args ...any) { lifecycleSQL(t, e, query, args...) }
+			sql(`INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,result_destination,completion_requirements)
+				VALUES($1,'Invented split delivery',$2,'waiting',$3,$4,'Merged Fleet pull request and retained verification on the task',$5)`,
+				task, project, awaitingResult, testOwnerEmail, jsonBytes(req))
+			sql(`INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$3,$4,$5),($2,$3,$4,$5)`,
+				session, other, task, project, testOwnerEmail)
+			addRun := func(id, sid string, start, end time.Time, data doc) {
+				sql(`INSERT INTO execution(id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+					id, task, sid, project, testOwnerEmail, start, end, jsonBytes(data))
+			}
+			work := doc{"report": doc{"outcome": "succeeded"}}
+			originalOwner := publisher
+			deletedOriginal := name == "deleted original" || name == "unrelated turn with deleted publisher original"
+			if name == "unrelated original" {
+				originalOwner = followup
+			} else if !deletedOriginal {
+				work["requiredArtifacts"] = []string{"proof.txt"}
+			}
+			addRun(publisher, session, merged.Add(-time.Minute), merged, work)
+			if name == "earlier overlap" {
+				addRun(newID(), other, merged.Add(-55*time.Second), merged.Add(-30*time.Second), doc{})
+			}
+			followupSession, verifierSession, reportKey := session, session, key
+			if name == "unrelated intervening turn" || name == "unrelated turn with verifier original" ||
+				name == "unrelated turn with deleted publisher original" || name == "duplicate publication after unrelated turn" {
+				followupSession = other
+			}
+			if name == "unrelated session" {
+				verifierSession = other
+			}
+			if name == "wrong key" {
+				reportKey = strings.Repeat("c", 64)
+			}
+			followupData := doc{}
+			if name == "optional followup artifacts" {
+				followupData["refusedArtifacts"] = []doc{{"name": "extra-debug.txt", "error": "fixture refusal"}}
+			}
+			addRun(followup, followupSession, merged.Add(time.Second), merged.Add(30*time.Second), followupData)
+			saveArtifact := func(id, run, filename string, required bool) {
+				sql(`INSERT INTO artifact(id,scope,project_id,task_id,execution_id,name,media_type,content_hash,size,state,role,required)
+					VALUES($1,'prod',$2,$3,$4,$5,'text/plain',$6,12,'stored','original',$7)`,
+					id, project, task, run, filename, strings.Repeat("a", 64), required)
+			}
+			if name == "optional followup artifacts" {
+				saveArtifact(newID(), followup, "debug.txt", false)
+			}
+			attempt := 1
+			if name == "admitted retry" {
+				prior := newID()
+				addRun(prior, session, merged.Add(time.Minute), merged.Add(2*time.Minute), doc{
+					"report": doc{"outcome": "failed", "liveCheck": key, "liveCheckGap": "unavailable_evidence"},
+				})
+				sql(`INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+					VALUES($1,$2,$3,$4,$5,1)`, key, task, project, prior, merged.Add(3*time.Minute))
+				attempt = 2
+			}
+			if name != "missing original" && name != "missing publisher with verifier original" {
+				saveArtifact(artifact, originalOwner, "proof.txt", true)
+			}
+			if deletedOriginal {
+				sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", artifact, merged)
+			}
+			report := doc{
+				"report": doc{"outcome": "succeeded", "liveCheck": reportKey, "summary": "Observed the installed change."},
+			}
+			if name == "refused check artifact" {
+				report["requiredArtifacts"] = []string{"check.txt"}
+				report["refusedArtifacts"] = []doc{{"name": "check.txt", "error": "fixture refusal"}}
+			}
+			addRun(verifier, verifierSession, now.Add(-time.Minute), now, report)
+			var verifierOriginal string
+			if name == "required verifier original" || name == "missing publisher with verifier original" ||
+				name == "unrelated turn with verifier original" || name == "unrelated turn with deleted publisher original" {
+				verifierOriginal = newID()
+				saveArtifact(verifierOriginal, verifier, "check.txt", true)
+			}
+			if name != "unadmitted check" {
+				deadline := now.Add(time.Minute)
+				if name == "late check" {
+					deadline = now.Add(-time.Second)
+				}
+				sql(`INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+					VALUES($1,$2,$3,$4,$5,$6)`, key, task, project, verifier, deadline, attempt)
+			}
+			if name == "rejected publisher" {
+				sql(`INSERT INTO question(id,kind,project_id,task_id,execution_id,text,state,answer,answered_at)
+					VALUES($1,'acceptance',$2,$3,$4,'Reject this result','answered','rejected',$5)`,
+					newID(), project, task, publisher, merged)
+			}
+			publishedHead := pr.HeadSHA
+			if name == "different head" {
+				publishedHead = strings.Repeat("c", 40)
+			}
+			publication := doc{"host": "github.com", "branch": pr.Branch, "headSha": publishedHead, "number": pr.Number, "sourceExecutionId": publisher}
+			sql(`INSERT INTO audit_log(id,target,field,value,actor,project_id,at,payload)
+				VALUES($1,$2,'publish_draft',$3,'fleet',$4,$5,'{}')`,
+				newID(), "publishing:"+pr.Repo, jsonBytes(publication), project, published)
+			if name == "duplicate publication after unrelated turn" {
+				sql(`INSERT INTO audit_log(id,target,field,value,actor,project_id,at,payload)
+					VALUES($1,$2,'publish_draft',$3,'fleet',$4,$5,'{}')`,
+					newID(), "publishing:"+pr.Repo, jsonBytes(publication), project, merged.Add(45*time.Second))
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if name == "later different head" {
+					publication["sourceExecutionId"], publication["headSha"] = followup, strings.Repeat("c", 40)
+					if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, publication, auditExtra{ProjectID: &project}); err != nil {
+						return err
+					}
+				}
+				head := pr.HeadSHA
+				if name == "different review head" {
+					head = strings.Repeat("c", 40)
+				}
+				review := doc{"host": "github.com", "repo": pr.Repo, "taskId": task, "branch": pr.Branch, "headSha": head,
+					"sourceExecutionId": publisher, "sessionId": session, "independent": true}
+				if err := audit(q, "forge:"+pr.Repo+":"+head, "code-review", nil, review, auditExtra{ProjectID: &project}); err != nil {
+					return err
+				}
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				return retainTaskDelivery(q, row, pr)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+task, now.Add(5*time.Second))
+			var row contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &row)
+			if name == "human" {
+				offer := row.DeliveredResult
+				if offer == nil || offer.ExecutionId == nil || *offer.ExecutionId != publisher {
+					t.Fatalf("expected offer for publishing execution, got %+v", offer)
+				}
+				e.opInto(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultId}, e.ownerHeaders(), &row)
+			}
+			var accepted []string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT accepted_artifact_ids FROM task WHERE id=$1", task).Scan(&accepted); err != nil {
+				t.Fatal(err)
+			}
+			switch name {
+			case "automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original", "optional followup artifacts":
+				expected := []string{artifact}
+				if verifierOriginal != "" {
+					expected = append(expected, verifierOriginal)
+				}
+				if row.State != "completed" || !slices.Equal(accepted, expected) || row.AcceptanceEvidence == nil ||
+					!slices.Contains(row.AcceptanceEvidence.Checked, "live check "+check) {
+					t.Fatalf("state=%s accepted=%v evidence=%+v, want exact originals %v and installed check", row.State, accepted, row.AcceptanceEvidence, expected)
+				}
+				var owner, digest string
+				var size int
+				err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id, content_hash, size FROM artifact WHERE id=$1", artifact).Scan(&owner, &digest, &size)
+				if err != nil || owner != publisher || digest != strings.Repeat("a", 64) || size != 12 {
+					t.Fatalf("publisher original owner=%s digest=%s size=%d (%v)", owner, digest, size, err)
+				}
+			default:
+				if len(accepted) != 0 || row.DeliveredResult != nil || row.AcceptanceEvidence != nil {
+					t.Fatalf("ineligible result selected: state=%s accepted=%v offer=%+v evidence=%+v", row.State, accepted, row.DeliveredResult, row.AcceptanceEvidence)
+				}
+			}
+		})
+	}
+}
 
 // Requirement: T-FLT-783 — deliverySuppliesResult accepts plain GitHub PR phrases (optionally naming pr.Repo)
 // so a merged and installed PR settles the task without a separate work report, while free-text destinations
