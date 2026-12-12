@@ -1,6 +1,8 @@
 package main
 
 import (
+	"cmp"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,10 @@ import (
 	"fleet/projectpublisher"
 )
 
+// Not pinned here: the four key-less builders inline in publishing.go, publishing_blockers.go, publishing_ci.go and
+// delivery_recovery.go (prefix + "/" + session ID, no workspace key), which sit inside large handlers; the slice that
+// moves them onto the owner (decision D3) adds their tests.
+//
 // Characterization of the managed branch name <prefix>/<session>[-sha256(workspaceKey)] and of its branch prefix.
 // These tests pin today's bytes, including the known divergences (key-less builders, prefix defaults), so that moving
 // the builders and the parse onto one owner can prove it changes nothing. A divergence fix updates its row here in the
@@ -59,11 +65,6 @@ func TestManagedBranchGolden(t *testing.T) {
 		if got := contract.SessionBranch(project, contract.WorkspaceSession(goldenSession, deref(c.key))); got != c.want {
 			t.Errorf("%s: contract.SessionBranch = %q, want %q", name, got, c.want)
 		}
-		// The key-less builders (publishing.go, publishing_blockers.go, publishing_ci.go, delivery_recovery.go) drop
-		// the workspace key: equal to the canonical name only when the key is empty (divergence F1, decision D3).
-		if keyless := c.prefix + "/" + goldenSession; (keyless == c.want) != (deref(c.key) == "") {
-			t.Errorf("%s: key-less name %q vs canonical %q", name, keyless, c.want)
-		}
 		// The pack workspace compare (publishing_app.go queueAppPack, existingAppPackRelay) uses the empty prefix.
 		if got := publicationExecutionBranch("", e); got != strings.TrimPrefix(c.want, c.prefix) {
 			t.Errorf("%s: pack workspace = %q", name, got)
@@ -73,10 +74,17 @@ func TestManagedBranchGolden(t *testing.T) {
 	if got := publicationExecutionBranch("fleet", agentExecution{SessionID: goldenSession}); got != "fleet/"+goldenSession {
 		t.Errorf("no dispatch: %q", got)
 	}
-	// Prefix defaults (divergence F2): the contract builder defaults a missing prefix to "fleet" but keeps an empty one;
-	// the coordinator's settings readers turn an empty prefix into "fleet".
+	// Prefix defaults (divergence F2): the contract builder defaults a missing prefix to "fleet" but keeps an empty one
+	// (rows above); forgeProjectSettings, reading the execution snapshot, turns an empty or missing prefix into "fleet".
 	if got := contract.SessionBranch(contract.ProjectContext{}, goldenSession); got != "fleet/"+goldenSession {
 		t.Errorf("contract default prefix: %q", got)
+	}
+	for in, want := range map[string]string{`{}`: "fleet", `{"worktree":{}}`: "fleet", `{"worktree":{"branchPrefix":""}}`: "fleet",
+		`{"worktree":{"branchPrefix":"custom"}}`: "custom"} {
+		e := agentExecution{ProjectSnapshot: jsonBytes(projectSnapshot{Settings: json.RawMessage(in)})}
+		if _, got, err := forgeProjectSettings(nil, e, "fleet"); err != nil || got != want {
+			t.Errorf("forgeProjectSettings(%s) prefix = %q, %v; want %q", in, got, err, want)
+		}
 	}
 }
 
@@ -84,10 +92,41 @@ func TestManagedBranchGolden(t *testing.T) {
 // of that session whose canonical name is the branch) round-trips every golden name, and refuses names outside it.
 func TestManagedBranchParseRoundTrip(t *testing.T) {
 	env := openTestCoordinator(t, false)
+	// The live settings reader turns an empty project prefix into "fleet" (divergence F2).
+	for id, prefix := range map[string]string{"empty-prefix": "", "custom-prefix": "custom"} {
+		var project projectWriteResult
+		env.opInto(t, "project_create", doc{"requestId": "managed-branch-" + id, "id": id, "content": doc{
+			"settings":     doc{"id": id, "name": id, "contextFiles": []string{"rules.md"}, "worktree": doc{"branchPrefix": prefix}},
+			"contextFiles": []doc{{"path": "rules.md", "text": "Invented prefix fixture."}}}}, env.ownerHeaders(), &project)
+		if err := env.app.store.Read(env.ctx, nil, func(q *Request) error {
+			s, got, err := loadPublishingSettings(q, id)
+			if s.Worktree == nil || s.Worktree.BranchPrefix != prefix {
+				t.Errorf("%s: stored prefix %+v, want %q", id, s.Worktree, prefix)
+			}
+			if want := cmp.Or(prefix, "fleet"); err != nil || got != want {
+				t.Errorf("loadPublishingSettings(%s) prefix = %q, %v; want %q", id, got, err, want)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ids := map[string]string{} // key label -> execution ID
 	if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		if err := sessionPut(q, &agentSession{ID: goldenSession, ProjectID: "fleet", Access: "write", Branch: ptr(true),
 			HostID: "invented-host", DirectedBy: testOwnerEmail}); err != nil {
+			return err
+		}
+		// A session ID that itself ends in "-" and 63 characters: the parse keeps it, since only 64 are a key hash.
+		odd := goldenSession + "-" + goldenKeyHash[:63]
+		ids["odd"] = newID()
+		if err := sessionPut(q, &agentSession{ID: odd, ProjectID: "fleet", Access: "write", Branch: ptr(true),
+			HostID: "invented-host", DirectedBy: testOwnerEmail}); err != nil {
+			return err
+		}
+		if err := executionWrite(q, &agentExecution{ID: ids["odd"], SessionID: odd, ProjectID: "fleet", HostID: ptr("invented-host"),
+			State: "succeeded", CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail,
+			Dispatch: &agentDispatch{ProjectID: ptr("fleet")}}); err != nil {
 			return err
 		}
 		for i, key := range []*string{nil, ptr(""), ptr("k")} {
@@ -123,9 +162,9 @@ func TestManagedBranchParseRoundTrip(t *testing.T) {
 				t.Errorf("%q: %v", bad, err)
 			}
 		}
-		// A suffix that is not 64 characters is kept as part of the session ID, so nothing matches.
-		if e, err := appBranchExecution(q, "fleet", "fleet/"+goldenSession+"-"+goldenKeyHash[:63]); err != nil || e.ID != "" {
-			t.Errorf("short suffix resolved: %q, %v", e.ID, err)
+		// The magic length: a 63-character suffix stays in the session ID and resolves to that session's execution.
+		if e, err := appBranchExecution(q, "fleet", "fleet/"+goldenSession+"-"+goldenKeyHash[:63]); err != nil || e.ID != ids["odd"] {
+			t.Errorf("63-character suffix resolved to %q, %v; want %q", e.ID, err, ids["odd"])
 		}
 		return nil
 	}); err != nil {
