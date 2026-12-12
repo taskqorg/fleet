@@ -5,7 +5,7 @@
 # refuses anything else. Secrets (a database password) come on standard input, never as arguments.
 set -euo pipefail
 umask 022
-FLEET_PROVISION_VERSION=6
+FLEET_PROVISION_VERSION=7
 SELF=/usr/local/sbin/fleet-provision
 KEYS=/etc/ssh/fleet-keys
 ROOTS=/srv/fleet
@@ -346,15 +346,20 @@ pg_col_tables() {
 	pg_quote_list "${out[@]+"${out[@]}"}"
 }
 
-# pg-group <group> <database> <approle> <rules> <level> [member]: the group role of one project database and level holds the
+# pg-group <group> <database> <approle> <rules> <level> [member [relation]]: the group role of one project database and level holds the
 # mirror of the application role's privileges in schema public, minus Closed (docs/designs/fleet-project-access.md
 # #mirror-of-the-application-role): the -name tables, their sequences, views that read them or a hidden column, and the
 # !col columns of %name rules. Only the differences are applied; each is printed as a drift line. The group is a member
 # of no role, and the application role must be neither a superuser nor the database owner (or a member of it).
 r_pg_group() {
-	local g=$1 database=$2 app=$3 rules=$4 level=$5 member=${6:-}
+	local g=$1 database=$2 app=$3 rules=$4 level=$5 member=${6:-} relation=${7:-} inspect=false
 	want "$g" "$P_DBUSER" "group role"; want "$database" "$P_PGNAME" database; want "$app" "$P_PGNAME" "application role"; want "$level" "$P_LEVEL" level
 	[[ -z "$member" ]] || want "$member" "$P_DBUSER" "database user"
+	if [[ -n "$relation" ]]; then
+		[[ -n "$member" ]] || die "a denied relation requires a group member"
+		if [[ "$relation" == \?* ]]; then inspect=true; relation=${relation:1}; fi
+		want "$relation" "$P_PGNAME" "denied relation"
+	fi
 	{ pg_tables_valid "$rules" && [[ "$rules" == '*' || "$rules" == '*,'* ]]; } || die "bad rules: $rules"
 	[[ "$app" != fleet_* && "$app" != pg_* && "$app" != postgres && "$app" != public ]] || die "bad application role: $app"
 	pg_tables_split "$rules"
@@ -366,6 +371,7 @@ r_pg_group() {
 	local writes=false; [[ "$level" == write ]] && writes=true
 	local note="fleet group: $database $level mirror of $app"
 	pg_root -A -t <<SQL
+\\set VERBOSITY verbose
 \\connect "$database"
 SET client_min_messages = warning;
 BEGIN;
@@ -394,10 +400,6 @@ BEGIN
 	END IF;
 END
 \$fleet\$;
-ALTER ROLE $g WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
-COMMENT ON ROLE $g IS '$note';
-SELECT 'drift revoke membership in ' || quote_ident(r.rolname) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = '$g'::regrole;
-SELECT format('REVOKE %I FROM %I', r.rolname, '$g') FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = '$g'::regrole \\gexec
 -- Closed relations: the excluded tables, the partitions and children of excluded and by-column tables, and every view
 -- that reads one of them or a hidden column, directly or through views.
 CREATE TEMP TABLE fleet_closed ON COMMIT DROP AS
@@ -442,9 +444,18 @@ BEGIN
 		AND (c.relname::text, a.attname::text) IN ($hidden)
 		AND has_column_privilege('public', c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')
 	LIMIT 1;
-	IF exposed IS NOT NULL THEN RAISE EXCEPTION 'Closed object % is accessible to PUBLIC', exposed; END IF;
+	IF exposed IS NOT NULL THEN RAISE EXCEPTION 'Closed object % is accessible to PUBLIC', exposed USING ERRCODE = 'FL001'; END IF;
+	IF EXISTS (
+		SELECT FROM pg_class c JOIN fleet_closed x ON x.oid = c.oid
+		WHERE c.relnamespace = 'public'::regnamespace AND c.relname::text = '$relation'
+	) THEN RAISE EXCEPTION 'Denied relation is Closed' USING ERRCODE = 'FL002'; END IF;
+	IF $inspect THEN RAISE EXCEPTION 'Inspected relation is outside Closed' USING ERRCODE = 'FL003'; END IF;
 END
 \$fleet\$;
+ALTER ROLE $g WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+COMMENT ON ROLE $g IS '$note';
+SELECT 'drift revoke membership in ' || quote_ident(r.rolname) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = '$g'::regrole;
+SELECT format('REVOKE %I FROM %I', r.rolname, '$g') FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE m.member = '$g'::regrole \\gexec
 -- What the group should hold: the application role's privileges that PUBLIC does not already give, minus Closed.
 CREATE TEMP TABLE fleet_want (kind text, obj oid, col name, priv text) ON COMMIT DROP;
 INSERT INTO fleet_want SELECT 'n', 'public'::regnamespace, NULL, 'USAGE'
@@ -571,7 +582,7 @@ r_probe_pg() {
 	echo "read ok $database.$table"
 	if [[ "$level" == write ]]; then
 		# Verify a trigger call on one rolled-back update. A conditional trigger can skip a self-assignment.
-		local cands c trigger updated=0 empty_write
+		local cands c trigger updated=0
 		cands=$(as_user -F $'\t' <<'Q'
 SELECT relname, attname, tgname FROM (
 	SELECT DISTINCT ON (c.relname) c.relname, a.attname, t.tgname, t.tgqual IS NULL AS plain
@@ -579,7 +590,7 @@ SELECT relname, attname, tgname FROM (
 	JOIN pg_trigger t ON t.tgrelid = c.oid AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A') AND t.tgtype & 17 = 17
 		AND (cardinality(t.tgattr::int2[]) = 0 OR a.attnum = ANY (t.tgattr::int2[]))
 	WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND c.relname ~ '^[a-z_][a-z0-9_]*$' AND a.attname ~ '^[a-z_][a-z0-9_]*$'
-		AND has_table_privilege(c.oid, 'SELECT') AND has_column_privilege(c.oid, a.attnum, 'UPDATE')
+		AND has_column_privilege(c.oid, a.attnum, 'SELECT') AND has_column_privilege(c.oid, a.attnum, 'UPDATE')
 	ORDER BY c.relname, (t.tgqual IS NULL) DESC, a.attnum, t.tgname
 ) x ORDER BY NOT plain, relname LIMIT 20
 Q
@@ -591,17 +602,21 @@ Q
 BEGIN READ WRITE;
 SET LOCAL lock_timeout = '2s';
 SET CONSTRAINTS ALL IMMEDIATE;
+DECLARE fleet_probe NO SCROLL CURSOR FOR SELECT 1 FROM public.:"table" LIMIT 1 FOR UPDATE SKIP LOCKED;
+FETCH NEXT FROM fleet_probe;
+\if :ROW_COUNT
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, VERBOSE)
-WITH one AS (SELECT tableoid, ctid FROM public.:"table" LIMIT 1 FOR UPDATE SKIP LOCKED)
 UPDATE public.:"table" AS target SET :"col" = target.:"col"
-FROM one WHERE (target.tableoid, target.ctid) = (one.tableoid, one.ctid) RETURNING 1;
+WHERE CURRENT OF fleet_probe RETURNING 1;
+\endif
 ROLLBACK;
 Q
 			) \
 				|| die "probe: $u cannot update $database.$t through its triggers: $(grep -m1 'ERROR' "$PROBE_ERR" || head -1 "$PROBE_ERR")"
-			if grep -Eq '^Update on .*\(actual rows=1(\.00)? loops=1\)' <<< "$out"; then
+			if grep -qx 1 <<< "$out"; then
 				updated=1
-				if grep -E '^Trigger .*calls=[1-9]' <<< "$out" |
+				if grep -Eq '^Update on .*\(actual rows=1(\.00)? loops=1\)' <<< "$out" &&
+					grep -E '^Trigger .*calls=[1-9]' <<< "$out" |
 					grep -F -e "Trigger $trigger:" -e "Trigger $trigger on " -e "Trigger $trigger for constraint " >/dev/null; then
 					wrote=1
 					echo "write ok $database.$t (one row updated, a trigger ran, rolled back)"
@@ -614,11 +629,13 @@ Q
 			# No candidate row: an empty statement checks the actual write privilege.
 			local named
 			named=$(pg_quote_list "${PG_LIST[@]+"${PG_LIST[@]}"}")
-			out=$(as_user -F $'\t' <<Q
+			out=$(as_user <<Q
+BEGIN READ WRITE;
+WITH candidate AS (
 SELECT relname, stmt FROM (
 	SELECT c.relname, a.attnum, CASE
-		WHEN a.attgenerated = '' AND a.attidentity <> 'a' AND has_column_privilege(c.oid, a.attnum, 'INSERT')
-			THEN format('INSERT INTO public.%I (%I) SELECT (NULL::public.%I).%I WHERE false', c.relname, a.attname, c.relname, a.attname)
+		WHEN a.attgenerated = '' AND has_column_privilege(c.oid, a.attnum, 'INSERT')
+			THEN format('INSERT INTO public.%I (%I) OVERRIDING SYSTEM VALUE SELECT (NULL::public.%I).%I WHERE false', c.relname, a.attname, c.relname, a.attname)
 		WHEN has_column_privilege(c.oid, a.attnum, 'UPDATE')
 			THEN format('UPDATE public.%I SET %I = DEFAULT WHERE false', c.relname, a.attname)
 		WHEN has_table_privilege(c.oid, 'DELETE')
@@ -629,13 +646,21 @@ SELECT relname, stmt FROM (
 	WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
 		AND ($PG_ALL = 1 OR c.relname::text IN ($named))
 ) x WHERE stmt IS NOT NULL ORDER BY relname, attnum LIMIT 1
+)
+SELECT EXISTS (SELECT FROM candidate) AS eligible,
+	coalesce((SELECT stmt FROM candidate), '') AS stmt,
+	coalesce((SELECT quote_ident(relname) FROM candidate), '') AS relname
+\\gset
+\\if :eligible
+SELECT :'stmt' \\gexec
+SELECT 'write ok ' || current_database() || '.' || :'relname' || ' (empty write: no row of a table with triggers)';
+\\endif
+ROLLBACK;
 Q
-			) || die "probe: $u cannot list its write privileges"
+			) || die "probe: $u cannot run its empty write in $database"
 			if [[ -n "$out" ]]; then
-				IFS=$'\t' read -r t empty_write <<< "$out"
-				printf 'BEGIN READ WRITE;\n%s;\nROLLBACK;\n' "$empty_write" | as_user >/dev/null || die "probe: $u cannot run its empty write in $database"
 				wrote=1
-				echo "write ok $database.$t (empty write: no row of a table with triggers)"
+				printf '%s\n' "$out"
 			fi
 		fi
 	fi
@@ -883,7 +908,7 @@ if [[ "${1:-}" == --self-test ]]; then self_test; exit; fi
 if [[ "${1:-}" == --check-tables ]]; then pg_tables_valid "${2:-}"; exit; fi
 [[ -n "${SSH_ORIGINAL_COMMAND:-}" ]] || die "run through Fleet's provisioner key (or: install <key>, --self-test, --check-tables <tables>)"
 read -ra cmd <<< "$SSH_ORIGINAL_COMMAND"
-[[ ${#cmd[@]} -le 7 ]] || die "too many arguments"
+[[ ${#cmd[@]} -le 8 ]] || die "too many arguments"
 case "${cmd[0]}" in
 	version) r_version ;;
 	self-update) [[ ${#cmd[@]} == 2 ]] || die "self-update <sha256>"; r_self_update "${cmd[1]}" ;;
@@ -893,7 +918,7 @@ case "${cmd[0]}" in
 	mysql-databases) [[ ${#cmd[@]} == 1 ]] || die "mysql-databases"; r_mysql_databases ;;
 	pg-databases) [[ ${#cmd[@]} == 1 ]] || die "pg-databases"; r_pg_databases ;;
 	pg-user) [[ ${#cmd[@]} == 5 ]] || die "pg-user <dbuser> <database> <tables> <level>"; r_pg_user "${cmd[1]}" "${cmd[2]}" "${cmd[3]}" "${cmd[4]}" ;;
-	pg-group) [[ ${#cmd[@]} == 6 || ${#cmd[@]} == 7 ]] || die "pg-group <group> <database> <approle> <rules> <level> [member]"; r_pg_group "${cmd[1]}" "${cmd[2]}" "${cmd[3]}" "${cmd[4]}" "${cmd[5]}" "${cmd[6]:-}" ;;
+	pg-group) (( ${#cmd[@]} >= 6 )) || die "pg-group <group> <database> <approle> <rules> <level> [member [relation]]"; r_pg_group "${cmd[1]}" "${cmd[2]}" "${cmd[3]}" "${cmd[4]}" "${cmd[5]}" "${cmd[6]:-}" "${cmd[7]:-}" ;;
 	pg-member) [[ ${#cmd[@]} == 5 ]] || die "pg-member <dbuser> <database> <group> <level>"; r_pg_member "${cmd[1]}" "${cmd[2]}" "${cmd[3]}" "${cmd[4]}" ;;
 	probe-pg) [[ ${#cmd[@]} == 5 || ${#cmd[@]} == 6 ]] || die "probe-pg <dbuser> <database> <tables> <level> [group]"; r_probe_pg "${cmd[1]}" "${cmd[2]}" "${cmd[3]}" "${cmd[4]}" "${cmd[5]:-}" ;;
 	revoke-pg) [[ ${#cmd[@]} == 3 || ${#cmd[@]} == 4 ]] || die "revoke-pg <dbuser> <database> [group]"; r_revoke_pg "${cmd[1]}" "${cmd[2]}" "${cmd[3]:-}" ;;

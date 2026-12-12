@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -210,7 +212,13 @@ func accessMirrorArgs(g accessGrant) []string {
 
 // accessMirrorNow mirrors the application role into grant g's group again, outside any transaction (the self-heal of a
 // refused write), and answers the recipe's lines (drift and summary). A variable so tests stand in for the server.
-var accessMirrorNow = func(ctx context.Context, g accessGrant, hops []accessHop) (string, error) {
+var (
+	errAccessClosedPublic    = errors.New("PUBLIC exposes a Closed object")
+	errAccessClosedRelation  = errors.New("denied relation is Closed")
+	errAccessMirrorInspected = errors.New("relation is outside Closed and the mirror is rate-limited")
+)
+
+var accessMirrorNow = func(ctx context.Context, g accessGrant, hops []accessHop, relation string, inspect bool) (string, error) {
 	prov, err := accessKey("provisioner")
 	if err != nil {
 		return "", err
@@ -220,5 +228,25 @@ var accessMirrorNow = func(ctx context.Context, g accessGrant, hops []accessHop)
 		return "", err
 	}
 	defer c.Close()
-	return accessRun(c, append(accessMirrorArgs(g), accessDBUser(g.ProjectID, g.ID)), "")
+	args := append(accessMirrorArgs(g), accessDBUser(g.ProjectID, g.ID))
+	if relation != "" {
+		if inspect {
+			relation = "?" + relation
+		}
+		args = append(args, relation)
+	}
+	out, err := accessRun(c, args, "")
+	if err != nil {
+		for _, line := range strings.Split(out, "\n") {
+			switch {
+			case strings.HasPrefix(line, "ERROR:  FL001: "):
+				return out, fmt.Errorf("%w: %s", errAccessClosedPublic, strings.TrimPrefix(line, "ERROR:  FL001: "))
+			case strings.HasPrefix(line, "ERROR:  FL002: "):
+				return out, errAccessClosedRelation
+			case strings.HasPrefix(line, "ERROR:  FL003: "):
+				return out, errAccessMirrorInspected
+			}
+		}
+	}
+	return out, err
 }

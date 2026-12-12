@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -66,6 +67,43 @@ func accessClosed(s contract.AccessScope, d accessDenial) bool {
 		}
 	}
 	return false
+}
+
+func accessDeniedRelation(d accessDenial) string {
+	switch d.Kind {
+	case "table", "relation", "view", "materialized view", "foreign table":
+		name, _ := strings.CutPrefix(d.Name, "public.")
+		if accessPGName.MatchString(name) {
+			return name
+		}
+	}
+	return ""
+}
+
+// A PUBLIC exposure applies to all ready logins of the affected mirror. Withdraw their serving records without
+// changing PostgreSQL ACLs or asking the provisioner to revoke any of the roles.
+func accessSuspendMirror(q *Request, g accessGrant, reason string) error {
+	rows, err := q.db().AccessGrantList(q.ctx(), g.ProjectID)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		other := accessGrantOf(db.AccessGrantGetRow(row))
+		if other.State != "ready" || other.ServerID != g.ServerID || accessGroupRole(other) != accessGroupRole(g) {
+			continue
+		}
+		if err := accessGrantTransition(q, other.ID, "failed"); err != nil {
+			return err
+		}
+		if err := q.db().AccessGrantNote(q.ctx(), db.AccessGrantNoteParams{ID: other.ID, Field: "error", Value: jsonBytes(reason)}); err != nil {
+			return err
+		}
+		if err := accessConnectionDown(q, other); err != nil {
+			return err
+		}
+	}
+	publish(q)
+	return nil
 }
 
 func accessSetupGapCause(grant string, d accessDenial) string {
@@ -132,14 +170,34 @@ func (a *App) accessSelfHeal(ctx context.Context, person, conn string, d accessD
 		what = "Fleet could not reach " + g.ServerID + " to mirror the application role: " + hopsErr.Error()
 	case !public:
 		what = "the object is outside schema public, which the grant does not mirror"
-	case !accessMirrorDue(g.ID):
-		what = "the application role was mirrored again moments ago"
 	default:
+		relation := accessDeniedRelation(d)
+		inspect := !accessMirrorDue(g.ID)
+		if inspect && relation == "" {
+			what = "the application role was mirrored again moments ago"
+			break
+		}
 		mctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-		steps, err := accessMirrorNow(mctx, g, hops)
+		steps, err := accessMirrorNow(mctx, g, hops, relation, inspect)
 		cancel()
 		if err != nil {
-			what = "mirroring the application role " + deref(g.Scope.AppRole) + " again failed: " + err.Error()
+			switch {
+			case errors.Is(err, errAccessClosedRelation):
+				return first, "", accessClosedMessage(d, conn)
+			case errors.Is(err, errAccessMirrorInspected):
+				what = "the application role was mirrored again moments ago"
+			case errors.Is(err, errAccessClosedPublic):
+				what = err.Error()
+				if suspendErr := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return accessSuspendMirror(q, g, err.Error())
+				}); suspendErr != nil {
+					what += ". Fleet could not suspend the affected grants: " + suspendErr.Error()
+				} else {
+					what += ". Fleet suspended the affected grants"
+				}
+			default:
+				what = "mirroring the application role " + deref(g.Scope.AppRole) + " again failed: " + err.Error()
+			}
 			break
 		}
 		drift := strings.Join(strings.Fields(strings.ReplaceAll(strings.TrimSpace(steps), "\n", " | ")), " ")

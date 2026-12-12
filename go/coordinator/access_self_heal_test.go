@@ -39,11 +39,20 @@ func TestAccessMirrorSelfHeal(t *testing.T) {
 	var mirrors atomic.Int32
 	mirror := accessMirrorNow
 	t.Cleanup(func() { accessMirrorNow = mirror })
-	accessMirrorNow = func(_ context.Context, g accessGrant, hops []accessHop) (string, error) {
+	accessMirrorNow = func(_ context.Context, g accessGrant, hops []accessHop, relation string, inspect bool) (string, error) {
 		if g.ID != "gw" || len(hops) != 1 || hops[0].ID != "pds20" || accessGroupRole(g) != "fleet_wg_cyprusbz_write" {
 			t.Errorf("mirror of %s through %+v", g.ID, hops)
 		}
 		mirrors.Add(1)
+		if relation == "user_secrets" {
+			return "", errAccessClosedRelation
+		}
+		if relation == "exposed" {
+			return "", errAccessClosedPublic
+		}
+		if inspect {
+			return "", errAccessMirrorInspected
+		}
 		return "drift grant EXECUTE on routine public.i18n_source_hash(text)\nmirror fleet_wg_cyprusbz_write of cyprusbz_app: 3 privileges, 1 granted, 0 revoked", nil
 	}
 	var calls atomic.Int32
@@ -142,5 +151,20 @@ func TestAccessMirrorSelfHeal(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), max(text), max(project_id) FROM problem WHERE data->>'cause' = 'problem:access-setup-gap:gw:function:i18n_source_hash' AND state <> 'closed'`).Scan(&problems, &text, &project); err != nil ||
 		problems != 1 || project != "wg" || !strings.Contains(text, "cyprusbz_app") || !strings.Contains(text, "cs-write") {
 		t.Fatalf("setup gap problems: %d %q %q %v", problems, text, project, err)
+	}
+	if res := execute("SELECT 1 FROM user_secrets", "table user_secrets"); !res.IsError || calls.Load() != 1 ||
+		!strings.Contains(res.Content[0].Text, "Closed on purpose") {
+		t.Fatalf("denial on a derived Closed view: %+v", res)
+	}
+	lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload)
+		SELECT 'gw2', project_id, server_id, kind, level, 'gw2', asked_by, 'ready', jsonb_set(payload, '{connection}', '"cs-write-2"')
+		FROM access_grant WHERE id = 'gw'`)
+	if res := execute("UPDATE exposed SET data = 'x'", "table exposed"); !res.IsError || calls.Load() != 1 ||
+		!strings.Contains(res.Content[0].Text, "suspended the affected grants") {
+		t.Fatalf("PUBLIC exposure: %+v", res)
+	}
+	var failed int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM access_grant WHERE id IN ('gw', 'gw2') AND state = 'failed'`).Scan(&failed); err != nil || failed != 2 {
+		t.Fatalf("suspended mirror members: %d %v", failed, err)
 	}
 }

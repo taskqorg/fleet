@@ -62,6 +62,10 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		t.Fatalf("PUBLIC exposes a Closed view: %v\n%s", err, out)
 	}
 	migrate("REVOKE SELECT ON session_report FROM PUBLIC")
+	if out, err := recipe("pg-group " + group + " app app_rw " + rules + " write " + login + " ?session_report"); err == nil ||
+		!strings.Contains(out, "FL002: Denied relation is Closed") {
+		t.Fatalf("classify a denied Closed-derived view: %v\n%s", err, out)
+	}
 	priv := func(sql string) string { return strings.TrimSpace(psql("app", sql)) }
 	expect := func(when string, checks map[string]string) {
 		t.Helper()
@@ -150,7 +154,7 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 			IF EXISTS (SELECT FROM i18n_audit_log) THEN RAISE EXCEPTION 'probe touched more than one row'; END IF;
 			INSERT INTO i18n_audit_log(event_id) VALUES (NEW.id); RETURN NEW; END$$;
 		CREATE TRIGGER part_audit AFTER UPDATE ON part_events FOR EACH ROW EXECUTE FUNCTION part_audit();
-		GRANT SELECT, UPDATE ON part_events TO app_rw; GRANT EXECUTE ON FUNCTION part_audit() TO app_rw`)
+		GRANT SELECT (data), UPDATE (data) ON part_events TO app_rw; GRANT EXECUTE ON FUNCTION part_audit() TO app_rw`)
 	if out, err := recipe("pg-group " + group + " app app_rw " + rules + " write " + login); err != nil {
 		t.Fatalf("mirror the partitioned table: %v\n%s", err, out)
 	}
@@ -205,7 +209,8 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 		t.Fatalf("stale mirror after last member's revoke: %v\n%s", err, out)
 	}
 	psql("app", "CREATE ROLE app_insert NOLOGIN")
-	migrate("CREATE TABLE insert_only (id int); GRANT SELECT, INSERT ON insert_only TO app_insert")
+	migrate("CREATE TABLE anchor (id int); GRANT SELECT ON anchor TO app_insert; " +
+		"CREATE TABLE insert_only (id int GENERATED ALWAYS AS IDENTITY); GRANT INSERT ON insert_only TO app_insert")
 	if out, err := recipe("pg-group " + group + " app app_insert * write"); err != nil {
 		t.Fatalf("mirror INSERT without DELETE: %v\n%s", err, out)
 	}
@@ -214,6 +219,10 @@ func TestFleetProvisionPGMirror(t *testing.T) {
 	}
 	if out, err := probe(login, "*", "write", group); err != nil || !strings.Contains(out, "write ok app.insert_only (empty write:") {
 		t.Fatalf("probe for INSERT without DELETE: %v\n%s", err, out)
+	}
+	migrate("ALTER TABLE insert_only RENAME TO \"write\tsegment\"")
+	if out, err := probe(login, "*", "write", group); err != nil || !strings.Contains(out, "write ok app.\"write\tsegment\" (empty write:") {
+		t.Fatalf("probe with a delimiter in an identifier: %v\n%s", err, out)
 	}
 	if out, err := recipe("revoke-pg " + login + " app " + group); err != nil {
 		t.Fatalf("revoke INSERT grant: %v\n%s", err, out)
