@@ -33,7 +33,18 @@ SELECT payload FROM delivery_release ORDER BY id;
 
 -- name: DeliveryReplacementPublications :many
 -- Rank successful publications before looking at the provider's observed changes.
-WITH publications AS (
+-- The run id is read from JSON in a materialized step first: under row security a ->> is not leakproof, so a join on
+-- it cannot use execution_pkey and probed every run of the project instead (143 s on production, 2026-12-12,
+-- under the GLOBAL write lock; 0.14 s this way).
+WITH drafts AS MATERIALIZED (
+ SELECT a.project_id, a.target, a.value, a.at, a.seq,
+  coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId') AS execution_id
+ FROM audit_log a
+ WHERE a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
+  AND coalesce(a.value->>'outcome','completed')='completed' AND coalesce(a.value->>'error','')=''
+  AND coalesce((a.value->>'number')::bigint,0)>0
+  AND a.value->>'headSha' ~* '^[0-9a-f]{40}$' AND a.value->>'host'<>''
+), publications AS (
  SELECT coalesce(e.task_id,s.task_id)::text AS task_id,
   split_part(a.target,':',2)::text AS repo, (a.value->>'host')::text AS host,
   (a.value->>'number')::bigint AS number, (a.value->>'headSha')::text AS head_sha,
@@ -42,18 +53,13 @@ WITH publications AS (
    CASE WHEN pg_input_is_valid(a.value#>>'{result,observedAt}','timestamp with time zone')
     THEN (a.value#>>'{result,observedAt}')::timestamptz END,a.at) DESC,a.seq DESC) AS latest,
   count(*) OVER (PARTITION BY t.id) AS total
- FROM audit_log a
- JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId')
-  AND e.project_id=a.project_id AND e.tombstoned_at IS NULL
+ FROM drafts a
+ JOIN execution e ON e.id=a.execution_id AND e.project_id=a.project_id AND e.tombstoned_at IS NULL
  LEFT JOIN session s ON s.id=e.session_id AND s.project_id=e.project_id AND s.tombstoned_at IS NULL
  JOIN task t ON t.id=coalesce(e.task_id,s.task_id) AND t.project_id=e.project_id
  WHERE t.state IN ('queued','in_progress','waiting','paused')
   AND t.accepted_at IS NULL AND t.tombstoned_at IS NULL
   AND (coalesce(cardinality(@project_ids::text[]),0)=0 OR t.project_id=ANY(@project_ids::text[]))
-  AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
-  AND coalesce(a.value->>'outcome','completed')='completed' AND coalesce(a.value->>'error','')=''
-  AND coalesce((a.value->>'number')::bigint,0)>0
-  AND a.value->>'headSha' ~* '^[0-9a-f]{40}$' AND a.value->>'host'<>''
 )
 SELECT task_id,repo,host,number,head_sha,branch FROM publications WHERE latest=1 AND total>1;
 

@@ -71,7 +71,16 @@ func TestCoordinatorHotQueryPlans(t *testing.T) {
 		INSERT INTO audit_log (id, project_id, target, field, actor)
 		 SELECT 'plan-audit-' || i, 'a', 'session:plan-session', 'field', 'owner@example.com'
 		 FROM generate_series(1, 4000) i;
-		ANALYZE execution, execution_spend, queued_message, artifact, definition, audit_log;
+		INSERT INTO task (id, title, project_id, state) VALUES ('plan-task', 'Plans', 'a', 'waiting');
+		INSERT INTO session (id, project_id, task_id, title) VALUES ('plan-task-session', 'a', 'plan-task', 'Plans');
+		INSERT INTO execution (id, project_id, kind, state, task_id, session_id)
+		 SELECT 'plan-task-run-' || i, 'a', 'agent_run', 'succeeded', 'plan-task', 'plan-task-session' FROM generate_series(1, 2) i;
+		INSERT INTO audit_log (id, project_id, target, field, actor, value)
+		 SELECT 'plan-publish-' || i, 'a', 'publishing:taskqorg/fleet', 'publish_draft', 'owner@example.com',
+		  jsonb_build_object('host', 'github.com', 'number', i, 'headSha', repeat('a', 40),
+		   'sourceExecutionId', CASE WHEN i <= 2 THEN 'plan-task-run-' || i ELSE 'plan-run-' || i END)
+		 FROM generate_series(1, 400) i;
+		ANALYZE task, session, execution, execution_spend, queued_message, artifact, definition, audit_log;
 	`)
 	request := scopedRequest(e.ctx, e.app, &Person{Email: "owner@example.com", Owner: true})
 	err := e.appStore.Write(e.ctx, request, nil, func(q *Request) error {
@@ -128,7 +137,19 @@ func TestCoordinatorHotQueryPlans(t *testing.T) {
 				_, err := d.BotExecutionMutated(ctx, "plan-open")
 				return err
 			}},
+			// Both run under the GLOBAL write lock (delivery observation, task lifecycle). On production their RLS plans
+			// probed every run of a project per publication (143 s) or read every run (3.8 s) and starved host writes.
+			{"delivery replacement publications", "execution_pkey", func() error {
+				_, err := d.DeliveryReplacementPublications(ctx, nil)
+				return err
+			}},
+			{"task pending work", "execution_session", func() error {
+				_, err := d.TaskPendingWork(ctx, db.TaskPendingWorkParams{TaskID: ptr("plan-task"), IncludeReplies: true})
+				return err
+			}},
 		}
+		// A scan a probe's plan must not contain.
+		avoid := map[string]string{"task pending work": "Seq Scan on execution "}
 		for _, probe := range probes {
 			t.Run(probe.name, func(t *testing.T) {
 				before := len(rec.order)
@@ -157,6 +178,9 @@ func TestCoordinatorHotQueryPlans(t *testing.T) {
 				}
 				if !strings.Contains(plan, "Scan using "+probe.index+" ") && !strings.Contains(plan, "Bitmap Index Scan on "+probe.index+" ") {
 					t.Fatalf("expected %s in the plan:\n%s", probe.index, plan)
+				}
+				if scan := avoid[probe.name]; scan != "" && strings.Contains(plan, scan) {
+					t.Fatalf("unexpected %q in the plan:\n%s", scan, plan)
 				}
 			})
 		}

@@ -140,17 +140,25 @@ WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))));
 
 -- name: TaskPendingWork :one
+-- One EXISTS per way a run belongs to the task, each reached from the task through an index. Under row security the
+-- enum state and kind conditions are not leakproof, so one EXISTS joining these ways with OR read every run in a
+-- sequential scan (3.8 s on production, 2026-12-12, under the GLOBAL write lock; 5 ms this way).
 SELECT (
- EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
- AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly') AND (x.task_id= @task_id OR (x.task_id IS NULL AND EXISTS (
-  SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id= @task_id))
-  -- A helper conversation a task run started is the task's open handoff while it is preparing, running or waiting,
-  -- however long a passing placement wait lasts. Only a run held by a defect-class placement cause (dispatch.go
-  -- placementDefectWait) stops holding back the offer: it needs a fix, not time.
-  OR (x.task_id IS NULL AND NOT (x.state='preparing' AND x.wait_reason IS NOT NULL
-   AND coalesce((x.data->>'placementDefect')::boolean, false))
-   AND EXISTS (SELECT 1 FROM session s JOIN execution p ON p.id=s.created_by_execution_id
-   WHERE s.id=x.session_id AND p.task_id= @task_id))))
+ EXISTS (SELECT 1 FROM execution x WHERE x.task_id= @task_id
+  AND x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
+  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly'))
+ OR EXISTS (SELECT 1 FROM session s JOIN execution x ON x.session_id=s.id
+  WHERE s.task_id= @task_id AND x.task_id IS NULL
+  AND x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
+  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly'))
+ -- A helper conversation a task run started is the task's open handoff while it is preparing, running or waiting,
+ -- however long a passing placement wait lasts. Only a run held by a defect-class placement cause (dispatch.go
+ -- placementDefectWait) stops holding back the offer: it needs a fix, not time.
+ OR EXISTS (SELECT 1 FROM execution p JOIN session s ON s.created_by_execution_id=p.id JOIN execution x ON x.session_id=s.id
+  WHERE p.task_id= @task_id AND x.task_id IS NULL
+  AND NOT (x.state='preparing' AND x.wait_reason IS NOT NULL AND coalesce((x.data->>'placementDefect')::boolean, false))
+  AND x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
+  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly'))
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL
   AND (qm.task_id= @task_id OR ss.task_id= @task_id OR ss.payload->>'deliveryId'= @task_id))
