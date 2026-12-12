@@ -112,6 +112,7 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 	}
 	rows, err := q.db().WorkStallsView(q.ctx(), db.WorkStallsViewParams{
 		Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...),
+		DispatchWaitSecs: executionDispatchWaitLimit.Seconds(), WaitingSecs: executionSilentLimit.Seconds(),
 	})
 	for _, row := range rows {
 		out.Stalls = append(out.Stalls, contract.WorkStallRow{
@@ -440,7 +441,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	var open []db.OpenWorkStallsRow
 	var system bool
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		signals, err = q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{NowAt: tsOf(&now)})
+		signals, err = q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, nil))
 		if err != nil {
 			return err
 		}
@@ -483,7 +484,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 }
 
 func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptRecovery bool) error {
-	current, err := q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: &taskID})
+	current, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &taskID))
 	if err != nil || len(current) == 0 {
 		return err
 	}
@@ -501,6 +502,15 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 	}
 	if s.QuestionKind == "acceptance" {
 		evidence.OwnerOnlyReason = ownerOnlyHumanAcceptance
+	}
+	if s.StallKind == handoffStall && attemptRecovery {
+		retried, refusal, err := settleHandoffExpiry(q, s)
+		if err != nil || retried {
+			return err
+		}
+		if refusal != "" {
+			evidence.Reason = cutRunes(evidence.Reason+" Automatic retry refused: "+refusal, 480)
+		}
 	}
 	if s.StallKind == "blocked" {
 		if pending, err := taskGitLabInstallationPending(q, taskID); err != nil || pending {

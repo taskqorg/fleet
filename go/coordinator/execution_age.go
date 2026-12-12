@@ -1,0 +1,87 @@
+package main
+
+import (
+	"errors"
+	"time"
+
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Execution age (state deadlines, S3). A live run no longer hides its task:
+// a run placed on a host that sends no event within executionHandoffLimit is
+// a handoff stall, and a running run with no event for executionSilentLimit
+// is a silent stall. Only the handoff stall cancels anything, and only a run
+// that never started; a silent run is reported to the stall ladder and never
+// stopped by Fleet.
+const (
+	executionHandoffLimit = 15 * time.Minute
+	executionSilentLimit  = 60 * time.Minute
+	// executionDispatchWaitLimit: a run not yet placed on a host shows on the stalls view past it.
+	executionDispatchWaitLimit = 30 * time.Minute
+
+	handoffStall     = "handoff"
+	silentStall      = "silent"
+	handoffLimitStop = "handoff-limit"
+	handoffRetry     = "stall-retry-handoff"
+)
+
+func taskStallSignalParams(now time.Time, taskID *string) db.TaskStallSignalsParams {
+	return db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: taskID,
+		HandoffSecs: executionHandoffLimit.Seconds(), SilentSecs: executionSilentLimit.Seconds()}
+}
+
+// settleHandoffExpiry cancels a placed run that sent no event within its
+// handoff limit and, once the cancellation is confirmed, retries the task once
+// per session. It answers whether a retry was admitted and the refusal that
+// the stall carries to its next actor otherwise.
+func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow) (bool, string, error) {
+	run, err := executionMaybe(q, s.ExecutionID)
+	if err != nil || run == nil {
+		return false, "", err
+	}
+	if !run.terminal() {
+		if run.State != "preparing" || isTrue(run.StopRequested) {
+			return false, "", nil
+		}
+		if _, err := requestExecutionStopWithPolicy(q, run.ID, false, handoffLimitStop); err != nil {
+			return false, stallRetryRefusal(err), stallRetryError(err)
+		}
+		if run, err = executionMaybe(q, run.ID); err != nil || run == nil || !run.terminal() {
+			// The host holds the start: its stop confirms the cancellation later.
+			return false, "", err
+		}
+	}
+	if run.State != "cancelled" || run.unconfirmed() || run.AutomaticStop != handoffLimitStop || run.SessionID == "" {
+		return false, "", nil
+	}
+	seen, err := q.db().WorkStallRetrySeen(q.ctx(), db.WorkStallRetrySeenParams{
+		Target: "task:" + s.TaskID, Field: handoffRetry, Signature: jsonBytes(run.SessionID),
+	})
+	if err != nil || seen {
+		return false, "", err
+	}
+	if err := kitLock(q, "session:"+run.SessionID); err != nil {
+		return false, "", err
+	}
+	t, err := taskLoad(q, s.TaskID)
+	if err != nil {
+		return false, "", err
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && latest.ID != run.ID {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if _, err := retryTaskRecovery(q, t, latest, "stalled", "", ""); err != nil {
+		return false, stallRetryRefusal(err), stallRetryError(err)
+	}
+	if err := audit(q, "task:"+t.ID, handoffRetry, nil, run.SessionID, auditExtra{ProjectID: t.ProjectID,
+		Reason: "The run never started on its host within " + executionHandoffLimit.String()}); err != nil {
+		return false, "", err
+	}
+	return true, "", clearSupersededTaskRecovery(q, t.ID)
+}

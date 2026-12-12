@@ -547,7 +547,7 @@ func observeWorkStall(q *Request, key workStallKey, lock bool) (db.Task, error) 
 			return t, stale
 		}
 	}
-	signals, err := q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: &t.ID})
+	signals, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &t.ID))
 	if err != nil {
 		return t, err
 	}
