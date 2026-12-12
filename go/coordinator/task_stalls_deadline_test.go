@@ -47,6 +47,7 @@ func advanceSeededStall(t *testing.T, e *testCoordEnv, id string, now time.Time)
 // actor. One more stage window later the owner gets the card.
 func TestWorkStallStuckDiagnosisReachesOwner(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
 	now := time.Now().UTC()
 	fresh := seedStuckSystemStall(t, e, "diagnosis", "stuck", now.Add(-10*time.Minute))
 	if stage, card := advanceSeededStall(t, e, fresh, now); stage != "diagnosis" || card {
@@ -62,10 +63,24 @@ func TestWorkStallStuckDiagnosisReachesOwner(t *testing.T) {
 // at once instead of waiting out a window nobody works in.
 func TestWorkStallDiagnosisWithoutBotGoesToOwner(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
 	now := time.Now().UTC()
 	id := seedStuckSystemStall(t, e, "system", "working", now.Add(-time.Hour))
 	lifecycleSQL(t, e, `UPDATE problem SET stall_deadline=$2 WHERE id=$1`, id, now.Add(-time.Minute))
 	if stage, _ := advanceSeededStall(t, e, id, now); stage != "owner" {
 		t.Fatalf("system stage expired without a bot: stage=%q, want owner", stage)
+	}
+}
+
+// A stuck diagnosis that predates the coordinator counts from its start.
+func TestWorkStallStuckCountsFromDeploy(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now().UTC()
+	id := seedStuckSystemStall(t, e, "diagnosis", "stuck", now.Add(-48*time.Hour))
+	if stage, _ := advanceSeededStall(t, e, id, now); stage != "diagnosis" {
+		t.Fatalf("a deploy moved an old stuck stall at once: stage=%q", stage)
+	}
+	if stage, _ := advanceSeededStall(t, e, id, coordinatorStart.Add(workStallPassWindow+time.Minute)); stage != "owner" {
+		t.Fatalf("one window after the deploy: stage=%q, want owner", stage)
 	}
 }

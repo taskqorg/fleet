@@ -15,6 +15,14 @@ func seedUnownedProblem(t *testing.T, e *testCoordEnv, source, project, data str
 	return id
 }
 
+// sinceDeploy lets rows older than the test process count toward their limits.
+func sinceDeploy(t *testing.T) {
+	t.Helper()
+	before := coordinatorStart
+	coordinatorStart = time.Time{}
+	t.Cleanup(func() { coordinatorStart = before })
+}
+
 func runOwnerDeadlines(t *testing.T, e *testCoordEnv, now time.Time) {
 	t.Helper()
 	if err := e.app.store.Write(e.ctx, nil, []string{"problems:watch"}, func(q *Request) error {
@@ -39,6 +47,7 @@ func problemActor(t *testing.T, e *testCoordEnv, id string) (owner string, card 
 // project's bot, then the Problems duty bot.
 func TestProblemOwnerDeadlineWalksTheChain(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
 	now := time.Now().UTC()
 	old := now.Add(-problemOwnerLimit - time.Minute)
 
@@ -68,11 +77,22 @@ func TestProblemOwnerDeadlineWalksTheChain(t *testing.T) {
 		t.Fatalf("owner cards after a second pass = %d (%v), want 1", cards, err)
 	}
 
-	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('deadline-project-bot','hello-world',$1,1)`, testOwnerEmail)
+	// A bot of the project that is not its PM is no rung.
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('deadline-a-helper','hello-world',$1,1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul)
+		VALUES ('deadline-a-helper',1,'helper','Helper','claude','','')`)
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('deadline-pm','hello-world',$1,1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul)
+		VALUES ('deadline-pm',1,'pm','PM','pm','','')`)
 	projectOnly := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, old)
+	// Task recovery acts only through a duty bot: without one it goes to the owner.
+	recovery := seedUnownedProblem(t, e, "task-recovery", "hello-world", `{}`, old)
 	runOwnerDeadlines(t, e, now)
-	if owner, card := problemActor(t, e, projectOnly); owner != "deadline-project-bot" || card {
-		t.Fatalf("project bot rung: owner=%q card=%v", owner, card)
+	if owner, card := problemActor(t, e, projectOnly); owner != "deadline-pm" || card {
+		t.Fatalf("PM bot rung: owner=%q card=%v", owner, card)
+	}
+	if owner, card := problemActor(t, e, recovery); owner != "" || !card {
+		t.Fatalf("task recovery without duty: owner=%q card=%v, want an owner card", owner, card)
 	}
 
 	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('deadline-duty','fleet',$1,1)`, testOwnerEmail)
@@ -106,5 +126,61 @@ func TestProblemRecoverOnOtherSourceNamesNextActor(t *testing.T) {
 	status, body := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": id, "action": "retry", "reason": "Unblock the task"}, e.ownerHeaders())
 	if text := string(jsonBytes(body)); status != 409 || !strings.Contains(text, "owner bot recover-owner acts on it with problem_update or problem_escalate") {
 		t.Fatalf("retry on an owned review-convergence Problem = %d %s", status, text)
+	}
+}
+
+// A row whose hand-off is refused is skipped for one limit and never fails
+// the pass; one pass hands off at most limitPassCap rows.
+func TestProblemOwnerDeadlineRefusalAndCap(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	old := now.Add(-problemOwnerLimit - time.Hour)
+	refused := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, old.Add(-time.Hour))
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,cause,asked_at)
+		VALUES ($1,'operator_decision','hello-world','An older card for this cause','["Other"]',$2,now())`,
+		newID(), "invented-deadline:"+refused)
+	var rest []string
+	for range limitPassCap + 2 {
+		rest = append(rest, seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, old))
+	}
+	runOwnerDeadlines(t, e, now)
+	var rung string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'ownerDeadlineRung','') FROM problem WHERE id=$1`, refused).Scan(&rung); err != nil || rung != "failed" {
+		t.Fatalf("refused hand-off rung = %q (%v), want failed", rung, err)
+	}
+	handled := 0
+	for _, id := range rest {
+		if _, card := problemActor(t, e, id); card {
+			handled++
+		}
+	}
+	if handled != limitPassCap-1 {
+		t.Fatalf("one pass handed off %d other rows, want %d", handled, limitPassCap-1)
+	}
+	runOwnerDeadlines(t, e, now)
+	handled = 0
+	for _, id := range rest {
+		if _, card := problemActor(t, e, id); card {
+			handled++
+		}
+	}
+	if handled != len(rest) {
+		t.Fatalf("second pass: %d of %d handed off", handled, len(rest))
+	}
+}
+
+// Rows older than the coordinator's start count from the start: no burst on deploy.
+func TestProblemOwnerDeadlineCountsFromDeploy(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now().UTC()
+	id := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, now.Add(-48*time.Hour))
+	runOwnerDeadlines(t, e, now)
+	if owner, card := problemActor(t, e, id); owner != "" || card {
+		t.Fatalf("a deploy handed off an old row at once: owner=%q card=%v", owner, card)
+	}
+	runOwnerDeadlines(t, e, coordinatorStart.Add(problemOwnerLimit+time.Minute))
+	if _, card := problemActor(t, e, id); !card {
+		t.Fatal("the row did not reach its owner card one limit after the deploy")
 	}
 }
