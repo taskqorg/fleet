@@ -381,6 +381,29 @@ func (q *Queries) ArtExecution(ctx context.Context, id string) (ArtExecutionRow,
 	return i, err
 }
 
+const artExpiredCopyLock = `-- name: ArtExpiredCopyLock :one
+SELECT state, upload_id, staging_key FROM artifact_copy WHERE artifact_id=$1 AND store_id=$2
+  AND state IN ('pending','copying') AND lease_expires_at < now() FOR UPDATE
+`
+
+type ArtExpiredCopyLockParams struct {
+	ArtifactID string
+	StoreID    string
+}
+
+type ArtExpiredCopyLockRow struct {
+	State      string
+	UploadID   *string
+	StagingKey *string
+}
+
+func (q *Queries) ArtExpiredCopyLock(ctx context.Context, arg ArtExpiredCopyLockParams) (ArtExpiredCopyLockRow, error) {
+	row := q.db.QueryRow(ctx, artExpiredCopyLock, arg.ArtifactID, arg.StoreID)
+	var i ArtExpiredCopyLockRow
+	err := row.Scan(&i.State, &i.UploadID, &i.StagingKey)
+	return i, err
+}
+
 const artFailUnstored = `-- name: ArtFailUnstored :exec
 UPDATE artifact SET state='failed',last_error= $1
 WHERE id= $2 AND state='pending' AND NOT EXISTS (SELECT 1 FROM artifact_copy WHERE artifact_id= $2 AND state='verified')

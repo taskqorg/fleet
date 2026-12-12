@@ -267,6 +267,10 @@ UPDATE artifact SET state='deleted',deleted_at=now(),deleted_by= @deleted_by WHE
 -- name: ArtLeasesExpired :many
 SELECT artifact_id,store_id,state,upload_id,staging_key FROM artifact_copy WHERE state IN ('pending','copying') AND lease_expires_at < now();
 
+-- name: ArtExpiredCopyLock :one
+SELECT state, upload_id, staging_key FROM artifact_copy WHERE artifact_id=$1 AND store_id=$2
+  AND state IN ('pending','copying') AND lease_expires_at < now() FOR UPDATE;
+
 -- name: ArtExecution :one
 -- The execution an artifact belongs to: its host, project, task, experiment and declared required names.
 SELECT id, coalesce(host_id,'')::text AS host_id, project_id, task_id, experiment_id,

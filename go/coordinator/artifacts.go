@@ -1210,6 +1210,12 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 	}
 	err = txCtx(ctx, a, func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
+		if _, err := db.New(tx).ArtCopyStateForUpdate(tctx, db.ArtCopyStateForUpdateParams{ArtifactID: x.ID, StoreID: s.ID}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fail(503, "Artifact reservation changed")
+			}
+			return err
+		}
 		fresh, err := copyOf(tctx, a, x.ID, s.ID)
 		if err != nil {
 			return err
@@ -1340,6 +1346,12 @@ func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, 
 		state = c.State
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		d := db.New(tx)
+		if _, err := d.ArtCopyStateForUpdate(tctx, db.ArtCopyStateForUpdateParams{ArtifactID: x.ID, StoreID: s.ID}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
 		fresh, err := copyOf(tctx, a, x.ID, s.ID)
 		if err != nil || !c.sameReservation(fresh) {
 			return err
@@ -2084,48 +2096,67 @@ func expireLeases(ctx context.Context, a *App) error {
 		if err != nil {
 			continue
 		}
-		if x.State == "pending" {
-			current, err := connDB(ctx, a).PendingReviewReports(ctx, &x.ID)
-			if err != nil || len(current) != 0 {
-				repairErr = errors.Join(repairErr, err)
-				continue
-			}
-		}
-		active, err := connDB(ctx, a).ArtVerifyQueued(ctx, db.ArtVerifyQueuedParams{HostID: &s.HostID, ArtifactID: x.ID, StoreID: s.ID})
-		if err != nil {
-			repairErr = errors.Join(repairErr, err)
-			continue
-		}
-		if active {
-			continue
-		}
 		c := &copyRow{StoreID: copy.StoreID, State: copy.State, StagingKey: copy.StagingKey, UploadID: copy.UploadID}
-		if s.Bucket != "" {
-			if up := deref(c.UploadID); up != "" {
-				if s.State != "unreachable" {
-					if t, err := tunnel(s); err == nil {
-						_ = t.AbortMultipartUpload(s.Bucket, deref(c.StagingKey), up)
-					}
-				}
-			} else if n, err := objectSizeProbe(ctx, a, s, keyOf(x)); err == nil && n == x.Size {
-				stored, err := settleReservation(ctx, a, x, s, c)
-				if err != nil {
-					return err
-				}
-				if stored {
-					if err := settleCopy(ctx, a, x); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-		}
-
-		if err := reject(ctx, a, x, s, deref(c.StagingKey), "upload lease expired", c); err != nil {
-			return errors.Join(repairErr, err)
+		if err := expireUploadReservation(ctx, a, x, s, c); err != nil {
+			repairErr = errors.Join(repairErr, err)
 		}
 	}
 	return repairErr
+}
+
+func expireUploadReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) error {
+	promoted := false
+	if s.Bucket != "" && deref(c.UploadID) == "" {
+		n, err := objectSizeProbe(ctx, a, s, keyOf(x))
+		promoted = err == nil && n == x.Size
+	}
+	settled := false
+	err := txCtx(ctx, a, func(tx pgx.Tx) error {
+		settled = false
+		tctx := context.WithValue(ctx, txKey{}, tx)
+		d := db.New(tx)
+		// Serialize with terminal receipts before deciding which path owns the reservation.
+		if x.ExecutionID != nil {
+			if err := acquireTxLocks(tctx, tx, "execution:"+*x.ExecutionID); err != nil {
+				return err
+			}
+		}
+		reports, err := d.PendingReviewReports(tctx, &x.ID)
+		if err != nil || len(reports) != 0 {
+			return err
+		}
+		fresh, err := d.ArtExpiredCopyLock(tctx, db.ArtExpiredCopyLockParams{ArtifactID: x.ID, StoreID: s.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !c.sameReservation(&copyRow{StoreID: s.ID, State: fresh.State, StagingKey: fresh.StagingKey, UploadID: fresh.UploadID}) {
+			return nil
+		}
+		open, err := verificationOpen(tctx, a, x.ID, s)
+		if err != nil || open {
+			return err
+		}
+		settled = true
+		if promoted {
+			return copyVerified(tctx, tx, x, s)
+		}
+		return rejectCopy(tctx, d, x.ID, s.ID, "upload lease expired")
+	})
+	if err != nil || !settled {
+		return err
+	}
+	if !promoted {
+		if up := deref(c.UploadID); up != "" && s.Bucket != "" && s.State != "unreachable" {
+			if client, err := tunnel(s); err == nil {
+				_ = client.AbortMultipartUpload(s.Bucket, deref(c.StagingKey), up)
+			}
+		}
+		deleteRejectedStaging(s, deref(c.StagingKey))
+	}
+	return settleCopy(ctx, a, x)
 }
 
 func glob(p string) *regexp.Regexp {
@@ -2385,6 +2416,12 @@ func saveTaskObject(ctx context.Context, a *App, projectID, taskID *string, scop
 
 // A caller that has reserved an ID can retry the same immutable object without creating another artifact.
 func saveTaskObjectAs(ctx context.Context, a *App, projectID, taskID *string, scope, executionID, name string, data []byte, media, reservedID string) (string, string, error) {
+	return saveTaskObjectWith(ctx, a, projectID, taskID, scope, executionID, name, data, media, reservedID, writeObject)
+}
+
+func saveTaskObjectWith(ctx context.Context, a *App, projectID, taskID *string, scope, executionID, name string, data []byte, media, reservedID string,
+	writeBytes func(context.Context, *App, *string, string, []byte, string) (*StoreRow, string, error),
+) (string, string, error) {
 	// The object is written in the row transaction under its object lock (writeObject), so a purge of the same content
 	// either finished before (the object is written again) or sees this copy.
 	id, hash := reservedID, ""
@@ -2409,7 +2446,7 @@ func saveTaskObjectAs(ctx context.Context, a *App, projectID, taskID *string, sc
 				return err
 			}
 		}
-		target, h, err := writeObject(context.WithValue(ctx, txKey{}, tx), a, projectID, scope, data, media)
+		target, h, err := writeBytes(context.WithValue(ctx, txKey{}, tx), a, projectID, scope, data, media)
 		if err != nil {
 			return err
 		}

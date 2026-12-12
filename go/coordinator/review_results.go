@@ -119,8 +119,8 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 			}
 			a := q.app
 			claim.Call = func(ctx context.Context) any {
-				_, _, err := saveTaskObjectAs(ctx, a, review.ProjectID, task, scope, e.ID, "review-reply.md",
-					[]byte(final), "text/markdown; charset=utf-8", deref(id))
+				_, _, err := saveTaskObjectWith(ctx, a, review.ProjectID, task, scope, e.ID, "review-reply.md",
+					[]byte(final), "text/markdown; charset=utf-8", deref(id), writeReviewObject)
 				if err != nil {
 					return err
 				}
@@ -180,6 +180,16 @@ func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status 
 		}
 		if err != nil {
 			return err
+		}
+	} else if artifactID == nil {
+		p, err := q.db().ProblemOpenGet(q.ctx(), reviewResultCause(e.ID))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if !pendingReviewProblem(p) {
+			if err := raiseMissingReviewReport(q, s, e, "", missingReason); err != nil {
+				return err
+			}
 		}
 	}
 	if artifactID != nil {
@@ -261,6 +271,13 @@ func reconcilePendingReviewReport(q *Request, candidate db.PendingReviewReportsR
 		return err
 	}
 	for _, copy := range copies {
+		state, err := d.ArtCopyStateForUpdate(ctx, db.ArtCopyStateForUpdateParams{ArtifactID: row.ID, StoreID: copy.StoreID})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && state != "pending" && state != "copying") {
+			continue
+		}
+		if err != nil {
+			return err
+		}
 		store, err := storeGet(withTx(q), q.app, copy.StoreID)
 		if err != nil {
 			return err
@@ -360,25 +377,10 @@ func repairReviewReport(q *Request, row db.Artifact, executionID string) error {
 		if reserved == row.ID || reserved == "" {
 			reserved = newID()
 		}
-		id, _, err = saveTaskObjectAs(withTx(q), q.app, row.ProjectID, task, row.Scope, e.ID, "review-reply.md",
-			data, "text/markdown; charset=utf-8", reserved)
+		id, _, err = saveTaskObjectWith(withTx(q), q.app, row.ProjectID, task, row.Scope, e.ID, "review-reply.md",
+			data, "text/markdown; charset=utf-8", reserved, writeReviewObject)
 		if err != nil {
 			return err
-		}
-		_, open, err := artifactRead(withTx(q), q.app, id, nil)
-		if err != nil {
-			return err
-		}
-		body, err := open()
-		if err != nil {
-			return err
-		}
-		matches, err := matchingReviewDigest(body, sha256hex(data))
-		if err != nil {
-			return err
-		}
-		if !matches {
-			return fail(409, "Recovered review result does not match the retained reply")
 		}
 	}
 	if err := queueReviewResult(q, e.ID, status); err != nil {
@@ -492,7 +494,7 @@ func readReviewDigest(body io.ReadCloser) (string, error) {
 }
 
 // Keep an independently verified copy of the misplaced bytes before repairing
-// the content key. The caller holds that key's object lock from writeObject.
+// the content key. The caller holds that key's object lock.
 func repairCorruptReviewObject(ctx context.Context, a *App, store *StoreRow, artifact *Artifact, data []byte) error {
 	key := keyOf(artifact)
 	size, err := objectSizeProbe(ctx, a, store, key)
@@ -530,28 +532,63 @@ func repairCorruptReviewObject(ctx context.Context, a *App, store *StoreRow, art
 	return client.Put(store.Bucket, key, data, artifact.MediaType)
 }
 
-func restoreReviewReport(q *Request, row db.Artifact, data []byte) error {
-	ctx, d := q.ctx(), q.db()
-	target, _, err := writeObject(withTx(q), q.app, row.ProjectID, row.Scope, data, row.MediaType)
+func writeReviewObject(ctx context.Context, a *App, projectID *string, scope string, data []byte, media string) (*StoreRow, string, error) {
+	target, err := selectStore(ctx, a, artifactLocations(a, projectID), "")
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	artifact := artifactOf(row)
-	matches, err := reviewObjectMatches(ctx, target, keyOf(&artifact), &artifact)
+	if target == nil {
+		return nil, "", failCode(409, "No reachable store in the project locations", "no_store")
+	}
+	artifact := Artifact{ID: newID(), ProjectID: projectID, Scope: scope, Size: int64(len(data)), ContentHash: sha256hex(data), MediaType: media}
+	key := keyOf(&artifact)
+	tx, ok := ctx.Value(txKey{}).(pgx.Tx)
+	if !ok {
+		return nil, "", errors.New("review object write requires a transaction")
+	}
+	if err := objectLock(ctx, tx, target.ID, key); err != nil {
+		return nil, "", err
+	}
+	size, err := objectSizeProbe(ctx, a, target, key)
 	if err != nil {
-		return err
+		return nil, "", err
+	}
+	if size < 0 {
+		client, err := tunnel(target)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := client.Put(target.Bucket, key, data, media); err != nil {
+			return nil, "", err
+		}
+	} else {
+		matches, err := reviewObjectMatches(ctx, target, key, &artifact)
+		if err != nil {
+			return nil, "", err
+		}
+		if matches {
+			return target, artifact.ContentHash, nil
+		}
+		if err := repairCorruptReviewObject(ctx, a, target, &artifact, data); err != nil {
+			return nil, "", err
+		}
+	}
+	matches, err := reviewObjectMatches(ctx, target, key, &artifact)
+	if err != nil {
+		return nil, "", err
 	}
 	if !matches {
-		if err := repairCorruptReviewObject(withTx(q), q.app, target, &artifact, data); err != nil {
-			return err
-		}
-		matches, err = reviewObjectMatches(ctx, target, keyOf(&artifact), &artifact)
-		if err != nil {
-			return err
-		}
-		if !matches {
-			return fail(409, "Recovered review object does not match its reserved digest")
-		}
+		return nil, "", fail(409, "Recovered review object does not match its reserved digest")
+	}
+	storeObjectObserved(ctx, a, target)
+	return target, artifact.ContentHash, nil
+}
+
+func restoreReviewReport(q *Request, row db.Artifact, data []byte) error {
+	ctx, d := q.ctx(), q.db()
+	target, _, err := writeReviewObject(withTx(q), q.app, row.ProjectID, row.Scope, data, row.MediaType)
+	if err != nil {
+		return err
 	}
 	state, err := d.ArtCopyStateForUpdate(ctx, db.ArtCopyStateForUpdateParams{ArtifactID: row.ID, StoreID: target.ID})
 	switch {
@@ -575,10 +612,6 @@ func restoreReviewReport(q *Request, row db.Artifact, data []byte) error {
 }
 
 func missingPendingReviewReport(q *Request, s *agentSession, e *agentExecution, artifact, status string) error {
-	task, err := reviewResultTask(q, s, s.ProjectID, strPtr(e.TaskID))
-	if err != nil {
-		return err
-	}
 	if err := queueReviewResult(q, e.ID, status); err != nil {
 		return err
 	}
@@ -586,6 +619,14 @@ func missingPendingReviewReport(q *Request, s *agentSession, e *agentExecution, 
 		return err
 	}
 	reason := firstString(confirmedReviewStopReason(e), "the review ended without a final reply")
+	return raiseMissingReviewReport(q, s, e, artifact, reason)
+}
+
+func raiseMissingReviewReport(q *Request, s *agentSession, e *agentExecution, artifact, reason string) error {
+	task, err := reviewResultTask(q, s, s.ProjectID, strPtr(e.TaskID))
+	if err != nil {
+		return err
+	}
 	return problemRaise(q, reviewResultQueue, Problem{Cause: reviewResultCause(e.ID), ProjectID: s.ProjectID, RefreshText: true,
 		Text: "Detached Review has no stored result because " + reason + ".",
 		Data: map[string]string{

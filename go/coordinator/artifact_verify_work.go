@@ -27,6 +27,12 @@ func queueLegacyVerification(ctx context.Context, a *App, x *Artifact, s *StoreR
 	state := "unknown"
 	err := txCtx(ctx, a, func(tx pgx.Tx) error {
 		q := backgroundRequest(ctx, a, tx)
+		if _, err := q.db().ArtCopyStateForUpdate(q.ctx(), db.ArtCopyStateForUpdateParams{ArtifactID: x.ID, StoreID: s.ID}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
 		current, err := copyOf(q.ctx(), a, x.ID, s.ID)
 		if err != nil || c.StagingKey == nil || !c.sameReservation(current) {
 			return err
