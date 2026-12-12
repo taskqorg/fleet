@@ -169,6 +169,95 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 	}
 	checkWake(run, id)
 
+	for _, tc := range []struct {
+		name          string
+		retainedReply bool
+	}{
+		{"pending-report-with-reply", true},
+		{"pending-report-without-reply", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := tc.name
+			command := seedReview(run, "read")
+			if tc.retainedReply {
+				replayNativeEvent(t, e, hostAuth, host, run, "item.completed", 1,
+					fmt.Sprintf(`{"item":{"type":"agent_message","phase":"final_answer"},"fleetNormalized":{"blocks":[{"kind":"text","role":"agent","markdown":%q}]}}`, report))
+			}
+			replayLaunchReceipt(t, e, hostAuth, host, command, run, contract.ReceiptStatusCompleted, "")
+			pending := newID()
+			lifecycleSQL(t, e, `INSERT INTO artifact
+				(id,project_id,scope,content_hash,size,media_type,name,execution_id,required,role,state)
+				VALUES ($1,'hello-world','prod',$2,12,'text/markdown','review-report.md',$3,false,'original','pending')`,
+				pending, strings.Repeat("a", 64), run)
+			if tc.retainedReply {
+				lifecycleSQL(t, e, `UPDATE review_result_work SET artifact_id=$2 WHERE execution_id=$1`, run, pending)
+			}
+			now := time.Now()
+			kit := newWorkKit(e.app, func() time.Time { return now }, 1)
+			queue := kit.queue(reviewResultQueue)
+			if err := kit.passQueue(e.ctx, queue); err != nil {
+				t.Fatal(err)
+			}
+			var delivered bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT delivered_at IS NOT NULL
+				FROM review_result_work WHERE execution_id=$1`, run).Scan(&delivered); err != nil || delivered {
+				t.Fatalf("pending review delivered before the cutoff: %t (%v)", delivered, err)
+			}
+			checkProblems(run, 0)
+			now = now.Add(31 * time.Minute)
+			if err := kit.passQueue(e.ctx, queue); err != nil {
+				t.Fatal(err)
+			}
+			var storedID *string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT artifact_id FROM review_result_work
+				WHERE execution_id=$1 AND delivered_at IS NOT NULL`, run).Scan(&storedID); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM artifact WHERE id=$1`, pending).Scan(&state); err != nil || state != "pending" {
+				t.Fatalf("old report reservation: %q (%v)", state, err)
+			}
+			if tc.retainedReply {
+				if storedID == nil || *storedID == pending {
+					t.Fatalf("expected a new stored review result, got %v", storedID)
+				}
+				content, err := readArtifact(e.app, *storedID)
+				if err != nil || string(content) != report {
+					t.Fatalf("stored fallback review: %q (%v)", content, err)
+				}
+				checkWake(run, *storedID)
+				checkProblems(run, 0)
+				return
+			}
+
+			if storedID != nil {
+				t.Fatalf("missing reply has a result artifact: %q", *storedID)
+			}
+			checkProblems(run, 1)
+			var detail contract.ProblemGetReply
+			e.opInto(t, "problem_get", doc{"cause": reviewResultCause(run)}, e.ownerHeaders(), &detail)
+			if detail.Recovery == nil || len(detail.Recovery.Actions) != 1 ||
+				detail.Recovery.Actions[0].Action != requestReviewAgain || detail.Recovery.Actions[0].Status != "eligible" {
+				t.Fatalf("missing report recovery: %+v", detail.Recovery)
+			}
+			args := doc{"id": detail.Problem.Id, "action": requestReviewAgain, "reason": "Review still needed"}
+			var retried contract.ProblemRecoverReply
+			e.opInto(t, "problem_recover", args, e.ownerHeaders(), &retried)
+			if retried.Problem.State != "closed" {
+				t.Fatalf("missing report Problem after retry: %+v", retried.Problem)
+			}
+			var message string
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM queued_message
+				WHERE session_id='requester' AND request_id=$1`, "review-retry:"+detail.Problem.Id).Scan(&message)
+			if err != nil || !strings.Contains(message, "ordinary review admission") {
+				t.Fatalf("request-again wake: %q (%v)", message, err)
+			}
+			if status, body := e.callJSON(t, "POST", "/api/ops/problem_recover", args, e.ownerHeaders()); status != http.StatusConflict {
+				t.Fatalf("second request-again returned %d: %v", status, body)
+			}
+		})
+	}
+
 	const missing = "missing-review"
 	command = seedReview(missing, "write")
 	replayLaunchReceipt(t, e, hostAuth, host, command, missing, contract.ReceiptStatusUnknown, "")

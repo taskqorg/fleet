@@ -13,13 +13,33 @@ WHERE review_result_work.delivered_at IS NULL AND review_result_work.status IS D
 -- name: ReviewResultsDue :many
 SELECT w.execution_id, w.attempts FROM review_result_work w
 JOIN execution e ON e.id = w.execution_id
-WHERE w.delivered_at IS NULL AND w.next_attempt_at <= sqlc.arg(due_at)
+WHERE w.delivered_at IS NULL
+  AND (w.next_attempt_at <= sqlc.arg(due_at) OR (w.attempts=0 AND EXISTS (
+    SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored')))
   AND NOT (e.state='waiting' AND e.data ? 'receiptRestoredAt')
 ORDER BY w.next_attempt_at, w.execution_id LIMIT sqlc.arg(batch_size);
 
 -- name: ReviewResultGet :one
 SELECT w.*, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored') AS artifact_stored
 FROM review_result_work w WHERE w.execution_id=$1;
+
+-- name: ReviewUnstoredReport :one
+SELECT a.id, e.ended_at
+FROM review_result_work w
+JOIN execution e ON e.id=w.execution_id
+JOIN artifact a ON a.execution_id=e.id
+WHERE w.execution_id=$1 AND e.state IN ('succeeded','failed','cancelled') AND e.ended_at IS NOT NULL
+  AND a.project_id IS NOT DISTINCT FROM e.project_id
+  AND a.state IN ('pending','failed') AND a.tombstoned_at IS NULL AND a.role='original'
+  AND (a.id=w.artifact_id OR (split_part(a.media_type,';',1) IN ('text/markdown','text/plain')
+    AND (a.name IN ('review.md','review-reply.md','review-report.md','code-review.md')
+      OR a.name LIKE '%-code-review.md' OR a.name LIKE '%-review-report.md')))
+ORDER BY (a.id IS NOT DISTINCT FROM w.artifact_id) DESC, a.seq DESC
+LIMIT 1;
+
+-- name: ReviewResultReleaseReport :exec
+UPDATE review_result_work SET artifact_id=NULL
+WHERE execution_id=sqlc.arg(execution_id) AND artifact_id=sqlc.arg(artifact_id);
 
 -- name: ReviewResultReserveArtifact :one
 UPDATE review_result_work SET artifact_id=COALESCE(artifact_id,sqlc.arg(artifact_id))

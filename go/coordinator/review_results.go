@@ -13,6 +13,7 @@ import (
 )
 
 const reviewResultQueue = "review-result"
+const reviewReportWait = 30 * time.Minute
 
 func init() {
 	kitRegister(&kitQueue{
@@ -46,7 +47,7 @@ func reviewResultDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 	return out, err
 }
 
-func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
+func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 	// The receipt and artifact settlement use the same execution fence.
 	// Select and deliver the status in one transaction under that fence.
 	locks, err := hostReceiptEntityLocks(q, claim.Key)
@@ -78,6 +79,20 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 		return err
 	}
 	if !work.ArtifactStored {
+		var expiredReport string
+		if detachedReview(&s) {
+			report, err := q.db().ReviewUnstoredReport(q.ctx(), e.ID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if report.EndedAt != nil {
+				deadline := report.EndedAt.Add(reviewReportWait)
+				if now.Before(deadline) {
+					return kitSchedule(q, reviewResultQueue, e.ID, deadline)
+				}
+				expiredReport = report.ID
+			}
+		}
 		final, err := q.db().ReviewFinalReply(q.ctx(), db.ReviewFinalReplyParams{ExecutionID: &e.ID, Completed: work.Status == "completed"})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -105,6 +120,12 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 				return err
 			}
 			id := work.ArtifactID
+			if expiredReport != "" && deref(id) == expiredReport {
+				if err := q.db().ReviewResultReleaseReport(q.ctx(), db.ReviewResultReleaseReportParams{ExecutionID: e.ID, ArtifactID: id}); err != nil {
+					return err
+				}
+				id = nil
+			}
 			if id == nil {
 				// Reserve the identity before the store call. A restarted worker sees the same ID.
 				id, err = q.db().ReviewResultReserveArtifact(q.ctx(), db.ReviewResultReserveArtifactParams{ExecutionID: e.ID, ArtifactID: ptr(newID())})
@@ -122,6 +143,9 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 				return true
 			}
 			return nil
+		}
+		if expiredReport != "" {
+			return finishMissingReviewReport(q, &e, &s, expiredReport)
 		}
 		// A reserved ID can exist while the store is unavailable. Only pass through a stored ID.
 		work.ArtifactID = nil
@@ -217,20 +241,46 @@ func reviewResultFailed(q *Request, claim *kitClaim, _ error) error {
 }
 
 func reviewResultProblems(q *Request, e *agentExecution, s *agentSession, missing bool, reason string) error {
-	task, err := reviewResultTask(q, s, s.ProjectID, strPtr(e.TaskID))
+	data, err := reviewProblemData(q, e, s)
 	if err != nil {
 		return err
 	}
-	data := map[string]string{
-		"executionId": e.ID, "sessionId": s.ID, "taskId": deref(task),
-		"requesterSessionId": s.CreatedBySessionID, "requesterExecutionId": s.CreatedByExecutionID,
-	}
 	if missing {
-		if err := problemRaise(q, reviewResultQueue, Problem{Cause: reviewResultCause(e.ID), ProjectID: s.ProjectID, RefreshText: true,
-			Text: "Detached Review has no stored result because " + reason + ".", Data: data}); err != nil {
+		if err := raiseMissingReviewResult(q, e, s, reason, data); err != nil {
 			return err
 		}
 	}
 	return problemRaise(q, reviewResultQueue, Problem{Cause: reviewRequesterCause(e.ID), ProjectID: s.ProjectID, RefreshText: true,
 		Text: "Requester did not receive the detached Review result because " + reason + ".", Data: data})
+}
+
+func reviewProblemData(q *Request, e *agentExecution, s *agentSession) (map[string]string, error) {
+	task, err := reviewResultTask(q, s, s.ProjectID, strPtr(e.TaskID))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		"executionId": e.ID, "sessionId": s.ID, "taskId": deref(task),
+		"requesterSessionId": s.CreatedBySessionID, "requesterExecutionId": s.CreatedByExecutionID,
+	}, nil
+}
+
+func raiseMissingReviewResult(q *Request, e *agentExecution, s *agentSession, reason string, data map[string]string) error {
+	return problemRaise(q, reviewResultQueue, Problem{Cause: reviewResultCause(e.ID), ProjectID: s.ProjectID, RefreshText: true,
+		Text: "Detached Review has no stored result because " + reason + ".", Data: data})
+}
+
+func finishMissingReviewReport(q *Request, e *agentExecution, s *agentSession, reportID string) error {
+	data, err := reviewProblemData(q, e, s)
+	if err != nil {
+		return err
+	}
+	data["unstoredReportId"] = reportID
+	if err := raiseMissingReviewResult(q, e, s, "the report was not stored within 30 minutes and no final reply was retained", data); err != nil {
+		return err
+	}
+	if err := problemClose(q, reviewRequesterCause(e.ID)); err != nil {
+		return err
+	}
+	return q.db().ReviewResultDelivered(q.ctx(), e.ID)
 }
