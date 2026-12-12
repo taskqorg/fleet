@@ -720,6 +720,22 @@ func (q *Queries) ProblemLock(ctx context.Context, id string) (Problem, error) {
 	return i, err
 }
 
+const problemMarkOwnerDeadline = `-- name: ProblemMarkOwnerDeadline :exec
+UPDATE problem SET data = data || jsonb_build_object('ownerDeadlineAt', now(), 'ownerDeadlineRung', $1::text)
+WHERE id = $2
+`
+
+type ProblemMarkOwnerDeadlineParams struct {
+	Rung string
+	ID   string
+}
+
+// Records the hand-off attempt and its rung in the Problem's evidence.
+func (q *Queries) ProblemMarkOwnerDeadline(ctx context.Context, arg ProblemMarkOwnerDeadlineParams) error {
+	_, err := q.db.Exec(ctx, problemMarkOwnerDeadline, arg.Rung, arg.ID)
+	return err
+}
+
 const problemMissed = `-- name: ProblemMissed :exec
 UPDATE problem SET misses = $1, text = coalesce($2, text),
  data = CASE WHEN $3::jsonb IS NULL THEN data
@@ -2035,18 +2051,27 @@ SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.s
 WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bot_id IS NULL
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
-  AND p.phase_at <= $1::timestamptz
+  -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
+  AND GREATEST(p.phase_at, $1::timestamptz) <= $2::timestamptz
+  -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
+  AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= $2::timestamptz
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId'
     AND e.state IN ('preparing', 'running', 'waiting'))
 ORDER BY p.phase_at, p.seq
-LIMIT 48
+LIMIT $3
 `
+
+type ProblemsOwnerDueParams struct {
+	Started pgtype.Timestamptz
+	Before  pgtype.Timestamptz
+	Lim     int32
+}
 
 // Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot, no open owner card,
 // no stall ladder of their own and no live run named in their evidence. Owner-only sources keep their own route.
-func (q *Queries) ProblemsOwnerDue(ctx context.Context, before pgtype.Timestamptz) ([]Problem, error) {
-	rows, err := q.db.Query(ctx, problemsOwnerDue, before)
+func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDueParams) ([]Problem, error) {
+	rows, err := q.db.Query(ctx, problemsOwnerDue, arg.Started, arg.Before, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
@@ -2209,16 +2234,16 @@ func (q *Queries) ProblemsWoken(ctx context.Context, ids []string) error {
 	return err
 }
 
-const projectFirstActiveBot = `-- name: ProjectFirstActiveBot :one
-SELECT b.id FROM bot b
-WHERE b.project_id = $1::text AND b.tombstoned_at IS NULL AND NOT b.paused
+const projectPMBot = `-- name: ProjectPMBot :one
+SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+WHERE b.project_id = $1::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
 ORDER BY b.id
 LIMIT 1
 `
 
-// The project's own bot, the rung after the Problems duty: the oldest live, unpaused bot of the project.
-func (q *Queries) ProjectFirstActiveBot(ctx context.Context, projectID string) (string, error) {
-	row := q.db.QueryRow(ctx, projectFirstActiveBot, projectID)
+// The project's PM bot, the rung after the Problems duty: a live, unpaused bot of the project on the pm profile.
+func (q *Queries) ProjectPMBot(ctx context.Context, projectID string) (string, error) {
+	row := q.db.QueryRow(ctx, projectPMBot, projectID)
 	var id string
 	err := row.Scan(&id)
 	return id, err

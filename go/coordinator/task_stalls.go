@@ -471,8 +471,10 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 			return recordSystemWorkStall(q, now, open)
 		}))
 	}
+	budget := limitPassCap
 	for _, p := range open {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
+			q.limitBudget = &budget
 			kind := active[p.TaskID]
 			return advanceWorkStall(q, now, p, kind != "" && kind == p.StallKind, system)
 		}))
@@ -776,7 +778,9 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	if *p.StallStage == "diagnosis" {
 		if p.StallDeadline == nil && p.Phase == "stuck" {
 			// Stuck is not an end: after one more window the owner gets the card.
-			if p.PhaseAt.Add(workStallPassWindow).After(now) {
+			// The window starts no earlier than this coordinator, and a pass moves
+			// at most limitPassCap stalls, so a deploy brings no burst of cards.
+			if limitClockStart(p.PhaseAt).Add(workStallPassWindow).After(now) || !takeLimitBudget(q) {
 				return nil
 			}
 			return workStallStage(q, p.ID, deref(p.ProjectID), nil, "owner", *p.StallSince, now)
