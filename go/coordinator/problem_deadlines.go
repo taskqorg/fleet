@@ -96,11 +96,15 @@ func wakeDeadlineBot(q *Request, p db.Problem, botID string) (bool, error) {
 	if err != nil || bot == nil || bot.Paused {
 		return false, err
 	}
-	if p.ProjectID != nil && !mayAccessProjectID(q.peopleSnapshot().person(bot.Director), *p.ProjectID) {
-		return false, nil
-	}
 	var admitted bool
 	err = withSavepoint(q, func(q *Request) error {
+		if p.ProjectID != nil && *p.ProjectID != bot.ProjectId {
+			if err := verifyProjectActor(q, bot.Director, *p.ProjectID,
+				"Bot director is no longer a person of this Fleet",
+				"Bot director can no longer act in the Problem's project", true); err != nil {
+				return err
+			}
+		}
 		var err error
 		_, _, admitted, err = admitBotWake(q, bot, botWakeReq{
 			Cause: "owner-deadline", DedupKey: fmt.Sprintf("owner-deadline:%s:%d", p.ID, p.Reopened),
