@@ -123,9 +123,13 @@ WHERE NOT b.disconnected AND b.tombstoned_at IS NULL
 
 
 -- name: RulesHostOutboxes :many
-SELECT o.id, coalesce(o.payload->>'outbox','')::text AS outbox
+SELECT o.id, o.last_seen_at, coalesce(o.payload->>'outbox','')::text AS outbox,
+       coalesce(o.payload->>'lastCompleteOutboxAt','')::text AS last_complete_outbox_at,
+       d.reported_at, jsonb_build_object('at',d.report->'at','outbox',d.report->'outbox',
+           'outboxFailed',d.report->'outboxFailed') AS diagnosis
 FROM host_observation o
 LEFT JOIN host h ON h.host_id=o.id
+LEFT JOIN host_diagnosis d ON d.host_id=o.id
 WHERE h.state IS DISTINCT FROM 'removed';
 
 -- name: RulesFlow :one
@@ -133,9 +137,13 @@ WHERE h.state IS DISTINCT FROM 'removed';
 -- closed tasks, the waiting share of the tasks closed in 24 hours (overall and by project), open tasks, failed tasks awaiting triage,
 -- questions waiting for a person. A share of -1 is unknown.
 WITH at AS (SELECT sqlc.arg(observed_at)::timestamptz AS t), runs AS (
- -- An open run counts up to its last confirmation by the host, so a row nobody ended does not count as work.
- -- A confirmation older than the start ends the run at its start.
- SELECT e.started_at, coalesce(e.ended_at, greatest(e.started_at, least(at.t, coalesce(e.last_seen_at, e.started_at) + interval '10 minutes'))) AS ended_at
+ -- Live counts observed time. The digest keeps its existing confirmation window.
+ SELECT e.started_at, CASE
+   WHEN e.ended_at IS NOT NULL AND (NOT sqlc.arg(observed_only)::boolean OR e.observation='confirmed') THEN e.ended_at
+   WHEN NOT sqlc.arg(observed_only)::boolean
+     THEN greatest(e.started_at, least(at.t, coalesce(e.last_seen_at, e.started_at) + interval '10 minutes'))
+   WHEN e.last_seen_at IS NOT NULL THEN least(e.ended_at, e.last_seen_at)
+ END AS ended_at
  FROM execution e, at
  WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.task_id IS NOT NULL AND e.started_at IS NOT NULL
    AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)

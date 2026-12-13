@@ -25,10 +25,11 @@ import (
 )
 
 const (
-	logRotateBytes = 10 << 20
-	logTailLines   = 200
-	logTailBytes   = 256 << 10
-	statusEvery    = time.Hour
+	logRotateBytes          = 10 << 20
+	logTailLines            = 200
+	logTailBytes            = 256 << 10
+	statusEvery             = time.Hour
+	diagnosedOutboxFailures = 20
 )
 
 var (
@@ -191,12 +192,16 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 	if logPath != "" {
 		d.LogPath = &logPath
 	}
-	if rs, err := db.Query("SELECT route,count(*) FROM outbox GROUP BY route ORDER BY count(*) DESC"); err == nil {
+	if rs, err := db.Query("SELECT route,count(*),min(enqueued_at) FROM outbox GROUP BY route ORDER BY count(*) DESC"); err == nil {
 		for rs.Next() {
 			var r contract.DiagnosisRoute
-			if rs.Scan(&r.Route, &r.Rows) == nil {
+			var oldest sql.NullInt64
+			if rs.Scan(&r.Route, &r.Rows, &oldest) == nil {
 				d.Outbox.Routes = append(d.Outbox.Routes, r)
 				d.Outbox.Rows += r.Rows
+				if oldest.Valid && oldest.Int64 > 0 && (d.Outbox.OldestAt == nil || oldest.Int64 < *d.Outbox.OldestAt) {
+					d.Outbox.OldestAt = &oldest.Int64
+				}
 			}
 		}
 		rs.Close()
@@ -211,7 +216,10 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 		}
 		return nil
 	}
-	if rs, err := db.Query("SELECT route,body,status,reason,failed_at FROM outbox_failed WHERE failed_at > ? ORDER BY rowid DESC LIMIT 20", nowMs()-24*time.Hour.Milliseconds()); err == nil {
+	if rs, err := db.Query(`SELECT route,body,status,reason,failed_at FROM (
+		SELECT rowid,route,body,status,reason,failed_at FROM outbox_failed WHERE failed_at > ?
+		ORDER BY (reason LIKE ?) DESC, rowid DESC LIMIT ?
+	) ORDER BY rowid DESC`, nowMs()-24*time.Hour.Milliseconds(), contract.OutboxSetAsideReasonPrefix+"%", diagnosedOutboxFailures); err == nil {
 		for rs.Next() {
 			var f contract.DiagnosisOutboxFailed
 			var body string

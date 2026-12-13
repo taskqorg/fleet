@@ -34,6 +34,8 @@ New task-bound coding workers prefer lower-cost models for [declared routine wor
 
 Every background pass must isolate independent items. An item failure rolls back that item's transactional work, records its identity and reason, and leaves other items' attempts and outcomes independent. Bounded scans advance across failed items and revisit them on the next sweep. See [coordinator passes and implementation coverage](../designs/fleet-telemetry.md#coordinator-passes).
 
+A taskless, unassigned agent run is orphaned when its pipeline owner is missing or terminal, or its conversation is missing or closed and it has no live pipeline owner. Placement rechecks that evidence and fails the unstarted run under its existing locks. An active pipeline or conversation can own queued work without a task.
+
 For placement, a permanent invariant failure rolls back the placement, fails the still-unassigned execution with the exact diagnostic and raises one Problem per execution. Retryable or unclassified errors leave the affected execution queued.
 
 Dispatch preserves the task, session and execution directors. The serving subscription's holder is recorded on the execution. See [director and take](../designs/fleet-people-access.md#5-director-and-take).
@@ -63,6 +65,10 @@ A terminal host receipt for an agent run outside a pipeline or experiment locks 
 Terminal receipts for standalone artifact verification and account status inspections lock the execution and recheck the execution scope and stored command under row locks. Artifact verification results and account observations still use their respective report routes. Account limit probes retain their shared lock path, including the dispatch lock that serializes probe settlement with admission.
 
 A start command retired during abandonment can settle from its authenticated terminal receipt if it was handed out. A confirmed terminal execution remains final. Duplicate receipts are idempotent, including a replay of a terminal status recorded by an older coordinator while the run stayed unconfirmed. A requester receives one correction to the provisional outcome. A detached review uses its existing result queue for the correction and stores its final reply when available. Apply the [task custody and audit rules](task-lifecycle.md#recovery-and-reconciliation) when a receipt corrects an abandoned run.
+
+An explicit empty host active-execution list is evidence that the executor owns no commands. The existing missing-run reconciliation uses this evidence with its current grace period and queued-receipt protections. Missing or unreadable lists remain unknown.
+
+A worker completion and its host tool acknowledgement commit together, serialized on the reporting execution and its task. Completion checks and writes run outside the coordinator's global write lock. The host retains a timed-out completion report for idempotent retry.
 
 A missed process snapshot while observing a running turn does not invalidate later cleanup and settlement evidence. If the terminal output or process cleanup remains unconfirmed, the executor retains the uncertainty and its observed cause. A replacement executor uses the same detached worker exit record and journal to deliver the receipt.
 

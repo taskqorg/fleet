@@ -56,3 +56,9 @@ END;
 -- Persist quota stops with worker checkpoints. A restarted executor must
 -- defer quota-spending sandbox prompts through the recorded reset.
 CREATE TABLE antigravity_quota(binding TEXT PRIMARY KEY, resets_at INTEGER NOT NULL);
+
+-- version 10
+-- Older journals know only the latest failure, so carry forward that one timeout.
+ALTER TABLE outbox ADD COLUMN timeout_streak INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN last_individual_retry TEXT NOT NULL DEFAULT '';
+UPDATE outbox SET timeout_streak=1 WHERE last_error='delivery timed out';

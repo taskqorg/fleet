@@ -247,8 +247,9 @@ func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	token := e.registerHost(t, "windows")
 	lifecycleSQL(t, e, `INSERT INTO session (id) VALUES ('receipt-session');
-		INSERT INTO execution (id,kind,state,observation,host_id,session_id)
-		VALUES ('close-in-outbox','agent_run','running','confirmed','windows','receipt-session');
+		INSERT INTO execution (id,kind,state,observation,host_id,session_id,last_seen_at)
+		VALUES ('close-in-outbox','agent_run','running','confirmed','windows','receipt-session',NULL),
+		       ('missing-after-restart','agent_run','running','confirmed','windows',NULL,now()-interval '2 hours');
 		INSERT INTO command (id,execution_id,host_id,session_id,kind,status)
 		VALUES ('start-command','close-in-outbox','windows','receipt-session','start','started');
 		INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload) VALUES
@@ -288,6 +289,9 @@ func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='missing-after-restart'`).Scan(&state); err != nil || state != "failed" {
+		t.Fatalf("explicit empty active list: missing run state=%q, err=%v", state, err)
+	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='close-in-outbox'`).Scan(&state); err != nil || state != "running" {
 		t.Fatalf("before receipt: state=%q, err=%v", state, err)
 	}

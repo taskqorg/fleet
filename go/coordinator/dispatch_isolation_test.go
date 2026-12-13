@@ -288,3 +288,31 @@ func TestDispatchHeldHomeDefectWait(t *testing.T) {
 		t.Fatalf("held home: wait %q starts %d flag %v, want a flagged wait without a start", wait, starts, defect)
 	}
 }
+
+func TestDispatchSettlesPreparingRunsWithoutAnOwner(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,pipeline_run_id) VALUES
+		('orphan-session','specq','ended-pipeline'),
+		('queued-session','specq','working-pipeline'),
+		('chat-session','specq',NULL);
+		INSERT INTO execution(id,kind,state,project_id,session_id,data) VALUES
+		('ended-pipeline','pipeline_run','failed','specq',NULL,'{}'),
+		('working-pipeline','pipeline_run','running','specq',NULL,'{}'),
+		('orphan-preparing','agent_run','preparing','specq','orphan-session','{"pipelineRunId":"ended-pipeline"}'),
+		('queued-preparing','agent_run','preparing','specq','queued-session','{"pipelineRunId":"working-pipeline"}'),
+		('chat-preparing','agent_run','preparing','specq','chat-session','{}')`)
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{
+		"orphan-preparing": "failed",
+		"queued-preparing": "preparing",
+		"chat-preparing":   "preparing",
+	} {
+		var state string
+		err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state::text FROM execution WHERE id=$1", id).Scan(&state)
+		if err != nil || state != want {
+			t.Fatalf("%s state=%q, want %q (err=%v)", id, state, want, err)
+		}
+	}
+}

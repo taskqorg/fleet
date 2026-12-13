@@ -284,7 +284,8 @@ func (p *outboxPass) spanLane(rowID int64) error {
 	db := p.db
 	spanFlight.Lock()
 	var body string
-	err := db.QueryRow("SELECT body FROM outbox WHERE rowid=? AND route=?", rowID, spansRoute).Scan(&body)
+	var streak int
+	err := db.QueryRow("SELECT body,timeout_streak FROM outbox WHERE rowid=? AND route=?", rowID, spansRoute).Scan(&body, &streak)
 	if err == nil {
 		spanFlight.rows[db] = rowID
 	}
@@ -301,14 +302,30 @@ func (p *outboxPass) spanLane(rowID int64) error {
 		spanFlight.Unlock()
 	}()
 
+	value := decM(body)
+	setAside := func(a answer, streak int) error {
+		if err := p.poisoned(outboxRow{n: rowID, route: spansRoute, body: "{}"}, nil, a, timeoutReason(rowID, streak)); err != nil {
+			return err
+		}
+		clearRetry(spanRetryKey)
+		countSpanOutboxDrop(uint64(len(typed[contract.SpanBatchRequest](value).Spans)), "delivery timed out")
+		return nil
+	}
+	if streak >= timeoutAttemptLimit {
+		return setAside(answer{kind: answerRetry}, streak)
+	}
 	a := answer{kind: answerReject, status: http.StatusRequestEntityTooLarge}
 	if len(body) <= maxRequestBytes {
-		a = hostDelivery(context.Background(), deliveryClient, p.url, p.token, spansRoute, decM(body))
+		a = hostDelivery(context.Background(), deliveryClient, p.url, p.token, spansRoute, value)
 	}
 	if a.kind == answerRetry || a.kind == answerEdge {
 		reason := outboxFailure(a)
-		if _, err := db.Exec("UPDATE outbox SET attempts=attempts+1,last_error=? WHERE rowid=?", reason, rowID); err != nil {
+		streak, err = recordOutboxFailure(db, rowID, a, true, a.kind == answerRetry && !a.unreachable)
+		if err != nil {
 			return err
+		}
+		if streak >= timeoutAttemptLimit {
+			return setAside(a, streak)
 		}
 		markRetry(spanRetryKey)
 		p.mu.Lock()
@@ -327,7 +344,7 @@ func (p *outboxPass) spanLane(rowID int64) error {
 	}
 	clearRetry(spanRetryKey)
 	if a.kind == answerReject {
-		batch := typed[contract.SpanBatchRequest](decM(body))
+		batch := typed[contract.SpanBatchRequest](value)
 		countSpanOutboxDrop(uint64(len(batch.Spans)), fmt.Sprintf("HTTP %d", a.status))
 		return nil
 	}

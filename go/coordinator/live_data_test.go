@@ -36,38 +36,45 @@ func TestLiveFlowResolvesRunsUnderRLS(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES
 		('flow-visible','desiign','flow-session-task','member@trial.test'),
 		('flow-hidden','fleet','flow-hidden-task',$1)`, testOwnerEmail)
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,session_id,started_at,ended_at) VALUES
-		('flow-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-visible',$1,$2),
-		('flow-direct-run','agent_run','succeeded','desiign','flow-direct-task',NULL,$2,$3),
-		('flow-hidden-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-hidden',$3,$4)`,
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,session_id,started_at,ended_at,last_seen_at) VALUES
+		('flow-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-visible',$1,$2,NULL),
+		('flow-direct-run','agent_run','running','desiign','flow-direct-task',NULL,$2,NULL,$3),
+		('flow-hidden-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-hidden',$3,$4,NULL)`,
 		hour(0), hour(1), hour(2), hour(3))
 
 	args := map[string]any{
 		"projectId": "desiign",
 		"window":    map[string]string{"from": hour(0).Format(time.RFC3339), "to": hour(3).Format(time.RFC3339)},
 	}
-	for _, tc := range []struct {
-		person   string
-		lastMove int64
-	}{
-		{person: testOwnerEmail, lastMove: 0},
-		{person: "member@trial.test", lastMove: 1},
-	} {
-		headers := e.ownerHeaders()
-		headers["X-Fleet-Person"] = tc.person
-		var got contract.AnalyticsLiveIndicesReply
-		e.opInto(t, "analytics_live_indices", args, headers, &got)
-		wantMoving, wantEligible := []int64{1, 1, tc.lastMove}, []int64{1, 2, 2}
-		if len(got.Flow) != len(wantMoving) {
-			t.Fatalf("%s: got %d flow hours", tc.person, len(got.Flow))
-		}
-		for i, point := range got.Flow {
-			if point.Moving != wantMoving[i] || point.Eligible != wantEligible[i] {
-				t.Fatalf("%s hour %d: moving/eligible = %d/%d, want %d/%d",
-					tc.person, i, point.Moving, point.Eligible, wantMoving[i], wantEligible[i])
+	checkFlow := func(t *testing.T) {
+		t.Helper()
+		for _, tc := range []struct {
+			person   string
+			lastMove int64
+		}{
+			{person: testOwnerEmail, lastMove: 0},
+			{person: "member@trial.test", lastMove: 1},
+		} {
+			headers := e.ownerHeaders()
+			headers["X-Fleet-Person"] = tc.person
+			var got contract.AnalyticsLiveIndicesReply
+			e.opInto(t, "analytics_live_indices", args, headers, &got)
+			wantMoving, wantEligible := []int64{1, 1, tc.lastMove}, []int64{1, 2, 2}
+			if len(got.Flow) != len(wantMoving) {
+				t.Fatalf("%s: got %d flow hours", tc.person, len(got.Flow))
+			}
+			for i, point := range got.Flow {
+				if point.Moving != wantMoving[i] || point.Eligible != wantEligible[i] {
+					t.Fatalf("%s hour %d: moving/eligible = %d/%d, want %d/%d",
+						tc.person, i, point.Moving, point.Eligible, wantMoving[i], wantEligible[i])
+				}
 			}
 		}
 	}
+	t.Run("running", checkFlow)
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed', observation='unconfirmed', ended_at=$1
+		WHERE id='flow-direct-run'`, hour(3))
+	t.Run("abandoned", checkFlow)
 }
 
 // The chart read partitions overlapping intervals once, counts a shared release once,

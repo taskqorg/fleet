@@ -1628,7 +1628,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 		obs.ForgeLogins = &b.ForgeLogins
 	}
 	if b.ActiveExecutions != nil {
-		active := append([]string(nil), b.ActiveExecutions...)
+		active := slices.Clone(b.ActiveExecutions)
 		sort.Strings(active)
 		obs.ActiveExecutions = &active
 	}
@@ -1899,7 +1899,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 		return contract.PollReply{}, err
 	}
 	pt.enter(q.ctx(), "diagnosis")
-	if err := recordDiagnosis(q, host, b.Diagnosis); err != nil {
+	if err := recordDiagnosis(q, host, b.Diagnosis, time.UnixMilli(now)); err != nil {
 		return contract.PollReply{}, err
 	}
 	ctx := q.ctx()
