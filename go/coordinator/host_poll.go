@@ -1023,7 +1023,7 @@ func commandHandoutAuthority(q *Request, cv pollCommandView, e agentExecution, k
 			return false, err
 		}
 		if cv.Kind == "start" {
-			allowed, err := preparedSubscriptionAllowed(q, p, e.ProjectID, e.EffectiveAccount)
+			allowed, err := preparedSubscriptionAllowed(q, p, e)
 			if err != nil || !allowed {
 				return allowed, err
 			}
@@ -1055,15 +1055,19 @@ func commandHandoutAuthority(q *Request, cv pollCommandView, e agentExecution, k
 	return mayDirectIssuedRun(q, sender, e)
 }
 
+type handoutSubscriptionWait string
+
+func (e handoutSubscriptionWait) Error() string { return string(e) }
+
 // The selected subscription is a live grant until the first handout commits.
-func preparedSubscriptionAllowed(q *Request, director *Person, project string, effective json.RawMessage) (bool, error) {
+func preparedSubscriptionAllowed(q *Request, director *Person, e agentExecution) (bool, error) {
 	var binding resolvedAccount
-	if json.Unmarshal(effective, &binding) != nil || binding.AccountID == "" {
+	if json.Unmarshal(e.EffectiveAccount, &binding) != nil || binding.AccountID == "" {
 		return true, nil
 	}
 	row, err := accountForStartHandout(q, binding.AccountID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return false, handoutSubscriptionWait("The selected subscription is unavailable.")
 	}
 	if err != nil {
 		return false, err
@@ -1072,8 +1076,23 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 	if err != nil {
 		return false, err
 	}
-	return account.Intake != "paused" && account.Holder == binding.Holder &&
-		(account.Holder == director.Email || fullAccess(director) || project != "" && inList(takeProjectsOf(account.Take), project)), nil
+	if account.Intake == "paused" {
+		return false, handoutSubscriptionWait("The selected subscription is paused.")
+	}
+	if binding.Binding != nil {
+		login := account.binding(binding.HostID, binding.Binding, true)
+		if login == nil || login.AuthFailedAt > 0 || deref(login.Readiness) != "ready" {
+			return false, handoutSubscriptionWait("The selected subscription login is no longer ready.")
+		}
+	}
+	allowed := account.Holder == binding.Holder &&
+		(account.Holder == director.Email || fullAccess(director) || e.ProjectID != "" && inList(takeProjectsOf(account.Take), e.ProjectID))
+	if !allowed || binding.Binding == nil {
+		return allowed, nil
+	}
+	run := agentView[dispatchExecution](e)
+	err = preparedHandoutQuota(q, &run, row, account)
+	return err == nil, err
 }
 
 // pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
@@ -1226,6 +1245,12 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			}
 			return nil, setStartHandoutWait(wq, cv, handoffStall, busy.Error())
 		}
+		var subscription handoutSubscriptionWait
+		if errors.As(err, &subscription) {
+			wakeDispatchAfter(wq)
+			return nil, setStartHandoutWait(wq, cv, handoffStall, subscription.Error())
+		}
+
 		if err != nil {
 			return nil, err
 		}

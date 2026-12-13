@@ -155,6 +155,18 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 			break
 		}
 
+		// A host refusal can precede the account checks in ranking. A known
+		// subscription block releases the home even during its offline hold.
+		if account != "" && home.Skipped != "" && strings.HasPrefix(home.Cause, "host:") {
+			trial := *e
+			trial.Dispatch, trial.HostID = &x, x.Last
+			trial.EffectiveAccount = jsonBytes(resolvedAccount{AccountID: account, AccountName: account, Binding: x.LastBinding})
+			if blocked := preparedSubscriptionBlock(&trial, k); blocked != nil && (x.LastBinding != nil ||
+				subscriptionCause(blocked) == "paused" || subscriptionCause(blocked) == "limit") {
+				home = blocked
+			}
+		}
+
 		var forced bool
 		switch {
 		case k.hosts[host].ID == "":

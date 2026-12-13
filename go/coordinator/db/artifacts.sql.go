@@ -516,6 +516,7 @@ WITH visible AS (
  SELECT l.account_id, l.period, l.scope, l.project_id, l.session_id, l.host_id, l.event_seq, l.updated_at, l.payload,
   coalesce(l.period IN ('5h-gemini-models', '5h-claude-and-gpt-models') AND l.payload->>'status' = 'rejected', false) AS grouped_rejection
  FROM limit_reading_latest l
+ WHERE coalesce(cardinality($1::text[]),0)=0 OR l.account_id=ANY($1::text[])
 ), rejection AS (
  SELECT DISTINCT ON (account_id, period) account_id, period, host_id, updated_at, event_seq, payload
  FROM visible WHERE grouped_rejection
@@ -542,8 +543,8 @@ type ArtLimitReadingsRow struct {
 }
 
 // Choose the latest visible usage separately from an active grouped quota stop.
-func (q *Queries) ArtLimitReadings(ctx context.Context) ([]ArtLimitReadingsRow, error) {
-	rows, err := q.db.Query(ctx, artLimitReadings)
+func (q *Queries) ArtLimitReadings(ctx context.Context, accounts []string) ([]ArtLimitReadingsRow, error) {
+	rows, err := q.db.Query(ctx, artLimitReadings, accounts)
 	if err != nil {
 		return nil, err
 	}

@@ -393,6 +393,12 @@ func (k *dispatchContext) hostOnline(a *App, id string, now int64) bool {
 	return float64(now)-a.placementHostSeen(k.persistedSeen, id) < onlineMs
 }
 
+func observedClaudeBestUsesOpus(versions []contract.HarnessVersion) bool {
+	return slices.ContainsFunc(versions, func(v contract.HarnessVersion) bool {
+		return v.Harness == "claude" && deref(v.Observed) == v.Expected && harnessrelease.ClaudeBestUsesOpus(v.Expected)
+	})
+}
+
 // claudeQuotaModel resolves the version-dependent alias for quota checks without changing the launch model.
 func (k *dispatchContext) claudeQuotaModel(host, model string, trial *contract.HarnessCandidate) string {
 	if modelKey(model) != "best" {
@@ -542,9 +548,7 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		}
 		if h, ok := k.hosts[r.ID]; ok {
 			h.Platform = o.Platform
-			h.ClaudeBestUsesOpus = slices.ContainsFunc(o.HarnessVersions, func(v contract.HarnessVersion) bool {
-				return v.Harness == "claude" && deref(v.Observed) == v.Expected && harnessrelease.ClaudeBestUsesOpus(v.Expected)
-			})
+			h.ClaudeBestUsesOpus = observedClaudeBestUsesOpus(o.HarnessVersions)
 			k.hosts[r.ID] = h
 		}
 		upd := &o.Update.UpdateResult
@@ -755,7 +759,7 @@ func waitKindOf(cause string) string {
 	switch {
 	case strings.HasSuffix(cause, ":trust"), strings.HasSuffix(cause, ":holder"), strings.HasSuffix(cause, ":not-taken"), strings.HasPrefix(cause, "budget:"):
 		return "permission" // a holder's grant, a take rule or a raised budget
-	case strings.HasPrefix(cause, "director:"), strings.HasSuffix(cause, ":not-ready"):
+	case strings.HasPrefix(cause, "director:"), strings.HasSuffix(cause, ":not-ready"), strings.HasSuffix(cause, ":signin-expired"):
 		return "auth" // no subscription of the director, or a login to complete
 	}
 	return "placement" // offline, paused, roots, placement, limits: Fleet retries
@@ -825,7 +829,7 @@ func causeOf(a dispatchAccountRec, host, message string) (RefusalCode, string) {
 	case strings.Contains(message, "not allowed on host"):
 		return RefusalPlacementHarness, "placement:" + host + ":" + deref(a.Harness)
 	case strings.Contains(message, "ready binding"):
-		if bindingSignInExpired(bindingOn(&a, host), nowMs()) {
+		if b := bindingOn(&a, host); b.AuthFailedAt > 0 || bindingSignInExpired(b, nowMs()) {
 			return RefusalReadinessSignInExpired, "subscription:" + a.ID + ":signin-expired"
 		}
 		return RefusalSubscriptionNotReady, "subscription:" + a.ID + ":not-ready"
@@ -919,6 +923,8 @@ type dispatchAgentProfile struct {
 // dispatchExecution: the execution record fields dispatch reads and writes; other fields stay in rest.
 type dispatchExecution struct {
 	CreatedAt             int64                `json:"createdAt,omitempty"`
+	PreparedSelection     *preparedSelection   `json:"preparedSelection,omitempty"`
+	ReplacedPlacement     *placementMove       `json:"replacedPlacement,omitempty"`
 	HandoffPlacedAt       int64                `json:"handoffPlacedAt,omitempty"`
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
@@ -1500,7 +1506,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 						return nil, err
 					}
 					code, causeKey := causeOf(*s, id, he.Msg)
-					skip(code, he.Msg, causeKey)
+					reason := he.Msg
+					if code == RefusalReadinessSignInExpired {
+						reason = "Provider sign-in for " + name + " is unavailable"
+					}
+					skip(code, reason, causeKey)
 					continue
 				}
 				b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
@@ -1523,38 +1533,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					skip(RefusalHostPaused, id+" is Paused", "host:"+id+":paused")
 					continue
 				}
-				quota := quotaAccountID(s.ID, k.quotaAliases)
-				switchPct := s.SwitchPct
-				if quota != s.ID {
-					if i := slices.IndexFunc(k.accounts, func(a dispatchAccountRec) bool { return a.ID == quota }); i >= 0 {
-						switchPct = k.accounts[i].SwitchPct
-					}
-				}
-				readings := placementReadings(k.readings[quota], k.localReadings[s.ID], switchPct)
-				var over string
-				var since time.Time
-				if harness == "antigravity" {
-					readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
-						return !r.antigravityGrouped() || !r.appliesToModel(e.Model)
-					})
-					over, c.limitReading, since, c.quotaResetAt = placementLimitWithReset(switchPct, readings, limitNow, limitInterval)
-					if len(readings) == 0 {
-						since = time.UnixMilli(limitNow - limitInterval.Milliseconds())
-					}
-				} else if x.Reviewer == "" {
-					if harness == "claude" {
-						model := k.claudeQuotaModel(id, e.Model, prof.HarnessCandidate)
-						readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
-							return !r.appliesToClaudeModel(model)
-						})
-					}
-					over, c.limitReading, since, c.quotaResetAt = placementLimitWithReset(switchPct, readings, limitNow, limitInterval)
-				} else {
-					over, c.limitReading, since = reviewQuota(switchPct, readings, limitNow, limitInterval, e.Model)
-					if c.limitReading != nil && c.limitReading.ResetsAt != nil {
-						c.quotaResetAt = int64(*c.limitReading.ResetsAt)
-					}
-				}
+				readings, over, reading, since, reset := k.subscriptionPlacementQuota(s, id, harness, e.Model, x.Reviewer != "", prof.HarnessCandidate, limitNow, limitInterval)
+				c.limitReading, c.quotaResetAt = reading, reset
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
 				}
@@ -1717,6 +1697,43 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		requested = nil
 	}
 	return a.placeContinuation(out, k, x, requested, e, limitNow, movePausedHome), nil
+}
+
+// subscriptionPlacementQuota evaluates the same windows before assignment and while a start awaits hand-out.
+func (k *dispatchContext) subscriptionPlacementQuota(s *dispatchAccountRec, host, harness, model string, review bool,
+	profileCandidate *contract.HarnessCandidate, limitNow int64, limitInterval time.Duration,
+) (readings []Reading, over string, reading *Reading, since time.Time, reset int64) {
+	quota := quotaAccountID(s.ID, k.quotaAliases)
+	switchPct := s.SwitchPct
+	if quota != s.ID {
+		if i := slices.IndexFunc(k.accounts, func(a dispatchAccountRec) bool { return a.ID == quota }); i >= 0 {
+			switchPct = k.accounts[i].SwitchPct
+		}
+	}
+	readings = placementReadings(k.readings[quota], k.localReadings[s.ID], switchPct)
+	if harness == "antigravity" {
+		readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
+			return !r.antigravityGrouped() || !r.appliesToModel(model)
+		})
+		over, reading, since, reset = placementLimitWithReset(switchPct, readings, limitNow, limitInterval)
+		if len(readings) == 0 {
+			since = time.UnixMilli(limitNow - limitInterval.Milliseconds())
+		}
+	} else if !review {
+		if harness == "claude" {
+			model := k.claudeQuotaModel(host, model, profileCandidate)
+			readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
+				return !r.appliesToClaudeModel(model)
+			})
+		}
+		over, reading, since, reset = placementLimitWithReset(switchPct, readings, limitNow, limitInterval)
+	} else {
+		over, reading, since = reviewQuota(switchPct, readings, limitNow, limitInterval, model)
+		if reading != nil && reading.ResetsAt != nil {
+			reset = int64(*reading.ResetsAt)
+		}
+	}
+	return
 }
 
 // jsText: an optional string as a JavaScript template literal prints it ("null" when absent).
@@ -2025,7 +2042,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err != nil {
 			return err
 		}
-		if e.HostID != nil || e.State != "preparing" || isTrue(e.StopRequested) {
+		if e.State != "preparing" || isTrue(e.StopRequested) || e.HostID != nil && !preparedManagedStart(&e) {
 			return nil
 		}
 		var reviewerSession agentSession
@@ -2064,6 +2081,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if err != nil {
 				return err
 			}
+		}
+		if preparedManagedStart(&e) {
+			return a.reconsiderPreparedStart(q, &e, k)
 		}
 		// Placement owns unassigned work. Lock and recheck the owner before
 		// settling a row that could never have handed out a command.
@@ -2294,6 +2314,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					a.clearPlacementDefects(q, res, "placement succeeded on "+host)
 				}
 			}
+			if prior := claimed.ReplacedPlacement; prior != nil &&
+				(prior.Host != best.Host || deref(prior.Account) != balanceCandidateAccount(best)) {
+				best.move = prior
+			}
 			if err := recordDecision(q, claimed, firstString(polling, best.Host), cs, best); err != nil {
 				return err
 			}
@@ -2441,6 +2465,13 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
+			if code == RefusalSubscriptionPaused && first != nil && first.Subscription != nil {
+				at, err := k.subscriptionPauseExpiry(q, first.Subscription.ID)
+				if err != nil {
+					return err
+				}
+				observedPlacement.ResumeAt = at
+			}
 		}
 		cur := &e
 		// A wait for a home with an unmeasured capability keeps its start, also past the hold when no other route can

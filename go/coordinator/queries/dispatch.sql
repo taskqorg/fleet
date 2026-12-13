@@ -133,6 +133,14 @@ ORDER BY seq;
 SELECT coalesce(bool_and(handed_out IS FALSE AND status IN ('pending','stopped')), false)::boolean
 FROM command WHERE execution_id=$1 AND kind IN ('start','script');
 
+-- name: DispPriorSessionHandout :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ WHERE e.session_id = @session_id AND e.id <> @id
+ AND (e.started_at IS NOT NULL OR EXISTS (
+  SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start' AND c.handed_out IS DISTINCT FROM false))
+)::boolean;
+
 -- name: DispWorktreeRemoved :one
 -- A teardown removed the session's worktree on this host and workspace after the run that last reported its native
 -- session started (startCommand). The host sweeps a session directory without a worktree, and with it the account
@@ -206,7 +214,7 @@ WITH flagged AS (
    clock_timestamp() - make_interval(secs => @host_offline_secs::float8)) AS closed_offline,
   coalesce(queued.pending,false)::boolean AS reported_outbox_pending,
   coalesce(queued.terminal_queued AND ho.last_seen_at >= clock_timestamp() - make_interval(secs => @host_offline_secs::float8),false) AS terminal_queued,
-  (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
+  (kind IN ('agent_run','host_job') AND host_id IS NOT NULL AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
    SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script','publishing') AND c.status IN ('completed','failed','stopped')
     AND c.updated_at < now() - make_interval(secs => @closed_grace_secs::float8))
    AND NOT EXISTS (
@@ -375,7 +383,11 @@ SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce
   AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))))::boolean;
 
 -- name: DispQueuedIDs :many
-SELECT id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' ORDER BY seq;
+SELECT e.id FROM execution e WHERE e.state='preparing' AND e.kind='agent_run'
+ AND (e.host_id IS NULL OR (e.account_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.host_id=e.host_id
+    AND c.kind='start' AND c.status='pending' AND c.handed_out IS FALSE)))
+ ORDER BY e.seq;
 
 -- name: DispLockOrphanedPreparing :one
 -- A taskless run may still have a live pipeline or conversation that owns its placement.

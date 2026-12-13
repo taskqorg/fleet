@@ -776,7 +776,7 @@ WITH flagged AS (
    clock_timestamp() - make_interval(secs => $1::float8)) AS closed_offline,
   coalesce(queued.pending,false)::boolean AS reported_outbox_pending,
   coalesce(queued.terminal_queued AND ho.last_seen_at >= clock_timestamp() - make_interval(secs => $1::float8),false) AS terminal_queued,
-  (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
+  (kind IN ('agent_run','host_job') AND host_id IS NOT NULL AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
    SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script','publishing') AND c.status IN ('completed','failed','stopped')
     AND c.updated_at < now() - make_interval(secs => $2::float8))
    AND NOT EXISTS (
@@ -1120,6 +1120,27 @@ func (q *Queries) DispPendingSessions(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const dispPriorSessionHandout = `-- name: DispPriorSessionHandout :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ WHERE e.session_id = $1 AND e.id <> $2
+ AND (e.started_at IS NOT NULL OR EXISTS (
+  SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start' AND c.handed_out IS DISTINCT FROM false))
+)::boolean
+`
+
+type DispPriorSessionHandoutParams struct {
+	SessionID *string
+	ID        string
+}
+
+func (q *Queries) DispPriorSessionHandout(ctx context.Context, arg DispPriorSessionHandoutParams) (bool, error) {
+	row := q.db.QueryRow(ctx, dispPriorSessionHandout, arg.SessionID, arg.ID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const dispProblemDismiss = `-- name: DispProblemDismiss :exec
 INSERT INTO problem_dismissal(execution_id, project_id, problem, reason, actor) VALUES ($1::text, $2::text, $3::text, $4::text, $5::text)
 `
@@ -1236,7 +1257,11 @@ func (q *Queries) DispQueuedHostJobsByHost(ctx context.Context) ([]DispQueuedHos
 }
 
 const dispQueuedIDs = `-- name: DispQueuedIDs :many
-SELECT id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' ORDER BY seq
+SELECT e.id FROM execution e WHERE e.state='preparing' AND e.kind='agent_run'
+ AND (e.host_id IS NULL OR (e.account_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.host_id=e.host_id
+    AND c.kind='start' AND c.status='pending' AND c.handed_out IS FALSE)))
+ ORDER BY e.seq
 `
 
 func (q *Queries) DispQueuedIDs(ctx context.Context) ([]string, error) {

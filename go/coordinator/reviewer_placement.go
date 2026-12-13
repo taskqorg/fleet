@@ -567,6 +567,14 @@ func reviewPlacementRank(c *candidate, k *dispatchContext) int {
 // startCandidate freezes the selected profile and command in the same transaction and savepoint as the claim.
 func (a *App) startCandidate(q *Request, e *dispatchExecution, selected *candidate) (dispatchStartCommand, error) {
 	var none dispatchStartCommand
+	if selected.Reviewer != "" || selected.modelClassRef != nil {
+		e.PreparedSelection = &preparedSelection{
+			Harness: e.Dispatch.Harness, Reviewer: e.Dispatch.Reviewer, Payload: e.Dispatch.Payload,
+			AgentConfig: e.AgentConfig, Model: e.Model, Effort: e.Effort,
+			Definitions: e.rest["definitions"], ProfileSHA: e.rest["profileSha256"],
+		}
+	}
+
 	if selected.Reviewer != "" {
 		session, err := sessionByID(q, e.SessionID)
 		if err != nil {

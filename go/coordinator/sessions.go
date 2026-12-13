@@ -960,7 +960,7 @@ type teardownFlags struct {
 
 // legacyTeardownWorkspace recovers the launch settings for a project run that predates dispatch snapshots.
 func legacyTeardownWorkspace(q *Request, last agentExecution, payload *teardownPayload) (bool, error) {
-	starts, err := commandsList(q, db.CommandsParams{ExecutionID: &last.ID, Kind: ptr("start")})
+	starts, err := executionStarts(q, last.ID)
 	if err != nil {
 		return false, err
 	}

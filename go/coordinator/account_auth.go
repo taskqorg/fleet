@@ -75,7 +75,7 @@ func applyAccountAuthObservation(out *accountBindingOut, previous *accountBindin
 }
 
 func accountAuthFailureCause(problem string) string {
-	for _, fixed := range []string{contract.AccountAuthRequired, contract.AccountAuthExpired, contract.AccountAuthRejected} {
+	for _, fixed := range []string{contract.AccountAuthRequired, contract.AccountAuthExpired, contract.AccountAuthRejected, contract.AccountSubscriptionEnded} {
 		if strings.HasSuffix(problem, "limits read failed: "+fixed) {
 			return fixed
 		}

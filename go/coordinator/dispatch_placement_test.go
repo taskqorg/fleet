@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -525,5 +526,190 @@ func TestAntigravitySandboxWriteCapabilityCheck(t *testing.T) {
 	_, missing = contract.MissingCapability([]string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityAntigravitySandboxWriteV1)}, contract.StartNeeds{AntigravitySandboxWrite: true})
 	if missing {
 		t.Fatal("host with CapabilityAntigravitySandboxWriteV1 should not be missing capability")
+	}
+}
+
+// T-FLT-981: queued starts must follow changed subscription availability.
+// Risk: a prepared command keeps the task tied to a paused, spent or invalid login, or gets delivered twice.
+func TestDispatchReplacesUnhandedSubscription(t *testing.T) {
+	for _, tc := range []struct {
+		name, cause, alternate string
+		placed, handed, legacy bool
+		pct                    int
+	}{
+		{name: "preferred paused before placement", cause: "paused", alternate: "codex"},
+		{name: "prepared paused", cause: "paused", alternate: "codex", placed: true},
+		{name: "switch point", cause: "limit", alternate: "codex", placed: true, pct: 80},
+		{name: "full window uses model class", cause: "limit", alternate: "claude", placed: true, pct: 100},
+		{name: "legacy prepared class", cause: "limit", alternate: "claude", placed: true, pct: 100, legacy: true},
+		{name: "provider requires login", cause: "signin-expired", alternate: "codex", placed: true},
+		{name: "provider subscription ended", cause: "signin-expired", alternate: "claude", placed: true},
+		{name: "no alternate waits for reset", cause: "limit", placed: true, pct: 100},
+		{name: "no alternate waits for intake return", cause: "paused", placed: true},
+		{name: "handed out survives pause", cause: "paused", alternate: "codex", placed: true, handed: true},
+		{name: "handed out survives quota exhaustion", cause: "limit", alternate: "codex", placed: true, handed: true, pct: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+			const preferred, alternate, primaryHost, fallbackHost = "fixture-a", "fixture-b", "host-a", "host-b"
+			hostHeaders := map[string]map[string]string{}
+			poll := func(host string) []contract.Command {
+				t.Helper()
+				body := contract.PollRequest{HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(),
+					Capabilities: []string{string(contract.CapabilityStartAccessV1)}}
+				code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, body, hostHeaders[host])
+				if code != 200 {
+					t.Fatalf("poll %s: %d %v", host, code, reply)
+				}
+				return agentView[contract.PollReply](reply).Commands
+			}
+			register := func(host, account, harness, model string) {
+				hostHeaders[host] = map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+				poll(host)
+				lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+				 VALUES ($1,$1,$2,$3,'all',$4)`, account, harness, testOwnerEmail,
+					jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": account + "-login", "readiness": "ready", "models": []string{model}}}}))
+			}
+			register(primaryHost, preferred, "codex", "gpt-6.2-sol")
+			accounts := []string{preferred}
+			if tc.alternate != "" {
+				model := "gpt-6.2-sol"
+				if tc.alternate == "claude" {
+					model = "sonnet"
+				}
+				register(fallbackHost, alternate, tc.alternate, model)
+				accounts = append(accounts, alternate)
+			}
+			e.opInto(t, "balance_set", doc{"item": doc{"kind": "project", "id": "hello-world"}, "field": "only",
+				"value": contract.BalanceOnly{Hosts: []string{}, Subscriptions: accounts}}, e.ownerHeaders(), &contract.BalanceSetReply{})
+			var session contract.SessionStartReply
+			e.opInto(t, "session_start", doc{"requestId": "subscription-failover", "projectId": "hello-world",
+				"text": "Invented routing fixture", "profileId": "coding-worker", "account": preferred}, e.ownerHeaders(), &session)
+			id, _ := jsonText(session.ExecutionId)
+			dispatch := func() {
+				t.Helper()
+				if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var original string
+			if tc.placed {
+				dispatch()
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM command WHERE execution_id=$1 AND host_id=$2 AND kind='start'`,
+					id, primaryHost).Scan(&original); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.legacy {
+				lifecycleSQL(t, e, `UPDATE execution SET data=data-'preparedSelection' WHERE id=$1`, id)
+			}
+			if tc.handed {
+				found := false
+				for _, cmd := range poll(primaryHost) {
+					found = found || cmd.Id() == original
+				}
+				if !found {
+					t.Fatal("initial start was not handed out")
+				}
+			}
+			reset := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+			switch tc.cause {
+			case "paused":
+				if tc.alternate == "" {
+					e.opInto(t, "balance_set", doc{"item": doc{"kind": "subscription", "id": preferred},
+						"field": "intake", "value": "out", "until": reset.UnixMilli()}, e.ownerHeaders(), &contract.BalanceSetReply{})
+				} else {
+					lifecycleSQL(t, e, `UPDATE managed_account SET intake='paused' WHERE id=$1`, preferred)
+				}
+			case "limit":
+				if tc.pct < 100 {
+					lifecycleSQL(t, e, `UPDATE managed_account SET payload=payload||'{"switchPct":80}' WHERE id=$1`, preferred)
+				}
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
+				 VALUES ('subscription-reading','agent_run','succeeded',$1,$2,'{}')`, preferred, primaryHost)
+				lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
+				 VALUES ('quota-event','subscription-reading',false,'limit_reading',1,now(),
+				 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object(
+				 'period','weekly','pct',$1::int,'resetsAt',$2::bigint)))))`, tc.pct, reset.UnixMilli())
+			case "signin-expired":
+				diagnostic := "Error code: invalid_grant"
+				if tc.name == "provider subscription ended" {
+					diagnostic = "Subscription has expired"
+				}
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return observeAccountAuthUse(q, preferred, primaryHost, preferred+"-login", nowMs(),
+						accountAuthFailureCause(diagnostic))
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if original != "" && !tc.handed {
+				commands, _, err := e.app.pollReadyCommands(e.ctx, primaryHost, nil)
+				if err != nil || slices.ContainsFunc(commands, func(c contract.Command) bool { return c.Id() == original }) {
+					t.Fatalf("invalid original command reached the host: %v", err)
+				}
+			}
+			dispatch()
+			dispatch()
+			var host, account, state string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(host_id,''), coalesce(account_id,''), state
+			 FROM execution WHERE id=$1`, id).Scan(&host, &account, &state); err != nil {
+				t.Fatal(err)
+			}
+			if tc.handed {
+				if host != primaryHost || account != preferred {
+					t.Fatalf("handed-out execution was moved to %s/%s", host, account)
+				}
+				for _, status := range []contract.ReceiptStatus{contract.ReceiptStatusStarted, contract.ReceiptStatusCompleted} {
+					rc := contract.Receipt{HostId: primaryHost, CommandId: original, ExecutionId: id, Status: status}
+					if code, reply := e.callJSON(t, "POST", "/api/hosts/receipts", rc, hostHeaders[primaryHost]); code != 200 {
+						t.Fatalf("original receipt %s: %d %v", status, code, reply)
+					}
+				}
+				var next struct{ ExecutionID string }
+				e.opInto(t, "message_send", doc{"sessionId": session.SessionId, "requestId": "continue", "text": "Continue fixture."}, e.ownerHeaders(), &next)
+				dispatch()
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(host_id,''), coalesce(account_id,'')
+				 FROM execution WHERE id=$1`, next.ExecutionID).Scan(&host, &account); err != nil || host != fallbackHost || account != alternate {
+					t.Fatalf("continuation route %s/%s: %v", host, account, err)
+				}
+				return
+			}
+			if original != "" {
+				var status string
+				var handed bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT status, handed_out FROM command WHERE id=$1`, original).Scan(&status, &handed); err != nil || handed || status != "stopped" {
+					t.Fatalf("superseded command status=%s handed=%t: %v", status, handed, err)
+				}
+			}
+			if tc.alternate == "" {
+				var summary contract.BalanceSummaryReply
+				e.opInto(t, "balance_summary", doc{}, e.ownerHeaders(), &summary)
+				if host != "" || state != "preparing" || !strings.Contains(summary.Line.Now, reset.Format("Jan 2, 15:04 UTC")) {
+					t.Fatalf("wait host=%q state=%s, balance=%q", host, state, summary.Line.Now)
+				}
+				if tc.cause == "paused" {
+					if err := expireBalanceSettings(e.ctx, e.app, reset.Add(time.Second).UnixMilli()); err != nil {
+						t.Fatal(err)
+					}
+					dispatch()
+					if !slices.ContainsFunc(poll(primaryHost), func(c contract.Command) bool { return c.ExecutionId() == id && c.Id() != original }) {
+						t.Fatal("scheduled intake restoration did not release the queued execution")
+					}
+				}
+				return
+			}
+			var winner json.RawMessage
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT winner FROM route_decision WHERE execution_id=$1 ORDER BY id DESC LIMIT 1`, id).Scan(&winner); err != nil {
+				t.Fatal(err)
+			}
+			if host != fallbackHost || account != alternate || agentView[candidate](winner).Harness != tc.alternate {
+				t.Fatalf("replacement %s/%s, latest winner %s", host, account, winner)
+			}
+			if !slices.ContainsFunc(poll(fallbackHost), func(c contract.Command) bool { return c.ExecutionId() == id }) {
+				t.Fatal("alternate route did not hand out the same execution")
+			}
+		})
 	}
 }

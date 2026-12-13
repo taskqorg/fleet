@@ -2293,7 +2293,7 @@ func agentReconcile(q *Request) (contract.ReconcileReply, error) {
 		if e.terminal() {
 			continue
 		}
-		starts, err := commandsList(q, db.CommandsParams{ExecutionID: &e.ID, Kind: ptr("start")})
+		starts, err := executionStarts(q, e.ID)
 		if err != nil {
 			return nil, err
 		}

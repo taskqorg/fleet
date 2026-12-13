@@ -295,6 +295,7 @@ WITH visible AS (
  SELECT l.*,
   coalesce(l.period IN ('5h-gemini-models', '5h-claude-and-gpt-models') AND l.payload->>'status' = 'rejected', false) AS grouped_rejection
  FROM limit_reading_latest l
+ WHERE coalesce(cardinality(@accounts::text[]),0)=0 OR l.account_id=ANY(@accounts::text[])
 ), rejection AS (
  SELECT DISTINCT ON (account_id, period) account_id, period, host_id, updated_at, event_seq, payload
  FROM visible WHERE grouped_rejection

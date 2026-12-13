@@ -119,7 +119,7 @@ func agentKnownNative(q *Request, e *agentExecution, start *agentCommand) (strin
 		return e.NativeSessionID, nil
 	}
 	if start == nil {
-		starts, err := executionCommands(q, e.ID, ptr("start"), nil)
+		starts, err := executionStarts(q, e.ID)
 		if err != nil || len(starts) == 0 {
 			return "", err
 		}
@@ -189,7 +189,7 @@ func forgetRejectedNative(q *Request, executionID string, replacing bool) error 
 	if err != nil || e.SessionID == "" {
 		return err
 	}
-	starts, err := executionCommands(q, e.ID, ptr("start"), nil)
+	starts, err := executionStarts(q, e.ID)
 	if err != nil {
 		return err
 	}

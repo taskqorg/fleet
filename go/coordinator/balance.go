@@ -59,6 +59,7 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	}
 	nowAt := nowMs()
 	var quota *dispatchQuotaWait
+	var placement string
 	for _, id := range queued {
 		run, err := executionGetAs[dispatchExecution](q, id)
 		if err != nil {
@@ -68,6 +69,9 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 			out.Queued++
 			if wait := run.QuotaWait; wait != nil && wait.Detail == deref(run.WaitDetail) && (quota == nil || wait.ResetAt < quota.ResetAt) {
 				quota = wait
+			}
+			if wait := run.PlacementWait; placement == "" && wait != nil && wait.Detail == deref(run.WaitDetail) {
+				placement = wait.message(nowAt)
 			}
 		}
 	}
@@ -89,6 +93,10 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		now = "New work waits because every eligible host is out."
 	} else if quota != nil {
 		now = quota.message(nowAt)
+	} else if placement != "" {
+		now = placement
+	} else if out.Queued > 0 {
+		now = "Queued work is waiting for an eligible route."
 	}
 	out.Line = contract.BalanceLine{
 		Now:        now,

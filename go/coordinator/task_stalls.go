@@ -234,8 +234,9 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 // Keep the classified cause tied to the recorded detail. Early dispatch exits
 // may replace the detail without running the ranked placement pass.
 type placementWait struct {
-	Code   RefusalCode `json:"code"`
-	Detail string      `json:"detail"`
+	Code     RefusalCode `json:"code"`
+	Detail   string      `json:"detail"`
+	ResumeAt int64       `json:"resumeAt,omitempty"`
 }
 
 func placementStallLabel(code RefusalCode) string {
@@ -252,10 +253,30 @@ func placementStallLabel(code RefusalCode) string {
 		return "Eligible hosts are paused"
 	case RefusalSubscriptionPaused:
 		return "Eligible accounts are paused"
+	case RefusalReadinessSignInExpired:
+		return "Provider sign-in is unavailable"
+	case RefusalSubscriptionNotReady, RefusalSubscriptionRefused, RefusalDirectorSubscription, RefusalHostSubscriptionHarness:
+		return "No ready subscription is available"
 	case RefusalSubscriptionLimit:
 		return "Waiting for quota availability"
 	}
 	return ""
+}
+
+func (w placementWait) message(now int64) string {
+	label := placementStallLabel(w.Code)
+	switch w.Code {
+	case RefusalSubscriptionPaused:
+		if w.ResumeAt > now {
+			return label + " · Intake scheduled to reopen " + time.UnixMilli(w.ResumeAt).UTC().Format("Jan 2, 15:04 UTC")
+		}
+		return label + " · Resumes when intake reopens"
+	case RefusalReadinessSignInExpired, RefusalSubscriptionNotReady, RefusalSubscriptionRefused:
+		return label + " · Resumes when a login is ready"
+	case RefusalSubscriptionLimit:
+		return label + " · Reset time unknown"
+	}
+	return label
 }
 
 func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedStartsRow, now int64, showDetail bool) string {
@@ -286,8 +307,10 @@ func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedSt
 			return quota.message(now)
 		}
 	}
-	if label := placementStallLabel(RefusalCode(row.PlacementCode)); label != "" {
-		return "No host assigned · " + label
+	if wait, ok := jsonAs[placementWait](row.PlacementWait); ok {
+		if label := wait.message(now); label != "" {
+			return "No host assigned · " + label
+		}
 	}
 	if showDetail && detail != "" {
 		return "No host assigned · " + detail

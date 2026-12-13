@@ -716,12 +716,12 @@ func latestReadings(ctx context.Context, a *App, links quotaLinks) (map[string][
 	return latestReadingsWithTrace(ctx, a, links, nil)
 }
 
-func latestReadingsWithTrace(ctx context.Context, a *App, links quotaLinks, traceCtx context.Context) (map[string][]Reading, map[string][]Reading, error) {
+func latestReadingsWithTrace(ctx context.Context, a *App, links quotaLinks, traceCtx context.Context, accounts ...string) (map[string][]Reading, map[string][]Reading, error) {
 	var latest *obs.Span
 	if traceCtx != nil {
 		_, latest = obs.Start(traceCtx, "dispatch.context.quota-route-latest", obs.KindInternal)
 	}
-	rows, err := connDB(ctx, a).ArtLimitReadings(ctx)
+	rows, err := connDB(ctx, a).ArtLimitReadings(ctx, accounts)
 	latest.End(err)
 	if err != nil {
 		return nil, nil, err

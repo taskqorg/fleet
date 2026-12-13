@@ -857,6 +857,17 @@ func executionCommands(q *Request, id string, kind, status *string) ([]agentComm
 	return commandsList(q, db.CommandsParams{ExecutionID: &id, Kind: kind, Status: status})
 }
 
+const replacedStartDetail = "Replaced before hand-out: "
+
+// executionStarts excludes retired placements from current native identity, cleanup and receipt handling.
+func executionStarts(q *Request, id string) ([]agentCommand, error) {
+	starts, err := executionCommands(q, id, ptr("start"), nil)
+	return slices.DeleteFunc(starts, func(c agentCommand) bool {
+		return c.Status == "stopped" && c.HandedOut != nil && !*c.HandedOut &&
+			strings.HasPrefix(c.StopDetail, replacedStartDetail)
+	}), err
+}
+
 // executionArtifactError: the error of an execution its artifact gate fails.
 type executionArtifactError struct {
 	Code    string    `json:"code"`
@@ -1152,8 +1163,7 @@ func settleWaitingAs(ctx context.Context, a *App, id, expired string) error {
 		if err := executionPut(q, &e); err != nil {
 			return err
 		}
-		start := "start"
-		cs, err := executionCommands(q, id, &start, nil)
+		cs, err := executionStarts(q, id)
 		if err != nil {
 			return err
 		}
@@ -1930,8 +1940,7 @@ func abandonExecution(q *Request, id, reason string, hostLoss *db.DispLostCandid
 	if err := audit(q, "execution:"+id, "state", prev, "failed", auditExtra{ProjectID: strPtr(e.ProjectID), Reason: reason}); err != nil {
 		return "", err
 	}
-	start := "start"
-	starts, err := executionCommands(q, id, &start, nil)
+	starts, err := executionStarts(q, id)
 	if err != nil {
 		return "", err
 	}
