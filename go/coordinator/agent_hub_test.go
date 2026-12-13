@@ -575,10 +575,11 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		if call.hub["projectId"] == nil {
 			call.hub["projectId"] = "cs-personal"
 		}
+		readStarted := float64(nowMs())
 		got := summaryCall(call.name, call.hub, false)
 		if call.name == "analytics_live_indices" {
 			var live contract.AnalyticsLiveIndicesReply
-			if err := json.Unmarshal(jsonBytes(got), &live); err != nil || len(live.Flow) != 24 || live.LeadMilestones == nil {
+			if err := json.Unmarshal(jsonBytes(got), &live); err != nil || len(live.Flow) != 24 || live.LeadMilestones == nil || live.RecentAgentWorkAt == nil || live.RecentAgentWorkMs == nil {
 				t.Fatalf("default live indices must return a complete day including the time-to-result fields, got %d hours, decode error %v",
 					len(live.Flow), err)
 			}
@@ -608,6 +609,14 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 			}
 		} else {
 			for key, value := range got {
+				if call.name == "analytics_live_indices" && key == "recentAgentWorkAt" {
+					hubAt, hubOK := value.(float64)
+					personAt, personOK := own[key].(float64)
+					if !hubOK || !personOK || hubAt < readStarted || personAt < hubAt || personAt > float64(nowMs()) {
+						t.Errorf("recent agent work should be timestamped during each read: hub %v, own %v", value, own[key])
+					}
+					continue
+				}
 				if !reflect.DeepEqual(value, own[key]) {
 					t.Errorf("%s.%s differs: hub %v, own %v", call.name, key, value, own[key])
 				}

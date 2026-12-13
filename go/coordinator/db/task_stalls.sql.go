@@ -826,13 +826,13 @@ func (q *Queries) WorkStallStage(ctx context.Context, arg WorkStallStageParams) 
 }
 
 const workStallsView = `-- name: WorkStallsView :many
-SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, observation, preparing_at, next_preparing_at FROM (
-SELECT DISTINCT ON (id) id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, observation, preparing_at, priority,
+SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, preparing_at, next_preparing_at FROM (
+SELECT DISTINCT ON (id) id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, preparing_at, priority,
   coalesce((extract(epoch FROM min(preparing_at) FILTER (WHERE priority=4) OVER ()) * 1000)::bigint,0)::bigint AS next_preparing_at
 FROM (
 SELECT t.id, t.code, t.title, p.stall_since,
   coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind,
-  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS observation, NULL::timestamptz AS preparing_at, 2 AS priority
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, NULL::timestamptz AS preparing_at, 2 AS priority
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
@@ -842,7 +842,10 @@ UNION ALL
 SELECT t.id, t.code, t.title, x.since AS stall_since,
   coalesce(nullif(x.wait_reason,''),nullif(x.data->>'waitReason',''),'')::text AS reason,
   x.state::text AS kind, coalesce(x.host_id,'')::text AS host_id,
-  coalesce(x.data->>'waitDetail','')::text AS wait_detail, x.data->'dispatchQuotaWait' AS quota_wait, x.state::text AS observation,
+  coalesce(x.data->>'waitDetail','')::text AS wait_detail, x.data->'dispatchQuotaWait' AS quota_wait,
+  coalesce(CASE WHEN x.data #>> '{dispatchPlacementWait,detail}' = x.data->>'waitDetail'
+    THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS placement_code,
+  x.state::text AS observation,
   CASE WHEN x.state='preparing' THEN x.since + make_interval(secs => $3::float8) END::timestamptz AS preparing_at,
   CASE WHEN x.state='waiting' THEN 3
        WHEN x.since < now() - make_interval(secs => $3::float8) THEN 1 ELSE 4 END AS priority
@@ -895,6 +898,7 @@ type WorkStallsViewRow struct {
 	HostID          string
 	WaitDetail      string
 	QuotaWait       []byte
+	PlacementCode   string
 	Observation     string
 	PreparingAt     pgtype.Timestamptz
 	NextPreparingAt int64
@@ -925,6 +929,7 @@ func (q *Queries) WorkStallsView(ctx context.Context, arg WorkStallsViewParams) 
 			&i.HostID,
 			&i.WaitDetail,
 			&i.QuotaWait,
+			&i.PlacementCode,
 			&i.Observation,
 			&i.PreparingAt,
 			&i.NextPreparingAt,

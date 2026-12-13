@@ -203,13 +203,13 @@ WHERE id = @id AND state='open' AND stall_stage='diagnosis' AND question_id IS N
 
 -- name: WorkStallsView :many
 -- Prefer the current preparing observation so a task has one stall with its start cause.
-SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, observation, preparing_at, next_preparing_at FROM (
+SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, preparing_at, next_preparing_at FROM (
 SELECT DISTINCT ON (id) *,
   coalesce((extract(epoch FROM min(preparing_at) FILTER (WHERE priority=4) OVER ()) * 1000)::bigint,0)::bigint AS next_preparing_at
 FROM (
 SELECT t.id, t.code, t.title, p.stall_since,
   coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind,
-  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS observation, NULL::timestamptz AS preparing_at, 2 AS priority
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, NULL::timestamptz AS preparing_at, 2 AS priority
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
@@ -219,7 +219,10 @@ UNION ALL
 SELECT t.id, t.code, t.title, x.since AS stall_since,
   coalesce(nullif(x.wait_reason,''),nullif(x.data->>'waitReason',''),'')::text AS reason,
   x.state::text AS kind, coalesce(x.host_id,'')::text AS host_id,
-  coalesce(x.data->>'waitDetail','')::text AS wait_detail, x.data->'dispatchQuotaWait' AS quota_wait, x.state::text AS observation,
+  coalesce(x.data->>'waitDetail','')::text AS wait_detail, x.data->'dispatchQuotaWait' AS quota_wait,
+  coalesce(CASE WHEN x.data #>> '{dispatchPlacementWait,detail}' = x.data->>'waitDetail'
+    THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS placement_code,
+  x.state::text AS observation,
   CASE WHEN x.state='preparing' THEN x.since + make_interval(secs => @dispatch_wait_secs::float8) END::timestamptz AS preparing_at,
   CASE WHEN x.state='waiting' THEN 3
        WHEN x.since < now() - make_interval(secs => @dispatch_wait_secs::float8) THEN 1 ELSE 4 END AS priority

@@ -226,6 +226,24 @@ func TestExecutionDispatchWaitVisibleInStallsView(t *testing.T) {
 	if row := got[waitTask]; row.Kind != "waiting" || row.Reason != "The run waits: artifacts" {
 		t.Errorf("artifact wait missing from the stalls view: %+v", row)
 	}
+	// The scoped operator may see the reason without seeing names from the placement details.
+	lifecycleSQL(t, e, `UPDATE task SET project_id='specq' WHERE id=$1`, quotaTask)
+	lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, quotaSession)
+	for _, tc := range []struct {
+		code RefusalCode
+		want string
+	}{{RefusalHostOffline, "Eligible hosts are offline"}, {RefusalHostConcurrency, "Eligible hosts are full"}} {
+		const detail = "Private host and account detail"
+		lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', data=(data-'dispatchQuotaWait') ||
+			jsonb_build_object('waitDetail',$2::text,'dispatchPlacementWait',$3::jsonb) WHERE id=$1`,
+			quotaRun, detail, jsonBytes(placementWait{Code: tc.code, Detail: detail}))
+		operator := e.ownerHeaders()
+		operator["X-Fleet-Person"] = "agents@trial.test"
+		e.opInto(t, "work_stalls_view", doc{"projectIds": []string{"specq"}}, operator, &live)
+		if len(live.Stalls) != 1 || live.Stalls[0].Reason != "No host assigned · "+tc.want {
+			t.Errorf("scoped placement reason for %s: %+v", tc.code, live.Stalls)
+		}
+	}
 }
 
 // Events reach Fleet through the host outbox: a start the host already took

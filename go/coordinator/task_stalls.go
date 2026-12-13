@@ -148,6 +148,33 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 	return out, err
 }
 
+// Keep the classified cause tied to the recorded detail. Early dispatch exits
+// may replace the detail without running the ranked placement pass.
+type placementWait struct {
+	Code   RefusalCode `json:"code"`
+	Detail string      `json:"detail"`
+}
+
+func placementStallLabel(code RefusalCode) string {
+	switch code {
+	case RefusalHostConcurrency:
+		return "Eligible hosts are full"
+	case RefusalHostOverloaded:
+		return "Eligible hosts are overloaded"
+	case RefusalHostOffline:
+		return "Eligible hosts are offline"
+	case RefusalHostUpdating:
+		return "Eligible hosts are updating"
+	case RefusalHostPaused:
+		return "Eligible hosts are paused"
+	case RefusalSubscriptionPaused:
+		return "Eligible accounts are paused"
+	case RefusalSubscriptionLimit:
+		return "Waiting for quota availability"
+	}
+	return ""
+}
+
 func preparingStallReason(row db.WorkStallsViewRow, now int64, showDetail bool) string {
 	if row.HostID != "" {
 		return row.HostID + " · Preparing"
@@ -158,6 +185,9 @@ func preparingStallReason(row db.WorkStallsViewRow, now int64, showDetail bool) 
 		if json.Unmarshal(row.QuotaWait, &quota) == nil && quota.Harness != "" && detail == quota.Detail {
 			return quota.message(now)
 		}
+	}
+	if label := placementStallLabel(RefusalCode(row.PlacementCode)); label != "" {
+		return "No host assigned · " + label
 	}
 	if showDetail && detail != "" {
 		return "No host assigned · " + detail

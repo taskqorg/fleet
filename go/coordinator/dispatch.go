@@ -932,6 +932,7 @@ type dispatchExecution struct {
 	WaitReason            *string              `json:"waitReason,omitempty"`
 	WaitDetail            *string              `json:"waitDetail,omitempty"`
 	QuotaWait             *dispatchQuotaWait   `json:"dispatchQuotaWait,omitempty"`
+	PlacementWait         *placementWait       `json:"dispatchPlacementWait,omitempty"`
 	DeliveryID            string               `json:"deliveryId,omitempty"`
 	DirectedBy            *string              `json:"directedBy,omitempty"`
 	TakenFrom             json.RawMessage      `json:"takenFrom,omitempty"`
@@ -2201,7 +2202,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
-			claimed.PlacementDefect, claimed.QuotaWait = nil, nil
+			claimed.PlacementDefect, claimed.QuotaWait, claimed.PlacementWait = nil, nil, nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -2421,6 +2422,16 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if !eligibility {
 			quota = observedDispatchQuotaWait(blocked, reason, nowMs())
 		}
+		code, _ := ClassifyCauseString(cause)
+		if code == RefusalSubscriptionLimit && quota == nil && first != nil {
+			if hostWait := competingHostWait(blocked, first.Harness); hostWait != "" {
+				code = hostWait
+			}
+		}
+		var observedPlacement *placementWait
+		if placementStallLabel(code) != "" {
+			observedPlacement = &placementWait{Code: code, Detail: reason}
+		}
 		cur := &e
 		// A wait for a home with an unmeasured capability keeps its start, also past the hold when no other route can
 		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
@@ -2429,6 +2440,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		defect := placementDefectWait(blocked)
 		waitChanged := func(cur *dispatchExecution) bool {
 			return deref(cur.WaitDetail) != reason || valueOr(cur.QuotaWait) != valueOr(quota) ||
+				valueOr(cur.PlacementWait) != valueOr(observedPlacement) ||
 				probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect)
 		}
 		if waitChanged(cur) {
@@ -2444,7 +2456,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if waitChanged(cur) {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
-			cur.QuotaWait = quota
+			cur.QuotaWait, cur.PlacementWait = quota, observedPlacement
 			cur.PlacementDefect = nil
 			if defect {
 				cur.PlacementDefect = new(true)

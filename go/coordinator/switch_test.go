@@ -32,6 +32,17 @@ func TestFullSubscriptionWithoutSwitchPointIsSkipped(t *testing.T) {
 	if _, _, _, reset := placementLimitWithReset(ptr(80.0), windows, nowMs(), time.Minute); reset != int64(at+3600_000) {
 		t.Errorf("a route blocked by two windows waits for the later reset: got %d, want %.0f", reset, at+3600_000)
 	}
+	blocked := []*candidate{
+		{Harness: "codex", Host: "quota-host", Subscription: &candidateSubscription{ID: "limited"}, Skipped: "At switch point",
+			Cause: "subscription:limited:limit", quotaResetAt: int64(at)},
+		{Harness: "codex", Host: "standard-host", Skipped: "At concurrency limit", Cause: "host:standard-host:concurrency"},
+	}
+	if wait := observedDispatchQuotaWait(blocked[:1], blocked[0].Skipped, nowMs()); wait == nil {
+		t.Error("a sole quota-blocked route should report the reset")
+	}
+	if wait := observedDispatchQuotaWait(blocked, blocked[0].Skipped, nowMs()); wait != nil {
+		t.Errorf("an unmanaged route at capacity is a competing placement wait: %+v", wait)
+	}
 }
 
 // Requirement: a stale full reading triggers a native probe and the following dispatch pass can place the same run.

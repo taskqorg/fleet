@@ -56,18 +56,24 @@ func observedDispatchQuotaWait(blocked []*candidate, detail string, now int64) *
 			wait = &dispatchQuotaWait{Harness: c.Harness, ResetAt: c.quotaResetAt, Detail: detail}
 		}
 	}
-	if wait != nil {
-		for _, c := range blocked {
-			// Dispatch checks quota before these host constraints. A bound route
-			// that reached a host constraint passed quota admission.
-			if c.Harness == wait.Harness && c.binding != nil && subscriptionCause(c) != "limit" &&
-				(c.Cause == "host:"+c.Host+":concurrency" || c.Cause == "host:"+c.Host+":overloaded" ||
-					c.Cause == "host:"+c.Host+":offline" || c.Cause == "host:"+c.Host+":updating") {
-				return nil
-			}
-		}
+	if wait != nil && competingHostWait(blocked, wait.Harness) != "" {
+		return nil
 	}
 	return wait
+}
+
+func competingHostWait(blocked []*candidate, harness string) RefusalCode {
+	for _, c := range blocked {
+		if c.Harness != harness {
+			continue
+		}
+		code, _ := ClassifyCauseString(c.Cause)
+		switch code {
+		case RefusalHostConcurrency, RefusalHostOverloaded, RefusalHostOffline, RefusalHostUpdating:
+			return code
+		}
+	}
+	return ""
 }
 
 type subscriptionStall struct {
