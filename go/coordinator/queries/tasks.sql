@@ -533,7 +533,11 @@ UPDATE task SET completion_requirements=completion_requirements||sqlc.arg(regist
 WHERE id=sqlc.arg(task_id);
 
 -- name: TaskDeclareDesignImpact :exec
-UPDATE task SET completion_requirements=jsonb_set(completion_requirements,'{visualImpact}',to_jsonb(sqlc.arg(impact)::text)),updated_at=now()
+UPDATE task SET completion_requirements=jsonb_set(
+ CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
+      WHEN jsonb_typeof(completion_requirements) = 'array' THEN jsonb_build_object('legacyRequirements',completion_requirements)
+      ELSE completion_requirements END,
+ '{visualImpact}',to_jsonb(sqlc.arg(impact)::text)),updated_at=now()
 WHERE id=sqlc.arg(task_id);
 
 -- name: TaskDesignImpactReduced :one

@@ -495,7 +495,11 @@ func (q *Queries) TaskCount(ctx context.Context) (int64, error) {
 }
 
 const taskDeclareDesignImpact = `-- name: TaskDeclareDesignImpact :exec
-UPDATE task SET completion_requirements=jsonb_set(completion_requirements,'{visualImpact}',to_jsonb($1::text)),updated_at=now()
+UPDATE task SET completion_requirements=jsonb_set(
+ CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
+      WHEN jsonb_typeof(completion_requirements) = 'array' THEN jsonb_build_object('legacyRequirements',completion_requirements)
+      ELSE completion_requirements END,
+ '{visualImpact}',to_jsonb($1::text)),updated_at=now()
 WHERE id=$2
 `
 

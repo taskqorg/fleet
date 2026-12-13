@@ -148,8 +148,10 @@ func declareDesignImpact(q *Request, id, impact string, approvedQuestion bool) e
 	if deref(task.ProjectID) != "fleet" {
 		return fail(400, "Design impact is a Fleet task declaration")
 	}
-	if !jsonIsObject(task.CompletionRequirements) {
-		return fail(409, "Task completion requirements must be an object to declare design impact")
+	// Task completion requirements come from jsonb, so the first byte identifies the shape.
+	legacy := len(task.CompletionRequirements) > 0 && task.CompletionRequirements[0] == '['
+	if !jsonIsObject(task.CompletionRequirements) && !legacy {
+		return fail(409, "Task completion requirements must be an object or legacy array to declare design impact")
 	}
 	previous := designImpactOf(task.CompletionRequirements)
 	if previous == impact {

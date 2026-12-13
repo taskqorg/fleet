@@ -3731,6 +3731,8 @@ type taskCompletionReq struct {
 	PrURL       string `json:"prUrl"`
 	Branch      string `json:"branch"`
 	LiveCheck   any    `json:"liveCheck"`
+	// Preserved legacy array entries require policy correction before acceptance.
+	LegacyRequirements json.RawMessage `json:"legacyRequirements,omitempty"`
 }
 
 type taskDeliveryMatch struct {
@@ -3858,7 +3860,8 @@ func matchTaskDeliveryObservations(
 	delivered []deliveryMergedPR,
 ) (deliveryMergedPR, bool) {
 	var req taskCompletionReq
-	validRequirements := len(t.CompletionRequirements) == 0 || json.Unmarshal(t.CompletionRequirements, &req) == nil
+	validRequirements := len(t.CompletionRequirements) == 0 ||
+		json.Unmarshal(t.CompletionRequirements, &req) == nil && len(req.LegacyRequirements) == 0
 	var destRefs []deliveryPRRef
 	destRefs = append(destRefs, explicitPRRefs(t.ResultDestination)...)
 	destRefs = append(destRefs, explicitPRRefs(req.PrURL)...)
