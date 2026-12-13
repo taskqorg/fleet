@@ -586,11 +586,11 @@ func checkClosedChangeAction(q *Request, p db.Problem, tid string, cc *closedCha
 			return t, fail(409, "A newer published change has superseded this closed change")
 		}
 	}
+	if _, _, err := closedChangeReplan(q, t, cc); err != nil {
+		return t, err
+	}
 	switch action {
 	case closedActionStartFresh:
-		if _, _, err := closedChangeReplan(q, t, cc); err != nil {
-			return t, err
-		}
 		_, _, err := closedChangeFreshRequest(q, t, "", cc)
 		return t, err
 	case closedActionReopen:
