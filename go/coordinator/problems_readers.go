@@ -120,11 +120,11 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		if reason == "" {
 			continue
 		}
-		cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data)
+		closed, busy, err := terminalRecoveryTaskFence(q, p.Source, p.Data)
 		if err != nil {
 			return nil, err
 		}
-		if cancelled {
+		if closed {
 			continue
 		}
 		if reason == "silent" && p.OwnerActive {

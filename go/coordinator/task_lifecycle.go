@@ -200,6 +200,7 @@ func settleReviewDecisionReplies(q *Request, wakeIDs []string) error {
 }
 
 func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
+	cleanupErr := auditTerminalTaskRecords(ctx, a)
 	err := runPassItems(ctx, a, "stale-lifecycle-decisions", &a.staleDecisionCursor, taskWakeCohort, []string{GLOBAL},
 		func(q *Request, page *passCursor) ([]db.StaleLifecycleDecisionsRow, error) {
 			if page.after == 0 {
@@ -217,30 +218,7 @@ func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 		func(q *Request, row db.StaleLifecycleDecisionsRow) error {
 			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{DecisionID: &row.ID, AuditDelivery: true})
 		})
-	closeErr := runPassItems(ctx, a, "cancelled-delivery-problems", &a.staleDeliveryProblemCursor, taskWakeCohort, []string{GLOBAL},
-		func(q *Request, page *passCursor) ([]db.CancelledDeliveryRecoveryProblemsRow, error) {
-			if page.after == 0 {
-				through, err := q.db().CancelledDeliveryRecoveryProblemSweepEnd(q.ctx())
-				if err != nil {
-					return nil, err
-				}
-				page.through = through
-			}
-			return q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{
-				AfterSeq: page.after, ThroughSeq: &page.through, Lim: ptr(int32(taskWakeCohort)),
-			})
-		},
-		func(row db.CancelledDeliveryRecoveryProblemsRow) (int64, string) { return row.Seq, row.ID },
-		func(q *Request, row db.CancelledDeliveryRecoveryProblemsRow) error {
-			rows, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{
-				ProblemID: &row.ID, Lim: ptr(int32(1)),
-			})
-			if err != nil || len(rows) == 0 {
-				return err
-			}
-			return problemsCloseIDs(q, []string{rows[0].ID}, "cleared")
-		})
-	return errors.Join(err, closeErr)
+	return errors.Join(cleanupErr, err)
 }
 
 // A host inventory cannot name a conversation whose worktree is already gone.
@@ -636,8 +614,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if _, _, installed, err := retainedTaskInstallation(q, t, nil); err != nil || !installed {
 			return "task closed", time.Time{}, err
 		}
-		return "historical installed delivery needs recovery", time.Time{}, taskRecoveryProblem(q, t, "", "",
-			"Fleet recorded a failure despite a retained installation. Review the remaining evidence and complete with a gap.", "delivery")
+		return "historical installed delivery needs recovery", time.Time{}, recordHistoricalDeliveryRecovery(q, t)
 	}
 	if !openTask[string(t.State)] {
 		return "task closed", time.Time{}, nil
@@ -1507,7 +1484,35 @@ func taskRecoveryReplayBlocked(q *Request, id string, sessionID *string) (bool, 
 	return false, nil
 }
 
+// A failed task with verified installation can still be reconciled explicitly.
+// Retain its recovery entry already closed, with no duty or question to wake.
+func recordHistoricalDeliveryRecovery(q *Request, t db.Task) error {
+	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
+		return err
+	}
+	current, err := taskLoad(q, t.ID)
+	if err != nil || current.State != db.TaskStateFailed {
+		return err
+	}
+	cause := taskRecoveryCause(t.ID, "delivery")
+	err = problemRaise(q, "task-recovery", Problem{
+		Cause: cause, ProjectID: deref(t.ProjectID), KeepClosed: true,
+		Text: "Fleet recorded a failure despite a retained installation. Review the remaining evidence and complete with a gap.",
+		Data: map[string]string{"taskId": t.ID, "taskCode": deref(t.Code)},
+	})
+	if err != nil {
+		return err
+	}
+	return closeTerminalTaskRecords(q, t.ID, t.State)
+}
+
 func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) error {
+	if t.ID != "" {
+		state, err := q.db().TaskRecoveryTaskLock(q.ctx(), t.ID)
+		if err != nil || !openTask[state] {
+			return err
+		}
+	}
 	cause := taskRecoveryCause(firstString(t.ID, sid, eid), kind)
 	subject := firstString(deref(t.Code), t.Title, "Conversation recovery")
 	next := " Inspect the retained execution and delivery evidence, then use problem_recover to choose an eligible control."
@@ -1684,10 +1689,7 @@ func formatRecoveryDeliveryEvidence(pr deliveryMergedPR) string {
 
 func rerouteTechnicalTaskQuestions(q *Request, t db.Task) error {
 	if !openTask[string(t.State)] {
-		if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &t.ID}); err != nil {
-			return err
-		}
-		return closeUnescalatedTaskRecovery(q, t.ID)
+		return unscopedNoVal(q, func() error { return closeTerminalTaskRecords(q, t.ID, t.State) })
 	}
 	legacy, err := q.db().TaskTechnicalRecoveryQuestions(q.ctx(), &t.ID)
 	if err != nil || len(legacy) == 0 {

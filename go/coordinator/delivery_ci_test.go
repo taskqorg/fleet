@@ -1056,10 +1056,29 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	checkQuestion(staleCardID, "withdrawn", 1)
 	checkQuestion(heldCardID, "open", 0)
 
-	// The same audit retires cards stranded on tasks completed before this rule.
+	// The same pass repairs historical completion and a hold whose only Problem closed.
 	lifecycleSQL(t, e, `UPDATE task SET state='completed' WHERE id=$1`, heldID)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,execution_id,text,data)
+		VALUES ('old-approval','agent_question','specq',$1,'Approve live deploy','{"approval":{}}')`, heldRun)
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,state_before_pause,pause_reason,held_by,created_by)
+		VALUES ('obsolete-fleet-hold','specq','Digest rule: fixture','paused','queued','held','fleet','fleet')`)
+	lifecycleSQL(t, e, `UPDATE problem SET work=(SELECT code FROM task WHERE id='obsolete-fleet-hold') WHERE id=$1`, orphanProblemID)
 	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
 		t.Fatal(err)
+	}
+	var approvalState, approvalReason, holdState string
+	var beforeProblems, afterProblems, afterRecovery int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,q.data->'withdrawal'->>'reason',t.state,
+		(a.previous->>'OpenProblems')::bigint,(a.value->>'OpenProblems')::bigint,(a.value->>'TerminalRecoveryProblems')::bigint
+		FROM question q CROSS JOIN task t CROSS JOIN LATERAL (
+			SELECT previous,value FROM audit_log WHERE target='system:task-lifecycle' AND field='terminal_task_backlog'
+			ORDER BY seq DESC LIMIT 1
+		) a WHERE q.id='old-approval' AND t.id='obsolete-fleet-hold'`).
+		Scan(&approvalState, &approvalReason, &holdState, &beforeProblems, &afterProblems, &afterRecovery); err != nil ||
+		approvalState != "withdrawn" || approvalReason != "Task reached a terminal state: completed" ||
+		holdState != "cancelled" || beforeProblems <= afterProblems || afterRecovery != 0 {
+		t.Fatalf("backlog approval=%s reason=%q hold=%s Problems=%d to %d terminal=%d: %v",
+			approvalState, approvalReason, holdState, beforeProblems, afterProblems, afterRecovery, err)
 	}
 	var openTerminal int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question q JOIN task t ON t.id=q.task_id

@@ -2133,15 +2133,15 @@ func (q *Queries) TaskRecoveryStart(ctx context.Context, arg TaskRecoveryStartPa
 }
 
 const taskRecoveryTaskLock = `-- name: TaskRecoveryTaskLock :one
-SELECT id FROM task WHERE id=$1 FOR UPDATE
+SELECT state::text FROM task WHERE id=$1 FOR UPDATE
 `
 
-// Serialize recovery controls with the task share lock acquired by new messages.
+// Serialize recovery and question admission with the task transition.
 func (q *Queries) TaskRecoveryTaskLock(ctx context.Context, id string) (string, error) {
 	row := q.db.QueryRow(ctx, taskRecoveryTaskLock, id)
-	var id_2 string
-	err := row.Scan(&id_2)
-	return id_2, err
+	var state string
+	err := row.Scan(&state)
+	return state, err
 }
 
 const taskRegisteredCheckReport = `-- name: TaskRegisteredCheckReport :many

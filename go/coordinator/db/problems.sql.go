@@ -155,80 +155,6 @@ func (q *Queries) BotRunsSince(ctx context.Context, arg BotRunsSinceParams) (int
 	return column_1, err
 }
 
-const cancelledDeliveryRecoveryProblemSweepEnd = `-- name: CancelledDeliveryRecoveryProblemSweepEnd :one
-SELECT coalesce(max(seq),0)::bigint FROM problem
-`
-
-func (q *Queries) CancelledDeliveryRecoveryProblemSweepEnd(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, cancelledDeliveryRecoveryProblemSweepEnd)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const cancelledDeliveryRecoveryProblems = `-- name: CancelledDeliveryRecoveryProblems :many
-SELECT p.id, p.seq FROM problem p
-JOIN task t ON t.id = p.data->>'taskId'
-LEFT JOIN question q ON q.id = p.question_id
-WHERE p.state = 'open' AND p.tombstoned_at IS NULL
- AND p.source = 'task-recovery'
- AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
- AND t.state = 'cancelled'
- AND ($1::text IS NULL OR t.id = $1::text)
- AND ($2::text IS NULL OR p.id = $2::text)
- AND p.seq > $3::bigint
- AND ($4::bigint IS NULL OR p.seq <= $4::bigint)
- AND (
-   p.question_id IS NULL
-   OR q.id IS NULL
-   OR (q.state <> 'open'
-     AND q.kind = 'operator_decision' AND q.asked_by = 'fleet'
-     AND q.session_id IS NULL AND q.execution_id IS NULL
-     AND q.data->>'escalation' IN ('authority','closed-change'))
- )
-ORDER BY p.seq
-LIMIT $5::int
-`
-
-type CancelledDeliveryRecoveryProblemsParams struct {
-	TaskID     *string
-	ProblemID  *string
-	AfterSeq   int64
-	ThroughSeq *int64
-	Lim        *int32
-}
-
-type CancelledDeliveryRecoveryProblemsRow struct {
-	ID  string
-	Seq int64
-}
-
-func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, arg CancelledDeliveryRecoveryProblemsParams) ([]CancelledDeliveryRecoveryProblemsRow, error) {
-	rows, err := q.db.Query(ctx, cancelledDeliveryRecoveryProblems,
-		arg.TaskID,
-		arg.ProblemID,
-		arg.AfterSeq,
-		arg.ThroughSeq,
-		arg.Lim,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CancelledDeliveryRecoveryProblemsRow
-	for rows.Next() {
-		var i CancelledDeliveryRecoveryProblemsRow
-		if err := rows.Scan(&i.ID, &i.Seq); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const openDeliveryEscalations = `-- name: OpenDeliveryEscalations :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p JOIN question q ON q.id = p.question_id
 WHERE p.source = 'publishing-blocker' AND p.state = 'open' AND q.state = 'open'
@@ -2656,6 +2582,63 @@ func (q *Queries) RulesReaderWatch(ctx context.Context, projectID *string) ([]Ru
 	return items, nil
 }
 
+const settledProblemDecisions = `-- name: SettledProblemDecisions :many
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+WHERE state IN ('answered','withdrawn') AND tombstoned_at IS NULL
+ AND (cause = $1::text OR id=$2::text OR data->>'problemId' = $3::text)
+ORDER BY seq DESC
+`
+
+type SettledProblemDecisionsParams struct {
+	Cause      string
+	QuestionID *string
+	ProblemID  string
+}
+
+func (q *Queries) SettledProblemDecisions(ctx context.Context, arg SettledProblemDecisionsParams) ([]Question, error) {
+	rows, err := q.db.Query(ctx, settledProblemDecisions, arg.Cause, arg.QuestionID, arg.ProblemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Question
+	for rows.Next() {
+		var i Question
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.ExecutionID,
+			&i.SessionID,
+			&i.Text,
+			&i.Options,
+			&i.AskedBy,
+			&i.AskedAt,
+			&i.Answer,
+			&i.AnsweredBy,
+			&i.AnsweredAt,
+			&i.State,
+			&i.UpdatedAt,
+			&i.Data,
+			&i.Seq,
+			&i.Cause,
+			&i.AddressedTo,
+			&i.RequestID,
+			&i.Code,
+			&i.TombstonedAt,
+			&i.Class,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskHasOwnedOpenProblem = `-- name: TaskHasOwnedOpenProblem :one
 SELECT EXISTS (
  SELECT 1 FROM problem p
@@ -2775,6 +2758,51 @@ func (q *Queries) TaskRecoveryProblems(ctx context.Context, taskID string) ([]Ta
 	return items, nil
 }
 
+const taskSpecificOpenQuestion = `-- name: TaskSpecificOpenQuestion :one
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+WHERE task_id = $1::text AND state='open' AND tombstoned_at IS NULL
+ AND kind IN ('agent_question','operator_decision')
+ AND (nullif(data->>'blocker','') IS NOT NULL OR class IN ('owner_action','owner_decision'))
+ AND (data->>'problemId') IS DISTINCT FROM $2::text
+ORDER BY seq LIMIT 1
+`
+
+type TaskSpecificOpenQuestionParams struct {
+	TaskID    string
+	ProblemID string
+}
+
+func (q *Queries) TaskSpecificOpenQuestion(ctx context.Context, arg TaskSpecificOpenQuestionParams) (Question, error) {
+	row := q.db.QueryRow(ctx, taskSpecificOpenQuestion, arg.TaskID, arg.ProblemID)
+	var i Question
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.Text,
+		&i.Options,
+		&i.AskedBy,
+		&i.AskedAt,
+		&i.Answer,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+		&i.State,
+		&i.UpdatedAt,
+		&i.Data,
+		&i.Seq,
+		&i.Cause,
+		&i.AddressedTo,
+		&i.RequestID,
+		&i.Code,
+		&i.TombstonedAt,
+		&i.Class,
+	)
+	return i, err
+}
+
 const taskStateShareNowait = `-- name: TaskStateShareNowait :one
 SELECT state FROM task WHERE id = $1 FOR SHARE NOWAIT
 `
@@ -2784,4 +2812,32 @@ func (q *Queries) TaskStateShareNowait(ctx context.Context, id string) (TaskStat
 	var state TaskState
 	err := row.Scan(&state)
 	return state, err
+}
+
+const terminalTaskRecoveryProblemIDs = `-- name: TerminalTaskRecoveryProblemIDs :many
+SELECT p.id FROM problem p
+WHERE p.state='open' AND p.tombstoned_at IS NULL AND p.source='task-recovery'
+ AND (p.data->>'taskId' = $1::text OR (coalesce(p.data->>'taskId','')=''
+   AND p.data->>'executionId' IN (SELECT e.id FROM execution e WHERE e.task_id = $1::text)))
+ORDER BY p.id
+`
+
+func (q *Queries) TerminalTaskRecoveryProblemIDs(ctx context.Context, taskID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, terminalTaskRecoveryProblemIDs, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

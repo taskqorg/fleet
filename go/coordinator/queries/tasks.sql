@@ -733,7 +733,7 @@ WHERE task_id = sqlc.arg(task_id)::text AND tombstoned_at IS NULL
  AND kind IN ('agent_question', 'operator_decision')
  AND (data @> '{"taskLaunch":true}'::jsonb) = sqlc.arg(task_launch)::boolean
  AND (options->'ownerAction') IS NOT DISTINCT FROM sqlc.narg(owner_action)::jsonb
- AND (state = 'open' OR (sqlc.narg(question_id)::text IS NOT NULL AND state = 'answered'))
+ AND (state = 'open' OR sqlc.narg(question_id)::text IS NOT NULL)
  AND (sqlc.narg(question_id)::text IS NULL OR id = sqlc.narg(question_id)::text)
  AND (sqlc.narg(question_text)::text IS NULL OR (text = sqlc.narg(question_text)::text
   AND coalesce(options, '[]'::jsonb) = coalesce(sqlc.narg(question_options)::jsonb, '[]'::jsonb)))
@@ -766,3 +766,77 @@ SELECT EXISTS (
     AND field = 'acceptance_refused'
     AND value->>'executionId' = @execution_id::text
 )::boolean;
+
+-- name: TaskTerminalQuestions :many
+SELECT q.id,q.project_id FROM question q
+WHERE q.state='open' AND q.tombstoned_at IS NULL
+ AND (q.task_id = @task_id::text OR (q.task_id IS NULL AND (
+   q.execution_id IN (SELECT e.id FROM execution e WHERE e.task_id = @task_id::text)
+   OR q.data->'stallKey'->>'TaskID' = @task_id::text
+   OR EXISTS (SELECT 1 FROM problem p WHERE p.source='task-recovery' AND
+              (p.id=ANY(@problem_ids::text[]) OR p.data->>'taskId' = @task_id::text)
+              AND (p.question_id=q.id OR q.data->>'problemId'=p.id))
+ )))
+ AND (NOT @failed::boolean OR NOT (q.data ? 'taskFailureTriage'))
+ORDER BY q.seq;
+
+-- name: TerminalTaskCleanupPage :many
+-- Include old questions linked by execution and Problems with a task in their retained evidence.
+WITH candidates AS (
+ SELECT coalesce(q.task_id,e.task_id,nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId') AS task_id
+ FROM question q LEFT JOIN execution e ON q.task_id IS NULL AND e.id=q.execution_id
+ LEFT JOIN problem p ON q.task_id IS NULL AND p.source='task-recovery'
+   AND (p.id=q.data->>'problemId' OR p.question_id=q.id)
+ WHERE q.state='open' AND q.tombstoned_at IS NULL
+   AND (NOT (q.data ? 'taskFailureTriage') OR EXISTS (
+      SELECT 1 FROM task done WHERE done.id=q.task_id AND done.state IN ('completed','cancelled')
+   ))
+ UNION
+ SELECT coalesce(nullif(p.data->>'taskId',''),e.task_id)
+ FROM problem p LEFT JOIN execution e ON e.id=p.data->>'executionId'
+ WHERE p.state='open' AND p.tombstoned_at IS NULL AND p.source='task-recovery'
+)
+SELECT t.id,t.state FROM candidates c JOIN task t ON t.id=c.task_id
+WHERE t.tombstoned_at IS NULL AND t.state IN ('completed','cancelled','failed')
+ORDER BY t.id LIMIT @batch_size::int;
+
+-- name: ClosedProblemHeldTasks :many
+SELECT t.id, min(p.seq)::bigint AS problem_seq
+FROM task t JOIN problem p ON upper(btrim(p.work))=upper(t.code)
+WHERE t.state='paused' AND t.pause_reason='held' AND t.held_by='fleet' AND t.created_by='fleet'
+ AND t.tombstoned_at IS NULL AND t.state_before_pause='queued'
+ AND (t.title LIKE 'Reader watch: no eligible action for %' OR t.title LIKE 'Digest rule: %')
+ AND p.state='closed' AND p.tombstoned_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM problem op WHERE upper(btrim(op.work))=upper(t.code)
+                 AND op.state='open' AND op.tombstoned_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id)
+ AND NOT EXISTS (
+   SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
+   WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id
+     AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering')
+ )
+ AND NOT EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM task_dependency d WHERE d.task_id=t.id)
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
+GROUP BY t.id ORDER BY t.id LIMIT @batch_size::int;
+
+-- name: TerminalTaskBacklogCounts :one
+SELECT
+ (SELECT count(*) FROM problem p WHERE p.state='open' AND p.tombstoned_at IS NULL)::bigint AS open_problems,
+ (SELECT count(*) FROM problem p
+   LEFT JOIN execution e ON e.id=p.data->>'executionId'
+   JOIN task t ON t.id=coalesce(nullif(p.data->>'taskId',''),e.task_id)
+   WHERE p.state='open' AND p.tombstoned_at IS NULL AND p.source='task-recovery'
+     AND t.tombstoned_at IS NULL AND t.state IN ('completed','cancelled','failed'))::bigint AS terminal_recovery_problems,
+ count(*) FILTER (WHERE NOT (q.data ? 'approval'))::bigint AS terminal_questions,
+ count(*) FILTER (WHERE q.data ? 'approval')::bigint AS terminal_approvals
+FROM question q LEFT JOIN execution e ON q.task_id IS NULL AND e.id=q.execution_id
+LEFT JOIN problem p ON q.task_id IS NULL AND p.source='task-recovery' AND p.id=q.data->>'problemId'
+JOIN task t ON t.id=coalesce(q.task_id,e.task_id,nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId')
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.tombstoned_at IS NULL
+ AND t.state IN ('completed','cancelled','failed')
+ AND (t.state<>'failed' OR NOT (q.data ? 'taskFailureTriage'));
+
+-- name: TerminalTaskBacklogRecorded :one
+SELECT EXISTS (SELECT 1 FROM audit_log
+ WHERE target='system:task-lifecycle' AND field='terminal_task_backlog')::boolean;

@@ -867,8 +867,8 @@ WHERE decision.seq > sqlc.arg(after_seq)::bigint
 ORDER BY decision.seq, decision.priority LIMIT sqlc.narg(lim)::int;
 
 -- name: TaskRecoveryTaskLock :one
--- Serialize recovery controls with the task share lock acquired by new messages.
-SELECT id FROM task WHERE id=$1 FOR UPDATE;
+-- Serialize recovery and question admission with the task transition.
+SELECT state::text FROM task WHERE id=$1 FOR UPDATE;
 
 -- name: TaskTechnicalRecoveryQuestions :many
 -- Fleet's structured recovery markers identify the cards independently of their prose or options.

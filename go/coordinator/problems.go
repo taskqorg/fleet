@@ -326,32 +326,6 @@ func recordRecoveryWakeSkippedUnchanged(q *Request, open db.Problem, reason stri
 	span.End(nil)
 }
 
-func closeUnescalatedTaskRecovery(q *Request, taskID string) error {
-	rows, err := q.db().TaskRecoveryProblems(q.ctx(), taskID)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	for _, row := range rows {
-		if row.QuestionID == nil {
-			ids = append(ids, row.ID)
-		}
-	}
-	return problemsCloseIDs(q, ids, "cleared")
-}
-
-func closeCancelledDeliveryRecoveryProblems(q *Request, taskID *string) error {
-	rows, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{TaskID: taskID})
-	if err != nil {
-		return err
-	}
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-	return problemsCloseIDs(q, ids, "cleared")
-}
-
 func closeTaskRecoveryKind(q *Request, taskID, kind string) error {
 	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, kind))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1317,6 +1291,15 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 	if len(data) == 0 {
 		data = []byte("{}")
 	}
+	if ask.TaskID != "" || p.Source == "task-recovery" || p.Source == publishingBlockerSource || p.StallStage != nil {
+		settled, err := settledProblemDecision(q, p, data)
+		if err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+		if settled.ID != "" {
+			return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: settled.ID, Reused: ptr(true)}, nil
+		}
+	}
 	if p.Cause != "" {
 		existing, err := q.db().QuestionOpenByCause(q.ctx(), p.Cause)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1440,6 +1423,62 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 		}
 	}
 	return linkProblemEscalation(q, p.ID, qid)
+}
+
+// Compare retained premises, including legacy closed-change cards. A severity
+// change or a reopened Problem row alone does not change what the owner was asked.
+func settledProblemDecision(q *Request, p db.Problem, data []byte) (db.Question, error) {
+	rows, err := q.db().SettledProblemDecisions(q.ctx(), db.SettledProblemDecisionsParams{
+		Cause: p.Cause, QuestionID: p.QuestionID, ProblemID: p.ID,
+	})
+	if err != nil {
+		return db.Question{}, err
+	}
+	var next workStallDecision
+	if err := lenientDecode(data, &next); err != nil {
+		return db.Question{}, err
+	}
+	premise := decisionHead(data, next)
+	for _, row := range rows {
+		var previous workStallDecision
+		if err := lenientDecode(row.Data, &previous); err != nil {
+			return db.Question{}, err
+		}
+		if premise != decisionHead(row.Data, previous) {
+			continue
+		}
+		if next.ClosedChange != nil {
+			if previous.ClosedChange == nil {
+				continue
+			}
+			// A confirmed new closure after the old card is a different event,
+			// even when the same commit was closed again.
+			if closedAt, err := time.Parse(time.RFC3339Nano, next.ClosedChange.ClosedAt); err == nil && closedAt.After(row.AskedAt) {
+				continue
+			}
+		}
+		if premise.Head == "" && (!sameStallKey(previous.Key, next.Key) ||
+			slices.Contains(previous.Actions, "wait") && !slices.Contains(next.Actions, "wait") ||
+			jsonPathString(row.Data, "withdrawal.kind") == stallPrerequisiteWithdrawal) {
+			continue
+		}
+		// Critical replacement withdraws the old open card in the same transaction.
+		// That internal supersession is not an operator disposition.
+		if jsonPathString(row.Data, "withdrawal.reason") == supersededSameCauseReason {
+			continue
+		}
+		return row, nil
+	}
+	return db.Question{}, nil
+}
+
+func decisionHead(data []byte, decision workStallDecision) deliveryQuestionPremise {
+	if a, ok := deliveryAuthorityOf(data); ok {
+		return deliveryQuestionPremise{Change: a.Target.changeURL(), Head: a.Target.Head}
+	}
+	premise := deliveryPremiseOf(decision, db.Problem{})
+	premise.Number = ""
+	return premise
 }
 
 func withdrawDuplicateProblemQuestions(q *Request, p db.Problem, keepID string) error {
@@ -1864,9 +1903,7 @@ func formatWatchdogQuestionText(p db.Problem) string {
 
 // Reconcile one durable wake per cluster through the regular Problems trigger.
 // escalateCriticalProblem links the addressed decision in the same transaction as its admission.
-// When re-raising a withdrawn decision on an open Problem, preserve the original decision's text,
-// options and task/session linkage.
-func deliveryRecoveryTaskFence(q *Request, source, cause string, rawData []byte) (cancelled, busy bool, err error) {
+func terminalRecoveryTaskFence(q *Request, source string, rawData []byte) (closed, busy bool, err error) {
 	if source != "task-recovery" {
 		return false, false, nil
 	}
@@ -1874,7 +1911,7 @@ func deliveryRecoveryTaskFence(q *Request, source, cause string, rawData []byte)
 		TaskID string `json:"taskId"`
 	}
 	_ = json.Unmarshal(rawData, &data)
-	if data.TaskID == "" || cause != taskRecoveryCause(data.TaskID, deliveryRecoveryCause) {
+	if data.TaskID == "" {
 		return false, false, nil
 	}
 	var state db.TaskState
@@ -1891,11 +1928,11 @@ func deliveryRecoveryTaskFence(q *Request, source, cause string, rawData []byte)
 	if err != nil {
 		return false, false, err
 	}
-	return state == db.TaskStateCancelled, false, nil
+	return !openTask[string(state)], false, nil
 }
 
 func escalateCriticalProblem(q *Request, p db.Problem) error {
-	if cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data); err != nil || cancelled || busy {
+	if closed, busy, err := terminalRecoveryTaskFence(q, p.Source, p.Data); err != nil || closed || busy {
 		return err
 	}
 	// Severity opens or updates the operational Problem. Only an existing,

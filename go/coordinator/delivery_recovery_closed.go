@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -371,6 +372,7 @@ type closedChangeDecision struct {
 	Branch     string   `json:"branch"`
 	BaseBranch string   `json:"baseBranch"`
 	Head       string   `json:"head"`
+	ClosedAt   string   `json:"closedAt,omitempty"`
 	URL        string   `json:"url,omitempty"`
 	SessionID  string   `json:"sessionId,omitempty"`
 	Actions    []string `json:"actions"`
@@ -408,6 +410,10 @@ func deliveryCanReopen(q *Request, target deliveryRecoveryTarget, o deliveryReco
 func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o deliveryRecoveryObservation, head string, canReopen bool) ([]string, workStallDecision) {
 	w := target.worker
 	base := firstString(w.BaseBranch, "main")
+	var closedAt string
+	if !o.closedAt.IsZero() {
+		closedAt = o.closedAt.UTC().Format(time.RFC3339Nano)
+	}
 	options := []string{closedChangeStartFreshLabel(base)}
 	actions := []string{closedActionStartFresh}
 	if canReopen {
@@ -430,6 +436,7 @@ func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o 
 			Branch:     w.Branch,
 			BaseBranch: base,
 			Head:       head,
+			ClosedAt:   closedAt,
 			URL:        o.url,
 			SessionID:  deref(w.SessionID),
 			Actions:    actions,

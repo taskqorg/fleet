@@ -85,8 +85,9 @@ func staleQuestionAnswerReason(q *Request, row db.Question) (string, error) {
 	var decision workStallDecision
 	_ = lenientDecode(row.Data, &decision)
 	closedChange := decision.ClosedChange != nil
+	data, _ := jsonAs[questionData](row.Data)
 	if task.State == db.TaskStateCompleted || task.State == db.TaskStateCancelled ||
-		(task.State == db.TaskStateFailed && closedChange) {
+		(task.State == db.TaskStateFailed && data.TaskFailureTriage == nil) {
 		if closedChange {
 			return "The task is no longer open for this closed-change decision", nil
 		}

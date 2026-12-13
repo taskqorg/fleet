@@ -431,7 +431,8 @@ func TestTerminalRecoveryDecisionWithdrawal(t *testing.T) {
 	}
 	check("historical-stall", "withdrawn", true)
 	check("terminal-stall", "withdrawn", true)
-	for _, id := range []string{"open-stall", "product-choice", "authority-choice", "owner-only-choice", "result-choice"} {
-		check(id, "open", false)
+	check("open-stall", "open", false)
+	for _, id := range []string{"product-choice", "authority-choice", "owner-only-choice", "result-choice"} {
+		check(id, "withdrawn", true)
 	}
 }

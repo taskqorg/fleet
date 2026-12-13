@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,6 +43,12 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 			state = "closed"
 		}
 		return recoveryEligibilityRefusal(state, err)
+	}
+	if failedTaskRecoveryRecord(p) {
+		if !slices.Contains(actions, "complete_with_gap") {
+			return nil, nil
+		}
+		actions = []string{"complete_with_gap"}
 	}
 	closedProblem := isClosedChangeProblem(p, kind)
 	operatorRetry := operator && (taskAwaitingRecovery(t) || closedProblem)

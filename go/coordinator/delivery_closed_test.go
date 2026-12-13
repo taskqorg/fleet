@@ -154,13 +154,12 @@ func TestDeliveryClosedOwnerWithdrawalReplay(t *testing.T) {
 	}
 	systemWithdraw(laterID)
 	poll()
-	systemReplacementID, _ := card()
-	if systemReplacementID == laterID {
-		t.Fatal("system withdrawal suppressed the ordinary replacement card")
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND cause=$2 AND state='open'`,
+		taskID, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&cards); err != nil || cards != 0 {
+		t.Fatalf("same closure repeated after withdrawal: open cards=%d, error=%v", cards, err)
 	}
 
 	// A different exact head routes normally even when the forge omits the closure timestamp.
-	systemWithdraw(systemReplacementID)
 	closedAt, head = "", strings.Repeat("b", 40)
 	poll()
 	if _, changedHead := card(); changedHead != head {

@@ -868,7 +868,7 @@ func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarge
 }
 
 func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryTarget, latest db.TaskAcceptanceExecutionRow, o deliveryRecoveryObservation, code deliveryRecoveryCode, reason string) error {
-	if t.State == db.TaskStateCancelled || t.State == db.TaskStateCompleted {
+	if !openTask[string(t.State)] {
 		return nil
 	}
 	route, registered := deliveryProblemRoutes[code]
@@ -1026,7 +1026,8 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		TaskID: t.ID, ProjectID: deref(t.ProjectID), DirectToOwner: true,
 		Options: jsonBytes(labels), Data: jsonBytes(decision),
 	}
-	if _, err = createProblemDecision(q, open, ask, owner); err != nil {
+	reply, err := createProblemDecision(q, open, ask, owner)
+	if err != nil || isTrue(reply.Reused) {
 		return err
 	}
 	// Reload the persisted Problem after linking the decision so both its QuestionID (needed by

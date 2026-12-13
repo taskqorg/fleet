@@ -119,6 +119,17 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
 			return "", nil
 		}
+		// A generated card must not displace a specific blocker or owner decision.
+		hasSpecific, err := unscoped(q, func() (bool, error) {
+			row, err := q.db().TaskSpecificOpenQuestion(q.ctx(), db.TaskSpecificOpenQuestionParams{TaskID: t.ID, ProblemID: p.ID})
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = nil
+			}
+			return row.ID != "", err
+		})
+		if err != nil || hasSpecific {
+			return "", err
+		}
 		paused, err := unscoped(q, func() (bool, error) {
 			return q.db().TaskStallPausedPrerequisite(q.ctx(), t.ID)
 		})
@@ -173,7 +184,7 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		text += " " + say(lang, "stall_blocked_tasks", strings.Join(e.BlockedTaskCodes, ", "))
 	}
 	reply, err := createProblemDecision(q, p, questionAsk{
-		Kind: "operator_decision", ProjectID: deref(p.ProjectID), Text: text,
+		Kind: "operator_decision", ProjectID: deref(p.ProjectID), Text: text, TaskID: e.TaskID,
 		Options: jsonBytes(options), Data: jsonBytes(d), AskedBy: ptr("fleet"), DirectToOwner: true,
 	}, owner)
 	if err != nil {

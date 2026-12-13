@@ -555,32 +555,6 @@ WHERE b.id = $1;
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;
 
--- name: CancelledDeliveryRecoveryProblemSweepEnd :one
-SELECT coalesce(max(seq),0)::bigint FROM problem;
-
--- name: CancelledDeliveryRecoveryProblems :many
-SELECT p.id, p.seq FROM problem p
-JOIN task t ON t.id = p.data->>'taskId'
-LEFT JOIN question q ON q.id = p.question_id
-WHERE p.state = 'open' AND p.tombstoned_at IS NULL
- AND p.source = 'task-recovery'
- AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
- AND t.state = 'cancelled'
- AND (sqlc.narg(task_id)::text IS NULL OR t.id = sqlc.narg(task_id)::text)
- AND (sqlc.narg(problem_id)::text IS NULL OR p.id = sqlc.narg(problem_id)::text)
- AND p.seq > sqlc.arg(after_seq)::bigint
- AND (sqlc.narg(through_seq)::bigint IS NULL OR p.seq <= sqlc.narg(through_seq)::bigint)
- AND (
-   p.question_id IS NULL
-   OR q.id IS NULL
-   OR (q.state <> 'open'
-     AND q.kind = 'operator_decision' AND q.asked_by = 'fleet'
-     AND q.session_id IS NULL AND q.execution_id IS NULL
-     AND q.data->>'escalation' IN ('authority','closed-change'))
- )
-ORDER BY p.seq
-LIMIT sqlc.narg(lim)::int;
-
 -- name: TaskStateShareNowait :one
 SELECT state FROM task WHERE id = $1 FOR SHARE NOWAIT;
 
@@ -842,3 +816,24 @@ WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
 SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
 ORDER BY b.id;
+
+-- name: TerminalTaskRecoveryProblemIDs :many
+SELECT p.id FROM problem p
+WHERE p.state='open' AND p.tombstoned_at IS NULL AND p.source='task-recovery'
+ AND (p.data->>'taskId' = @task_id::text OR (coalesce(p.data->>'taskId','')=''
+   AND p.data->>'executionId' IN (SELECT e.id FROM execution e WHERE e.task_id = @task_id::text)))
+ORDER BY p.id;
+
+-- name: SettledProblemDecisions :many
+SELECT * FROM question
+WHERE state IN ('answered','withdrawn') AND tombstoned_at IS NULL
+ AND (cause = @cause::text OR id=sqlc.narg(question_id)::text OR data->>'problemId' = @problem_id::text)
+ORDER BY seq DESC;
+
+-- name: TaskSpecificOpenQuestion :one
+SELECT * FROM question
+WHERE task_id = @task_id::text AND state='open' AND tombstoned_at IS NULL
+ AND kind IN ('agent_question','operator_decision')
+ AND (nullif(data->>'blocker','') IS NOT NULL OR class IN ('owner_action','owner_decision'))
+ AND (data->>'problemId') IS DISTINCT FROM @problem_id::text
+ORDER BY seq LIMIT 1;

@@ -55,6 +55,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if p.Source != "task-recovery" {
 		return out, otherProblemRecoverRefusal(q, p)
 	}
+	if p.State != "open" && (!failedTaskRecoveryRecord(p) || action != "complete_with_gap") {
+		return out, fail(409, "The Problem is closed")
+	}
 	bot, _ := problemCaller(q)
 	duty := assignedRecoveryBot(q, p, bot)
 	operator := false
@@ -316,6 +319,10 @@ func checkRecoveryDuty(q *Request, p db.Problem, bot string) error {
 	return fail(403, "The bot no longer holds recovery duty for this project")
 }
 
+func failedTaskRecoveryRecord(p db.Problem) bool {
+	return p.State == "closed" && deref(p.CloseReason) == "cleared" && strings.Contains(p.Note, terminalTaskClosureReason(db.TaskStateFailed))
+}
+
 func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAcceptanceExecutionRow, string, error) {
 	var t db.Task
 	var latest db.TaskAcceptanceExecutionRow
@@ -323,7 +330,7 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 		TaskID      string `json:"taskId"`
 		ExecutionID string `json:"executionId"`
 	}
-	if p.Source != "task-recovery" || p.State != "open" ||
+	if p.Source != "task-recovery" || (p.State != "open" && !failedTaskRecoveryRecord(p)) ||
 		json.Unmarshal(p.Data, &evidence) != nil || evidence.TaskID == "" {
 		return t, latest, "", fail(409, "Expected an open task recovery Problem")
 	}
@@ -338,6 +345,9 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 	t, err := taskLoad(q, evidence.TaskID)
 	if err != nil {
 		return t, latest, "", err
+	}
+	if failedTaskRecoveryRecord(p) && t.State != db.TaskStateFailed {
+		return t, latest, "", fail(409, "The closed Problem no longer describes a failed task")
 	}
 	kind, matches := strings.CutPrefix(p.Cause, taskRecoveryCause(t.ID, ""))
 	if !matches || deref(t.ProjectID) != deref(p.ProjectID) || !openTask[string(t.State)] && t.State != db.TaskStateFailed || t.State == db.TaskStatePaused || t.HeldBy != nil {
