@@ -46,8 +46,8 @@ func TestWorkStallsReadLeavesPoolAvailable(t *testing.T) {
 	})
 	defer obs.SetSink(nil)
 
-	call := func(ctx context.Context, name string) *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/ops/"+name, strings.NewReader("{}"))
+	call := func(ctx context.Context, name, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/ops/"+name, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		for key, value := range e.ownerHeaders() {
 			req.Header.Set(key, value)
@@ -61,9 +61,9 @@ func TestWorkStallsReadLeavesPoolAvailable(t *testing.T) {
 		cancel()
 		reads.Wait()
 	}()
-	start := func(ctx context.Context) <-chan *httptest.ResponseRecorder {
+	start := func(ctx context.Context, body string) <-chan *httptest.ResponseRecorder {
 		done := make(chan *httptest.ResponseRecorder, 1)
-		reads.Go(func() { done <- call(ctx, "work_stalls_view") })
+		reads.Go(func() { done <- call(ctx, "work_stalls_view", body) })
 		return done
 	}
 	result := func(done <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
@@ -98,18 +98,22 @@ func TestWorkStallsReadLeavesPoolAvailable(t *testing.T) {
 
 	active, stopActive := context.WithCancel(ctx)
 	defer stopActive()
-	activeRead := start(active)
+	activeRead := start(active, "{}")
 	waitForReaders(1)
 	waiter, stopWaiter := context.WithCancel(ctx)
 	defer stopWaiter()
-	waitingRead := start(waiter)
+	waitingRead := start(waiter, "{}")
+	waitForReaders(2)
 	slots := int(pool.Stat().MaxConns())
-	var remaining []<-chan *httptest.ResponseRecorder
-	for range slots - 2 {
-		remaining = append(remaining, start(ctx))
+	remaining := []<-chan *httptest.ResponseRecorder{start(ctx, "{}")}
+	waitForReaders(3)
+	remaining = append(remaining, start(ctx, `{"projectIds":["specq"]}`))
+	waitForReaders(4)
+	for range max(1, slots-4) {
+		remaining = append(remaining, start(ctx, "{}"))
 	}
-	waitForReaders(slots)
-	if response := call(ctx, "me"); response.Code != http.StatusOK {
+	waitForReaders(2 + len(remaining))
+	if response := call(ctx, "me", "{}"); response.Code != http.StatusOK {
 		t.Fatalf("me while work-stall reads are blocked: %d %s", response.Code, response.Body)
 	}
 	if acquired := pool.Stat().AcquiredConns(); acquired != 1 {
@@ -131,13 +135,13 @@ func TestWorkStallsReadLeavesPoolAvailable(t *testing.T) {
 			t.Fatalf("read after cancellation and rollback: %d %s", response.Code, response.Body)
 		}
 	}
-	if got := successfulQueries.Load(); got != 1 {
-		t.Fatalf("overlapping polls completed %d queries, want one", got)
+	if got := successfulQueries.Load(); got != 2 {
+		t.Fatalf("overlapping polls completed %d queries, want one per filter set", got)
 	}
-	if response := call(ctx, "work_stalls_view"); response.Code != http.StatusOK {
+	if response := call(ctx, "work_stalls_view", "{}"); response.Code != http.StatusOK {
 		t.Fatalf("sequential poll: %d %s", response.Code, response.Body)
 	}
-	if got := successfulQueries.Load(); got != 2 {
+	if got := successfulQueries.Load(); got != 3 {
 		t.Fatalf("sequential poll must read again, total successful queries: %d", got)
 	}
 }

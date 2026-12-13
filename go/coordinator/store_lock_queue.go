@@ -21,12 +21,12 @@ type transactionWaiter struct {
 	since time.Time
 }
 
-func (q *transactionQueue) enter(ctx context.Context, spanName string) (release func(), waited time.Duration, err error) {
+func (q *transactionQueue) enter(ctx context.Context, spanName string) (release func(), waited time.Duration, arrived time.Time, err error) {
 	if err := ctx.Err(); err != nil {
-		return nil, 0, err
+		return nil, 0, time.Time{}, err
 	}
-	w := transactionWaiter{ready: make(chan struct{}), since: time.Now()}
 	q.mu.Lock()
+	w := transactionWaiter{ready: make(chan struct{}), since: time.Now()}
 	entry := q.entries.PushBack(w)
 	first := entry.Prev() == nil
 	q.mu.Unlock()
@@ -40,7 +40,7 @@ func (q *transactionQueue) enter(ctx context.Context, spanName string) (release 
 		q.mu.Unlock()
 	}
 	if first {
-		return release, 0, nil
+		return release, 0, w.since, nil
 	}
 
 	_, span := obs.StartAt(ctx, spanName, obs.KindInternal, w.since)
@@ -53,9 +53,9 @@ func (q *transactionQueue) enter(ctx context.Context, spanName string) (release 
 	span.End(err)
 	if err != nil {
 		release()
-		return nil, waited, err
+		return nil, waited, w.since, err
 	}
-	return release, waited, nil
+	return release, waited, w.since, nil
 }
 
 func (q *transactionQueue) waiting() (count int, oldest time.Duration) {

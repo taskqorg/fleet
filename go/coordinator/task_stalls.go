@@ -135,9 +135,9 @@ type workStallsObservation struct {
 }
 
 type workStallsRead struct {
-	arrived            time.Time
-	authGeneration     uint64
-	previous, observed *workStallsObservation
+	authGeneration uint64
+	previous       map[workStallsKey]*workStallsObservation
+	observed       *workStallsObservation
 }
 
 func workStallsFilter(ids []string) string {
@@ -169,7 +169,7 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 			key.person, key.grants = q.person.Email, grantsVersion(q.person)
 		}
 		key.showDeleted, _ = q.ctx().Value(showDeletedKey{}).(bool)
-		if last := read.previous; last != nil && last.key == key && read.arrived.Before(last.completed) {
+		if last := read.previous[key]; last != nil {
 			return last.reply, nil
 		}
 		out, err := readWorkStallsView(q, r)
