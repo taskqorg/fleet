@@ -235,11 +235,15 @@ FROM task t JOIN LATERAL (
     WHEN ax.state='waiting' AND ax.data->>'waitingSince' ~ '^[0-9]{1,15}$'
       THEN to_timestamp((ax.data->>'waitingSince')::float8 / 1000)
     END, CASE WHEN ax.state='preparing' THEN ax.started_at END, ax.updated_at)::timestamptz AS since
-  FROM execution ax
+  -- Keep direct and legacy session-linked candidates on their per-task
+  -- indexes. With an OR, the latest-row lookup scans global run history.
+  FROM (
+    SELECT direct.* FROM execution direct WHERE direct.task_id=t.id
+    UNION ALL
+    SELECT linked.* FROM session s JOIN execution linked ON linked.session_id=s.id
+    WHERE s.task_id=t.id AND s.tombstoned_at IS NULL AND linked.task_id IS NULL
+  ) ax
   WHERE ax.kind='agent_run' AND ax.tombstoned_at IS NULL AND task_primary_attempt(ax)
-    AND (ax.task_id=t.id OR (ax.task_id IS NULL AND EXISTS (
-      SELECT 1 FROM session s WHERE s.id=ax.session_id AND s.task_id=t.id AND s.tombstoned_at IS NULL
-    )))
     AND NOT EXISTS (
       SELECT 1 FROM session s WHERE s.id=ax.session_id
         AND s.payload @> '{"access":"read","branch":false}'

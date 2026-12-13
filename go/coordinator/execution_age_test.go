@@ -226,6 +226,18 @@ func TestExecutionDispatchWaitVisibleInStallsView(t *testing.T) {
 	if row := got[waitTask]; row.Kind != "waiting" || row.Reason != "The run waits: artifacts" {
 		t.Errorf("artifact wait missing from the stalls view: %+v", row)
 	}
+
+	// A newer session-linked primary attempt wins over a direct task run,
+	// even when its running state means the task no longer has a stall.
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,session_id)
+		VALUES($1,'agent_run','running',$2)`, newID(), waitSession)
+	e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
+	for _, row := range live.Stalls {
+		if row.TaskId == waitTask {
+			t.Fatalf("older direct run still contributes a stall: %+v", row)
+		}
+	}
+
 	// The scoped operator may see the reason without seeing names from the placement details.
 	lifecycleSQL(t, e, `UPDATE task SET project_id='specq' WHERE id=$1`, quotaTask)
 	lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, quotaSession)

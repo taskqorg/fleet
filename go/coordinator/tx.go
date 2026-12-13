@@ -44,6 +44,15 @@ func (s *Store) read(ctx context.Context, q *Request, retry bool, fn func(q *Req
 	if q != nil && q.tx != nil {
 		return fn(q)
 	}
+	if ctx.Value(dbPoolOperationKey{}) == workStallsOperation {
+		// Keep the view, including recovery and settlement, within one read
+		// slot. Wait before BEGIN so other operations can still check out.
+		release, _, err := s.workStallQueue.enter(ctx, "work_stalls_view.admission")
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	return s.run(ctx, q, false, nil, retry, fn)
 }
 

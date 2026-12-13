@@ -30,8 +30,9 @@ type Store struct {
 	readPool       *pgxpool.Pool
 	backgroundPool *pgxpool.Pool
 	app            *App
-	globalQueue    writeLockQueue
-	dispatchQueue  writeLockQueue
+	globalQueue    transactionQueue
+	dispatchQueue  transactionQueue
+	workStallQueue transactionQueue
 	authMu         sync.Mutex
 	authWrites     int
 	authGeneration uint64
