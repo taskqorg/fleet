@@ -43,6 +43,12 @@ func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow) (bool, string, er
 	if err != nil || run == nil {
 		return false, "", err
 	}
+	// Retry admission locks the session before the task and execution.
+	if run.SessionID != "" {
+		if err := kitLock(q, "session:"+run.SessionID); err != nil {
+			return false, "", err
+		}
+	}
 	if !run.terminal() {
 		if run.State != "preparing" || isTrue(run.StopRequested) {
 			return false, "", nil
@@ -50,15 +56,10 @@ func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow) (bool, string, er
 		// Events reach Fleet through the host outbox, so a handed-out start
 		// with no event may be running behind a stuck outbox. Only a start the
 		// host never took is cancelled; a handed-out one is reported only.
-		never, err := q.db().DispStartNeverHandedOut(q.ctx(), &run.ID)
-		if err != nil || !never {
-			return false, "", err
-		}
-		if _, err := requestExecutionStopWithPolicy(q, run.ID, false, handoffLimitStop); err != nil {
+		if err := cancelUnhandedStart(q, run.ID, handoffLimitStop); err != nil {
 			return false, stallRetryRefusal(err), stallRetryError(err)
 		}
 		if run, err = executionMaybe(q, run.ID); err != nil || run == nil || !run.terminal() {
-			// The host holds the start: its stop confirms the cancellation later.
 			return false, "", err
 		}
 	}
@@ -69,9 +70,6 @@ func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow) (bool, string, er
 		Target: "task:" + s.TaskID, Field: handoffRetry, Signature: jsonBytes(run.SessionID),
 	})
 	if err != nil || seen {
-		return false, "", err
-	}
-	if err := kitLock(q, "session:"+run.SessionID); err != nil {
 		return false, "", err
 	}
 	t, err := taskLoad(q, s.TaskID)

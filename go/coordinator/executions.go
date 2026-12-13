@@ -877,6 +877,28 @@ func requestExecutionStop(q *Request, id string, taskCancellation bool) (contrac
 	return requestExecutionStopWithPolicy(q, id, taskCancellation, "")
 }
 
+// cancelUnhandedStart checks the handoff under the lock also used by host polling.
+func cancelUnhandedStart(q *Request, id, reason string) error {
+	if err := lockExecutionTask(q, id); err != nil {
+		return err
+	}
+	if err := q.db().DispExecLock(q.ctx(), id); err != nil {
+		return err
+	}
+	run, err := executionMaybe(q, id)
+	if err != nil || run == nil || run.State != "preparing" || isTrue(run.StopRequested) {
+		return err
+	}
+	if run.HostID != nil {
+		never, err := q.db().DispStartNeverHandedOut(q.ctx(), &id)
+		if err != nil || !never {
+			return err
+		}
+	}
+	_, err = requestExecutionStopWithPolicy(q, id, false, reason)
+	return err
+}
+
 func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool, automaticStop string) (contract.ExecutionStopReply, error) {
 	var rep contract.ExecutionStopReply
 	if err := lockExecutionTask(q, id); err != nil {

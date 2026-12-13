@@ -38,6 +38,45 @@ func ageSignal(t *testing.T, e *testCoordEnv, taskID string, now time.Time) (kin
 	return kind, execution
 }
 
+func TestExecutionHandoffExpiryHonorsConcurrentHostHandout(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	_, _, run, _ := seedPlacedRun(t, e, false, now.Add(-20*time.Minute))
+	var commandID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM command WHERE execution_id=$1 AND kind='start'", run).Scan(&commandID); err != nil {
+		t.Fatal(err)
+	}
+	// A host marks handout under the execution row lock before returning its response.
+	acquired, committed, barrier := holdCaptureTestTx(t, e, func(q *Request) error {
+		if err := q.db().DispExecLock(q.ctx(), run); err != nil {
+			return err
+		}
+		return q.db().CommandHandOut(q.ctx(), commandID)
+	})
+	select {
+	case <-acquired:
+	case err := <-committed:
+		t.Fatalf("host handout did not hold the execution: %v", err)
+	}
+	audit := make(chan error, 1)
+	go func() { audit <- auditWorkStalls(e.ctx, e.app, now) }()
+	waitCaptureTestBlocker(t, e, barrier.pid)
+	barrier.commit()
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-audit; err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	var stop bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce((data->>'stopRequested')::boolean,false)
+		FROM execution WHERE id=$1`, run).Scan(&state, &stop); err != nil || state != "preparing" || stop {
+		t.Fatalf("the host received the start: state=%q stop=%v (%v)", state, stop, err)
+	}
+}
+
 // T-FLT-947: a run placed on a host sat in preparing with no event and hid its
 // task from every stall check. Past the handoff limit it is a stall, the run is
 // cancelled (it never started) and the task is retried once.

@@ -141,7 +141,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 			}
 		}
 		if e.State == "preparing" {
-			if err := cancelExpiredReplanStart(q, e.ID); err != nil {
+			if err := cancelUnhandedStart(q, e.ID, reviewReplanDeadlineStop); err != nil {
 				return "", time.Time{}, err
 			}
 		}
@@ -170,27 +170,6 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	default:
 		return "review replan applied", time.Time{}, reviewReplanApply(q, t, p, &r, "")
 	}
-}
-
-func cancelExpiredReplanStart(q *Request, id string) error {
-	if err := lockExecutionTask(q, id); err != nil {
-		return err
-	}
-	if err := q.db().DispExecLock(q.ctx(), id); err != nil {
-		return err
-	}
-	run, err := executionMaybe(q, id)
-	if err != nil || run == nil || run.State != "preparing" || isTrue(run.StopRequested) {
-		return err
-	}
-	if run.HostID != nil {
-		never, err := q.db().DispStartNeverHandedOut(q.ctx(), &id)
-		if err != nil || !never {
-			return err
-		}
-	}
-	_, err = requestExecutionStopWithPolicy(q, id, false, reviewReplanDeadlineStop)
-	return err
 }
 
 func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string, time.Time, error) {
