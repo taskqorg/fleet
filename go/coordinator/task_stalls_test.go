@@ -281,7 +281,7 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 		}
 	}
 	legacyOwnerStage(focused)
-	owner := problem("owner", "")
+	owner := problem("owner", hal0)
 	legacyWait := deref(owner.QuestionID)
 	const wait = "Продолжить ждать"
 	lifecycleSQL(t, e, `UPDATE question SET options=jsonb_build_array($2::text, 'Отменить задачу'), data=data||'{"stallActions":["wait","cancel"]}',
@@ -290,9 +290,9 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 		VALUES ('qp:' || $1, $2, 'text', 'Legacy wait card', 'sent', now())`, legacyWait, chat)
 	lifecycleSQL(t, e, `UPDATE problem SET question_id=NULL WHERE id=$1`, owner.ID)
 	pass(4 * time.Minute)
-	owner = problem("owner", "")
+	owner = problem("owner", hal0)
 	pass(4 * time.Minute)
-	if owner.QuestionID == nil || *owner.QuestionID == legacyWait || deref(problem("owner", "").QuestionID) != *owner.QuestionID {
+	if owner.QuestionID == nil || *owner.QuestionID == legacyWait || deref(problem("owner", hal0).QuestionID) != *owner.QuestionID {
 		t.Fatal("the legacy wait did not yield exactly one actionable owner escalation")
 	}
 	var card string
@@ -409,12 +409,12 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 		legacyOwnerStage(p)
 	}
 	closeAndEscalate()
-	if problem("owner", "").QuestionID != nil {
+	if problem("owner", hal0).QuestionID != nil {
 		t.Fatal("answer did not suppress a new card for the same stall after reopening the Problem")
 	}
 	checkEscalationConflict := func(questionID string, linked bool, nextAction string) {
 		t.Helper()
-		p := problem("owner", "")
+		p := problem("owner", hal0)
 		var questionCode string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM question WHERE id=$1`, questionID).Scan(&questionCode); err != nil {
 			t.Fatal(err)
@@ -433,12 +433,12 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 			!strings.Contains(conflict.Msg, questionCode) || !strings.Contains(conflict.Msg, nextAction) {
 			t.Fatalf("stall conflict should name %s and explain the next action, got %v", questionCode, err)
 		}
-		lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=NULL,question_id=NULL WHERE id=$1`, p.ID)
+		lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2,question_id=NULL WHERE id=$1`, p.ID, hal0)
 	}
 	checkEscalationConflict(qid, false, "Read the recorded answer")
 	lifecycleSQL(t, e, `UPDATE question SET data=data-'stallKey'-'stallActions' WHERE id=$1`, qid)
 	closeAndEscalate()
-	if problem("owner", "").QuestionID != nil {
+	if problem("owner", hal0).QuestionID != nil {
 		t.Fatal("a legacy answer did not suppress a repeat of the same stall")
 	}
 	newFailure := func() string {
@@ -447,7 +447,7 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,project_id,session_id,directed_by,ended_at,data)
 		 VALUES($1,'agent_run','failed','confirmed',$2,'specq',$3,$4,now(),'{"report":{"outcome":"failed"}}')`, run, id, sid, testOwnerEmail)
 		closeAndEscalate()
-		p := problem("owner", "")
+		p := problem("owner", hal0)
 		if p.QuestionID == nil || *p.QuestionID == qid {
 			t.Fatal("a new failed run did not get its own escalation")
 		}
@@ -456,7 +456,7 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	qid = newFailure()
 	write(func(q *Request) error { return questionsWithdraw(q, []string{qid}) })
 	closeAndEscalate()
-	if problem("owner", "").QuestionID != nil {
+	if problem("owner", hal0).QuestionID != nil {
 		t.Fatal("withdrawal did not suppress a new card for the same stall after reopening the Problem")
 	}
 	newerAnswer := newID()
