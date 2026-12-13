@@ -979,6 +979,9 @@ func agentMay(p *Person, name string) bool {
 	if agentDenied(name) || ((name == "lab_promote" || name == "lab_personal_promote") && !hasRole(p, "architect")) {
 		return false
 	}
+	if slices.Contains(personGroupOperations, name) {
+		return canManagePersonGroups(p)
+	}
 	_, op := operations[name]
 	_, long := longOperations[name]
 	switch auth := contract.Operations[name].Auth; {

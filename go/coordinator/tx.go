@@ -168,7 +168,7 @@ func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string,
 }
 
 func requestDatabaseScope(q *Request) *Scope {
-	if q.hubFleet != nil {
+	if q.hubFleet != nil && q.hubProject != "" {
 		return &Scope{ProjectIDs: q.hubProject, Person: q.person.Email}
 	}
 	return databaseScopeOf(q.person)
