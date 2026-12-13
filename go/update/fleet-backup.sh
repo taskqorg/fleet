@@ -159,20 +159,9 @@ done < <(dated_backups)
 
 stage=garage_inventory
 inventory="$work/inventory"
-# CSV preserves spaces and quotes and lets us reject paths that rclone's
-# line-based --files-from-raw cannot represent.
-rclone lsf "$source_bucket" --recursive --files-only --csv |
-    python3 -c '
-import csv
-import sys
-
-sys.stdin.reconfigure(encoding="utf-8", errors="surrogateescape", newline="")
-sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
-for (path,) in csv.reader(sys.stdin, strict=True):
-    if not path or "\r" in path or "\n" in path:
-        sys.exit("Garage inventory contains an unsupported object path")
-    print(path)
-' | sort > "$inventory"
+# rclone's standard path encoding escapes control characters, including line
+# breaks, so lsf paths can be passed directly to --files-from-raw.
+rclone lsf "$source_bucket" --recursive --files-only | sort > "$inventory"
 
 stage=garage_sync
 # rclone v1.60 can overwrite local files in place. Move replaced and removed names

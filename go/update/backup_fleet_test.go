@@ -60,7 +60,7 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	write(filepath.Join(bucket, "empty"), "")
 	write(filepath.Join(root, today.AddDate(0, 0, -1).Format("2006-01-02"), "clickhouse", "chunk"), "yesterday")
 	write(filepath.Join(bucket, "changed"), "new")
-	added := filepath.Join("nested", "#added, \"quoted\"")
+	added := filepath.Join("nested\nname", "#added, \"quoted\"\r")
 	write(filepath.Join(bucket, added), "new object")
 	unrelated := filepath.Join(dir, "backup", "postgres", "keep")
 	write(unrelated, "other backup")
