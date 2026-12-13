@@ -74,10 +74,11 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 		return o, nil
 	}
 	checked, err := observeGitHubRecoveryChecks(ctx, target, read, o)
-	if target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main" && (err != nil || len(checked.cancelledChecks) > 0) {
-		// Keep the Checks observation if the Actions reader cannot bind its cancelled job to a run.
+	if projectpublisher.Required(target.ref) && target.worker.BaseBranch == "main" {
+		// Checks are shared across workflow events on the same SHA. Observe the PR
+		// attempt even when a newer manual run reports green for the same job names.
 		fromRuns, runErr := observeFleetWorkflowRecovery(ctx, target, read, o, err)
-		if err != nil || runErr == nil && (fromRuns.cancelledRun.ID > 0 || fromRuns.running) {
+		if err != nil || runErr == nil && (fromRuns.cancelledRun.ID > 0 || (len(checked.cancelledChecks) > 0 && fromRuns.running)) {
 			checked, err = fromRuns, runErr
 		}
 	}
