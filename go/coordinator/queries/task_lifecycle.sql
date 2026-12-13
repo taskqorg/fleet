@@ -1234,6 +1234,8 @@ SELECT * FROM (
  WHERE p.state='open' AND p.tombstoned_at IS NULL AND p.source='task-recovery' AND t.state IN ('completed','cancelled')
 ) l
 WHERE (sqlc.narg(task_id)::text IS NULL OR l.task_id=sqlc.narg(task_id)::text)
+ AND (sqlc.narg(skip_tasks)::text[] IS NULL OR NOT l.task_id=ANY(sqlc.narg(skip_tasks)::text[]))
+ AND (sqlc.narg(kind)::text IS NULL OR l.kind=sqlc.narg(kind)::text)
 ORDER BY l.task_id, l.kind, l.id
 LIMIT sqlc.narg(lim)::int;
 

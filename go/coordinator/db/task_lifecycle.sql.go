@@ -3234,13 +3234,17 @@ SELECT task_id, task_code, task_state, kind, id, project_id, approval FROM (
  WHERE p.state='open' AND p.tombstoned_at IS NULL AND p.source='task-recovery' AND t.state IN ('completed','cancelled')
 ) l
 WHERE ($1::text IS NULL OR l.task_id=$1::text)
+ AND ($2::text[] IS NULL OR NOT l.task_id=ANY($2::text[]))
+ AND ($3::text IS NULL OR l.kind=$3::text)
 ORDER BY l.task_id, l.kind, l.id
-LIMIT $2::int
+LIMIT $4::int
 `
 
 type TerminalTaskOpenLinksParams struct {
-	TaskID *string
-	Lim    *int32
+	TaskID    *string
+	SkipTasks []string
+	Kind      *string
+	Lim       *int32
 }
 
 type TerminalTaskOpenLinksRow struct {
@@ -3256,7 +3260,12 @@ type TerminalTaskOpenLinksRow struct {
 // Open questions (approval cards included) and open task-recovery Problems linked directly to a completed or
 // cancelled task: question.task_id, problem.data->>'taskId'. Nothing else counts as ownership.
 func (q *Queries) TerminalTaskOpenLinks(ctx context.Context, arg TerminalTaskOpenLinksParams) ([]TerminalTaskOpenLinksRow, error) {
-	rows, err := q.db.Query(ctx, terminalTaskOpenLinks, arg.TaskID, arg.Lim)
+	rows, err := q.db.Query(ctx, terminalTaskOpenLinks,
+		arg.TaskID,
+		arg.SkipTasks,
+		arg.Kind,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -412,8 +412,6 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
 			return "", err
 		}
-		// After the specific decision withdrawals, before the generic recovery close: what remains linked directly
-		// closes with a reason naming the task and its state.
 		if err := closeTerminalTaskLinks(q, id); err != nil {
 			return "", err
 		}

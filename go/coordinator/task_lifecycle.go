@@ -287,6 +287,7 @@ func withdrawStaleLifecycleDecisions(q *Request, filter db.StaleLifecycleDecisio
 		return err
 	}
 	var closeProblems []string
+	note := ""
 	for _, row := range rows {
 		reason := row.Reason
 		if reason == "" {
@@ -307,9 +308,10 @@ func withdrawStaleLifecycleDecisions(q *Request, filter db.StaleLifecycleDecisio
 		}
 		if row.CloseProblemID != "" && !slices.Contains(closeProblems, row.CloseProblemID) {
 			closeProblems = append(closeProblems, row.CloseProblemID)
+			note = row.Reason // names the cancelled task and its state
 		}
 	}
-	return problemsCloseIDs(q, closeProblems, "cleared")
+	return problemsCloseIDsWithNote(q, closeProblems, "cleared", note)
 }
 
 func withdrawLifecycleDecision(q *Request, id string, projectID *string, reason string) error {
@@ -2042,7 +2044,8 @@ func init() {
 // closeTerminalTaskLinks: a completed or cancelled task keeps no open question, approval or task-recovery Problem
 // linked directly to it (question.task_id, problem data taskId). A failed task keeps its triage. Each is closed with
 // a reason naming the task and its terminal state; the caller's transaction holds the state change. All links go,
-// however many. A task without a terminal state is untouched (the query selects terminal tasks only).
+// however many. It follows the stale-decision withdrawals, which keep their own specific reasons and note the
+// Problems they close.
 func closeTerminalTaskLinks(q *Request, taskID string) error {
 	rows, err := q.db().TerminalTaskOpenLinks(q.ctx(), db.TerminalTaskOpenLinksParams{TaskID: &taskID})
 	if err != nil {
@@ -2097,28 +2100,31 @@ func auditTerminalTaskLinks(ctx context.Context, a *App) error {
 	}); err != nil {
 		return err
 	}
-	first := a.terminalLinksLogged.CompareAndSwap(false, true)
+	first := !a.terminalLinksLogged.Load()
 	if len(rows) == 0 && !first {
 		return nil
 	}
 	var failed error
-	for prev := ""; len(rows) > 0 && ctx.Err() == nil; {
-		if rows[0].ID == prev {
-			break // no progress: report through the counts below
-		}
-		prev = rows[0].ID
+	skip := []string{}
+	for len(rows) > 0 && ctx.Err() == nil {
 		for i := 0; i < len(rows); {
 			j := i
 			for j < len(rows) && rows[j].TaskID == rows[i].TaskID {
 				j++
 			}
 			group := rows[i:j]
-			failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				return applyTerminalTaskLinks(q, group)
-			}))
+			}); err != nil {
+				failed = errors.Join(failed, err)
+				skip = append(skip, group[0].TaskID) // a failing task never blocks the tasks after it
+			}
 			i = j
 		}
-		failed = errors.Join(failed, a.store.Read(ctx, nil, load))
+		failed = errors.Join(failed, a.store.Read(ctx, nil, func(q *Request) (err error) {
+			rows, err = q.db().TerminalTaskOpenLinks(q.ctx(), db.TerminalTaskOpenLinksParams{Lim: ptr(int32(taskWakeCohort)), SkipTasks: skip})
+			return err
+		}))
 	}
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		after, err = q.db().TerminalTaskLinkCounts(q.ctx())
@@ -2128,5 +2134,6 @@ func auditTerminalTaskLinks(ctx context.Context, a *App) error {
 	}
 	log.Printf("terminal task links: open questions %d->%d, approvals %d->%d, task-recovery problems %d->%d, open problems %d->%d",
 		before.Questions, after.Questions, before.Approvals, after.Approvals, before.RecoveryProblems, after.RecoveryProblems, before.OpenProblems, after.OpenProblems)
+	a.terminalLinksLogged.Store(true)
 	return failed
 }
