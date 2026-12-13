@@ -765,3 +765,72 @@ func TestBotPauseFencesPreparedStart(t *testing.T) {
 	}
 
 }
+
+// P-2845: a session-targeted trigger wake queued for a conversation that is archived before promotion is cancelled and
+// the conversation stays archived; a bot-targeted trigger wake is left to the bot's own conversation rules.
+func TestQueuedTriggerWakeSkipsArchivedConversation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "desiign"
+	bot := newID()
+	e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": project, "baseRevision": 0,
+		"settings": doc{"name": "Archive fixture", "purpose": "Verify the queue", "profileId": "pm", "instructions": "fixture", "soul": "fixture"}},
+		e.ownerHeaders(), &contract.BotSettingsSaveReply{})
+	var first contract.BotRunReply
+	e.opInto(t, "bot_run", doc{"botId": bot, "requestId": "archive-first", "text": "Invented first turn"}, e.ownerHeaders(), &first)
+	if first.Run == nil || first.Run.ExecutionId == nil {
+		t.Fatal("fixture did not admit a first turn")
+	}
+	sessionTrigger, botTrigger := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,project_id,revision,name,preset_id,text,when_kind,enabled)
+		VALUES($1,$2,$3,1,'Session fixture','','Invented','manual',true)`, sessionTrigger, first.SessionId, project)
+	lifecycleSQL(t, e, `INSERT INTO trigger(id,bot_id,project_id,revision,name,preset_id,text,when_kind,enabled)
+		VALUES($1,$2,$3,1,'Bot fixture','','Invented','manual',true)`, botTrigger, bot, project)
+	queue := func(rid, trigger, at string) {
+		lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,request_id,state,source,text,created_at,payload)
+			VALUES($1,$2,$3,$4,'queued','trigger','Invented needs-you wake',now()+$5::interval,jsonb_build_object('triggerId',$6::text))`,
+			newID(), first.SessionId, project, rid, at, trigger)
+	}
+	queue("archived-session-wake", sessionTrigger, "1 millisecond")
+	lifecycleSQL(t, e, "UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", *first.Run.ExecutionId)
+	lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", first.SessionId)
+	promote := func() {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { return agentPromoteOnly(q, first.SessionId) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func(rid string) (string, bool) {
+		var st string
+		var archived bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT m.state, s.archived_at IS NOT NULL FROM queued_message m JOIN session s ON s.id=m.session_id
+			WHERE m.session_id=$1 AND m.request_id=$2`, first.SessionId, rid).Scan(&st, &archived); err != nil {
+			t.Fatal(err)
+		}
+		return st, archived
+	}
+	promote()
+	if st, archived := state("archived-session-wake"); st != "cancelled" || !archived {
+		t.Fatalf("session-targeted wake state=%q archived=%v", st, archived)
+	}
+	queue("archived-bot-wake", botTrigger, "2 milliseconds")
+	promote()
+	if st, _ := state("archived-bot-wake"); st == "cancelled" {
+		t.Fatal("a bot-targeted wake was cancelled by the session-targeted archive rule")
+	}
+}
+
+// P-2845: a wake whose session-targeted trigger was deleted after queueing still skips an archived non-bot conversation.
+func TestDeletedTriggerWakeSkipsArchivedPlainConversation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sid := newID()
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,archived_at) VALUES($1,'desiign',$2,now())`, sid, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,request_id,state,source,text,payload)
+		VALUES($1,$2,'desiign','deleted-trigger-wake','queued','trigger','Invented wake','{"triggerId":"deleted-trigger"}')`, newID(), sid)
+	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { return agentPromoteOnly(q, sid) }); err != nil {
+		t.Fatal(err)
+	}
+	var st string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM queued_message WHERE session_id=$1`, sid).Scan(&st); err != nil || st != "cancelled" {
+		t.Fatalf("state=%q (%v)", st, err)
+	}
+}

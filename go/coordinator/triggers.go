@@ -1200,6 +1200,9 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision, Instance: t.CreatedAt.UnixMicro(), PMChange: pmChange}
 		}
 		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake, nil)
+		if errors.Is(err, errArchivedRecipient) {
+			return false, nil // P-2845: an archived conversation is no eligible recipient; history stays archived
+		}
 		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
 			return false, logBlockedTrigger(q, agentSession{BotID: deref(target.session.BotID), ProjectID: deref(t.ProjectID)}, &t, legacyKey, cause, err)
 		}
@@ -1469,4 +1472,25 @@ type triggerShadowMatch struct {
 	At     *string `json:"at,omitempty"`
 	Thread string  `json:"thread,omitempty"`
 	Text   string  `json:"text"`
+}
+
+var errArchivedRecipient = errors.New("recipient conversation is archived")
+
+// sessionTargetTrigger: the trigger wakes one conversation (not a bot, whose conversation botConversation reopens).
+// A deleted trigger's wake keeps its target type through the conversation: a non-bot conversation is session-targeted.
+func sessionTargetTrigger(q *Request, id string, s *agentSession) (bool, error) {
+	t, err := unscoped(q, func() (db.Trigger, error) { return q.db().TriggerGet(q.ctx(), id) })
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s.BotID == "", nil
+	}
+	return err == nil && t.BotID == nil && t.SessionID != nil, err
+}
+
+// archivedTriggerRecipient: a session-targeted trigger wake whose conversation is archived (checked by the caller
+// under the session row lock).
+func archivedTriggerRecipient(q *Request, s *agentSession, source, triggerID string) (bool, error) {
+	if source != "trigger" || triggerID == "" || s.ArchivedAt == nil {
+		return false, nil
+	}
+	return sessionTargetTrigger(q, triggerID, s)
 }
