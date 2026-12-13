@@ -18,7 +18,8 @@ var replaceableCauseSuffixes = []string{":paused", ":limit", ":signin-expired", 
 func replaceableStart(e *dispatchExecution) bool {
 	if e.Dispatch == nil || e.HostID == nil || e.State != "preparing" || isTrue(e.StopRequested) ||
 		e.PipelineRunID != nil || e.ExperimentID != nil && *e.ExperimentID != "" || e.ReviewReplan ||
-		e.Dispatch.Reviewer != "" || e.rest["reviewChoice"] != nil {
+		e.Dispatch.Reviewer != "" || e.rest["reviewChoice"] != nil || deref(e.Dispatch.Host) != "" ||
+		e.HandoffID != "" { // a handoff moved into the stopped command's payload is not restored
 		return false
 	}
 	p, ok := profileOf(e.AgentConfig)
@@ -44,7 +45,11 @@ func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContex
 	if err := refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases); err != nil {
 		return "", err
 	}
+	found := false
 	for _, c := range cs {
+		if c.Subscription != nil && c.Subscription.ID == bound.AccountID && c.Host == *e.HostID {
+			found = true
+		}
 		if c.Subscription == nil || c.Subscription.ID != bound.AccountID || c.Host != *e.HostID || c.Skipped == "" {
 			continue
 		}
@@ -54,18 +59,28 @@ func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContex
 			}
 		}
 	}
+	if !found {
+		return "binding of subscription " + bound.AccountID + " on " + *e.HostID + " is gone", nil
+	}
 	return "", nil
 }
 
 // replaceUnhandedStart takes the placed run back to the queue when its subscription is no longer usable and the start
 // was never handed out. It reports whether the run is queued again; the caller places it in the same transaction.
 func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (bool, error) {
+	if err := lockExecutionTask(q, id); err != nil { // the task row first, then the execution row: stop's order
+		return false, err
+	}
 	if err := q.db().DispExecLock(q.ctx(), id); err != nil { // a stop or a hand-out in flight wins the row first
 		return false, err
 	}
 	e, err := executionGetAs[dispatchExecution](q, id)
 	if err != nil || !replaceableStart(&e) {
 		return false, err
+	}
+	s, err := dispatchSessionByID(q, e.SessionID)
+	if err != nil || s.ModelBinding != nil || s.rest["reviewChoice"] != nil {
+		return false, err // placed through a model class or as a reviewer: those routes are kept
 	}
 	never, err := startNeverHandedOut(q, id)
 	if err != nil || !never {
@@ -101,6 +116,10 @@ func (a *App) replaceUnhandedStarts(q *Request, ids []string, k *dispatchContext
 			return err
 		}
 		if replaced {
+			// Slot counts of the pass snapshot still hold this run on its old host.
+			if k, err = loadDispatchContext(q, q.ctx()); err != nil {
+				return err
+			}
 			if err := a.dispatchOne(q, id, k, polling, st); err != nil {
 				return err
 			}

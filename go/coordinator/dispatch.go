@@ -1841,6 +1841,7 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 			return a.replaceUnhandedStarts(q, []string{id}, fresh, polling, st)
 		})
 		a.updateDrain.Leave()
+		a.balanceEpoch.Add(1) // the queued pass below reads host slots again after a replacement
 		if err != nil {
 			st.skipped = true
 			passErr = errors.Join(passErr, fmt.Errorf("replace start %s: %w", id, err))

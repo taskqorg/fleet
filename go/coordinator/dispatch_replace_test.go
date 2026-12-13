@@ -35,7 +35,7 @@ func TestDispatchReplacesUnhandedStartOfPausedSubscription(t *testing.T) {
 	start := func(request string) string {
 		t.Helper()
 		var session contract.SessionStartReply
-		e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "requestId": request, "profileId": "coding-worker", "text": "Invented replacement run."}, h, &session)
+		e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "requestId": request, "profileId": "codex-researcher", "text": "Invented replacement run."}, h, &session)
 		id, _ := jsonText(session.ExecutionId)
 		if id == "" {
 			t.Fatal("no execution returned")
