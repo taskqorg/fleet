@@ -2465,12 +2465,24 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
-			if code == RefusalSubscriptionPaused && first != nil && first.Subscription != nil {
-				at, err := k.subscriptionPauseExpiry(q, first.Subscription.ID)
+		}
+		if eligibility || code == RefusalSubscriptionPaused {
+			now := nowMs()
+			var resumeAt int64
+			for _, route := range blocked {
+				if subscriptionCause(route) != "paused" {
+					continue
+				}
+				at, err := k.subscriptionPauseExpiry(q, route.Subscription.ID)
 				if err != nil {
 					return err
 				}
-				observedPlacement.ResumeAt = at
+				if at > now && (resumeAt == 0 || at < resumeAt) {
+					resumeAt = at
+				}
+			}
+			if resumeAt > 0 {
+				observedPlacement = &placementWait{Code: RefusalSubscriptionPaused, Detail: reason, ResumeAt: resumeAt}
 			}
 		}
 		cur := &e

@@ -82,6 +82,20 @@ func TestDispatchEligibilityWaitNamesCause(t *testing.T) {
 		t.Fatalf("eligibility Problems after a second pass = %d", open)
 	}
 	lifecycleSQL(t, e, `UPDATE managed_account SET intake='all' WHERE id='fleet-secondary'`)
+	until := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "subscription", "id": "fleet-secondary"},
+		"field": "intake", "value": "out", "until": until.UnixMilli()}, e.ownerHeaders(), &contract.BalanceSetReply{})
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var balance contract.BalanceSummaryReply
+	e.opInto(t, "balance_summary", doc{}, asDirector, &balance)
+	if !strings.Contains(balance.Line.Now, until.Format("Jan 2, 15:04 UTC")) {
+		t.Fatalf("eligibility blocker hid scheduled intake return: %q", balance.Line.Now)
+	}
+	if err := expireBalanceSettings(e.ctx, e.app, until.Add(time.Second).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
 		t.Fatal(err)
 	}

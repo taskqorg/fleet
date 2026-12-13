@@ -274,7 +274,7 @@ func restorePreparedSelection(q *Request, e *dispatchExecution) error {
 		e.AgentConfig, e.Model, e.Effort = prior.AgentConfig, prior.Model, prior.Effort
 		e.rest["definitions"], e.rest["profileSha256"] = prior.Definitions, prior.ProfileSHA
 		s.AgentConfig, s.ModelBinding, s.ReviewPending = prior.AgentConfig, nil, prior.Reviewer != ""
-	} else if err := restoreLegacyModelSelection(q, e, &s); err != nil {
+	} else if err := restoreLegacySelection(q, e, &s); err != nil {
 		return err
 	}
 	if e.HandoffID != "" {
@@ -296,14 +296,18 @@ func restorePreparedSelection(q *Request, e *dispatchExecution) error {
 	return sessionPut(q, &s)
 }
 
-// Older prepared starts have no selection snapshot. The session retains its pinned class profile.
-func restoreLegacyModelSelection(q *Request, e *dispatchExecution, s *agentSession) error {
-	if s.ModelBinding == nil {
+// Older prepared starts retain the source selection on their session.
+func restoreLegacySelection(q *Request, e *dispatchExecution, s *agentSession) error {
+	if s.ModelBinding == nil && s.ReviewChoice == "" {
 		return nil
 	}
 	started, err := q.db().DispPriorSessionHandout(q.ctx(), db.DispPriorSessionHandoutParams{SessionID: ptr(s.ID), ID: e.ID})
 	if err != nil || started {
 		return err
+	}
+	if s.ReviewChoice != "" {
+		e.Dispatch.Reviewer, s.ReviewPending = s.ReviewChoice, true
+		return nil
 	}
 	ref := s.ModelBinding.Profile
 	rows, err := definitionsOf(q.ctx(), q.db(), definitionFilter{kind: string(ref.Kind), id: ref.Id, revision: ref.Revision})

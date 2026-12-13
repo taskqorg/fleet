@@ -177,9 +177,46 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		return []*candidate{{Skipped: "No model belongs to the selected tier", Cause: "placement:model-class:" + class.Id}}, nil
 	}
 	if shouldDrawBalance(e, installation) {
-		return orderBalanceDraw(e.SessionID, *installation.Weights, out), nil
+		out = orderBalanceDraw(e.SessionID, *installation.Weights, out)
 	}
+	preferSubscriptionHarness(out)
 	return out, nil
+}
+
+// If the named subscription cannot take work, try its harness before
+// changing harness. Ranking has already enforced project and model rules.
+func preferSubscriptionHarness(candidates []*candidate) {
+	var harness string
+	for _, c := range candidates {
+		if !preferredAccount(c) {
+			continue
+		}
+		if c.Skipped == "" {
+			return
+		}
+		switch subscriptionCause(c) {
+		case "paused", "limit", "not-ready", "refused":
+			harness = c.Harness
+		default:
+			if code, _ := ClassifyCauseString(c.Cause); code == RefusalReadinessSignInExpired {
+				harness = c.Harness
+			}
+		}
+	}
+	if harness != "" {
+		slices.SortStableFunc(candidates, func(a, b *candidate) int {
+			switch {
+			case a.Harness == b.Harness:
+				return 0
+			case a.Harness == harness:
+				return -1
+			case b.Harness == harness:
+				return 1
+			default:
+				return 0
+			}
+		})
+	}
 }
 
 func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext, cfg contract.Profile, ref *contract.DefinitionRef, tier contract.ModelClassDefinition, settings contract.PersonSettings, now int64, parentHarness string) ([]*candidate, error) {

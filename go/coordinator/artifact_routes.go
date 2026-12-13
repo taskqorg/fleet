@@ -774,7 +774,7 @@ func placementReadings(shared, local []Reading, switchPct *float64) []Reading {
 		switchAt = *switchPct
 	}
 	for _, r := range local {
-		if r.ResetsAt == nil || (deref(r.Status) != "rejected" && (r.Pct == nil || *r.Pct < switchAt)) {
+		if deref(r.Status) != "rejected" && (r.Pct == nil || *r.Pct < switchAt) {
 			continue
 		}
 		i := slices.IndexFunc(shared, func(p Reading) bool { return p.Period == r.Period })
@@ -853,6 +853,7 @@ func placementLimitWithReset(switchPct *float64, list []Reading, now int64, inte
 	}
 	var rejected, best, latest *Reading
 	var resetAt int64
+	unknownReset := false
 	var probeSince time.Time
 	sw := 100.0
 	if switchPct != nil {
@@ -879,10 +880,14 @@ func placementLimitWithReset(switchPct *float64, list []Reading, now int64, inte
 		}
 		denied := deref(r.Status) == "rejected"
 		over := r.Pct != nil && *r.Pct >= sw
-		if expired || r.ResetsAt == nil || r.State != "known" || !denied && !over {
+		if expired || r.State != "known" || !denied && !over || r.ResetsAt == nil && r.At <= cutoff {
 			continue
 		}
-		resetAt = max(resetAt, int64(*r.ResetsAt))
+		if r.ResetsAt == nil {
+			unknownReset = true
+		} else {
+			resetAt = max(resetAt, int64(*r.ResetsAt))
+		}
 		if limitReadingStale(r.At, now) {
 			stale := *r
 			stale.State = "stale"
@@ -895,6 +900,9 @@ func placementLimitWithReset(switchPct *float64, list []Reading, now int64, inte
 		if over && (best == nil || *r.Pct > *best.Pct) {
 			best = r
 		}
+	}
+	if unknownReset {
+		resetAt = 0
 	}
 	if rejected != nil {
 		label := "provider limit reached"

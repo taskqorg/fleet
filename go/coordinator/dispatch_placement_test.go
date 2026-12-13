@@ -538,8 +538,10 @@ func TestDispatchReplacesUnhandedSubscription(t *testing.T) {
 		pct                    int
 	}{
 		{name: "preferred paused before placement", cause: "paused", alternate: "codex"},
+		{name: "paused preference retains harness", cause: "paused", alternate: "codex"},
 		{name: "prepared paused", cause: "paused", alternate: "codex", placed: true},
 		{name: "switch point", cause: "limit", alternate: "codex", placed: true, pct: 80},
+		{name: "switch point with unknown reset", cause: "limit", alternate: "codex", placed: true, pct: 80},
 		{name: "full window uses model class", cause: "limit", alternate: "claude", placed: true, pct: 100},
 		{name: "legacy prepared class", cause: "limit", alternate: "claude", placed: true, pct: 100, legacy: true},
 		{name: "provider requires login", cause: "signin-expired", alternate: "codex", placed: true},
@@ -580,6 +582,12 @@ func TestDispatchReplacesUnhandedSubscription(t *testing.T) {
 				}
 				register(fallbackHost, alternate, tc.alternate, model)
 				accounts = append(accounts, alternate)
+			}
+			if tc.name == "paused preference retains harness" {
+				register("host-claude", "fixture-claude", "claude", "sonnet")
+				accounts = append(accounts, "fixture-claude")
+				e.opInto(t, "balance_set", doc{"item": doc{"kind": "harness", "id": "claude"},
+					"field": "preference", "value": "prefer"}, e.ownerHeaders(), &contract.BalanceSetReply{})
 			}
 			e.opInto(t, "balance_set", doc{"item": doc{"kind": "project", "id": "hello-world"}, "field": "only",
 				"value": contract.BalanceOnly{Hosts: []string{}, Subscriptions: accounts}}, e.ownerHeaders(), &contract.BalanceSetReply{})
@@ -628,14 +636,20 @@ func TestDispatchReplacesUnhandedSubscription(t *testing.T) {
 				}
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
 				 VALUES ('subscription-reading','agent_run','succeeded',$1,$2,'{}')`, preferred, primaryHost)
+				resetAt := ptr(reset.UnixMilli())
+				if tc.name == "switch point with unknown reset" {
+					resetAt = nil
+				}
 				lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
 				 VALUES ('quota-event','subscription-reading',false,'limit_reading',1,now(),
-				 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object(
-				 'period','weekly','pct',$1::int,'resetsAt',$2::bigint)))))`, tc.pct, reset.UnixMilli())
+				 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+				 'period','weekly','pct',$1::int,'resetsAt',$2::bigint))))))`, tc.pct, resetAt)
 			case "signin-expired":
 				diagnostic := "Error code: invalid_grant"
 				if tc.name == "provider subscription ended" {
 					diagnostic = "Subscription has expired"
+					lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_set(payload,'{bindings}',payload->'bindings'||$2::jsonb)
+					 WHERE id=$1`, preferred, jsonBytes([]doc{{"hostId": fallbackHost, "binding": preferred + "-other", "readiness": "ready"}}))
 				}
 				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					return observeAccountAuthUse(q, preferred, primaryHost, preferred+"-login", nowMs(),

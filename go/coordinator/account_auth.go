@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -154,31 +155,54 @@ func observeAccountAuthUse(q *Request, id, host, name string, startedAt int64, c
 	if cause != "" && b.AuthCheckedAt > 0 && startedAt < b.AuthCheckedAt {
 		return nil
 	}
-	var patch rawObject
-	if err := lenientDecode(b.raw, &patch); err != nil {
-		return err
+	bindings := []accountBinding{*b}
+	if cause == contract.AccountSubscriptionEnded {
+		// A provider can end the subscription while several hosts still show
+		// ready logins. Invalidate them all under the same account row lock.
+		bindings = a.bindings()
 	}
 	now := nowMs()
+	for _, login := range bindings {
+		if err := recordAccountAuthUse(q, id, login, startedAt, now, cause); err != nil {
+			return err
+		}
+	}
+	if cause != "" {
+		wakeDispatchAfter(q)
+	}
+	return nil
+}
+
+func recordAccountAuthUse(q *Request, id string, b accountBinding, startedAt, now int64, cause string) error {
+	patch, err := accountAuthUsePatch(b, startedAt, now, cause)
+	if err != nil || patch == nil {
+		return err
+	}
+	return q.db().AccountBindingAuthPut(q.ctx(), db.AccountBindingAuthPutParams{
+		ID: id, HostID: *b.HostID, Binding: *b.Binding, Observation: patch,
+	})
+}
+
+func accountAuthUsePatch(b accountBinding, startedAt, now int64, cause string) (json.RawMessage, error) {
+	if deref(b.HostID) == "" || deref(b.Binding) == "" || b.AuthFailedAt > 0 ||
+		cause != "" && b.AuthCheckedAt > 0 && startedAt < b.AuthCheckedAt {
+		return nil, nil
+	}
+	var patch rawObject
+	if err := lenientDecode(b.raw, &patch); err != nil {
+		return nil, err
+	}
 	switch {
 	case cause != "":
-		if b.AuthFailedAt > 0 {
-			return nil // the already-recorded rejection keeps its original time and cause
-		}
 		patch["readiness"], patch["observedAt"] = jsonBytes("unavailable"), jsonBytes(now)
 		patch["authFailedAt"] = jsonBytes(now)
 		patch["lastCheck"] = jsonBytes(accountLastCheck{Readiness: "unavailable", Reason: "auth-expired", AuthCause: cause, Quota: "unknown", ObservedAt: now})
-	case b.AuthFailedAt == 0 && deref(b.Readiness) == "ready":
+	case deref(b.Readiness) == "ready":
 		patch["authVerifiedAt"] = jsonBytes(now)
 	default:
-		return nil
+		return nil, nil
 	}
-	err = q.db().AccountBindingAuthPut(q.ctx(), db.AccountBindingAuthPutParams{
-		ID: id, HostID: host, Binding: name, Observation: jsonBytes(patch),
-	})
-	if err == nil && cause != "" {
-		wakeDispatchAfter(q)
-	}
-	return err
+	return jsonBytes(patch), nil
 }
 
 func accountAuthDue(b accountBinding, h *accountHost, now int64) bool {

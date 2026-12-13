@@ -1629,6 +1629,19 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 		inserted := false
 		for _, x := range a.bindings() {
 			if deref(x.HostID) != host {
+				if authCause == contract.AccountSubscriptionEnded && contract.HasAccountAuthProbe(a.Harness) {
+					started := sentAt
+					if started <= 0 {
+						started = observedAt
+					}
+					patch, err := accountAuthUsePatch(x, started, observedAt, authCause)
+					if err != nil {
+						return nil, err
+					}
+					if patch != nil {
+						x.raw = patch
+					}
+				}
 				kept = append(kept, x.raw)
 			} else if !inserted {
 				kept = append(kept, encoded)

@@ -106,7 +106,7 @@ func TestFleetReviewPlacement(t *testing.T) {
 			return
 		}
 		var raw []byte
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT payload->'payload' FROM command WHERE session_id=$1 AND kind='start'`, session).Scan(&raw); err != nil {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT payload->'payload' FROM command WHERE session_id=$1 AND kind='start' AND status='pending'`, session).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		var p contract.StartPayload
@@ -157,13 +157,23 @@ func TestFleetReviewPlacement(t *testing.T) {
 	assert(hostPin, "", "", "quota reached")
 	assert(explicitCodex, "", codexReviewProfile, "Waiting for Codex GPT-6.2 Sol. Weekly quota reached")
 
+	// Simulate an Auto review prepared before the upgrade. Its stored
+	// dispatch record lost the picker, but its session retains the choice.
+	lifecycleSQL(t, e, `UPDATE execution SET data=data-'preparedSelection' WHERE session_id=$1`, reverse)
+	quota("claude", 100, time.Hour)
 	quota("codex", 100, -time.Second)
 	dispatch()
+	var restored string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data #>> '{dispatch,reviewer}' FROM execution WHERE session_id=$1`,
+		reverse).Scan(&restored); err != nil || restored != reviewAuto {
+		t.Fatalf("legacy prepared review lost its Auto routing: %q (%v)", restored, err)
+	}
 	assert(hostPin, "", "", "Quota availability unknown")
 	assert(explicitCodex, "", codexReviewProfile, "Quota availability unknown")
 	quota("codex", 1, time.Hour)
 	dispatch()
 	assert(hostPin, "codex-host", codexReviewProfile, "")
+	assert(reverse, "codex-host", codexReviewProfile, "")
 	assert(explicitCodex, "codex-host", codexReviewProfile, "")
 
 	if code, body := e.callJSON(t, "POST", "/api/ops/session_start", doc{
@@ -685,7 +695,7 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 			t.Fatalf("reviewer placement = %q/%q (%v), want %s/%s", placedHost, profile, err, alternate, codexReviewProfile)
 		}
 		var raw []byte
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT payload->'payload' FROM command WHERE session_id=$1 AND kind='start'`, session).Scan(&raw); err != nil {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT payload->'payload' FROM command WHERE session_id=$1 AND kind='start' AND status='pending'`, session).Scan(&raw); err != nil {
 			t.Fatalf("reviewer start command for %s: %v", session, err)
 		}
 		var payload contract.StartPayload
