@@ -99,21 +99,30 @@ WITH binding_commands AS MATERIALIZED (
        AND c.payload #>> '{payload,binding}' = $3::text AND c.payload #>> '{payload,mode}'='limits')
   OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = $3::text
       AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
+), latest_command_proofs AS (
+ SELECT c.is_run, c.started_at, c.data, e.payload, e.seq AS event_seq
+ FROM (SELECT id, is_run, started_at, data, seq FROM binding_commands ORDER BY seq DESC) c
+ CROSS JOIN LATERAL (
+  SELECT e.payload, e.seq
+  FROM event e
+  WHERE e.execution_id=c.id AND e.type='limit_reading' AND NOT e.delta
+  AND CASE WHEN c.is_run THEN e.payload #>> '{data,source}'='execution'
+       AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'
+      ELSE e.payload #>> '{data,source}'='probe' END
+  ORDER BY e.seq DESC LIMIT 1
+ ) e
+ ORDER BY c.seq DESC FETCH FIRST 1 ROW WITH TIES
 )
-SELECT coalesce(CASE WHEN c.is_run THEN e.payload #>> '{data,quotaIdentityFingerprint}'
-  WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
-  THEN encode(sha256(convert_to(nullif(e.payload #>> '{data,native,result,accountId}', ''), 'UTF8')), 'hex')
+SELECT coalesce(CASE WHEN c.is_run THEN c.payload #>> '{data,quotaIdentityFingerprint}'
+  WHEN jsonb_typeof(c.payload #> '{data,native,result,accountId}')='string'
+  THEN encode(sha256(convert_to(nullif(c.payload #>> '{data,native,result,accountId}', ''), 'UTF8')), 'hex')
   END, '')::text AS fingerprint,
   (CASE WHEN c.is_run AND c.started_at IS NOT NULL
     THEN (extract(epoch FROM c.started_at)*1000)::bigint
     WHEN jsonb_typeof(c.data->'createdAt') = 'number'
     THEN (c.data->>'createdAt')::bigint ELSE 0 END)::bigint AS probe_started_at
- FROM binding_commands c JOIN event e ON e.execution_id=c.id
- WHERE e.type='limit_reading' AND NOT e.delta
- AND CASE WHEN c.is_run THEN e.payload #>> '{data,source}'='execution'
-      AND e.payload #>> '{data,quotaIdentityFingerprint}' ~ '^[0-9a-f]{64}$'
-     ELSE e.payload #>> '{data,source}'='probe' END
- ORDER BY c.seq DESC, e.seq DESC LIMIT 1
+ FROM latest_command_proofs c
+ ORDER BY c.event_seq DESC LIMIT 1
 `
 
 type AccountBindingQuotaIdentityParams struct {
@@ -128,7 +137,7 @@ type AccountBindingQuotaIdentityRow struct {
 }
 
 // Use only a native limits response for this exact account, host and binding.
-// Finish matching the binding's commands before touching their limit readings.
+// Check the newest matching commands first so older proof history can be skipped.
 func (q *Queries) AccountBindingQuotaIdentity(ctx context.Context, arg AccountBindingQuotaIdentityParams) (AccountBindingQuotaIdentityRow, error) {
 	row := q.db.QueryRow(ctx, accountBindingQuotaIdentity, arg.AccountID, arg.HostID, arg.Binding)
 	var i AccountBindingQuotaIdentityRow
