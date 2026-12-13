@@ -14,7 +14,7 @@ step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 go_checks() {
   # go test's default package timeout is 10m; the coordinator package alone runs about 13 minutes on a quiet 16-core machine
   # and the PDS18 guest (12 vCPU, IO capped) hit the default on every push to main. The job limit in ci.yml bounds the whole step.
-  local gotimeout=${FLEET_GO_TEST_TIMEOUT:-25m}
+  export gotimeout=${FLEET_GO_TEST_TIMEOUT:-25m}
   # Generated code is committed (go/contract): regenerating must not change the tree (local edits may be in it).
   local tree; tree() { { git status --porcelain -- go contracts; git diff -- go contracts; } | git hash-object --stdin; }
   local before; before=$(tree)
