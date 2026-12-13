@@ -67,11 +67,11 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		return nil, fail(400, "Expected question")
 	}
 	taskLaunch := isTrue(r.TaskLaunch)
-	link, err := q.db().AgentExecutionLink(q.ctx(), eid)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	link, err := q.db().QuestionInheritedTask(q.ctx(), db.QuestionInheritedTaskParams{ExecutionID: &eid, SessionID: &e.SessionID})
+	if err != nil {
 		return nil, err
 	}
-	taskID, projectID := deref(link.TaskID), deref(link.ProjectID)
+	taskID, projectID := link.TaskID, link.ProjectID
 	explicit := r.TaskId != nil || bodyKeys(q)["taskId"]
 	if explicit {
 		tid := deref(r.TaskId)
@@ -101,7 +101,7 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 	if old, err := agentQuestionsList(q, db.AgentQuestionsParams{ExecutionID: &eid, RequestID: &rid}); err != nil {
 		return nil, err
 	} else if len(old) > 0 {
-		if old[0].Question != question || deref(old[0].TaskID) != taskID || !slices.Equal(old[0].Options, r.Options) ||
+		if old[0].Question != question || firstString(deref(old[0].TaskID), link.TaskID) != taskID || !slices.Equal(old[0].Options, r.Options) ||
 			old[0].TaskLaunch != taskLaunch {
 			return nil, fail(409, "Question identity conflict")
 		}
