@@ -824,6 +824,7 @@ SELECT coalesce(max(seq),0)::bigint FROM question;
 -- The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
 SELECT DISTINCT ON (decision.seq) decision.id,decision.seq,decision.project_id,decision.reason,decision.close_problem_id FROM (
 SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
+  WHEN p.state='open' AND p.stall_since IS NULL AND coalesce(t.state::text,'') NOT IN ('completed','failed','cancelled') THEN 'The work stall is no longer current'
   ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason,
  (CASE WHEN t.id=q.task_id AND t.state='cancelled'
    AND q.session_id IS NULL AND q.execution_id IS NULL
@@ -839,7 +840,8 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
  AND NOT (q.data ? 'taskFailureTriage')
  AND (
   (q.data->>'stallEscalation'='true' AND q.data->>'escalation' IN ('work-stall','only-you')
-    AND (p.state='closed' OR t.state IN ('completed','failed','cancelled')))
+    AND (p.state='closed' OR t.state IN ('completed','failed','cancelled')
+      OR p.state='open' AND p.stall_since IS NULL AND p.question_id=q.id))
   OR (t.id=q.task_id AND t.state IN ('completed','failed','cancelled')
     AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
