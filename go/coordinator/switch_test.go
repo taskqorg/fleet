@@ -28,6 +28,12 @@ func TestFullSubscriptionWithoutSwitchPointIsSkipped(t *testing.T) {
 	if got, _, _ := placementLimit(ptr(80.0), reading(85), nowMs(), time.Minute); !strings.HasPrefix(got, "switch point 80") {
 		t.Fatalf("switchPct 80: %q", got)
 	}
+	// A probe becoming due does not invalidate an observation inside the freshness window.
+	now := nowMs()
+	due := []Reading{{Period: "5h", Pct: ptr(100.0), At: now - (5*time.Minute + 30*time.Second).Milliseconds(), State: "known"}}
+	if reason, _, probe, reset := placementLimitWithReset(nil, due, now, 5*time.Minute); reason == "" || probe.IsZero() || reset != 0 {
+		t.Fatalf("full reading with probe due and reset unknown: reason=%q probe=%v reset=%d", reason, probe, reset)
+	}
 	windows := append(reading(85), Reading{Period: "weekly", Pct: ptr(82.0), ResetsAt: ptr(at + 3600_000), At: nowMs() - 1000, State: "known"})
 	if _, _, _, reset := placementLimitWithReset(ptr(80.0), windows, nowMs(), time.Minute); reset != int64(at+3600_000) {
 		t.Errorf("a route blocked by two windows waits for the later reset: got %d, want %.0f", reset, at+3600_000)

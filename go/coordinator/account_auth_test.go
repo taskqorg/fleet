@@ -181,6 +181,16 @@ func TestAccountAuthInvalidatesExactRunBindingAndRoutesAroundIt(t *testing.T) {
 	}
 }
 
+// T-FLT-981 F3: a delayed subscription-ended report must preserve a sibling login's newer successful use.
+func TestAccountAuthUseKeepsNewerVerification(t *testing.T) {
+	b := accountBinding{HostID: ptr("host"), Binding: ptr("invented-login"), Readiness: ptr("ready"),
+		accountAuthState: accountAuthState{AuthVerifiedAt: 200},
+		raw:              jsonBytes(doc{"hostId": "host", "binding": "invented-login", "readiness": "ready", "authVerifiedAt": 200})}
+	if patch, err := accountAuthUsePatch(b, 100, 300, contract.AccountSubscriptionEnded); err != nil || patch != nil {
+		t.Fatalf("late subscription report overwrote newer verification: %s (%v)", patch, err)
+	}
+}
+
 func TestAccountAuthWatchdogEligibilityAndTransientBackoff(t *testing.T) {
 	at := nowMs()
 	h := accountHost{ID: "windows", Eligible: true, OnboardingSupported: true, Connectivity: "online"}

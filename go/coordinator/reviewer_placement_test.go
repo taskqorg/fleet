@@ -530,6 +530,12 @@ func TestReviewQuotaSignals(t *testing.T) {
 	ignored := Reading{Period: "weekly-fable", Pct: ptr(100.0), At: now - 10, ResetsAt: &future, State: "known"}
 	stale := Reading{Period: "unknown", At: now - 12_000_000, State: "unknown"}
 	expired := Reading{Period: "weekly", At: now - 2000, ResetsAt: &past, State: "unknown", Pct: ptr(100.0)}
+	unknownReset := Reading{Period: "5h", Pct: ptr(100.0), At: now - (5*time.Minute + 30*time.Second).Milliseconds(), State: "known"}
+	knownReset := Reading{Period: "weekly", Pct: ptr(100.0), At: now - 1, ResetsAt: &future, State: "known"}
+	reason, blocked, _ := reviewQuota(nil, []Reading{unknownReset, knownReset}, now, 5*time.Minute, "sonnet")
+	if !strings.Contains(reason, "Reset time unknown") || blocked == nil || blocked.ResetsAt != nil {
+		t.Fatalf("unknown blocking window must govern the review wait: %q, %+v", reason, blocked)
+	}
 	for _, tc := range []struct {
 		name      string
 		reading   []Reading

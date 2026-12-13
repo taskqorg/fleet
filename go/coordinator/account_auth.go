@@ -152,7 +152,7 @@ func observeAccountAuthUse(q *Request, id, host, name string, startedAt int64, c
 	if b == nil || !contract.HasAccountAuthProbe(a.Harness) {
 		return nil
 	}
-	if cause != "" && b.AuthCheckedAt > 0 && startedAt < b.AuthCheckedAt {
+	if cause != "" && startedAt < max(b.AuthCheckedAt, b.AuthVerifiedAt) {
 		return nil
 	}
 	bindings := []accountBinding{*b}
@@ -185,7 +185,7 @@ func recordAccountAuthUse(q *Request, id string, b accountBinding, startedAt, no
 
 func accountAuthUsePatch(b accountBinding, startedAt, now int64, cause string) (json.RawMessage, error) {
 	if deref(b.HostID) == "" || deref(b.Binding) == "" || b.AuthFailedAt > 0 ||
-		cause != "" && b.AuthCheckedAt > 0 && startedAt < b.AuthCheckedAt {
+		cause != "" && startedAt < max(b.AuthCheckedAt, b.AuthVerifiedAt) {
 		return nil, nil
 	}
 	var patch rawObject

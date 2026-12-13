@@ -539,6 +539,7 @@ func TestDispatchReplacesUnhandedSubscription(t *testing.T) {
 	}{
 		{name: "preferred paused before placement", cause: "paused", alternate: "codex"},
 		{name: "paused preference retains harness", cause: "paused", alternate: "codex"},
+		{name: "active host before spare fallback", cause: "paused", alternate: "codex"},
 		{name: "prepared paused", cause: "paused", alternate: "codex", placed: true},
 		{name: "switch point", cause: "limit", alternate: "codex", placed: true, pct: 80},
 		{name: "switch point with unknown reset", cause: "limit", alternate: "codex", placed: true, pct: 80},
@@ -583,9 +584,16 @@ func TestDispatchReplacesUnhandedSubscription(t *testing.T) {
 				register(fallbackHost, alternate, tc.alternate, model)
 				accounts = append(accounts, alternate)
 			}
-			if tc.name == "paused preference retains harness" {
+			wantHost, wantAccount, wantHarness := fallbackHost, alternate, tc.alternate
+			if tc.name == "paused preference retains harness" || tc.name == "active host before spare fallback" {
 				register("host-claude", "fixture-claude", "claude", "sonnet")
 				accounts = append(accounts, "fixture-claude")
+			}
+			if tc.name == "active host before spare fallback" {
+				lifecycleSQL(t, e, `UPDATE host SET intake='spare' WHERE host_id=$1`, fallbackHost)
+				wantHost, wantAccount, wantHarness = "host-claude", "fixture-claude", "claude"
+			}
+			if tc.name == "paused preference retains harness" {
 				e.opInto(t, "balance_set", doc{"item": doc{"kind": "harness", "id": "claude"},
 					"field": "preference", "value": "prefer"}, e.ownerHeaders(), &contract.BalanceSetReply{})
 			}
@@ -718,10 +726,10 @@ func TestDispatchReplacesUnhandedSubscription(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT winner FROM route_decision WHERE execution_id=$1 ORDER BY id DESC LIMIT 1`, id).Scan(&winner); err != nil {
 				t.Fatal(err)
 			}
-			if host != fallbackHost || account != alternate || agentView[candidate](winner).Harness != tc.alternate {
+			if host != wantHost || account != wantAccount || agentView[candidate](winner).Harness != wantHarness {
 				t.Fatalf("replacement %s/%s, latest winner %s", host, account, winner)
 			}
-			if !slices.ContainsFunc(poll(fallbackHost), func(c contract.Command) bool { return c.ExecutionId() == id }) {
+			if !slices.ContainsFunc(poll(wantHost), func(c contract.Command) bool { return c.ExecutionId() == id }) {
 				t.Fatal("alternate route did not hand out the same execution")
 			}
 		})

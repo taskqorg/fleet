@@ -880,7 +880,7 @@ func placementLimitWithReset(switchPct *float64, list []Reading, now int64, inte
 		}
 		denied := deref(r.Status) == "rejected"
 		over := r.Pct != nil && *r.Pct >= sw
-		if expired || r.State != "known" || !denied && !over || r.ResetsAt == nil && r.At <= cutoff {
+		if expired || r.State != "known" || !denied && !over || r.ResetsAt == nil && (r.At <= 0 || limitReadingStale(r.At, now)) {
 			continue
 		}
 		if r.ResetsAt == nil {
