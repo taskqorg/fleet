@@ -73,6 +73,17 @@ WHERE p.state = 'open'
  AND (p.owner_bot_id IS NULL OR p.phase = 'escalated' OR b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL)
 GROUP BY 1, 2, 3;
 
+-- name: HomeProblemPhases :many
+-- Every open problem of the scope by phase with the oldest opening time, for Home's total and phase counts. The
+-- problem table's row policy keeps it to the projects the caller may read.
+SELECT p.phase, count(*)::bigint AS n, min(p.opened_at)::timestamptz AS oldest
+FROM problem p
+WHERE p.state = 'open'
+ AND (NOT @scoped::boolean OR p.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND p.project_id IS NULL))
+ AND NOT coalesce(p.project_id = ANY(@excluded::text[]), false)
+ AND (NOT @exclude_outside::boolean OR p.project_id IS NOT NULL)
+GROUP BY 1;
+
 -- name: HomeProblemsList :many
 -- Open escalated, unowned, or paused/tombstoned-owner problems for Home's pulse line and blockers.
 SELECT p.* FROM problem p
