@@ -20,10 +20,13 @@ func TestAdoptOwnerlessProblems(t *testing.T) {
 	 VALUES ('hal0-owner', 1, 'HAL0', 'Ops', 'hal0', '', '', '', 'UTC', true, '{"problems":{"system":true}}')`)
 	now := time.Now().UTC()
 	stalled := seedUnownedProblem(t, e, "task-recovery", "fleet", `{}`, now.Add(-3*time.Hour))
-	exec(`UPDATE problem SET stall_stage='owner', phase='escalated', wake_reason=NULL WHERE id=$1`, stalled)
+	exec(`UPDATE problem SET stall_stage='owner', phase='escalated' WHERE id=$1`, stalled)
 	replan := seedUnownedProblem(t, e, "review-convergence", "fleet", `{}`, now.Add(-2*time.Hour))
-	exec(`UPDATE problem SET cause='review-nonconvergent:x', wake_reason=NULL WHERE id=$1`, replan)
+	exec(`UPDATE problem SET cause='review-nonconvergent:x' WHERE id=$1`, replan)
 	plain := seedUnownedProblem(t, e, "rules", "fleet", `{}`, now.Add(-time.Minute))
+	answered := seedUnownedProblem(t, e, "rules", "fleet", `{}`, now.Add(-time.Minute))
+	exec(`INSERT INTO question (id, kind, project_id, text, state, answer, asked_at) VALUES ('q-owners-answered', 'operator_decision', 'fleet', 'Done?', 'answered', 'yes', now())`)
+	exec(`UPDATE problem SET question_id='q-owners-answered', wake_reason=NULL WHERE id=$1`, answered)
 	exempt := map[string]string{}
 	for _, s := range []string{"reader-watch", "watchdog", "breaker"} {
 		exempt[s] = seedUnownedProblem(t, e, s, "fleet", `{}`, now.Add(-2*time.Hour))
@@ -49,6 +52,9 @@ func TestAdoptOwnerlessProblems(t *testing.T) {
 		}
 	}
 	var wake *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT wake_reason FROM problem WHERE id=$1`, answered).Scan(&wake); err != nil || deref(wake) != "changed" {
+		t.Fatalf("a recorded answer wakes the new owner: %v %v", deref(wake), err)
+	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT wake_reason FROM problem WHERE id=$1`, replan).Scan(&wake); err != nil || wake != nil {
 		t.Fatalf("a replan without a restart is adopted but not woken: %v %v", deref(wake), err)
 	}

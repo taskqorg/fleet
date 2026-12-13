@@ -855,7 +855,7 @@ UPDATE problem SET
    END,
  severity = coalesce($5::text, severity),
  question_id = CASE WHEN severity <> 'critical' AND $5::text = 'critical'
-   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')
+   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
    THEN NULL ELSE question_id END,
  phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $5::text = 'critical' THEN 'new' ELSE phase END,
  phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $5::text = 'critical' THEN now() ELSE phase_at END,
@@ -1311,10 +1311,13 @@ func (q *Queries) ProblemRunEditDiagnostic(ctx context.Context, arg ProblemRunEd
 }
 
 const problemSetOwnerWoken = `-- name: ProblemSetOwnerWoken :execrows
-UPDATE problem SET owner_bot_id = $1::text,
- wake_reason = CASE WHEN stall_stage = 'owner' OR phase = 'snoozed' OR question_id IS NOT NULL
-  OR (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available') THEN wake_reason ELSE coalesce(wake_reason, 'changed') END
-WHERE id = $2 AND state = 'open' AND owner_bot_id IS NULL
+UPDATE problem p SET owner_bot_id = $1::text,
+ wake_reason = CASE WHEN p.phase = 'snoozed' THEN wake_reason
+  WHEN p.stall_stage = 'owner'
+   OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+   OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available') THEN NULL
+  ELSE coalesce(p.wake_reason, 'changed') END
+WHERE p.id = $2 AND p.state = 'open' AND p.owner_bot_id IS NULL
 `
 
 type ProblemSetOwnerWokenParams struct {
@@ -1322,7 +1325,8 @@ type ProblemSetOwnerWokenParams struct {
 	ID  string
 }
 
-// A Problem that only now has an owner is woken for it, except where it waits on a person by its own stage.
+// A Problem that only now has an owner is woken for it, except where it waits on a person by its own stage,
+// an open question or a replan without a restart: those carry no wake.
 func (q *Queries) ProblemSetOwnerWoken(ctx context.Context, arg ProblemSetOwnerWokenParams) (int64, error) {
 	result, err := q.db.Exec(ctx, problemSetOwnerWoken, arg.Bot, arg.ID)
 	if err != nil {

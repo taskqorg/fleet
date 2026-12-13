@@ -131,7 +131,7 @@ UPDATE problem SET
    END,
  severity = coalesce(sqlc.narg(severity)::text, severity),
  question_id = CASE WHEN severity <> 'critical' AND sqlc.narg(severity)::text = 'critical'
-   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')
+   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
    THEN NULL ELSE question_id END,
  phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'new' ELSE phase END,
  phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN now() ELSE phase_at END,
@@ -841,11 +841,15 @@ WHERE state = 'open' AND tombstoned_at IS NULL AND owner_bot_id IS NULL
 ORDER BY phase_at, seq;
 
 -- name: ProblemSetOwnerWoken :execrows
--- A Problem that only now has an owner is woken for it, except where it waits on a person by its own stage.
-UPDATE problem SET owner_bot_id = @bot::text,
- wake_reason = CASE WHEN stall_stage = 'owner' OR phase = 'snoozed' OR question_id IS NOT NULL
-  OR (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available') THEN wake_reason ELSE coalesce(wake_reason, 'changed') END
-WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
+-- A Problem that only now has an owner is woken for it, except where it waits on a person by its own stage,
+-- an open question or a replan without a restart: those carry no wake.
+UPDATE problem p SET owner_bot_id = @bot::text,
+ wake_reason = CASE WHEN p.phase = 'snoozed' THEN wake_reason
+  WHEN p.stall_stage = 'owner'
+   OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+   OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available') THEN NULL
+  ELSE coalesce(p.wake_reason, 'changed') END
+WHERE p.id = @id AND p.state = 'open' AND p.owner_bot_id IS NULL;
 
 -- name: ProblemAssignDueOwner :execrows
 -- The deadline's next rung takes an unowned Problem and is woken for it.
