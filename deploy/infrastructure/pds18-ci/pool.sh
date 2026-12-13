@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run as root inside the guest after the admission fence and drain in README, Guest disk space.
+# Run as root inside the guest from merged main. See README, Guest disk space.
 #   pool.sh <slots>            e.g. pool.sh 4: slot 1 is user ci (fleet-pds18-kvm-1), slot n is user ci<n>
 # A missing slot needs a registration token: feed one on stdin (gh api -X POST orgs/taskqorg/actions/runners/registration-token -q .token).
 # Each slot is its own user, so one job's pkill, /dev/shm cleanup, HOME and ports-by-socket stay its own; the warm caches
@@ -18,7 +18,6 @@ exec 9>/run/lock/fleet-ci-cache-install
 flock -x 9
 version=2.338.2 sha=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 [ "$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager RemoveIPC)" = "b false" ]
-# The repository admission fence remains in place until the operator verifies every slot.
 # Refuse to leave a registered slot out of the cutover.
 existing=$(systemctl list-unit-files --no-legend "${unit_prefix}*.service")
 while read -r unit _; do
@@ -30,11 +29,6 @@ done <<< "$existing"
 cgroups=()
 units=()
 for n in $(seq 1 "$slots"); do
-  user=ci; [ "$n" = 1 ] || user=ci$n
-  if id "$user" >/dev/null 2>&1 && pgrep -u "$user" -x Runner.Worker >/dev/null; then
-    echo "Runner $user still has an active job. Keep admissions fenced and wait for it to drain." >&2
-    exit 1
-  fi
   unit=$unit_prefix$n.service
   if [ -f "/etc/systemd/system/$unit" ]; then
     units+=("$unit")
@@ -55,6 +49,12 @@ for n in $(seq 1 "$slots"); do
 ConditionPathExists=$ready
 RequiresMountsFor=$cache/go-build
 UNIT
+  # The stock service stops only its main process. Drain its whole cgroup
+  # during cutover, then restore the stock stop behavior before reopening.
+  cat > "/etc/systemd/system/$unit.d/go-cache-drain.conf" <<UNIT
+[Service]
+KillMode=control-group
+UNIT
 done
 systemctl daemon-reload
 if systemctl cat fleet-ci-cache-prune.timer >/dev/null 2>&1; then
@@ -68,6 +68,15 @@ for cgroup in "${cgroups[@]}"; do
     echo "Runner cgroup still populated after stop: $cgroup" >&2
     exit 1
   fi
+done
+for n in $(seq 1 "$slots"); do
+  user=ci; [ "$n" = 1 ] || user=ci$n
+  if id "$user" >/dev/null 2>&1 && pgrep -u "$user" -x Runner.Worker >/dev/null; then
+    echo "Runner $user still has a worker after stopping the pool. Cleanup remains fenced." >&2
+    exit 1
+  fi
+  unit=$unit_prefix$n.service
+  rm -f "/etc/systemd/system/$unit.d/go-cache-drain.conf"
 done
 
 getent group cipool >/dev/null || groupadd cipool

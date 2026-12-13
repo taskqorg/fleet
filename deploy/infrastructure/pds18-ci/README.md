@@ -53,19 +53,20 @@ The installed helper holds a shared lock while a build can resolve or consume a 
 
 ### Cutover on the existing guest
 
-1. Temporarily remove this repository's access to the `fleet-pds18-trusted-main` runner group and read back the fence. Keep the normal group and workflow allowlists for restoration. Wait for GitHub to report all four slots idle, including any job assigned before the fence. Keep access disabled until setup and readback finish. Do this before revised workflows can route to the pool.
-2. From the root-owned checkout of the reviewed candidate on the Ubuntu 24.04 guest, run as root from the repository root:
+Merge the independently reviewed change first. Until the guest is installed, each revised self-hosted job logs that the guard is unavailable and builds with its existing Go cache default. Cleanup starts only after the installer has stopped and verified every slot.
+
+1. From the merged `main` checkout on the Ubuntu 24.04 guest, run from the repository root:
 
    ```sh
-   bash deploy/infrastructure/pds18-ci/pool.sh 4
+   sudo bash deploy/infrastructure/pds18-ci/pool.sh 4
    ```
 
-   This preserves existing registrations and needs no token for the four registered slots. It refuses a live worker, stops the slot services, and verifies the old service cgroups are empty before enabling cleanup. The readiness file gates both the timer's service and runner startup during configuration. Each slot is checked for the job-local Go cache default before the installer enables the timer and starts the runners. Older workflow reruns inherit the job-local path under the runner's cleaned temporary directory.
-3. Read back `systemctl is-active fleet-ci-cache-prune.timer`, `systemctl list-timers fleet-ci-cache-prune.timer`, the strict-atime cache mount, and all four runner services. Restore repository access only when all slots are verified. After a day of main pushes, check cache size and the prune journal, and confirm a release completed on the pool.
+   The installer gates runner startup locally, then stops all four runner services before changing the shared cache configuration. Jobs still running at that point can be interrupted. Stopping the services fences new admissions without a runner-group change. The installer checks that the old service cgroups are empty before enabling any cleanup. All slots receive the job-local Go cache default before the installer enables the timer and restarts the runners. Older workflow reruns inherit the job-local path under the runner's cleaned temporary directory.
+2. Read back `systemctl is-active fleet-ci-cache-prune.timer`, `systemctl list-timers fleet-ci-cache-prune.timer`, the strict-atime cache mount, and all four runner services. After a day of main pushes, check cache size and the prune journal, and confirm a release completed on the pool.
 
-If installation is interrupted, keep repository access fenced. Rerun the same command after checking active jobs and slot state. The installer leaves runners gated while rewriting slot configuration and keeps pruning disabled until all slots pass verification. A leftover command lease can be cleared by rerunning setup after all slot processes have drained.
+If installation is interrupted, rerun the same command from merged `main`. The installer keeps cleanup fenced until all the old service cgroups are empty and every slot has passed configuration checks. A leftover command lease can be cleared by rerunning setup after the slot processes have drained.
 
-For rollback to legacy shared-cache defaults, keep repository access fenced and drain the slots first. Disable and stop the timer and stop its service, then remove `/etc/fleet-ci-cache/ready` and stop all slot services. Restore the old slot environments and remove their `go-cache.conf` drop-ins only after confirming cleanup is stopped. Unmount the self-bind and remove its unit, reload systemd, and start the legacy slots only with workflows that predate the guard. Read back the disabled timer before reopening access. The rollback returns to the previous unbounded cache.
+For rollback to legacy shared-cache defaults, disable and stop the timer and stop its service. Remove `/etc/fleet-ci-cache/ready` and stop all slot services. Confirm the runner cgroups are empty and cleanup is stopped before restoring the old slot environments or removing their `go-cache.conf` drop-ins. Unmount the self-bind, remove its unit, reload systemd, and restart the legacy slots. Revised workflows log and use the runner defaults while readiness is absent. The rollback returns to the previous unbounded cache.
 
 ## Guest state the release job keeps
 

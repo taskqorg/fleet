@@ -242,7 +242,14 @@ jobs:
           cache-dependency-path: go/go.sum
       - name: Guard PDS18 Go build cache space
         if: runner.environment == 'self-hosted'
-        run: /usr/local/bin/fleet-ci-go-cache guard
+        id: pds18-cache
+        run: |
+          if [ ! -f /etc/fleet-ci-cache/ready ]; then
+            echo "PDS18 Go cache guard skipped. Guest cache cutover is pending."
+            exit 0
+          fi
+          /usr/local/bin/fleet-ci-go-cache guard
+          echo "shared=true" >> "$GITHUB_OUTPUT"
       - name: Build
         id: build
         env:
@@ -259,7 +266,7 @@ jobs:
           RELEASE_PACING=$(.release/deploy/release-pacing.sh "$SHA" "$VERSION" "$PREVIOUS" "${URGENCY:-normal}")
           export RELEASE_PACING
           echo "pacing: $RELEASE_PACING" | tee -a "$GITHUB_STEP_SUMMARY"
-          ${{ runner.environment == 'self-hosted' && '/usr/local/bin/fleet-ci-go-cache run' || '' }} deploy/build-release.sh "$SHA" out "$VERSION" "$PREVIOUS" linux/amd64 darwin/arm64
+          ${{ steps.pds18-cache.outputs.shared == 'true' && '/usr/local/bin/fleet-ci-go-cache run' || '' }} deploy/build-release.sh "$SHA" out "$VERSION" "$PREVIOUS" linux/amd64 darwin/arm64
           printf '%s\n' "$RELEASE_PACING" > out/pacing.json
       - name: Selftest linux binaries
         id: selftest
