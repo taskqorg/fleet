@@ -45,11 +45,7 @@ func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContex
 	if err := refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases); err != nil {
 		return "", err
 	}
-	found := false
 	for _, c := range cs {
-		if c.Subscription != nil && c.Subscription.ID == bound.AccountID && c.Host == *e.HostID {
-			found = true
-		}
 		if c.Subscription == nil || c.Subscription.ID != bound.AccountID || c.Host != *e.HostID || c.Skipped == "" {
 			continue
 		}
@@ -58,9 +54,6 @@ func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContex
 				return c.Skipped, nil
 			}
 		}
-	}
-	if !found {
-		return "binding of subscription " + bound.AccountID + " on " + *e.HostID + " is gone", nil
 	}
 	return "", nil
 }
@@ -79,7 +72,7 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 		return false, err
 	}
 	s, err := dispatchSessionByID(q, e.SessionID)
-	if err != nil || s.ModelBinding != nil || s.rest["reviewChoice"] != nil {
+	if err != nil || s.ModelBinding != nil || deref(s.Role) == "reviewer" || s.rest["reviewChoice"] != nil {
 		return false, err // placed through a model class or as a reviewer: those routes are kept
 	}
 	never, err := startNeverHandedOut(q, id)
