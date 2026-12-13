@@ -86,6 +86,15 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 					enabled,daily_time,daily_zone,effective_since,last_slot,fires)
 					VALUES($1,$2,$3,1,'Unrelated reminder','','Remind the team about '||$4::text||' and PR #2036.','daily',true,'05:30','UTC',$5,'2026-12-13',1)`,
 					newID(), scheduleSession, project, code, now.Add(-24*time.Hour))
+				for _, instruction := range []string{
+					"Do not observe " + code + " after PR #2036 installation. Send a reminder only.",
+					"Observe " + code + " after PR #2043 installation. PR #2036 was verified separately.",
+				} {
+					lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,project_id,revision,name,preset_id,text,when_kind,
+						enabled,daily_time,daily_zone,effective_since,last_slot)
+						VALUES($1,$2,$3,1,'Unrelated observation','',''||$4::text,'daily',true,'05:30','UTC',$5,'2026-12-13')`,
+						newID(), scheduleSession, project, instruction, now.Add(-24*time.Hour))
+				}
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					task, err := taskLoad(q, id)
 					if err != nil {
@@ -200,6 +209,11 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data)
 					VALUES($1,$2,'review-convergence',$3,'Invented older replan',$4)`, newID(), reviewReplanCause(id), project, jsonBytes(older))
 				lifecycleSQL(t, e, `UPDATE task SET wait_reason=$2 WHERE id=$1`, id, awaitingReviewReplan)
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,project_id,actor,value)
+					VALUES($1,$2,'review-not-converging',$3,'fleet',$4)`,
+					newID(), "task:"+id, project, jsonBytes(reviewConvergenceAudit{Action: "replan_pending",
+						RequestedHead: ref.Head, WriterSessionID: sid, WriterExecutionID: run, FailCount: 3,
+						Replan: &reviewConvergenceRefusal{TaskID: id, RequestedHead: ref.Head}}))
 				if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
 					t.Fatal(err)
 				}

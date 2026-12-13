@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,8 @@ type taskStallWait struct {
 }
 
 const stallPrerequisiteWithdrawal = "recovery_prerequisite"
+
+var observationChangeReference = regexp.MustCompile(`(?i)\b(?:PR|pull request)[ \t]+#([0-9]+)\b|\b(?:MR|merge request)[ \t]+!([0-9]+)\b`)
 
 func prerequisiteWorkStall(kind string) bool {
 	return kind == "idle" || kind == "blocked" || kind == recoveryExhaustedStall
@@ -64,23 +67,28 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	if err != nil || !ok || installed.Number <= 0 || installed.URL == "" || deref(t.Code) == "" {
 		return none, err
 	}
-	const before = `(^|[^[:alnum:]_-])`
 	const after = `($|[^[:alnum:]_-])`
-	change := fmt.Sprintf(`(PR|pull request)[[:space:]]+#%d`, installed.Number)
+	changeGroup := 1
 	if gitLabMerge(installed) {
-		change = fmt.Sprintf(`(MR|merge request)[[:space:]]+!%d`, installed.Number)
+		changeGroup = 2
 	}
 	schedules, err := q.db().TaskStallObservationSchedules(q.ctx(), db.TaskStallObservationSchedulesParams{
 		TaskID: t.ID, ProjectID: *t.ProjectID,
-		ObservationPattern: before + `observe[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after,
-		ChangePattern:      before + "(" + change + "|" + regexp.QuoteMeta(installed.URL) + ")" + after,
+		ObservationPattern: `^[[:space:]]*(Fleet:[[:space:]]*)?observe[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after,
 	})
 	if err != nil {
 		return none, err
 	}
 	var next *time.Time
 	var selected db.Trigger
+	number := strconv.FormatInt(installed.Number, 10)
 	for _, schedule := range schedules {
+		// The first change reference binds the observation. A later mention
+		// of another change cannot change what the schedule is observing.
+		ref := observationChangeReference.FindStringSubmatch(schedule.Text)
+		if ref == nil || ref[changeGroup] != number {
+			continue
+		}
 		at := triggerNext(schedule, now)
 		if at != nil && (next == nil || at.Before(*next)) {
 			next, selected = at, schedule
@@ -122,10 +130,13 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 
 func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow, open bool) (taskStallWait, error) {
 	var none taskStallWait
+	reducerReady := false
 	if deref(t.WaitReason) == awaitingReviewReplan {
-		if wait, err := exactReviewReplanWait(q, t, change); err != nil || wait != none {
+		wait, ready, err := exactReviewReplanWait(q, t, change)
+		if err != nil || wait != none {
 			return wait, err
 		}
+		reducerReady = ready
 	}
 	if !open {
 		return none, nil
@@ -154,11 +165,11 @@ func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedP
 	if reviewed, err := deliveryRecoveryReviewed(q, *t.ProjectID, ref, change.Branch, change.HeadSha); err != nil || reviewed {
 		return none, err
 	}
-	if deref(t.WaitReason) == awaitingReviewReplan && refusal.Action == "replan_pending" && refusal.Replan != nil {
+	if reducerReady && refusal.Action == "replan_pending" && refusal.Replan != nil {
 		return taskStallWait{Ref: change.Url, Head: change.HeadSha, Reason: fmt.Sprintf("Await the review replan reducer for %s, branch %s.", change.Url, change.Branch)}, nil
 	}
 	if deref(t.WaitReason) != awaitingReviewReplan {
-		if wait, err := exactReviewReplanWait(q, t, change); err != nil || wait != none {
+		if wait, _, err := exactReviewReplanWait(q, t, change); err != nil || wait != none {
 			return wait, err
 		}
 	}
@@ -167,16 +178,18 @@ func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedP
 			change.Url, change.Branch)}, nil
 }
 
-func exactReviewReplanWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow) (taskStallWait, error) {
+// The reducer can begin a replan only when there is no earlier replan or that
+// replan finished. An unfinished mismatch belongs to technical recovery.
+func exactReviewReplanWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow) (taskStallWait, bool, error) {
 	p, replan, err := reviewReplanLoad(q, t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return taskStallWait{}, nil
+		return taskStallWait{}, true, nil
 	}
 	if err != nil || p.State != "open" || deref(p.ProjectID) != deref(t.ProjectID) ||
 		replan.Finished || !reviewReplanSamePR(change, replan.Change) {
-		return taskStallWait{}, err
+		return taskStallWait{}, replan.Finished, err
 	}
-	return taskStallWait{Ref: p.ID, Head: change.HeadSha, Reason: fmt.Sprintf("Await the existing typed review replan for %s, branch %s.", change.Url, change.Branch)}, nil
+	return taskStallWait{Ref: p.ID, Head: change.HeadSha, Reason: fmt.Sprintf("Await the existing typed review replan for %s, branch %s.", change.Url, change.Branch)}, false, nil
 }
 
 // Record the prerequisite on the current Problem and retire only its generated

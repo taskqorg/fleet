@@ -279,7 +279,7 @@ WHERE tr.project_id=$1::text AND s.project_id=tr.project_id
   AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
   AND (s.task_id=$2::text OR
     (s.task_id IS NULL AND s.bot_id IS NOT NULL AND s.subject='problems' AND tr.when_kind='daily'))
-  AND tr.text ~* $3::text AND tr.text ~* $4::text
+  AND tr.text ~* $3::text
 ORDER BY tr.id
 `
 
@@ -287,18 +287,12 @@ type TaskStallObservationSchedulesParams struct {
 	ProjectID          string
 	TaskID             string
 	ObservationPattern string
-	ChangePattern      string
 }
 
 // A scheduled observation names its task and installed change. These
 // instructions can retain a wait and confer no work authority.
 func (q *Queries) TaskStallObservationSchedules(ctx context.Context, arg TaskStallObservationSchedulesParams) ([]Trigger, error) {
-	rows, err := q.db.Query(ctx, taskStallObservationSchedules,
-		arg.ProjectID,
-		arg.TaskID,
-		arg.ObservationPattern,
-		arg.ChangePattern,
-	)
+	rows, err := q.db.Query(ctx, taskStallObservationSchedules, arg.ProjectID, arg.TaskID, arg.ObservationPattern)
 	if err != nil {
 		return nil, err
 	}

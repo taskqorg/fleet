@@ -161,7 +161,7 @@ WHERE tr.project_id=sqlc.arg(project_id)::text AND s.project_id=tr.project_id
   AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
   AND (s.task_id=sqlc.arg(task_id)::text OR
     (s.task_id IS NULL AND s.bot_id IS NOT NULL AND s.subject='problems' AND tr.when_kind='daily'))
-  AND tr.text ~* sqlc.arg(observation_pattern)::text AND tr.text ~* sqlc.arg(change_pattern)::text
+  AND tr.text ~* sqlc.arg(observation_pattern)::text
 ORDER BY tr.id;
 
 -- name: TaskStallExternalDecisions :many
