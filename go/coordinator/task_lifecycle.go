@@ -1905,6 +1905,12 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return nil, err
 			}
+			if err == nil && replan.Change.CloseAdmissionError != "" {
+				change := replan.Change
+				return makeAction(contract.TaskNextActionKindReconcile, "coordinator", problemCode(p.Seq),
+					fmt.Sprintf("Fleet retries the retirement of %s#%d with the same request. The last admission failed: %s.",
+						change.PRRepo, change.PRNumber, change.CloseAdmissionError)), nil
+			}
 			if err == nil && replan.Change.CloseError != "" {
 				change := replan.Change
 				return makeAction(contract.TaskNextActionKindReconcile, director, problemCode(p.Seq),
