@@ -765,3 +765,32 @@ func TestBotPauseFencesPreparedStart(t *testing.T) {
 	}
 
 }
+
+// P-2845: a trigger wake queued for a conversation that is archived before promotion is cancelled, never started,
+// and the conversation stays archived.
+func TestQueuedTriggerWakeSkipsArchivedConversation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "desiign"
+	bot := newID()
+	e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": project, "baseRevision": 0,
+		"settings": doc{"name": "Archive fixture", "purpose": "Verify the queue", "profileId": "pm", "instructions": "fixture", "soul": "fixture"}},
+		e.ownerHeaders(), &contract.BotSettingsSaveReply{})
+	var first contract.BotRunReply
+	e.opInto(t, "bot_run", doc{"botId": bot, "requestId": "archive-first", "text": "Invented first turn"}, e.ownerHeaders(), &first)
+	if first.Run == nil || first.Run.ExecutionId == nil {
+		t.Fatal("fixture did not admit a first turn")
+	}
+	lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,request_id,state,source,text,created_at,payload)
+		VALUES($1,$2,$3,'archived-wake','queued','trigger','Invented needs-you wake',now()+interval '1 millisecond','{}')`, newID(), first.SessionId, project)
+	lifecycleSQL(t, e, "UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", *first.Run.ExecutionId)
+	lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", first.SessionId)
+	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { return agentPromoteOnly(q, first.SessionId) }); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	var archived bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT m.state, s.archived_at IS NOT NULL FROM queued_message m JOIN session s ON s.id=m.session_id
+		WHERE m.session_id=$1 AND m.request_id='archived-wake'`, first.SessionId).Scan(&state, &archived); err != nil || state != "cancelled" || !archived {
+		t.Fatalf("state=%q archived=%v (%v)", state, archived, err)
+	}
+}

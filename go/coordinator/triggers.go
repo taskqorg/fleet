@@ -1191,6 +1191,10 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		}
 	}
 	if target.bot == nil {
+		// An archived conversation is no eligible recipient (P-2845): skip, keep its history, never reopen it.
+		if archived, err := sessionArchivedByID(q, target.sessionID); err != nil || archived {
+			return false, err
+		}
 		text := strings.TrimSpace(strings.Join(slices.DeleteFunc([]string{t.Text, changes}, func(s string) bool { return s == "" }), "\n"))
 		if text == "" {
 			text = "Fleet: trigger " + t.Name
@@ -1469,4 +1473,10 @@ type triggerShadowMatch struct {
 	At     *string `json:"at,omitempty"`
 	Thread string  `json:"thread,omitempty"`
 	Text   string  `json:"text"`
+}
+
+// sessionArchivedByID: the conversation is archived. A missing one reads as not archived (its own checks follow).
+func sessionArchivedByID(q *Request, id string) (bool, error) {
+	s, err := sessionMaybe(q, id)
+	return s != nil && s.ArchivedAt != nil, err
 }
