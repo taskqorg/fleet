@@ -272,6 +272,17 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      AND t.held_by IS NULL
   )
   OR EXISTS (
+   -- Repair a missed terminal wake for a replan without a proposal.
+   SELECT 1 FROM problem p JOIN execution e ON e.id=p.data->>'executionId'
+   WHERE p.cause='review-nonconvergent:'||t.id AND p.source='review-convergence'
+    AND t.wait_reason='review replan' AND t.held_by IS NULL
+    AND p.state='open' AND p.tombstoned_at IS NULL AND p.question_id IS NULL
+    AND NOT (p.data ?| ARRAY['proposal','finished','escalated','escalationReason','appliedAt','restartState'])
+    AND e.state IN ('succeeded','failed','cancelled') AND e.observation='confirmed' AND e.tombstoned_at IS NULL
+    AND e.task_id=t.id AND e.project_id=t.project_id
+    AND e.session_id=p.data->>'sessionId' AND e.data->>'reviewReplan'='true'
+  )
+  OR EXISTS (
    SELECT 1 FROM question q JOIN execution e ON e.id=q.execution_id
    WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open'
     AND (task_recovery_offer_retired(q.id) OR NOT (e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (

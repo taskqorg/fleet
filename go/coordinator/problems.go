@@ -849,6 +849,8 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 	out := contract.ProblemGetReply{Problem: problemOut(q, p)}
 	if p.Source == "task-recovery" {
 		out.Recovery, err = problemRecoveryEligibility(q, p, r)
+	} else if isReviewReplanProblem(p) {
+		out.Recovery, err = reviewReplanRestartEligibility(q, p)
 	} else if missingReviewReportProblem(p) {
 		out.Recovery, err = reviewRetryEligibility(q, p)
 	}
@@ -908,6 +910,15 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	}
 	if r.Close != nil && p.StallStage != nil {
 		return contract.ProblemUpdateReply{}, fail(409, "Resolve the task blocker. Fleet clears the stall when it observes recovery.")
+	}
+	if r.Close != nil && isReviewReplanProblem(p) && jsonPathString(p.Data, "restartState") != "" {
+		t, err := taskLoad(q, jsonPathString(p.Data, "taskId"))
+		if err != nil && !errors.Is(err, errNotFound) {
+			return contract.ProblemUpdateReply{}, err
+		}
+		if err == nil && openTask[string(t.State)] {
+			return contract.ProblemUpdateReply{}, fail(409, "This task still depends on the review replan. Use Restart replan when it is eligible.")
+		}
 	}
 	if r.Close != nil && p.Source == stuckClusterSource {
 		return contract.ProblemUpdateReply{}, fail(409, "Resolve the affected Problems. Fleet clears the summary when no member remains stuck.")
