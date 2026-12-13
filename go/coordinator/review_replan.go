@@ -110,6 +110,12 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if r.Change.ClosePending {
 		return "review replan awaits PR retirement", time.Time{}, nil
 	}
+	if legacy := r.Change.CloseError; strings.HasPrefix(legacy, replanAdmissionPrefix) {
+		// Earlier releases stored a failed admission as a terminal refusal.
+		r.Change.CloseError = ""
+		// Kept as an admission error so the resume pass persists the clear.
+		r.Change.CloseAdmissionError = legacy
+	}
 	if r.Change.CloseError != "" {
 		return "review replan PR retirement blocked", time.Time{}, nil
 	}
@@ -122,7 +128,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return "review replan PR retired", time.Time{}, reviewReplanFresh(q, t, p, &r)
 	}
 	if r.AppliedAt != nil {
-		return "review replan applied", time.Time{}, reviewReplanResume(q, t, p, &r)
+		return reviewReplanApplied(now, &r, reviewReplanResume(q, t, p, &r))
 	}
 	e, err := executionMaybe(q, r.ExecutionID)
 	if err != nil {
@@ -183,8 +189,16 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	case r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText):
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal drops an expected-outcome line.")
 	default:
-		return "review replan applied", time.Time{}, reviewReplanApply(q, t, p, &r, "")
+		return reviewReplanApplied(now, &r, reviewReplanApply(q, t, p, &r, ""))
 	}
+}
+
+// An unadmitted retirement keeps the task wake scheduled for its retry.
+func reviewReplanApplied(now time.Time, r *reviewReplan, err error) (string, time.Time, error) {
+	if err == nil && r.Change.CloseAdmissionError != "" {
+		return "review replan PR retirement awaits admission", now.Add(replanAdmissionBackoff(r.Change.CloseAdmissionAttempts)), nil
+	}
+	return "review replan applied", time.Time{}, err
 }
 
 // The deadline path holds the stop/hand-out lock. Reread any wait the poll
@@ -950,6 +964,15 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 	}
 	rc := &r.Change
 	rc.ReplanProblemID = p.ID
+	// Only an admission that fails in this pass asks the wake for a retry.
+	attempts, stored := rc.CloseAdmissionAttempts, rc.CloseAdmissionError != ""
+	rc.CloseAdmissionError, rc.CloseAdmissionAttempts = "", 0
+	if attempts > 0 || stored {
+		// Persist the clear: a stop before admission must not leave a promised retry behind.
+		if err := reviewReplanSave(q, p, *r); err != nil {
+			return err
+		}
+	}
 	pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
 	if err != nil {
 		return err
@@ -990,12 +1013,19 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 			return err
 		})
 		if err != nil {
-			rc.ClosePending = false
-			rc.CloseError = "The exact PR retirement could not be admitted (" + obs.Classify(err) + ")."
+			// The savepoint rolled back, so no retirement command exists and the
+			// same request can be admitted again by the next task wake.
+			var refusal *HTTPError
+			if !errors.As(err, &refusal) || refusal.Code >= 500 {
+				slog.Warn("review replan retirement admission failed", "task_id", t.ID, "request_id", rc.CloseRequestID, "error", err)
+			}
+			rc.ClosePending, rc.CloseError = false, ""
+			rc.CloseAdmissionError = replanAdmissionReason(err)
+			rc.CloseAdmissionAttempts = attempts + 1
 			if err := reviewReplanSave(q, p, *r); err != nil {
 				return err
 			}
-			return reviewReplanNote(q, p, rc.CloseError)
+			return reviewReplanNote(q, p, replanAdmissionPrefix+": "+rc.CloseAdmissionError+". Fleet retries it with the same request.")
 		}
 		if pending {
 			return reviewReplanSave(q, p, *r)
@@ -1003,6 +1033,26 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 		rc.ClosePending = false
 	}
 	return reviewReplanFresh(q, t, p, r)
+}
+
+const replanAdmissionPrefix = "The exact PR retirement could not be admitted"
+
+// A refusal names its failed precondition. Other failures name their class;
+// the coordinator log carries their text.
+func replanAdmissionReason(err error) string {
+	var refusal *HTTPError
+	if errors.As(err, &refusal) && refusal.Code < 500 && refusal.Msg != "" {
+		return fmt.Sprintf("%s (refusal %d)", strings.TrimRight(refusal.Msg, "."), refusal.Code)
+	}
+	return obs.Classify(err) + " error"
+}
+
+func replanAdmissionBackoff(attempts int) time.Duration {
+	wait := 30 * time.Second
+	for range min(max(attempts-1, 0), 5) {
+		wait *= 2
+	}
+	return min(wait, 15*time.Minute)
 }
 
 func reviewReplanHeadProof(q *Request, t db.Task, binding reviewConvergenceData) (replanLiveHead, bool) {

@@ -2843,6 +2843,13 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      AND t.held_by IS NULL
   )
   OR EXISTS (
+   -- An earlier release settled the wake on a failed retirement admission it stored as terminal.
+   SELECT 1 FROM problem p
+   WHERE p.cause='review-nonconvergent:'||t.id AND p.state='open' AND p.tombstoned_at IS NULL
+    AND p.data ? 'appliedAt' AND t.held_by IS NULL
+    AND p.data->'change'->>'closeError' LIKE 'The exact PR retirement could not be admitted%'
+  )
+  OR EXISTS (
    -- Repair a missed terminal wake for a replan without a proposal.
    SELECT 1 FROM problem p JOIN execution e ON e.id=p.data->>'executionId'
    WHERE p.cause='review-nonconvergent:'||t.id AND p.source='review-convergence'

@@ -984,3 +984,117 @@ func TestReviewReplanPublishChoiceKeepsQuestionOpenOnMovedHead(t *testing.T) {
 		t.Fatalf("a recorded stale publishing choice remained actionable: status=%d", status)
 	}
 }
+
+// Requirement: a superseded PR retirement that cannot be admitted names the failed precondition and is retried.
+// Risk: P-2808 stored "could not be admitted (internal)" and the task waited with no retry.
+func TestReviewReplanRetriesUnadmittedRetirement(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, sid, writer := seedWriterTask(t, e, "Narrow and retire", "Narrowed scope.")
+	const host = projectpublisher.Executor
+	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now(), host_id=$2 WHERE id=$1`, writer, host)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
+	head := strings.Repeat("a", 40)
+	// The stored state of P-2808: the refusal was reduced to an error class and treated as terminal.
+	rc := reviewConvergenceData{WriterSessionID: sid, PRProvider: "github", PRHost: projectpublisher.Host,
+		PRRepo: projectpublisher.Repo, PRBranch: "fleet/" + sid, PRHead: head, PRNumber: 2056, PRBaseBranch: "main",
+		AuthorizedActorEmail: testOwnerEmail, CloseError: "The exact PR retirement could not be admitted (internal)."}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if err := audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+			Provider: rc.PRProvider, Host: rc.PRHost, Repo: rc.PRRepo, Number: rc.PRNumber,
+			Branch: rc.PRBranch, HeadSha: head, BaseBranch: &rc.PRBaseBranch, State: "OPEN", SourceExecutionId: &writer,
+		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		if err := problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
+			Text: "Review replan", Data: reviewReplan{TaskID: taskID, Change: rc, AppliedAt: ptr(time.Now())}}); err != nil {
+			return err
+		}
+		return wakeTask(q, taskID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	change := func() reviewConvergenceData {
+		t.Helper()
+		var r reviewReplan
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
+			_, r, err = reviewReplanLoad(q, taskID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return r.Change
+	}
+	now := time.Now().Add(time.Second)
+	runLifecycleWake(t, e, "task:"+taskID, now)
+	got := change()
+	const refusal = "No online eligible host has an available publishing connection for " + projectpublisher.Repo + " (refusal 409)"
+	if got.ClosePending || got.CloseError != "" || got.CloseAdmissionError != refusal || got.CloseAdmissionAttempts != 1 {
+		t.Fatalf("unadmitted retirement must keep its refusal and stay retryable: %+v", got)
+	}
+	var detail contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
+	if action := detail.NextAction; action == nil || !strings.Contains(action.ReleaseCondition, refusal) ||
+		!strings.Contains(action.ReleaseCondition, projectpublisher.Repo+"#2056") {
+		t.Fatalf("expected the retried admission and its refusal, got %+v", action)
+	}
+
+	if code, reply := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{
+		"hostId": host, "platform": "linux",
+		"capabilities": []string{projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2),
+			string(contract.CapabilityPublishingClosePrKeepBranchV1)},
+	}, hostHeaders); code != 200 {
+		t.Fatalf("publisher poll returned %d: %v", code, reply)
+	}
+	// The wake rescheduled itself; no operator action or new answer is needed.
+	runLifecycleWake(t, e, "task:"+taskID, now.Add(time.Minute))
+	got = change()
+	if !got.ClosePending || got.CloseError != "" || got.CloseAdmissionError != "" || got.CloseAdmissionAttempts != 0 {
+		t.Fatalf("retirement was not admitted on retry: %+v", got)
+	}
+	var commands int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command
+		WHERE kind='publishing' AND payload->'payload'->>'requestId'=$1`, got.CloseRequestID).Scan(&commands); err != nil || commands != 1 {
+		t.Fatalf("expected one retirement command for %s, got %d %v", got.CloseRequestID, commands, err)
+	}
+}
+
+// An earlier release settled the wake on the failed admission; the audit must wake it again.
+func TestReviewReplanAuditWakesLegacyRetirementError(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, sid, writer := seedWriterTask(t, e, "Narrow and retire", "Narrowed scope.")
+	const host = projectpublisher.Executor
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now(), host_id=$2 WHERE id=$1`, writer, host)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
+	head := strings.Repeat("a", 40)
+	// The stored state of P-2808: the refusal was reduced to an error class and treated as terminal.
+	rc := reviewConvergenceData{WriterSessionID: sid, PRProvider: "github", PRHost: projectpublisher.Host,
+		PRRepo: projectpublisher.Repo, PRBranch: "fleet/" + sid, PRHead: head, PRNumber: 2056, PRBaseBranch: "main",
+		AuthorizedActorEmail: testOwnerEmail, CloseError: "The exact PR retirement could not be admitted (internal)."}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if err := audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+			Provider: rc.PRProvider, Host: rc.PRHost, Repo: rc.PRRepo, Number: rc.PRNumber,
+			Branch: rc.PRBranch, HeadSha: head, BaseBranch: &rc.PRBaseBranch, State: "OPEN", SourceExecutionId: &writer,
+		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		if err := problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
+			Text: "Review replan", Data: reviewReplan{TaskID: taskID, Change: rc, AppliedAt: ptr(time.Now())}}); err != nil {
+			return err
+		}
+		return wakeTask(q, taskID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE task_wake SET disposition='review replan PR retirement blocked' WHERE id=$1`, "task:"+taskID)
+	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_wake WHERE id=$1 AND disposition IS NULL`, "task:"+taskID).Scan(&open); err != nil || open != 1 {
+		t.Fatalf("the audit must wake a legacy retirement error again: %d %v", open, err)
+	}
+}
