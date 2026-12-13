@@ -73,11 +73,11 @@ type stateLimit struct {
 	Then   string   // what happens at the limit, in words
 	Actors []string // the actor chain; the owner closes every chain
 	Owner  string
-	// LimitName: the constant holding Limit; the owner function reads it,
-	// directly or through a few helpers or variables (state_limits_test.go).
+	// LimitName is read by the owner or the named setter, directly or through
+	// a few helpers or variables (state_limits_test.go).
 	LimitName string
-	// SetBy: when the owner acts on a stored deadline, the function that
-	// stores it from LimitName.
+	// SetBy names the function that supplies a query threshold or stores a
+	// deadline when the owner acts on that value.
 	SetBy string
 }
 
@@ -85,10 +85,10 @@ type stateLimit struct {
 // state_limits_test.go reads. An entity with a suffix (execution-unplaced,
 // problem-progress) is a second clock on the same state.
 var stateLimits = map[stateKey]stateLimit{
-	{"execution", "preparing"}: {Class: "Handoff", Clock: "its placement on a host, with no event since",
+	{"execution", "preparing"}: {Class: "Handoff", Clock: "host placement or coordinator startup, whichever is later, with no event since",
 		Limit: executionHandoffLimit, Action: limitAbandonRetryOnce,
-		Then:   "the run that never started is cancelled and the task retried once",
-		Actors: []string{"dispatch", "the duty bot", "the owner"}, Owner: "settleHandoffExpiry", LimitName: "executionHandoffLimit"},
+		Then:   "Fleet cancels an unhanded start and retries the task once per session if admitted, while handed-out starts and refused or spent retries go to the stall ladder",
+		Actors: []string{"dispatch", "the duty bot", "the owner"}, Owner: "recordTaskStallSignal", LimitName: "executionHandoffLimit", SetBy: "taskStallSignalParams"},
 	{"execution-unplaced", "preparing"}: {Class: "Dispatch wait", Clock: "its last update, with no host placement",
 		Limit: executionDispatchWaitLimit, Action: limitShow,
 		Then:   "the run shows on the stalls view",
@@ -147,9 +147,9 @@ var stateLimits = map[stateKey]stateLimit{
 		Then:   "the task takes the stall ladder as recovery exhausted",
 		Actors: []string{"the task's managing bot", "the duty bot", "the owner"}, Owner: "settleExpiredRecovery", LimitName: "recoveryWindow", SetBy: "taskRecoveryBudget"},
 	{"review-replan", "running"}: {Class: "Review replan", Clock: "the replan start", Limit: recoveryWindow, Action: limitAskOwner,
-		Then:   "Fleet cancels an unhanded start and opens the owner card for a replan still preparing, while a started replan gets the reporting grace period",
+		Then:   "Fleet opens the owner card immediately for a replan still preparing and cancels only unhanded starts, while a run past preparing gets the reporting grace period",
 		Actors: []string{"the replan run", "the owner"}, Owner: "reviewReplanStep", LimitName: "recoveryWindow"},
-	{"review-replan", "stopping"}: {Class: "Review replan grace", Clock: "the replan deadline", Limit: reviewReplanStopGrace, Action: limitAskOwner,
+	{"review-replan", "grace"}: {Class: "Review replan grace", Clock: "the replan deadline", Limit: reviewReplanStopGrace, Action: limitAskOwner,
 		Then:   "the owner card opens even if the started replan is still active",
 		Actors: []string{"the host", "the owner"}, Owner: "reviewReplanStep", LimitName: "reviewReplanStopGrace"},
 }
@@ -162,7 +162,7 @@ var (
 		Action: limitAbandonRetryOnce, Then: "its run is settled by the lost-run pass",
 		Actors: []string{"the lost-run pass", "the duty bot", "the owner"}, Owner: "reconcileLostExecutions", LimitName: "lostRunLimit"}
 	problemOwnerEntry = stateLimit{Class: "Problem owner", Clock: "its last phase change or coordinator startup, whichever is later, with no owner bot, open linked question, stall ladder or named live run",
-		Limit: problemOwnerLimit, Action: limitEscalate, Then: "Fleet admits a turn for an eligible bot or opens one linked owner card, skipping the project PM bot for task recovery Problems",
+		Limit: problemOwnerLimit, Action: limitEscalate, Then: "Fleet admits a turn for an eligible bot or opens one linked owner card, skipping the project PM bot for task recovery Problems and deferring watchdog, breaker, reader-watch, connection-health, stuck-cluster and review replan Problems to their own routes",
 		Actors: []string{"the Problems duty bot", "the project's bot", "the owner"}, Owner: "assignDueProblemOwners", LimitName: "problemOwnerLimit"}
 	stallStageEntry = stateLimit{Class: "Stall stage", Clock: "entry into the stage", Limit: workStallPassWindow,
 		Action: limitEscalate, Then: "the stall moves to its next stage; stuck moves to the owner stage",

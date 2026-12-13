@@ -138,12 +138,13 @@ func TestStateLimitsEntriesAreComplete(t *testing.T) {
 		if len(l.Actors) == 0 || l.Actors[len(l.Actors)-1] != "the owner" {
 			t.Errorf("%s: actor chain %v must end in the owner", name, l.Actors)
 		}
-		if refs, ok := funcs[l.Owner]; !ok {
+		limitReader := firstString(l.SetBy, l.Owner)
+		if _, ok := funcs[l.Owner]; !ok {
 			t.Errorf("%s: owner function %q is not defined in package main", name, l.Owner)
-		} else if setBy, ok := funcs[l.SetBy]; l.SetBy != "" && !ok {
-			t.Errorf("%s: deadline setter %q is not defined in package main", name, l.SetBy)
-		} else if timed && !readsLimit(funcs, refs, l.LimitName) && !readsLimit(funcs, setBy, l.LimitName) {
-			t.Errorf("%s: owner function %q does not read its limit constant %q (directly or through at most %d helpers or variables)", name, l.Owner, l.LimitName, readsLimitDepth)
+		} else if refs, ok := funcs[limitReader]; !ok {
+			t.Errorf("%s: limit setter %q is not defined in package main", name, limitReader)
+		} else if timed && !readsLimit(funcs, refs, l.LimitName) {
+			t.Errorf("%s: function %q does not read its limit constant %q (directly or through at most %d helpers or variables)", name, limitReader, l.LimitName, readsLimitDepth)
 		}
 		if l.Class == "" || l.Clock == "" || l.Then == "" {
 			t.Errorf("%s: class, clock and outcome are required", name)
