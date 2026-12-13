@@ -99,11 +99,20 @@ func wakeDeadlineBot(q *Request, p db.Problem, botID string) (bool, error) {
 	if p.ProjectID != nil && !mayAccessProjectID(q.peopleSnapshot().person(bot.Director), *p.ProjectID) {
 		return false, nil
 	}
-	_, _, admitted, err := admitBotWake(q, bot, botWakeReq{
-		Cause: "owner-deadline", DedupKey: fmt.Sprintf("owner-deadline:%s:%d", p.ID, p.Reopened),
-		Text:   problemOwnerDeadlineReason(p) + ". Use problem_get to read the evidence, then problem_update or problem_escalate.",
-		SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID),
+	var admitted bool
+	err = withSavepoint(q, func(q *Request) error {
+		var err error
+		_, _, admitted, err = admitBotWake(q, bot, botWakeReq{
+			Cause: "owner-deadline", DedupKey: fmt.Sprintf("owner-deadline:%s:%d", p.ID, p.Reopened),
+			Text:   problemOwnerDeadlineReason(p) + ". Use problem_get to read the evidence, then problem_update or problem_escalate.",
+			SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID),
+		})
+		return err
 	})
+	var refusal *HTTPError
+	if errors.As(err, &refusal) && refusal.Code < 500 {
+		return false, nil
+	}
 	return admitted, err
 }
 

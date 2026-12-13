@@ -102,6 +102,7 @@ func TestProblemOwnerDeadlineWalksTheChain(t *testing.T) {
 		t.Fatalf("task recovery without duty: owner=%q card=%v, want an owner card", owner, card)
 	}
 
+	seedFleetReviewProject(t, e)
 	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('deadline-duty','fleet',$1,1)`, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,duty)
 		VALUES ('deadline-duty',1,'deadline-duty','Duty','pm','','','{"problems":{"system":true}}'::jsonb)`)
