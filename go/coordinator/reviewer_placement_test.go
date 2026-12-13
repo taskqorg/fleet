@@ -138,6 +138,13 @@ func TestFleetReviewPlacement(t *testing.T) {
 	assert(auto[0], "codex-host", codexReviewProfile, "")
 	assert(pin, "", claudeReviewProfile, "Waiting for Claude Sonnet. Weekly quota reached (100%). Next reset")
 
+	// The selected reviewer is fixed once its command has been handed out.
+	commands, _, err := e.app.pollReadyCommands(e.ctx, "codex-host", []string{string(contract.CapabilityStartAccessV1)})
+	if err != nil || !slices.ContainsFunc(commands, func(c contract.Command) bool {
+		return c.Kind() == string(contract.CommandKindStart) && deref(c.SessionId()) == auto[0]
+	}) {
+		t.Fatalf("the chosen Codex review was not handed out: %v", err)
+	}
 	quota("claude", 12, time.Hour)
 	quota("codex", 100, time.Hour)
 	reverse := start("reverse", "auto", "")
