@@ -69,6 +69,105 @@ func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug, baseBranch st
 	return
 }
 
+func TestDeliveryClosedOwnerWithdrawalReplay(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project, repo, taskID, _, _, head, branch, url, ref, read := setupClosedChangeFixture(t, e, "owner-withdrawal", "main", false)
+	// The approved replan has no positive close receipt or admitted restart.
+	replanID := newID()
+	lifecycleSQL(t, e, `INSERT INTO question(id, kind, project_id, task_id, text, state, answer, cause, data)
+		VALUES ($1, 'operator_decision', $2, $3, 'Review replan', 'answered', 'Narrow with the replan text', $4, $5)`,
+		replanID, project, taskID, reviewReplanCause(taskID), jsonBytes(doc{"reviewConvergence": reviewConvergenceData{
+			PRProvider: ref.Provider, PRHost: ref.Host, PRRepo: repo, PRNumber: 42, PRBranch: branch, PRHead: head,
+		}}))
+
+	oldClosure := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+	closedAt := oldClosure
+	poll := func() {
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil,
+			func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+				if tool != "pull_get" {
+					return read(ctx, projectID, tool, args)
+				}
+				pr := ghPull{Number: 42, State: "closed", URL: url, ClosedAt: closedAt}
+				pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "main"
+				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+				return jsonBytes(pr), nil
+			})
+	}
+	card := func() (string, string) {
+		t.Helper()
+		var id, cardHead string
+		var options []byte
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, options, data->'closedChange'->>'head' FROM question
+			WHERE task_id=$1 AND state='open' AND cause=$2`, taskID, taskRecoveryCause(taskID, deliveryRecoveryCause)).
+			Scan(&id, &options, &cardHead); err != nil || !slices.Equal(tgChoices(options), []string{closedChangeStartFresh, closedChangeCancel}) {
+			t.Fatalf("closed-change card = %q options=%s: %v", id, options, err)
+		}
+		return id, cardHead
+	}
+	poll()
+	originalID, _ := card()
+	const reason = "The change closed as part of the approved review replan"
+	e.opInto(t, "questions_withdraw", doc{"ids": []string{originalID}, "reason": reason}, e.ownerHeaders(), &doc{})
+
+	for _, observedClosure := range []string{oldClosure, "", oldClosure} {
+		closedAt = observedClosure
+		poll()
+	}
+	var cards, executions, decisions int
+	var originalState, replanAnswer, taskState string
+	var audited bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,
+		(SELECT count(*) FROM question WHERE task_id=$2 AND cause=q.cause),
+		EXISTS (SELECT FROM audit_log a WHERE a.target='question:'||q.id AND a.field='state' AND a.value='"withdrawn"'
+		  AND a.actor=q.data->'withdrawal'->>'actor' AND a.payload->>'reason'=$4),
+		(SELECT answer FROM question WHERE id=$3 AND state='answered'),
+		(SELECT state FROM task WHERE id=$2),
+		(SELECT count(*) FROM execution WHERE task_id=$2),
+		(SELECT count(*) FROM audit_log WHERE target='task:'||$2 AND field='delivery-closed-decision')
+		FROM question q WHERE q.id=$1`, originalID, taskID, replanID, reason).
+		Scan(&originalState, &cards, &audited, &replanAnswer, &taskState, &executions, &decisions); err != nil {
+		t.Fatal(err)
+	}
+	if originalState != "withdrawn" || cards != 1 || !audited || replanAnswer != "Narrow with the replan text" ||
+		taskState != "waiting" || executions != 1 || decisions != 0 {
+		t.Fatalf("after replay: card=%s cards=%d audited=%t replan=%q task=%s executions=%d decisions=%d",
+			originalState, cards, audited, replanAnswer, taskState, executions, decisions)
+	}
+
+	// A later forge closure at the same head must still produce the ordinary choices.
+	closedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	poll()
+	laterID, laterHead := card()
+	if laterID == originalID || laterHead != head {
+		t.Fatalf("new closure card = %s at %s, want a new card at %s", laterID, laterHead, head)
+	}
+	systemWithdraw := func(id string) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			// A stale-answer path can perform this automatic withdrawal under the owner's identity.
+			q.person = q.peopleSnapshot().person(testOwnerEmail)
+			return withdrawLifecycleDecision(q, id, &project, "Invented system withdrawal")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	systemWithdraw(laterID)
+	poll()
+	systemReplacementID, _ := card()
+	if systemReplacementID == laterID {
+		t.Fatal("system withdrawal suppressed the ordinary replacement card")
+	}
+
+	// A different exact head routes normally even when the forge omits the closure timestamp.
+	systemWithdraw(systemReplacementID)
+	closedAt, head = "", strings.Repeat("b", 40)
+	poll()
+	if _, changedHead := card(); changedHead != head {
+		t.Fatalf("new head card = %s, want %s", changedHead, head)
+	}
+}
+
 func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	e := openTestCoordinator(t, false)
 

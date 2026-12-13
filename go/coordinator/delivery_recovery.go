@@ -16,6 +16,7 @@ import (
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const deliveryRecoveryCause = "delivery-nonconvergence"
@@ -150,7 +151,7 @@ type deliveryRecoveryObservation struct {
 	check, firstLine      string
 	checkURL              string
 	cancelledChecks       []deliveryCancelledCheck
-	readAt                time.Time
+	readAt, closedAt      time.Time
 }
 
 type deliveryCancelledCheck struct {
@@ -522,6 +523,17 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return skip("observation-predates-worker-completion")
 	}
 	if o.closed {
+		withdrawn, err := q.db().DeliveryClosedWithdrawn(q.ctx(), db.DeliveryClosedWithdrawnParams{
+			Cause: taskRecoveryCause(id, deliveryRecoveryCause), TaskID: id, ProjectID: deref(t.ProjectID),
+			Change: target.key(), Branch: w.Branch, BaseBranch: firstString(w.BaseBranch, "main"),
+			Head: o.head, ClosedAt: pgtype.Timestamptz{Time: o.closedAt, Valid: !o.closedAt.IsZero()},
+		})
+		if err != nil {
+			return err
+		}
+		if withdrawn {
+			return skip("closed-change-card-withdrawn")
+		}
 		return problem(deliveryClosed, "The forge closed this published change without a merge")
 	}
 	if o.head == "" {
