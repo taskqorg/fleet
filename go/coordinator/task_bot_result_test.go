@@ -87,6 +87,13 @@ func TestAgentRequestTaskAcceptance(t *testing.T) {
 					e.opInto(t, "task_reopen", doc{"taskId": taskID, "resultId": prior.DeliveredResult.ResultId}, headers, &contract.TaskDetail{})
 				}
 			}
+			legacyOffer := taskID + "-legacy-offer"
+			if tc.existingOffer && !tc.rejected {
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,project_id,text,asked_by,data)
+					VALUES($1,'acceptance',$2,$3,$4,'Earlier acceptance','invented',$5)`,
+					legacyOffer, taskID, runID, project, jsonBytes(doc{"artifactIds": ids}))
+			}
+
 			var reply any
 			err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 				q.person = &Person{Email: testOwnerEmail, Owner: true}
@@ -116,6 +123,16 @@ func TestAgentRequestTaskAcceptance(t *testing.T) {
 				t.Fatalf("acceptance exposed %d question rows", len(open.Questions))
 			}
 			if tc.wantAccepted {
+				if tc.existingOffer {
+					var history string
+					var recorded bool
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.data->'withdrawal'->>'reason',
+						EXISTS(SELECT 1 FROM audit_log a WHERE a.target='question:'||q.id AND a.payload->>'reason'='Task reached a terminal state: completed')
+						FROM question q WHERE q.id=$1 AND q.state='withdrawn'`, legacyOffer).Scan(&history, &recorded); err != nil ||
+						history != "Task reached a terminal state: completed" || !recorded {
+						t.Fatalf("automatic acceptance withdrawal reason=%q audited=%v err=%v", history, recorded, err)
+					}
+				}
 				if task.State != "completed" || deref(task.AcceptedBy) != "fleet" || !slices.Equal(task.AcceptedArtifactIds, ids) ||
 					result.AcceptanceEvidence == nil || result.AcceptanceEvidence.AutomaticBy == nil {
 					t.Fatalf("want settled acceptance, got task %s with artifacts %v and evidence %+v",

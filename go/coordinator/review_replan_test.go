@@ -118,7 +118,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE execution SET state=$2, observation='confirmed', ended_at=now() WHERE id=$1`, eid, state)
 	}
 	stop(executionID, "cancelled")
-	stepAt := func(at time.Time) string {
+	step := func() string {
 		t.Helper()
 		var result string
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -126,14 +126,13 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			result, _, err = decideTaskAction(q, at, db.TaskWake{SourceID: task.ID})
+			result, _, err = decideTaskAction(q, time.Now().UTC(), db.TaskWake{SourceID: task.ID})
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
 		return result
 	}
-	step := func() string { return stepAt(time.Now().UTC()) }
 	if got := step(); got != "" {
 		var diag string
 		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(note,text) FROM problem WHERE cause=$1 ORDER BY seq DESC LIMIT 1`, reviewReplanCause(taskID)).Scan(&diag)
@@ -158,11 +157,34 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	// A preparing run with no host acknowledgement times out, hands off
 	// and can be restarted exactly once by an authorized operator.
 	old := plan
-	at := old.StartedAt.Add(reviewReplanPreparing)
-	if got := stepAt(at); got != "review replan timed out, awaiting stop" {
-		t.Fatalf("stop overdue preparation = %q", got)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		p, r, err := reviewReplanLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		allowed, deadline, err := taskAutomaticStartAllowed(q, old.ExecutionID)
+		if err != nil || !allowed || deadline.IsZero() {
+			t.Fatalf("eligible replan handout lost its lease: allowed=%v deadline=%v err=%v", allowed, deadline, err)
+		}
+		r.StartedAt = time.Now().Add(-reviewReplanPreparing - time.Second)
+		if err := reviewReplanSave(q, p, r); err != nil {
+			return err
+		}
+		// The start lease expires before the lifecycle pass can write its stop marker.
+		allowed, deadline, err = taskAutomaticStartAllowed(q, old.ExecutionID)
+		if err != nil || allowed || deadline.IsZero() {
+			t.Fatalf("expired replan handout was not fenced: allowed=%v deadline=%v err=%v", allowed, deadline, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if got := stepAt(at); got != "review replan timed out" {
+	lifecycleSQL(t, e, `UPDATE task SET held_by=$2,held_by_name='Owner' WHERE id=$1`, taskID, testOwnerEmail)
+	if err := auditAutomaticDeadlines(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET held_by=NULL,held_by_name=NULL WHERE id=$1`, taskID)
+	if got := step(); got != "review replan timed out" {
 		t.Fatalf("hand off stopped replan = %q", got)
 	}
 	var card contract.ProblemGetReply

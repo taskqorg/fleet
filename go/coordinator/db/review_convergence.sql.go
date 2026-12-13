@@ -12,6 +12,43 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const expiredReviewReplanPreparations = `-- name: ExpiredReviewReplanPreparations :many
+SELECT t.id FROM problem p JOIN task t ON t.id=p.data->>'taskId'
+JOIN execution e ON e.id=p.data->>'executionId'
+WHERE p.source='review-convergence' AND p.cause='review-nonconvergent:'||t.id
+ AND p.state='open' AND p.tombstoned_at IS NULL AND t.tombstoned_at IS NULL
+ AND e.state='preparing' AND e.tombstoned_at IS NULL
+ AND NOT (p.data ?| ARRAY['timedOut','restartReason','restartRequested','finished','escalated','appliedAt'])
+ AND (p.data->>'startedAt')::timestamptz + $1::int * interval '1 second' <= $2::timestamptz
+ORDER BY p.seq LIMIT $3::int
+`
+
+type ExpiredReviewReplanPreparationsParams struct {
+	PreparingSeconds int32
+	DueAt            pgtype.Timestamptz
+	Lim              int32
+}
+
+func (q *Queries) ExpiredReviewReplanPreparations(ctx context.Context, arg ExpiredReviewReplanPreparationsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, expiredReviewReplanPreparations, arg.PreparingSeconds, arg.DueAt, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reviewConvergenceOwnedChanges = `-- name: ReviewConvergenceOwnedChanges :many
 SELECT c.change_key::text AS change_key FROM question q
 CROSS JOIN LATERAL (SELECT q.data->'reviewConvergence' AS decision) d

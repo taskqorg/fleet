@@ -835,14 +835,16 @@ func retireCancelledCheckQuestion(q *Request, t db.Task, p db.Problem) (bool, er
 		return false, err
 	}
 	var decision workStallDecision
-	if row.State != db.QuestionStateOpen || deref(row.TaskID) != t.ID || deref(row.ProjectID) != deref(t.ProjectID) ||
+	if (row.State != db.QuestionStateOpen && row.State != db.QuestionStateWithdrawn) || deref(row.TaskID) != t.ID || deref(row.ProjectID) != deref(t.ProjectID) ||
 		row.SessionID != nil || row.ExecutionID != nil || lenientDecode(row.Data, &decision) != nil ||
 		decision.ProblemID != p.ID || !isDeliveryCancelDecision(row, decision) || decision.ClosedChange != nil {
 		return false, nil
 	}
 	reason := "The required check was cancelled and its recovery belongs to Problems duty"
-	if err := withdrawLifecycleDecision(q, row.ID, t.ProjectID, reason); err != nil {
-		return false, err
+	if row.State == db.QuestionStateOpen {
+		if err := withdrawLifecycleDecision(q, row.ID, t.ProjectID, reason); err != nil {
+			return false, err
+		}
 	}
 	return true, problemsCloseIDsWithNote(q, []string{p.ID}, "cleared", reason)
 }

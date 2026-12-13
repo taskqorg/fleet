@@ -2202,17 +2202,6 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 	req, policyErr := taskAcceptancePolicy(t)
 	if !earlier && !selected.requireHuman && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
 		designImpactOf(t.CompletionRequirements) != "visual" && (req.AutoAccept == nil || *req.AutoAccept) {
-		open, err := q.db().TaskOpenAcceptances(q.ctx(), &taskID)
-		if err != nil {
-			return false, err
-		}
-		legacy := make([]string, 0, len(open))
-		for _, offer := range open {
-			legacy = append(legacy, offer.ID)
-		}
-		if err := questionsWithdraw(q, legacy); err != nil {
-			return false, err
-		}
 		basis, err := checkedAcceptanceBasis(q, t, &pr, "project automatic acceptance", false)
 		if err != nil {
 			return false, err

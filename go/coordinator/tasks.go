@@ -1726,16 +1726,12 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 	}) {
 		return "", fail(409, "The selected result was previously rejected")
 	}
-	superseded := make([]string, 0, len(open))
 	for _, offer := range open {
 		if err := automaticOfferMaySupersede(offer.Data); err != nil {
 			return "", err
 		}
-		superseded = append(superseded, offer.ID)
 	}
-	if err := questionsWithdraw(q, superseded); err != nil {
-		return "", err
-	}
+
 	var data questionData
 	if err := json.Unmarshal(ask.Data, &data); err != nil {
 		return "", err

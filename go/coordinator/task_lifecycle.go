@@ -87,9 +87,15 @@ func wakeBlocker(q *Request, id string) error {
 
 func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 	now := time.Now()
-	var ids []string
+	var ids, replans []string
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		ids, err = q.db().TaskAutomaticOverdue(q.ctx(), taskWakeCohort)
+		if err != nil {
+			return err
+		}
+		replans, err = q.db().ExpiredReviewReplanPreparations(q.ctx(), db.ExpiredReviewReplanPreparationsParams{
+			PreparingSeconds: int32(reviewReplanPreparing / time.Second), DueAt: tsOf(&now), Lim: taskWakeCohort,
+		})
 		return err
 	}); err != nil {
 		return err
@@ -98,6 +104,11 @@ func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 	for _, id := range ids {
 		stops = errors.Join(stops, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			return stopAutomaticTurn(q, now, id, now, false)
+		}))
+	}
+	for _, id := range replans {
+		stops = errors.Join(stops, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return expireReviewReplanPreparation(q, id, now)
 		}))
 	}
 	return stops
@@ -118,7 +129,6 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		}
 		tasks, err = q.db().TaskWakeAuditTasks(q.ctx(), db.TaskWakeAuditTasksParams{
 			Lim: taskWakeCohort, RecoveryWindowSeconds: int32(recoveryWindow / time.Second),
-			ReplanPreparingSeconds: int32(reviewReplanPreparing / time.Second),
 		})
 		if err != nil {
 			return err
@@ -1185,7 +1195,9 @@ func taskAutomaticStartAllowed(q *Request, executionID string) (bool, time.Time,
 }
 
 func taskAutomaticStartPreview(q *Request, executionID string) (bool, time.Time, error) {
-	check, err := q.db().TaskAutomaticStartAllowed(q.ctx(), executionID)
+	check, err := q.db().TaskAutomaticStartAllowed(q.ctx(), db.TaskAutomaticStartAllowedParams{
+		ExecutionID: executionID, ReplanPreparingSeconds: int32(reviewReplanPreparing / time.Second),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, time.Time{}, nil
 	}
@@ -2001,7 +2013,6 @@ func init() {
 		}
 		tasks, err := q.db().TaskWakeAuditTasks(q.ctx(), db.TaskWakeAuditTasksParams{
 			Lim: taskWakeCohort, RecoveryWindowSeconds: int32(recoveryWindow / time.Second),
-			ReplanPreparingSeconds: int32(reviewReplanPreparing / time.Second),
 		})
 		if err != nil {
 			return result, err

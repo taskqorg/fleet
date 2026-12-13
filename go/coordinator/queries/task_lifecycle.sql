@@ -318,15 +318,6 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
   )
  )
 UNION ALL
--- Advance a legacy replan wake scheduled under the old, longer turn deadline.
-SELECT t.id,t.updated_at FROM task t
-JOIN task_wake w ON w.id='task:'||t.id AND w.disposition IS NULL AND w.next_attempt_at>now()
-JOIN problem p ON p.cause='review-nonconvergent:'||t.id AND p.state='open' AND p.tombstoned_at IS NULL
-JOIN execution e ON e.id=p.data->>'executionId'
-WHERE t.state='waiting' AND t.wait_reason='review replan' AND t.held_by IS NULL AND t.tombstoned_at IS NULL
- AND NOT (p.data ?| ARRAY['timedOut','restartReason','finished','escalated','escalationReason','appliedAt'])
- AND e.state='preparing' AND (p.data->>'startedAt')::timestamptz + sqlc.arg(replan_preparing_seconds)::int * interval '1 second' <= now()
-UNION ALL
 SELECT t.id,t.updated_at FROM task_delivery_result dr JOIN task t ON t.id=dr.task_id AND t.project_id=dr.project_id
 WHERE t.state='failed' AND t.tombstoned_at IS NULL
  AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
@@ -692,6 +683,8 @@ SELECT t.id FROM task t JOIN (
  SELECT r.task_id FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
  UNION ALL
  SELECT v.task_id FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
+ UNION ALL
+ SELECT e.task_id FROM execution e WHERE e.id=sqlc.arg(execution_id)::text AND e.data->>'reviewReplan'='true'
 ) a ON t.id=a.task_id
 FOR SHARE OF t;
 
@@ -699,7 +692,8 @@ FOR SHARE OF t;
 -- Absence means an ordinary (non-automatic) turn. Preview can read this
 -- predicate in its snapshot, while dispatch first locks the task row.
 SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
- AND CASE WHEN a.verification_key IS NOT NULL
+ AND CASE WHEN a.replan THEN t.held_by IS NULL AND t.wait_reason='review replan'
+          WHEN a.verification_key IS NOT NULL
           THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
           WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
@@ -715,9 +709,15 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
        t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
       THEN t.id ELSE '' END::text AS registered_task_id
 FROM (
- SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
+ SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key,false AS replan FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
  UNION ALL
- SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
+ SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key,false FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
+ UNION ALL
+ SELECT e.task_id,coalesce((p.data->>'startedAt')::timestamptz,'epoch') + sqlc.arg(replan_preparing_seconds)::int * interval '1 second',
+  false,NULL::text[],NULL::text,true
+ FROM execution e LEFT JOIN problem p ON p.cause='review-nonconvergent:'||e.task_id AND p.state='open' AND p.tombstoned_at IS NULL
+  AND p.data->>'executionId'=e.id AND NOT (p.data ?| ARRAY['timedOut','restartReason','restartRequested','finished','escalated','appliedAt'])
+ WHERE e.id=sqlc.arg(execution_id)::text AND e.data->>'reviewReplan'='true'
 ) a JOIN task t ON t.id=a.task_id
 LEFT JOIN task_delivery_result dr ON dr.task_id=t.id;
 

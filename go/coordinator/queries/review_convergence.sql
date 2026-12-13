@@ -349,3 +349,13 @@ WHERE id=$1 AND state='open' AND source='review-convergence';
 UPDATE problem SET owner_bot_id=sqlc.narg(owner_bot_id), phase='new', phase_at=now(),
   woken_at=NULL, wake_reason=CASE WHEN sqlc.narg(owner_bot_id)::text IS NOT NULL THEN 'changed' END, note = @note
 WHERE id = @id AND state='open' AND source='review-convergence';
+
+-- name: ExpiredReviewReplanPreparations :many
+SELECT t.id FROM problem p JOIN task t ON t.id=p.data->>'taskId'
+JOIN execution e ON e.id=p.data->>'executionId'
+WHERE p.source='review-convergence' AND p.cause='review-nonconvergent:'||t.id
+ AND p.state='open' AND p.tombstoned_at IS NULL AND t.tombstoned_at IS NULL
+ AND e.state='preparing' AND e.tombstoned_at IS NULL
+ AND NOT (p.data ?| ARRAY['timedOut','restartReason','restartRequested','finished','escalated','appliedAt'])
+ AND (p.data->>'startedAt')::timestamptz + sqlc.arg(preparing_seconds)::int * interval '1 second' <= sqlc.arg(due_at)::timestamptz
+ORDER BY p.seq LIMIT sqlc.arg(lim)::int;

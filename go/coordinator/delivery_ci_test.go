@@ -198,6 +198,26 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 						return err
 					}
 				}
+				if tc.cancelled {
+					task, err := taskLoad(q, id)
+					if err != nil {
+						return err
+					}
+					target := deliveryRecoveryTarget{ref: ref, worker: db.DeliveryCIWorkersRow{
+						Number: "42", Branch: branch, ProjectID: &project, TaskID: &id, SessionID: &sid, ExecutionID: run,
+					}}
+					reason := "Failed required check go. Details: https://github.com/" + repo + "/actions/runs/21/job/14. Earlier retry unavailable"
+					if err := legacyDeliveryCancelCard(q, task, target, head, deliveryRoute, reason); err != nil {
+						return err
+					}
+					problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, deliveryRecoveryCause))
+					if err != nil {
+						return err
+					}
+					if err := withdrawLifecycleDecision(q, deref(problem.QuestionID), &project, "Earlier card was superseded."); err != nil {
+						return err
+					}
+				}
 				for turn := range deliveryRecoveryTurnLimit {
 					if !tc.spent {
 						break

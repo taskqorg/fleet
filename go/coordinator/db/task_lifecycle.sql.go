@@ -410,7 +410,8 @@ func (q *Queries) TaskAutomaticOverdue(ctx context.Context, limit int32) ([]stri
 
 const taskAutomaticStartAllowed = `-- name: TaskAutomaticStartAllowed :one
 SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
- AND CASE WHEN a.verification_key IS NOT NULL
+ AND CASE WHEN a.replan THEN t.held_by IS NULL AND t.wait_reason='review replan'
+          WHEN a.verification_key IS NOT NULL
           THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
           WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
@@ -426,12 +427,23 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
        t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
       THEN t.id ELSE '' END::text AS registered_task_id
 FROM (
- SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
+ SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key,false AS replan FROM task_recovery r WHERE r.execution_id=$1::text
  UNION ALL
- SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key FROM task_delivery_verification v WHERE v.execution_id=$1::text
+ SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key,false FROM task_delivery_verification v WHERE v.execution_id=$1::text
+ UNION ALL
+ SELECT e.task_id,coalesce((p.data->>'startedAt')::timestamptz,'epoch') + $2::int * interval '1 second',
+  false,NULL::text[],NULL::text,true
+ FROM execution e LEFT JOIN problem p ON p.cause='review-nonconvergent:'||e.task_id AND p.state='open' AND p.tombstoned_at IS NULL
+  AND p.data->>'executionId'=e.id AND NOT (p.data ?| ARRAY['timedOut','restartReason','restartRequested','finished','escalated','appliedAt'])
+ WHERE e.id=$1::text AND e.data->>'reviewReplan'='true'
 ) a JOIN task t ON t.id=a.task_id
 LEFT JOIN task_delivery_result dr ON dr.task_id=t.id
 `
+
+type TaskAutomaticStartAllowedParams struct {
+	ExecutionID            string
+	ReplanPreparingSeconds int32
+}
 
 type TaskAutomaticStartAllowedRow struct {
 	Allowed          bool
@@ -442,8 +454,8 @@ type TaskAutomaticStartAllowedRow struct {
 
 // Absence means an ordinary (non-automatic) turn. Preview can read this
 // predicate in its snapshot, while dispatch first locks the task row.
-func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, executionID string) (TaskAutomaticStartAllowedRow, error) {
-	row := q.db.QueryRow(ctx, taskAutomaticStartAllowed, executionID)
+func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, arg TaskAutomaticStartAllowedParams) (TaskAutomaticStartAllowedRow, error) {
+	row := q.db.QueryRow(ctx, taskAutomaticStartAllowed, arg.ExecutionID, arg.ReplanPreparingSeconds)
 	var i TaskAutomaticStartAllowedRow
 	err := row.Scan(
 		&i.Allowed,
@@ -459,6 +471,8 @@ SELECT t.id FROM task t JOIN (
  SELECT r.task_id FROM task_recovery r WHERE r.execution_id=$1::text
  UNION ALL
  SELECT v.task_id FROM task_delivery_verification v WHERE v.execution_id=$1::text
+ UNION ALL
+ SELECT e.task_id FROM execution e WHERE e.id=$1::text AND e.data->>'reviewReplan'='true'
 ) a ON t.id=a.task_id
 FOR SHARE OF t
 `
@@ -2820,14 +2834,6 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
   )
  )
 UNION ALL
-SELECT t.id,t.updated_at FROM task t
-JOIN task_wake w ON w.id='task:'||t.id AND w.disposition IS NULL AND w.next_attempt_at>now()
-JOIN problem p ON p.cause='review-nonconvergent:'||t.id AND p.state='open' AND p.tombstoned_at IS NULL
-JOIN execution e ON e.id=p.data->>'executionId'
-WHERE t.state='waiting' AND t.wait_reason='review replan' AND t.held_by IS NULL AND t.tombstoned_at IS NULL
- AND NOT (p.data ?| ARRAY['timedOut','restartReason','finished','escalated','escalationReason','appliedAt'])
- AND e.state='preparing' AND (p.data->>'startedAt')::timestamptz + $2::int * interval '1 second' <= now()
-UNION ALL
 SELECT t.id,t.updated_at FROM task_delivery_result dr JOIN task t ON t.id=dr.task_id AND t.project_id=dr.project_id
 WHERE t.state='failed' AND t.tombstoned_at IS NULL
  AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
@@ -2835,18 +2841,16 @@ WHERE t.state='failed' AND t.tombstoned_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id
   AND (w.disposition IS NULL OR w.disposition='historical installed delivery needs recovery'))
 ) candidate
-ORDER BY candidate.updated_at,candidate.id LIMIT $3::int
+ORDER BY candidate.updated_at,candidate.id LIMIT $2::int
 `
 
 type TaskWakeAuditTasksParams struct {
-	RecoveryWindowSeconds  int32
-	ReplanPreparingSeconds int32
-	Lim                    int32
+	RecoveryWindowSeconds int32
+	Lim                   int32
 }
 
-// Advance a legacy replan wake scheduled under the old, longer turn deadline.
 func (q *Queries) TaskWakeAuditTasks(ctx context.Context, arg TaskWakeAuditTasksParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskWakeAuditTasks, arg.RecoveryWindowSeconds, arg.ReplanPreparingSeconds, arg.Lim)
+	rows, err := q.db.Query(ctx, taskWakeAuditTasks, arg.RecoveryWindowSeconds, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

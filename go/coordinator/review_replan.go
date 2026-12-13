@@ -150,17 +150,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 			return "", deadline, nil
 		}
 		if !r.TimedOut {
-			r.TimedOut = true
-			if err := reviewReplanSave(q, p, r); err != nil {
-				return "", time.Time{}, err
-			}
-			if err := reviewReplanNote(q, p, "The replan reached its deadline. Fleet is waiting for confirmation that it stopped."); err != nil {
-				return "", time.Time{}, err
-			}
-			if _, err := requestExecutionStopWithPolicy(q, e.ID, false, reviewReplanTimeout); err != nil {
-				return "", time.Time{}, err
-			}
-			return "review replan timed out, awaiting stop", now, nil
+			return "review replan timed out, awaiting stop", now, stopReviewReplan(q, p, &r)
 		}
 		return "review replan timed out, awaiting stop", time.Time{}, nil
 	}
@@ -180,6 +170,42 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	default:
 		return "review replan applied", time.Time{}, reviewReplanApply(q, t, p, &r, "")
 	}
+}
+
+// The deadline audit also runs while task decisions, operator pause or a Hold
+// are preventing the ordinary review replan wake from advancing.
+func expireReviewReplanPreparation(q *Request, taskID string, now time.Time) error {
+	p, r, err := reviewReplanLoad(q, taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || p.State != "open" || r.ExecutionID == "" || r.TimedOut || r.RestartReason != "" ||
+		r.Finished || r.Escalated || r.AppliedAt != nil || now.Before(r.StartedAt.Add(reviewReplanPreparing)) {
+		return err
+	}
+	if err := lockExecutionTask(q, r.ExecutionID); err != nil {
+		return err
+	}
+	if err := q.db().DispExecLock(q.ctx(), r.ExecutionID); err != nil {
+		return err
+	}
+	e, err := executionMaybe(q, r.ExecutionID)
+	if err != nil || e == nil || e.State != "preparing" || e.TaskID != taskID || e.SessionID != r.SessionID {
+		return err
+	}
+	return stopReviewReplan(q, p, &r)
+}
+
+func stopReviewReplan(q *Request, p db.Problem, r *reviewReplan) error {
+	r.TimedOut = true
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return err
+	}
+	if err := reviewReplanNote(q, p, "The replan reached its deadline. Fleet is waiting for confirmation that it stopped."); err != nil {
+		return err
+	}
+	_, err := requestExecutionStopWithPolicy(q, r.ExecutionID, false, reviewReplanTimeout)
+	return err
 }
 
 func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string, time.Time, error) {
