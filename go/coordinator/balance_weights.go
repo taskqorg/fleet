@@ -142,6 +142,7 @@ func newConversationStart(e *dispatchExecution) bool {
 
 // excludeZeroShare applies a zero share to a new conversation whose profile fixes one agent kind
 // (work-allocation.md, Owner-set shares). The run waits with the reason; it is never moved or failed here.
+// A transient skip (a full host) gives way: the zero share is why the route never starts, not the slot.
 // A child keeps its parent's kind, except a review, which is a conversation of its own.
 func excludeZeroShare(q *Request, e *dispatchExecution, installation contract.PersonSettings, candidates []*candidate) {
 	if !newConversationStart(e) || e.ParentExecutionID != nil && e.Dispatch.Reviewer == "" ||
@@ -158,7 +159,7 @@ func excludeZeroShare(q *Request, e *dispatchExecution, installation contract.Pe
 	fixed := firstString(e.Dispatch.Harness, harnessOfProfile(e.AgentConfig))
 	for _, c := range candidates {
 		i := slices.Index(balanceWeightKinds[:], firstString(c.Harness, fixed))
-		if i >= 0 && (*installation.Weights)[i] == 0 && c.Skipped == "" {
+		if i >= 0 && (*installation.Weights)[i] == 0 && (c.Skipped == "" || passingCause(c.Cause)) {
 			skipCandidate(c, RefusalPlacementBalanceShares, balanceSharesCause, balanceSharesReason)
 			c.limitAccount = nil
 		}

@@ -599,7 +599,7 @@ func describeReviewIndependence(cs []*candidate, winner *candidate) *reviewIndep
 	review.Reason = "No other agent kind is permitted for this review."
 	for _, c := range cs {
 		if c.Reviewer != winner.Reviewer && c.Skipped == "" {
-			review.Reason = reviewLabel(c.Reviewer) + ": can start only on a standby host, so the active host's reviewer runs first."
+			review.Reason = reviewLabel(c.Reviewer) + ": was ready, but placement ranked the writer's agent kind first."
 			return review
 		}
 	}
