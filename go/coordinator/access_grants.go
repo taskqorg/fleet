@@ -755,7 +755,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups}
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
-		if !accessOwnerRead(q) && g.AskedBy != actor(q, "operator") { // another person's ask: say nothing about it
+		if !accessReadable(q, g) && g.AskedBy != actor(q, "operator") { // a grant the caller may not read: say nothing about it
 			return no, fail(409, "Request "+r.RequestId+" is already used: use a new requestId")
 		}
 		if g.ServerID == *r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
