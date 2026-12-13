@@ -265,6 +265,40 @@ func requireCurrentClosedChangeRecovery(q *Request, taskID string, p db.Problem)
 	return nil
 }
 
+func deferClosedChangeDecisionForReplan(q *Request, t db.Task) error {
+	cause := taskRecoveryCause(t.ID, deliveryRecoveryCause)
+	p, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	row, err := linkedRecoveryQuestion(q, p)
+	if err != nil || row.ID == "" {
+		return err
+	}
+	var decision workStallDecision
+	if err := lenientDecode(row.Data, &decision); err != nil {
+		return err
+	}
+	if decision.ClosedChange == nil {
+		if isClosedChangeProblem(p, deliveryRecoveryCause) && isLegacyClosedChangeQuestion(row) {
+			return problemClose(q, cause)
+		}
+		return nil
+	}
+	_, _, err = closedChangeReplan(q, t, decision.ClosedChange)
+	if errors.Is(err, errTaskWaitingReviewReplan) {
+		return problemClose(q, cause)
+	}
+	var refusal *HTTPError
+	if errors.As(err, &refusal) && refusal.Code == 409 {
+		return nil
+	}
+	return err
+}
+
 // reconcileReviewConvergenceClosedChange runs under the task's lifecycle lock.
 func reconcileReviewConvergenceClosedChange(q *Request, target deliveryRecoveryTarget, head string) (bool, error) {
 	id, change := deref(target.worker.TaskID), target.key()

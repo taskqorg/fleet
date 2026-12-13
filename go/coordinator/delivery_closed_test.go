@@ -335,6 +335,16 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 				t.Fatalf("open closed-change questions = %d, want %d (%v)", count, want, err)
 			}
 		}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: project, Text: "Review replan",
+				Data: reviewReplan{TaskID: taskID, Escalated: true}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := replanDeadlineStep(t, e, taskID, time.Now()); got != "review replan awaits owner" {
+			t.Fatalf("stale closed-change question blocked the review replan: %q", got)
+		}
+		assertOpenCards(0)
 		for range 2 {
 			deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 			assertOpenCards(0)

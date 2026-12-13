@@ -80,19 +80,22 @@ func replanOwnerCards(t *testing.T, e *testCoordEnv, taskID string) int {
 // P-2568: a replan run that never left preparing kept its unowned Problem
 // working for hours. At the replan limit it now goes to the owner at once.
 func TestReviewReplanPreparingAtLimitGoesToOwner(t *testing.T) {
-	t.Run("pending start", func(t *testing.T) { testReviewReplanPreparingAtLimit(t, false) })
-	t.Run("handed out", func(t *testing.T) { testReviewReplanPreparingAtLimit(t, true) })
+	t.Run("unplaced", func(t *testing.T) { testReviewReplanPreparingAtLimit(t, false, false) })
+	t.Run("pending start", func(t *testing.T) { testReviewReplanPreparingAtLimit(t, true, false) })
+	t.Run("handed out", func(t *testing.T) { testReviewReplanPreparingAtLimit(t, true, true) })
 }
 
-func testReviewReplanPreparingAtLimit(t *testing.T, handedOut bool) {
+func testReviewReplanPreparingAtLimit(t *testing.T, placed, handedOut bool) {
 	t.Helper()
 	e := openTestCoordinator(t, false)
 	taskID, plan := startReplanForDeadline(t, e)
-	host := "replan-prep-host"
-	e.registerHost(t, host)
-	lifecycleSQL(t, e, `UPDATE execution SET state='preparing', host_id=$2, data=data-'stopRequested' WHERE id=$1`, plan.ExecutionID, host)
-	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
-		VALUES($1,$2,$3,$4,'start','pending',$5,'{}')`, newID(), plan.ExecutionID, plan.SessionID, host, handedOut)
+	if placed {
+		host := "replan-prep-host"
+		e.registerHost(t, host)
+		lifecycleSQL(t, e, `UPDATE execution SET state='preparing', host_id=$2, data=data-'stopRequested' WHERE id=$1`, plan.ExecutionID, host)
+		lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
+			VALUES($1,$2,$3,$4,'start','pending',$5,'{}')`, newID(), plan.ExecutionID, plan.SessionID, host, handedOut)
+	}
 	limit := plan.StartedAt.Add(recoveryWindow)
 	if got := replanDeadlineStep(t, e, taskID, limit.Add(-time.Minute)); got != "" {
 		t.Fatalf("before the limit = %q", got)

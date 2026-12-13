@@ -917,8 +917,12 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 								return err
 							}
 							item, err := q.db().ProblemGet(q.ctx(), stall.ID)
-							if err != nil || item.State != "open" || item.QuestionID != nil || jsonPathString(item.Data, "cardFault") != "no_eligible_controls" {
-								return fmt.Errorf("refused retry should retain a Fleet fault without a Cancel-only card: state=%s question=%v error=%v", item.State, item.QuestionID, err)
+							if err != nil || item.State != "open" || item.QuestionID == nil {
+								return fmt.Errorf("refused retry without duty should reach the owner: state=%s question=%v error=%v", item.State, item.QuestionID, err)
+							}
+							card, err := q.db().TaskQuestion(q.ctx(), *item.QuestionID)
+							if err != nil || card.State != db.QuestionStateOpen || len(tgChoices(card.Options)) != 0 || jsonPathString(card.Data, "escalation") != "only-you" {
+								return fmt.Errorf("owner card should ask for direction without a Cancel-only choice: state=%s options=%s error=%v", card.State, card.Options, err)
 							}
 							var evidence workStallEvidence
 							if err := lenientDecode(item.Data, &evidence); err != nil {
@@ -929,8 +933,8 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 								return err
 							}
 							item, err = q.db().ProblemGet(q.ctx(), stall.ID)
-							if err != nil || jsonPathString(item.Data, "cardFault") != "no_eligible_controls" {
-								return fmt.Errorf("refresh lost the same stall's Fleet fault: %s (%v)", item.Data, err)
+							if err != nil || deref(item.QuestionID) != card.ID {
+								return fmt.Errorf("refresh lost the same stall's owner card: %v (%v)", item.QuestionID, err)
 							}
 							if err := advanceWorkStall(q, now, stall, false, false); err != nil {
 								return err

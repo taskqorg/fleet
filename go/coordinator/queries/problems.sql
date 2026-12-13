@@ -807,6 +807,8 @@ SELECT p.* FROM problem p
 WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bot_id IS NULL
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
+  -- The replan reducer owns this cause and publishes its own decision with recovery choices.
+  AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%')
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
   AND GREATEST(p.phase_at, @started::timestamptz) <= @before::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
@@ -827,9 +829,8 @@ WHERE id = @id;
 UPDATE problem SET owner_bot_id = @bot::text, wake_reason = 'owner-deadline', woken_at = NULL
 WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
 
--- name: ProjectPMBot :one
--- The project's PM bot, the rung after the Problems duty: a live, unpaused bot of the project on the pm profile.
+-- name: ProjectPMBots :many
+-- Live, unpaused PM candidates in stable order. Admission checks each candidate's current authority.
 SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
-ORDER BY b.id
-LIMIT 1;
+ORDER BY b.id;

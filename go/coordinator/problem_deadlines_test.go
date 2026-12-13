@@ -52,6 +52,8 @@ func TestProblemOwnerDeadlineWalksTheChain(t *testing.T) {
 	young := seedUnownedProblem(t, e, "review-convergence", "hello-world", `{}`, now.Add(-time.Minute))
 	nobody := seedUnownedProblem(t, e, "review-convergence", "hello-world", `{}`, old)
 	watchdog := seedUnownedProblem(t, e, "watchdog", "", `{}`, old)
+	replan := seedUnownedProblem(t, e, "review-convergence", "hello-world", `{}`, old)
+	lifecycleSQL(t, e, "UPDATE problem SET cause=$2 WHERE id=$1", replan, reviewReplanCause(newID()))
 	// A Problem whose own run is still live has a mover.
 	host := "deadline-live-host"
 	e.registerHost(t, host)
@@ -64,7 +66,7 @@ func TestProblemOwnerDeadlineWalksTheChain(t *testing.T) {
 	if owner, card := problemActor(t, e, nobody); owner != "" || !card {
 		t.Fatalf("no bot at all: owner=%q card=%v, want an owner card", owner, card)
 	}
-	for name, id := range map[string]string{"young": young, "watchdog": watchdog, "moving": moving} {
+	for name, id := range map[string]string{"young": young, "watchdog": watchdog, "moving": moving, "replan": replan} {
 		if owner, card := problemActor(t, e, id); owner != "" || card {
 			t.Fatalf("%s Problem got an actor: owner=%q card=%v", name, owner, card)
 		}
@@ -79,6 +81,9 @@ func TestProblemOwnerDeadlineWalksTheChain(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('deadline-a-helper','hello-world',$1,1)`, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul)
 		VALUES ('deadline-a-helper',1,'helper','Helper','claude','','')`)
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('deadline-a-pm','hello-world','departed@example.invalid',1)`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul)
+		VALUES ('deadline-a-pm',1,'departed-pm','PM','pm','','')`)
 	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('deadline-pm','hello-world',$1,1)`, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul)
 		VALUES ('deadline-pm',1,'pm','PM','pm','','')`)
@@ -105,9 +110,9 @@ func TestProblemOwnerDeadlineWalksTheChain(t *testing.T) {
 	if owner, _ := problemActor(t, e, withDuty); owner != "deadline-duty" {
 		t.Fatalf("duty rung: owner=%q, want deadline-duty", owner)
 	}
-	var reason string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(wake_reason,'') FROM problem WHERE id=$1`, withDuty).Scan(&reason); err != nil || reason != "owner-deadline" {
-		t.Fatalf("assigned Problem wake reason = %q (%v)", reason, err)
+	var dutyRuns int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM execution WHERE bot_id='deadline-duty'").Scan(&dutyRuns); err != nil || dutyRuns != 1 {
+		t.Fatalf("duty wake without a Problems trigger = %d (%v), want 1", dutyRuns, err)
 	}
 }
 

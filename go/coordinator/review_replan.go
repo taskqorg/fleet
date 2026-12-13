@@ -86,6 +86,9 @@ func independentReviewIdentity(candidate agentExecution, executionID, sessionID 
 // Advances the existing task wake. Terminal execution and retirement receipts
 // wake this task as usual, including after coordinator restart.
 func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, error) {
+	if err := deferClosedChangeDecisionForReplan(q, t); err != nil {
+		return "", time.Time{}, err
+	}
 	if reason, err := waitReason(q, t.ID); err != nil || reason != "" {
 		return reason, time.Time{}, err
 	}
@@ -180,9 +183,11 @@ func cancelExpiredReplanStart(q *Request, id string) error {
 	if err != nil || run == nil || run.State != "preparing" || isTrue(run.StopRequested) {
 		return err
 	}
-	never, err := q.db().DispStartNeverHandedOut(q.ctx(), &id)
-	if err != nil || !never {
-		return err
+	if run.HostID != nil {
+		never, err := q.db().DispStartNeverHandedOut(q.ctx(), &id)
+		if err != nil || !never {
+			return err
+		}
 	}
 	_, err = requestExecutionStopWithPolicy(q, id, false, reviewReplanDeadlineStop)
 	return err

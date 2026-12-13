@@ -46,16 +46,11 @@ func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 			if err != nil {
 				return err
 			}
-			var wakeDuty bool
-			if err := withSavepoint(q, func(q *Request) (err error) {
-				wakeDuty, err = handOffDueProblem(q, p)
-				return err
+			if err := withSavepoint(q, func(q *Request) error {
+				return handOffDueProblem(q, p)
 			}); err != nil {
 				log.Printf("problem owner deadline %s: %v", problemCode(p.Seq), err)
 				return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "failed"})
-			}
-			if wakeDuty {
-				afterCommit(q, a.wakeBots)
 			}
 			return nil
 		})
@@ -66,50 +61,43 @@ func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 	return nil
 }
 
-func handOffDueProblem(q *Request, p db.Problem) (bool, error) {
+func handOffDueProblem(q *Request, p db.Problem) error {
 	bot, rung, err := nextProblemActor(q, p)
 	if err != nil {
-		return false, err
-	}
-	if rung == "pm-bot" {
-		admitted, err := wakeDeadlinePM(q, p, bot)
-		if err != nil {
-			return false, err
-		}
-		if !admitted {
-			bot = ""
-		}
+		return err
 	}
 	if bot == "" {
 		rung = "owner"
 		if err := askProblemOwnerDeadline(q, p); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if err := q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: rung}); err != nil {
-		return false, err
+		return err
 	}
 	if bot == "" {
-		return false, nil
+		return nil
 	}
 	n, err := q.db().ProblemAssignDueOwner(q.ctx(), db.ProblemAssignDueOwnerParams{ID: p.ID, Bot: bot})
 	if err != nil || n == 0 {
-		return false, err
+		return err
 	}
-	if rung == "pm-bot" {
-		if err := q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: []string{p.ID}, StuckWakes: problemStuckWakes}); err != nil {
-			return false, err
-		}
+	if err := q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: []string{p.ID}, StuckWakes: problemStuckWakes}); err != nil {
+		return err
 	}
-	return rung == "duty", audit(q, "problem:"+p.ID, "owner-deadline", nil, rung+":"+bot,
+	return audit(q, "problem:"+p.ID, "owner-deadline", nil, rung+":"+bot,
 		auditExtra{ProjectID: p.ProjectID, Reason: problemOwnerDeadlineReason(p)})
 }
 
-// The PM may have no Problems trigger. Queue a turn in its Problem conversation.
-func wakeDeadlinePM(q *Request, p db.Problem, botID string) (bool, error) {
+// A deadline handoff admits a turn in the Problem conversation even when the
+// bot has no batch trigger. The director must be able to act in the target project.
+func wakeDeadlineBot(q *Request, p db.Problem, botID string) (bool, error) {
 	bot, err := readStallDutyBot(q, botID)
 	if err != nil || bot == nil || bot.Paused {
 		return false, err
+	}
+	if p.ProjectID != nil && !mayAccessProjectID(q.peopleSnapshot().person(bot.Director), *p.ProjectID) {
+		return false, nil
 	}
 	_, _, admitted, err := admitBotWake(q, bot, botWakeReq{
 		Cause: "owner-deadline", DedupKey: fmt.Sprintf("owner-deadline:%s:%d", p.ID, p.Reopened),
@@ -126,17 +114,32 @@ func wakeDeadlinePM(q *Request, p db.Problem, botID string) (bool, error) {
 func nextProblemActor(q *Request, p db.Problem) (string, string, error) {
 	projectID := deref(p.ProjectID)
 	duty, err := newProblemOwner(q, projectID)
-	if err != nil || duty != nil {
-		return deref(duty), "duty", err
+	if err != nil {
+		return "", "", err
+	}
+	if duty != nil {
+		admitted, err := wakeDeadlineBot(q, p, *duty)
+		if err != nil || admitted {
+			return *duty, "duty", err
+		}
 	}
 	if projectID == "" || p.Source == "task-recovery" {
 		return "", "", nil
 	}
-	bot, err := q.db().ProjectPMBot(q.ctx(), projectID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", nil
+	bots, err := q.db().ProjectPMBots(q.ctx(), projectID)
+	if err != nil {
+		return "", "", err
 	}
-	return bot, "pm-bot", err
+	for _, bot := range bots {
+		if bot == deref(duty) {
+			continue
+		}
+		admitted, err := wakeDeadlineBot(q, p, bot)
+		if err != nil || admitted {
+			return bot, "pm-bot", err
+		}
+	}
+	return "", "", nil
 }
 
 func problemOwnerDeadlineReason(p db.Problem) string {

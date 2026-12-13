@@ -2051,6 +2051,8 @@ SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.s
 WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bot_id IS NULL
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
+  -- The replan reducer owns this cause and publishes its own decision with recovery choices.
+  AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%')
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
   AND GREATEST(p.phase_at, $1::timestamptz) <= $2::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
@@ -2220,19 +2222,31 @@ func (q *Queries) ProblemsWoken(ctx context.Context, ids []string) error {
 	return err
 }
 
-const projectPMBot = `-- name: ProjectPMBot :one
+const projectPMBots = `-- name: ProjectPMBots :many
 SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.project_id = $1::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
 ORDER BY b.id
-LIMIT 1
 `
 
-// The project's PM bot, the rung after the Problems duty: a live, unpaused bot of the project on the pm profile.
-func (q *Queries) ProjectPMBot(ctx context.Context, projectID string) (string, error) {
-	row := q.db.QueryRow(ctx, projectPMBot, projectID)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+// Live, unpaused PM candidates in stable order. Admission checks each candidate's current authority.
+func (q *Queries) ProjectPMBots(ctx context.Context, projectID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, projectPMBots, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const publishingProblemByTechnicalRequest = `-- name: PublishingProblemByTechnicalRequest :one
