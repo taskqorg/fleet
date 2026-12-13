@@ -166,6 +166,8 @@ type live struct {
 	native         string
 	seq            uint64
 	completed      bool
+	resultAt       time.Time // the harness's final successful result record was seen (Claude)
+	settled        bool      // the executor tore the owned processes down after that result; not an operator stop
 	stopped        bool
 	owned          map[int]string
 	journaled      map[int]bool // owned pids already in the journal's owned table
@@ -187,6 +189,16 @@ type live struct {
 	peakRSS uint64
 	cpu     map[int]float64
 	spanned bool // the execution span is written
+}
+
+// resultGrace is how long a Claude process may outlive its final result record (output flush, hooks, MCP children)
+// before the executor tears the owned processes down. Process exit and stdout close are not required for a finished turn.
+var resultGrace = 20 * time.Second
+
+// settleDue: the final successful result was seen, the process has not exited, and no stop or teardown is under way.
+// The result alone never completes the run: the status still needs artifact staging and the closed-process event.
+func (l *live) settleDue(now time.Time) bool {
+	return !l.resultAt.IsZero() && !l.settled && !l.stopped && !l.cleanupUnknown && !l.exitedNow() && now.Sub(l.resultAt) >= resultGrace
 }
 
 // account adds one snapshot of the owned tree to the run's peak memory and CPU.
@@ -1495,7 +1507,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 			return false, err
 		}
 	}
-	if exited || l.stopped {
+	if exited || l.stopped || l.settled {
 		if l.mcp != nil {
 			if err := l.mcp.close(); err != nil {
 				return false, err
@@ -1567,6 +1579,9 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 			}
 			if projection["completed"] == true {
 				l.completed = true
+				if name == "claude" && l.resultAt.IsZero() {
+					l.resultAt = time.Now()
+				}
 			}
 			l.seq++
 			retained := jObj(jClone(event))
@@ -1581,6 +1596,9 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		default:
 			drained = true
 		}
+	}
+	if l.settleDue(time.Now()) {
+		l.settled = true
 	}
 	if time.Since(l.lastSample) >= 2*time.Second {
 		l.seq++
@@ -1663,6 +1681,9 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 	case l.stopped:
 		status = "stopped"
 	case l.state != nil && l.state.Success() && l.completed:
+		status = "completed"
+	case l.settled && l.completed:
+		// Own teardown after the final result: the process was killed, so the exit code says nothing.
 		status = "completed"
 	}
 	if err := e.finish(l.command, status, l.native); err != nil {

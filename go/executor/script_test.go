@@ -379,3 +379,47 @@ func TestSignalRaceWithExit(t *testing.T) {
 		t.Fatal("gone misjudged an exited, a reused or a live process")
 	}
 }
+
+// Requirement: a Claude turn whose final result was seen but whose process lingers is settled by the executor's own
+// scoped teardown after the grace; a stop, an unknown cleanup or a missing result never settles it.
+// Risk: the run stays running for hours and its queued continuation never starts.
+func TestSettleAfterFinalResult(t *testing.T) {
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	id, err := identity(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &live{cmd: cmd, exited: exited, owned: map[int]string{cmd.Process.Pid: id}}
+	now := time.Now()
+	if l.settleDue(now.Add(time.Hour)) {
+		t.Fatal("settled without a result")
+	}
+	l.resultAt = now
+	if l.settleDue(now.Add(resultGrace - time.Second)) {
+		t.Fatal("settled inside the grace")
+	}
+	l.stopped = true
+	if l.settleDue(now.Add(time.Hour)) {
+		t.Fatal("settled a stopped run")
+	}
+	l.stopped = false
+	if !l.settleDue(now.Add(resultGrace)) {
+		t.Fatal("not settled after the grace")
+	}
+	if err := l.cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("lingering process survived the teardown")
+	}
+	if l.settleDue(now.Add(time.Hour)) {
+		t.Fatal("settled an exited run")
+	}
+}
