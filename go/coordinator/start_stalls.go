@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -14,28 +15,79 @@ type startPlacementWait struct {
 	Reason  string `json:"reason"`
 }
 
-func dispatchPlacementWait(routes []*candidate, first *candidate, cause, detail string, now int64) *startPlacementWait {
-	wait := &startPlacementWait{Detail: detail, Reason: "No eligible host can start this run"}
-	switch code, _ := ClassifyCauseString(cause); code {
-	case RefusalHostConcurrency:
-		wait.Reason = "Eligible hosts are full"
-	case RefusalHostOffline:
-		wait.Reason = "Eligible hosts are offline"
-	case RefusalHostOverloaded:
-		wait.Reason = "Eligible hosts are overloaded"
-	case RefusalHostUpdating:
-		wait.Reason = "Waiting for a host update"
-	case RefusalHostPaused:
-		wait.Reason = "Eligible hosts are paused"
-	case RefusalHostTool:
-		wait.Reason = "A required coding tool is unavailable"
-	case RefusalHostRoots, RefusalHostDesignCheckout, RefusalHostReviewCheckout:
-		wait.Reason = "No compatible project checkout is configured"
-	case RefusalSubscriptionNotReady, RefusalSubscriptionRefused:
-		wait.Reason = "Waiting for an eligible account sign-in"
-	case RefusalBudgetReached:
-		wait.Reason = "Waiting for budget"
+func startPlacementReason(cause, detail string) string {
+	code, _ := ClassifyCauseString(cause)
+	if code == "" {
+		// Retained runs may have a wait detail but no route decision. Recognize
+		// these scheduler messages without displaying host paths or account names.
+		switch {
+		case strings.HasPrefix(detail, "coding tool unavailable: "):
+			code = RefusalHostTool
+		case strings.HasPrefix(detail, "No compatible repository checkout on "),
+			strings.HasPrefix(detail, "Fleet Design requires one configured Fleet checkout on "),
+			strings.Contains(detail, " is outside FLEET_PROJECT_ROOTS on "):
+			code = RefusalHostReviewCheckout
+		case strings.Contains(detail, " worktree root is read-only for "):
+			code = RefusalHostWorktreeReadOnly
+		}
 	}
+	switch code {
+	case RefusalHostConcurrency:
+		return "Eligible hosts are full"
+	case RefusalHostOffline:
+		return "Eligible hosts are offline"
+	case RefusalHostOverloaded:
+		return "Eligible hosts are overloaded"
+	case RefusalHostUpdating:
+		return "Waiting for a host update"
+	case RefusalHostPaused:
+		return "Eligible hosts are paused"
+	case RefusalHostTool:
+		return "A required coding tool is unavailable"
+	case RefusalHostRoots, RefusalHostDesignCheckout, RefusalHostReviewCheckout:
+		return "No compatible project checkout is configured"
+	case RefusalHostWorktreeReadOnly:
+		return "The project worktree is read-only"
+	case RefusalSubscriptionNotReady, RefusalSubscriptionRefused, RefusalReadinessSignInExpired:
+		return "Waiting for an eligible account sign-in"
+	case RefusalSubscriptionLimit:
+		return "Waiting for an account quota reading"
+	case RefusalSubscriptionPaused:
+		return "Eligible accounts are paused"
+	case RefusalBudgetReached:
+		return "Waiting for budget"
+	case RefusalHostForge, RefusalForgePermissionDenied:
+		return "Waiting for repository access"
+	case RefusalConnectionService, RefusalConnectionCaller, RefusalConnectionKey, RefusalConnectionIntake, RefusalHostConnection:
+		return "A required connection is unavailable"
+	case RefusalHostTrust, RefusalHostHolder, RefusalPlacementReviewAuthority:
+		return "Waiting for project or host access"
+	case RefusalDirectorSubscription, RefusalHostSubscriptionHarness, RefusalSubscriptionNotTaken, RefusalPlacementReviewBinding,
+		RefusalPlacementRequestedSubscription, RefusalSubscriptionModel, RefusalSubscriptionHarness:
+		return "No eligible account can run this work"
+	case RefusalPlacementOnlyHost, RefusalPlacementOnlySubscription, RefusalHostRequested, RefusalHostRemoved:
+		return "Placement settings exclude the available routes"
+	case RefusalHostReviewHarness, RefusalPlacementHarness, RefusalPlacementReviewProfile:
+		return "The requested harness is unavailable"
+	case RefusalPlacementHomeLogin:
+		return "Waiting for the conversation’s current account"
+	case RefusalHostDesignPlatform:
+		return "Waiting for a Linux host"
+	case RefusalHostStartAccess, RefusalHostWorkspaceVersion, RefusalHostCapabilityVersion:
+		return "An eligible host needs an executor update"
+	case RefusalHostAntigravitySandboxWrite:
+		return "The sandbox lacks worktree write access"
+	case RefusalHostAntigravitySandboxMeasuring:
+		return "Waiting for the sandbox write check"
+	case RefusalPlacementStartRefused:
+		return "The host refused to prepare the start"
+	}
+	return ""
+}
+
+func dispatchPlacementWait(routes []*candidate, first *candidate, cause, detail string, now int64) *startPlacementWait {
+	wait := &startPlacementWait{Detail: detail, Reason: firstString(startPlacementReason(cause, detail), "No eligible host can start this run")}
+
 	if first == nil || first.Stop {
 		return wait
 	}

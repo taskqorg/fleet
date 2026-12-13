@@ -233,6 +233,34 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	if len(reply.Stalls) != 0 {
 		t.Fatalf("quota stall stayed visible after placement: %+v", reply)
 	}
+	legacyWaits := []struct{ id, detail, cause, shown string }{
+		{"legacy-tool", "coding tool unavailable: browser on windows", "", "A required coding tool is unavailable"},
+		{"legacy-checkout", "No compatible repository checkout on windows", "", "No compatible project checkout is configured"},
+		{"legacy-readonly", "windows worktree root is read-only for codex", "host:windows:worktree-readonly", "The project worktree is read-only"},
+		{"legacy-paused", "windows is Paused", "host:windows:paused", "Eligible hosts are paused"},
+	}
+	for _, wait := range legacyWaits {
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES($1,$2,$1,'queued')`, wait.id, projectID)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,wait_reason,data)
+			VALUES($1,'agent_run','preparing',$2,$1,'placement',jsonb_build_object('createdAt',$3::bigint,'waitDetail',$4::text))`,
+			wait.id, projectID, time.Now().Add(-20*time.Minute).UnixMilli(), wait.detail)
+		if wait.cause != "" {
+			lifecycleSQL(t, e, `INSERT INTO route_decision(execution_id,project_id,candidates)
+				VALUES($1,$2,jsonb_build_array(jsonb_build_object('cause',$3::text,'skipped',$4::text)))`,
+				wait.id, projectID, wait.cause, wait.detail)
+		}
+	}
+	reply = contract.WorkStallsViewReply{}
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{projectID}}, e.ownerHeaders(), &reply)
+	reasons := make(map[string]string)
+	for _, row := range reply.Stalls {
+		reasons[row.TaskId] = row.Reason
+	}
+	for _, wait := range legacyWaits {
+		if got := reasons[wait.id]; got != "No host assigned · "+wait.shown {
+			t.Errorf("legacy placement wait %s: got %q, want %q", wait.id, got, wait.shown)
+		}
+	}
 }
 
 // T-FLT-594: ordinary placement must distinguish a full model window from a full subscription.

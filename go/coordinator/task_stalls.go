@@ -136,6 +136,8 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 			reason := "Waiting for placement"
 			if wait != nil && wait.Detail == start.Detail {
 				reason = wait.Reason
+			} else if known := startPlacementReason(start.LegacyCause, start.Detail); known != "" {
+				reason = known
 			} else {
 				switch deref(start.WaitReason) {
 				case "permission":
@@ -146,6 +148,10 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 					reason = "Waiting for a task dependency"
 				case "question":
 					reason = "Waiting for a task decision"
+				case "artifacts":
+					reason = "Waiting for required artifacts"
+				case botPausedWaitReason:
+					reason = "The bot is paused"
 				}
 			}
 			row.Kind, row.Reason = "placement", "No host assigned · "+reason

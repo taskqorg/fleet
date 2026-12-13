@@ -123,18 +123,34 @@ WITH preparing AS (
   SELECT t.id, t.code, t.title, e.host_id, e.wait_reason, e.id AS execution_id,
     coalesce(e.data->>'waitDetail','')::text AS detail,
     coalesce(e.data->'placementWait','null'::jsonb)::jsonb AS placement_wait,
+    coalesce(legacy.cause,'')::text AS legacy_cause,
     coalesce(to_timestamp(nullif(e.data->>'createdAt','0')::double precision / 1000), e.updated_at)::pg_catalog.timestamptz AS since,
     EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.host_id=e.host_id
       AND c.kind='start' AND c.status='pending' AND c.handed_out=false AND c.tombstoned_at IS NULL)::boolean AS pending_start
   FROM execution e LEFT JOIN session s ON s.id=e.session_id
   JOIN task t ON t.id=coalesce(e.task_id,e.review_task_id,s.task_id)
+  LEFT JOIN LATERAL (
+    SELECT c.value->>'cause' AS cause
+    FROM (
+      SELECT d.candidates, d.winner FROM route_decision d
+      WHERE d.execution_id=e.id AND e.host_id IS NULL
+        AND coalesce(e.data->'placementWait'->>'detail','') IS DISTINCT FROM e.data->>'waitDetail'
+      ORDER BY d.at DESC, d.id DESC LIMIT 1
+    ) decision
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(decision.candidates)='array' THEN decision.candidates ELSE '[]'::jsonb END
+    ) c(value)
+    WHERE decision.winner IS NULL AND c.value->>'skipped'=e.data->>'waitDetail'
+    LIMIT 1
+  ) legacy ON true
+
   WHERE e.kind='agent_run' AND e.state='preparing' AND e.tombstoned_at IS NULL
     AND (e.data->>'stopRequested') IS DISTINCT FROM 'true' AND (e.data->>'taskStopRequested') IS DISTINCT FROM 'true'
     AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
     AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
     AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
 )
-SELECT id, code, title, host_id, wait_reason, detail, placement_wait, since, pending_start
+SELECT id, code, title, host_id, wait_reason, detail, placement_wait, legacy_cause, since, pending_start
 FROM preparing
 ORDER BY id, since, execution_id
 `
@@ -152,6 +168,7 @@ type StartStallsViewRow struct {
 	WaitReason    *string
 	Detail        string
 	PlacementWait []byte
+	LegacyCause   string
 	Since         time.Time
 	PendingStart  bool
 }
@@ -174,6 +191,7 @@ func (q *Queries) StartStallsView(ctx context.Context, arg StartStallsViewParams
 			&i.WaitReason,
 			&i.Detail,
 			&i.PlacementWait,
+			&i.LegacyCause,
 			&i.Since,
 			&i.PendingStart,
 		); err != nil {
