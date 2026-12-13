@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const executionActiveOfSession = `-- name: ExecutionActiveOfSession :one
@@ -482,6 +484,35 @@ func (q *Queries) ExecutionTurnsOfSession(ctx context.Context, sessionID string)
 		return nil, err
 	}
 	return items, nil
+}
+
+const executionUnhandedStart = `-- name: ExecutionUnhandedStart :one
+SELECT c.status::text AS status, c.stop_detail,
+ coalesce(CASE WHEN e.data->>'handoffPlacedAt' ~ '^[0-9]{1,15}$'
+   THEN to_timestamp((e.data->>'handoffPlacedAt')::float8 / 1000) END,
+   LEAST(c.updated_at, $1::timestamptz))::timestamptz AS placed_at
+FROM execution e JOIN command c ON c.execution_id=e.id AND c.host_id=e.host_id
+WHERE e.id=$2::text AND c.kind='start'
+ AND c.handed_out=false AND c.status IN ('pending','stopped')
+ORDER BY c.seq DESC LIMIT 1
+`
+
+type ExecutionUnhandedStartParams struct {
+	CoordinatorStarted pgtype.Timestamptz
+	ExecutionID        string
+}
+
+type ExecutionUnhandedStartRow struct {
+	Status     string
+	StopDetail *string
+	PlacedAt   pgtype.Timestamptz
+}
+
+func (q *Queries) ExecutionUnhandedStart(ctx context.Context, arg ExecutionUnhandedStartParams) (ExecutionUnhandedStartRow, error) {
+	row := q.db.QueryRow(ctx, executionUnhandedStart, arg.CoordinatorStarted, arg.ExecutionID)
+	var i ExecutionUnhandedStartRow
+	err := row.Scan(&i.Status, &i.StopDetail, &i.PlacedAt)
+	return i, err
 }
 
 const executionUpdate = `-- name: ExecutionUpdate :exec

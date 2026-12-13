@@ -578,11 +578,10 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		return nil
 	}
 	title := firstString(deref(s.Code), "Task") + " " + s.Title
-	reason := cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240)
 	evidence := workStallEvidence{
 		TaskID: s.TaskID, TaskCode: deref(s.Code), ExecutionID: s.ExecutionID,
 		QuestionID:   s.QuestionID,
-		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: reason, Blocker: s.Blocker,
+		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240), Blocker: s.Blocker,
 	}
 	if s.QuestionKind == "acceptance" {
 		evidence.OwnerOnlyReason = ownerOnlyHumanAcceptance
@@ -597,6 +596,15 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		retried, refusal, err := settleHandoffExpiry(q, s)
 		if err != nil || retried {
 			return err
+		}
+		// A poll may have stored its blocker while expiry waited for the
+		// execution lock. Use the signal that is current after settlement.
+		run, err := executionMaybe(q, s.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if run != nil && run.WaitDetail != "" {
+			evidence.Reason = cutRunes(strings.Join(strings.Fields(run.WaitDetail), " "), 240)
 		}
 		if refusal != "" {
 			evidence.Reason = cutRunes(evidence.Reason+" Automatic retry refused: "+refusal, 480)

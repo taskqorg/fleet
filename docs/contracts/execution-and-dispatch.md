@@ -46,9 +46,9 @@ For managed publishing, `project_readiness` checks repository visibility and mer
 
 ## Handoff and turn recovery
 
-First start hand-out checks the selected account's live grant under a shared row lock. If a writer holds the row, the coordinator records the account ID and the lock wait on the execution. A host's long poll retries promptly in a fresh transaction, so a blocked account does not hold up other commands or a stop. The hand-off stall and review replan timeout use the recorded blocker when available. If no blocker was observed, they distinguish a pending start from a start already handed out.
+First start hand-out checks the selected account's live grant under a shared row lock. If a writer holds the row, the coordinator records the account ID and the lock wait on the execution. A host's long poll retries promptly in a fresh transaction, so a blocked account does not hold up other commands or a stop. Execution status shows when an unhanded start is waiting or stalled, including taskless runs and detached reviewers. The task stall, its owner card and the review replan timeout carry the recorded blocker when available. If no blocker was observed, they distinguish a pending start from a start already handed out.
 
-Stop and first hand-out use the same execution lock. Stop settles a preparing execution locally when its pending start is confirmed never handed out. When a poll has committed a hand-out, stop uses the host receipt path even if the response may have been lost.
+Stop and first hand-out use the same execution lock. Stop settles a preparing execution locally when its start is confirmed never handed out, including a start the coordinator refused. When a poll has committed a hand-out, stop uses the host receipt path even if the response may have been lost.
 
 A review replan uses the stopped writer as its evidence source and the inputs retained at replan admission. It has no delegated inputs to bind. The first hand-out rechecks the replan deadline when the poll is ready to commit.
 

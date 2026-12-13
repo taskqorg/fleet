@@ -88,6 +88,50 @@ func TestExecutionHandoffExpiryHonorsConcurrentHostHandout(t *testing.T) {
 	}
 }
 
+func TestExecutionHandoffExpiryRereadsConcurrentBlocker(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	task, sid, run, _ := seedPlacedRun(t, e, false, now.Add(-20*time.Minute))
+	// The pending transition leaves the stall open after the automatic retry is refused.
+	lifecycleSQL(t, e, `UPDATE session SET payload=payload||'{"pendingTransition":{}}' WHERE id=$1`, sid)
+	var command string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM command WHERE execution_id=$1 AND kind='start'", run).Scan(&command); err != nil {
+		t.Fatal(err)
+	}
+	reason := (&handoutAccountLock{id: "invented-stall-account"}).Error()
+	acquired, committed, barrier := holdCaptureTestTx(t, e, func(q *Request) error {
+		if err := q.db().DispExecLock(q.ctx(), run); err != nil {
+			return err
+		}
+		return setStartHandoutWait(q, pollCommandView{ID: command, ExecutionID: run, Kind: "start", HandedOut: new(false)}, handoffStall, reason)
+	})
+	select {
+	case <-acquired:
+	case err := <-committed:
+		t.Fatalf("could not hold the poll transaction: %v", err)
+	}
+	audit := make(chan error, 1)
+	go func() { audit <- auditWorkStalls(e.ctx, e.app, now) }()
+	waitCaptureTestBlocker(t, e, barrier.pid)
+	barrier.commit()
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-audit; err != nil {
+		t.Fatal(err)
+	}
+	var observed string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'reason' FROM problem
+		WHERE data->>'taskId'=$1 AND state='open' AND data->>'stallKind'='handoff'`, task).Scan(&observed); err != nil ||
+		!strings.Contains(observed, reason) {
+		t.Fatalf("ordinary stall omitted the committed blocker: %q (%v)", observed, err)
+	}
+	if card := workStallCardText(workStallEvidence{Kind: handoffStall, Reason: observed}, db.Task{Title: "Task"}, "en"); !strings.Contains(card, reason) {
+		t.Fatalf("owner card omitted the committed blocker: %q", card)
+	}
+}
+
 // T-FLT-947: a run placed on a host sat in preparing with no event and hid its
 // task from every stall check. Past the handoff limit it is a stall, the run is
 // cancelled (it never started) and the task is retried once.
@@ -249,6 +293,20 @@ func TestExecutionDispatchWaitVisibleInStallsView(t *testing.T) {
 		if len(live.Stalls) != 1 || live.Stalls[0].Reason != "No host assigned · "+tc.want {
 			t.Errorf("scoped placement reason for %s: %+v", tc.code, live.Stalls)
 		}
+	}
+}
+
+func TestDetachedReviewShowsUnhandedStallInExecutionStatus(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	_, sid, run, host := seedPlacedRun(t, e, false, time.Now().Add(-20*time.Minute))
+	lifecycleSQL(t, e, `UPDATE session SET payload='{"access":"read","branch":false,"role":"reviewer"}' WHERE id=$1`, sid)
+	reason := (&handoutAccountLock{id: "invented-review-account"}).Error()
+	lifecycleSQL(t, e, `UPDATE execution SET data=data||jsonb_build_object('waitDetail',$2::text) WHERE id=$1`, run, reason)
+	var status contract.ExecutionStatusReply
+	e.opInto(t, "execution_status", doc{"executionId": run}, e.ownerHeaders(), &status)
+	if s := status.StartHandout; s == nil || !s.Stalled || s.HostId != host || s.Reason != reason {
+		t.Fatalf("detached review hand-out stall = %+v", s)
 	}
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -60,12 +61,15 @@ func TestStartHandoutRetriesAccountContention(t *testing.T) {
 	task, _, run := seedPlacedRunOnHost(t, e, host, false, now)
 	bindStartAccount(t, e, run, account)
 	var competitors [4]string
+	var taskless string
 	for i := range competitors {
 		otherHost := "taskless-" + newID()[:8]
 		e.registerHost(t, otherHost)
-		placeTasklessStart(t, e, otherHost, account)
+		taskless = placeTasklessStart(t, e, otherHost, account)
 		competitors[i] = otherHost
 	}
+	lifecycleSQL(t, e, `UPDATE execution SET data=data||jsonb_build_object('handoffPlacedAt',$2::bigint) WHERE id=$1`,
+		taskless, now.Add(-executionHandoffLimit-time.Minute).UnixMilli())
 	finishLock := holdStartAccount(t, e, account)
 	unlockAt := time.Now().Add(2 * time.Second)
 	for _, otherHost := range competitors {
@@ -74,6 +78,11 @@ func TestStartHandoutRetriesAccountContention(t *testing.T) {
 			t.Fatalf("competing starts during the lock: %d commands, retry=%v, err=%v", len(locked), retry, err)
 		}
 	}
+	var view contract.ExecutionStatusReply
+	e.opInto(t, "execution_status", doc{"executionId": taskless}, e.ownerHeaders(), &view)
+	if s := view.StartHandout; s == nil || !s.Stalled || s.HostId != competitors[len(competitors)-1] || !strings.Contains(s.Reason, account) {
+		t.Fatalf("taskless hand-out stall = %+v", s)
+	}
 
 	// Use the actual long poll. No command write or heartbeat should be needed to wake this start.
 	reply := make(chan struct {
@@ -81,7 +90,7 @@ func TestStartHandoutRetriesAccountContention(t *testing.T) {
 		body map[string]any
 	}, 1)
 	go func() {
-		code, body := e.callJSON(t, "POST", "/api/hosts/poll?wait=7s", doc{"hostId": host, "platform": "win32"}, headers)
+		code, body := e.callJSON(t, "POST", "/api/hosts/poll?wait=9s", doc{"hostId": host, "platform": "win32"}, headers)
 		reply <- struct {
 			code int
 			body map[string]any
@@ -122,18 +131,47 @@ func TestStartHandoutRetriesAccountContention(t *testing.T) {
 	// Hold the lock for two seconds with the task and competing taskless
 	// starts pending, then allow the same long poll to deliver the start.
 	<-time.After(time.Until(unlockAt))
-	finishLock()
+	polled := make(chan error, len(competitors))
 	for _, otherHost := range competitors {
-		competing, _, err := e.app.pollReadyCommands(e.ctx, otherHost, nil)
-		if err != nil || len(competing) != 1 {
-			t.Fatalf("taskless poll returned %d starts (%v)", len(competing), err)
-		}
+		go func() {
+			// Each host retries the same account concurrently with the task poll.
+			limit := time.NewTimer(4 * time.Second)
+			defer limit.Stop()
+			retry := time.NewTicker(startAccountRetry)
+			defer retry.Stop()
+			for {
+				commands, contended, err := e.app.pollReadyCommands(e.ctx, otherHost, nil)
+				if err != nil || !contended {
+					if err == nil && len(commands) != 1 {
+						err = fmt.Errorf("taskless host %s got %d starts", otherHost, len(commands))
+					}
+					polled <- err
+					return
+				}
+				select {
+				case <-retry.C:
+				case <-limit.C:
+					polled <- fmt.Errorf("taskless host %s did not receive its start", otherHost)
+					return
+				}
+			}
+		}()
 	}
-	res := <-reply
-	var poll contract.PollReply
-	if err := json.Unmarshal(jsonBytes(res.body), &poll); err != nil || res.code != 200 ||
-		!slices.ContainsFunc(poll.Commands, func(c contract.Command) bool { return c.ExecutionId() == run }) {
-		t.Fatalf("long poll did not deliver the task start: %d %v (%v)", res.code, res.body, err)
+	finishLock()
+	select {
+	case res := <-reply:
+		var poll contract.PollReply
+		if err := json.Unmarshal(jsonBytes(res.body), &poll); err != nil || res.code != 200 ||
+			!slices.ContainsFunc(poll.Commands, func(c contract.Command) bool { return c.ExecutionId() == run }) {
+			t.Fatalf("long poll did not deliver the task start: %d %v (%v)", res.code, res.body, err)
+		}
+	case <-time.After(time.Until(unlockAt.Add(4 * time.Second))):
+		t.Fatal("task start was not retried before the long poll's final fetch")
+	}
+	for range competitors {
+		if err := <-polled; err != nil {
+			t.Fatal(err)
+		}
 	}
 	var handed, cleared bool
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT c.handed_out,e.wait_reason IS NULL AND e.data->>'waitDetail' IS NULL
@@ -144,17 +182,20 @@ func TestStartHandoutRetriesAccountContention(t *testing.T) {
 
 func TestExecutionStopSettlesUnhandedStart(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	for _, prior := range []bool{false, true} {
+	for _, prior := range []string{"pending", "unknown stop", "refused start"} {
 		_, _, run, host := seedPlacedRun(t, e, false, time.Now())
-		if prior {
+		switch prior {
+		case "unknown stop":
 			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload)
 				SELECT $1,id,session_id,host_id,'stop','unknown','{}' FROM execution WHERE id=$2`, newID(), run)
 			lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"stopRequested":true}' WHERE id=$1`, run)
+		case "refused start":
+			lifecycleSQL(t, e, `UPDATE command SET status='stopped',stop_detail='handoff failed: invented refusal' WHERE execution_id=$1`, run)
 		}
 		var stop contract.ExecutionStopReply
 		e.opInto(t, "execution_stop", doc{"executionId": run}, e.ownerHeaders(), &stop)
 		if stop.Status != "stopped" || stop.Stop.Outcome != "proven" || stop.Stop.State != "cancelled" {
-			t.Fatalf("local stop (prior=%v) = %+v", prior, stop)
+			t.Fatalf("local stop (%s) = %+v", prior, stop)
 		}
 		commands, _, err := e.app.pollReadyCommands(e.ctx, host, nil)
 		if err != nil || len(commands) != 0 {

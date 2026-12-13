@@ -1485,7 +1485,7 @@ func (q *Queries) DispStalledTurnShutdowns(ctx context.Context, arg DispStalledT
 }
 
 const dispStartNeverHandedOut = `-- name: DispStartNeverHandedOut :one
-SELECT coalesce(bool_and(handed_out IS FALSE) AND bool_or(status='pending'), false)::boolean
+SELECT coalesce(bool_and(handed_out IS FALSE AND status IN ('pending','stopped')), false)::boolean
 FROM command WHERE execution_id=$1 AND kind IN ('start','script')
 `
 

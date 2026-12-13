@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -29,6 +30,35 @@ func taskStallSignalParams(now time.Time, taskID *string) db.TaskStallSignalsPar
 	return db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: taskID, Started: tsOf(&coordinatorStart),
 		HandoffSecs: executionHandoffLimit.Seconds(), SilentSecs: executionSilentLimit.Seconds(),
 		QuestionSecs: questionStallLimit.Seconds()}
+}
+
+func executionStartHandout(q *Request, e *agentExecution, now time.Time) (*contract.ExecutionStartHandout, error) {
+	if e.State != "preparing" || e.HostID == nil {
+		return nil, nil
+	}
+	// Commands can lack a project even when the caller can see the execution.
+	// The caller has already resolved that exact execution under its own scope.
+	cmd, err := unscoped(q, func() (db.ExecutionUnhandedStartRow, error) {
+		return q.db().ExecutionUnhandedStart(q.ctx(), db.ExecutionUnhandedStartParams{
+			ExecutionID: e.ID, CoordinatorStarted: tsOf(&coordinatorStart),
+		})
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	placedAt := cmd.PlacedAt.Time
+	clockStart := placedAt
+	if coordinatorStart.After(clockStart) {
+		clockStart = coordinatorStart
+	}
+	return &contract.ExecutionStartHandout{
+		HostId: *e.HostID, Since: placedAt.UTC().Format(time.RFC3339Nano),
+		Stalled: cmd.Status == "stopped" || !now.Before(clockStart.Add(executionHandoffLimit)),
+		Reason:  firstString(deref(cmd.StopDetail), e.WaitDetail, "Fleet has no recorded hand-out blocker."),
+	}, nil
 }
 
 // settleHandoffExpiry cancels a placed run that sent no event within its
