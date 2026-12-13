@@ -109,6 +109,22 @@ func TestDeliveryClosedOwnerWithdrawalReplay(t *testing.T) {
 	originalID, _ := card()
 	const reason = "The change closed as part of the approved review replan"
 	e.opInto(t, "questions_withdraw", doc{"ids": []string{originalID}, "reason": reason}, e.ownerHeaders(), &doc{})
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, deliveryRecoveryCause))
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", TaskID: taskID, ProjectID: project, Text: "An invented duty escalation",
+			Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"}),
+		}, ownerEmail(q))
+		if err == nil && (reply.QuestionId != originalID || !isTrue(reply.Reused)) {
+			t.Fatalf("duty re-escalation reused %q, want %q", reply.QuestionId, originalID)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, observedClosure := range []string{oldClosure, "", oldClosure} {
 		closedAt = observedClosure

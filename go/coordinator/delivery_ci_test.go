@@ -1058,27 +1058,45 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 
 	// The same pass repairs historical completion and a hold whose only Problem closed.
 	lifecycleSQL(t, e, `UPDATE task SET state='completed' WHERE id=$1`, heldID)
+	lifecycleSQL(t, e, `UPDATE execution SET task_id=NULL WHERE id=$1`, heldRun)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text) VALUES ('legacy-problem-only','operator_decision','specq','Legacy recovery')`)
+	lifecycleSQL(t, e, `UPDATE problem SET question_id='legacy-problem-only' WHERE cause=$1`, taskRecoveryCause(heldID, deliveryRecoveryCause))
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,execution_id,text,data)
 		VALUES ('old-approval','agent_question','specq',$1,'Approve live deploy','{"approval":{}}')`, heldRun)
 	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,state_before_pause,pause_reason,held_by,created_by)
 		VALUES ('obsolete-fleet-hold','specq','Digest rule: fixture','paused','queued','held','fleet','fleet')`)
 	lifecycleSQL(t, e, `UPDATE problem SET work=(SELECT code FROM task WHERE id='obsolete-fleet-hold') WHERE id=$1`, orphanProblemID)
+	keepID, keepSID, keepRun := newID(), newID(), newID()
+	lifecycleTask(t, e, keepID, keepSID, keepRun, "running")
+	lifecycleSQL(t, e, `UPDATE task SET project_id='specq',title='Digest rule: admitted',state='paused',state_before_pause='queued',
+		pause_reason='held',held_by='fleet',created_by='fleet' WHERE id=$1`, keepID)
+	lifecycleSQL(t, e, `UPDATE execution SET task_id=NULL WHERE id=$1`, keepRun)
+	lifecycleSQL(t, e, `UPDATE problem SET work=(SELECT code FROM task WHERE id=$1) WHERE id=$2`, keepID, staleProblemID)
 	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
 		t.Fatal(err)
 	}
-	var approvalState, approvalReason, holdState string
-	var beforeProblems, afterProblems, afterRecovery int
+	var approvalState, approvalReason, holdState, keepRunState string
+	var beforeProblems, afterProblems, afterRecovery, beforeQuestions, afterQuestions int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,q.data->'withdrawal'->>'reason',t.state,
-		(a.previous->>'OpenProblems')::bigint,(a.value->>'OpenProblems')::bigint,(a.value->>'TerminalRecoveryProblems')::bigint
+		(a.previous->>'OpenProblems')::bigint,(a.value->>'OpenProblems')::bigint,(a.value->>'TerminalRecoveryProblems')::bigint,
+		(a.previous->>'TerminalQuestions')::bigint,(a.value->>'TerminalQuestions')::bigint,(SELECT state FROM execution WHERE id=$1)
 		FROM question q CROSS JOIN task t CROSS JOIN LATERAL (
 			SELECT previous,value FROM audit_log WHERE target='system:task-lifecycle' AND field='terminal_task_backlog'
 			ORDER BY seq DESC LIMIT 1
-		) a WHERE q.id='old-approval' AND t.id='obsolete-fleet-hold'`).
-		Scan(&approvalState, &approvalReason, &holdState, &beforeProblems, &afterProblems, &afterRecovery); err != nil ||
+		) a WHERE q.id='old-approval' AND t.id='obsolete-fleet-hold'`, keepRun).
+		Scan(&approvalState, &approvalReason, &holdState, &beforeProblems, &afterProblems, &afterRecovery,
+			&beforeQuestions, &afterQuestions, &keepRunState); err != nil ||
 		approvalState != "withdrawn" || approvalReason != "Task reached a terminal state: completed" ||
-		holdState != "cancelled" || beforeProblems <= afterProblems || afterRecovery != 0 {
-		t.Fatalf("backlog approval=%s reason=%q hold=%s Problems=%d to %d terminal=%d: %v",
-			approvalState, approvalReason, holdState, beforeProblems, afterProblems, afterRecovery, err)
+		holdState != "cancelled" || keepRunState != "running" || beforeProblems <= afterProblems ||
+		afterRecovery != 0 || beforeQuestions != 2 || afterQuestions != 0 {
+		t.Fatalf("backlog approval=%s reason=%q hold=%s admitted=%s Problems=%d to %d terminal=%d questions=%d to %d: %v",
+			approvalState, approvalReason, holdState, keepRunState, beforeProblems, afterProblems, afterRecovery, beforeQuestions, afterQuestions, err)
+	}
+
+	var legacyState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id='legacy-problem-only'`).
+		Scan(&legacyState); err != nil || legacyState != "withdrawn" {
+		t.Fatalf("legacy Problem-only question state=%s: %v", legacyState, err)
 	}
 	var openTerminal int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question q JOIN task t ON t.id=q.task_id

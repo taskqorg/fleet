@@ -195,7 +195,15 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		auditExtra{ProjectID: t.ProjectID, Reason: problemCode(p.Seq) + " · " + reason, Note: auditNote}); err != nil {
 		return out, err
 	}
-	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &reason}); err != nil {
+	current, err := q.db().ProblemGet(q.ctx(), p.ID)
+	if err != nil {
+		return out, err
+	}
+	note := reason
+	if current.State == "closed" && current.Note != "" {
+		note = current.Note + "\n" + reason
+	}
+	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &note}); err != nil {
 		return out, err
 	}
 	if err := problemClose(q, p.Cause); err != nil {

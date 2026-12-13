@@ -958,17 +958,15 @@ func wakeTaskBlockerPM(q *Request, botID string, row db.Question) error {
 
 // askQuestionAs asks a; a task's question (but an acceptance) settles its task.
 func askQuestionAs(q *Request, a questionAsk) (string, error) {
-	if a.TaskID == "" && deref(a.ExecutionID) != "" {
-		e, err := q.db().TaskExecutionLink(q.ctx(), *a.ExecutionID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if a.TaskID == "" && (deref(a.ExecutionID) != "" || deref(a.SessionID) != "") {
+		link, err := q.db().QuestionInheritedTask(q.ctx(), db.QuestionInheritedTaskParams{
+			ExecutionID: a.ExecutionID, SessionID: a.SessionID,
+		})
+		if err != nil {
 			return "", err
 		}
-		if err == nil {
-			a.TaskID = deref(e.TaskID)
-			if a.ProjectID == "" {
-				a.ProjectID = deref(e.ProjectID)
-			}
-		}
+		a.TaskID = link.TaskID
+		a.ProjectID = firstString(a.ProjectID, link.ProjectID)
 	}
 	if a.TaskID != "" {
 		state, err := q.db().TaskRecoveryTaskLock(q.ctx(), a.TaskID)

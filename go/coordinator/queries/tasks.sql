@@ -767,26 +767,34 @@ SELECT EXISTS (
     AND value->>'executionId' = @execution_id::text
 )::boolean;
 
+-- name: QuestionInheritedTask :one
+-- An execution's direct task wins over its session's task.
+SELECT coalesce(e.task_id,s.task_id,'')::text AS task_id,coalesce(e.project_id,s.project_id,'')::text AS project_id
+FROM (SELECT 1) input
+LEFT JOIN execution e ON e.id=sqlc.narg(execution_id)::text
+LEFT JOIN session s ON s.id=coalesce(e.session_id,sqlc.narg(session_id)::text);
+
 -- name: TaskTerminalQuestions :many
-SELECT q.id,q.project_id FROM question q
+SELECT DISTINCT q.seq,q.id,q.project_id FROM question q
+LEFT JOIN execution e ON q.task_id IS NULL AND e.id=q.execution_id
+LEFT JOIN session s ON q.task_id IS NULL AND e.task_id IS NULL AND s.id=coalesce(e.session_id,q.session_id)
+LEFT JOIN problem p ON q.task_id IS NULL AND e.task_id IS NULL AND s.task_id IS NULL AND p.source='task-recovery'
+ AND (p.id=q.data->>'problemId' OR p.question_id=q.id)
+LEFT JOIN execution pe ON pe.id=p.data->>'executionId'
 WHERE q.state='open' AND q.tombstoned_at IS NULL
- AND (q.task_id = @task_id::text OR (q.task_id IS NULL AND (
-   q.execution_id IN (SELECT e.id FROM execution e WHERE e.task_id = @task_id::text)
-   OR q.data->'stallKey'->>'TaskID' = @task_id::text
-   OR EXISTS (SELECT 1 FROM problem p WHERE p.source='task-recovery' AND
-              (p.id=ANY(@problem_ids::text[]) OR p.data->>'taskId' = @task_id::text)
-              AND (p.question_id=q.id OR q.data->>'problemId'=p.id))
- )))
+ AND coalesce(q.task_id,e.task_id,s.task_id,nullif(q.data->'stallKey'->>'TaskID',''),nullif(p.data->>'taskId',''),pe.task_id) = @task_id::text
  AND (NOT @failed::boolean OR NOT (q.data ? 'taskFailureTriage'))
 ORDER BY q.seq;
 
 -- name: TerminalTaskCleanupPage :many
 -- Include old questions linked by execution and Problems with a task in their retained evidence.
 WITH candidates AS (
- SELECT coalesce(q.task_id,e.task_id,nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId') AS task_id
+ SELECT coalesce(q.task_id,e.task_id,s.task_id,nullif(q.data->'stallKey'->>'TaskID',''),nullif(p.data->>'taskId',''),pe.task_id) AS task_id
  FROM question q LEFT JOIN execution e ON q.task_id IS NULL AND e.id=q.execution_id
- LEFT JOIN problem p ON q.task_id IS NULL AND p.source='task-recovery'
+ LEFT JOIN session s ON q.task_id IS NULL AND e.task_id IS NULL AND s.id=coalesce(e.session_id,q.session_id)
+ LEFT JOIN problem p ON q.task_id IS NULL AND e.task_id IS NULL AND s.task_id IS NULL AND p.source='task-recovery'
    AND (p.id=q.data->>'problemId' OR p.question_id=q.id)
+ LEFT JOIN execution pe ON pe.id=p.data->>'executionId'
  WHERE q.state='open' AND q.tombstoned_at IS NULL
    AND (NOT (q.data ? 'taskFailureTriage') OR EXISTS (
       SELECT 1 FROM task done WHERE done.id=q.task_id AND done.state IN ('completed','cancelled')
@@ -810,6 +818,8 @@ WHERE t.state='paused' AND t.pause_reason='held' AND t.held_by='fleet' AND t.cre
  AND NOT EXISTS (SELECT 1 FROM problem op WHERE upper(btrim(op.work))=upper(t.code)
                  AND op.state='open' AND op.tombstoned_at IS NULL)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id)
+ AND NOT EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id=s.id
+                 WHERE s.task_id=t.id AND e.task_id IS NULL)
  AND NOT EXISTS (
    SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
    WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id
@@ -828,11 +838,14 @@ SELECT
    JOIN task t ON t.id=coalesce(nullif(p.data->>'taskId',''),e.task_id)
    WHERE p.state='open' AND p.tombstoned_at IS NULL AND p.source='task-recovery'
      AND t.tombstoned_at IS NULL AND t.state IN ('completed','cancelled','failed'))::bigint AS terminal_recovery_problems,
- count(*) FILTER (WHERE NOT (q.data ? 'approval'))::bigint AS terminal_questions,
- count(*) FILTER (WHERE q.data ? 'approval')::bigint AS terminal_approvals
+ count(DISTINCT q.id) FILTER (WHERE NOT (q.data ? 'approval'))::bigint AS terminal_questions,
+ count(DISTINCT q.id) FILTER (WHERE q.data ? 'approval')::bigint AS terminal_approvals
 FROM question q LEFT JOIN execution e ON q.task_id IS NULL AND e.id=q.execution_id
-LEFT JOIN problem p ON q.task_id IS NULL AND p.source='task-recovery' AND p.id=q.data->>'problemId'
-JOIN task t ON t.id=coalesce(q.task_id,e.task_id,nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId')
+LEFT JOIN session s ON q.task_id IS NULL AND e.task_id IS NULL AND s.id=coalesce(e.session_id,q.session_id)
+LEFT JOIN problem p ON q.task_id IS NULL AND e.task_id IS NULL AND s.task_id IS NULL AND p.source='task-recovery'
+  AND (p.id=q.data->>'problemId' OR p.question_id=q.id)
+LEFT JOIN execution pe ON pe.id=p.data->>'executionId'
+JOIN task t ON t.id=coalesce(q.task_id,e.task_id,s.task_id,nullif(q.data->'stallKey'->>'TaskID',''),nullif(p.data->>'taskId',''),pe.task_id)
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.tombstoned_at IS NULL
  AND t.state IN ('completed','cancelled','failed')
  AND (t.state<>'failed' OR NOT (q.data ? 'taskFailureTriage'));

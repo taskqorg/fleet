@@ -1292,6 +1292,11 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 		data = []byte("{}")
 	}
 	if ask.TaskID != "" || p.Source == "task-recovery" || p.Source == publishingBlockerSource || p.StallStage != nil {
+		var err error
+		data, err = retainProblemDecisionPremise(p, data)
+		if err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
 		settled, err := settledProblemDecision(q, p, data)
 		if err != nil {
 			return contract.ProblemEscalateReply{}, err
@@ -1423,6 +1428,38 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 		}
 	}
 	return linkProblemEscalation(q, p.ID, qid)
+}
+
+// A duty escalation can omit the delivery premise in its request. Retain the
+// exact change and head from the Problem before matching or opening a card.
+func retainProblemDecisionPremise(p db.Problem, data []byte) ([]byte, error) {
+	var d workStallDecision
+	if err := lenientDecode(data, &d); err != nil {
+		return nil, err
+	}
+	if d.DeliveryPremise != nil || d.ClosedChange != nil {
+		return data, nil
+	}
+	if _, ok := deliveryAuthorityOf(data); ok {
+		return data, nil
+	}
+	premise := deliveryPremiseOf(d, p)
+	if p.Source == publishingBlockerSource {
+		var evidence publishingBlockerData
+		if err := lenientDecode(p.Data, &evidence); err != nil {
+			return nil, err
+		}
+		premise = deliveryQuestionPremise{Change: evidence.Delivery.changeURL(), Head: evidence.Delivery.Head}
+	}
+	if premise.Head == "" {
+		return data, nil
+	}
+	fields, err := recordMap(data)
+	if err != nil {
+		return nil, err
+	}
+	fields["deliveryPremise"] = jsonBytes(premise)
+	return jsonBytes(fields), nil
 }
 
 // Compare retained premises, including legacy closed-change cards. A severity

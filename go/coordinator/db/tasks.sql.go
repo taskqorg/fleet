@@ -22,6 +22,8 @@ WHERE t.state='paused' AND t.pause_reason='held' AND t.held_by='fleet' AND t.cre
  AND NOT EXISTS (SELECT 1 FROM problem op WHERE upper(btrim(op.work))=upper(t.code)
                  AND op.state='open' AND op.tombstoned_at IS NULL)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id)
+ AND NOT EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id=s.id
+                 WHERE s.task_id=t.id AND e.task_id IS NULL)
  AND NOT EXISTS (
    SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
    WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id
@@ -61,6 +63,31 @@ func (q *Queries) ClosedProblemHeldTasks(ctx context.Context, arg ClosedProblemH
 		return nil, err
 	}
 	return items, nil
+}
+
+const questionInheritedTask = `-- name: QuestionInheritedTask :one
+SELECT coalesce(e.task_id,s.task_id,'')::text AS task_id,coalesce(e.project_id,s.project_id,'')::text AS project_id
+FROM (SELECT 1) input
+LEFT JOIN execution e ON e.id=$1::text
+LEFT JOIN session s ON s.id=coalesce(e.session_id,$2::text)
+`
+
+type QuestionInheritedTaskParams struct {
+	ExecutionID *string
+	SessionID   *string
+}
+
+type QuestionInheritedTaskRow struct {
+	TaskID    string
+	ProjectID string
+}
+
+// An execution's direct task wins over its session's task.
+func (q *Queries) QuestionInheritedTask(ctx context.Context, arg QuestionInheritedTaskParams) (QuestionInheritedTaskRow, error) {
+	row := q.db.QueryRow(ctx, questionInheritedTask, arg.ExecutionID, arg.SessionID)
+	var i QuestionInheritedTaskRow
+	err := row.Scan(&i.TaskID, &i.ProjectID)
+	return i, err
 }
 
 const questionSetReworkNote = `-- name: QuestionSetReworkNote :exec
@@ -2420,32 +2447,31 @@ func (q *Queries) TaskStoredArtifactNames(ctx context.Context, taskID *string) (
 }
 
 const taskTerminalQuestions = `-- name: TaskTerminalQuestions :many
-SELECT q.id,q.project_id FROM question q
+SELECT DISTINCT q.seq,q.id,q.project_id FROM question q
+LEFT JOIN execution e ON q.task_id IS NULL AND e.id=q.execution_id
+LEFT JOIN session s ON q.task_id IS NULL AND e.task_id IS NULL AND s.id=coalesce(e.session_id,q.session_id)
+LEFT JOIN problem p ON q.task_id IS NULL AND e.task_id IS NULL AND s.task_id IS NULL AND p.source='task-recovery'
+ AND (p.id=q.data->>'problemId' OR p.question_id=q.id)
+LEFT JOIN execution pe ON pe.id=p.data->>'executionId'
 WHERE q.state='open' AND q.tombstoned_at IS NULL
- AND (q.task_id = $1::text OR (q.task_id IS NULL AND (
-   q.execution_id IN (SELECT e.id FROM execution e WHERE e.task_id = $1::text)
-   OR q.data->'stallKey'->>'TaskID' = $1::text
-   OR EXISTS (SELECT 1 FROM problem p WHERE p.source='task-recovery' AND
-              (p.id=ANY($2::text[]) OR p.data->>'taskId' = $1::text)
-              AND (p.question_id=q.id OR q.data->>'problemId'=p.id))
- )))
- AND (NOT $3::boolean OR NOT (q.data ? 'taskFailureTriage'))
+ AND coalesce(q.task_id,e.task_id,s.task_id,nullif(q.data->'stallKey'->>'TaskID',''),nullif(p.data->>'taskId',''),pe.task_id) = $1::text
+ AND (NOT $2::boolean OR NOT (q.data ? 'taskFailureTriage'))
 ORDER BY q.seq
 `
 
 type TaskTerminalQuestionsParams struct {
-	TaskID     string
-	ProblemIds []string
-	Failed     bool
+	TaskID string
+	Failed bool
 }
 
 type TaskTerminalQuestionsRow struct {
+	Seq       int64
 	ID        string
 	ProjectID *string
 }
 
 func (q *Queries) TaskTerminalQuestions(ctx context.Context, arg TaskTerminalQuestionsParams) ([]TaskTerminalQuestionsRow, error) {
-	rows, err := q.db.Query(ctx, taskTerminalQuestions, arg.TaskID, arg.ProblemIds, arg.Failed)
+	rows, err := q.db.Query(ctx, taskTerminalQuestions, arg.TaskID, arg.Failed)
 	if err != nil {
 		return nil, err
 	}
@@ -2453,7 +2479,7 @@ func (q *Queries) TaskTerminalQuestions(ctx context.Context, arg TaskTerminalQue
 	var items []TaskTerminalQuestionsRow
 	for rows.Next() {
 		var i TaskTerminalQuestionsRow
-		if err := rows.Scan(&i.ID, &i.ProjectID); err != nil {
+		if err := rows.Scan(&i.Seq, &i.ID, &i.ProjectID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2675,11 +2701,14 @@ SELECT
    JOIN task t ON t.id=coalesce(nullif(p.data->>'taskId',''),e.task_id)
    WHERE p.state='open' AND p.tombstoned_at IS NULL AND p.source='task-recovery'
      AND t.tombstoned_at IS NULL AND t.state IN ('completed','cancelled','failed'))::bigint AS terminal_recovery_problems,
- count(*) FILTER (WHERE NOT (q.data ? 'approval'))::bigint AS terminal_questions,
- count(*) FILTER (WHERE q.data ? 'approval')::bigint AS terminal_approvals
+ count(DISTINCT q.id) FILTER (WHERE NOT (q.data ? 'approval'))::bigint AS terminal_questions,
+ count(DISTINCT q.id) FILTER (WHERE q.data ? 'approval')::bigint AS terminal_approvals
 FROM question q LEFT JOIN execution e ON q.task_id IS NULL AND e.id=q.execution_id
-LEFT JOIN problem p ON q.task_id IS NULL AND p.source='task-recovery' AND p.id=q.data->>'problemId'
-JOIN task t ON t.id=coalesce(q.task_id,e.task_id,nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId')
+LEFT JOIN session s ON q.task_id IS NULL AND e.task_id IS NULL AND s.id=coalesce(e.session_id,q.session_id)
+LEFT JOIN problem p ON q.task_id IS NULL AND e.task_id IS NULL AND s.task_id IS NULL AND p.source='task-recovery'
+  AND (p.id=q.data->>'problemId' OR p.question_id=q.id)
+LEFT JOIN execution pe ON pe.id=p.data->>'executionId'
+JOIN task t ON t.id=coalesce(q.task_id,e.task_id,s.task_id,nullif(q.data->'stallKey'->>'TaskID',''),nullif(p.data->>'taskId',''),pe.task_id)
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.tombstoned_at IS NULL
  AND t.state IN ('completed','cancelled','failed')
  AND (t.state<>'failed' OR NOT (q.data ? 'taskFailureTriage'))
@@ -2718,10 +2747,12 @@ func (q *Queries) TerminalTaskBacklogRecorded(ctx context.Context) (bool, error)
 
 const terminalTaskCleanupPage = `-- name: TerminalTaskCleanupPage :many
 WITH candidates AS (
- SELECT coalesce(q.task_id,e.task_id,nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId') AS task_id
+ SELECT coalesce(q.task_id,e.task_id,s.task_id,nullif(q.data->'stallKey'->>'TaskID',''),nullif(p.data->>'taskId',''),pe.task_id) AS task_id
  FROM question q LEFT JOIN execution e ON q.task_id IS NULL AND e.id=q.execution_id
- LEFT JOIN problem p ON q.task_id IS NULL AND p.source='task-recovery'
+ LEFT JOIN session s ON q.task_id IS NULL AND e.task_id IS NULL AND s.id=coalesce(e.session_id,q.session_id)
+ LEFT JOIN problem p ON q.task_id IS NULL AND e.task_id IS NULL AND s.task_id IS NULL AND p.source='task-recovery'
    AND (p.id=q.data->>'problemId' OR p.question_id=q.id)
+ LEFT JOIN execution pe ON pe.id=p.data->>'executionId'
  WHERE q.state='open' AND q.tombstoned_at IS NULL
    AND (NOT (q.data ? 'taskFailureTriage') OR EXISTS (
       SELECT 1 FROM task done WHERE done.id=q.task_id AND done.state IN ('completed','cancelled')

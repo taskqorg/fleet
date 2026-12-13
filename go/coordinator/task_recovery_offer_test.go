@@ -363,6 +363,10 @@ func TestTaskOperatorProblemRecovery(t *testing.T) {
 				t.Fatalf("recovery did not settle: %+v", result)
 			}
 			if tc.action == "fail" {
+				if !strings.Contains(result.Problem.Note, "Task reached a terminal state: failed") ||
+					!strings.Contains(result.Problem.Note, args["reason"].(string)) {
+					t.Fatalf("the closed Problem lost a failure reason: %q", result.Problem.Note)
+				}
 				var detail contract.TaskDetail
 				e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &detail)
 				if detail.State != "failed" {

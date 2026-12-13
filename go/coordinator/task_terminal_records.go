@@ -22,7 +22,7 @@ func closeTerminalTaskRecords(q *Request, taskID string, state db.TaskState) err
 		return err
 	}
 	questions, err := q.db().TaskTerminalQuestions(q.ctx(), db.TaskTerminalQuestionsParams{
-		TaskID: taskID, ProblemIds: problems, Failed: state == db.TaskStateFailed,
+		TaskID: taskID, Failed: state == db.TaskStateFailed,
 	})
 	if err != nil {
 		return err
