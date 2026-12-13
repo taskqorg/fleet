@@ -801,6 +801,12 @@ type Budget struct {
 	SetAt   time.Time
 }
 
+type BugsinkPending struct {
+	Issue          string
+	BugsinkProject string
+	AlertedAt      time.Time
+}
+
 type Change struct {
 	Seq                  int64
 	Xid                  pgtype.Uint64
@@ -1678,6 +1684,7 @@ type Problem struct {
 	StallPassID   *string
 	Severity      string
 	SnoozedUntil  *time.Time
+	WatchNoisyAt  *time.Time
 }
 
 type ProblemDismissal struct {

@@ -32,8 +32,9 @@ const (
 	problemOwnerLimit = 30 * time.Minute
 	// problemStuckLimit: a Problem working this long without a change turns stuck.
 	problemStuckLimit = 48 * time.Hour
-	// problemWatchTTL: a watching Problem returns to working (FLEET_PROBLEMS_WATCH_TTL_MS overrides it).
-	problemWatchTTL = 24 * time.Hour
+	// problemWatchTTL: the watch term. A watching Problem with no event in it closes as quiet-watch; one with
+	// events returns to working (FLEET_PROBLEMS_WATCH_TTL_MS overrides it).
+	problemWatchTTL = 7 * 24 * time.Hour
 	// reviewReplanStopGrace: a started replan gets this long past its deadline to finish before reporting it.
 	reviewReplanStopGrace = 15 * time.Minute
 	// lostRunLimit: an unconfirmed run or an unanswered stop (FLEET_LOST_AFTER_MS overrides it).
@@ -129,7 +130,7 @@ var stateLimits = map[stateKey]stateLimit{
 		Then:   "nothing: its owner bot holds it with the linked fix",
 		Actors: []string{"the owner bot", "the owner"}, Owner: "problemUpdateOp"},
 	{"problem", "watching"}: {Class: "Problem watch", Clock: "entry into watching", Limit: problemWatchTTL, Action: limitEscalate,
-		Then:   "the Problem returns to working and its owner bot is woken",
+		Then:   "a Problem with no event in the term closes as quiet-watch; one with events returns to working and its owner bot is woken",
 		Actors: []string{"the owner bot", "the duty bot", "the owner"}, Owner: "problemsWatch", LimitName: "problemWatchTTL"},
 	{"problem", "escalated"}: {Class: "Problem decision", Clock: "the owner card", Action: limitHold,
 		Then:   "nothing: the open owner card carries it",
