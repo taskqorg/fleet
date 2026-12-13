@@ -24,14 +24,17 @@ func grantAccessSource(g accessGrant, p *Person) contract.GrantAccessSource {
 }
 
 func accessGrantAudience(q *Request, g accessGrant, via string) (contract.AccessGrantView, error) {
-	view := accessGrantView(g, via)
+	view := accessGrantView(q, g, via)
 	source := grantAccessSource(g, q.person)
 	view.Source = &source
+	if !accessOwnerRead(q) { // the audience names other people and groups
+		return view, nil
+	}
 	var err error
 	if view.Audience, err = groupSummaries(q, g.Groups); err != nil {
 		return view, err
 	}
-	if !fullAccess(q.person) || len(g.People)+len(g.Groups) == 0 {
+	if len(g.People)+len(g.Groups) == 0 {
 		return view, nil
 	}
 	emails := slices.Clone(g.People)
