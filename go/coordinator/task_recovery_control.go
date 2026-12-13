@@ -462,10 +462,10 @@ func checkTaskFailureDelivery(q *Request, t db.Task, cache *recoveryReadinessCac
 }
 
 func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string) error {
-	return recoveryControlReadyWithCache(q, t, latest, kind, action, lock, operatorRetry, ignoreQuestionID, nil)
+	return recoveryControlReadyWithCache(q, t, latest, kind, action, lock, operatorRetry, ignoreQuestionID, nil, false)
 }
 
-func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string, cache *recoveryReadinessCache) error {
+func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string, cache *recoveryReadinessCache, confirmedClosed bool) error {
 	if t.State == db.TaskStateFailed && action != "complete_with_gap" {
 		return fail(409, "Only delivery gap recovery can change a failed task")
 	}
@@ -543,8 +543,8 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	if pendingWork {
 		return fail(409, "Task work or an answer continuation is pending")
 	}
-	// Typed delivery recovery checks the exact observed change at admission.
-	if action == "retry" && kind != prCIRecovery {
+	// Only confirmed closure advances through the typed closed-change checks.
+	if action == "retry" && !confirmedClosed {
 		if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil {
 			return err
 		} else if wait.Reason != "" {

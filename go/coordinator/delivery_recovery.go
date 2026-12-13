@@ -500,14 +500,15 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 	}
 	var ignoreLegacyClosedQID string
-	if o.closed && readErr == nil {
+	confirmedClosed := o.closed && readErr == nil
+	if confirmedClosed {
 		if qid, err := replaceableClosedQuestionID(q, id, target.key()); err != nil {
 			return err
 		} else {
 			ignoreLegacyClosedQID = qid
 		}
 	}
-	if err := recoveryControlReadyFor(q, t, latest, prCIRecovery, "retry", true, false, ignoreLegacyClosedQID); err != nil {
+	if err := recoveryControlReadyWithCache(q, t, latest, prCIRecovery, "retry", true, false, ignoreLegacyClosedQID, nil, confirmedClosed); err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
 			pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
