@@ -60,8 +60,11 @@ func pauseCandidate(q *Request, c *candidate, paused []string) error {
 		c.ResumeAt = max(c.ResumeAt, *expiry.Until)
 	}
 	name := firstString(deref(c.Subscription.Name), c.Subscription.ID)
-	skipCandidate(c, RefusalSubscriptionPaused, "subscription:"+c.Subscription.ID+":paused",
-		subscriptionPauseMessage("Subscription "+name+" is paused", c.ResumeAt))
+	detail := "Subscription " + name + " is Paused"
+	if c.deferQualification || c.ResumeAt != 0 {
+		detail = subscriptionPauseMessage("Subscription "+name+" is paused", c.ResumeAt)
+	}
+	skipCandidate(c, RefusalSubscriptionPaused, "subscription:"+c.Subscription.ID+":paused", detail)
 	return nil
 }
 

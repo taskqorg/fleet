@@ -24,6 +24,7 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 		 '{"dispatch":{},"waitReason":"placement","waitDetail":"private connection","dispatchPlacementWait":{"code":"host_connection","detail":"private connection"}}'),
 		('balance-pipeline','pipeline_run','running',$1,'balance-task',NULL,'{}'),
 		('balance-pipeline-running','agent_run','running',$1,NULL,$2,'{"pipelineRunId":"balance-pipeline"}'),
+		('balance-pipeline-script','host_job','preparing',$1,NULL,$2,'{"pipelineRunId":"balance-pipeline"}'),
 		('balance-pipeline-queued','agent_run','preparing',$1,NULL,NULL,
 		 '{"pipelineRunId":"balance-pipeline","dispatch":{},"waitReason":"placement","waitDetail":"private root","dispatchPlacementWait":{"code":"host_roots","detail":"private root"}}')`, project, host)
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
@@ -33,11 +34,28 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 		"value": "out", "until": resume.UnixMilli()}, e.ownerHeaders(), &contract.BalanceSetReply{})
 	lifecycleSQL(t, e, `INSERT INTO experiment(id, project_id, kind, pipeline_id)
 		VALUES ('balance-experiment',$1,'single','pins-qualify')`, project)
-	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, project_id, experiment_id, data) VALUES
-		('balance-paused','agent_run','preparing',$1,'balance-experiment',jsonb_build_object(
-		 'agentConfig','{"id":"pins-qualify-codex"}'::jsonb, 'experimentId','balance-experiment',
-		 'dispatch',jsonb_build_object('projectId',$1::text,'harness','codex','account',$2::text,'host',$3::text),
-		 'directedBy',$4::text))`, project, account, host, testOwnerEmail)
+	var pausedRunID string
+	err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		profile, err := readTrustedProfile(q, "pins-qualify-codex")
+		if err != nil {
+			return err
+		}
+		s := agentSession{ID: "balance-qualification", ProjectID: project, DirectedBy: testOwnerEmail,
+			AgentConfig: jsonBytes(profile), Account: account}
+		if err := sessionPut(q, &s); err != nil {
+			return err
+		}
+		run, err := agentEnqueue(q, &s, "Qualification fixture", newID(), nil, pipelineAgentExtra{ExperimentID: "balance-experiment"}, host, nil)
+		pausedRunID = run.ID
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id=$1 AND host_id IS NULL", pausedRunID).Scan(&state); err != nil || state != "waiting" {
+		t.Fatalf("qualification state at admission = %q (%v), want unassigned waiting", state, err)
+	}
 	for range 2 {
 		stalls := &dispatchStalls{subscriptions: map[string]subscriptionStall{}}
 		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -45,7 +63,7 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return e.app.dispatchOne(q, "balance-paused", k, "", stalls)
+			return e.app.dispatchOne(q, pausedRunID, k, "", stalls)
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -55,7 +73,7 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 		}
 	}
 	var routes contract.RouteDecisionsReply
-	e.opInto(t, "route_decisions", doc{"executionId": "balance-paused"}, e.ownerHeaders(), &routes)
+	e.opInto(t, "route_decisions", doc{"executionId": pausedRunID}, e.ownerHeaders(), &routes)
 	if len(routes.Decisions) != 1 || string(routes.Decisions[0].Winner) != "null" ||
 		!strings.Contains(string(routes.Decisions[0].Candidates), resume.Format("Jan 2, 15:04 UTC")) ||
 		!strings.Contains(string(routes.Decisions[0].Candidates), "only when the placement wait changes") {
@@ -64,7 +82,7 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 	reset := time.Now().UTC().Add(time.Hour)
 	lifecycleSQL(t, e, `UPDATE execution SET data=data || jsonb_build_object('dispatchQuotaWait',
 		jsonb_build_object('harness','codex','resetAt',$1::bigint,'detail',data->>'waitDetail'))
-		WHERE id='balance-paused'`, reset.UnixMilli())
+		WHERE id=$2`, reset.UnixMilli(), pausedRunID)
 	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, project_id, config_ref, data) VALUES
 		('balance-quota','agent_run','preparing',$1,'{"profileId":"pins-qualify-antigravity"}',jsonb_build_object(
 		 'dispatch','{}'::jsonb,'waitDetail','quota limit','dispatchQuotaWait',
@@ -79,13 +97,14 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 	if err := json.Unmarshal(jsonBytes(raw), &summary); err != nil {
 		t.Fatal(err)
 	}
-	if summary.Running != 2 || summary.Queued != 2 || summary.Qualification.Running != 0 ||
+	if summary.Running != 2 || summary.Queued != 3 || summary.Qualification.Running != 0 ||
 		summary.Qualification.Queued != 1 || summary.Qualification.Deferred != 1 || summary.Qualification.Label != "Model qualification" ||
 		len(summary.Qualification.Waits) != 2 {
 		t.Fatalf("unexpected balance summary: %+v", summary)
 	}
-	if len(summary.Waits) != 2 || summary.Waits[0] != (contract.BalanceWaitGroup{Count: 1, Reason: "A required host connection is unavailable"}) ||
-		summary.Waits[1] != (contract.BalanceWaitGroup{Count: 1, Reason: "Checkout is outside the host's configured roots"}) {
+	if len(summary.Waits) != 3 || summary.Waits[0] != (contract.BalanceWaitGroup{Count: 1, Reason: "A required host connection is unavailable"}) ||
+		summary.Waits[1] != (contract.BalanceWaitGroup{Count: 1, Reason: "Checkout is outside the host's configured roots"}) ||
+		summary.Waits[2] != (contract.BalanceWaitGroup{Count: 1, Reason: "Waiting for the host to start the job"}) {
 		t.Fatalf("expected separate scoped placement reasons, got %+v", summary.Waits)
 	}
 	for i, want := range []string{"Subscription is paused, scheduled to resume " + resume.Format("Jan 2, 15:04 UTC"),
@@ -93,10 +112,6 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 		if got := summary.Qualification.Waits[i]; got.Count != 1 || got.Reason != want {
 			t.Errorf("qualification wait = %+v, want one run with reason %q", got, want)
 		}
-	}
-	var state string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id='balance-paused' AND host_id IS NULL").Scan(&state); err != nil || state != "waiting" {
-		t.Fatalf("paused qualification state = %q (%v), want unassigned waiting", state, err)
 	}
 	if err := expireBalanceSettings(e.ctx, e.app, resume.UnixMilli()+1); err != nil {
 		t.Fatal(err)
@@ -106,7 +121,7 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id='balance-paused'").Scan(&state); err != nil || state != "failed" {
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id=$1", pausedRunID).Scan(&state); err != nil || state != "failed" {
 		t.Fatalf("qualification after expiry = %q (%v), want binding refusal from placement", state, err)
 	}
 }

@@ -48,12 +48,16 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	}
 	out.Qualification.Label = "Model qualification"
 	queuedWork := map[string]bool{} // execution ID to qualification status
+	taskWaits, qualificationWaits := map[string]int64{}, map[string]int64{}
 	for _, row := range work {
 		qualification := qualificationProfile(row.ProfileID)
 		if !qualification && !row.TaskLinked && project != nil {
 			continue
 		}
-		if !row.OccupiesSlot {
+		if !row.OccupiesSlot && row.HostJob && row.TaskLinked && project != nil {
+			out.Queued++
+			taskWaits["Waiting for the host to start the job"]++
+		} else if !row.OccupiesSlot {
 			queuedWork[row.ID] = qualification
 		} else if qualification {
 			out.Qualification.Running++
@@ -66,7 +70,6 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		return out, err
 	}
 	nowAt := nowMs()
-	taskWaits, qualificationWaits := map[string]int64{}, map[string]int64{}
 	for _, id := range queued {
 		qualification, counted := queuedWork[id]
 		if !counted {

@@ -590,21 +590,9 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		return nil, err
 	}
 	advance("dispatch.context.accounts")
-	accountRows, err := q.db().AccountRows(q.ctx())
+	accounts, err := dispatchAccounts(q)
 	if err != nil {
 		return nil, err
-	}
-	accounts := make([]dispatchAccountRec, 0, len(accountRows))
-	for _, r := range accountRows {
-		var a dispatchAccountRec
-		if err := lenientDecode(r.Payload, &a); err != nil {
-			return nil, err
-		}
-		a.ID, a.Name, a.Holder, a.Harness = r.ID, r.Name, r.Holder, r.Harness
-		a.ProjectID, a.Intake = r.ProjectID, r.Intake
-		a.takeProjects = takeProjectsOf(a.Take)
-		a.parsedBindings = bindingsIn(a.Bindings)
-		accounts = append(accounts, a)
 	}
 	k.accounts = accounts
 	k.accountPreferences = map[string]contract.BalancePreferenceSetting{}
@@ -632,6 +620,38 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		return nil, err
 	}
 	return k, nil
+}
+
+func dispatchAccounts(q *Request) ([]dispatchAccountRec, error) {
+	accountRows, err := q.db().AccountRows(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	accounts := make([]dispatchAccountRec, 0, len(accountRows))
+	for _, r := range accountRows {
+		var a dispatchAccountRec
+		if err := lenientDecode(r.Payload, &a); err != nil {
+			return nil, err
+		}
+		a.ID, a.Name, a.Holder, a.Harness = r.ID, r.Name, r.Holder, r.Harness
+		a.ProjectID, a.Intake = r.ProjectID, r.Intake
+		a.takeProjects = takeProjectsOf(a.Take)
+		a.parsedBindings = bindingsIn(a.Bindings)
+		accounts = append(accounts, a)
+	}
+	return accounts, nil
+}
+
+func dispatchAccountNamed(accounts []dispatchAccountRec, name string) *dispatchAccountRec {
+	for i := range accounts {
+		a := &accounts[i]
+		if a.ID == name || (a.Name != nil && *a.Name == name) || slices.ContainsFunc(a.parsedBindings, func(b accountBinding) bool {
+			return b.Binding != nil && *b.Binding == name
+		}) {
+			return a
+		}
+	}
+	return nil
 }
 
 // boundElsewhere: where the usable subscriptions are bound when none is bound to host ("claude-owner on windows"); ""
@@ -1091,27 +1111,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
-	named := func(v string) func(*dispatchAccountRec) bool {
-		return func(s *dispatchAccountRec) bool {
-			if s.ID == v || (s.Name != nil && *s.Name == v) {
-				return true
-			}
-			for _, b := range s.parsedBindings {
-				if b.Binding != nil && *b.Binding == v {
-					return true
-				}
-			}
-			return false
-		}
-	}
-	find := func(list []dispatchAccountRec, f func(*dispatchAccountRec) bool) *dispatchAccountRec {
-		for i := range list {
-			if f(&list[i]) {
-				return &list[i]
-			}
-		}
-		return nil
-	}
 	var settings runSettings
 	var snapSettings json.RawMessage
 	if jsonGiven(e.ProjectSnapshot) {
@@ -1185,7 +1184,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	var subs []*dispatchAccountRec
 	var requested *dispatchAccountRec
 	if account := deref(x.Account); account != "" {
-		requested = find(k.accounts, named(account))
+		requested = dispatchAccountNamed(k.accounts, account)
 	}
 	// Experiments and qualification runs measure the named subscription.
 	qualification := qualificationProfile(prof.ID)
@@ -1225,20 +1224,16 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 		return len(list)
 	}
-	if trialPin && qualification && requested != nil && accountHarness(*requested) == harness &&
-		(len(list) == 0 || position(requested) < len(list)) && placementSubscriptionAllowed(only, requested, k.quotaAliases) &&
-		(deref(x.Host) == "" || placementHostAllowed(only, *x.Host)) &&
-		(dir == "" || sameText(requested.Holder, e.DirectedBy) || mayTakeAccount(q, dir, deref(projectID), requested.takeProjects)) {
-		paused := k.pausedSubscriptionIDs(requested.ID)
-		if len(paused) > 0 {
-			c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(requested), Host: deref(x.Host), deferQualification: true,
-				Warnings: []string{"Dispatch records this pause again only when the placement wait changes."}}
-			if err := pauseCandidate(q, c, paused); err != nil {
-				return nil, err
-			}
-			return []*candidate{c}, nil
+	if trialPin && qualification {
+		paused, err := qualificationPauseCandidate(q, e, k, requested, only, list)
+		if err != nil {
+			return nil, err
+		}
+		if paused != nil {
+			return []*candidate{paused}, nil
 		}
 	}
+
 	if !trialPin {
 		// Automatic placement includes owner-held subscriptions for full-access directors.
 		// Another holder’s subscription needs a take rule for this project.
@@ -1263,7 +1258,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		sort.SliceStable(ranked, func(i, j int) bool { return weight(ranked[i]) < weight(ranked[j]) })
 		var def *dispatchAccountRec
 		if harness == "codex" && defaultAccountBinding() != "" {
-			def = find(accounts, named(defaultAccountBinding()))
+			def = dispatchAccountNamed(accounts, defaultAccountBinding())
 		}
 		useDef := def != nil && mine(def)
 		if useDef && (requested == nil || def.ID != requested.ID) {
@@ -2709,6 +2704,70 @@ func claimable(e *dispatchExecution) bool {
 	return e.Dispatch != nil && e.HostID == nil && (e.State == "preparing" || qualificationDeferred(e)) && !isTrue(e.StopRequested)
 }
 
+const qualificationPauseWaitReason = "qualification-subscription-pause"
+
+// The first committed state is Waiting when a pinned qualification is
+// already paused. Dispatch also applies this deferral to older queued runs.
+func deferQualificationOnEnqueue(q *Request, run *agentExecution) (*candidate, error) {
+	if run.State != "preparing" || run.Dispatch == nil || deref(run.Dispatch.Account) == "" ||
+		!qualificationProfile(jsonPathString(run.AgentConfig, "id")) {
+		return nil, nil
+	}
+	e := agentView[dispatchExecution](run)
+	c, err := unscoped(q, func() (*candidate, error) {
+		accounts, err := dispatchAccounts(q)
+		if err != nil {
+			return nil, err
+		}
+		links, err := activeQuotaLinks(q)
+		if err != nil {
+			return nil, err
+		}
+		k := &dispatchContext{accounts: accounts, quotaAliases: links.aliases}
+		only, err := k.projectOnly(q, deref(e.projectID()))
+		if err != nil {
+			return nil, err
+		}
+		snapshot, _ := jsonAs[projectSnapshot](e.ProjectSnapshot)
+		settings, _ := jsonAs[runSettings](snapshot.Settings)
+		account := dispatchAccountNamed(accounts, deref(e.Dispatch.Account))
+		return qualificationPauseCandidate(q, &e, k, account, only, nonNilStrings(settings.Subscriptions))
+	})
+	if c != nil && err == nil {
+		run.State, run.WaitDetail = "waiting", c.Skipped
+		if run.rest == nil {
+			run.rest = recordRest{}
+		}
+		run.rest["waitReason"] = jsonBytes(qualificationPauseWaitReason)
+		run.rest["dispatchPlacementWait"] = jsonBytes(qualificationPausePlacement(c))
+	}
+	return c, err
+}
+
+func qualificationPauseCandidate(q *Request, e *dispatchExecution, k *dispatchContext, account *dispatchAccountRec, only contract.BalanceOnly, allowed []string) (*candidate, error) {
+	d := e.Dispatch
+	dir, project := deref(e.DirectedBy), deref(d.ProjectID)
+	if account == nil || accountHarness(*account) != d.Harness ||
+		(len(allowed) > 0 && !slices.Contains(allowed, account.ID) && !slices.Contains(allowed, deref(account.Name))) ||
+		!placementSubscriptionAllowed(only, account, k.quotaAliases) ||
+		(deref(d.Host) != "" && !placementHostAllowed(only, *d.Host)) ||
+		(dir != "" && !sameText(account.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, project, account.takeProjects)) {
+		return nil, nil
+	}
+	paused := k.pausedSubscriptionIDs(account.ID)
+	if len(paused) == 0 {
+		return nil, nil
+	}
+	effort, _ := jsonText(e.Effort)
+	c := &candidate{Harness: d.Harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(account), Host: deref(d.Host), deferQualification: true,
+		Warnings: []string{"Dispatch records this pause again only when the placement wait changes."}}
+	return c, pauseCandidate(q, c, paused)
+}
+
+func qualificationPausePlacement(c *candidate) *placementWait {
+	return &placementWait{Code: RefusalSubscriptionPaused, Detail: c.Skipped, ResumeAt: c.ResumeAt, Deferred: true}
+}
+
 func qualificationDeferred(e *dispatchExecution) bool {
 	return e.State == "waiting" && e.PlacementWait != nil && e.PlacementWait.Deferred
 }
@@ -2722,7 +2781,7 @@ func updateQualificationDeferral(q *Request, e *dispatchExecution, first *candid
 	}
 	var observed *placementWait
 	if deferTrial {
-		observed = &placementWait{Code: RefusalSubscriptionPaused, Detail: first.Skipped, ResumeAt: first.ResumeAt, Deferred: true}
+		observed = qualificationPausePlacement(first)
 		if qualificationDeferred(e) && *e.PlacementWait == *observed && deref(e.WaitDetail) == first.Skipped {
 			return true, nil
 		}
@@ -2736,7 +2795,7 @@ func updateQualificationDeferral(q *Request, e *dispatchExecution, first *candid
 	cur.PlacementWait = observed
 	cur.State, cur.WaitReason, cur.WaitDetail = "preparing", nil, nil
 	if deferTrial {
-		cur.State, cur.WaitReason, cur.WaitDetail = "waiting", ptr("qualification-subscription-pause"), &observed.Detail
+		cur.State, cur.WaitReason, cur.WaitDetail = "waiting", ptr(qualificationPauseWaitReason), &observed.Detail
 	}
 	delete(cur.rest, "waitReason")
 	delete(cur.rest, "waitDetail")

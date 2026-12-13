@@ -400,8 +400,21 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			e.BotContext.Cause = prov.BotWake.Cause
 		}
 	}
+	pause, err := deferQualificationOnEnqueue(q, &e)
+	if err != nil {
+		return none, err
+	}
 	if err := executionPut(q, &e); err != nil {
 		return none, err
+	}
+	if pause != nil {
+		if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id, WaitReason: ptr(qualificationPauseWaitReason)}); err != nil {
+			return none, err
+		}
+		run := dispatchExecution{ID: id, Dispatch: &dispatchSpec{ProjectID: e.Dispatch.ProjectID}}
+		if err := recordDecision(q, &run, "", []*candidate{pause}, nil); err != nil {
+			return none, err
+		}
 	}
 	m := agentMessage{ID: newID(), SessionID: s.ID, ExecutionID: id, RequestID: requestID, Text: input, ProjectID: s.ProjectID, SentBy: director(q)}
 	var attached []json.RawMessage
