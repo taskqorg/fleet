@@ -89,6 +89,8 @@ func reviewProfile(q *Request, choice string) (rawObject, error) {
 	return profile, nil
 }
 
+const quotaAvailabilityUnknown = "Quota availability unknown. Waiting for a fresh reading."
+
 // reviewQuota keeps the scheduler's subscription thresholds and probe interval. A new window needs a new observation.
 func reviewQuota(switchPct *float64, readings []Reading, now int64, interval time.Duration, model string) (string, *Reading, time.Time) {
 	reason, reading, probe, _ := reviewQuotaEvidence(switchPct, readings, now, interval, model)
@@ -153,7 +155,7 @@ func reviewQuotaEvidence(switchPct *float64, readings []Reading, now int64, inte
 		return label, latest, time.Time{}, int64(*blocked.ResetsAt)
 	}
 	if freshAt == 0 || expired >= freshAt {
-		return "Quota availability unknown. Waiting for a fresh reading.", nil, time.UnixMilli(max(cutoff, expired)), 0
+		return quotaAvailabilityUnknown, nil, time.UnixMilli(max(cutoff, expired)), 0
 	}
 	return "", nil, time.Time{}, 0
 }

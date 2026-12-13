@@ -223,7 +223,7 @@ func preparationWaitReason(detail, reason string, full bool, refusal RefusalCode
 		return "Waiting for a task question"
 	case "automatic turn prerequisites":
 		return "Waiting for automatic start prerequisites"
-	case waitHostOrQuota:
+	case waitHostOrQuota, quotaAvailabilityUnknown:
 		return detail
 	}
 	if full && detail != "" {
@@ -264,6 +264,11 @@ func waitingForDispatchHost(run dispatchExecution) bool {
 		}
 	}
 	return detail == noDispatchHost || detail == waitHostOrQuota || strings.Contains(detail, " is at concurrency limit (")
+}
+
+func waitingForQuotaReading(run dispatchExecution) bool {
+	wait := run.PlacementWait
+	return wait != nil && wait.Detail == deref(run.WaitDetail) && wait.Summary == quotaAvailabilityUnknown
 }
 
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {

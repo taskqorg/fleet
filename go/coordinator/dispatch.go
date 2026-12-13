@@ -2460,8 +2460,11 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if !eligibility {
 			quota = quotaWaitOf(blocked, first, reason, nowMs())
 		}
-		if quota == nil && subscriptionCause(first) == "limit" && first.limitReading != nil {
+		if quota == nil && subscriptionCause(first) == "limit" {
 			displayDetail = waitHostOrQuota
+			if first.limitReading == nil {
+				displayDetail = quotaAvailabilityUnknown
+			}
 			for _, c := range blocked {
 				if c.quotaNotConfirmed && subscriptionCause(c) != "limit" && c.Skipped != "" {
 					displayDetail = c.Skipped
