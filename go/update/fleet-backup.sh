@@ -70,16 +70,24 @@ disk_free() {
 }
 
 prove_restore() {
-    local tree=$1 counts objects bytes
-    counts=$(find "$tree" -type f -size +0c -printf '%s\n' | awk '{bytes += $1} END {printf "%d %.0f\n", NR, bytes}') || return
-    read -r objects bytes <<< "$counts"
+    local tree=$1 counts objects bytes files expected
+    counts=$(find "$tree" -type f -printf '%s\n' |
+        awk '{bytes += $1; if ($1 > 0) objects++} END {printf "%d %.0f %d\n", objects, bytes, NR}') || return
+    read -r objects bytes files <<< "$counts"
     if ((objects == 0)); then
         printf 'garage_restore day=%s status=failed reason=no_nonempty_objects\n' "$day" >&2
         return 1
     fi
     # Stream the restore from this tree alone. A hard link is a complete local
     # file, even if every older tree is removed. Compare the stream with Garage.
-    rclone check "$source_bucket" "$tree" --download --min-size 1B >&2 || return
+    rclone check "$source_bucket" "$tree" --download --files-from-raw "$inventory" --match "$work/matched" >&2 || return
+    # The filtered check alone can miss a path that vanished from both sides.
+    # Require every inventoried path to match and reject extra staged files.
+    expected=$(wc -l < "$inventory") || return
+    if ((files != expected)) || ! sort -- "$work/matched" | cmp -s -- "$inventory" -; then
+        printf 'garage_restore day=%s status=failed reason=inventory_mismatch\n' "$day" >&2
+        return 1
+    fi
     printf 'tree=%s/garage/fleet objects=%s bytes=%s\n' "$day" "$objects" "$bytes"
 }
 
@@ -149,6 +157,12 @@ while IFS= read -r path; do
     fi
 done < <(dated_backups)
 
+stage=garage_inventory
+inventory="$work/inventory"
+# rclone's standard path encoding escapes control characters, including line
+# breaks, so lsf paths can be passed directly to --files-from-raw.
+rclone lsf "$source_bucket" --recursive --files-only | sort > "$inventory"
+
 stage=garage_sync
 # rclone v1.60 can overwrite local files in place. Move replaced and removed names
 # out of the staged tree first, so sync cannot write through a shared inode.
@@ -156,7 +170,8 @@ mkdir -- "$work/fleet"
 if [[ -n $previous ]]; then
     cp -al -- "$previous/." "$work/fleet/"
 fi
-rclone sync "$source_bucket" "$work/fleet" --checksum --backup-dir "$work/replaced"
+rclone sync "$source_bucket" "$work/fleet" --checksum --backup-dir "$work/replaced" \
+    --files-from-raw "$inventory" --delete-excluded
 rm -rf -- "$work/replaced"
 stage=garage_restore
 if proof=$(prove_restore "$work/fleet"); then
