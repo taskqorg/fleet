@@ -3,6 +3,7 @@ package main
 // Worktree lifecycle: roots, base, branch, links, setup, teardown; trial worktrees for lab scripts.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fleet/contract"
@@ -10,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,7 +54,12 @@ func hardenedGit(args ...string) *exec.Cmd {
 func cleanCmd(name string, args ...string) *exec.Cmd {
 	c := exec.Command(name, args...)
 	c.Env = []string{}
-	for _, k := range []string{"PATH", "HOME", "SSH_AUTH_SOCK", "LANG"} {
+	keys := []string{"PATH", "HOME", "SSH_AUTH_SOCK", "LANG"}
+	if runtime.GOOS == "windows" {
+		// Git for Windows needs these for sockets, TLS, its config and temp files; none is a secret.
+		keys = append(keys, "SystemRoot", "SYSTEMDRIVE", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ProgramFiles", "TEMP", "TMP", "COMSPEC", "PATHEXT")
+	}
+	for _, k := range keys {
 		if v, ok := os.LookupEnv(k); ok {
 			c.Env = append(c.Env, k+"="+v)
 		}
@@ -309,10 +317,35 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
 	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-tags", "origin", refspec)
 	gitApply(c, access)
-	if c.Run() != nil {
-		return errors.New("git fetch failed for origin/" + branch)
+	var se bytes.Buffer
+	c.Stderr = &se
+	if err := c.Run(); err != nil {
+		return errors.New("git fetch failed for origin/" + branch + ": " + gitFailureReason(err, se.String()))
 	}
 	return nil
+}
+
+var urlUserinfo = regexp.MustCompile(`(https?://)[^/\s@]+@`)
+
+// gitFailureReason: the last lines of git's stderr, redacted and bounded, or the process error when it printed none.
+func gitFailureReason(err error, stderr string) string {
+	var lines []string
+	for _, l := range strings.Split(stderr, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) > 3 {
+		lines = lines[len(lines)-3:]
+	}
+	r := urlUserinfo.ReplaceAllString(redactLine(strings.Join(lines, "; ")), "${1}[REDACTED]@")
+	if r == "" {
+		r = err.Error()
+	}
+	if len(r) > 400 {
+		r = r[:400]
+	}
+	return r
 }
 
 // fetchCommit makes the commit available in the checkout: fetch origin, then require the commit. A review of a head
