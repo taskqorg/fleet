@@ -66,17 +66,19 @@ func offerReviewReplanRestart(q *Request, t db.Task, p db.Problem, r reviewRepla
 
 func reviewReplanRestartReady(q *Request, p db.Problem, t db.Task, r reviewReplan) error {
 	bot, _ := problemCaller(q)
-	if assignedRecoveryBot(q, p, bot) {
-		if err := checkRecoveryDuty(q, p, bot); err != nil {
-			return err
-		}
+	duty, err := recoveryDutyCaller(q, p, bot)
+	if err != nil {
+		return err
+	}
+	if duty {
 		if active, err := botUnpaused(q, bot); err != nil || !active {
 			if err != nil {
 				return err
 			}
 			return fail(403, "The assigned duty bot is paused")
 		}
-	} else if q.agent != "" || !mayEditProject(q) || !mayAccessProjectID(q.person, deref(p.ProjectID)) {
+	} else if bot != "" || !mayEditProject(q) || !mayAccessProjectID(q.person, deref(p.ProjectID)) {
+		// A project operator may act through their own local agent; only another bot's run is refused.
 		return recoveryAuthorityRefusal(restartReviewReplan)
 	}
 	e, err := executionMaybe(q, r.ExecutionID)
