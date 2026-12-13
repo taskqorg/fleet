@@ -1043,8 +1043,20 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		return none, err
 	}
 	// A publisher outside the latest turn's conversation cannot block or supply its result.
-	if noCheck && deref(run.SessionID) != deref(latest.SessionID) {
-		return none, nil
+	var continuation db.TaskInstalledCheckContinuesPublisherRow
+	if noCheck {
+		if deref(run.SessionID) != deref(latest.SessionID) {
+			return none, nil
+		}
+		// Unrelated intervening work also rules the publisher out before its artifacts are read.
+		same, err := q.db().TaskSessionContinuesPublisher(q.ctx(), db.TaskSessionContinuesPublisherParams{
+			PublisherID: run.ID, LatestID: latest.ID, PublishedAt: publisher.PublishedAt,
+			Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+		})
+		if err != nil || !same.Continued {
+			return none, err
+		}
+		continuation = db.TaskInstalledCheckContinuesPublisherRow{Continued: same.Continued, InterveningIds: same.InterveningIds}
 	}
 	// An admitted verifier cannot supply an implementation original the exact
 	// publisher still owes, even if a later provenance check rules out the pair.
@@ -1061,17 +1073,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	if err != nil || len(result.required) == 0 {
 		return none, err
 	}
-	var continuation db.TaskInstalledCheckContinuesPublisherRow
-	if noCheck {
-		same, err := q.db().TaskSessionContinuesPublisher(q.ctx(), db.TaskSessionContinuesPublisherParams{
-			PublisherID: run.ID, LatestID: latest.ID, PublishedAt: publisher.PublishedAt,
-			Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
-		})
-		continuation = db.TaskInstalledCheckContinuesPublisherRow{Continued: same.Continued, InterveningIds: same.InterveningIds}
-		if err != nil || !continuation.Continued {
-			return none, err
-		}
-	} else {
+	if !noCheck {
 		continuation, err = q.db().TaskInstalledCheckContinuesPublisher(q.ctx(), db.TaskInstalledCheckContinuesPublisherParams{
 			PublisherID: run.ID, VerifierID: latest.ID, VerificationKey: deliveryCheckKey(t.ID, requirement, pr),
 			DeliveredAt: tsOf(&landed), PublishedAt: publisher.PublishedAt,

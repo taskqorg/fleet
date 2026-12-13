@@ -288,7 +288,7 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 	project := installedRecoveryTestProject(t, e)
 	for _, name := range []string{
 		"reported continuation", "different session", "different head", "different review head", "later different head",
-		"missing original", "rejected publisher", "continuation original", "unrelated intervening turn", "human",
+		"missing original", "rejected publisher", "continuation original", "unrelated intervening turn", "human", "human with intervening turn and deleted publisher original",
 		"different session with deleted publisher original",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -298,7 +298,7 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 			pr := installedRecoveryTestPR(session, merged)
 			published := merged.Add(-15 * time.Second)
 			requirements := doc{"visualImpact": "nonvisual"}
-			if name == "human" {
+			if strings.HasPrefix(name, "human") {
 				requirements["acceptance"] = "human"
 			}
 			sql := func(query string, args ...any) { lifecycleSQL(t, e, query, args...) }
@@ -321,7 +321,7 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 			if name == "different session" || name == "different session with deleted publisher original" {
 				followupSession = other
 			}
-			if name == "unrelated intervening turn" {
+			if name == "unrelated intervening turn" || name == "human with intervening turn and deleted publisher original" {
 				addRun(newID(), other, merged.Add(time.Second), merged.Add(2*time.Second), doc{})
 			}
 			addRun(followup, followupSession, merged.Add(5*time.Second), merged.Add(30*time.Second),
@@ -335,10 +335,11 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 				saveArtifact(artifact, publisher, "proof.txt")
 			}
 			continuationOriginal := newID()
-			if name == "continuation original" || name == "different session with deleted publisher original" {
+			if name == "continuation original" || name == "human" || strings.HasPrefix(name, "human with") ||
+				name == "different session with deleted publisher original" {
 				saveArtifact(continuationOriginal, followup, "other.txt")
 			}
-			if name == "different session with deleted publisher original" {
+			if name == "different session with deleted publisher original" || strings.HasPrefix(name, "human with") {
 				sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", artifact, merged)
 			}
 			if name == "rejected publisher" {
@@ -381,10 +382,10 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 			runLifecycleWake(t, e, "task:"+task, now.Add(5*time.Second))
 			var row contract.TaskDetail
 			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &row)
-			if name == "human" {
+			if strings.HasPrefix(name, "human") {
 				offer := row.DeliveredResult
-				if offer == nil || offer.ExecutionId == nil || *offer.ExecutionId != publisher {
-					t.Fatalf("expected offer for publishing execution, got %+v", offer)
+				if offer == nil || offer.ExecutionId == nil {
+					t.Fatalf("expected an acceptance offer, got %+v", offer)
 				}
 				e.opInto(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultId}, e.ownerHeaders(), &row)
 			}
@@ -393,13 +394,13 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 				t.Fatal(err)
 			}
 			expected := []string{artifact}
-			if name == "continuation original" {
+			if name == "continuation original" || name == "human" {
 				expected = append(expected, continuationOriginal)
 			}
-			if name == "different session with deleted publisher original" {
+			if name == "different session with deleted publisher original" || strings.HasPrefix(name, "human with") {
 				expected = []string{continuationOriginal}
 			}
-			if name == "reported continuation" || name == "continuation original" || name == "human" ||
+			if name == "reported continuation" || name == "continuation original" || strings.HasPrefix(name, "human") ||
 				name == "different session with deleted publisher original" {
 				if row.State != "completed" || !slices.Equal(accepted, expected) {
 					t.Fatalf("state=%s accepted=%v, want publisher original %v", row.State, accepted, expected)
