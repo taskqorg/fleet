@@ -12,11 +12,13 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
 
 const (
+	workStallsOperation    = "work_stalls_view"
 	recoveryExhaustedStall = "recovery_exhausted"
 	systemWorkStallCause   = "problem:work-stall:system"
 	automaticStallRetry    = "stall-retry-automatic"
@@ -102,6 +104,14 @@ func init() {
 	op("work_stalls_view", workStallsView)
 }
 
+func workStallRead(name string, args []byte) bool {
+	if name != "db_explain" {
+		return name == workStallsOperation
+	}
+	var request contract.DbExplainRequest
+	return json.Unmarshal(args, &request) == nil && request.View == workStallsOperation
+}
+
 func (a *App) wakeTaskStalls() {
 	a.ensureRuntime()
 	select {
@@ -118,10 +128,12 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 	if slices.Contains(r.ProjectIds, "") {
 		return out, fail(400, "Use '-' for work outside projects")
 	}
-	rows, err := q.db().WorkStallsView(q.ctx(), db.WorkStallsViewParams{
+	ctx, query := obs.Start(q.ctx(), "work_stalls_view.query", obs.KindInternal)
+	rows, err := q.db().WorkStallsView(ctx, db.WorkStallsViewParams{
 		Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...),
 		DispatchWaitSecs: executionDispatchWaitLimit.Seconds(), WaitingSecs: executionSilentLimit.Seconds(),
 	})
+	query.End(err)
 	if err != nil {
 		return out, err
 	}
@@ -158,7 +170,9 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
 		})
 	}
+	_, recovery := obs.Start(q.ctx(), "work_stalls_view.recovery", obs.KindInternal)
 	out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds)
+	recovery.End(err)
 	return out, err
 }
 

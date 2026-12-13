@@ -737,7 +737,11 @@ func init() {
 		// Combine proof, director access refresh, binding, and read operations in one snapshot.
 		if rpc.Method != "tools/call" || isReadOp(rpc.Params.Name) {
 			var out any
-			err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
+			ctx := q.ctx()
+			if rpc.Method == "tools/call" && workStallRead(rpc.Params.Name, rpc.Params.Arguments) {
+				ctx = withDBPoolOperation(ctx, workStallsOperation)
+			}
+			err := q.app.store.Read(ctx, q, func(q *Request) error {
 				if err := prove(); err != nil {
 					return err
 				}

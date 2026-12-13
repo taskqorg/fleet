@@ -11,21 +11,21 @@ import (
 
 // The first entry owns admission until its transaction settles. Each later
 // entry holds no connection and can remove itself when its context ends.
-type writeLockQueue struct {
+type transactionQueue struct {
 	mu      sync.Mutex
 	entries list.List
 }
 
-type writeLockWaiter struct {
+type transactionWaiter struct {
 	ready chan struct{}
 	since time.Time
 }
 
-func (q *writeLockQueue) enter(ctx context.Context, spanName string) (release func(), waited time.Duration, err error) {
+func (q *transactionQueue) enter(ctx context.Context, spanName string) (release func(), waited time.Duration, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	w := writeLockWaiter{ready: make(chan struct{}), since: time.Now()}
+	w := transactionWaiter{ready: make(chan struct{}), since: time.Now()}
 	q.mu.Lock()
 	entry := q.entries.PushBack(w)
 	first := entry.Prev() == nil
@@ -35,7 +35,7 @@ func (q *writeLockQueue) enter(ctx context.Context, spanName string) (release fu
 		front := entry == q.entries.Front()
 		q.entries.Remove(entry)
 		if next := q.entries.Front(); front && next != nil {
-			close(next.Value.(writeLockWaiter).ready)
+			close(next.Value.(transactionWaiter).ready)
 		}
 		q.mu.Unlock()
 	}
@@ -58,11 +58,11 @@ func (q *writeLockQueue) enter(ctx context.Context, spanName string) (release fu
 	return release, waited, nil
 }
 
-func (q *writeLockQueue) waiting() (count int, oldest time.Duration) {
+func (q *transactionQueue) waiting() (count int, oldest time.Duration) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if owner := q.entries.Front(); owner != nil && owner.Next() != nil {
-		return q.entries.Len() - 1, time.Since(owner.Next().Value.(writeLockWaiter).since)
+		return q.entries.Len() - 1, time.Since(owner.Next().Value.(transactionWaiter).since)
 	}
 	return 0, 0
 }

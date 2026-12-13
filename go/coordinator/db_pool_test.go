@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +18,112 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 )
+
+// T-FLT-973: concurrent stall reads must leave shared slots for me. Block
+// WorkStallsView at the database so an unrelated read must finish before it.
+func TestWorkStallsReadLeavesPoolAvailable(t *testing.T) {
+	t.Setenv("FLEET_DB_ACQUIRE_TIMEOUT_MS", "1000")
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
+	defer cancel()
+	if _, err := e.app.resolveAccess(ctx, testOwnerEmail); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := e.ownerStore.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(e.ctx)
+	if _, err := blocker.Exec(ctx, "LOCK TABLE problem IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(ctx context.Context, name string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/ops/"+name, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		for key, value := range e.ownerHeaders() {
+			req.Header.Set(key, value)
+		}
+		response := httptest.NewRecorder()
+		e.server.Config.Handler.ServeHTTP(response, req)
+		return response
+	}
+	var reads sync.WaitGroup
+	defer func() {
+		cancel()
+		reads.Wait()
+	}()
+	start := func(ctx context.Context) <-chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		reads.Go(func() { done <- call(ctx, "work_stalls_view") })
+		return done
+	}
+	result := func(done <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+		t.Helper()
+		select {
+		case response := <-done:
+			return response
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+			return nil
+		}
+	}
+	pool := e.appStore.readPool
+	queue := &e.appStore.workStallQueue
+	waitForReaders := func(want int) {
+		t.Helper()
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			waiting, _ := queue.waiting()
+			acquired := int(pool.Stat().AcquiredConns())
+			if waiting+acquired == want {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("readers active=%d queued=%d, want %d total", acquired, waiting, want)
+			case <-tick.C:
+			}
+		}
+	}
+
+	active, stopActive := context.WithCancel(ctx)
+	defer stopActive()
+	activeRead := start(active)
+	waitForReaders(1)
+	waiter, stopWaiter := context.WithCancel(ctx)
+	defer stopWaiter()
+	waitingRead := start(waiter)
+	slots := int(pool.Stat().MaxConns())
+	var remaining []<-chan *httptest.ResponseRecorder
+	for range slots - 2 {
+		remaining = append(remaining, start(ctx))
+	}
+	waitForReaders(slots)
+	if response := call(ctx, "me"); response.Code != http.StatusOK {
+		t.Fatalf("me while work-stall reads are blocked: %d %s", response.Code, response.Body)
+	}
+	if acquired := pool.Stat().AcquiredConns(); acquired != 1 {
+		t.Fatalf("work-stall reads acquired %d connections, want one", acquired)
+	}
+	stopWaiter()
+	if response := result(waitingRead); response.Code == http.StatusOK {
+		t.Fatal("cancelled queued read returned success")
+	}
+	stopActive()
+	if response := result(activeRead); response.Code == http.StatusOK {
+		t.Fatal("cancelled admitted read returned success")
+	}
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, done := range remaining {
+		if response := result(done); response.Code != http.StatusOK || response.Body.String() != "{\"stalls\":[]}\n" {
+			t.Fatalf("read after cancellation and rollback: %d %s", response.Code, response.Body)
+		}
+	}
+}
 
 // FLT-104: holder checks must leave the read pool available, and a blocked
 // checkout or server transaction must return control to the operations API.

@@ -92,7 +92,11 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 	}
 	var err error
 	if read {
-		err = a.store.Read(withDBPoolOperation(q.ctx(), name), &sub, run)
+		operation := name
+		if workStallRead(name, b) {
+			operation = workStallsOperation
+		}
+		err = a.store.Read(withDBPoolOperation(q.ctx(), operation), &sub, run)
 	} else {
 		lock := GLOBAL
 		if l := opLocks[name]; l != nil {

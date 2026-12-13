@@ -12,7 +12,7 @@ import (
 	"fleet/coordinator/db"
 )
 
-func waitForLocalLockQueue(t *testing.T, ctx context.Context, q *writeLockQueue, want int) {
+func waitForLocalLockQueue(t *testing.T, ctx context.Context, q *transactionQueue, want int) {
 	t.Helper()
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
