@@ -115,7 +115,7 @@ func TestBindingAndScopeStayFailClosed(t *testing.T) {
 		{name: "missing baseline permissions", binding: `{"contents":"write","workflows":"write"}`},
 		{name: "wrong baseline level", binding: strings.Replace(workflowFixture, `"checks":"read"`, `"checks":"write"`, 1)},
 		{name: "wrong workflows level", binding: strings.Replace(workflowFixture, `"workflows":"write"`, `"workflows":"read"`, 1)},
-		{name: "extra permission", binding: strings.TrimSuffix(workflowFixture, "}") + `,"actions":"write"}`},
+		{name: "extra permission", binding: strings.TrimSuffix(workflowFixture, "}") + `,"actions":"read"}`},
 		{name: "inventory adds workflows", binding: workflowFixture, inventory: workflowFixture, mints: 1},
 		{name: "inventory drops baseline permissions", binding: workflowFixture, inventory: `{}`, mints: 1},
 		{name: "operational token drops workflows", binding: workflowFixture, operational: baselineFixture, mints: 2},

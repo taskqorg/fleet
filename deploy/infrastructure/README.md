@@ -49,7 +49,7 @@ The installation is `186749078` for App `5963672`. GitHub must report
 grant is Contents, Pull requests and Commit statuses write plus Checks and
 Metadata read. The [Fleet identity contract](../../docs/contracts/project-publishing.md)
 governs the Workflows write addition. The design approval verifier has its own
-App and credential. Existing CI diagnostics and CI rerun use their separate grant.
+App and credential. CI diagnostics use their own grant. Fleet CI reruns use the publisher App.
 
 To qualify an isolation change on a host, use throwaway socket paths and
 temporary units without credentials. Compare a service self-binding under
@@ -187,3 +187,16 @@ authentication rejection. A service restart forces fresh verification.
    baseline grant even if its response predates the `permissions` field.
    Keep the executor hold until the operator selects the next intended
    release. Retain the grant, release and status observations together.
+
+### Publisher CI retry activation
+
+After the compatible signed release is running on PDS18, the App owner adds
+repository **Actions: Read and write** to the publisher registration and the
+installation owner approves it for the existing single-repository installation.
+Follow the workflow-write activation procedure above for service readiness,
+but confirm both `workflows: "write"` and `actions: "write"` on the verified
+repository token. Keep both permissions off the inventory token. The Fleet
+project owner updates `integration.ciRerun.workflowBlobSha` to the approved
+`.github/workflows/ci.yml` blob on `main`. For rollback to an older publisher
+that rejects Actions write, withdraw Actions write and verify the expected
+permission set before changing the binary.

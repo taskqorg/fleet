@@ -3642,13 +3642,24 @@ func (v *PublishingCIClaim) Validate() error {
 	return nil
 }
 
+type PublishingCIClaimReply struct {
+	Ok              bool    `json:"ok"`
+	PublisherTicket *string `json:"publisherTicket,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PublishingCIClaimReply) Validate() error {
+	return nil
+}
+
 type PublishingCICommand struct {
-	Attempt     int64                   `json:"attempt"`
-	Dispatched  bool                    `json:"dispatched"`
-	Id          string                  `json:"id"`
-	ObserveOnly bool                    `json:"observeOnly"`
-	Policy      PublishingCIRerunPolicy `json:"policy"`
-	RunId       int64                   `json:"runId"`
+	Attempt         int64                   `json:"attempt"`
+	Dispatched      bool                    `json:"dispatched"`
+	Id              string                  `json:"id"`
+	ObserveOnly     bool                    `json:"observeOnly"`
+	Policy          PublishingCIRerunPolicy `json:"policy"`
+	PublisherTicket *string                 `json:"publisherTicket,omitempty"`
+	RunId           int64                   `json:"runId"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -4742,7 +4753,7 @@ var (
 	RoutePollStartup              = HostRoute[StartupPollRequest, PollReply]{Path: "/api/hosts/poll/startup", Long: true, Plain: false}
 	RouteProjectOperations        = HostRoute[ProjectReceipt, any]{Path: "/api/hosts/project-operations", Long: true, Plain: false}
 	RoutePublishingApp            = HostRoute[PublishingAppRequest, PublishingAppReply]{Path: "/api/hosts/publishing/app", Long: true, Plain: false}
-	RoutePublishingCiClaim        = HostRoute[PublishingCIClaim, OkReply]{Path: "/api/hosts/publishing/ci-claim", Long: false, Plain: false}
+	RoutePublishingCiClaim        = HostRoute[PublishingCIClaim, PublishingCIClaimReply]{Path: "/api/hosts/publishing/ci-claim", Long: false, Plain: false}
 	RoutePublishingCiObservation  = HostRoute[PublishingCIReport, OkReply]{Path: "/api/hosts/publishing/ci-observation", Long: false, Plain: false}
 	RoutePublishingRecord         = HostRoute[PublishingHostRecord, PublishingHostRecordReply]{Path: "/api/hosts/publishing/record", Long: true, Plain: false}
 	RoutePublishingRetirement     = HostRoute[PublishingRetirementRequest, PublishingRetirementReply]{Path: "/api/hosts/publishing/retirement", Long: true, Plain: false}

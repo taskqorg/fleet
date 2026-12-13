@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -94,4 +96,54 @@ func publishingCIHandlesHead(q *Request, target deliveryRecoveryTarget, head str
 		return true, nil
 	}
 	return false, nil
+}
+
+// The automatic route spends the same round as worker and owner requests.
+func reserveCancelledCIRerun(q *Request, t db.Task, target deliveryRecoveryTarget, o deliveryRecoveryObservation) (bool, error) {
+	w, run := target.worker, o.cancelledRun
+	if !projectpublisher.Required(target.ref) || deref(t.ProjectID) != "fleet" || !target.latestChange ||
+		o.draft || o.rebase || o.head != w.Head || run.ID <= 0 || run.Attempt != 1 || w.ExecutionID == "" {
+		return false, nil
+	}
+	if owned, err := publishingCIHandlesHead(q, target, o.head); err != nil || owned {
+		return owned, err
+	}
+	reviewed, err := deliveryRecoveryReviewed(q, "fleet", target.ref, w.Branch, o.head)
+	if err != nil || !reviewed {
+		return false, err
+	}
+	veto, err := q.db().AuditFleetRepublishVeto(q.ctx(), db.AuditFleetRepublishVetoParams{Number: w.Number, Branch: w.Branch})
+	if err != nil || veto {
+		return veto, err
+	}
+	number := workerNumber(w.Number)
+	round := ciRecoveryRoundKey(target.ref.Host, target.ref.Slug, w.Number, o.head)
+	if _, err := q.db().CIRecoveryActive(q.ctx(), round); !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	payload, err := ciSource(q, "fleet", w.ExecutionID, "", true)
+	if err != nil {
+		code, _, _ := errorAnswer(err)
+		if code == 403 || code == 404 || code == 409 {
+			return false, nil
+		}
+		return false, err
+	}
+	p := payload.Target
+	workflow, _, _ := strings.Cut(run.Path, "@")
+	if payload.Task != t.ID || payload.Session != deref(w.SessionID) || p.BaseBranch != w.BaseBranch ||
+		deref(p.Branch) != w.Branch || workflow != p.CiRecovery.Policy.Workflow {
+		return false, nil
+	}
+	requestID := fmt.Sprintf("cancelled-ci:%s:%d:%d", round, run.ID, run.Attempt)
+	requestKey := sha256Text("fleet\x00" + requestID)
+	if _, err := q.db().CIRequestGet(q.ctx(), requestKey); !errors.Is(err, pgx.ErrNoRows) {
+		return false, err // A refused preflight must not loop on the same observation.
+	}
+	r := contract.PublishingRerunFailedRequest{ProjectId: t.ProjectID, ExpectedHeadSha: o.head, Number: number,
+		RunId: run.ID, Attempt: run.Attempt, RequestId: requestID, Reason: "Required PR check cancelled"}
+	_, err = enqueueCIRerun(q, &r, payload, requestKey, ciRecoveryRequest{
+		Request: r, Session: payload.Session, Director: payload.Director, Actor: "program-worker", Source: w.ExecutionID,
+	})
+	return err == nil, err
 }

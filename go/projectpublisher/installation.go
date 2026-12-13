@@ -44,6 +44,12 @@ var workflowPermissions = func() map[string]string {
 	return scope
 }()
 
+var ciPermissions = func() map[string]string {
+	scope := maps.Clone(workflowPermissions)
+	scope["actions"] = "write"
+	return scope
+}()
+
 type installation struct {
 	app, id int64
 	key     *rsa.PrivateKey
@@ -198,7 +204,7 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 	if i.api(ctx, jwt, http.MethodGet, "/repos/"+Repo+"/installation", nil, &binding) != nil ||
 		binding.ID != i.id || binding.App != i.app || binding.Slug != Slug ||
 		binding.Selection != "selected" || binding.Suspended != nil ||
-		(!maps.Equal(binding.Permissions, baselinePermissions) && !maps.Equal(binding.Permissions, workflowPermissions)) {
+		(!maps.Equal(binding.Permissions, baselinePermissions) && !maps.Equal(binding.Permissions, workflowPermissions) && !maps.Equal(binding.Permissions, ciPermissions)) {
 		return token{}, errors.New("publisher-installation-binding-unverified")
 	}
 	// Inventory the installation's full accessible set, then mint the operational token with an explicit repo ID.

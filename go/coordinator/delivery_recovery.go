@@ -14,6 +14,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -151,6 +152,7 @@ type deliveryRecoveryObservation struct {
 	check, firstLine      string
 	checkURL              string
 	cancelledChecks       []deliveryCancelledCheck
+	cancelledRun          ghRun
 	readAt, closedAt      time.Time
 }
 
@@ -344,13 +346,16 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 			return err
 		})
 	}
-	if pending {
+	if pending && !projectpublisher.Required(target.ref) {
 		return recordDeliveryRecoverySkip(ctx, a, target, "", "pending-work-at-poll")
 	}
 	readProject := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
 		return read(ctx, deref(target.worker.ProjectID), tool, args)
 	}
 	o, err := observeDeliveryRecovery(ctx, target, queue, readProject)
+	if pending && (err != nil || o.cancelledRun.ID == 0) {
+		return recordDeliveryRecoverySkip(ctx, a, target, o.head, "pending-work-at-poll")
+	}
 	if isDeferredDeliveryReadError(err) && pendingReopen == nil {
 		return recordDeliveryRecoverySkip(ctx, a, target, o.head, "forge-read-deferred")
 	}
@@ -762,6 +767,9 @@ func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryT
 	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), t.ID); err != nil {
 		return err
 	}
+	if reserved, err := reserveCancelledCIRerun(q, t, target, o); err != nil || reserved {
+		return err
+	}
 	if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil || pending {
 		return err
 	}
@@ -819,14 +827,15 @@ func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryT
 		d := data.Delivery
 		jobURL := fmt.Sprintf("https://%s/%s/actions/runs/%d/job/%d", d.Host, d.Repo, d.Run, d.Job)
 		if d.Operation == "rerun_failed" && d.Provider == target.ref.Provider && d.Task == t.ID &&
-			d.Number == number && d.Branch == w.Branch && d.Head == o.head && d.Run > 0 && d.Attempt > 0 && d.Job > 0 &&
-			slices.ContainsFunc(o.cancelledChecks, func(check deliveryCancelledCheck) bool {
-				return jobURL == check.url
-			}) {
+			d.Number == number && d.Branch == w.Branch && d.Head == o.head && d.Run > 0 && d.Attempt > 0 &&
+			(d.Recovery != "" && d.Run == o.cancelledRun.ID && d.Attempt == o.cancelledRun.Attempt ||
+				d.Job > 0 && slices.ContainsFunc(o.cancelledChecks, func(check deliveryCancelledCheck) bool {
+					return jobURL == check.url
+				})) {
 			owned = true
 			if sameChange && evidence.Code == deliveryCheckCancelled && open.QuestionID == nil &&
 				slices.ContainsFunc(o.cancelledChecks, func(check deliveryCancelledCheck) bool {
-					return jobURL == check.url && evidence.Reason == check.evidence()
+					return evidence.Reason == check.evidence()
 				}) {
 				if err := problemsCloseIDsWithNote(q, []string{open.ID}, "cleared", "The publishing rerun Problem owns this cancelled-check recovery"); err != nil {
 					return err

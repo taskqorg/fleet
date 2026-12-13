@@ -40,8 +40,9 @@ printf 'Echo %s\n' "$code"
 			defer db.Close()
 			e := &executor{db: db, ex: db, host: "windows", stopCtx: ctx}
 			command := typedCommand(M{"id": "login-command", "executionId": "login-execution", "kind": "account-inspect"})
+			binding := "claude"
 			if err := e.accountLogin(command, contract.AccountInspectPayload{
-				AccountId: "fixture", Binding: testString("claude"), Harness: "claude",
+				AccountId: "fixture", Binding: &binding, Harness: "claude",
 			}, reg, nil); err != nil {
 				t.Fatal(err)
 			}

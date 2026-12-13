@@ -197,6 +197,10 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{Result: json.RawMessage(`{"fenced":true}`)}, p.fenceTaskPushes(op.TaskID))
 			return
 		}
+		if op.Action == PrepareCI || op.Action == DispatchCI {
+			writeReply(w, Reply{Ticket: p.issue(op)}, nil)
+			return
+		}
 		if PushAction(op.Action) {
 			if op.TaskID != "" {
 				p.mu.Lock()
@@ -247,6 +251,19 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.revokeRecoveries(op)
 		}
 		p.run(w, r, op, nil)
+	case r.Method == http.MethodPost && uid == p.executor && (r.URL.Path == "/ci/prepare" || r.URL.Path == "/ci/dispatch"):
+		action := PrepareCI
+		if r.URL.Path == "/ci/dispatch" {
+			action = DispatchCI
+			p.recoveryMu.Lock()
+			defer p.recoveryMu.Unlock()
+		}
+		op, ok := p.consumeFor(r.Header.Get("X-Fleet-Publish-Ticket"), func(op Operation) bool { return op.Action == action })
+		if !ok {
+			writeReply(w, Reply{}, errors.New("publisher-ci-ticket-invalid"))
+			return
+		}
+		p.runCI(w, r, op)
 	case r.Method == http.MethodPost && r.URL.Path == "/push" && uid == p.executor:
 		// A push must not move the head between mark_ready's review check and mutation.
 		p.recoveryMu.Lock()
@@ -280,13 +297,17 @@ func (p *publisher) issue(op Operation) string {
 }
 
 func (p *publisher) consume(ticket string) (Operation, bool) {
+	return p.consumeFor(ticket, func(op Operation) bool { return PushAction(op.Action) })
+}
+
+func (p *publisher) consumeFor(ticket string, accepts func(Operation) bool) (Operation, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	t, ok := p.tickets[ticket]
-	delete(p.tickets, ticket)
-	if !ok || !time.Now().Before(t.expires) {
+	if !ok || !accepts(t.op) || !time.Now().Before(t.expires) {
 		return t.op, false
 	}
+	delete(p.tickets, ticket)
 	if task := t.op.TaskID; task != "" {
 		p.beginTaskPush(task)
 	}
@@ -325,13 +346,13 @@ func (p *publisher) fenceTaskPushes(task string) error {
 	return nil
 }
 
-// A veto and a recovery ref update are ordered under recoveryMu. A veto that
-// arrives first invalidates an outstanding recovery ticket for that PR.
+// A veto, recovery ref update and CI dispatch are ordered under recoveryMu.
+// A veto that arrives first invalidates outstanding mutation tickets for that PR.
 func (p *publisher) revokeRecoveries(veto Operation) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for id, t := range p.tickets {
-		if t.op.Action == RepublishDraft &&
+		if (t.op.Action == RepublishDraft || t.op.Action == DispatchCI) &&
 			(veto.Number == 0 || t.op.Number == veto.Number) &&
 			(veto.Branch == "" || t.op.Branch == veto.Branch) {
 			delete(p.tickets, id)
@@ -354,6 +375,13 @@ func validOperation(op Operation) bool {
 		return false
 	}
 	switch op.Action {
+	case PrepareCI, DispatchCI:
+		c := op.CI
+		return op.TaskID == "" && c != nil && c.ProjectId == "fleet" && c.Provider == "github" && c.Host == Host &&
+			c.Repo == Repo && ciString(c.Prefix) == "fleet" && ciString(c.Branch) == op.Branch && c.BaseBranch == op.Base &&
+			c.Number != nil && *c.Number == op.Number && op.Number > 0 && ciString(c.ExpectedHeadSha) == op.Head &&
+			validSHA(op.Head) && c.CiRecovery != nil && c.CiRecovery.RunId > 0 && c.CiRecovery.Attempt > 0 &&
+			c.CiRecovery.Policy.Workflow == ".github/workflows/ci.yml" && (op.Action != DispatchCI || c.CiRecovery.Attempt == 1 && !c.CiRecovery.ObserveOnly)
 	case "status", ResolveMergeTarget:
 		return true
 	case "publish_draft":
@@ -380,6 +408,37 @@ func writeReply(w http.ResponseWriter, v Reply, err error) {
 		v = Reply{Error: err.Error()}
 	}
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (p *publisher) runCI(w http.ResponseWriter, r *http.Request, op Operation) {
+	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+	defer cancel()
+	t, err := p.installation.access(ctx)
+	result := ciPublisherReply{}
+	reply := Reply{}
+	switch {
+	case err != nil:
+		result.Observation = contract.PublishingCIObservation{State: contract.PublishingCIStateRateLimited, Reason: "publisher_ci_unavailable"}
+	case t.permissions["actions"] != "write":
+		result.Observation = ciRefused("publisher_actions_write_missing")
+	default:
+		target := *op.CI
+		result.Observation, _ = RecoverGitHubCI(ctx, target, t.value, p.installation.do, func(name string) string {
+			// Emit only Fleet's configured required job names from this App path.
+			if name == "go" || name == "app" {
+				return name
+			}
+			return ""
+		}, func(jobs []contract.PublishingCIFailedJob) bool {
+			if op.Action == DispatchCI {
+				return true
+			}
+			result.Jobs = jobs
+			return false
+		})
+	}
+	reply.Result, err = json.Marshal(result)
+	writeReply(w, reply, err)
 }
 
 func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pack io.Reader) {

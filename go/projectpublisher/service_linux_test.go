@@ -523,7 +523,7 @@ func TestPublishingAppAPI(t *testing.T) {
 	if w := serve(1, "/operation", op); queued || !strings.Contains(w.Body.String(), `"cancelled":true`) {
 		t.Fatalf("operator cancellation failed: %s", w.Body)
 	}
-	permissionsJSON = strings.TrimSuffix(workflowFixture, "}") + `,"actions":"write"}`
+	permissionsJSON = strings.TrimSuffix(workflowFixture, "}") + `,"actions":"read"}`
 	p.installation.invalidate(operational)
 	w = serve(2, "/readiness", op)
 	var refused Readiness

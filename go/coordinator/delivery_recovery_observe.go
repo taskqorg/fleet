@@ -74,8 +74,13 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 		return o, nil
 	}
 	checked, err := observeGitHubRecoveryChecks(ctx, target, read, o)
-	if err != nil && target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main" {
-		checked, err = observeFleetWorkflowRecovery(ctx, target, read, o, err)
+	if projectpublisher.Required(target.ref) && target.worker.BaseBranch == "main" {
+		// Checks are shared across workflow events on the same SHA. Observe the PR
+		// attempt even when a newer manual run reports green for the same job names.
+		fromRuns, runErr := observeFleetWorkflowRecovery(ctx, target, read, o, err)
+		if err != nil || runErr == nil && (fromRuns.cancelledRun.ID > 0 || (len(checked.cancelledChecks) > 0 && fromRuns.running)) {
+			checked, err = fromRuns, runErr
+		}
 	}
 	if err != nil || checked.check != "" || len(checked.cancelledChecks) > 0 || checked.running {
 		return checked, err
@@ -228,7 +233,7 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		if latest.Conclusion == "cancelled" {
 			cancelled = append(cancelled, deliveryCancelledCheck{latest.Name, firstString(latest.URL, o.url+"/checks")})
 		}
-		if !failedRequiredCI(latest.Conclusion) {
+		if !failedRequiredCI(latest.Conclusion) || o.check != "" {
 			continue
 		}
 		var providerAnnotations []struct {
@@ -248,9 +253,11 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 			}
 		}
 		o.firstLine = firstString(o.firstLine, latest.Conclusion)
-		break
 	}
 	if o.check != "" {
+		if projectpublisher.Required(target.ref) {
+			o.cancelledChecks = cancelled
+		}
 		return o, nil
 	}
 	checked, err := observeGitHubRecoveryStatuses(ctx, read, o, missing)
@@ -328,6 +335,10 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 				latest = run
 			}
 		}
+		// A manual dispatch cannot replace the check attached to the PR.
+		if latest.ID != 0 {
+			break
+		}
 	}
 	if latest.ID != 0 {
 		var jobs struct{ Jobs []deliveryCIJob }
@@ -337,15 +348,19 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 		number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
 		pr := ghPull{Number: number}
 		pr.Head.SHA, pr.Head.Repo.FullName, pr.Base.Ref = o.head, githubPublicRepo, target.worker.BaseBranch
-		if fail := deliveryCIObservation(pr, target.worker.ReadyAt, o.readAt, latest, jobs.Jobs); fail != nil {
-			o.check, o.checkURL = fail.Check, fail.URL
-		} else if latest.Status == "completed" && latest.Conclusion == "cancelled" {
+		if latest.Status == "completed" && (latest.Conclusion == "cancelled" || latest.Conclusion == "failure") {
 			for _, job := range jobs.Jobs {
 				if matchesCompletedRequiredCIJob(o.head, latest, job) && job.Conclusion == "cancelled" {
 					url := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, latest.ID, job.ID)
 					o.cancelledChecks = append(o.cancelledChecks, deliveryCancelledCheck{job.Name, url})
+					if latest.Event == "pull_request" {
+						o.cancelledRun = latest
+					}
 				}
 			}
+		}
+		if fail := deliveryCIObservation(pr, target.worker.ReadyAt, o.readAt, latest, jobs.Jobs); fail != nil {
+			o.check, o.checkURL = fail.Check, fail.URL
 		}
 		o.running = latest.Status != "completed"
 	}

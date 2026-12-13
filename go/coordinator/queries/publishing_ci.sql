@@ -34,5 +34,6 @@ UPDATE publishing_ci_recovery SET state= @state, released= @released, dispatched
 WHERE id= @id;
 
 -- name: CIRecoverySourceRevoked :one
-SELECT EXISTS (SELECT 1 FROM run_token WHERE execution_id=$1
- AND (revoked_at IS NOT NULL OR director_access_revoked_at IS NOT NULL));
+SELECT EXISTS (SELECT 1 FROM run_token WHERE execution_id=sqlc.arg(execution_id)
+ AND (director_access_revoked_at IS NOT NULL OR
+      (NOT sqlc.arg(ignore_retired_tokens)::boolean AND revoked_at IS NOT NULL)));
