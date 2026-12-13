@@ -185,8 +185,8 @@ func TestStateLimitsNumbers(t *testing.T) {
 	}
 }
 
-// packageFuncs: every top-level function, variable and constant of the
-// package with the identifiers its declaration reads.
+// packageFuncs maps top-level declarations to the identifiers they read.
+// Exclude stateLimits so its inventory cannot prove that an owner uses a limit.
 func packageFuncs(t *testing.T) map[string]map[string]bool {
 	t.Helper()
 	entries, err := os.ReadDir(".")
@@ -224,6 +224,9 @@ func packageFuncs(t *testing.T) map[string]map[string]bool {
 				for _, spec := range d.Specs {
 					if v, ok := spec.(*ast.ValueSpec); ok {
 						for _, name := range v.Names {
+							if name.Name == "stateLimits" {
+								continue
+							}
 							out[name.Name] = map[string]bool{}
 							for _, value := range v.Values {
 								maps.Copy(out[name.Name], idents(value))
@@ -284,5 +287,8 @@ func TestStateLimitsGuardCatchesWrongConstant(t *testing.T) {
 	}
 	if readsLimit(funcs, funcs["assignDueProblemOwners"], "problemWatchTTL") {
 		t.Fatal("guard accepts a constant the owner never reads")
+	}
+	if readsLimit(funcs, map[string]bool{"stateLimits": true}, "problemWatchTTL") {
+		t.Fatal("guard accepts a reference through the registry")
 	}
 }

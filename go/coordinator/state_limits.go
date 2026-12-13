@@ -34,7 +34,7 @@ const (
 	problemStuckLimit = 48 * time.Hour
 	// problemWatchTTL: a watching Problem returns to working (FLEET_PROBLEMS_WATCH_TTL_MS overrides it).
 	problemWatchTTL = 24 * time.Hour
-	// reviewReplanStopGrace: a timed-out replan run gets this long to stop.
+	// reviewReplanStopGrace: a started replan gets this long past its deadline to finish before reporting it.
 	reviewReplanStopGrace = 15 * time.Minute
 	// lostRunLimit: an unconfirmed run or an unanswered stop (FLEET_LOST_AFTER_MS overrides it).
 	lostRunLimit = time.Hour
@@ -141,16 +141,16 @@ var stateLimits = map[stateKey]stateLimit{
 	{"problem-stall", "system"}:    stallStageEntry,
 	{"problem-stall", "diagnosis"}: stallStageEntry,
 	{"problem-stall", "owner"}: {Class: "Stall owner stage", Clock: "entry into the owner stage", Action: limitHold,
-		Then:   "nothing: one owner card offers the eligible recovery actions",
+		Then:   "one owner card offers eligible recovery actions or asks for direction if no recovery can be offered",
 		Actors: []string{"the owner"}, Owner: "askWorkStallDecision"},
 	{"recovery", "lease"}: {Class: "Recovery", Clock: "the lease start", Limit: recoveryWindow, Action: limitEscalate,
 		Then:   "the task takes the stall ladder as recovery exhausted",
 		Actors: []string{"the task's managing bot", "the duty bot", "the owner"}, Owner: "settleExpiredRecovery", LimitName: "recoveryWindow", SetBy: "taskRecoveryBudget"},
 	{"review-replan", "running"}: {Class: "Review replan", Clock: "the replan start", Limit: recoveryWindow, Action: limitAskOwner,
-		Then:   "the replan run is stopped; one still preparing goes to the owner card at once",
+		Then:   "Fleet cancels an unhanded start and opens the owner card for a replan still preparing, while a started replan gets the reporting grace period",
 		Actors: []string{"the replan run", "the owner"}, Owner: "reviewReplanStep", LimitName: "recoveryWindow"},
-	{"review-replan", "stopping"}: {Class: "Review replan stop", Clock: "the stop request", Limit: reviewReplanStopGrace, Action: limitAskOwner,
-		Then:   "the owner card opens while the stop stands",
+	{"review-replan", "stopping"}: {Class: "Review replan grace", Clock: "the replan deadline", Limit: reviewReplanStopGrace, Action: limitAskOwner,
+		Then:   "the owner card opens even if the started replan is still active",
 		Actors: []string{"the host", "the owner"}, Owner: "reviewReplanStep", LimitName: "reviewReplanStopGrace"},
 }
 
@@ -161,8 +161,8 @@ var (
 	commandEntry = stateLimit{Class: "Host command", Clock: "its last status change", Limit: lostRunLimit,
 		Action: limitAbandonRetryOnce, Then: "its run is settled by the lost-run pass",
 		Actors: []string{"the lost-run pass", "the duty bot", "the owner"}, Owner: "reconcileLostExecutions", LimitName: "lostRunLimit"}
-	problemOwnerEntry = stateLimit{Class: "Problem owner", Clock: "its last phase change, with no owner bot, card or live run",
-		Limit: problemOwnerLimit, Action: limitEscalate, Then: "the next actor of the chain takes it",
+	problemOwnerEntry = stateLimit{Class: "Problem owner", Clock: "its last phase change or coordinator startup, whichever is later, with no owner bot, open linked question, stall ladder or named live run",
+		Limit: problemOwnerLimit, Action: limitEscalate, Then: "Fleet admits a turn for an eligible bot or opens one linked owner card, skipping the project PM bot for task recovery Problems",
 		Actors: []string{"the Problems duty bot", "the project's bot", "the owner"}, Owner: "assignDueProblemOwners", LimitName: "problemOwnerLimit"}
 	stallStageEntry = stateLimit{Class: "Stall stage", Clock: "entry into the stage", Limit: workStallPassWindow,
 		Action: limitEscalate, Then: "the stall moves to its next stage; stuck moves to the owner stage",
