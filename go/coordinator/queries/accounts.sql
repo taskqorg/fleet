@@ -253,4 +253,4 @@ ORDER BY seq DESC LIMIT 1;
 -- name: AccountRowForHandout :one
 -- Serialize first command delivery with a holder, intake or take-grant change.
 SELECT * FROM managed_account WHERE id = @id::text AND tombstoned_at IS NULL
-FOR SHARE NOWAIT;
+FOR SHARE SKIP LOCKED;

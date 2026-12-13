@@ -944,20 +944,19 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 		}
 	}
 	neverHandedOut := false
-	if (taskCancellation || automaticStop != "") && known && e.State == "preparing" {
+	if known && e.State == "preparing" {
 		neverHandedOut, err = q.db().DispStartNeverHandedOut(q.ctx(), &id)
 		if err != nil {
 			return rep, err
 		}
 	}
 	if (!known || neverHandedOut) && !e.terminal() {
-		pending, err := executionCommands(q, id, nil, &pendingStatus)
-		if err != nil {
+		if _, err := commandStop(q, commandStopFilter{executionID: &id, statuses: []db.CommandStatus{db.CommandStatusPending}}); err != nil {
 			return rep, err
 		}
-		for _, x := range pending {
-			x.Status = "stopped"
-			if err := commandPut(q, &x); err != nil {
+		if neverHandedOut && c.Status != pendingStatus {
+			// A legacy stop may already have reached the host and returned unknown.
+			if _, err := commandStop(q, commandStopFilter{id: &c.ID}); err != nil {
 				return rep, err
 			}
 		}

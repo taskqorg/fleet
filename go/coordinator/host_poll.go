@@ -35,6 +35,7 @@ const (
 	hostHeartbeatFlushMs = 30000
 	hostLoadStaleMs      = 2 * 60 * 1000
 	maxHostPollWait      = 25 * time.Second
+	startAccountRetry    = time.Second
 )
 
 type hostLoadObservation struct {
@@ -582,7 +583,7 @@ func hostProblems(list []contract.EdgeProblem) []hostProblem {
 	return out
 }
 
-func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string) ([]contract.Command, error) {
+func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string) ([]contract.Command, bool, error) {
 	pt := pollTraceFrom(ctx)
 	var pipelinePending bool
 	var hasPending bool
@@ -618,19 +619,20 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if removed {
-		return nil, fail(410, "host-removed")
+		return nil, false, fail(410, "host-removed")
 	}
 	if pt != nil {
 		pt.commandsPendingSet = true
 		pt.commandsPending = pt.commandsPending || hasPending
 	}
 	if !hasPending {
-		return []contract.Command{}, nil
+		return []contract.Command{}, false, nil
 	}
 	out := []contract.Command{}
+	var batch pollCommandBatch
 	var hostDoc hostRecord // none yet: no holder
 	locks := []string{"host:" + host}
 	if pipelinePending {
@@ -660,7 +662,8 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			return err
 		}
 		out = []contract.Command{}
-		prepared := map[string]pollPreparedEntry{}
+		batch = pollCommandBatch{prepared: map[string]pollPreparedEntry{}}
+		prepared := batch.prepared
 		afterCommit(wq, func() { pollPrepared.keep(host, prepared, time.Now()) })
 		for _, row := range pending {
 			cv := pollCommandOf(row, host)
@@ -668,9 +671,10 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			// A command waits for an executor that honours it (contract.MissingCapability), also if this host went back a release.
 			readOnly, _ := jsonBool(row.ReadOnly)
 			branch, isBool := jsonBool(row.Branch)
-			if _, missing := contract.MissingCapability(caps, contract.StartNeeds{ReadOnly: cv.Kind == "start" && readOnly,
+			capability, missing := contract.MissingCapability(caps, contract.StartNeeds{ReadOnly: cv.Kind == "start" && readOnly,
 				RetentionTeardown: row.RetentionTeardown, ReleaseWorkspace: row.ReleaseWorkspace, Branchless: isBool && !branch && !isNull(row.PayloadProjectID), WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments, ReviewBundle: row.ReviewBundle,
-				AntigravitySandboxWrite: cv.Kind == "start" && !readOnly && antigravityNeedsSandboxWrite(row.AntigravityConfig)}); missing {
+				AntigravitySandboxWrite: cv.Kind == "start" && !readOnly && antigravityNeedsSandboxWrite(row.AntigravityConfig)})
+			if missing && !cv.firstStart() {
 				continue
 			}
 			if cv.Kind == string(contract.CommandKindAccountInspect) {
@@ -769,7 +773,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			if err := exec(wq, "SAVEPOINT poll_command"); err != nil {
 				return err
 			}
-			fresh, err := a.pollReadyCommand(wq, hostDoc, cv, prepared, caps, permit != nil)
+			fresh, err := a.pollReadyCommand(wq, hostDoc, cv, &batch, caps, permit != nil, string(capability))
 			if err != nil {
 				reason, outcome := pollCommandRefusal(err)
 				if outcome == pollFails {
@@ -820,12 +824,14 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 				out = append(out, *fresh)
 			}
 		}
-		return nil
+		// A later command can take time to prepare. Fence every replan at the
+		// end of the batch before committing its first hand-out.
+		return batch.handOutReplans(wq, &out)
 	})
 	if pt != nil {
 		pt.commandsWriteDur += time.Since(writeStart)
 	}
-	return out, err
+	return out, batch.retryAccount, err
 }
 
 var stopWithheldKinds = []string{"start", "input", "script", "steer", "delivery-step"}
@@ -839,6 +845,10 @@ type pollCommandView struct {
 	Status      string
 	HandedOut   *bool
 	ProjectID   json.RawMessage // its payload's projectId
+}
+
+func (cv pollCommandView) firstStart() bool {
+	return cv.Kind == "start" && cv.HandedOut != nil && !*cv.HandedOut
 }
 
 func pollCommandOf(row db.HostPollPendingRow, host string) pollCommandView {
@@ -864,6 +874,45 @@ type pollGateCommand struct {
 type pollPreparedEntry struct {
 	revision string
 	cmd      contract.Command
+}
+
+type pollCommandBatch struct {
+	prepared     map[string]pollPreparedEntry
+	replans      map[string]pollReplanStart
+	retryAccount bool
+}
+
+type pollReplanStart struct {
+	command   pollCommandView
+	deadline  time.Time
+	clearWait bool
+}
+
+func (b *pollCommandBatch) handOutReplans(q *Request, out *[]contract.Command) error {
+	if len(b.replans) == 0 {
+		return nil
+	}
+	reply := (*out)[:0]
+	for _, cmd := range *out {
+		start, ok := b.replans[cmd.Id()]
+		if ok {
+			delete(b.prepared, start.command.ID) // hand-out changes the stored revision
+			if !time.Now().Before(start.deadline) {
+				continue
+			}
+			if start.clearWait {
+				if err := setStartHandoutWait(q, start.command, "", ""); err != nil {
+					return err
+				}
+			}
+			if err := q.db().CommandHandOut(q.ctx(), start.command.ID); err != nil {
+				return err
+			}
+		}
+		reply = append(reply, cmd)
+	}
+	*out = reply
+	return nil
 }
 
 // pollPrepared: per host, the reply of each pending command the last committed poll handed out. A host gets a pending
@@ -911,6 +960,7 @@ func (p *preparedCommands) keep(host string, entries map[string]pollPreparedEntr
 // pollExecutionView: the fields of a command's execution the poll reads.
 type pollExecutionView struct {
 	AutomaticStop     string          `json:"automaticStop"`
+	ReviewReplan      bool            `json:"reviewReplan"`
 	StopRequested     *bool           `json:"stopRequested"`
 	TaskStopRequested *bool           `json:"taskStopRequested"`
 	ProjectID         json.RawMessage `json:"projectId"`
@@ -918,6 +968,37 @@ type pollExecutionView struct {
 }
 
 const handoutPermissionWait = "Waiting for current project and message authority to hand out the command."
+
+type handoutAccountLock struct{ id string }
+
+func (e *handoutAccountLock) Error() string {
+	return "Waiting for the account row lock on account " + e.id + "."
+}
+
+// Skip a writer without discarding the shared lock that fences a successful grant check.
+func accountForStartHandout(q *Request, id string) (db.ManagedAccount, error) {
+	row, err := q.db().AccountRowForHandout(q.ctx(), id)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return row, err
+	}
+	row, err = q.db().AccountRowOf(q.ctx(), id)
+	if err == nil {
+		if row.TombstonedAt == nil {
+			return row, &handoutAccountLock{id: id}
+		}
+		err = pgx.ErrNoRows
+	}
+	return row, err
+}
+
+func setStartHandoutWait(q *Request, cv pollCommandView, reason, detail string) error {
+	if !cv.firstStart() {
+		return nil
+	}
+	return q.db().HostPollStartWait(q.ctx(), db.HostPollStartWaitParams{
+		ID: cv.ExecutionID, CommandID: cv.ID, Reason: strPtr(reason), Detail: strPtr(detail),
+	})
+}
 
 // Check authority before first delivery. A committed handout can already be in flight.
 func commandHandoutAuthority(q *Request, cv pollCommandView, e agentExecution, kind string) (bool, error) {
@@ -979,7 +1060,7 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 	if json.Unmarshal(effective, &binding) != nil || binding.AccountID == "" {
 		return true, nil
 	}
-	row, err := q.db().AccountRowForHandout(q.ctx(), binding.AccountID)
+	row, err := accountForStartHandout(q, binding.AccountID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -996,7 +1077,7 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 
 // pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
 // command (delegation inputs), so the reply is the command as stored after it.
-func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, prepared map[string]pollPreparedEntry, caps []string, fixedCapture bool) (*contract.Command, error) {
+func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, batch *pollCommandBatch, caps []string, fixedCapture bool, missingCapability string) (*contract.Command, error) {
 	ok, err := agentReady(wq, cv.Kind, cv.ExecutionID)
 	if err != nil || !ok {
 		return nil, err
@@ -1048,6 +1129,22 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		return nil, err
 	}
 	ev := agentView[pollExecutionView](e)
+	if missingCapability != "" {
+		return nil, setStartHandoutWait(wq, cv, handoffStall, "The host lacks executor capability "+missingCapability+".")
+	}
+	replan := cv.firstStart() && ev.ReviewReplan
+	var replanDeadline time.Time
+	if replan {
+		run := agentView[agentExecution](e)
+		_, plan, err := reviewReplanLoad(wq, run.TaskID)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && (plan.ExecutionID != run.ID || plan.SessionID != run.SessionID || plan.Escalated || plan.Finished) {
+			return nil, setStartHandoutWait(wq, cv, handoffStall, "Waiting for a current review replan.")
+		}
+		if err != nil {
+			return nil, err
+		}
+		replanDeadline = plan.StartedAt.Add(recoveryWindow)
+	}
 	if isTrue(ev.StopRequested) && (fixedCapture || cv.Kind == "steer" && ev.AutomaticStop == nativeInactivity) {
 		return nil, nil
 	}
@@ -1060,8 +1157,12 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	if k := cv.Kind; k == "start" || k == "script" || k == "delivery-step" || k == string(contract.CommandKindPublishing) {
 		project, _ := nonNil(rawAny(ev.ProjectID), rawAny(cv.ProjectID)).(string)
 		director, _ := rawAny(ev.DirectedBy).(string)
-		if allowed, err := holderMayRun(wq, hostDoc.holder(), project, director); err != nil || !allowed {
+		allowed, err := holderMayRun(wq, hostDoc.holder(), project, director)
+		if err != nil {
 			return nil, err
+		}
+		if !allowed {
+			return nil, setStartHandoutWait(wq, cv, handoffStall, "The host holder lacks access to the project.")
 		}
 	}
 	if cv.Kind == "steer" && cv.HandedOut != nil && !*cv.HandedOut && row.BotID != nil {
@@ -1116,26 +1217,29 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	}
 	if cv.HandedOut != nil && !*cv.HandedOut && (cv.Kind == "start" || cv.Kind == "steer") {
 		allowed, err := commandHandoutAuthority(wq, cv, agentView[agentExecution](e), string(row.Kind))
+		var busy *handoutAccountLock
+		if errors.As(err, &busy) {
+			batch.retryAccount = true
+			if rawText(e["waitDetail"]) != busy.Error() {
+				afterCommit(wq, func() { log.Printf("host %s command %s waits: %s", cv.HostID, cv.ID, busy) })
+			}
+			return nil, setStartHandoutWait(wq, cv, handoffStall, busy.Error())
+		}
 		if err != nil {
 			return nil, err
 		}
 		if !allowed {
-			if cv.Kind == "start" && rawText(e["waitDetail"]) != handoutPermissionWait {
-				return nil, wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: cv.ExecutionID,
-					WaitReason: ptr("permission"), WaitDetail: ptr(handoutPermissionWait)})
-			}
-			return nil, nil
-		}
-		if cv.Kind == "start" && rawText(e["waitDetail"]) == handoutPermissionWait {
-			if err := wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: cv.ExecutionID, WaitDetail: ptr("")}); err != nil {
-				return nil, err
-			}
+			return nil, setStartHandoutWait(wq, cv, "permission", handoutPermissionWait)
 		}
 	}
-	if cv.Kind != "stop" && !fixedCapture {
+	// The stopped writer supplies review evidence, not delegated inputs.
+	if cv.Kind != "stop" && !fixedCapture && !(cv.Kind == "start" && ev.ReviewReplan) {
 		ok, err := a.delegationReady(wq, e)
-		if err != nil || !ok {
+		if err != nil {
 			return nil, err
+		}
+		if !ok {
+			return nil, setStartHandoutWait(wq, cv, handoffStall, "Waiting for delegated inputs or the parent execution.")
 		}
 	}
 	if ok, err := handoffPipelineCommand(wq, e, cv.gate()); err != nil || !ok {
@@ -1170,7 +1274,13 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			}
 		}
 	}
-	if cv.HandedOut != nil && !*cv.HandedOut {
+	clearWait := cv.firstStart() && (deref(row.WaitReason) == handoffStall || rawText(e["waitDetail"]) == handoutPermissionWait)
+	if cv.HandedOut != nil && !*cv.HandedOut && !replan {
+		if clearWait {
+			if err := setStartHandoutWait(wq, cv, "", ""); err != nil {
+				return nil, err
+			}
+		}
 		if err := wq.db().CommandHandOut(wq.ctx(), cv.ID); err != nil {
 			return nil, err
 		}
@@ -1193,7 +1303,15 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, fail(410, "command does not match the host protocol: "+err.Error()) // stopped with the reason
 		}
 	}
-	prepared[cv.ID] = pollPreparedEntry{revision, cmd}
+	if replan {
+		if batch.replans == nil {
+			batch.replans = make(map[string]pollReplanStart)
+		}
+		batch.replans[cv.ID] = pollReplanStart{cv, replanDeadline, clearWait}
+	}
+	if batch.prepared != nil {
+		batch.prepared[cv.ID] = pollPreparedEntry{revision, cmd}
+	}
 	if !contract.HasCapability(caps, string(contract.CapabilityAgentSiteAccessV1)) {
 		return fenceLegacySiteCommand(wq, cmd, rawText(cv.ProjectID))
 	}
@@ -1811,7 +1929,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 				return contract.PollReply{}, err
 			}
 		}
-		out, err = a.pollReadyCommands(ctx, host, b.Capabilities)
+		out, _, err = a.pollReadyCommands(ctx, host, b.Capabilities)
 		if err != nil {
 			return contract.PollReply{}, err
 		}
@@ -1820,7 +1938,8 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 		defer deadline.Stop()
 		for {
 			wakeCh := a.hostWakeChan(host)
-			out, err = a.pollReadyCommands(ctx, host, b.Capabilities)
+			var retryAccount bool
+			out, retryAccount, err = a.pollReadyCommands(ctx, host, b.Capabilities)
 			if err != nil {
 				return contract.PollReply{}, err
 			}
@@ -1830,6 +1949,10 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 			}
 			pt.enter(ctx, "long_poll_wait")
 			waitStart := time.Now()
+			var retry <-chan time.Time
+			if retryAccount {
+				retry = time.After(startAccountRetry)
+			}
 			select {
 			case <-ctx.Done():
 				if pt != nil {
@@ -1852,17 +1975,18 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 					pt.longPollCycles++
 					pt.longPollWaitDur += time.Since(waitStart)
 				}
-				out, err = a.pollReadyCommands(ctx, host, b.Capabilities)
+				out, _, err = a.pollReadyCommands(ctx, host, b.Capabilities)
 				if err != nil {
 					return contract.PollReply{}, err
 				}
 				goto replyNow
+			case <-retry:
 			case <-wakeCh:
-				if pt != nil {
-					pt.longPollWaitCalled = true
-					pt.longPollCycles++
-					pt.longPollWaitDur += time.Since(waitStart)
-				}
+			}
+			if pt != nil {
+				pt.longPollWaitCalled = true
+				pt.longPollCycles++
+				pt.longPollWaitDur += time.Since(waitStart)
 			}
 		}
 	}

@@ -732,7 +732,7 @@ func TestBotPauseFencesPreparedStart(t *testing.T) {
 			if len(rows) != 1 {
 				t.Fatalf("fixture did not prepare the command: %+v", rows)
 			}
-			got, err := e.app.pollReadyCommand(q, *hostDoc, pollCommandOf(rows[0], host), nil, nil, false)
+			got, err := e.app.pollReadyCommand(q, *hostDoc, pollCommandOf(rows[0], host), &pollCommandBatch{}, nil, false, "")
 			if err != nil {
 				return err
 			}

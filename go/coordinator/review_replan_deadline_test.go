@@ -14,6 +14,11 @@ func startReplanForDeadline(t *testing.T, e *testCoordEnv) (string, reviewReplan
 	t.Helper()
 	seedFleetReviewProject(t, e)
 	seedReplanStore(t, e)
+	return admitReplanForDeadline(t, e)
+}
+
+func admitReplanForDeadline(t *testing.T, e *testCoordEnv) (string, reviewReplan) {
+	t.Helper()
 	taskID, writer, executionID := seedWriterTask(t, e, "Narrow the delivery work",
 		"Expected outcome:\nReturn a delivery receipt.\n\nAcceptance checks:\nRead task status.")
 	now := time.Now().UTC()
@@ -36,6 +41,80 @@ func startReplanForDeadline(t *testing.T, e *testCoordEnv) (string, reviewReplan
 		t.Fatalf("start replan step = %q", got)
 	}
 	return taskID, replanDeadlinePlan(t, e, taskID)
+}
+
+func placeReplanForDeadline(t *testing.T, e *testCoordEnv, plan reviewReplan, host, account string) {
+	t.Helper()
+	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", plan.ExecutionID, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
+		VALUES($1,$2,$3,$4,'start','pending',false,'{}')`, newID(), plan.ExecutionID, plan.SessionID, host)
+	bindStartAccount(t, e, plan.ExecutionID, account)
+}
+
+func TestReviewReplanAccountContentionAndDeadline(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	seedReplanStore(t, e)
+	const host = "replan-account-host"
+	e.registerHost(t, host)
+	accounts := []string{newID(), newID()}
+	for _, id := range accounts {
+		lifecycleSQL(t, e, "INSERT INTO managed_account(id,holder,intake,payload) VALUES($1,$2,'active','{}')", id, testOwnerEmail)
+	}
+	// Replans share the selected account and have cancelled evidence parents.
+	// A later command for a different contended account must not delay either.
+	task, expired := admitReplanForDeadline(t, e)
+	placeReplanForDeadline(t, e, expired, host, accounts[0])
+	_, first := admitReplanForDeadline(t, e)
+	placeReplanForDeadline(t, e, first, host, accounts[0])
+	_, second := admitReplanForDeadline(t, e)
+	placeReplanForDeadline(t, e, second, host, accounts[0])
+	placeTasklessStart(t, e, host, accounts[1])
+
+	release := holdStartAccount(t, e, accounts[0])
+	releaseLater := holdStartAccount(t, e, accounts[1])
+	commands, retry, err := e.app.pollReadyCommands(e.ctx, host, nil)
+	if len(commands) != 0 || !retry || err != nil {
+		t.Fatalf("blocked replans returned %d starts, retry=%v (%v)", len(commands), retry, err)
+	}
+	lifecycleSQL(t, e, `UPDATE problem SET data=data||jsonb_build_object('startedAt',$2::timestamptz) WHERE cause=$1`,
+		reviewReplanCause(task), time.Now().Add(-recoveryWindow-time.Minute))
+	release()
+	commands, retry, err = e.app.pollReadyCommands(e.ctx, host, nil)
+	if err != nil || !retry || len(commands) != 2 ||
+		commands[0].ExecutionId() != first.ExecutionID || commands[1].ExecutionId() != second.ExecutionID {
+		t.Fatalf("ready replans did not pass the still contended start or withheld replan: %v retry=%v (%v)", commands, retry, err)
+	}
+	releaseLater()
+	if got := replanDeadlineStep(t, e, task, time.Now().UTC()); got != "review replan timed out" {
+		t.Fatalf("expired replan = %q", got)
+	}
+	checkReplanAccountReason(t, e, task, accounts[0])
+}
+
+func TestReviewReplanDeadlineRecordsAccountBeforePoll(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, plan := startReplanForDeadline(t, e)
+	const host = "replan-no-poll"
+	e.registerHost(t, host)
+	account := newID()
+	lifecycleSQL(t, e, "INSERT INTO managed_account(id,holder,intake,payload) VALUES($1,$2,'active','{}')", account, testOwnerEmail)
+	placeReplanForDeadline(t, e, plan, host, account)
+	release := holdStartAccount(t, e, account)
+	if got := replanDeadlineStep(t, e, task, plan.StartedAt.Add(recoveryWindow+time.Second)); got != "review replan timed out" {
+		t.Fatalf("expired replan = %q", got)
+	}
+	release()
+	checkReplanAccountReason(t, e, task, account)
+}
+
+func checkReplanAccountReason(t *testing.T, e *testCoordEnv, task, account string) {
+	t.Helper()
+	var reason string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE task_id=$1 AND state='open' AND data ? 'reviewConvergence'`, task).Scan(&reason); err != nil ||
+		!strings.Contains(reason, (&handoutAccountLock{id: account}).Error()) {
+		t.Fatalf("owner card omitted the account lock reason: %q (%v)", reason, err)
+	}
 }
 
 func replanDeadlineStep(t *testing.T, e *testCoordEnv, taskID string, now time.Time) string {

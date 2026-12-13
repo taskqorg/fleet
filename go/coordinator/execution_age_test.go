@@ -12,10 +12,16 @@ import (
 
 func seedPlacedRun(t *testing.T, e *testCoordEnv, handedOut bool, placedAt time.Time) (taskID, sid, run, host string) {
 	t.Helper()
+	host = "age-host-" + newID()[:8]
+	e.registerHost(t, host)
+	taskID, sid, run = seedPlacedRunOnHost(t, e, host, handedOut, placedAt)
+	return
+}
+
+func seedPlacedRunOnHost(t *testing.T, e *testCoordEnv, host string, handedOut bool, placedAt time.Time) (taskID, sid, run string) {
+	t.Helper()
 	taskID, sid, run = newID(), newID(), newID()
 	lifecycleTask(t, e, taskID, sid, run, "preparing")
-	host = "age-host-" + run[:8]
-	e.registerHost(t, host)
 	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2, started_at=NULL WHERE id=$1`, run, host)
 	status := "pending"
 	if handedOut {
@@ -26,7 +32,7 @@ func seedPlacedRun(t *testing.T, e *testCoordEnv, handedOut bool, placedAt time.
 	lifecycleSQL(t, e, `UPDATE command SET updated_at=$2 WHERE execution_id=$1`, run, placedAt)
 	lifecycleSQL(t, e, `UPDATE execution SET data=data || jsonb_build_object('handoffPlacedAt',$2::bigint) WHERE id=$1`,
 		run, placedAt.UnixMilli())
-	return taskID, sid, run, host
+	return taskID, sid, run
 }
 
 func ageSignal(t *testing.T, e *testCoordEnv, taskID string, now time.Time) (kind, execution string) {

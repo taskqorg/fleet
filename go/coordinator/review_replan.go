@@ -153,6 +153,13 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		reason := "The replan is still active " + reviewReplanStopGrace.String() + " after its limit."
 		if e.State == "preparing" {
 			reason = "Fleet did not observe the replan start within its limit."
+			detail, err := reviewReplanStartWait(q, e.ID)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if detail != "" {
+				reason += " " + detail
+			}
 		}
 		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, reason)
 	}
@@ -178,6 +185,33 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	default:
 		return "review replan applied", time.Time{}, reviewReplanApply(q, t, p, &r, "")
 	}
+}
+
+// The deadline path holds the stop/hand-out lock. Reread any wait the poll
+// committed while cancellation was waiting, or check a pending start it never saw.
+func reviewReplanStartWait(q *Request, id string) (string, error) {
+	run, err := getExecution(q, id)
+	if err != nil {
+		return "", err
+	}
+	if run.WaitDetail != "" {
+		return run.WaitDetail, nil
+	}
+	if run.HostID == nil || run.AutomaticStop != reviewReplanDeadlineStop {
+		return "", nil
+	}
+	var binding resolvedAccount
+	if json.Unmarshal(run.EffectiveAccount, &binding) == nil && binding.AccountID != "" {
+		_, err := accountForStartHandout(q, binding.AccountID)
+		var busy *handoutAccountLock
+		if errors.As(err, &busy) {
+			return busy.Error(), nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+	}
+	return "Start command was never handed out on " + *run.HostID + ". Fleet has no recorded hand-out blocker.", nil
 }
 
 func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart *reviewReplan) (string, time.Time, error) {

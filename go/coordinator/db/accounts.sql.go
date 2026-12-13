@@ -759,7 +759,7 @@ func (q *Queries) AccountQuotaReadings(ctx context.Context, arg AccountQuotaRead
 
 const accountRowForHandout = `-- name: AccountRowForHandout :one
 SELECT id, name, holder, intake, harness, provider, project_id, payload, seq, updated_at, tombstoned_at, quota_account_id, quota_identity_fingerprint FROM managed_account WHERE id = $1::text AND tombstoned_at IS NULL
-FOR SHARE NOWAIT
+FOR SHARE SKIP LOCKED
 `
 
 // Serialize first command delivery with a holder, intake or take-grant change.

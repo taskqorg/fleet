@@ -452,6 +452,9 @@ WITH signals AS (
              AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), $3::timestamptz) <= $2::timestamptz - make_interval(secs => $5::float8) THEN 'silent'
            ELSE '' END::text AS kind,
       CASE WHEN ax.state='running' THEN 'The run sent no progress for an hour'
+           WHEN nullif(ax.data->>'waitDetail','') IS NOT NULL THEN ax.data->>'waitDetail'
+           WHEN placed.handed_out = false THEN 'Start command was never handed out on ' || ax.host_id
+               || '. Fleet has no recorded hand-out blocker.'
            WHEN ax.state='cancelled' THEN 'The run never started on its host and was cancelled at its handoff limit'
            ELSE 'The run was placed on a host and sent no event within its handoff limit' END::text AS reason,
       CASE WHEN ax.state='running' THEN coalesce(last_ev.at, ax.started_at, ax.updated_at)
@@ -463,7 +466,7 @@ WITH signals AS (
     LEFT JOIN LATERAL (SELECT coalesce(
       CASE WHEN ax.data->>'handoffPlacedAt' ~ '^[0-9]{1,15}$'
         THEN to_timestamp((ax.data->>'handoffPlacedAt')::float8 / 1000) END,
-      LEAST(c.updated_at, $3::timestamptz)) AS at FROM command c
+      LEAST(c.updated_at, $3::timestamptz)) AS at, c.handed_out FROM command c
       WHERE c.execution_id=ax.id AND c.kind='start' AND c.host_id IS NOT NULL ORDER BY c.seq LIMIT 1) placed ON true
     LEFT JOIN LATERAL (SELECT ev.updated_at AS at FROM event ev
       WHERE ev.execution_id=ax.id ORDER BY ev.seq DESC LIMIT 1) last_ev ON true

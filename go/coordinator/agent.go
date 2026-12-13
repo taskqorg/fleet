@@ -392,6 +392,7 @@ type agentExecution struct {
 	TaskStopRequested     *bool                  `json:"taskStopRequested,omitempty"`
 	AutomaticStop         string                 `json:"automaticStop,omitempty"`
 	StopDetail            string                 `json:"stopDetail,omitempty"`
+	WaitDetail            string                 `json:"waitDetail,omitempty"`
 	Error                 string                 `json:"error,omitempty"`
 	Problem               string                 `json:"problem,omitempty"`
 	BotContext            *botExecutionContext   `json:"botContext,omitempty"`
