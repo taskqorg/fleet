@@ -292,7 +292,17 @@ func recoveryQuestionActions(q *Request, row db.Question, d workStallDecision) (
 	return eligible, err
 }
 
+// The stored stall premise must still describe the open Problem. Reads and the
+// answer guard share this check so a card never advertises an action the guard refuses.
+func stallPremiseCurrent(p db.Problem, d workStallDecision) bool {
+	return p.StallSince != nil && d.Key != nil &&
+		(d.Key.Kind != "system" || p.ID == d.Key.SystemIncident && p.Reopened == d.Key.SystemEpisode)
+}
+
 func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, actions []string) (db.Task, []string, error) {
+	if !stallPremiseCurrent(p, d) {
+		return db.Task{}, nil, nil
+	}
 	t, err := observeWorkStall(q, *d.Key, false)
 	if err != nil {
 		var refusal *HTTPError
@@ -475,8 +485,7 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 	if err != nil {
 		return err
 	}
-	if p.State != "open" || p.StallSince == nil || deref(p.QuestionID) != row.ID ||
-		d.Key.Kind == "system" && (p.ID != d.Key.SystemIncident || p.Reopened != d.Key.SystemEpisode) {
+	if p.State != "open" || deref(p.QuestionID) != row.ID || !stallPremiseCurrent(p, d) {
 		return fail(409, "The stall has changed")
 	}
 	action := d.Actions[i]

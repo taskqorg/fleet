@@ -726,3 +726,28 @@ func TestIdleStallReusesBotRoutedQuestion(t *testing.T) {
 		}
 	}
 }
+
+// Reads and the answer guard share one premise check, so a card whose Problem
+// lost its stall (or whose system episode moved on) advertises no action.
+func TestStallPremiseCurrent(t *testing.T) {
+	since := time.Now()
+	key := &workStallKey{Kind: "system", SystemIncident: "p1", SystemEpisode: 2}
+	cases := []struct {
+		name string
+		p    db.Problem
+		d    workStallDecision
+		want bool
+	}{
+		{"current", db.Problem{ID: "p1", Reopened: 2, StallSince: &since}, workStallDecision{Key: key}, true},
+		{"cleared stall", db.Problem{ID: "p1", Reopened: 2}, workStallDecision{Key: key}, false},
+		{"new episode", db.Problem{ID: "p1", Reopened: 3, StallSince: &since}, workStallDecision{Key: key}, false},
+		{"other incident", db.Problem{ID: "p2", Reopened: 2, StallSince: &since}, workStallDecision{Key: key}, false},
+		{"task stall", db.Problem{ID: "p3", StallSince: &since}, workStallDecision{Key: &workStallKey{Kind: "idle"}}, true},
+		{"no key", db.Problem{ID: "p3", StallSince: &since}, workStallDecision{}, false},
+	}
+	for _, c := range cases {
+		if got := stallPremiseCurrent(c.p, c.d); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
