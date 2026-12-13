@@ -1062,11 +1062,24 @@ func runWorker(args []string) error {
 			recordOwned()
 			mu.Lock()
 			if l.settleDue(time.Now()) {
-				// A Claude process outlived its final result: end the owned tree through the scoped cleanup.
-				l.settled = true
+				// A Claude process outlived its final result: end the owned tree, then sweep the run's escaped
+				// descendants, which can hold stdout open. settled is set only once our own kill went out.
 				if killOwned() != nil {
 					markCleanupUnknown(cleanupOwnedFailed)
+				} else {
+					l.settled = true
 				}
+				mu.Unlock()
+				if orphans, err := cleanupRun(spec.DataDir, spec.Execution); err != nil {
+					mu.Lock()
+					markCleanupUnknown(cleanupRunScanFailed)
+					mu.Unlock()
+				} else {
+					mu.Lock()
+					l.orphans = orphans
+					mu.Unlock()
+				}
+				mu.Lock()
 			}
 			mu.Unlock()
 			if exitedSent && !processesSettled {

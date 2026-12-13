@@ -715,3 +715,26 @@ func TestSettleAfterFinalResult(t *testing.T) {
 		t.Fatal("settled an exited run")
 	}
 }
+
+// Requirement: a settled run completes only when our own SIGKILL ended the process; a crash signal stays failed.
+// Risk: a Claude abort between the result and the teardown is reported as a finished turn.
+func TestSettledCompletedNeedsOurKill(t *testing.T) {
+	for sig, want := range map[syscall.Signal]bool{syscall.SIGKILL: true, syscall.SIGABRT: false} {
+		cmd := exec.Command("sleep", "30")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		cmd.Process.Signal(sig)
+		cmd.Wait()
+		done := make(chan struct{})
+		close(done)
+		l := &live{cmd: cmd, exited: done, settled: true, completed: true}
+		if got := l.settledCompleted(); got != want {
+			t.Fatalf("signal %v: settledCompleted=%v want %v", sig, got, want)
+		}
+		l.settled = false
+		if l.settledCompleted() {
+			t.Fatal("unsettled run counted as settled")
+		}
+	}
+}

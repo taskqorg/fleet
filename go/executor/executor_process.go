@@ -317,9 +317,14 @@ func (l *live) settleDue(now time.Time) bool {
 	return !l.resultAt.IsZero() && !l.settled && !l.stopped && !l.cleanupUnknown && !l.exitedNow() && now.Sub(l.resultAt) >= resultGrace
 }
 
-// settledCompleted: an own teardown after the final result; only a process ended by our signal counts, a nonzero self-exit stays failed.
+// settledCompleted: an own teardown after the final result; only a process ended by our SIGKILL counts, a nonzero
+// self-exit or another signal (a crash) stays failed.
 func (l *live) settledCompleted() bool {
-	return l.settled && l.completed && l.state() != nil && !l.state().Exited()
+	if !l.settled || !l.completed || l.state() == nil {
+		return false
+	}
+	ws, ok := l.state().Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
 }
 
 // account adds one snapshot of the owned tree to the run's peak memory and CPU.
@@ -1238,7 +1243,18 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		}
 	}
 	if l.settleDue(time.Now()) {
-		l.settled = true
+		// Tear down first; settled is set only once our own kill went out, so an earlier crash never counts as settled.
+		if l.cleanup() != nil {
+			l.cleanupUnknown = true
+		} else {
+			l.settled = true
+		}
+		if !l.swept {
+			var err error
+			l.orphans, err = cleanupRun(e.root, execution) // an escaped descendant can hold stdout open
+			l.cleanupUnknown = l.cleanupUnknown || err != nil
+			l.swept = true
+		}
 	}
 	if exited {
 		alive, err := l.aliveOwned()
