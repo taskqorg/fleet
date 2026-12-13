@@ -1621,7 +1621,7 @@ func finishArtifactVerification(ctx context.Context, a *App, x *Artifact, s *Sto
 	if err := promote(ctx, a, t, s, staging, keyOf(x), x.Size); err != nil {
 		return none, err
 	}
-	stored, err := settleReservation(ctx, a, x, s, c)
+	stored, waiting, err := settleReservation(ctx, a, x, s, c)
 	if err != nil {
 		return none, err
 	}
@@ -1631,16 +1631,22 @@ func finishArtifactVerification(ctx context.Context, a *App, x *Artifact, s *Sto
 	if err := t.Delete(s.Bucket, staging); err != nil {
 		slog.Warn("artifact staging object kept after verification", "artifact", x.ID, "store", s.ID, "key", staging, "err", err)
 	}
-	if err := settleCopy(ctx, a, x); err != nil {
-		return none, err
+	if waiting { // execution settlement (GLOBAL, DISPATCH) only when the run waits on its artifacts; a replay settles again
+		if err := settleCopy(ctx, a, x); err != nil {
+			return none, err
+		}
 	}
 	return contract.ArtifactStateReply{State: "stored"}, nil
 }
 
-func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) (bool, error) {
-	stored := false
-	err := txCtx(ctx, a, func(tx pgx.Tx) error {
-		stored = false
+// settleReservation commits the verified copy and the stored artifact of the same reservation. A blocked diagnostic, or a
+// caller already in a transaction, keeps the GLOBAL transaction. Otherwise it runs without GLOBAL, under the run's
+// execution lock, the object lock (a purge of the content waits) (the wait for artifacts is entered under it, so
+// waiting below cannot be stale) and the store host's lock (hosts_remove takes it before it records losses). waiting
+// reports whether the run waits on artifacts: only then does the caller settle the execution.
+func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) (stored, waiting bool, err error) {
+	commit := func(tx pgx.Tx) error {
+		stored, waiting = false, true
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		fresh, err := copyOf(tctx, a, x.ID, s.ID)
 		if err != nil || !c.sameReservation(fresh) {
@@ -1648,8 +1654,49 @@ func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c 
 		}
 		stored = true
 		return copyVerified(tctx, tx, x, s)
+	}
+	if _, ok := ctx.Value(txKey{}).(pgx.Tx); ok || x.Role == contract.BlockedDiagnosticRole {
+		err = txCtx(ctx, a, commit)
+		return
+	}
+	err = a.store.Write(ctx, nil, nil, func(q *Request) error {
+		tx := q.tx
+		// Execution before object: the review-result writer and purge take them in this order.
+		if x.ExecutionID != nil {
+			if err := acquireTxLocks(ctx, tx, "execution:"+*x.ExecutionID); err != nil {
+				return err
+			}
+		}
+		if err := objectLock(ctx, tx, s.ID, keyOf(x)); err != nil {
+			return err
+		}
+		if err := acquireTxLocks(ctx, tx, "host:"+s.HostID); err != nil {
+			return err
+		}
+		if err := commit(tx); err != nil || !stored {
+			return err
+		}
+		waiting = false
+		if x.ExecutionID == nil {
+			return nil
+		}
+		r, err := db.New(tx).ExecutionByID(ctx, *x.ExecutionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		raw, err := executionRawOf(r) // the state is a column; the retained data omits it
+		if err != nil {
+			return err
+		}
+		var w executionWaitOf
+		lenientDecode(jsonBytes(raw), &w)
+		waiting = w.State == "waiting" && w.WaitReason == "artifacts"
+		return nil
 	})
-	return stored, err
+	return
 }
 
 // artifactDeclare: an agent's required declaration (artifact_save required=true), recorded on the execution.
@@ -2010,6 +2057,12 @@ func artifactPurge(ctx context.Context, a *App, hash string, projectID, scope *s
 				}
 			}
 			state := "purge_pending"
+			if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok && s != nil {
+				// A verified report commits without GLOBAL under this lock: it lands before the delete or finds the copy gone.
+				if err := objectLock(ctx, tx, s.ID, keyOf(x)); err != nil {
+					return none, err
+				}
+			}
 			if s != nil && s.State != "unreachable" {
 				if t, err := tunnel(s); err == nil {
 					t.Delete(s.Bucket, keyOf(x))
@@ -2072,11 +2125,11 @@ func expireLeases(ctx context.Context, a *App) error {
 					}
 				}
 			} else if n, err := objectSizeProbe(ctx, a, s, keyOf(x)); err == nil && n == x.Size {
-				stored, err := settleReservation(ctx, a, x, s, c)
+				stored, waiting, err := settleReservation(ctx, a, x, s, c)
 				if err != nil {
 					return err
 				}
-				if stored {
+				if stored && waiting {
 					if err := settleCopy(ctx, a, x); err != nil {
 						return err
 					}
