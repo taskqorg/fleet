@@ -533,12 +533,31 @@ UPDATE task SET completion_requirements=completion_requirements||sqlc.arg(regist
 WHERE id=sqlc.arg(task_id);
 
 -- name: TaskDeclareDesignImpact :exec
-UPDATE task SET completion_requirements=jsonb_set(completion_requirements,'{visualImpact}',to_jsonb(sqlc.arg(impact)::text)),updated_at=now()
+UPDATE task SET completion_requirements=jsonb_set(
+ CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
+      WHEN jsonb_typeof(completion_requirements) = 'array' THEN jsonb_build_object('legacyRequirements',completion_requirements)
+      ELSE completion_requirements END,
+ '{visualImpact}',to_jsonb(sqlc.arg(impact)::text)),updated_at=now()
 WHERE id=sqlc.arg(task_id);
 
 -- name: TaskDesignImpactReduced :one
 SELECT EXISTS (SELECT 1 FROM task t JOIN audit_log a ON a.target='task:'||t.id AND a.field='designImpactReduction'
  WHERE t.id=$1 AND t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('minor-ui','nonvisual'));
+
+-- name: TaskUnplacedDesignWriters :many
+SELECT e.id FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ WHERE (e.task_id=sqlc.arg(task_id) OR s.task_id=sqlc.arg(task_id)
+        OR e.data->>'deliveryId'=sqlc.arg(task_id) OR s.payload->>'deliveryId'=sqlc.arg(task_id))
+ AND e.kind IN ('agent_run','pipeline_step','child_agent') AND e.state='preparing' AND e.tombstoned_at IS NULL
+ AND e.host_id IS NULL AND e.started_at IS NULL
+ AND coalesce(e.profile_id,e.data->'agentConfig'->>'id','')<>'codex-designer'
+ AND coalesce(e.data->'dispatch'->>'access',s.payload->>'access','write')<>'read'
+ ORDER BY e.id;
+
+-- name: TaskWriterWaitingOnLegacyDesignDeclaration :one
+SELECT EXISTS (SELECT 1 FROM audit_log a
+ WHERE a.target='task:'||sqlc.arg(task_id)::text AND a.field='legacyDesignImpactDeclaration'
+ AND jsonb_exists(a.value->'waitingWriters',sqlc.arg(execution_id)::text));
 
 -- name: TaskPriorDesignWriterSessions :many
 SELECT DISTINCT coalesce(e.session_id,'')::text AS session_id FROM execution e LEFT JOIN session s ON s.id=e.session_id

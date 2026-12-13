@@ -209,7 +209,7 @@ func validCommitSHA(s string) bool {
 func taskAcceptancePolicy(t db.Task) (taskCompletionReq, error) {
 	var req taskCompletionReq
 	if len(t.CompletionRequirements) > 0 {
-		if err := json.Unmarshal(t.CompletionRequirements, &req); err != nil {
+		if err := json.Unmarshal(t.CompletionRequirements, &req); err != nil || len(req.LegacyRequirements) != 0 {
 			return req, errAcceptancePolicy
 		}
 	}
@@ -477,9 +477,10 @@ var briefObservationWindow = regexp.MustCompile(`(?im)^[ \t]*(?:[-*][ \t]+)?how 
 
 func taskLiveCheck(t db.Task) (string, error) {
 	var policy struct {
-		LiveCheck any `json:"liveCheck"`
+		LiveCheck          any             `json:"liveCheck"`
+		LegacyRequirements json.RawMessage `json:"legacyRequirements"`
 	}
-	if len(t.CompletionRequirements) > 0 && json.Unmarshal(t.CompletionRequirements, &policy) != nil {
+	if len(t.CompletionRequirements) > 0 && (json.Unmarshal(t.CompletionRequirements, &policy) != nil || len(policy.LegacyRequirements) != 0) {
 		return "", fail(409, "The task's live check requirement needs correction.")
 	}
 	switch v := policy.LiveCheck.(type) {
