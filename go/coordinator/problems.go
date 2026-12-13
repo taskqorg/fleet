@@ -1484,15 +1484,9 @@ func settledProblemDecision(q *Request, p db.Problem, data []byte) (db.Question,
 		prior := decisionHead(row.Data, previous)
 		if prior.Head == "" && previous.ProblemID == p.ID && isDeliveryCancelDecision(row, previous) &&
 			jsonPathString(row.Data, "withdrawal.reason") != changedDeliveryHead {
-			// Legacy Cancel cards kept the premise on their Problem. Answering
-			// could clear the reverse link without changing the occurrence.
-			var notification struct {
-				Cycle int32 `json:"notifyCycle"`
-			}
-			_ = json.Unmarshal(row.Data, &notification)
-			if deref(p.QuestionID) == row.ID || p.QuestionID == nil && notification.Cycle == p.Reopened {
-				prior = deliveryPremiseOf(previous, p)
-				prior.Number = ""
+			prior, err = legacySettledDecisionHead(q, p, row, previous)
+			if err != nil {
+				return db.Question{}, err
 			}
 		}
 		if premise != prior {
@@ -1521,6 +1515,36 @@ func settledProblemDecision(q *Request, p db.Problem, data []byte) (db.Question,
 		return row, nil
 	}
 	return db.Question{}, nil
+}
+
+// Reopening a Problem clears its question link, but the legacy card still
+// names the same Problem. Prefer an exact publication observation made no
+// later than the ask when retained history distinguishes the old head.
+func legacySettledDecisionHead(q *Request, p db.Problem, row db.Question, decision workStallDecision) (deliveryQuestionPremise, error) {
+	premise := deliveryPremiseOf(decision, p)
+	if _, remainder, ok := strings.Cut(row.Text, " · "); ok {
+		change, _, _ := strings.Cut(remainder, ". ")
+		_, number, _ := strings.Cut(change, "#")
+		stored := deliveryQuestionPremise{Change: change, Number: number}
+		if stored.hasChange() && stored.Change != premise.Change {
+			return deliveryQuestionPremise{}, nil
+		}
+	}
+	if premise.hasChange() && row.TaskID != nil && row.ProjectID != nil {
+		ref := premise.publication()
+		observation, err := q.db().DeliveryQuestionPublication(q.ctx(), db.DeliveryQuestionPublicationParams{
+			TaskID: *row.TaskID, ProjectID: *row.ProjectID, Repo: ref.Repo, Provider: ref.Provider, Host: ref.Host,
+			Number: premise.Number, AtOrBefore: tstz(row.AskedAt),
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return deliveryQuestionPremise{}, err
+		}
+		if observation.Head != "" {
+			premise.Head = observation.Head
+		}
+	}
+	premise.Number = ""
+	return premise, nil
 }
 
 func decisionHead(data []byte, decision workStallDecision) deliveryQuestionPremise {

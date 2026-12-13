@@ -136,9 +136,10 @@ func TestDeliveryClosedOwnerWithdrawalReplay(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE question SET data=(data-'closedChange'-'deliveryPremise')||
 		'{"escalation":"authority","stallActions":["cancel"]}'::jsonb WHERE id=$1`, originalID)
 	replayDutyEscalation()
-	lifecycleSQL(t, e, `UPDATE problem SET question_id=NULL WHERE question_id=$1`, originalID)
+	lifecycleSQL(t, e, `UPDATE problem SET question_id=NULL,reopened=reopened+1 WHERE question_id=$1`, originalID)
 	replayDutyEscalation()
-	lifecycleSQL(t, e, `UPDATE problem SET question_id=$1 WHERE id=(SELECT data->>'problemId' FROM question WHERE id=$1)`, originalID)
+	lifecycleSQL(t, e, `UPDATE problem SET question_id=$1,reopened=reopened-1
+		WHERE id=(SELECT data->>'problemId' FROM question WHERE id=$1)`, originalID)
 	lifecycleSQL(t, e, `UPDATE question SET data=$2 WHERE id=$1`, originalID, originalData)
 
 	for _, observedClosure := range []string{oldClosure, "", oldClosure} {

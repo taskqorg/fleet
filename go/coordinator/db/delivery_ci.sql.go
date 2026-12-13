@@ -320,16 +320,18 @@ WHERE e.task_id = $1::text AND e.project_id = $2::text
  AND a.value->>'number' = $6::text
  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
  AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
+ AND ($7::timestamptz IS NULL OR a.at<=$7::timestamptz)
 ORDER BY a.seq DESC LIMIT 1
 `
 
 type DeliveryQuestionPublicationParams struct {
-	TaskID    string
-	ProjectID string
-	Repo      string
-	Provider  string
-	Host      string
-	Number    string
+	TaskID     string
+	ProjectID  string
+	Repo       string
+	Provider   string
+	Host       string
+	Number     string
+	AtOrBefore pgtype.Timestamptz
 }
 
 type DeliveryQuestionPublicationRow struct {
@@ -338,7 +340,7 @@ type DeliveryQuestionPublicationRow struct {
 	At    time.Time
 }
 
-// Latest publishing observation of the exact change owned by the question's task.
+// Latest publishing observation of the exact change, optionally at the time the question was asked.
 func (q *Queries) DeliveryQuestionPublication(ctx context.Context, arg DeliveryQuestionPublicationParams) (DeliveryQuestionPublicationRow, error) {
 	row := q.db.QueryRow(ctx, deliveryQuestionPublication,
 		arg.TaskID,
@@ -347,6 +349,7 @@ func (q *Queries) DeliveryQuestionPublication(ctx context.Context, arg DeliveryQ
 		arg.Provider,
 		arg.Host,
 		arg.Number,
+		arg.AtOrBefore,
 	)
 	var i DeliveryQuestionPublicationRow
 	err := row.Scan(&i.State, &i.Head, &i.At)
