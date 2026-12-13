@@ -1,0 +1,8 @@
+[Unit]
+Description=Evict least recently used PDS18 Go build cache files
+ConditionPathExists=/etc/fleet-ci-cache/ready
+RequiresMountsFor=/srv/ci-cache/go-build
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/fleet-ci-go-cache prune

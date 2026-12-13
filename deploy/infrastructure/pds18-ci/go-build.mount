@@ -1,0 +1,11 @@
+[Unit]
+Description=Record access times for the PDS18 Go build cache
+
+[Mount]
+What=/srv/ci-cache/go-build
+Where=/srv/ci-cache/go-build
+Type=none
+Options=bind,strictatime
+
+[Install]
+WantedBy=local-fs.target

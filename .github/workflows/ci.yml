@@ -120,9 +120,12 @@ jobs:
         if: needs.reuse.outputs.evidence == ''
         with:
           node-version: 22
+      - name: Guard PDS18 Go build cache space
+        if: runner.environment == 'self-hosted'
+        run: /usr/local/bin/fleet-ci-go-cache guard
       - name: Run scripts/check.sh go (cache ${{ runner.environment == 'self-hosted' && 'PDS18' || steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
         if: needs.reuse.outputs.evidence == ''
-        run: scripts/check.sh go
+        run: ${{ runner.environment == 'self-hosted' && '/usr/local/bin/fleet-ci-go-cache run' || '' }} scripts/check.sh go
       - uses: pnpm/action-setup@v4
         if: needs.reuse.outputs.evidence == ''
       - name: Install UI check dependencies
@@ -232,8 +235,11 @@ jobs:
         with:
           node-version: 22
           cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+      - name: Guard PDS18 Go build cache space
+        if: runner.environment == 'self-hosted'
+        run: /usr/local/bin/fleet-ci-go-cache guard
       - if: needs.reuse.outputs.evidence == ''
-        run: scripts/check.sh app
+        run: ${{ runner.environment == 'self-hosted' && '/usr/local/bin/fleet-ci-go-cache run' || '' }} scripts/check.sh app
       - name: Tested Git tree ${{ steps.tree.outputs.sha }}
         if: github.event_name == 'pull_request'
         env:

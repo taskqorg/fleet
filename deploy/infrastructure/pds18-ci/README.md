@@ -33,8 +33,8 @@ Before registering, read back `busctl get-property org.freedesktop.login1 /org/f
 Download official `actions/runner` Linux x64 v2.338.2 and verify SHA256 `baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40` (the release asset digest the GitHub API returns); `pool.sh` does both. Run `pool.sh <slots>` as root inside the guest after the group readback and network checks above, with one short-lived registration token on stdin (`gh api -X POST orgs/taskqorg/actions/runners/registration-token -q .token`); no token in argv, repo, seed image or shell history. It is idempotent and registers only missing slots:
 
 * slot 1 is user `ci` (`fleet-pds18-kvm-1`), slot n user `ci<n>` (`fleet-pds18-kvm-<n>`); group `fleet-pds18-trusted-main`, label `fleet-pds18`, work directory `_work`, service via the official `svc.sh`;
-* every slot's runner `.env` points `GOCACHE`, `GOMODCACHE` and `PLAYWRIGHT_BROWSERS_PATH` into `/srv/ci-cache`, setgid group `cipool`, group-writable through a default ACL (jobs keep umask 022: the executor's tests refuse group-writable paths of their own, and a `UMask=0002` runner hung them); toolchains (`actions/setup-*`) stay in each slot's `_work/_tool`, since the tool cache replaces a version's directory without a lock, and so does the pnpm store (pnpm hardlinks store files and then chmods the bins, which only their owner may: EPERM across slots);
-* only new slots are started; restart an idle existing slot's service to apply a changed `.env`;
+* each slot defaults to a job-local Go build cache and opts into the shared build cache through the workflow helper. `GOMODCACHE` and `PLAYWRIGHT_BROWSERS_PATH` still point into `/srv/ci-cache`, setgid group `cipool`, group-writable through a default ACL (jobs keep umask 022: the executor's tests refuse group-writable paths of their own, and a `UMask=0002` runner hung them); toolchains (`actions/setup-*`) stay in each slot's `_work/_tool`, since the tool cache replaces a version's directory without a lock, and so does the pnpm store (pnpm hardlinks store files and then chmods the bins, which only their owner may: EPERM across slots);
+* pool setup starts all configured slots after the cache setup checks pass;
 * each job checks out into its slot's clean `_work`, starts its PostgreSQL in `$RUNNER_TEMP/pg` (stopped at job end, `FLEET_TEST_PGDATA`; the Go tests share it) and its ClickHouse as a service container on a per-job host port; the runner removes the containers and kills leftover processes at job end.
 
 Git comes from `ppa:git-core/ppa`, as on the hosted image (Ubuntu's 2.43 lacks `--no-lazy-fetch`, which the executor uses). Chromium's system packages are installed once as root (`npx playwright@<version> install-deps chromium`); jobs only fetch the browser into the shared path when its version changes. Read back four runners online in the group (`gh api orgs/taskqorg/actions/runners`). Do not create a second registration of a slot on uncertain completion.
@@ -47,6 +47,26 @@ logind keeps users' IPC: `RemoveIPC=no` in `/etc/systemd/logind.conf.d/50-fleet-
 
 The guest disk is a qcow2 overlay that grows as the guest writes. The drive has `discard=unmap,detect-zeroes=unmap`, so blocks the guest frees go back to the host when the guest trims them; the guest's weekly `fstrim.timer` does that. Without it the image only grows: on 2026-12-02 it held 152 GiB on the host for 56 GiB used in the guest, and one `fstrim -av` after enabling discard brought it to 55 GiB. To reclaim at once, run `sudo fstrim -av` in the guest.
 
+The Go build cache stays at `/srv/ci-cache/go-build` on the guest root filesystem. Every hour, `fleet-ci-cache-prune.timer` checks allocated space. Above 40 GiB, the service evicts files in access-time order until usage falls below 30 GiB, then runs `fstrim` on the guest root. The cache path is a strict-atime self-bind mount so reads and executable use by any slot UID update recency. The self-hosted CI `go` and `app` jobs and release `build` job clear the same populated cache when the filesystem has less than 25 GiB available. The guard logs the clear before the build.
+
+The installed helper holds a shared lock while a build can resolve or consume a cached path. Both cleanup paths take the exclusive lock, waiting for protected builds to finish. A lease left by an interrupted command fences deletion until the slot is drained and its processes are gone. The helper keeps Go's older age-based trim from running during a protected build. Go rebuilds evicted entries on subsequent misses.
+
+### Cutover on the existing guest
+
+1. Temporarily remove this repository's access to the `fleet-pds18-trusted-main` runner group and read back the fence. Keep the normal group and workflow allowlists for restoration. Wait for GitHub to report all four slots idle, including any job assigned before the fence. Keep access disabled until setup and readback finish. Do this before revised workflows can route to the pool.
+2. From the root-owned checkout of the reviewed candidate on the Ubuntu 24.04 guest, run as root from the repository root:
+
+   ```sh
+   bash deploy/infrastructure/pds18-ci/pool.sh 4
+   ```
+
+   This preserves existing registrations and needs no token for the four registered slots. It refuses a live worker, stops the slot services, and verifies the old service cgroups are empty before enabling cleanup. The readiness file gates both the timer's service and runner startup during configuration. Each slot is checked for the job-local Go cache default before the installer enables the timer and starts the runners. Older workflow reruns inherit the job-local path under the runner's cleaned temporary directory.
+3. Read back `systemctl is-active fleet-ci-cache-prune.timer`, `systemctl list-timers fleet-ci-cache-prune.timer`, the strict-atime cache mount, and all four runner services. Restore repository access only when all slots are verified. After a day of main pushes, check cache size and the prune journal, and confirm a release completed on the pool.
+
+If installation is interrupted, keep repository access fenced. Rerun the same command after checking active jobs and slot state. The installer leaves runners gated while rewriting slot configuration and keeps pruning disabled until all slots pass verification. A leftover command lease can be cleared by rerunning setup after all slot processes have drained.
+
+For rollback to legacy shared-cache defaults, keep repository access fenced and drain the slots first. Disable and stop the timer and stop its service, then remove `/etc/fleet-ci-cache/ready` and stop all slot services. Restore the old slot environments and remove their `go-cache.conf` drop-ins only after confirming cleanup is stopped. Unmount the self-bind and remove its unit, reload systemd, and start the legacy slots only with workflows that predate the guard. Read back the disabled timer before reopening access. The rollback returns to the previous unbounded cache.
+
 ## Guest state the release job keeps
 
 `~/fleet-releases/v/<version>` under each slot's user holds the last 5 releases' `fleet-coordinator`, `config/` and `release.json` for the migration check ([delivery pipeline, section 5](../../../docs/designs/fleet-delivery-pipeline.md#5-compatibility-across-skipped-versions)). The release job fills and prunes it; deleting it is safe, the next run downloads again.
@@ -58,7 +78,7 @@ To take the pool out of use, stop the runner services (`systemctl stop 'actions.
 ## Interface
 
 - [prepare.sh](prepare.sh): root-only host preparation; pinned signed Ubuntu image, package simulation, guest disk/seed and dedicated service/network definitions. The script creates a 64 GiB overlay; the operational guest profile described above is not a readback performed by this script.
-- [pool.sh](pool.sh): root-only guest runner registration with a requested slot count and token on stdin. Existing registrations are retained; only newly installed runner services are started.
+- [pool.sh](pool.sh): root-only guest runner registration with a requested slot count and token on stdin. Existing registrations are retained. Follow the [guest disk cutover](#guest-disk-space) before updating an existing pool.
 - [check-network.py](check-network.py): guest-side protected-endpoint rejection probes and a public GitHub DNS/TLS request.
 - [cloud-init.yaml](cloud-init.yaml), [network-config.yaml](network-config.yaml): guest initialization and fixed QEMU-user-network address.
 - [fleet-ci-vm.service](fleet-ci-vm.service), [fleet-ci.slice](fleet-ci.slice), [fleet-ci-network.service](fleet-ci-network.service): VM resource envelope and host-owned network boundary.
@@ -73,4 +93,4 @@ Preparation installs packages, creates a service user, image/overlay/seed, manag
 
 ## Verification
 
-README edits: `git diff --check` and relative-link validation.  Provisioning and guest probes require the dedicated host/guest and the runbook's capacity, admission and network readbacks; do not run them on a developer machine as bootstrap checks.
+README edits: `git diff --check` and relative-link validation. Run `python3 deploy/infrastructure/pds18-ci/test_go_cache.py` for the cache eviction, guard and lock checks. Provisioning and guest probes require the dedicated host/guest and the runbook's capacity, admission and network readbacks; do not run them on a developer machine as bootstrap checks.
