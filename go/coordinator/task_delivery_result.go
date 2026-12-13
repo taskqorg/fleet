@@ -1001,7 +1001,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	// Without a live check, a later turn of the publisher's own conversation
 	// that reports the result can still not displace the exact publisher's originals.
 	noCheck := requirement == ""
-	if err != nil || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed || noCheck && taskRequiresHuman(t) {
+	if err != nil || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed {
 		return none, err
 	}
 	ref, parseErr := url.Parse(pr.URL)
@@ -1041,6 +1041,10 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		run.Observation != db.ObservationConfirmed || (run.Outcome != "" && run.Outcome != "succeeded") || designStageExecution(run) ||
 		(!deliverySuppliesResult(t, pr) && run.Outcome != "succeeded") {
 		return none, err
+	}
+	// A publisher outside the latest turn's conversation cannot block or supply its result.
+	if noCheck && deref(run.SessionID) != deref(latest.SessionID) {
+		return none, nil
 	}
 	// An admitted verifier cannot supply an implementation original the exact
 	// publisher still owes, even if a later provenance check rules out the pair.

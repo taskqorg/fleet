@@ -288,7 +288,8 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 	project := installedRecoveryTestProject(t, e)
 	for _, name := range []string{
 		"reported continuation", "different session", "different head", "different review head", "later different head",
-		"missing original", "rejected publisher", "continuation original", "unrelated intervening turn",
+		"missing original", "rejected publisher", "continuation original", "unrelated intervening turn", "human",
+		"different session with deleted publisher original",
 	} {
 		t.Run(name, func(t *testing.T) {
 			task, session, other, publisher, followup, artifact := newID(), newID(), newID(), newID(), newID(), newID()
@@ -296,10 +297,14 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 			merged := now.Add(-10 * time.Minute)
 			pr := installedRecoveryTestPR(session, merged)
 			published := merged.Add(-15 * time.Second)
+			requirements := doc{"visualImpact": "nonvisual"}
+			if name == "human" {
+				requirements["acceptance"] = "human"
+			}
 			sql := func(query string, args ...any) { lifecycleSQL(t, e, query, args...) }
 			sql(`INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,result_destination,completion_requirements)
 				VALUES($1,'Invented ordinary continuation',$2,'waiting',$3,$4,'Merged Fleet pull request',$5)`,
-				task, project, awaitingResult, testOwnerEmail, jsonBytes(doc{"visualImpact": "nonvisual"}))
+				task, project, awaitingResult, testOwnerEmail, jsonBytes(requirements))
 			sql(`INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$3,$4,$5),($2,$3,$4,$5)`,
 				session, other, task, project, testOwnerEmail)
 			addRun := func(id, sid string, start, end time.Time, data doc) {
@@ -313,7 +318,7 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 			}
 			addRun(publisher, session, merged.Add(-time.Minute), merged, work)
 			followupSession := session
-			if name == "different session" {
+			if name == "different session" || name == "different session with deleted publisher original" {
 				followupSession = other
 			}
 			if name == "unrelated intervening turn" {
@@ -330,8 +335,11 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 				saveArtifact(artifact, publisher, "proof.txt")
 			}
 			continuationOriginal := newID()
-			if name == "continuation original" {
+			if name == "continuation original" || name == "different session with deleted publisher original" {
 				saveArtifact(continuationOriginal, followup, "other.txt")
+			}
+			if name == "different session with deleted publisher original" {
+				sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", artifact, merged)
 			}
 			if name == "rejected publisher" {
 				sql(`INSERT INTO question(id,kind,project_id,task_id,execution_id,text,state,answer,answered_at)
@@ -373,6 +381,13 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 			runLifecycleWake(t, e, "task:"+task, now.Add(5*time.Second))
 			var row contract.TaskDetail
 			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &row)
+			if name == "human" {
+				offer := row.DeliveredResult
+				if offer == nil || offer.ExecutionId == nil || *offer.ExecutionId != publisher {
+					t.Fatalf("expected offer for publishing execution, got %+v", offer)
+				}
+				e.opInto(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultId}, e.ownerHeaders(), &row)
+			}
 			var accepted []string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT accepted_artifact_ids FROM task WHERE id=$1", task).Scan(&accepted); err != nil {
 				t.Fatal(err)
@@ -381,7 +396,11 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 			if name == "continuation original" {
 				expected = append(expected, continuationOriginal)
 			}
-			if name == "reported continuation" || name == "continuation original" {
+			if name == "different session with deleted publisher original" {
+				expected = []string{continuationOriginal}
+			}
+			if name == "reported continuation" || name == "continuation original" || name == "human" ||
+				name == "different session with deleted publisher original" {
 				if row.State != "completed" || !slices.Equal(accepted, expected) {
 					t.Fatalf("state=%s accepted=%v, want publisher original %v", row.State, accepted, expected)
 				}
