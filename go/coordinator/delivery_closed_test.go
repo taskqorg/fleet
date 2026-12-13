@@ -109,22 +109,37 @@ func TestDeliveryClosedOwnerWithdrawalReplay(t *testing.T) {
 	originalID, _ := card()
 	const reason = "The change closed as part of the approved review replan"
 	e.opInto(t, "questions_withdraw", doc{"ids": []string{originalID}, "reason": reason}, e.ownerHeaders(), &doc{})
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, deliveryRecoveryCause))
-		if err != nil {
+	replayDutyEscalation := func() {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, deliveryRecoveryCause))
+			if err != nil {
+				return err
+			}
+			reply, err := createProblemDecision(q, p, questionAsk{
+				Kind: "operator_decision", TaskID: taskID, ProjectID: project, Text: "An invented duty escalation",
+				Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"}),
+			}, ownerEmail(q))
+			if err == nil && (reply.QuestionId != originalID || !isTrue(reply.Reused)) {
+				t.Fatalf("duty re-escalation reused %q, want %q", reply.QuestionId, originalID)
+			}
 			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
-		reply, err := createProblemDecision(q, p, questionAsk{
-			Kind: "operator_decision", TaskID: taskID, ProjectID: project, Text: "An invented duty escalation",
-			Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"}),
-		}, ownerEmail(q))
-		if err == nil && (reply.QuestionId != originalID || !isTrue(reply.Reused)) {
-			t.Fatalf("duty re-escalation reused %q, want %q", reply.QuestionId, originalID)
-		}
-		return err
-	}); err != nil {
+	}
+	replayDutyEscalation()
+	var originalData []byte
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, originalID).Scan(&originalData); err != nil {
 		t.Fatal(err)
 	}
+	lifecycleSQL(t, e, `UPDATE question SET data=(data-'closedChange'-'deliveryPremise')||
+		'{"escalation":"authority","stallActions":["cancel"]}'::jsonb WHERE id=$1`, originalID)
+	replayDutyEscalation()
+	lifecycleSQL(t, e, `UPDATE problem SET question_id=NULL WHERE question_id=$1`, originalID)
+	replayDutyEscalation()
+	lifecycleSQL(t, e, `UPDATE problem SET question_id=$1 WHERE id=(SELECT data->>'problemId' FROM question WHERE id=$1)`, originalID)
+	lifecycleSQL(t, e, `UPDATE question SET data=$2 WHERE id=$1`, originalID, originalData)
 
 	for _, observedClosure := range []string{oldClosure, "", oldClosure} {
 		closedAt = observedClosure

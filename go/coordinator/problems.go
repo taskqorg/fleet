@@ -1481,7 +1481,21 @@ func settledProblemDecision(q *Request, p db.Problem, data []byte) (db.Question,
 		if err := lenientDecode(row.Data, &previous); err != nil {
 			return db.Question{}, err
 		}
-		if premise != decisionHead(row.Data, previous) {
+		prior := decisionHead(row.Data, previous)
+		if prior.Head == "" && previous.ProblemID == p.ID && isDeliveryCancelDecision(row, previous) &&
+			jsonPathString(row.Data, "withdrawal.reason") != changedDeliveryHead {
+			// Legacy Cancel cards kept the premise on their Problem. Answering
+			// could clear the reverse link without changing the occurrence.
+			var notification struct {
+				Cycle int32 `json:"notifyCycle"`
+			}
+			_ = json.Unmarshal(row.Data, &notification)
+			if deref(p.QuestionID) == row.ID || p.QuestionID == nil && notification.Cycle == p.Reopened {
+				prior = deliveryPremiseOf(previous, p)
+				prior.Number = ""
+			}
+		}
+		if premise != prior {
 			continue
 		}
 		if next.ClosedChange != nil {
