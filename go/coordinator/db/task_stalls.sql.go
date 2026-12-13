@@ -634,6 +634,8 @@ SELECT t.id, t.code, t.title, (e.host_id IS NOT NULL)::boolean AS placed,
   coalesce(e.data->>'waitDetail', '')::text AS wait_detail,
   coalesce(CASE WHEN e.data->'placementWait'->>'detail' = e.data->>'waitDetail'
     THEN e.data->'placementWait'->>'code' END, '')::text AS placement_refusal,
+  coalesce(CASE WHEN e.data->'placementWait'->>'detail' = e.data->>'waitDetail'
+    THEN e.data->'placementWait'->>'summary' END, '')::text AS placement_summary,
   (e.data->'quotaWait')::jsonb AS quota_wait,
   coalesce(e.started_at,
     CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}(\.[0-9]+)?$'
@@ -662,6 +664,7 @@ type WorkStallsPreparingRow struct {
 	WaitReason       string
 	WaitDetail       string
 	PlacementRefusal string
+	PlacementSummary string
 	QuotaWait        []byte
 	Since            time.Time
 }
@@ -684,6 +687,7 @@ func (q *Queries) WorkStallsPreparing(ctx context.Context, arg WorkStallsPrepari
 			&i.WaitReason,
 			&i.WaitDetail,
 			&i.PlacementRefusal,
+			&i.PlacementSummary,
 			&i.QuotaWait,
 			&i.Since,
 		); err != nil {

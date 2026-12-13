@@ -198,7 +198,7 @@ func workStallsPreparing(q *Request, r *contract.WorkStallsViewRequest) ([]contr
 			}
 			stall.Reason = "No host assigned · " + coverageHarnessLabel(quota.Harness) + " quota " + quotaResetLabel(quota, loc)
 		default:
-			detail := preparationWaitReason(waitDetail, row.WaitReason, scopeOf(q.person) == nil, RefusalCode(row.PlacementRefusal))
+			detail := preparationWaitReason(firstString(row.PlacementSummary, waitDetail), row.WaitReason, scopeOf(q.person) == nil, RefusalCode(row.PlacementRefusal))
 			stall.Reason = "No host assigned · " + detail
 		}
 		if i, found := index[row.ID]; found {
@@ -257,6 +257,7 @@ func preparationWaitReason(detail, reason string, full bool, refusal RefusalCode
 func waitingForDispatchHost(run dispatchExecution) bool {
 	detail := deref(run.WaitDetail)
 	if wait := run.PlacementWait; wait != nil && wait.Detail == detail {
+		detail = firstString(wait.Summary, detail)
 		switch wait.Code {
 		case RefusalHostOffline, RefusalHostUpdating, RefusalHostPaused, RefusalHostOverloaded, RefusalHostConcurrency:
 			return true

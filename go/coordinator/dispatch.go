@@ -968,8 +968,9 @@ type dispatchExecution struct {
 }
 
 type dispatchPlacementWait struct {
-	Detail string      `json:"detail"`
-	Code   RefusalCode `json:"code"`
+	Detail  string      `json:"detail"`
+	Code    RefusalCode `json:"code"`
+	Summary string      `json:"summary,omitempty"`
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -2455,14 +2456,15 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		defect := placementDefectWait(blocked)
 		var quota *dispatchQuotaWait
 		displayCause := cause
+		displayDetail := ""
 		if !eligibility {
 			quota = quotaWaitOf(blocked, first, reason, nowMs())
 		}
-		if quota == nil && subscriptionCause(first) == "limit" {
-			reason = waitHostOrQuota
+		if quota == nil && subscriptionCause(first) == "limit" && first.limitReading != nil {
+			displayDetail = waitHostOrQuota
 			for _, c := range blocked {
 				if c.quotaNotConfirmed && subscriptionCause(c) != "limit" && c.Skipped != "" {
-					reason = c.Skipped
+					displayDetail = c.Skipped
 					displayCause = c.Cause
 					break
 				}
@@ -2470,7 +2472,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		}
 		var placementWait *dispatchPlacementWait
 		if code, _ := ClassifyCauseString(displayCause); code != "" {
-			placementWait = &dispatchPlacementWait{Detail: reason, Code: code}
+			placementWait = &dispatchPlacementWait{Detail: reason, Code: code, Summary: displayDetail}
 		}
 		changed := func(run *dispatchExecution) bool {
 			return deref(run.WaitDetail) != reason || probeHold != (run.HomeProbeWaitSince != nil) ||
