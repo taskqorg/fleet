@@ -112,7 +112,7 @@ func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 	// A watch that closed quiet reopens on the issue's next event, as a fixed close does.
 	t.Run("quiet watch reopens on a later event", func(t *testing.T) {
 		f := setup(t, "quiet-watch")
-		f.answer = &bugsinkIssue{LastSeen: at(-time.Minute)}
+		f.answer = &bugsinkIssue{LastSeen: at(time.Minute)} // after the problem's last event
 		pass(t, f)
 		if state, text, reopened := f.ownerOf(); state != "open|invented-duty" || reopened != 1 || !strings.Contains(text, "closed here as quiet-watch") {
 			t.Fatalf("quiet watch: %s %q reopened=%d", state, text, reopened)

@@ -36,7 +36,8 @@ func (q *Queries) BugsinkClosedProblemLock(ctx context.Context, arg BugsinkClose
 
 const bugsinkClosedProblems = `-- name: BugsinkClosedProblems :many
 SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, closed_at::timestamptz AS closed_at,
- close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
+ close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project,
+ CASE WHEN close_reason = 'quiet-watch' THEN seen_at ELSE closed_at END::timestamptz AS event_since
  FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at FROM problem WHERE cause LIKE $1::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
  WHERE p.close_reason IN ('fixed','duplicate','quiet-watch') AND p.closed_at > $2::timestamptz
@@ -57,6 +58,7 @@ type BugsinkClosedProblemsRow struct {
 	ClosedAt       pgtype.Timestamptz
 	CloseReason    string
 	BugsinkProject string
+	EventSince     pgtype.Timestamptz
 }
 
 // The newest closed row of each Bugsink cause without an open row, closed as fixed, duplicate or quiet-watch after since: the
@@ -78,6 +80,7 @@ func (q *Queries) BugsinkClosedProblems(ctx context.Context, arg BugsinkClosedPr
 			&i.ClosedAt,
 			&i.CloseReason,
 			&i.BugsinkProject,
+			&i.EventSince,
 		); err != nil {
 			return nil, err
 		}
@@ -222,4 +225,17 @@ type BugsinkProblemSeenParams struct {
 func (q *Queries) BugsinkProblemSeen(ctx context.Context, arg BugsinkProblemSeenParams) error {
 	_, err := q.db.Exec(ctx, bugsinkProblemSeen, arg.Seen, arg.ID)
 	return err
+}
+
+const bugsinkQuietClosed = `-- name: BugsinkQuietClosed :one
+SELECT EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (cause) close_reason FROM problem WHERE cause = $1::text AND state = 'closed'
+  ORDER BY cause, closed_at DESC) p WHERE p.close_reason = 'quiet-watch')::bool AS quiet
+`
+
+// Whether the cause's newest closed row closed as quiet-watch with no open row: the reopen pass reads its issue.
+func (q *Queries) BugsinkQuietClosed(ctx context.Context, cause string) (bool, error) {
+	row := q.db.QueryRow(ctx, bugsinkQuietClosed, cause)
+	var quiet bool
+	err := row.Scan(&quiet)
+	return quiet, err
 }

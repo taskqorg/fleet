@@ -36,7 +36,8 @@ DELETE FROM bugsink_pending WHERE issue = @issue::text;
 -- reopen check of the bugsink-reopen pass. A duplicate counts only while its canonical problem (the note
 -- "Duplicate of P-<seq>" problemUpdateOp writes) is closed too, so one error never holds two open problems.
 SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, closed_at::timestamptz AS closed_at,
- close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
+ close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project,
+ CASE WHEN close_reason = 'quiet-watch' THEN seen_at ELSE closed_at END::timestamptz AS event_since
  FROM (SELECT DISTINCT ON (cause) * FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
  WHERE p.close_reason IN ('fixed','duplicate','quiet-watch') AND p.closed_at > @since::timestamptz
@@ -52,3 +53,8 @@ SELECT p.id FROM problem p WHERE p.id = @id AND p.state = 'closed' AND p.closed_
  AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
  FOR UPDATE OF p;
+
+-- name: BugsinkQuietClosed :one
+-- Whether the cause's newest closed row closed as quiet-watch with no open row: the reopen pass reads its issue.
+SELECT EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (cause) close_reason FROM problem WHERE cause = @cause::text AND state = 'closed'
+  ORDER BY cause, closed_at DESC) p WHERE p.close_reason = 'quiet-watch')::bool AS quiet;

@@ -157,7 +157,7 @@ func TestBugsinkProblemWatchTerm(t *testing.T) {
 	}
 
 	// Watching and quiet for the term: closed as quiet-watch by the term, not as cleared by dormancy.
-	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '8 days', seen_at=now()-interval '8 days', watch_noisy_at=NULL WHERE id=$1`, id)
+	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '7 days 1 hour', seen_at=now()-interval '8 days', watch_noisy_at=NULL WHERE id=$1`, id)
 	answer = bugsinkIssue{LastSeen: at(-8 * day)}
 	passes()
 	if state, _, reason, _, reopened := row(); state != "closed" || reason != "quiet-watch" || reopened != 0 {

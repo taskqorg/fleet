@@ -535,6 +535,9 @@ func bugsinkPend(q *Request, issue, project, title string) (bool, error) {
 	if open, err := q.db().ProblemIsOpen(q.ctx(), bugsinkCause+issue); err != nil || open {
 		return open, err
 	}
+	if quiet, err := q.db().BugsinkQuietClosed(q.ctx(), bugsinkCause+issue); err != nil || quiet {
+		return quiet, err // the reopen pass reads a quiet-watch close once
+	}
 	fleetProject, err := bugsinkFleetProject(q, project)
 	if err != nil || fleetProject == "" {
 		return false, err
@@ -571,7 +574,7 @@ func bugsinkPendingPass(ctx context.Context, a *App) error {
 		is, ok := bugsinkPassRead(ctx, a, fleetProject, bugsinkCause+p.Issue, &failed)
 		stale := time.Since(p.AlertedAt) > bugsinkQuiet
 		open := ok && !is.closed() && is.perDay(time.Now()) >= bugsinkOpenPerDay
-		if !open && !(ok && is.closed()) && !(stale && (!ok || is.LastSeen == nil)) {
+		if !open && !(ok && is.closed()) && !(stale && ok && is.LastSeen == nil) {
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -664,10 +667,10 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 		if !ok {
 			continue
 		}
+		if is.LastSeen != nil && is.LastSeen.After(h.SeenAt) {
+			seen = append(seen, db.BugsinkProblemSeenParams{ID: h.ID, Seen: tstz(*is.LastSeen)})
+		}
 		if !is.closed() || (is.dormantOnly() && (h.Phase == "new" || h.Phase == "watching")) {
-			if is.LastSeen != nil && is.LastSeen.After(h.SeenAt) {
-				seen = append(seen, db.BugsinkProblemSeenParams{ID: h.ID, Seen: tstz(*is.LastSeen)})
-			}
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -678,6 +681,9 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			}
 			if err != nil || current.ID != h.ID || current.Reopened != h.Reopened {
 				return err
+			}
+			if is.dormantOnly() && (current.Phase == "new" || current.Phase == "watching") {
+				return nil // moved into new or watching while issue_get was in flight
 			}
 			return problemsCloseIDs(q, []string{current.ID}, "cleared")
 		}); err != nil {
@@ -718,7 +724,7 @@ func bugsinkReopenPass(ctx context.Context, a *App) error {
 	var failed error
 	for _, c := range closed {
 		is, ok := bugsinkPassRead(ctx, a, c.Project, c.Cause, &failed)
-		if !ok || !is.failsSince(c.ClosedAt.Time) {
+		if !ok || !is.failsSince(c.EventSince.Time) {
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -859,11 +865,14 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": no is_resolved")
 	}
 	is := bugsinkIssue{Resolved: *raw.IsResolved, Muted: raw.IsMuted, Events: raw.Events, Title: raw.Title + "\n" + raw.CalculatedType + ": " + raw.CalculatedValue}
-	if is.Resolved || is.Muted || raw.LastSeen == "" {
+	if raw.LastSeen == "" {
 		return is, nil
 	}
 	lastSeen, err := time.Parse(time.RFC3339Nano, raw.LastSeen)
 	if err != nil {
+		if is.Resolved || is.Muted {
+			return is, nil
+		}
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": invalid last_seen")
 	}
 	is.LastSeen = &lastSeen

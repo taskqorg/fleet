@@ -1825,13 +1825,19 @@ func (q *Queries) ProblemsExpireSnoozed(ctx context.Context) (int64, error) {
 
 const problemsExpireWatching = `-- name: ProblemsExpireWatching :execrows
 UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired', watch_noisy_at = now()
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz AND seen_at > $1::timestamptz
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz
+ AND (seen_at > phase_at OR seen_at > $1::timestamptz OR seen_at > $2::timestamptz)
 `
+
+type ProblemsExpireWatchingParams struct {
+	WatchBefore pgtype.Timestamptz
+	EventFloor  pgtype.Timestamptz
+}
 
 // A watch term that ended with an event inside it: back to working with a wake, marked until an open fix task is
 // linked or the Problem is escalated (watch_noisy_at).
-func (q *Queries) ProblemsExpireWatching(ctx context.Context, watchBefore pgtype.Timestamptz) (int64, error) {
-	result, err := q.db.Exec(ctx, problemsExpireWatching, watchBefore)
+func (q *Queries) ProblemsExpireWatching(ctx context.Context, arg ProblemsExpireWatchingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, problemsExpireWatching, arg.WatchBefore, arg.EventFloor)
 	if err != nil {
 		return 0, err
 	}
@@ -2144,18 +2150,24 @@ func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDuePara
 
 const problemsQuietWatch = `-- name: ProblemsQuietWatch :many
 SELECT id, seen_at FROM problem
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz AND seen_at <= $1::timestamptz
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz
+ AND seen_at <= phase_at AND seen_at <= $1::timestamptz AND seen_at <= $2::timestamptz
 ORDER BY seq FOR UPDATE
 `
+
+type ProblemsQuietWatchParams struct {
+	WatchBefore pgtype.Timestamptz
+	EventFloor  pgtype.Timestamptz
+}
 
 type ProblemsQuietWatchRow struct {
 	ID     string
 	SeenAt time.Time
 }
 
-// Watches whose term ended with no event inside it: they close as quiet-watch.
-func (q *Queries) ProblemsQuietWatch(ctx context.Context, watchBefore pgtype.Timestamptz) ([]ProblemsQuietWatchRow, error) {
-	rows, err := q.db.Query(ctx, problemsQuietWatch, watchBefore)
+// Watches whose term ended with no event since entry and none in the last event_floor window: they close as quiet-watch.
+func (q *Queries) ProblemsQuietWatch(ctx context.Context, arg ProblemsQuietWatchParams) ([]ProblemsQuietWatchRow, error) {
+	rows, err := q.db.Query(ctx, problemsQuietWatch, arg.WatchBefore, arg.EventFloor)
 	if err != nil {
 		return nil, err
 	}

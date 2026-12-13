@@ -1798,7 +1798,9 @@ func problemsWatch(q *Request) error {
 		ttl = problemWatchTTL
 	}
 	before := tstz(now.Add(-ttl))
-	quiet, err := q.db().ProblemsQuietWatch(q.ctx(), before)
+	// An event in the last 7 days never closes a watch, whatever the term override.
+	floor := tstz(now.Add(-min(ttl, problemWatchTTL)))
+	quiet, err := q.db().ProblemsQuietWatch(q.ctx(), db.ProblemsQuietWatchParams{WatchBefore: before, EventFloor: floor})
 	if err != nil {
 		return err
 	}
@@ -1807,7 +1809,7 @@ func problemsWatch(q *Request) error {
 			return err
 		}
 	}
-	expired, err := q.db().ProblemsExpireWatching(q.ctx(), before)
+	expired, err := q.db().ProblemsExpireWatching(q.ctx(), db.ProblemsExpireWatchingParams{WatchBefore: before, EventFloor: floor})
 	if err != nil {
 		return err
 	}
