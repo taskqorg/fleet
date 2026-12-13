@@ -1830,6 +1830,113 @@ func (v *HostProblem) Validate() error {
 	return nil
 }
 
+// HostReadActivity: One sample of the coordinator role's sessions in its database; no query text
+type HostReadActivity struct {
+	ActiveSessions int64                     `json:"activeSessions"`
+	Matchers       []HostReadActivityMatcher `json:"matchers"`
+	SampledAt      int64                     `json:"sampledAt"`
+	Sessions       int64                     `json:"sessions"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostReadActivity) Validate() error {
+	if v.Matchers == nil {
+		return Missing("matchers")
+	}
+	for i := range v.Matchers {
+		if err := Check(&v.Matchers[i], "matchers"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HostReadActivityMatcher struct {
+	Active           int64   `json:"active"`
+	Id               string  `json:"id"`
+	OldestAgeSeconds float64 `json:"oldestAgeSeconds"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostReadActivityMatcher) Validate() error {
+	return nil
+}
+
+// HostReadJournal: Counts only; no log line
+type HostReadJournal struct {
+	BucketMs int64                   `json:"bucketMs"`
+	Buckets  []HostReadJournalBucket `json:"buckets"`
+	FirstAt  int64                   `json:"firstAt"`
+	From     int64                   `json:"from"`
+	LastAt   int64                   `json:"lastAt"`
+	Lines    int64                   `json:"lines"`
+	Matches  int64                   `json:"matches"`
+	Pattern  string                  `json:"pattern"`
+	To       int64                   `json:"to"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostReadJournal) Validate() error {
+	if v.Buckets == nil {
+		return Missing("buckets")
+	}
+	for i := range v.Buckets {
+		if err := Check(&v.Buckets[i], "buckets"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HostReadJournalBucket struct {
+	Lines   int64 `json:"lines"`
+	Matches int64 `json:"matches"`
+	Start   int64 `json:"start"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostReadJournalBucket) Validate() error {
+	return nil
+}
+
+type HostReadReply struct {
+	Activity *HostReadActivity `json:"activity,omitempty"`
+	Journal  *HostReadJournal  `json:"journal,omitempty"`
+	Reason   *string           `json:"reason,omitempty"`
+	Recipe   string            `json:"recipe"`
+	State    string            `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostReadReply) Validate() error {
+	if v.Activity != nil {
+		if err := Check(v.Activity, "activity"); err != nil {
+			return err
+		}
+	}
+	if v.Journal != nil {
+		if err := Check(v.Journal, "journal"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type HostReadRequest struct {
+	From    *int64  `json:"from,omitempty"`
+	Pattern *string `json:"pattern,omitempty"`
+	Recipe  string  `json:"recipe"`
+	To      *int64  `json:"to,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostReadRequest) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*HostReadRequest) Closed() bool { return true }
+
 // HostRecord: A registered host (without its secret hash). harnesses: per harness name whether it is allowed; autoUpdate on, off or an RFC 3339 time; maxConcurrent: owner-configured concurrency limit (null when unset).
 type HostRecord struct {
 	AutoUpdate    json.RawMessage `json:"autoUpdate,omitempty"`
@@ -4069,6 +4176,7 @@ func init() {
 		"executions_runners":    {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "CI runners and the executions they ran", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{},\"type\":\"object\"}")},
 		"host_diagnose":         {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Diagnose a host without SSH or its files (owner or the host's holder): last poll, version, the executor's log tail with first command polls, the first decisive executor update probe, outbox and its refused rows, failed transfers, unsettled journal commands, the coordinator's unconfirmed commands, and every queued turn or step with the reason dispatch skipped this host. Asks the host for a fresh report and waits up to wait seconds (default 30, max 60; 0 asks and answers at once); an offline host answers with its latest report and its age.", Changes: []string{"host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"host\":{\"type\":\"string\"},\"wait\":{\"$comment\":\"seconds, at most 60\",\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"host\"],\"type\":\"object\"}")},
 		"host_diagnosis":        {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "A host's latest diagnosis without asking it again (the host detail's Diagnosis section): the same reply as host_diagnose with wait 0. The coordinator asks every online host for a report every few minutes, and host_diagnose asks at once.", Changes: []string{"host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"host\":{\"type\":\"string\"}},\"required\":[\"host\"],\"type\":\"object\"}")},
+		"host_read":             {Read: false, Long: true, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Counts from the coordinator's own host, never log or query text (owner, or a run of project fleet; every call is audited). recipe journal-counts: lines of the coordinator's journal that contain the fixed pattern (pattern id) between from and to (epoch ms, UTC; to defaults to now and is not in the future; at most 24 h): the first and last journal timestamp seen, lines, matches and both per 10-minute bucket. recipe db-activity: one sample of the coordinator role's PostgreSQL sessions: sessions, active sessions, and per fixed query matcher the active queries and the age in seconds of the oldest. state unavailable with a reason means nothing was counted (no readable journal, or no journal line in the window); it is never a zero count.", InputSchema: json.RawMessage("{\"properties\":{\"from\":{\"$comment\":\"journal-counts: window start, epoch milliseconds\",\"type\":\"integer\"},\"pattern\":{\"$comment\":\"journal-counts: an id of the fixed list (go/coordinator/host_read.go hostReadPatterns); a free string is refused\",\"enum\":[\"context-deadline-exceeded\",\"managed-account-row-lock\"],\"type\":\"string\"},\"recipe\":{\"enum\":[\"journal-counts\",\"db-activity\"],\"type\":\"string\"},\"to\":{\"$comment\":\"journal-counts: window end, epoch milliseconds; absent: now. Never in the future, at most 24 h after from\",\"type\":\"integer\"}},\"required\":[\"recipe\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"host_update_history":   {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "A host's update history, newest first, one page per request (before: the previous reply's nextCursor): each change of the update result the host reported (version, state, reason, when), the component versions that release pins for the host (cli/codex, tool/node) and those it changed against the release the host last switched to.", Changes: []string{"host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"hostId\":{\"type\":\"string\"},\"limit\":{\"$comment\":\"Entries per page (default 30, at most 100).\",\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
 		"hosts_list":            {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "List hosts, current readings and the Fleet data volume free-space trend, burn rate and time to full when observed. includeRemoved also lists removed hosts.", Changes: []string{"host", "execution", "command"}, InputSchema: json.RawMessage("{\"$comment\":\"includeRemoved: also hosts removed by hosts_remove (state removed).\",\"additionalProperties\":true,\"properties\":{\"includeRemoved\":{\"type\":\"boolean\"}},\"type\":\"object\"}")},
 		"hosts_register":        {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "owner", Agent: "no", Description: "Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only. secretSha256: the sha256 of a secret the host already holds; absent: Fleet mints one.\",\"additionalProperties\":true,\"properties\":{\"harnesses\":{},\"holder\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"maxConcurrent\":{\"minimum\":1,\"type\":[\"integer\",\"null\"]},\"name\":{\"type\":\"string\"},\"platform\":{\"type\":\"string\"},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"secretSha256\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"id\"],\"type\":\"object\"}")},

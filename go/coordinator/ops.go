@@ -244,7 +244,8 @@ func declaredAuth(q *Request, name string) error {
 		return fail(403, "Person required for "+name)
 	}
 	// The protected verifier can submit observations bound to its own credential.
-	if isViewer(p) && !contract.Operations[name].Read && name != "design_verifier_observe" {
+	// host_read is refused to a viewer's own calls by hostReadAuthority; an execution a viewer directs may call it.
+	if isViewer(p) && !contract.Operations[name].Read && name != "design_verifier_observe" && name != "host_read" {
 		return fail(403, "A viewer may only read")
 	}
 	if fullAccess(p) {

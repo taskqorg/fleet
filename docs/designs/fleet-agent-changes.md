@@ -1,6 +1,6 @@
 # Agent access and infrastructure changes
 
-Proposal, not built. Owner request 2026-12-13 (T-FLT-982): agents should make access and infrastructure changes themselves, and the owner approves in Fleet instead of doing the change by hand. This page inventories what exists, names the gaps, and proposes the smallest additions. Owner decision D1 (2026-12-11) holds: no new service, table or poller where an existing loop owns the fact. Secrets never pass through an agent's context. Existing owners of the facts: [project access](fleet-project-access.md), [project apps](fleet-project-apps.md), [people and access](fleet-people-access.md), [connections](fleet-connections.md), [project publishing](../contracts/project-publishing.md).
+Proposal; one part is built: `host_read` on the coordinator's own host ([section 6.4](#64-host_read)). Owner request 2026-12-13 (T-FLT-982): agents should make access and infrastructure changes themselves, and the owner approves in Fleet instead of doing the change by hand. This page inventories what exists, names the gaps, and proposes the smallest additions. Owner decision D1 (2026-12-11) holds: no new service, table or poller where an existing loop owns the fact. Secrets never pass through an agent's context. Existing owners of the facts: [project access](fleet-project-access.md), [project apps](fleet-project-apps.md), [people and access](fleet-people-access.md), [connections](fleet-connections.md), [project publishing](../contracts/project-publishing.md).
 
 Sources: operation table rows in `go/contract/ops_*_gen.go`, `go/coordinator/approvals.go`, `audit.go`, the `question` and `audit_log` tables read on 2026-12-14 (UTC) through the `fleet-postgres` grant. Not verified live: GitHub's behavior for App permission requests and the provider URLs below; each is marked "verify".
 
@@ -127,10 +127,34 @@ All five are one mechanism, `change_ask`, with four executors. Each tool is the 
 1. **`change_ask` for Fleet settings (executor: Fleet operation).** The card shows the diff of the setting; on approval Fleet calls `project_update`, `people_update`, `account_update`, `connections_set_access` or `connections_set_tools` as the approver and reads the value back. Removes: Q-FLT-1651(b) (`workflowBlobSha`), the operator-only task operations (Q-FLT-1353, Q-FLT-1364, Q-FLT-1539), the 12-13 roster and subscription changes that waited on the coordinator.
 2. **`change_ask` with `ownerStep` (executor: a person, with link, values and readback).** The typed card of section 3, first for GitHub App permission and installation approval, with the installation-permissions readback; then runner groups when the token is not owner-class, subscription sign-in (readback: the account check passes) and the browser site-access grant. Removes: Q-FLT-1651(a), Q-FLT-1615, Q-ALL-1568, Q-FLT-1410, Q-ALL-1506, Q-CBZ-410, Q-CBZ-412, Q-CBZ-466.
 3. **`change_ask` for a host recipe (executor: the provisioner on an enrolled guest).** Enroll the CI guest and PDS18's operator account once as an access server; each recipe is a fixed, strictly validated command on the allow-list (`ci-pool <n>` for `pool.sh`, `pkg-install <name>` for an allow-listed package). Removes: Q-FLT-1649, Q-FLT-1645 (T-FLT-972), Q-CBZ-419.
-4. **`host_read` (executor: the same provisioner, class a).** Read-only recipes with redacted output stored as a task artifact: `journal <unit> <window>`, `sha256 <path>`, `mounts`, `disk`. No card; each call is audited. Removes: Q-FLT-1648, Q-ALL-1570, Q-ALL-1466, Q-FLT-1333.
+4. **`host_read` (class a).** Read-only recipes; no card; each call is audited. Built for the coordinator's own host, [below](#64-host_read). Not built: the provisioner recipes on an enrolled host (`sha256 <path>`, `mounts`, `disk`) with redacted output stored as a task artifact. Removes: Q-FLT-1648, Q-ALL-1570, Q-ALL-1466, Q-FLT-1333.
 5. **`change_ask` for a provider API (executor: the coordinator with a held provider token).** GitHub runner groups and Cloudflare Access and DNS records, using a narrow token held in the secret directory the way `apps_edge_setup` holds Cloudflare's; the agent sees the diff and the readback, never the token. Removes: the runner-group and Cloudflare/DNS hand steps the task names (no owner_action question for them in these 14 days, so this is last).
 
 Two stalls that no tool removes, by design: the key paste (`connections_key_request` already minimizes it) and the host credential install of Q-FLT-1355 (secret material, class c).
+
+### 6.4 `host_read`
+
+Owner decision 2026-12-14: an agent proves a delivery that needs the coordinator's log or PostgreSQL activity through a Fleet tool that answers numbers only. No root on a host, `fleet-agent` does not join `systemd-journal`, and no database role gets `pg_read_all_stats` or `pg_monitor`. The coordinator needs no new right: it reads the journal of its own systemd unit as its own Linux user, and its own database role sees the query text of its own sessions in `pg_stat_activity`.
+
+`host_read {recipe, …}` ([`host_read.go`](../../go/coordinator/host_read.go)) has two recipes. The reply never carries a log line or query text.
+
+- **`journal-counts {pattern, from, to?}`.** `pattern` is an id of the fixed list in code (`hostReadPatterns`); each id names one literal substring. A free string is refused, because guessing strings would let an agent probe the log. Adding a pattern is a reviewed code change. `from` and `to` are epoch milliseconds (UTC); `to` defaults to now, must not be in the future, and the window is at most 24 hours. The reply has the first and last journal timestamp seen in the window (the covered part), the line count, the matching line count, and both counts per 10-minute bucket aligned to the UTC clock.
+- **`db-activity`.** One sample of the coordinator role's sessions in the coordinator's database: the sample time, the sessions, the active ones, and for each matcher of the fixed list in code (`hostReadMatchers`) the active queries and the age in seconds of the oldest. A matcher names one typed query of `go/coordinator/queries`.
+
+| Pattern id | Literal |
+|---|---|
+| `context-deadline-exceeded` | `context deadline exceeded` |
+| `managed-account-row-lock` | `could not obtain lock on row in relation "managed_account"` |
+
+| Matcher id | Query |
+|---|---|
+| `work-stalls-view` | `WorkStallsView` |
+
+**State.** `state` is `ok` or `unavailable` with a `reason`; an unavailable reply has no counts. The journal is unavailable when the coordinator does not run on Linux as a systemd unit, `journalctl` is missing, fails or exceeds its time limit, or the window holds no line of the unit: zero lines prove no coverage, so they are never answered as zero matches. The activity sample is unavailable when a session's query text is hidden from the role.
+
+**Authority.** The existing model decides ([project access](fleet-project-access.md#fleets-own-database)): the coordinator installation belongs to project `fleet`. A person calls it with full access (the owner). An agent execution calls it when the execution's own project is `fleet` and its director sees that project; this covers verification runs and project agents alike. An outside agent connection and any other project's run get 403. Every admitted call writes one `audit_log` row before it reads (target `coordinator:host-read`, field the recipe, value the arguments, project `fleet`, actor the execution or the person).
+
+**Not built.** A windowed activity mode backed by periodic samples (to prove "no `WorkStallsView` query older than 2 s for an hour" from one call); until then a verifier samples repeatedly. The CI guest is out of scope.
 
 ## 7. Decisions that are the owner's
 
