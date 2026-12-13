@@ -1079,6 +1079,19 @@ func (v *ExecutionStallProblem) Validate() error {
 	return nil
 }
 
+// ExecutionStartHandout: A placed execution whose start command is confirmed never handed out.
+type ExecutionStartHandout struct {
+	HostId  string `json:"hostId"`
+	Reason  string `json:"reason"`
+	Since   string `json:"since"`
+	Stalled bool   `json:"stalled"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ExecutionStartHandout) Validate() error {
+	return nil
+}
+
 type ExecutionStatusAgentRequest struct {
 	ExecutionId *string `json:"executionId,omitempty"`
 	SessionId   *string `json:"sessionId,omitempty"`
@@ -1119,6 +1132,7 @@ type ExecutionStatusReply struct {
 	Resume         map[string]json.RawMessage `json:"resume"`
 	SessionId      *string                    `json:"sessionId"`
 	StalledProblem *ExecutionStallProblem     `json:"stalledProblem,omitempty"`
+	StartHandout   *ExecutionStartHandout     `json:"startHandout,omitempty"`
 	State          string                     `json:"state"`
 	Stop           *StopOutcome               `json:"stop,omitempty"`
 }
@@ -1138,6 +1152,11 @@ func (v *ExecutionStatusReply) Validate() error {
 	}
 	if v.StalledProblem != nil {
 		if err := Check(v.StalledProblem, "stalledProblem"); err != nil {
+			return err
+		}
+	}
+	if v.StartHandout != nil {
+		if err := Check(v.StartHandout, "startHandout"); err != nil {
 			return err
 		}
 	}

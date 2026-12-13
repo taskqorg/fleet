@@ -46,6 +46,12 @@ For managed publishing, `project_readiness` checks repository visibility and mer
 
 ## Handoff and turn recovery
 
+First start hand-out checks the selected account's live grant under a shared row lock. If a writer holds the row, the coordinator records the account ID and the lock wait on the execution. A host's long poll retries promptly in a fresh transaction, so a blocked account does not hold up other commands or a stop. Execution status shows when an unhanded start is waiting or stalled, including taskless runs and detached reviewers. The preparing task row, the owner card and the review replan timeout carry the recorded blocker when available. If no blocker was observed, they distinguish a pending start from a start already handed out.
+
+Stop and first hand-out use the same execution lock. Stop settles a preparing execution locally when its start is confirmed never handed out, including a start the coordinator refused. When a poll has committed a hand-out, stop uses the host receipt path even if the response may have been lost.
+
+A review replan uses the stopped writer as its evidence source and the inputs retained at replan admission. It has no delegated inputs to bind. The first hand-out rechecks the replan deadline when the poll is ready to commit.
+
 Host moves start fresh with the retained handoff. Check native identity against the start command and receipts. A rejected nonterminal receipt leaves the outcome open. When Codex rejects a task’s native resume before the turn starts, confirmed process cleanup lets Fleet queue the same request in a fresh native thread through ordinary placement. It needs no stdout end-of-file, since the executor stops reading at the refusal and no turn was sent. The failed run keeps Codex's error message, redacted and capped, after the error code. Fleet retains the conversation, bounded history handoff, workspace identity and delivery check. The rejected launch remains diagnostic history and consumes no task attempt or recovery turn. Task holds, cancellation and current grants still apply. Transport failures with uncertain outcomes follow normal reconciliation. [Codex recovery](../execution-continuity.md#codex-recovery) preserves queued work.
 
 [Manual fresh-session boundaries](../execution-continuity.md#fresh-session-example) retain routing decisions, handoff packets and execution lineage.

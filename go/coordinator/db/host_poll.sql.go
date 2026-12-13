@@ -146,6 +146,33 @@ func (q *Queries) HostPollPending(ctx context.Context, arg HostPollPendingParams
 	return items, nil
 }
 
+const hostPollStartWait = `-- name: HostPollStartWait :exec
+UPDATE execution e SET wait_reason=$1::text,
+ data=CASE WHEN $2::text IS NULL THEN data - 'waitReason' - 'waitDetail'
+      ELSE data || jsonb_build_object('waitReason',$1::text,'waitDetail',$2::text) END
+WHERE e.id=$3::text AND e.state='preparing'
+ AND (e.wait_reason IS DISTINCT FROM $1::text OR e.data->>'waitDetail' IS DISTINCT FROM $2::text)
+ AND EXISTS (SELECT 1 FROM command c WHERE c.id=$4::text AND c.status='pending' AND c.handed_out=false)
+`
+
+type HostPollStartWaitParams struct {
+	Reason    *string
+	Detail    *string
+	ID        string
+	CommandID string
+}
+
+// The caller holds the same execution lock as stop and hand-out.
+func (q *Queries) HostPollStartWait(ctx context.Context, arg HostPollStartWaitParams) error {
+	_, err := q.db.Exec(ctx, hostPollStartWait,
+		arg.Reason,
+		arg.Detail,
+		arg.ID,
+		arg.CommandID,
+	)
+	return err
+}
+
 const hostReceiptJobCommandLocked = `-- name: HostReceiptJobCommandLocked :one
 SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs FROM command WHERE id = $1 AND execution_id = $2 AND host_id = $3 FOR UPDATE
 `

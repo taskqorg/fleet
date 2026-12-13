@@ -130,7 +130,8 @@ SELECT id FROM command WHERE execution_id = @execution_id
 ORDER BY seq;
 
 -- name: DispStartNeverHandedOut :one
-SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind IN ('start','script') AND status='pending' AND handed_out=false)::boolean;
+SELECT coalesce(bool_and(handed_out IS FALSE AND status IN ('pending','stopped')), false)::boolean
+FROM command WHERE execution_id=$1 AND kind IN ('start','script');
 
 -- name: DispWorktreeRemoved :one
 -- A teardown removed the session's worktree on this host and workspace after the run that last reported its native

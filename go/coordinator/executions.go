@@ -890,13 +890,51 @@ func cancelUnhandedStart(q *Request, id, reason string) error {
 		return err
 	}
 	if run.HostID != nil {
-		never, err := q.db().DispStartNeverHandedOut(q.ctx(), &id)
+		never, err := startNeverHandedOut(q, id)
 		if err != nil || !never {
 			return err
 		}
 	}
 	_, err = requestExecutionStopWithPolicy(q, id, false, reason)
 	return err
+}
+
+// A visible execution can have host commands with no project ID.
+func startNeverHandedOut(q *Request, id string) (bool, error) {
+	return unscoped(q, func() (bool, error) {
+		return q.db().DispStartNeverHandedOut(q.ctx(), &id)
+	})
+}
+
+func stopExecutionCommand(q *Request, e agentExecution) (agentCommand, error) {
+	return unscoped(q, func() (agentCommand, error) {
+		stops, err := executionCommands(q, e.ID, ptr("stop"), nil)
+		if err != nil {
+			return agentCommand{}, err
+		}
+		if len(stops) > 0 {
+			return stops[0], nil
+		}
+		c := agentCommand{ID: newID(), ExecutionID: e.ID, SessionID: e.SessionID, HostID: deref(e.HostID),
+			ProjectID: firstString(e.ProjectID, e.dispatchProject()), Kind: "stop", Payload: json.RawMessage("{}"), Status: "pending"}
+		err = commandPut(q, &c)
+		return c, err
+	})
+}
+
+func settleUnhandedCommands(q *Request, c agentCommand, neverHandedOut bool) (agentCommand, error) {
+	return unscoped(q, func() (agentCommand, error) {
+		if _, err := commandStop(q, commandStopFilter{executionID: &c.ExecutionID, statuses: []db.CommandStatus{db.CommandStatusPending}}); err != nil {
+			return c, err
+		}
+		if neverHandedOut && c.Status != "pending" {
+			// A legacy stop may already have reached the host and returned unknown.
+			if _, err := commandStop(q, commandStopFilter{id: &c.ID}); err != nil {
+				return c, err
+			}
+		}
+		return commandGet(q, c.ID)
+	})
 }
 
 func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool, automaticStop string) (contract.ExecutionStopReply, error) {
@@ -914,19 +952,9 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 	if err != nil {
 		return rep, err
 	}
-	stopKind, pendingStatus := "stop", "pending"
-	stops, err := executionCommands(q, id, &stopKind, nil)
+	c, err := stopExecutionCommand(q, e)
 	if err != nil {
 		return rep, err
-	}
-	var c agentCommand
-	if len(stops) > 0 {
-		c = stops[0]
-	} else {
-		c = agentCommand{ID: newID(), ExecutionID: e.ID, SessionID: e.SessionID, HostID: deref(e.HostID), ProjectID: firstString(e.ProjectID, e.dispatchProject()), Kind: stopKind, Payload: json.RawMessage("{}"), Status: pendingStatus}
-		if err := commandPut(q, &c); err != nil {
-			return rep, err
-		}
 	}
 	humanTookOver := automaticStop == "" && e.AutomaticStop == nativeInactivity
 	if automaticStop != "" || humanTookOver {
@@ -944,29 +972,19 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 		}
 	}
 	neverHandedOut := false
-	if (taskCancellation || automaticStop != "") && known && e.State == "preparing" {
-		neverHandedOut, err = q.db().DispStartNeverHandedOut(q.ctx(), &id)
+	if known && e.State == "preparing" {
+		neverHandedOut, err = startNeverHandedOut(q, id)
 		if err != nil {
 			return rep, err
 		}
 	}
 	if (!known || neverHandedOut) && !e.terminal() {
-		pending, err := executionCommands(q, id, nil, &pendingStatus)
-		if err != nil {
+		if c, err = settleUnhandedCommands(q, c, neverHandedOut); err != nil {
 			return rep, err
-		}
-		for _, x := range pending {
-			x.Status = "stopped"
-			if err := commandPut(q, &x); err != nil {
-				return rep, err
-			}
 		}
 		e.State, e.StopDetail = "cancelled", stoppedBeforeDispatch
 		if !known && e.HostID != nil {
 			e.StopDetail = "host never registered"
-		}
-		if c, err = commandGet(q, c.ID); err != nil {
-			return rep, err
 		}
 	}
 	if err := executionPut(q, &e); err != nil {

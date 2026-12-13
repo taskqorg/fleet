@@ -2169,6 +2169,10 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 		}
 		rep.Stop = &stop
 	}
+	rep.StartHandout, err = executionStartHandout(q, &e, now)
+	if err != nil {
+		return rep, err
+	}
 	rep.Resume = map[string]json.RawMessage{}
 	if sid := deref(rep.SessionId); sid != "" { // a host job (readiness) has no session to resume
 		resume, err := sessionResume(q, sid)

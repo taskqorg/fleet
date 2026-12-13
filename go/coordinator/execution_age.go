@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -29,6 +30,40 @@ func taskStallSignalParams(now time.Time, taskID *string) db.TaskStallSignalsPar
 	return db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: taskID, Started: tsOf(&coordinatorStart),
 		HandoffSecs: executionHandoffLimit.Seconds(), SilentSecs: executionSilentLimit.Seconds(),
 		QuestionSecs: questionStallLimit.Seconds()}
+}
+
+func executionStartHandout(q *Request, e *agentExecution, now time.Time) (*contract.ExecutionStartHandout, error) {
+	if e.State != "preparing" || e.HostID == nil {
+		return nil, nil
+	}
+	starts, err := executionUnhandedStarts(q, []string{e.ID})
+	if err != nil || len(starts) == 0 {
+		return nil, err
+	}
+	cmd := starts[0]
+	placedAt := cmd.PlacedAt.Time
+	clockStart := placedAt
+	if coordinatorStart.After(clockStart) {
+		clockStart = coordinatorStart
+	}
+	return &contract.ExecutionStartHandout{
+		HostId: *e.HostID, Since: placedAt.UTC().Format(time.RFC3339Nano),
+		Stalled: cmd.Status == "stopped" || !now.Before(clockStart.Add(executionHandoffLimit)),
+		Reason:  firstString(deref(cmd.StopDetail), e.WaitDetail, "Fleet has no recorded hand-out blocker."),
+	}, nil
+}
+
+// Commands can lack a project even when the caller can see the execution.
+// Accept only execution IDs already read in the caller's scope.
+func executionUnhandedStarts(q *Request, ids []string) ([]db.ExecutionUnhandedStartsRow, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return unscoped(q, func() ([]db.ExecutionUnhandedStartsRow, error) {
+		return q.db().ExecutionUnhandedStarts(q.ctx(), db.ExecutionUnhandedStartsParams{
+			ExecutionIds: ids, CoordinatorStarted: tsOf(&coordinatorStart),
+		})
+	})
 }
 
 // settleHandoffExpiry cancels a placed run that sent no event within its

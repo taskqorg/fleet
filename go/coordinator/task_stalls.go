@@ -129,6 +129,20 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 	if len(rows) != 0 && rows[0].NextPreparingAt > 0 {
 		out.NextPreparingAt = ptr(rows[0].NextPreparingAt + 1)
 	}
+	var placed []string
+	for _, row := range rows {
+		if row.HostID != "" && row.PreparingAt.Valid && row.PreparingAt.Time.UnixMilli() < now {
+			placed = append(placed, row.ExecutionID)
+		}
+	}
+	starts, err := executionUnhandedStarts(q, placed)
+	if err != nil {
+		return out, err
+	}
+	unhanded := make(map[string]db.ExecutionUnhandedStartsRow, len(starts))
+	for _, start := range starts {
+		unhanded[start.ExecutionID] = start
+	}
 	for _, row := range rows {
 		if row.PreparingAt.Valid && row.PreparingAt.Time.UnixMilli() >= now {
 			continue
@@ -136,7 +150,7 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 		reason := row.Reason
 		switch row.Observation {
 		case "preparing":
-			reason = preparingStallReason(row, now, scopeOf(q.person) == nil)
+			reason = preparingStallReason(row, unhanded[row.ExecutionID], now, scopeOf(q.person) == nil)
 		case "waiting":
 			reason = "The run waits: " + firstString(row.Reason, "no reason recorded")
 		}
@@ -175,8 +189,25 @@ func placementStallLabel(code RefusalCode) string {
 	return ""
 }
 
-func preparingStallReason(row db.WorkStallsViewRow, now int64, showDetail bool) string {
+func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedStartsRow, now int64, showDetail bool) string {
 	if row.HostID != "" {
+		if start.Status != "" {
+			detail := "Waiting for start hand-out"
+			switch {
+			case start.Status == "stopped":
+				detail = "Start hand-out was refused"
+				if showDetail {
+					detail = firstString(deref(start.StopDetail), detail)
+				}
+			case showDetail && row.WaitDetail != "":
+				detail = row.WaitDetail
+			case strings.HasPrefix(row.WaitDetail, handoutAccountWaitPrefix):
+				detail = "Waiting for the account row lock"
+			case row.Reason == "permission":
+				detail = "Waiting for permission to start"
+			}
+			return row.HostID + " · " + detail
+		}
 		return row.HostID + " · Preparing"
 	}
 	detail := row.WaitDetail
@@ -578,11 +609,10 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		return nil
 	}
 	title := firstString(deref(s.Code), "Task") + " " + s.Title
-	reason := cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240)
 	evidence := workStallEvidence{
 		TaskID: s.TaskID, TaskCode: deref(s.Code), ExecutionID: s.ExecutionID,
 		QuestionID:   s.QuestionID,
-		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: reason, Blocker: s.Blocker,
+		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240), Blocker: s.Blocker,
 	}
 	if s.QuestionKind == "acceptance" {
 		evidence.OwnerOnlyReason = ownerOnlyHumanAcceptance
@@ -597,6 +627,15 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		retried, refusal, err := settleHandoffExpiry(q, s)
 		if err != nil || retried {
 			return err
+		}
+		// A poll may have stored its blocker while expiry waited for the
+		// execution lock. Use the signal that is current after settlement.
+		run, err := executionMaybe(q, s.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if run != nil && run.WaitDetail != "" {
+			evidence.Reason = cutRunes(strings.Join(strings.Fields(run.WaitDetail), " "), 240)
 		}
 		if refusal != "" {
 			evidence.Reason = cutRunes(evidence.Reason+" Automatic retry refused: "+refusal, 480)

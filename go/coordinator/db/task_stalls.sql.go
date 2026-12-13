@@ -452,6 +452,9 @@ WITH signals AS (
              AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), $3::timestamptz) <= $2::timestamptz - make_interval(secs => $5::float8) THEN 'silent'
            ELSE '' END::text AS kind,
       CASE WHEN ax.state='running' THEN 'The run sent no progress for an hour'
+           WHEN nullif(ax.data->>'waitDetail','') IS NOT NULL THEN ax.data->>'waitDetail'
+           WHEN placed.handed_out = false THEN 'Start command was never handed out on ' || ax.host_id
+               || '. Fleet has no recorded hand-out blocker.'
            WHEN ax.state='cancelled' THEN 'The run never started on its host and was cancelled at its handoff limit'
            ELSE 'The run was placed on a host and sent no event within its handoff limit' END::text AS reason,
       CASE WHEN ax.state='running' THEN coalesce(last_ev.at, ax.started_at, ax.updated_at)
@@ -463,7 +466,7 @@ WITH signals AS (
     LEFT JOIN LATERAL (SELECT coalesce(
       CASE WHEN ax.data->>'handoffPlacedAt' ~ '^[0-9]{1,15}$'
         THEN to_timestamp((ax.data->>'handoffPlacedAt')::float8 / 1000) END,
-      LEAST(c.updated_at, $3::timestamptz)) AS at FROM command c
+      LEAST(c.updated_at, $3::timestamptz)) AS at, c.handed_out FROM command c
       WHERE c.execution_id=ax.id AND c.kind='start' AND c.host_id IS NOT NULL ORDER BY c.seq LIMIT 1) placed ON true
     LEFT JOIN LATERAL (SELECT ev.updated_at AS at FROM event ev
       WHERE ev.execution_id=ax.id ORDER BY ev.seq DESC LIMIT 1) last_ev ON true
@@ -826,13 +829,13 @@ func (q *Queries) WorkStallStage(ctx context.Context, arg WorkStallStageParams) 
 }
 
 const workStallsView = `-- name: WorkStallsView :many
-SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, preparing_at, next_preparing_at FROM (
-SELECT DISTINCT ON (id) id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, preparing_at, priority,
+SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, execution_id, preparing_at, next_preparing_at FROM (
+SELECT DISTINCT ON (id) id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, execution_id, preparing_at, priority,
   coalesce((extract(epoch FROM min(preparing_at) FILTER (WHERE priority=4) OVER ()) * 1000)::bigint,0)::bigint AS next_preparing_at
 FROM (
 SELECT t.id, t.code, t.title, p.stall_since,
   coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind,
-  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, NULL::timestamptz AS preparing_at, 2 AS priority
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 2 AS priority
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
@@ -845,12 +848,12 @@ SELECT t.id, t.code, t.title, x.since AS stall_since,
   coalesce(x.data->>'waitDetail','')::text AS wait_detail, x.data->'dispatchQuotaWait' AS quota_wait,
   coalesce(CASE WHEN x.data #>> '{dispatchPlacementWait,detail}' = x.data->>'waitDetail'
     THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS placement_code,
-  x.state::text AS observation,
+  x.state::text AS observation, x.id AS execution_id,
   CASE WHEN x.state='preparing' THEN x.since + make_interval(secs => $3::float8) END::timestamptz AS preparing_at,
   CASE WHEN x.state='waiting' THEN 3
        WHEN x.since < now() - make_interval(secs => $3::float8) THEN 1 ELSE 4 END AS priority
 FROM task t JOIN LATERAL (
-  SELECT ax.state, ax.host_id, ax.wait_reason, ax.data, coalesce(
+  SELECT ax.id, ax.state, ax.host_id, ax.wait_reason, ax.data, coalesce(
     CASE WHEN ax.state='preparing' AND ax.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$'
       THEN to_timestamp((ax.data->>'createdAt')::float8 / 1000)
     WHEN ax.state='preparing' AND ax.data->>'handoffPlacedAt' ~ '^[1-9][0-9]{0,14}$'
@@ -900,6 +903,7 @@ type WorkStallsViewRow struct {
 	QuotaWait       []byte
 	PlacementCode   string
 	Observation     string
+	ExecutionID     string
 	PreparingAt     pgtype.Timestamptz
 	NextPreparingAt int64
 }
@@ -931,6 +935,7 @@ func (q *Queries) WorkStallsView(ctx context.Context, arg WorkStallsViewParams) 
 			&i.QuotaWait,
 			&i.PlacementCode,
 			&i.Observation,
+			&i.ExecutionID,
 			&i.PreparingAt,
 			&i.NextPreparingAt,
 		); err != nil {

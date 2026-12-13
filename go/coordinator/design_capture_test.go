@@ -188,7 +188,7 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 		t.Fatal("request replay changed inputs")
 	}
 
-	without, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, []string{"script"})
+	without, _, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, []string{"script"})
 	if err != nil || len(without) != 0 {
 		t.Fatalf("unready broker received work: %v %v", len(without), err)
 	}
@@ -196,7 +196,7 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 	t.Run("withdrawn destination capability keeps the same unclaimed job", func(t *testing.T) {
 		reportOrigin(contract.PlatformLinux, []string{"script"})
 		reportOrigin(contract.PlatformLinux, []string{"script"})
-		commands, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
+		commands, _, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
 		if err != nil || len(commands) != 0 {
 			t.Fatalf("unavailable destination obtained a permit: %d %v", len(commands), err)
 		}
@@ -215,7 +215,7 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 		if code != 400 {
 			t.Fatalf("malformed liveness poll returned %d", code)
 		}
-		commands, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
+		commands, _, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
 		if err != nil || len(commands) != 0 {
 			t.Fatalf("stale origin obtained a permit: %d %v", len(commands), err)
 		}
@@ -301,7 +301,7 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 
 		// At t33, both reports are recent. Denial must follow from the
 		// persisted withdrawal, rather than expiry of the old report.
-		commands, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
+		commands, _, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
 		if err != nil || len(commands) != 0 {
 			t.Fatalf("delayed ordinary poll restored withdrawn capture authority: %d %v", len(commands), err)
 		}
@@ -365,7 +365,7 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 		// Advance authorization to t=35 without sleeping by shifting the
 		// recorded proof's timestamp another 10s. The cutoff stays real.
 		sql("UPDATE host_observation SET last_seen_at=last_seen_at-interval '10 seconds' WHERE id=$1", designerHost)
-		commands, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
+		commands, _, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
 		if err != nil || len(commands) != 1 || commands[0].Script == nil || commands[0].Script.ExecutionId != start.JobId {
 			t.Fatalf("fresh t=25 origin report did not authorize the t=35 dispatch: %d %v", len(commands), err)
 		}
@@ -763,7 +763,7 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 				sql("UPDATE command SET payload=jsonb_set(payload,'{payload,permitExpiresAt}','0') WHERE id=$1", job.JobId)
 				hostCaps = []string{"script"}
 			}
-			commands, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, hostCaps)
+			commands, _, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, hostCaps)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -814,7 +814,7 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 	}
 	pollHas := func(job string) bool {
 		t.Helper()
-		commands, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
+		commands, _, err := e.app.pollReadyCommands(e.ctx, contract.DesignCaptureHost, caps)
 		if err != nil {
 			t.Fatal(err)
 		}
