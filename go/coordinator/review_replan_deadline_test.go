@@ -80,11 +80,19 @@ func replanOwnerCards(t *testing.T, e *testCoordEnv, taskID string) int {
 // P-2568: a replan run that never left preparing kept its unowned Problem
 // working for hours. At the replan limit it now goes to the owner at once.
 func TestReviewReplanPreparingAtLimitGoesToOwner(t *testing.T) {
+	t.Run("pending start", func(t *testing.T) { testReviewReplanPreparingAtLimit(t, false) })
+	t.Run("handed out", func(t *testing.T) { testReviewReplanPreparingAtLimit(t, true) })
+}
+
+func testReviewReplanPreparingAtLimit(t *testing.T, handedOut bool) {
+	t.Helper()
 	e := openTestCoordinator(t, false)
 	taskID, plan := startReplanForDeadline(t, e)
 	host := "replan-prep-host"
 	e.registerHost(t, host)
 	lifecycleSQL(t, e, `UPDATE execution SET state='preparing', host_id=$2, data=data-'stopRequested' WHERE id=$1`, plan.ExecutionID, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
+		VALUES($1,$2,$3,$4,'start','pending',$5,'{}')`, newID(), plan.ExecutionID, plan.SessionID, host, handedOut)
 	limit := plan.StartedAt.Add(recoveryWindow)
 	if got := replanDeadlineStep(t, e, taskID, limit.Add(-time.Minute)); got != "" {
 		t.Fatalf("before the limit = %q", got)
@@ -100,6 +108,15 @@ func TestReviewReplanPreparingAtLimitGoesToOwner(t *testing.T) {
 	if n := replanOwnerCards(t, e, taskID); n != 1 {
 		t.Fatalf("owner cards after a preparing replan expired = %d, want 1", n)
 	}
+	var state string
+	var stop bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce((data->>'stopRequested')::boolean,false)
+		FROM execution WHERE id=$1`, plan.ExecutionID).Scan(&state, &stop); err != nil {
+		t.Fatal(err)
+	}
+	if handedOut && (state != "preparing" || stop) || !handedOut && (state != "cancelled" || !stop) {
+		t.Fatalf("handed_out=%v state=%s stop=%v", handedOut, state, stop)
+	}
 	if got := replanDeadlineStep(t, e, taskID, limit.Add(2*time.Minute)); got != "question" {
 		t.Fatalf("after escalation the task waits on the owner card, got %q", got)
 	}
@@ -108,32 +125,33 @@ func TestReviewReplanPreparingAtLimitGoesToOwner(t *testing.T) {
 	}
 }
 
-// A started replan run that does not stop after its limit gets one stop grace,
-// then the owner gets the decision while the stop stands.
-func TestReviewReplanUnstoppedRunGoesToOwnerAfterGrace(t *testing.T) {
+// An overdue running replan goes to the owner after a grace period.
+func TestReviewReplanRunningGoesToOwnerAfterGrace(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	taskID, plan := startReplanForDeadline(t, e)
 	host := "replan-run-host"
 	e.registerHost(t, host)
 	lifecycleSQL(t, e, `UPDATE execution SET state='running', host_id=$2 WHERE id=$1`, plan.ExecutionID, host)
 	limit := plan.StartedAt.Add(recoveryWindow)
-	if got := replanDeadlineStep(t, e, taskID, limit.Add(time.Minute)); got != "review replan timed out, awaiting stop" {
+	if got := replanDeadlineStep(t, e, taskID, limit.Add(time.Minute)); got != "review replan timed out, awaiting completion" {
 		t.Fatalf("at the limit = %q", got)
 	}
 	if n := replanOwnerCards(t, e, taskID); n != 0 {
-		t.Fatalf("owner cards during the stop grace = %d, want 0", n)
+		t.Fatalf("owner cards during the grace period = %d, want 0", n)
 	}
-	if got := replanDeadlineStep(t, e, taskID, limit.Add(2*time.Minute)); got != "review replan timed out, awaiting stop" {
-		t.Fatalf("inside the stop grace = %q", got)
-	}
-	var stop bool
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((data->>'stopRequested')::boolean,false) FROM execution WHERE id=$1`, plan.ExecutionID).Scan(&stop); err != nil || !stop {
-		t.Fatalf("stop requested = %v (%v)", stop, err)
+	if got := replanDeadlineStep(t, e, taskID, limit.Add(2*time.Minute)); got != "review replan timed out, awaiting completion" {
+		t.Fatalf("inside the grace period = %q", got)
 	}
 	if got := replanDeadlineStep(t, e, taskID, limit.Add(reviewReplanStopGrace+time.Minute)); got != "review replan timed out" {
-		t.Fatalf("after the stop grace = %q", got)
+		t.Fatalf("after the grace period = %q", got)
 	}
 	if n := replanOwnerCards(t, e, taskID); n != 1 {
-		t.Fatalf("owner cards after the stop grace = %d, want 1", n)
+		t.Fatalf("owner cards after the grace period = %d, want 1", n)
+	}
+	var state string
+	var stop bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce((data->>'stopRequested')::boolean,false)
+		FROM execution WHERE id=$1`, plan.ExecutionID).Scan(&state, &stop); err != nil || state != "running" || stop {
+		t.Fatalf("replan state = %q stop requested = %v (%v)", state, stop, err)
 	}
 }

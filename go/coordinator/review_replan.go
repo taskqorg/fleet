@@ -24,8 +24,9 @@ const (
 	reviewReplanSource      = "review-convergence"
 	reviewReplanNarrow      = "Narrow with the replan text"
 	reviewReplanClosePrefix = reviewConvergenceClosePrefix + "replan:"
-	// reviewReplanStopGrace bounds the wait for a timed-out replan run to stop.
-	reviewReplanStopGrace = 15 * time.Minute
+	// reviewReplanStopGrace bounds the wait for a started replan to finish before reporting it.
+	reviewReplanStopGrace    = 15 * time.Minute
+	reviewReplanDeadlineStop = "review-replan-deadline"
 )
 
 type reviewReplan struct {
@@ -135,20 +136,18 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 			if err := reviewReplanSave(q, p, r); err != nil {
 				return "", time.Time{}, err
 			}
+			if e.State == "preparing" {
+				if err := cancelExpiredReplanStart(q, e.ID); err != nil {
+					return "", time.Time{}, err
+				}
+			}
 		}
-		if err := stopReviewConvergenceWriter(q, e.ID); err != nil {
-			return "", time.Time{}, err
-		}
-		// The replan Problem has no owner bot: waiting on a run that never
-		// started, or that does not stop, would leave nobody able to act.
-		// A run still preparing goes to the owner at once; a started run
-		// gets one stop grace, then goes to the owner while its stop stands.
 		if e.State != "preparing" && now.Before(deadline.Add(reviewReplanStopGrace)) {
-			return "review replan timed out, awaiting stop", deadline.Add(reviewReplanStopGrace), nil
+			return "review replan timed out, awaiting completion", deadline.Add(reviewReplanStopGrace), nil
 		}
-		reason := "The replan did not stop within " + reviewReplanStopGrace.String() + " of its limit."
+		reason := "The replan is still active " + reviewReplanStopGrace.String() + " after its limit."
 		if e.State == "preparing" {
-			reason = "The replan never started within its limit."
+			reason = "Fleet did not observe the replan start within its limit."
 		}
 		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, reason)
 	}
@@ -168,6 +167,22 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	default:
 		return "review replan applied", time.Time{}, reviewReplanApply(q, t, p, &r, "")
 	}
+}
+
+func cancelExpiredReplanStart(q *Request, id string) error {
+	if err := q.db().DispExecLock(q.ctx(), id); err != nil {
+		return err
+	}
+	run, err := executionMaybe(q, id)
+	if err != nil || run == nil || run.State != "preparing" || isTrue(run.StopRequested) {
+		return err
+	}
+	never, err := q.db().DispStartNeverHandedOut(q.ctx(), &id)
+	if err != nil || !never {
+		return err
+	}
+	_, err = requestExecutionStopWithPolicy(q, id, false, reviewReplanDeadlineStop)
+	return err
 }
 
 func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string, time.Time, error) {
