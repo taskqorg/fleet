@@ -1640,23 +1640,23 @@ func finishArtifactVerification(ctx context.Context, a *App, x *Artifact, s *Sto
 }
 
 // settleReservation: the verified copy and its stored artifact, without GLOBAL. The copy row lock (artifactCopyTransition)
-// and the object lock (a purge of the content takes it too) fence the reservation; the execution lock, which receipts take
+// and the object lock (a purge of the content takes it too) fence the reservation; the store host's lock fences host
+// removal; the execution lock, which receipts take
 // before they set an execution waiting on artifacts, makes waiting a decision that cannot change before this commit. A
 // request inside the caller's transaction keeps the caller's locks. waiting: the execution waits on artifacts, so the
 // caller still settles it (settleCopy takes GLOBAL and DISPATCH); any other execution needs nothing: a receipt that
 // gates it later reads this stored artifact.
 func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) (stored, waiting bool, err error) {
-	var locks []string
+	// host:<store host> serializes with hosts_remove (GLOBAL): removal either sees this verified copy or deleted it first.
+	locks := []string{"host:" + s.HostID}
 	if x.ExecutionID != nil {
-		locks = []string{"execution:" + *x.ExecutionID}
+		locks = append(locks, "execution:"+*x.ExecutionID)
 	}
 	run := func(tx pgx.Tx) error {
 		stored, waiting = false, false
 		tctx := context.WithValue(ctx, txKey{}, tx)
-		if len(locks) > 0 {
-			if err := acquireTxLocks(ctx, tx, locks...); err != nil {
-				return err
-			}
+		if err := acquireTxLocks(ctx, tx, locks...); err != nil {
+			return err
 		}
 		if err := objectLock(ctx, tx, s.ID, keyOf(x)); err != nil {
 			return err

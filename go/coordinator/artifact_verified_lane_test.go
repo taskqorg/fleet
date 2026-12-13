@@ -88,6 +88,24 @@ func TestArtifactVerifiedSettlesWithoutGlobalLane(t *testing.T) {
 		t.Fatalf("artifact %s, want stored", s)
 	}
 
+	// Host removal holds the store host's lock: the report waits for it, then finds the copy as removal left it.
+	reserve("a-lane-host-0001")
+	hostHeld, hostRelease := make(chan struct{}), make(chan struct{})
+	go func() {
+		e.app.store.Write(e.ctx, nil, []string{"host:h-store"}, func(*Request) error { close(hostHeld); <-hostRelease; return nil })
+	}()
+	<-hostHeld
+	hostDone := verified("a-lane-host-0001")
+	select {
+	case r := <-hostDone:
+		t.Fatalf("report settled while the store host's lock was held: %v", r)
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(hostRelease)
+	if r := <-hostDone; r["code"] != 200 || r["state"] != "stored" {
+		t.Fatalf("report after the host lock = %v", r)
+	}
+
 	// A run waiting on artifacts still settles under GLOBAL: the report answers once the lane is free.
 	exec(`UPDATE execution SET state='waiting', wait_reason='artifacts', data='{"declaredArtifacts":[]}' WHERE id='x-lane-run'`)
 	reserve("a-lane-wait-0001")

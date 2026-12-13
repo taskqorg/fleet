@@ -85,6 +85,11 @@ func hostsRemove(q *Request, b *contract.HostsRemoveRequest) (contract.HostsRemo
 	if _, err := commandStop(q, commandStopFilter{hostID: &b.Id, statuses: []db.CommandStatus{db.CommandStatusPending}, detail: &removedDetail}); err != nil {
 		return none, err
 	}
+	// The store host's verified report settles a copy without GLOBAL (settleReservation) under this lock: a copy
+	// verified before this point is seen by the next statement, one after it finds its copy deleted.
+	if err := acquireTxLocks(q.ctx(), q.tx, "host:"+b.Id); err != nil {
+		return none, err
+	}
 	// Artifacts whose only verified copy was on this host's stores are lost (data foundation tombstone rules): the
 	// artifact fails with host-removed, then the copies there are deleted.
 	if err := q.db().FailArtifactsOnlyOnHost(q.ctx(), b.Id); err != nil {
