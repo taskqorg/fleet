@@ -41,7 +41,7 @@ type Person struct {
 	DirectProjects  []string                      `json:"-"`
 	AccessVersion   string                        `json:"-"`
 	MachineProjects []string                      `json:"-"` // resolved from the approved managed grant
-	ProjectScope    []string                      `json:"-"` // named projects in a project-only wildcard grant
+	ProjectScope    []string                      `json:"-"` // explicit project boundary for a wildcard grant or outside-agent read
 	Email           string                        `json:"email"`
 	Name            string                        `json:"name"`
 	Roles           []string                      `json:"roles"`

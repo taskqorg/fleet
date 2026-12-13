@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const homeBotOwnedExecutions = `-- name: HomeBotOwnedExecutions :many
@@ -100,7 +102,6 @@ func (q *Queries) HomeDeliveredResults(ctx context.Context, arg HomeDeliveredRes
 }
 
 const homeFailedSessions = `-- name: HomeFailedSessions :many
-
 SELECT s.id::text AS session_id,
  coalesce(
   s.bot_id IS NOT NULL
@@ -135,7 +136,6 @@ type HomeFailedSessionsRow struct {
 	At        *time.Time
 }
 
-// Home view (home_view): failed sessions, bot ownership, and escalated/unowned problems.
 // For each failed session in ids, whether a bot owns it (directly, via bot_task, via site-agents, or via parent
 // session) and the newest failed or cancelled conversation run with a problem (tool calls and system runs excluded).
 func (q *Queries) HomeFailedSessions(ctx context.Context, ids []string) ([]HomeFailedSessionsRow, error) {
@@ -230,13 +230,32 @@ const homeProblemsList = `-- name: HomeProblemsList :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
 LEFT JOIN bot b ON b.id = p.owner_bot_id
 WHERE p.state = 'open'
+ AND (NOT $1::boolean OR p.project_id = ANY($2::text[]) OR ($3::boolean AND p.project_id IS NULL))
+ AND NOT coalesce(p.project_id = ANY($4::text[]), false)
+ AND (NOT $5::boolean OR p.project_id IS NOT NULL)
  AND (p.owner_bot_id IS NULL OR p.phase = 'escalated' OR b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL)
-ORDER BY p.seq DESC LIMIT $1
+ORDER BY p.seq DESC LIMIT $6
 `
 
+type HomeProblemsListParams struct {
+	Scoped         bool
+	Projects       []string
+	IncludeOutside bool
+	Excluded       []string
+	ExcludeOutside bool
+	Lim            int32
+}
+
 // Open escalated, unowned, or paused/tombstoned-owner problems for Home's pulse line and blockers.
-func (q *Queries) HomeProblemsList(ctx context.Context, lim int32) ([]Problem, error) {
-	rows, err := q.db.Query(ctx, homeProblemsList, lim)
+func (q *Queries) HomeProblemsList(ctx context.Context, arg HomeProblemsListParams) ([]Problem, error) {
+	rows, err := q.db.Query(ctx, homeProblemsList,
+		arg.Scoped,
+		arg.Projects,
+		arg.IncludeOutside,
+		arg.Excluded,
+		arg.ExcludeOutside,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -295,9 +314,20 @@ SELECT coalesce(p.owner_bot_id, '')::text AS owner, p.phase,
 FROM problem p
 LEFT JOIN bot b ON b.id = p.owner_bot_id
 WHERE p.state = 'open'
+ AND (NOT $1::boolean OR p.project_id = ANY($2::text[]) OR ($3::boolean AND p.project_id IS NULL))
+ AND NOT coalesce(p.project_id = ANY($4::text[]), false)
+ AND (NOT $5::boolean OR p.project_id IS NOT NULL)
  AND (p.owner_bot_id IS NULL OR p.phase = 'escalated' OR b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL)
 GROUP BY 1, 2, 3
 `
+
+type HomeProblemsSummaryParams struct {
+	Scoped         bool
+	Projects       []string
+	IncludeOutside bool
+	Excluded       []string
+	ExcludeOutside bool
+}
 
 type HomeProblemsSummaryRow struct {
 	Owner       string
@@ -308,8 +338,14 @@ type HomeProblemsSummaryRow struct {
 }
 
 // Open escalated, unowned, or paused/tombstoned-owner problems by owner and phase, for Home's pulse line.
-func (q *Queries) HomeProblemsSummary(ctx context.Context) ([]HomeProblemsSummaryRow, error) {
-	rows, err := q.db.Query(ctx, homeProblemsSummary)
+func (q *Queries) HomeProblemsSummary(ctx context.Context, arg HomeProblemsSummaryParams) ([]HomeProblemsSummaryRow, error) {
+	rows, err := q.db.Query(ctx, homeProblemsSummary,
+		arg.Scoped,
+		arg.Projects,
+		arg.IncludeOutside,
+		arg.Excluded,
+		arg.ExcludeOutside,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -353,6 +389,58 @@ func (q *Queries) HomeSessionTasks(ctx context.Context, dollar_1 []string) ([]Ho
 	for rows.Next() {
 		var i HomeSessionTasksRow
 		if err := rows.Scan(&i.ID, &i.TaskID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const homeSessionWork = `-- name: HomeSessionWork :many
+
+SELECT s.id, q.open_questions, q.waiting_since,
+ (SELECT count(*) FROM execution e WHERE e.session_id = s.id AND e.project_id IS NOT DISTINCT FROM s.project_id)::bigint AS executions
+FROM session s
+CROSS JOIN LATERAL (
+ SELECT count(*)::bigint AS open_questions, min(q.asked_at)::timestamptz AS waiting_since
+ FROM question q WHERE q.session_id = s.id AND q.project_id IS NOT DISTINCT FROM s.project_id AND q.state = 'open'
+   AND (NOT $1::boolean OR q.kind <> 'secret')
+) q
+WHERE s.id = ANY($2::text[])
+`
+
+type HomeSessionWorkParams struct {
+	ExcludeSecret bool
+	Ids           []string
+}
+
+type HomeSessionWorkRow struct {
+	ID            string
+	OpenQuestions int64
+	WaitingSince  pgtype.Timestamptz
+	Executions    int64
+}
+
+// Home view (home_view): failed sessions, bot ownership, and escalated/unowned problems.
+// In a focused Home, count conversation work that belongs to its current project.
+func (q *Queries) HomeSessionWork(ctx context.Context, arg HomeSessionWorkParams) ([]HomeSessionWorkRow, error) {
+	rows, err := q.db.Query(ctx, homeSessionWork, arg.ExcludeSecret, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeSessionWorkRow
+	for rows.Next() {
+		var i HomeSessionWorkRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OpenQuestions,
+			&i.WaitingSince,
+			&i.Executions,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

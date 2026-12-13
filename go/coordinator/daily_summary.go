@@ -206,7 +206,8 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	}
 	var scoped bool
 	var projects []string
-	includeOutside := true
+	includeOutside := q.hubProject == ""
+	excludeOutside = excludeOutside || !includeOutside
 	if !fullAccess(owner) {
 		scoped = true
 		recipient := *q
@@ -308,6 +309,7 @@ func dailySummaryOwnerEntries(
 		IncludeOutside: includeOutside,
 		Excluded:       excluded,
 		ExcludeOutside: excludeOutside,
+		ExcludeSecret:  q.hubProject != "",
 	})
 	if err != nil {
 		return nil, err
@@ -491,7 +493,8 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 	degradedHosts := map[string]bool{}
 	for _, id := range k.hostIDs {
 		host := k.hosts[id]
-		if host.ProjectID != nil && (slices.Contains(ignored, *host.ProjectID) || !mayAccessProjectID(owner, *host.ProjectID)) {
+		if host.ProjectID == nil && q.hubProject != "" ||
+			host.ProjectID != nil && (slices.Contains(ignored, *host.ProjectID) || !mayAccessProjectID(owner, *host.ProjectID)) {
 			continue
 		}
 		online := k.hostOnline(q.app, id, nowMillis)
@@ -544,7 +547,8 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 		}
 	}
 	for _, acc := range k.accounts {
-		if acc.ProjectID != nil && (slices.Contains(ignored, *acc.ProjectID) || !mayAccessProjectID(owner, *acc.ProjectID)) {
+		if acc.ProjectID == nil && q.hubProject != "" ||
+			acc.ProjectID != nil && (slices.Contains(ignored, *acc.ProjectID) || !mayAccessProjectID(owner, *acc.ProjectID)) {
 			continue
 		}
 		if balanceIntake(acc.Intake) == "out" {

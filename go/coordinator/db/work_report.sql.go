@@ -54,15 +54,17 @@ SELECT e.state::text AS state, left(coalesce(e.problem, ''), 2000)::text AS prob
   (coalesce(e.ended_at, e.updated_at) >= $1::pg_catalog.timestamptz)::bool AS current, count(*)::bigint AS n
 FROM execution e
 WHERE e.kind = 'agent_run' AND e.started_at IS NULL AND e.state IN ('failed', 'cancelled')
-  AND coalesce(e.ended_at, e.updated_at) >= $2::pg_catalog.timestamptz
-  AND coalesce(e.ended_at, e.updated_at) < $3::pg_catalog.timestamptz
+  AND ($2::text IS NULL OR e.project_id = $2::text)
+  AND coalesce(e.ended_at, e.updated_at) >= $3::pg_catalog.timestamptz
+  AND coalesce(e.ended_at, e.updated_at) < $4::pg_catalog.timestamptz
 GROUP BY 1, 2, 3, 4, 5
 `
 
 type WorkReportNotStartedParams struct {
-	WinMid  time.Time
-	WinFrom time.Time
-	WinTo   time.Time
+	WinMid    time.Time
+	ProjectID *string
+	WinFrom   time.Time
+	WinTo     time.Time
 }
 
 type WorkReportNotStartedRow struct {
@@ -77,7 +79,12 @@ type WorkReportNotStartedRow struct {
 // Agent runs that failed or were cancelled before they started (no started_at, so outside WorkReportRuns), by when
 // they ended, grouped by state, problem, project and profile; current: in the later half [win_mid, win_to).
 func (q *Queries) WorkReportNotStarted(ctx context.Context, arg WorkReportNotStartedParams) ([]WorkReportNotStartedRow, error) {
-	rows, err := q.db.Query(ctx, workReportNotStarted, arg.WinMid, arg.WinFrom, arg.WinTo)
+	rows, err := q.db.Query(ctx, workReportNotStarted,
+		arg.WinMid,
+		arg.ProjectID,
+		arg.WinFrom,
+		arg.WinTo,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -109,6 +116,7 @@ SELECT e.id, e.state::text AS state, coalesce(e.project_id, '')::text AS project
   (CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}(\.[0-9]+)?$' THEN to_timestamp((e.data->>'createdAt')::float8 / 1000.0) ELSE e.updated_at END)::pg_catalog.timestamptz AS since
 FROM execution e
 WHERE e.kind = 'agent_run' AND e.state = 'preparing' AND e.started_at IS NULL AND e.ended_at IS NULL
+  AND ($1::text IS NULL OR e.project_id = $1::text)
 ORDER BY since, e.id
 `
 
@@ -124,8 +132,8 @@ type WorkReportPreparingRow struct {
 
 // Agent runs still preparing and never started, with when they were created (the creation time of the run's data,
 // else its last update).
-func (q *Queries) WorkReportPreparing(ctx context.Context) ([]WorkReportPreparingRow, error) {
-	rows, err := q.db.Query(ctx, workReportPreparing)
+func (q *Queries) WorkReportPreparing(ctx context.Context, projectID *string) ([]WorkReportPreparingRow, error) {
+	rows, err := q.db.Query(ctx, workReportPreparing, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -160,14 +168,16 @@ SELECT kind::text AS kind, state::text AS state,
   coalesce(extract(epoch FROM min(asked_at) FILTER (WHERE state = 'open')) * 1000, 0)::float8 AS oldest_open_ms
 FROM question
 WHERE tombstoned_at IS NULL AND (state = 'open' OR (asked_at >= $3::pg_catalog.timestamptz AND asked_at < $2::pg_catalog.timestamptz))
+  AND ($4::text IS NULL OR project_id = $4::text)
 GROUP BY 1, 2
 ORDER BY 1, 2
 `
 
 type WorkReportQuestionsParams struct {
-	WinMid  time.Time
-	WinTo   time.Time
-	WinFrom time.Time
+	WinMid    time.Time
+	WinTo     time.Time
+	WinFrom   time.Time
+	ProjectID *string
 }
 
 type WorkReportQuestionsRow struct {
@@ -182,7 +192,12 @@ type WorkReportQuestionsRow struct {
 // Questions by kind and state: asked in [win_mid, win_to), asked in the window before it [win_from, win_mid), and
 // those open now with the oldest one's time (epoch milliseconds, 0 without one).
 func (q *Queries) WorkReportQuestions(ctx context.Context, arg WorkReportQuestionsParams) ([]WorkReportQuestionsRow, error) {
-	rows, err := q.db.Query(ctx, workReportQuestions, arg.WinMid, arg.WinTo, arg.WinFrom)
+	rows, err := q.db.Query(ctx, workReportQuestions,
+		arg.WinMid,
+		arg.WinTo,
+		arg.WinFrom,
+		arg.ProjectID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -215,13 +230,15 @@ SELECT coalesce(nullif(q.source, ''), 'direct')::text AS source, count(*)::bigin
 FROM queued_message q
 LEFT JOIN execution e ON e.id = q.execution_id AND e.started_at >= q.created_at
 WHERE q.created_at >= $1::pg_catalog.timestamptz AND q.created_at < $2::pg_catalog.timestamptz
+  AND ($3::text IS NULL OR q.project_id = $3::text)
 GROUP BY 1
 ORDER BY 2 DESC, 1
 `
 
 type WorkReportQueueWaitParams struct {
-	WinFrom time.Time
-	WinTo   time.Time
+	WinFrom   time.Time
+	WinTo     time.Time
+	ProjectID *string
 }
 
 type WorkReportQueueWaitRow struct {
@@ -235,7 +252,7 @@ type WorkReportQueueWaitRow struct {
 // Queued messages created in [win_from, win_to) by source, and the wait of those whose run started after them
 // (a message steered into a running run has no wait).
 func (q *Queries) WorkReportQueueWait(ctx context.Context, arg WorkReportQueueWaitParams) ([]WorkReportQueueWaitRow, error) {
-	rows, err := q.db.Query(ctx, workReportQueueWait, arg.WinFrom, arg.WinTo)
+	rows, err := q.db.Query(ctx, workReportQueueWait, arg.WinFrom, arg.WinTo, arg.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -280,14 +297,16 @@ LEFT JOIN execution_spend sp ON sp.execution_id = e.id
 LEFT JOIN session s ON s.id = e.session_id
 LEFT JOIN task tk ON tk.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND tk.project_id IS NOT DISTINCT FROM e.project_id
 WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
-  AND e.started_at >= $1::pg_catalog.timestamptz
-  AND e.started_at < $2::pg_catalog.timestamptz
+  AND ($1::text IS NULL OR e.project_id = $1::text)
+  AND e.started_at >= $2::pg_catalog.timestamptz
+  AND e.started_at < $3::pg_catalog.timestamptz
 ORDER BY e.started_at, e.id
 `
 
 type WorkReportRunsParams struct {
-	WinFrom time.Time
-	WinTo   time.Time
+	ProjectID *string
+	WinFrom   time.Time
+	WinTo     time.Time
 }
 
 type WorkReportRunsRow struct {
@@ -331,7 +350,7 @@ type WorkReportRunsRow struct {
 // which spend_summary prices live; cost_partial: a figure that leaves usage out) and the current state of its task.
 // The reply groups them.
 func (q *Queries) WorkReportRuns(ctx context.Context, arg WorkReportRunsParams) ([]WorkReportRunsRow, error) {
-	rows, err := q.db.Query(ctx, workReportRuns, arg.WinFrom, arg.WinTo)
+	rows, err := q.db.Query(ctx, workReportRuns, arg.ProjectID, arg.WinFrom, arg.WinTo)
 	if err != nil {
 		return nil, err
 	}

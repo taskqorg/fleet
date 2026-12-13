@@ -133,6 +133,7 @@ SELECT q.*
 FROM question q
 WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision')
   AND q.tombstoned_at IS NULL
+  AND (NOT @exclude_secret::boolean OR q.kind <> 'secret')
   AND (q.addressed_to IS NULL OR q.addressed_to = @owner_email::text)
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND (NOT @scoped::boolean OR q.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND q.project_id IS NULL))

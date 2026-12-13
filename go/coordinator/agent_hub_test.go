@@ -13,13 +13,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"fleet/contract"
+	"fleet/mcpserve"
 )
 
 // Requirement: Agent access hub slice 1 (T-FLT-797): OAuth 2.1 front door behind FLEET_AGENT_HUB_ORIGIN (off by
@@ -484,6 +487,172 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		t.Fatalf("hub tool_run not found in project history_view: %+v", hist.Entries)
 	}
 
+	// T-FLT-965: the same read handlers serve the person and the hub, with a single outside-enabled project.
+	readNames := []string{"home_view", "problems_list", "problem_get", "work_stalls_view",
+		"analytics_live_indices", "analytics_work_report", "balance_summary", "delivery_status"}
+	checkSummaryTools := func(offered []mcpserve.Tool, projects []string, owner bool) {
+		t.Helper()
+		byName := make(map[string]mcpserve.Tool, len(offered))
+		for _, tool := range offered {
+			if _, duplicate := byName[tool.Name]; duplicate {
+				t.Errorf("tools/list advertised %s twice", tool.Name)
+			}
+			byName[tool.Name] = tool
+		}
+		for _, name := range readNames {
+			tool, ok := byName[name]
+			if !ok {
+				t.Errorf("missing summary tool %s", name)
+				continue
+			}
+			prop := recOf(recOf(recOf(tool.InputSchema)["properties"])["projectId"])
+			var got []string
+			if err := json.Unmarshal(prop["enum"], &got); err != nil || !slices.Equal(got, projects) {
+				t.Errorf("%s advertises project scope %v, want %v", name, got, projects)
+			}
+		}
+		if _, ok := byName["daily_summary_view"]; ok != owner {
+			t.Errorf("daily_summary_view listed=%t, want %t", ok, owner)
+		}
+	}
+	var offered struct{ Result hubToolsListResult }
+	if err := json.Unmarshal([]byte(listText), &offered); err != nil {
+		t.Fatal(err)
+	}
+	checkSummaryTools(offered.Result.Tools, []string{"alpha", "cs-personal"}, false)
+	owner, err := e.app.resolveAccess(e.ctx, testOwnerEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerTools, err := e.app.agentHubToolsList(e.ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(ownerTools, func(tool mcpserve.Tool) bool { return tool.Name == "daily_summary_view" }) {
+		t.Fatal("owner connection is missing daily_summary_view")
+	}
+	lifecycleSQL(t, e, `INSERT INTO problem (id, cause, project_id, text) VALUES
+		('hub-visible', 'hub-visible', 'cs-personal', 'Visible hub problem'),
+		('hub-hidden', 'hub-hidden', 'secret-personal', 'Confidential hub problem')`)
+	simon, err := e.app.resolveAccess(e.ctx, simonEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaryAuth := &hubAuthContext{person: simon, connID: listReply.Connections[0].Id}
+	summaryCall := func(name string, args doc, denied bool) doc {
+		t.Helper()
+		reply, rpcErr := e.app.agentHubToolCall(e.ctx, httptest.NewRequest(http.MethodPost, "/mcp", nil),
+			summaryAuth, sessionID, name, jsonBytes(args))
+		if rpcErr != nil || reply.IsError != denied || len(reply.Content) != 1 {
+			t.Fatalf("%s: reply=%+v rpc error=%+v, want tool error=%t", name, reply, rpcErr, denied)
+		}
+		if denied {
+			return nil
+		}
+		var got doc
+		if err := json.Unmarshal([]byte(reply.Content[0].Text), &got); err != nil {
+			t.Fatalf("%s: invalid summary JSON: %v", name, err)
+		}
+		return got
+	}
+	end := time.Now().UTC().Truncate(time.Hour)
+	personHeaders := e.ownerHeaders()
+	personHeaders["X-Fleet-Person"] = simonEmail
+	for _, call := range []struct {
+		name      string
+		hub, own  doc
+		shapeOnly bool
+	}{
+		{"home_view", doc{"projectId": "alpha"}, doc{"projectIds": []string{"alpha"}}, false},
+		{"problems_list", doc{}, doc{"projectId": "cs-personal"}, false},
+		{"problem_get", doc{"id": "hub-visible"}, doc{"id": "hub-visible"}, false},
+		{"work_stalls_view", doc{}, doc{"projectIds": []string{"cs-personal"}}, false},
+		{"analytics_live_indices", doc{}, doc{"projectId": "cs-personal", "triad": true}, false},
+		{"analytics_work_report", doc{"to": end.Format(time.RFC3339)}, doc{"to": end.Format(time.RFC3339)}, true},
+		{"balance_summary", doc{}, doc{}, true},
+		{"delivery_status", doc{}, doc{"projectIds": []string{"cs-personal"}}, false},
+	} {
+		if call.hub["projectId"] == nil {
+			call.hub["projectId"] = "cs-personal"
+		}
+		got := summaryCall(call.name, call.hub, false)
+		if call.name == "analytics_live_indices" {
+			var live contract.AnalyticsLiveIndicesReply
+			if err := json.Unmarshal(jsonBytes(got), &live); err != nil || len(live.Flow) != 24 || live.LeadMilestones == nil {
+				t.Fatalf("default live indices must return a complete day including the time-to-result fields, got %d hours, decode error %v",
+					len(live.Flow), err)
+			}
+			call.own["window"] = doc{"from": live.From, "to": live.To}
+		}
+		var own doc
+		e.opInto(t, call.name, call.own, personHeaders, &own)
+		if call.shapeOnly {
+			if len(got) != len(own) {
+				t.Fatalf("%s: hub keys differ from the person's read", call.name)
+			}
+			for key := range own {
+				if _, ok := got[key]; !ok {
+					t.Errorf("%s: hub lacks reply key %s", call.name, key)
+				}
+			}
+			if call.name == "analytics_work_report" {
+				var report contract.AnalyticsWorkReportReply
+				if err := json.Unmarshal(jsonBytes(got), &report); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(report.Waste.QuestionChurn.ByKind, func(row contract.WorkReportQuestionKind) bool {
+					return row.Kind == "agent_question" && row.OpenNow == 1
+				}) {
+					t.Errorf("work report must count only the addressed question in the selected project, got %+v", report.Waste.QuestionChurn.ByKind)
+				}
+			}
+		} else {
+			for key, value := range got {
+				if !reflect.DeepEqual(value, own[key]) {
+					t.Errorf("%s.%s differs: hub %v, own %v", call.name, key, value, own[key])
+				}
+			}
+		}
+	}
+	lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, project_id, session_id, addressed_to, asked_at)
+		VALUES ('hub-home-secret', 'secret', 'open', 'Confidential key request', 'cs-personal', $1, $2, '2000-01-01T00:00:00Z')`,
+		secretSess.SessionID, simonEmail)
+	home := summaryCall("home_view", doc{"projectId": "cs-personal"}, false)
+	var scopedHome contract.HomeViewReply
+	if err := json.Unmarshal(jsonBytes(home), &scopedHome); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(jsonBytes(home)), "Confidential") || !slices.ContainsFunc(scopedHome.Sessions, func(session contract.SessionRow) bool {
+		return session.Id == secretSess.SessionID && session.OpenQuestions == 1 && session.Executions == 0 &&
+			session.WaitingSince != nil && !strings.HasPrefix(*session.WaitingSince, "2000-01-01")
+	}) || scopedHome.Problems == nil || scopedHome.Problems.Open != 1 {
+		t.Fatal("Home exposed prior-project data or included a key request in the session summary")
+	}
+	summaryCall("home_view", doc{"projectId": "ungranted"}, true)
+	summaryCall("problems_list", doc{"projectId": "secret-personal"}, true)
+	summaryCall("problem_get", doc{"projectId": "cs-personal", "id": "hub-hidden"}, true)
+	summaryCall("daily_summary_view", doc{"projectId": "cs-personal"}, true)
+	var recorded int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE kind='tool_run'
+		AND directed_by=$1 AND project_id='cs-personal' AND data->>'tool'='analytics_live_indices'`, simonEmail).Scan(&recorded); err != nil || recorded != 1 {
+		t.Fatalf("expected one attributed live indices tool_run, got %d, query error %v", recorded, err)
+	}
+	// The owner shares the same boundary even though a native call has full roster authority.
+	lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, project_id, addressed_to, options, data) VALUES
+		('hub-owner-visible', 'operator_decision', 'open', 'Visible owner action', 'cs-personal', $1, $2, '{"ownerActionReason":"Promotion"}'),
+		('hub-owner-hidden', 'operator_decision', 'open', 'Confidential owner action', 'secret-personal', $1, $2, '{"ownerActionReason":"Promotion"}'),
+		('hub-owner-secret', 'secret', 'open', 'Confidential key request', 'cs-personal', $1, '{}'::jsonb, '{}'::jsonb)`,
+		testOwnerEmail, jsonBytes(doc{"ownerAction": doc{"kind": "promote_visual_impact", "visualImpact": "visual"}}))
+	ownerRead, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest(http.MethodPost, "/mcp", nil),
+		&hubAuthContext{person: owner}, "daily_summary_view", json.RawMessage(`{"projectId":"cs-personal"}`))
+	if err != nil {
+		t.Fatalf("owner daily summary: %v", err)
+	}
+	ownerSummary := ownerRead.result.(contract.DailySummaryViewReply)
+	if len(ownerSummary.OwnerActions) != 1 || ownerSummary.OwnerActions[0].Text != "Visible owner action" {
+		t.Fatalf("owner daily summary should include only the scoped owner action, got %+v", ownerSummary.OwnerActions)
+	}
+
 	// 9. Live grant update without reconnecting: remove alpha, add ungranted.
 	var peopleList contract.PeopleListReply
 	e.opInto(t, "people_list", map[string]any{"manage": true}, e.ownerHeaders(), &peopleList)
@@ -497,7 +666,7 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		"email":       simonEmail,
 		"baseVersion": simonVer,
 		"name":        "Simon",
-		"roles":       []string{"operator"},
+		"roles":       []string{"viewer"},
 		"projects":    []string{"cs-personal", "ungranted"},
 	}, e.ownerHeaders(), &addReply)
 
@@ -505,6 +674,15 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 	listText = string(raw)
 	if strings.Contains(listText, `"alpha"`) || !strings.Contains(listText, `"ungranted"`) {
 		t.Fatalf("tools/list did not reflect live grant change: %s", listText)
+	}
+	if err := json.Unmarshal(raw, &offered); err != nil {
+		t.Fatal(err)
+	}
+	checkSummaryTools(offered.Result.Tools, []string{"cs-personal", "ungranted"}, false)
+	res, raw = mcpCall(tok.AccessToken, sessionID, doc{"jsonrpc": "2.0", "id": 61, "method": "tools/call",
+		"params": doc{"name": "home_view", "arguments": doc{"projectId": "cs-personal"}}})
+	if res.StatusCode != 200 || !strings.Contains(string(raw), "Visible hub problem") {
+		t.Fatalf("viewer home_view: status=%d reply=%s", res.StatusCode, raw)
 	}
 	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
 		"jsonrpc": "2.0", "id": 7, "method": "tools/call",

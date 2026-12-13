@@ -1,5 +1,17 @@
 -- Home view (home_view): failed sessions, bot ownership, and escalated/unowned problems.
 
+-- name: HomeSessionWork :many
+-- In a focused Home, count conversation work that belongs to its current project.
+SELECT s.id, q.open_questions, q.waiting_since,
+ (SELECT count(*) FROM execution e WHERE e.session_id = s.id AND e.project_id IS NOT DISTINCT FROM s.project_id)::bigint AS executions
+FROM session s
+CROSS JOIN LATERAL (
+ SELECT count(*)::bigint AS open_questions, min(q.asked_at)::timestamptz AS waiting_since
+ FROM question q WHERE q.session_id = s.id AND q.project_id IS NOT DISTINCT FROM s.project_id AND q.state = 'open'
+   AND (NOT @exclude_secret::boolean OR q.kind <> 'secret')
+) q
+WHERE s.id = ANY(@ids::text[]);
+
 -- name: HomeFailedSessions :many
 -- For each failed session in ids, whether a bot owns it (directly, via bot_task, via site-agents, or via parent
 -- session) and the newest failed or cancelled conversation run with a problem (tool calls and system runs excluded).
@@ -55,6 +67,9 @@ SELECT coalesce(p.owner_bot_id, '')::text AS owner, p.phase,
 FROM problem p
 LEFT JOIN bot b ON b.id = p.owner_bot_id
 WHERE p.state = 'open'
+ AND (NOT @scoped::boolean OR p.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND p.project_id IS NULL))
+ AND NOT coalesce(p.project_id = ANY(@excluded::text[]), false)
+ AND (NOT @exclude_outside::boolean OR p.project_id IS NOT NULL)
  AND (p.owner_bot_id IS NULL OR p.phase = 'escalated' OR b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL)
 GROUP BY 1, 2, 3;
 
@@ -63,6 +78,9 @@ GROUP BY 1, 2, 3;
 SELECT p.* FROM problem p
 LEFT JOIN bot b ON b.id = p.owner_bot_id
 WHERE p.state = 'open'
+ AND (NOT @scoped::boolean OR p.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND p.project_id IS NULL))
+ AND NOT coalesce(p.project_id = ANY(@excluded::text[]), false)
+ AND (NOT @exclude_outside::boolean OR p.project_id IS NOT NULL)
  AND (p.owner_bot_id IS NULL OR p.phase = 'escalated' OR b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL)
 ORDER BY p.seq DESC LIMIT @lim;
 

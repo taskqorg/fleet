@@ -367,15 +367,17 @@ SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.te
 FROM question q
 WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision')
   AND q.tombstoned_at IS NULL
-  AND (q.addressed_to IS NULL OR q.addressed_to = $1::text)
+  AND (NOT $1::boolean OR q.kind <> 'secret')
+  AND (q.addressed_to IS NULL OR q.addressed_to = $2::text)
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
-  AND (NOT $2::boolean OR q.project_id = ANY($3::text[]) OR ($4::boolean AND q.project_id IS NULL))
-  AND NOT coalesce(q.project_id = ANY($5::text[]), false)
-  AND (NOT $6::boolean OR q.project_id IS NOT NULL)
+  AND (NOT $3::boolean OR q.project_id = ANY($4::text[]) OR ($5::boolean AND q.project_id IS NULL))
+  AND NOT coalesce(q.project_id = ANY($6::text[]), false)
+  AND (NOT $7::boolean OR q.project_id IS NOT NULL)
 ORDER BY q.asked_at ASC, q.id ASC
 `
 
 type DailySummaryOpenQuestionsParams struct {
+	ExcludeSecret  bool
 	OwnerEmail     string
 	Scoped         bool
 	Projects       []string
@@ -387,6 +389,7 @@ type DailySummaryOpenQuestionsParams struct {
 // Open questions addressed to the owner or unaddressed for people, oldest first, in visible non-ignored projects.
 func (q *Queries) DailySummaryOpenQuestions(ctx context.Context, arg DailySummaryOpenQuestionsParams) ([]Question, error) {
 	rows, err := q.db.Query(ctx, dailySummaryOpenQuestions,
+		arg.ExcludeSecret,
 		arg.OwnerEmail,
 		arg.Scoped,
 		arg.Projects,

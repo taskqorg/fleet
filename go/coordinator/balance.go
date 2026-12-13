@@ -30,6 +30,9 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	executing := map[string]bool{}
 	var outHosts []string
 	for _, host := range hosts {
+		if q.hubProject != "" && host.ProjectID != nil && *host.ProjectID != q.hubProject {
+			continue
+		}
 		if host.executes() {
 			executing[host.ID] = true
 			if balanceIntake(host.Intake) == "out" {
@@ -38,7 +41,8 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 			}
 		}
 	}
-	work, err := q.db().BalanceActiveWork(q.ctx(), nil)
+	project := optStr(q.hubProject)
+	work, err := q.db().BalanceActiveWork(q.ctx(), project)
 	if err != nil {
 		return out, err
 	}
@@ -49,7 +53,7 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 			byKind["agent"]++
 		}
 	}
-	queued, err := q.db().BalanceQueuedIDs(q.ctx(), nil)
+	queued, err := q.db().BalanceQueuedIDs(q.ctx(), project)
 	if err != nil {
 		return out, err
 	}

@@ -62,6 +62,7 @@ WITH hours AS (
        OR (q.kind = 'operator_decision' AND coalesce(q.addressed_to,'') NOT LIKE 'bot:%'
            AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NULL)
        OR (q.kind = 'agent_question' AND position('@' IN q.addressed_to) > 0))
+      AND ($3::text IS NULL OR q.project_id = $3::text)
     UNION ALL
     SELECT s.task_id, 'scheduled_observation', greatest(tr.effective_since, tr.last_fire_at), tr.next_at
     FROM trigger tr JOIN session s ON s.id=tr.session_id JOIN tasks t ON t.id=s.task_id
@@ -450,6 +451,7 @@ WITH eligible_tasks AS MATERIALIZED (
                    AND NOT (q.data ? 'designUnsealedSelection') AS human_wait
             FROM question q
             WHERE q.task_id = c.id AND q.tombstoned_at IS NULL AND q.asked_at < c.landed
+              AND ($3::text IS NULL OR q.project_id = $3::text)
         ) q
     ) w ON true
     LEFT JOIN LATERAL (
@@ -626,6 +628,7 @@ WITH relevant AS MATERIALIZED (
           OR EXISTS (SELECT 1 FROM publishing_ci_recovery r WHERE r.source_execution_id=e.id
                      AND r.dispatched AND r.tombstoned_at IS NULL)
           OR EXISTS (SELECT 1 FROM question q WHERE q.execution_id=e.id AND q.kind='acceptance'
+                     AND ($3::text IS NULL OR q.project_id = $3::text)
                      AND q.answer='rejected' AND q.tombstoned_at IS NULL)
           THEN 'failed'
         WHEN t.id IS NOT NULL AND EXISTS (SELECT 1 FROM task_site_release sr JOIN delivery_release r

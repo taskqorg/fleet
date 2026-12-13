@@ -25,6 +25,7 @@ LEFT JOIN execution_spend sp ON sp.execution_id = e.id
 LEFT JOIN session s ON s.id = e.session_id
 LEFT JOIN task tk ON tk.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND tk.project_id IS NOT DISTINCT FROM e.project_id
 WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
+  AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
   AND e.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
   AND e.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
 ORDER BY e.started_at, e.id;
@@ -37,6 +38,7 @@ SELECT e.state::text AS state, left(coalesce(e.problem, ''), 2000)::text AS prob
   (coalesce(e.ended_at, e.updated_at) >= sqlc.arg(win_mid)::pg_catalog.timestamptz)::bool AS current, count(*)::bigint AS n
 FROM execution e
 WHERE e.kind = 'agent_run' AND e.started_at IS NULL AND e.state IN ('failed', 'cancelled')
+  AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
   AND coalesce(e.ended_at, e.updated_at) >= sqlc.arg(win_from)::pg_catalog.timestamptz
   AND coalesce(e.ended_at, e.updated_at) < sqlc.arg(win_to)::pg_catalog.timestamptz
 GROUP BY 1, 2, 3, 4, 5;
@@ -49,6 +51,7 @@ SELECT e.id, e.state::text AS state, coalesce(e.project_id, '')::text AS project
   (CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}(\.[0-9]+)?$' THEN to_timestamp((e.data->>'createdAt')::float8 / 1000.0) ELSE e.updated_at END)::pg_catalog.timestamptz AS since
 FROM execution e
 WHERE e.kind = 'agent_run' AND e.state = 'preparing' AND e.started_at IS NULL AND e.ended_at IS NULL
+  AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
 ORDER BY since, e.id;
 
 -- name: WorkReportQueueWait :many
@@ -60,6 +63,7 @@ SELECT coalesce(nullif(q.source, ''), 'direct')::text AS source, count(*)::bigin
 FROM queued_message q
 LEFT JOIN execution e ON e.id = q.execution_id AND e.started_at >= q.created_at
 WHERE q.created_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND q.created_at < sqlc.arg(win_to)::pg_catalog.timestamptz
+  AND (sqlc.narg(project_id)::text IS NULL OR q.project_id = sqlc.narg(project_id)::text)
 GROUP BY 1
 ORDER BY 2 DESC, 1;
 
@@ -73,6 +77,7 @@ SELECT kind::text AS kind, state::text AS state,
   coalesce(extract(epoch FROM min(asked_at) FILTER (WHERE state = 'open')) * 1000, 0)::float8 AS oldest_open_ms
 FROM question
 WHERE tombstoned_at IS NULL AND (state = 'open' OR (asked_at >= sqlc.arg(win_from)::pg_catalog.timestamptz AND asked_at < sqlc.arg(win_to)::pg_catalog.timestamptz))
+  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
 GROUP BY 1, 2
 ORDER BY 1, 2;
 
