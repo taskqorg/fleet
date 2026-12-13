@@ -89,6 +89,7 @@ const (
 	RefusalPlacementStartRefused       RefusalCode = "placement_start_refused"
 	RefusalPlacementReviewProfile      RefusalCode = "placement_review_profile"
 	RefusalPlacementReviewBinding      RefusalCode = "placement_review_binding"
+	RefusalPlacementBalanceShares      RefusalCode = "placement_balance_shares"
 )
 
 // RefusalCauseDef describes a registered placement refusal cause.
@@ -114,6 +115,8 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalSubscriptionLimit, Class: ClassPassing},
 	{Code: RefusalBudgetReached, Class: ClassPassing},
 	{Code: RefusalHostAntigravitySandboxMeasuring, Class: ClassPassing},
+	// A zero share is a wait: the owner's shares carry a return time, and the run starts when its kind has a share.
+	{Code: RefusalPlacementBalanceShares, Class: ClassPassing},
 
 	// Intended settings
 	{Code: RefusalPlacementOnlyHost, Class: ClassIntendedSetting},
@@ -379,6 +382,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		return RefusalPlacementReviewProfile, "placement"
 	case cause == "placement:review:binding":
 		return RefusalPlacementReviewBinding, "placement"
+	case cause == balanceSharesCause:
+		return RefusalPlacementBalanceShares, "placement"
 	case strings.HasPrefix(cause, "connection:"):
 		name, code, _ := strings.Cut(strings.TrimPrefix(cause, "connection:"), ":")
 		return connectionPlacementRefusal(code), "connection:" + name

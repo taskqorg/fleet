@@ -505,10 +505,25 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 		}
 		candidates = append(candidates, ranked...)
 	}
+	writer, err := reviewWriterHarness(q, e, pipeline, index)
+	if err != nil {
+		return nil, err
+	}
 	// Keep standby hosts behind all active hosts and pick the most useful explanation when no candidate can run.
+	// Among routes that can start in one of those groups, another agent kind than the writer's comes first.
 	slices.SortStableFunc(candidates, func(a, b *candidate) int {
-		return reviewPlacementRank(a, k) - reviewPlacementRank(b, k)
+		ra, rb := reviewPlacementRank(a, k), reviewPlacementRank(b, k)
+		if a.Skipped == "" && b.Skipped == "" && (ra == 1) == (rb == 1) && (a.Reviewer == writer) != (b.Reviewer == writer) {
+			if a.Reviewer == writer {
+				return 1
+			}
+			return -1
+		}
+		return ra - rb
 	})
+	for _, item := range candidates {
+		item.reviewWriter = writer
+	}
 	if pipeline != nil && settingsRefuse(candidates) {
 		return candidates, nil
 	}
@@ -526,6 +541,77 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 		}
 	}
 	return candidates, nil
+}
+
+// reviewWriterHarness: the agent kind that wrote the reviewed work, or "" when no agent run is known as its writer.
+func reviewWriterHarness(q *Request, e *dispatchExecution, pipeline *runRecord, index int) (string, error) {
+	var ids []string
+	if pipeline != nil {
+		for i := index - 1; i >= 0; i-- {
+			if pipeline.def(i).Kind == "agent" {
+				ids = append(ids, pipeline.Steps[i].ExecutionID)
+				break
+			}
+		}
+	} else if e.SessionID != "" {
+		session, err := sessionByID(q, e.SessionID)
+		if err != nil {
+			return "", err
+		}
+		ids = append(ids, session.CreatedByExecutionID)
+	}
+	ids = append(ids, deref(e.ParentExecutionID))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		writer, err := executionMaybeAs[dispatchExecution](q, id)
+		if err != nil {
+			return "", err
+		}
+		// A class-backed writer has a kind only once its start bound one.
+		if p, ok := profileOf(writer.agentConfig()); ok && p.ModelClass == "" {
+			return harnessOfProfile(writer.agentConfig()), nil
+		}
+	}
+	return "", nil
+}
+
+// reviewIndependence is the route decision's record of the review's agent kind against the writer's.
+type reviewIndependence struct {
+	WriterHarness string `json:"writerHarness"`
+	SameHarness   bool   `json:"sameHarness"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+func describeReviewIndependence(cs []*candidate, winner *candidate) *reviewIndependence {
+	if winner == nil || winner.Reviewer == "" || winner.reviewWriter == "" {
+		return nil
+	}
+	review := &reviewIndependence{WriterHarness: winner.reviewWriter, SameHarness: winner.Reviewer == winner.reviewWriter}
+	if !review.SameHarness {
+		return review
+	}
+	review.Reason = "No other agent kind is permitted for this review."
+	for _, c := range cs {
+		if c.Reviewer != winner.Reviewer && c.Skipped != "" {
+			// The skip already carries the "Waiting for <reviewer>. " label of the candidate list.
+			reason := c.Skipped
+			if rest, ok := strings.CutPrefix(reason, "Waiting for "); ok {
+				_, reason, _ = strings.Cut(rest, ". ")
+			}
+			review.Reason = reviewLabel(c.Reviewer) + ": " + strings.TrimPrefix(reason, reviewLabel(c.Reviewer)+": ")
+			break
+		}
+	}
+	return review
+}
+
+func (e *dispatchExecution) agentConfig() json.RawMessage {
+	if e == nil {
+		return nil
+	}
+	return e.AgentConfig
 }
 
 func autoCodexReviewNote(cs []*candidate) string {
