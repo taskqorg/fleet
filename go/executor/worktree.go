@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,10 +54,6 @@ func cleanCmd(name string, args ...string) *exec.Cmd {
 	c := exec.Command(name, args...)
 	c.Env = []string{}
 	keys := []string{"PATH", "HOME", "SSH_AUTH_SOCK", "LANG"}
-	if runtime.GOOS == "windows" {
-		// Git for Windows needs these for sockets, TLS, its config and temp files; none is a secret.
-		keys = append(keys, "SystemRoot", "SYSTEMDRIVE", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ProgramFiles", "TEMP", "TMP", "COMSPEC", "PATHEXT")
-	}
 	for _, k := range keys {
 		if v, ok := os.LookupEnv(k); ok {
 			c.Env = append(c.Env, k+"="+v)
@@ -326,6 +321,7 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 }
 
 var urlUserinfo = regexp.MustCompile(`(https?://)[^/\s@]+@`)
+var urlQuery = regexp.MustCompile(`(https?://[^\s?#'"]*)[?#][^\s'"]*`)
 
 // gitFailureReason: the last lines of git's stderr, redacted and bounded, or the process error when it printed none.
 func gitFailureReason(err error, stderr string) string {
@@ -338,7 +334,8 @@ func gitFailureReason(err error, stderr string) string {
 	if len(lines) > 3 {
 		lines = lines[len(lines)-3:]
 	}
-	r := urlUserinfo.ReplaceAllString(redactLine(strings.Join(lines, "; ")), "${1}[REDACTED]@")
+	r := urlQuery.ReplaceAllString(redactLine(strings.Join(lines, "; ")), "${1}?[REDACTED]")
+	r = urlUserinfo.ReplaceAllString(r, "${1}[REDACTED]@")
 	if r == "" {
 		r = err.Error()
 	}
