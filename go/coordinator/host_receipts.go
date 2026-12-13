@@ -205,9 +205,9 @@ func projectReceipt(q *Request, operation string, args map[string]json.RawMessag
 	}
 	sub := &Request{app: q.app, r: q.r, tx: q.tx, host: q.host, body: []byte(js(jsonValue(jsonBytes(args))))}
 	switch operation {
-	case "connections_key_request", "access_grant_ask": // its question shows in the asking agent's conversation
+	case "connections_key_request": // its question shows in the asking agent's conversation
 		sub.agent = "execution:" + executionID
-	case "pipeline_run", "direct_search", "service_grant_status", "service_grant_ask", "question_ask":
+	case "pipeline_run", "access_grants", "access_grant_ask", "access_grant_check", "access_server_check", "direct_search", "service_grant_status", "service_grant_ask", "question_ask":
 		if err := projectReceiptCaller(q, sub, operation, executionID, session); err != nil {
 			return nil, err
 		}

@@ -46,13 +46,15 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 	grant("fx-read", project, "fx-db", "read", "ready", `{`+scope+`, "probe": {"at": 9, "ok": true, "steps": ["`+probeStep+`"], "error": "`+probeError+`"}, "error": "`+grantError+`"}`)
 	grant("fx-write", project, "fx-db", "write", "ready", `{`+scope+`, "people": ["`+colleague+`"]}`)
 	grant("fx-revoked", project, "fx-db", "read", "revoked", `{`+scope+`}`)
+	grant("fx-expired", project, "fx-db", "read", "ready", `{`+scope+`}`)
+	lifecycleSQL(t, e, `UPDATE access_grant SET expires_at = now() - interval '1 hour' WHERE id = 'fx-expired'`)
 	grant("fx-other", other, "fx-other", "read", "ready", `{`+scope+`}`)
 
 	as := func(email string) map[string]string {
 		return map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": email}
 	}
 	secrets := []string{"192.0.2.", "198.51.100.", "2201", "AAAAinvented", fingerprint, "fx-jump", "fleet-grant-fixture", "fleet_grant", "OS user", "CREATE", "GRANT SELECT",
-		probeStep, probeError, grantError, "invented server step", "otherdb", "invented reason", colleague, "fx-write", "fx-revoked", "fx-other"}
+		probeStep, probeError, grantError, "invented server step", "otherdb", "invented reason", colleague, "fx-write", "fx-revoked", "fx-other", "fx-expired"}
 	redacted := func(who, raw string) {
 		t.Helper()
 		for _, s := range secrets {
@@ -130,6 +132,17 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 			t.Fatalf("outside agent of %s: access_grants: %d %v", person, code, reply)
 		}
 		redacted("outside agent of "+person, result.Content[0].Text)
+	}
+
+	// A grant or server the caller may not use is not checked, and says nothing about itself.
+	for _, c := range []struct {
+		op   string
+		body doc
+	}{{"access_grant_check", doc{"grant": "fx-write"}}, {"access_grant_check", doc{"grant": "fx-expired"}},
+		{"access_server_check", doc{"id": "fx-other"}}} {
+		if code, reply := e.callJSON(t, "POST", "/api/ops/"+c.op, c.body, as(operator)); code != 404 {
+			t.Fatalf("%s %v by an operator without a grant: %d %v", c.op, c.body, code, reply)
+		}
 	}
 
 	// A person who is not shown the server list may omit it in a grant ask; with several servers Fleet cannot choose.

@@ -236,6 +236,19 @@ func accessOwnerRead(q *Request) bool {
 	return fullAccess(q.person) && q.hubProject == "" && q.hubFleet == nil
 }
 
+// accessReadable: whether the caller reads g at all: accessOwnerRead any grant, everyone else only one they may use now
+// (in the audience, not revoked, not expired).
+func accessReadable(q *Request, g accessGrant) bool {
+	if accessOwnerRead(q) {
+		return true
+	}
+	if g.State == "revoked" || g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now()) {
+		return false
+	}
+	source := grantAccessSource(g, q.person)
+	return source.Project || hasNamedSource(source)
+}
+
 // accessGrantView: g as the caller may read it. Everyone gets kind, level, scope, state, the connection and whether
 // the last probe passed; the recipe, OS user, credential fingerprint, people, asker, reason, error and the probe's
 // steps and error go to accessOwnerRead only.
@@ -314,7 +327,7 @@ func accessHops(q *Request, id string) ([]accessHop, *accessServer, error) {
 		v, err := accessServerGet(q, *s.Via)
 		if err != nil || v == nil {
 			if err == nil {
-				err = fail(409, "Jump server "+*s.Via+" is gone")
+				err = fail(409, "Access server "+id+" is unavailable")
 			}
 			return nil, nil, err
 		}
@@ -412,7 +425,22 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contract.AccessServerCheckReply, error) {
 	var no contract.AccessServerCheckReply
 	var hops []accessHop
-	if err := q.app.store.Read(q.ctx(), q, func(q *Request) (err error) { hops, _, err = accessHops(q, r.Id); return }); err != nil {
+	if err := q.app.store.Read(q.ctx(), q, func(q *Request) (err error) {
+		if !accessOwnerRead(q) { // everyone else checks only a server that serves a grant they may use
+			rows, err := q.db().AccessGrantList(q.ctx(), "")
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(rows, func(row db.AccessGrantListRow) bool {
+				g := accessGrantOf(db.AccessGrantGetRow(row))
+				return g.ServerID == r.Id && accessReadable(q, g)
+			}) {
+				return fail(404, "Unknown access server "+r.Id)
+			}
+		}
+		hops, _, err = accessHops(q, r.Id)
+		return
+	}); err != nil {
 		return no, err
 	}
 	res := contract.AccessCheckResult{At: nowMs()}
@@ -509,7 +537,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
 		if !owner {
-			if source := grantAccessSource(g, q.person); g.State == "revoked" || !source.Project && !hasNamedSource(source) {
+			if !accessReadable(q, g) {
 				continue
 			}
 		}
@@ -727,6 +755,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups}
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
+		if !accessOwnerRead(q) && g.AskedBy != actor(q, "operator") { // another person's ask: say nothing about it
+			return no, fail(409, "Request "+r.RequestId+" is already used: use a new requestId")
+		}
 		if g.ServerID == *r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
 			return accessGrantView(q, g, via), nil
 		}
@@ -891,6 +922,9 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	g, via, err := accessGrantGet(q, r.Grant)
 	if err != nil {
 		return contract.AccessGrantCheckReply{}, err
+	}
+	if !accessReadable(q, g) {
+		return contract.AccessGrantCheckReply{}, fail(404, "Unknown grant")
 	}
 	switch g.State {
 	case "ready":

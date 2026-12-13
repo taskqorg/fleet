@@ -92,7 +92,7 @@ function Lines(props: { lines?: string[] }) {
   </Show>;
 }
 
-const audienceLabel = (grant: AccessGrant) => [
+const audienceLabel = (grant: AccessGrant) => grant.redacted ? 'Yours' : [
   ...(grant.audience ?? []).map(g => g.name), ...(grant.people ?? []),
 ].join(', ') || (grant.kind === 'files' || grant.level === 'read' ? 'Project roster' : 'Nobody');
 
@@ -138,7 +138,7 @@ function GrantAudience(props: { g: AccessGrant; owner: boolean; onChanged: () =>
   </Show>}>
     <Show when={props.g.audience?.length}><KvRow label="Groups" value={<span>{props.g.audience?.map(g => g.name).join(', ')}</span>} /></Show>
     <Show when={people().length}><KvRow label="People" value={<span>{people().join(', ')}</span>} /></Show>
-    <Show when={!props.g.audience?.length && !people().length}><KvRow label="Access" value={audienceLabel(props.g)} /></Show>
+    <Show when={!props.g.redacted && !props.g.audience?.length && !people().length}><KvRow label="Access" value={audienceLabel(props.g)} /></Show>
     <Show when={props.g.effective?.length}>
       <b>Effective access</b>
       <For each={props.g.effective}>{p => <KvRow label={p.name} value={<span>{accessSourceLabel(p.source)}</span>} />}</For>
