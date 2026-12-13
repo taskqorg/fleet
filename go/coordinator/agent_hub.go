@@ -239,8 +239,10 @@ func (h *agentHubState) deleteSession(sid, connID string) bool {
 
 // outsideAgentsAllowed implements H1: explicit project setting outsideAgents (boolean), default off for projects
 // marked data == "personal", allowed otherwise.
-func outsideAgentsAllowed(q *Request, projectID string) bool {
-	set := projectSettingsOf(q, projectID)
+func outsideAgentsAllowed(set rawObject) bool {
+	if len(set) == 0 {
+		return false
+	}
 	if v, ok := set["outsideAgents"]; ok && !isNull(v) {
 		var allow bool
 		if json.Unmarshal(v, &allow) == nil {
@@ -303,10 +305,13 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 	}
 	out := []agentHubProject{}
 	for _, h := range heads {
-		if !mayAccessProjectID(p, h.id) || !outsideAgentsAllowed(q, h.id) {
+		if !mayAccessProjectID(p, h.id) {
 			continue
 		}
-		set := projectSettingsOf(q, h.id)
+		set := rawObject(recOf(recOf(json.RawMessage(h.text))["settings"]))
+		if !outsideAgentsAllowed(set) {
+			continue
+		}
 		name := firstString(set.text("name"), h.id)
 		dbs := append([]string{}, dbByProject[h.id]...)
 		sort.Strings(dbs)

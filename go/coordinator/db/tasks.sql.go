@@ -1953,16 +1953,20 @@ WHERE ($2::text IS NULL OR id = $2)
  AND ($5::text IS DISTINCT FROM 'open' OR state = 'open')
  AND ($5::text IS NULL OR $5::text = 'open' OR state::text = $5)
  AND ($6::text IS NULL OR kind::text = $6)
- AND ($7::text[] IS NULL OR project_id = ANY($7::text[]) OR ($8::boolean AND project_id IS NULL))
- AND NOT coalesce(project_id = ANY($9::text[]), false) AND (NOT $10::boolean OR project_id IS NOT NULL)
- AND (NOT $11::boolean OR (
+ AND ($7::text IS NULL OR (
+  kind <> 'secret' AND coalesce(project_id,
+   (SELECT t.project_id FROM task t WHERE t.id=question.task_id),
+   (SELECT s.project_id FROM session s WHERE s.id=question.session_id)) = $7))
+ AND ($8::text[] IS NULL OR project_id = ANY($8::text[]) OR ($9::boolean AND project_id IS NULL))
+ AND NOT coalesce(project_id = ANY($10::text[]), false) AND (NOT $11::boolean OR project_id IS NOT NULL)
+ AND (NOT $12::boolean OR (
   coalesce(addressed_to, '') NOT LIKE 'bot:%'
   AND class IN ('owner_action', 'owner_decision')
-  AND ($12::boolean OR NOT (data ? 'taskFailureTriage'))
+  AND ($13::boolean OR NOT (data ? 'taskFailureTriage'))
   AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  ))
 ORDER BY seq
-LIMIT $13::bigint
+LIMIT $14::bigint
 `
 
 type TaskQuestionsParams struct {
@@ -1972,6 +1976,7 @@ type TaskQuestionsParams struct {
 	BotID                *string
 	State                *string
 	Kind                 *string
+	OutsideProject       *string
 	Projects             []string
 	ProjectsNull         bool
 	Excluded             []string
@@ -2018,6 +2023,7 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 		arg.BotID,
 		arg.State,
 		arg.Kind,
+		arg.OutsideProject,
 		arg.Projects,
 		arg.ProjectsNull,
 		arg.Excluded,

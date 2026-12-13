@@ -1766,6 +1766,9 @@ func sameDeliveryRef(a, b *deliveryMergedPR) bool {
 
 func checkHumanAcceptance(q *Request, t db.Task, by string, forceHuman bool) error {
 	if taskRequiresHuman(t) || forceHuman {
+		if q.hubFleet != nil {
+			return fail(403, "This result requires human acceptance")
+		}
 		p := q.person
 		if p == nil || q.agent != "" || by == deliveryActor || p.machine() {
 			return fail(403, "This result requires human acceptance")
@@ -2355,6 +2358,10 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 	p.Projects, p.ProjectsNull = projectSplit(projects)
 	p.Excluded, p.ExcludeNull = projectSplit(exclude)
 	p.IncludeEligibility = includeEligibility
+	if q.hubFleet != nil {
+		p.OutsideProject = &q.hubProject
+		p.Projects = nil
+	}
 	rs, err := q.db().TaskQuestions(q.ctx(), p)
 	if err != nil {
 		return nil, err
@@ -3422,7 +3429,7 @@ func init() {
 		}
 		offer := acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID}
 		var delivery *deliveryMergedPR
-		if q.agent != "" {
+		if q.hubFleet != nil || q.agent != "" {
 			offer.AutoAccept, delivery, err = requestedAutoAcceptance(q, t)
 			if err != nil {
 				return none, err

@@ -70,6 +70,12 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 				return out, err
 			}
 		}
+		if jsonGiven(s.e.Detail["agentConnectionId"]) {
+			var tool string
+			if json.Unmarshal(s.e.Detail["tool"], &tool) == nil && tool != "" {
+				s.e.Title = "Outside agent · " + tool
+			}
+		}
 		s.e.FirstAt, s.e.N = s.e.At, 1
 		all = append(all, s)
 	}
@@ -227,7 +233,7 @@ func historyBotActorID(e contract.HistoryEntry) string {
 }
 
 func historyRunScope(e contract.HistoryEntry) (scope, id string) {
-	if e.Kind != "run" {
+	if e.Kind != "run" || jsonGiven(e.Detail["agentConnectionId"]) {
 		return "", ""
 	}
 	if e.ExperimentId != nil {

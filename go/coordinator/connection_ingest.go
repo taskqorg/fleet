@@ -355,6 +355,7 @@ type callData struct {
 	UploadAccounted         bool                   `json:"uploadAccounted,omitempty"`
 	TokenName               *string                `json:"tokenName,omitempty"`
 	PipelineRunID           *string                `json:"pipelineRunId,omitempty"`
+	HubTaskID               *string                `json:"hubTaskId,omitempty"`
 	AgentConnectionID       *string                `json:"agentConnectionId,omitempty"`
 	McpSessionID            *string                `json:"mcpSessionId,omitempty"`
 	ClientClaim             *string                `json:"clientClaim,omitempty"`

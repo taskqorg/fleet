@@ -1,6 +1,6 @@
 // Agent access hub MCP endpoint (/mcp): Streamable HTTP MCP server for outside agents.
-// Serves initialize, notifications/* (202), ping (200), tools/list (fixed read-only set reflecting live project
-// grants), and tools/call (project-scoped reads, DB reads via gateway, Bugsink reads via gateway).
+// Serves initialize, notifications/* (202), ping (200), tools/list (allowlisted tools reflecting live project
+// grants), and tools/call (project-scoped Fleet operations, database access and Bugsink reads).
 // Every call writes one execution (kind = tool_run) with person, agent connection, session, client claim, tool,
 // project and time. /api/tools is unchanged.
 package main
@@ -335,7 +335,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// --- Fixed read-only tool set ---
+// --- Tool discovery ---
 
 type hubSchemaProp struct {
 	Type        string   `json:"type"`
@@ -489,6 +489,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 					Required: []string{"projectId"},
 					Properties: map[string]hubSchemaProp{
 						"projectId": hubProjectProp(allIDs),
+						"taskId":    {Type: "string", Description: "Optional task ID for task History"},
 						"limit":     {Type: "integer", Description: "Entries to return (1-100)", Minimum: &minOne, Maximum: &maxPage},
 					},
 				}),
@@ -546,7 +547,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 		)
 	}
-	if len(writeIDs) > 0 {
+	if len(writeIDs) > 0 && !isViewer(p) {
 		tools = append(tools, mcpserve.Tool{
 			Name: "sql_execute",
 			Description: "Run one INSERT, UPDATE, DELETE or SELECT statement (or a WITH of those) on a PostgreSQL write grant that names you, and commit it. " +
@@ -629,7 +630,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 		)
 	}
-	return tools, nil
+	return append(tools, hubFleetTools(p, allIDs)...), nil
 }
 
 // --- Tool dispatch and attribution ---
@@ -640,6 +641,7 @@ type hubToolOutcome struct {
 	tokenRef       string
 	connection     string
 	projectID      *string
+	taskID         *string
 	status         int64
 	outcome        contract.CallOutcome
 	errorCode      *string
@@ -661,7 +663,14 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	if len(rawArgs) == 0 {
 		rawArgs = json.RawMessage(`{}`)
 	}
-	out, callErr := a.dispatchHubTool(ctx, r, auth, tool, rawArgs)
+	op, fleet := hubFleetOperation(tool)
+	var out hubToolOutcome
+	var callErr error
+	if fleet {
+		out, callErr = a.dispatchHubFleetOp(ctx, r, &hubFleetCall{auth: auth, sessionID: sessionID, started: started}, tool, rawArgs)
+	} else {
+		out, callErr = a.dispatchHubTool(ctx, r, auth, tool, rawArgs)
+	}
 	elapsedMs := max(time.Since(started).Milliseconds(), 0)
 	if out.connection == "" {
 		out.connection = "agent-hub"
@@ -691,8 +700,11 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		// The database may have committed even when the client disconnects.
 		auditCtx = context.WithoutCancel(ctx)
 	}
-	if err := a.recordHubToolRun(auditCtx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs); err != nil {
-		return hubCallResult{}, &hubRPCError{Code: -32603, Message: "Could not record tool call"}
+	// Successful Fleet writes already recorded their attribution with the mutation.
+	if !fleet || op.Read || callErr != nil {
+		if err := a.recordHubToolRun(auditCtx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs); err != nil {
+			return hubCallResult{}, &hubRPCError{Code: -32603, Message: "Could not record tool call"}
+		}
 	}
 	if callErr != nil {
 		return hubCallResult{
@@ -711,6 +723,12 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 }
 
 func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
+	return a.store.Write(ctx, nil, []string{"agent-conn:" + auth.connID}, func(q *Request) error {
+		return insertHubToolRun(q, auth, sessionID, tool, out, startedAtMs, ms)
+	})
+}
+
+func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
 	id := "call:hub:" + randomToken()[:20]
 	state := "failed"
 	if out.outcome == contract.CallOutcomeOk {
@@ -740,30 +758,29 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 		McpSessionID:       mcpSess,
 		ClientClaim:        claim,
 		Detail:             out.detail,
+		HubTaskID:          out.taskID,
 	}
 	if out.callID != "" && state == "failed" {
 		data.ErrorClass = contract.RecordedCallErrorClass(deref(out.errorCode), out.failureClasses)
 	}
-	return a.store.Write(ctx, nil, []string{"agent-conn:" + auth.connID}, func(q *Request) error {
-		if err := q.db().AgentConnectionTouch(q.ctx(), auth.connID); err != nil {
-			return err
-		}
-		inserted, err := insertExecution(q, callExecution{
-			ID:         id,
-			Kind:       "tool_run",
-			State:      state,
-			ProjectID:  out.projectID,
-			DirectedBy: &auth.person.Email,
-			StartedAt:  &startedAtMs,
-			EndedAt:    &endedAtMs,
-			Data:       data,
-		})
-		if err != nil || !inserted || data.ErrorClass == "" {
-			return err
-		}
-		return ingestCallGap(q, id, nil, out.projectID, &startedAtMs, contract.CallLine{
-			Connection: out.connection, Tool: tool, ErrorCode: out.errorCode, Outcome: out.outcome, CallFailureClasses: out.failureClasses,
-		})
+	if err := q.db().AgentConnectionTouch(q.ctx(), auth.connID); err != nil {
+		return err
+	}
+	inserted, err := insertExecution(q, callExecution{
+		ID:         id,
+		Kind:       "tool_run",
+		State:      state,
+		ProjectID:  out.projectID,
+		DirectedBy: &auth.person.Email,
+		StartedAt:  &startedAtMs,
+		EndedAt:    &endedAtMs,
+		Data:       data,
+	})
+	if err != nil || !inserted || data.ErrorClass == "" {
+		return err
+	}
+	return ingestCallGap(q, id, nil, out.projectID, &startedAtMs, contract.CallLine{
+		Connection: out.connection, Tool: tool, ErrorCode: out.errorCode, Outcome: out.outcome, CallFailureClasses: out.failureClasses,
 	})
 }
 
@@ -941,8 +958,9 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 		opName = "history_view"
 		opBody = jsonBytes(struct {
 			ProjectIDs []string `json:"projectIds"`
+			TaskID     string   `json:"taskId,omitempty"`
 			Limit      int      `json:"limit"`
-		}{ProjectIDs: []string{pid}, Limit: limit})
+		}{ProjectIDs: []string{pid}, TaskID: base.TaskID, Limit: limit})
 	case "access_grants":
 		opName = "access_grants"
 		opBody = jsonBytes(contract.AccessGrantsRequest{ProjectId: &pid})
@@ -1190,6 +1208,9 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 	pid := proj.ID
 	dbs := proj.readable()
 	if tool == "sql_execute" {
+		if isViewer(auth.person) {
+			return hubToolOutcome{projectID: &pid}, fail(403, "A viewer may only read")
+		}
 		dbs = proj.WriteDatabases
 		if len(dbs) == 0 {
 			return hubToolOutcome{projectID: &pid, status: 403, errorCode: new("no-write-grant")}, fail(403, "Project "+pid+" has no write grant that names you")

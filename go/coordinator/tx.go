@@ -105,7 +105,7 @@ func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string,
 	if q == nil {
 		return s.txLocks(ctx, nil, write, locks, retry, func(tx pgx.Tx) error { return fn(backgroundRequest(ctx, s.appOf(), tx)) })
 	}
-	sc := databaseScopeOf(q.person)
+	sc := requestDatabaseScope(q)
 	if write && q.r != nil && q.r.Pattern != "" && ctx.Value(writeOperationKey{}) == nil {
 		ctx = withWriteOperation(ctx, q.r.Pattern)
 	}
@@ -117,6 +117,13 @@ func (s *Store) run(ctx context.Context, q *Request, write bool, locks []string,
 		}()
 		return fn(q)
 	})
+}
+
+func requestDatabaseScope(q *Request) *Scope {
+	if q.hubFleet != nil {
+		return &Scope{ProjectIDs: q.hubProject, Person: q.person.Email}
+	}
+	return databaseScopeOf(q.person)
 }
 
 // Full project access retains the person's identity for owner-only rows.
