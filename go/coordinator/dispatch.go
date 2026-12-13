@@ -1827,16 +1827,11 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 			return ctx.Err()
 		}
 		var locks []string
-		skip := false
 		readCtx, readSpan := obs.Start(ctx, "dispatch.execution-pre-read", obs.KindInternal)
 		err := a.store.Read(readCtx, nil, func(q *Request) error {
 			e, err := executionGetAs[dispatchExecution](q, id)
 			if err != nil {
 				return err
-			}
-			if !claimable(&e) {
-				skip = true
-				return nil
 			}
 			// Generated claims must serialize with owner answer writes. The session
 			// lock already serializes them with ordinary chat submissions.
@@ -1849,9 +1844,6 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		readSpan.End(err)
 		if errors.Is(err, errNotFound) {
 			continue // the execution disappeared after the queue snapshot
-		}
-		if skip {
-			continue
 		}
 		ectx, span := obs.Start(ctx, "dispatch.execution", obs.KindInternal)
 		span.Set("fleet.execution.id", id)
@@ -2033,7 +2025,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err != nil {
 			return err
 		}
-		if !claimable(&e) {
+		if e.HostID != nil || e.State != "preparing" || isTrue(e.StopRequested) {
 			return nil
 		}
 		var reviewerSession agentSession
@@ -2069,9 +2061,24 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if locked {
 			// Stops use the execution row lock in claimRow. Re-read to see concurrent session updates.
 			e, err = executionGetAs[dispatchExecution](q, id)
-			if err != nil || !claimable(&e) {
+			if err != nil {
 				return err
 			}
+		}
+		// Placement owns unassigned work. Lock and recheck the owner before
+		// settling a row that could never have handed out a command.
+		if _, err := q.db().DispLockOrphanedPreparing(q.ctx(), id); err == nil {
+			reason := "Unassigned execution lost its pipeline or conversation owner."
+			_, err := executionTransition(q, id, executionEvent{To: "failed", Observation: "confirmed", Problem: &reason})
+			if err != nil {
+				return err
+			}
+			return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id})
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if !claimable(&e) {
+			return nil
 		}
 		if superseded, err := supersedePreparingWake(q, &e); err != nil || superseded {
 			return err

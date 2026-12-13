@@ -309,18 +309,20 @@ func (q *Queries) HostDiagnosisGet(ctx context.Context, hostID string) (HostDiag
 }
 
 const hostDiagnosisPut = `-- name: HostDiagnosisPut :exec
-INSERT INTO host_diagnosis(host_id, reported_at, report) VALUES ($1::text, now(), $2::jsonb)
-ON CONFLICT (host_id) DO UPDATE SET reported_at = now(), report = EXCLUDED.report
+INSERT INTO host_diagnosis(host_id, reported_at, report) VALUES ($1::text, $2, $3::jsonb)
+ON CONFLICT (host_id) DO UPDATE SET reported_at = EXCLUDED.reported_at, report = EXCLUDED.report
+WHERE host_diagnosis.reported_at IS NULL OR EXCLUDED.reported_at >= host_diagnosis.reported_at
 `
 
 type HostDiagnosisPutParams struct {
-	HostID string
-	Report []byte
+	HostID     string
+	ReportedAt *time.Time
+	Report     []byte
 }
 
 // The report a host sent in its poll (PollRequest.diagnosis).
 func (q *Queries) HostDiagnosisPut(ctx context.Context, arg HostDiagnosisPutParams) error {
-	_, err := q.db.Exec(ctx, hostDiagnosisPut, arg.HostID, arg.Report)
+	_, err := q.db.Exec(ctx, hostDiagnosisPut, arg.HostID, arg.ReportedAt, arg.Report)
 	return err
 }
 
@@ -434,7 +436,10 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload || jsonb_strip_nulls(json
  'inventoryDiagnostics', host_observation.payload->'inventoryDiagnostics',
  'lastCompleteOutbox', CASE WHEN jsonb_typeof(excluded.payload->'outbox'->'executions') IS DISTINCT FROM 'array'
   THEN CASE WHEN jsonb_typeof(host_observation.payload->'outbox'->'executions')='array'
-   THEN host_observation.payload->'outbox' ELSE host_observation.payload->'lastCompleteOutbox' END END)), updated_at=now(),
+   THEN host_observation.payload->'outbox' ELSE host_observation.payload->'lastCompleteOutbox' END END,
+ 'lastCompleteOutboxAt', CASE WHEN jsonb_typeof(excluded.payload->'outbox'->'executions') IS DISTINCT FROM 'array'
+  THEN CASE WHEN jsonb_typeof(host_observation.payload->'outbox'->'executions')='array'
+   THEN to_jsonb(host_observation.last_seen_at) ELSE host_observation.payload->'lastCompleteOutboxAt' END END)), updated_at=now(),
  holder=excluded.holder, last_seen_at=excluded.last_seen_at, project_id=excluded.project_id
 `
 

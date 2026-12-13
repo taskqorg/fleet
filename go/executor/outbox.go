@@ -154,7 +154,7 @@ func classify(r *http.Response, err error) answer {
 		}
 		return answer{kind: answerOK, value: json.RawMessage(body), status: s}
 	case classRetry:
-		return answer{kind: answerRetry, status: s, text: fmt.Sprintf("%d %s", s, body)}
+		return answer{kind: answerRetry, status: s, timeout: s == http.StatusGatewayTimeout, text: fmt.Sprintf("%d %s", s, body)}
 	}
 	return answer{kind: answerReject, status: s, text: string(body)}
 }
@@ -195,6 +195,8 @@ type hold struct {
 // the update drain forever (2026-11-26: task_get's created_task scan failed, and pds18-native's finished run kept its
 // completion receipt and 41 event batches in the outbox for two hours).
 const serverFailLimit = 30 * 60 * 1000
+
+const timeoutAttemptLimit = 3
 
 // serverFailedLong: the row has failed since at least serverFailLimit and the coordinator answered a server error.
 func serverFailedLong(n int64, a answer) bool {
@@ -485,6 +487,8 @@ type outboxRow struct {
 	n                          int64
 	route, body, execution, ln string
 	boardWait                  int
+	timeoutStreak              int
+	completion                 bool
 	loaded                     bool // its body was read: still queued
 	queuedAt                   sql.NullInt64
 	queuedBehind               sql.NullBool
@@ -613,8 +617,11 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 	// A span batch (up to 1000 spans) has no execution: its body is not parsed on every scan.
 	rs, err := db.Query(`SELECT rowid,route,CASE WHEN route=? THEN '' WHEN json_valid(body) THEN CASE WHEN json_type(body,'$.executionId')='text'
 		THEN json_extract(body,'$.executionId') ELSE '' END ELSE '' END,
-		`+outboxBoardWaitSQL+`, tool_queued_at, tool_queued_behind
-		FROM outbox ORDER BY rowid`, contract.RouteSpans.Path, contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds)
+		`+outboxBoardWaitSQL+`, tool_queued_at, tool_queued_behind, timeout_streak,
+		CASE WHEN route=? AND json_valid(body) THEN
+			coalesce(json_extract(body,'$.status') IN ('completed','failed','stopped','unknown')
+			OR json_type(body,'$.processClosed')='object',false) ELSE false END
+		FROM outbox ORDER BY rowid`, contract.RouteSpans.Path, contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds, contract.RouteReceipts.Path)
 	if err != nil {
 		laneMu.Unlock()
 		return nil, err
@@ -624,7 +631,7 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 	empty := true
 	for rs.Next() {
 		var r outboxRow
-		if err := rs.Scan(&r.n, &r.route, &r.execution, &r.boardWait, &r.queuedAt, &r.queuedBehind); err != nil {
+		if err := rs.Scan(&r.n, &r.route, &r.execution, &r.boardWait, &r.queuedAt, &r.queuedBehind, &r.timeoutStreak, &r.completion); err != nil {
 			rs.Close()
 			laneMu.Unlock()
 			return nil, err
@@ -743,6 +750,12 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 	db := p.db
 	single, read := false, false
 	nextTool := 0
+	lastCompletion := -1
+	for i, r := range rows {
+		if r.completion {
+			lastCompletion = i
+		}
+	}
 	for i := 0; i < len(rows); {
 		if p.stopped() {
 			p.mu.Lock()
@@ -751,6 +764,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			return nil
 		}
 		r := rows[i]
+		releaseCompletion := i < lastCompletion && !r.completion
+		retryForCompletion := releaseCompletion && r.timeoutStreak > 0
 		// hold ends the lane; route also holds the route for this pass's other lanes.
 		hold := func(route bool) {
 			p.mu.Lock()
@@ -764,7 +779,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			hold(true)
 			return nil
 		}
-		if retryWait(r.n) {
+		if !retryForCompletion && r.timeoutStreak < timeoutAttemptLimit && retryWait(r.n) {
 			hold(false)
 			return nil
 		}
@@ -783,6 +798,14 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			continue
 		}
 		value := decM(r.body)
+		if !r.completion && r.timeoutStreak >= timeoutAttemptLimit {
+			if err := p.poisoned(r, value, answer{timeout: true}, timeoutReason(r.n, r.timeoutStreak)); err != nil {
+				return err
+			}
+			retryDone(r.n)
+			i++
+			continue
+		}
 		var readDeadline time.Time
 		var readAttempt time.Duration
 		if r.queuedAt.Valid && (r.route == contract.RouteAgentTools.Path || r.route == contract.RouteProjectOperations.Path) &&
@@ -790,7 +813,12 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			readDeadline = time.UnixMilli(r.queuedAt.Int64).Add(time.Duration(toolReplySeconds(r.route, true)+r.boardWait) * time.Second)
 			readAttempt = time.Duration(toolReplySeconds(r.route, false)+r.boardWait) * time.Second
 			if !time.Now().Before(readDeadline) {
-				if _, err := db.Exec("DELETE FROM outbox WHERE rowid=?", r.n); err != nil {
+				if r.timeoutStreak >= 2 {
+					a := answer{kind: answerRetry, timeout: true}
+					if err := p.poisoned(r, value, a, timeoutReason(r.n, r.timeoutStreak)); err != nil {
+						return err
+					}
+				} else if _, err := db.Exec("DELETE FROM outbox WHERE rowid=?", r.n); err != nil {
 					return err
 				}
 				retryDone(r.n)
@@ -800,12 +828,12 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		}
 		// Consecutive event rows of the lane go in one request, under the coordinator's body cap.
 		batch := []outboxRow{r}
-		if r.route == contract.RouteEvents.Path && !single {
+		if r.route == contract.RouteEvents.Path && !single && r.timeoutStreak == 0 {
 			size := len(r.body)
 			for i+len(batch) < len(rows) {
 				nx := rows[i+len(batch)]
 				events, _ := value["events"].([]any)
-				if !nx.loaded || nx.route != r.route || nx.execution != r.execution || len(events) >= 500 || size+len(nx.body) > maxRequestBytes {
+				if !nx.loaded || nx.timeoutStreak > 0 || nx.route != r.route || nx.execution != r.execution || len(events) >= 500 || size+len(nx.body) > maxRequestBytes {
 					break
 				}
 				size += len(nx.body)
@@ -891,13 +919,29 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		busy := a.kind == answerRetry && (a.status == http.StatusTooManyRequests || a.status == http.StatusServiceUnavailable)
 		stop := a.kind == answerRetry && (a.unreachable || busy)
 		answered(db, !stop, probe)
+		timeoutStreak := 0
 		if a.kind != answerOK {
 			for _, row := range batch {
-				if _, err := db.Exec("UPDATE outbox SET attempts=attempts+1,last_error=? WHERE rowid=?", outboxFailure(a), row.n); err != nil {
+				if err := db.QueryRow(`UPDATE outbox SET attempts=attempts+1,last_error=?,
+					timeout_streak=CASE WHEN ? THEN timeout_streak WHEN ? THEN timeout_streak+1 ELSE 0 END
+					WHERE rowid=? RETURNING timeout_streak`,
+					outboxFailure(a), len(batch) > 1, a.timeout && !stop, row.n).Scan(&timeoutStreak); err != nil {
 					endEvent("observation_failed", err)
 					return err
 				}
 			}
+		}
+		if len(batch) == 1 && timeoutStreak > 0 && !r.completion && timeoutStreak >= timeoutAttemptLimit {
+			err := p.poisoned(r, value, a, timeoutReason(r.n, timeoutStreak))
+			span.End(err)
+			if err != nil {
+				endEvent("dequeue_failed", err)
+				return err
+			}
+			retryDone(r.n)
+			endEvent("retry_expired", nil)
+			i++
+			continue
 		}
 		serverFailed := a.kind == answerRetry && !stop && len(batch) == 1 && serverFailedLong(r.n, a)
 		if serverFailed {
@@ -923,6 +967,11 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			if len(batch) > 1 && a.timeout {
 				single = true // A large idempotent event batch may exceed the transport deadline; let individual rows progress.
 				endEvent("batch_timeout", nil)
+				continue
+			}
+			if releaseCompletion && len(batch) == 1 && a.timeout {
+				rows[i].timeoutStreak = timeoutStreak
+				endEvent("retry_before_completion", nil)
 				continue
 			}
 			for _, b := range batch {
@@ -998,19 +1047,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		p.sent = true
 		p.mu.Unlock()
 		lastSent.Store(nowMs())
-		k, hasKey := value["agentToolKey"].(string)
-		if !hasKey {
-			if _, ok := value["delegation"]; ok {
-				d := typed[struct {
-					CommandId  string `json:"commandId"`
-					Delegation struct {
-						RequestId string `json:"requestId"`
-					} `json:"delegation"`
-				}](value) // a delegation row is never batched: its body is value
-				k, hasKey = d.CommandId+":"+d.Delegation.RequestId, true
-			}
-		}
-		if hasKey {
+		if k := outboxReplyKey(value); k != "" {
 			writeStart := time.Now()
 			result, err := db.Exec("UPDATE delegation_requests SET response=? WHERE id=?", enc(response), k)
 			if span != nil {
@@ -1045,6 +1082,26 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		endEvent("dequeued", nil)
 	}
 	return nil
+}
+
+func outboxReplyKey(value M) string {
+	if k, ok := value["agentToolKey"].(string); ok {
+		return k
+	}
+	if _, ok := value["delegation"]; ok {
+		d := typed[struct {
+			CommandId  string `json:"commandId"`
+			Delegation struct {
+				RequestId string `json:"requestId"`
+			} `json:"delegation"`
+		}](value)
+		return d.CommandId + ":" + d.Delegation.RequestId
+	}
+	return ""
+}
+
+func timeoutReason(rowID int64, streak int) string {
+	return fmt.Sprintf("%s%d. Consecutive timeouts %d. Outcome unknown.", contract.OutboxTimeoutReasonPrefix, rowID, streak)
 }
 
 func legacyReceiptBody(a answer) bool {
@@ -1088,12 +1145,21 @@ func (p *outboxPass) poisoned(r outboxRow, value M, a answer, reason string) err
 	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
+	var replyKey string
+	if a.timeout {
+		replyKey = outboxReplyKey(value)
+		if replyKey != "" {
+			reply := M{"error": "Outcome unknown. Check whether the request took effect before repeating it."}
+			if _, err := tx.Exec("UPDATE delegation_requests SET response=? WHERE id=? AND response IS NULL", enc(reply), replyKey); err != nil {
+				return err
+			}
+		}
+	}
 	if _, err := tx.Exec("INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,?)", r.route, r.body, a.status, reason, now); err != nil {
-		tx.Rollback()
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM outbox WHERE rowid=?", r.n); err != nil {
-		tx.Rollback()
 		return err
 	}
 	own := false
@@ -1124,11 +1190,16 @@ func (p *outboxPass) poisoned(r outboxRow, value M, a answer, reason string) err
 		ev := contract.HostEvent{Id: fmt.Sprintf("outbox-failed-%d", r.n), Seq: 1_000_000_000_000 + r.n, Type: string(contract.FleetEventTypeOutboxFailed),
 			Timestamp: now, Data: json.RawMessage(enc(data))}
 		if err := queueTo(tx, contract.RouteEvents, contract.HostEvents{HostId: p.host, ExecutionId: r.execution, Events: []contract.HostEvent{ev}}); err != nil {
-			tx.Rollback()
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if replyKey != "" {
+		wake(p.db, replyKey)
+	}
+	return nil
 }
 
 // spawnOutbox runs delivery on its own goroutines until the process exits: every 100 ms (2 s while every row is held or

@@ -36,10 +36,10 @@ func TestLiveFlowResolvesRunsUnderRLS(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES
 		('flow-visible','desiign','flow-session-task','member@trial.test'),
 		('flow-hidden','fleet','flow-hidden-task',$1)`, testOwnerEmail)
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,session_id,started_at,ended_at) VALUES
-		('flow-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-visible',$1,$2),
-		('flow-direct-run','agent_run','succeeded','desiign','flow-direct-task',NULL,$2,$3),
-		('flow-hidden-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-hidden',$3,$4)`,
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,session_id,started_at,ended_at,last_seen_at) VALUES
+		('flow-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-visible',$1,$2,NULL),
+		('flow-direct-run','agent_run','running','desiign','flow-direct-task',NULL,$2,NULL,$3),
+		('flow-hidden-session-run','agent_run','succeeded','desiign','flow-direct-task','flow-hidden',$3,$4,NULL)`,
 		hour(0), hour(1), hour(2), hour(3))
 
 	args := map[string]any{

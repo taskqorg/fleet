@@ -225,7 +225,7 @@ WITH flagged AS (
       OR (c.kind='publishing' AND c.status='pending' AND c.handed_out AND c.payload->'payload'->>'action'='close_pr')))))
    AND EXISTS (
     SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds'
-     AND h.payload ? 'activeExecutions' AND NOT (h.payload->'activeExecutions' ? execution.id)
+     AND jsonb_typeof(h.payload->'activeExecutions')='array' AND NOT (h.payload->'activeExecutions' ? execution.id)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < h.last_seen_at - make_interval(secs => @closed_grace_secs::float8)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8))) AS is_missing_active,
   (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
@@ -376,6 +376,23 @@ SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce
 
 -- name: DispQueuedIDs :many
 SELECT id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' ORDER BY seq;
+
+-- name: DispLockOrphanedPreparing :one
+-- A taskless run may still have a live pipeline or conversation that owns its placement.
+SELECT e.id FROM execution e
+LEFT JOIN session s ON s.id = e.session_id
+WHERE e.id = @id AND e.state = 'preparing' AND e.kind = 'agent_run'
+  AND e.host_id IS NULL AND e.task_id IS NULL AND s.task_id IS NULL
+  AND e.tombstoned_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id)
+  AND CASE WHEN coalesce(s.pipeline_run_id, nullif(e.data->>'pipelineRunId', '')) IS NOT NULL THEN
+    NOT EXISTS (
+      SELECT 1 FROM execution p WHERE p.id = coalesce(s.pipeline_run_id, e.data->>'pipelineRunId')
+        AND p.kind = 'pipeline_run' AND p.state IN ('preparing','running','waiting')
+        AND p.tombstoned_at IS NULL
+    )
+  ELSE s.id IS NULL OR s.archived_at IS NOT NULL OR s.tombstoned_at IS NOT NULL END
+FOR UPDATE OF e;
 
 -- name: DispQueuedForFailure :one
 SELECT project_id, task_id FROM execution
