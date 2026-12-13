@@ -2114,6 +2114,8 @@ func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDuePara
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
  AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
+ AND (source <> 'review-convergence' OR cause NOT LIKE 'review-nonconvergent:%'
+  OR data->>'restartState' = 'available')
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
   OR project_id = ANY($4::text[]))
 `
@@ -2574,6 +2576,34 @@ func (q *Queries) QuestionsBotAddressees(ctx context.Context) ([]QuestionsBotAdd
 		return nil, err
 	}
 	return items, nil
+}
+
+const reviewReplanRecoveryCard = `-- name: ReviewReplanRecoveryCard :exec
+UPDATE problem SET owner_bot_id = $1::text, phase = $2::text,
+ phase_at = now(), text = $3::text, note = $4::text, woken_at = NULL, quiet_wakes = 0,
+ wake_reason = CASE WHEN $5::bool THEN 'changed' ELSE NULL END
+WHERE id = $6 AND state = 'open' AND source = 'review-convergence'
+`
+
+type ReviewReplanRecoveryCardParams struct {
+	OwnerBotID *string
+	Phase      string
+	Text       string
+	Note       string
+	Wake       bool
+	ID         string
+}
+
+func (q *Queries) ReviewReplanRecoveryCard(ctx context.Context, arg ReviewReplanRecoveryCardParams) error {
+	_, err := q.db.Exec(ctx, reviewReplanRecoveryCard,
+		arg.OwnerBotID,
+		arg.Phase,
+		arg.Text,
+		arg.Note,
+		arg.Wake,
+		arg.ID,
+	)
+	return err
 }
 
 const rulesReaderWatch = `-- name: RulesReaderWatch :many

@@ -49,6 +49,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if action == requestReviewAgain {
 		return requestReviewAgainOp(q, p, reason)
 	}
+	if action == restartReviewReplan {
+		return restartReviewReplanOp(q, p, reason)
+	}
 	if p.Source != "task-recovery" {
 		return out, otherProblemRecoverRefusal(q, p)
 	}
@@ -232,6 +235,9 @@ func otherProblemRecoverRefusal(q *Request, p db.Problem) error {
 	code := problemCode(p.Seq)
 	if p.State != "open" {
 		return fail(409, code+" is closed")
+	}
+	if isReviewReplanProblem(p) && jsonPathString(p.Data, "restartState") == replanRestartAvailable {
+		return fail(409, code+" requires the Restart replan control. Read eligibility with problem_get.")
 	}
 	next := "Fleet hands it to the Problems duty, the project's bot or the owner after " + problemOwnerLimit.String() + " without an actor."
 	if p.OwnerBotID != nil {

@@ -33,6 +33,7 @@ type reviewReplan struct {
 	Change              reviewConvergenceData              `json:"change"`
 	StartedAt           time.Time                          `json:"startedAt"`
 	RestartKey          string                             `json:"restartKey,omitempty"`
+	RestartState        string                             `json:"restartState,omitempty"`
 	SessionID           string                             `json:"sessionId,omitempty"`
 	ExecutionID         string                             `json:"executionId,omitempty"`
 	OldText             string                             `json:"oldText"`
@@ -92,10 +93,13 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	}
 	p, r, err := reviewReplanLoad(q, t.ID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && r.Finished {
-		return reviewReplanBegin(q, t, now, r.Finished)
+		return reviewReplanBegin(q, t, now, r.Finished, nil)
 	}
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	if r.RestartState == replanRestartPending {
+		return reviewReplanBegin(q, t, now, false, &r)
 	}
 	if r.Escalated {
 		return "review replan awaits owner", time.Time{}, nil
@@ -152,6 +156,12 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		}
 		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, reason)
 	}
+	if reviewReplanCanRestart(t, p, r, e) {
+		if active, err := q.db().TaskReviewReplanActiveWork(q.ctx(), &t.ID); err != nil || active {
+			return "review replan awaits active work", time.Time{}, err
+		}
+		return "review replan awaits restart", time.Time{}, offerReviewReplanRestart(q, t, p, r)
+	}
 	switch {
 	case r.TimedOut:
 		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan timed out.")
@@ -170,16 +180,21 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	}
 }
 
-func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string, time.Time, error) {
-	raw, err := q.db().TaskReviewLatestRefusal(q.ctx(), t.ID)
-	if err != nil {
-		return "", time.Time{}, err
+func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart *reviewReplan) (string, time.Time, error) {
+	var ref reviewConvergenceRefusal
+	if restart != nil {
+		ref = restart.Refusal
+	} else {
+		raw, err := q.db().TaskReviewLatestRefusal(q.ctx(), t.ID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		var event reviewConvergenceAudit
+		if err := json.Unmarshal(raw, &event); err != nil || event.Replan == nil {
+			return "", time.Time{}, fail(409, "Review replan refusal is unavailable")
+		}
+		ref = *event.Replan
 	}
-	var event reviewConvergenceAudit
-	if err := json.Unmarshal(raw, &event); err != nil || event.Replan == nil {
-		return "", time.Time{}, fail(409, "Review replan refusal is unavailable")
-	}
-	ref := *event.Replan
 	if ref.WriterExecutionID != "" {
 		writer, err := executionMaybe(q, ref.WriterExecutionID)
 		if err != nil {
@@ -228,6 +243,9 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 	}
 	check, _ := taskLiveCheck(t)
 	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check}
+	if restart != nil {
+		r.RestartKey = restart.ExecutionID
+	}
 	materials, err := reviewReplanReadInputs(q, t, &r)
 	if err != nil {
 		return "", time.Time{}, err
@@ -258,7 +276,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 		forge = seen
 	}
 	p := Problem{Cause: reviewReplanCause(t.ID), ProjectID: deref(t.ProjectID),
-		Text: "Review did not converge on " + firstString(deref(t.Code), t.ID), Data: r, Unowned: true}
+		Text: "Review did not converge on " + firstString(deref(t.Code), t.ID), Data: r, Unowned: true, RefreshText: true}
 	id, err := problemRaiseID(q, reviewReplanSource, p)
 	if err != nil {
 		return "", time.Time{}, err
@@ -312,8 +330,12 @@ func reviewReplanStart(q *Request, t db.Task, p db.Problem, r *reviewReplan, ids
 	r.Change.AuthorizedActorEmail = operator.Email
 	role := "pm"
 	access := contract.SessionAccessRead
+	requestID := "review-replan:" + p.ID
+	if r.RestartKey != "" {
+		requestID += ":" + r.RestartKey
+	}
 	req := contract.SessionStartRequest{
-		ProjectId: &pid, TaskId: &t.ID, RequestId: ptr("review-replan:" + p.ID),
+		ProjectId: &pid, TaskId: &t.ID, RequestId: &requestID,
 		Access: &access, Branch: ptr(false), Attachments: ids,
 		Text: ptr(reviewReplanPrompt(t.ID)),
 	}

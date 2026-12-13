@@ -1,0 +1,163 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+)
+
+const (
+	restartReviewReplan    = "restart_replan"
+	replanRestartAvailable = "available"
+	replanRestartPending   = "pending"
+)
+
+func isReviewReplanProblem(p db.Problem) bool {
+	taskID := jsonPathString(p.Data, "taskId")
+	return p.Source == reviewReplanSource && taskID != "" && p.Cause == reviewReplanCause(taskID)
+}
+
+func reviewReplanCanRestart(t db.Task, p db.Problem, r reviewReplan, e *agentExecution) bool {
+	return t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingReviewReplan && t.HeldBy == nil &&
+		p.State == "open" && p.QuestionID == nil && p.Cause == reviewReplanCause(t.ID) &&
+		r.TaskID == t.ID && t.ProjectID != nil && deref(p.ProjectID) == *t.ProjectID &&
+		!r.Finished && !r.Escalated && r.RestartState != replanRestartPending && r.AppliedAt == nil && r.Proposal == nil &&
+		r.EscalationReason == "" && !r.Change.ClosePending && r.Change.CloseError == "" && r.Change.ClosedAt == "" &&
+		e != nil && e.ID == r.ExecutionID && e.SessionID == r.SessionID && e.TaskID == t.ID &&
+		e.ProjectID == *t.ProjectID && e.ReviewReplan && e.terminal() && e.Observation == "confirmed"
+}
+
+func reviewReplanIdle(q *Request, t db.Task) error {
+	if blocked, err := waitReason(q, t.ID); err != nil || blocked != "" {
+		if err != nil {
+			return err
+		}
+		return fail(409, "The task has an unresolved "+blocked)
+	}
+	if active, err := q.db().TaskReviewReplanActiveWork(q.ctx(), &t.ID); err != nil || active {
+		if err != nil {
+			return err
+		}
+		return fail(409, "Task work is still active")
+	}
+	return nil
+}
+
+func offerReviewReplanRestart(q *Request, t db.Task, p db.Problem, r reviewReplan) error {
+	if r.RestartState == replanRestartAvailable {
+		return nil
+	}
+	owner, err := newProblemOwner(q, deref(t.ProjectID))
+	if err != nil {
+		return err
+	}
+	r.RestartState = replanRestartAvailable
+	if err := reviewReplanSave(q, p, r); err != nil {
+		return err
+	}
+	return q.db().ReviewReplanRecoveryCard(q.ctx(), db.ReviewReplanRecoveryCardParams{
+		ID: p.ID, OwnerBotID: owner, Phase: "new", Wake: true,
+		Text: "Review replan ended without a proposal on " + firstString(deref(t.Code), t.ID),
+		Note: "Restart replan with problem_recover action restart_replan. See problem_get for current eligibility.",
+	})
+}
+
+func reviewReplanRestartReady(q *Request, p db.Problem, t db.Task, r reviewReplan) error {
+	bot, _ := problemCaller(q)
+	if assignedRecoveryBot(q, p, bot) {
+		if err := checkRecoveryDuty(q, p, bot); err != nil {
+			return err
+		}
+		if active, err := botUnpaused(q, bot); err != nil || !active {
+			if err != nil {
+				return err
+			}
+			return fail(403, "The assigned duty bot is paused")
+		}
+	} else if q.agent != "" || !mayEditProject(q) || !mayAccessProjectID(q.person, deref(p.ProjectID)) {
+		return recoveryAuthorityRefusal(restartReviewReplan)
+	}
+	e, err := executionMaybe(q, r.ExecutionID)
+	if err != nil {
+		return err
+	}
+	if r.RestartState != replanRestartAvailable || !reviewReplanCanRestart(t, p, r, e) {
+		return fail(409, "The Problem no longer has a replan awaiting restart")
+	}
+	return reviewReplanIdle(q, t)
+}
+
+func reviewReplanRestartEligibility(q *Request, p db.Problem) (*contract.ProblemRecoveryEligibility, error) {
+	var r reviewReplan
+	if err := json.Unmarshal(p.Data, &r); err != nil || r.RestartState != replanRestartAvailable {
+		return nil, err
+	}
+	t, err := taskLoad(q, r.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	action := contract.ProblemRecoveryAction{Action: restartReviewReplan, Status: "eligible"}
+	var refusal *HTTPError
+	if err := reviewReplanRestartReady(q, p, t, r); errors.As(err, &refusal) && refusal.Code < 500 {
+		action.Status, action.Reason = "blocked", &refusal.Msg
+	} else if err != nil {
+		return nil, err
+	}
+	return &contract.ProblemRecoveryEligibility{State: "current", Actions: []contract.ProblemRecoveryAction{action}}, nil
+}
+
+func restartReviewReplanOp(q *Request, p db.Problem, reason string) (contract.ProblemRecoverReply, error) {
+	var out contract.ProblemRecoverReply
+	if !isReviewReplanProblem(p) {
+		return out, fail(409, "Expected a review replan Problem")
+	}
+	bot, _ := problemCaller(q)
+	if bot != "" {
+		if err := kitLock(q, "bot:"+bot); err != nil {
+			return out, err
+		}
+	}
+	taskID := jsonPathString(p.Data, "taskId")
+	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
+		return out, err
+	}
+	p, err := problemFindLocked(q, p.ID)
+	if err != nil {
+		return out, err
+	}
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return out, err
+	}
+	var r reviewReplan
+	if err := json.Unmarshal(p.Data, &r); err != nil {
+		return out, err
+	}
+	if err := reviewReplanRestartReady(q, p, t, r); err != nil {
+		return out, err
+	}
+	r.RestartState = replanRestartPending
+	if err := reviewReplanSave(q, p, r); err != nil {
+		return out, err
+	}
+	if err := q.db().ReviewReplanRecoveryCard(q.ctx(), db.ReviewReplanRecoveryCardParams{
+		ID: p.ID, Phase: "working", Text: "Fleet is restarting the review replan on " + firstString(deref(t.Code), t.ID) + ".",
+	}); err != nil {
+		return out, err
+	}
+	if err := audit(q, "task:"+t.ID, "review-replan-restart", nil, r.ExecutionID, auditExtra{
+		ProjectID: t.ProjectID, Reason: problemCode(p.Seq) + " · " + reason,
+	}); err != nil {
+		return out, err
+	}
+	if err := wakeTask(q, t.ID); err != nil {
+		return out, err
+	}
+	p, err = q.db().ProblemGet(q.ctx(), p.ID)
+	if err == nil {
+		out.Problem = problemOut(q, p)
+	}
+	return out, err
+}

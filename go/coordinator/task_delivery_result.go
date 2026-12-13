@@ -1263,6 +1263,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	}
 	var result taskAcceptanceResult
 	var pubEndedAt *time.Time
+	var earlierRequired bool
 	if needsDesignSelection(t) || minorUITask(t) {
 		result, err = visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr), false, false)
 		result, err = checkInstalledArtifactRefusals(q, t, &pr, result, err)
@@ -1316,14 +1317,11 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 			return none, false, err
 		}
 		if len(result.required) == 0 {
-			earlierRequired, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
+			earlierRequired, err = q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
 				TaskID: &t.ID, ExecutionID: run.ID,
 			})
 			if err != nil {
 				return none, false, err
-			}
-			if earlierRequired {
-				return none, false, errRetainedResultReconciliation
 			}
 		}
 		result.delivery = &pr
@@ -1365,6 +1363,9 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	}
 	if newer {
 		return none, false, fail(409, "Newer work needs its own result evidence")
+	}
+	if earlierRequired {
+		return none, false, errRetainedResultReconciliation
 	}
 	return result, true, nil
 }

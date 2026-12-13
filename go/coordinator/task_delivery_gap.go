@@ -249,13 +249,34 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 	}
 	if taskDeliveryInstalled(pr) {
 		_, _, selectionErr := selectDeliveredResult(q, t, pr, false)
+		var refusal *HTTPError
+		if check == "" && registeredLiveCheck(t) == nil && !errors.Is(selectionErr, errRetainedResultReconciliation) &&
+			errors.As(selectionErr, &refusal) && refusal.Code == 409 {
+			// The ordinary offer can select a different turn than installed
+			// result selection. Recognize its missing-original refusal too.
+			latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return deliveredGap{}, err
+			}
+			_, offerErr := planTaskRecoveryOffer(q, t, latest, true)
+			if errors.Is(offerErr, errRetainedResultReconciliation) {
+				req, err := taskAcceptancePolicy(t)
+				if err != nil {
+					return deliveredGap{}, err
+				}
+				if taskSelectsRetainedDelivery(t, req, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
+					selectionErr = offerErr
+				}
+			} else if offerErr != nil && (!errors.As(offerErr, &refusal) || refusal.Code >= 500) {
+				return deliveredGap{}, offerErr
+			}
+		}
 		if errors.Is(selectionErr, errRetainedResultReconciliation) {
 			if err := installedDispositionReady(q, t); err != nil {
 				return deliveredGap{}, err
 			}
 			return deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: retainedResultReconciliation}, nil
 		}
-		var refusal *HTTPError
 		if selectionErr != nil && (!errors.As(selectionErr, &refusal) || refusal.Code >= 500) {
 			return deliveredGap{}, selectionErr
 		}
