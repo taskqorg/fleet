@@ -321,7 +321,7 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 }
 
 var urlUserinfo = regexp.MustCompile(`(https?://)[^/\s@]+@`)
-var urlQuery = regexp.MustCompile(`(https?://[^\s?#'"]*)[?#][^\s'"]*`)
+var urlQuery = regexp.MustCompile(`(https?://[^\s?#]*)[?#]\S*`)
 
 // gitFailureReason: the last lines of git's stderr, redacted and bounded, or the process error when it printed none.
 func gitFailureReason(err error, stderr string) string {
