@@ -1120,6 +1120,35 @@ func (q *Queries) DispPendingSessions(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const dispPlacedUnhandedIDs = `-- name: DispPlacedUnhandedIDs :many
+SELECT e.id FROM execution e
+WHERE e.host_id IS NOT NULL AND e.state='preparing' AND e.kind='agent_run'
+  AND EXISTS(SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.host_id=e.host_id AND c.kind='start'
+             AND c.handed_out=false AND c.status='pending')
+ORDER BY e.seq
+`
+
+// Placed agent runs whose newest start command no host has taken yet: placement may still replace them.
+func (q *Queries) DispPlacedUnhandedIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, dispPlacedUnhandedIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dispProblemDismiss = `-- name: DispProblemDismiss :exec
 INSERT INTO problem_dismissal(execution_id, project_id, problem, reason, actor) VALUES ($1::text, $2::text, $3::text, $4::text, $5::text)
 `
