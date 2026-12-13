@@ -726,3 +726,68 @@ func TestIdleStallReusesBotRoutedQuestion(t *testing.T) {
 		}
 	}
 }
+
+// Reads and the answer guard share one premise check, so a card whose Problem
+// lost its stall (or whose system episode moved on) advertises no action.
+func TestStallPremiseCurrent(t *testing.T) {
+	since := time.Now()
+	key := &workStallKey{Kind: "system", SystemIncident: "p1", SystemEpisode: 2}
+	cases := []struct {
+		name string
+		p    db.Problem
+		d    workStallDecision
+		want bool
+	}{
+		{"current", db.Problem{ID: "p1", Reopened: 2, StallSince: &since}, workStallDecision{Key: key}, true},
+		{"cleared stall", db.Problem{ID: "p1", Reopened: 2}, workStallDecision{Key: key}, false},
+		{"new episode", db.Problem{ID: "p1", Reopened: 3, StallSince: &since}, workStallDecision{Key: key}, false},
+		{"other incident", db.Problem{ID: "p2", Reopened: 2, StallSince: &since}, workStallDecision{Key: key}, false},
+		{"task stall", db.Problem{ID: "p3", StallSince: &since}, workStallDecision{Key: &workStallKey{Kind: "idle"}}, true},
+		{"no key", db.Problem{ID: "p3", StallSince: &since}, workStallDecision{}, false},
+	}
+	for _, c := range cases {
+		if got := stallPremiseCurrent(c.p, c.d); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A card whose Problem lost its stall can never be answered; the stale-decision
+// audit withdraws it with a recorded reason while a current card stays open.
+func TestStaleDecisionAuditWithdrawsClearedStallCard(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,state,project_id,directed_by) VALUES($1,'Open work','in_progress','hello-world',$2)`, task, testOwnerEmail)
+	seed := func(since any) string {
+		problem, card := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,asked_by,addressed_to,data)
+			VALUES($1,'operator_decision','hello-world','Invented stall','["Cancel task"]','fleet',$2,
+				jsonb_build_object('problemId',$3::text,'stallEscalation',true,'escalation','work-stall',
+					'stallKey',jsonb_build_object('TaskID',$4::text,'Kind','idle')))`, card, testOwnerEmail, problem, task)
+		lifecycleSQL(t, e, `INSERT INTO problem(id,project_id,cause,source,text,data,question_id,stall_since,stall_stage)
+			VALUES($1,'hello-world',$2,'work-stall','Invented stall',jsonb_build_object('taskId',$3::text,'stallKind','idle'),$4,$5,'owner')`,
+			problem, "invented:"+problem, task, card, since)
+		return card
+	}
+	stale, current := seed(nil), seed(time.Now())
+	if err := auditStaleLifecycleDecisions(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	state := func(id string) (s string) {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", id).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if got := state(stale); got != "withdrawn" {
+		t.Errorf("stale card is %s", got)
+	}
+	if got := state(current); got != "open" {
+		t.Errorf("current card is %s", got)
+	}
+	var n int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='question:'||$1
+		AND payload->>'reason'='The work stall is no longer current'`, stale).Scan(&n); err != nil || n != 1 {
+		t.Errorf("withdrawal audits = %d (%v)", n, err)
+	}
+}
