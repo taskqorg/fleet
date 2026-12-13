@@ -965,6 +965,12 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 	// Only an admission that fails in this pass asks the wake for a retry.
 	attempts := rc.CloseAdmissionAttempts
 	rc.CloseAdmissionError, rc.CloseAdmissionAttempts = "", 0
+	if attempts > 0 {
+		// Persist the clear: a stop before admission must not leave a promised retry behind.
+		if err := reviewReplanSave(q, p, *r); err != nil {
+			return err
+		}
+	}
 	pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
 	if err != nil {
 		return err
