@@ -20,12 +20,12 @@ func closeForgeRequest(ctx forgeContext, ref contract.RepoRef, head, requestID, 
 	if ref.Provider == "gitlab" {
 		cli = "glab"
 	}
-	api := func(callCtx context.Context, method, path string, payload, out any) error {
+	api := func(_ context.Context, method, path string, payload, out any) error {
 		args := []string{"api", "--hostname", ref.Host, "--method", method, "--include", strings.TrimPrefix(path, "/")}
 		if payload != nil {
 			args = append(args, "--input", "-")
 		}
-		cmd := forgeCommandContext(callCtx, ctx, cli, args...)
+		cmd := forgeCommand(ctx, cli, args...)
 		if payload != nil {
 			body, err := json.Marshal(payload)
 			if err != nil {

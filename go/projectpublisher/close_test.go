@@ -118,14 +118,9 @@ func TestCloseManagedPR(t *testing.T) {
 						case method == http.MethodGet && path == "/user":
 							return closeTestJSON(out, map[string]any{"login": actor, "username": actor})
 						case method == http.MethodPost && path == "/graphql":
-							eventAt := closedAt
-							if tc.keepBranch {
-								eventAt = "2026-12-07T21:00:01Z"
-							}
 							return closeTestJSON(out, map[string]any{"data": map[string]any{"node": map[string]any{
-								"id": "invented-node", "state": "CLOSED", "closedAt": closedAt, "headRefOid": op.Head,
-								"timelineItems": map[string]any{"nodes": []any{
-									map[string]any{"__typename": "ClosedEvent", "createdAt": eventAt, "actor": map[string]any{"login": closedBy}},
+								"id": "invented-node", "timelineItems": map[string]any{"nodes": []any{
+									map[string]any{"__typename": "ClosedEvent", "createdAt": closedAt, "actor": map[string]any{"login": closedBy}},
 								}},
 							}}})
 						case method == http.MethodGet && path == repo:
@@ -279,38 +274,31 @@ type retirementTestDeadline struct {
 
 func (c retirementTestDeadline) Deadline() (time.Time, bool) { return c.at, true }
 
-func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
+func TestCloseManagedPRGitHubAppAttribution(t *testing.T) {
 	ref := contract.RepoRef{Provider: "github", Host: Host, Slug: Repo}
 	op := Operation{
 		Action: ClosePR, RetirementStep: RetireClose, Number: 42, Branch: "fleet/work", Prefix: "fleet",
 		Base: "main", Head: strings.Repeat("a", 40), ProviderRepositoryID: RepoID,
 	}
 	const closedAt = "2026-12-11T03:51:55Z"
-	const delayedEventAt = "2026-12-11T03:51:56Z"
 	for _, tc := range []struct {
-		name, eventAt, actorType, actorLogin, priorReopenAt   string
-		missing, appearsAfterFirstRead, late, reopened, moved bool
-		delayedCancellation                                   bool
-		wantErr                                               string
+		name, actorType, actorLogin, wantErr                                      string
+		actorAppears, late, delayedCancellation, moved, changedClosure, wrongNode bool
 	}{
-		{name: "bot login without suffix matches app actor", eventAt: closedAt, actorType: "Bot", actorLogin: Slug},
-		{name: "exact App close with event timestamp one second later", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug},
-		{name: "earlier reopen precedes the current closure", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, priorReopenAt: "2026-12-11T03:51:54Z"},
-		{name: "user login matching slug is rejected", eventAt: delayedEventAt, actorType: "User", actorLogin: Slug, wantErr: "closure actor differs"},
-		{name: "event appears on read-only recheck", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, appearsAfterFirstRead: true},
-		{name: "response arrives after the readback window", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, late: true, wantErr: "current closure event is missing or stale"},
-		{name: "response arrives before deadline cancellation is registered", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, delayedCancellation: true, wantErr: "current closure event is missing or stale"},
-		{name: "missing event", missing: true, wantErr: "current closure event is missing or stale"},
-		{name: "missing actor", eventAt: delayedEventAt, wantErr: "current closure actor is unavailable"},
-		{name: "stale close event", eventAt: "2026-12-11T03:51:54Z", actorType: "Bot", actorLogin: Slug, wantErr: "current closure event is missing or stale"},
-		{name: "unrelated later event", eventAt: "2026-12-11T03:51:57Z", actorType: "Bot", actorLogin: Slug, wantErr: "current closure event could not be attributed"},
-		{name: "latest event reopened", eventAt: delayedEventAt, reopened: true, wantErr: "current closure event could not be attributed"},
-		{name: "same second reopen is ambiguous", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, priorReopenAt: closedAt, wantErr: "current closure event could not be attributed"},
-		{name: "head changed at timeline read", eventAt: delayedEventAt, actorType: "Bot", actorLogin: Slug, moved: true, wantErr: "pull request binding changed"},
+		{name: "current exact closure", actorType: "Bot", actorLogin: Actor},
+		{name: "same second reclosure by another actor", actorType: "Bot", actorLogin: "invented-other[bot]", wantErr: "closure actor differs"},
+		{name: "unexpected actor type", actorType: "User", actorLogin: Actor, wantErr: "closure actor differs"},
+		{name: "actor appears on read-only recheck", actorType: "Bot", actorLogin: Actor, actorAppears: true},
+		{name: "response arrives after the readback window", actorType: "Bot", actorLogin: Actor, late: true, wantErr: "current closure actor is unavailable"},
+		{name: "response arrives before deadline cancellation is registered", actorType: "Bot", actorLogin: Actor, delayedCancellation: true, wantErr: "current closure actor is unavailable"},
+		{name: "missing actor", wantErr: "current closure actor is unavailable"},
+		{name: "changed closure time", actorType: "Bot", actorLogin: Actor, changedClosure: true, wantErr: "pull request binding changed"},
+		{name: "wrong PR node", actorType: "Bot", actorLogin: Actor, wrongNode: true, wantErr: "pull request binding changed"},
+		{name: "head changed during attribution", actorType: "Bot", actorLogin: Actor, moved: true, wantErr: "pull request binding changed"},
 	} {
 		check := func(t *testing.T) {
 			state := "open"
-			closeWrites, timelineReads := 0, 0
+			closeWrites, actorReads := 0, 0
 			api := func(callCtx context.Context, method, path string, payload, out any) error {
 				switch {
 				case method == http.MethodGet && path == "/repos/"+Repo:
@@ -326,16 +314,20 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 					if state == "closed" {
 						at = closedAt
 					}
+					prHead := op.Head
+					if tc.moved && actorReads != 0 {
+						prHead = strings.Repeat("b", 40)
+					}
 					return closeTestJSON(out, map[string]any{
 						"number": 42, "html_url": "https://" + Host + "/" + Repo + "/pull/42",
 						"state": state, "merged": false, "node_id": "invented-node", "closed_at": at,
-						"head": map[string]any{"ref": op.Branch, "sha": op.Head, "repo": map[string]any{"id": RepoID}},
+						"head": map[string]any{"ref": op.Branch, "sha": prHead, "repo": map[string]any{"id": RepoID}},
 						"base": map[string]any{"ref": op.Base, "repo": map[string]any{"id": RepoID}},
 					})
-				case method == http.MethodPost && path == "/graphql":
-					timelineReads++
+				case method == http.MethodGet && path == "/repos/"+Repo+"/issues/42":
+					actorReads++
 					if _, ok := callCtx.Deadline(); !ok {
-						t.Fatal("timeline read must use the readback deadline")
+						t.Fatal("closer read must use the readback deadline")
 					}
 					if tc.late {
 						time.Sleep(11 * time.Second)
@@ -349,25 +341,23 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 							t.Fatal("fixture must return after the deadline and before cancellation")
 						}
 					}
-					var events []any
-					if tc.priorReopenAt != "" {
-						events = append(events, map[string]any{"__typename": "ReopenedEvent", "createdAt": tc.priorReopenAt})
+					issueURL := "https://" + Host + "/" + Repo + "/pull/42"
+					node := "invented-node"
+					if tc.wrongNode {
+						node = "invented-other-node"
 					}
-					switch {
-					case tc.reopened:
-						events = append(events, map[string]any{"__typename": "ReopenedEvent", "createdAt": tc.eventAt})
-					case !tc.missing && (!tc.appearsAfterFirstRead || timelineReads > 1):
-						events = append(events, map[string]any{"__typename": "ClosedEvent", "createdAt": tc.eventAt,
-							"actor": map[string]any{"__typename": tc.actorType, "login": tc.actorLogin}})
+					at := closedAt
+					if tc.changedClosure {
+						at = "2026-12-11T03:51:56Z"
 					}
-					head := op.Head
-					if tc.moved {
-						head = strings.Repeat("b", 40)
+					var closer any
+					if tc.actorLogin != "" && (!tc.actorAppears || actorReads > 1) {
+						closer = map[string]any{"type": tc.actorType, "login": tc.actorLogin}
 					}
-					return closeTestJSON(out, map[string]any{"data": map[string]any{"node": map[string]any{
-						"id": "invented-node", "state": "CLOSED", "closedAt": closedAt, "headRefOid": head,
-						"timelineItems": map[string]any{"nodes": events},
-					}}})
+					return closeTestJSON(out, map[string]any{
+						"number": 42, "node_id": node, "state": "closed", "html_url": issueURL, "closed_at": at,
+						"closed_by": closer, "pull_request": map[string]any{"html_url": issueURL, "merged_at": nil},
+					})
 				default:
 					t.Fatalf("unexpected provider call %s %s", method, path)
 					return nil
@@ -379,8 +369,8 @@ func TestCloseManagedPRGitHubAppBotActor(t *testing.T) {
 				ctx = retirementTestDeadline{Context: ctx, at: time.Now().Add(time.Second)}
 			}
 			obs, err := ManagedRetirementStep(ctx, ref, op, api, Actor, nil)
-			if closeWrites != 1 || (tc.appearsAfterFirstRead && timelineReads != 2) {
-				t.Fatalf("close writes = %d, timeline reads = %d", closeWrites, timelineReads)
+			if closeWrites != 1 || (tc.actorAppears && actorReads != 2) {
+				t.Fatalf("close writes = %d, closer reads = %d", closeWrites, actorReads)
 			}
 			if tc.wantErr != "" {
 				if obs != (RetirementObservation{}) || err == nil || !strings.HasPrefix(err.Error(), RetirementFence) || !strings.Contains(err.Error(), tc.wantErr) {

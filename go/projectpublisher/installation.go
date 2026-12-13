@@ -459,7 +459,11 @@ func (i *installation) api(ctx context.Context, bearer, method, endpoint string,
 	if err != nil {
 		return errors.New("publisher-provider-input-invalid")
 	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
+	if bearer == "" {
+		req.Header.Set("Cache-Control", "no-cache")
+	} else {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	if body != nil {
