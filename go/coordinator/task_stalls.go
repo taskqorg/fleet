@@ -120,6 +120,32 @@ func (a *App) wakeTaskStalls() {
 	}
 }
 
+type workStallsKey struct {
+	scope                 Scope
+	person, grants, agent string
+	include, exclude      string
+	authGeneration        uint64
+	showDeleted           bool
+}
+
+type workStallsObservation struct {
+	key       workStallsKey
+	reply     contract.WorkStallsViewReply
+	completed time.Time
+}
+
+type workStallsRead struct {
+	arrived            time.Time
+	authGeneration     uint64
+	previous, observed *workStallsObservation
+}
+
+func workStallsFilter(ids []string) string {
+	ids = append([]string{}, ids...)
+	slices.Sort(ids)
+	return string(jsonBytes(slices.Compact(ids)))
+}
+
 func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.WorkStallsViewReply, error) {
 	out := contract.WorkStallsViewReply{Stalls: []contract.WorkStallRow{}}
 	if err := excludeCheck(r.ExcludeProjectIds); err != nil {
@@ -128,6 +154,35 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 	if slices.Contains(r.ProjectIds, "") {
 		return out, fail(400, "Use '-' for work outside projects")
 	}
+	_, diagnostic := q.tx.(*recordingTx)
+	if read := q.stallsRead; read != nil && !diagnostic {
+		// Overlapping reads can share a settled observation after their own
+		// authorization. A sequential poll always takes a fresh observation.
+		key := workStallsKey{
+			agent: q.agent, include: workStallsFilter(r.ProjectIds), exclude: workStallsFilter(r.ExcludeProjectIds),
+			authGeneration: read.authGeneration,
+		}
+		if scope := requestDatabaseScope(q); scope != nil {
+			key.scope = *scope
+		}
+		if q.person != nil {
+			key.person, key.grants = q.person.Email, grantsVersion(q.person)
+		}
+		key.showDeleted, _ = q.ctx().Value(showDeletedKey{}).(bool)
+		if last := read.previous; last != nil && last.key == key && read.arrived.Before(last.completed) {
+			return last.reply, nil
+		}
+		out, err := readWorkStallsView(q, r)
+		if err == nil {
+			read.observed = &workStallsObservation{key: key, reply: out}
+		}
+		return out, err
+	}
+	return readWorkStallsView(q, r)
+}
+
+func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.WorkStallsViewReply, error) {
+	out := contract.WorkStallsViewReply{Stalls: []contract.WorkStallRow{}}
 	ctx, query := obs.Start(q.ctx(), "work_stalls_view.query", obs.KindInternal)
 	rows, err := q.db().WorkStallsView(ctx, db.WorkStallsViewParams{
 		Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...),

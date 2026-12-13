@@ -568,6 +568,7 @@ type Request struct {
 	taskYoutrack *taskYoutrackLink // verified before the task_create write transaction
 	tx           pgx.Tx
 	accessTx     pgx.Tx // tx on which refreshRequestAccess already ran
+	stallsRead   *workStallsRead
 	// later: a trigger pass's bot wakes over several subjects, sent each in its own transaction after the pass, and the
 	// trigger's state, committed after them (triggerPass); nil elsewhere, where they go in the caller's transaction.
 	later *laterPass

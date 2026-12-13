@@ -11,6 +11,7 @@ import (
 	"errors"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,11 +48,37 @@ func (s *Store) read(ctx context.Context, q *Request, retry bool, fn func(q *Req
 	if ctx.Value(dbPoolOperationKey{}) == workStallsOperation {
 		// Keep the view, including recovery and settlement, within one read
 		// slot. Wait before BEGIN so other operations can still check out.
+		arrived := time.Now()
 		release, _, err := s.workStallQueue.enter(ctx, "work_stalls_view.admission")
 		if err != nil {
 			return err
 		}
 		defer release()
+		if q != nil {
+			read := &workStallsRead{arrived: arrived, previous: s.lastWorkStalls}
+			s.authMu.Lock()
+			read.authGeneration = s.authGeneration
+			s.authMu.Unlock()
+			defer func() { q.stallsRead = nil }()
+			err := s.run(ctx, q, false, nil, retry, func(q *Request) error {
+				read.observed = nil
+				// A changed authority generation invalidates an earlier result.
+				s.authMu.Lock()
+				stable := s.authWrites == 0 && read.authGeneration == s.authGeneration
+				s.authMu.Unlock()
+				if stable {
+					q.stallsRead = read
+				} else {
+					q.stallsRead = nil
+				}
+				return fn(q)
+			})
+			if err == nil && read.observed != nil {
+				read.observed.completed = time.Now()
+				s.lastWorkStalls = read.observed
+			}
+			return err
+		}
 	}
 	return s.run(ctx, q, false, nil, retry, fn)
 }

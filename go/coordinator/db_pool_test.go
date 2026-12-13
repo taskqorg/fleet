@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,8 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 )
 
-// T-FLT-973: concurrent stall reads must leave shared slots for me. Block
-// WorkStallsView at the database so an unrelated read must finish before it.
+// Requirement: overlapping Live polls share a successful stall result and leave a slot for me.
+// Risk: repeated queries fill the pool or a later independent poll serves an old result.
 func TestWorkStallsReadLeavesPoolAvailable(t *testing.T) {
 	t.Setenv("FLEET_DB_ACQUIRE_TIMEOUT_MS", "1000")
 	e := openTestCoordinator(t, false)
@@ -37,6 +38,13 @@ func TestWorkStallsReadLeavesPoolAvailable(t *testing.T) {
 	if _, err := blocker.Exec(ctx, "LOCK TABLE problem IN ACCESS EXCLUSIVE MODE"); err != nil {
 		t.Fatal(err)
 	}
+	var successfulQueries atomic.Int32
+	obs.SetSink(func(s *obs.Span) {
+		if s.Name == "work_stalls_view.query" && s.Outcome == obs.OK {
+			successfulQueries.Add(1)
+		}
+	})
+	defer obs.SetSink(nil)
 
 	call := func(ctx context.Context, name string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/ops/"+name, strings.NewReader("{}"))
@@ -122,6 +130,15 @@ func TestWorkStallsReadLeavesPoolAvailable(t *testing.T) {
 		if response := result(done); response.Code != http.StatusOK || response.Body.String() != "{\"stalls\":[]}\n" {
 			t.Fatalf("read after cancellation and rollback: %d %s", response.Code, response.Body)
 		}
+	}
+	if got := successfulQueries.Load(); got != 1 {
+		t.Fatalf("overlapping polls completed %d queries, want one", got)
+	}
+	if response := call(ctx, "work_stalls_view"); response.Code != http.StatusOK {
+		t.Fatalf("sequential poll: %d %s", response.Code, response.Body)
+	}
+	if got := successfulQueries.Load(); got != 2 {
+		t.Fatalf("sequential poll must read again, total successful queries: %d", got)
 	}
 }
 

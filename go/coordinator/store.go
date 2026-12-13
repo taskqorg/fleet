@@ -33,6 +33,7 @@ type Store struct {
 	globalQueue    transactionQueue
 	dispatchQueue  transactionQueue
 	workStallQueue transactionQueue
+	lastWorkStalls *workStallsObservation // accessed only while holding workStallQueue
 	authMu         sync.Mutex
 	authWrites     int
 	authGeneration uint64
