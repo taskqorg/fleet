@@ -23,6 +23,7 @@ class CacheTest(unittest.TestCase):
         state = self.root / "state"
         state.mkdir()
         (state / "leases").mkdir()
+        (state / "prune.state").write_bytes(b"0")
         for name in ("entry.lock", "cache.lock"):
             (state / name).touch()
         self.enterContext(patch.multiple(cache, CACHE=self.directory, STATE=state, GIB=4096))
@@ -79,14 +80,18 @@ class CacheTest(unittest.TestCase):
     def test_retry_trims_after_eviction_already_finished(self):
         for i in range(6):
             self.entry(f"entry-{i}", i + 100)
+        progress = cache.STATE / "prune.state"
+        inode = progress.stat().st_ino
         with patch.object(cache, "trim_root", side_effect=OSError("trim unavailable")):
             with self.assertRaisesRegex(OSError, "trim unavailable"):
                 cache.prune()
         self.check_trim_size()
+        self.assertEqual(progress.read_bytes(), b"1")
 
         cache.prune()
         self.trim.assert_called_once()
-        self.assertFalse((cache.STATE / "prune.pending").exists())
+        self.assertEqual(progress.read_bytes(), b"0")
+        self.assertEqual(progress.stat().st_ino, inode)
 
     def test_guard_keeps_above_threshold_and_clears_below_it(self):
         path = self.entry("00/hash-d/tool", 100)

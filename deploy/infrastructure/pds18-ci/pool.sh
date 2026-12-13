@@ -85,6 +85,11 @@ for lock in entry.lock cache.lock; do
   touch "$state/$lock"
   chmod 0644 "$state/$lock"
 done
+# Reserve the retry-state inode and its first block before the cache fills the filesystem.
+if [ ! -s "$state/prune.state" ]; then
+  printf '0' > "$state/prune.state"
+  sync "$state/prune.state"
+fi
 # The stopped slot cgroups are empty, so leases left by killed commands are stale.
 find "$state/leases" -mindepth 1 -maxdepth 1 -type f -delete
 

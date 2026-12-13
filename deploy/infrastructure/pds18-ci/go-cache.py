@@ -101,14 +101,17 @@ def evict(used):
 
 
 def prune():
-    with cache_lock(exclusive=True):
-        pending = STATE / "prune.pending"
+    with cache_lock(exclusive=True), (STATE / "prune.state").open("r+b", buffering=0) as progress:
+        pending = progress.read(1)
         used = cache_bytes()
-        if used <= 40 * GIB and not pending.exists():
+        if used <= 40 * GIB and pending == b"0":
             return
 
-        # Resume an interrupted eviction, or retry fstrim, even below the high watermark.
-        pending.touch()
+        # Reuse the reserved block even when there are no free inodes or data blocks.
+        if pending != b"1":
+            progress.seek(0)
+            progress.write(b"1")
+            os.fsync(progress.fileno())
         if used >= 30 * GIB:
             evict(used)
             used = cache_bytes()
@@ -116,7 +119,9 @@ def prune():
             raise RuntimeError(f"PDS18 Go cache is still {used} bytes after eviction")
         print(f"Pruned {CACHE} to {used} bytes.", flush=True)
         trim_root()
-        pending.unlink()
+        progress.seek(0)
+        progress.write(b"0")
+        os.fsync(progress.fileno())
 
 
 def raise_walk_error(error):
