@@ -25,10 +25,11 @@ import (
 )
 
 const (
-	logRotateBytes = 10 << 20
-	logTailLines   = 200
-	logTailBytes   = 256 << 10
-	statusEvery    = time.Hour
+	logRotateBytes          = 10 << 20
+	logTailLines            = 200
+	logTailBytes            = 256 << 10
+	statusEvery             = time.Hour
+	diagnosedOutboxFailures = 20
 )
 
 var (
@@ -217,8 +218,8 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 	}
 	if rs, err := db.Query(`SELECT route,body,status,reason,failed_at FROM (
 		SELECT rowid,route,body,status,reason,failed_at FROM outbox_failed WHERE failed_at > ?
-		ORDER BY (reason LIKE ?) DESC, rowid DESC LIMIT 20
-	) ORDER BY rowid DESC`, nowMs()-24*time.Hour.Milliseconds(), contract.OutboxSetAsideReasonPrefix+"%"); err == nil {
+		ORDER BY (reason LIKE ?) DESC, rowid DESC LIMIT ?
+	) ORDER BY rowid DESC`, nowMs()-24*time.Hour.Milliseconds(), contract.OutboxSetAsideReasonPrefix+"%", diagnosedOutboxFailures); err == nil {
 		for rs.Next() {
 			var f contract.DiagnosisOutboxFailed
 			var body string

@@ -106,7 +106,7 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 			return out, err
 		}
 		runtime, err := liveIndexQuery(ctx, "RulesFlow", func(ctx context.Context) (db.RulesFlowRow, error) {
-			return d.RulesFlow(ctx, db.RulesFlowParams{ObservedAt: tstz(observed), ProjectID: r.ProjectId})
+			return d.RulesFlow(ctx, db.RulesFlowParams{ObservedAt: tstz(observed), ProjectID: r.ProjectId, ObservedOnly: true})
 		})
 		if err != nil {
 			return out, err

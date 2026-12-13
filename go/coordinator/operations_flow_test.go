@@ -251,6 +251,20 @@ func TestOperationsFlowRules(t *testing.T) {
 	if got := observe(&open).flow; got.ClosedDay != 3 || got.ClosedWaitShare != 0.5 || got.WaitProjects != 0 || got.RunSecsDay != 3*2*3600 {
 		t.Fatalf("closed tasks with open runs: %+v", got)
 	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed', observation='unconfirmed', ended_at=$1,
+		started_at=$1::timestamptz - interval '5 hours', last_seen_at=$1::timestamptz - interval '4 hours'
+		WHERE id='recent'`, at)
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		flow, err := q.db().RulesFlow(q.ctx(), db.RulesFlowParams{
+			ObservedAt: tstz(at), ObservedOnly: true, ProjectID: ptr("specq"),
+		})
+		if err == nil && flow.RunSecs3h != 0 {
+			t.Errorf("Live recent work counts silence after the last report: %v seconds", flow.RunSecs3h)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if got := flowFindings(db.RulesFlowRow{ClosedDay: 5, ClosedWaitShare: 0.75, WaitWorstShare: 0.75, FailedStale: 4, Active: 2}); len(got) != 0 {
 		t.Fatalf("at the thresholds: %+v", got)
 	}

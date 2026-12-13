@@ -1187,6 +1187,14 @@ func (p *outboxPass) poisoned(r outboxRow, value M, a answer, reason string) err
 	if _, err := tx.Exec("DELETE FROM outbox WHERE rowid=?", r.n); err != nil {
 		return err
 	}
+	if r.route == spansRoute {
+		// Failed telemetry keeps only the metadata that host diagnosis can report.
+		if _, err := tx.Exec(`DELETE FROM outbox_failed WHERE route=? AND rowid NOT IN (
+			SELECT rowid FROM outbox_failed WHERE route=? ORDER BY rowid DESC LIMIT ?
+		)`, spansRoute, spansRoute, diagnosedOutboxFailures); err != nil {
+			return err
+		}
+	}
 	own := false
 	// Only the event types are read: a batch that does not decode otherwise still counts by its types.
 	batch := typed[struct {

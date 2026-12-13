@@ -103,12 +103,16 @@ func (q *Queries) RulesCompletedTasks(ctx context.Context, arg RulesCompletedTas
 
 const rulesFlow = `-- name: RulesFlow :one
 WITH at AS (SELECT $1::timestamptz AS t), runs AS (
- -- An open run counts up to its last confirmation by the host, so a row nobody ended does not count as work.
- -- A confirmation older than the start ends the run at its start.
- SELECT e.started_at, coalesce(e.ended_at, greatest(e.started_at, least(at.t, coalesce(e.last_seen_at, e.started_at) + interval '10 minutes'))) AS ended_at
+ -- Live counts observed time. The digest keeps its existing confirmation window.
+ SELECT e.started_at, CASE
+   WHEN e.ended_at IS NOT NULL AND (NOT $2::boolean OR e.observation='confirmed') THEN e.ended_at
+   WHEN NOT $2::boolean
+     THEN greatest(e.started_at, least(at.t, coalesce(e.last_seen_at, e.started_at) + interval '10 minutes'))
+   WHEN e.last_seen_at IS NOT NULL THEN least(e.ended_at, e.last_seen_at)
+ END AS ended_at
  FROM execution e, at
  WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.task_id IS NOT NULL AND e.started_at IS NOT NULL
-   AND ($2::text IS NULL OR e.project_id = $2::text)
+   AND ($3::text IS NULL OR e.project_id = $3::text)
    -- The lower bound keeps the read on recent rows; a run older than 15 days is not counted.
    AND e.started_at < at.t AND e.started_at > at.t - interval '15 days' AND coalesce(e.ended_at, at.t) > at.t - interval '8 days'
    AND (e.ended_at > e.started_at OR (e.ended_at IS NULL AND e.state IN ('preparing', 'running') AND e.observation = 'confirmed'))
@@ -116,13 +120,13 @@ WITH at AS (SELECT $1::timestamptz AS t), runs AS (
  -- Agent runs preparing or running that their host confirmed in the last 10 minutes; a preparing run has no start yet.
  SELECT e.id FROM execution e, at
  WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.task_id IS NOT NULL AND e.ended_at IS NULL
-   AND ($2::text IS NULL OR e.project_id = $2::text)
+   AND ($3::text IS NULL OR e.project_id = $3::text)
    AND e.state IN ('preparing', 'running') AND e.observation = 'confirmed'
    AND coalesce(e.last_seen_at, e.started_at) > at.t - interval '10 minutes' AND coalesce(e.last_seen_at, e.started_at) <= at.t
 ), tasks AS (
  SELECT t.id, t.project_id, t.state, t.held_by, t.created_at, t.state_at, coalesce(t.accepted_at, t.state_at) AS done_at
  FROM task t, at
- WHERE t.tombstoned_at IS NULL AND ($2::text IS NULL OR t.project_id = $2::text)
+ WHERE t.tombstoned_at IS NULL AND ($3::text IS NULL OR t.project_id = $3::text)
    -- Completed tasks are read for 8 days; every task in another state is read.
    AND (t.state <> 'completed' OR t.state_at > at.t - interval '8 days' OR t.accepted_at > at.t - interval '8 days')
 ), done AS (
@@ -149,7 +153,7 @@ WITH at AS (SELECT $1::timestamptz AS t), runs AS (
 ), asked AS (
  SELECT q.asked_at FROM question q
  WHERE q.tombstoned_at IS NULL AND q.state = 'open'
-   AND ($2::text IS NULL OR q.project_id = $2::text)
+   AND ($3::text IS NULL OR q.project_id = $3::text)
    AND (q.kind = 'acceptance'
      OR (q.kind = 'operator_decision' AND coalesce(q.addressed_to,'') NOT LIKE 'bot:%'
          AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NULL)
@@ -186,8 +190,9 @@ FROM at
 `
 
 type RulesFlowParams struct {
-	ObservedAt pgtype.Timestamptz
-	ProjectID  *string
+	ObservedAt   pgtype.Timestamptz
+	ObservedOnly bool
+	ProjectID    *string
 }
 
 type RulesFlowRow struct {
@@ -213,7 +218,7 @@ type RulesFlowRow struct {
 // closed tasks, the waiting share of the tasks closed in 24 hours (overall and by project), open tasks, failed tasks awaiting triage,
 // questions waiting for a person. A share of -1 is unknown.
 func (q *Queries) RulesFlow(ctx context.Context, arg RulesFlowParams) (RulesFlowRow, error) {
-	row := q.db.QueryRow(ctx, rulesFlow, arg.ObservedAt, arg.ProjectID)
+	row := q.db.QueryRow(ctx, rulesFlow, arg.ObservedAt, arg.ObservedOnly, arg.ProjectID)
 	var i RulesFlowRow
 	err := row.Scan(
 		&i.RunSecs3h,
