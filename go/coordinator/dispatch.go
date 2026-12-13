@@ -335,6 +335,7 @@ type candidate struct {
 	modelProfile     json.RawMessage
 	modelClassRef    *contract.DefinitionRef
 	drawnKind        string
+	reviewWriter     string
 	Subscription     *candidateSubscription `json:"subscription"`
 	Host             string                 `json:"host"`
 	Skipped          string                 `json:"skipped,omitempty"`
@@ -1759,7 +1760,8 @@ func recordDecision(q *Request, e *dispatchExecution, polling string, cs []*cand
 			Reason       string                 `json:"reason,omitempty"`
 			TraceID      string                 `json:"traceId,omitempty"`
 			Draw         *balanceDraw           `json:"draw,omitempty"`
-		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move, reason, traceID, describeBalanceDraw(cs, winner)})
+			Review       *reviewIndependence    `json:"review,omitempty"`
+		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move, reason, traceID, describeBalanceDraw(cs, winner), describeReviewIndependence(cs, winner)})
 	}
 	err := q.db().DispRouteDecision(q.ctx(), db.DispRouteDecisionParams{ExecutionID: e.ID, ProjectID: e.projectID(), HostID: strPtr(polling), Candidates: jsonBytes(cs), Winner: w})
 	span.End(err)
@@ -2253,6 +2255,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					claimed.rest = recordRest{}
 				}
 				claimed.rest["reviewNote"] = jsonBytes(autoCodexReviewNote(cs))
+			}
+			if review := describeReviewIndependence(cs, best); review != nil && review.SameHarness {
+				if claimed.rest == nil {
+					claimed.rest = recordRest{}
+				}
+				claimed.rest["reviewNote"] = jsonBytes("Review runs on the writer's agent kind in its own conversation and profile. " + review.Reason)
 			}
 			if _, err := a.startCandidate(q, claimed, best); err != nil {
 				var pending *designBuildWait

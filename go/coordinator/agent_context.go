@@ -1445,8 +1445,10 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	if pid != "" && reviewer == "" && fixedReview != "" && !legacyCheckout {
 		reviewer = fixedReview
-		if scopedReview && pid == fleetReviewProject && fixedReview == reviewClaude && deref(r.Account) == "" {
-			reviewer = reviewAuto // preserve the default of the existing Fleet Review picker
+		// The mapped reviewer role names no provider: Auto places it on a permitted agent kind. Codex stays
+		// behind its role grant, so outside Fleet only a project that maps the Codex reviewer gets Auto.
+		if scopedReview && (pid == fleetReviewProject || fixedReview == reviewCodex) && deref(r.Account) == "" {
+			reviewer = reviewAuto
 		}
 	}
 	if reviewer != "" && (r.Access != nil && *r.Access != "read" || isTrue(r.Branch) || given["siteTargetId"]) {
