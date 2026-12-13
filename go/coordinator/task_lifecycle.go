@@ -314,12 +314,17 @@ func withdrawStaleLifecycleDecisions(q *Request, filter db.StaleLifecycleDecisio
 }
 
 func withdrawLifecycleDecision(q *Request, id string, projectID *string, reason string) error {
+	return withdrawLifecycleDecisionWithKind(q, id, projectID, reason, "")
+}
+
+func withdrawLifecycleDecisionWithKind(q *Request, id string, projectID *string, reason, kind string) error {
 	withdrawal := jsonBytes(struct {
+		Kind      string `json:"kind,omitempty"`
 		Reason    string `json:"reason"`
 		Actor     string `json:"actor"`
 		At        int64  `json:"at"`
 		Automatic bool   `json:"automatic"`
-	}{reason, actor(q, "fleet"), nowMs(), true})
+	}{kind, reason, actor(q, "fleet"), nowMs(), true})
 	moved, err := questionTransition(q, id, questionEvent{To: "withdrawn", Withdrawal: withdrawal})
 	if err != nil || !moved {
 		return err
@@ -968,6 +973,9 @@ func settleInstalledRecoveryLease(q *Request, now time.Time, t db.Task, recovery
 	if err != nil || !taskCanReviewResult(current) || deref(current.WaitReason) == deliveredResult {
 		return reason, time.Time{}, err
 	}
+	if wait, err := scheduledStallObservation(q, current, now); err != nil || wait.Reason != "" {
+		return wait.Reason, wait.ScheduledAt, err
+	}
 	deadline := recoveryLeaseDeadline(current, recovery, latest)
 	if deadline.IsZero() || deadline.After(now) {
 		return reason, deadline, nil
@@ -1043,6 +1051,9 @@ func taskResultRejected(q *Request, taskID, executionID string) (bool, error) {
 }
 
 func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExecution, r db.TaskRecovery) (string, time.Time, error) {
+	if wait, err := taskStallPrerequisite(q, t, now); err != nil || wait.Reason != "" {
+		return wait.Reason, time.Time{}, err
+	}
 	s, err := taskContinuationSession(q, t, e)
 	if err != nil {
 		return blockedResultContinuation(q, t, e, err)
@@ -1949,6 +1960,11 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	}
 	if offer != nil {
 		return offer, nil
+	}
+	if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil {
+		return nil, err
+	} else if wait.Reason != "" {
+		return makeAction(contract.TaskNextActionKindReconcile, "coordinator", wait.Ref, wait.Reason), nil
 	}
 	if problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, recoveryRetryRefused)); err == nil {
 		duty, err := taskRecoveryDutyStatus(q, deref(t.ProjectID))

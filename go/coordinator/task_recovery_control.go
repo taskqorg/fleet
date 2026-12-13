@@ -543,6 +543,13 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	if pendingWork {
 		return fail(409, "Task work or an answer continuation is pending")
 	}
+	if action == "retry" {
+		if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil {
+			return err
+		} else if wait.Reason != "" {
+			return fail(409, wait.Reason)
+		}
+	}
 	if kind == "stalled" || kind == "result" {
 		slot := 0
 		if action == "offer" {

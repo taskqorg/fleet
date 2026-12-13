@@ -105,8 +105,14 @@ func stallLegacySince(since time.Time, t db.Task) time.Time {
 
 func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, error) {
 	e, t, d, decisionID, err := stallDecisionContext(q, p, supersedes, true)
-	if err != nil || decisionID != "" {
+	if err != nil {
 		return "", err
+	}
+	if held, err := retainTaskStallWait(q, p, e, t, time.Now()); err != nil || held {
+		return "", err
+	}
+	if decisionID != "" {
+		return "", nil
 	}
 	if e.TaskID != "" {
 		// The audit's earlier signal may predate an operator pause or hold.
@@ -284,6 +290,9 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 		if errors.As(err, &refusal) && refusal.Code < 500 {
 			return t, nil, nil
 		}
+		return t, nil, err
+	}
+	if wait, err := stallActionPrerequisite(q, p, t); err != nil || wait.Reason != "" {
 		return t, nil, err
 	}
 	eligible, err := checkedRecoveryControls(actions, func(action string) error {

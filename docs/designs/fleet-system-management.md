@@ -154,6 +154,8 @@ The generated owner escalation in Needs you and Telegram offers eligible retry, 
 
 Before creating a generic recovery card, Fleet checks the current task and its blocking prerequisites. A paused or held task, or a task with a paused blocking prerequisite, stays quiet. For the same task, failed execution and blocker class, a prior escalation still counts after withdrawal or a change to the task state or wait reason. A new failure follows normal recovery. The duty bot can still submit a genuine owner decision through `problem_escalate` under its existing authority and duplicate checks.
 
+A named schedule for an installed task's required observation, or a recorded external-authority decision on the exact current delivery, keeps that prerequisite in the recovery Problem. A review refusal on the current published head stays with the typed review replan. If the typed binding is missing, Problems duty receives the exact technical prerequisite. The audit withdraws open generic stall cards for these waits with a reason. Existing decisions, schedules, delivery observations and active runs retain their authority. A prerequisite recorded for routing grants no permission to replay work or act on a forge.
+
 Automatic and duty-bot owner escalations include the stalled worker turn's report summary and the Problem's latest note when available. Telegram excerpts each source independently within its card details budget.
 
 A delivery failure opens a system Problem for HAL0. Confirmed send failures retry through the outbox. The task stall clears when the source condition clears. [Live](../design-system/pages/live.md) reads the current count, reasons and times. The audit retains who received each pass.
