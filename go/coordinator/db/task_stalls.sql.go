@@ -196,6 +196,22 @@ func (q *Queries) TaskStallBlockedTaskCodes(ctx context.Context, dependsOnTaskID
 	return items, nil
 }
 
+const taskStallBotRoutedQuestion = `-- name: TaskStallBotRoutedQuestion :one
+SELECT EXISTS (
+  SELECT 1 FROM question
+  WHERE task_id=$1 AND state='open' AND tombstoned_at IS NULL
+    AND addressed_to LIKE 'bot:%' AND asked_by IS DISTINCT FROM 'fleet'
+)::boolean
+`
+
+// An open technical question addressed to a bot carries the task's routing.
+func (q *Queries) TaskStallBotRoutedQuestion(ctx context.Context, taskID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskStallBotRoutedQuestion, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskStallExternalDecisions = `-- name: TaskStallExternalDecisions :many
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE task_id=$1::text AND project_id=$2::text AND tombstoned_at IS NULL

@@ -682,3 +682,47 @@ func TestWorkStallsViewProductionHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// An open bot-addressed question already routes the stalled task's prerequisite:
+// the owner gets no second generic card. An idle task without one still does.
+func TestIdleStallReusesBotRoutedQuestion(t *testing.T) {
+	for _, routed := range []bool{true, false} {
+		e := openTestCoordinator(t, false)
+		id, run := newID(), newID()
+		lifecycleTask(t, e, id, newID(), run, "cancelled")
+		lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			task, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			return taskRecoveryProblem(q, task, run, "", "needs a member", recoveryRetryRefused)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := auditTaskLiveness(e.ctx, e.app, time.Now().Add(taskIdleInterval()+time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if routed {
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,addressed_to)
+				VALUES('routed-q','agent_question','specq',$1,'Installed check needs a member','agent','bot:pm')`, id)
+		}
+		var p db.Problem
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+			p, err = q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "stalled"))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var card string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) (err error) {
+			card, err = askWorkStallDecision(q, p, "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if routed == (card != "") {
+			t.Errorf("routed=%t: unexpected owner card %q", routed, card)
+		}
+	}
+}

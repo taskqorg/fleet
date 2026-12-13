@@ -155,6 +155,14 @@ SELECT EXISTS (
   WHERE d.task_id=$1 AND d.kind='blocks' AND prerequisite.state='paused' AND prerequisite.tombstoned_at IS NULL
 )::boolean;
 
+-- name: TaskStallBotRoutedQuestion :one
+-- An open technical question addressed to a bot carries the task's routing.
+SELECT EXISTS (
+  SELECT 1 FROM question
+  WHERE task_id=$1 AND state='open' AND tombstoned_at IS NULL
+    AND addressed_to LIKE 'bot:%' AND asked_by IS DISTINCT FROM 'fleet'
+)::boolean;
+
 -- name: TaskStallObservationSchedules :many
 -- A scheduled observation names its task and installed change. These
 -- instructions can retain a wait and confer no work authority.

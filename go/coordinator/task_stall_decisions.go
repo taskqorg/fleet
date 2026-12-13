@@ -129,6 +129,15 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if d.Key.Kind == "question" {
 		return "", nil // The source question carries the decision.
 	}
+	if e.TaskID != "" && e.OwnerOnlyReason == ownerOnlyNone && prerequisiteWorkStall(d.Key.Kind) {
+		// An open bot-addressed question already routes the task's prerequisite
+		// (never for a confirmed owner-only blocker, which keeps its owner card).
+		// The bot stages keep watching liveness; no second owner card is made.
+		routed, err := q.db().TaskStallBotRoutedQuestion(q.ctx(), &t.ID)
+		if err != nil || routed {
+			return "", err
+		}
+	}
 	owner := ownerEmail(q)
 	if owner == "" {
 		return "", errors.New("work stall: Fleet owner is unavailable")
