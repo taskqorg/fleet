@@ -19,6 +19,7 @@ Technical designs, briefs and their reviews. A design here is accepted direction
 * `fleet-harness-contract.md`: minimum production adapter contract and source coverage for Claude Code, Codex and Antigravity.
 * `fleet-connections.md`: API key connections, the Fleet gateway copied from Pipe's read lane, per-run tokens, call methods, file transfer and deleting Pipe.
 * `fleet-project-access.md`: project resource access: access servers, grants, the owner's approval card, the provisioner, `fleet-provision` recipes and probes.
+* `fleet-agent-changes.md`: access and infrastructure changes by agents with owner approval: inventory, gaps, hand-off cards, safety classes, approval record and build order (proposal).
 * `fleet-conversations.md`: the conversation model (one conversation per line of work, grouped by bot, PM, room and task) and the Conversations screen: task history, paging both ways, typed transcript blocks, copy, question and result cards, the Results page.
 * `fleet-asset-pipelines.md`: provider keys from the Keychain into connections, deleting AssetQ, registry statuses and `maps_to`, Meshy and image pipelines with Blender on the Mac, per-use-case judges, `loop`, the character pipeline.
 * `fleet-stack.md`: Go for every service and the migration order, delivery order, rule delivery, toolchain, MCP subcommands.
