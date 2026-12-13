@@ -102,6 +102,12 @@ type publishingGCTask struct {
 	merged          deliveryMergedPR
 }
 
+// sameRepoURL reports whether two request URLs name the same repository: a replacement elsewhere replaces nothing.
+func sameRepoURL(a, b string) bool {
+	i, j := strings.LastIndex(a, "/"), strings.LastIndex(b, "/")
+	return i > 0 && j > 0 && strings.EqualFold(a[:i], b[:j])
+}
+
 func (t publishingGCTask) reason(requestURL string) string {
 	switch {
 	case t.id == "":
@@ -111,7 +117,7 @@ func (t publishingGCTask) reason(requestURL string) string {
 	case t.state == string(db.TaskStateCancelled):
 		return gcCancelled
 	case t.state == string(db.TaskStateCompleted) && t.merged.Number > 0 && t.merged.URL != "" &&
-		!strings.EqualFold(t.merged.URL, requestURL) && !publishingGCTime(t.merged.MergedAt).IsZero() &&
+		!strings.EqualFold(t.merged.URL, requestURL) && sameRepoURL(t.merged.URL, requestURL) && !publishingGCTime(t.merged.MergedAt).IsZero() &&
 		t.merged.Stage != "ambiguous":
 		return gcSuperseded
 	default:

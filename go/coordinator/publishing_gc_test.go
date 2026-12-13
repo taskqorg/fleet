@@ -200,3 +200,18 @@ func TestPublishingGCStaleDraftActivity(t *testing.T) {
 		})
 	}
 }
+
+// A completed task retires its open request only when the merged replacement is in the same repository.
+func TestPublishingGCSupersededNeedsMatchingReplacement(t *testing.T) {
+	merged := func(url string) publishingGCTask {
+		return publishingGCTask{id: "t", state: string(db.TaskStateCompleted),
+			merged: deliveryMergedPR{Number: 9, URL: url, MergedAt: time.Now().UTC().Format(time.RFC3339), Stage: "merged"}}
+	}
+	open := "https://github.com/invented/repo/pull/1"
+	if got := merged("https://github.com/invented/repo/pull/9").reason(open); got != gcSuperseded {
+		t.Fatalf("same-repository replacement gave %q", got)
+	}
+	if got := merged("https://github.com/invented/other/pull/9").reason(open); got != "" {
+		t.Fatalf("replacement in another repository retired the request: %q", got)
+	}
+}

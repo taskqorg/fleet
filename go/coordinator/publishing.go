@@ -1772,6 +1772,11 @@ func publishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contra
 }
 
 func runPublishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contract.PublishingClosePrReply, error) {
+	return runPublishingClosePRKeep(q, r, false)
+}
+
+// runPublishingClosePRKeep closes the request and, with keepBranch, leaves the source ref in place.
+func runPublishingClosePRKeep(q *Request, r *contract.PublishingClosePrRequest, keepBranch bool) (contract.PublishingClosePrReply, error) {
 	if strings.TrimSpace(r.ProjectId) == "" || r.Number <= 0 || !validForgeBranch(r.Branch) || !contract.ValidPublishingSHA(r.ExpectedHeadSha) {
 		return contract.PublishingClosePrReply{}, fail(400, "Close requires a project, request number, branch and exact expectedHeadSha")
 	}
@@ -1779,7 +1784,7 @@ func runPublishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (con
 	result, err := runPublishingMutation[contract.PublishingClosePrReply](q, publishingMutationParams{
 		action: projectpublisher.ClosePR, requestID: requestID, projectID: &r.ProjectId,
 		repoID: r.RepoId, repo: r.Repo, hostID: r.HostId, branch: &r.Branch, number: &r.Number,
-		expectedHeadSha: &r.ExpectedHeadSha, body: r.Comment,
+		expectedHeadSha: &r.ExpectedHeadSha, body: r.Comment, keepBranch: keepBranch,
 	})
 	if err != nil {
 		return result, err
