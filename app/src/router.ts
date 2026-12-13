@@ -93,9 +93,18 @@ export function syncLocation(restore = false) {
   const top = retained.at(-1)!;
   const url = readInternal();
   if (top.url.peek().split('?')[0] !== url.split('?')[0]) top.selection.value = undefined;
-  if (restore) top.returning.value = state?.snapshot ? { url, snapshot: state.snapshot } : undefined;
-  else if (top.url.peek() !== url) top.returning.value = undefined;
-  if (restore && state?.snapshot) top.selection.value = state.snapshot.selected;
+  if (restore) {
+    // Stall returns carry their own opener and scroll. A snapshot from an
+    // earlier retained route (such as Balancing) must not compete with them.
+    const stallReturn = history.state?.stallReturn;
+    const snapshot = stallReturn ? undefined : state?.snapshot;
+    top.returning.value = snapshot ? { url, snapshot } : undefined;
+    if (snapshot) top.selection.value = snapshot.selected;
+    if (stallReturn) {
+      delete top.opener;
+      delete top.openerLabel;
+    }
+  } else if (top.url.peek() !== url) top.returning.value = undefined;
   top.url.value = url;
   if (retained.length !== current.length || retained.some((frame, i) => frame !== current[i])) frames.value = retained;
 }
