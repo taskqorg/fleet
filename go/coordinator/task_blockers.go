@@ -80,12 +80,15 @@ func queuedTechnicalBlockerObsolete(q *Request, m agentQueued) (bool, error) {
 
 func questionAnswerAuthority(q *Request, row db.Question) error {
 	project := deref(row.ProjectID)
-	if project == "" && (row.TaskID != nil || row.SessionID != nil) && !fullAccess(q.person) {
+	if project == "" && (row.TaskID != nil || row.SessionID != nil) && (q.hubFleet != nil || !fullAccess(q.person)) {
 		var err error
 		project, err = q.db().TaskQuestionProject(q.ctx(), row.ID)
 		if err != nil {
 			return err
 		}
+	}
+	if q.hubFleet != nil && (project != q.hubProject || row.Kind == db.QuestionKindSecret) {
+		return fail(403, "This question is unavailable to outside agents in the selected project")
 	}
 	if isViewer(q.person) || !mayAccessProjectID(q.person, project) {
 		return fail(403, "Answering a question requires project access with write permission")

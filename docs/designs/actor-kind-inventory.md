@@ -91,7 +91,7 @@ site	task_lifecycle.go deliverTaskReply !authorized || (serviceGrantName.MatchSt
 site	tasks.go checkHumanAcceptance entry := q.peopleSnapshot().person(p.Email) / entry != nil && entry.machine() [b8625296143bab07]	2	Task result acceptance roster check	Enforces the same human acceptance setting against the roster credential when the caller resolves as a person.
 site	tasks.go checkHumanAcceptance p == nil || q.agent != "" || by == deliveryActor || p.machine() [66cc82dfe0c9a774]	2	Task result acceptance	Enforces the resource owner's human acceptance setting and excludes the delivery actor.
 site	task_create.go taskCreateOp Held: q.agent != "" || (q.person != nil && q.person.MachineProjects != nil && r.Held == nil) || (r.Held != nil && *r.Held)	legacy	Task hold on creation	Holds agent-created work by kind regardless of a hold setting.
-site	tasks.go init q.agent != "" [78588fc5a281ecb5]	non-refusal	Task acceptance request	Resolves the current run's delivery and auto-acceptance state when requesting acceptance.
+site	tasks.go init q.hubFleet != nil || q.agent != "" [4d6e0edc60db5b4f]	non-refusal	Task acceptance request	Resolves retained delivery and project auto-acceptance policy for an agent request.
 site	tasks.go init q.person != nil && q.person.MachineProjects != nil [b9e85b56d58a05b3]	non-refusal	Task edit audit record	Records the machine actor rather than copying edited task values to the audit.
 site	tasks.go insertTask q.agent != "" [c836d8b48c9c2ded]	1	Bot task creation	Checks the creating run's current authority to write under the named bot.
 site	telegram_card_copy.go telegramAnswerHistory p.machine() [70f999a36a6dc379]	non-refusal	Telegram answer history	Labels recorded machine actors in rendered decision history.

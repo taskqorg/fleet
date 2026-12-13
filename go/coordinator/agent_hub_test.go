@@ -23,7 +23,7 @@ import (
 )
 
 // Requirement: Agent access hub slice 1 (T-FLT-797): OAuth 2.1 front door behind FLEET_AGENT_HUB_ORIGIN (off by
-// default), MCP /mcp protocol (202 notifications, ping, Mcp-Session-Id, 405 GET, fixed read-only tool set), live
+// default), MCP /mcp protocol (202 notifications, ping, Mcp-Session-Id, 405 GET, allowlisted tools), live
 // project grants + H1 personal-data default-off / explicit outsideAgents opt-in, tool_run + activity attribution,
 // refresh rotation + reuse revocation, immediate revocation on people_update / disconnect, and /api/* isolation.
 // Risk: unauthorized project/data leak, stale access after revoke, broken MCP OAuth handshake, or /api/* bypass.
@@ -297,7 +297,7 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		t.Fatalf("ping: status=%d body=%s", res.StatusCode, string(raw))
 	}
 
-	// tools/list -> only fixed read set; alpha & cs-personal present; secret-personal & ungranted absent.
+	// tools/list reflects the current grants and the project opt-out.
 	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
 	if res.StatusCode != 200 {
 		t.Fatalf("tools/list: status=%d body=%s", res.StatusCode, string(raw))
@@ -309,7 +309,7 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 	if strings.Contains(listText, `"secret-personal"`) || strings.Contains(listText, `"ungranted"`) {
 		t.Fatalf("tools/list leaked personal-default-off or ungranted project: %s", listText)
 	}
-	for _, forbidden := range []string{"task_create", "people_update", "session_start", "message_send"} {
+	for _, forbidden := range []string{"people_update", "session_start", "message_send"} {
 		if strings.Contains(listText, `"`+forbidden+`"`) {
 			t.Fatalf("tools/list contains write tool %s", forbidden)
 		}
@@ -543,7 +543,9 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		"revoke":      true,
 	}, e.ownerHeaders(), &addReply)
 
-	res, _ = mcpCall(rotated.AccessToken, sessionID, map[string]any{"jsonrpc": "2.0", "id": 8, "method": "ping"})
+	res, _ = mcpCall(rotated.AccessToken, sessionID, map[string]any{"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+		"params": doc{"name": "task_create", "arguments": doc{"projectId": "cs-personal", "title": "Revoked write"}},
+	})
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("after people_update revoke, /mcp returned %d, want 401", res.StatusCode)
 	}
@@ -1292,5 +1294,144 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 	}
 	if simonCSOk != 7 {
 		t.Fatalf("caller-visible cs-ok artifact_get count = %d, want 7", simonCSOk)
+	}
+}
+
+// Exercise the real MCP and browser dispatcher with an already-established OAuth fixture.
+func TestAgentAccessHubFleetActions(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.app.agentHubOrigin = "https://mcp.fleet.example"
+	const project = "fleet"
+	const other = "hello-world"
+	const person = "outside-operator@trial.test"
+	const token = "invented-outside-operator-token"
+	const connection = "test-outside-connection"
+	e.opInto(t, "project_create", doc{"id": project, "requestId": "hub-action-project",
+		"content": doc{"settings": doc{"id": project, "name": "Fleet", "contextFiles": []string{}}, "contextFiles": []doc{}}},
+		e.ownerHeaders(), &doc{})
+	var roster contract.PeopleUpdateReply
+	setRole := func(role string) {
+		t.Helper()
+		version := ""
+		if roster.Email != "" {
+			var people contract.PeopleListReply
+			e.opInto(t, "people_list", doc{"manage": true}, e.ownerHeaders(), &people)
+			for _, row := range people.Roster {
+				if row.Email == person {
+					version = row.Version
+					break
+				}
+			}
+		}
+		e.opInto(t, "people_update", doc{"email": person, "name": "Outside operator", "roles": []string{role},
+			"projects": []string{project}, "baseVersion": version}, e.ownerHeaders(), &roster)
+	}
+	setRole("operator")
+	lifecycleSQL(t, e, `INSERT INTO oauth_client (client_id, client_name, redirect_uris)
+		VALUES ('test-client', 'Test client', ARRAY['http://127.0.0.1/callback'])`)
+	lifecycleSQL(t, e, `INSERT INTO agent_connection (id, person_email, label, client_id, client_claim, run_token_id)
+		VALUES ($1, $2, 'Test', 'test-client', 'test client 1', 'invented-run-token')`, connection, person)
+	lifecycleSQL(t, e, `INSERT INTO oauth_token (id, sha256, kind, agent_connection_id, client_id, person_email, expires_at)
+		VALUES ('test-access', $1, 'access', $2, 'test-client', $3, now() + interval '1 hour')`, secretHash(token), connection, person)
+	session := e.app.hub().createSession(connection)
+	headers := map[string]string{"Authorization": "Bearer " + token, "Mcp-Session-Id": session}
+	list := func() []doc {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/mcp", doc{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers)
+		var listed struct{ Tools []doc }
+		jsonRoundTrip(reply["result"], &listed)
+		if code != 200 || listed.Tools == nil {
+			t.Fatalf("tools/list: %d %v", code, reply)
+		}
+		return listed.Tools
+	}
+	call := func(name string, args doc, wantError bool) string {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/mcp", doc{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+			"params": doc{"name": name, "arguments": args}}, headers)
+		var result hubCallResult
+		jsonRoundTrip(reply["result"], &result)
+		if code != 200 || len(result.Content) != 1 || result.IsError != wantError {
+			t.Fatalf("%s: %d %v", name, code, reply)
+		}
+		return result.Content[0].Text
+	}
+	checkList := func(viewer bool) {
+		t.Helper()
+		found := map[string]bool{}
+		for _, tool := range list() {
+			name, _ := tool["name"].(string)
+			op, registered := contract.Operations[name]
+			if registered && (op.Agent == "no" || op.Auth == "owner" || op.Auth == "system" || viewer && !op.Read) || viewer && name == "sql_execute" {
+				t.Fatalf("unexpected tool %s for viewer=%v", name, viewer)
+			}
+			if _, ok := hubFleetOperation(name); ok {
+				schema := jsonBytes(tool["inputSchema"])
+				props := recOf(recOf(json.RawMessage(schema))["properties"])
+				var projectProp hubSchemaProp
+				if err := json.Unmarshal(props["projectId"], &projectProp); err != nil || !slices.Equal(projectProp.Enum, []string{project}) {
+					t.Fatalf("%s project choices: %s", name, schema)
+				}
+				found[name] = true
+			}
+		}
+		for _, name := range hubFleetOps {
+			if want := !viewer || contract.Operations[name].Read; found[name] != want {
+				t.Fatalf("tool %s present=%v, want %v", name, found[name], want)
+			}
+		}
+	}
+	checkList(false)
+	create := doc{"projectId": project, "title": "Outside task", "held": false, "requestId": "outside-task",
+		"completionRequirements": doc{"visualImpact": "nonvisual"}}
+	var task contract.TaskDetail
+	if err := json.Unmarshal([]byte(call("task_create", create, false)), &task); err != nil || task.Id == "" || task.HeldBy == nil || deref(task.CreatedBy) != person {
+		t.Fatalf("held task with person actor: %+v, %v", task, err)
+	}
+	call("task_create", doc{"projectId": other, "title": "Ungrantable"}, true)
+	call("task_accept", doc{"projectId": project, "taskId": task.Id}, true)
+	call("people_set", doc{}, true)
+
+	var hidden contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": other, "title": "Other project task", "held": true}, e.ownerHeaders(), &hidden)
+	call("task_update", doc{"projectId": project, "taskId": hidden.Id, "action": "cancel"}, true)
+	lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, project_id, addressed_to, options)
+		VALUES ('secret-question', 'secret', 'open', 'Secret request', 'fleet', $1, '{}'),
+		       ('other-question', 'agent_question', 'open', 'Other question', 'hello-world', $1, '{}'),
+		       ('owner-question', 'operator_decision', 'open', 'Owner choice', 'fleet', $1,
+		       '{"ownerAction":{"kind":"promote_visual_impact","visualImpact":"visual"}}')`, person)
+	for _, id := range []string{"secret-question", "other-question", "owner-question"} {
+		call("question_answer", doc{"projectId": project, "questionId": id, "answer": "Decline"}, true)
+	}
+	questions := call("questions_list", doc{"projectId": project}, false)
+	if strings.Contains(questions, "Secret request") || strings.Contains(questions, "Other question") || !strings.Contains(questions, "Owner choice") {
+		t.Fatalf("question scope: %s", questions)
+	}
+	var history contract.HistoryViewReply
+	if err := json.Unmarshal([]byte(call("history_view", doc{"projectId": project, "taskId": task.Id}, false)), &history); err != nil {
+		t.Fatal(err)
+	}
+	found := slices.ContainsFunc(history.Entries, func(entry contract.HistoryEntry) bool {
+		return entry.Title == "Outside agent · task_create" && deref(entry.Actor) == person &&
+			deref(entry.TaskId) == task.Id && entry.Outcome == "ok" &&
+			string(entry.Detail["agentConnectionId"]) == string(jsonBytes(connection)) &&
+			string(entry.Detail["mcpSessionId"]) == string(jsonBytes(session)) &&
+			string(entry.Detail["clientClaim"]) == `"test client 1"`
+	})
+	if !found {
+		t.Fatalf("task History lacks attributed creation: %+v", history.Entries)
+	}
+	setRole("viewer")
+	checkList(true)
+	update := doc{"projectId": project, "taskId": task.Id, "action": "cancel"}
+	call("task_update", update, true)
+	setRole("operator")
+	call("task_update", update, false)
+	var disconnected contract.AgentConnectionDisconnectReply
+	e.opInto(t, "agent_connection_disconnect", doc{"id": connection}, e.ownerHeaders(), &disconnected)
+	code, _ := e.callJSON(t, "POST", "/mcp", doc{"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": doc{"name": "task_create", "arguments": create}}, headers)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("first write after disconnect returned %d, want 401", code)
 	}
 }

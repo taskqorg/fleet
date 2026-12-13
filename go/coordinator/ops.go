@@ -65,6 +65,11 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		if err != nil {
 			return err
 		}
+		if sub.hubFleet != nil && !read {
+			if err := sub.hubFleet.authorizeWrite(sub); err != nil {
+				return err
+			}
+		}
 		if rc != nil && !read {
 			if _, err = getExecution(sub, rc.execution); err != nil {
 				return err
@@ -79,6 +84,9 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 				defer phase(sub.ctx(), "handler")()
 			}
 			out, err = reg.h(sub)
+		}
+		if err == nil && sub.hubFleet != nil && !read {
+			return recordHubFleetWrite(sub, name, out)
 		}
 		return err
 	}

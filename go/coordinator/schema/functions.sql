@@ -336,9 +336,10 @@ BEGIN
    FROM session s
    LEFT JOIN task t ON t.id = s.task_id AND t.project_id IS NOT DISTINCT FROM r.project_id
    WHERE s.id = sid AND s.project_id IS NOT DISTINCT FROM r.project_id;
-   tid := coalesce(r.task_id, tid);
+   tid := coalesce(r.task_id, tid, CASE WHEN r.kind = 'tool_run' AND r.data ? 'agentConnectionId' THEN r.data->>'hubTaskId' END);
    sec := CASE WHEN xid IS NOT NULL THEN 'lab' WHEN r.kind = 'host_job' AND tid IS NULL THEN 'system' ELSE 'work' END;
-   gk := coalesce('task:' || tid, 'experiment:' || xid, CASE WHEN r.kind = 'host_job' THEN 'host_job:' || coalesce(hid, '') END, 'session:' || sid, subj);
+   gk := CASE WHEN r.kind = 'tool_run' AND r.data ? 'agentConnectionId' THEN subj
+     ELSE coalesce('task:' || tid, 'experiment:' || xid, CASE WHEN r.kind = 'host_job' THEN 'host_job:' || coalesce(hid, '') END, 'session:' || sid, subj) END;
    ttl := coalesce((SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = tid), (SELECT coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial' FROM experiment x WHERE x.id = xid), ttl, '');
    -- A run with no task, experiment or conversation name is named by what ran it.
    IF ttl = '' THEN ttl := CASE r.kind WHEN 'host_job' THEN 'Host job' WHEN 'pipeline_run' THEN coalesce(r.pipeline_id, 'Pipeline') || ' run' WHEN 'tool_run' THEN coalesce(r.data->>'tool', 'Tool') || ' call' ELSE coalesce(r.harness, 'Agent') || ' run' END; END IF;

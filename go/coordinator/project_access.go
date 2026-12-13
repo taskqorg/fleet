@@ -243,7 +243,17 @@ func refreshRequestAccess(q *Request) error {
 		if !mayAccessProjectID(p, project) {
 			return fail(403, "Project "+project+" is not accessible to your outside agent")
 		}
-		p = scopedPerson(p, project)
+		if q.hubFleet == nil {
+			p = scopedPerson(p, project)
+		} else {
+			context, err := projectContext(q, project)
+			if err != nil {
+				return err
+			}
+			if !outsideAgentsAllowed(recOf(context["settings"])) {
+				return fail(403, "Project "+project+" is not accessible to your outside agent")
+			}
+		}
 	}
 	if project := q.agentRunProject; project != "" && isManagedMachinePrincipal(p) {
 		if !hasRole(p, "operator") || !mayAccessProjectID(p, project) {
@@ -254,7 +264,7 @@ func refreshRequestAccess(q *Request) error {
 	}
 	q.person = p
 	if q.tx != nil {
-		sc := databaseScopeOf(p)
+		sc := requestDatabaseScope(q)
 		ids, person := "*", ""
 		if sc != nil {
 			ids, person = sc.ProjectIDs, sc.Person

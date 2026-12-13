@@ -363,6 +363,10 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND (sqlc.narg(state)::text IS DISTINCT FROM 'open' OR state = 'open')
  AND (sqlc.narg(state)::text IS NULL OR sqlc.narg(state)::text = 'open' OR state::text = sqlc.narg(state))
  AND (sqlc.narg(kind)::text IS NULL OR kind::text = sqlc.narg(kind))
+ AND (sqlc.narg(outside_project)::text IS NULL OR (
+  kind <> 'secret' AND coalesce(project_id,
+   (SELECT t.project_id FROM task t WHERE t.id=question.task_id),
+   (SELECT s.project_id FROM session s WHERE s.id=question.session_id)) = sqlc.narg(outside_project)))
  AND (sqlc.narg(projects)::text[] IS NULL OR project_id = ANY(sqlc.narg(projects)::text[]) OR (@projects_null::boolean AND project_id IS NULL))
  AND NOT coalesce(project_id = ANY(sqlc.narg(excluded)::text[]), false) AND (NOT @exclude_null::boolean OR project_id IS NOT NULL)
  AND (NOT @people_only::boolean OR (
