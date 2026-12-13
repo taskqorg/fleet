@@ -567,7 +567,8 @@ type Request struct {
 	accessSplit  bool              // live gateway confirmation sampled before the Access read transaction
 	taskYoutrack *taskYoutrackLink // verified before the task_create write transaction
 	tx           pgx.Tx
-	accessTx     pgx.Tx // tx on which refreshRequestAccess already ran
+	streams      map[string]streamResult // read-only memo of streamText, set by thread_blocks only
+	accessTx     pgx.Tx                  // tx on which refreshRequestAccess already ran
 	stallsRead   *workStallsRead
 	// later: a trigger pass's bot wakes over several subjects, sent each in its own transaction after the pass, and the
 	// trigger's state, committed after them (triggerPass); nil elsewhere, where they go in the caller's transaction.

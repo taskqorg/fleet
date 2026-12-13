@@ -377,6 +377,26 @@ func threadRows(q *Request, ids []string, dir string, from int64, limit int, pat
 
 // stream: the text of an open stream (event-delta rows of one deltaOf); "", false once an event closes it.
 func streamText(q *Request, executionID, id string) (string, bool, error) {
+	if q.streams == nil {
+		return streamTextRead(q, executionID, id)
+	}
+	k := executionID + "\x00" + id
+	if r, ok := q.streams[k]; ok {
+		return r.text, r.open, nil
+	}
+	text, open, err := streamTextRead(q, executionID, id)
+	if err == nil {
+		q.streams[k] = streamResult{text, open}
+	}
+	return text, open, err
+}
+
+type streamResult struct {
+	text string
+	open bool
+}
+
+func streamTextRead(q *Request, executionID, id string) (string, bool, error) {
 	closed, err := q.db().ThreadStreamClosed(q.ctx(), db.ThreadStreamClosedParams{ExecutionID: executionID, DeltaOf: id})
 	if err != nil || closed {
 		return "", false, err
@@ -815,6 +835,10 @@ func threadBlocks(q *Request, b *contract.ThreadBlocksRequest) (contract.ThreadB
 		return none, err
 	}
 
+	// Rows of one stream repeat its deltaOf: each stream is read once per request (the request only reads).
+	q.streams = map[string]streamResult{}
+	defer func() { q.streams = nil }()
+	opened := map[string][]trow{}
 	out, removed := []threadBlock{}, []string{}
 	add := func(rs []trow) error {
 		for _, r := range rs {
@@ -831,10 +855,17 @@ func threadBlocks(q *Request, b *contract.ThreadBlocksRequest) (contract.ThreadB
 		if executionID == nil {
 			return nil, nil
 		}
+		k := *executionID + "\x00" + deltaOf
+		if out, ok := opened[k]; ok {
+			return out, nil
+		}
 		rs, err := q.db().ThreadStreamOpenRows(q.ctx(), db.ThreadStreamOpenRowsParams{ExecutionID: *executionID, DeltaOf: deltaOf})
 		out := []trow{}
 		for _, r := range rs {
 			out = append(out, trow{r.Seq, r.Src, r.V})
+		}
+		if err == nil {
+			opened[k] = out
 		}
 		return out, err
 	}
