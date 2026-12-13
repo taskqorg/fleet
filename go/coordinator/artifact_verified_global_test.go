@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -63,6 +64,9 @@ func TestArtifactVerifiedCommitsWithGlobalOccupied(t *testing.T) {
 		done <- e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(*Request) error { close(held); <-release; return nil })
 	}()
 	<-held
+	var once sync.Once
+	unlock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unlock)
 	reply := make(chan doc, 1)
 	go func() {
 		code, r := report(staging)
@@ -79,7 +83,7 @@ func TestArtifactVerifiedCommitsWithGlobalOccupied(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("verified report waited for the GLOBAL lane")
 	}
-	close(release)
+	unlock()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -92,5 +96,25 @@ func TestArtifactVerifiedCommitsWithGlobalOccupied(t *testing.T) {
 	// Replay after the commit: idempotent.
 	if code, r := report(staging); code != 200 || r["state"] != "verified" {
 		t.Fatalf("replay = %d %v", code, r)
+	}
+
+	// A run waiting on this required artifact settles after the commit (the state is a column, not in the data).
+	exec(`INSERT INTO execution (id, kind, state, host_id, project_id, started_at, data, observation, config_ref)
+		VALUES ('x-vg-wait', 'host_job', 'waiting', 'h-up', 'hello-world', now(),
+		'{"waitReason":"artifacts","declaredArtifacts":["a-vg-0002"]}', 'confirmed', '{}')`)
+	hash2 := strings.Repeat("ef", 32)
+	staging2 := "hello-world/prod/.pending/a-vg-0002.s-vg"
+	exec(`INSERT INTO artifact (id, project_id, scope, content_hash, size, media_type, name, execution_id, state, required)
+		VALUES ('a-vg-0002', 'hello-world', 'prod', $1, 10, 'text/plain', 'a-vg-0002', 'x-vg-wait', 'pending', true)`, hash2)
+	exec(`INSERT INTO artifact_copy (artifact_id, store_id, project_id, state, staging_key, lease_expires_at)
+		VALUES ('a-vg-0002', 's-vg', 'hello-world', 'pending', $1, now() + interval '1 hour')`, staging2)
+	store.put("/fleet/"+staging2, 10)
+	if code, r := e.callJSON(t, "POST", "/api/hosts/artifacts/verified",
+		doc{"hostId": "h-store", "artifactId": "a-vg-0002", "storeId": "s-vg", "sha256": hash2, "stagingKey": staging2},
+		map[string]string{"Authorization": "Bearer " + storeSecret}); code != 200 || r["state"] != "stored" {
+		t.Fatalf("waiting-run report = %d %v", code, r)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text FROM execution WHERE id='x-vg-wait'`).Scan(&state); err != nil || state == "waiting" {
+		t.Fatalf("waiting run after its artifact stored = %q %v", state, err)
 	}
 }

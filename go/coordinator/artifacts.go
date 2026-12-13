@@ -1640,8 +1640,8 @@ func finishArtifactVerification(ctx context.Context, a *App, x *Artifact, s *Sto
 }
 
 // settleReservation commits the verified copy and the stored artifact of the same reservation. A blocked diagnostic, or a
-// caller already in a transaction, keeps the GLOBAL transaction. Otherwise it runs without GLOBAL, under the object lock
-// (a purge or replacement of the content waits), the run's execution lock (the wait for artifacts is entered under it, so
+// caller already in a transaction, keeps the GLOBAL transaction. Otherwise it runs without GLOBAL, under the run's
+// execution lock, the object lock (a purge of the content waits) (the wait for artifacts is entered under it, so
 // waiting below cannot be stale) and the store host's lock (hosts_remove takes it before it records losses). waiting
 // reports whether the run waits on artifacts: only then does the caller settle the execution.
 func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) (stored, waiting bool, err error) {
@@ -1661,13 +1661,14 @@ func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c 
 	}
 	err = a.store.Write(ctx, nil, nil, func(q *Request) error {
 		tx := q.tx
-		if err := objectLock(ctx, tx, s.ID, keyOf(x)); err != nil {
-			return err
-		}
+		// Execution before object: the review-result writer and purge take them in this order.
 		if x.ExecutionID != nil {
 			if err := acquireTxLocks(ctx, tx, "execution:"+*x.ExecutionID); err != nil {
 				return err
 			}
+		}
+		if err := objectLock(ctx, tx, s.ID, keyOf(x)); err != nil {
+			return err
 		}
 		if err := acquireTxLocks(ctx, tx, "host:"+s.HostID); err != nil {
 			return err
@@ -1686,8 +1687,12 @@ func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c 
 		if err != nil {
 			return err
 		}
+		raw, err := executionRawOf(r) // the state is a column; the retained data omits it
+		if err != nil {
+			return err
+		}
 		var w executionWaitOf
-		lenientDecode(r.Data, &w)
+		lenientDecode(jsonBytes(raw), &w)
 		waiting = w.State == "waiting" && w.WaitReason == "artifacts"
 		return nil
 	})
@@ -2052,6 +2057,12 @@ func artifactPurge(ctx context.Context, a *App, hash string, projectID, scope *s
 				}
 			}
 			state := "purge_pending"
+			if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok && s != nil {
+				// A verified report commits without GLOBAL under this lock: it lands before the delete or finds the copy gone.
+				if err := objectLock(ctx, tx, s.ID, keyOf(x)); err != nil {
+					return none, err
+				}
+			}
 			if s != nil && s.State != "unreachable" {
 				if t, err := tunnel(s); err == nil {
 					t.Delete(s.Bucket, keyOf(x))
