@@ -127,7 +127,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		if err != nil {
 			return nil, err
 		}
-		excludeZeroShare(e, installation, out)
+		excludeZeroShare(q, e, installation, out)
 		return out, nil
 	}
 	cfg, err := contract.ParseProfile(e.AgentConfig)

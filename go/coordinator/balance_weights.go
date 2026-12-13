@@ -143,10 +143,17 @@ func newConversationStart(e *dispatchExecution) bool {
 // excludeZeroShare applies a zero share to a new conversation whose profile fixes one agent kind
 // (work-allocation.md, Owner-set shares). The run waits with the reason; it is never moved or failed here.
 // A child keeps its parent's kind, except a review, which is a conversation of its own.
-func excludeZeroShare(e *dispatchExecution, installation contract.PersonSettings, candidates []*candidate) {
+func excludeZeroShare(q *Request, e *dispatchExecution, installation contract.PersonSettings, candidates []*candidate) {
 	if !newConversationStart(e) || e.ParentExecutionID != nil && e.Dispatch.Reviewer == "" ||
 		installation.Weights == nil || !validBalanceWeights(*installation.Weights) {
 		return
+	}
+	// A fork or handoff is still on the session at placement; the start command copies it to the execution later.
+	if e.SessionID != "" {
+		s, err := dispatchSessionByID(q, e.SessionID)
+		if err != nil || s.ForkNativeSessionID != "" || s.PendingHandoffID != "" {
+			return
+		}
 	}
 	fixed := firstString(e.Dispatch.Harness, harnessOfProfile(e.AgentConfig))
 	for _, c := range candidates {

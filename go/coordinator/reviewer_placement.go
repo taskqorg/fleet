@@ -287,7 +287,7 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 			return "", nil
 		}
 	}
-	routes := reviewRouteHosts(q.app, k, cs, now)
+	routes := reviewRouteHosts(q.app, k, cs, now, false)
 	if len(routes) == 0 {
 		message := "No compatible online host and subscription for " + reviewLabel(e.Dispatch.Reviewer) + "."
 		if e.Dispatch.Reviewer == reviewClaude {
@@ -297,6 +297,9 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 	}
 	if callerID == "" {
 		return "", nil
+	}
+	if routes = reviewRouteHosts(q.app, k, cs, now, true); len(routes) == 0 {
+		return "", nil // only zero-share routes: the review waits on the share, not on a slot
 	}
 	caller, err := executionMaybe(q, callerID)
 	if err != nil || caller == nil || caller.State != "running" {
@@ -315,10 +318,11 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 	return message + " Retry once a calling turn releases a slot.", nil
 }
 
-func reviewRouteHosts(a *App, k *dispatchContext, candidates []*candidate, now int64) []string {
+// reviewRouteHosts: hosts a review can wait on. With slots, a zero-share route is left out: no slot release starts it.
+func reviewRouteHosts(a *App, k *dispatchContext, candidates []*candidate, now int64, slots bool) []string {
 	var hosts []string
 	for _, c := range candidates {
-		if c.Skipped == "" || passingCause(c.Cause) && k.hostOnline(a, c.Host, now) {
+		if c.Skipped == "" || passingCause(c.Cause) && !(slots && c.Cause == balanceSharesCause) && k.hostOnline(a, c.Host, now) {
 			if !slices.Contains(hosts, c.Host) {
 				hosts = append(hosts, c.Host)
 			}
@@ -369,7 +373,7 @@ func reviewSlotsBlocked(q *Request, k *dispatchContext, callerID, callerHost str
 			if err != nil {
 				return false, err
 			}
-			otherRoutes := reviewRouteHosts(q.app, k, cs, now)
+			otherRoutes := reviewRouteHosts(q.app, k, cs, now, true)
 			if len(otherRoutes) == 0 || slices.ContainsFunc(otherRoutes, open) {
 				canFinish[sibling.CallerID] = true
 				delete(callers, sibling.CallerID)
@@ -593,6 +597,12 @@ func describeReviewIndependence(cs []*candidate, winner *candidate) *reviewIndep
 		return review
 	}
 	review.Reason = "No other agent kind is permitted for this review."
+	for _, c := range cs {
+		if c.Reviewer != winner.Reviewer && c.Skipped == "" {
+			review.Reason = reviewLabel(c.Reviewer) + ": can start only on a standby host, so the active host's reviewer runs first."
+			return review
+		}
+	}
 	for _, c := range cs {
 		if c.Reviewer != winner.Reviewer && c.Skipped != "" {
 			// The skip already carries the "Waiting for <reviewer>. " label of the candidate list.

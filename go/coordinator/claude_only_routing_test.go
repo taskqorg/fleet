@@ -235,3 +235,12 @@ func TestZeroShareRoutesNewWorkToPermittedKind(t *testing.T) {
 		}
 	})
 }
+
+func TestReviewIndependenceReasonWithReadyStandbyOtherKind(t *testing.T) {
+	winner := &candidate{Reviewer: reviewClaude, reviewWriter: reviewClaude}
+	other := &candidate{Reviewer: reviewCodex}
+	got := describeReviewIndependence([]*candidate{winner, other}, winner)
+	if got == nil || !got.SameHarness || strings.Contains(got.Reason, "No other agent kind") {
+		t.Fatalf("a ready other-kind route must not be reported as not permitted: %+v", got)
+	}
+}
