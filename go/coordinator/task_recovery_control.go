@@ -239,6 +239,10 @@ func otherProblemRecoverRefusal(q *Request, p db.Problem) error {
 	if isReviewReplanProblem(p) && jsonPathString(p.Data, "restartState") == replanRestartAvailable {
 		return fail(409, code+" requires the Restart replan control. Read eligibility with problem_get.")
 	}
+	if isReviewReplanProblem(p) {
+		// The owner deadline skips this cause (ProblemsOwnerDue), so the refusal must not promise it.
+		return fail(409, code+" is a review replan Problem: task recovery actions do not apply. Fleet offers the Restart replan control or an owner decision when the replan ends.")
+	}
 	next := "Fleet hands it to the Problems duty, the project's bot or the owner after " + problemOwnerLimit.String() + " without an actor."
 	if p.OwnerBotID != nil {
 		next = "Its owner bot " + *p.OwnerBotID + " acts on it with problem_update or problem_escalate."
@@ -289,6 +293,20 @@ func taskAwaitingRecovery(t db.Task) bool {
 
 func assignedRecoveryBot(q *Request, p db.Problem, bot string) bool {
 	return bot != "" && bot == deref(p.OwnerBotID) && mayAccessProjectID(q.person, deref(p.ProjectID))
+}
+
+// recoveryDutyCaller: the calling bot applies a Problem's own recovery control as duty. That is the Problem's
+// owner bot while it holds the duty, or a bot with the system Problems duty whose director can act in the
+// Problem's project: a control listed as eligible never depends on which duty bot got the row.
+func recoveryDutyCaller(q *Request, p db.Problem, bot string) (bool, error) {
+	if assignedRecoveryBot(q, p, bot) {
+		return true, checkRecoveryDuty(q, p, bot)
+	}
+	if bot == "" || !mayAccessProjectID(q.person, deref(p.ProjectID)) {
+		return false, nil
+	}
+	duties, err := problemDuties(q)
+	return slices.ContainsFunc(duties, func(d problemDuty) bool { return d.bot == bot && d.system }), err
 }
 
 func checkRecoveryDuty(q *Request, p db.Problem, bot string) error {
