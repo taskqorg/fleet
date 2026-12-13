@@ -26,7 +26,8 @@ func pausedPinOf(q *Request, k *dispatchContext, ref string) (*pausedPin, error)
 		return nil, nil
 	}
 	i := slices.IndexFunc(k.accounts, func(a dispatchAccountRec) bool {
-		return a.ID == ref || strings.EqualFold(deref(a.Name), ref)
+		return a.ID == ref || strings.EqualFold(deref(a.Name), ref) ||
+			slices.ContainsFunc(a.parsedBindings, func(b accountBinding) bool { return deref(b.Binding) == ref }) // dispatch accepts a login binding name too
 	})
 	if i < 0 {
 		return nil, nil

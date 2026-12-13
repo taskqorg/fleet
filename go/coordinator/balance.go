@@ -92,7 +92,14 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 			byKind["agent"]++
 		default: // a script awaiting executor start, or a run waiting on its start hand-out, is queued even with a host
 			*count++
-			waits.add("placement", scriptWait, nil)
+			reason := scriptWait // the recorded hand-out wait of an agent run (a permission wait, pending inputs)
+			if row.Kind == "agent_run" {
+				reason = firstString(row.WaitDetail, "Waiting for the start hand-out")
+				if scoped {
+					reason = "Waiting for the start hand-out"
+				}
+			}
+			waits.add("placement", reason, nil)
 		}
 	}
 	scripts, err := q.db().BalanceSummaryScriptWaits(q.ctx(), project)
@@ -151,7 +158,7 @@ func summaryWait(q *Request, run *dispatchExecution, accounts []accountRec, now 
 		id = run.PlacementWait.Subscription
 	}
 	if paused && id == "" {
-		if i := slices.IndexFunc(accounts, func(a accountRec) bool { return a.Intake == "paused" && strings.Contains(detail, a.Name) }); i >= 0 {
+		if i := slices.IndexFunc(accounts, func(a accountRec) bool { return a.Intake == "paused" && detail == "Subscription "+a.Name+" is Paused" }); i >= 0 {
 			id = accounts[i].ID
 		}
 	}

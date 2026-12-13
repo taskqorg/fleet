@@ -50,7 +50,8 @@ SELECT e.id, e.kind::text AS kind,
  (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL AND e.wait_reason IS NULL))::boolean AS occupies_slot,
  (e.experiment_id IS NOT NULL)::boolean AS qualification,
  (coalesce(e.task_id, p.task_id, g.task_id, s.task_id) IS NOT NULL)::boolean AS task_linked,
- (e.state = 'preparing' AND e.kind = 'agent_run' AND e.host_id IS NULL)::boolean AS unplaced
+ (e.state = 'preparing' AND e.kind = 'agent_run' AND e.host_id IS NULL)::boolean AS unplaced,
+ coalesce(e.data->>'waitDetail', e.wait_reason, '')::text AS wait_detail
 FROM execution e
 LEFT JOIN execution p ON p.id = e.parent_execution_id
 LEFT JOIN execution g ON g.id = p.parent_execution_id

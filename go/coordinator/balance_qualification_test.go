@@ -18,7 +18,7 @@ func TestBalanceSummarySeparatesQualification(t *testing.T) {
 	resume := time.Now().UTC().Truncate(time.Second).Add(30 * time.Hour)
 	reset := time.Now().UTC().Truncate(time.Second).Add(10 * time.Hour)
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
-	 VALUES ('primary','fleet-primary','codex',$1,'paused','{}')`, testOwnerEmail)
+	 VALUES ('primary','fleet-primary','codex',$1,'paused','{}'),('short','fleet','codex',$1,'paused','{}')`, testOwnerEmail) // a shorter name must not match the longer detail
 	lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,at,payload,seq)
 	 VALUES ('pause-change','account:primary','intake','"paused"','owner',now(),jsonb_build_object('until',$1::bigint),1)`, resume.UnixMilli())
 	lifecycleSQL(t, e, "INSERT INTO task(id,title,state,directed_by) VALUES('task-1','task-1','in_progress',$1)", testOwnerEmail)
@@ -88,7 +88,7 @@ func TestLabTrialDeferredForPausedPin(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	resume := time.Now().UTC().Add(5 * time.Hour)
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES
-	 ('primary','fleet-primary','codex',$1,'paused','{}'),('open','fleet-open','codex',$1,'all','{}')`, testOwnerEmail)
+	 ('primary','fleet-primary','codex',$1,'paused','{"bindings":[{"hostId":"windows","binding":"login-a","readiness":"ready"}]}'),('open','fleet-open','codex',$1,'all','{}')`, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,at,payload,seq)
 	 VALUES ('pause-change','account:primary','intake','"paused"','owner',now(),jsonb_build_object('until',$1::bigint),1)`, resume.UnixMilli())
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -96,7 +96,7 @@ func TestLabTrialDeferredForPausedPin(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for ref, wantDefer := range map[string]bool{"fleet-primary": true, "primary": true, "fleet-open": false, "": false} {
+		for ref, wantDefer := range map[string]bool{"fleet-primary": true, "primary": true, "login-a": true, "fleet-open": false, "": false} {
 			at, err := labTrialDeferred(q, k, &labVariant{Overrides: map[string]any{"account": ref}})
 			if err != nil {
 				return err

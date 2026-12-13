@@ -2551,9 +2551,17 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		if !eligibility && pausedBy == nil || !eligibility && deref(cur.ExperimentID) == "" {
-			// A paused pin of a qualification trial is a normal state, not a stall: no subscription digest row.
-			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
+		if !eligibility {
+			digest := blocked
+			if deref(cur.ExperimentID) != "" {
+				// A paused pin of a qualification trial is a normal state, not a stall: no subscription digest row,
+				// whichever candidate carries it.
+				digest = slices.DeleteFunc(slices.Clone(blocked), func(c *candidate) bool {
+					code, _ := ClassifyCauseString(c.Cause)
+					return code == RefusalSubscriptionPaused
+				})
+			}
+			afterCommit(q, func() { st.addSubscriptions(digest, cur.CreatedAt) })
 		}
 		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) {
