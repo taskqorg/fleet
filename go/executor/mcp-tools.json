@@ -378,7 +378,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "This project's access to its own servers (docs/designs/fleet-project-access.md): the access servers (state, the MySQL and PostgreSQL database names a check found) and the project's grants with state (asked, provisioning, ready, failed, declined, withdrawn, revoking, revoked), scope, recipe, last probe and, once ready, the connection whose tools read the resource (<project>-mysql or <project>-postgres: sql_schema, sql_query; <project>-files: files_list, files_get). Never a credential.",
+    "description": "This project's access to its own servers (docs/designs/fleet-project-access.md): the grants the run's director may use, with state (asked, provisioning, ready, failed, declined, withdrawn, revoking), kind, level, scope, whether the last probe passed and, once ready, the connection whose tools read the resource (<project>-mysql or <project>-postgres: sql_schema, sql_query; <project>-files: files_list, files_get), and those grants' access servers by id. A full-access director also gets every grant and server with address, host key, database names, recipe and probe steps. Never a credential.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
