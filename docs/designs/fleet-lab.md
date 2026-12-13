@@ -324,6 +324,31 @@ Not built: work-analysis views and queries beyond the experiment page and execut
 
 Production signals (acceptance, rework) find examples worth mining and calibrate judges; they are never shown as a quality score. Grading runs in tiers: script checks, then a typed-decision pre-filter, then an LLM judge for the middle band only, then a person for disagreements only.
 
+### Lost-scope audit
+
+Use one row per requirement to compare the owner's ask with the result at closure. Start with a small, fixed UTC window of completed and cancelled tasks. Prioritize replans, manual completion, `complete_with_gap`, and cancellation followed by replacement. These signals select cases for review. A later pass includes ordinary completions so the signals cannot hide silent losses.
+
+1. Recover the original title and `expectedOutcome` from intake, task history and the originating conversation. Read the owner's amendments and answered questions in order. Give each observable requirement a stable ID and source. Preserve the actor, surface, target, state and required proof. Record a removal or transfer only with a cited, authorized decision. A changed brief or approval to close alone does not establish either.
+2. Follow each row through the replan or replacement, exact PR diff or other result, release and installed target, live readback, and recorded outcome or acceptance proof, as applicable. Source and tests establish what a candidate implements. Live evidence must match the target, version, caller and required observation window. Record the earliest evidenced point of loss and any later decision that let it pass.
+3. Mark each row **delivered**, **lost** (evidence of omission or incompatible behavior), **proof missing** (behavior unknown), **withdrawn** (authorized removal), or **transferred** (authorized and mapped to a tracked successor). Mark missing intake or history as unknown and retain the evidence request. Close-with-gap and manual close are evidence about disposition. Neither proves a requirement was met or dropped. Check successor rows even when the predecessor was cancelled.
+4. Keep a task-linked ledger with the frozen window, selection rules, reviewed task codes, evidence references and open rows. Record the next cursor in descending closure time and stable event ID order, or use task code to break ties when reading task snapshots. Retain deferred candidates and resume them before moving to the preceding window. Refresh open rows when evidence or a successor lands. Counts from the selected batch describe that batch.
+
+| First evidenced loss | What to check | Prevention to consider |
+|---|---|---|
+| Intake | An owner condition missing from the task. | Compare the intake sources before publishing the brief. |
+| Replan or replacement | A narrowed plan or successor drops a row with no authorized disposition. | Carry requirement IDs and their dispositions into the new plan. |
+| Implementation or review | The delivered path, caller or role differs, such as owner-only or web-only access where agents were required. | Review and exercise the specified path as the specified caller. |
+| Landing or handoff | A product result still requires a seed, configuration change or other human or agent action after installation. | Keep the action open with an assignee, prerequisite and readback. |
+| Proof or acceptance | A missing readback, failed check or manual close leaves scope unresolved. | Keep the requirement open and record the missing evidence and who can supply it. |
+
+For each loss, record the task code, requirement, missing behavior, cause and evidence, then link the remedy. Reuse existing work. Reopen where authorized or create a held follow-up. Record proof-only work separately from product repair and propose a prevention change for the earliest failure point.
+
+#### Proposed close-time check
+
+Not built: reconcile requirement rows at automatic and manual acceptance against the original ask and authorized changes. Completion requires evidence for each in-scope row. Keep unfinished actions visible and assigned. Record an authorized withdrawal or transfer with its decision, and link transferred work before closing the source. Apply the same reconciliation to gap recovery and cancellation with a successor. An authorized decision to end work can record the remaining scope explicitly.
+
+In the person-groups case, an installed release would have covered only the code and installation rows. The intended agent caller still received HTTP 403, and the named groups, memberships and grant changes needed production readback. The check would have kept those rows open even when delivery recovery could no longer prove the live check.
+
 ## Analytics staging
 
 | Stage | Content | Done when |
