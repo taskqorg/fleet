@@ -340,3 +340,12 @@ SELECT EXISTS (
  AND e.state IN ('preparing','running','waiting') AND NOT (e.data ? 'receiptHistoryOnly')
  AND (e.task_id = sqlc.arg(task_id) OR s.task_id = sqlc.arg(task_id))
 )::boolean;
+
+-- name: ReviewReplanRunning :exec
+UPDATE problem SET owner_bot_id=NULL, phase='working', phase_at=now(), wake_reason=NULL, note=''
+WHERE id=$1 AND state='open' AND source='review-convergence';
+
+-- name: ReviewReplanHandOff :exec
+UPDATE problem SET owner_bot_id=sqlc.narg(owner_bot_id), phase='new', phase_at=now(),
+  woken_at=NULL, wake_reason=CASE WHEN sqlc.narg(owner_bot_id)::text IS NOT NULL THEN 'changed' END, note = @note
+WHERE id = @id AND state='open' AND source='review-convergence';

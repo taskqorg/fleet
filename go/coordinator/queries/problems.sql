@@ -270,6 +270,8 @@ WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::te
 -- Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4).
 UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_id IS NULL
  AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
+ AND (source <> 'review-convergence' OR NOT starts_with(cause,'review-nonconvergent:')
+      OR (data ? 'restartReason' AND NOT (data ? 'restartRequested')))
  AND (CASE WHEN @system::bool THEN project_id IS NULL OR NOT (project_id = ANY(@claimed::text[])) ELSE false END
   OR project_id = ANY(@projects::text[]));
 

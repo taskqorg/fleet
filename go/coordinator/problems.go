@@ -851,6 +851,8 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 	out := contract.ProblemGetReply{Problem: problemOut(q, p)}
 	if p.Source == "task-recovery" {
 		out.Recovery, err = problemRecoveryEligibility(q, p, r)
+	} else if p.Source == reviewReplanSource && strings.HasPrefix(p.Cause, "review-nonconvergent:") {
+		out.Recovery, err = reviewReplanRecovery(q, p)
 	} else if missingReviewReportProblem(p) {
 		out.Recovery, err = reviewRetryEligibility(q, p)
 	}

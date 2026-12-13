@@ -1799,12 +1799,22 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	}
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
-	if errors.Is(err, errRetainedResultReconciliation) && taskDeliveryInstalled(pr) {
-		done, err := tryInstalledDisposition(q, t, deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: retainedResultReconciliation})
-		if err != nil || done {
-			return "delivered with required original gap", time.Time{}, err
+	if (requirement == "" || errors.Is(err, errRetainedResultReconciliation)) &&
+		errors.As(err, &conflict) && conflict.Code == 409 && taskDeliveryInstalled(pr) {
+		plan, planErr := planRecoveryDeliveredGapFor(q, t, nil)
+		if planErr == nil && plan.kind == gapRequiredOriginal {
+			done, applyErr := tryInstalledDisposition(q, t, plan)
+			if applyErr != nil || done {
+				if applyErr == nil {
+					applyErr = closeTaskRecoveryKind(q, t.ID, "delivery")
+				}
+				return "delivered with required original gap", time.Time{}, applyErr
+			}
+		} else if planErr != nil && (!errors.As(planErr, &conflict) || conflict.Code >= 500) {
+			return "", time.Time{}, planErr
 		}
 	}
+
 	if errors.As(err, &conflict) && conflict.Code == 409 {
 		return "delivery requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, conflict.Msg)
 	}

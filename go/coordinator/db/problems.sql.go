@@ -2014,6 +2014,8 @@ func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, e
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
  AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
+ AND (source <> 'review-convergence' OR NOT starts_with(cause,'review-nonconvergent:')
+      OR (data ? 'restartReason' AND NOT (data ? 'restartRequested')))
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
   OR project_id = ANY($4::text[]))
 `

@@ -328,7 +328,7 @@ func checkOwnerCIRerun(q *Request, p db.Problem, d deliveryBlocker, questionID s
 	for _, run := range repository.CI.Runs {
 		if (d.Run != 0 && run.ID != d.Run) || run.ID <= 0 || run.Attempt != 1 ||
 			run.HeadSHA != d.Head || run.Branch != d.Branch || run.Event != "pull_request" ||
-			run.Status != "completed" || run.Conclusion != "failure" ||
+			run.Status != "completed" || (run.Conclusion != "failure" && run.Conclusion != "cancelled") ||
 			strings.SplitN(run.Path, "@", 2)[0] != target.CiRecovery.Policy.Workflow {
 			continue
 		}

@@ -118,6 +118,7 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		}
 		tasks, err = q.db().TaskWakeAuditTasks(q.ctx(), db.TaskWakeAuditTasksParams{
 			Lim: taskWakeCohort, RecoveryWindowSeconds: int32(recoveryWindow / time.Second),
+			ReplanPreparingSeconds: int32(reviewReplanPreparing / time.Second),
 		})
 		if err != nil {
 			return err
@@ -1886,6 +1887,10 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return nil, err
 			}
+			if err == nil && replan.RestartReason != "" && !replan.RestartRequested {
+				return makeAction(contract.TaskNextActionKindReconcile, firstString(deref(p.OwnerBotID), director), problemCode(p.Seq),
+					"Restart replan admits a fresh independent run after the previous run has ended."), nil
+			}
 			if err == nil && replan.Change.CloseError != "" {
 				change := replan.Change
 				return makeAction(contract.TaskNextActionKindReconcile, director, problemCode(p.Seq),
@@ -1996,6 +2001,7 @@ func init() {
 		}
 		tasks, err := q.db().TaskWakeAuditTasks(q.ctx(), db.TaskWakeAuditTasksParams{
 			Lim: taskWakeCohort, RecoveryWindowSeconds: int32(recoveryWindow / time.Second),
+			ReplanPreparingSeconds: int32(reviewReplanPreparing / time.Second),
 		})
 		if err != nil {
 			return result, err

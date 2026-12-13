@@ -46,6 +46,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err != nil {
 		return out, err
 	}
+	if action == restartReplan {
+		return restartReviewReplan(q, p, reason)
+	}
 	if action == requestReviewAgain {
 		return requestReviewAgainOp(q, p, reason)
 	}
@@ -1328,13 +1331,39 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	}
 	earlier := idleExecutionNeedsDecision(latest)
 	result, err := eligibleTaskResult(q, t.ID, earlier, false, false, nil)
+	if errors.Is(err, errRetainedResultReconciliation) {
+		req, policyErr := taskAcceptancePolicy(t)
+		if policyErr != nil {
+			return offer, policyErr
+		}
+		proof, proofErr := requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
+		if proofErr != nil {
+			return offer, proofErr
+		}
+		if proof != nil && taskDeliveryInstalled(*proof) {
+			selected, historical, selectErr := selectDeliveredResult(q, t, *proof, false)
+			var conflict *HTTPError
+			if selectErr != nil && (!errors.As(selectErr, &conflict) || conflict.Code >= 500) {
+				return offer, selectErr
+			}
+			if selectErr == nil && selected.id != "" && len(selected.required) > 0 {
+				result, earlier, err = selected, historical, nil
+				offer.delivery = proof
+			}
+		}
+	}
 	if err != nil {
 		return offer, err
 	}
 	if result.id == "" {
 		return offer, fail(409, "There is no retained execution result")
 	}
-	rejected, err := taskResultRejected(q, t.ID, result.id)
+	var rejected bool
+	if offer.delivery != nil {
+		rejected, err = deliveryRejectedEarlier(q, t.ID, result.id, *offer.delivery)
+	} else {
+		rejected, err = taskResultRejected(q, t.ID, result.id)
+	}
 	if err != nil {
 		return offer, err
 	}
@@ -1342,7 +1371,7 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 		return offer, fail(409, "The retained result was already rejected")
 	}
 	var autoAccept bool
-	if !earlier {
+	if !earlier && offer.delivery == nil {
 		autoAccept, offer.delivery, err = requestedAutoAcceptance(q, t)
 		if err != nil {
 			return offer, err

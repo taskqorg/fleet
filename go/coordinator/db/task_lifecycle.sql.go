@@ -2765,6 +2765,14 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
    SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IN ('queued','in_progress','waiting','paused')
   ))
+  OR (t.wait_reason='review replan' AND t.held_by IS NULL AND EXISTS (
+   SELECT 1 FROM problem p LEFT JOIN execution e ON e.id=p.data->>'executionId'
+   WHERE p.cause='review-nonconvergent:'||t.id AND p.state='open'
+    AND NOT (p.data ?| ARRAY['restartReason','finished','escalated','escalationReason','appliedAt'])
+    AND coalesce(p.data->'change'->>'closePending','false') <> 'true'
+    AND (e.id IS NULL OR (e.state IN ('succeeded','failed','cancelled') AND e.observation='confirmed')
+      OR (e.state='preparing' AND NOT (p.data ? 'timedOut')))
+  ))
   OR EXISTS (
    SELECT 1 FROM question q JOIN execution e ON e.id=q.execution_id
    WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open'
@@ -2812,6 +2820,14 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
   )
  )
 UNION ALL
+SELECT t.id,t.updated_at FROM task t
+JOIN task_wake w ON w.id='task:'||t.id AND w.disposition IS NULL AND w.next_attempt_at>now()
+JOIN problem p ON p.cause='review-nonconvergent:'||t.id AND p.state='open' AND p.tombstoned_at IS NULL
+JOIN execution e ON e.id=p.data->>'executionId'
+WHERE t.state='waiting' AND t.wait_reason='review replan' AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+ AND NOT (p.data ?| ARRAY['timedOut','restartReason','finished','escalated','escalationReason','appliedAt'])
+ AND e.state='preparing' AND (p.data->>'startedAt')::timestamptz + $2::int * interval '1 second' <= now()
+UNION ALL
 SELECT t.id,t.updated_at FROM task_delivery_result dr JOIN task t ON t.id=dr.task_id AND t.project_id=dr.project_id
 WHERE t.state='failed' AND t.tombstoned_at IS NULL
  AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
@@ -2819,16 +2835,18 @@ WHERE t.state='failed' AND t.tombstoned_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id
   AND (w.disposition IS NULL OR w.disposition='historical installed delivery needs recovery'))
 ) candidate
-ORDER BY candidate.updated_at,candidate.id LIMIT $2::int
+ORDER BY candidate.updated_at,candidate.id LIMIT $3::int
 `
 
 type TaskWakeAuditTasksParams struct {
-	RecoveryWindowSeconds int32
-	Lim                   int32
+	RecoveryWindowSeconds  int32
+	ReplanPreparingSeconds int32
+	Lim                    int32
 }
 
+// Advance a legacy replan wake scheduled under the old, longer turn deadline.
 func (q *Queries) TaskWakeAuditTasks(ctx context.Context, arg TaskWakeAuditTasksParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskWakeAuditTasks, arg.RecoveryWindowSeconds, arg.Lim)
+	rows, err := q.db.Query(ctx, taskWakeAuditTasks, arg.RecoveryWindowSeconds, arg.ReplanPreparingSeconds, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

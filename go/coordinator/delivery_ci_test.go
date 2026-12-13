@@ -127,15 +127,16 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 	e := openTestCoordinator(t, false)
 	// The retained row is per task: only the target change past merge silences recovery.
 	for _, tc := range []struct {
-		name, retained string // retained: a stage, or the raw record when it is JSON
-		other, closed  bool   // other: the row describes another change of the task; closed: the forge closed the target
-		repaired       bool   // the record then becomes readable as the target change past merge
-		second         bool   // the task has a second open change, number 43
-		spent          bool   // the change already had every recovery turn it may get
-		want           int
-		problem        deliveryRecoveryCode
+		name, retained           string // retained: a stage, or the raw record when it is JSON
+		other, closed, cancelled bool   // other: the row describes another change of the task; closed: the forge closed the target
+		repaired                 bool   // the record then becomes readable as the target change past merge
+		second                   bool   // the task has a second open change, number 43
+		spent                    bool   // the change already had every recovery turn it may get
+		want                     int
+		problem                  deliveryRecoveryCode
 	}{
 		{name: "no retained delivery", want: 1},
+		{name: "cancelled required check", cancelled: true, want: 1},
 		{name: "retained open request", retained: string(contract.DeliveryStagePrOpen), want: 1},
 		{name: "retained failed request", retained: string(contract.DeliveryStagePrFailed), want: 1},
 		{name: "retained merge", retained: string(contract.DeliveryStageMerged)},
@@ -217,11 +218,24 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 				if projectID == project && tool == "delivery_required_branch" && tc.closed {
 					return jsonBytes(doc{"name": branch}), nil
 				}
+				if tc.cancelled {
+					switch tool {
+					case "delivery_required_checks":
+						return []byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"go"}]}}]`), nil
+					case "delivery_required_branch":
+						return []byte(`{"name":"release"}`), nil
+					case "delivery_check_runs":
+						return jsonBytes(doc{"total_count": 1, "check_runs": []doc{{
+							"id": 14, "name": "go", "head_sha": head, "status": "completed", "conclusion": "cancelled",
+							"html_url": "https://github.com/" + repo + "/actions/runs/21/job/14",
+						}}}), nil
+					}
+				}
 				number, _ := strconv.ParseInt(args["number"], 10, 64)
 				if projectID != project || tool != "pull_get" || !slices.Contains(numbers, number) {
 					t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
 				}
-				pr := ghPull{Number: number, Draft: true, State: "open", URL: url}
+				pr := ghPull{Number: number, Draft: !tc.cancelled, State: "open", URL: url}
 				if tc.closed {
 					pr.State = "closed"
 				}
@@ -732,6 +746,18 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	e.opInto(t, "task_cancel", doc{"taskId": cancelID}, h, &detail)
 	if detail.State != "cancelled" {
 		t.Fatalf("cancelled task state = %q, want cancelled", detail.State)
+	}
+
+	err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := askQuestionAs(q, questionAsk{
+			Kind: "operator_decision", TaskID: cancelID, ProjectID: "specq", Text: "Approve after task closure",
+			Data: jsonBytes(doc{"approval": doc{"action": "access"}}),
+		})
+		return err
+	})
+	var closedTask *HTTPError
+	if !errors.As(err, &closedTask) || closedTask.Code != 409 {
+		t.Fatalf("late task approval should be refused, got %v", err)
 	}
 
 	checkQuestion := func(id, wantState string, wantAudit int) {

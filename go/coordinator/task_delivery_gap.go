@@ -248,7 +248,25 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 		return deliveredGap{}, err
 	}
 	if taskDeliveryInstalled(pr) {
-		_, _, selectionErr := selectDeliveredResult(q, t, pr, false)
+		selected, _, selectionErr := selectDeliveredResult(q, t, pr, false)
+		// Delivery reconciliation and ordinary recovery offers can choose
+		// different executions. Use the offer refusal too when exact delivery
+		// selection found no eligible result.
+		var conflict *HTTPError
+		if check == "" && registeredLiveCheck(t) == nil &&
+			(selectionErr == nil && len(selected.required) == 0 ||
+				errors.As(selectionErr, &conflict) && conflict.Code == 409 && !errors.Is(selectionErr, errRetainedResultReconciliation)) {
+			_, offerErr := eligibleTaskResult(q, t.ID, false, false, false, nil)
+			if errors.Is(offerErr, errRetainedResultReconciliation) {
+				if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
+					return deliveredGap{}, err
+				}
+				selectionErr = offerErr
+			} else if offerErr != nil && (!errors.As(offerErr, &conflict) || conflict.Code >= 500) {
+				return deliveredGap{}, offerErr
+			}
+		}
+
 		if errors.Is(selectionErr, errRetainedResultReconciliation) {
 			if err := installedDispositionReady(q, t); err != nil {
 				return deliveredGap{}, err

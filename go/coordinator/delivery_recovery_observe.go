@@ -338,7 +338,7 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 		pr.Head.SHA, pr.Head.Repo.FullName, pr.Base.Ref = o.head, githubPublicRepo, target.worker.BaseBranch
 		if fail := deliveryCIObservation(pr, target.worker.ReadyAt, o.readAt, latest, jobs.Jobs); fail != nil {
 			o.check, o.checkURL = fail.Check, fail.URL
-		} else if latest.Status == "completed" && latest.Conclusion == "cancelled" {
+		} else if latest.Status == "completed" {
 			for _, job := range jobs.Jobs {
 				if matchesCompletedRequiredCIJob(o.head, latest, job) && job.Conclusion == "cancelled" {
 					url := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, latest.ID, job.ID)

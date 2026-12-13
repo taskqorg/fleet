@@ -190,7 +190,7 @@ func ciJobRed(job ciJob) bool {
 func (g ciGitHub) failedJobs(jobs []ciJob) []contract.PublishingCIFailedJob {
 	var failed []contract.PublishingCIFailedJob
 	for _, job := range jobs {
-		if ciJobRed(job) {
+		if ciJobRed(job) || job.Status == "completed" && job.Conclusion == "cancelled" {
 			failed = append(failed, contract.PublishingCIFailedJob{Id: job.ID, HeadSha: job.HeadSHA, Name: str0(ciMetadataText(job.Name, g.token))})
 		}
 	}
@@ -259,7 +259,7 @@ func (g ciGitHub) recover(p contract.PublishingCommandPayload, claim func([]cont
 	if run.Attempt > 1 {
 		return g.readback(run, in), false
 	}
-	if run.Attempt != in.Attempt || run.Status != "completed" || run.Conclusion != "failure" {
+	if run.Attempt != in.Attempt || run.Status != "completed" || (run.Conclusion != "failure" && run.Conclusion != "cancelled") {
 		return ciRefused("run_is_not_current_failed_attempt"), false
 	}
 	// The event may use GitHub's PR merge ref. Require the same owner-approved workflow blob
@@ -358,7 +358,7 @@ func (g ciGitHub) recover(p contract.PublishingCommandPayload, claim func([]cont
 	if latest.Attempt > 1 {
 		return g.readback(latest, in), false
 	}
-	if latest.Status != "completed" || latest.Conclusion != "failure" {
+	if latest.Status != "completed" || (latest.Conclusion != "failure" && latest.Conclusion != "cancelled") {
 		return ciRefused("run_is_not_current_failed_attempt"), false
 	}
 	var current ciGitHubPull
@@ -374,7 +374,19 @@ func (g ciGitHub) recover(p contract.PublishingCommandPayload, claim func([]cont
 		// No acknowledgement means no POST and no contradictory observation. The ledger owns recovery.
 		return contract.PublishingCIObservation{}, false
 	}
-	res = g.request(http.MethodPost, runPath+"/rerun-failed-jobs", nil)
+	rerunPath := runPath + "/rerun-failed-jobs"
+	for _, job := range jobs {
+		if job.Status == "completed" && job.Conclusion == "cancelled" && slices.Contains(in.Policy.RequiredJobs, job.Name) {
+			// A run-level retry is needed when more than one required job needs
+			// recovery. The policy already verified this non-deployment workflow.
+			rerunPath = runPath + "/rerun"
+			if len(original) == 1 {
+				rerunPath = fmt.Sprintf("/actions/jobs/%d/rerun", job.ID)
+			}
+			break
+		}
+	}
+	res = g.request(http.MethodPost, rerunPath, nil)
 	out := contract.PublishingCIObservation{State: contract.PublishingCIStateDispatchUnknown, Reason: "provider_dispatch_unconfirmed", Attempt: &run.Attempt}
 	switch res.status {
 	case http.StatusCreated:

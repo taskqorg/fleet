@@ -1053,7 +1053,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	}
 	// A previously handed-out start may already be in flight. Stop it on its
 	// owning host, while withholding further delivery of work after the stop.
-	if ev.TaskStopRequested != nil && *ev.TaskStopRequested && inList(stopWithheldKinds, cv.Kind) {
+	if (isTrue(ev.TaskStopRequested) || ev.AutomaticStop == reviewReplanTimeout) && inList(stopWithheldKinds, cv.Kind) {
 		return nil, nil
 	}
 	// Held-host trust: work that carries project content goes only to a host whose holder may see the project.

@@ -31,6 +31,11 @@ func TestCIRerunGitHub(t *testing.T) {
 		observe, acknowledged, refuseClaim bool
 		wantPosts, wantClaims              int
 	}{
+		{name: "cancelled required job dispatches once", state: "dispatched", reason: "provider_acknowledged", wantPosts: 1, wantClaims: 1,
+			change: func(f *ciRerunFixture) {
+				f.run.Conclusion, f.originalConclusion, f.postPath = "cancelled", "cancelled", "/actions/jobs/101/rerun"
+				f.history = []ciGitHubRun{f.run}
+			}},
 		{name: "acknowledged once", state: "dispatched", reason: "provider_acknowledged", wantPosts: 1, wantClaims: 1},
 		{name: "GitHub workflow path with ref suffix", state: "dispatched", reason: "provider_acknowledged", wantPosts: 1, wantClaims: 1,
 			change: func(f *ciRerunFixture) { f.run.Path += "@refs/pull/17/merge"; f.history = []ciGitHubRun{f.run} }},
@@ -130,19 +135,20 @@ func TestCIRerunGitHub(t *testing.T) {
 func testString(s string) *string { return &s }
 
 type ciRerunFixture struct {
-	workflowPath          string
-	jobsStatus            int
-	originalAppCancelled  bool
-	t                     *testing.T
-	pull                  ciGitHubPull
-	run                   ciGitHubRun
-	history               []ciGitHubRun
-	blob                  string
-	getStatus, postStatus int
-	posts, pulls, reads   int
-	moveHead, raceRetry   bool
-	replacementConclusion string
-	reportFails           bool
+	workflowPath                 string
+	originalConclusion, postPath string
+	jobsStatus                   int
+	originalAppCancelled         bool
+	t                            *testing.T
+	pull                         ciGitHubPull
+	run                          ciGitHubRun
+	history                      []ciGitHubRun
+	blob                         string
+	getStatus, postStatus        int
+	posts, pulls, reads          int
+	moveHead, raceRetry          bool
+	replacementConclusion        string
+	reportFails                  bool
 }
 
 func (f *ciRerunFixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +157,11 @@ func (f *ciRerunFixture) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		f.posts++
-		if r.URL.Path != "/actions/runs/41/rerun-failed-jobs" || r.ContentLength != 0 || r.Header.Get("Idempotency-Key") != "" {
+		path := f.postPath
+		if path == "" {
+			path = "/actions/runs/41/rerun-failed-jobs"
+		}
+		if r.URL.Path != path || r.ContentLength != 0 || r.Header.Get("Idempotency-Key") != "" {
 			f.t.Errorf("unexpected provider mutation %s", r.URL.Path)
 		}
 		if f.postStatus == 429 {
@@ -195,6 +205,9 @@ func (f *ciRerunFixture) serve(w http.ResponseWriter, r *http.Request) {
 			runID = 40
 		}
 		conclusion, status := "failure", "completed"
+		if f.originalConclusion != "" {
+			conclusion = f.originalConclusion
+		}
 		if strings.Contains(r.URL.Path, "/2/") {
 			attempt = 2
 			if f.replacementConclusion != "" {

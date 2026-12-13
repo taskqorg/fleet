@@ -24,6 +24,8 @@ const (
 	reviewReplanSource      = "review-convergence"
 	reviewReplanNarrow      = "Narrow with the replan text"
 	reviewReplanClosePrefix = reviewConvergenceClosePrefix + "replan:"
+	reviewReplanPreparing   = 15 * time.Minute
+	reviewReplanTimeout     = "review-replan-timeout"
 )
 
 type reviewReplan struct {
@@ -31,6 +33,8 @@ type reviewReplan struct {
 	Refusal             reviewConvergenceRefusal           `json:"refusal"`
 	Change              reviewConvergenceData              `json:"change"`
 	StartedAt           time.Time                          `json:"startedAt"`
+	RestartReason       string                             `json:"restartReason,omitempty"`
+	RestartRequested    bool                               `json:"restartRequested,omitempty"`
 	RestartKey          string                             `json:"restartKey,omitempty"`
 	SessionID           string                             `json:"sessionId,omitempty"`
 	ExecutionID         string                             `json:"executionId,omitempty"`
@@ -93,6 +97,12 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	if r.RestartRequested {
+		return reviewReplanBegin(q, t, now, false)
+	}
+	if r.RestartReason != "" {
+		return "review replan awaits restart", time.Time{}, nil
+	}
 	if r.Escalated {
 		return "review replan awaits owner", time.Time{}, nil
 	}
@@ -116,16 +126,27 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if r.AppliedAt != nil {
 		return "review replan applied", time.Time{}, reviewReplanResume(q, t, p, &r)
 	}
+	if r.ExecutionID != "" {
+		if err := lockExecutionTask(q, r.ExecutionID); err != nil {
+			return "", time.Time{}, err
+		}
+		if err := q.db().DispExecLock(q.ctx(), r.ExecutionID); err != nil {
+			return "", time.Time{}, err
+		}
+	}
 	e, err := executionMaybe(q, r.ExecutionID)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if e == nil || e.SessionID != r.SessionID {
-		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "Fleet could not verify replan execution ownership.")
+		return "review replan failed", time.Time{}, reviewReplanHandOff(q, p, &r, "Fleet could not verify replan execution ownership.")
 	}
 	deadline := r.StartedAt.Add(recoveryWindow)
+	if e.State == "preparing" {
+		deadline = r.StartedAt.Add(reviewReplanPreparing)
+	}
 	if !e.terminal() {
-		if now.Before(deadline) {
+		if now.Before(deadline) && !r.TimedOut {
 			return "", deadline, nil
 		}
 		if !r.TimedOut {
@@ -133,18 +154,25 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 			if err := reviewReplanSave(q, p, r); err != nil {
 				return "", time.Time{}, err
 			}
+			if err := reviewReplanNote(q, p, "The replan reached its deadline. Fleet is waiting for confirmation that it stopped."); err != nil {
+				return "", time.Time{}, err
+			}
+			if _, err := requestExecutionStopWithPolicy(q, e.ID, false, reviewReplanTimeout); err != nil {
+				return "", time.Time{}, err
+			}
+			return "review replan timed out, awaiting stop", now, nil
 		}
-		return "review replan timed out, awaiting stop", time.Time{}, stopReviewConvergenceWriter(q, e.ID)
+		return "review replan timed out, awaiting stop", time.Time{}, nil
 	}
 	switch {
-	case r.TimedOut:
-		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan timed out.")
 	case e.unconfirmed():
-		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan stopped with an unconfirmed result.")
+		return "review replan stop unconfirmed", time.Time{}, reviewReplanNote(q, p, "Fleet is waiting for confirmation that the earlier replan stopped.")
+	case r.TimedOut:
+		return "review replan timed out", time.Time{}, reviewReplanHandOff(q, p, &r, "The replan timed out.")
 	case e.State != "succeeded" || e.Report != nil && e.Report.Outcome == "failed":
-		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan failed or timed out.")
+		return "review replan failed", time.Time{}, reviewReplanHandOff(q, p, &r, "The replan ended unsuccessfully.")
 	case r.Proposal == nil:
-		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan ended without a task_update.")
+		return "review replan failed", time.Time{}, reviewReplanHandOff(q, p, &r, "The replan ended without a task_update.")
 	case r.Proposal.OwnerDecision != nil:
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal identifies an owner decision: "+string(*r.Proposal.OwnerDecision)+".")
 	case r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText):
@@ -212,6 +240,11 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 	}
 	check, _ := taskLiveCheck(t)
 	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check}
+	if _, old, err := reviewReplanLoad(q, t.ID); err == nil && old.RestartRequested {
+		r.RestartKey = old.RestartKey
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", time.Time{}, err
+	}
 	materials, err := reviewReplanReadInputs(q, t, &r)
 	if err != nil {
 		return "", time.Time{}, err
@@ -260,13 +293,18 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 		return err
 	}); err != nil {
 		r.OldTextArtifact = ""
-		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, row, &r, "The replan inputs could not be retained ("+obs.Classify(err)+").")
+		return "review replan failed", time.Time{}, reviewReplanHandOff(q, row, &r, "The replan inputs could not be retained ("+obs.Classify(err)+").")
 	}
 	if err := withSavepoint(q, func(q *Request) error { return reviewReplanStart(q, t, row, &r, inputs) }); err != nil {
 		r.ExecutionID, r.SessionID = "", ""
-		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, row, &r, "Fleet could not admit the replan execution ("+obs.Classify(err)+").")
+		reason := "Fleet could not admit the replan execution (" + obs.Classify(err) + ")."
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			reason = "Fleet could not admit the replan execution. " + refusal.Msg
+		}
+		return "review replan failed", time.Time{}, reviewReplanHandOff(q, row, &r, reason)
 	}
-	return "", now.Add(recoveryWindow), nil
+	return "", now.Add(reviewReplanPreparing), nil
 }
 
 func replanChange(t db.Task, ref reviewConvergenceRefusal) reviewConvergenceData {
@@ -297,7 +335,7 @@ func reviewReplanStart(q *Request, t db.Task, p db.Problem, r *reviewReplan, ids
 	role := "pm"
 	access := contract.SessionAccessRead
 	req := contract.SessionStartRequest{
-		ProjectId: &pid, TaskId: &t.ID, RequestId: ptr("review-replan:" + p.ID),
+		ProjectId: &pid, TaskId: &t.ID, RequestId: ptr("review-replan:" + firstString(r.RestartKey, p.ID)),
 		Access: &access, Branch: ptr(false), Attachments: ids,
 		Text: ptr(reviewReplanPrompt(t.ID)),
 	}
@@ -337,10 +375,119 @@ func reviewReplanStart(q *Request, t db.Task, p db.Problem, r *reviewReplan, ids
 		}
 	}
 	r.SessionID, r.ExecutionID = candidate.SessionID, candidate.ID
-	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working")}); err != nil {
+	if err := q.db().ReviewReplanRunning(q.ctx(), p.ID); err != nil {
 		return err
 	}
 	return reviewReplanSave(q, p, *r)
+}
+
+const restartReplan = "restart_replan"
+
+func reviewReplanHandOff(q *Request, p db.Problem, r *reviewReplan, reason string) error {
+	r.RestartRequested, r.RestartReason = false, reason
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return err
+	}
+	owner, err := newProblemOwner(q, deref(p.ProjectID))
+	if err != nil {
+		return err
+	}
+	return q.db().ReviewReplanHandOff(q.ctx(), db.ReviewReplanHandOffParams{
+		ID: p.ID, OwnerBotID: owner, Note: reason + " Use Restart replan to admit a fresh independent run.",
+	})
+}
+
+func reviewReplanRestartReady(q *Request, p db.Problem, t db.Task, r reviewReplan) error {
+	if p.Source != reviewReplanSource || p.Cause != reviewReplanCause(t.ID) || p.State != "open" ||
+		deref(p.ProjectID) != deref(t.ProjectID) || r.RestartReason == "" || r.RestartRequested ||
+		r.Finished || r.Escalated || r.AppliedAt != nil || r.Change.ClosePending {
+		return fail(409, "This review replan does not await restart")
+	}
+	bot, _ := problemCaller(q)
+	if assignedRecoveryBot(q, p, bot) {
+		if err := checkRecoveryDuty(q, p, bot); err != nil {
+			return err
+		}
+	} else if bot != "" || !mayEditProject(q) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
+		return fail(403, "Only assigned Problems duty or a project operator can restart this replan")
+	}
+	if t.State != db.TaskStateWaiting || t.HeldBy != nil || deref(t.WaitReason) != awaitingReviewReplan {
+		return fail(409, "The task is Held or no longer waiting for this replan")
+	}
+	if blocked, err := waitReason(q, t.ID); err != nil {
+		return err
+	} else if blocked != "" {
+		return fail(409, "The task has an unresolved "+blocked)
+	}
+	if active, err := q.db().TaskReviewReplanActiveWork(q.ctx(), &t.ID); err != nil {
+		return err
+	} else if active {
+		return fail(409, "A task execution still has custody")
+	}
+	return nil
+}
+
+func reviewReplanRecovery(q *Request, p db.Problem) (*contract.ProblemRecoveryEligibility, error) {
+	taskID, _ := strings.CutPrefix(p.Cause, "review-nonconvergent:")
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return nil, err
+	}
+	var r reviewReplan
+	if err := json.Unmarshal(p.Data, &r); err != nil || r.RestartReason == "" || p.State != "open" {
+		return nil, err
+	}
+	action := contract.ProblemRecoveryAction{Action: restartReplan, Status: "eligible"}
+	var refusal *HTTPError
+	if err := reviewReplanRestartReady(q, p, t, r); errors.As(err, &refusal) && refusal.Code < 500 {
+		action.Status, action.Reason = "blocked", &refusal.Msg
+	} else if err != nil {
+		return nil, err
+	}
+	return &contract.ProblemRecoveryEligibility{State: "current", Actions: []contract.ProblemRecoveryAction{action}}, nil
+}
+
+func restartReviewReplan(q *Request, p db.Problem, reason string) (contract.ProblemRecoverReply, error) {
+	var out contract.ProblemRecoverReply
+	if p.Source != reviewReplanSource {
+		return out, fail(409, "Expected a review replan Problem")
+	}
+	taskID, _ := strings.CutPrefix(p.Cause, "review-nonconvergent:")
+	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
+		return out, err
+	}
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return out, err
+	}
+	current, r, err := reviewReplanLoad(q, taskID)
+	if err != nil {
+		return out, err
+	}
+	if current.ID != p.ID {
+		return out, fail(409, "The review replan Problem has changed")
+	}
+	if err := reviewReplanRestartReady(q, current, t, r); err != nil {
+		return out, err
+	}
+	r.RestartRequested, r.RestartKey = true, newID()
+	if err := reviewReplanSave(q, current, r); err != nil {
+		return out, err
+	}
+	if err := q.db().ReviewReplanRunning(q.ctx(), p.ID); err != nil {
+		return out, err
+	}
+	if err := wakeTask(q, taskID); err != nil {
+		return out, err
+	}
+	if err := audit(q, "problem:"+p.ID, "recovery", nil, restartReplan, auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
+		return out, err
+	}
+	current, err = q.db().ProblemGet(q.ctx(), p.ID)
+	if err == nil {
+		out.Problem = problemOut(q, current)
+	}
+	return out, err
 }
 
 func reviewReplanPrompt(taskID string) string {

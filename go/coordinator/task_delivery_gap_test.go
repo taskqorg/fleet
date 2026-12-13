@@ -38,6 +38,7 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 		{name: "explicit human acceptance", attempt: "human", blocked: "requires human acceptance"},
 		{name: "later required original", attempt: "required", blocked: "Newer work needs its own result evidence"},
 		{name: "later draft with a different head", attempt: "draft", blocked: "Newer work needs its own result evidence"},
+		{name: "earlier required original without a typed check", attempt: "earlier original"},
 		{name: "no required check", attempt: "no requirement", blocked: "This task has no typed live check; installation already counts as verified. Use offer."},
 		{name: "independent result destination", attempt: "independent", publisherOnly: true, blocked: "No successful earlier work result"},
 		{name: "rollback", attempt: "rollback", blocked: "delivery proof"},
@@ -55,7 +56,7 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 			if tc.attempt == "human" {
 				req["acceptance"] = "human"
 			}
-			if tc.attempt == "no requirement" {
+			if tc.attempt == "no requirement" || tc.attempt == "earlier original" {
 				delete(req, "liveCheck")
 			}
 			dest := pr.URL
@@ -77,7 +78,7 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 				work["report"] = doc{"outcome": "succeeded"}
 			}
 			addRun(publisher, "succeeded", &merged, work)
-			if tc.attempt != "" {
+			if tc.attempt != "" && tc.attempt != "earlier original" {
 				run := newID()
 				addRun(run, "running", nil, doc{})
 				sql(`INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
@@ -103,6 +104,12 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 			tailData := doc{}
 			if tc.attempt == "incomplete" {
 				tailData["report"] = doc{"outcome": "failed", "summary": "Independent work remains incomplete"}
+			}
+			if tc.attempt == "earlier original" {
+				tailData["report"] = doc{"outcome": "succeeded"}
+				sql(`INSERT INTO artifact (id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state,required)
+					VALUES ($1,$2,$3,$4,'prod',$5,6,'text/plain','implementation.txt','stored',true)`,
+					newID(), project, task, publisher, sha256hex([]byte("result")))
 			}
 			addRun(tail, "succeeded", &now, tailData)
 			if tc.attempt == "required" || tc.automatic {
@@ -196,8 +203,12 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 			if tc.attempt == "" {
 				expectedReason = "No live check was admitted. " + reason
 			}
-			if state != "completed" || gapState != "open" || oldState != "closed" || requirement != check ||
-				detail != expectedReason || (executionID == "") != (tc.attempt == "") {
+			expectedRequirement, noCheckRun := check, tc.attempt == ""
+			if tc.attempt == "earlier original" {
+				expectedRequirement, expectedReason, noCheckRun = "", retainedResultReconciliation, true
+			}
+			if state != "completed" || gapState != "open" || oldState != "closed" || requirement != expectedRequirement ||
+				detail != expectedReason || (executionID == "") != noCheckRun {
 				t.Fatalf("task=%s gap=%s previous=%s requirement=%q reason=%q evidence run=%q",
 					state, gapState, oldState, requirement, detail, executionID)
 			}

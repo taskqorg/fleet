@@ -978,6 +978,19 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 			}
 		}
 	}
+	if a.TaskID != "" {
+		if err := q.db().TaskLifecycleLock(q.ctx(), a.TaskID); err != nil {
+			return "", err
+		}
+		task, err := taskLoad(q, a.TaskID)
+		if err != nil {
+			return "", err
+		}
+		if task.State == db.TaskStateCompleted || task.State == db.TaskStateCancelled {
+			return "", fail(409, "The task is closed and cannot receive a new question")
+		}
+	}
+
 	if a.ID == "" {
 		a.ID = newID()
 	}

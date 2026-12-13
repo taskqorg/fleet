@@ -118,6 +118,33 @@ func (q *Queries) ReviewConvergenceQuestionRefresh(ctx context.Context, arg Revi
 	return err
 }
 
+const reviewReplanHandOff = `-- name: ReviewReplanHandOff :exec
+UPDATE problem SET owner_bot_id=$1, phase='new', phase_at=now(),
+  woken_at=NULL, wake_reason=CASE WHEN $1::text IS NOT NULL THEN 'changed' END, note = $2
+WHERE id = $3 AND state='open' AND source='review-convergence'
+`
+
+type ReviewReplanHandOffParams struct {
+	OwnerBotID *string
+	Note       string
+	ID         string
+}
+
+func (q *Queries) ReviewReplanHandOff(ctx context.Context, arg ReviewReplanHandOffParams) error {
+	_, err := q.db.Exec(ctx, reviewReplanHandOff, arg.OwnerBotID, arg.Note, arg.ID)
+	return err
+}
+
+const reviewReplanRunning = `-- name: ReviewReplanRunning :exec
+UPDATE problem SET owner_bot_id=NULL, phase='working', phase_at=now(), wake_reason=NULL, note=''
+WHERE id=$1 AND state='open' AND source='review-convergence'
+`
+
+func (q *Queries) ReviewReplanRunning(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, reviewReplanRunning, id)
+	return err
+}
+
 const taskActiveWriterExecution = `-- name: TaskActiveWriterExecution :one
 SELECT e.id, e.session_id
 FROM execution e

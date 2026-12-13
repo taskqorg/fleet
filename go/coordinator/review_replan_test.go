@@ -118,7 +118,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE execution SET state=$2, observation='confirmed', ended_at=now() WHERE id=$1`, eid, state)
 	}
 	stop(executionID, "cancelled")
-	step := func() string {
+	stepAt := func(at time.Time) string {
 		t.Helper()
 		var result string
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -126,16 +126,17 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			result, _, err = decideTaskAction(q, time.Now().UTC(), db.TaskWake{SourceID: task.ID})
+			result, _, err = decideTaskAction(q, at, db.TaskWake{SourceID: task.ID})
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
 		return result
 	}
+	step := func() string { return stepAt(time.Now().UTC()) }
 	if got := step(); got != "" {
 		var diag string
-		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE task_id=$1 ORDER BY seq DESC LIMIT 1`, taskID).Scan(&diag)
+		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(note,text) FROM problem WHERE cause=$1 ORDER BY seq DESC LIMIT 1`, reviewReplanCause(taskID)).Scan(&diag)
 		t.Fatalf("start replan step = %q: %s", got, diag)
 	}
 
@@ -150,6 +151,47 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	if plan.SessionID == writer || plan.ExecutionID == "" || plan.Refusal.Theme != theme || plan.OldTextArtifact == "" {
 		t.Fatalf("replan provenance = %+v", plan)
 	}
+	const duty = "review-replan-test-duty"
+	lifecycleSQL(t, e, `INSERT INTO bot(id,project_id,director,revision) VALUES($1,'fleet',$2,1)`, duty, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+		VALUES($1,1,'Review duty','Recovery','pm','','','','UTC',true,'{"problems":{"projects":["fleet"]}}')`, duty)
+	// A preparing run with no host acknowledgement times out, hands off
+	// and can be restarted exactly once by an authorized operator.
+	old := plan
+	at := old.StartedAt.Add(reviewReplanPreparing)
+	if got := stepAt(at); got != "review replan timed out, awaiting stop" {
+		t.Fatalf("stop overdue preparation = %q", got)
+	}
+	if got := stepAt(at); got != "review replan timed out" {
+		t.Fatalf("hand off stopped replan = %q", got)
+	}
+	var card contract.ProblemGetReply
+	e.opInto(t, "problem_get", doc{"cause": reviewReplanCause(taskID)}, e.ownerHeaders(), &card)
+	if card.Recovery == nil || len(card.Recovery.Actions) != 1 ||
+		card.Recovery.Actions[0].Action != restartReplan || card.Recovery.Actions[0].Status != "eligible" ||
+		card.Problem.QuestionId != nil || deref(card.Problem.OwnerBotId) != duty {
+		t.Fatalf("review replan recovery card = %+v", card)
+	}
+	var restarted contract.ProblemRecoverReply
+	restart := doc{"id": card.Problem.Id, "action": restartReplan, "reason": "The preparation stop was confirmed."}
+	e.opInto(t, "problem_recover", restart, e.ownerHeaders(), &restarted)
+	if status, body := e.callJSON(t, "POST", "/api/ops/problem_recover", restart, e.ownerHeaders()); status != 409 {
+		t.Fatalf("duplicate restart = %d %v", status, body)
+	}
+	if got := step(); got != "" {
+		t.Fatalf("start replacement replan = %q", got)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		_, r, err := reviewReplanLoad(q, taskID)
+		plan = r
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if plan.ExecutionID == "" || plan.ExecutionID == old.ExecutionID || plan.SessionID == old.SessionID {
+		t.Fatalf("restart did not create a fresh independent run: %+v", plan)
+	}
+
 	var parent string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT COALESCE(parent_execution_id, '') FROM execution WHERE id=$1`, plan.ExecutionID).Scan(&parent); err != nil || parent != executionID {
 		t.Fatalf("replan should remain ancillary to the stopped writer: parent=%s err=%v", parent, err)

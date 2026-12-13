@@ -473,7 +473,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		if !freshObserved || o.running || o.queued {
 			return skip("cancelled-check-observation-deferred")
 		}
-		return routeCancelledDeliveryCheck(q, t, target, latest, o)
+		if err := routeCancelledDeliveryCheck(q, t, target, latest, &o); err != nil || o.check == "" {
+			return err
+		}
 	}
 	if o.work(true).code == "" && o.head != "" && !o.closed && readErr == nil {
 		return closeDeliveryProblemForChange(q, id, target.key())
@@ -645,6 +647,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	rung := nextDeliveryRung(previous, fingerprint)
 	input := fmt.Sprintf("Fleet delivery recovery for %s at %s targeting %s. %s.\nUse the existing task, published branch %s and managed publishing grants. Read current forge status before editing or publishing, and use the exact-head CI logs where a check failed. Preserve existing work, and verify the next exact head through the normal review and merge policy.",
 		o.url, o.head, w.BaseBranch, work.evidence, w.Branch)
+	if work.code == deliveryCheckFailed && o.firstLine == "cancelled" {
+		input += "\nThe required check was cancelled. Use the managed rerun_failed operation for the exact head, workflow run and current attempt."
+	}
 	if o.managedDraft {
 		input += "\nFetch origin/main and check whether the exact published head needs rebasing. Rebase in the owning worktree if needed. " +
 			"Compare the pre-rebase and rebased changes with git range-diff. Preserve the entire change and resolve only mechanical conflicts. " +
@@ -731,7 +736,7 @@ var deliveryProblemRoutes = map[deliveryRecoveryCode]deliveryProblemRoute{
 	deliveryCheckCancelled: {"Problems duty can investigate the cancelled required check", false},
 }
 
-func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryTarget, latest db.TaskAcceptanceExecutionRow, o deliveryRecoveryObservation) error {
+func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryTarget, latest db.TaskAcceptanceExecutionRow, o *deliveryRecoveryObservation) error {
 	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), t.ID); err != nil {
 		return err
 	}
@@ -811,8 +816,14 @@ func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryT
 	if owned {
 		return auditDeliveryRecoverySkip(q, target, o.head, "cancelled-check-owned-by-publishing-problem")
 	}
-	work := o.work(false)
-	return deliveryRecoveryProblemWith(q, t, target, latest, o, work.code, work.evidence)
+	if latest.ID == "" {
+		work := o.work(false)
+		return deliveryRecoveryProblemWith(q, t, target, latest, *o, work.code, work.evidence)
+	}
+	check := o.cancelledChecks[0]
+	o.check, o.checkURL, o.firstLine = check.name, check.url, "cancelled"
+	o.cancelledChecks = nil
+	return nil
 }
 
 func retireCancelledCheckQuestion(q *Request, t db.Task, p db.Problem) (bool, error) {
