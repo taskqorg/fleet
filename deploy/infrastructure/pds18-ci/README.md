@@ -66,7 +66,7 @@ Merge the independently reviewed change first. Until the guest is installed, eac
 
 If installation is interrupted, rerun the same command from merged `main`. The installer keeps cleanup fenced until all the old service cgroups are empty and every slot has passed configuration checks. A leftover command lease can be cleared by rerunning setup after the slot processes have drained.
 
-For rollback to legacy shared-cache defaults, disable and stop the timer and stop its service. Remove `/etc/fleet-ci-cache/ready` and stop all slot services. Confirm the runner cgroups are empty and cleanup is stopped before restoring the old slot environments or removing their `go-cache.conf` drop-ins. Unmount the self-bind, remove its unit, reload systemd, and restart the legacy slots. Revised workflows log and use the runner defaults while readiness is absent. The rollback returns to the previous unbounded cache.
+For rollback to legacy shared-cache defaults, disable and stop the timer and stop its service. Remove `/etc/fleet-ci-cache/ready` and stop all slot services. Confirm the runner cgroups are empty and cleanup is stopped. Restore the old slot environments and remove both `go-cache.conf` and any remaining `go-cache-drain.conf` drop-ins from every slot. Unmount the self-bind, remove its unit, reload systemd, and restart the legacy slots. Revised workflows log and use the runner defaults while readiness is absent. The rollback returns to the previous unbounded cache.
 
 ## Guest state the release job keeps
 
