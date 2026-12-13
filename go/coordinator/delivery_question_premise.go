@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -267,15 +266,13 @@ func recoveryDecisionEnded(row db.Question) bool {
 		withdrawal.Actor != "" && withdrawal.Actor != "fleet" && !withdrawal.Automatic
 }
 
-func recoveryPremiseAtAsk(q *Request, row db.Question, task, project string) (deliveryQuestionPremise, error) {
+func recoveryPremiseAtAsk(q *Request, row db.Question, task string) (deliveryQuestionPremise, error) {
 	premise := retainedRecoveryPremise(row)
-	if !premise.hasChange() || premise.Head != "" {
+	if premise.Head != "" {
 		return premise, nil
 	}
-	target := premise.publication()
-	observation, err := q.db().DeliveryQuestionPublication(q.ctx(), db.DeliveryQuestionPublicationParams{
-		TaskID: task, ProjectID: project, Provider: target.Provider, Host: target.Host, Repo: target.Repo,
-		Number: premise.Number, ObservedBefore: pgtype.Timestamptz{Time: row.AskedAt, Valid: true},
+	raw, err := q.db().RecoveryDecisionAuditPremise(q.ctx(), db.RecoveryDecisionAuditPremiseParams{
+		TaskID: task, QuestionID: row.ID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return premise, nil
@@ -283,8 +280,11 @@ func recoveryPremiseAtAsk(q *Request, row db.Question, task, project string) (de
 	if err != nil {
 		return premise, err
 	}
-	premise.Head = observation.Head
-	return premise, nil
+	retained := recoveryDecisionPremise(raw)
+	if !exactRecoveryPremise(retained) || (premise.Change != "" && premise.Change != retained.Change) {
+		return premise, nil
+	}
+	return retained, nil
 }
 
 func wasClosedChangeDecision(row db.Question) bool {
@@ -303,6 +303,25 @@ func genericRecoveryDecision(data map[string]json.RawMessage) bool {
 		}
 	}
 	return true
+}
+
+func currentSpecificRecoveryDecision(q *Request, row db.Question) (bool, error) {
+	problemID := jsonPathString(row.Data, "problemId")
+	if problemID == "" {
+		return true, nil
+	}
+	p, err := q.db().ProblemGet(q.ctx(), problemID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || p.State != "open" || deref(p.QuestionID) != row.ID {
+		return false, err
+	}
+	if retainedRecoveryPremise(row).displacedBy(p) != "" {
+		return false, nil
+	}
+	reason, err := staleDeliveryQuestionReason(q, row)
+	return reason == "" && err == nil, err
 }
 
 func yieldGenericRecoveryDecision(q *Request, p db.Problem, specificID string) error {
@@ -350,7 +369,11 @@ func prepareTaskRecoveryDecision(q *Request, p db.Problem, ask *questionAsk) (st
 			return "", err
 		}
 		for _, row := range rows {
-			if jsonPathString(row.Data, "problemId") != p.ID || retainedRecoveryPremise(row).displacedBy(p) == "" {
+			current, err := currentSpecificRecoveryDecision(q, row)
+			if err != nil {
+				return "", err
+			}
+			if current {
 				return row.ID, yieldGenericRecoveryDecision(q, p, row.ID)
 			}
 		}
@@ -376,7 +399,7 @@ func prepareTaskRecoveryDecision(q *Request, p db.Problem, ask *questionAsk) (st
 		if !recoveryDecisionEnded(row) || (data["closedChange"] != nil && closedAt.After(row.AskedAt)) {
 			continue
 		}
-		priorPremise, err := recoveryPremiseAtAsk(q, row, task.ID, deref(task.ProjectID))
+		priorPremise, err := recoveryPremiseAtAsk(q, row, task.ID)
 		if err != nil {
 			return "", err
 		}

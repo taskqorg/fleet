@@ -1313,20 +1313,20 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	})
 
 	t.Run("legacy answered closed-change question without typed binding suppresses repeat", func(t *testing.T) {
-		project, _, taskID, _, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "legacy-answered-no-repeat", "main", false)
+		project, _, taskID, _, _, head, _, _, ref, read := setupClosedChangeFixture(t, e, "legacy-answered-no-repeat", "main", false)
 		changeKey := "github:github.com/" + ref.Slug + "#42"
+		priorID := newID()
+		// The legacy question lacks typed data but its immutable decision audit names it and its head.
+		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,answer)
+			VALUES($1,$2,$3,'operator_decision','answered',$4,'fleet','reopen')`,
+			priorID, project, taskID, "T-TEST · "+changeKey+". The forge closed this published change without a merge.")
 		if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-			return audit(q, "publishing:"+ref.Slug, "status", nil, doc{
-				"sourceExecutionId": runID, "provider": ref.Provider, "host": ref.Host,
-				"number": "42", "state": "closed", "headSha": head,
+			return audit(q, "task:"+taskID, "delivery-closed-decision", nil, closedChangeRecord{
+				Change: changeKey, QuestionID: priorID, Action: closedActionReopen, Head: head, ReopenState: closedReopenReopened,
 			}, auditExtra{ProjectID: &project})
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// Simulate a legacy answered card (like Q-FLT-1382 for PR #1811) with no typed data.closedChange binding.
-		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,answer)
-			VALUES($1,$2,$3,'operator_decision','answered',$4,'fleet','start fresh')`,
-			newID(), project, taskID, "T-TEST · "+changeKey+". The forge closed this published change without a merge.")
 
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 

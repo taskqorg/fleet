@@ -88,7 +88,9 @@ WHERE q.kind='operator_decision' AND q.tombstoned_at IS NULL
      AND (q.data->'closedChange'->>'change'=$6::text OR (
        strpos(q.text,$6::text)>0 AND (
         strpos(lower(q.text),'closed this published change without a merge')>0 OR strpos(lower(q.text),'closed without merge')>0
-       )))))
+       )) OR EXISTS (SELECT FROM audit_log a WHERE a.target='task:'||$1::text
+        AND a.field='delivery-closed-decision' AND a.value->>'questionId'=q.id
+        AND a.value->>'change'=$6::text))))
 ORDER BY q.seq DESC
 `
 

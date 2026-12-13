@@ -273,18 +273,16 @@ WHERE e.task_id = $1::text AND e.project_id = $2::text
  AND a.value->>'number' = $6::text
  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
  AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
- AND ($7::timestamptz IS NULL OR a.at<=$7::timestamptz)
-ORDER BY a.at DESC,a.seq DESC LIMIT 1
+ORDER BY a.seq DESC LIMIT 1
 `
 
 type DeliveryQuestionPublicationParams struct {
-	TaskID         string
-	ProjectID      string
-	Repo           string
-	Provider       string
-	Host           string
-	Number         string
-	ObservedBefore pgtype.Timestamptz
+	TaskID    string
+	ProjectID string
+	Repo      string
+	Provider  string
+	Host      string
+	Number    string
 }
 
 type DeliveryQuestionPublicationRow struct {
@@ -302,7 +300,6 @@ func (q *Queries) DeliveryQuestionPublication(ctx context.Context, arg DeliveryQ
 		arg.Provider,
 		arg.Host,
 		arg.Number,
-		arg.ObservedBefore,
 	)
 	var i DeliveryQuestionPublicationRow
 	err := row.Scan(&i.State, &i.Head, &i.At)
@@ -704,4 +701,24 @@ func (q *Queries) PublishingHeadRecord(ctx context.Context, arg PublishingHeadRe
 		&i.OnlyNumber,
 	)
 	return i, err
+}
+
+const recoveryDecisionAuditPremise = `-- name: RecoveryDecisionAuditPremise :one
+SELECT value FROM audit_log
+WHERE target='task:'||$1::text AND field='delivery-closed-decision'
+ AND value->>'questionId'=$2::text
+ORDER BY seq LIMIT 1
+`
+
+type RecoveryDecisionAuditPremiseParams struct {
+	TaskID     string
+	QuestionID string
+}
+
+// Retained choice evidence names the exact card. A nearby publishing observation does not.
+func (q *Queries) RecoveryDecisionAuditPremise(ctx context.Context, arg RecoveryDecisionAuditPremiseParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, recoveryDecisionAuditPremise, arg.TaskID, arg.QuestionID)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
 }

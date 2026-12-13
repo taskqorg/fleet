@@ -48,7 +48,7 @@ func TestTerminalTaskBacklogOwnership(t *testing.T) {
 		}
 	}
 	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,state,closed_at,close_reason,work)
-		SELECT 'legacy-work-problem','legacy-work','task-recovery','hello-world','Legacy work','closed',now(),'cleared',code
+		SELECT 'legacy-work-problem','legacy-work','task-recovery','hello-world','Legacy work','closed',now(),'cleared',' '||lower(code)||' '
 		FROM task WHERE id='complete-old'`)
 	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 		_, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: "hello-world",
@@ -151,6 +151,19 @@ func TestRecoveryDecisionSurvivesReopen(t *testing.T) {
 			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,reopened) VALUES
 				($1,$2,'task-recovery','hello-world','Delivery recovery',jsonb_build_object('taskId',$3::text,'change',$4::text,'head',$5::text),2)`,
 				problem, cause, task, test.change, test.nextHead)
+			if !test.recordHead {
+				run := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,task_id,project_id,state)
+					VALUES ($1,'agent_run',$2,'hello-world','succeeded')`, run, task)
+				if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+					return audit(q, "publishing:invented/repo", "status", nil, doc{
+						"sourceExecutionId": run, "provider": "github", "host": "github.com",
+						"number": "7", "state": "open", "headSha": head,
+					}, auditExtra{ProjectID: ptr("hello-world")})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			text := "Decide github:github.com/invented/repo#7"
 			if test.recordHead {
 				text += " at " + head
@@ -247,6 +260,12 @@ func TestGenericRecoveryDecisionYieldsToSpecificBlocker(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,data) VALUES
 		('displaced-specific','operator_decision','hello-world',$1,'Older specific decision',$2)`, task,
 		jsonBytes(doc{"problemId": problem, "deliveryPremise": deliveryQuestionPremise{Change: change, Head: strings.Repeat("b", 40), Number: "7"}}))
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,state,closed_at,close_reason,question_id)
+		VALUES ('different-closed-problem','unrelated-delivery','task-recovery','hello-world','Old Problem','closed',now(),'cleared',NULL)`)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,data) VALUES
+		('closed-problem-specific','operator_decision','hello-world',$1,'Stale decision on another Problem',$2)`, task,
+		jsonBytes(doc{"problemId": "different-closed-problem", "deliveryPremise": deliveryQuestionPremise{Change: change, Head: head, Number: "7"}}))
+	lifecycleSQL(t, e, "UPDATE problem SET question_id='closed-problem-specific' WHERE id='different-closed-problem'")
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,data) VALUES
 		($1,'agent_question','hello-world',$2,'Specific authority blocker','{"blocker":"authority"}')`, specific, task)
 	if got := ask(); got != specific {

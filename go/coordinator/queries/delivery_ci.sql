@@ -202,6 +202,13 @@ WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision
  AND value->>'change' = sqlc.arg(change)::text
 ORDER BY seq DESC LIMIT 1;
 
+-- name: RecoveryDecisionAuditPremise :one
+-- Retained choice evidence names the exact card. A nearby publishing observation does not.
+SELECT value FROM audit_log
+WHERE target='task:'||sqlc.arg(task_id)::text AND field='delivery-closed-decision'
+ AND value->>'questionId'=sqlc.arg(question_id)::text
+ORDER BY seq LIMIT 1;
+
 -- name: DeliveryClosedWithdrawn :one
 -- Only a direct, audited administrator withdrawal of Fleet's typed card suppresses a repeat.
 -- A later forge closure can create a new card even when it has the same head.
@@ -269,8 +276,7 @@ WHERE e.task_id = sqlc.arg(task_id)::text AND e.project_id = sqlc.arg(project_id
  AND a.value->>'number' = sqlc.arg(number)::text
  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
  AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
- AND (sqlc.narg(observed_before)::timestamptz IS NULL OR a.at<=sqlc.narg(observed_before)::timestamptz)
-ORDER BY a.at DESC,a.seq DESC LIMIT 1;
+ORDER BY a.seq DESC LIMIT 1;
 
 -- name: DeliveryStaleObservationCards :many
 -- Open Fleet-generated delivery-observation-unavailable questions for one task and change,

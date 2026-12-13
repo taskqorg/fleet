@@ -2232,7 +2232,7 @@ RETURNS text LANGUAGE sql STABLE AS $$
        WHEN cause LIKE 'problem:task-recovery:%' THEN nullif(split_part(cause,':',3),'')
        WHEN cause LIKE 'review-nonconvergent:%' THEN nullif(split_part(cause,':',2),'') END),
      data->>'executionId',data->>'sessionId',
-     (SELECT c.entity_id FROM entity_code c WHERE c.code=work AND c.type='T'))
+     (SELECT c.entity_id FROM entity_code c WHERE c.code=upper(btrim(work)) AND c.type='T'))
  END
 $$;
 
