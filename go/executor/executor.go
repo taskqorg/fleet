@@ -828,17 +828,23 @@ func (e *executor) start(c M, cid, execution, session string, p M) error {
 	}
 	name := harnessName(p)
 	dir := e.sessionDir(session)
+	workspaceFailed := func(err error) error { // a host fault: the coordinator places the run elsewhere
+		if err := e.event(c, 1, contract.FleetEventTypePreparationFailed, contract.PreparationFailed{Reason: "workspace: " + err.Error()}); err != nil {
+			return err
+		}
+		return e.finish(c, "failed", "")
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return workspaceFailed(err)
 	}
 	if !e.insideDirs(dir) {
 		return e.finish(c, "failed", "")
 	}
 	if err := os.WriteFile(filepath.Join(dir, ".fleet-instructions.tmp"), []byte(str0(sp.Instructions)), 0o644); err != nil {
-		return err
+		return workspaceFailed(err)
 	}
 	if err := os.Rename(filepath.Join(dir, ".fleet-instructions.tmp"), filepath.Join(dir, "AGENTS.md")); err != nil {
-		return err
+		return workspaceFailed(err)
 	}
 	// The coordinator owns the native id per harness:account continuation; no id means a new native session.
 	native := str0(sp.NativeSessionId)

@@ -579,6 +579,9 @@ func (a *App) dispatchRun(q *Request, polling string) error {
 			if err := recordDecision(q, e, polling, cs, best); err != nil {
 				return err
 			}
+			if err := probeClaimed(q, k, best.Host); err != nil {
+				return err
+			}
 			if err := exec(q, "UPDATE execution SET wait_reason=NULL WHERE id=$1", e["id"]); err != nil {
 				return err
 			}
@@ -588,6 +591,12 @@ func (a *App) dispatchRun(q *Request, polling string) error {
 		var first *candidate
 		if len(cs) > 0 {
 			first = cs[0]
+			for _, c := range cs { // a host fault names why the work waits, ahead of a higher-ranked pause
+				if strings.HasSuffix(c.Cause, ":preparation") {
+					first = c
+					break
+				}
+			}
 			if first.Skipped != "" {
 				reason = first.Skipped
 			}

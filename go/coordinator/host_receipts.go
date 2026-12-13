@@ -182,8 +182,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 	}
 	status := string(b.Status) // an enum value: Validate refused any other
 	if e, err := get(q, b.ExecutionId, "execution"); err == nil && !terminal(e) && c["kind"] == "start" {
-		if status == "started" {
+		if status == "started" && receiptRank[astr(c["status"])] < receiptRank["started"] { // the first started receipt only
 			if err := clearHostFault(q, b.HostId); err != nil {
+				return nil, "", err
+			}
+			if err := startedElsewhere(q, e); err != nil {
 				return nil, "", err
 			}
 		}

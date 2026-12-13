@@ -277,19 +277,20 @@ test('A16 a run that fails preparing on its host moves to another eligible host 
   ok(await op('hosts_update', {id: 'owner-mac', intake: 'paused'})); // only the two trial hosts are eligible
   const {sessionId, executionId} = await queued();
   const start = async (h: typeof a) => ok(await h('/api/hosts/poll', poll)).commands.find((c: any) => c.executionId === executionId && c.kind === 'start');
+  const faultProblems = async () => ok(await op('questions_list', {state: 'open'})).questions.filter((q: any) => /fails preparing runs/.test(q.text)).length;
   const first = (await start(a)) ?? (await start(b));
   assert.ok(first, 'one host takes the run');
   const [failing, other] = first.hostId === 'trial-host' ? [a, b] : [b, a];
   const fault = {commandId: first.id, executionId, status: 'failed', error: 'preparation failed: git fetch failed for origin/main'};
   ok(await failing('/api/hosts/receipts', fault));
   assert.equal((await execution(sessionId, executionId)).state, 'preparing', 'the run is queued again, not failed');
+  assert.equal(await faultProblems(), 1, 'one Problem per host and cause');
   assert.ok(!(await start(failing)), 'the failing host is skipped for this work');
   const second = await start(other);
   assert.ok(second, 'the other host takes the run');
   ok(await other('/api/hosts/receipts', {commandId: second.id, executionId, status: 'started'}));
   assert.equal((await execution(sessionId, executionId)).state, 'running');
-  const problems = ok(await op('questions_list', {state: 'open'})).questions.filter((q: any) => /fails preparing runs/.test(q.text));
-  assert.equal(problems.length, 1, 'one Problem per host and cause');
+  assert.equal(await faultProblems(), 0, 'the Problem closes once its only waiting work started elsewhere');
 
   // Only one host left: the work waits with the cause; a start that succeeds on the marked host releases it.
   ok(await op('hosts_update', {id: 'trial-host-b', intake: 'paused'}));

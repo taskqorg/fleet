@@ -29,7 +29,8 @@ func preparationFault(q *Request, e doc, b *contract.Receipt) (string, error) {
 		return "", err
 	}
 	for _, s := range []string{astr(row["problem"]), deref(b.Error)} {
-		if strings.HasPrefix(s, "preparation failed") {
+		// Invalid input or a busy session repeats on any host: those stay failures.
+		if strings.HasPrefix(s, "preparation failed") && !strings.HasPrefix(s, "preparation failed: invalid ") && !strings.HasPrefix(s, "preparation failed: session busy") {
 			return s, nil
 		}
 	}
@@ -58,13 +59,19 @@ func requeueAfterFault(q *Request, e doc, cause string) error {
 		return err
 	}
 	if f == nil {
-		f = doc{"id": id, "hostId": host, "tasks": []any{}}
+		f = doc{"id": id, "hostId": host}
 	}
-	if !slices.Contains(strs(f["tasks"]), key) {
-		f["tasks"] = append(anys(f["tasks"]), key)
+	tasks := mapOf(f["tasks"])
+	if tasks == nil {
+		tasks = doc{}
 	}
-	f["cause"], f["at"] = cause, nowMs()
+	tasks[key] = cause // each task keeps the cause of its own fault
+	f["tasks"], f["at"] = tasks, nowMs()
 	if err := put(q, "host-fault", f); err != nil {
+		return err
+	}
+	// The failed attempt's events stay under an attempt id: the next host numbers its events from the start.
+	if err := exec(q, "UPDATE document SET data=jsonb_set(data,'{executionId}',to_jsonb($1::text||':fault:'||$2::text||':'||$3::text)) WHERE kind IN ('event','event-delta') AND data->>'executionId'=$1", e["id"], host, newID()); err != nil {
 		return err
 	}
 	e["hostId"] = nil
@@ -75,14 +82,21 @@ func requeueAfterFault(q *Request, e doc, cause string) error {
 	if err := exec(q, "UPDATE execution SET problem=NULL WHERE id=$1", e["id"]); err != nil {
 		return err
 	}
-	names := []string{}
-	for _, t := range strs(f["tasks"]) {
+	return syncHostFaultProblem(q, f)
+}
+
+// syncHostFaultProblem: the one Problem of a host and cause, naming the tasks still waiting on it.
+func syncHostFaultProblem(q *Request, f doc) error {
+	host := astr(f["hostId"])
+	lines := []string{}
+	for t, c := range mapOf(f["tasks"]) {
 		if r, _ := first(q, "SELECT coalesce(code,id) AS c FROM task WHERE id=$1", t); r != nil {
 			t = astr(r["c"])
 		}
-		names = append(names, t)
+		lines = append(lines, fmt.Sprintf("%s (%v)", t, c))
 	}
-	text := fmt.Sprintf("Host %s fails preparing runs: %s. Waiting: %s. Fleet places them on another host, or retries here when a preparation succeeds.", host, cause, strings.Join(names, ", "))
+	slices.Sort(lines)
+	text := fmt.Sprintf("Host %s fails preparing runs. Waiting: %s. Fleet places them on another host, or retries here when a preparation succeeds.", host, strings.Join(lines, "; "))
 	held, err := problemHeld(q, hostFaultCauseKey(host))
 	if err != nil {
 		return err
@@ -91,6 +105,49 @@ func requeueAfterFault(q *Request, e doc, cause string) error {
 		return exec(q, "UPDATE question SET text=$2 WHERE id=$1 AND state='open'", held["id"], text)
 	}
 	return problemOpen(q, hostFaultCauseKey(host), nil, text)
+}
+
+// startedElsewhere: a task that started is no longer waiting on any host fault.
+func startedElsewhere(q *Request, e doc) error {
+	key, err := faultKey(q, e)
+	if err != nil {
+		return err
+	}
+	fs, err := all(q, "host-fault", nil)
+	if err != nil {
+		return err
+	}
+	for _, f := range fs {
+		tasks := mapOf(f["tasks"])
+		if _, ok := tasks[key]; !ok || astr(f["hostId"]) == astr(e["hostId"]) {
+			continue
+		}
+		delete(tasks, key)
+		if len(tasks) == 0 {
+			if err := clearHostFault(q, astr(f["hostId"])); err != nil {
+				return err
+			}
+			continue
+		}
+		f["tasks"] = tasks
+		if err := put(q, "host-fault", f); err != nil {
+			return err
+		}
+		if err := syncHostFaultProblem(q, f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// probeClaimed: the host just took a probe run; the mark renews so one poll sends one probe.
+func probeClaimed(q *Request, k *dispatchContext, host string) error {
+	f := k.faults[host]
+	if f == nil {
+		return nil
+	}
+	f["at"] = nowMs()
+	return put(q, "host-fault", f)
 }
 
 // clearHostFault: a start succeeded on host, so its preparation works again.
@@ -126,8 +183,8 @@ func hostFaultSkips(q *Request, k *dispatchContext, e doc) (map[string]string, e
 	}
 	out := map[string]string{}
 	for h, f := range k.faults {
-		if slices.Contains(strs(f["tasks"]), key) && float64(nowMs())-num(f["at"]) < hostFaultProbeMs {
-			out[h] = astr(f["cause"])
+		if _, marked := mapOf(f["tasks"])[key]; marked && float64(nowMs())-num(f["at"]) < hostFaultProbeMs {
+			out[h] = astr(mapOf(f["tasks"])[key])
 		}
 	}
 	return out, nil
