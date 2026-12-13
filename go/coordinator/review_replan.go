@@ -136,10 +136,10 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 			if err := reviewReplanSave(q, p, r); err != nil {
 				return "", time.Time{}, err
 			}
-			if e.State == "preparing" {
-				if err := cancelExpiredReplanStart(q, e.ID); err != nil {
-					return "", time.Time{}, err
-				}
+		}
+		if e.State == "preparing" {
+			if err := cancelExpiredReplanStart(q, e.ID); err != nil {
+				return "", time.Time{}, err
 			}
 		}
 		if e.State != "preparing" && now.Before(deadline.Add(reviewReplanStopGrace)) {
@@ -170,6 +170,9 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 }
 
 func cancelExpiredReplanStart(q *Request, id string) error {
+	if err := lockExecutionTask(q, id); err != nil {
+		return err
+	}
 	if err := q.db().DispExecLock(q.ctx(), id); err != nil {
 		return err
 	}

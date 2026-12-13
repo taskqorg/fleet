@@ -115,7 +115,10 @@ func testReviewReplanPreparingAtLimit(t *testing.T, handedOut bool) {
 		t.Fatal(err)
 	}
 	if handedOut && (state != "preparing" || stop) || !handedOut && (state != "cancelled" || !stop) {
-		t.Fatalf("handed_out=%v state=%s stop=%v", handedOut, state, stop)
+		var commands string
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(string_agg(kind||':'||status||':'||handed_out,','),'')
+			FROM command WHERE execution_id=$1`, plan.ExecutionID).Scan(&commands)
+		t.Fatalf("handed_out=%v state=%s stop=%v commands=%s (%v)", handedOut, state, stop, commands, err)
 	}
 	if got := replanDeadlineStep(t, e, taskID, limit.Add(2*time.Minute)); got != "question" {
 		t.Fatalf("after escalation the task waits on the owner card, got %q", got)

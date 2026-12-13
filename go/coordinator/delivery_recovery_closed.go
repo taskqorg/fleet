@@ -509,6 +509,10 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 		}
 		return err
 	}
+	t, err := checkClosedChangeAction(q, p, tid, cc, action, reopenSid)
+	if err != nil {
+		return err
+	}
 	if action == closedActionCancel {
 		eligible, err := recoveryQuestionActions(q, row, d)
 		if err != nil {
@@ -517,10 +521,6 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 		if !slices.Contains(eligible, action) {
 			return fail(409, "This closed change no longer has an eligible recovery route")
 		}
-	}
-	t, err := checkClosedChangeAction(q, p, tid, cc, action, reopenSid)
-	if err != nil {
-		return err
 	}
 	record := closedChangeRecord{
 		Change:     cc.Change,
