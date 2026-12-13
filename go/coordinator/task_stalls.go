@@ -726,6 +726,16 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	if p.StallStage == nil {
 		return nil
 	}
+	if signal && (previous.StallKind == handoffStall || previous.StallKind == silentStall) {
+		current, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &previous.TaskID))
+		if err != nil {
+			return err
+		}
+		// A budget-deferred replacement can have the same kind as this
+		// Problem. Only advance the execution that still owns the signal.
+		signal = len(current) > 0 && current[0].StallKind == previous.StallKind &&
+			current[0].ExecutionID == jsonPathString(p.Data, "executionId")
+	}
 	if previous.StallKind == "idle" || previous.StallKind == "blocked" || previous.StallKind == recoveryExhaustedStall {
 		if pending, err := taskGitLabInstallationPending(q, previous.TaskID); err != nil {
 			return err

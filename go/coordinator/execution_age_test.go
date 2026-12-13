@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -283,13 +284,23 @@ func TestExecutionAgeStallsAreCappedPerPass(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	sinceDeploy(t)
 	now := time.Now().UTC()
-	for range limitPassCap + 3 {
-		taskID, sid, run := newID(), newID(), newID()
+	taskIDs := make([]string, limitPassCap+3)
+	for i := range taskIDs {
+		taskIDs[i] = newID()
+	}
+	slices.Sort(taskIDs)
+	for i, taskID := range taskIDs {
+		sid, run := newID(), newID()
 		lifecycleTask(t, e, taskID, sid, run, "running")
 		lifecycleSQL(t, e, `UPDATE execution SET started_at=$2 WHERE id=$1`, run, now.Add(-2*time.Hour))
+		kind := silentStall
+		if i < limitPassCap {
+			kind = "idle"
+		}
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data,stall_since,stall_stage)
-			VALUES($1,$2,'task-recovery','Previous stall',jsonb_build_object('taskId',$3::text,'stallKind','idle'),$4,'system')`,
-			newID(), taskRecoveryCause(taskID, "stalled"), taskID, now.Add(-2*time.Hour))
+			VALUES($1,$2,'task-recovery','Previous stall',
+			jsonb_build_object('taskId',$3::text,'stallKind',$4::text,'executionId',$5::text),$6,'system')`,
+			newID(), taskRecoveryCause(taskID, "stalled"), taskID, kind, newID(), now.Add(-2*time.Hour))
 	}
 	count := func() int {
 		var n int
