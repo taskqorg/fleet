@@ -153,14 +153,15 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: TaskStallObservationSchedules :many
--- Older duty schedules name the task in the instructions of their Problems
--- conversation. An exact code reference is a wait signal, never a work grant.
+-- A scheduled observation names its task and installed change. These
+-- instructions can retain a wait and confer no work authority.
 SELECT tr.* FROM trigger tr JOIN session s ON s.id=tr.session_id
 WHERE tr.project_id=sqlc.arg(project_id)::text AND s.project_id=tr.project_id
   AND s.tombstoned_at IS NULL AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
   AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
-  AND (s.task_id=sqlc.arg(task_id)::text OR (s.task_id IS NULL AND s.bot_id IS NOT NULL AND s.subject='problems'
-    AND tr.when_kind='daily' AND sqlc.arg(task_code)::text<>'' AND tr.text ~ sqlc.arg(code_pattern)::text))
+  AND (s.task_id=sqlc.arg(task_id)::text OR
+    (s.task_id IS NULL AND s.bot_id IS NOT NULL AND s.subject='problems' AND tr.when_kind='daily'))
+  AND tr.text ~* sqlc.arg(observation_pattern)::text AND tr.text ~* sqlc.arg(change_pattern)::text
 ORDER BY tr.id;
 
 -- name: TaskStallExternalDecisions :many

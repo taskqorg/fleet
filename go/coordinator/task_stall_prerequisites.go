@@ -37,28 +37,19 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 	default:
 		return none, nil
 	}
-	if deref(t.WaitReason) == awaitingReviewReplan {
-		p, replan, err := reviewReplanLoad(q, t.ID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return none, err
-		}
-		if p.State == "open" && p.ProjectID != nil && *p.ProjectID == *t.ProjectID && !replan.Finished {
-			return taskStallWait{Ref: p.ID, Head: replan.Change.PRHead, Reason: "Await the existing typed review replan in " + problemCode(p.Seq) + "."}, nil
-		}
-	}
 	if wait, err := scheduledStallObservation(q, t, now); err != nil || wait != none {
 		return wait, err
 	}
 	change, open, err := liveReviewConvergencePR(q, t.ID, *t.ProjectID)
-	if err != nil || !open || !contract.ValidPublishingSHA(change.HeadSha) {
+	if err != nil || !contract.ValidPublishingSHA(change.HeadSha) {
 		return none, err
 	}
-	if deref(t.WaitReason) != awaitingReviewReplan {
+	if open && deref(t.WaitReason) != awaitingReviewReplan {
 		if wait, err := externalDeliveryStallWait(q, t, change); err != nil || wait != none {
 			return wait, err
 		}
 	}
-	return reviewReplanStallWait(q, t, change)
+	return reviewReplanStallWait(q, t, change, open)
 }
 
 func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallWait, error) {
@@ -70,13 +61,19 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 		return none, nil // Invalid policy goes through its existing recovery path.
 	}
 	_, installed, ok, err := retainedTaskInstallation(q, t, nil)
-	if err != nil || !ok {
+	if err != nil || !ok || installed.Number <= 0 || installed.URL == "" || deref(t.Code) == "" {
 		return none, err
 	}
-	code := deref(t.Code)
+	const before = `(^|[^[:alnum:]_-])`
+	const after = `($|[^[:alnum:]_-])`
+	change := fmt.Sprintf(`(PR|pull request)[[:space:]]+#%d`, installed.Number)
+	if gitLabMerge(installed) {
+		change = fmt.Sprintf(`(MR|merge request)[[:space:]]+!%d`, installed.Number)
+	}
 	schedules, err := q.db().TaskStallObservationSchedules(q.ctx(), db.TaskStallObservationSchedulesParams{
-		TaskID: t.ID, ProjectID: *t.ProjectID, TaskCode: code,
-		CodePattern: `(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(code) + `($|[^A-Za-z0-9_-])`,
+		TaskID: t.ID, ProjectID: *t.ProjectID,
+		ObservationPattern: before + `observe[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after,
+		ChangePattern:      before + "(" + change + "|" + regexp.QuoteMeta(installed.URL) + ")" + after,
 	})
 	if err != nil {
 		return none, err
@@ -123,8 +120,16 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 	return none, nil
 }
 
-func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow) (taskStallWait, error) {
+func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow, open bool) (taskStallWait, error) {
 	var none taskStallWait
+	if deref(t.WaitReason) == awaitingReviewReplan {
+		if wait, err := exactReviewReplanWait(q, t, change); err != nil || wait != none {
+			return wait, err
+		}
+	}
+	if !open {
+		return none, nil
+	}
 	raw, err := q.db().TaskStallLatestReviewRefusal(q.ctx(), db.TaskStallLatestReviewRefusalParams{TaskID: t.ID, ProjectID: *t.ProjectID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
@@ -152,16 +157,26 @@ func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedP
 	if deref(t.WaitReason) == awaitingReviewReplan && refusal.Action == "replan_pending" && refusal.Replan != nil {
 		return taskStallWait{Ref: change.Url, Head: change.HeadSha, Reason: fmt.Sprintf("Await the review replan reducer for %s, branch %s.", change.Url, change.Branch)}, nil
 	}
-	p, replan, err := reviewReplanLoad(q, t.ID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return none, err
-	}
-	if p.State == "open" && !replan.Finished && reviewReplanSamePR(change, replan.Change) {
-		return taskStallWait{Ref: p.ID, Head: change.HeadSha, Reason: fmt.Sprintf("Await the existing typed review replan for %s, branch %s.", change.Url, change.Branch)}, nil
+	if deref(t.WaitReason) != awaitingReviewReplan {
+		if wait, err := exactReviewReplanWait(q, t, change); err != nil || wait != none {
+			return wait, err
+		}
 	}
 	return taskStallWait{Ref: change.Url, Head: change.HeadSha, Duty: true,
 		Reason: fmt.Sprintf("Problems duty must reconcile the missing typed review replan for %s at its refused head on branch %s. Carry forward the recorded scope and use the exact-head review replan controls. Preserve the draft and branch pending that binding.",
 			change.Url, change.Branch)}, nil
+}
+
+func exactReviewReplanWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow) (taskStallWait, error) {
+	p, replan, err := reviewReplanLoad(q, t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return taskStallWait{}, nil
+	}
+	if err != nil || p.State != "open" || deref(p.ProjectID) != deref(t.ProjectID) ||
+		replan.Finished || !reviewReplanSamePR(change, replan.Change) {
+		return taskStallWait{}, err
+	}
+	return taskStallWait{Ref: p.ID, Head: change.HeadSha, Reason: fmt.Sprintf("Await the existing typed review replan for %s, branch %s.", change.Url, change.Branch)}, nil
 }
 
 // Record the prerequisite on the current Problem and retire only its generated
@@ -203,10 +218,19 @@ func retainTaskStallWait(q *Request, p db.Problem, evidence workStallEvidence, t
 				return true, err
 			}
 		}
-		if wait.Duty && owner == nil && p.Phase != "snoozed" {
+		if wait.Duty && p.Phase != "snoozed" {
 			owner, err = newProblemOwner(q, deref(p.ProjectID))
 			if err != nil {
 				return true, err
+			}
+			if owner == nil && p.OwnerBotID != nil {
+				currentDuty, err := problemOwner(q, deref(p.ProjectID))
+				if err != nil {
+					return true, err
+				}
+				if deref(currentDuty) == *p.OwnerBotID {
+					owner = p.OwnerBotID // A paused duty keeps its existing Problem.
+				}
 			}
 		}
 	}

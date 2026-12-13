@@ -20,6 +20,10 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 		"name": "Fixture Problems duty", "purpose": "fixture", "profileId": "pm", "instructions": "fixture", "soul": "fixture",
 		"duty": doc{"problems": doc{"projects": []string{project}}},
 	}}, e.ownerHeaders(), &doc{})
+	manager := newID()
+	e.opInto(t, "bot_settings_save", doc{"botId": manager, "projectId": project, "baseRevision": 0, "settings": doc{
+		"name": "Fixture task manager", "purpose": "fixture", "profileId": "pm", "instructions": "fixture", "soul": "fixture",
+	}}, e.ownerHeaders(), &doc{})
 	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name, wait, kind, want, escalation string
@@ -76,8 +80,12 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 					scheduleSession, project, bot, testOwnerEmail)
 				lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,project_id,revision,name,preset_id,text,when_kind,
 					enabled,daily_time,daily_zone,effective_since,last_slot,fires)
-					VALUES($1,$2,$3,1,'Scheduled fixture proof','','Observe '||$4::text||'.','daily',true,'06:30','UTC',$5,'2026-12-13',1)`,
+					VALUES($1,$2,$3,1,'Scheduled fixture proof','','Observe '||$4::text||' after PR #2036 installation.','daily',true,'06:30','UTC',$5,'2026-12-13',1)`,
 					schedule, scheduleSession, project, code, now.Add(-24*time.Hour))
+				lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,project_id,revision,name,preset_id,text,when_kind,
+					enabled,daily_time,daily_zone,effective_since,last_slot,fires)
+					VALUES($1,$2,$3,1,'Unrelated reminder','','Remind the team about '||$4::text||' and PR #2036.','daily',true,'05:30','UTC',$5,'2026-12-13',1)`,
+					newID(), scheduleSession, project, code, now.Add(-24*time.Hour))
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					task, err := taskLoad(q, id)
 					if err != nil {
@@ -99,6 +107,7 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 				seedStallPublication(t, e, project, ref, "https://gitlab.fixture.test/fixture/project/-/merge_requests/202")
 			case 2005:
 				approved = newID()
+				lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, problem, manager)
 				lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
 					VALUES($1,$2,$3,'operator_decision','answered','Narrow to terminal receipts',$4,'Narrow to terminal receipts',
 					'{"escalation":"product"}')`, approved, project, id, testOwnerEmail)
@@ -181,6 +190,22 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 					waitReason != awaitingRecovery || problemState != "open" || head != ref.Head {
 					t.Errorf("settlement lost maintainer prerequisite: wait=%q Problem=%q exact head=%v (%v)",
 						waitReason, problemState, head == ref.Head, err)
+				}
+			}
+			if tc.number == 2005 {
+				older := reviewReplan{TaskID: id, Change: reviewConvergenceData{
+					PRProvider: ref.Provider, PRHost: ref.Host, PRRepo: ref.Repo, PRBranch: ref.Branch, PRNumber: ref.Number,
+					PRHead: strings.Repeat("b", 40),
+				}}
+				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data)
+					VALUES($1,$2,'review-convergence',$3,'Invented older replan',$4)`, newID(), reviewReplanCause(id), project, jsonBytes(older))
+				lifecycleSQL(t, e, `UPDATE task SET wait_reason=$2 WHERE id=$1`, id, awaitingReviewReplan)
+				if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text,owner_bot_id FROM problem WHERE id=$1`, problem).Scan(&text, &owner); err != nil ||
+					!strings.Contains(text, tc.want) || deref(owner) != bot {
+					t.Errorf("older replan displaced exact-head routing: %q owner=%v (%v)", text, owner, err)
 				}
 			}
 			wantRuns := 1

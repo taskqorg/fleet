@@ -277,26 +277,27 @@ SELECT tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.
 WHERE tr.project_id=$1::text AND s.project_id=tr.project_id
   AND s.tombstoned_at IS NULL AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
   AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
-  AND (s.task_id=$2::text OR (s.task_id IS NULL AND s.bot_id IS NOT NULL AND s.subject='problems'
-    AND tr.when_kind='daily' AND $3::text<>'' AND tr.text ~ $4::text))
+  AND (s.task_id=$2::text OR
+    (s.task_id IS NULL AND s.bot_id IS NOT NULL AND s.subject='problems' AND tr.when_kind='daily'))
+  AND tr.text ~* $3::text AND tr.text ~* $4::text
 ORDER BY tr.id
 `
 
 type TaskStallObservationSchedulesParams struct {
-	ProjectID   string
-	TaskID      string
-	TaskCode    string
-	CodePattern string
+	ProjectID          string
+	TaskID             string
+	ObservationPattern string
+	ChangePattern      string
 }
 
-// Older duty schedules name the task in the instructions of their Problems
-// conversation. An exact code reference is a wait signal, never a work grant.
+// A scheduled observation names its task and installed change. These
+// instructions can retain a wait and confer no work authority.
 func (q *Queries) TaskStallObservationSchedules(ctx context.Context, arg TaskStallObservationSchedulesParams) ([]Trigger, error) {
 	rows, err := q.db.Query(ctx, taskStallObservationSchedules,
 		arg.ProjectID,
 		arg.TaskID,
-		arg.TaskCode,
-		arg.CodePattern,
+		arg.ObservationPattern,
+		arg.ChangePattern,
 	)
 	if err != nil {
 		return nil, err
