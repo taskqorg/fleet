@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
 func runWorkSample(phase, head, digest string) *contract.WorktreeObservation {
@@ -494,7 +493,7 @@ func TestRunWorkHostReceipt(t *testing.T) {
 			}
 			if state == "failed" && tc.name != "host-unavailable" {
 				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
-					signals, err := q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{TaskID: &task, NowAt: tsOf(new(time.Now()))})
+					signals, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(time.Now(), &task))
 					if err == nil && (len(signals) != 1 || signals[0].Blocker != nothingDelivered || signals[0].Reason != "Nothing delivered") {
 						return fmt.Errorf("wrong work-stall signal: %+v", signals)
 					}
