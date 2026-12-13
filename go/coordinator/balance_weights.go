@@ -159,7 +159,7 @@ func excludeZeroShare(q *Request, e *dispatchExecution, installation contract.Pe
 	fixed := firstString(e.Dispatch.Harness, harnessOfProfile(e.AgentConfig))
 	for _, c := range candidates {
 		i := slices.Index(balanceWeightKinds[:], firstString(c.Harness, fixed))
-		if i >= 0 && (*installation.Weights)[i] == 0 && (c.Skipped == "" || passingCause(c.Cause)) {
+		if i >= 0 && (*installation.Weights)[i] == 0 && (c.Skipped == "" || passingCause(c.Cause) && !c.Stop) { // a reached stop budget keeps its own reason
 			skipCandidate(c, RefusalPlacementBalanceShares, balanceSharesCause, balanceSharesReason)
 			c.limitAccount = nil
 		}
