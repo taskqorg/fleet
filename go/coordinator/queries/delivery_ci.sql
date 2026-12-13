@@ -250,6 +250,7 @@ SELECT EXISTS (
   AND q.data->'closedChange'->>'baseBranch' = sqlc.arg(base_branch)::text
   AND q.data->'closedChange'->>'head' = sqlc.arg(head)::text
   AND coalesce(sqlc.narg(closed_at)::timestamptz, '-infinity') <= q.asked_at
+  AND q.data->'withdrawal'->>'automatic' IS DISTINCT FROM 'true'
   AND EXISTS (
    SELECT FROM audit_log a
    WHERE a.target = 'question:' || q.id AND a.project_id = q.project_id

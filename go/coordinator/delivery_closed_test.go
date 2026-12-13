@@ -145,6 +145,8 @@ func TestDeliveryClosedOwnerWithdrawalReplay(t *testing.T) {
 	systemWithdraw := func(id string) {
 		t.Helper()
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			// A stale-answer path can perform this automatic withdrawal under the owner's identity.
+			q.person = q.peopleSnapshot().person(testOwnerEmail)
 			return withdrawLifecycleDecision(q, id, &project, "Invented system withdrawal")
 		}); err != nil {
 			t.Fatal(err)

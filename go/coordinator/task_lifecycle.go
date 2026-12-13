@@ -315,10 +315,11 @@ func withdrawStaleLifecycleDecisions(q *Request, filter db.StaleLifecycleDecisio
 
 func withdrawLifecycleDecision(q *Request, id string, projectID *string, reason string) error {
 	withdrawal := jsonBytes(struct {
-		Reason string `json:"reason"`
-		Actor  string `json:"actor"`
-		At     int64  `json:"at"`
-	}{reason, actor(q, "fleet"), nowMs()})
+		Reason    string `json:"reason"`
+		Actor     string `json:"actor"`
+		At        int64  `json:"at"`
+		Automatic bool   `json:"automatic"`
+	}{reason, actor(q, "fleet"), nowMs(), true})
 	moved, err := questionTransition(q, id, questionEvent{To: "withdrawn", Withdrawal: withdrawal})
 	if err != nil || !moved {
 		return err

@@ -202,6 +202,7 @@ SELECT EXISTS (
   AND q.data->'closedChange'->>'baseBranch' = $6::text
   AND q.data->'closedChange'->>'head' = $7::text
   AND coalesce($8::timestamptz, '-infinity') <= q.asked_at
+  AND q.data->'withdrawal'->>'automatic' IS DISTINCT FROM 'true'
   AND EXISTS (
    SELECT FROM audit_log a
    WHERE a.target = 'question:' || q.id AND a.project_id = q.project_id
