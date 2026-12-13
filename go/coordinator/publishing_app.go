@@ -363,7 +363,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			return g, fail(403, "Operator no longer has publishing project access")
 		}
 		g.source, g.request = deref(payload.SourceExecutionId), payload.RequestId
-		op.Branch, op.Title, op.Body, op.Description, op.KeepBranch = deref(payload.Branch), deref(payload.Title), deref(payload.Body), deref(payload.Description), isTrue(payload.KeepBranch)
+		op.Branch, op.Title, op.Body, op.Description, op.KeepBranch = deref(payload.Branch), deref(payload.Title), deref(payload.Body), deref(payload.Description), isTrue(payload.KeepBranch) || gcRetirement(payload.RequestId) // a pre-rollout command must not delete the ref
 		if payload.Number != nil {
 			op.Number = *payload.Number
 		}

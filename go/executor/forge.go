@@ -2438,7 +2438,7 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		RepoId:           str0(p.RepoId),
 		Journal:          filepath.Join(e.root, "journal.sqlite"),
 		SkipWorktreeHead: skipHead,
-		KeepBranch:       p.KeepBranch != nil && *p.KeepBranch,
+		KeepBranch:       p.KeepBranch != nil && *p.KeepBranch || strings.HasPrefix(p.RequestId, "publishing-gc-"), // automatic retirement never deletes the ref
 		checkMergePermission: func(r contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
 			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
 			reply, failure := transferReply(client, contract.RoutePublishingRecord, r)
