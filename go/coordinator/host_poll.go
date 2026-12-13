@@ -968,11 +968,12 @@ type pollExecutionView struct {
 }
 
 const handoutPermissionWait = "Waiting for current project and message authority to hand out the command."
+const handoutAccountWaitPrefix = "Waiting for the account row lock on account "
 
 type handoutAccountLock struct{ id string }
 
 func (e *handoutAccountLock) Error() string {
-	return "Waiting for the account row lock on account " + e.id + "."
+	return handoutAccountWaitPrefix + e.id + "."
 }
 
 // Skip a writer without discarding the shared lock that fences a successful grant check.

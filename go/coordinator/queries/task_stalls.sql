@@ -206,13 +206,13 @@ WHERE id = @id AND state='open' AND stall_stage='diagnosis' AND question_id IS N
 
 -- name: WorkStallsView :many
 -- Prefer the current preparing observation so a task has one stall with its start cause.
-SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, preparing_at, next_preparing_at FROM (
+SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, unhanded_start, preparing_at, next_preparing_at FROM (
 SELECT DISTINCT ON (id) *,
   coalesce((extract(epoch FROM min(preparing_at) FILTER (WHERE priority=4) OVER ()) * 1000)::bigint,0)::bigint AS next_preparing_at
 FROM (
 SELECT t.id, t.code, t.title, p.stall_since,
   coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind,
-  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, NULL::timestamptz AS preparing_at, 2 AS priority
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, false AS unhanded_start, NULL::timestamptz AS preparing_at, 2 AS priority
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
@@ -226,11 +226,13 @@ SELECT t.id, t.code, t.title, x.since AS stall_since,
   coalesce(CASE WHEN x.data #>> '{dispatchPlacementWait,detail}' = x.data->>'waitDetail'
     THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS placement_code,
   x.state::text AS observation,
+  (x.state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=x.id AND c.host_id=x.host_id
+    AND c.kind='start' AND c.handed_out=false AND c.status IN ('pending','stopped')))::boolean AS unhanded_start,
   CASE WHEN x.state='preparing' THEN x.since + make_interval(secs => @dispatch_wait_secs::float8) END::timestamptz AS preparing_at,
   CASE WHEN x.state='waiting' THEN 3
        WHEN x.since < now() - make_interval(secs => @dispatch_wait_secs::float8) THEN 1 ELSE 4 END AS priority
 FROM task t JOIN LATERAL (
-  SELECT ax.state, ax.host_id, ax.wait_reason, ax.data, coalesce(
+  SELECT ax.id, ax.state, ax.host_id, ax.wait_reason, ax.data, coalesce(
     CASE WHEN ax.state='preparing' AND ax.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$'
       THEN to_timestamp((ax.data->>'createdAt')::float8 / 1000)
     WHEN ax.state='preparing' AND ax.data->>'handoffPlacedAt' ~ '^[1-9][0-9]{0,14}$'

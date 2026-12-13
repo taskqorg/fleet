@@ -177,6 +177,18 @@ func placementStallLabel(code RefusalCode) string {
 
 func preparingStallReason(row db.WorkStallsViewRow, now int64, showDetail bool) string {
 	if row.HostID != "" {
+		if row.UnhandedStart {
+			detail := "Waiting for start hand-out"
+			switch {
+			case showDetail && row.WaitDetail != "":
+				detail = row.WaitDetail
+			case strings.HasPrefix(row.WaitDetail, handoutAccountWaitPrefix):
+				detail = "Waiting for the account row lock"
+			case row.Reason == "permission":
+				detail = "Waiting for permission to start"
+			}
+			return row.HostID + " · " + detail
+		}
 		return row.HostID + " · Preparing"
 	}
 	detail := row.WaitDetail

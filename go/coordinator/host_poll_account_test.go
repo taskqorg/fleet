@@ -58,7 +58,7 @@ func TestStartHandoutRetriesAccountContention(t *testing.T) {
 	lifecycleSQL(t, e, "INSERT INTO managed_account(id,holder,intake,payload) VALUES($1,$2,'active','{}')", account, testOwnerEmail)
 	const host = "task-start"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-	task, _, run := seedPlacedRunOnHost(t, e, host, false, now)
+	task, _, run := seedPlacedRunOnHost(t, e, host, false, now.Add(-executionDispatchWaitLimit-time.Minute))
 	bindStartAccount(t, e, run, account)
 	var competitors [4]string
 	var taskless string
@@ -126,6 +126,13 @@ func TestStartHandoutRetriesAccountContention(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+	var live contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
+	if !slices.ContainsFunc(live.Stalls, func(s contract.WorkStallRow) bool {
+		return s.TaskId == task && strings.Contains(s.Reason, host) && strings.Contains(s.Reason, account)
+	}) {
+		t.Fatalf("preparing task row omitted its host or account: %+v", live.Stalls)
 	}
 
 	// Hold the lock for two seconds with the task and competing taskless
