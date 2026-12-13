@@ -53,7 +53,7 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 	if err != nil || !open || !contract.ValidPublishingSHA(change.HeadSha) {
 		return none, err
 	}
-	if deref(t.WaitReason) == awaitingDeliveryProof {
+	if deref(t.WaitReason) != awaitingReviewReplan {
 		if wait, err := externalDeliveryStallWait(q, t, change); err != nil || wait != none {
 			return wait, err
 		}
@@ -114,8 +114,8 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 		}
 		for _, choice := range d.Decision.Choices {
 			if choice.Label == deref(row.Answer) {
-				return taskStallWait{Ref: row.ID, Head: target.Head, Reason: fmt.Sprintf("Await external maintainer action and provider readback for %s, branch %s. %s recorded %q. %s",
-					change.Url, target.Branch, firstString(deref(row.Code), "The delivery decision"), choice.Label, choice.Consequence)}, nil
+				return taskStallWait{Ref: row.ID, Head: target.Head, Reason: fmt.Sprintf("%s recorded %q for %s, branch %s. %s Await the provider readback required by that decision.",
+					firstString(deref(row.Code), "The delivery decision"), choice.Label, change.Url, target.Branch, choice.Consequence)}, nil
 			}
 		}
 		return none, nil

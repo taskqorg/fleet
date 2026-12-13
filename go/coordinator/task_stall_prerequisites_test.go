@@ -164,6 +164,25 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 					t.Errorf("schedule changed: enabled=%v fires=%d (%v)", enabled, fires, err)
 				}
 			}
+			if tc.number == 202 {
+				// Ordinary settlement can reclassify the failed primary turn as
+				// awaiting recovery. That label must not displace the approval.
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					_, err := settleTask(q, id, "")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.wait_reason,p.state,coalesce(p.data#>>'{recoveryWait,head}','')
+					FROM task t,problem p WHERE t.id=$1 AND p.id=$2`, id, problem).Scan(&waitReason, &problemState, &head); err != nil ||
+					waitReason != awaitingRecovery || problemState != "open" || head != ref.Head {
+					t.Errorf("settlement lost maintainer prerequisite: wait=%q Problem=%q exact head=%v (%v)",
+						waitReason, problemState, head == ref.Head, err)
+				}
+			}
 			wantRuns := 1
 			if activeRun != "" {
 				wantRuns++
