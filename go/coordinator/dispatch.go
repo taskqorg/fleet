@@ -38,6 +38,7 @@ type dispatchContext struct {
 	accounts []doc
 	readings map[string][]Reading
 	orders   map[string]contract.DispatchOrder // the directors' order setting, read once per pass
+	faults   map[string]doc                    // host-fault marks by host, read once per pass (hostfault.go)
 }
 
 func loadDispatchContext(q *Request) (*dispatchContext, error) {
@@ -237,6 +238,10 @@ func (a *App) rankCandidates(q *Request, e doc, k *dispatchContext) ([]*candidat
 		}
 	}
 	out := []*candidate{}
+	faulty, err := hostFaultSkips(q, k, e)
+	if err != nil {
+		return nil, err
+	}
 	var subs []doc
 	if acc := astr(x["account"]); acc != "" {
 		s := find(k.accounts, named(acc))
@@ -322,6 +327,10 @@ func (a *App) rankCandidates(q *Request, e doc, k *dispatchContext) ([]*candidat
 			skip := func(reason, cause string) { c.Skipped, c.Cause = reason, cause }
 			if h == nil {
 				skip(id+" is offline", "host:"+id+":offline")
+				continue
+			}
+			if cause, bad := faulty[id]; bad {
+				skip(fmt.Sprintf("%s failed preparing this work (%s)", id, cause), "host:"+id+":preparation")
 				continue
 			}
 			if !a.hostMayRun(h, projectID, director) {

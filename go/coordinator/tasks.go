@@ -37,6 +37,7 @@ var taskTransitions = map[string]taskRule{
 	"accepted":        {[]string{"in_progress"}, "completed"},
 	"rejected":        {[]string{"in_progress"}, "in_progress"},
 	"operator_fail":   {[]string{"in_progress", "waiting"}, "failed"},
+	"retry":           {[]string{"failed"}, "in_progress"},
 	"pause":           {[]string{"queued", "in_progress", "waiting"}, "paused"},
 	"hold":            {[]string{"queued"}, "paused"},
 	"release":         {[]string{"paused"}, "previous"},
@@ -956,11 +957,15 @@ func init() {
 			return none, fail(400, "Use task_hold, task_release or task_cancel")
 		}
 		if r.Action != nil {
-			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail"}[*r.Action]
+			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail", "retry": "retry"}[*r.Action]
 			if trig == "" {
 				return none, fail(400, "Unknown task action")
 			}
-			if _, err := taskTransition(q, id, trig, ""); err != nil {
+			if trig == "retry" {
+				if err := retryFailedTask(q, id); err != nil {
+					return none, err
+				}
+			} else if _, err := taskTransition(q, id, trig, ""); err != nil {
 				return none, err
 			}
 			if trig == "resume" { // runs may have ended or a decision been withdrawn while it was paused

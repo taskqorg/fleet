@@ -270,3 +270,42 @@ test('A15 control receipts preserve completed execution history and do not confi
     assert.equal(ok(await op('execution_status', {executionId})).stop.detail, 'already_finished');
   }
 });
+
+test('A16 a run that fails preparing on its host moves to another eligible host instead of failing; with no other host it waits with the cause until a start succeeds there (requirement: T-FLT-994 host or environment fault does not fail the task; risk: the work fails or stays lost after a host fault)', {timeout: 60_000}, async () => {
+  const a = await host('trial-host'), b = await host('trial-host-b');
+  ok(await a('/api/hosts/poll', poll)); ok(await b('/api/hosts/poll', poll));
+  ok(await op('hosts_update', {id: 'owner-mac', intake: 'paused'})); // only the two trial hosts are eligible
+  const {sessionId, executionId} = await queued();
+  const start = async (h: typeof a) => ok(await h('/api/hosts/poll', poll)).commands.find((c: any) => c.executionId === executionId && c.kind === 'start');
+  const first = (await start(a)) ?? (await start(b));
+  assert.ok(first, 'one host takes the run');
+  const [failing, other] = first.hostId === 'trial-host' ? [a, b] : [b, a];
+  const fault = {commandId: first.id, executionId, status: 'failed', error: 'preparation failed: git fetch failed for origin/main'};
+  ok(await failing('/api/hosts/receipts', fault));
+  assert.equal((await execution(sessionId, executionId)).state, 'preparing', 'the run is queued again, not failed');
+  assert.ok(!(await start(failing)), 'the failing host is skipped for this work');
+  const second = await start(other);
+  assert.ok(second, 'the other host takes the run');
+  ok(await other('/api/hosts/receipts', {commandId: second.id, executionId, status: 'started'}));
+  assert.equal((await execution(sessionId, executionId)).state, 'running');
+  const problems = ok(await op('questions_list', {state: 'open'})).questions.filter((q: any) => /fails preparing runs/.test(q.text));
+  assert.equal(problems.length, 1, 'one Problem per host and cause');
+
+  // Only one host left: the work waits with the cause; a start that succeeds on the marked host releases it.
+  ok(await op('hosts_update', {id: 'trial-host-b', intake: 'paused'}));
+  const w = await queued();
+  const startW = async (h: typeof a) => ok(await h('/api/hosts/poll', poll)).commands.find((c: any) => c.executionId === w.executionId && c.kind === 'start');
+  const taken = await startW(a);
+  assert.ok(taken, 'trial-host takes it');
+  ok(await a('/api/hosts/receipts', {commandId: taken.id, executionId: w.executionId, status: 'failed', error: 'preparation failed: host-files'}));
+  ok(await a('/api/hosts/poll', poll));
+  const waiting = await execution(w.sessionId, w.executionId);
+  assert.equal(waiting.state, 'preparing'); assert.match(waiting.waitDetail, /failed preparing this work/);
+  assert.ok(!(await startW(a)), 'the marked host is skipped for this work');
+  const c = await queued(); // other work: its start on the marked host proves the preparation works again
+  const cs = ok(await a('/api/hosts/poll', poll)).commands.find((x: any) => x.executionId === c.executionId && x.kind === 'start');
+  assert.ok(cs, 'other work still starts there');
+  ok(await a('/api/hosts/receipts', {commandId: cs.id, executionId: c.executionId, status: 'started'}));
+  const again = await startW(a);
+  assert.ok(again, 'the waiting work starts once a preparation succeeded on the host');
+});

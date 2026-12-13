@@ -181,6 +181,26 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 		return nil, "", err
 	}
 	status := string(b.Status) // an enum value: Validate refused any other
+	if e, err := get(q, b.ExecutionId, "execution"); err == nil && !terminal(e) && c["kind"] == "start" {
+		if status == "started" {
+			if err := clearHostFault(q, b.HostId); err != nil {
+				return nil, "", err
+			}
+		}
+		if status == "failed" && receiptRank[astr(c["status"])] < 3 {
+			cause, err := preparationFault(q, e, b)
+			if err != nil {
+				return nil, "", err
+			}
+			if cause != "" { // a host or environment fault: no run happened, so the work moves on (hostfault.go)
+				c["status"] = status
+				if err := put(q, "command", c); err != nil {
+					return nil, "", err
+				}
+				return contract.ReceiptReply{Ok: true}, "", requeueAfterFault(q, e, cause)
+			}
+		}
+	}
 	cur := receiptRank[astr(c["status"])]
 	if receiptRank[status] < cur || (cur == 3 && status != c["status"]) {
 		return nil, "", fail(409, "Receipt regression")
