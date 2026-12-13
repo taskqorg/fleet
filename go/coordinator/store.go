@@ -39,6 +39,8 @@ type Store struct {
 	authPeople     map[string]*Person
 	authHosts      map[string]authHost
 	lockObserver   executionLockObserver
+
+	workStallResults map[workStallsKey]*workStallsObservation // accessed only while holding workStallQueue
 }
 
 // Scope: nil is the coordinator's own '*' scope (the owner, hosts).
@@ -634,10 +636,10 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 		var globalWait, dispatchWait time.Duration
 		var err error
 		if slices.Contains(sorted, GLOBAL) {
-			releaseGlobal, globalWait, err = s.globalQueue.enter(ctx, "tx.queue-wait.global")
+			releaseGlobal, globalWait, _, err = s.globalQueue.enter(ctx, "tx.queue-wait.global")
 		}
 		if err == nil && slices.Contains(sorted, DISPATCH) {
-			releaseDispatch, dispatchWait, err = s.dispatchQueue.enter(ctx, "tx.queue-wait.dispatch")
+			releaseDispatch, dispatchWait, _, err = s.dispatchQueue.enter(ctx, "tx.queue-wait.dispatch")
 		}
 		release := func() {
 			if releaseDispatch != nil {

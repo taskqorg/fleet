@@ -11,6 +11,7 @@ import (
 	"errors"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,11 +48,49 @@ func (s *Store) read(ctx context.Context, q *Request, retry bool, fn func(q *Req
 	if ctx.Value(dbPoolOperationKey{}) == workStallsOperation {
 		// Keep the view, including recovery and settlement, within one read
 		// slot. Wait before BEGIN so other operations can still check out.
-		release, _, err := s.workStallQueue.enter(ctx, "work_stalls_view.admission")
+		release, _, arrived, err := s.workStallQueue.enter(ctx, "work_stalls_view.admission")
 		if err != nil {
 			return err
 		}
 		defer release()
+		if q != nil {
+			// Every later queue entry arrived at or after this one. Drop
+			// observations outside their overlap as well as this one's.
+			for key, result := range s.workStallResults {
+				if !arrived.Before(result.completed) {
+					delete(s.workStallResults, key)
+				}
+			}
+			if len(s.workStallResults) == 0 {
+				s.workStallResults = nil
+			}
+			read := &workStallsRead{previous: s.workStallResults}
+			s.authMu.Lock()
+			read.authGeneration = s.authGeneration
+			s.authMu.Unlock()
+			defer func() { q.stallsRead = nil }()
+			err := s.run(ctx, q, false, nil, retry, func(q *Request) error {
+				read.observed = nil
+				// A changed authority generation invalidates an earlier result.
+				s.authMu.Lock()
+				stable := s.authWrites == 0 && read.authGeneration == s.authGeneration
+				s.authMu.Unlock()
+				if stable {
+					q.stallsRead = read
+				} else {
+					q.stallsRead = nil
+				}
+				return fn(q)
+			})
+			if err == nil && read.observed != nil {
+				read.observed.completed = time.Now()
+				if s.workStallResults == nil {
+					s.workStallResults = make(map[workStallsKey]*workStallsObservation)
+				}
+				s.workStallResults[read.observed.key] = read.observed
+			}
+			return err
+		}
 	}
 	return s.run(ctx, q, false, nil, retry, fn)
 }
