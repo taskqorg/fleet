@@ -46,6 +46,18 @@ class CacheSpaceTest(unittest.TestCase):
         self.assertFalse(older.exists())
         self.assertTrue(newest.is_file())
 
+    def test_recent_reads_count_even_when_go_cannot_refresh_mtime(self):
+        recent = self.entry("00/recent-d", 1)
+        os.utime(recent, (4, 1))
+        cold = self.entry("01/cold-d", 2)
+        colder = self.entry("02/colder-d", 1)
+        size = recent.stat().st_blocks * 512
+        with patch.dict(manage.__globals__, CAP=2 * size, TARGET=2 * size):
+            self.assertEqual(manage("prune", self.cache), 0)
+        self.assertTrue(recent.is_file())
+        self.assertFalse(cold.exists())
+        self.assertFalse(colder.exists())
+
     def test_guard_only_clears_below_threshold_and_rechecks_after_lock(self):
         entry = self.entry("00/entry-d", 1)
         with patch.dict(manage.__globals__, MIN_FREE=25, free_bytes=lambda fd: 25):

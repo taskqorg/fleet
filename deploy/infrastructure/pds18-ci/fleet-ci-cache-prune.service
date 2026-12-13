@@ -1,5 +1,6 @@
 [Unit]
 Description=Prune the PDS18 runner Go build cache and trim freed blocks
+RequiresMountsFor=/srv/ci-cache/go-build
 
 [Service]
 Type=oneshot

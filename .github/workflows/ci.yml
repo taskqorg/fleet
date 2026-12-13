@@ -89,7 +89,11 @@ jobs:
           echo "FLEET_TEST_PGDATA=$RUNNER_TEMP/pg" >> "$GITHUB_ENV"
       - name: Guard free space on the PDS18 cache filesystem
         if: runner.environment == 'self-hosted'
-        run: python3 deploy/infrastructure/pds18-ci/cache-space.py guard "$GOCACHE"
+        run: |
+          cache=${FLEET_CI_SHARED_GOCACHE:-$RUNNER_TEMP/go-build}
+          mkdir -p "$cache"
+          python3 deploy/infrastructure/pds18-ci/cache-space.py guard "$cache"
+          echo "GOCACHE=$cache" >> "$GITHUB_ENV"
       - uses: actions/setup-go@v5
         if: runner.environment == 'self-hosted'
         with:
@@ -212,7 +216,11 @@ jobs:
           persist-credentials: false
       - name: Guard free space on the PDS18 cache filesystem
         if: runner.environment == 'self-hosted'
-        run: python3 deploy/infrastructure/pds18-ci/cache-space.py guard "$GOCACHE"
+        run: |
+          cache=${FLEET_CI_SHARED_GOCACHE:-$RUNNER_TEMP/go-build}
+          mkdir -p "$cache"
+          python3 deploy/infrastructure/pds18-ci/cache-space.py guard "$cache"
+          echo "GOCACHE=$cache" >> "$GITHUB_ENV"
       - name: Identify PR checkout tree
         if: github.event_name == 'pull_request'
         id: tree

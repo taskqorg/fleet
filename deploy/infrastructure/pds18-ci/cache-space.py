@@ -45,7 +45,9 @@ def prune(cache):
             path = parent / name
             info = path.lstat()
             if stat.S_ISREG(info.st_mode):
-                entries.append((info.st_mtime_ns if last_used is None else last_used, info.st_blocks * 512, path))
+                # Kernel atime also reflects reads by slots that cannot set Go's mtime mark.
+                recency = max(info.st_atime_ns, info.st_mtime_ns, last_used or 0)
+                entries.append((recency, info.st_blocks * 512, path))
 
     used = sum(size for _, size, _ in entries)
     if used <= CAP:

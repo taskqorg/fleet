@@ -230,7 +230,11 @@ jobs:
           persist-credentials: false
       - name: Guard free space on the PDS18 cache filesystem
         if: runner.environment == 'self-hosted'
-        run: python3 .release/deploy/infrastructure/pds18-ci/cache-space.py guard "$GOCACHE"
+        run: |
+          cache=${FLEET_CI_SHARED_GOCACHE:-$RUNNER_TEMP/go-build}
+          mkdir -p "$cache"
+          python3 .release/deploy/infrastructure/pds18-ci/cache-space.py guard "$cache"
+          echo "GOCACHE=$cache" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
       # The self-hosted runner keeps the pnpm store and the Go caches on its disk (20 MB/s); restoring GitHub's copies
       # over them only costs writes. The hosted fallback has nothing on disk and uses them.
