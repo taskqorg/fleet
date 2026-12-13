@@ -176,7 +176,7 @@ func TestStateLimitsNumbers(t *testing.T) {
 		"question":        {questionStallLimit, 30 * time.Minute},
 		"problem owner":   {problemOwnerLimit, 30 * time.Minute},
 		"problem working": {problemStuckLimit, 48 * time.Hour},
-		"problem watch":   {problemWatchTTL, 24 * time.Hour},
+		"problem watch":   {problemWatchTTL, 7 * 24 * time.Hour},
 		"replan stop":     {reviewReplanStopGrace, 15 * time.Minute},
 		"lost run":        {lostRunLimit, time.Hour},
 	} {

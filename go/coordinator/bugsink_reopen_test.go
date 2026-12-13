@@ -109,6 +109,16 @@ func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 		}
 	})
 
+	// A watch that closed quiet reopens on the issue's next event, as a fixed close does.
+	t.Run("quiet watch reopens on a later event", func(t *testing.T) {
+		f := setup(t, "quiet-watch")
+		f.answer = &bugsinkIssue{LastSeen: at(-time.Minute)}
+		pass(t, f)
+		if state, text, reopened := f.ownerOf(); state != "open|invented-duty" || reopened != 1 || !strings.Contains(text, "closed here as quiet-watch") {
+			t.Fatalf("quiet watch: %s %q reopened=%d", state, text, reopened)
+		}
+	})
+
 	// duplicate closes f's problem as a duplicate of an invented canonical problem in state canonical.
 	duplicate := func(t *testing.T, f *fixture, canonical string) {
 		t.Helper()
@@ -180,12 +190,13 @@ func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 		reason string
 		answer bugsinkIssue
 	}{
-		"muted":              {"fixed", bugsinkIssue{Muted: true}},
-		"resolved":           {"fixed", bugsinkIssue{Resolved: true}},
-		"missing":            {"fixed", bugsinkIssue{Missing: true}},
-		"no event after":     {"fixed", bugsinkIssue{LastSeen: at(-2 * time.Hour)}},
-		"no last_seen":       {"fixed", bugsinkIssue{}},
-		"cleared by Bugsink": {"cleared", bugsinkIssue{LastSeen: at(-time.Minute)}},
+		"muted":                       {"fixed", bugsinkIssue{Muted: true}},
+		"resolved":                    {"fixed", bugsinkIssue{Resolved: true}},
+		"missing":                     {"fixed", bugsinkIssue{Missing: true}},
+		"no event after":              {"fixed", bugsinkIssue{LastSeen: at(-2 * time.Hour)}},
+		"no last_seen":                {"fixed", bugsinkIssue{}},
+		"cleared by Bugsink":          {"cleared", bugsinkIssue{LastSeen: at(-time.Minute)}},
+		"quiet watch, no event after": {"quiet-watch", bugsinkIssue{LastSeen: at(-2 * time.Hour)}},
 	} {
 		t.Run("stays closed: "+name, func(t *testing.T) {
 			f := setup(t, c.reason)
