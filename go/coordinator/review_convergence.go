@@ -67,6 +67,9 @@ type reviewConvergenceData struct {
 	ClosedAt                string                        `json:"closedAt,omitempty"`
 	ReplanProblemID         string                        `json:"replanProblemId,omitempty"`
 	CloseError              string                        `json:"closeError,omitempty"`
+	// A retirement that was never admitted: no command exists and the task wake retries it.
+	CloseAdmissionError    string `json:"closeAdmissionError,omitempty"`
+	CloseAdmissionAttempts int    `json:"closeAdmissionAttempts,omitempty"`
 }
 
 type reviewConvergenceRound struct {
