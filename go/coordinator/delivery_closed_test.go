@@ -309,6 +309,51 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		startFresh(t, "no-start-after-cancel", ptr(reviewConvergenceCancel))
 	})
 
+	t.Run("closed-change decisions wait for an active replan", func(t *testing.T) {
+		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "active-replan", "main", false)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		var questionID string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&questionID); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, "UPDATE task SET wait_reason=$2 WHERE id=$1", taskID, awaitingReviewReplan)
+		var exact contract.QuestionsListReply
+		e.opInto(t, "questions_list", doc{"questionId": questionID, "includeEligibility": true}, e.ownerHeaders(), &exact)
+		if len(exact.Questions) != 1 || deref(exact.Questions[0].AnswerEligibility) != "unavailable" {
+			t.Fatalf("closed change during replan has active controls: %+v", exact.Questions)
+		}
+		for _, answer := range []string{closedChangeStartFresh, closedChangeCancel} {
+			code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": questionID, "answer": answer}, e.ownerHeaders())
+			if code != 409 || body["message"] != errTaskWaitingReviewReplan.Msg {
+				t.Fatalf("answer %q during replan: %d %v", answer, code, body)
+			}
+		}
+		assertOpenCards := func(want int) {
+			t.Helper()
+			var count int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open' AND data ? 'closedChange'`, taskID).Scan(&count); err != nil || count != want {
+				t.Fatalf("open closed-change questions = %d, want %d (%v)", count, want, err)
+			}
+		}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: project, Text: "Review replan",
+				Data: reviewReplan{TaskID: taskID, Escalated: true}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := replanDeadlineStep(t, e, taskID, time.Now()); got != "review replan awaits owner" {
+			t.Fatalf("stale closed-change question blocked the review replan: %q", got)
+		}
+		assertOpenCards(0)
+		for range 2 {
+			deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+			assertOpenCards(0)
+		}
+		lifecycleSQL(t, e, "UPDATE task SET wait_reason='awaiting delivery proof' WHERE id=$1", taskID)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		assertOpenCards(1)
+	})
+
 	t.Run("reopen closed change verifies forge reopen outside tx and never repeats", func(t *testing.T) {
 		var reopenCalls int
 		var reopenErr error

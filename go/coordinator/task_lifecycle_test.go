@@ -917,8 +917,12 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 								return err
 							}
 							item, err := q.db().ProblemGet(q.ctx(), stall.ID)
-							if err != nil || item.State != "open" || item.QuestionID != nil || jsonPathString(item.Data, "cardFault") != "no_eligible_controls" {
-								return fmt.Errorf("refused retry should retain a Fleet fault without a Cancel-only card: state=%s question=%v error=%v", item.State, item.QuestionID, err)
+							if err != nil || item.State != "open" || item.QuestionID == nil {
+								return fmt.Errorf("refused retry without duty should reach the owner: state=%s question=%v error=%v", item.State, item.QuestionID, err)
+							}
+							card, err := q.db().TaskQuestion(q.ctx(), *item.QuestionID)
+							if err != nil || card.State != db.QuestionStateOpen || len(tgChoices(card.Options)) != 0 || jsonPathString(card.Data, "escalation") != "only-you" {
+								return fmt.Errorf("owner card should ask for direction without a Cancel-only choice: state=%s options=%s error=%v", card.State, card.Options, err)
 							}
 							var evidence workStallEvidence
 							if err := lenientDecode(item.Data, &evidence); err != nil {
@@ -929,8 +933,8 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 								return err
 							}
 							item, err = q.db().ProblemGet(q.ctx(), stall.ID)
-							if err != nil || jsonPathString(item.Data, "cardFault") != "no_eligible_controls" {
-								return fmt.Errorf("refresh lost the same stall's Fleet fault: %s (%v)", item.Data, err)
+							if err != nil || deref(item.QuestionID) != card.ID {
+								return fmt.Errorf("refresh lost the same stall's owner card: %v (%v)", item.QuestionID, err)
 							}
 							if err := advanceWorkStall(q, now, stall, false, false); err != nil {
 								return err
@@ -2833,6 +2837,15 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT phase FROM problem WHERE cause=$1 AND state='open'`,
 				taskRecoveryCause(id, recoveryExhaustedStall)).Scan(&phase); err != nil || phase != "stuck" {
 				t.Fatalf("phase = %q, want stuck (%v)", phase, err)
+			}
+			// Stuck has a limit too: one window later the owner rung takes it.
+			pass(time.Now().Add(3*workStallPassWindow + time.Minute))
+			var stage string
+			var reached bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT stall_stage, question_id IS NOT NULL OR data ? 'cardFault'
+				FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, recoveryExhaustedStall)).Scan(&stage, &reached); err != nil ||
+				stage != "owner" || !reached {
+				t.Fatalf("stuck diagnosis past its limit: stage=%q card or fault=%v (%v), want the owner rung", stage, reached, err)
 			}
 		})
 	}

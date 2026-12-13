@@ -485,6 +485,20 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		return skip("change-superseded")
 	}
+	if o.closed && readErr == nil && deref(t.WaitReason) == awaitingReviewReplan {
+		_, decision := closedChangeQuestionSpec(db.Problem{}, target, o, o.head, false)
+		if _, _, err := closedChangeReplan(q, t, decision.ClosedChange); errors.Is(err, errTaskWaitingReviewReplan) {
+			if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
+				return err
+			}
+			return skip("waiting-for-review-replan")
+		} else if err != nil {
+			var refusal *HTTPError
+			if !errors.As(err, &refusal) || refusal.Code != 409 {
+				return err
+			}
+		}
+	}
 	var ignoreLegacyClosedQID string
 	if o.closed && readErr == nil {
 		if qid, err := replaceableClosedQuestionID(q, id, target.key()); err != nil {
