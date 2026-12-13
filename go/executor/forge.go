@@ -168,7 +168,11 @@ func (ctx forgeContext) hasCredentialStore(provider string) bool {
 
 // forgeCommand reads only the explicitly connected host credential store; native HOME stays isolated.
 func forgeCommand(ctx forgeContext, name string, args ...string) *exec.Cmd {
-	c := exec.Command(name, args...)
+	return forgeCommandContext(context.Background(), ctx, name, args...)
+}
+
+func forgeCommandContext(callCtx context.Context, ctx forgeContext, name string, args ...string) *exec.Cmd {
+	c := exec.CommandContext(callCtx, name, args...)
 	c.Dir = ctx.Workdir
 	if c.Dir == "" {
 		c.Dir = os.TempDir()

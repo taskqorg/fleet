@@ -517,7 +517,8 @@ func TestReviewReplanRetirementReceiptReleasesFreshWriter(t *testing.T) {
 			}
 		}
 		assertRetirementOwned()
-		if err := reviewReplanRetirementResult(q, closeRequest, now.Format(time.RFC3339Nano), ""); err != nil {
+		receipt := db.ForgeRetirement{RequestID: closeRequest, ClosedAt: ptr(now.Format(time.RFC3339Nano))}
+		if err := completeReviewConvergenceAfterPRClose(q, receipt); err != nil {
 			return err
 		}
 		assertRetirementOwned()
@@ -539,6 +540,16 @@ func TestReviewReplanRetirementReceiptReleasesFreshWriter(t *testing.T) {
 		}
 		if s.StartBaseBranch != "main" || s.Access != "write" || !isTrue(s.Branch) {
 			t.Fatalf("fresh writer is not on main's writable branch: %+v", s)
+		}
+		if err := completeReviewConvergenceAfterPRClose(q, receipt); err != nil {
+			return err
+		}
+		if _, _, err := decideTaskAction(q, now, db.TaskWake{SourceID: taskID}); err != nil {
+			return err
+		}
+		sessions, err := q.db().TaskSessionIDs(q.ctx(), &taskID)
+		if err != nil || len(sessions) != 2 {
+			t.Fatalf("retirement replay changed writer sessions: %v, %v", sessions, err)
 		}
 		return nil
 	}); err != nil {

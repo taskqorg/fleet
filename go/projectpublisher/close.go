@@ -1,6 +1,7 @@
 package projectpublisher
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,8 +27,10 @@ const RetirementFence = "close_pr fence: "
 
 func refusedRetirement(reason string) error { return errors.New(RetirementFence + reason) }
 
+var closureEventPending = refusedRetirement("current closure event is missing or stale in the timeline")
+
 // ForgeAPI uses the credential and fixed provider origin of the selected publishing route.
-type ForgeAPI func(method, path string, payload, out any) error
+type ForgeAPI func(ctx context.Context, method, path string, payload, out any) error
 
 func ManagedCloseBranch(branch, prefix, base string) bool {
 	suffix, ok := strings.CutPrefix(branch, prefix+"/")
@@ -101,6 +104,7 @@ type RetirementObservation struct {
 }
 
 type retirementTarget struct {
+	ctx                                      context.Context
 	ref                                      contract.RepoRef
 	op                                       Operation
 	api                                      ForgeAPI
@@ -108,8 +112,8 @@ type retirementTarget struct {
 	repo                                     retirementRepository
 }
 
-func newRetirementTarget(ref contract.RepoRef, op Operation, api ForgeAPI) (retirementTarget, error) {
-	t := retirementTarget{ref: ref, op: op, api: api}
+func newRetirementTarget(ctx context.Context, ref contract.RepoRef, op Operation, api ForgeAPI) (retirementTarget, error) {
+	t := retirementTarget{ctx: ctx, ref: ref, op: op, api: api}
 	if (ref.Provider != "github" && ref.Provider != "gitlab") || op.Number <= 0 || op.Base == "" ||
 		!validSHA(op.Head) || !ManagedCloseBranch(op.Branch, op.Prefix, op.Base) {
 		return t, refusedRetirement("requires a request number and exact head on a managed branch")
@@ -122,7 +126,7 @@ func newRetirementTarget(ref contract.RepoRef, op Operation, api ForgeAPI) (reti
 		t.pullPath, t.branchPath = "/merge_requests/"+number, "/repository/branches/"+branch
 		t.notePath = t.pullPath + "/notes"
 	}
-	if err := api(http.MethodGet, t.repoPath, nil, &t.repo); err != nil {
+	if err := api(ctx, http.MethodGet, t.repoPath, nil, &t.repo); err != nil {
 		return t, err
 	}
 	if t.repo.ID <= 0 || t.repo.Default == "" ||
@@ -143,7 +147,7 @@ func (t retirementTarget) request(close bool) (retirementRequest, error) {
 			method, body = http.MethodPatch, map[string]string{"state": "closed"}
 		}
 		var pr retirementPull
-		if err := t.api(method, path, body, &pr); err != nil {
+		if err := t.api(t.ctx, method, path, body, &pr); err != nil {
 			return out, err
 		}
 		if pr.Number != op.Number || pr.Head.Repo.ID != t.repo.ID || pr.Base.Repo.ID != t.repo.ID ||
@@ -162,7 +166,7 @@ func (t retirementTarget) request(close bool) (retirementRequest, error) {
 		method, body = http.MethodPut, map[string]string{"state_event": "close"}
 	}
 	var mr retirementMR
-	if err := t.api(method, path, body, &mr); err != nil {
+	if err := t.api(t.ctx, method, path, body, &mr); err != nil {
 		return out, err
 	}
 	if mr.Number != op.Number || mr.SourceProject != t.repo.ID || mr.TargetProject != t.repo.ID ||
@@ -181,7 +185,7 @@ func (t retirementTarget) branchAbsent(eligible bool) (bool, error) {
 		return false, refusedRetirement("requires a non-default source branch")
 	}
 	var branch retirementBranch
-	if err := t.api(http.MethodGet, t.repoPath+t.branchPath, nil, &branch); err != nil {
+	if err := t.api(t.ctx, http.MethodGet, t.repoPath+t.branchPath, nil, &branch); err != nil {
 		if err.Error() == "publisher-provider-http-404" {
 			return true, nil
 		}
@@ -225,7 +229,7 @@ func (t retirementTarget) publishingActor(appActor string) (string, error) {
 		Login    string `json:"login"`
 		Username string `json:"username"`
 	}
-	if err := t.api(http.MethodGet, "/user", nil, &actor); err != nil {
+	if err := t.api(t.ctx, http.MethodGet, "/user", nil, &actor); err != nil {
 		return "", err
 	}
 	if t.ref.Provider == "gitlab" {
@@ -237,19 +241,29 @@ func (t retirementTarget) publishingActor(appActor string) (string, error) {
 	return actor.Login, nil
 }
 
-func (t retirementTarget) closureActor(observed retirementRequest) (string, error) {
+func (t retirementTarget) closureActor(ctx context.Context, observed retirementRequest) (string, error) {
 	if t.ref.Provider == "gitlab" {
 		return observed.closedBy, nil
 	}
 	if observed.node == "" {
 		return "", refusedRetirement("pull request node identity is unavailable")
 	}
-	const query = `query($id:ID!){node(id:$id){... on PullRequest{ id timelineItems(last:1,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){nodes{__typename ... on ClosedEvent{createdAt actor{__typename login}}}}}}}`
+	const query = `query($id:ID!){node(id:$id){... on PullRequest{
+		id state closedAt headRefOid
+		timelineItems(last:2,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){nodes{
+			__typename
+			... on ClosedEvent{createdAt actor{__typename login}}
+			... on ReopenedEvent{createdAt}
+		}}
+	}}}`
 	var reply struct {
 		Errors []json.RawMessage
 		Data   struct {
 			Node struct {
 				ID            string
+				State         string
+				ClosedAt      time.Time
+				HeadRefOid    string
 				TimelineItems struct {
 					Nodes []struct {
 						Type      string `json:"__typename"`
@@ -263,19 +277,62 @@ func (t retirementTarget) closureActor(observed retirementRequest) (string, erro
 			}
 		}
 	}
-	if err := t.api(http.MethodPost, "/graphql", map[string]any{"query": query, "variables": map[string]string{"id": observed.node}}, &reply); err != nil {
+	if err := t.api(ctx, http.MethodPost, "/graphql", map[string]any{"query": query, "variables": map[string]string{"id": observed.node}}, &reply); err != nil {
 		return "", err
 	}
-	nodes := reply.Data.Node.TimelineItems.Nodes
-	if len(reply.Errors) > 0 || reply.Data.Node.ID != observed.node || len(nodes) != 1 ||
-		nodes[0].Type != "ClosedEvent" || !nodes[0].CreatedAt.Equal(observed.closedAt) {
+	if len(reply.Errors) > 0 {
+		return "", refusedRetirement("closure timeline read is unconfirmed")
+	}
+	node := reply.Data.Node
+	if node.ID != observed.node || node.State != "CLOSED" || node.HeadRefOid != t.op.Head || !node.ClosedAt.Equal(observed.closedAt) {
+		return "", refusedRetirement("pull request binding changed or is unverified during closure attribution")
+	}
+	nodes := node.TimelineItems.Nodes
+	if len(nodes) == 0 {
+		return "", closureEventPending
+	}
+	if len(nodes) > 2 {
 		return "", refusedRetirement("current closure event could not be attributed")
 	}
-	login := nodes[0].Actor.Login
-	if nodes[0].Actor.Type == "Bot" && login != "" && !strings.HasSuffix(login, "[bot]") {
+	latest := nodes[len(nodes)-1]
+	if !latest.CreatedAt.IsZero() && latest.CreatedAt.Before(observed.closedAt) {
+		return "", closureEventPending
+	}
+	// GitHub can record the timeline event a second after setting the PR's closedAt.
+	// An intervening reopen at the same timestamp would make that pair ambiguous.
+	delay := latest.CreatedAt.Sub(observed.closedAt)
+	if latest.Type != "ClosedEvent" || delay < 0 || delay > time.Second ||
+		(len(nodes) == 2 && (nodes[0].Type != "ReopenedEvent" || nodes[0].CreatedAt.IsZero() || !nodes[0].CreatedAt.Before(observed.closedAt))) {
+		return "", refusedRetirement("current closure event could not be attributed")
+	}
+	login := latest.Actor.Login
+	if login == "" {
+		return "", refusedRetirement("current closure actor is unavailable")
+	}
+	if latest.Actor.Type == "Bot" && !strings.HasSuffix(login, "[bot]") {
 		login += "[bot]"
 	}
 	return login, nil
+}
+
+func (t retirementTarget) readClosureActor(observed retirementRequest) (string, error) {
+	readback, cancel := context.WithTimeout(t.ctx, 10*time.Second)
+	defer cancel()
+	deadline, _ := readback.Deadline()
+	for readback.Err() == nil && time.Now().Before(deadline) {
+		actor, err := t.closureActor(readback, observed)
+		if readback.Err() != nil || !time.Now().Before(deadline) {
+			break
+		}
+		if !errors.Is(err, closureEventPending) {
+			return actor, err
+		}
+		select {
+		case <-readback.Done():
+		case <-time.After(time.Second):
+		}
+	}
+	return "", closureEventPending
 }
 
 func (t retirementTarget) close(appActor string) (RetirementObservation, error) {
@@ -295,14 +352,15 @@ func (t retirementTarget) close(appActor string) (RetirementObservation, error) 
 		return out, refusedRetirement("request was no longer open and unmerged before close")
 	}
 
-	// The forge has no conditional close. Reconcile even when the mutation's reply was lost.
+	// The forge has no conditional close. Read back even after a failed reply, and
+	// require the exact mutation receipt before using the timeline to attribute it.
 	receipt, closeErr := t.request(true)
 	after, readErr := t.request(false)
 	if closeErr != nil || readErr != nil || receipt.state != "closed" || after.state != "closed" ||
-		receipt.closedAt.IsZero() || !receipt.closedAt.Equal(after.closedAt) || before.node != after.node {
+		receipt.closedAt.IsZero() || !receipt.closedAt.Equal(after.closedAt) || before.node != receipt.node || before.node != after.node {
 		return out, refusedRetirement(fmt.Sprintf("close outcome could not be attributed (observed state %q, close error %v, read error %v)", after.state, closeErr, readErr))
 	}
-	closedBy, err := t.closureActor(after)
+	closedBy, err := t.readClosureActor(after)
 	if err != nil {
 		return out, err
 	}
@@ -322,7 +380,7 @@ func (t retirementTarget) confirmedClosure() (retirementRequest, error) {
 		request.closedAt.UTC().Format(time.RFC3339Nano) != t.op.ClosedAt {
 		return request, refusedRetirement("request no longer matches the confirmed Fleet closure")
 	}
-	actor, err := t.closureActor(request)
+	actor, err := t.closureActor(t.ctx, request)
 	if err != nil {
 		return request, err
 	}
@@ -362,9 +420,9 @@ func (t retirementTarget) delete(deleteBranch func(branch, head string) error) (
 	return RetirementObservation{State: "closed", URL: request.url, ProviderRepositoryID: t.repo.ID, BranchAbsent: true}, nil
 }
 
-func ManagedRetirementStep(ref contract.RepoRef, op Operation, api ForgeAPI, appActor string, deleteBranch func(branch, head string) error) (RetirementObservation, error) {
+func ManagedRetirementStep(ctx context.Context, ref contract.RepoRef, op Operation, api ForgeAPI, appActor string, deleteBranch func(branch, head string) error) (RetirementObservation, error) {
 	var out RetirementObservation
-	t, err := newRetirementTarget(ref, op, api)
+	t, err := newRetirementTarget(ctx, ref, op, api)
 	if err != nil {
 		return out, err
 	}
@@ -398,7 +456,7 @@ func ManagedRetirementStep(ref contract.RepoRef, op Operation, api ForgeAPI, app
 		if _, err := t.confirmedClosure(); err != nil {
 			return out, err
 		}
-		return out, t.api(http.MethodPost, t.repoPath+t.notePath, map[string]string{"body": op.Body}, nil)
+		return out, t.api(t.ctx, http.MethodPost, t.repoPath+t.notePath, map[string]string{"body": op.Body}, nil)
 	default:
 		return out, refusedRetirement("invalid retirement step")
 	}
