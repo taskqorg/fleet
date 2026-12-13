@@ -218,11 +218,17 @@ func (q *Queries) CIRecoveryMove(ctx context.Context, arg CIRecoveryMoveParams) 
 
 const cIRecoverySourceRevoked = `-- name: CIRecoverySourceRevoked :one
 SELECT EXISTS (SELECT 1 FROM run_token WHERE execution_id=$1
- AND (revoked_at IS NOT NULL OR director_access_revoked_at IS NOT NULL))
+ AND (director_access_revoked_at IS NOT NULL OR
+      (NOT $2::boolean AND revoked_at IS NOT NULL)))
 `
 
-func (q *Queries) CIRecoverySourceRevoked(ctx context.Context, executionID *string) (bool, error) {
-	row := q.db.QueryRow(ctx, cIRecoverySourceRevoked, executionID)
+type CIRecoverySourceRevokedParams struct {
+	ExecutionID         *string
+	IgnoreRetiredTokens bool
+}
+
+func (q *Queries) CIRecoverySourceRevoked(ctx context.Context, arg CIRecoverySourceRevokedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, cIRecoverySourceRevoked, arg.ExecutionID, arg.IgnoreRetiredTokens)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

@@ -334,6 +334,10 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 				latest = run
 			}
 		}
+		// A manual dispatch cannot replace the check attached to the PR.
+		if latest.ID != 0 {
+			break
+		}
 	}
 	if latest.ID != 0 {
 		var jobs struct{ Jobs []deliveryCIJob }
