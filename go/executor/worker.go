@@ -1033,6 +1033,8 @@ func runWorker(args []string) error {
 				mu.Unlock()
 				if late {
 					processesUnresolved = !cleanup()
+					// If the sweep could not confirm, the shutdown branch forces stdout closed and reports unknown.
+					shutdownC = time.After(shutdownGrace)
 				}
 			}
 			checkProcesses()
