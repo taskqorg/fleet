@@ -171,8 +171,8 @@ func workStallsPreparing(q *Request, r *contract.WorkStallsViewRequest) ([]contr
 				return nil, nil, err
 			}
 			quota = currentQuotaWait(recorded, waitDetail, now.UnixMilli())
-			if quota == nil && recorded != nil && recorded.Detail == waitDetail {
-				waitDetail = ""
+			if expiredQuotaWait(recorded, waitDetail, now.UnixMilli()) {
+				waitDetail = quotaAvailabilityUnknown
 			}
 		}
 		if quota == nil && now.Sub(row.Since) <= 10*time.Minute {
@@ -266,9 +266,10 @@ func waitingForDispatchHost(run dispatchExecution) bool {
 	return detail == noDispatchHost || detail == waitHostOrQuota || strings.Contains(detail, " is at concurrency limit (")
 }
 
-func waitingForQuotaReading(run dispatchExecution) bool {
+func waitingForQuotaReading(run dispatchExecution, now int64) bool {
+	detail := deref(run.WaitDetail)
 	wait := run.PlacementWait
-	return wait != nil && wait.Detail == deref(run.WaitDetail) && wait.Summary == quotaAvailabilityUnknown
+	return expiredQuotaWait(run.QuotaWait, detail, now) || wait != nil && wait.Detail == detail && wait.Summary == quotaAvailabilityUnknown
 }
 
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {

@@ -2461,15 +2461,16 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			quota = quotaWaitOf(blocked, first, reason, nowMs())
 		}
 		if quota == nil && subscriptionCause(first) == "limit" {
-			displayDetail = waitHostOrQuota
-			if first.limitReading == nil {
+			if unobservedQuotaWait(first) {
 				displayDetail = quotaAvailabilityUnknown
-			}
-			for _, c := range blocked {
-				if c.quotaNotConfirmed && subscriptionCause(c) != "limit" && c.Skipped != "" {
-					displayDetail = c.Skipped
-					displayCause = c.Cause
-					break
+			} else {
+				displayDetail = waitHostOrQuota
+				for _, c := range blocked {
+					if c.quotaNotConfirmed && subscriptionCause(c) != "limit" && c.Skipped != "" {
+						displayDetail = c.Skipped
+						displayCause = c.Cause
+						break
+					}
 				}
 			}
 		}

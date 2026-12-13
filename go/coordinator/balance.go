@@ -64,7 +64,7 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		if claimable(&run) {
 			out.Queued++
 			noHost = noHost || waitingForDispatchHost(run)
-			quotaUnknown = quotaUnknown || waitingForQuotaReading(run)
+			quotaUnknown = quotaUnknown || waitingForQuotaReading(run, at)
 			if quota == nil {
 				quota = currentQuotaWait(run.QuotaWait, deref(run.WaitDetail), at)
 			}
@@ -560,7 +560,7 @@ func balanceQueued(q *Request, project *string, visible *dispatchContext) (balan
 				counts.quota = currentQuotaWait(run.QuotaWait, deref(run.WaitDetail), at)
 			}
 			counts.noHost = counts.noHost || waitingForDispatchHost(run)
-			counts.quotaUnknown = counts.quotaUnknown || waitingForQuotaReading(run)
+			counts.quotaUnknown = counts.quotaUnknown || waitingForQuotaReading(run, at)
 			reason := run.WaitReason
 			// Wait details can name resources outside a scoped reader's visibility.
 			if !scoped && run.WaitDetail != nil {

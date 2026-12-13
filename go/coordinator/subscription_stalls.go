@@ -38,7 +38,7 @@ type dispatchQuotaWait struct {
 }
 
 func quotaWaitOf(blocked []*candidate, first *candidate, detail string, now int64) *dispatchQuotaWait {
-	if first == nil || first.Stop {
+	if first == nil || first.Stop || unobservedQuotaWait(first) {
 		return nil
 	}
 	var wait *dispatchQuotaWait
@@ -73,8 +73,16 @@ func quotaWaitOf(blocked []*candidate, first *candidate, detail string, now int6
 	return wait
 }
 
+func unobservedQuotaWait(c *candidate) bool {
+	return subscriptionCause(c) == "limit" && c.limitReading == nil
+}
+
+func expiredQuotaWait(wait *dispatchQuotaWait, detail string, now int64) bool {
+	return wait != nil && wait.Detail == detail && wait.ResetAt != 0 && wait.ResetAt <= now
+}
+
 func currentQuotaWait(wait *dispatchQuotaWait, detail string, now int64) *dispatchQuotaWait {
-	if wait == nil || wait.Harness == "" || wait.Detail != detail || wait.ResetAt != 0 && wait.ResetAt <= now {
+	if wait == nil || wait.Harness == "" || wait.Detail != detail || expiredQuotaWait(wait, detail, now) {
 		return nil
 	}
 	return wait
