@@ -87,6 +87,11 @@ func hostsRemove(q *Request, b *contract.HostsRemoveRequest) (contract.HostsRemo
 	}
 	// Artifacts whose only verified copy was on this host's stores are lost (data foundation tombstone rules): the
 	// artifact fails with host-removed, then the copies there are deleted.
+	// Verification commits a copy on this host without GLOBAL under this lock (settleReservation): after it the loss
+	// check below sees every committed copy, and a later verification sees the deleted copy and reports unknown.
+	if err := acquireTxLock(q, "host:"+b.Id); err != nil {
+		return none, err
+	}
 	if err := q.db().FailArtifactsOnlyOnHost(q.ctx(), b.Id); err != nil {
 		return none, err
 	}
