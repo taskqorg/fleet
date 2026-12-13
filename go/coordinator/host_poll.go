@@ -660,6 +660,8 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			return err
 		}
 		out = []contract.Command{}
+		var deliveries []pollDelivery
+		var replans []replanHandout
 		prepared := map[string]pollPreparedEntry{}
 		afterCommit(wq, func() { pollPrepared.keep(host, prepared, time.Now()) })
 		accountLockWaitUntil := time.Now().Add(accountHandoutLockWait)
@@ -815,15 +817,27 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			}
 			pollCommandWaits.forget(cv.ID) // prepared: no longer waiting on an error
 			if fresh != nil {
-				command := fresh.command
 				if permit != nil {
-					command = *withCapturePermit(&command, *permit)
+					fresh.command = *withCapturePermit(&fresh.command, *permit)
 				}
-				out = append(out, command)
-				// Commit this deadline-bound start before preparing any later commands.
-				if fresh.finishPoll {
-					break
+				deliveries = append(deliveries, *fresh)
+				if !fresh.replanDeadline.IsZero() {
+					replans = append(replans, replanHandout{cv.ID, fresh.replanDeadline})
+					// Keep checking later commands, but do not queue for another account lock.
+					accountLockWaitUntil = time.Time{}
 				}
+			}
+		}
+		var handedOut []string
+		if len(replans) > 0 {
+			handedOut, err = wq.db().HostPollHandOutReplans(wq.ctx(), jsonBytes(replans))
+			if err != nil {
+				return err
+			}
+		}
+		for _, delivery := range deliveries {
+			if delivery.replanDeadline.IsZero() || slices.Contains(handedOut, delivery.command.Id()) {
+				out = append(out, delivery.command)
 			}
 		}
 		return nil
@@ -873,8 +887,13 @@ type pollPreparedEntry struct {
 }
 
 type pollDelivery struct {
-	command    contract.Command
-	finishPoll bool
+	command        contract.Command
+	replanDeadline time.Time
+}
+
+type replanHandout struct {
+	ID       string    `json:"id"`
+	Deadline time.Time `json:"deadline"`
 }
 
 // pollPrepared: per host, the reply of each pending command the last committed poll handed out. A host gets a pending
@@ -999,23 +1018,7 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 	if json.Unmarshal(effective, &binding) != nil || binding.AccountID == "" {
 		return true, nil
 	}
-	var row db.ManagedAccount
-	err := withSavepoint(q, func(sub *Request) error {
-		// Share the wait across the batch. After that, still try the row briefly so a free account can proceed.
-		waitMs := max(time.Until(lockWaitUntil).Milliseconds(), 1)
-		if err := sub.db().TxSetLockTimeout(sub.ctx(), fmt.Sprintf("%dms", waitMs)); err != nil {
-			return err
-		}
-		var err error
-		row, err = sub.db().AccountRowForHandout(sub.ctx(), binding.AccountID)
-		if pgCode(err) == "55P03" {
-			return accountHandoutLockTimeout{binding.AccountID}
-		}
-		if err != nil {
-			return err
-		}
-		return sub.db().TxResetLockTimeout(sub.ctx())
-	})
+	row, err := lockAccountForHandout(q, binding.AccountID, lockWaitUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -1028,6 +1031,27 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 	}
 	return account.Intake != "paused" && account.Holder == binding.Holder &&
 		(account.Holder == director.Email || fullAccess(director) || project != "" && inList(takeProjectsOf(account.Take), project)), nil
+}
+
+func lockAccountForHandout(q *Request, accountID string, lockWaitUntil time.Time) (db.ManagedAccount, error) {
+	var row db.ManagedAccount
+	err := withSavepoint(q, func(sub *Request) error {
+		// Share the wait across the batch. After that, still try the row briefly so a free account can proceed.
+		waitMs := max(time.Until(lockWaitUntil).Milliseconds(), 1)
+		if err := sub.db().TxSetLockTimeout(sub.ctx(), fmt.Sprintf("%dms", waitMs)); err != nil {
+			return err
+		}
+		var err error
+		row, err = sub.db().AccountRowForHandout(sub.ctx(), accountID)
+		if pgCode(err) == "55P03" {
+			return accountHandoutLockTimeout{accountID}
+		}
+		if err != nil {
+			return err
+		}
+		return sub.db().TxResetLockTimeout(sub.ctx())
+	})
+	return row, err
 }
 
 // pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
@@ -1152,7 +1176,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	}
 	firstHandout := cv.HandedOut != nil && !*cv.HandedOut
 	replanStart := cv.Kind == "start" && ev.ReviewReplan
-	finishPoll := false
+	var replanDeadline time.Time
 	if firstHandout && (cv.Kind == "start" || cv.Kind == "steer") {
 		run := agentView[agentExecution](e)
 		if replanStart {
@@ -1160,7 +1184,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			if err != nil {
 				return nil, err
 			}
-			finishPoll = !deadline.IsZero()
+			replanDeadline = deadline
 			if !deadline.IsZero() && (automaticDeadline.IsZero() || deadline.Before(automaticDeadline)) {
 				automaticDeadline = deadline
 			}
@@ -1235,7 +1259,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			}
 		}
 	}
-	if firstHandout && !finishPoll {
+	if firstHandout && replanDeadline.IsZero() {
 		if err := recordCommandHandout(wq, cv, deref(row.WaitReason)); err != nil {
 			return nil, err
 		}
@@ -1265,15 +1289,9 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, err
 		}
 	}
-	if finishPoll {
-		if !time.Now().Before(automaticDeadline) {
-			return nil, nil
-		}
-		// Commit next. The next poll will populate the cache at the new command revision.
-		if err := recordCommandHandout(wq, cv, deref(row.WaitReason)); err != nil {
-			return nil, err
-		}
-		return &pollDelivery{command: *reply, finishPoll: true}, nil
+	if !replanDeadline.IsZero() {
+		// This reply needs a final deadline check when the batch marks first hand-out.
+		return &pollDelivery{command: *reply, replanDeadline: automaticDeadline}, nil
 	}
 	prepared[cv.ID] = pollPreparedEntry{revision, cmd}
 	return &pollDelivery{command: *reply}, nil

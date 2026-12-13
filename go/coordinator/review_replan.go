@@ -97,6 +97,26 @@ func reviewReplanAccountWait(e *agentExecution) string {
 	return ""
 }
 
+func reviewReplanTimeoutReason(q *Request, e *agentExecution) (string, error) {
+	if reason := reviewReplanAccountWait(e); reason != "" {
+		return reason, nil
+	}
+	// Cancellation can precede a poll's attempt for this specific replan.
+	if e != nil && e.State == "cancelled" && e.AutomaticStop == reviewReplanDeadlineStop {
+		if accountID := effectiveAccountID(e.EffectiveAccount); accountID != "" {
+			_, err := lockAccountForHandout(q, accountID, time.Time{})
+			var accountWait accountHandoutLockTimeout
+			if errors.As(err, &accountWait) {
+				return accountWait.Error(), nil
+			}
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return "", err
+			}
+		}
+	}
+	return "Fleet did not observe the replan start within its limit.", nil
+}
+
 // independentReviewIdentity is shared with the publication review gate. A new
 // execution on a forbidden conversation is not independent work.
 func independentReviewIdentity(candidate agentExecution, executionID, sessionID string) bool {
@@ -173,7 +193,10 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 			if err != nil {
 				return "", time.Time{}, err
 			}
-			reason = firstString(reviewReplanAccountWait(locked), "Fleet did not observe the replan start within its limit.")
+			reason, err = reviewReplanTimeoutReason(q, locked)
+			if err != nil {
+				return "", time.Time{}, err
+			}
 		}
 		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, reason)
 	}

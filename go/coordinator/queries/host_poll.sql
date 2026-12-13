@@ -15,6 +15,20 @@ SELECT EXISTS(SELECT 1 FROM execution WHERE id=$1 FOR UPDATE SKIP LOCKED);
 -- name: HostPollClearWaitReason :exec
 UPDATE execution SET wait_reason=NULL WHERE id=$1;
 
+-- name: HostPollHandOutReplans :many
+-- Mark only starts that still meet their preparing deadline after the poll has prepared the whole batch.
+WITH handed_out AS (
+ UPDATE command c SET handed_out=true, updated_at=now()
+ FROM jsonb_to_recordset(sqlc.arg(candidates)::jsonb) AS candidate(id text, deadline timestamptz)
+ WHERE c.id=candidate.id AND c.kind='start' AND c.status='pending' AND c.handed_out=false
+   AND clock_timestamp()<candidate.deadline
+ RETURNING c.id, c.execution_id
+), clear_wait AS (
+ UPDATE execution e SET wait_reason=NULL, data=e.data-'waitReason'-'waitDetail'
+ FROM handed_out h WHERE e.id=h.execution_id AND e.wait_reason='account-row-lock'
+)
+SELECT id FROM handed_out;
+
 -- name: HostReceiptSessions :many
 -- The sessions a receipt's execution writes to: its own and the one that created it (host_receipts.go).
 SELECT DISTINCT sid::text FROM (

@@ -38,7 +38,7 @@ For placement, a permanent invariant failure rolls back the placement, fails the
 
 Dispatch preserves the task, session and execution directors. The serving subscription's holder is recorded on the execution. See [director and take](../designs/fleet-people-access.md#5-director-and-take).
 
-At first start hand-out, the coordinator waits briefly for a shared lock on the selected account before checking its live grant. Starts in one host poll share the lock wait budget. A review replan start must also pass its preparing deadline after the lock wait. The poll commits a ready replan start before preparing later commands. If the lock wait expires, the start stays pending for the next host poll. The execution shows the account row lock and account ID, and the existing hand-off stall or review replan timeout carries that reason if the preparing limit expires.
+At first start hand-out, the coordinator waits briefly for a shared lock on the selected account before checking its live grant. Starts in one host poll share the lock wait budget. Once a replan start is ready, the poll checks later starts without another extended account lock wait. It hands out eligible replans together at the end of the batch, checking each preparing deadline. If the lock wait expires, the start stays pending for the next host poll. The execution shows the account row lock and account ID, and the existing hand-off stall or review replan timeout carries that reason if the preparing limit expires. If replan cancellation occurs before the poll checks its account, the coordinator checks the lock when it prepares the timeout reason.
 
 A review replan uses its stopped writer's execution as the source of review evidence. The replan start uses the inputs retained at replan admission.
 

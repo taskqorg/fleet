@@ -59,6 +59,41 @@ func (q *Queries) HostPollErrorSet(ctx context.Context, arg HostPollErrorSetPara
 	return err
 }
 
+const hostPollHandOutReplans = `-- name: HostPollHandOutReplans :many
+WITH handed_out AS (
+ UPDATE command c SET handed_out=true, updated_at=now()
+ FROM jsonb_to_recordset($1::jsonb) AS candidate(id text, deadline timestamptz)
+ WHERE c.id=candidate.id AND c.kind='start' AND c.status='pending' AND c.handed_out=false
+   AND clock_timestamp()<candidate.deadline
+ RETURNING c.id, c.execution_id
+), clear_wait AS (
+ UPDATE execution e SET wait_reason=NULL, data=e.data-'waitReason'-'waitDetail'
+ FROM handed_out h WHERE e.id=h.execution_id AND e.wait_reason='account-row-lock'
+)
+SELECT id FROM handed_out
+`
+
+// Mark only starts that still meet their preparing deadline after the poll has prepared the whole batch.
+func (q *Queries) HostPollHandOutReplans(ctx context.Context, candidates []byte) ([]string, error) {
+	rows, err := q.db.Query(ctx, hostPollHandOutReplans, candidates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const hostPollLockExecution = `-- name: HostPollLockExecution :one
 SELECT EXISTS(SELECT 1 FROM execution WHERE id=$1 FOR UPDATE SKIP LOCKED)
 `

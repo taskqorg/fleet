@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,11 @@ func startReplanForDeadline(t *testing.T, e *testCoordEnv) (string, reviewReplan
 	t.Helper()
 	seedFleetReviewProject(t, e)
 	seedReplanStore(t, e)
+	return admitReplanForDeadline(t, e)
+}
+
+func admitReplanForDeadline(t *testing.T, e *testCoordEnv) (string, reviewReplan) {
+	t.Helper()
 	taskID, writer, executionID := seedWriterTask(t, e, "Narrow the delivery work",
 		"Expected outcome:\nReturn a delivery receipt.\n\nAcceptance checks:\nRead task status.")
 	now := time.Now().UTC()
@@ -79,12 +85,13 @@ func replanOwnerCards(t *testing.T, e *testCoordEnv, taskID string) int {
 }
 
 func TestReviewReplanAccountWaitHonorsPreparingDeadline(t *testing.T) {
-	t.Run("replan account locked", func(t *testing.T) { testReviewReplanAccountWait(t, false, false) })
-	t.Run("earlier start shares locked account", func(t *testing.T) { testReviewReplanAccountWait(t, true, false) })
-	t.Run("later start uses another locked account", func(t *testing.T) { testReviewReplanAccountWait(t, false, true) })
+	t.Run("replan account locked", func(t *testing.T) { testReviewReplanAccountWait(t, false, false, false) })
+	t.Run("earlier start shares locked account", func(t *testing.T) { testReviewReplanAccountWait(t, true, false, false) })
+	t.Run("replan expires while earlier start waits", func(t *testing.T) { testReviewReplanAccountWait(t, true, false, true) })
+	t.Run("later start uses another locked account", func(t *testing.T) { testReviewReplanAccountWait(t, false, true, false) })
 }
 
-func testReviewReplanAccountWait(t *testing.T, earlier, later bool) {
+func testReviewReplanAccountWait(t *testing.T, earlier, later, cancelWhileWaiting bool) {
 	t.Helper()
 	e := openTestCoordinator(t, false)
 	taskID, plan := startReplanForDeadline(t, e)
@@ -137,6 +144,33 @@ func testReviewReplanAccountWait(t *testing.T, earlier, later bool) {
 		reviewReplanCause(taskID), deadline.Add(-recoveryWindow))
 	ctx, cancel := context.WithTimeout(e.ctx, 8*time.Second)
 	defer cancel()
+	if cancelWhileWaiting {
+		polled := make(chan error, 1)
+		go func() {
+			_, err := e.app.pollReadyCommands(ctx, host, nil)
+			polled <- err
+		}()
+		waitCaptureTestBlocker(t, e, barrier.pid)
+		replanDeadlineStep(t, e, taskID, deadline.Add(time.Second))
+		var reason string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question
+			WHERE task_id=$1 AND state='open' AND data ? 'reviewConvergence'`, taskID).Scan(&reason); err != nil ||
+			!strings.Contains(reason, "account row lock") || !strings.Contains(reason, account) {
+			t.Fatalf("timeout omitted the account before the poll reached the replan: %q (%v)", reason, err)
+		}
+		barrier.commit()
+		if err := <-committed; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-polled; err != nil {
+			t.Fatal(err)
+		}
+		var handedOut bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id=$1", command).Scan(&handedOut); err != nil || handedOut {
+			t.Fatalf("cancelled replan handed out = %v (%v)", handedOut, err)
+		}
+		return
+	}
 	if !later {
 		// The lock stays held until the poll commits the timeout evidence.
 		if commands, err := e.app.pollReadyCommands(ctx, host, nil); err != nil || len(commands) != 0 {
@@ -170,6 +204,53 @@ func testReviewReplanAccountWait(t *testing.T, earlier, later bool) {
 	var handedOut bool
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id=$1", command).Scan(&handedOut); err != nil || handedOut != later {
 		t.Fatalf("replan handed out = %v, want %v (%v)", handedOut, later, err)
+	}
+}
+
+func TestReviewReplanBatchHandsOutTwoStartsAfterAccountUnlock(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "replan-account-batch-host"
+	const account = "invented-shared-replan-account"
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, "INSERT INTO managed_account(id,holder,intake,payload) VALUES($1,$2,'active','{}')", account, testOwnerEmail)
+	seedFleetReviewProject(t, e)
+	seedReplanStore(t, e)
+	var runs []string
+	for range 2 {
+		_, plan := admitReplanForDeadline(t, e)
+		lifecycleSQL(t, e, `UPDATE execution SET host_id=$2,
+			data=data || jsonb_build_object('effectiveAccount',$3::jsonb) WHERE id=$1`,
+			plan.ExecutionID, host, jsonBytes(resolvedAccount{AccountID: account, Holder: testOwnerEmail}))
+		lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
+			VALUES($1,$2,$3,$4,'start','pending',false,'{"payload":{}}')`, newID(), plan.ExecutionID, plan.SessionID, host)
+		runs = append(runs, plan.ExecutionID)
+	}
+	acquired, committed, barrier := holdCaptureTestTx(t, e, func(q *Request) error {
+		_, err := q.db().AccountRowOfForUpdate(q.ctx(), account)
+		return err
+	})
+	select {
+	case <-acquired:
+	case err := <-committed:
+		t.Fatalf("lock account: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, 8*time.Second)
+	defer cancel()
+	polled := make(chan error, 1)
+	go func() {
+		commands, err := e.app.pollReadyCommands(ctx, host, nil)
+		if err == nil && (len(commands) != 2 || commands[0].ExecutionId() != runs[0] || commands[1].ExecutionId() != runs[1]) {
+			err = fmt.Errorf("poll returned %d commands, want both replan starts in order", len(commands))
+		}
+		polled <- err
+	}()
+	waitCaptureTestBlocker(t, e, barrier.pid)
+	barrier.commit()
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-polled; err != nil {
+		t.Fatal(err)
 	}
 }
 
