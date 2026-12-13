@@ -228,13 +228,18 @@ func (q *Queries) BugsinkProblemSeen(ctx context.Context, arg BugsinkProblemSeen
 }
 
 const bugsinkQuietClosed = `-- name: BugsinkQuietClosed :one
-SELECT EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (cause) close_reason FROM problem WHERE cause = $1::text AND state = 'closed'
-  ORDER BY cause, closed_at DESC) p WHERE p.close_reason = 'quiet-watch')::bool AS quiet
+SELECT EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (cause) close_reason, closed_at FROM problem WHERE cause = $1::text AND state = 'closed'
+  ORDER BY cause, closed_at DESC) p WHERE p.close_reason = 'quiet-watch' AND p.closed_at > $2::timestamptz)::bool AS quiet
 `
 
-// Whether the cause's newest closed row closed as quiet-watch with no open row: the reopen pass reads its issue.
-func (q *Queries) BugsinkQuietClosed(ctx context.Context, cause string) (bool, error) {
-	row := q.db.QueryRow(ctx, bugsinkQuietClosed, cause)
+type BugsinkQuietClosedParams struct {
+	Cause string
+	Since pgtype.Timestamptz
+}
+
+// Whether the cause's newest closed row closed as quiet-watch after since (still in the reopen window): the reopen pass reads its issue.
+func (q *Queries) BugsinkQuietClosed(ctx context.Context, arg BugsinkQuietClosedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, bugsinkQuietClosed, arg.Cause, arg.Since)
 	var quiet bool
 	err := row.Scan(&quiet)
 	return quiet, err

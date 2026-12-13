@@ -55,6 +55,6 @@ SELECT p.id FROM problem p WHERE p.id = @id AND p.state = 'closed' AND p.closed_
  FOR UPDATE OF p;
 
 -- name: BugsinkQuietClosed :one
--- Whether the cause's newest closed row closed as quiet-watch with no open row: the reopen pass reads its issue.
-SELECT EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (cause) close_reason FROM problem WHERE cause = @cause::text AND state = 'closed'
-  ORDER BY cause, closed_at DESC) p WHERE p.close_reason = 'quiet-watch')::bool AS quiet;
+-- Whether the cause's newest closed row closed as quiet-watch after since (still in the reopen window): the reopen pass reads its issue.
+SELECT EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (cause) close_reason, closed_at FROM problem WHERE cause = @cause::text AND state = 'closed'
+  ORDER BY cause, closed_at DESC) p WHERE p.close_reason = 'quiet-watch' AND p.closed_at > @since::timestamptz)::bool AS quiet;

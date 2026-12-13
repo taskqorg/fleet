@@ -535,7 +535,7 @@ func bugsinkPend(q *Request, issue, project, title string) (bool, error) {
 	if open, err := q.db().ProblemIsOpen(q.ctx(), bugsinkCause+issue); err != nil || open {
 		return open, err
 	}
-	if quiet, err := q.db().BugsinkQuietClosed(q.ctx(), bugsinkCause+issue); err != nil || quiet {
+	if quiet, err := q.db().BugsinkQuietClosed(q.ctx(), db.BugsinkQuietClosedParams{Cause: bugsinkCause + issue, Since: tsOf(new(time.Now().Add(-bugsinkQuiet)))}); err != nil || quiet {
 		return quiet, err // the reopen pass reads a quiet-watch close once
 	}
 	fleetProject, err := bugsinkFleetProject(q, project)
@@ -685,6 +685,11 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			if is.dormantOnly() && (current.Phase == "new" || current.Phase == "watching") {
 				return nil // moved into new or watching while issue_get was in flight
 			}
+			if is.LastSeen != nil && is.LastSeen.After(h.SeenAt) { // the event the close would lose
+				if err := q.db().BugsinkProblemSeen(q.ctx(), db.BugsinkProblemSeenParams{ID: h.ID, Seen: tstz(*is.LastSeen)}); err != nil {
+					return err
+				}
+			}
 			return problemsCloseIDs(q, []string{current.ID}, "cleared")
 		}); err != nil {
 			failed = errors.Join(failed, err)
@@ -783,8 +788,12 @@ func bugsinkReopenText(issue, project, closeReason string) string {
 	if project != "" {
 		where = " in Bugsink project " + project
 	}
+	after := "the close"
+	if closeReason == problemCloseQuietWatch {
+		after = "its last recorded event"
+	}
 	return "Reopened: this error issue was closed here as " + closeReason + ", but it is still unresolved" + where +
-		" and had new events after the close (issue " + issue[:min(8, len(issue))] + ")."
+		" and had new events after " + after + " (issue " + issue[:min(8, len(issue))] + ")."
 }
 
 // bugsinkIssue: what the pass needs of issue_get. Title joins the reported title, type and value as the alert does;
