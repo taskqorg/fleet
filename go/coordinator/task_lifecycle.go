@@ -127,6 +127,7 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		return errors.Join(err, auditStaleLifecycleDecisions(ctx, a))
 	}
 	failed := auditStaleLifecycleDecisions(ctx, a)
+	failed = errors.Join(failed, auditTerminalTaskLinks(ctx, a))
 	if len(reviewReplies) > 0 {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			return settleReviewDecisionReplies(q, reviewReplies)
@@ -2037,4 +2038,68 @@ func init() {
 		result.MissingTaskWakes, result.MissingReplyWakes = int64(len(tasks)), int64(len(answers))
 		return result, nil
 	})
+}
+
+// closeTerminalTaskLinks: a completed or cancelled task keeps no open question, approval or task-recovery Problem
+// linked directly to it (question.task_id, problem data taskId). A failed task keeps its triage. Each is closed with
+// a reason naming the task and its terminal state; the caller's transaction holds the state change.
+func closeTerminalTaskLinks(q *Request, taskID string) error {
+	rows, err := q.db().TerminalTaskOpenLinks(q.ctx(), db.TerminalTaskOpenLinksParams{TaskID: &taskID, Lim: 1000})
+	if err != nil {
+		return err
+	}
+	return applyTerminalTaskLinks(q, rows)
+}
+
+func applyTerminalTaskLinks(q *Request, rows []db.TerminalTaskOpenLinksRow) error {
+	var problems []string
+	note := ""
+	for _, r := range rows {
+		reason := fmt.Sprintf("Task %s reached %s", r.TaskCode, r.TaskState)
+		if r.Kind == "problem" {
+			problems = append(problems, r.ID)
+			note = reason
+			continue
+		}
+		if err := withdrawLifecycleDecision(q, r.ID, r.ProjectID, reason); err != nil {
+			return err
+		}
+	}
+	return problemsCloseIDsWithNote(q, problems, "cleared", note)
+}
+
+// auditTerminalTaskLinks is the backlog pass of the same rule for tasks that closed before it existed; it is
+// idempotent and logs the open counts before and after a pass that found work.
+func auditTerminalTaskLinks(ctx context.Context, a *App) error {
+	var rows []db.TerminalTaskOpenLinksRow
+	var before db.TerminalTaskLinkCountsRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		if rows, err = q.db().TerminalTaskOpenLinks(q.ctx(), db.TerminalTaskOpenLinksParams{Lim: taskWakeCohort}); err != nil || len(rows) == 0 {
+			return err
+		}
+		before, err = q.db().TerminalTaskLinkCounts(q.ctx())
+		return err
+	}); err != nil || len(rows) == 0 {
+		return err
+	}
+	var failed error
+	for i := 0; i < len(rows); {
+		j := i
+		for j < len(rows) && rows[j].TaskID == rows[i].TaskID {
+			j++
+		}
+		group := rows[i:j]
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return applyTerminalTaskLinks(q, group)
+		}))
+		i = j
+	}
+	var after db.TerminalTaskLinkCountsRow
+	failed = errors.Join(failed, a.store.Read(ctx, nil, func(q *Request) (err error) {
+		after, err = q.db().TerminalTaskLinkCounts(q.ctx())
+		return err
+	}))
+	log.Printf("terminal task links: open questions %d->%d, approvals %d->%d, task-recovery problems %d->%d, open problems %d->%d",
+		before.Questions, after.Questions, before.Approvals, after.Approvals, before.RecoveryProblems, after.RecoveryProblems, before.OpenProblems, after.OpenProblems)
+	return failed
 }

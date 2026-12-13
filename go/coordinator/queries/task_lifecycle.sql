@@ -1219,3 +1219,30 @@ SELECT EXISTS (
 SELECT * FROM question WHERE task_id=$1 AND state='answered' AND answer= @rework
  AND (data ? 'designOffer' OR data->'productChoice' ? 'unsealedArtifacts')
 ORDER BY seq DESC LIMIT 1;
+
+-- name: TerminalTaskOpenLinks :many
+-- Open questions (approval cards included) and open task-recovery Problems linked directly to a completed or
+-- cancelled task: question.task_id, problem.data->>'taskId'. Nothing else counts as ownership.
+SELECT * FROM (
+ SELECT t.id AS task_id, coalesce(t.code,t.id)::text AS task_code, t.state::text AS task_state, 'question'::text AS kind,
+  q.id, q.project_id, (q.data ? 'approval')::boolean AS approval
+ FROM question q JOIN task t ON t.id=q.task_id
+ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state IN ('completed','cancelled')
+ UNION ALL
+ SELECT t.id, coalesce(t.code,t.id)::text, t.state::text, 'problem'::text, p.id, p.project_id, false
+ FROM problem p JOIN task t ON t.id=p.data->>'taskId'
+ WHERE p.state='open' AND p.tombstoned_at IS NULL AND p.source='task-recovery' AND t.state IN ('completed','cancelled')
+) l
+WHERE (sqlc.narg(task_id)::text IS NULL OR l.task_id=sqlc.narg(task_id)::text)
+ORDER BY l.task_id, l.kind, l.id
+LIMIT sqlc.arg(lim)::int;
+
+-- name: TerminalTaskLinkCounts :one
+SELECT
+ (SELECT count(*) FROM question q JOIN task t ON t.id=q.task_id WHERE q.state='open' AND q.tombstoned_at IS NULL
+   AND t.state IN ('completed','cancelled') AND NOT (q.data ? 'approval'))::bigint AS questions,
+ (SELECT count(*) FROM question q JOIN task t ON t.id=q.task_id WHERE q.state='open' AND q.tombstoned_at IS NULL
+   AND t.state IN ('completed','cancelled') AND q.data ? 'approval')::bigint AS approvals,
+ (SELECT count(*) FROM problem p JOIN task t ON t.id=p.data->>'taskId' WHERE p.state='open' AND p.tombstoned_at IS NULL
+   AND p.source='task-recovery' AND t.state IN ('completed','cancelled'))::bigint AS recovery_problems,
+ (SELECT count(*) FROM problem p WHERE p.state='open' AND p.tombstoned_at IS NULL)::bigint AS open_problems;

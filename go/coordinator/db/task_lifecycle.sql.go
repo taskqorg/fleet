@@ -3191,3 +3191,94 @@ func (q *Queries) TaskWakeWait(ctx context.Context, arg TaskWakeWaitParams) erro
 	_, err := q.db.Exec(ctx, taskWakeWait, arg.ID, arg.Reason)
 	return err
 }
+
+const terminalTaskLinkCounts = `-- name: TerminalTaskLinkCounts :one
+SELECT
+ (SELECT count(*) FROM question q JOIN task t ON t.id=q.task_id WHERE q.state='open' AND q.tombstoned_at IS NULL
+   AND t.state IN ('completed','cancelled') AND NOT (q.data ? 'approval'))::bigint AS questions,
+ (SELECT count(*) FROM question q JOIN task t ON t.id=q.task_id WHERE q.state='open' AND q.tombstoned_at IS NULL
+   AND t.state IN ('completed','cancelled') AND q.data ? 'approval')::bigint AS approvals,
+ (SELECT count(*) FROM problem p JOIN task t ON t.id=p.data->>'taskId' WHERE p.state='open' AND p.tombstoned_at IS NULL
+   AND p.source='task-recovery' AND t.state IN ('completed','cancelled'))::bigint AS recovery_problems,
+ (SELECT count(*) FROM problem p WHERE p.state='open' AND p.tombstoned_at IS NULL)::bigint AS open_problems
+`
+
+type TerminalTaskLinkCountsRow struct {
+	Questions        int64
+	Approvals        int64
+	RecoveryProblems int64
+	OpenProblems     int64
+}
+
+func (q *Queries) TerminalTaskLinkCounts(ctx context.Context) (TerminalTaskLinkCountsRow, error) {
+	row := q.db.QueryRow(ctx, terminalTaskLinkCounts)
+	var i TerminalTaskLinkCountsRow
+	err := row.Scan(
+		&i.Questions,
+		&i.Approvals,
+		&i.RecoveryProblems,
+		&i.OpenProblems,
+	)
+	return i, err
+}
+
+const terminalTaskOpenLinks = `-- name: TerminalTaskOpenLinks :many
+SELECT task_id, task_code, task_state, kind, id, project_id, approval FROM (
+ SELECT t.id AS task_id, coalesce(t.code,t.id)::text AS task_code, t.state::text AS task_state, 'question'::text AS kind,
+  q.id, q.project_id, (q.data ? 'approval')::boolean AS approval
+ FROM question q JOIN task t ON t.id=q.task_id
+ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state IN ('completed','cancelled')
+ UNION ALL
+ SELECT t.id, coalesce(t.code,t.id)::text, t.state::text, 'problem'::text, p.id, p.project_id, false
+ FROM problem p JOIN task t ON t.id=p.data->>'taskId'
+ WHERE p.state='open' AND p.tombstoned_at IS NULL AND p.source='task-recovery' AND t.state IN ('completed','cancelled')
+) l
+WHERE ($1::text IS NULL OR l.task_id=$1::text)
+ORDER BY l.task_id, l.kind, l.id
+LIMIT $2::int
+`
+
+type TerminalTaskOpenLinksParams struct {
+	TaskID *string
+	Lim    int32
+}
+
+type TerminalTaskOpenLinksRow struct {
+	TaskID    string
+	TaskCode  string
+	TaskState string
+	Kind      string
+	ID        string
+	ProjectID *string
+	Approval  bool
+}
+
+// Open questions (approval cards included) and open task-recovery Problems linked directly to a completed or
+// cancelled task: question.task_id, problem.data->>'taskId'. Nothing else counts as ownership.
+func (q *Queries) TerminalTaskOpenLinks(ctx context.Context, arg TerminalTaskOpenLinksParams) ([]TerminalTaskOpenLinksRow, error) {
+	rows, err := q.db.Query(ctx, terminalTaskOpenLinks, arg.TaskID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TerminalTaskOpenLinksRow
+	for rows.Next() {
+		var i TerminalTaskOpenLinksRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.TaskCode,
+			&i.TaskState,
+			&i.Kind,
+			&i.ID,
+			&i.ProjectID,
+			&i.Approval,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

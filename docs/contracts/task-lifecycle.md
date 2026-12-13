@@ -292,6 +292,8 @@ Every create reply includes up to three other visible open tasks in the same pro
 
 The [Fleet contract](../../fleet.md#task-states) defines the shared state meanings.
 
+When a task reaches completed or cancelled, in the same transaction Fleet withdraws the open questions and approvals linked directly to it (`question.task_id`) and closes its open task-recovery Problems (data `taskId`), each with a reason naming the task and its terminal state. A background pass applies the same rule to tasks that closed earlier and logs the open counts before and after. Failed tasks, other Problems and links through a session or a Problem alone are unchanged.
+
 Show wait reasons and release conditions. Missing executors, environments, access or capacity keep unstarted tasks queued and show the prerequisite.
 
 An idle conversation does not prevent automatic worker start on an otherwise eligible queued task. Preserve existing or queued work and the linked Fleet designer reservation used by the attach-then-send flow.
