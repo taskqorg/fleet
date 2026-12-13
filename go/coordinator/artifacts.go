@@ -979,15 +979,25 @@ func artifactVerified(q *Request, b *contract.ArtifactVerifiedRequest) (any, err
 	if err := t.Delete(s.Bucket, staging); err != nil {
 		return nil, err
 	}
-	err = txCtx(ctx, a, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "UPDATE artifact_copy SET state='verified',verified_at=now(),upload_id=NULL,staging_key=NULL,lease_expires_at=NULL,last_error=NULL WHERE artifact_id=$1 AND store_id=$2", x.ID, s.ID); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "UPDATE artifact SET state='stored',last_error=NULL WHERE id=$1 AND state='pending'", x.ID)
-		return err
-	})
+	// Only this artifact's rows change here, so the write takes the artifact's own lock, not the global lane (a verified
+	// request used to queue behind every global writer for this single update). The copy is promoted only from a state
+	// the checks above saw; a concurrent rejection keeps its result. settleWaiting below still takes the global lane:
+	// it reads and ends the execution, and a gate that commits "waiting" cannot be seen without it.
+	var moved bool
+	if _, inTx := ctx.Value(txKey{}).(pgx.Tx); inTx {
+		moved, err = promoteCopy(ctx, a, nil, x.ID, s.ID)
+	} else {
+		err = a.store.Tx(ctx, nil, true, "artifact:"+x.ID, func(tx pgx.Tx) (err error) { moved, err = promoteCopy(ctx, a, tx, x.ID, s.ID); return })
+	}
 	if err != nil {
 		return nil, err
+	}
+	if !moved {
+		c, err := copyOf(ctx, a, "artifact_id=$1 AND store_id=$2", x.ID, s.ID)
+		if err != nil || c == nil {
+			return nil, err
+		}
+		return contract.ArtifactStateReply{State: c.State}, nil
 	}
 	if x.ExecutionID != nil {
 		if err := settleWaiting(ctx, a, *x.ExecutionID); err != nil {
@@ -995,6 +1005,19 @@ func artifactVerified(q *Request, b *contract.ArtifactVerifiedRequest) (any, err
 		}
 	}
 	return contract.ArtifactStateReply{State: "stored"}, nil
+}
+
+// promoteCopy marks the copy verified and its artifact stored; false when the copy left pending/copying meanwhile.
+func promoteCopy(ctx context.Context, a *App, tx pgx.Tx, artifactID, storeID string) (bool, error) {
+	if tx == nil {
+		tx, _ = ctx.Value(txKey{}).(pgx.Tx)
+	}
+	t, err := tx.Exec(ctx, "UPDATE artifact_copy SET state='verified',verified_at=now(),upload_id=NULL,staging_key=NULL,lease_expires_at=NULL,last_error=NULL WHERE artifact_id=$1 AND store_id=$2 AND state IN ('pending','copying')", artifactID, storeID)
+	if err != nil || t.RowsAffected() == 0 {
+		return false, err
+	}
+	_, err = tx.Exec(ctx, "UPDATE artifact SET state='stored',last_error=NULL WHERE id=$1 AND state='pending'", artifactID)
+	return err == nil, err
 }
 
 // artifactDeclare: an agent's required declaration (artifact_save required=true), recorded on the execution.
