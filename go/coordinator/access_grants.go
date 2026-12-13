@@ -52,6 +52,7 @@ type accessGrantPayload struct {
 	Groups []string                    `json:"groups,omitempty"`
 	Probe  *contract.AccessCheckResult `json:"probe,omitempty"`
 	Error  string                      `json:"error,omitempty"`
+	Asker  string                      `json:"asker,omitempty"` // the asking person's email: a retry of the ask is answered to that person only
 }
 
 // accessServerPayload: access_server.payload.
@@ -752,10 +753,16 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return no, err
 	}
-	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups}
+	var asker string
+	if q.person != nil {
+		asker = q.person.Email
+	}
+	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups, Asker: asker}
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
-		if !accessReadable(q, g) && g.AskedBy != actor(q, "operator") { // a grant the caller may not read: say nothing about it
+		// A retry belongs to the asking person (a new execution of the same director too); a grant asked before the person
+		// was recorded keeps its execution. Owner reads and everyone else get no word about another's ask.
+		if mine := g.Asker != "" && g.Asker == asker || g.Asker == "" && g.AskedBy == actor(q, "operator"); !mine && !accessOwnerRead(q) {
 			return no, fail(409, "Request "+r.RequestId+" is already used: use a new requestId")
 		}
 		if g.ServerID == *r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
@@ -770,7 +777,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 				return no, err
 			}
 		}
-		payload.People, payload.Groups = g.People, g.Groups // audience changes through access_grant_people
+		payload.People, payload.Groups, payload.Asker = g.People, g.Groups, g.Asker // audience changes through access_grant_people
 		g.accessGrantPayload = payload
 		qid, err := accessAskCard(q, g, via)
 		if err != nil {
