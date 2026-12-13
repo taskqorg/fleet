@@ -4,7 +4,7 @@ Executor readiness, worker model preference, native handoff and closure, and ses
 
 ## Readiness and placement
 
-Task-bound agent runs that remain in preparation for more than ten minutes appear in `work_stalls_view`. A placed run carries its host and a pending start hand-out carries the known reason. An unplaced run names the placement wait. When quota blocks dispatch, the stall and shared balance line report the harness and next observed reset. Account eligibility and switch points remain owner settings. A blocked first start hand-out records observed account-row lock contention, keeps its authority fence and retries on the current host poll without waiting for the long poll deadline.
+Task-bound agent runs that remain in preparation for more than ten minutes appear in `work_stalls_view`. A placed run carries its host and a pending start hand-out carries the known reason. An unplaced run names the placement wait. When quota blocks dispatch, the stall and shared balance line report the harness and next observed reset, or state that the reset time is unknown. Account eligibility and switch points remain owner settings. A blocked first start hand-out records observed account-row lock contention, keeps its authority fence and retries on the current host poll without waiting for the long poll deadline.
 
 Fleet writes that require the repository GitHub App wait and retry while its publishing host is offline or updating. The refusal names the publishing host and its temporary condition. A missing route while the publisher is online and available reports the App or executor capability that needs attention.
 

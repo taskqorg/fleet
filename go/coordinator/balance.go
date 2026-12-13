@@ -68,7 +68,7 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		if claimable(&run) {
 			out.Queued++
 			placementWaiting = placementWaiting || deref(run.WaitReason) == "placement"
-			if wait := run.PlacementWait; deref(run.WaitReason) == "placement" && wait.currentQuota(deref(run.WaitDetail), at) && (quota == nil || wait.ResetAt < quota.ResetAt) {
+			if wait := run.PlacementWait; deref(run.WaitReason) == "placement" && wait.currentQuota(deref(run.WaitDetail), at) && wait.quotaBefore(quota) {
 				quota = wait
 			}
 		}
@@ -91,7 +91,7 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	if out.Queued > 0 && len(executing) > 0 && int(out.HostsOut) == len(executing) {
 		now = "New work waits because every eligible host is out."
 	} else if quota != nil {
-		now, resetAt = quota.quotaSentence(), &quota.ResetAt
+		now, resetAt = quota.quotaSentence(), quota.resetTime()
 	} else if placementWaiting {
 		now = "New work is waiting for placement."
 	}
@@ -547,7 +547,7 @@ func balanceQueued(q *Request, project *string, visible *dispatchContext) (balan
 				continue
 			}
 			if wait := run.PlacementWait; deref(run.WaitReason) == "placement" && wait.currentQuota(deref(run.WaitDetail), at) &&
-				(counts.quota == nil || wait.ResetAt < counts.quota.ResetAt) {
+				wait.quotaBefore(counts.quota) {
 				counts.quota = wait
 			}
 			reason := run.WaitReason

@@ -531,6 +531,16 @@ func TestReviewQuotaSignals(t *testing.T) {
 			}
 		})
 	}
+	over := Reading{Period: "weekly", At: now - 10, Pct: ptr(95.0), State: "known"}
+	detail, reading, _ := reviewQuota(ptr(90.0), []Reading{over}, now, time.Minute, "sonnet")
+	route := &candidate{Harness: "claude", Subscription: &candidateSubscription{ID: "test-sub"},
+		Cause: "subscription:test-sub:limit", limitReading: reading}
+	wait := dispatchPlacementWait([]*candidate{route}, route, route.Cause, detail, now)
+	if !wait.currentQuota(detail, now) || wait.resetTime() != nil ||
+		wait.quotaSentence() != "Waiting for Claude quota, reset time unknown" {
+		t.Fatalf("review quota without a reset = %+v", wait)
+	}
+
 }
 
 // Requirement: a configured reviewer starts through session_start outside Fleet.

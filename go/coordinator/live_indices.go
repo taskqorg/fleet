@@ -113,6 +113,8 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 			out.FlowIdle = &contract.LiveFlowIdle{
 				ActiveTasks: flowIdle.Active, AgentSeconds3h: flowIdle.RunSecs3h, ConfirmedRuns: flowIdle.LiveRuns,
 			}
+		} else {
+			out.FlowIdleReason = ptr("The coordinator could not read the current digest inputs.")
 		}
 		out.Lead, out.Waste, err = liveTriad(q, from, to, r.ProjectId)
 		if err != nil {

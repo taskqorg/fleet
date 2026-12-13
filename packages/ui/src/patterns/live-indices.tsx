@@ -400,11 +400,14 @@ export function LiveIndices(p: {
             <Show when={hasInferred()}>{row(() => 'Inferred open', () => f()?.inferredOpen ?? 0)}</Show>
             {row(() => 'Open', () => f()?.eligible ?? '–', undefined, true)}
             <Show when={hasStall()}>{row(() => 'No task moved for', () => stallHours() ? stallHours() + ' h' : '–', 'stall')}</Show>
-            <Show when={p.data?.flowIdle} keyed>{idle => <>
-              {row(() => 'Agent work · last 3 h', () => duration(idle.agentSeconds3h).text, undefined, true)}
-              {row(() => 'Queued or in progress', () => idle.activeTasks)}
-              {row(() => 'Confirmed runs · last 10 min', () => idle.confirmedRuns)}
-            </>}</Show>
+            <Show when={p.data?.flowIdle || p.data?.flowIdleReason}>
+              {row(() => 'Agent work · last 3 h', () => p.data?.flowIdle ? duration(p.data.flowIdle.agentSeconds3h).text : 'Unknown', undefined, true)}
+              {row(() => 'Queued or in progress', () => p.data?.flowIdle?.activeTasks ?? 'Unknown')}
+              {row(() => 'Confirmed runs · last 10 min', () => p.data?.flowIdle?.confirmedRuns ?? 'Unknown')}
+              <Show when={p.data?.flowIdleReason}>
+                <div class="li-coverage"><dt>{p.data?.flowIdleReason}</dt></div>
+              </Show>
+            </Show>
           </dl>
         </div>
       </article>
@@ -412,7 +415,7 @@ export function LiveIndices(p: {
         <header class="li-head">
           <div><h2>{leadTitle()}</h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
           <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span>
-            <Show when={p.data?.lead}>
+            <Show when={p.data?.lead || closed() != null}>
               <span class="li-closed"><b class="num">{closed() ?? 'Unknown'}</b> closed this hour</span>
             </Show>
             <Show when={leadSamples()}>{count => <span class="li-samples">{count()}</span>}</Show>

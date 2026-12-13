@@ -25,6 +25,7 @@
         "flow": {"type": "array", "items": {"$ref": "#/$defs/LiveFlowPoint"}},
         "cost": {"type": "array", "items": {"$ref": "#/$defs/LiveCostPoint"}},
         "lead": {"type": "array", "items": {"$ref": "#/$defs/LiveLeadPoint"}},
+        "flowIdleReason": {"type":"string","description":"Why current flow-idle inputs are unknown."},
         "flowIdle": {"$ref":"#/$defs/LiveFlowIdle","description":"Latest observed inputs to the flow-idle rule, independent of the chart cursor."},
         "leadMilestones": {"$ref": "#/$defs/LiveLeadMilestones", "description": "Completed tasks by canonical milestone across the returned window."},
         "waste": {"type": "array", "items": {"$ref": "#/$defs/LiveWastePoint"}},

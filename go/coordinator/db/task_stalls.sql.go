@@ -134,10 +134,9 @@ WITH preparing AS (
     AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
     AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
 )
-SELECT DISTINCT ON (id) id, code, title, host_id, wait_reason, detail, placement_wait, since, pending_start
+SELECT id, code, title, host_id, wait_reason, detail, placement_wait, since, pending_start
 FROM preparing
-ORDER BY id, (pending_start AND wait_reason = 'start-handout-lock') DESC NULLS LAST,
-  since, execution_id
+ORDER BY id, since, execution_id
 `
 
 type StartStallsViewParams struct {
@@ -157,7 +156,7 @@ type StartStallsViewRow struct {
 	PendingStart  bool
 }
 
-// One active start stall per open task. Keep the oldest observed preparation.
+// Current preparing runs, oldest first within a task. The view prefers a confirmed cause over a generic delay.
 func (q *Queries) StartStallsView(ctx context.Context, arg StartStallsViewParams) ([]StartStallsViewRow, error) {
 	rows, err := q.db.Query(ctx, startStallsView, arg.Include, arg.Exclude)
 	if err != nil {

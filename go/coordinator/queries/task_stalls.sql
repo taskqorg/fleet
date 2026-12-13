@@ -146,7 +146,7 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
 ORDER BY p.stall_since,t.id;
 
 -- name: StartStallsView :many
--- One active start stall per open task. Keep the oldest observed preparation.
+-- Current preparing runs, oldest first within a task. The view prefers a confirmed cause over a generic delay.
 WITH preparing AS (
   SELECT t.id, t.code, t.title, e.host_id, e.wait_reason, e.id AS execution_id,
     coalesce(e.data->>'waitDetail','')::text AS detail,
@@ -162,10 +162,9 @@ WITH preparing AS (
     AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
     AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 )
-SELECT DISTINCT ON (id) id, code, title, host_id, wait_reason, detail, placement_wait, since, pending_start
+SELECT id, code, title, host_id, wait_reason, detail, placement_wait, since, pending_start
 FROM preparing
-ORDER BY id, (pending_start AND wait_reason = 'start-handout-lock') DESC NULLS LAST,
-  since, execution_id;
+ORDER BY id, since, execution_id;
 
 -- name: TaskOpenStall :one
 SELECT stall_since, coalesce(data->>'reason',text)::text AS reason,

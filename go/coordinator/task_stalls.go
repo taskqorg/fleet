@@ -117,11 +117,19 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 	if err != nil {
 		return out, err
 	}
-	observed := make(map[string]bool, len(starts))
+	type projectedStart struct {
+		row      contract.WorkStallRow
+		priority int
+	}
+	byTask := make(map[string]projectedStart, len(starts))
 	now := nowMs()
 	for _, start := range starts {
 		row := contract.WorkStallRow{TaskId: start.ID, Code: start.Code, Title: start.Title,
 			Host: start.HostID, Since: start.Since.UnixMilli(), Kind: "preparing", Reason: "Preparing · no start received"}
+		priority := 0
+		if now-row.Since > (10 * time.Minute).Milliseconds() {
+			priority = 1
+		}
 		switch {
 		case start.HostID == nil:
 			wait, _ := jsonAs[*startPlacementWait](start.PlacementWait)
@@ -142,31 +150,38 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 			}
 			row.Kind, row.Reason = "placement", "No host assigned · "+reason
 			if wait.currentQuota(start.Detail, now) && deref(start.WaitReason) == "placement" {
-				row.Kind, row.Reason, row.ResetAt = "dispatch", wait.quotaSentence(), &wait.ResetAt
+				row.Kind, row.Reason, row.ResetAt = "dispatch", wait.quotaSentence(), wait.resetTime()
+				priority = 2
 			}
-
 		case start.PendingStart && deref(start.WaitReason) == handoutAccountLockWait:
 			row.Kind, row.Reason = "handout", "Start hand-off waiting for an account lock"
+			priority = 3
 		case start.PendingStart:
 			row.Kind, row.Reason = "handout", "Start hand-out pending"
 			if deref(start.WaitReason) == "permission" {
 				row.Reason = handoutPermissionWait
 			}
 		}
-		if row.Kind != "dispatch" && !(start.PendingStart && deref(start.WaitReason) == handoutAccountLockWait) &&
-			now-row.Since <= (10*time.Minute).Milliseconds() {
-			out.Preparing = append(out.Preparing, row)
-			continue
+		if previous, exists := byTask[row.TaskId]; !exists || priority > previous.priority {
+			byTask[row.TaskId] = projectedStart{row: row, priority: priority}
 		}
-		observed[row.TaskId] = true
-		out.Stalls = append(out.Stalls, row)
 	}
+	for _, start := range byTask {
+		if start.priority == 0 {
+			out.Preparing = append(out.Preparing, start.row)
+		} else {
+			out.Stalls = append(out.Stalls, start.row)
+		}
+	}
+	slices.SortFunc(out.Preparing, func(a, b contract.WorkStallRow) int {
+		return strings.Compare(a.TaskId, b.TaskId)
+	})
 	rows, err := q.db().WorkStallsView(q.ctx(), db.WorkStallsViewParams{Include: include, Exclude: exclude})
 	if err != nil {
 		return out, err
 	}
 	for _, row := range rows {
-		if !observed[row.ID] {
+		if byTask[row.ID].priority == 0 {
 			out.Stalls = append(out.Stalls, contract.WorkStallRow{
 				TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: row.Reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
 			})

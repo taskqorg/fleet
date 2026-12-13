@@ -96,21 +96,33 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE execution SET task_id='quota-task' WHERE id=$1`, runIDs[0])
 	dispatch()
 	dispatch()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,host_id,data)
+		VALUES('older-placed-run','agent_run','preparing',$1,'quota-task',$2,jsonb_build_object('createdAt',$3::bigint))`,
+		projectID, host, time.Now().Add(-20*time.Minute).UnixMilli())
 	checkStartStall := func(reset time.Time) {
 		t.Helper()
+		var resetAt *int64
+		if !reset.IsZero() {
+			resetAt = new(reset.UnixMilli())
+		}
 		var reply contract.WorkStallsViewReply
 		e.opInto(t, "work_stalls_view", doc{"projectIds": []string{projectID}}, e.ownerHeaders(), &reply)
 		if len(reply.Stalls) != 1 || reply.Stalls[0].Kind != "dispatch" || reply.Stalls[0].TaskId != "quota-task" ||
-			valueOr(reply.Stalls[0].ResetAt) != reset.UnixMilli() {
+			valueOr(reply.Stalls[0].ResetAt) != valueOr(resetAt) {
 			t.Fatalf("quota stall must use the scheduler's observed reset: %+v", reply)
 		}
 		var balance contract.BalanceSummaryReply
 		e.opInto(t, "balance_summary", doc{}, e.ownerHeaders(), &balance)
-		if balance.Line.Now != reply.Stalls[0].Reason || valueOr(balance.Line.QuotaResetAt) != reset.UnixMilli() {
+		if balance.Line.Now != reply.Stalls[0].Reason || valueOr(balance.Line.QuotaResetAt) != valueOr(resetAt) ||
+			(resetAt == nil && (!strings.Contains(balance.Line.Now, "reset time unknown") ||
+				reply.Stalls[0].ResetAt != nil || balance.Line.QuotaResetAt != nil)) {
 			t.Fatalf("balance must describe the same quota stall: %+v", balance.Line)
 		}
 	}
 	checkStartStall(blockedReset)
+	lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_set(data,'{placementWait,resetAt}','0') WHERE id=ANY($1)`, runIDs)
+	checkStartStall(time.Time{})
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id='older-placed-run'`)
 	for _, id := range runIDs {
 		if runHost(id) != nil {
 			t.Fatal("the subscription took work before a fresh reading")

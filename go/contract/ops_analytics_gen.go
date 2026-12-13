@@ -115,6 +115,7 @@ type AnalyticsLiveIndicesReply struct {
 	Cost           []LiveCostPoint     `json:"cost"`
 	Flow           []LiveFlowPoint     `json:"flow"`
 	FlowIdle       *LiveFlowIdle       `json:"flowIdle,omitempty"`
+	FlowIdleReason *string             `json:"flowIdleReason,omitempty"`
 	From           string              `json:"from"`
 	Lead           []LiveLeadPoint     `json:"lead,omitempty"`
 	LeadMilestones *LiveLeadMilestones `json:"leadMilestones,omitempty"`
