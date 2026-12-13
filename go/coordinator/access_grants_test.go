@@ -312,7 +312,7 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 				return err
 			}
 			for i, commandID := range pendingSteers {
-				allowed, err = commandHandoutAuthority(q, pollCommandView{ID: commandID, Kind: "steer", HandedOut: new(false)}, run, "agent_run")
+				allowed, err = commandHandoutAuthority(q, pollCommandView{ID: commandID, Kind: "steer", HandedOut: new(false)}, run, "agent_run", time.Time{})
 				if err != nil {
 					return err
 				}

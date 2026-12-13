@@ -662,6 +662,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 		out = []contract.Command{}
 		prepared := map[string]pollPreparedEntry{}
 		afterCommit(wq, func() { pollPrepared.keep(host, prepared, time.Now()) })
+		accountLockWaitUntil := time.Now().Add(accountHandoutLockWait)
 		for _, row := range pending {
 			cv := pollCommandOf(row, host)
 			c := cv.gate()
@@ -769,7 +770,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			if err := exec(wq, "SAVEPOINT poll_command"); err != nil {
 				return err
 			}
-			fresh, err := a.pollReadyCommand(wq, hostDoc, cv, prepared, caps, permit != nil)
+			fresh, err := a.pollReadyCommand(wq, hostDoc, cv, prepared, caps, permit != nil, accountLockWaitUntil)
 			if err != nil {
 				reason, outcome := pollCommandRefusal(err)
 				if outcome == pollFails {
@@ -919,6 +920,7 @@ type pollExecutionView struct {
 
 const handoutPermissionWait = "Waiting for current project and message authority to hand out the command."
 const accountHandoutWaitReason = "account-row-lock"
+const accountHandoutLockWait = 5 * time.Second
 
 type accountHandoutLockTimeout struct{ accountID string }
 
@@ -927,7 +929,7 @@ func (e accountHandoutLockTimeout) Error() string {
 }
 
 // Check authority before first delivery. A committed handout can already be in flight.
-func commandHandoutAuthority(q *Request, cv pollCommandView, e agentExecution, kind string) (bool, error) {
+func commandHandoutAuthority(q *Request, cv pollCommandView, e agentExecution, kind string, accountLockWaitUntil time.Time) (bool, error) {
 	if cv.HandedOut == nil || *cv.HandedOut || kind != "agent_run" ||
 		(cv.Kind != "start" && cv.Kind != "steer") {
 		return true, nil
@@ -948,7 +950,7 @@ func commandHandoutAuthority(q *Request, cv pollCommandView, e agentExecution, k
 			return false, err
 		}
 		if cv.Kind == "start" {
-			allowed, err := preparedSubscriptionAllowed(q, p, e.ProjectID, e.EffectiveAccount)
+			allowed, err := preparedSubscriptionAllowed(q, p, e.ProjectID, e.EffectiveAccount, accountLockWaitUntil)
 			if err != nil || !allowed {
 				return allowed, err
 			}
@@ -981,15 +983,16 @@ func commandHandoutAuthority(q *Request, cv pollCommandView, e agentExecution, k
 }
 
 // The selected subscription is a live grant until the first handout commits.
-func preparedSubscriptionAllowed(q *Request, director *Person, project string, effective json.RawMessage) (bool, error) {
+func preparedSubscriptionAllowed(q *Request, director *Person, project string, effective json.RawMessage, lockWaitUntil time.Time) (bool, error) {
 	var binding resolvedAccount
 	if json.Unmarshal(effective, &binding) != nil || binding.AccountID == "" {
 		return true, nil
 	}
 	var row db.ManagedAccount
 	err := withSavepoint(q, func(sub *Request) error {
-		// Queue behind short account writes while bounding the time the poll holds its other locks.
-		if err := sub.db().TxSetLockTimeout(sub.ctx(), "5s"); err != nil {
+		// Share the wait across the batch. After that, still try the row briefly so a free account can proceed.
+		waitMs := max(time.Until(lockWaitUntil).Milliseconds(), 1)
+		if err := sub.db().TxSetLockTimeout(sub.ctx(), fmt.Sprintf("%dms", waitMs)); err != nil {
 			return err
 		}
 		var err error
@@ -1018,7 +1021,7 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 
 // pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
 // command (delegation inputs), so the reply is the command as stored after it.
-func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, prepared map[string]pollPreparedEntry, caps []string, fixedCapture bool) (*contract.Command, error) {
+func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, prepared map[string]pollPreparedEntry, caps []string, fixedCapture bool, accountLockWaitUntil time.Time) (*contract.Command, error) {
 	ok, err := agentReady(wq, cv.Kind, cv.ExecutionID)
 	if err != nil || !ok {
 		return nil, err
@@ -1137,7 +1140,21 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 	}
 	if cv.HandedOut != nil && !*cv.HandedOut && (cv.Kind == "start" || cv.Kind == "steer") {
-		allowed, err := commandHandoutAuthority(wq, cv, agentView[agentExecution](e), string(row.Kind))
+		run := agentView[agentExecution](e)
+		if cv.Kind == "start" && run.ReviewReplan {
+			deadline, err := reviewReplanStartDeadline(wq, run)
+			if err != nil || !deadline.IsZero() && !time.Now().Before(deadline) {
+				return nil, err
+			}
+			if !deadline.IsZero() && (automaticDeadline.IsZero() || deadline.Before(automaticDeadline)) {
+				automaticDeadline = deadline
+			}
+		}
+		lockWaitUntil := accountLockWaitUntil
+		if !automaticDeadline.IsZero() && automaticDeadline.Before(lockWaitUntil) {
+			lockWaitUntil = automaticDeadline
+		}
+		allowed, err := commandHandoutAuthority(wq, cv, run, string(row.Kind), lockWaitUntil)
 		var accountWait accountHandoutLockTimeout
 		if errors.As(err, &accountWait) {
 			// The account savepoint has rolled back. The execution fence still holds.

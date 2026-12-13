@@ -38,7 +38,7 @@ For placement, a permanent invariant failure rolls back the placement, fails the
 
 Dispatch preserves the task, session and execution directors. The serving subscription's holder is recorded on the execution. See [director and take](../designs/fleet-people-access.md#5-director-and-take).
 
-At first start hand-out, the coordinator waits briefly for a shared lock on the selected account before checking its live grant. If the lock wait expires, the start stays pending for the next host poll. The execution shows the account row lock and account ID, and the existing hand-off stall or review replan timeout carries that reason if the preparing limit expires.
+At first start hand-out, the coordinator waits briefly for a shared lock on the selected account before checking its live grant. Starts in one host poll share the lock wait budget. A review replan start must also pass its preparing deadline after the lock wait. If the lock wait expires, the start stays pending for the next host poll. The execution shows the account row lock and account ID, and the existing hand-off stall or review replan timeout carries that reason if the preparing limit expires.
 
 Reviewer start and dispatch use the same Codex quota binding proof lookup. A partial index lets PostgreSQL find a host's proof commands without scanning unrelated commands. The lookup checks matching commands from newest to oldest and reads the latest eligible event for each command it visits. It stops at the newest command sequence with an eligible event and uses event sequence to break ties. An eligible probe without a usable native identity can still be the latest observation.
 

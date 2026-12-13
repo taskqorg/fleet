@@ -75,6 +75,28 @@ func reviewReplanSave(q *Request, p db.Problem, r reviewReplan) error {
 	return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: p.ID, Data: data})
 }
 
+func reviewReplanDeadline(r reviewReplan) time.Time {
+	return r.StartedAt.Add(recoveryWindow)
+}
+
+func reviewReplanStartDeadline(q *Request, e agentExecution) (time.Time, error) {
+	_, r, err := reviewReplanLoad(q, e.TaskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil || e.ID != r.ExecutionID || e.SessionID != r.SessionID {
+		return time.Time{}, err
+	}
+	return reviewReplanDeadline(r), nil
+}
+
+func reviewReplanAccountWait(e *agentExecution) string {
+	if e != nil && rawText(e.rest["waitReason"]) == accountHandoutWaitReason {
+		return rawText(e.rest["waitDetail"])
+	}
+	return ""
+}
+
 // independentReviewIdentity is shared with the publication review gate. A new
 // execution on a forbidden conversation is not independent work.
 func independentReviewIdentity(candidate agentExecution, executionID, sessionID string) bool {
@@ -127,11 +149,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if e == nil || e.SessionID != r.SessionID {
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "Fleet could not verify replan execution ownership.")
 	}
-	deadline := r.StartedAt.Add(recoveryWindow)
-	accountWait := ""
-	if rawText(e.rest["waitReason"]) == accountHandoutWaitReason {
-		accountWait = rawText(e.rest["waitDetail"])
-	}
+	deadline := reviewReplanDeadline(r)
 	if !e.terminal() {
 		if now.Before(deadline) {
 			return "", deadline, nil
@@ -142,23 +160,26 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 				return "", time.Time{}, err
 			}
 		}
-		if e.State == "preparing" {
-			if err := cancelUnhandedStart(q, e.ID, reviewReplanDeadlineStop); err != nil {
-				return "", time.Time{}, err
-			}
-		}
 		if e.State != "preparing" && now.Before(deadline.Add(reviewReplanStopGrace)) {
 			return "review replan timed out, awaiting completion", deadline.Add(reviewReplanStopGrace), nil
 		}
 		reason := "The replan is still active " + reviewReplanStopGrace.String() + " after its limit."
 		if e.State == "preparing" {
-			reason = firstString(accountWait, "Fleet did not observe the replan start within its limit.")
+			if err := cancelUnhandedStart(q, e.ID, reviewReplanDeadlineStop); err != nil {
+				return "", time.Time{}, err
+			}
+			// Read under the cancellation fence. An overlapping poll may have just recorded the wait.
+			locked, err := executionMaybe(q, e.ID)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			reason = firstString(reviewReplanAccountWait(locked), "Fleet did not observe the replan start within its limit.")
 		}
 		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, reason)
 	}
 	switch {
 	case r.TimedOut:
-		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, firstString(accountWait, "The replan timed out."))
+		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, firstString(reviewReplanAccountWait(e), "The replan timed out."))
 	case e.unconfirmed():
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan stopped with an unconfirmed result.")
 	case e.State != "succeeded" || e.Report != nil && e.Report.Outcome == "failed":
