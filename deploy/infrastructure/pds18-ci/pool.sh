@@ -63,7 +63,8 @@ Description=PDS18 shared Go build cache access timestamps
 What=$go_cache
 Where=$go_cache
 Type=none
-Options=bind,strictatime
+# nodiratime triggers the bind remount on Ubuntu 24.04 and avoids directory atime writes during scans.
+Options=bind,strictatime,nodiratime
 
 [Install]
 WantedBy=local-fs.target
@@ -76,6 +77,7 @@ UNIT
   case ",$mount_options," in
     *,relatime,*|*,noatime,*) echo "Access timestamps are not enabled on $go_cache." >&2; return 1 ;;
   esac
+  sudo -u ci /usr/local/sbin/fleet-ci-cache-space guard "$go_cache"
   systemctl enable --now fleet-ci-cache-prune.timer
 }
 if [ "$slots" = --install-cache-timer ]; then

@@ -71,6 +71,14 @@ class CacheSpaceTest(unittest.TestCase):
         self.assertEqual(list(self.cache.iterdir()), [])
         self.assertEqual(self.cache.stat().st_ino, inode)
 
+    def test_low_space_stops_unconfigured_jobs_without_claiming_a_clear(self):
+        entry = self.entry("00/entry-d", 1)
+        with patch.dict(manage.__globals__, MIN_FREE=25, free_bytes=lambda fd: 24):
+            self.assertEqual(manage("guard-unconfigured", self.cache), 1)
+        self.assertTrue(entry.is_file())
+        with patch.dict(manage.__globals__, MIN_FREE=25, free_bytes=lambda fd: 25):
+            self.assertEqual(manage("guard-unconfigured", self.cache), 0)
+
     def test_cleanup_waits_for_a_consumer_that_already_resolved_a_path(self):
         for mode in ("prune", "guard"):
             with self.subTest(mode=mode):

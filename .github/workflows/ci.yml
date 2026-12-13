@@ -91,8 +91,9 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           cache=${FLEET_CI_SHARED_GOCACHE:-$RUNNER_TEMP/go-build}
+          mode=${FLEET_CI_SHARED_GOCACHE:+guard}
           mkdir -p "$cache"
-          python3 deploy/infrastructure/pds18-ci/cache-space.py guard "$cache"
+          python3 deploy/infrastructure/pds18-ci/cache-space.py "${mode:-guard-unconfigured}" "$cache"
           echo "GOCACHE=$cache" >> "$GITHUB_ENV"
       - uses: actions/setup-go@v5
         if: runner.environment == 'self-hosted'
@@ -218,8 +219,9 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           cache=${FLEET_CI_SHARED_GOCACHE:-$RUNNER_TEMP/go-build}
+          mode=${FLEET_CI_SHARED_GOCACHE:+guard}
           mkdir -p "$cache"
-          python3 deploy/infrastructure/pds18-ci/cache-space.py guard "$cache"
+          python3 deploy/infrastructure/pds18-ci/cache-space.py "${mode:-guard-unconfigured}" "$cache"
           echo "GOCACHE=$cache" >> "$GITHUB_ENV"
       - name: Identify PR checkout tree
         if: github.event_name == 'pull_request'

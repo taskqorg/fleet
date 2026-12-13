@@ -232,8 +232,9 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           cache=${FLEET_CI_SHARED_GOCACHE:-$RUNNER_TEMP/go-build}
+          mode=${FLEET_CI_SHARED_GOCACHE:+guard}
           mkdir -p "$cache"
-          python3 .release/deploy/infrastructure/pds18-ci/cache-space.py guard "$cache"
+          python3 .release/deploy/infrastructure/pds18-ci/cache-space.py "${mode:-guard-unconfigured}" "$cache"
           echo "GOCACHE=$cache" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
       # The self-hosted runner keeps the pnpm store and the Go caches on its disk (20 MB/s); restoring GitHub's copies

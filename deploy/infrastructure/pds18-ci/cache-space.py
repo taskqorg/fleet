@@ -73,8 +73,15 @@ def prune(cache):
 def manage(mode, cache):
     cache_fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        if mode == "guard" and free_bytes(cache_fd) >= MIN_FREE:
-            return 0
+        if mode != "prune":
+            available = free_bytes(cache_fd)
+            if available >= MIN_FREE:
+                return 0
+            if mode == "guard-unconfigured":
+                print(f"::error::PDS18 cache filesystem has {available} bytes free (below 25 GiB). "
+                      "Shared cache cleanup needs the guest upgrade in the PDS18 Guest disk space runbook.",
+                      file=sys.stderr)
+                return 1
         fcntl.flock(cache_fd, fcntl.LOCK_EX)
         if mode == "guard":
             clear_if_low(cache, cache_fd)
@@ -87,7 +94,7 @@ def manage(mode, cache):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("guard", "prune"))
+    parser.add_argument("mode", choices=("guard", "guard-unconfigured", "prune"))
     parser.add_argument("cache", type=Path)
     args = parser.parse_args()
     try:
