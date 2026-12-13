@@ -2382,6 +2382,75 @@ func (q *Queries) TaskReturnBotAcceptance(ctx context.Context, arg TaskReturnBot
 	return result.RowsAffected(), nil
 }
 
+const taskSessionContinuesPublisher = `-- name: TaskSessionContinuesPublisher :one
+WITH ends AS (
+ SELECT publisher.seq AS publisher_seq,publisher.task_id,publisher.project_id,publisher.session_id,
+  publisher.ended_at AS publisher_ended_at,latest.seq AS latest_seq,latest.started_at AS latest_started_at
+ FROM execution publisher
+ JOIN execution latest ON latest.id=$1 AND latest.seq>publisher.seq
+  AND latest.task_id=publisher.task_id AND latest.project_id=publisher.project_id
+  AND latest.session_id=publisher.session_id AND latest.kind='agent_run'
+ JOIN session s ON s.id=publisher.session_id AND s.task_id=publisher.task_id AND s.project_id=publisher.project_id
+ WHERE publisher.id=$2 AND s.tombstoned_at IS NULL
+  AND latest.started_at>=publisher.ended_at
+  AND NOT EXISTS (
+   SELECT 1 FROM execution x JOIN audit_log a ON a.project_id=x.project_id
+    AND coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')=x.id
+   WHERE x.task_id=publisher.task_id AND x.seq>publisher.seq AND x.seq<=latest.seq
+    AND split_part(a.target,':',1)='publishing' AND a.field IN ('publish_draft','republish_draft')
+    AND coalesce(a.value->>'error','')='' AND a.at>=$3::timestamptz
+    AND (lower(a.target),lower(a.value->>'host'),a.value->>'number',a.value->>'branch',a.value->>'headSha')
+        IS DISTINCT FROM (lower('publishing:'||$4::text),lower($5::text),
+         $6::text,$7::text,$8::text)
+  )
+), intervening AS (
+ SELECT x.id, (
+  x.kind='agent_run' AND x.session_id=c.session_id AND x.project_id=c.project_id
+  AND x.started_at>=c.publisher_ended_at AND x.ended_at BETWEEN x.started_at AND c.latest_started_at
+  AND x.state='succeeded' AND x.observation='confirmed'
+ ) AS related
+ FROM ends c JOIN execution x ON x.task_id=c.task_id AND x.seq>c.publisher_seq AND x.seq<c.latest_seq
+ WHERE x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run') AND task_primary_attempt(x)
+)
+SELECT (EXISTS (SELECT 1 FROM ends) AND NOT EXISTS (SELECT 1 FROM intervening WHERE related IS NOT TRUE))::boolean AS continued,
+ ARRAY(SELECT id FROM intervening)::text[] AS intervening_ids
+`
+
+type TaskSessionContinuesPublisherParams struct {
+	LatestID    string
+	PublisherID string
+	PublishedAt pgtype.Timestamptz
+	Repo        string
+	Host        string
+	Number      string
+	Branch      string
+	HeadSha     string
+}
+
+type TaskSessionContinuesPublisherRow struct {
+	Continued      bool
+	InterveningIds []string
+}
+
+// The latest primary result is a later turn of the publisher's conversation, with
+// only confirmed successful turns of that conversation between them and no
+// publication of another head since the exact publication.
+func (q *Queries) TaskSessionContinuesPublisher(ctx context.Context, arg TaskSessionContinuesPublisherParams) (TaskSessionContinuesPublisherRow, error) {
+	row := q.db.QueryRow(ctx, taskSessionContinuesPublisher,
+		arg.LatestID,
+		arg.PublisherID,
+		arg.PublishedAt,
+		arg.Repo,
+		arg.Host,
+		arg.Number,
+		arg.Branch,
+		arg.HeadSha,
+	)
+	var i TaskSessionContinuesPublisherRow
+	err := row.Scan(&i.Continued, &i.InterveningIds)
+	return i, err
+}
+
 const taskSupersededDeliveryReplyProblems = `-- name: TaskSupersededDeliveryReplyProblems :many
 SELECT p.id FROM problem p
 JOIN execution e ON e.id=$1::text
