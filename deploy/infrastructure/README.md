@@ -20,7 +20,7 @@ Host service definitions and administrative scripts for coordinator storage, ori
 ## Invariants
 
 - `fleet-postgres.sql` gives the runtime role no table ownership or RLS bypass; migrations use the owner role. Peer rules must be configured separately.
-- `fleet-backup.sh` uses private host env files, sends ClickHouse credentials through stdin headers, and removes its temporary plaintext archive on exit. A repeated backup to the same day's existing ClickHouse destination fails; it is not an overwrite operation.
+- `fleet-backup.sh` uses private host env files, sends ClickHouse credentials through stdin headers, and removes its temporary plaintext archive on exit. The Garage inventory uses rclone 1.60 or later and Python 3.7 or later to convert the CSV listing to exact paths. A repeated backup to the same day's existing ClickHouse destination fails.
 - `agent-browser-open.sh:call` removes Access credentials from the CLI child's environment. Its temporary header configuration is deleted after navigation; identity must be `site-agents` before success.
 - `sse-smoke.sh` checks readiness, event arrival and pings; it requires an explicit test-task ID because it changes the task title.
 
