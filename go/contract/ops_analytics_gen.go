@@ -114,6 +114,7 @@ func (v *AnalyticsFilter) Validate() error {
 type AnalyticsLiveIndicesReply struct {
 	Cost           []LiveCostPoint     `json:"cost"`
 	Flow           []LiveFlowPoint     `json:"flow"`
+	FlowIdle       *LiveFlowIdle       `json:"flowIdle,omitempty"`
 	From           string              `json:"from"`
 	Lead           []LiveLeadPoint     `json:"lead,omitempty"`
 	LeadMilestones *LiveLeadMilestones `json:"leadMilestones,omitempty"`
@@ -137,6 +138,11 @@ func (v *AnalyticsLiveIndicesReply) Validate() error {
 	}
 	for i := range v.Flow {
 		if err := Check(&v.Flow[i], "flow"); err != nil {
+			return err
+		}
+	}
+	if v.FlowIdle != nil {
+		if err := Check(v.FlowIdle, "flowIdle"); err != nil {
 			return err
 		}
 	}
@@ -526,7 +532,19 @@ func (v *LiveCostPoint) Validate() error {
 	return nil
 }
 
+type LiveFlowIdle struct {
+	ActiveTasks    int64   `json:"activeTasks"`
+	AgentSeconds3h float64 `json:"agentSeconds3h"`
+	ConfirmedRuns  int64   `json:"confirmedRuns"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveFlowIdle) Validate() error {
+	return nil
+}
+
 type LiveFlowPoint struct {
+	ClosedTasks  *int64           `json:"closedTasks,omitempty"`
 	Eligible     int64            `json:"eligible"`
 	Excluded     map[string]int64 `json:"excluded"`
 	From         string           `json:"from"`

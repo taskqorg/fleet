@@ -28,7 +28,14 @@ const lowFlow = (point: Flow | undefined) => point?.share != null && point.share
 const reasonKey = (reason: string) => reason === 'held' ? 'paused' : Object.hasOwn(reasonNames, reason) ? reason : 'unknown';
 const sumReasons = (p: Flow | undefined, key: string) => p?.reasons.reduce((n, r) =>
   n + (reasonKey(r.reason) === key ? r.tasks : 0), 0) ?? 0;
-const preparingWait = (reason: string) => reason === 'auth' ? 'authentication' : reason === 'placement' ? 'host placement' : reason;
+const preparingWait = (reason: string) => {
+  switch (reason) {
+    case 'auth': return 'authentication';
+    case 'placement': return 'host placement';
+    case 'start-handout-lock': return 'waiting for an account lock';
+    default: return reason;
+  }
+};
 const stageKeys = ['queuedMs', 'agentMs', 'humanMs', 'deliveryMs'] as const;
 const stageNames = ['Queued', 'Agent work', 'Human wait', 'Delivery'];
 const spendKeys = ['deliveredUsd', 'inProgressUsd', 'failedUsd', 'unattributedUsd'] as const;
@@ -290,6 +297,7 @@ export function LiveIndices(p: {
   const flowSummary = () => share(f()?.share);
   const leadTitle = () => withoutHuman() ? 'Cycle Time' : 'Lead Time';
   const leadSummary = () => ms(l()?.p50Ms);
+  const closed = () => f()?.closedTasks;
   const leadSamples = () => {
     const point = leadPoint();
     const timed = leadCohort(point)?.sampleCount;
@@ -297,12 +305,12 @@ export function LiveIndices(p: {
     const composition = milestones ? [
       [milestones.onSite, 'on site'],
       [releasesOnly() ? 0 : milestones.merged, 'merged'],
-      [releasesOnly() ? 0 : milestones.done, 'done'],
+      [releasesOnly() ? 0 : milestones.done, 'without a release or merge'],
     ] as const : [];
     const count = milestones ? composition.reduce((total, [n]) => total + n, 0) : timed ?? (p.data?.lead ? 0 : undefined);
     if (count == null) return '';
     const details = composition.flatMap(([n, label]) => n ? [`${n} ${label}`] : []).join(', ');
-    return [`${count} ${count === 1 ? 'task' : 'tasks'}`, details,
+    return [`${count} ${count === 1 ? 'milestone' : 'milestones'}`, details,
       timed != null && timed !== count ? `${timed} timed` : ''].filter(Boolean).join(' · ');
   };
   const spendSummary = () => usd(knownSpend(w()));
@@ -314,7 +322,7 @@ export function LiveIndices(p: {
       aria-valuemin={p.wall ? undefined : 0} aria-valuemax={p.wall ? undefined : hours().length - 1}
       aria-valuenow={p.wall ? undefined : index()}
       aria-valuetext={p.wall ? undefined : [formatHour(), `flow ${flowSummary()}`,
-        `${leadTitle()} ${leadSummary()}`, leadSamples(), `spend ${spendSummary()}`].filter(Boolean).join(', ')}
+        `${leadTitle()} ${leadSummary()}`, closed() == null ? 'Hourly closures unknown' : `${closed()} closed this hour`, leadSamples(), `spend ${spendSummary()}`].filter(Boolean).join(', ')}
       onPointerDown={p.wall ? undefined : e => { if (e.pointerType !== 'mouse') pick(atPointer(e)); }}
       onPointerMove={p.wall ? undefined : e => {
         if (e.pointerType === 'mouse') setHover(atPointer(e));
@@ -392,6 +400,11 @@ export function LiveIndices(p: {
             <Show when={hasInferred()}>{row(() => 'Inferred open', () => f()?.inferredOpen ?? 0)}</Show>
             {row(() => 'Open', () => f()?.eligible ?? '–', undefined, true)}
             <Show when={hasStall()}>{row(() => 'No task moved for', () => stallHours() ? stallHours() + ' h' : '–', 'stall')}</Show>
+            <Show when={p.data?.flowIdle} keyed>{idle => <>
+              {row(() => 'Agent work · last 3 h', () => duration(idle.agentSeconds3h).text, undefined, true)}
+              {row(() => 'Queued or in progress', () => idle.activeTasks)}
+              {row(() => 'Confirmed runs · last 10 min', () => idle.confirmedRuns)}
+            </>}</Show>
           </dl>
         </div>
       </article>
@@ -399,6 +412,9 @@ export function LiveIndices(p: {
         <header class="li-head">
           <div><h2>{leadTitle()}</h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
           <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span>
+            <Show when={p.data?.lead}>
+              <span class="li-closed"><b class="num">{closed() ?? 'Unknown'}</b> closed this hour</span>
+            </Show>
             <Show when={leadSamples()}>{count => <span class="li-samples">{count()}</span>}</Show>
           </div>
         </header>

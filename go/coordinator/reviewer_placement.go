@@ -128,6 +128,11 @@ func reviewQuota(switchPct *float64, readings []Reading, now int64, interval tim
 		}
 	}
 	if blocked != nil {
+		reading := *latest
+		if blocked.ResetsAt != nil {
+			reading.blockingResetAt = int64(*blocked.ResetsAt)
+		}
+		latest = &reading
 		label := "Subscription quota reached"
 		switch blocked.Period {
 		case "weekly":

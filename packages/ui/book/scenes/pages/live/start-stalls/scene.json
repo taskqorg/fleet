@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/live.md",
+  "route": "/live",
+  "states": {
+    "default": "/live/start-stalls",
+    "wall": "/live/start-stalls-wall",
+    "home": "/live/start-stalls-home",
+    "clear": "/live/start-stalls-clear"
+  },
+  "landmark": "[data-start-stall-preview]"
+}

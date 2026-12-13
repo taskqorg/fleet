@@ -92,8 +92,25 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 		}
 		return placed
 	}
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES('quota-task',$1,'Invented quota task','queued')`, projectID)
+	lifecycleSQL(t, e, `UPDATE execution SET task_id='quota-task' WHERE id=$1`, runIDs[0])
 	dispatch()
 	dispatch()
+	checkStartStall := func(reset time.Time) {
+		t.Helper()
+		var reply contract.WorkStallsViewReply
+		e.opInto(t, "work_stalls_view", doc{"projectIds": []string{projectID}}, e.ownerHeaders(), &reply)
+		if len(reply.Stalls) != 1 || reply.Stalls[0].Kind != "dispatch" || reply.Stalls[0].TaskId != "quota-task" ||
+			valueOr(reply.Stalls[0].ResetAt) != reset.UnixMilli() {
+			t.Fatalf("quota stall must use the scheduler's observed reset: %+v", reply)
+		}
+		var balance contract.BalanceSummaryReply
+		e.opInto(t, "balance_summary", doc{}, e.ownerHeaders(), &balance)
+		if balance.Line.Now != reply.Stalls[0].Reason || valueOr(balance.Line.QuotaResetAt) != reset.UnixMilli() {
+			t.Fatalf("balance must describe the same quota stall: %+v", balance.Line)
+		}
+	}
+	checkStartStall(blockedReset)
 	for _, id := range runIDs {
 		if runHost(id) != nil {
 			t.Fatal("the subscription took work before a fresh reading")
@@ -168,6 +185,7 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object(
 	 'period','weekly','pct',96,'resetsAt',$1::bigint)))))`, switchReset.UnixMilli())
 	dispatch()
+	checkStartStall(switchReset)
 	stalls = readProblems()
 	if len(stalls) != 1 || stalls[0].Id != problemID || stalls[0].QuestionId != nil ||
 		!strings.Contains(stalls[0].Text, "5 runs") || strings.Contains(stalls[0].Text, "at least") ||
@@ -197,6 +215,11 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	}
 	if stalls := readProblems(); len(stalls) != 0 {
 		t.Fatalf("subscription Problem stayed open after placement: %+v", stalls)
+	}
+	var reply contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{projectID}}, e.ownerHeaders(), &reply)
+	if len(reply.Stalls) != 0 {
+		t.Fatalf("quota stall stayed visible after placement: %+v", reply)
 	}
 }
 

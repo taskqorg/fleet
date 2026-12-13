@@ -10,7 +10,7 @@ import { StateDot } from './state-dot.tsx';
 export type LiveRowProps = (
   | { kind: 'project'; name: string; running: number; open?: number; queued: number; done: number; trend: readonly (number | null)[]; trendLabel: string }
   /** A task in work: its state in the one vocabulary (OR-55), code and title. */
-  | { kind: 'task'; state: Life; code?: string; title: string; workStatus?: string }
+  | { kind: 'task'; state: Life; code?: string; title: string; workStatus?: string; stateLabel?: string }
   | { kind: 'delivery'; tone: Tone; code: string; title: string; stage: Stage }
   | { kind: 'runner'; name: string; fact: string }
   /** An event's state in the one vocabulary (OR-55): Done, Failed, Working. */
@@ -50,7 +50,7 @@ export function LiveRow(p: LiveRowProps) {
     );
     if (r.kind === 'task') return (
       <>
-        <StateDot state={r.trouble ? 'failed' : r.state} bare />
+        <StateDot state={r.trouble ? 'failed' : r.state} label={r.stateLabel} bare />
         <span class="lr-main"><Show when={r.code}><span class="mono lr-code">{r.code}</span> </Show><span class="lr-text">{r.title}</span></span>
         {r.facts}
         <Show when={r.workStatus}>{status => <span class="lr-work-status">{status()}</span>}</Show>

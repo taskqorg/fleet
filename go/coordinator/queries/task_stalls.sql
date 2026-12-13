@@ -145,6 +145,28 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 ORDER BY p.stall_since,t.id;
 
+-- name: StartStallsView :many
+-- One active start stall per open task. Keep the oldest observed preparation.
+WITH preparing AS (
+  SELECT t.id, t.code, t.title, e.host_id, e.wait_reason, e.id AS execution_id,
+    coalesce(e.data->>'waitDetail','')::text AS detail,
+    coalesce(e.data->'placementWait','null'::jsonb)::jsonb AS placement_wait,
+    coalesce(to_timestamp(nullif(e.data->>'createdAt','0')::double precision / 1000), e.updated_at)::pg_catalog.timestamptz AS since,
+    EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.host_id=e.host_id
+      AND c.kind='start' AND c.status='pending' AND c.handed_out=false AND c.tombstoned_at IS NULL)::boolean AS pending_start
+  FROM execution e LEFT JOIN session s ON s.id=e.session_id
+  JOIN task t ON t.id=coalesce(e.task_id,e.review_task_id,s.task_id)
+  WHERE e.kind='agent_run' AND e.state='preparing' AND e.tombstoned_at IS NULL
+    AND (e.data->>'stopRequested') IS DISTINCT FROM 'true' AND (e.data->>'taskStopRequested') IS DISTINCT FROM 'true'
+    AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+    AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
+    AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
+)
+SELECT DISTINCT ON (id) id, code, title, host_id, wait_reason, detail, placement_wait, since, pending_start
+FROM preparing
+ORDER BY id, (pending_start AND wait_reason = 'start-handout-lock') DESC NULLS LAST,
+  since, execution_id;
+
 -- name: TaskOpenStall :one
 SELECT stall_since, coalesce(data->>'reason',text)::text AS reason,
   coalesce(data->>'stallKind','')::text AS kind

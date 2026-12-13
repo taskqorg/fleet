@@ -17,7 +17,10 @@ const spend = {deliveredUsd: 5, inProgressUsd: null, failedUsd: 0, unattributedU
 
 // Synthetic operation replay with a short hour next to a 44h outlier and an empty hour.
 export const liveIndicesReplay: LiveIndicesData = {
-  from: at(168), to: at(0), flow: [], cost: [], notes: [],
+  from: at(168), to: at(0), flow: [1, 2, 3, 4, 5].map(hoursAgo => ({
+    from: at(hoursAgo), eligible: 0, moving: 0, inferredOpen: 0, reasons: [], excluded: {}, share: null,
+    closedTasks: hoursAgo === 1 ? 7 : 0,
+  })), cost: [], notes: [],
   lead: [
     {from: at(5), sampleCount: 0, firstPass: null, milestones: {onSite: 0, merged: 2, done: 0}},
     {from: at(4), sampleCount: 1,
@@ -71,41 +74,42 @@ export async function checkLiveIndices(page: Page, origin: string) {
       return painted / devicePixelRatio;
     });
     assert.ok(barHeight > 10, '50m bar stays readable next to a 44h outlier');
-    assert.equal(await page.locator('.li-samples').innerText(), '3 tasks · 1 on site, 1 merged, 1 done');
+    assert.equal(await page.locator('.li-samples').innerText(), '7 closed this hour, 3 milestones · 1 on site, 1 merged, 1 without a release or merge');
     assert.equal(await fact('Releases on site').innerText(), '≥1');
     assert.equal(await fact('Failed / retries').innerText(), '$0.00');
     const width = (await chart.boundingBox())!.width;
     await chart.hover({position: {x: width * 22.5 / 24, y: 20}});
-    assert.equal(await page.locator('.li-samples').innerText(), '1 task · 1 done');
+    assert.equal(await page.locator('.li-samples').innerText(), '1 milestone · 1 without a release or merge');
     assert.equal(await delivery.innerText(), '–');
     assert.equal(await fact('Releases on site').innerText(), '0');
     assert.equal(await fact('Failed / retries').innerText(), 'Unavailable');
     await chart.hover({position: {x: width * 21.5 / 24, y: 20}});
-    assert.equal(await page.locator('.li-samples').innerText(), '0 tasks');
+    assert.equal(await page.locator('.li-samples').innerText(), '0 milestones');
     assert.equal(await cost.locator('.li-stat strong').innerText(), 'Unavailable');
     assert.equal(await fact('Failed / retries').innerText(), '$0.00');
     await chart.press('End');
     await page.getByRole('button', {name: 'Exclude human wait'}).click();
     assert.equal(await page.locator('.li-card').filter({has: page.getByRole('heading', {name: 'Cycle Time'})}).locator('.li-stat strong').innerText(), '40m');
-    assert.match((await chart.getAttribute('aria-valuetext'))!, /Cycle Time 40m, 3 tasks · 1 on site, 1 merged, 1 done/);
+    assert.match((await chart.getAttribute('aria-valuetext'))!, /Cycle Time 40m, 7 closed this hour, 3 milestones · 1 on site, 1 merged, 1 without a release or merge/);
     assert.equal(await firstPass.innerText(), '50%');
     await toggle.press('Space');
     assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
     assert.equal(await lead.locator('.li-stat strong').innerText(), '50m');
-    assert.equal(await lead.locator('.li-samples').innerText(), '1 task · 1 on site');
+    assert.equal(await lead.locator('.li-samples').innerText(), '1 milestone · 1 on site');
+    assert.equal(await lead.locator('.li-closed').innerText(), '7 closed this hour');
     assert.equal(await firstPass.innerText(), '100%');
     await chart.press('ArrowLeft');
-    assert.equal(await lead.locator('.li-samples').innerText(), '0 tasks');
+    assert.equal(await lead.locator('.li-samples').innerText(), '0 milestones');
     assert.equal(await delivery.innerText(), '–');
     await toggle.press('Space');
-    assert.equal(await lead.locator('.li-samples').innerText(), '1 task · 1 done');
+    assert.equal(await lead.locator('.li-samples').innerText(), '1 milestone · 1 without a release or merge');
     await chart.press('ArrowLeft');
     await chart.press('ArrowLeft');
-    assert.equal(await lead.locator('.li-samples').innerText(), '1 task · 1 merged');
+    assert.equal(await lead.locator('.li-samples').innerText(), '1 milestone · 1 merged');
     assert.equal(await delivery.innerText(), '–');
     assert.equal(await lead.locator('[data-reason=queuedMs] dt').innerText(), 'Queued / unallocated');
     await chart.press('ArrowLeft');
-    assert.equal(await lead.locator('.li-samples').innerText(), '2 tasks · 2 merged · 0 timed');
+    assert.equal(await lead.locator('.li-samples').innerText(), '2 milestones · 2 merged · 0 timed');
 
     await page.getByRole('button', {name: '7 d', exact: true}).click();
     for (const width of [1440, 390]) {
@@ -121,7 +125,7 @@ export async function checkLiveIndices(page: Page, origin: string) {
     }
     await page.goto(origin + '/live?wall');
     await chart.waitFor();
-    assert.equal(await lead.locator('.li-samples').innerText(), '3 tasks · 1 on site, 1 merged, 1 done');
+    assert.equal(await lead.locator('.li-samples').innerText(), '7 closed this hour, 3 milestones · 1 on site, 1 merged, 1 without a release or merge');
     assert.equal(await toggle.count(), 0);
 
     replay = liveIndicesWithoutRecentReleases;

@@ -146,6 +146,25 @@ func (q *Queries) HostPollPending(ctx context.Context, arg HostPollPendingParams
 	return items, nil
 }
 
+const hostPollRecordAccountLock = `-- name: HostPollRecordAccountLock :exec
+WITH current_run AS (
+  SELECT e.id FROM execution e JOIN command c ON c.execution_id=e.id
+  WHERE c.id = $1 AND c.kind='start' AND c.status='pending' AND c.handed_out=false
+    AND c.tombstoned_at IS NULL AND e.state='preparing' AND e.tombstoned_at IS NULL
+    AND e.wait_reason IS DISTINCT FROM 'start-handout-lock'
+  FOR UPDATE OF e SKIP LOCKED
+)
+UPDATE execution e SET wait_reason='start-handout-lock'
+FROM current_run WHERE e.id=current_run.id
+`
+
+// The command savepoint released its execution lock. Reacquire only if free
+// so a simultaneous stop can settle without this poll waiting for it.
+func (q *Queries) HostPollRecordAccountLock(ctx context.Context, commandID string) error {
+	_, err := q.db.Exec(ctx, hostPollRecordAccountLock, commandID)
+	return err
+}
+
 const hostReceiptJobCommandLocked = `-- name: HostReceiptJobCommandLocked :one
 SELECT id, execution_id, session_id, host_id, project_id, kind, status, stop_detail, handed_out, traceparent, payload, seq, updated_at, tombstoned_at, payload_refs FROM command WHERE id = $1 AND execution_id = $2 AND host_id = $3 FOR UPDATE
 `

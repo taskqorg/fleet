@@ -130,6 +130,10 @@
   .live-figures { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-3); }
   .live-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(var(--size-list), calc(var(--size-list) + var(--space-7))); gap: var(--space-4); align-items: start; }
   .live-main, .live-hosts, .live-side { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+  .start-stall-demo:not([hidden]) { display: grid; gap: var(--space-3); min-inline-size: 0; }
+  .live-starting { display: grid; min-inline-size: 0; gap: var(--space-2); }
+  .live-starting .lr-in .stall-reason { white-space: normal; overflow: visible; }
+  @container live (max-width: 480px) { .live-starting .lr-in { min-block-size: 44px; } }
   .live-side > section { display: flex; flex-direction: column; gap: var(--space-2); }
   /* A band is a closed layout unit: a slot that ticks or changes never reflows the rest of the page. */
   .live-hosts > .hband { content-visibility: auto; contain-intrinsic-size: auto 100% auto calc(var(--size-row-2) * 4); }
@@ -317,6 +321,7 @@
   .li-card p { margin: 0; }
   .li-head p, .li-muted, .li-when, .li-window-label { color: var(--fg-muted); font-size: var(--font-size-sm); }
   .li-stat { display: flex; align-items: flex-end; flex-direction: column; text-align: end; flex: 0 1 auto; }
+  .li-stat .li-closed { color: var(--fg); }
   .li-stat strong { font-family: var(--font-mono); font-size: var(--font-size-xl); line-height: 1.25; white-space: nowrap; }
   .li-stat span { color: var(--fg-muted); font-size: var(--font-size-xs); }
   /* The chart and its side list: the list names each colour and carries the inspected hour's numbers. */

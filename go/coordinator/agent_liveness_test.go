@@ -461,7 +461,8 @@ func TestHostHandoffRechecksMessageAndDirectorGrants(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const host, project, author = "windows", "desiign", "member@trial.test"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by) VALUES('handoff-grant',$1,$2)`, project, author)
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES('handoff-task',$1,'Invented hand-out task','queued')`, project)
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,task_id) VALUES('handoff-grant',$1,$2,'handoff-task')`, project, author)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,session_id,project_id,host_id,directed_by,data) VALUES
 		('handoff-start','agent_run','preparing','handoff-grant',$1,$2,$3,'{}'),
 		('handoff-steer','agent_run','running','handoff-grant',$1,$2,$4,'{}')`, project, host, author, testOwnerEmail)
@@ -525,14 +526,65 @@ func TestHostHandoffRechecksMessageAndDirectorGrants(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id='handoff-start-command'").Scan(&handed); err != nil || handed {
 		t.Fatalf("a concurrent take-grant update did not fence handout: %t (%v)", handed, err)
 	}
+	var stalls contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{project}}, e.ownerHeaders(), &stalls)
+	if len(stalls.Stalls) != 1 || stalls.Stalls[0].TaskId != "handoff-task" ||
+		deref(stalls.Stalls[0].Host) != host || stalls.Stalls[0].Kind != "handout" ||
+		!strings.Contains(stalls.Stalls[0].Reason, "account lock") {
+		t.Fatalf("pending start did not expose the lock: %+v", stalls)
+	}
 	if err := revocation.Commit(e.ctx); err != nil {
 		t.Fatal(err)
 	}
+	poll()
 	lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_build_object('take',jsonb_build_object('projects',ARRAY[$1::text]))
 		WHERE id='handoff-subscription'`, project)
-	poll()
+	lifecycleSQL(t, e, "UPDATE command SET status='stopped' WHERE id='handoff-steer-command'")
+	locked, err := e.ownerStore.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locked.Rollback(e.ctx)
+	if _, err := locked.Exec(e.ctx, "SELECT 1 FROM managed_account WHERE id='handoff-subscription' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	completed := make(chan bool, 1)
+	go func() {
+		defer close(completed)
+		code, body := e.callJSON(t, "POST", "/api/hosts/poll?wait=10s", doc{"hostId": host}, headers)
+		completed <- code == 200 && strings.Contains(js(body["commands"]), "handoff-start-command")
+	}()
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT wait_reason FROM execution WHERE id='handoff-start'").Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		if reason == handoutAccountLockWait {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("long poll did not observe the account lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := locked.Rollback(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case handed = <-completed:
+		if !handed {
+			t.Fatal("long poll returned without the unlocked start")
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("first start waited for the long poll deadline after the lock cleared")
+	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id='handoff-start-command'").Scan(&handed); err != nil || !handed {
 		t.Fatalf("restoring the take grant did not release the start: %t (%v)", handed, err)
+	}
+	stalls = contract.WorkStallsViewReply{}
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{project}}, e.ownerHeaders(), &stalls)
+	if len(stalls.Stalls) != 0 {
+		t.Fatalf("the committed handout still has a first-start stall: %+v", stalls)
 	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id='handoff-private-command'").Scan(&handed); err != nil || handed {
 		t.Fatalf("a live roster identity revived a revoked private grant: %t (%v)", handed, err)

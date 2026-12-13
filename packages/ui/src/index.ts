@@ -13,6 +13,7 @@ export * from './result-formats.ts';
 export * from './infinite.tsx';
 export * from './drafts.ts';
 export * from './patterns/live-indices.tsx';
+export * from './patterns/live-start-stalls.tsx';
 export * from './patterns/stall-recovery.tsx';
 export * from './patterns/trigger-overview.tsx';
 export * from './patterns/configuration.tsx';

@@ -8,7 +8,7 @@ import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStartStalls, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, openStates,
   timeOf, usdOf,
@@ -21,7 +21,7 @@ import { HistoryRows } from './history.tsx';
 import { useClockOffset } from './hosts.tsx';
 import { firstSentence, hostRecoveredAt } from './system-idle.tsx';
 import { CHIP_STAGE } from './delivery-model.tsx';
-import type { CostFigure, DeliveryStage, HostRow } from '../../../contracts/generated/ops.ts';
+import type { CostFigure, DeliveryStage, HostRow, WorkStallRow } from '../../../contracts/generated/ops.ts';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR;
 /** Gauge thresholds in percent until hosts carry their own (host-band.md). */
@@ -78,6 +78,7 @@ function liveStallLabel(kind: string): string {
     default: return 'Task stalled';
   }
 }
+const START_STALLS = new Set(['dispatch', 'preparing', 'placement', 'handout']);
 const IN_FLIGHT = new Set<DeliveryStage>(['pr_ci', 'mq_wait', 'mq_ci', 'releasing', 'installing']);
 
 /** One problem on Live: repeats of a cause on a host collapse into one with ×N (OR-58). */
@@ -105,14 +106,34 @@ export function Live(props: { wall: boolean }) {
   const projectsOp = useOp('project_list', {});
   const deliveryOp = useOp('delivery_status', () => scopeIds(), { every: 60_000 });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
-  const stalls = useView('work_stalls_view', () => scopeIds());
-  const stallByTask = createMemo(() => new Map(stalls.data?.stalls.map(stall => [stall.taskId, stall])));
+  const stalls = useView('work_stalls_view', () => scopeIds(), { quiet: 2000 });
   // Hourly charts over complete hours: reread on changes at most once a minute, not on every execution change (FLT-91).
   const indices = useView('analytics_live_indices', {triad: true}, { quiet: 60_000 });
 
   const offset = useClockOffset(hostsOp);
   const tick = useTick(1000);
   const now = createMemo(() => tick() + offset());
+  // Age into the stall list locally so a quiet queue needs no extra view reads.
+  const preparingCutoff = createMemo(() => now() - 10 * MIN);
+  const preparing = createMemo(() => [...stalls.data?.preparing ?? []].sort((a, b) => a.since - b.since));
+  const overdue = createMemo(() => preparing().filter(row => row.since < preparingCutoff()).length);
+  const stallByTask = createMemo(() => {
+    const rows = new Map<string, WorkStallRow>();
+    for (const stall of stalls.data?.stalls ?? []) {
+      if (stall.resetAt != null && stall.resetAt <= now()) {
+        if (stall.since < preparingCutoff()) {
+          rows.set(stall.taskId, { ...stall, kind: 'placement', reason: 'No host assigned · Waiting for a fresh quota reading' });
+        }
+      } else rows.set(stall.taskId, stall);
+    }
+    for (const row of preparing().slice(0, overdue())) rows.set(row.taskId, row);
+    return rows;
+  });
+  const startStalls = createMemo(() => [...stallByTask().values()]
+    .filter(stall => START_STALLS.has(stall.kind))
+    .sort((a, b) => a.since - b.since)
+    .slice(0, FEED));
+
   const stale = createMemo(() => hostsOp.state === 'offline' || hostsOp.state === 'signed-out');
 
   const hourBoundary = (time: number) => Math.floor(time / HOUR) * HOUR;
@@ -358,7 +379,8 @@ export function Live(props: { wall: boolean }) {
       .toSorted((a, b) => Number(isTaskActive(b)) - Number(isTaskActive(a))
         || (WORK_ORDER[a.state] ?? 3) - (WORK_ORDER[b.state] ?? 3)
         || (timeAt(a.startedAt) || Infinity) - (timeAt(b.startedAt) || Infinity) || a.title.localeCompare(b.title));
-    const stalled = [...stallByTask().values()].map(stall => ({
+    const shown = new Set(startStalls().map(stall => stall.taskId));
+    const stalled = [...stallByTask().values()].filter(stall => !shown.has(stall.taskId)).map(stall => ({
       id: stall.taskId, code: stall.code, title: stall.title, task: taskById().get(stall.taskId), stall,
     }));
     return [...stalled, ...ordinary.filter(t => !stallByTask().has(t.id)).map(task => ({
@@ -464,6 +486,10 @@ export function Live(props: { wall: boolean }) {
         </Show>
       </header>
       <BalanceSummary passive={props.wall} />
+      <Show when={startStalls().length && !stalls.error}>
+        <LiveStartStalls rows={startStalls()} offset={offset()} passive={props.wall} stale={stale()}
+          onOpen={(task, opener) => openStallRow(task, opener, recovery.scope())} />
+      </Show>
       <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
       <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></Show>
       <div class="live-cols">
@@ -513,7 +539,7 @@ export function Live(props: { wall: boolean }) {
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
                       workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
                       state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined}
-                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show>}
+                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={START_STALLS.has(item.kind) ? [item.host, item.reason].filter(Boolean).join(' · ') : liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show>}
                       time={stall() ? <LiveStallAge since={stall()!.since - offset()} /> : undefined} />} />;
                 }}</For>
               </ul>

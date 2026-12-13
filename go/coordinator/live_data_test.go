@@ -173,6 +173,10 @@ func TestLiveTriad(t *testing.T) {
 	if len(got.Lead) != 1 || len(got.Waste) != 3 {
 		t.Fatalf("lead and spend buckets: %+v %+v", got.Lead, got.Waste)
 	}
+	if got.FlowIdle == nil || len(got.Flow) != 3 || valueOr(got.Flow[0].ClosedTasks) != 0 ||
+		got.Flow[0].ClosedTasks == nil || valueOr(got.Flow[1].ClosedTasks) != 2 {
+		t.Fatalf("hourly closures must follow acceptance, independently of the release: %+v", got.Flow)
+	}
 	lead := got.Lead[0]
 	min := float64(time.Minute.Milliseconds())
 	wantLead := contract.LiveLeadStats{QueuedMs: 5 * min, AgentMs: 13 * min, HumanMs: 8 * min,

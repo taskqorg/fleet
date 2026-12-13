@@ -12,6 +12,19 @@ UPDATE host_observation SET payload=payload || jsonb_build_object('pollError', @
 -- The execution row lock a poll shares with stop, taken only when free (a busy row is retried by the next poll).
 SELECT EXISTS(SELECT 1 FROM execution WHERE id=$1 FOR UPDATE SKIP LOCKED);
 
+-- name: HostPollRecordAccountLock :exec
+-- The command savepoint released its execution lock. Reacquire only if free
+-- so a simultaneous stop can settle without this poll waiting for it.
+WITH current_run AS (
+  SELECT e.id FROM execution e JOIN command c ON c.execution_id=e.id
+  WHERE c.id = @command_id AND c.kind='start' AND c.status='pending' AND c.handed_out=false
+    AND c.tombstoned_at IS NULL AND e.state='preparing' AND e.tombstoned_at IS NULL
+    AND e.wait_reason IS DISTINCT FROM 'start-handout-lock'
+  FOR UPDATE OF e SKIP LOCKED
+)
+UPDATE execution e SET wait_reason='start-handout-lock'
+FROM current_run WHERE e.id=current_run.id;
+
 -- name: HostPollClearWaitReason :exec
 UPDATE execution SET wait_reason=NULL WHERE id=$1;
 

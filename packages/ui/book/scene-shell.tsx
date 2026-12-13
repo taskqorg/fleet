@@ -28,11 +28,12 @@ export type SceneEntry = {
 export function SceneShell(props: { entries: SceneEntry[]; initial: string }) {
   const [loc, go] = useHashLocation();
   const path = () => loc() === '/' ? props.initial : loc();
-  const section = () => path().split('/')[1];
+  const stalledStart = () => path().startsWith('/live/start-stalls');
+  const section = () => stalledStart() && path().endsWith('-home') ? 'home' : path().split('/')[1];
   const route = () => props.entries.find(entry => entry.states.includes(path()))
     ?? props.entries.find(entry => entry.details && detail() && entry.route === '/' + section());
   const detail = () => /^\/[^/]+\/([^/]+)$/.exec(path())?.[1];
-  return <CardsProvider><AppShell nav={NAV} current={section()} onGo={id => go('/' + id)} waiting={3}
+  return <CardsProvider><AppShell nav={NAV} current={section()} wall={stalledStart() && path().endsWith('-wall')} onGo={id => go('/' + id)} waiting={3}
     focus={<FocusDemo />} user={{ name: 'Alex Kirs', onLogout: () => go('/overview'), version: BOOK_VERSION }}>
     <Show when={route()} keyed fallback={<Empty text="This section has no preview." action={<Button label="Overview" icon="house" onClick={() => go(props.initial)} />} />}>
       {entry => <Show when={detail()} fallback={<entry.view path={path()} />}>

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -110,17 +111,73 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 	if slices.Contains(r.ProjectIds, "") {
 		return out, fail(400, "Use '-' for work outside projects")
 	}
-	rows, err := q.db().WorkStallsView(q.ctx(), db.WorkStallsViewParams{
-		Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...),
-	})
-	for _, row := range rows {
-		out.Stalls = append(out.Stalls, contract.WorkStallRow{
-			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: row.Reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
-		})
-	}
+	include := append([]string{}, r.ProjectIds...)
+	exclude := append([]string{}, r.ExcludeProjectIds...)
+	starts, err := q.db().StartStallsView(q.ctx(), db.StartStallsViewParams{Include: include, Exclude: exclude})
 	if err != nil {
 		return out, err
 	}
+	observed := make(map[string]bool, len(starts))
+	now := nowMs()
+	for _, start := range starts {
+		row := contract.WorkStallRow{TaskId: start.ID, Code: start.Code, Title: start.Title,
+			Host: start.HostID, Since: start.Since.UnixMilli(), Kind: "preparing", Reason: "Preparing · no start received"}
+		switch {
+		case start.HostID == nil:
+			wait, _ := jsonAs[*startPlacementWait](start.PlacementWait)
+			reason := "Waiting for placement"
+			if wait != nil && wait.Detail == start.Detail {
+				reason = wait.Reason
+			} else {
+				switch deref(start.WaitReason) {
+				case "permission":
+					reason = "Waiting for permission"
+				case "auth":
+					reason = "Waiting for account access"
+				case "dependency":
+					reason = "Waiting for a task dependency"
+				case "question":
+					reason = "Waiting for a task decision"
+				}
+			}
+			row.Kind, row.Reason = "placement", "No host assigned · "+reason
+			if wait.currentQuota(start.Detail, now) && deref(start.WaitReason) == "placement" {
+				row.Kind, row.Reason, row.ResetAt = "dispatch", wait.quotaSentence(), &wait.ResetAt
+			}
+
+		case start.PendingStart && deref(start.WaitReason) == handoutAccountLockWait:
+			row.Kind, row.Reason = "handout", "Start hand-off waiting for an account lock"
+		case start.PendingStart:
+			row.Kind, row.Reason = "handout", "Start hand-out pending"
+			if deref(start.WaitReason) == "permission" {
+				row.Reason = handoutPermissionWait
+			}
+		}
+		if row.Kind != "dispatch" && !(start.PendingStart && deref(start.WaitReason) == handoutAccountLockWait) &&
+			now-row.Since <= (10*time.Minute).Milliseconds() {
+			out.Preparing = append(out.Preparing, row)
+			continue
+		}
+		observed[row.TaskId] = true
+		out.Stalls = append(out.Stalls, row)
+	}
+	rows, err := q.db().WorkStallsView(q.ctx(), db.WorkStallsViewParams{Include: include, Exclude: exclude})
+	if err != nil {
+		return out, err
+	}
+	for _, row := range rows {
+		if !observed[row.ID] {
+			out.Stalls = append(out.Stalls, contract.WorkStallRow{
+				TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: row.Reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
+			})
+		}
+	}
+	slices.SortStableFunc(out.Stalls, func(a, b contract.WorkStallRow) int {
+		if age := cmp.Compare(a.Since, b.Since); age != 0 {
+			return age
+		}
+		return strings.Compare(a.TaskId, b.TaskId)
+	})
 	out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds)
 	return out, err
 }

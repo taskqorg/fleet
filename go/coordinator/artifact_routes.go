@@ -667,6 +667,7 @@ type Reading struct {
 	State           string   `json:"state"`
 	eventSeq        int64
 	activeRejection *Reading
+	blockingResetAt int64
 }
 
 func quotaReadings(ctx context.Context, a *App, links quotaLinks, since time.Time, traceCtx context.Context) ([]db.AccountQuotaReadingsRow, error) {
@@ -848,6 +849,7 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 	}
 	var rejected, best, latest *Reading
 	var probeSince time.Time
+	var blockingResetAt int64
 	sw := 100.0
 	if switchPct != nil {
 		sw = *switchPct
@@ -882,12 +884,18 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 			r = &stale
 		}
 		latest = newerBlockingReading(latest, r)
+		blockingResetAt = max(blockingResetAt, int64(*r.ResetsAt))
 		if denied && rejected == nil {
 			rejected = r
 		}
 		if over && (best == nil || *r.Pct > *best.Pct) {
 			best = r
 		}
+	}
+	if latest != nil {
+		reading := *latest
+		reading.blockingResetAt = blockingResetAt
+		latest = &reading
 	}
 	if rejected != nil {
 		label := "provider limit reached"

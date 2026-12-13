@@ -14,8 +14,9 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
    * The product mark and the fleet status pill. The first problem appears in the danger tone with a count when there are more ([OR-56](../owner-rules.md)). On normal Live, hide the healthy pill when the latest or inspected Flow is 5% or less.
    * When stalls are present, the count of stalled tasks in focus.
    * The focus (OR-34) and the clock.
-2. **Hourly charts.** [Flow, Lead Time and Cost & Waste](#hourly-charts) lead the left column.
-3. **Figures.** Six tiles, each with a sparkline of the same figure's recent trend:
+2. **Balance and start stalls.** The shared balance line precedes a preview of current start stalls. The [book preview](../../../packages/ui/book/scenes/pages/live/start-stalls/scene.json) hides the start-stall list when clear. It shows the reason, assigned host when present and run age, with the existing task open and return behavior in normal Live and passive rows on the wall.
+3. **Hourly charts.** [Flow, Lead Time and Cost & Waste](#hourly-charts) lead the left column.
+4. **Figures.** Six tiles, each with a sparkline of the same figure's recent trend:
    * Agents working (busy slots of all slots)
    * Agent runs today (plus host jobs and tool calls)
    * Tasks done today (with the lead-time median)
@@ -24,7 +25,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
    * Failed starts in the last 6 hours (with the cause)
 
    Figures follow [formats](../formats.md) and OR-59: rounded value in the tile, qualifiers in the tooltip.
-4. **Hosts** (main column), one band per host, in this order: hosts with a problem, then by busy slots. Each band:
+5. **Hosts** (main column), one band per host, in this order: hosts with a problem, then by busy slots. Each band:
    * Head: state dot, name, platform and free disk.
    * Gauges for CPU, memory and disk.
    * The day's runs and active time.
@@ -35,10 +36,10 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
      * A failing slot is outlined in the danger tone and says what fails, how many times (`×N`), how long ago the latest failed start was, and when it retries.
      * A failed start is a current problem only until the host starts a run that does not fail: after that it stays in the strip and the Failed starts figure, and the band is no longer red. Failed starts count runs on hosts only, never tool calls; tool calls are no Live problem either (a refused key shows on System).
    * A 24-hour strip of runs, one tick per run window, with failures in the danger tone; marks at −24 h, −18 h, −12 h, −6 h and now.
-5. **Side column.**
+6. **Side column.**
    * Projects now: running, queued and done counts per project, with a sparkline.
    * In work: open tasks (working, then waiting, then queued, longest in work first) with their work facts: agent turns, the agent and the time in work, last; the latest attempt and the time in its state on hover. A task stuck in retries shows here between attempts. An idle task awaiting its result stays in Tasks and leaves In work unless delivery is in flight.
-   * Stalled tasks lead In work in onset order. Each shows its reason and elapsed stall time. Normal Live opens the task and restores focus and scroll on return. If the task leaves the preview, focus the In work link when available and preserve scroll as far as the link stays visible. An operator's new interaction cancels pending restoration. Wall mode keeps the facts visible and passive. The [book scene](../../../packages/ui/book/scenes/pages/live/stalled-work/scene.json) covers both variants and the clear state. Normal Live uses the same [task recovery pattern](../patterns/stall-recovery.md) as Home for decisions actionable by the addressed owner. The [bulk recovery scene](../../../packages/ui/book/scenes/pages/live/bulk-recovery/scene.json) shows mixed outcomes and a passive stall.
+   * The remaining stalled tasks lead In work in onset order. Each shows its reason and elapsed stall time. Normal Live opens the task and restores focus and scroll on return. If the task leaves the preview, focus the In work link when available and preserve scroll as far as the link stays visible. An operator's new interaction cancels pending restoration. Wall mode keeps the facts visible and passive. The [book scene](../../../packages/ui/book/scenes/pages/live/stalled-work/scene.json) covers both variants and the clear state. Normal Live uses the same [task recovery pattern](../patterns/stall-recovery.md) as Home for decisions actionable by the addressed owner. The [bulk recovery scene](../../../packages/ui/book/scenes/pages/live/bulk-recovery/scene.json) shows mixed outcomes and a passive stall.
    * Delivery: pull requests moving through checks, merge, release and install, each with its time since opened (time in the stage on hover) and its stage chip.
    * CI runners: jobs running and minutes today; self-hosted runner state.
    * Just now: the newest work entries of [History](history.md) in the focus (`history_view` section work, 5 rows; a host's upkeep jobs, settings and Lab stay on their own pages), each with its state, what happened, the actor and the age; repeats come folded with `×N` (OR-58). The heading opens History.
@@ -99,7 +100,7 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 | Strips | `executions_runners` (the newest runs, per host, with time strips) |
 | Figures | `execution_totals` (via `executions_runners`: runs, tokens and list-price spend today and this month), `task_page` (tasks done today and their lead time) |
 | Projects now | `task_page` grouped by project with state counts; done today from the completed tasks |
-| Stalled tasks | `work_stalls_view`: confirmed count from the scoped list, reason, onset and typed recovery choices for current addressed decisions |
+| Stalled tasks | `work_stalls_view`: confirmed count from the scoped list, reason, onset, host and quota reset when known, and typed recovery choices for current addressed decisions |
 | Delivery | `delivery_status`: `stage`, `since` (time in the stage), `opened` |
 | CI | `executions_ci` |
 | Events | the runs of `executions_runners` (started, finished, failed), grouped by task, else session, and state; named by `taskTitle`, else `sessionTitle` |
@@ -135,8 +136,8 @@ The rendered states are on the [design board](../README.md#design-board), canvas
 
 Flow, Lead Time and Cost & Waste share one cursor and axis. Normal Live starts at 24 h and can switch to 7 d while keeping an hour that is still visible. Hover previews, leaving restores the kept hour, and click or touch keeps an hour. Arrow keys move by an hour, Page Up and Page Down by a day, Home to the first visible hour, and End, Escape or Latest to the latest complete hour. Back and reload restore the window, kept hour, Human wait and Releases only settings, scroll and focus when available.
 
-- Flow keeps its share line, open-task stack, quiet wait tones and danger marks for hours without movement.
-- Lead Time stacks Queued, Agent work, Human wait and Delivery for the task at p50, with a thin total p90 line. The headline shows total p50 and the selected hour’s milestone counts. When duration coverage differs, it also shows how many tasks contributed to p50. Delivery shows a dash when unavailable for the median task. The Human wait row switches to Cycle Time, removing each task's human wait before calculating percentiles. Releases only appears beside Human wait when the visible window has on-site tasks and applies to Lead or Cycle Time and first-pass rate. First-pass rate uses tasks with a known classification. Hours without duration samples have gaps.
+- Flow keeps its share line, open-task stack, quiet wait tones and danger marks for hours without movement. It also shows the latest digest inputs in scope independently of the chart cursor: queued or in-progress tasks, task-bound agent work in the last three hours and runs confirmed within ten minutes.
+- Lead Time stacks Queued, Agent work, Human wait and Delivery for the task at p50, with a thin total p90 line. The headline shows total p50, tasks closed in the selected hour by acceptance time (completion time when acceptance is absent), and the selected hour’s milestone counts. Releases only filters the milestone cohort. The close count always includes all task closures in scope. When duration coverage differs, it also shows how many tasks contributed to p50. Delivery shows a dash when unavailable for the median task. The Human wait row switches to Cycle Time, removing each task's human wait before calculating percentiles. Releases only appears beside Human wait when the visible window has on-site tasks and applies to Lead or Cycle Time and first-pass rate. First-pass rate uses tasks with a known classification. Hours without duration samples have gaps.
 - Cost & Waste stacks hourly spend by delivery attribution. Positive known spend with confirmed zero releases shows an amber marker and its side row. Unknown coverage names its reason. When only a lower bound is known, show the confirmed count with ≥. Unused quota stays in Balance.
 - Lead Time uses a logarithmic scale with ticks at 15m, 1h, 4h and 1d. It caps the plot at 1d. Cost & Waste caps its axis at p95. Both mark clipped values. Side lists show true values and stack below their plots in a narrow column.
 

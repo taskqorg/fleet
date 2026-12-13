@@ -916,6 +916,7 @@ type dispatchAgentProfile struct {
 
 // dispatchExecution: the execution record fields dispatch reads and writes; other fields stay in rest.
 type dispatchExecution struct {
+	PlacementWait         *startPlacementWait  `json:"placementWait,omitempty"`
 	CreatedAt             int64                `json:"createdAt,omitempty"`
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
@@ -2195,7 +2196,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
-			claimed.PlacementDefect = nil
+			claimed.PlacementDefect, claimed.PlacementWait = nil, nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -2410,13 +2411,18 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if r, fix, c := eligibilityWait(cs, deref(e.DirectedBy), deref(e.projectID())); c != "" {
 			reason, cause, eligibility, eligibilityCause, eligibilityFix = r+". "+fix, c, true, r, fix
 		}
+		display := dispatchPlacementWait(stallCandidates(cs, held), first, cause, reason, nowMs())
+		if eligibility {
+			display = &startPlacementWait{Detail: reason, Reason: "Waiting for an eligible account"}
+		}
 		cur := &e
 		// A wait for a home with an unmeasured capability keeps its start, also past the hold when no other route can
 		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
 		// when the probe then fails.
 		probeHold := probeWaits(cs)
 		defect := placementDefectWait(stallCandidates(cs, held))
-		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
+		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) ||
+			!samePlacementWait(cur.PlacementWait, display) {
 			claimed, err := claimRow(q, id)
 			if err != nil {
 				return err
@@ -2426,9 +2432,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			cur = claimed
 		}
-		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
+		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) ||
+			!samePlacementWait(cur.PlacementWait, display) {
 			kind := waitKindOf(cause)
-			cur.WaitReason, cur.WaitDetail = &kind, &reason
+			cur.WaitReason, cur.WaitDetail, cur.PlacementWait = &kind, &reason, display
 			cur.PlacementDefect = nil
 			if defect {
 				cur.PlacementDefect = new(true)

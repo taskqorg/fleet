@@ -29,7 +29,8 @@ func init() {
 
 func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (contract.AnalyticsLiveIndicesReply, error) {
 	var out contract.AnalyticsLiveIndicesReply
-	now := time.Now().UTC().Truncate(time.Hour)
+	observedAt := time.Now().UTC()
+	now := observedAt.Truncate(time.Hour)
 	from, to := now.Add(-7*24*time.Hour), now
 	if r.Window != nil {
 		first, err := parseAnalyticsBound(r.Window.From)
@@ -90,7 +91,29 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 			"Step price requires a current price per turn for every profile in the baseline basket.",
 		},
 	}
+	closedByHour := make(map[string]int64, len(results))
+	for _, result := range results {
+		closedByHour[result.HourAt.UTC().Format(time.RFC3339)] = result.CompletedTasks
+	}
+	for i := range out.Flow {
+		out.Flow[i].ClosedTasks = new(closedByHour[out.Flow[i].From])
+	}
 	if isTrue(r.Triad) {
+		// Use the same inputs as the digest. A failed observation leaves this
+		// projection unknown while the retained hourly evidence still renders.
+		flowIdle, known, err := readDigestSignal(q, "live flow-idle", func() (db.RulesFlowRow, error) {
+			return liveIndexQuery(ctx, "RulesFlow", func(ctx context.Context) (db.RulesFlowRow, error) {
+				return d.RulesFlow(ctx, db.RulesFlowParams{ObservedAt: tstz(observedAt), ProjectID: r.ProjectId})
+			})
+		})
+		if err != nil {
+			return out, err
+		}
+		if known {
+			out.FlowIdle = &contract.LiveFlowIdle{
+				ActiveTasks: flowIdle.Active, AgentSeconds3h: flowIdle.RunSecs3h, ConfirmedRuns: flowIdle.LiveRuns,
+			}
+		}
 		out.Lead, out.Waste, err = liveTriad(q, from, to, r.ProjectId)
 		if err != nil {
 			return out, err

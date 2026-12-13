@@ -583,6 +583,10 @@ func hostProblems(list []contract.EdgeProblem) []hostProblem {
 }
 
 func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string) ([]contract.Command, error) {
+	return a.pollHostCommands(ctx, host, caps, nil)
+}
+
+func (a *App) pollHostCommands(ctx context.Context, host string, caps []string, retryAccountLock *bool) ([]contract.Command, error) {
 	pt := pollTraceFrom(ctx)
 	var pipelinePending bool
 	var hasPending bool
@@ -783,6 +787,14 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 					return err
 				}
 				if outcome == pollRetriesCommand {
+					if cv.Kind == "start" && !isTrue(cv.HandedOut) && errors.Is(err, errHandoutAccountLock) {
+						if err := wq.db().HostPollRecordAccountLock(wq.ctx(), cv.ID); err != nil {
+							return err
+						}
+						if retryAccountLock != nil {
+							*retryAccountLock = true
+						}
+					}
 					// It stays pending for the next poll. A failure that keeps coming is a bug: one log line and one
 					// Bugsink event (its issue reaches Needs you) per command and error class, not one per poll.
 					if pollCommandWaits.note(cv.ID, errorClass(err)) {
@@ -917,6 +929,11 @@ type pollExecutionView struct {
 	DirectedBy        json.RawMessage `json:"directedBy"`
 }
 
+const handoutAccountLockWait = "start-handout-lock"
+const handoutAccountRetry = time.Second
+
+var errHandoutAccountLock = errors.New("start hand-out waiting for an account lock")
+
 const handoutPermissionWait = "Waiting for current project and message authority to hand out the command."
 
 // Check authority before first delivery. A committed handout can already be in flight.
@@ -980,6 +997,9 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 		return true, nil
 	}
 	row, err := q.db().AccountRowForHandout(q.ctx(), binding.AccountID)
+	if pgCode(err) == "55P03" {
+		return false, fmt.Errorf("%w: %w", errHandoutAccountLock, err)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -1120,13 +1140,13 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, err
 		}
 		if !allowed {
-			if cv.Kind == "start" && rawText(e["waitDetail"]) != handoutPermissionWait {
+			if cv.Kind == "start" && (deref(row.WaitReason) != "permission" || rawText(e["waitDetail"]) != handoutPermissionWait) {
 				return nil, wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: cv.ExecutionID,
 					WaitReason: ptr("permission"), WaitDetail: ptr(handoutPermissionWait)})
 			}
 			return nil, nil
 		}
-		if cv.Kind == "start" && rawText(e["waitDetail"]) == handoutPermissionWait {
+		if cv.Kind == "start" && (deref(row.WaitReason) == handoutAccountLockWait || rawText(e["waitDetail"]) == handoutPermissionWait) {
 			if err := wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: cv.ExecutionID, WaitDetail: ptr("")}); err != nil {
 				return nil, err
 			}
@@ -1820,7 +1840,8 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 		defer deadline.Stop()
 		for {
 			wakeCh := a.hostWakeChan(host)
-			out, err = a.pollReadyCommands(ctx, host, b.Capabilities)
+			var retryAccountLock bool
+			out, err = a.pollHostCommands(ctx, host, b.Capabilities, &retryAccountLock)
 			if err != nil {
 				return contract.PollReply{}, err
 			}
@@ -1830,6 +1851,10 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 			}
 			pt.enter(ctx, "long_poll_wait")
 			waitStart := time.Now()
+			var retryCh <-chan time.Time
+			if retryAccountLock {
+				retryCh = time.After(handoutAccountRetry)
+			}
 			select {
 			case <-ctx.Done():
 				if pt != nil {
@@ -1858,11 +1883,12 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 				}
 				goto replyNow
 			case <-wakeCh:
-				if pt != nil {
-					pt.longPollWaitCalled = true
-					pt.longPollCycles++
-					pt.longPollWaitDur += time.Since(waitStart)
-				}
+			case <-retryCh:
+			}
+			if pt != nil {
+				pt.longPollWaitCalled = true
+				pt.longPollCycles++
+				pt.longPollWaitDur += time.Since(waitStart)
 			}
 		}
 	}
