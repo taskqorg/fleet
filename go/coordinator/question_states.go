@@ -75,18 +75,19 @@ type withdrawnQuestionRefusal struct{ reason string }
 func (e *withdrawnQuestionRefusal) Error() string { return e.reason }
 
 func staleQuestionAnswerReason(q *Request, row db.Question) (string, error) {
-	if row.TaskID == nil {
-		return "", nil
-	}
-	task, err := q.db().TaskGet(q.ctx(), *row.TaskID)
+	task, err := unscoped(q, func() (db.TaskOwnedQuestionStateRow, error) {
+		return q.db().TaskOwnedQuestionState(q.ctx(), row.ID)
+	})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
+	}
+	if task.FailureException {
+		return "", nil
 	}
 	var decision workStallDecision
 	_ = lenientDecode(row.Data, &decision)
 	closedChange := decision.ClosedChange != nil
-	if task.State == db.TaskStateCompleted || task.State == db.TaskStateCancelled ||
-		(task.State == db.TaskStateFailed && closedChange) {
+	if terminalTaskState(task.State) {
 		if closedChange {
 			return "The task is no longer open for this closed-change decision", nil
 		}

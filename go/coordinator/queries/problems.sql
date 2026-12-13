@@ -532,7 +532,7 @@ WHERE q.id = sqlc.arg(question_id)::text
  AND (q.task_id IS NULL OR q.task_id = sqlc.arg(task_id)::text)
  AND q.data->>'escalation' IN ('authority', 'only-you')
  AND (
-  q.task_id = sqlc.arg(task_id)::text
+  recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=sqlc.arg(task_id)::text
   OR p.work IN (SELECT c.code FROM entity_code c WHERE c.type = 'T' AND c.entity_id = sqlc.arg(task_id)::text)
   OR EXISTS (
    SELECT 1 FROM execution e WHERE e.id = sqlc.arg(execution_id)::text AND e.task_id = sqlc.arg(task_id)::text
@@ -554,32 +554,6 @@ WHERE b.id = $1;
 -- name: TaskRecoveryProblems :many
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;
-
--- name: CancelledDeliveryRecoveryProblemSweepEnd :one
-SELECT coalesce(max(seq),0)::bigint FROM problem;
-
--- name: CancelledDeliveryRecoveryProblems :many
-SELECT p.id, p.seq FROM problem p
-JOIN task t ON t.id = p.data->>'taskId'
-LEFT JOIN question q ON q.id = p.question_id
-WHERE p.state = 'open' AND p.tombstoned_at IS NULL
- AND p.source = 'task-recovery'
- AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
- AND t.state = 'cancelled'
- AND (sqlc.narg(task_id)::text IS NULL OR t.id = sqlc.narg(task_id)::text)
- AND (sqlc.narg(problem_id)::text IS NULL OR p.id = sqlc.narg(problem_id)::text)
- AND p.seq > sqlc.arg(after_seq)::bigint
- AND (sqlc.narg(through_seq)::bigint IS NULL OR p.seq <= sqlc.narg(through_seq)::bigint)
- AND (
-   p.question_id IS NULL
-   OR q.id IS NULL
-   OR (q.state <> 'open'
-     AND q.kind = 'operator_decision' AND q.asked_by = 'fleet'
-     AND q.session_id IS NULL AND q.execution_id IS NULL
-     AND q.data->>'escalation' IN ('authority','closed-change'))
- )
-ORDER BY p.seq
-LIMIT sqlc.narg(lim)::int;
 
 -- name: TaskStateShareNowait :one
 SELECT state FROM task WHERE id = $1 FOR SHARE NOWAIT;
@@ -634,6 +608,9 @@ ORDER BY seq FOR UPDATE SKIP LOCKED;
 -- Explicit human decisions linked to recovery retain their own authority.
 SELECT q.id FROM problem p JOIN question q ON q.id=p.question_id
 WHERE p.id=ANY(@ids::text[]) AND q.state='open'
+ AND (recovery_problem_owner(p.project_id,p.source,p.cause,p.data,p.work) IS NULL
+  OR recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)
+      IS NOT DISTINCT FROM recovery_problem_owner(p.project_id,p.source,p.cause,p.data,p.work))
  AND NOT (q.data ? 'taskFailureTriage' OR q.kind='acceptance')
  AND NOT (p.source IN ('task-recovery','work-stall')
    AND coalesce(q.data->>'escalation','') IN ('product','authority','only-you'));
@@ -721,11 +698,12 @@ LIMIT 1;
 -- Prefer explicit task links over the task inferred from an execution.
 SELECT t.id, t.project_id
 FROM problem p
-JOIN task t ON t.id = coalesce(
- nullif(p.data->>'taskId', ''),
+JOIN task t ON t.id = CASE WHEN p.source IN ('task-recovery','review-convergence','work-stall')
+ THEN recovery_problem_owner(p.project_id,p.source,p.cause,p.data,p.work)
+ ELSE coalesce(nullif(p.data->>'taskId', ''),
  (SELECT c.entity_id FROM entity_code c WHERE c.code = p.work AND c.type = 'T'),
- (SELECT e.task_id FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL)
-)
+ (SELECT e.task_id FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL))
+ END
 WHERE p.id = sqlc.arg(id)::text AND t.tombstoned_at IS NULL
  AND t.project_id = coalesce(p.project_id, (SELECT b.project_id FROM bot b WHERE b.id = p.owner_bot_id AND b.tombstoned_at IS NULL));
 

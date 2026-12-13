@@ -2212,3 +2212,46 @@ CREATE OR REPLACE FUNCTION public.touch_updated_at()
  RETURNS trigger
  LANGUAGE plpgsql
 AS $function$ BEGIN NEW.updated_at := now(); RETURN NEW; END $function$;
+
+-- Explicit bindings outrank incidental links from the asking conversation.
+CREATE OR REPLACE FUNCTION recovery_task_owner(project text, direct_task text, run text, conversation text, fallback text)
+RETURNS text LANGUAGE sql STABLE AS $$
+ SELECT t.id FROM task t WHERE t.id=coalesce(
+   nullif(direct_task,''),
+   (SELECT coalesce(e.task_id,s.task_id) FROM execution e LEFT JOIN session s ON s.id=e.session_id WHERE e.id=nullif(run,'')),
+   nullif(fallback,''),
+   (SELECT s.task_id FROM session s WHERE s.id=nullif(conversation,'')))
+ AND (project IS NULL OR t.project_id=project)
+$$;
+
+CREATE OR REPLACE FUNCTION recovery_problem_owner(project text, source text, cause text, data jsonb, work text)
+RETURNS text LANGUAGE sql STABLE AS $$
+ SELECT CASE WHEN source IN ('task-recovery','review-convergence','work-stall') THEN
+   recovery_task_owner(project,
+     coalesce(nullif(data->>'taskId',''), CASE
+       WHEN cause LIKE 'problem:task-recovery:%' THEN nullif(split_part(cause,':',3),'')
+       WHEN cause LIKE 'review-nonconvergent:%' THEN nullif(split_part(cause,':',2),'') END),
+     data->>'executionId',data->>'sessionId',
+     (SELECT c.entity_id FROM entity_code c WHERE c.code=work AND c.type='T'))
+ END
+$$;
+
+CREATE OR REPLACE FUNCTION recovery_question_owner(project text, direct_task text, run text, conversation text, question_id text, data jsonb)
+RETURNS text LANGUAGE sql STABLE AS $$
+ SELECT recovery_task_owner(project,direct_task,run,conversation,coalesce(
+   (SELECT recovery_problem_owner(p.project_id,p.source,p.cause,p.data,p.work)
+    FROM problem p WHERE p.id=nullif($6->>'problemId','')
+    OR (nullif($6->>'problemId','') IS NULL AND (
+       p.question_id=$5 OR p.cause=(SELECT q.cause FROM question q WHERE q.id=$5)))
+    ORDER BY (p.question_id=$5) DESC NULLS LAST,p.seq DESC LIMIT 1),
+   nullif(data->'stallKey'->>'TaskID','')))
+$$;
+
+CREATE OR REPLACE FUNCTION recovery_failure_decision(t task, q question)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT t.state='failed' AND (
+   q.data ? 'taskFailureTriage' OR q.data->>'failureAuthorityTaskId'=t.id
+   OR (q.data->>'escalation' IN ('authority','only-you') AND q.code IS NOT NULL AND EXISTS (
+     SELECT FROM audit_log a WHERE a.target='task:'||t.id AND a.field='recovery'
+     AND a.value='"fail"'::jsonb AND a.payload->>'note'='Open retry prerequisite: '||q.code)))
+$$;

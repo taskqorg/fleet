@@ -155,80 +155,6 @@ func (q *Queries) BotRunsSince(ctx context.Context, arg BotRunsSinceParams) (int
 	return column_1, err
 }
 
-const cancelledDeliveryRecoveryProblemSweepEnd = `-- name: CancelledDeliveryRecoveryProblemSweepEnd :one
-SELECT coalesce(max(seq),0)::bigint FROM problem
-`
-
-func (q *Queries) CancelledDeliveryRecoveryProblemSweepEnd(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, cancelledDeliveryRecoveryProblemSweepEnd)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const cancelledDeliveryRecoveryProblems = `-- name: CancelledDeliveryRecoveryProblems :many
-SELECT p.id, p.seq FROM problem p
-JOIN task t ON t.id = p.data->>'taskId'
-LEFT JOIN question q ON q.id = p.question_id
-WHERE p.state = 'open' AND p.tombstoned_at IS NULL
- AND p.source = 'task-recovery'
- AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
- AND t.state = 'cancelled'
- AND ($1::text IS NULL OR t.id = $1::text)
- AND ($2::text IS NULL OR p.id = $2::text)
- AND p.seq > $3::bigint
- AND ($4::bigint IS NULL OR p.seq <= $4::bigint)
- AND (
-   p.question_id IS NULL
-   OR q.id IS NULL
-   OR (q.state <> 'open'
-     AND q.kind = 'operator_decision' AND q.asked_by = 'fleet'
-     AND q.session_id IS NULL AND q.execution_id IS NULL
-     AND q.data->>'escalation' IN ('authority','closed-change'))
- )
-ORDER BY p.seq
-LIMIT $5::int
-`
-
-type CancelledDeliveryRecoveryProblemsParams struct {
-	TaskID     *string
-	ProblemID  *string
-	AfterSeq   int64
-	ThroughSeq *int64
-	Lim        *int32
-}
-
-type CancelledDeliveryRecoveryProblemsRow struct {
-	ID  string
-	Seq int64
-}
-
-func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, arg CancelledDeliveryRecoveryProblemsParams) ([]CancelledDeliveryRecoveryProblemsRow, error) {
-	rows, err := q.db.Query(ctx, cancelledDeliveryRecoveryProblems,
-		arg.TaskID,
-		arg.ProblemID,
-		arg.AfterSeq,
-		arg.ThroughSeq,
-		arg.Lim,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CancelledDeliveryRecoveryProblemsRow
-	for rows.Next() {
-		var i CancelledDeliveryRecoveryProblemsRow
-		if err := rows.Scan(&i.ID, &i.Seq); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const openDeliveryEscalations = `-- name: OpenDeliveryEscalations :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p JOIN question q ON q.id = p.question_id
 WHERE p.source = 'publishing-blocker' AND p.state = 'open' AND q.state = 'open'
@@ -654,11 +580,12 @@ func (q *Queries) ProblemLinkAutoWork(ctx context.Context, arg ProblemLinkAutoWo
 const problemLinkedTask = `-- name: ProblemLinkedTask :one
 SELECT t.id, t.project_id
 FROM problem p
-JOIN task t ON t.id = coalesce(
- nullif(p.data->>'taskId', ''),
+JOIN task t ON t.id = CASE WHEN p.source IN ('task-recovery','review-convergence','work-stall')
+ THEN recovery_problem_owner(p.project_id,p.source,p.cause,p.data,p.work)
+ ELSE coalesce(nullif(p.data->>'taskId', ''),
  (SELECT c.entity_id FROM entity_code c WHERE c.code = p.work AND c.type = 'T'),
- (SELECT e.task_id FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL)
-)
+ (SELECT e.task_id FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL))
+ END
 WHERE p.id = $1::text AND t.tombstoned_at IS NULL
  AND t.project_id = coalesce(p.project_id, (SELECT b.project_id FROM bot b WHERE b.id = p.owner_bot_id AND b.tombstoned_at IS NULL))
 `
@@ -1048,6 +975,9 @@ func (q *Queries) ProblemOwnerName(ctx context.Context, id string) (string, erro
 const problemQuestionIDs = `-- name: ProblemQuestionIDs :many
 SELECT q.id FROM problem p JOIN question q ON q.id=p.question_id
 WHERE p.id=ANY($1::text[]) AND q.state='open'
+ AND (recovery_problem_owner(p.project_id,p.source,p.cause,p.data,p.work) IS NULL
+  OR recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)
+      IS NOT DISTINCT FROM recovery_problem_owner(p.project_id,p.source,p.cause,p.data,p.work))
  AND NOT (q.data ? 'taskFailureTriage' OR q.kind='acceptance')
  AND NOT (p.source IN ('task-recovery','work-stall')
    AND coalesce(q.data->>'escalation','') IN ('product','authority','only-you'))
@@ -2705,7 +2635,7 @@ WHERE q.id = $1::text
  AND (q.task_id IS NULL OR q.task_id = $3::text)
  AND q.data->>'escalation' IN ('authority', 'only-you')
  AND (
-  q.task_id = $3::text
+  recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=$3::text
   OR p.work IN (SELECT c.code FROM entity_code c WHERE c.type = 'T' AND c.entity_id = $3::text)
   OR EXISTS (
    SELECT 1 FROM execution e WHERE e.id = $4::text AND e.task_id = $3::text

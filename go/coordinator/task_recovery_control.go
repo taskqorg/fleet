@@ -122,10 +122,10 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		}
 		return err
 	}
-	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operatorRetry, ignoreQuestionID); err != nil {
-		return out, recordRefusal(err)
+	if p.State != "open" && action != "complete_with_gap" {
+		return out, fail(409, "Only installed-delivery gap recovery is available on this closed Problem")
 	}
-	var authorityDecision, auditNote string
+	var authorityDecision, authorityID, auditNote string
 	if authorityRef != "" {
 		// A system Problem can be linked to this work even when the operator
 		// cannot read system questions. Resolve only the caller's nominated decision.
@@ -138,6 +138,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 				}
 				questionID = found[code].Id
 			}
+			authorityID = questionID
 			return q.db().TaskRecoveryAuthorityDecision(q.ctx(), db.TaskRecoveryAuthorityDecisionParams{
 				QuestionID: questionID, ProjectID: t.ProjectID, TaskID: t.ID, ExecutionID: latest.ID,
 			})
@@ -151,7 +152,18 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		if err != nil {
 			return out, err
 		}
+		ignoreQuestionID = authorityID
 		auditNote = "Open retry prerequisite: " + authorityDecision
+	}
+	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operatorRetry, ignoreQuestionID); err != nil {
+		return out, recordRefusal(err)
+	}
+	if authorityID != "" {
+		if err := unscopedNoVal(q, func() error {
+			return q.db().MarkFailureAuthorityDecision(q.ctx(), db.MarkFailureAuthorityDecisionParams{TaskID: t.ID, QuestionID: authorityID})
+		}); err != nil {
+			return out, err
+		}
 	}
 	switch action {
 	case "retry":
@@ -192,11 +204,17 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		auditExtra{ProjectID: t.ProjectID, Reason: problemCode(p.Seq) + " · " + reason, Note: auditNote}); err != nil {
 		return out, err
 	}
-	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &reason}); err != nil {
+	currentProblem, err := q.db().ProblemGet(q.ctx(), p.ID)
+	if err != nil {
 		return out, err
 	}
-	if err := problemClose(q, p.Cause); err != nil {
-		return out, err
+	if currentProblem.State == "open" {
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &reason}); err != nil {
+			return out, err
+		}
+		if err := problemClose(q, p.Cause); err != nil {
+			return out, err
+		}
 	}
 	p, err = q.db().ProblemGet(q.ctx(), p.ID)
 	if err == nil {
@@ -263,13 +281,14 @@ func recoveryOperatorAllowed(q *Request, p db.Problem, directorRetry bool) (bool
 		deref(p.ProjectID) == "" || !mayAccessProjectID(q.person, *p.ProjectID) || p.Source != "task-recovery" {
 		return false, nil
 	}
-	var evidence struct {
-		TaskID string `json:"taskId"`
-	}
-	if json.Unmarshal(p.Data, &evidence) != nil || evidence.TaskID == "" {
+	link, err := q.db().RecoveryProblemTask(q.ctx(), p.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	task, err := taskLoad(q, evidence.TaskID)
+	if err != nil {
+		return false, err
+	}
+	task, err := taskLoad(q, link.ID)
 	if errors.Is(err, errNotFound) {
 		return false, nil
 	}
@@ -323,10 +342,17 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 		TaskID      string `json:"taskId"`
 		ExecutionID string `json:"executionId"`
 	}
-	if p.Source != "task-recovery" || p.State != "open" ||
-		json.Unmarshal(p.Data, &evidence) != nil || evidence.TaskID == "" {
+	if p.Source != "task-recovery" || json.Unmarshal(p.Data, &evidence) != nil {
 		return t, latest, "", fail(409, "Expected an open task recovery Problem")
 	}
+	link, err := q.db().RecoveryProblemTask(q.ctx(), p.ID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = fail(409, "The recovery Problem has no task")
+		}
+		return t, latest, "", err
+	}
+	evidence.TaskID = link.ID
 	if lock {
 		if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), evidence.TaskID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -335,11 +361,14 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 			return t, latest, "", err
 		}
 	}
-	t, err := taskLoad(q, evidence.TaskID)
+	t, err = taskLoad(q, evidence.TaskID)
 	if err != nil {
 		return t, latest, "", err
 	}
 	kind, matches := strings.CutPrefix(p.Cause, taskRecoveryCause(t.ID, ""))
+	if p.State != "open" && (t.State != db.TaskStateFailed || kind != "delivery") {
+		return t, latest, "", fail(409, "Expected an open task recovery Problem")
+	}
 	if !matches || deref(t.ProjectID) != deref(p.ProjectID) || !openTask[string(t.State)] && t.State != db.TaskStateFailed || t.State == db.TaskStatePaused || t.HeldBy != nil {
 		return t, latest, "", fail(409, "The Problem no longer matches an open, unpaused task")
 	}
@@ -365,7 +394,7 @@ func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 		return "", err
 	}
 	// Cancel through the normal transition. A superseded task has no accepted result of its own.
-	if _, err := taskTransition(q, t.ID, "cancel", ""); err != nil {
+	if _, err := taskTransition(q, t.ID, "cancel", reason); err != nil {
 		return "", err
 	}
 	evidence := struct {

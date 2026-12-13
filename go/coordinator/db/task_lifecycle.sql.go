@@ -200,76 +200,25 @@ func (q *Queries) SessionEarlierReply(ctx context.Context, arg SessionEarlierRep
 }
 
 const staleLifecycleDecisions = `-- name: StaleLifecycleDecisions :many
-SELECT DISTINCT ON (decision.seq) decision.id,decision.seq,decision.project_id,decision.reason,decision.close_problem_id FROM (
-SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
-  ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason,
- (CASE WHEN t.id=q.task_id AND t.state='cancelled'
-   AND q.session_id IS NULL AND q.execution_id IS NULL
-   AND q.data->>'escalation' IN ('authority','closed-change')
-   AND p.state='open' AND p.source='task-recovery'
-   AND p.cause='problem:task-recovery:' || t.id || ':delivery-nonconvergence'
-   AND p.question_id=q.id
-  THEN p.id ELSE '' END)::text AS close_problem_id, 0 AS priority
-FROM question q
-LEFT JOIN problem p ON p.id=q.data->>'problemId' AND p.project_id IS NOT DISTINCT FROM q.project_id
-LEFT JOIN task t ON t.id=coalesce(nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId',q.task_id)
+SELECT DISTINCT ON (decision.seq) decision.id,decision.seq,decision.project_id,decision.reason FROM (
+SELECT q.id,q.project_id,q.seq,('Recovery Problem closed: P-'||p.seq)::text AS reason,0 AS priority
+FROM question q JOIN problem p ON p.id=q.data->>'problemId' AND p.project_id IS NOT DISTINCT FROM q.project_id
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' AND q.asked_by='fleet'
- AND NOT (q.data ? 'taskFailureTriage')
- AND (
-  (q.data->>'stallEscalation'='true' AND q.data->>'escalation' IN ('work-stall','only-you')
-    AND (p.state='closed' OR t.state IN ('completed','failed','cancelled')))
-  OR (t.id=q.task_id AND t.state IN ('completed','failed','cancelled')
-    AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
-    AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
-  OR (t.id=q.task_id AND p.state='closed' AND q.data ? 'closedChange')
-  OR (t.id=q.task_id AND t.state='cancelled'
-    AND q.session_id IS NULL AND q.execution_id IS NULL
-    AND q.data->>'escalation' IN ('authority','closed-change')
-    AND p.source='task-recovery'
-    AND p.cause='problem:task-recovery:' || t.id || ':delivery-nonconvergence')
- )
- AND ($1::text IS NULL OR t.id=$1::text)
+ AND p.state='closed'
+ AND ((q.data->>'stallEscalation'='true' AND q.data->>'escalation' IN ('work-stall','only-you'))
+      OR q.data ? 'closedChange')
+ AND NOT EXISTS (SELECT FROM task t WHERE t.id=q.data->>'failureAuthorityTaskId' AND t.state='failed')
+ AND ($1::text IS NULL OR recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=$1::text)
  AND ($2::text[] IS NULL OR p.id=ANY($2::text[]))
 UNION ALL
-SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason,''::text AS close_problem_id, 0 AS priority
-FROM question q JOIN task t ON t.id=q.task_id
-WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
- AND q.kind IN ('agent_question','operator_decision') AND q.data @> '{"taskLaunch":true}'::jsonb
- AND q.project_id IS NOT DISTINCT FROM t.project_id
- AND ($1::text IS NULL OR t.id=$1::text)
- AND $2::text[] IS NULL
-UNION ALL
-SELECT q.id,q.project_id,q.seq,'Design handoff withdrawn because its design task was cancelled'::text AS reason,''::text AS close_problem_id, 0 AS priority
-FROM question q JOIN task t ON t.id=q.task_id AND t.project_id=q.project_id
-WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled' AND t.tombstoned_at IS NULL
- AND q.project_id='fleet' AND q.kind='operator_decision' AND q.class='owner_decision'
- AND jsonb_typeof(q.data->'productChoice'->'unsealedArtifacts')='object'
- AND q.data->'productChoice'->'unsealedArtifacts' <> '{}'::jsonb
- AND ($1::text IS NULL OR t.id=$1::text)
- AND $2::text[] IS NULL
-UNION ALL
-SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason,''::text AS close_problem_id, 0 AS priority
+SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason, 0 AS priority
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='acceptance' AND q.asked_by='fleet:recovery'
  AND task_recovery_offer_retired(q.id)
  AND ($1::text IS NULL OR q.task_id=$1::text)
  AND $2::text[] IS NULL
 UNION ALL
-SELECT q.id,q.project_id,q.seq,'Fleet reconciled the installed delivery'::text AS reason,''::text AS close_problem_id, 0 AS priority
-FROM question q JOIN task t ON t.id=q.task_id AND t.project_id IS NOT DISTINCT FROM q.project_id
-WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='completed' AND q.data ? 'taskFailureTriage'
- AND ($1::text IS NULL OR t.id=$1::text)
- AND $2::text[] IS NULL
-UNION ALL
-SELECT q.id,q.project_id,q.seq,
- (CASE WHEN q.data ? 'closedChange' THEN 'The task is no longer open for this closed-change decision'
-   ELSE 'Task reached a terminal state: ' || t.state::text END)::text, ''::text, 1
-FROM question q JOIN task t ON t.id=q.task_id
-WHERE q.state='open' AND t.state IN ('completed','cancelled')
- AND ($1::text IS NULL OR t.id=$1::text)
- AND $2::text[] IS NULL
-UNION ALL
-SELECT q.id,q.project_id,q.seq,''::text,''::text, 2
+SELECT q.id,q.project_id,q.seq,''::text, 2
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.task_id IS NOT NULL
  AND q.kind='operator_decision' AND q.asked_by='fleet'
@@ -295,17 +244,14 @@ type StaleLifecycleDecisionsParams struct {
 }
 
 type StaleLifecycleDecisionsRow struct {
-	ID             string
-	Seq            int64
-	ProjectID      *string
-	Reason         string
-	CloseProblemID string
+	ID        string
+	Seq       int64
+	ProjectID *string
+	Reason    string
 }
 
 // A generated stall card can have only a problemId and stall key, without question.task_id.
 // The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
-// The validated question target stays fixed when the asking conversation attaches to another task.
-// Draft selection and rework belong to the card's bound task, regardless of any task named in the prose.
 // Retired acceptance offers are withdrawn without scheduling work, including on paused and terminal tasks.
 // The audit rechecks the delivery premise in the write transaction against retained evidence.
 func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycleDecisionsParams) ([]StaleLifecycleDecisionsRow, error) {
@@ -330,7 +276,6 @@ func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycl
 			&i.Seq,
 			&i.ProjectID,
 			&i.Reason,
-			&i.CloseProblemID,
 		); err != nil {
 			return nil, err
 		}
@@ -2836,7 +2781,9 @@ WHERE t.state='failed' AND t.tombstoned_at IS NULL
  AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
  AND coalesce(dr.proof->>'rollbackConfirmed','false')<>'true'
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id
-  AND (w.disposition IS NULL OR w.disposition='historical installed delivery needs recovery'))
+  AND (w.disposition IS NULL OR (w.disposition='historical installed delivery needs recovery' AND EXISTS (
+   SELECT FROM problem p WHERE p.cause='problem:task-recovery:'||t.id||':delivery'
+    AND p.state='closed' AND p.data->>'historicalInstalledDelivery'='true'))))
 ) candidate
 ORDER BY candidate.updated_at,candidate.id LIMIT $2::int
 `

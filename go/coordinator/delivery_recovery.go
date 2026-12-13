@@ -877,7 +877,7 @@ func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarge
 }
 
 func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryTarget, latest db.TaskAcceptanceExecutionRow, o deliveryRecoveryObservation, code deliveryRecoveryCode, reason string) error {
-	if t.State == db.TaskStateCancelled || t.State == db.TaskStateCompleted {
+	if terminalTaskState(t.State) {
 		return nil
 	}
 	route, registered := deliveryProblemRoutes[code]
@@ -891,6 +891,9 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	data := map[string]string{
 		"taskId": t.ID, "executionId": eid, "sessionId": firstString(deref(latest.SessionID), deref(w.SessionID)),
 		"change": target.key(), "reason": reason, "code": string(code), "head": head, "nextAction": route.control,
+	}
+	if code == deliveryClosed && !o.closedAt.IsZero() {
+		data["forgeClosedAt"] = o.closedAt.UTC().Format(time.RFC3339Nano)
 	}
 	baseText := fmt.Sprintf("%s · %s. %s. %s.",
 		deref(t.Code), target.key(), strings.TrimSuffix(reason, "."), route.control)

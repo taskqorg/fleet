@@ -409,16 +409,8 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 				return "", err
 			}
 		}
-		if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
+		if err := closeTaskDependents(q, id, db.TaskState(to), reason); err != nil {
 			return "", err
-		}
-		if err := closeUnescalatedTaskRecovery(q, id); err != nil {
-			return "", err
-		}
-		if trigger == "cancel" {
-			if err := closeCancelledDeliveryRecoveryProblems(q, &id); err != nil {
-				return "", err
-			}
 		}
 		// Nothing wakes a closed task: its design-stage problem closes with it.
 		if err := problemClose(q, designPicturesCause(id)); err != nil {
@@ -991,6 +983,9 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 		}
 		data["taskLaunch"] = jsonBytes(true)
 		a.Data = jsonBytes(data)
+	}
+	if err := checkQuestionAdmission(q, a); err != nil {
+		return "", err
 	}
 	var at pgtype.Timestamptz
 	if a.AskedAt != nil {

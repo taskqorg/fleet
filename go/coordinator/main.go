@@ -91,14 +91,13 @@ type App struct {
 	fenceTaskPublishing func(context.Context, string) error
 
 	// Each cursor belongs to its single-flight pass.
-	staleDecisionCursor        passCursor
-	staleDeliveryProblemCursor passCursor
-	archiveCursor              passCursor
-	lostCursor                 passCursor
-	stalledTurnCursor          passCursor
-	strandedReceiptCursor      passCursor
-	tokenCleanupCursor         passCursor
-	usageReconcileCursor       passCursor
+	staleDecisionCursor   passCursor
+	archiveCursor         passCursor
+	lostCursor            passCursor
+	stalledTurnCursor     passCursor
+	strandedReceiptCursor passCursor
+	tokenCleanupCursor    passCursor
+	usageReconcileCursor  passCursor
 
 	envCacheGen      atomic.Uint64
 	envMu            sync.RWMutex

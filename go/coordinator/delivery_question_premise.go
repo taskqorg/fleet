@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,20 +30,6 @@ type deliveryQuestionPremise struct {
 
 func (target deliveryRecoveryTarget) questionPremise(head string) *deliveryQuestionPremise {
 	return &deliveryQuestionPremise{Change: target.key(), Number: target.worker.Number, Head: head}
-}
-
-func deliveryPremiseOf(d workStallDecision, p db.Problem) deliveryQuestionPremise {
-	if d.DeliveryPremise != nil {
-		return *d.DeliveryPremise
-	}
-	if cc := d.ClosedChange; cc != nil {
-		return deliveryQuestionPremise{Change: cc.Change, Number: cc.Number, Head: cc.Head}
-	}
-	// Older Cancel cards carried their premise only on the Problem.
-	var premise deliveryQuestionPremise
-	_ = json.Unmarshal(p.Data, &premise)
-	_, premise.Number, _ = strings.Cut(premise.Change, "#")
-	return premise
 }
 
 func (premise deliveryQuestionPremise) publication() db.DeliveryTaskNewerChangeParams {
@@ -106,7 +94,7 @@ func staleObservedRecoveryDecision(q *Request, target deliveryRecoveryTarget, ob
 		(decision.DeliveryPremise == nil && decision.ClosedChange == nil && !isDeliveryCancelDecision(card, decision)) {
 		return card, "", nil
 	}
-	premise := deliveryPremiseOf(decision, p)
+	premise := retainedRecoveryPremise(card)
 	if premise.Change != target.key() || (!observation.readAt.IsZero() && observation.readAt.Before(card.AskedAt)) {
 		return card, "", nil
 	}
@@ -167,6 +155,9 @@ func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
 		decision.ClosedChange == nil && !isDeliveryCancelDecision(row, decision)) {
 		return "", nil
 	}
+	if keep, err := q.db().FailureAuthorityDecisionOpen(q.ctx(), row.ID); err != nil || keep {
+		return "", err
+	}
 	closed := decision.ClosedChange != nil
 	notCurrent, superseded := "The delivery recovery decision is no longer current", supersededDeliveryQuestion
 	if closed {
@@ -176,7 +167,7 @@ func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	premise := deliveryPremiseOf(decision, p)
+	premise := retainedRecoveryPremise(row)
 	if p.State != "open" || deref(p.QuestionID) != row.ID {
 		return notCurrent, nil
 	}
@@ -202,6 +193,178 @@ func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
 		}
 		if owned {
 			return "The review-convergence decision already owns recovery for this closed change", nil
+		}
+	}
+	return "", nil
+}
+
+// Generic duty cards carry the premise without taking over typed recovery actions.
+func recoveryDecisionPremise(data []byte) deliveryQuestionPremise {
+	fields := recOf(data)
+	for _, key := range []string{"deliveryPremise", "closedChange", "recoveryPremise"} {
+		raw := fields[key]
+		var premise deliveryQuestionPremise
+		if json.Unmarshal(raw, &premise) == nil && premise.Change != "" {
+			return premise
+		}
+	}
+	var legacy deliveryQuestionPremise
+	_ = json.Unmarshal(data, &legacy)
+	if legacy.Number == "" {
+		_, legacy.Number, _ = strings.Cut(legacy.Change, "#")
+	}
+	return legacy
+}
+
+func currentRecoveryPremise(p db.Problem) deliveryQuestionPremise {
+	var premise deliveryQuestionPremise
+	_ = json.Unmarshal(p.Data, &premise)
+	_, premise.Number, _ = strings.Cut(premise.Change, "#")
+	return premise
+}
+
+var (
+	decisionHeadToken   = regexp.MustCompile(`\b[a-f0-9]{40}\b`)
+	decisionChangeToken = regexp.MustCompile(`\b[a-z0-9]+:[a-z0-9.-]+/[a-zA-Z0-9_./-]+#[0-9]+\b`)
+)
+
+func retainedRecoveryPremise(row db.Question) deliveryQuestionPremise {
+	premise := recoveryDecisionPremise(row.Data)
+	if premise.Change != "" {
+		return premise
+	}
+	// Older cards can prove what they asked through their retained text.
+	changes := decisionChangeToken.FindAllString(row.Text, -1)
+	if len(changes) != 1 {
+		return premise
+	}
+	premise.Change = changes[0]
+	_, premise.Number, _ = strings.Cut(premise.Change, "#")
+	if heads := decisionHeadToken.FindAllString(row.Text, -1); len(heads) == 1 {
+		premise.Head = heads[0]
+	}
+	return premise
+}
+
+func exactRecoveryPremise(p deliveryQuestionPremise) bool {
+	return p.hasChange() && len(p.Head) == 40 && decisionHeadToken.MatchString(p.Head)
+}
+
+func recoveryDecisionEnded(row db.Question) bool {
+	if row.State == db.QuestionStateAnswered {
+		return true
+	}
+	return row.State == db.QuestionStateWithdrawn &&
+		jsonPathString(row.Data, "withdrawal.actor") != "" &&
+		jsonPathString(row.Data, "withdrawal.actor") != "fleet" &&
+		jsonPathString(row.Data, "withdrawal.automatic") != "true"
+}
+
+func genericRecoveryDecision(data map[string]json.RawMessage) bool {
+	for _, key := range []string{"blocker", "deliveryAuthority", "deliveryPremise", "closedChange", "reviewConvergence", "productChoice", "siteAccessKeys"} {
+		if data[key] != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func yieldGenericRecoveryDecision(q *Request, p db.Problem, specificID string) error {
+	row, err := linkedRecoveryQuestion(q, p)
+	if err != nil || row.ID == "" || row.ID == specificID || !genericRecoveryDecision(recOf(row.Data)) {
+		return err
+	}
+	if err := withdrawLifecycleDecision(q, row.ID, row.ProjectID, "A specific decision already owns this task's recovery"); err != nil {
+		return err
+	}
+	if deref(p.QuestionID) == row.ID {
+		return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true})
+	}
+	return nil
+}
+
+func prepareTaskRecoveryDecision(q *Request, p db.Problem, ask *questionAsk) (string, error) {
+	if p.Source != "task-recovery" {
+		return "", nil
+	}
+	task, err := q.db().RecoveryProblemTask(q.ctx(), p.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	ask.TaskID = task.ID
+	if err := q.db().TaskLifecycleLock(q.ctx(), task.ID); err != nil {
+		return "", err
+	}
+	if err := checkQuestionAdmission(q, *ask); err != nil {
+		return "", err
+	}
+	data, err := recordMap(ask.Data)
+	if err != nil {
+		return "", err
+	}
+	premise := recoveryDecisionPremise(ask.Data)
+	generic := genericRecoveryDecision(data)
+	if generic {
+		specific, err := q.db().SpecificTaskRecoveryDecision(q.ctx(), db.SpecificTaskRecoveryDecisionParams{
+			TaskID: task.ID, QuestionID: p.QuestionID,
+		})
+		if err == nil {
+			row, err := q.db().TaskQuestion(q.ctx(), specific)
+			if err != nil {
+				return "", err
+			}
+			if jsonPathString(row.Data, "problemId") != p.ID || retainedRecoveryPremise(row).displacedBy(p) == "" {
+				return specific, yieldGenericRecoveryDecision(q, p, specific)
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+		premise = currentRecoveryPremise(p)
+		if premise.Change != "" && premise.Head != "" {
+			data["recoveryPremise"] = jsonBytes(premise)
+			ask.Data = jsonBytes(data)
+		}
+	}
+	if !exactRecoveryPremise(premise) {
+		return "", nil
+	}
+	history, err := q.db().PriorRecoveryDecisions(q.ctx(), db.PriorRecoveryDecisionsParams{
+		TaskID: task.ID, Cause: p.Cause, ProblemID: p.ID, QuestionID: p.QuestionID,
+	})
+	if err != nil {
+		return "", err
+	}
+	closedAt, _ := time.Parse(time.RFC3339Nano, jsonPathString(p.Data, "forgeClosedAt"))
+	for _, prior := range history {
+		row := prior.Question
+		priorPremise := retainedRecoveryPremise(row)
+		if !recoveryDecisionEnded(row) || priorPremise.Change != premise.Change || priorPremise.Head != premise.Head {
+			continue
+		}
+		if data["closedChange"] != nil && (closedAt.After(row.AskedAt) ||
+			(recOf(row.Data)["closedChange"] == nil && jsonPathString(p.Data, "code") == string(deliveryClosed))) {
+			continue
+		}
+		return row.ID, nil
+	}
+	for _, prior := range history {
+		card := prior.Question
+		if card.State != db.QuestionStateOpen {
+			continue
+		}
+		old := retainedRecoveryPremise(card)
+		if !exactRecoveryPremise(old) || old.Change == premise.Change && old.Head == premise.Head {
+			continue
+		}
+		reason := changedDeliveryHead
+		if old.Change != premise.Change {
+			reason = "The delivery recovery Problem now concerns a different published change"
+		}
+		if err := withdrawLifecycleDecision(q, card.ID, card.ProjectID, reason); err != nil {
+			return "", err
 		}
 	}
 	return "", nil

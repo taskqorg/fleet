@@ -270,7 +270,7 @@ func recoveryQuestionActions(q *Request, row db.Question, d workStallDecision) (
 		return nil, err
 	}
 	if cc := d.ClosedChange; cc != nil {
-		reason, err := deliveryPremiseOf(d, p).recordedInvalidation(q, row, true)
+		reason, err := retainedRecoveryPremise(row).recordedInvalidation(q, row, true)
 		if err != nil || reason != "" {
 			return nil, err
 		}

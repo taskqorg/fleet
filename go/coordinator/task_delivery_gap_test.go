@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Exercise the recovery preview and apply against the same retained delivery.
@@ -26,10 +27,11 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,bot_id,directed_by)
 		VALUES ($1,'agent_run','running','confirmed',$2,$3)`, dutyRun, bot, testOwnerEmail)
 	for _, tc := range []struct {
-		name, attempt, blocked   string
-		publisherOnly, automatic bool
+		name, attempt, blocked               string
+		publisherOnly, automatic, historical bool
 	}{
 		{name: "no check admitted", publisherOnly: true},
+		{name: "historical failed delivery", publisherOnly: true, historical: true},
 		{name: "retained receipt and an ordinary later turn", attempt: "accepted", publisherOnly: true, automatic: true},
 		{name: "retained receipt through recovery", attempt: "accepted"},
 		{name: "unconfirmed without receipt", attempt: "unconfirmed", blocked: "no matching accepted worker report"},
@@ -136,7 +138,28 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 				t.Fatal(err)
 			}
 			problem := assertTaskRecoveryProblem(t, e, task, "delivery", reason)
-			if tc.attempt == "" {
+			if tc.historical {
+				sql("UPDATE task SET state='failed' WHERE id=$1", task)
+				if err := reconcileTerminalTaskBacklog(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					_, _, err := decideTaskAction(q, now, db.TaskWake{SourceID: task})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE cause=$1
+					AND state='closed' AND data->>'historicalInstalledDelivery'='true'`, taskRecoveryCause(task, "delivery")).Scan(&problem); err != nil {
+					t.Fatal(err)
+				}
+				var detail contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &detail)
+				if detail.NextAction == nil || !strings.HasPrefix(detail.NextAction.Reference, "P-") {
+					t.Fatalf("historical installed-delivery recovery is not discoverable: %+v", detail.NextAction)
+				}
+			}
+			if tc.attempt == "" && !tc.historical {
 				status, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "action": "fail"}, e.ownerHeaders())
 				if status != 409 || !strings.Contains(fmt.Sprint(body["message"]), "installed delivery") {
 					t.Fatalf("installed work could be failed before settling its gap: %d %v", status, body)
@@ -158,7 +181,7 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 				}
 				action := preview.Recovery.Actions[i]
 				input := doc{"id": problem, "action": "complete_with_gap", "reason": reason}
-				if tc.attempt == "" {
+				if tc.attempt == "" && !tc.historical {
 					err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 						q.person = &Person{Email: testOwnerEmail, Owner: true}
 						q.agent = "execution:" + dutyRun

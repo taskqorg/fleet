@@ -79,6 +79,9 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if state, err := recoveryProblemAdmission(q, p, source, data); err != nil || terminalTaskState(state) {
+		return "", err
+	}
 	open, err := q.db().ProblemOpenByCause(q.ctx(), p.Cause)
 	if err == nil {
 		var text *string
@@ -326,32 +329,6 @@ func recordRecoveryWakeSkippedUnchanged(q *Request, open db.Problem, reason stri
 	span.End(nil)
 }
 
-func closeUnescalatedTaskRecovery(q *Request, taskID string) error {
-	rows, err := q.db().TaskRecoveryProblems(q.ctx(), taskID)
-	if err != nil {
-		return err
-	}
-	var ids []string
-	for _, row := range rows {
-		if row.QuestionID == nil {
-			ids = append(ids, row.ID)
-		}
-	}
-	return problemsCloseIDs(q, ids, "cleared")
-}
-
-func closeCancelledDeliveryRecoveryProblems(q *Request, taskID *string) error {
-	rows, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{TaskID: taskID})
-	if err != nil {
-		return err
-	}
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-	return problemsCloseIDs(q, ids, "cleared")
-}
-
 func closeTaskRecoveryKind(q *Request, taskID, kind string) error {
 	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, kind))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -434,10 +411,24 @@ func problemsCloseIDsWithNote(q *Request, ids []string, reason, note string) err
 	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{ProblemIds: ids}); err != nil {
 		return err
 	}
-	if err := questionsWithdraw(q, asked); err != nil {
+	for _, id := range asked {
+		keep, err := q.db().FailureAuthorityDecisionOpen(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		if !keep {
+			if err := questionsWithdraw(q, []string{id}); err != nil {
+				return err
+			}
+		}
+	}
+	if err := releaseBotSubjects(q, "problem", closed); err != nil {
 		return err
 	}
-	return releaseBotSubjects(q, "problem", closed)
+	if len(closed) == 0 {
+		return nil
+	}
+	return releaseSettledProblemHolds(q, closed)
 }
 
 // problemsSet: the full current set of the causes matching pattern (a regular expression), one pass of a source that
@@ -1275,6 +1266,9 @@ func questionNeedsCriticalNotification(p db.Problem, rawData []byte) bool {
 }
 
 func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
+	if p.Source == "task-recovery" {
+		return createProblemDecision(q, p, ask, holder)
+	}
 	existing, err := reusableTaskDecision(q, ask, false)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
@@ -1313,6 +1307,12 @@ func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string
 // in place, withdraws any open duplicates with reason superseded-same-cause, keeps the same code, and sends no
 // new notification.
 func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
+	if id, err := prepareTaskRecoveryDecision(q, p, &ask); err != nil || id != "" {
+		if err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+		return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: id, Reused: ptr(true)}, nil
+	}
 	data := ask.Data
 	if len(data) == 0 {
 		data = []byte("{}")
@@ -1862,24 +1862,21 @@ func formatWatchdogQuestionText(p db.Problem) string {
 	return fmt.Sprintf("A duty bot is not working while problems wait for it. Check %s; a PM can fix it or take the problems duty on Home. (%s, only you can do this)", code, code)
 }
 
-// Reconcile one durable wake per cluster through the regular Problems trigger.
-// escalateCriticalProblem links the addressed decision in the same transaction as its admission.
-// When re-raising a withdrawn decision on an open Problem, preserve the original decision's text,
-// options and task/session linkage.
-func deliveryRecoveryTaskFence(q *Request, source, cause string, rawData []byte) (cancelled, busy bool, err error) {
-	if source != "task-recovery" {
+// Watchers skip closed task recovery and leave a transition in flight alone.
+func recoveryProblemTaskFence(q *Request, problemID, source string) (terminal, busy bool, err error) {
+	if source != "task-recovery" && source != "review-convergence" && source != "work-stall" {
 		return false, false, nil
 	}
-	var data struct {
-		TaskID string `json:"taskId"`
-	}
-	_ = json.Unmarshal(rawData, &data)
-	if data.TaskID == "" || cause != taskRecoveryCause(data.TaskID, deliveryRecoveryCause) {
+	link, err := q.db().RecoveryProblemTask(q.ctx(), problemID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
 	}
 	var state db.TaskState
 	err = withSavepoint(q, func(sub *Request) (err error) {
-		state, err = sub.db().TaskStateShareNowait(sub.ctx(), data.TaskID)
+		state, err = sub.db().TaskStateShareNowait(sub.ctx(), link.ID)
 		return err
 	})
 	if pgCode(err) == "55P03" {
@@ -1888,14 +1885,11 @@ func deliveryRecoveryTaskFence(q *Request, source, cause string, rawData []byte)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, false, nil
 	}
-	if err != nil {
-		return false, false, err
-	}
-	return state == db.TaskStateCancelled, false, nil
+	return terminalTaskState(state), false, err
 }
 
 func escalateCriticalProblem(q *Request, p db.Problem) error {
-	if cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data); err != nil || cancelled || busy {
+	if terminal, busy, err := recoveryProblemTaskFence(q, p.ID, p.Source); err != nil || terminal || busy {
 		return err
 	}
 	// Severity opens or updates the operational Problem. Only an existing,

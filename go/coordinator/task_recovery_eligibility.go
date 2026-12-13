@@ -43,6 +43,9 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 		}
 		return recoveryEligibilityRefusal(state, err)
 	}
+	if p.State == "closed" {
+		actions = []string{"complete_with_gap"}
+	}
 	closedProblem := isClosedChangeProblem(p, kind)
 	operatorRetry := operator && (taskAwaitingRecovery(t) || closedProblem)
 	evaluated, err := evaluateRecoveryActions(q, p, t, latest, kind, actions, operator, operatorRetry,
