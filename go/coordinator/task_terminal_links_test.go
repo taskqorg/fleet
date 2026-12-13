@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A completed or cancelled task keeps no open question, approval or task-recovery Problem linked to it;
 // a failed task and a Problem of another source stay; the backlog pass closes the same links.
@@ -51,6 +54,36 @@ func TestTerminalTaskLinks(t *testing.T) {
 		if got := state(c[0], c[1]); got != c[2] {
 			t.Fatalf("after backlog %s %s=%s, want %s", c[0], c[1], got, c[2])
 		}
+	}
+	// Reasons name the task and its terminal state; the backlog drains more than one page; a Problem's own
+	// question on another task is not touched.
+	var code string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id='tl-cancel'`).Scan(&code); err != nil {
+		t.Fatal(err)
+	}
+	var withdrawal string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->'withdrawal'->>'reason','') FROM question WHERE id='tl-q1'`).Scan(&withdrawal); err != nil ||
+		!strings.Contains(withdrawal, "Task "+code+" reached cancelled") {
+		t.Fatalf("withdrawal=%q err=%v", withdrawal, err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,state,text,project_id,task_id,addressed_to,options,data)
+		SELECT 'tl-many-'||n,'agent_question','open','q',$1,'tl-done',$2,'{}','{}' FROM generate_series(1,$3::int) n`, project, testOwnerEmail, taskWakeCohort+5)
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,state,text,project_id,task_id,addressed_to,options,data) VALUES
+		('tl-other','agent_question','open','other',$1,'tl-failed',$2,'{}','{}')`, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO problem (id,cause,source,rule,project_id,text,data,question_id) VALUES
+		('tl-p5','c5','task-recovery','',$1,'p','{"taskId":"tl-done"}','tl-other')`, project)
+	if err := auditTerminalTaskLinks(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE id LIKE 'tl-many-%' AND state='open'`).Scan(&open); err != nil || open != 0 {
+		t.Fatalf("open after one backlog run=%d err=%v", open, err)
+	}
+	if got := state("problem", "tl-p5"); got != "closed" {
+		t.Fatalf("p5=%s", got)
+	}
+	if got := state("question", "tl-other"); got != "open" {
+		t.Fatalf("question of another task=%s, want open", got)
 	}
 	var note string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT note FROM problem WHERE id='tl-p2'").Scan(&note); err != nil || note == "" {

@@ -93,6 +93,7 @@ type App struct {
 	// Each cursor belongs to its single-flight pass.
 	staleDecisionCursor        passCursor
 	staleDeliveryProblemCursor passCursor
+	terminalLinksLogged        atomic.Bool
 	archiveCursor              passCursor
 	lostCursor                 passCursor
 	stalledTurnCursor          passCursor

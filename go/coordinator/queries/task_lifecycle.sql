@@ -781,7 +781,7 @@ SELECT coalesce(max(seq),0)::bigint FROM question;
 -- The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
 SELECT DISTINCT ON (decision.seq) decision.id,decision.seq,decision.project_id,decision.reason,decision.close_problem_id FROM (
 SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
-  ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason,
+  ELSE 'Task ' || coalesce(t.code,t.id) || ' reached ' || t.state::text END)::text AS reason,
  (CASE WHEN t.id=q.task_id AND t.state='cancelled'
    AND q.session_id IS NULL AND q.execution_id IS NULL
    AND q.data->>'escalation' IN ('authority','closed-change')
@@ -845,7 +845,7 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='completed' AND q.d
 UNION ALL
 SELECT q.id,q.project_id,q.seq,
  (CASE WHEN q.data ? 'closedChange' THEN 'The task is no longer open for this closed-change decision'
-   ELSE 'Task reached a terminal state: ' || t.state::text END)::text, ''::text, 1
+   ELSE 'Task ' || coalesce(t.code,t.id) || ' reached ' || t.state::text END)::text, ''::text, 1
 FROM question q JOIN task t ON t.id=q.task_id
 WHERE q.state='open' AND t.state IN ('completed','cancelled')
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
@@ -1235,7 +1235,7 @@ SELECT * FROM (
 ) l
 WHERE (sqlc.narg(task_id)::text IS NULL OR l.task_id=sqlc.narg(task_id)::text)
 ORDER BY l.task_id, l.kind, l.id
-LIMIT sqlc.arg(lim)::int;
+LIMIT sqlc.narg(lim)::int;
 
 -- name: TerminalTaskLinkCounts :one
 SELECT
