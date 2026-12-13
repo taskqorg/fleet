@@ -56,6 +56,16 @@ SELECT ('execution '||execution_id)::text AS item FROM (SELECT DISTINCT executio
 UNION ALL SELECT ('build of project '||project_id)::text FROM resource_build WHERE NOT ready AND attempts>=sqlc.arg(attempts)::int
 UNION ALL SELECT ('metadata repair '||repair_id::text)::text FROM resource_metadata_repair WHERE attempts>=sqlc.arg(attempts)::int ORDER BY 1;
 
+-- name: RulesProblemsOwnerless :many
+-- Open Problems with no owner bot whose phase last changed over secs ago (problem-ownerless), oldest first, whatever
+-- route they wait on. Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4), and the
+-- finding's own Problem is not counted.
+SELECT seq FROM problem
+WHERE state='open' AND tombstoned_at IS NULL AND owner_bot_id IS NULL
+  AND source NOT IN ('reader-watch','watchdog','breaker') AND cause<>sqlc.arg(own_cause)::text
+  AND phase_at<=now()-make_interval(secs => sqlc.arg(secs)::float8)
+ORDER BY phase_at, seq;
+
 -- name: RulesActivityGroups :many
 WITH grouped AS (
  SELECT kind, group_key, title, count(*) AS n

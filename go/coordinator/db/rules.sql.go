@@ -453,6 +453,42 @@ func (q *Queries) RulesOwnerQuestions(ctx context.Context, arg RulesOwnerQuestio
 	return items, nil
 }
 
+const rulesProblemsOwnerless = `-- name: RulesProblemsOwnerless :many
+SELECT seq FROM problem
+WHERE state='open' AND tombstoned_at IS NULL AND owner_bot_id IS NULL
+  AND source NOT IN ('reader-watch','watchdog','breaker') AND cause<>$1::text
+  AND phase_at<=now()-make_interval(secs => $2::float8)
+ORDER BY phase_at, seq
+`
+
+type RulesProblemsOwnerlessParams struct {
+	OwnCause string
+	Secs     float64
+}
+
+// Open Problems with no owner bot whose phase last changed over secs ago (problem-ownerless), oldest first, whatever
+// route they wait on. Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4), and the
+// finding's own Problem is not counted.
+func (q *Queries) RulesProblemsOwnerless(ctx context.Context, arg RulesProblemsOwnerlessParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, rulesProblemsOwnerless, arg.OwnCause, arg.Secs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			return nil, err
+		}
+		items = append(items, seq)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const rulesResourceFailing = `-- name: RulesResourceFailing :many
 SELECT ('execution '||execution_id)::text AS item FROM (SELECT DISTINCT execution_id FROM resource_work WHERE last_error IS NOT NULL AND attempts>=$1::int) w
 UNION ALL SELECT ('build of project '||project_id)::text FROM resource_build WHERE NOT ready AND attempts>=$1::int
