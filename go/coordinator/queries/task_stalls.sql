@@ -202,11 +202,14 @@ WHERE id = @id AND state='open' AND stall_stage='diagnosis' AND question_id IS N
   AND (stall_deadline IS NOT NULL OR phase<>'stuck');
 
 -- name: WorkStallsView :many
--- Open stall Problems, then (state deadlines, S3) tasks whose live primary run is past its dispatch-wait or
--- waiting limit without a stall Problem: a run waiting for a host, or a run waiting, is visible here too.
-SELECT id, code, title, stall_since, reason, kind FROM (
+-- Prefer the current preparing observation so a task has one stall with its start cause.
+SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, preparing_at, next_preparing_at FROM (
+SELECT DISTINCT ON (id) *,
+  coalesce((extract(epoch FROM min(preparing_at) FILTER (WHERE priority=4) OVER ()) * 1000)::bigint,0)::bigint AS next_preparing_at
+FROM (
 SELECT t.id, t.code, t.title, p.stall_since,
-  coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind
+  coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind,
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, NULL::timestamptz AS preparing_at, 2 AS priority
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
@@ -214,17 +217,29 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 UNION ALL
 SELECT t.id, t.code, t.title, x.since AS stall_since,
-  CASE WHEN x.state='preparing' THEN 'The run waits for a host'
-       ELSE 'The run waits: '||coalesce(nullif(x.wait_reason,''),nullif(x.data->>'waitReason',''),'no reason recorded') END::text AS reason,
-  x.state::text AS kind
+  coalesce(nullif(x.wait_reason,''),nullif(x.data->>'waitReason',''),'')::text AS reason,
+  x.state::text AS kind, coalesce(x.host_id,'')::text AS host_id,
+  coalesce(x.data->>'waitDetail','')::text AS wait_detail, x.data->'dispatchQuotaWait' AS quota_wait,
+  coalesce(CASE WHEN x.data #>> '{dispatchPlacementWait,detail}' = x.data->>'waitDetail'
+    THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS placement_code,
+  x.state::text AS observation,
+  CASE WHEN x.state='preparing' THEN x.since + make_interval(secs => @dispatch_wait_secs::float8) END::timestamptz AS preparing_at,
+  CASE WHEN x.state='waiting' THEN 3
+       WHEN x.since < now() - make_interval(secs => @dispatch_wait_secs::float8) THEN 1 ELSE 4 END AS priority
 FROM task t JOIN LATERAL (
-  SELECT ax.id, ax.state, ax.wait_reason, ax.data, coalesce(
-    CASE WHEN ax.state='preparing' AND ax.data->>'createdAt' ~ '^[0-9]{1,15}$'
+  SELECT ax.state, ax.host_id, ax.wait_reason, ax.data, coalesce(
+    CASE WHEN ax.state='preparing' AND ax.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$'
       THEN to_timestamp((ax.data->>'createdAt')::float8 / 1000)
+    WHEN ax.state='preparing' AND ax.data->>'handoffPlacedAt' ~ '^[1-9][0-9]{0,14}$'
+      THEN to_timestamp((ax.data->>'handoffPlacedAt')::float8 / 1000)
     WHEN ax.state='waiting' AND ax.data->>'waitingSince' ~ '^[0-9]{1,15}$'
       THEN to_timestamp((ax.data->>'waitingSince')::float8 / 1000)
-    END, ax.updated_at)::timestamptz AS since FROM execution ax
-  WHERE ax.task_id=t.id AND ax.kind='agent_run' AND ax.tombstoned_at IS NULL AND task_primary_attempt(ax)
+    END, CASE WHEN ax.state='preparing' THEN ax.started_at END, ax.updated_at)::timestamptz AS since
+  FROM execution ax
+  WHERE ax.kind='agent_run' AND ax.tombstoned_at IS NULL AND task_primary_attempt(ax)
+    AND (ax.task_id=t.id OR (ax.task_id IS NULL AND EXISTS (
+      SELECT 1 FROM session s WHERE s.id=ax.session_id AND s.task_id=t.id AND s.tombstoned_at IS NULL
+    )))
     AND NOT EXISTS (
       SELECT 1 FROM session s WHERE s.id=ax.session_id
         AND s.payload @> '{"access":"read","branch":false}'
@@ -232,14 +247,13 @@ FROM task t JOIN LATERAL (
           OR coalesce(s.payload->>'reviewChoice','')<>'')
     )
   ORDER BY ax.seq DESC LIMIT 1
-) x ON (x.state='preparing' AND x.since <= now() - make_interval(secs => @dispatch_wait_secs::float8)
-    AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=x.id AND c.kind='start' AND c.host_id IS NOT NULL))
+) x ON x.state='preparing'
   OR (x.state='waiting' AND x.since <= now() - make_interval(secs => @waiting_secs::float8))
 WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
-  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.data->>'taskId'=t.id AND p.state='open'
-    AND p.source='task-recovery' AND p.stall_since IS NOT NULL)
+) observations
+ORDER BY id,priority,stall_since,kind,reason
 ) stalls
 ORDER BY stall_since,id;
 

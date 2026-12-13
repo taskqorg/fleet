@@ -182,12 +182,22 @@ func TestExecutionDispatchWaitVisibleInStallsView(t *testing.T) {
 	taskID, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, taskID, sid, run, "preparing")
 	lifecycleSQL(t, e, `UPDATE execution SET started_at=NULL, wait_reason='permission',
-		data=jsonb_build_object('createdAt',$2::bigint) WHERE id=$1`, run, time.Now().Add(-31*time.Minute).UnixMilli())
+		data=jsonb_build_object('createdAt',$2::bigint) WHERE id=$1`, run, time.Now().Add(-11*time.Minute).UnixMilli())
 	review := newID()
 	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,payload) VALUES($1,$2,'{"access":"read","branch":false,"role":"reviewer"}')`,
 		review, taskID)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,task_id,session_id)
 		VALUES($1,'agent_run','preparing',$2,$3)`, newID(), taskID, review)
+
+	now := time.Now().UTC()
+	placedTask, _, _, host := seedPlacedRun(t, e, true, now.Add(-11*time.Minute))
+	youngTask, _, _, _ := seedPlacedRun(t, e, true, now.Add(-9*time.Minute))
+	quotaTask, quotaSession, quotaRun := newID(), newID(), newID()
+	lifecycleTask(t, e, quotaTask, quotaSession, quotaRun, "preparing")
+	quota := dispatchQuotaWait{Harness: "codex", ResetAt: now.Add(time.Hour).UnixMilli(), Detail: "switch point reached"}
+	lifecycleSQL(t, e, `UPDATE execution SET task_id=NULL, started_at=NULL, wait_reason='placement',
+		data=jsonb_build_object('createdAt',$2::bigint,'waitDetail',$3::text,'dispatchQuotaWait',$4::jsonb) WHERE id=$1`,
+		quotaRun, now.Add(-11*time.Minute).UnixMilli(), quota.Detail, jsonBytes(quota))
 
 	waitTask, waitSession, waitRun := newID(), newID(), newID()
 	lifecycleTask(t, e, waitTask, waitSession, waitRun, "waiting")
@@ -196,16 +206,43 @@ func TestExecutionDispatchWaitVisibleInStallsView(t *testing.T) {
 
 	var live contract.WorkStallsViewReply
 	e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
-	found, waiting := false, false
+	got := map[string]contract.WorkStallRow{}
 	for _, row := range live.Stalls {
-		found = found || row.TaskId == taskID && row.Kind == "preparing" && row.Reason == "The run waits for a host"
-		waiting = waiting || row.TaskId == waitTask && row.Kind == "waiting" && row.Reason == "The run waits: artifacts"
+		got[row.TaskId] = row
 	}
-	if !found {
-		t.Fatalf("unplaced run missing from the stalls view: %+v", live.Stalls)
+	for id, reason := range map[string]string{
+		taskID: "No host assigned · Waiting for permission", placedTask: host + " · Preparing", quotaTask: quota.message(now.UnixMilli()),
+	} {
+		if row := got[id]; row.Kind != "preparing" || row.Reason != reason || now.UnixMilli()-row.Since < 10*time.Minute.Milliseconds() {
+			t.Errorf("preparing run %s was not visible with its reason and age: %+v", id, row)
+		}
 	}
-	if !waiting {
-		t.Fatalf("artifact wait missing from the stalls view: %+v", live.Stalls)
+	if live.NextPreparingAt == nil {
+		t.Error("preparing run under ten minutes has no upcoming threshold")
+	}
+	if _, exists := got[youngTask]; exists {
+		t.Errorf("preparing run under ten minutes is shown: %+v", got[youngTask])
+	}
+	if row := got[waitTask]; row.Kind != "waiting" || row.Reason != "The run waits: artifacts" {
+		t.Errorf("artifact wait missing from the stalls view: %+v", row)
+	}
+	// The scoped operator may see the reason without seeing names from the placement details.
+	lifecycleSQL(t, e, `UPDATE task SET project_id='specq' WHERE id=$1`, quotaTask)
+	lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, quotaSession)
+	for _, tc := range []struct {
+		code RefusalCode
+		want string
+	}{{RefusalHostOffline, "Eligible hosts are offline"}, {RefusalHostConcurrency, "Eligible hosts are full"}} {
+		const detail = "Private host and account detail"
+		lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', data=(data-'dispatchQuotaWait') ||
+			jsonb_build_object('waitDetail',$2::text,'dispatchPlacementWait',$3::jsonb) WHERE id=$1`,
+			quotaRun, detail, jsonBytes(placementWait{Code: tc.code, Detail: detail}))
+		operator := e.ownerHeaders()
+		operator["X-Fleet-Person"] = "agents@trial.test"
+		e.opInto(t, "work_stalls_view", doc{"projectIds": []string{"specq"}}, operator, &live)
+		if len(live.Stalls) != 1 || live.Stalls[0].Reason != "No host assigned · "+tc.want {
+			t.Errorf("scoped placement reason for %s: %+v", tc.code, live.Stalls)
+		}
 	}
 }
 

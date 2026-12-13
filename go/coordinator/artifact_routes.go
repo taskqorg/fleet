@@ -840,6 +840,11 @@ func (r Reading) appliesToClaudeModel(model string) bool {
 // placementLimit returns the quota skip, its reading, and the oldest probe attempt that can satisfy a refresh.
 // An expired reading can request a probe while remaining unknown to placement.
 func placementLimit(switchPct *float64, list []Reading, now int64, interval time.Duration) (string, *Reading, time.Time) {
+	reason, reading, probe, _ := placementLimitWithReset(switchPct, list, now, interval)
+	return reason, reading, probe
+}
+
+func placementLimitWithReset(switchPct *float64, list []Reading, now int64, interval time.Duration) (string, *Reading, time.Time, int64) {
 	age := func(r *Reading) string {
 		if limitReadingStale(r.At, now) {
 			return r.staleLabel(now)
@@ -847,6 +852,7 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 		return r.ageLabel(now)
 	}
 	var rejected, best, latest *Reading
+	var resetAt int64
 	var probeSince time.Time
 	sw := 100.0
 	if switchPct != nil {
@@ -876,6 +882,7 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 		if expired || r.ResetsAt == nil || r.State != "known" || !denied && !over {
 			continue
 		}
+		resetAt = max(resetAt, int64(*r.ResetsAt))
 		if limitReadingStale(r.At, now) {
 			stale := *r
 			stale.State = "stale"
@@ -894,16 +901,16 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 		if rejected.antigravityGrouped() {
 			label = "provider quota reached"
 		}
-		return label + " (" + rejected.Period + "), " + age(rejected), latest, probeSince
+		return label + " (" + rejected.Period + "), " + age(rejected), latest, probeSince, resetAt
 	}
 	if best == nil {
-		return "", nil, probeSince
+		return "", nil, probeSince, 0
 	}
 	f := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 	if switchPct == nil {
-		return "subscription full; reading " + f(*best.Pct) + " % (" + best.Period + "), " + age(best), latest, probeSince
+		return "subscription full; reading " + f(*best.Pct) + " % (" + best.Period + "), " + age(best), latest, probeSince, resetAt
 	}
-	return "switch point " + f(sw) + " %; reading " + f(*best.Pct) + " % (" + best.Period + "), " + age(best), latest, probeSince
+	return "switch point " + f(sw) + " %; reading " + f(*best.Pct) + " % (" + best.Period + "), " + age(best), latest, probeSince, resetAt
 }
 
 // ---- the built app (FLEET_APP_DIR, default dist/app): hashed assets immutable, entry files revalidated ----

@@ -143,7 +143,7 @@ export function useStallReturn(root: () => HTMLElement, ready: () => boolean, sc
       // Live can replace the stalled opener with the active row after its separate task read settles.
       if (rowReturn) {
         rows = new MutationObserver(restoreOpener);
-        rows.observe(page.querySelector('.live-side') ?? page, { childList: true, subtree: true });
+        rows.observe(page, { childList: true, subtree: true });
       } else if (!opener) { cancel(); return; }
       layout = new ResizeObserver(restore);
       layout.observe(page);

@@ -16,6 +16,66 @@ const (
 	subscriptionStallPrefix = "problem:subscription:"
 )
 
+// dispatchQuotaWait uses quota evidence from dispatch's blocked routes. The
+// sentence contains no account names or host details.
+type dispatchQuotaWait struct {
+	Harness string `json:"harness"`
+	ResetAt int64  `json:"resetAt"`
+	Detail  string `json:"detail"`
+}
+
+func (w dispatchQuotaWait) message(now int64) string {
+	harness := w.Harness
+	switch harness {
+	case "codex":
+		harness = "Codex"
+	case "claude":
+		harness = "Claude"
+	case "antigravity":
+		harness = "Antigravity"
+	}
+	if w.ResetAt <= now {
+		return "Waiting for a fresh " + harness + " quota reading"
+	}
+	return "Waiting for " + harness + " quota, resets " + time.UnixMilli(w.ResetAt).UTC().Format("Jan 2, 15:04 UTC")
+}
+
+func observedDispatchQuotaWait(blocked []*candidate, detail string, now int64) *dispatchQuotaWait {
+	var wait *dispatchQuotaWait
+	for _, c := range blocked {
+		if c.Skipped == "" || c.Stop {
+			return nil
+		}
+		if subscriptionCause(c) != "limit" || c.Harness == "" {
+			continue
+		}
+		if c.quotaResetAt <= now {
+			return nil
+		}
+		if wait == nil || c.quotaResetAt < wait.ResetAt {
+			wait = &dispatchQuotaWait{Harness: c.Harness, ResetAt: c.quotaResetAt, Detail: detail}
+		}
+	}
+	if wait != nil && competingHostWait(blocked, wait.Harness) != "" {
+		return nil
+	}
+	return wait
+}
+
+func competingHostWait(blocked []*candidate, harness string) RefusalCode {
+	for _, c := range blocked {
+		if c.Harness != harness || !c.quotaPassed {
+			continue
+		}
+		code, _ := ClassifyCauseString(c.Cause)
+		switch code {
+		case RefusalHostConcurrency, RefusalHostOverloaded, RefusalHostOffline, RefusalHostUpdating:
+			return code
+		}
+	}
+	return ""
+}
+
 type subscriptionStall struct {
 	name, reason string
 	count        int

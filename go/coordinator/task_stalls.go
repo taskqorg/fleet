@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -121,16 +122,86 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 		Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...),
 		DispatchWaitSecs: executionDispatchWaitLimit.Seconds(), WaitingSecs: executionSilentLimit.Seconds(),
 	})
-	for _, row := range rows {
-		out.Stalls = append(out.Stalls, contract.WorkStallRow{
-			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: row.Reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
-		})
-	}
 	if err != nil {
 		return out, err
 	}
+	now := nowMs()
+	if len(rows) != 0 && rows[0].NextPreparingAt > 0 {
+		out.NextPreparingAt = ptr(rows[0].NextPreparingAt + 1)
+	}
+	for _, row := range rows {
+		if row.PreparingAt.Valid && row.PreparingAt.Time.UnixMilli() >= now {
+			continue
+		}
+		reason := row.Reason
+		switch row.Observation {
+		case "preparing":
+			reason = preparingStallReason(row, now, scopeOf(q.person) == nil)
+		case "waiting":
+			reason = "The run waits: " + firstString(row.Reason, "no reason recorded")
+		}
+		out.Stalls = append(out.Stalls, contract.WorkStallRow{
+			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
+		})
+	}
 	out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds)
 	return out, err
+}
+
+// Keep the classified cause tied to the recorded detail. Early dispatch exits
+// may replace the detail without running the ranked placement pass.
+type placementWait struct {
+	Code   RefusalCode `json:"code"`
+	Detail string      `json:"detail"`
+}
+
+func placementStallLabel(code RefusalCode) string {
+	switch code {
+	case RefusalHostConcurrency:
+		return "Eligible hosts are full"
+	case RefusalHostOverloaded:
+		return "Eligible hosts are overloaded"
+	case RefusalHostOffline:
+		return "Eligible hosts are offline"
+	case RefusalHostUpdating:
+		return "Eligible hosts are updating"
+	case RefusalHostPaused:
+		return "Eligible hosts are paused"
+	case RefusalSubscriptionPaused:
+		return "Eligible accounts are paused"
+	case RefusalSubscriptionLimit:
+		return "Waiting for quota availability"
+	}
+	return ""
+}
+
+func preparingStallReason(row db.WorkStallsViewRow, now int64, showDetail bool) string {
+	if row.HostID != "" {
+		return row.HostID + " · Preparing"
+	}
+	detail := row.WaitDetail
+	if len(row.QuotaWait) > 0 {
+		var quota dispatchQuotaWait
+		if json.Unmarshal(row.QuotaWait, &quota) == nil && quota.Harness != "" && detail == quota.Detail {
+			return quota.message(now)
+		}
+	}
+	if label := placementStallLabel(RefusalCode(row.PlacementCode)); label != "" {
+		return "No host assigned · " + label
+	}
+	if showDetail && detail != "" {
+		return "No host assigned · " + detail
+	}
+	switch row.Reason {
+	case "permission":
+		return "No host assigned · Waiting for permission"
+	case "auth":
+		return "No host assigned · Waiting for an eligible login"
+	case "placement":
+		return "No host assigned · Waiting for an eligible host"
+	default:
+		return "No host assigned · Waiting for placement"
+	}
 }
 
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {

@@ -101,7 +101,10 @@ export function Projects(props: { screen: Screen; id?: string }) {
     if ((c.code && c.code !== it) || (c.projectId && c.projectId !== pid)) {
       const q = new URLSearchParams(search());
       if (c.projectId) q.set('project', c.projectId);
-      go(`/${props.screen}/${encodeURIComponent(c.code ?? it)}${q.size ? '?' + q : ''}`, { replace: true });
+      const state = props.screen === 'tasks' && history.state?.stallTaskOrigin === it
+        ? { stallTaskOrigin: c.code ?? it }
+        : undefined;
+      go(`/${props.screen}/${encodeURIComponent(c.code ?? it)}${q.size ? '?' + q : ''}`, { replace: true, state });
     }
   });
   const openProject = (id: string) => { setCreating(false); go('/projects/' + encodeURIComponent(id)); };

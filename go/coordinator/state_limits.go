@@ -16,8 +16,8 @@ import (
 const (
 	// executionHandoffLimit: a run placed on a host sends its first event within it.
 	executionHandoffLimit = 15 * time.Minute
-	// executionDispatchWaitLimit: a run not yet placed on a host shows on the stalls view past it.
-	executionDispatchWaitLimit = 30 * time.Minute
+	// executionDispatchWaitLimit: a preparing run shows on the stalls view past it.
+	executionDispatchWaitLimit = 10 * time.Minute
 	// executionSilentLimit: a running or waiting run reports progress within it.
 	executionSilentLimit = 60 * time.Minute
 	// taskIdleLimit: an open task with no mover (FLEET_TASK_LIVENESS_IDLE_MS overrides it).
@@ -89,7 +89,7 @@ var stateLimits = map[stateKey]stateLimit{
 		Limit: executionHandoffLimit, Action: limitAbandonRetryOnce,
 		Then:   "Fleet cancels an unhanded start and retries the task once per session if admitted, while handed-out starts and refused or spent retries go to the stall ladder",
 		Actors: []string{"dispatch", "the duty bot", "the owner"}, Owner: "recordTaskStallSignal", LimitName: "executionHandoffLimit", SetBy: "taskStallSignalParams"},
-	{"execution-unplaced", "preparing"}: {Class: "Dispatch wait", Clock: "its last update, with no host placement",
+	{"execution-unplaced", "preparing"}: {Class: "Preparing", Clock: "run creation",
 		Limit: executionDispatchWaitLimit, Action: limitShow,
 		Then:   "the run shows on the stalls view",
 		Actors: []string{"dispatch", "the duty bot", "the owner"}, Owner: "workStallsView", LimitName: "executionDispatchWaitLimit"},
