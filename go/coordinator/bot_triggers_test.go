@@ -818,3 +818,19 @@ func TestQueuedTriggerWakeSkipsArchivedConversation(t *testing.T) {
 		t.Fatal("a bot-targeted wake was cancelled by the session-targeted archive rule")
 	}
 }
+
+// P-2845: a wake whose session-targeted trigger was deleted after queueing still skips an archived non-bot conversation.
+func TestDeletedTriggerWakeSkipsArchivedPlainConversation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sid := newID()
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,archived_at) VALUES($1,'desiign',$2,now())`, sid, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,request_id,state,source,text,payload)
+		VALUES($1,$2,'desiign','deleted-trigger-wake','queued','trigger','Invented wake','{"triggerId":"deleted-trigger"}')`, newID(), sid)
+	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { return agentPromoteOnly(q, sid) }); err != nil {
+		t.Fatal(err)
+	}
+	var st string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM queued_message WHERE session_id=$1`, sid).Scan(&st); err != nil || st != "cancelled" {
+		t.Fatalf("state=%q (%v)", st, err)
+	}
+}

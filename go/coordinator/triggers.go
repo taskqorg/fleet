@@ -1477,10 +1477,11 @@ type triggerShadowMatch struct {
 var errArchivedRecipient = errors.New("recipient conversation is archived")
 
 // sessionTargetTrigger: the trigger wakes one conversation (not a bot, whose conversation botConversation reopens).
-func sessionTargetTrigger(q *Request, id string) (bool, error) {
+// A deleted trigger's wake keeps its target type through the conversation: a non-bot conversation is session-targeted.
+func sessionTargetTrigger(q *Request, id string, s *agentSession) (bool, error) {
 	t, err := unscoped(q, func() (db.Trigger, error) { return q.db().TriggerGet(q.ctx(), id) })
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return s.BotID == "", nil
 	}
 	return err == nil && t.BotID == nil && t.SessionID != nil, err
 }
@@ -1491,5 +1492,5 @@ func archivedTriggerRecipient(q *Request, s *agentSession, source, triggerID str
 	if source != "trigger" || triggerID == "" || s.ArchivedAt == nil {
 		return false, nil
 	}
-	return sessionTargetTrigger(q, triggerID)
+	return sessionTargetTrigger(q, triggerID, s)
 }
