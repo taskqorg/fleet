@@ -917,6 +917,7 @@ type dispatchAgentProfile struct {
 // dispatchExecution: the execution record fields dispatch reads and writes; other fields stay in rest.
 type dispatchExecution struct {
 	CreatedAt             int64                `json:"createdAt,omitempty"`
+	HandoffPlacedAt       int64                `json:"handoffPlacedAt,omitempty"`
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
@@ -3282,6 +3283,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		HandedOut:   false,
 		Payload:     jsonBytes(p), // the payload as completed above
 	}
+	e.HandoffPlacedAt = nowMs()
 	if err := executionPut(q, e); err != nil {
 		return none, err
 	}

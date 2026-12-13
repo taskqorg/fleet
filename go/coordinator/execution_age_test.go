@@ -1,10 +1,12 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func seedPlacedRun(t *testing.T, e *testCoordEnv, handedOut bool, placedAt time.Time) (taskID, sid, run, host string) {
@@ -21,6 +23,8 @@ func seedPlacedRun(t *testing.T, e *testCoordEnv, handedOut bool, placedAt time.
 	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
 		VALUES($1,$2,$3,$4,'start',$5::command_status,$6,'{}')`, newID(), run, sid, host, status, handedOut)
 	lifecycleSQL(t, e, `UPDATE command SET updated_at=$2 WHERE execution_id=$1`, run, placedAt)
+	lifecycleSQL(t, e, `UPDATE execution SET data=data || jsonb_build_object('handoffPlacedAt',$2::bigint) WHERE id=$1`,
+		run, placedAt.UnixMilli())
 	return taskID, sid, run, host
 }
 
@@ -121,7 +125,8 @@ func TestExecutionHandoffLimitCancelsAndRetriesOnce(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
 		VALUES($1,$2,$3,$4,'start','pending',false,'{}')`, newID(), next, sid, host)
 	later := now.Add(time.Hour)
-	lifecycleSQL(t, e, `UPDATE command SET updated_at=$2 WHERE execution_id=$1`, next, later.Add(-20*time.Minute))
+	lifecycleSQL(t, e, `UPDATE execution SET data=data || jsonb_build_object('handoffPlacedAt',$2::bigint) WHERE id=$1`,
+		next, later.Add(-20*time.Minute).UnixMilli())
 	if err := auditWorkStalls(e.ctx, e.app, later); err != nil {
 		t.Fatal(err)
 	}
@@ -175,18 +180,31 @@ func TestExecutionDispatchWaitVisibleInStallsView(t *testing.T) {
 	sinceDeploy(t)
 	taskID, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, taskID, sid, run, "preparing")
-	lifecycleSQL(t, e, `UPDATE execution SET started_at=NULL WHERE id=$1`, run)
-	lifecycleSQL(t, e, `ALTER TABLE execution DISABLE TRIGGER execution_touch`)
-	lifecycleSQL(t, e, `UPDATE execution SET updated_at=now()-interval '31 minutes' WHERE id=$1`, run)
-	lifecycleSQL(t, e, `ALTER TABLE execution ENABLE TRIGGER execution_touch`)
+	lifecycleSQL(t, e, `UPDATE execution SET started_at=NULL, wait_reason='permission',
+		data=jsonb_build_object('createdAt',$2::bigint) WHERE id=$1`, run, time.Now().Add(-31*time.Minute).UnixMilli())
+	review := newID()
+	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,payload) VALUES($1,$2,'{"access":"read","branch":false,"role":"reviewer"}')`,
+		review, taskID)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,task_id,session_id)
+		VALUES($1,'agent_run','preparing',$2,$3)`, newID(), taskID, review)
+
+	waitTask, waitSession, waitRun := newID(), newID(), newID()
+	lifecycleTask(t, e, waitTask, waitSession, waitRun, "waiting")
+	lifecycleSQL(t, e, `UPDATE execution SET wait_reason='artifacts', data=jsonb_build_object('waitingSince',$2::bigint)
+		WHERE id=$1`, waitRun, time.Now().Add(-61*time.Minute).UnixMilli())
+
 	var live contract.WorkStallsViewReply
 	e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
-	found := false
+	found, waiting := false, false
 	for _, row := range live.Stalls {
 		found = found || row.TaskId == taskID && row.Kind == "preparing" && row.Reason == "The run waits for a host"
+		waiting = waiting || row.TaskId == waitTask && row.Kind == "waiting" && row.Reason == "The run waits: artifacts"
 	}
 	if !found {
 		t.Fatalf("unplaced run missing from the stalls view: %+v", live.Stalls)
+	}
+	if !waiting {
+		t.Fatalf("artifact wait missing from the stalls view: %+v", live.Stalls)
 	}
 }
 
@@ -197,6 +215,7 @@ func TestExecutionHandoffHandedOutWaitsForHostStop(t *testing.T) {
 	sinceDeploy(t)
 	now := time.Now().UTC()
 	taskID, _, run, _ := seedPlacedRun(t, e, true, now.Add(-20*time.Minute))
+	lifecycleSQL(t, e, `UPDATE command SET updated_at=$2 WHERE execution_id=$1`, run, now.Add(-6*time.Minute))
 	if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
 		t.Fatal(err)
 	}
@@ -214,16 +233,48 @@ func TestExecutionHandoffHandedOutWaitsForHostStop(t *testing.T) {
 	}
 }
 
+func TestExecutionHandoffRetryRefusalIsRetained(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	taskID, sid, run, _ := seedPlacedRun(t, e, false, now.Add(-20*time.Minute))
+	lifecycleSQL(t, e, `UPDATE session SET payload=payload || '{"pendingTransition":{}}' WHERE id=$1`, sid)
+	if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE session SET payload=payload-'pendingTransition' WHERE id=$1`, sid)
+	if err := auditWorkStalls(e.ctx, e.app, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var reason string
+	var executions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'reason',
+		(SELECT count(*) FROM execution WHERE task_id=$1)
+		FROM problem WHERE cause=$2 AND state='open'`, taskID,
+		taskRecoveryCause(taskID, recoveryRetryRefused)).Scan(&reason, &executions); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "A session transition is pending" || executions != 1 {
+		t.Fatalf("handoff refusal for %s: reason=%q executions=%d", run, reason, executions)
+	}
+}
+
 // Runs older than the coordinator's start count from the start: no burst on deploy.
 func TestExecutionAgeCountsFromDeploy(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	now := time.Now().UTC()
-	taskID, _, _, _ := seedPlacedRun(t, e, false, now.Add(-48*time.Hour))
+	taskID, _, run, _ := seedPlacedRun(t, e, false, now.Add(-48*time.Hour))
 	if kind, _ := ageSignal(t, e, taskID, coordinatorStart.Add(time.Minute)); kind != "" {
 		t.Fatalf("a deploy made an old run a %q stall at once", kind)
 	}
 	if kind, _ := ageSignal(t, e, taskID, coordinatorStart.Add(executionHandoffLimit+time.Minute)); kind != handoffStall {
 		t.Fatalf("one handoff limit after the deploy: kind=%q", kind)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET data=data-'handoffPlacedAt' WHERE id=$1`, run)
+	lifecycleSQL(t, e, `UPDATE command SET handed_out=true, updated_at=$2 WHERE execution_id=$1`,
+		run, coordinatorStart.Add(executionHandoffLimit-time.Minute))
+	if kind, _ := ageSignal(t, e, taskID, coordinatorStart.Add(executionHandoffLimit+time.Minute)); kind != handoffStall {
+		t.Fatalf("legacy handout restarted the clock after deployment: kind=%q", kind)
 	}
 }
 
@@ -236,6 +287,9 @@ func TestExecutionAgeStallsAreCappedPerPass(t *testing.T) {
 		taskID, sid, run := newID(), newID(), newID()
 		lifecycleTask(t, e, taskID, sid, run, "running")
 		lifecycleSQL(t, e, `UPDATE execution SET started_at=$2 WHERE id=$1`, run, now.Add(-2*time.Hour))
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data,stall_since,stall_stage)
+			VALUES($1,$2,'task-recovery','Previous stall',jsonb_build_object('taskId',$3::text,'stallKind','idle'),$4,'system')`,
+			newID(), taskRecoveryCause(taskID, "stalled"), taskID, now.Add(-2*time.Hour))
 	}
 	count := func() int {
 		var n int
@@ -255,5 +309,14 @@ func TestExecutionAgeStallsAreCappedPerPass(t *testing.T) {
 	}
 	if n := count(); n != limitPassCap+3 {
 		t.Fatalf("second pass: %d silent stalls, want %d", n, limitPassCap+3)
+	}
+}
+
+func TestExecutionAgeStallCardNamesObservedState(t *testing.T) {
+	for kind, want := range map[string]string{handoffStall: "no event", silentStall: "no progress updates"} {
+		text := workStallCardText(workStallEvidence{Kind: kind}, db.Task{Title: "Task"}, "en")
+		if !strings.Contains(text, want) || strings.Contains(text, "failed") {
+			t.Errorf("%s card text = %q", kind, text)
+		}
 	}
 }

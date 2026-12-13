@@ -100,7 +100,12 @@ WITH signals AS (
            WHEN ax.state='cancelled' THEN placed.at
            ELSE placed.at END::timestamptz AS since
     FROM execution ax
-    LEFT JOIN LATERAL (SELECT c.updated_at AS at FROM command c
+    -- Legacy commands predate this coordinator's placement recording. Their
+    -- mutable command timestamp cannot restart the clock after this boot.
+    LEFT JOIN LATERAL (SELECT coalesce(
+      CASE WHEN ax.data->>'handoffPlacedAt' ~ '^[0-9]{1,15}$'
+        THEN to_timestamp((ax.data->>'handoffPlacedAt')::float8 / 1000) END,
+      LEAST(c.updated_at, sqlc.arg(started)::timestamptz)) AS at FROM command c
       WHERE c.execution_id=ax.id AND c.kind='start' AND c.host_id IS NOT NULL ORDER BY c.seq LIMIT 1) placed ON true
     LEFT JOIN LATERAL (SELECT ev.updated_at AS at FROM event ev
       WHERE ev.execution_id=ax.id ORDER BY ev.seq DESC LIMIT 1) last_ev ON true
@@ -183,17 +188,28 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 UNION ALL
-SELECT t.id, t.code, t.title, x.updated_at AS stall_since,
+SELECT t.id, t.code, t.title, x.since AS stall_since,
   CASE WHEN x.state='preparing' THEN 'The run waits for a host'
        ELSE 'The run waits: '||coalesce(nullif(x.wait_reason,''),nullif(x.data->>'waitReason',''),'no reason recorded') END::text AS reason,
   x.state::text AS kind
 FROM task t JOIN LATERAL (
-  SELECT ax.id, ax.state, ax.updated_at, ax.wait_reason, ax.data FROM execution ax
+  SELECT ax.id, ax.state, ax.wait_reason, ax.data, coalesce(
+    CASE WHEN ax.state='preparing' AND ax.data->>'createdAt' ~ '^[0-9]{1,15}$'
+      THEN to_timestamp((ax.data->>'createdAt')::float8 / 1000)
+    WHEN ax.state='waiting' AND ax.data->>'waitingSince' ~ '^[0-9]{1,15}$'
+      THEN to_timestamp((ax.data->>'waitingSince')::float8 / 1000)
+    END, ax.updated_at)::timestamptz AS since FROM execution ax
   WHERE ax.task_id=t.id AND ax.kind='agent_run' AND ax.tombstoned_at IS NULL AND task_primary_attempt(ax)
+    AND NOT EXISTS (
+      SELECT 1 FROM session s WHERE s.id=ax.session_id
+        AND s.payload @> '{"access":"read","branch":false}'
+        AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review'
+          OR coalesce(s.payload->>'reviewChoice','')<>'')
+    )
   ORDER BY ax.seq DESC LIMIT 1
-) x ON (x.state='preparing' AND x.updated_at <= now() - make_interval(secs => @dispatch_wait_secs::float8)
+) x ON (x.state='preparing' AND x.since <= now() - make_interval(secs => @dispatch_wait_secs::float8)
     AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=x.id AND c.kind='start' AND c.host_id IS NOT NULL))
-  OR (x.state='waiting' AND x.updated_at <= now() - make_interval(secs => @waiting_secs::float8))
+  OR (x.state='waiting' AND x.since <= now() - make_interval(secs => @waiting_secs::float8))
 WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))

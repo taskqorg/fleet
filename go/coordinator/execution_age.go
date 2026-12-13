@@ -66,6 +66,9 @@ func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow) (bool, string, er
 	if run.State != "cancelled" || run.unconfirmed() || run.AutomaticStop != handoffLimitStop || run.SessionID == "" {
 		return false, "", nil
 	}
+	if refused, reason, err := retainedTaskRetryRefusal(q, s.TaskID, run.ID); err != nil || refused {
+		return false, reason, err
+	}
 	seen, err := q.db().WorkStallRetrySeen(q.ctx(), db.WorkStallRetrySeenParams{
 		Target: "task:" + s.TaskID, Field: handoffRetry, Signature: jsonBytes(run.SessionID),
 	})
@@ -84,7 +87,11 @@ func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow) (bool, string, er
 		return false, "", err
 	}
 	if _, err := retryTaskRecovery(q, t, latest, "stalled", "", ""); err != nil {
-		return false, stallRetryRefusal(err), stallRetryError(err)
+		refusal := stallRetryRefusal(err)
+		if refusal != "" {
+			return false, refusal, taskRecoveryProblem(q, t, run.ID, run.SessionID, refusal, recoveryRetryRefused)
+		}
+		return false, "", err
 	}
 	if err := audit(q, "task:"+t.ID, handoffRetry, nil, run.SessionID, auditExtra{ProjectID: t.ProjectID,
 		Reason: "The run never started on its host within " + executionHandoffLimit.String()}); err != nil {

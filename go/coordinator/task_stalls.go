@@ -90,6 +90,13 @@ func (e workStallEvidence) stallKey(t db.Task, since time.Time) workStallKey {
 	return k
 }
 
+func (e workStallEvidence) matches(old workStallEvidence) bool {
+	if old.Key != nil {
+		return e.Key == nil || sameStallKey(old.Key, e.Key)
+	}
+	return old.Kind == e.Kind && old.QuestionID == e.QuestionID && old.ExecutionID == e.ExecutionID
+}
+
 func init() {
 	op("work_stalls_view", workStallsView)
 }
@@ -212,8 +219,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if err := lenientDecode(open.Data, &old); err != nil {
 			return err
 		}
-		if old.Key != nil && evidence.Key != nil && !sameStallKey(old.Key, evidence.Key) ||
-			old.Key == nil && (old.Kind != evidence.Kind || old.QuestionID != evidence.QuestionID || old.ExecutionID != evidence.ExecutionID) {
+		if !evidence.matches(old) {
 			if err := problemsCloseIDs(q, []string{open.ID}, "cleared"); err != nil {
 				return err
 			}
@@ -457,25 +463,15 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 
 	lock := []string{GLOBAL, DISPATCH}
 	active := make(map[string]string, len(signals))
-	stalled := make(map[string]bool, len(open))
-	for _, p := range open {
-		stalled[p.TaskID] = true
-	}
 	ageBudget := limitPassCap
 	var failed error
 	for _, s := range signals {
 		if !s.Since.Valid {
 			continue
 		}
-		if (s.StallKind == handoffStall || s.StallKind == silentStall) && !stalled[s.TaskID] {
-			// A new execution-age stall spends the pass cap; the rest wait a minute.
-			if ageBudget == 0 {
-				continue
-			}
-			ageBudget--
-		}
 		active[s.TaskID] = s.StallKind
 		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
+			q.limitBudget = &ageBudget
 			return recordTaskStallSignal(q, s.TaskID, now, true)
 		}))
 	}
@@ -514,6 +510,12 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 	}
 	if s.QuestionKind == "acceptance" {
 		evidence.OwnerOnlyReason = ownerOnlyHumanAcceptance
+	}
+	if q.limitBudget != nil && (s.StallKind == handoffStall || s.StallKind == silentStall) {
+		current, err := existingExecutionAgeStall(q, evidence, s.Since.Time)
+		if err != nil || !current && !takeLimitBudget(q) {
+			return err
+		}
 	}
 	if s.StallKind == handoffStall && attemptRecovery {
 		retried, refusal, err := settleHandoffExpiry(q, s)
@@ -563,6 +565,26 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		}
 	}
 	return recordWorkStall(q, now, s.Since.Time, deref(s.ProjectID), title, evidence)
+}
+
+func existingExecutionAgeStall(q *Request, evidence workStallEvidence, since time.Time) (bool, error) {
+	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(evidence.TaskID, "stalled"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || p.StallStage == nil {
+		return false, err
+	}
+	var old workStallEvidence
+	if err := lenientDecode(p.Data, &old); err != nil {
+		return false, err
+	}
+	t, err := taskLoad(q, evidence.TaskID)
+	if err != nil {
+		return false, err
+	}
+	evidence.Key = new(evidence.stallKey(t, since))
+	return evidence.matches(old), nil
 }
 
 func installedDeliverySupersedesStall(q *Request, taskID, executionID string) (bool, error) {

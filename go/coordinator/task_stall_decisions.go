@@ -338,13 +338,16 @@ func addWorkStallCardEvidence(q *Request, p db.Problem, e workStallEvidence, d *
 }
 
 func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
+	message := firstString(e.Blocker, "failed")
 	switch e.Kind {
 	case "system":
 		return say(lang, "stall_system", "")
 	case "question", "idle":
 		return say(lang, "stall_"+e.Kind, stallTaskName(t))
+	case handoffStall, silentStall:
+		message = e.Kind
 	}
-	text := say(lang, "stall_"+firstString(e.Blocker, "failed"), stallTaskName(t))
+	text := say(lang, "stall_"+message, stallTaskName(t))
 	if _, reason, ok := strings.Cut(" "+e.Reason, " Automatic retry refused: "); ok {
 		text += "\n\n" + say(lang, "stall_retry_refused", reason)
 	}
@@ -603,6 +606,8 @@ func init() {
 	for name, words := range map[string][2]string{
 		"stall_start":         {"%s. The worker failed to start.", "%s. Не удалось запустить исполнителя."},
 		"stall_failed":        {"%s. The last worker run failed.", "%s. Последний запуск исполнителя завершился ошибкой."},
+		"stall_handoff":       {"%s. Fleet received no event within 15 minutes of assigning the run to a host.", "%s. Fleet не получила событий за 15 минут после назначения запуска на хост."},
+		"stall_silent":        {"%s. Fleet received no progress updates from the run for an hour.", "%s. Fleet не получала сведений о ходе запуска в течение часа."},
 		"stall_incomplete":    {"%s. The worker stopped before finishing the task.", "%s. Исполнитель остановился, не завершив задачу."},
 		"stall_idle":          {"%s. The task is open and no work has progressed.", "%s. Задача открыта, но работа не продвигается."},
 		"stall_question":      {"%s. A question on this task is still waiting for an answer.", "%s. Вопрос по этой задаче остался без ответа."},

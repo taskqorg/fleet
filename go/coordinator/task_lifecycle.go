@@ -1469,11 +1469,19 @@ func taskRecoveryCause(id, kind string) string {
 }
 
 func taskRetryRefused(q *Request, taskID, executionID string) (bool, error) {
+	refused, _, err := retainedTaskRetryRefusal(q, taskID, executionID)
+	return refused, err
+}
+
+func retainedTaskRetryRefusal(q *Request, taskID, executionID string) (bool, string, error) {
 	problem, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, recoveryRetryRefused))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return false, "", nil
 	}
-	return err == nil && jsonPathString(problem.Data, "executionId") == executionID, err
+	if err != nil || jsonPathString(problem.Data, "executionId") != executionID {
+		return false, "", err
+	}
+	return true, jsonPathString(problem.Data, "reason"), nil
 }
 
 func taskRecoveryReplayBlocked(q *Request, id string, sessionID *string) (bool, error) {
