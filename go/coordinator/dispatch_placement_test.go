@@ -529,6 +529,19 @@ func TestAntigravitySandboxWriteCapabilityCheck(t *testing.T) {
 	}
 }
 
+// T-FLT-981 F8: a named subscription refusal leaves an eligible continuation on its home, including a spare host.
+func TestPreferredSubscriptionFallbackKeepsSpareHome(t *testing.T) {
+	preferred := &candidate{Harness: "codex", Subscription: &candidateSubscription{ID: "preferred"},
+		Cause: "subscription:preferred:paused", Skipped: "Paused", subscriptionRank: subscriptionRank{tier: -1}}
+	home := &candidate{Harness: "codex", Host: "home", isHome: true, subscriptionRank: subscriptionRank{spare: true}}
+	active := &candidate{Harness: "codex", Host: "active"}
+	candidates := []*candidate{preferred, home, active}
+	preferSubscriptionHarness(candidates)
+	if best, _, _ := dispatchChoice(candidates); best != home {
+		t.Fatalf("healthy continuation home lost to %+v", best)
+	}
+}
+
 // T-FLT-981: queued starts must follow changed subscription availability.
 // Risk: a prepared command keeps the task tied to a paused, spent or invalid login, or gets delivered twice.
 func TestDispatchReplacesUnhandedSubscription(t *testing.T) {

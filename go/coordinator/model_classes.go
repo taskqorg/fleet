@@ -204,10 +204,11 @@ func preferSubscriptionHarness(candidates []*candidate) {
 		}
 	}
 	if harness != "" {
+		spare := func(c *candidate) bool { return !c.isHome && c.subscriptionRank.spare }
 		slices.SortStableFunc(candidates, func(a, b *candidate) int {
 			switch {
-			case a.subscriptionRank.spare != b.subscriptionRank.spare:
-				if a.subscriptionRank.spare {
+			case spare(a) != spare(b):
+				if spare(a) {
 					return 1
 				}
 				return -1
