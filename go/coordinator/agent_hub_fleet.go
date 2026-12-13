@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Only these browser operations have a project binding on the outside hub.
+// Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
 	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance",
 	"questions_list", "question_answer", "problem_recover",
@@ -22,14 +22,21 @@ var hubFleetOps = []string{
 
 func hubFleetOperation(name string) (contract.Operation, bool) {
 	op, ok := contract.Operations[name]
-	return op, ok && slices.Contains(hubFleetOps, name) && op.Agent != "no" && !op.Long
+	return op, ok && (slices.Contains(hubFleetOps, name) || slices.Contains(personGroupOperations, name)) && op.Agent != "no" && !op.Long
 }
 
 func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
-	if len(projects) == 0 {
-		return nil
-	}
 	var tools []mcpserve.Tool
+	if canManagePersonGroups(person) {
+		for _, name := range personGroupOperations {
+			if op, ok := hubFleetOperation(name); ok {
+				tools = append(tools, mcpserve.Tool{Name: name, Description: op.Description, InputSchema: op.InputSchema})
+			}
+		}
+	}
+	if len(projects) == 0 {
+		return tools
+	}
 	for _, name := range hubFleetOps {
 		op, ok := hubFleetOperation(name)
 		if !ok || declaredAuth(&Request{person: person}, name) != nil {
@@ -71,6 +78,16 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
 	}
 	project := body.text("projectId")
+	if slices.Contains(personGroupOperations, name) {
+		// Group operations check all affected projects and audiences inside the shared transaction.
+		q := &Request{app: a, r: r.WithContext(ctx), person: call.auth.person, hubFleet: call,
+			agent: "agent-connection:" + call.auth.connID}
+		out, err := a.runOp(q, name, args, nil)
+		if err != nil || (name != "project_person_groups" && name != "project_person_groups_change") {
+			project = ""
+		}
+		return hubToolOutcome{projectID: optStr(project), result: out}, err
+	}
 	if proj, err := a.verifyHubProjectAccess(ctx, call.auth.person, project); err != nil {
 		return hubToolOutcome{}, err
 	} else if proj.ID != project {
@@ -100,8 +117,11 @@ func (c *hubFleetCall) authorizeWrite(q *Request) error {
 }
 
 func recordHubFleetWrite(q *Request, name string, result any) error {
-	project := q.hubProject
-	out := hubToolOutcome{connection: "agent-hub", projectID: &project, status: 200, outcome: contract.CallOutcomeOk}
+	project := optStr(q.hubProject)
+	if name == "project_person_groups_change" {
+		project = optStr(jsonPathString(q.body, "projectId"))
+	}
+	out := hubToolOutcome{connection: "agent-hub", projectID: project, status: 200, outcome: contract.CallOutcomeOk}
 	switch v := result.(type) {
 	case taskCreateReply:
 		out.taskID = strPtr(v.Id)
@@ -113,5 +133,10 @@ func recordHubFleetWrite(q *Request, name string, result any) error {
 		out.taskID = optStr(jsonPathString(v.Problem.Data, "taskId"))
 	}
 	c := q.hubFleet
+	if project == nil {
+		return unscopedNoVal(q, func() error {
+			return insertHubToolRun(q, c.auth, c.sessionID, name, out, c.started.UnixMilli(), time.Since(c.started).Milliseconds())
+		})
+	}
 	return insertHubToolRun(q, c.auth, c.sessionID, name, out, c.started.UnixMilli(), time.Since(c.started).Milliseconds())
 }

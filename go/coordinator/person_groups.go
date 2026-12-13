@@ -11,6 +11,10 @@ import (
 	"fleet/coordinator/db"
 )
 
+var personGroupOperations = []string{
+	"person_groups", "person_group_change", "project_person_groups", "project_person_groups_change",
+}
+
 func init() {
 	op("person_groups", personGroups)
 	op("person_group_change", personGroupChange)
@@ -19,11 +23,53 @@ func init() {
 	op("my_access", myAccess)
 }
 
-func requireGroupOwner(q *Request) error {
-	if q.person == nil || !q.person.Owner {
-		return fail(403, "Only the Fleet owner manages person groups")
+func canManagePersonGroups(p *Person) bool {
+	return p != nil && (p.Owner || hasRole(p, "architect"))
+}
+
+func requireGroupManager(q *Request) error {
+	if !canManagePersonGroups(q.person) {
+		return fail(403, "Person groups require the Fleet owner or architect role")
 	}
 	return nil
+}
+
+func groupProjectVisible(q *Request, id string) bool {
+	return mayAccessProjectID(q.person, id) &&
+		(q.hubFleet == nil || outsideAgentsAllowed(projectSettingsOf(q, id)))
+}
+
+func groupManageable(q *Request, group contract.PersonGroup) bool {
+	if !q.person.Owner && (len(group.Grants) != 0 || len(group.Connectors) != 0) {
+		return false
+	}
+	if q.hubFleet != nil {
+		if len(group.Connectors) != 0 || slices.ContainsFunc(group.Grants, func(grant contract.PersonGroupUsage) bool {
+			return !groupProjectVisible(q, grant.ProjectId)
+		}) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(group.Projects, func(id string) bool { return !groupProjectVisible(q, id) })
+}
+
+func groupForManagement(q *Request, group db.PersonGroup) (contract.PersonGroup, error) {
+	// Check all references, including grants that the caller's SQL scope can hide.
+	return unscoped(q, func() (contract.PersonGroup, error) { return groupReferences(q, group) })
+}
+
+func requireManageableGroup(q *Request, group db.PersonGroup) (contract.PersonGroup, error) {
+	refs, err := groupForManagement(q, group)
+	if err == nil && !groupManageable(q, refs) {
+		err = fail(404, "Unknown person group")
+	}
+	return refs, err
+}
+
+func auditPersonGroup(q *Request, id, field string, before, after any) error {
+	return unscopedNoVal(q, func() error {
+		return audit(q, "person-group:"+id, field, before, after, auditExtra{})
+	})
 }
 
 func groupIDs(q *Request, ids []string) ([]string, error) {
@@ -76,7 +122,7 @@ func groupReferences(q *Request, group db.PersonGroup) (contract.PersonGroup, er
 
 func personGroups(q *Request, _ *contract.PersonGroupsRequest) (contract.PersonGroupsReply, error) {
 	out := contract.PersonGroupsReply{Groups: []contract.PersonGroup{}, People: []contract.GroupPerson{}}
-	if err := requireGroupOwner(q); err != nil {
+	if err := requireGroupManager(q); err != nil {
 		return out, err
 	}
 	rows, err := q.db().PersonGroupsList(q.ctx())
@@ -84,11 +130,13 @@ func personGroups(q *Request, _ *contract.PersonGroupsRequest) (contract.PersonG
 		return out, err
 	}
 	for _, row := range rows {
-		group, err := groupReferences(q, row)
+		group, err := groupForManagement(q, row)
 		if err != nil {
 			return out, err
 		}
-		out.Groups = append(out.Groups, group)
+		if groupManageable(q, group) {
+			out.Groups = append(out.Groups, group)
+		}
 	}
 	for _, p := range q.peopleSnapshot().list() {
 		if !p.machine() {
@@ -100,7 +148,7 @@ func personGroups(q *Request, _ *contract.PersonGroupsRequest) (contract.PersonG
 
 func personGroupChange(q *Request, r *contract.PersonGroupChangeRequest) (contract.PersonGroupChangeReply, error) {
 	var out contract.PersonGroupChangeReply
-	if err := requireGroupOwner(q); err != nil {
+	if err := requireGroupManager(q); err != nil {
 		return out, err
 	}
 	ctx, d := q.ctx(), q.db()
@@ -112,6 +160,9 @@ func personGroupChange(q *Request, r *contract.PersonGroupChangeRequest) (contra
 		same, err := d.PersonGroupByName(ctx, name)
 		if err == nil {
 			if r.Action == "create" && same.Name == name {
+				if _, err := requireManageableGroup(q, same); err != nil {
+					return out, err
+				}
 				return contract.PersonGroupSummary{Id: same.ID, Name: same.Name}, nil
 			}
 			if same.ID != deref(r.Group) {
@@ -126,7 +177,7 @@ func personGroupChange(q *Request, r *contract.PersonGroupChangeRequest) (contra
 		if err := d.PersonGroupCreate(ctx, db.PersonGroupCreateParams{ID: out.Id, Name: name}); err != nil {
 			return out, err
 		}
-		return out, audit(q, "person-group:"+out.Id, "name", nil, name, auditExtra{})
+		return out, auditPersonGroup(q, out.Id, "name", nil, name)
 	}
 	group, err := d.PersonGroupGet(ctx, deref(r.Group))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -135,8 +186,11 @@ func personGroupChange(q *Request, r *contract.PersonGroupChangeRequest) (contra
 	if err != nil {
 		return out, err
 	}
+	refs, err := requireManageableGroup(q, group)
+	if err != nil {
+		return out, err
+	}
 	out = contract.PersonGroupSummary{Id: group.ID, Name: group.Name}
-	target := "person-group:" + group.ID
 	switch r.Action {
 	case "rename":
 		if group.Name == name {
@@ -146,19 +200,15 @@ func personGroupChange(q *Request, r *contract.PersonGroupChangeRequest) (contra
 			return out, err
 		}
 		out.Name = name
-		return out, audit(q, target, "name", group.Name, name, auditExtra{})
+		return out, auditPersonGroup(q, group.ID, "name", group.Name, name)
 	case "delete":
-		refs, err := groupReferences(q, group)
-		if err != nil {
-			return out, err
-		}
 		if len(refs.Projects)+len(refs.Grants)+len(refs.Connectors) != 0 {
 			return out, fail(409, "Remove project, grant and connector assignments before deleting this group")
 		}
 		if err := d.PersonGroupDelete(ctx, group.ID); err != nil {
 			return out, err
 		}
-		return out, audit(q, target, "deleted", refs, nil, auditExtra{})
+		return out, auditPersonGroup(q, group.ID, "deleted", refs, nil)
 	case "addMember", "removeMember":
 		return out, changeGroupMember(q, group.ID, strings.ToLower(strings.TrimSpace(deref(r.Email))), r.Action == "addMember")
 	default:
@@ -178,7 +228,7 @@ func changeGroupMember(q *Request, id, email string, add bool) error {
 		if p == nil || p.machine() {
 			return fail(400, "Choose a person from the Humans roster")
 		}
-		if _, err := d.DefPerson(ctx, email); errors.Is(err, pgx.ErrNoRows) {
+		if _, err := unscoped(q, func() (db.DefPersonRow, error) { return d.DefPerson(ctx, email) }); errors.Is(err, pgx.ErrNoRows) {
 			return fail(400, "Choose a person from the Humans roster")
 		} else if err != nil {
 			return err
@@ -191,15 +241,17 @@ func changeGroupMember(q *Request, id, email string, add bool) error {
 		return err
 	}
 	if !add {
-		if err := revokeGroupRunTokens(q, id, email); err != nil {
+		if err := unscopedNoVal(q, func() error { return revokeGroupRunTokens(q, id, email) }); err != nil {
 			return err
 		}
-		if _, err := agentConnectionsRevokePerson(q, &contract.AgentConnectionsRevokePersonRequest{Email: email}); err != nil {
-			return err
+		if q.person.Owner {
+			if _, err := agentConnectionsRevokePerson(q, &contract.AgentConnectionsRevokePersonRequest{Email: email}); err != nil {
+				return err
+			}
 		}
 	}
 	publish(q)
-	return audit(q, "person-group:"+id, "member:"+email, !add, add, auditExtra{})
+	return auditPersonGroup(q, id, "member:"+email, !add, add)
 }
 
 func revokeGroupRunTokens(q *Request, groupID, email string) error {
@@ -233,8 +285,11 @@ func revokeGroupRunTokens(q *Request, groupID, email string) error {
 
 func projectPersonGroups(q *Request, r *contract.ProjectPersonGroupsRequest) (contract.ProjectPersonGroupsReply, error) {
 	out := contract.ProjectPersonGroupsReply{Groups: []contract.PersonGroupSummary{}}
-	if err := requireGroupOwner(q); err != nil {
+	if err := requireGroupManager(q); err != nil {
 		return out, err
+	}
+	if !groupProjectVisible(q, r.ProjectId) {
+		return out, fail(404, "Unknown project")
 	}
 	if _, err := q.db().DefProjectAccess(q.ctx(), r.ProjectId); errors.Is(err, pgx.ErrNoRows) {
 		return out, fail(404, "Unknown project")
@@ -245,8 +300,20 @@ func projectPersonGroups(q *Request, r *contract.ProjectPersonGroupsRequest) (co
 	if err != nil {
 		return out, err
 	}
-	out.Groups, err = groupSummaries(q, ids)
-	return out, err
+	for _, id := range ids {
+		group, err := q.db().PersonGroupGet(q.ctx(), id)
+		if err != nil {
+			return out, err
+		}
+		refs, err := groupForManagement(q, group)
+		if err != nil {
+			return out, err
+		}
+		if groupManageable(q, refs) {
+			out.Groups = append(out.Groups, contract.PersonGroupSummary{Id: id, Name: group.Name})
+		}
+	}
+	return out, nil
 }
 
 func projectPersonGroupsChange(q *Request, r *contract.ProjectPersonGroupsChangeRequest) (contract.ProjectPersonGroupsChangeReply, error) {
@@ -257,6 +324,20 @@ func projectPersonGroupsChange(q *Request, r *contract.ProjectPersonGroupsChange
 	add, err := groupIDs(q, r.Add)
 	if err != nil {
 		return out, err
+	}
+	if !q.person.Owner || q.hubFleet != nil {
+		for _, id := range principalChanges(add, nil, r.Remove) {
+			group, err := q.db().PersonGroupGet(q.ctx(), id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue // Removal is idempotent.
+			}
+			if err != nil {
+				return out, err
+			}
+			if _, err := requireManageableGroup(q, group); err != nil {
+				return out, err
+			}
+		}
 	}
 	if len(add) != 0 {
 		retired, err := q.db().DefProjectRetired(q.ctx(), r.ProjectId)

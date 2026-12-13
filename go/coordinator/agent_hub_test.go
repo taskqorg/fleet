@@ -1578,6 +1578,68 @@ func TestAgentAccessHubFleetActions(t *testing.T) {
 	call("task_create", doc{"projectId": other, "title": "Ungrantable"}, true)
 	call("task_accept", doc{"projectId": project, "taskId": task.Id}, true)
 	call("people_set", doc{}, true)
+	call("person_groups", doc{}, true)
+
+	func() {
+		// The task-action cases share this connection. Reset its test bucket
+		// before and after exercising the group actions.
+		resetRate := func() {
+			hub := e.app.hub()
+			hub.mu.Lock()
+			delete(hub.buckets, connection)
+			hub.mu.Unlock()
+		}
+		resetRate()
+		defer resetRate()
+		setRole("architect")
+		defer setRole("operator")
+		listed := list()
+		for _, name := range []string{"person_groups", "person_group_change", "project_person_groups", "project_person_groups_change"} {
+			if !slices.ContainsFunc(listed, func(tool doc) bool { return tool["name"] == name }) {
+				t.Fatalf("tools/list omitted %s", name)
+			}
+		}
+		var group contract.PersonGroupSummary
+		if err := json.Unmarshal([]byte(call("person_group_change", doc{"action": "create", "name": "Outside architects"}, false)), &group); err != nil || group.Id == "" {
+			t.Fatalf("create group: %+v, %v", group, err)
+		}
+		call("person_group_change", doc{"action": "rename", "group": group.Id, "name": "Fleet Architects"}, false)
+		call("person_group_change", doc{"action": "addMember", "group": group.Id, "email": person}, false)
+		call("person_group_change", doc{"action": "addMember", "group": group.Id, "email": "outsider@trial.test"}, false)
+		call("project_person_groups_change", doc{"projectId": other, "add": []string{group.Id}}, true)
+		call("project_person_groups_change", doc{"projectId": project, "add": []string{group.Id}}, false)
+		var groups contract.PersonGroupsReply
+		if err := json.Unmarshal([]byte(call("person_groups", doc{}, false)), &groups); err != nil ||
+			len(groups.Groups) != 1 || groups.Groups[0].Name != "Fleet Architects" ||
+			len(groups.Groups[0].Members) != 2 || !slices.Equal(groups.Groups[0].Projects, []string{project}) {
+			t.Fatalf("group readback: %+v, %v", groups, err)
+		}
+		var access struct{ EffectiveAccess []contract.MyAccessProject }
+		if err := json.Unmarshal([]byte(call("my_access", doc{}, false)), &access); err != nil ||
+			!slices.ContainsFunc(access.EffectiveAccess, func(entry contract.MyAccessProject) bool {
+				return slices.ContainsFunc(entry.Membership.Groups, func(source contract.PersonGroupSummary) bool { return source.Id == group.Id })
+			}) {
+			t.Fatalf("member access readback: %+v, %v", access, err)
+		}
+		if got := call("project_person_groups", doc{"projectId": project}, false); !strings.Contains(got, group.Id) {
+			t.Fatalf("project group readback: %s", got)
+		}
+		call("person_group_change", doc{"action": "delete", "group": group.Id}, true)
+
+		// The same group becomes unmanageable when its membership could
+		// confer access to a project outside the architect's grants.
+		call("person_group_change", doc{"action": "removeMember", "group": group.Id, "email": person}, false)
+		e.opInto(t, "project_person_groups_change", doc{"projectId": other, "add": []string{group.Id}}, e.ownerHeaders(), &doc{})
+		call("person_group_change", doc{"action": "removeMember", "group": group.Id, "email": "outsider@trial.test"}, true)
+		e.opInto(t, "project_person_groups_change", doc{"projectId": other, "remove": []string{group.Id}}, e.ownerHeaders(), &doc{})
+		call("project_person_groups_change", doc{"projectId": project, "remove": []string{group.Id}}, false)
+		call("person_group_change", doc{"action": "delete", "group": group.Id}, false)
+		var audits int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND actor=$2 AND on_behalf_of=$3`,
+			"person-group:"+group.Id, "agent-connection:"+connection, person).Scan(&audits); err != nil || audits != 8 {
+			t.Fatalf("attributed group audits = %d, %v", audits, err)
+		}
+	}()
 
 	var hidden contract.TaskDetail
 	e.opInto(t, "task_create", doc{"projectId": other, "title": "Other project task", "held": true}, e.ownerHeaders(), &hidden)
