@@ -713,7 +713,7 @@ FROM (
  UNION ALL
  SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key,false FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
  UNION ALL
- SELECT e.task_id,coalesce((p.data->>'startedAt')::timestamptz,'epoch') + sqlc.arg(replan_preparing_seconds)::int * interval '1 second',
+ SELECT e.task_id,date_trunc('milliseconds',coalesce((p.data->>'startedAt')::timestamptz,'epoch')) + sqlc.arg(replan_preparing_seconds)::int * interval '1 second',
   false,NULL::text[],NULL::text,true
  FROM execution e LEFT JOIN problem p ON p.cause='review-nonconvergent:'||e.task_id AND p.state='open' AND p.tombstoned_at IS NULL
   AND p.data->>'executionId'=e.id AND NOT (p.data ?| ARRAY['timedOut','restartReason','restartRequested','finished','escalated','appliedAt'])

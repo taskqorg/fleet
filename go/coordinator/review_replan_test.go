@@ -157,6 +157,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	// A late start acknowledgement cannot extend the preparation lease.
 	// The audit stops the run even while the task is Held.
 	old := plan
+	lateAcknowledgement := time.Now().Truncate(time.Millisecond).Add(-time.Second)
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		p, r, err := reviewReplanLoad(q, taskID)
 		if err != nil {
@@ -166,7 +167,9 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		if err != nil || !allowed || deadline.IsZero() {
 			t.Fatalf("eligible replan handout lost its lease: allowed=%v deadline=%v err=%v", allowed, deadline, err)
 		}
-		r.StartedAt = time.Now().Add(-reviewReplanPreparing - time.Second)
+		// The acknowledgement and the higher-precision cutoff can fall in
+		// the same millisecond. Fleet must treat the receipt as late.
+		r.StartedAt = lateAcknowledgement.Add(-reviewReplanPreparing + 400*time.Microsecond)
 		if err := reviewReplanSave(q, p, r); err != nil {
 			return err
 		}
@@ -179,7 +182,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	lifecycleSQL(t, e, `UPDATE execution SET state='running',started_at=now() WHERE id=$1`, old.ExecutionID)
+	lifecycleSQL(t, e, `UPDATE execution SET state='running',started_at=$2 WHERE id=$1`, old.ExecutionID, lateAcknowledgement)
 	lifecycleSQL(t, e, `UPDATE task SET held_by=$2,held_by_name='Owner' WHERE id=$1`, taskID, testOwnerEmail)
 	if err := auditAutomaticDeadlines(e.ctx, e.app); err != nil {
 		t.Fatal(err)

@@ -145,7 +145,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	preparationDeadline := r.StartedAt.Add(reviewReplanPreparing)
+	preparationDeadline := r.preparationDeadline()
 	missedStart := !now.Before(preparationDeadline) && !reviewReplanStartedInTime(run, preparationDeadline)
 	deadline := r.StartedAt.Add(recoveryWindow)
 	if e.State == "preparing" || missedStart {
@@ -178,6 +178,12 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	}
 }
 
+// Host start receipts retain whole milliseconds. A start stamped with the
+// cutoff millisecond cannot establish that it started before the deadline.
+func (r reviewReplan) preparationDeadline() time.Time {
+	return r.StartedAt.Truncate(time.Millisecond).Add(reviewReplanPreparing)
+}
+
 func reviewReplanStartedInTime(run db.Execution, deadline time.Time) bool {
 	start := run.StartedAt
 	if start == nil && executionEnds(string(run.State)) {
@@ -194,7 +200,7 @@ func expireReviewReplanPreparation(q *Request, taskID string, now time.Time) err
 		return nil
 	}
 	if err != nil || p.State != "open" || r.ExecutionID == "" || r.TimedOut || r.RestartReason != "" ||
-		r.Finished || r.Escalated || r.AppliedAt != nil || now.Before(r.StartedAt.Add(reviewReplanPreparing)) {
+		r.Finished || r.Escalated || r.AppliedAt != nil || now.Before(r.preparationDeadline()) {
 		return err
 	}
 	if err := lockExecutionTask(q, r.ExecutionID); err != nil {
@@ -208,7 +214,7 @@ func expireReviewReplanPreparation(q *Request, taskID string, now time.Time) err
 		return nil
 	}
 	if err != nil || executionEnds(string(run.State)) || deref(run.TaskID) != taskID || deref(run.SessionID) != r.SessionID ||
-		reviewReplanStartedInTime(run, r.StartedAt.Add(reviewReplanPreparing)) {
+		reviewReplanStartedInTime(run, r.preparationDeadline()) {
 		return err
 	}
 	return stopReviewReplan(q, p, &r)
@@ -348,7 +354,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 		}
 		return "review replan failed", time.Time{}, reviewReplanHandOff(q, row, &r, reason)
 	}
-	return "", now.Add(reviewReplanPreparing), nil
+	return "", r.preparationDeadline(), nil
 }
 
 func replanChange(t db.Task, ref reviewConvergenceRefusal) reviewConvergenceData {
