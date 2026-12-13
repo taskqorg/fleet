@@ -123,19 +123,28 @@ VALUES (sqlc.arg(id),sqlc.arg(cause),'task-recovery','',sqlc.narg(project_id),sq
  'closed',now(),'cleared','Task reached a terminal state: failed',sqlc.narg(owner_bot_id));
 
 -- name: PriorRecoveryDecisions :many
+WITH audited AS (
+ SELECT a.value->>'questionId' AS question_id FROM audit_log a
+ WHERE sqlc.arg(cause)::text='problem:task-recovery:'||sqlc.arg(task_id)::text||':delivery-nonconvergence'
+  AND a.target='task:'||sqlc.arg(task_id)::text AND a.field='delivery-closed-decision'
+  AND a.value->>'change'=sqlc.arg(change)::text
+)
 SELECT sqlc.embed(q) FROM question q
 WHERE q.kind='operator_decision' AND q.tombstoned_at IS NULL
- AND recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=sqlc.arg(task_id)::text
- AND (q.cause=sqlc.arg(cause)::text OR q.id=sqlc.narg(question_id)::text
-   OR q.data->>'problemId'=sqlc.arg(problem_id)::text
-   OR EXISTS (SELECT FROM problem prior WHERE prior.id=q.data->>'problemId' AND prior.cause=sqlc.arg(cause)::text)
-   OR (sqlc.arg(legacy_closed)::bool AND q.state='answered' AND q.asked_by='fleet'
-     AND (q.data->'closedChange'->>'change'=sqlc.arg(change)::text OR (
-       strpos(q.text,sqlc.arg(change)::text)>0 AND (
-        strpos(lower(q.text),'closed this published change without a merge')>0 OR strpos(lower(q.text),'closed without merge')>0
-       )) OR EXISTS (SELECT FROM audit_log a WHERE a.target='task:'||sqlc.arg(task_id)::text
-        AND a.field='delivery-closed-decision' AND a.value->>'questionId'=q.id
-        AND a.value->>'change'=sqlc.arg(change)::text))))
+ AND (
+   (recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=sqlc.arg(task_id)::text
+    AND (q.cause=sqlc.arg(cause)::text OR q.id=sqlc.narg(question_id)::text
+      OR q.data->>'problemId'=sqlc.arg(problem_id)::text
+      OR EXISTS (SELECT FROM problem prior WHERE prior.id=q.data->>'problemId' AND prior.cause=sqlc.arg(cause)::text)
+      OR (sqlc.arg(legacy_closed)::bool AND q.state='answered' AND q.asked_by='fleet'
+        AND (q.data->'closedChange'->>'change'=sqlc.arg(change)::text OR (
+          strpos(q.text,sqlc.arg(change)::text)>0 AND (
+            strpos(lower(q.text),'closed this published change without a merge')>0 OR strpos(lower(q.text),'closed without merge')>0
+          ))))))
+   OR (q.id IN (SELECT question_id FROM audited)
+    AND coalesce(recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data),
+                sqlc.arg(task_id)::text)=sqlc.arg(task_id)::text)
+ )
 ORDER BY q.seq DESC;
 
 -- name: SpecificTaskRecoveryDecisions :many

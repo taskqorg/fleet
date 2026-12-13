@@ -230,6 +230,39 @@ func TestFailedTaskKeepsItsNominatedAuthorityDecision(t *testing.T) {
 	}
 }
 
+func TestAuditLinkedUnlinkedDecisionSuppressesGenericRecovery(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const task, problem, prior = "audit-recovery-task", "audit-recovery-problem", "audit-recovery-question"
+	const change = "github:github.com/invented/repo#7"
+	head := strings.Repeat("a", 40)
+	cause := taskRecoveryCause(task, deliveryRecoveryCause)
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id) VALUES ($1,'Recovery','hello-world')`, task)
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,reopened) VALUES
+		($1,$2,'task-recovery','hello-world','Reopened',jsonb_build_object('taskId',$3::text,'change',$4::text,'head',$5::text),2)`,
+		problem, cause, task, change, head)
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,text,state,answer)
+		VALUES ($1,'operator_decision','hello-world','Decide what to do','answered','Reopen')`, prior)
+	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+		if err := audit(q, "task:"+task, "delivery-closed-decision", nil,
+			closedChangeRecord{Change: change, Head: head, QuestionID: prior, Action: closedActionReopen}, auditExtra{ProjectID: ptr("hello-world")}); err != nil {
+			return err
+		}
+		p, err := q.db().ProblemGet(q.ctx(), problem)
+		if err != nil {
+			return err
+		}
+		ask := questionAsk{Kind: "operator_decision", ProjectID: "hello-world", Text: "Generic recovery escalation",
+			Data: jsonBytes(doc{"problemId": problem, "escalation": "authority"})}
+		reply, err := createProblemDecision(q, p, ask, "")
+		if err == nil && reply.QuestionId != prior {
+			return fmt.Errorf("generic escalation opened %s instead of reusing %s", reply.QuestionId, prior)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGenericRecoveryDecisionYieldsToSpecificBlocker(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	head := strings.Repeat("a", 40)

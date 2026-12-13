@@ -78,19 +78,28 @@ func (q *Queries) MarkFailureAuthorityDecision(ctx context.Context, arg MarkFail
 }
 
 const priorRecoveryDecisions = `-- name: PriorRecoveryDecisions :many
+WITH audited AS (
+ SELECT a.value->>'questionId' AS question_id FROM audit_log a
+ WHERE $2::text='problem:task-recovery:'||$1::text||':delivery-nonconvergence'
+  AND a.target='task:'||$1::text AND a.field='delivery-closed-decision'
+  AND a.value->>'change'=$6::text
+)
 SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class FROM question q
 WHERE q.kind='operator_decision' AND q.tombstoned_at IS NULL
- AND recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=$1::text
- AND (q.cause=$2::text OR q.id=$3::text
-   OR q.data->>'problemId'=$4::text
-   OR EXISTS (SELECT FROM problem prior WHERE prior.id=q.data->>'problemId' AND prior.cause=$2::text)
-   OR ($5::bool AND q.state='answered' AND q.asked_by='fleet'
-     AND (q.data->'closedChange'->>'change'=$6::text OR (
-       strpos(q.text,$6::text)>0 AND (
-        strpos(lower(q.text),'closed this published change without a merge')>0 OR strpos(lower(q.text),'closed without merge')>0
-       )) OR EXISTS (SELECT FROM audit_log a WHERE a.target='task:'||$1::text
-        AND a.field='delivery-closed-decision' AND a.value->>'questionId'=q.id
-        AND a.value->>'change'=$6::text))))
+ AND (
+   (recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=$1::text
+    AND (q.cause=$2::text OR q.id=$3::text
+      OR q.data->>'problemId'=$4::text
+      OR EXISTS (SELECT FROM problem prior WHERE prior.id=q.data->>'problemId' AND prior.cause=$2::text)
+      OR ($5::bool AND q.state='answered' AND q.asked_by='fleet'
+        AND (q.data->'closedChange'->>'change'=$6::text OR (
+          strpos(q.text,$6::text)>0 AND (
+            strpos(lower(q.text),'closed this published change without a merge')>0 OR strpos(lower(q.text),'closed without merge')>0
+          ))))))
+   OR (q.id IN (SELECT question_id FROM audited)
+    AND coalesce(recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data),
+                $1::text)=$1::text)
+ )
 ORDER BY q.seq DESC
 `
 
