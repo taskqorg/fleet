@@ -2121,6 +2121,7 @@ func auditTerminalTaskLinks(ctx context.Context, a *App) error {
 			}
 			i = j
 		}
+		rows = nil // a failed read ends the pass; it never replays the previous page
 		failed = errors.Join(failed, a.store.Read(ctx, nil, func(q *Request) (err error) {
 			rows, err = q.db().TerminalTaskOpenLinks(q.ctx(), db.TerminalTaskOpenLinksParams{Lim: ptr(int32(taskWakeCohort)), SkipTasks: skip})
 			return err
