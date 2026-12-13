@@ -98,7 +98,7 @@ executor poll reply carries target ─► executor rewrites update.json
 
 ### 3. Flaky tests
 
-* For a transient failure on an opted-in PR head, the worker uses `project-publishing rerun_failed`. Fleet records one round on the exact head and reads back the replacement attempt. Build and smoke failures go to the worker. See [PR-head CI recovery](../contracts/project-publishing.md).
+* For a transient failure on an opted-in PR head, the worker uses `project-publishing rerun_failed`. Fleet records one round on the exact head and reads back the replacement attempt. Fleet automatically uses the same round for cancelled required checks on reviewed heads. Build and smoke failures go to the worker. See [PR-head CI recovery](../contracts/project-publishing.md).
 * GitHub's "re-run failed jobs" is never used on a queue run.
 * When the queue removes a pull request for a failed check the first time, its worker requests merge again once through the granted publishing tool. A second red run of the same pull request is a real failure; the pull request goes back to its lane.
 * A test that failed once and passed on the same head is deleted in the next change (owner decision 2026-11-25, [checks per change](#checks-per-change)); the `flaky` issue is no longer kept.
@@ -331,7 +331,7 @@ Owner decision of 2026-11-25. It replaced the selected-gate qualification (test 
 
 **Warm pool.** A push to `main` runs the full gate, using the persistent PDS18 caches when the CI workflow has been [admitted and enabled](../../deploy/infrastructure/pds18-ci/README.md#admission). Hosted runners still handle the full gate when warm routing is disabled.
 
-The hosted `go` job gives its optional combined Go build and module cache restore four minutes of the fifteen-minute job limit. The full gate reuses completed exact and prefix hits, clears the cache directories on a miss, and uses isolated empty directories if the restore step fails or times out. Only a successful gate on a push to `main` can save the cache, and a failed restore leaves its cache directories ineligible for saving.
+The hosted `go` job gives its optional combined Go build and module cache restore four minutes of the twenty-minute job limit. Three cancelled attempts spent 2:32–3:51 on cache restore and 10:32–11:14 on the successful Go gate. Their successful retries spent 45–56 seconds on live-control stability. The extra five minutes leave room for that check and job finalization after a slow Go gate. [Run 49074159387](https://github.com/taskqorg/fleet/actions/runs/49074159387), [run 49106448734](https://github.com/taskqorg/fleet/actions/runs/49106448734), and [run 49128062316](https://github.com/taskqorg/fleet/actions/runs/49128062316) retain the timings. The full gate reuses completed exact and prefix hits, clears the cache directories on a miss, and uses isolated empty directories if the restore step fails or times out. Only a successful gate on a push to `main` can save the cache, and a failed restore leaves its cache directories ineligible for saving.
 
 **What no longer runs.** The race build (`-race`): a race in production shows in Bugsink and gets its own fix. The other PostgreSQL Go tests, every Go test over 0.3 s, the outside tests in `tests/go/`, the former full browser suite and the executor replay tests are deleted; the pull request that did it lists each with the reason. The warning-only reports (design report, docs report, govulncheck, use-case drift) still run and never gate.
 

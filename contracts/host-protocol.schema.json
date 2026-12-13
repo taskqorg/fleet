@@ -26,7 +26,7 @@
     "/api/hosts/artifacts/read": {"$comment": "answers the artifact's bytes", "request": "HostArtifactGetRequest", "long": true, "decode": "checked"},
     "/api/hosts/artifacts/read-observed": {"$comment": "records a successful direct read of a verified copy", "request": "HostArtifactReadObservedRequest", "reply": "OkReply", "long": true, "decode": "checked"},
     "/api/hosts/artifacts/list": {"$comment": "answers HostArtifactListReply with the full artifact rows", "request": "HostArtifactListRequest", "long": true, "decode": "checked"},
-    "/api/hosts/publishing/ci-claim": {"request": "PublishingCIClaim", "reply": "OkReply", "decode": "checked"},
+    "/api/hosts/publishing/ci-claim": {"request": "PublishingCIClaim", "reply": "PublishingCIClaimReply", "decode": "checked"},
     "/api/hosts/publishing/ci-observation": {"request": "PublishingCIReport", "reply": "OkReply", "decode": "checked"},
     "/api/hosts/publishing/retirement": {"request": "PublishingRetirementRequest", "reply": "PublishingRetirementReply", "long": true, "decode": "checked"},
     "/api/hosts/publishing/app": {"request": "PublishingAppRequest", "reply": "PublishingAppReply", "long": true, "decode": "checked"},
@@ -3392,8 +3392,18 @@
         "runId": {"type": "integer", "minimum": 1},
         "attempt": {"type": "integer", "minimum": 1},
         "policy": {"$ref": "ops-publishing.schema.json#/$defs/PublishingCIRerunPolicy"},
+        "publisherTicket": {"type": "string"},
         "observeOnly": {"type": "boolean"},
         "dispatched": {"type": "boolean"}
+      }
+    },
+    "PublishingCIClaimReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": {
+        "ok": {"type": "boolean"},
+        "publisherTicket": {"type": "string"}
       }
     },
     "PublishingCIClaim": {

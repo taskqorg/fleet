@@ -1,4 +1,4 @@
-package main
+package projectpublisher
 
 import (
 	"context"
@@ -101,7 +101,7 @@ func TestCIRerunGitHub(t *testing.T) {
 				BaseBranch: "main", Repo: repo, RepoId: &policy.RepoId,
 				CiRecovery: &contract.PublishingCICommand{Policy: policy, RunId: failedRun.ID, Attempt: 1,
 					ObserveOnly: tc.observe, Dispatched: tc.acknowledged}}
-			g := ciGitHub{base: s.URL, token: "invented-fixture-token", ctx: context.Background(), do: s.Client().Do}
+			g := ciGitHub{base: s.URL, token: "invented-fixture-token", ctx: context.Background(), jobName: func(name string) string { return name }, do: s.Client().Do}
 			claims := 0
 			out, claimed := g.recover(p, func(jobs []contract.PublishingCIFailedJob) bool {
 				claims++
@@ -184,7 +184,7 @@ func (f *ciRerunFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		data = run
 	case "/contents/.github/workflows/ci.yml":
-		data = M{"sha": f.blob, "type": "file"}
+		data = map[string]any{"sha": f.blob, "type": "file"}
 	case "/actions/runs/41/attempts/1/jobs", "/actions/runs/41/attempts/2/jobs", "/actions/runs/40/attempts/1/jobs", "/actions/runs/40/attempts/2/jobs":
 		if f.jobsStatus != 0 {
 			w.WriteHeader(f.jobsStatus)
@@ -211,16 +211,16 @@ func (f *ciRerunFixture) serve(w http.ResponseWriter, r *http.Request) {
 		if f.reportFails && attempt == 2 {
 			jobs = append(jobs, ciJob{ID: 300, Name: "reports", RunID: runID, RunAttempt: attempt, HeadSHA: f.run.SHA, Conclusion: "failure", Status: "completed"})
 		}
-		data = M{"total_count": len(jobs), "jobs": jobs}
+		data = map[string]any{"total_count": len(jobs), "jobs": jobs}
 	case "/branches/fleet/session":
-		data = M{"name": f.pull.Head.Ref, "commit": M{"sha": f.pull.Head.SHA}}
+		data = map[string]any{"name": f.pull.Head.Ref, "commit": map[string]any{"sha": f.pull.Head.SHA}}
 	case "/actions/workflows/3":
-		data = M{"id": f.run.WorkflowID, "path": f.workflowPath}
+		data = map[string]any{"id": f.run.WorkflowID, "path": f.workflowPath}
 	case "/actions/workflows/3/runs":
 		if q := r.URL.Query(); q.Get("head_sha") != f.run.SHA || q.Get("event") != "pull_request" {
 			f.t.Error("history read was not scoped to the PR head")
 		}
-		data = M{"total_count": len(f.history), "workflow_runs": f.history}
+		data = map[string]any{"total_count": len(f.history), "workflow_runs": f.history}
 	default:
 		f.t.Errorf("unexpected provider read %s", r.URL.Path)
 		w.WriteHeader(404)

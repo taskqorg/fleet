@@ -26,6 +26,7 @@ const (
 	Actor               = Slug + "[bot]"
 	Executor            = "pds18-native"
 	Socket              = "/run/fleet-project-publisher/publisher.sock"
+	CIRerunCapability   = "publishing-app-ci-rerun-v1:github:github.com:taskqorg/fleet"
 	Capability          = "publishing-app:github:github.com:taskqorg/fleet"
 	SourceCapability    = "publishing-app-source-v1:github:github.com:taskqorg/fleet"
 	PackReuseCapability = "publishing-app-pack-reuse-v1:github:github.com:taskqorg/fleet"
@@ -79,13 +80,19 @@ func Identity() Readiness {
 	return Readiness{Mode: Mode, Actor: Actor, Repo: Repo, RepositoryID: RepoID}
 }
 
+const (
+	PrepareCI  = "prepare_ci"
+	DispatchCI = "dispatch_ci"
+)
+
 type Operation struct {
-	TaskID               string `json:",omitempty"`
-	RetirementStep       string `json:",omitempty"`
-	ProviderRepositoryID int64  `json:",omitempty"`
-	ClosedAt             string `json:",omitempty"`
-	ClosedBy             string `json:",omitempty"`
-	Prefix               string `json:",omitempty"`
+	CI                   *contract.PublishingCommandPayload `json:",omitempty"`
+	TaskID               string                             `json:",omitempty"`
+	RetirementStep       string                             `json:",omitempty"`
+	ProviderRepositoryID int64                              `json:",omitempty"`
+	ClosedAt             string                             `json:",omitempty"`
+	ClosedBy             string                             `json:",omitempty"`
+	Prefix               string                             `json:",omitempty"`
 	Action               string
 	Branch               string
 	Number               int64
@@ -169,4 +176,34 @@ func localCall(ctx context.Context, method, endpoint, ticket string, body io.Rea
 		return errors.New("publisher-service-reply-unavailable")
 	}
 	return nil
+}
+
+type ciPublisherReply struct {
+	Jobs        []contract.PublishingCIFailedJob `json:"jobs,omitempty"`
+	Observation contract.PublishingCIObservation `json:"observation"`
+}
+
+func RecoverCI(ctx context.Context, ticket string, claim func([]contract.PublishingCIFailedJob) (bool, string)) (contract.PublishingCIObservation, bool) {
+	read := func(path, key string) (ciPublisherReply, bool) {
+		reply, err := call(ctx, path, key, nil)
+		var result ciPublisherReply
+		ok := err == nil && json.Unmarshal(reply.Result, &result) == nil
+		return result, ok
+	}
+	result, ok := read("/ci/prepare", ticket)
+	if !ok {
+		return contract.PublishingCIObservation{State: contract.PublishingCIStateRateLimited, Reason: "publisher_ci_unavailable"}, false
+	}
+	if len(result.Jobs) == 0 {
+		return result.Observation, false
+	}
+	claimed, dispatchTicket := claim(result.Jobs)
+	if !claimed {
+		return contract.PublishingCIObservation{}, false
+	}
+	result, ok = read("/ci/dispatch", dispatchTicket)
+	if !ok {
+		return contract.PublishingCIObservation{State: contract.PublishingCIStateDispatchUnknown, Reason: "provider_dispatch_unconfirmed"}, true
+	}
+	return result.Observation, true
 }

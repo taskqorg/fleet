@@ -63,8 +63,8 @@ jobs:
     needs: reuse
     if: ${{ !cancelled() }}
     runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FLEET_CI_PDS18 == 'true' && fromJSON('["self-hosted","linux","x64","fleet-pds18"]') || 'ubuntu-24.04' }}
-    # Leave time for a full cold gate after a timed-out cache restore.
-    timeout-minutes: 15
+    # Leave time for UI stability and finalization after a slow cache restore and Go gate.
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:

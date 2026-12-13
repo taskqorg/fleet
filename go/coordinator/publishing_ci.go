@@ -11,6 +11,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -28,6 +29,7 @@ type ciRecoveryPayload struct {
 	Session      string                            `json:"session"`
 	Task         string                            `json:"task"`
 	Director     string                            `json:"director"`
+	Automatic    bool                              `json:"automatic,omitempty"`
 	OwnerAnswer  string                            `json:"ownerAnswer,omitempty"`
 	OwnerProblem string                            `json:"ownerProblem,omitempty"`
 	Observation  *contract.PublishingCIObservation `json:"observation,omitempty"`
@@ -73,19 +75,27 @@ func ciHostInEnvironment(host, repoID string, envs []projectEnvironment) bool {
 }
 
 func publishingCIHost(h publishingHostView, ref contract.RepoRef, repoID string, envs []projectEnvironment) bool {
-	return ciHostInEnvironment(h.id, repoID, envs) && slices.Contains(h.caps, string(contract.CapabilityPublishingCiRerunV1)) &&
+	if !ciHostInEnvironment(h.id, repoID, envs) {
+		return false
+	}
+	if projectpublisher.Required(ref) {
+		return h.id == projectpublisher.Executor && slices.Contains(h.caps, projectpublisher.CIRerunCapability) &&
+			publishingAppLoginAvailable(h.forgeLogins)
+	}
+	return slices.Contains(h.caps, string(contract.CapabilityPublishingCiRerunV1)) &&
 		hostCapsHaveLegacyRepo(h.caps, ref) && publishingForgeLoginRank(h.forgeLogins, ref.Provider, ref.Host) == publishingLoginVerified
 }
 
 // ciSource checks both the execution's branch binding and the live grant. Calling it again at the
 // claim prevents a queued command from spending the round after a pause, stop or policy change.
-func ciSource(q *Request, projectID, executionID, ownerAnswer string) (ciRecoveryPayload, error) {
+func ciSource(q *Request, projectID, executionID, ownerAnswer string, automatic bool) (ciRecoveryPayload, error) {
 	var result ciRecoveryPayload
 	e, err := getExecution(q, executionID)
 	if err != nil {
 		return result, err
 	}
-	if e.ProjectID != projectID || e.SessionID == "" || (e.State != "running" && (ownerAnswer == "" || !slices.Contains([]string{"succeeded", "failed"}, e.State))) || e.unconfirmed() ||
+	terminalSource := (ownerAnswer != "" || automatic) && (e.State == "succeeded" || e.State == "failed")
+	if e.ProjectID != projectID || e.SessionID == "" || e.State != "running" && !terminalSource || e.unconfirmed() ||
 		isTrue(e.StopRequested) || isTrue(e.TaskStopRequested) || deref(e.HostID) == "" {
 		return result, fail(409, "CI recovery requires an active source execution")
 	}
@@ -141,6 +151,7 @@ func ciSource(q *Request, projectID, executionID, ownerAnswer string) (ciRecover
 	ref, ok := forgeSelectedRepoRef(settings.runSettings, *e.HostID)
 	frozenRef, pinned := forgeSelectedRepoRef(frozen, *e.HostID)
 	if !ok || !pinned || frozenRef != ref || prefix != frozenPrefix ||
+		(projectpublisher.Required(ref) && projectID != "fleet") ||
 		frozen.Execution == nil || !frozen.Execution.Forge ||
 		prefix == "gh-readonly-queue" || strings.HasPrefix(prefix, "gh-readonly-queue/") {
 		return result, fail(403, "Execution repository or branch grant changed")
@@ -156,7 +167,7 @@ func ciSource(q *Request, projectID, executionID, ownerAnswer string) (ciRecover
 			(len(settings.Execution.Profiles) > 0 && !slices.Contains(settings.Execution.Profiles, profile.ID)) {
 			continue
 		}
-		return ciRecoveryPayload{Session: s.ID, Task: taskID, Director: director, OwnerAnswer: ownerAnswer, Target: contract.PublishingCommandPayload{
+		return ciRecoveryPayload{Session: s.ID, Task: taskID, Director: director, OwnerAnswer: ownerAnswer, Automatic: automatic, Target: contract.PublishingCommandPayload{
 			Action: "rerun_failed", ProjectId: projectID, RepoId: &repo.ID, Repo: ref.Slug, Provider: ref.Provider, Host: ref.Host,
 			Prefix: &prefix, Branch: ptr(prefix + "/" + s.ID), BaseBranch: firstString(repo.DefaultBranch, "main"),
 			SourceExecutionId: &e.ID, CiRecovery: &contract.PublishingCICommand{Policy: *policy},
@@ -237,7 +248,7 @@ func publishingRerunFailed(q *Request, r *contract.PublishingRerunFailedRequest)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return none, err
 	}
-	payload, err := ciSource(q, projectID, executionID, "")
+	payload, err := ciSource(q, projectID, executionID, "", false)
 	if err != nil {
 		return none, err
 	}
@@ -312,7 +323,7 @@ func checkOwnerCIRerun(q *Request, p db.Problem, d deliveryBlocker, questionID s
 		repository.CI.conflicts(d, false) {
 		return empty, fail(409, "Fleet has no current observation of this change and run")
 	}
-	payload, err := ciSource(q, project, d.Execution, firstString(questionID, "pending-owner-answer"))
+	payload, err := ciSource(q, project, d.Execution, firstString(questionID, "pending-owner-answer"), false)
 	if err != nil {
 		return empty, err
 	}
@@ -328,7 +339,7 @@ func checkOwnerCIRerun(q *Request, p db.Problem, d deliveryBlocker, questionID s
 	for _, run := range repository.CI.Runs {
 		if (d.Run != 0 && run.ID != d.Run) || run.ID <= 0 || run.Attempt != 1 ||
 			run.HeadSHA != d.Head || run.Branch != d.Branch || run.Event != "pull_request" ||
-			run.Status != "completed" || run.Conclusion != "failure" ||
+			run.Status != "completed" || (run.Conclusion != "failure" && run.Conclusion != "cancelled") ||
 			strings.SplitN(run.Path, "@", 2)[0] != target.CiRecovery.Policy.Workflow {
 			continue
 		}
@@ -461,6 +472,16 @@ func ciRecoveryStep(q *Request, now time.Time, claim *kitClaim) error {
 		in.RunId = *payload.Observation.RunId
 	}
 	p.CiRecovery = &in
+	if projectpublisher.Required(contract.RepoRef{Provider: p.Provider, Host: p.Host, Slug: p.Repo}) {
+		ticket, err := projectpublisher.Authorize(q.ctx(), projectpublisher.Operation{
+			Action: projectpublisher.PrepareCI, Base: p.BaseBranch, Branch: deref(p.Branch),
+			Head: row.HeadSha, Number: row.Number, CI: &p,
+		})
+		if err != nil || ticket.Ticket == "" {
+			return kitSchedule(q, ciRecoveryQueue, row.ID, now.Add(ciReadbackInterval))
+		}
+		in.PublisherTicket = &ticket.Ticket
+	}
 	cid, err := queuePublishingCommand(q, h, p)
 	if err != nil {
 		return err
@@ -502,9 +523,33 @@ func ciChooseHost(q *Request, projectID string, target contract.PublishingComman
 }
 
 func ciCheckSource(q *Request, row db.PublishingCiRecovery, p ciRecoveryPayload) error {
-	fresh, err := ciSource(q, row.ProjectID, row.SourceExecutionID, p.OwnerAnswer)
+	fresh, err := ciSource(q, row.ProjectID, row.SourceExecutionID, p.OwnerAnswer, p.Automatic)
 	if err != nil {
 		return err
+	}
+	if p.Automatic {
+		ref := contract.RepoRef{Provider: p.Target.Provider, Host: p.Target.Host, Slug: p.Target.Repo}
+		reviewed, err := deliveryRecoveryReviewed(q, row.ProjectID, ref, deref(p.Target.Branch), row.HeadSha)
+		if err != nil {
+			return err
+		}
+		veto, err := q.db().AuditFleetRepublishVeto(q.ctx(), db.AuditFleetRepublishVetoParams{Number: strconv.FormatInt(row.Number, 10), Branch: deref(p.Target.Branch)})
+		if err != nil {
+			return err
+		}
+		if !reviewed || veto {
+			return fail(409, "Automatic CI retry requires a reviewed head without a delivery veto")
+		}
+		newer, err := deliveryTaskNewerChange(q, db.DeliveryTaskNewerChangeParams{
+			Repo: row.Repo, ProjectID: row.ProjectID, TaskID: p.Task,
+			Provider: ref.Provider, Host: ref.Host, Number: row.Number,
+		})
+		if err != nil {
+			return err
+		}
+		if newer {
+			return fail(409, "A newer published change owns the task")
+		}
 	}
 	if p.OwnerAnswer != "" {
 		answer, err := q.db().TaskQuestion(q.ctx(), p.OwnerAnswer)
@@ -581,8 +626,8 @@ func ciCommandRecord(q *Request, host, execution, command, key string, claiming 
 	return row, p, target, err
 }
 
-func publishingCIClaim(q *Request, b *contract.PublishingCIClaim) (contract.OkReply, error) {
-	var no contract.OkReply
+func publishingCIClaim(q *Request, b *contract.PublishingCIClaim) (contract.PublishingCIClaimReply, error) {
+	var no contract.PublishingCIClaimReply
 	row, p, target, err := ciCommandRecord(q, b.HostId, b.ExecutionId, b.CommandId, b.RecoveryId, true)
 	if err != nil {
 		return no, err
@@ -621,7 +666,21 @@ func publishingCIClaim(q *Request, b *contract.PublishingCIClaim) (contract.OkRe
 	if err := audit(q, "publishing-ci:"+row.ID, "dispatch_claim", nil, b, auditExtra{ProjectID: &row.ProjectID, Holder: q.host.Holder}); err != nil {
 		return no, err
 	}
-	return contract.OkReply{Ok: true}, nil
+	reply := contract.PublishingCIClaimReply{Ok: true}
+	if projectpublisher.Required(contract.RepoRef{Provider: target.Provider, Host: target.Host, Slug: target.Repo}) {
+		if b.HostId != projectpublisher.Executor || target.CiRecovery.PublisherTicket == nil {
+			return no, fail(403, "Missing Fleet publisher CI binding")
+		}
+		ticket, err := projectpublisher.Authorize(q.ctx(), projectpublisher.Operation{
+			Action: projectpublisher.DispatchCI, Base: target.BaseBranch, Branch: deref(target.Branch),
+			Head: row.HeadSha, Number: row.Number, CI: &p.Target,
+		})
+		if err != nil || ticket.Ticket == "" {
+			return no, fail(503, "Fleet publisher CI dispatch ticket unavailable")
+		}
+		reply.PublisherTicket = &ticket.Ticket
+	}
+	return reply, nil
 }
 
 func publishingCIReport(q *Request, b *contract.PublishingCIReport) (contract.OkReply, error) {
@@ -737,7 +796,7 @@ func ciRecoveryBlockerReason(o contract.PublishingCIObservation) string {
 		return ""
 	}
 	switch o.Reason {
-	case "host_ci_grant_unavailable", "provider_dispatch_denied", "provider_read_denied_or_missing":
+	case "host_ci_grant_unavailable", "provider_dispatch_denied", "provider_read_denied_or_missing", "publisher_actions_write_missing":
 		return "access_unavailable"
 	case "provider_jobs_unverified":
 		return "diagnostics_unavailable"
