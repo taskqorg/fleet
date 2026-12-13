@@ -5,7 +5,8 @@
 // access_grants, the operation agents call too, which the change stream rereads (kinds access-grant, access-server);
 // Check and Revoke are access_server_check, access_grant_check and access_grant_revoke; the owner adds and removes the
 // people a database grant names with access_grant_people (per-person write grant, 2026-12-11). Credentials never reach the
-// browser: a grant carries its credential's fingerprint only. Both lists reflow to two-line rows when narrow
+// browser: a grant carries its credential's fingerprint only, and only a full-access person gets that, the recipe, the OS
+// user and a server's address and host key (the design's "Who reads connection details"); the rows show what arrived. Both lists reflow to two-line rows when narrow
 // (ReflowTable) and never scroll sideways.
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
@@ -207,15 +208,15 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
   return <div class="stack access-detail">
     <GrantAudience g={g()} owner={!!me.data?.owner} onChanged={props.onChanged} />
     <Disclosure summary={g().level === 'write' ? 'Write scope' : 'Read scope'}>
-    <KvRow icon="shield" label="Scope" meta={`${g().level} · OS user ${g().user}`} value={<span class="mono">{scope()}</span>} />
+    <KvRow icon="shield" label="Scope" meta={g().user ? `${g().level} · OS user ${g().user}` : g().level} value={<span class="mono">{scope()}</span>} />
     <Show when={g().reason}><KvRow icon="message-circle-question" label="Reason" value={<span>{g().reason}</span>} /></Show>
-    <div><b>Recipe</b><Lines lines={g().recipe} /></div>
+    <Show when={g().recipe?.length}><div><b>Recipe</b><Lines lines={g().recipe} /></div></Show>
     <KvRow label="Access server" value={g().server} />
     <Show when={g().connection}>{name => <KvRow label="Connection" value={name()} />}</Show>
     <div><b>Probe</b> <GrantProbe g={g()} age /><Show when={g().probe?.steps?.length}><Lines lines={g().probe?.steps} /></Show></div>
     <Show when={g().error ?? g().probe?.error}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={g().credential}>{c => <KvRow icon="shield" label="Credential" meta="fingerprint" value={<span class="mono">{c()}</span>} />}</Show>
-    <Show when={g().questionId}>{q => <KvRow icon="message-circle-question" label="Approval" meta={`asked by ${g().askedBy}`} value={<EntityCode kind="question" id={q()} label />} />}</Show>
+    <Show when={g().questionId}>{q => <KvRow icon="message-circle-question" label="Approval" meta={g().askedBy ? `asked by ${g().askedBy}` : undefined} value={<EntityCode kind="question" id={q()} label />} />}</Show>
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={confirm()} fallback={<div class="res-bar">
       <Show when={canCheck()}><Button label={checkLabel()} busyLabel="Checking" busy={busy() === 'check'} icon="rotate-cw" disabledReason={busy() ? 'Working' : undefined} onClick={check} /></Show>
@@ -303,7 +304,7 @@ export function AccessServers() {
             { part: 'time', el: srv().checked ? <span class={srv().checked?.ok ? undefined : 't-danger'}><AgeChip t={srv().checked!.at} /></span> : undefined },
           ]}
           detail={<div class="stack access-detail">
-            <KvRow icon="shield" label="Host key" meta="pinned" value={<HostKey line={srv().hostKey} full />} />
+            <Show when={srv().hostKey}>{key => <KvRow icon="shield" label="Host key" meta="pinned" value={<HostKey line={key()} full />} />}</Show>
             <KvRow icon="history" label="Last check" meta={srv().checked ? (srv().checked?.ok ? `fleet-provision ${srv().checked?.version ?? ''}`.trim() : 'failed') : 'never checked'}
               value={<Show when={srv().checked}>{c => <span class={c().ok ? 'muted' : 't-danger'}><AgeChip t={c().at} /></span>}</Show>} />
             <Show when={srv().checked && !srv().checked?.ok && srv().checked?.error}>{e => <ErrorBanner text={e()} />}</Show>
@@ -349,8 +350,8 @@ function Enroll(props: { server: AccessServer; via?: AccessServer; command: stri
     return `${s().id} runs fleet-provision ${c?.version ?? '?'}: run the command again to update it. `;
   };
   return <>
-    <span>{lead()}Run once as root on {s().address}
-      <Show when={props.via}>{v => <> (reach it through {v().id}: <code>ssh -J root@{v().address} {sshTarget(s().address)}</code>)</>}</Show>
+    <span>{lead()}Run once as root on {s().address ?? s().id}
+      <Show when={props.via}>{v => <> (reach it through {v().id}: <code>ssh -J root@{v().address ?? v().id} {sshTarget(s().address ?? s().id)}</code>)</>}</Show>
       , then Check. It installs fleet-provision and lets Fleet's provisioner key run only its recipes.</span>
     <div class="access-lines" role="group" aria-label="Enroll command"><div class="clamp">{props.command}</div></div>
   </>;
