@@ -1312,7 +1312,8 @@ func (q *Queries) ProblemRunEditDiagnostic(ctx context.Context, arg ProblemRunEd
 
 const problemSetOwnerWoken = `-- name: ProblemSetOwnerWoken :execrows
 UPDATE problem SET owner_bot_id = $1::text,
- wake_reason = CASE WHEN stall_stage = 'owner' OR phase = 'snoozed' THEN wake_reason ELSE coalesce(wake_reason, 'changed') END
+ wake_reason = CASE WHEN stall_stage = 'owner' OR phase = 'snoozed' OR question_id IS NOT NULL
+  OR (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available') THEN wake_reason ELSE coalesce(wake_reason, 'changed') END
 WHERE id = $2 AND state = 'open' AND owner_bot_id IS NULL
 `
 
@@ -2137,7 +2138,7 @@ const problemsOwnerless = `-- name: ProblemsOwnerless :many
 SELECT id, project_id FROM problem
 WHERE state = 'open' AND tombstoned_at IS NULL AND owner_bot_id IS NULL
  AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
-ORDER BY phase_at, seq LIMIT 200
+ORDER BY phase_at, seq
 `
 
 type ProblemsOwnerlessRow struct {

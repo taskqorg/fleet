@@ -300,7 +300,12 @@ func assignedRecoveryBot(q *Request, p db.Problem, bot string) bool {
 // Problem's project: a control listed as eligible never depends on which duty bot got the row.
 func recoveryDutyCaller(q *Request, p db.Problem, bot string) (bool, error) {
 	if assignedRecoveryBot(q, p, bot) {
-		return true, checkRecoveryDuty(q, p, bot)
+		err := checkRecoveryDuty(q, p, bot)
+		var refusal *HTTPError
+		if err == nil || !errors.As(err, &refusal) || refusal.Code != 403 {
+			return err == nil, err
+		}
+		// An owner that lost its project duty still applies the control as a system duty bot.
 	}
 	if bot == "" || !mayAccessProjectID(q.person, deref(p.ProjectID)) {
 		return false, nil
