@@ -748,3 +748,7 @@ The owner answered “launch all of them” to the coordinator’s five balancin
 ## 2026-12-11: Spend quota headline
 
 The owner selected Spend Concept B with defaults Q1 b, Q2 b, Q3 a, Q4 a and Q5 a. [Spend](pages/spend.md#quota-headline) records the T-FLT-843 quota headline and coverage decisions absorbed by T-FLT-928. Both screens follow the owner's selection of the designer's pictures in [Q-FLT-1565](https://fleet.ufobe.com/questions/Q-FLT-1565).
+
+## 2026-12-13: A zero share excludes the kind
+
+The owner set the goal that Fleet can run all task work on one agent kind by a balancing setting, without tasks failing or waiting. A zero share therefore excludes its kind from every new conversation, not only from class-backed draws, and review independence is a different conversation and a different model or profile, with a different kind preferred. [Work allocation](../work-allocation.md#owner-set-shares-and-account-lines) and [Fleet Review placement](../designs/fleet-conversations.md#fleet-review-placement) specify the behavior.

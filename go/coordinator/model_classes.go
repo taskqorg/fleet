@@ -119,7 +119,16 @@ func modelClassRefOf(refs []contract.DefinitionRef, id string) *contract.Definit
 func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
 	p, _ := profileOf(e.AgentConfig)
 	if p.ModelClass == "" || e.Dispatch == nil {
-		return a.rankFixedCandidates(q, e, k)
+		out, err := a.rankFixedCandidates(q, e, k)
+		if err != nil || e.Dispatch == nil {
+			return out, err
+		}
+		installation, err := k.directorSettings(q, installationBalanceKey)
+		if err != nil {
+			return nil, err
+		}
+		excludeZeroShare(e, installation, out)
+		return out, nil
 	}
 	cfg, err := contract.ParseProfile(e.AgentConfig)
 	if err != nil {
