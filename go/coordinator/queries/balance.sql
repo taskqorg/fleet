@@ -34,6 +34,11 @@ ORDER BY d.at DESC, d.id DESC LIMIT 50;
 -- host jobs are visible as queued work but do not occupy a slot (B7).
 SELECT e.id, e.project_id, e.task_id, t.code AS task_code, e.host_id, e.account_id, e.started_at,
  coalesce(nullif(e.profile_id, ''), e.config_ref->>'profileId', e.data#>>'{agentConfig,id}', '')::text AS profile_id,
+ (e.task_id IS NOT NULL OR EXISTS (
+   SELECT 1 FROM execution p
+   WHERE p.id=e.data->>'pipelineRunId' AND p.project_id=e.project_id AND p.kind='pipeline_run'
+    AND p.parent_execution_id IS NULL AND p.experiment_id IS NULL AND p.task_id IS NOT NULL AND p.tombstoned_at IS NULL
+ ))::boolean AS task_linked,
  (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL))::boolean AS occupies_slot
 FROM execution e
 LEFT JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id
@@ -41,6 +46,12 @@ WHERE e.state IN ('preparing', 'running') AND e.kind IN ('agent_run', 'host_job'
  AND e.tombstoned_at IS NULL
  AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id))
 ORDER BY e.seq;
+
+-- name: BalanceDeferredQualificationIDs :many
+SELECT id FROM execution
+WHERE host_id IS NULL AND kind='agent_run' AND state='waiting' AND data#>>'{dispatchPlacementWait,deferred}'='true'
+ AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id))
+ORDER BY seq;
 
 -- name: BalanceAuditChange :one
 SELECT id, target, field, previous, value, holder, project_id, payload, seq

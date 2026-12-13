@@ -237,6 +237,7 @@ type placementWait struct {
 	Code     RefusalCode `json:"code"`
 	Detail   string      `json:"detail"`
 	ResumeAt int64       `json:"resumeAt,omitempty"`
+	Deferred bool        `json:"deferred,omitempty"`
 }
 
 func placementStallLabel(code RefusalCode) string {
@@ -281,7 +282,7 @@ func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedSt
 		return row.HostID + " · Preparing"
 	}
 	detail := row.WaitDetail
-	if len(row.QuotaWait) > 0 {
+	if len(row.QuotaWait) > 0 && RefusalCode(row.PlacementCode) != RefusalSubscriptionPaused {
 		var quota dispatchQuotaWait
 		if json.Unmarshal(row.QuotaWait, &quota) == nil && quota.Harness != "" && detail == quota.Detail {
 			return quota.message(now)

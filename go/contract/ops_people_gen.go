@@ -499,10 +499,11 @@ func (v *BalanceProject) Validate() error {
 }
 
 type BalanceQualificationSummary struct {
-	Label   string             `json:"label"`
-	Queued  int64              `json:"queued"`
-	Running int64              `json:"running"`
-	Waits   []BalanceWaitGroup `json:"waits"`
+	Deferred int64              `json:"deferred"`
+	Label    string             `json:"label"`
+	Queued   int64              `json:"queued"`
+	Running  int64              `json:"running"`
+	Waits    []BalanceWaitGroup `json:"waits"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

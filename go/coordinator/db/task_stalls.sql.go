@@ -878,7 +878,8 @@ FROM task t JOIN LATERAL (
     )
   ORDER BY ax.seq DESC LIMIT 1
 ) x ON x.state='preparing'
-  OR (x.state='waiting' AND x.since <= now() - make_interval(secs => $4::float8))
+  OR (x.state='waiting' AND x.data#>>'{dispatchPlacementWait,deferred}' IS DISTINCT FROM 'true'
+      AND x.since <= now() - make_interval(secs => $4::float8))
 WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
   AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))

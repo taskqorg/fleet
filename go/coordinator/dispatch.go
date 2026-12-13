@@ -358,6 +358,8 @@ type candidate struct {
 	probeWait        bool // a home whose capability is absent with no failed probe: the execution times this wait
 	unprobedModel    bool // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
 	mergeProbe       *forgeMergeProbe
+
+	deferQualification bool
 }
 
 type dispatchContext struct {
@@ -1229,7 +1231,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		(dir == "" || sameText(requested.Holder, e.DirectedBy) || mayTakeAccount(q, dir, deref(projectID), requested.takeProjects)) {
 		paused := k.pausedSubscriptionIDs(requested.ID)
 		if len(paused) > 0 {
-			c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(requested), Host: deref(x.Host),
+			c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(requested), Host: deref(x.Host), deferQualification: true,
 				Warnings: []string{"Dispatch records this pause again only when the placement wait changes."}}
 			if err := pauseCandidate(q, c, paused); err != nil {
 				return nil, err
@@ -2179,6 +2181,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		best, first, held := dispatchChoice(cs)
+		if handled, err := updateQualificationDeferral(q, &e, first, polling); err != nil || handled {
+			return err
+		}
 		if best != nil {
 			if e.PipelineRunID != nil && !txHasLock(q.tx, GLOBAL) {
 				afterCommit(q, func() {
@@ -2454,7 +2459,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 		}
 		var observedPlacement *placementWait
-		if placementStallLabel(code) != "" {
+		if code != "" {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
 			if code == RefusalSubscriptionPaused && first != nil {
 				observedPlacement.ResumeAt = first.ResumeAt
@@ -2701,7 +2706,51 @@ func claimRow(q *Request, id string) (*dispatchExecution, error) {
 
 // claimable: queued agent work no host has and no stop asked for.
 func claimable(e *dispatchExecution) bool {
-	return e.Dispatch != nil && e.HostID == nil && e.State == "preparing" && !isTrue(e.StopRequested)
+	return e.Dispatch != nil && e.HostID == nil && (e.State == "preparing" || qualificationDeferred(e)) && !isTrue(e.StopRequested)
+}
+
+func qualificationDeferred(e *dispatchExecution) bool {
+	return e.State == "waiting" && e.PlacementWait != nil && e.PlacementWait.Deferred
+}
+
+// A deferred trial stays visible and cancellable but has neither a host
+// reservation nor a dispatch stall. A changed pause updates its original run.
+func updateQualificationDeferral(q *Request, e *dispatchExecution, first *candidate, polling string) (bool, error) {
+	deferTrial := first != nil && first.deferQualification
+	if !deferTrial && !qualificationDeferred(e) {
+		return false, nil
+	}
+	var observed *placementWait
+	if deferTrial {
+		observed = &placementWait{Code: RefusalSubscriptionPaused, Detail: first.Skipped, ResumeAt: first.ResumeAt, Deferred: true}
+		if qualificationDeferred(e) && *e.PlacementWait == *observed && deref(e.WaitDetail) == first.Skipped {
+			return true, nil
+		}
+	}
+	cur, err := claimRow(q, e.ID)
+	if err != nil || cur == nil {
+		return true, err
+	}
+	cur.Dispatch = e.Dispatch
+	cur.QuotaWait, cur.PlacementDefect = nil, nil
+	cur.PlacementWait = observed
+	cur.State, cur.WaitReason, cur.WaitDetail = "preparing", nil, nil
+	if deferTrial {
+		cur.State, cur.WaitReason, cur.WaitDetail = "waiting", ptr("qualification-subscription-pause"), &observed.Detail
+	}
+	delete(cur.rest, "waitReason")
+	delete(cur.rest, "waitDetail")
+	if err := executionPut(q, cur); err != nil {
+		return true, err
+	}
+	if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: e.ID, WaitReason: cur.WaitReason}); err != nil {
+		return true, err
+	}
+	*e = *cur
+	if deferTrial {
+		return true, recordDecision(q, cur, polling, []*candidate{first}, nil)
+	}
+	return false, nil
 }
 
 // dispatchSession: the session record fields startCommand reads and writes; other fields stay in rest.

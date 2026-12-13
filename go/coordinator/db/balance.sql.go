@@ -60,6 +60,11 @@ func (q *Queries) BalanceAccountTakeSet(ctx context.Context, arg BalanceAccountT
 const balanceActiveWork = `-- name: BalanceActiveWork :many
 SELECT e.id, e.project_id, e.task_id, t.code AS task_code, e.host_id, e.account_id, e.started_at,
  coalesce(nullif(e.profile_id, ''), e.config_ref->>'profileId', e.data#>>'{agentConfig,id}', '')::text AS profile_id,
+ (e.task_id IS NOT NULL OR EXISTS (
+   SELECT 1 FROM execution p
+   WHERE p.id=e.data->>'pipelineRunId' AND p.project_id=e.project_id AND p.kind='pipeline_run'
+    AND p.parent_execution_id IS NULL AND p.experiment_id IS NULL AND p.task_id IS NOT NULL AND p.tombstoned_at IS NULL
+ ))::boolean AS task_linked,
  (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL))::boolean AS occupies_slot
 FROM execution e
 LEFT JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id
@@ -78,6 +83,7 @@ type BalanceActiveWorkRow struct {
 	AccountID    *string
 	StartedAt    *time.Time
 	ProfileID    string
+	TaskLinked   bool
 	OccupiesSlot bool
 }
 
@@ -101,6 +107,7 @@ func (q *Queries) BalanceActiveWork(ctx context.Context, projectID *string) ([]B
 			&i.AccountID,
 			&i.StartedAt,
 			&i.ProfileID,
+			&i.TaskLinked,
 			&i.OccupiesSlot,
 		); err != nil {
 			return nil, err
@@ -145,6 +152,33 @@ func (q *Queries) BalanceAuditChange(ctx context.Context, id string) (BalanceAud
 		&i.Seq,
 	)
 	return i, err
+}
+
+const balanceDeferredQualificationIDs = `-- name: BalanceDeferredQualificationIDs :many
+SELECT id FROM execution
+WHERE host_id IS NULL AND kind='agent_run' AND state='waiting' AND data#>>'{dispatchPlacementWait,deferred}'='true'
+ AND ($1::text IS NULL OR project_id = $1)
+ORDER BY seq
+`
+
+func (q *Queries) BalanceDeferredQualificationIDs(ctx context.Context, projectID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, balanceDeferredQualificationIDs, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const balanceExpiredChanges = `-- name: BalanceExpiredChanges :many

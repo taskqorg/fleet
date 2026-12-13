@@ -50,14 +50,14 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	queuedWork := map[string]bool{} // execution ID to qualification status
 	for _, row := range work {
 		qualification := qualificationProfile(row.ProfileID)
-		if !qualification && row.TaskID == nil && project != nil {
+		if !qualification && !row.TaskLinked && project != nil {
 			continue
 		}
 		if !row.OccupiesSlot {
 			queuedWork[row.ID] = qualification
 		} else if qualification {
 			out.Qualification.Running++
-		} else if row.TaskID != nil || executing[deref(row.HostID)] {
+		} else if row.TaskLinked || executing[deref(row.HostID)] {
 			out.Running++
 		}
 	}
@@ -87,6 +87,18 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 			out.Queued++
 			taskWaits[reason]++
 		}
+	}
+	deferred, err := q.db().BalanceDeferredQualificationIDs(q.ctx(), project)
+	if err != nil {
+		return out, err
+	}
+	for _, id := range deferred {
+		run, err := executionGetAs[dispatchExecution](q, id)
+		if err != nil {
+			return out, err
+		}
+		out.Qualification.Deferred++
+		qualificationWaits[balanceWaitReason(run, scopeOf(q.person) != nil, nowAt)]++
 	}
 	out.Waits = balanceWaitGroups(taskWaits)
 	out.Qualification.Waits = balanceWaitGroups(qualificationWaits)
@@ -125,24 +137,39 @@ func balanceWaitGroups(counts map[string]int64) []contract.BalanceWaitGroup {
 
 func balanceWaitReason(run dispatchExecution, scoped bool, now int64) string {
 	detail := deref(run.WaitDetail)
+	placement := run.PlacementWait
+	if placement != nil && placement.Detail != detail {
+		placement = nil
+	}
+	if placement != nil && placement.Code == RefusalSubscriptionPaused {
+		if !scoped {
+			return detail
+		}
+		return subscriptionPauseMessage("Subscription is paused", placement.ResumeAt)
+	}
 	if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
 		return wait.message(now)
 	}
-	if wait := run.PlacementWait; wait != nil && wait.Detail == detail {
-		if wait.Code == RefusalSubscriptionPaused {
-			if !scoped {
-				return detail
-			}
-			return subscriptionPauseMessage("Subscription is paused", wait.ResumeAt)
-		}
-		if scoped {
-			return placementStallLabel(wait.Code)
-		}
+	if scoped && placement != nil {
+		return balancePlacementLabel(placement.Code)
 	}
 	if !scoped && detail != "" {
 		return detail
 	}
 	return firstString(deref(run.WaitReason), "Waiting for placement")
+}
+
+func balancePlacementLabel(code RefusalCode) string {
+	if label := placementStallLabel(code); label != "" {
+		return label
+	}
+	switch code {
+	case RefusalHostRoots:
+		return "Checkout is outside the host's configured roots"
+	case RefusalHostConnection:
+		return "A required host connection is unavailable"
+	}
+	return strings.ReplaceAll(string(code), "_", " ")
 }
 
 func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceViewReply, error) {

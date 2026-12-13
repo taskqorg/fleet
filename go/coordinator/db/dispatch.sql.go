@@ -1160,7 +1160,8 @@ func (q *Queries) DispPurgesPending(ctx context.Context) ([]DispPurgesPendingRow
 
 const dispQueuedForFailure = `-- name: DispQueuedForFailure :one
 SELECT project_id, task_id FROM execution
-WHERE id=$1 AND host_id IS NULL AND state='preparing' AND kind='agent_run'
+WHERE id=$1 AND host_id IS NULL AND kind='agent_run'
+ AND (state='preparing' OR (state='waiting' AND data#>>'{dispatchPlacementWait,deferred}'='true'))
  AND tombstoned_at IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true'
 FOR UPDATE
 `
@@ -1211,7 +1212,12 @@ func (q *Queries) DispQueuedHostJobsByHost(ctx context.Context) ([]DispQueuedHos
 }
 
 const dispQueuedIDs = `-- name: DispQueuedIDs :many
-SELECT id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' ORDER BY seq
+SELECT id FROM (
+ SELECT id, seq FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run'
+ UNION ALL
+ SELECT id, seq FROM execution WHERE host_id IS NULL AND state='waiting' AND kind='agent_run'
+  AND data#>>'{dispatchPlacementWait,deferred}'='true'
+) runs ORDER BY seq
 `
 
 func (q *Queries) DispQueuedIDs(ctx context.Context) ([]string, error) {
