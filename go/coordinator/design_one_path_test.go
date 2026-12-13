@@ -41,6 +41,48 @@ func fleetDesignProject(t *testing.T, e *testCoordEnv) {
 	}}, e.ownerHeaders(), &project)
 }
 
+func TestLegacyDesignDeclarationKeepsWaitingWriter(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"title": "Keep the existing legacy writer", "projectId": "fleet",
+		"completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &task)
+	if err := e.app.taskAutoStart(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var writerID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution
+		WHERE task_id=$1 AND state='preparing' AND host_id IS NULL`, task.Id).Scan(&writerID); err != nil {
+		t.Fatalf("expected an existing unplaced writer: %v", err)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='[]' WHERE id=$1`, task.Id)
+	e.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "visual"}, e.ownerHeaders(), &task)
+	for range 2 {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			writer, err := executionGetAs[dispatchExecution](q, writerID)
+			if err != nil {
+				return err
+			}
+			_, _, err = claimDesignInputs(q, task.Id, writerID, "unused", "github.com/taskqorg/fleet")
+			var waiting *designBuildWait
+			if !errors.As(err, &waiting) || waiting.reason != designWaitsForDesigner {
+				t.Fatalf("writer admission before owner selection: %v", err)
+			}
+			retired, err := retireOrphanedDesignWriter(q, &writer, waiting.reason)
+			if err == nil && retired {
+				t.Error("dispatch retired the existing legacy writer while it was waiting for design")
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id=$1 AND host_id IS NULL`, writerID).Scan(&state); err != nil || state != "preparing" {
+		t.Fatalf("existing writer state = %q (%v), want preparing without a host", state, err)
+	}
+}
+
 // T-FLT-859: pending design work can be skipped, but any recorded owner choice fences reclassification.
 func TestVisualImpactReduction(t *testing.T) {
 	e := openTestCoordinator(t, false)

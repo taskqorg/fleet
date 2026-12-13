@@ -51,6 +51,12 @@ func retireOrphanedDesignWriter(q *Request, e *dispatchExecution, reason string)
 	if err != nil || active {
 		return false, err
 	}
+	retained, err := q.db().TaskWriterWaitingOnLegacyDesignDeclaration(q.ctx(), db.TaskWriterWaitingOnLegacyDesignDeclarationParams{
+		TaskID: taskID, ExecutionID: e.ID,
+	})
+	if err != nil || retained {
+		return false, err
+	}
 	cancelled, err := executionTransition(q, e.ID, executionEvent{
 		To: "cancelled", From: []string{"preparing"}, Observation: "confirmed", Problem: &reason,
 	})
@@ -203,6 +209,20 @@ func declareDesignImpact(q *Request, id, impact string, approvedQuestion bool) e
 	}
 	if err := q.db().TaskDeclareDesignImpact(q.ctx(), db.TaskDeclareDesignImpactParams{TaskID: id, Impact: impact}); err != nil {
 		return err
+	}
+	if legacy && !lighter {
+		// Keep the writers already queued on this task through the designer handoff.
+		writers, err := q.db().TaskUnplacedDesignWriters(q.ctx(), &id)
+		if err != nil {
+			return err
+		}
+		declaration := struct {
+			Impact         string   `json:"impact"`
+			WaitingWriters []string `json:"waitingWriters,omitempty"`
+		}{impact, writers}
+		if err := audit(q, "task:"+id, "legacyDesignImpactDeclaration", previous, declaration, auditExtra{ProjectID: task.ProjectID}); err != nil {
+			return err
+		}
 	}
 	if reducing {
 		if err := audit(q, "task:"+id, "designImpactReduction", previous, impact, auditExtra{ProjectID: task.ProjectID}); err != nil {

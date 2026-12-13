@@ -2423,6 +2423,37 @@ func (q *Queries) TaskTraceOf(ctx context.Context, id string) (string, error) {
 	return traceparent, err
 }
 
+const taskUnplacedDesignWriters = `-- name: TaskUnplacedDesignWriters :many
+SELECT e.id FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ WHERE (e.task_id=$1 OR s.task_id=$1
+        OR e.data->>'deliveryId'=$1 OR s.payload->>'deliveryId'=$1)
+ AND e.kind IN ('agent_run','pipeline_step','child_agent') AND e.state='preparing' AND e.tombstoned_at IS NULL
+ AND e.host_id IS NULL AND e.started_at IS NULL
+ AND coalesce(e.profile_id,e.data->'agentConfig'->>'id','')<>'codex-designer'
+ AND coalesce(e.data->'dispatch'->>'access',s.payload->>'access','write')<>'read'
+ ORDER BY e.id
+`
+
+func (q *Queries) TaskUnplacedDesignWriters(ctx context.Context, taskID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskUnplacedDesignWriters, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskUnsupportedAcceptanceOffers = `-- name: TaskUnsupportedAcceptanceOffers :many
 SELECT q.id,q.project_id,(CASE WHEN task_recovery_offer_retired(q.id)
  THEN 'The automatic recovery offer needs a successful work report.'
@@ -2514,4 +2545,22 @@ func (q *Queries) TaskView(ctx context.Context, taskID *string) (TaskViewRow, er
 		&i.OpenQuestions,
 	)
 	return i, err
+}
+
+const taskWriterWaitingOnLegacyDesignDeclaration = `-- name: TaskWriterWaitingOnLegacyDesignDeclaration :one
+SELECT EXISTS (SELECT 1 FROM audit_log a
+ WHERE a.target='task:'||$1::text AND a.field='legacyDesignImpactDeclaration'
+ AND jsonb_exists(a.value->'waitingWriters',$2::text))
+`
+
+type TaskWriterWaitingOnLegacyDesignDeclarationParams struct {
+	TaskID      string
+	ExecutionID string
+}
+
+func (q *Queries) TaskWriterWaitingOnLegacyDesignDeclaration(ctx context.Context, arg TaskWriterWaitingOnLegacyDesignDeclarationParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskWriterWaitingOnLegacyDesignDeclaration, arg.TaskID, arg.ExecutionID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
