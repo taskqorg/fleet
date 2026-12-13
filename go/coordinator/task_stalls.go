@@ -198,13 +198,7 @@ func workStallsPreparing(q *Request, r *contract.WorkStallsViewRequest) ([]contr
 			}
 			stall.Reason = "No host assigned · " + coverageHarnessLabel(quota.Harness) + " quota " + quotaResetLabel(quota, loc)
 		default:
-			detail := "Placement reason unknown"
-			switch {
-			case waitDetail == noDispatchHost:
-				detail = "Waiting for a compatible host"
-			case waitDetail != "" && scopeOf(q.person) == nil:
-				detail = waitDetail
-			}
+			detail := preparationWaitReason(waitDetail, row.WaitReason, scopeOf(q.person) == nil)
 			stall.Reason = "No host assigned · " + detail
 		}
 		if i, found := index[row.ID]; found {
@@ -217,6 +211,47 @@ func workStallsPreparing(q *Request, r *contract.WorkStallsViewRequest) ([]contr
 		stalls = append(stalls, stall)
 	}
 	return stalls, next, nil
+}
+
+func preparationWaitReason(detail, reason string, full bool) string {
+	switch detail {
+	case noDispatchHost:
+		return "Waiting for a compatible host"
+	case "task dependency":
+		return "Waiting for a task dependency"
+	case "open task question":
+		return "Waiting for a task question"
+	case "automatic turn prerequisites":
+		return "Waiting for automatic start prerequisites"
+	case waitHostOrQuota:
+		return detail
+	}
+	if full && detail != "" {
+		return detail
+	}
+	if waitingForWorkerSlot(detail) {
+		return "Waiting for a free worker slot"
+	}
+	switch reason {
+	case "dependency":
+		return "Waiting for a task dependency"
+	case "question":
+		return "Waiting for a task question"
+	case "permission":
+		return "Waiting for permission"
+	case "auth":
+		return "Waiting for an eligible sign-in"
+	default:
+		return "Placement reason unknown"
+	}
+}
+
+func waitingForWorkerSlot(detail string) bool {
+	return strings.Contains(detail, " is at concurrency limit (")
+}
+
+func waitingForDispatchHost(detail string) bool {
+	return detail == noDispatchHost || detail == waitHostOrQuota || waitingForWorkerSlot(detail)
 }
 
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {

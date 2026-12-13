@@ -186,7 +186,7 @@ function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?
 }
 
 export function LiveIndices(p: {
-  data?: Reply | null; error?: boolean; stale?: boolean; retry?: () => void; timezone?: string; wall?: boolean;
+  data?: Reply | null; error?: boolean; stale?: boolean; recentWorkExpired?: boolean; retry?: () => void; timezone?: string; wall?: boolean;
   initial?: LiveIndicesSelection; onSelection?: (selection: LiveIndicesSelection) => void;
 }) {
   const [hover, setHover] = createSignal<number>();
@@ -398,7 +398,8 @@ export function LiveIndices(p: {
             <Show when={hasInferred()}>{row(() => 'Inferred open', () => f()?.inferredOpen ?? 0)}</Show>
             {row(() => 'Open', () => f()?.eligible ?? '–', undefined, true)}
             <Show when={p.data?.recentAgentWorkMs !== undefined}>
-              {row(() => 'Agent work · latest 3h', () => ms(p.data?.recentAgentWorkMs))}
+              {row(() => 'Agent work · latest 3h', () => p.error || p.stale || p.recentWorkExpired
+                ? 'Unknown' : ms(p.data?.recentAgentWorkMs))}
             </Show>
             <Show when={hasStall()}>{row(() => 'No task moved for', () => stallHours() ? stallHours() + ' h' : '–', 'stall')}</Show>
           </dl>

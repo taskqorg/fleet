@@ -104,6 +104,7 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 			return out, err
 		}
 		out.RecentAgentWorkMs = ptr(runtime.RunSecs3h * 1000)
+		out.RecentAgentWorkAt = ptr(observed.UnixMilli())
 		out.LeadMilestones = &contract.LiveLeadMilestones{}
 		for _, point := range out.Lead {
 			out.LeadMilestones.OnSite += point.Milestones.OnSite

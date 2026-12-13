@@ -29,6 +29,7 @@
         "waste": {"type": "array", "items": {"$ref": "#/$defs/LiveWastePoint"}},
         "taskCloses": {"type": "array", "items": {"$ref": "#/$defs/LiveTaskCloses"}, "description": "Task closes in each complete hour, including confirmed zero."},
         "recentAgentWorkMs": {"type": ["number", "null"], "description": "Task-bound agent run time over the latest three hours under the digest rules."},
+        "recentAgentWorkAt": {"type": "integer", "description": "Unix milliseconds of the three-hour agent work observation."},
         "notes": {"type": "array", "items": {"type": "string"}}
       }
     },

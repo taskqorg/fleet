@@ -327,34 +327,36 @@ type candidateSubscription struct {
 }
 
 type candidate struct {
-	Reviewer         string `json:"reviewer,omitempty"`
-	reviewProfile    json.RawMessage
-	Harness          string  `json:"harness,omitempty"`
-	Model            string  `json:"model,omitempty"`
-	Effort           *string `json:"effort,omitempty"`
-	modelProfile     json.RawMessage
-	modelClassRef    *contract.DefinitionRef
-	drawnKind        string
-	Subscription     *candidateSubscription `json:"subscription"`
-	Host             string                 `json:"host"`
-	Skipped          string                 `json:"skipped,omitempty"`
-	Cause            string                 `json:"cause,omitempty"`
-	Warnings         []string               `json:"warnings"`
-	Stop             bool                   `json:"stop,omitempty"`
-	binding          *resolvedAccount
-	limitAccount     *dispatchAccountRec
-	limitReading     *Reading
-	probeSince       time.Time
-	RunningAgents    *int64        `json:"runningAgents,omitempty"`
-	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
-	Headroom         *hostHeadroom `json:"headroom,omitempty"`
-	subscriptionRank subscriptionRank
-	move             *placementMove
-	HoldsHome        bool `json:"holdsHome,omitempty"`
-	isHome           bool
-	probeWait        bool // a home whose capability is absent with no failed probe: the execution times this wait
-	unprobedModel    bool // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
-	mergeProbe       *forgeMergeProbe
+	Reviewer          string `json:"reviewer,omitempty"`
+	reviewProfile     json.RawMessage
+	Harness           string  `json:"harness,omitempty"`
+	Model             string  `json:"model,omitempty"`
+	Effort            *string `json:"effort,omitempty"`
+	modelProfile      json.RawMessage
+	modelClassRef     *contract.DefinitionRef
+	drawnKind         string
+	Subscription      *candidateSubscription `json:"subscription"`
+	Host              string                 `json:"host"`
+	Skipped           string                 `json:"skipped,omitempty"`
+	Cause             string                 `json:"cause,omitempty"`
+	Warnings          []string               `json:"warnings"`
+	Stop              bool                   `json:"stop,omitempty"`
+	binding           *resolvedAccount
+	limitAccount      *dispatchAccountRec
+	limitReading      *Reading
+	probeSince        time.Time
+	quotaNotConfirmed bool
+	quotaOnlyResetAt  *int64        // only quota stops this route, zero when reset is unknown
+	RunningAgents     *int64        `json:"runningAgents,omitempty"`
+	EffectiveSlots    *int64        `json:"effectiveSlots,omitempty"`
+	Headroom          *hostHeadroom `json:"headroom,omitempty"`
+	subscriptionRank  subscriptionRank
+	move              *placementMove
+	HoldsHome         bool `json:"holdsHome,omitempty"`
+	isHome            bool
+	probeWait         bool // a home whose capability is absent with no failed probe: the execution times this wait
+	unprobedModel     bool // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
+	mergeProbe        *forgeMergeProbe
 }
 
 type dispatchContext struct {
@@ -1293,7 +1295,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			c.subscriptionRank = ranks[s]
 			c.subscriptionRank.spare = k.spare(id)
 			out = append(out, c)
-			skip := func(code RefusalCode, reason, cause string) { skipCandidate(c, code, cause, reason) }
+			var limitRefused bool
+			var confirmedQuotaReset *int64
+			skip := func(code RefusalCode, reason, cause string) {
+				if !limitRefused {
+					skipCandidate(c, code, cause, reason)
+				}
+			}
 			if !placementHostAllowed(only, id) {
 				skip(RefusalPlacementOnlyHost, "Project placement excludes "+id, "placement:only:host")
 				continue
@@ -1529,11 +1537,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				readings := placementReadings(k.readings[quota], k.localReadings[s.ID], switchPct)
 				var over string
 				var since time.Time
+				var resetAt int64
 				if harness == "antigravity" {
 					readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
 						return !r.antigravityGrouped() || !r.appliesToModel(e.Model)
 					})
-					over, c.limitReading, since = placementLimit(switchPct, readings, limitNow, limitInterval)
+					over, c.limitReading, since, resetAt = placementLimitEvidence(switchPct, readings, limitNow, limitInterval)
 					if len(readings) == 0 {
 						since = time.UnixMilli(limitNow - limitInterval.Milliseconds())
 					}
@@ -1544,24 +1553,28 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 							return !r.appliesToClaudeModel(model)
 						})
 					}
-					over, c.limitReading, since = placementLimit(switchPct, readings, limitNow, limitInterval)
+					over, c.limitReading, since, resetAt = placementLimitEvidence(switchPct, readings, limitNow, limitInterval)
 				} else {
-					over, c.limitReading, since = reviewQuota(switchPct, readings, limitNow, limitInterval, e.Model)
+					over, c.limitReading, since, resetAt = reviewQuotaEvidence(switchPct, readings, limitNow, limitInterval, e.Model)
 				}
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
 				}
 				if over != "" {
 					skip(RefusalSubscriptionLimit, over, "subscription:"+s.ID+":limit")
-					continue
-				}
-				for _, reading := range readings {
-					if limitReadingStale(reading.At, limitNow) {
-						c.Warnings = append(c.Warnings, reading.staleLabel(limitNow))
+					limitRefused = true
+					if c.limitReading != nil {
+						confirmedQuotaReset = &resetAt
 					}
-				}
-				if deref(s.Harness) == "claude" && !sameText(s.Holder, hv.Holder) {
-					c.Warnings = append(c.Warnings, fmt.Sprintf("%s can read this login (Claude on a host held by someone else)", deref(hv.Holder)))
+				} else {
+					for _, reading := range readings {
+						if limitReadingStale(reading.At, limitNow) {
+							c.Warnings = append(c.Warnings, reading.staleLabel(limitNow))
+						}
+					}
+					if deref(s.Harness) == "claude" && !sameText(s.Holder, hv.Holder) {
+						c.Warnings = append(c.Warnings, fmt.Sprintf("%s can read this login (Claude on a host held by someone else)", deref(hv.Holder)))
+					}
 				}
 			} else {
 				if harness != "codex" || x.Reviewer != "" {
@@ -1594,7 +1607,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				continue
 			}
 			slots := hostConcurrencyLimit(hv, k.loads[id], limitNow)
-			if slots > 0 {
+			if slots > 0 && !limitRefused {
 				c.RunningAgents, c.EffectiveSlots = ptr(k.runningAgents[id]), &slots
 			}
 			if !k.hostOnline(a, id, limitNow) {
@@ -1605,12 +1618,21 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostUpdating, id+" is updating to "+version, "host:"+id+":updating")
 				continue
 			}
+			c.quotaNotConfirmed = confirmedQuotaReset == nil
 			if reason := k.memory.wait(id, k.loads[id], limitNow, deref(projectID), k.running[id], slots, true); reason != "" {
 				skip(RefusalHostOverloaded, reason, "host:"+id+":overloaded")
 				continue
 			}
 			if slots > 0 && k.running[id] >= slots {
 				skip(RefusalHostConcurrency, fmt.Sprintf("%s is at concurrency limit (%d/%d active)", id, k.running[id], slots), "host:"+id+":concurrency")
+				continue
+			}
+			if limitRefused {
+				// Keep the original placement refusal and ranking. The remaining
+				// gates only establish whether quota is the route's sole blocker.
+				if c.mergeProbe == nil {
+					c.quotaOnlyResetAt = confirmedQuotaReset
+				}
 				continue
 			}
 			if weightHeadroom {
@@ -1694,9 +1716,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		for _, b := range reached {
 			if b.action == "warn" {
 				c.Warnings = append(c.Warnings, b.reason)
-			} else if c.Skipped == "" {
-				skipCandidate(c, RefusalBudgetReached, "budget:"+b.id+":reached", b.reason)
-				c.Stop = b.action == "stop"
+			} else {
+				c.quotaNotConfirmed = false
+				c.quotaOnlyResetAt = nil
+				if c.Skipped == "" {
+					skipCandidate(c, RefusalBudgetReached, "budget:"+b.id+":reached", b.reason)
+					c.Stop = b.action == "stop"
+				}
 			}
 		}
 	}
@@ -2423,6 +2449,15 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if !eligibility {
 			quota = quotaWaitOf(blocked, first, reason, nowMs())
 		}
+		if quota == nil && subscriptionCause(first) == "limit" {
+			reason = waitHostOrQuota
+			for _, c := range blocked {
+				if c.quotaNotConfirmed && subscriptionCause(c) != "limit" && c.Skipped != "" {
+					reason = c.Skipped
+					break
+				}
+			}
+		}
 		changed := func(run *dispatchExecution) bool {
 			return deref(run.WaitDetail) != reason || probeHold != (run.HomeProbeWaitSince != nil) ||
 				defect != isTrue(run.PlacementDefect) || valueOr(run.QuotaWait) != valueOr(quota)
@@ -2640,6 +2675,7 @@ func pinnedHostLacks(e *dispatchExecution, cs []*candidate) bool {
 const dispatchStallCauses = `^(subscription|placement|director|execution):|^host:(?![^:]+:(` + antigravitySandboxWrite + `|` + antigravitySandboxMeasuring + `)$)|^budget:.*:reached$`
 
 const noDispatchHost = "no host can run this work"
+const waitHostOrQuota = "Waiting for host or quota availability"
 
 // claimRow locks an execution's row for this transaction and returns it while it is still claimable, nil otherwise.
 // executionStop takes the same row lock; every dispatch write of a queued execution goes through here.

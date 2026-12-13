@@ -148,6 +148,7 @@ ORDER BY p.stall_since,t.id;
 -- name: WorkStallsPreparing :many
 SELECT t.id, t.code, t.title, (e.host_id IS NOT NULL)::boolean AS placed,
   coalesce(h.host_id, '')::text AS visible_host,
+  coalesce(e.wait_reason, '')::text AS wait_reason,
   coalesce(e.data->>'waitDetail', '')::text AS wait_detail,
   (e.data->'quotaWait')::jsonb AS quota_wait,
   coalesce(e.started_at,

@@ -123,17 +123,23 @@ export function Live(props: { wall: boolean }) {
   });
 
   const hourBoundary = (time: number) => Math.floor(time / HOUR) * HOUR;
-  const clockHour = createMemo(() => hourBoundary(now()));
-  let refreshedHour: number | undefined;
-  const refreshHour = () => {
-    const hour = hourBoundary(Date.now() + offset()), end = indices.data?.to;
-    if (document.hidden || refreshedHour === hour || !end || Date.parse(end) >= hour) return;
-    refreshedHour = hour;
+  const digestBoundary = (time: number) => Math.floor(time / (15 * MIN)) * (15 * MIN);
+  const observationBoundary = createMemo(() => digestBoundary(now()));
+  const recentWorkExpired = createMemo(() => {
+    const observed = indices.data?.recentAgentWorkAt;
+    return observed != null && observed < observationBoundary();
+  });
+  let refreshedBoundary: number | undefined;
+  const refreshIndices = () => {
+    const end = indices.data?.to, boundary = observationBoundary();
+    const newHour = end && Date.parse(end) < hourBoundary(boundary);
+    if (document.hidden || refreshedBoundary === boundary || !newHour && !recentWorkExpired()) return;
+    refreshedBoundary = boundary;
     indices.reload();
   };
-  createEffect(() => [clockHour(), indices.data?.to] as const, refreshHour);
-  document.addEventListener('visibilitychange', refreshHour);
-  onCleanup(() => document.removeEventListener('visibilitychange', refreshHour));
+  createEffect(() => [observationBoundary(), indices.data?.to, recentWorkExpired()] as const, refreshIndices);
+  document.addEventListener('visibilitychange', refreshIndices);
+  onCleanup(() => document.removeEventListener('visibilitychange', refreshIndices));
 
   let view!: HTMLDivElement;
   const recovery = useRecoveryPage(scopeIds);
@@ -475,7 +481,7 @@ export function Live(props: { wall: boolean }) {
       <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={props.wall ? undefined : stalls.reload} /></Show>
       <div class="live-cols">
         <div class="live-main">
-          <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} retry={indices.reload}
+          <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} recentWorkExpired={recentWorkExpired()} retry={indices.reload}
             timezone={prefs.value.timezone || undefined} wall={props.wall} initial={chartSelection} onSelection={selection => { chartSelection = selection; }} />
           {figuresBlock()}
           <section class="live-hosts" aria-label="Hosts">

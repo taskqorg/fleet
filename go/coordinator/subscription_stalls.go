@@ -42,19 +42,32 @@ func quotaWaitOf(blocked []*candidate, first *candidate, detail string, now int6
 		return nil
 	}
 	var wait *dispatchQuotaWait
+	unknownReset := false
 	for _, c := range blocked {
-		if subscriptionCause(c) != "limit" || c.Harness == "" {
+		if subscriptionCause(c) != "limit" || c.quotaOnlyResetAt == nil || c.Harness == "" {
 			continue
 		}
 		if wait == nil {
 			wait = &dispatchQuotaWait{Harness: c.Harness, Detail: detail}
 		}
-		if c.Harness != wait.Harness || c.limitReading == nil {
+		if c.Harness != wait.Harness {
 			continue
 		}
-		at := int64(valueOr(c.limitReading.ResetsAt))
-		if at > now && (wait.ResetAt == 0 || at < wait.ResetAt) {
+		at := *c.quotaOnlyResetAt
+		if at <= now {
+			unknownReset = true
+		} else if wait.ResetAt == 0 || at < wait.ResetAt {
 			wait.ResetAt = at
+		}
+	}
+	if wait != nil {
+		for _, c := range blocked {
+			if c.Harness == wait.Harness && c.quotaNotConfirmed {
+				return nil
+			}
+		}
+		if unknownReset {
+			wait.ResetAt = 0
 		}
 	}
 	return wait

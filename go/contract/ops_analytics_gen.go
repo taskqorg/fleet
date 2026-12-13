@@ -118,6 +118,7 @@ type AnalyticsLiveIndicesReply struct {
 	Lead              []LiveLeadPoint     `json:"lead,omitempty"`
 	LeadMilestones    *LiveLeadMilestones `json:"leadMilestones,omitempty"`
 	Notes             []string            `json:"notes"`
+	RecentAgentWorkAt *int64              `json:"recentAgentWorkAt,omitempty"`
 	RecentAgentWorkMs *float64            `json:"recentAgentWorkMs,omitempty"`
 	TaskCloses        []LiveTaskCloses    `json:"taskCloses,omitempty"`
 	To                string              `json:"to"`

@@ -630,6 +630,7 @@ func (q *Queries) WorkStallStage(ctx context.Context, arg WorkStallStageParams) 
 const workStallsPreparing = `-- name: WorkStallsPreparing :many
 SELECT t.id, t.code, t.title, (e.host_id IS NOT NULL)::boolean AS placed,
   coalesce(h.host_id, '')::text AS visible_host,
+  coalesce(e.wait_reason, '')::text AS wait_reason,
   coalesce(e.data->>'waitDetail', '')::text AS wait_detail,
   (e.data->'quotaWait')::jsonb AS quota_wait,
   coalesce(e.started_at,
@@ -656,6 +657,7 @@ type WorkStallsPreparingRow struct {
 	Title       string
 	Placed      bool
 	VisibleHost string
+	WaitReason  string
 	WaitDetail  string
 	QuotaWait   []byte
 	Since       time.Time
@@ -676,6 +678,7 @@ func (q *Queries) WorkStallsPreparing(ctx context.Context, arg WorkStallsPrepari
 			&i.Title,
 			&i.Placed,
 			&i.VisibleHost,
+			&i.WaitReason,
 			&i.WaitDetail,
 			&i.QuotaWait,
 			&i.Since,

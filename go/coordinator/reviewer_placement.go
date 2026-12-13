@@ -91,6 +91,11 @@ func reviewProfile(q *Request, choice string) (rawObject, error) {
 
 // reviewQuota keeps the scheduler's subscription thresholds and probe interval. A new window needs a new observation.
 func reviewQuota(switchPct *float64, readings []Reading, now int64, interval time.Duration, model string) (string, *Reading, time.Time) {
+	reason, reading, probe, _ := reviewQuotaEvidence(switchPct, readings, now, interval, model)
+	return reason, reading, probe
+}
+
+func reviewQuotaEvidence(switchPct *float64, readings []Reading, now int64, interval time.Duration, model string) (string, *Reading, time.Time, int64) {
 	threshold := 100.0
 	if switchPct != nil {
 		threshold = *switchPct
@@ -139,18 +144,18 @@ func reviewQuota(switchPct *float64, readings []Reading, now int64, interval tim
 			label += fmt.Sprintf(" (%g%%)", *blocked.Pct)
 		}
 		if blocked.ResetsAt == nil {
-			return label + ". Reset time unknown.", latest, probe
+			return label + ". Reset time unknown.", latest, probe, 0
 		}
 		label += ". Next reset " + time.UnixMilli(int64(*blocked.ResetsAt)).UTC().Format("2 Jan at 15:04 MST") + "."
 		if blocked.At <= cutoff {
-			return label, latest, probe
+			return label, latest, probe, int64(*blocked.ResetsAt)
 		}
-		return label, latest, time.Time{}
+		return label, latest, time.Time{}, int64(*blocked.ResetsAt)
 	}
 	if freshAt == 0 || expired >= freshAt {
-		return "Quota availability unknown. Waiting for a fresh reading.", nil, time.UnixMilli(max(cutoff, expired))
+		return "Quota availability unknown. Waiting for a fresh reading.", nil, time.UnixMilli(max(cutoff, expired)), 0
 	}
-	return "", nil, time.Time{}
+	return "", nil, time.Time{}, 0
 }
 
 func pinnedPipelineReviewer(q *Request, native, requested string) (rawObject, error) {
