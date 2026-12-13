@@ -70,8 +70,18 @@ func requeueAfterFault(q *Request, e doc, cause string) error {
 	if err := put(q, "host-fault", f); err != nil {
 		return err
 	}
-	// The failed attempt's events stay under an attempt id: the next host numbers its events from the start.
-	if err := exec(q, "UPDATE document SET data=jsonb_set(data,'{executionId}',to_jsonb($1::text||':fault:'||$2::text||':'||$3::text)) WHERE kind IN ('event','event-delta') AND data->>'executionId'=$1", e["id"], host, newID()); err != nil {
+	// The failed attempt stays as its own failed execution with its events: the next host numbers its events from the start.
+	attempt := mapOf(clone(e))
+	aid := astr(e["id"]) + ":fault:" + host + ":" + newID()
+	attempt["id"], attempt["executionId"], attempt["state"], attempt["finishedAt"] = aid, aid, "failed", nowMs()
+	attempt["error"] = cause
+	if err := put(q, "execution", attempt); err != nil {
+		return err
+	}
+	if err := exec(q, "UPDATE execution SET problem=$2 WHERE id=$1", aid, cause); err != nil {
+		return err
+	}
+	if err := exec(q, "UPDATE document SET data=jsonb_set(data,'{executionId}',to_jsonb($2::text)) WHERE kind IN ('event','event-delta') AND data->>'executionId'=$1", e["id"], aid); err != nil {
 		return err
 	}
 	e["hostId"] = nil
@@ -141,9 +151,16 @@ func startedElsewhere(q *Request, e doc) error {
 }
 
 // probeClaimed: the host just took a probe run; the mark renews so one poll sends one probe.
-func probeClaimed(q *Request, k *dispatchContext, host string) error {
+func probeClaimed(q *Request, k *dispatchContext, host string, e doc) error {
 	f := k.faults[host]
 	if f == nil {
+		return nil
+	}
+	key, err := faultKey(q, e)
+	if err != nil {
+		return err
+	}
+	if _, marked := mapOf(f["tasks"])[key]; !marked { // only the marked work is the probe
 		return nil
 	}
 	f["at"] = nowMs()
@@ -216,4 +233,39 @@ func retryFailedTask(q *Request, id string) error {
 	}
 	_, err = enqueue(q, s, astr(mapOf(prev["dispatch"])["input"]), "retry:"+newID(), nil, doc{"deliveryId": id}, "")
 	return err
+}
+
+// pruneHostFaults: a marked task that no longer waits (cancelled, started elsewhere) leaves its mark and the Problem.
+func pruneHostFaults(q *Request) error {
+	fs, err := all(q, "host-fault", nil)
+	if err != nil {
+		return err
+	}
+	for _, f := range fs {
+		tasks, changed := mapOf(f["tasks"]), false
+		for key := range tasks {
+			waiting, err := has(q, "SELECT 1 FROM execution WHERE (task_id=$1 OR id=$1) AND kind='agent_run' AND state='preparing' AND host_id IS NULL", key)
+			if err != nil {
+				return err
+			}
+			if !waiting {
+				delete(tasks, key)
+				changed = true
+			}
+		}
+		if len(tasks) == 0 {
+			if err := clearHostFault(q, astr(f["hostId"])); err != nil {
+				return err
+			}
+		} else if changed {
+			f["tasks"] = tasks
+			if err := put(q, "host-fault", f); err != nil {
+				return err
+			}
+			if err := syncHostFaultProblem(q, f); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

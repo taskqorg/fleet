@@ -838,7 +838,7 @@ func (e *executor) start(c M, cid, execution, session string, p M) error {
 		return workspaceFailed(err)
 	}
 	if !e.insideDirs(dir) {
-		return e.finish(c, "failed", "")
+		return workspaceFailed(errors.New("session directory is outside the allowed directories or cannot be resolved"))
 	}
 	if err := os.WriteFile(filepath.Join(dir, ".fleet-instructions.tmp"), []byte(str0(sp.Instructions)), 0o644); err != nil {
 		return workspaceFailed(err)

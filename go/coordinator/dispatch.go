@@ -579,7 +579,7 @@ func (a *App) dispatchRun(q *Request, polling string) error {
 			if err := recordDecision(q, e, polling, cs, best); err != nil {
 				return err
 			}
-			if err := probeClaimed(q, k, best.Host); err != nil {
+			if err := probeClaimed(q, k, best.Host, e); err != nil {
 				return err
 			}
 			if err := exec(q, "UPDATE execution SET wait_reason=NULL WHERE id=$1", e["id"]); err != nil {
@@ -638,6 +638,9 @@ func (a *App) dispatchRun(q *Request, polling string) error {
 			causes[cause] = stall{reason, e["directedBy"], holder, mapOf(e["dispatch"])["projectId"]}
 			causeOrder = append(causeOrder, cause)
 		}
+	}
+	if err := pruneHostFaults(q); err != nil {
+		return err
 	}
 	heldCause := map[string]bool{}
 	for _, h := range held {

@@ -135,6 +135,8 @@ function TaskDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const alive = useAlive();
   const [confirming, setConfirming] = useState(false);
   const now = Date.now(), off = !online.value;
+  // A failed task retries only when its last run failed preparing on its host (the coordinator refuses any other).
+  const retryable = (x: any) => { const last = (x.executions ?? []).filter((r: any) => !r.kind || r.kind === 'agent_run').at(-1); return !!last && !last.startedAt && String(last.problem ?? '').startsWith('preparation failed'); };
   const act = async (action: string) => { setBusy(action); setFailure(null); try { await op('task_update', { taskId: id, action }); } catch (e: any) { setFailure(e.message); } finally { setBusy(null); setConfirming(false); } };
   if (error && !t) return <article class="detail" data-ui="detail" tabIndex={-1}><ErrorBanner text={`Task did not load: ${error}`} /></article>;
   if (!t) return <article class="detail" data-ui="detail" tabIndex={-1}><Skeleton rows={6} /></article>;
@@ -161,9 +163,9 @@ function TaskDetail({ id, onClose }: { id: string; onClose: () => void }) {
       <OfflineMarker state={state} now={now} />
       {t.state === 'paused'
         ? <Button label={t.pauseReason === 'held' ? 'Release' : 'Continue'} icon="rotate-cw" busy={busy === 'resume'} disabledReason={disabled} onClick={() => act('resume')} />
-        : t.state === 'failed'
+        : t.state === 'failed' && retryable(t)
         ? <Button label="Retry" icon="rotate-cw" busy={busy === 'retry'} disabledReason={disabled} onClick={() => act('retry')} />
-        : !['completed', 'cancelled'].includes(t.state) && <SplitButton main={{ label: 'Pause', icon: 'pause', onClick: () => !off && act('pause') }} alternatives={[{ label: 'Cancel task', icon: 'circle-slash', onClick: () => setConfirming(true) }]} />}
+        : !['completed', 'failed', 'cancelled'].includes(t.state) && <SplitButton main={{ label: 'Pause', icon: 'pause', onClick: () => !off && act('pause') }} alternatives={[{ label: 'Cancel task', icon: 'circle-slash', onClick: () => setConfirming(true) }]} />}
     </header>
     {confirming && <div class="problem warning" role="group" aria-label="Confirm cancel"><b>Cancel this task?</b><span class="facts">Running work is asked to stop; finished external effects stay.</span>
       <span class="acts"><Button label="Yes, cancel" kind="danger" busy={busy === 'cancel'} disabledReason={off ? 'offline' : undefined} onClick={() => act('cancel')} /><Button label="Keep" onClick={() => setConfirming(false)} /></span></div>}
