@@ -49,6 +49,7 @@ type workStallEvidence struct {
 	Key              *workStallKey   `json:"stallKey,omitempty"`
 	CardFault        string          `json:"cardFault,omitempty"`
 	BlockedTaskCodes []string        `json:"blockedTaskCodes,omitempty"`
+	RecoveryWait     *taskStallWait  `json:"recoveryWait,omitempty"`
 
 	connectionProfileOmission bool
 }
@@ -218,6 +219,11 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if err := lenientDecode(open.Data, &old); err != nil {
 			return err
 		}
+		if evidence.OwnerOnlyReason == ownerOnlyNone && prerequisiteWorkStall(evidence.Kind) {
+			if held, err := retainTaskStallWait(q, open, old, taskRow, now); err != nil || held {
+				return err
+			}
+		}
 		if !evidence.matches(old) {
 			if err := problemsCloseIDs(q, []string{open.ID}, "cleared"); err != nil {
 				return err
@@ -235,12 +241,12 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return err
 			}
 			if open.Text != text || !open.StallSince.Equal(since) || !sameStallKey(old.Key, evidence.Key) ||
-				old.OwnerOnlyReason != evidence.OwnerOnlyReason ||
+				old.OwnerOnlyReason != evidence.OwnerOnlyReason || old.RecoveryWait != nil ||
 				!slices.Equal(old.BlockedTaskCodes, evidence.BlockedTaskCodes) {
 				if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: open.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
 					return err
 				}
-				open.Data, open.StallSince = data, &since
+				open.Data, open.StallSince, open.Text = data, &since, text
 			}
 			if len(deadEndActions) > 0 {
 				recordRecoveryDeadEnd(q, "problem_raise", project, taskRow.ID, evidence.ExecutionID, open.ID, cause, "", deadEndActions)
@@ -734,6 +740,19 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		// Problem. Only advance the execution that still owns the signal.
 		signal = len(current) > 0 && current[0].StallKind == previous.StallKind &&
 			current[0].ExecutionID == jsonPathString(p.Data, "executionId")
+	}
+	if previous.TaskID != "" && prerequisiteWorkStall(previous.StallKind) {
+		var evidence workStallEvidence
+		if err := lenientDecode(p.Data, &evidence); err != nil {
+			return err
+		}
+		t, err := taskLoad(q, evidence.TaskID)
+		if err != nil && !errors.Is(err, errNotFound) {
+			return err
+		}
+		if held, err := retainTaskStallWait(q, p, evidence, t, now); err != nil || held {
+			return err
+		}
 	}
 	if previous.StallKind == "idle" || previous.StallKind == "blocked" || previous.StallKind == recoveryExhaustedStall {
 		if pending, err := taskGitLabInstallationPending(q, previous.TaskID); err != nil {

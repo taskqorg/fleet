@@ -152,6 +152,31 @@ SELECT EXISTS (
   WHERE d.task_id=$1 AND d.kind='blocks' AND prerequisite.state='paused' AND prerequisite.tombstoned_at IS NULL
 )::boolean;
 
+-- name: TaskStallObservationSchedules :many
+-- A scheduled observation names its task and installed change. These
+-- instructions can retain a wait and confer no work authority.
+SELECT tr.* FROM trigger tr JOIN session s ON s.id=tr.session_id
+WHERE tr.project_id=sqlc.arg(project_id)::text AND s.project_id=tr.project_id
+  AND s.tombstoned_at IS NULL AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
+  AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
+  AND (s.task_id=sqlc.arg(task_id)::text OR
+    (s.task_id IS NULL AND s.bot_id IS NOT NULL AND s.subject='problems' AND tr.when_kind='daily'))
+  AND tr.text ~* sqlc.arg(observation_pattern)::text
+ORDER BY tr.id;
+
+-- name: TaskStallExternalDecisions :many
+SELECT * FROM question
+WHERE task_id=sqlc.arg(task_id)::text AND project_id=sqlc.arg(project_id)::text AND tombstoned_at IS NULL
+  AND kind='operator_decision' AND state IN ('open','answered')
+  AND data->'deliveryAuthority'->>'authority'='external_authority'
+ORDER BY seq DESC;
+
+-- name: TaskStallLatestReviewRefusal :one
+SELECT value FROM audit_log
+WHERE target='task:'||sqlc.arg(task_id)::text AND field='review-not-converging'
+  AND project_id=sqlc.arg(project_id)::text
+ORDER BY seq DESC LIMIT 1;
+
 -- name: WorkStallStage :exec
 UPDATE problem SET stall_since= @since::timestamptz, stall_stage= @stage::text,
   stall_deadline=sqlc.narg(deadline)::timestamptz, stall_pass_id=NULL,

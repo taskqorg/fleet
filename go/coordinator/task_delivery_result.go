@@ -1869,6 +1869,11 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		return "registered live check requires evidence", time.Time{}, deliveredTaskDecision(q, t, e,
 			"The registered live check has no verified result on its bound installation and selection.")
 	}
+	if taskDeliveryInstalled(pr) {
+		if wait, err := scheduledStallObservation(q, t, now); err != nil || wait.Reason != "" {
+			return wait.Reason, wait.ScheduledAt, err
+		}
+	}
 	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), key)
 	if err != nil {
 		return "", time.Time{}, err

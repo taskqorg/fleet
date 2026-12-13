@@ -1849,6 +1849,9 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 	var denied *HTTPError
 	var stall workStallDecision
 	if err == nil && lenientDecode(row.Data, &stall) == nil {
+		if wait, err := stallQuestionPrerequisite(q, row, stall.ProblemID); err != nil || wait.Reason != "" {
+			return "unavailable", err
+		}
 		options := tgChoices(row.Options)
 		if isDeliveryCancelDecision(row, stall) {
 			if blocked != nil {
@@ -1989,6 +1992,9 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	if cur.State != db.QuestionStateWithdrawn {
 		return cur, nil
 	}
+	if jsonPathString(cur.Data, "withdrawal.kind") == stallPrerequisiteWithdrawal {
+		return cur, nil
+	}
 	var stall workStallDecision
 	if lenientDecode(cur.Data, &stall) == nil && (stall.DeliveryPremise != nil || stall.ClosedChange != nil || isDeliveryCancelDecision(cur, stall)) {
 		return cur, nil
@@ -2103,12 +2109,20 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		return questionRecord(q, id)
 	}
 	if cur.State != db.QuestionStateOpen {
+		if jsonPathString(cur.Data, "withdrawal.kind") == stallPrerequisiteWithdrawal {
+			return nil, fail(409, jsonPathString(cur.Data, "withdrawal.reason"))
+		}
 		if closedChange || deliveryCancel {
 			if reason := jsonPathString(cur.Data, "withdrawal.reason"); reason != "" {
 				return nil, fail(409, reason)
 			}
 		}
 		return nil, fail(409, "Question withdrawn")
+	}
+	if wait, err := stallQuestionPrerequisite(q, cur, stall.ProblemID); err != nil {
+		return nil, err
+	} else if wait.Reason != "" {
+		return nil, fail(409, wait.Reason)
 	}
 	if answer == coverageWaitOption && coverageResetExpired(stall.CoverageResetAt, nowMs()) {
 		return nil, fail(409, coverageResetPassed)

@@ -196,6 +196,152 @@ func (q *Queries) TaskStallBlockedTaskCodes(ctx context.Context, dependsOnTaskID
 	return items, nil
 }
 
+const taskStallExternalDecisions = `-- name: TaskStallExternalDecisions :many
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+WHERE task_id=$1::text AND project_id=$2::text AND tombstoned_at IS NULL
+  AND kind='operator_decision' AND state IN ('open','answered')
+  AND data->'deliveryAuthority'->>'authority'='external_authority'
+ORDER BY seq DESC
+`
+
+type TaskStallExternalDecisionsParams struct {
+	TaskID    string
+	ProjectID string
+}
+
+func (q *Queries) TaskStallExternalDecisions(ctx context.Context, arg TaskStallExternalDecisionsParams) ([]Question, error) {
+	rows, err := q.db.Query(ctx, taskStallExternalDecisions, arg.TaskID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Question
+	for rows.Next() {
+		var i Question
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.ExecutionID,
+			&i.SessionID,
+			&i.Text,
+			&i.Options,
+			&i.AskedBy,
+			&i.AskedAt,
+			&i.Answer,
+			&i.AnsweredBy,
+			&i.AnsweredAt,
+			&i.State,
+			&i.UpdatedAt,
+			&i.Data,
+			&i.Seq,
+			&i.Cause,
+			&i.AddressedTo,
+			&i.RequestID,
+			&i.Code,
+			&i.TombstonedAt,
+			&i.Class,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskStallLatestReviewRefusal = `-- name: TaskStallLatestReviewRefusal :one
+SELECT value FROM audit_log
+WHERE target='task:'||$1::text AND field='review-not-converging'
+  AND project_id=$2::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type TaskStallLatestReviewRefusalParams struct {
+	TaskID    string
+	ProjectID string
+}
+
+func (q *Queries) TaskStallLatestReviewRefusal(ctx context.Context, arg TaskStallLatestReviewRefusalParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, taskStallLatestReviewRefusal, arg.TaskID, arg.ProjectID)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
+}
+
+const taskStallObservationSchedules = `-- name: TaskStallObservationSchedules :many
+SELECT tr.id, tr.session_id, tr.bot_id, tr.project_id, tr.revision, tr.name, tr.preset_id, tr.text, tr.when_kind, tr.every_ms, tr.daily_time, tr.daily_zone, tr.if_changed, tr.enabled, tr.effective_since, tr.change_cursor, tr.next_at, tr.last_slot, tr.fires, tr.last_fire_at, tr.quiet_checks, tr.quiet_since, tr.last_error, tr.limits_signaled, tr.created_at, tr.observed_schedule_day, tr.scheduled_fires, tr.delivery_watch, tr.shadow, tr.enabled_by FROM trigger tr JOIN session s ON s.id=tr.session_id
+WHERE tr.project_id=$1::text AND s.project_id=tr.project_id
+  AND s.tombstoned_at IS NULL AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL
+  AND tr.enabled AND NOT tr.shadow AND tr.name<>'' AND tr.when_kind IN ('daily','every')
+  AND (s.task_id=$2::text OR
+    (s.task_id IS NULL AND s.bot_id IS NOT NULL AND s.subject='problems' AND tr.when_kind='daily'))
+  AND tr.text ~* $3::text
+ORDER BY tr.id
+`
+
+type TaskStallObservationSchedulesParams struct {
+	ProjectID          string
+	TaskID             string
+	ObservationPattern string
+}
+
+// A scheduled observation names its task and installed change. These
+// instructions can retain a wait and confer no work authority.
+func (q *Queries) TaskStallObservationSchedules(ctx context.Context, arg TaskStallObservationSchedulesParams) ([]Trigger, error) {
+	rows, err := q.db.Query(ctx, taskStallObservationSchedules, arg.ProjectID, arg.TaskID, arg.ObservationPattern)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Trigger
+	for rows.Next() {
+		var i Trigger
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.BotID,
+			&i.ProjectID,
+			&i.Revision,
+			&i.Name,
+			&i.PresetID,
+			&i.Text,
+			&i.WhenKind,
+			&i.EveryMs,
+			&i.DailyTime,
+			&i.DailyZone,
+			&i.IfChanged,
+			&i.Enabled,
+			&i.EffectiveSince,
+			&i.ChangeCursor,
+			&i.NextAt,
+			&i.LastSlot,
+			&i.Fires,
+			&i.LastFireAt,
+			&i.QuietChecks,
+			&i.QuietSince,
+			&i.LastError,
+			&i.LimitsSignaled,
+			&i.CreatedAt,
+			&i.ObservedScheduleDay,
+			&i.ScheduledFires,
+			&i.DeliveryWatch,
+			&i.Shadow,
+			&i.EnabledBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskStallPausedPrerequisite = `-- name: TaskStallPausedPrerequisite :one
 SELECT EXISTS (
   SELECT 1 FROM task_dependency d JOIN task prerequisite ON prerequisite.id=d.depends_on_task_id
