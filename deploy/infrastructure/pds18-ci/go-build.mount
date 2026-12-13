@@ -5,7 +5,8 @@ Description=Record access times for the PDS18 Go build cache
 What=/srv/ci-cache/go-build
 Where=/srv/ci-cache/go-build
 Type=none
-Options=bind,strictatime
+# nodev makes libmount on Ubuntu 24.04 apply the bind remount and its atime mode.
+Options=bind,nodev,strictatime
 
 [Install]
 WantedBy=local-fs.target

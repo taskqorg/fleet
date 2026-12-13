@@ -74,37 +74,49 @@ def trim_root():
     subprocess.run(["fstrim", "--verbose", "/"], check=True)
 
 
+def cache_bytes():
+    # Use allocated blocks rather than apparent size. Include cache directory overhead.
+    return int(subprocess.check_output(["du", "-sx", "-B1", CACHE]).split()[0])
+
+
+def evict(used):
+    files = []
+    for directory, _, names in os.walk(CACHE, onerror=raise_walk_error):
+        for name in names:
+            path = Path(directory, name)
+            if path == CACHE / "trim.txt":
+                continue
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            # Go's cache files have one link. Keep accounting correct if a link exists.
+            size = info.st_blocks * 512 if info.st_nlink == 1 else 0
+            files.append((info.st_atime_ns, path, size))
+
+    for _, path, size in sorted(files):
+        path.unlink()
+        used -= size
+        if used < 30 * GIB:
+            break
+
+
 def prune():
     with cache_lock(exclusive=True):
-        # Use allocated blocks rather than apparent size. Include cache directory overhead.
-        used = int(subprocess.check_output(["du", "-sx", "-B1", CACHE]).split()[0])
-        if used <= 40 * GIB:
+        pending = STATE / "prune.pending"
+        used = cache_bytes()
+        if used <= 40 * GIB and not pending.exists():
             return
 
-        files = []
-        for directory, _, names in os.walk(CACHE, onerror=raise_walk_error):
-            for name in names:
-                path = Path(directory, name)
-                if path == CACHE / "trim.txt":
-                    continue
-                info = path.lstat()
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                # Go's cache files have one link. Keep accounting correct if a link exists.
-                size = info.st_blocks * 512 if info.st_nlink == 1 else 0
-                files.append((info.st_atime_ns, path, size))
-
-        for _, path, size in sorted(files):
-            path.unlink()
-            used -= size
-            if used < 30 * GIB:
-                break
-
-        remaining = int(subprocess.check_output(["du", "-sx", "-B1", CACHE]).split()[0])
-        if remaining >= 30 * GIB:
-            raise RuntimeError(f"PDS18 Go cache is still {remaining} bytes after eviction")
-        print(f"Pruned {CACHE} to {remaining} bytes.", flush=True)
+        # Resume an interrupted eviction, or retry fstrim, even below the high watermark.
+        pending.touch()
+        if used >= 30 * GIB:
+            evict(used)
+            used = cache_bytes()
+        if used >= 30 * GIB:
+            raise RuntimeError(f"PDS18 Go cache is still {used} bytes after eviction")
+        print(f"Pruned {CACHE} to {used} bytes.", flush=True)
         trim_root()
+        pending.unlink()
 
 
 def raise_walk_error(error):

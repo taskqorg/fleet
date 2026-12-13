@@ -78,8 +78,6 @@ install -d -o root -g cipool -m 2775 "$cache" "$cache"/{go-build,gomod,ms-playwr
 # hardening) refuse group-writable files and directories of their own.
 command -v setfacl >/dev/null || NEEDRESTART_MODE=l apt-get install -y -q acl
 setfacl -R -m g:cipool:rwX -m d:g:cipool:rwX -m d:m::rwx "$cache"
-# The pnpm store was shared once; each slot keeps its own now (below).
-rm -rf "$cache/pnpm-store"
 install -d -o root -g root -m 0755 "$state"
 install -d -o root -g cipool -m 3770 "$state/leases"
 for lock in entry.lock cache.lock; do
@@ -130,7 +128,9 @@ ENV
   grep -Fxq "GOCACHE=$dir/_work/_temp/go-build" "$dir/.env"
 done
 systemctl daemon-reload
-systemctl enable --now "$mount_unit"
+systemctl enable "$mount_unit"
+# Reapply the mount options if a previous setup mounted the path before failing.
+systemctl restart "$mount_unit"
 /usr/local/bin/fleet-ci-go-cache check
 # Publish readiness after every slot and the mount are configured. If interrupted
 # after this point, all legacy jobs already inherit their private cache.

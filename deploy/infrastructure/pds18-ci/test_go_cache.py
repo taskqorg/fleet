@@ -58,6 +58,36 @@ class CacheTest(unittest.TestCase):
         self.assertTrue(executable.exists())
         self.trim.assert_called_once()
 
+    def test_retry_finishes_eviction_started_above_cap(self):
+        paths = [self.entry(f"entry-{i}", i + 100) for i in range(6)]
+
+        def interrupt_eviction(_):
+            for path in paths[:2]:
+                path.unlink()
+            raise OSError("interrupted after dropping below the start watermark")
+
+        with patch.object(cache, "evict", side_effect=interrupt_eviction):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                cache.prune()
+
+        self.assertGreaterEqual(cache.cache_bytes(), 30 * cache.GIB)
+        self.assertLessEqual(cache.cache_bytes(), 40 * cache.GIB)
+        cache.prune()
+        self.assertFalse(paths[2].exists())
+        self.trim.assert_called_once()
+
+    def test_retry_trims_after_eviction_already_finished(self):
+        for i in range(6):
+            self.entry(f"entry-{i}", i + 100)
+        with patch.object(cache, "trim_root", side_effect=OSError("trim unavailable")):
+            with self.assertRaisesRegex(OSError, "trim unavailable"):
+                cache.prune()
+        self.check_trim_size()
+
+        cache.prune()
+        self.trim.assert_called_once()
+        self.assertFalse((cache.STATE / "prune.pending").exists())
+
     def test_guard_keeps_above_threshold_and_clears_below_it(self):
         path = self.entry("00/hash-d/tool", 100)
         with patch.object(cache, "free_bytes", return_value=25 * cache.GIB):
