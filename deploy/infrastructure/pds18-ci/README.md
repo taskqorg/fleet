@@ -45,6 +45,12 @@ logind keeps users' IPC: `RemoveIPC=no` in `/etc/systemd/logind.conf.d/50-fleet-
 
 ## Guest disk space
 
+`fleet-ci-cache-prune.timer` checks `/srv/ci-cache/go-build` hourly. When its files occupy more than 40 GiB, it deletes the least recently used entries until file usage is below 30 GiB, then trims the guest root filesystem. The service logs allocated bytes before and after pruning. Recency follows Go's cache modification-time marks, including the parent directory for a cached executable.
+
+The self-hosted CI `go` and `app` jobs and release `build` job check available space on the cache filesystem before build setup. Below 25 GiB available, they log and clear the Go build cache. Go rebuilds evicted entries on the next lookup. Both cleanup paths lock the cache directory exclusively, and steps using Go build artifacts hold a shared lock for the whole command. Cleanup can run alongside other job steps and waits for cache users to finish, including commands that already resolved a cached path. The cache root remains in place as the lock inode.
+
+On the existing guest, wait for jobs from before the change to finish. From the updated checkout, run `sudo bash deploy/infrastructure/pds18-ci/pool.sh --install-cache-timer` in the guest. This installs and enables the timer without registering or restarting runners. Confirm it with `systemctl is-active fleet-ci-cache-prune.timer` and inspect hourly readings with `journalctl -u fleet-ci-cache-prune.service --since '24 hours ago'`. After a day of pushes to `main`, confirm the readings are within the cap after any cleanup and check that a native release passed.
+
 The guest disk is a qcow2 overlay that grows as the guest writes. The drive has `discard=unmap,detect-zeroes=unmap`, so blocks the guest frees go back to the host when the guest trims them; the guest's weekly `fstrim.timer` does that. Without it the image only grows: on 2026-12-02 it held 152 GiB on the host for 56 GiB used in the guest, and one `fstrim -av` after enabling discard brought it to 55 GiB. To reclaim at once, run `sudo fstrim -av` in the guest.
 
 ## Guest state the release job keeps
@@ -58,7 +64,8 @@ To take the pool out of use, stop the runner services (`systemctl stop 'actions.
 ## Interface
 
 - [prepare.sh](prepare.sh): root-only host preparation; pinned signed Ubuntu image, package simulation, guest disk/seed and dedicated service/network definitions. The script creates a 64 GiB overlay; the operational guest profile described above is not a readback performed by this script.
-- [pool.sh](pool.sh): root-only guest runner registration with a requested slot count and token on stdin. Existing registrations are retained; only newly installed runner services are started.
+- [pool.sh](pool.sh): root-only guest runner registration with a requested slot count and token on stdin. Existing registrations are retained; only newly installed runner services are started. `--install-cache-timer` installs guest cache maintenance by itself.
+- [cache-space.py](cache-space.py), [fleet-ci-cache-prune.service](fleet-ci-cache-prune.service), [fleet-ci-cache-prune.timer](fleet-ci-cache-prune.timer): shared Go build cache cleanup and its hourly schedule.
 - [check-network.py](check-network.py): guest-side protected-endpoint rejection probes and a public GitHub DNS/TLS request.
 - [cloud-init.yaml](cloud-init.yaml), [network-config.yaml](network-config.yaml): guest initialization and fixed QEMU-user-network address.
 - [fleet-ci-vm.service](fleet-ci-vm.service), [fleet-ci.slice](fleet-ci.slice), [fleet-ci-network.service](fleet-ci-network.service): VM resource envelope and host-owned network boundary.
@@ -73,4 +80,4 @@ Preparation installs packages, creates a service user, image/overlay/seed, manag
 
 ## Verification
 
-README edits: `git diff --check` and relative-link validation.  Provisioning and guest probes require the dedicated host/guest and the runbook's capacity, admission and network readbacks; do not run them on a developer machine as bootstrap checks.
+Run `python3 -B deploy/infrastructure/pds18-ci/test-cache-space.py` on Linux to exercise cache usage, eviction order, the free-space guard and locking with temporary directories. For README edits, run `git diff --check` and validate relative links. Provisioning and guest probes require the dedicated host and guest plus the runbook's capacity, admission and network readbacks.

@@ -228,6 +228,9 @@ jobs:
           path: .release
           sparse-checkout: deploy
           persist-credentials: false
+      - name: Guard free space on the PDS18 cache filesystem
+        if: runner.environment == 'self-hosted'
+        run: python3 .release/deploy/infrastructure/pds18-ci/cache-space.py guard "$GOCACHE"
       - uses: pnpm/action-setup@v4
       # The self-hosted runner keeps the pnpm store and the Go caches on its disk (20 MB/s); restoring GitHub's copies
       # over them only costs writes. The hosted fallback has nothing on disk and uses them.
@@ -243,6 +246,7 @@ jobs:
       - name: Build
         id: build
         env:
+          PDS18_RUNNER: ${{ runner.environment == 'self-hosted' }}
           VERSION: ${{ needs.gate.outputs.version }}
           PREVIOUS: ${{ needs.gate.outputs.previous }}
           SHA: ${{ needs.gate.outputs.sha }}
@@ -256,7 +260,11 @@ jobs:
           RELEASE_PACING=$(.release/deploy/release-pacing.sh "$SHA" "$VERSION" "$PREVIOUS" "${URGENCY:-normal}")
           export RELEASE_PACING
           echo "pacing: $RELEASE_PACING" | tee -a "$GITHUB_STEP_SUMMARY"
-          deploy/build-release.sh "$SHA" out "$VERSION" "$PREVIOUS" linux/amd64 darwin/arm64
+          cache_lock=()
+          if [[ "$PDS18_RUNNER" == true ]]; then
+            cache_lock=(flock --shared "$GOCACHE")
+          fi
+          "${cache_lock[@]}" deploy/build-release.sh "$SHA" out "$VERSION" "$PREVIOUS" linux/amd64 darwin/arm64
           printf '%s\n' "$RELEASE_PACING" > out/pacing.json
       - name: Selftest linux binaries
         id: selftest

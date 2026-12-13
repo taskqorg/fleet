@@ -1,0 +1,9 @@
+[Unit]
+Description=Prune the PDS18 runner Go build cache and trim freed blocks
+
+[Service]
+Type=oneshot
+User=ci
+Group=cipool
+ExecCondition=/usr/local/sbin/fleet-ci-cache-space prune /srv/ci-cache/go-build
+ExecStart=+/usr/sbin/fstrim -v /

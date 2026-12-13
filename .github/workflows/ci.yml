@@ -87,6 +87,9 @@ jobs:
           out=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager RemoveIPC)
           [ "$out" = 'b false' ] || { echo "::error::PDS18 must keep PostgreSQL IPC across logins (RemoveIPC: $out)"; exit 1; }
           echo "FLEET_TEST_PGDATA=$RUNNER_TEMP/pg" >> "$GITHUB_ENV"
+      - name: Guard free space on the PDS18 cache filesystem
+        if: runner.environment == 'self-hosted'
+        run: python3 deploy/infrastructure/pds18-ci/cache-space.py guard "$GOCACHE"
       - uses: actions/setup-go@v5
         if: runner.environment == 'self-hosted'
         with:
@@ -122,7 +125,13 @@ jobs:
           node-version: 22
       - name: Run scripts/check.sh go (cache ${{ runner.environment == 'self-hosted' && 'PDS18' || steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
         if: needs.reuse.outputs.evidence == ''
-        run: scripts/check.sh go
+        env:
+          PDS18_RUNNER: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          if [[ "$PDS18_RUNNER" == true ]]; then
+            exec flock --shared "$GOCACHE" scripts/check.sh go
+          fi
+          exec scripts/check.sh go
       - uses: pnpm/action-setup@v4
         if: needs.reuse.outputs.evidence == ''
       - name: Install UI check dependencies
@@ -201,6 +210,9 @@ jobs:
         if: needs.reuse.outputs.evidence == ''
         with:
           persist-credentials: false
+      - name: Guard free space on the PDS18 cache filesystem
+        if: runner.environment == 'self-hosted'
+        run: python3 deploy/infrastructure/pds18-ci/cache-space.py guard "$GOCACHE"
       - name: Identify PR checkout tree
         if: github.event_name == 'pull_request'
         id: tree

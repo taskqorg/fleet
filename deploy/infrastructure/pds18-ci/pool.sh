@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run as root inside the guest: the warm runner pool (README, "Runner pool"). Idempotent; registers only missing slots.
 #   pool.sh <slots>            e.g. pool.sh 4: slot 1 is user ci (fleet-pds18-kvm-1), slot n is user ci<n>
+#   pool.sh --install-cache-timer   update only cache maintenance on a provisioned guest
 # A missing slot needs a registration token: feed one on stdin (gh api -X POST orgs/taskqorg/actions/runners/registration-token -q .token).
 # Each slot is its own user, so one job's pkill, /dev/shm cleanup, HOME and ports-by-socket stay its own; the warm caches
 # are one group-writable tree all slots share. Toolchains stay per slot (actions/tool-cache replaces a version's
@@ -8,6 +9,17 @@
 # the bins, which only the file's owner may). Only new slots start; restart an existing idle slot's service to apply a changed .env.
 set -euo pipefail
 slots=${1:?slots}
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+install_cache_timer() {
+  install -m 0755 "$source_dir/cache-space.py" /usr/local/sbin/fleet-ci-cache-space
+  install -m 0644 "$source_dir"/fleet-ci-cache-prune.{service,timer} /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable --now fleet-ci-cache-prune.timer
+}
+if [ "$slots" = --install-cache-timer ]; then
+  install_cache_timer
+  exit 0
+fi
 cache=/srv/ci-cache
 version=2.338.2 sha=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 [ "$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager RemoveIPC)" = "b false" ]
@@ -53,5 +65,5 @@ PLAYWRIGHT_BROWSERS_PATH=$cache/ms-playwright
 ENV
   chown "$user:$user" "$dir/.env"
 done
-systemctl daemon-reload
+install_cache_timer
 for name in $new; do systemctl restart "actions.runner.taskqorg.$name.service"; done
