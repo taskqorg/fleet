@@ -998,7 +998,10 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	var none taskAcceptanceResult
 	requirement, err := taskLiveCheck(t)
 	_, installed := deliveryCheckInstallation(pr)
-	if err != nil || requirement == "" || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed {
+	// Without a live check, a later turn of the publisher's own conversation
+	// that reports the result can still not displace the exact publisher's originals.
+	noCheck := requirement == ""
+	if err != nil || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed {
 		return none, err
 	}
 	ref, parseErr := url.Parse(pr.URL)
@@ -1014,9 +1017,11 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" || designStageExecution(latest) || latest.SessionID == nil {
 		return none, err
 	}
-	checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID)
-	if err != nil || !checkTurn {
-		return none, err
+	if !noCheck {
+		checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID)
+		if err != nil || !checkTurn {
+			return none, err
+		}
 	}
 	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(),
@@ -1037,6 +1042,22 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		(!deliverySuppliesResult(t, pr) && run.Outcome != "succeeded") {
 		return none, err
 	}
+	// A publisher outside the latest turn's conversation cannot block or supply its result.
+	var continuation db.TaskInstalledCheckContinuesPublisherRow
+	if noCheck {
+		if deref(run.SessionID) != deref(latest.SessionID) {
+			return none, nil
+		}
+		// Unrelated intervening work also rules the publisher out before its artifacts are read.
+		same, err := q.db().TaskSessionContinuesPublisher(q.ctx(), db.TaskSessionContinuesPublisherParams{
+			PublisherID: run.ID, LatestID: latest.ID, PublishedAt: publisher.PublishedAt,
+			Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+		})
+		if err != nil || !same.Continued {
+			return none, err
+		}
+		continuation = db.TaskInstalledCheckContinuesPublisherRow{Continued: same.Continued, InterveningIds: same.InterveningIds}
+	}
 	// An admitted verifier cannot supply an implementation original the exact
 	// publisher still owes, even if a later provenance check rules out the pair.
 	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
@@ -1052,13 +1073,15 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	if err != nil || len(result.required) == 0 {
 		return none, err
 	}
-	continuation, err := q.db().TaskInstalledCheckContinuesPublisher(q.ctx(), db.TaskInstalledCheckContinuesPublisherParams{
-		PublisherID: run.ID, VerifierID: latest.ID, VerificationKey: deliveryCheckKey(t.ID, requirement, pr),
-		DeliveredAt: tsOf(&landed), PublishedAt: publisher.PublishedAt,
-		Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
-	})
-	if err != nil || !continuation.Continued {
-		return none, err
+	if !noCheck {
+		continuation, err = q.db().TaskInstalledCheckContinuesPublisher(q.ctx(), db.TaskInstalledCheckContinuesPublisherParams{
+			PublisherID: run.ID, VerifierID: latest.ID, VerificationKey: deliveryCheckKey(t.ID, requirement, pr),
+			DeliveredAt: tsOf(&landed), PublishedAt: publisher.PublishedAt,
+			Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+		})
+		if err != nil || !continuation.Continued {
+			return none, err
+		}
 	}
 	reviewed, err := q.db().TaskDeliveryHasIndependentReview(q.ctx(), db.TaskDeliveryHasIndependentReviewParams{
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(),
