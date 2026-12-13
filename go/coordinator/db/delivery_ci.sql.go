@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const deliveryCIWorkers = `-- name: DeliveryCIWorkers :many
@@ -185,6 +187,58 @@ func (q *Queries) DeliveryClosedDecisionRecord(ctx context.Context, arg Delivery
 	var value []byte
 	err := row.Scan(&value)
 	return value, err
+}
+
+const deliveryClosedWithdrawn = `-- name: DeliveryClosedWithdrawn :one
+SELECT EXISTS (
+ SELECT FROM question q
+ WHERE q.cause = $1::text AND q.task_id = $2::text
+  AND q.project_id = $3::text AND q.tombstoned_at IS NULL
+  AND q.kind = 'operator_decision' AND q.state = 'withdrawn' AND q.asked_by = 'fleet'
+  AND q.session_id IS NULL AND q.execution_id IS NULL
+  AND q.data->>'escalation' = 'closed-change'
+  AND q.data->'closedChange'->>'change' = $4::text
+  AND q.data->'closedChange'->>'branch' = $5::text
+  AND q.data->'closedChange'->>'baseBranch' = $6::text
+  AND q.data->'closedChange'->>'head' = $7::text
+  AND coalesce($8::timestamptz, '-infinity') <= q.asked_at
+  AND EXISTS (
+   SELECT FROM audit_log a
+   WHERE a.target = 'question:' || q.id AND a.project_id = q.project_id
+    AND a.field = 'state' AND a.previous = '"open"' AND a.value = '"withdrawn"'
+    AND a.actor = q.data->'withdrawal'->>'actor' AND a.actor <> 'fleet' AND a.on_behalf_of IS NULL
+    AND a.payload->>'reason' = q.data->'withdrawal'->>'reason'
+  )
+)::boolean
+`
+
+type DeliveryClosedWithdrawnParams struct {
+	Cause      string
+	TaskID     string
+	ProjectID  string
+	Change     string
+	Branch     string
+	BaseBranch string
+	Head       string
+	ClosedAt   pgtype.Timestamptz
+}
+
+// Only a direct, audited administrator withdrawal of Fleet's typed card suppresses a repeat.
+// A later forge closure can create a new card even when it has the same head.
+func (q *Queries) DeliveryClosedWithdrawn(ctx context.Context, arg DeliveryClosedWithdrawnParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryClosedWithdrawn,
+		arg.Cause,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Change,
+		arg.Branch,
+		arg.BaseBranch,
+		arg.Head,
+		arg.ClosedAt,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const deliveryCompletionReceipt = `-- name: DeliveryCompletionReceipt :one

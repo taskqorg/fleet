@@ -235,6 +235,30 @@ SELECT (EXISTS (
   )
 ))::boolean;
 
+-- name: DeliveryClosedWithdrawn :one
+-- Only a direct, audited administrator withdrawal of Fleet's typed card suppresses a repeat.
+-- A later forge closure can create a new card even when it has the same head.
+SELECT EXISTS (
+ SELECT FROM question q
+ WHERE q.cause = sqlc.arg(cause)::text AND q.task_id = sqlc.arg(task_id)::text
+  AND q.project_id = sqlc.arg(project_id)::text AND q.tombstoned_at IS NULL
+  AND q.kind = 'operator_decision' AND q.state = 'withdrawn' AND q.asked_by = 'fleet'
+  AND q.session_id IS NULL AND q.execution_id IS NULL
+  AND q.data->>'escalation' = 'closed-change'
+  AND q.data->'closedChange'->>'change' = sqlc.arg(change)::text
+  AND q.data->'closedChange'->>'branch' = sqlc.arg(branch)::text
+  AND q.data->'closedChange'->>'baseBranch' = sqlc.arg(base_branch)::text
+  AND q.data->'closedChange'->>'head' = sqlc.arg(head)::text
+  AND coalesce(sqlc.narg(closed_at)::timestamptz, '-infinity') <= q.asked_at
+  AND EXISTS (
+   SELECT FROM audit_log a
+   WHERE a.target = 'question:' || q.id AND a.project_id = q.project_id
+    AND a.field = 'state' AND a.previous = '"open"' AND a.value = '"withdrawn"'
+    AND a.actor = q.data->'withdrawal'->>'actor' AND a.actor <> 'fleet' AND a.on_behalf_of IS NULL
+    AND a.payload->>'reason' = q.data->'withdrawal'->>'reason'
+  )
+)::boolean;
+
 -- name: DeliveryTaskNewerChange :one
 -- Whether a newer published change number exists for this task in the same repository.
 SELECT EXISTS (
