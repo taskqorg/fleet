@@ -36,11 +36,9 @@ func reviewRetryRequester(q *Request, p db.Problem) (string, error) {
 	}
 	bot, _ := problemCaller(q)
 	project := deref(p.ProjectID)
-	if assignedRecoveryBot(q, p, bot) {
-		if err := checkRecoveryDuty(q, p, bot); err != nil {
-			return "", err
-		}
-	} else if bot != "" || !mayEditProject(q) || !mayAccessProjectID(q.person, project) {
+	if duty, err := recoveryDutyCaller(q, p, bot); err != nil {
+		return "", err
+	} else if !duty && (bot != "" || !mayEditProject(q) || !mayAccessProjectID(q.person, project)) {
 		return "", fail(403, "Only assigned duty or a project operator can request this review again")
 	}
 	data, _ := openObject(p.Data)

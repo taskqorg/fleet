@@ -178,6 +178,7 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 		purgedDuringWait    bool
 		replanBeforeTimeout bool
 		replanBeforeRetry   bool
+		ownerBotRetry       bool
 	}{
 		{name: "pending-report-with-reply", retainedReply: true},
 		{name: "pending-report-without-reply"},
@@ -185,6 +186,7 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 		{name: "report-purged-during-wait", retainedReply: true, purgedDuringWait: true},
 		{name: "report-expired-after-replan", replanBeforeTimeout: true},
 		{name: "retry-requested-after-replan", replanBeforeRetry: true},
+		{name: "retry-requested-by-owner-bot", ownerBotRetry: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := tc.name
@@ -311,6 +313,17 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 			if detail.Recovery == nil || len(detail.Recovery.Actions) != 1 ||
 				detail.Recovery.Actions[0].Action != requestReviewAgain || detail.Recovery.Actions[0].Status != "eligible" {
 				t.Fatalf("missing report recovery: %+v", detail.Recovery)
+			}
+			if tc.ownerBotRetry {
+				// What problem_get lists as eligible to the Problem's owner bot, that bot applies.
+				const bot, botRun = "review-retry-duty", "review-retry-duty-run"
+				seedProblemsDutyRun(t, e, bot, botRun, "hello-world")
+				lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, detail.Problem.Id, bot)
+				if !applyEligibleAsOwnerBot(t, e, detail.Problem.Id, botRun, requestReviewAgain, nil) {
+					t.Fatalf("%s is not listed as eligible to the owner bot", requestReviewAgain)
+				}
+				checkProblems(run, 0)
+				return
 			}
 			args := doc{"id": detail.Problem.Id, "action": requestReviewAgain, "reason": "Review still needed"}
 			if tc.replanBeforeRetry {

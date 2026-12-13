@@ -670,6 +670,36 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 		})
 	}
 
+	// Owner rule of 2026-12-13: what problem_get lists as eligible to the Problem's owner bot, that bot applies.
+	// Each action takes a fresh Problem of the scenario.
+	for _, name := range []string{"reconciliation", "reconciliation-with-delivery", "awaiting-recovery",
+		"awaiting-result-offer", "complete-with-gap", "supersede"} {
+		t.Run("owner-bot/"+name, func(t *testing.T) {
+			var supersede doc
+			if name == "supersede" {
+				supersede = doc{"sourceTaskId": sourceTask, "prUrl": sourcePRURL}
+			}
+			problemOf := func(taskID string) string {
+				t.Helper()
+				var id string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE cause=$1 AND state='open'`,
+					setupScenario(t, taskID, name)).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			listed := ownerBotEligible(t, e, problemOf("bot-"+name+"-probe"), dutyRun, supersede)
+			if len(listed) == 0 {
+				t.Fatal("no action is listed as eligible to the owner bot")
+			}
+			for _, action := range listed {
+				if !applyEligibleAsOwnerBot(t, e, problemOf("bot-"+name+"-"+action), dutyRun, action, supersede) {
+					t.Errorf("%s is listed for one Problem of the scenario and not for the next", action)
+				}
+			}
+		})
+	}
+
 	// Per-action read failure (including a SQL error inside the read tx) must be reported as unknown
 	// without aborting the transaction or failing the whole eligibility read.
 	t.Run("failing-action-reported-as-unknown", func(t *testing.T) {
