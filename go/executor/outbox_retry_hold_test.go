@@ -203,7 +203,7 @@ func TestUnreachableCoordinatorStopsFlush(t *testing.T) {
 func TestServerErrorRowSetAsideAfterLimit(t *testing.T) {
 	resetRetryRows(t)
 	var mu sync.Mutex
-	receipts := 0
+	events := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.ReadAll(r.Body)
 		if r.URL.Path == "/api/hosts/agent-tools" {
@@ -212,7 +212,7 @@ func TestServerErrorRowSetAsideAfterLimit(t *testing.T) {
 			return
 		}
 		mu.Lock()
-		receipts++
+		events++
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, "{}")
@@ -223,12 +223,12 @@ func TestServerErrorRowSetAsideAfterLimit(t *testing.T) {
 	if err := queue(db, "/api/hosts/agent-tools", M{"executionId": "run", "commandId": "c", "agentToolKey": "c:agent:1"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := queue(db, "/api/hosts/receipts", M{"executionId": "run", "commandId": "c", "status": "completed"}); err != nil {
+	if err := queue(db, "/api/hosts/events", M{"executionId": "run", "events": []M{{"id": "after-tool"}}}); err != nil {
 		t.Fatal(err)
 	}
 	_ = flush(db, server.URL, "invented-token", "fixture-host")
-	if count(db, "outbox") != 2 || receipts != 0 {
-		t.Fatalf("pending=%d receipts=%d, want both held behind the failing row", count(db, "outbox"), receipts)
+	if count(db, "outbox") != 2 || events != 0 {
+		t.Fatalf("pending=%d events=%d, want both held behind the failing row", count(db, "outbox"), events)
 	}
 	holdMu.Lock()
 	for _, h := range holds {
@@ -243,8 +243,8 @@ func TestServerErrorRowSetAsideAfterLimit(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if count(db, "outbox") != 0 || receipts != 2 {
-		t.Fatalf("pending=%d receipts=%d, want the failing row set aside and the receipt delivered", count(db, "outbox"), receipts)
+	if count(db, "outbox") != 0 || events != 2 {
+		t.Fatalf("pending=%d events=%d, want the failing row set aside and the follower delivered", count(db, "outbox"), events)
 	}
 	if count(db, "outbox_failed") != 1 {
 		t.Fatal("the set-aside row is not recorded for the owner")

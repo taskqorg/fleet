@@ -68,7 +68,7 @@ A start command retired during abandonment can settle from its authenticated ter
 
 An explicit empty host active-execution list is evidence that the executor owns no commands. The existing missing-run reconciliation uses this evidence with its current grace period and queued-receipt protections. Missing or unreadable lists remain unknown.
 
-A worker completion and its host tool acknowledgement commit together, serialized on the reporting execution and its task. Completion checks and writes run outside the coordinator's global write lock.
+A worker completion and its host tool acknowledgement commit together, serialized on the reporting execution and its task. Completion checks and writes run outside the coordinator's global write lock. The host retains a timed-out completion report for idempotent retry.
 
 A missed process snapshot while observing a running turn does not invalidate later cleanup and settlement evidence. If the terminal output or process cleanup remains unconfirmed, the executor retains the uncertainty and its observed cause. A replacement executor uses the same detached worker exit record and journal to deliver the receipt.
 

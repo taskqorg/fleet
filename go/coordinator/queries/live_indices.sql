@@ -39,10 +39,16 @@ WITH hours AS (
 ), task_runs AS (
     SELECT r.* FROM window_runs r JOIN tasks t ON t.id = r.task_id
 ), runs AS (
-    SELECT task_id, range_agg(tstzrange(started_at, coalesce(ended_at, last_seen_at), '[)')) AS during
+    SELECT task_id, range_agg(tstzrange(started_at, observed_end, '[)')) AS during
     FROM task_runs
-    WHERE coalesce(ended_at, last_seen_at) > started_at
-      AND (ended_at IS NOT NULL OR (state = 'running' AND observation = 'confirmed'))
+    CROSS JOIN LATERAL (
+        SELECT CASE
+            WHEN ended_at IS NOT NULL AND observation = 'confirmed' THEN ended_at
+            WHEN last_seen_at IS NOT NULL AND (ended_at IS NOT NULL OR (state = 'running' AND observation = 'confirmed'))
+                THEN least(ended_at, last_seen_at)
+        END AS observed_end
+    ) evidence
+    WHERE observed_end > started_at
     GROUP BY task_id
 ), preparing AS MATERIALIZED (
     SELECT task_id, updated_at, wait_reason, seq FROM task_runs WHERE state = 'preparing'

@@ -46,28 +46,35 @@ func TestLiveFlowResolvesRunsUnderRLS(t *testing.T) {
 		"projectId": "desiign",
 		"window":    map[string]string{"from": hour(0).Format(time.RFC3339), "to": hour(3).Format(time.RFC3339)},
 	}
-	for _, tc := range []struct {
-		person   string
-		lastMove int64
-	}{
-		{person: testOwnerEmail, lastMove: 0},
-		{person: "member@trial.test", lastMove: 1},
-	} {
-		headers := e.ownerHeaders()
-		headers["X-Fleet-Person"] = tc.person
-		var got contract.AnalyticsLiveIndicesReply
-		e.opInto(t, "analytics_live_indices", args, headers, &got)
-		wantMoving, wantEligible := []int64{1, 1, tc.lastMove}, []int64{1, 2, 2}
-		if len(got.Flow) != len(wantMoving) {
-			t.Fatalf("%s: got %d flow hours", tc.person, len(got.Flow))
-		}
-		for i, point := range got.Flow {
-			if point.Moving != wantMoving[i] || point.Eligible != wantEligible[i] {
-				t.Fatalf("%s hour %d: moving/eligible = %d/%d, want %d/%d",
-					tc.person, i, point.Moving, point.Eligible, wantMoving[i], wantEligible[i])
+	checkFlow := func(t *testing.T) {
+		t.Helper()
+		for _, tc := range []struct {
+			person   string
+			lastMove int64
+		}{
+			{person: testOwnerEmail, lastMove: 0},
+			{person: "member@trial.test", lastMove: 1},
+		} {
+			headers := e.ownerHeaders()
+			headers["X-Fleet-Person"] = tc.person
+			var got contract.AnalyticsLiveIndicesReply
+			e.opInto(t, "analytics_live_indices", args, headers, &got)
+			wantMoving, wantEligible := []int64{1, 1, tc.lastMove}, []int64{1, 2, 2}
+			if len(got.Flow) != len(wantMoving) {
+				t.Fatalf("%s: got %d flow hours", tc.person, len(got.Flow))
+			}
+			for i, point := range got.Flow {
+				if point.Moving != wantMoving[i] || point.Eligible != wantEligible[i] {
+					t.Fatalf("%s hour %d: moving/eligible = %d/%d, want %d/%d",
+						tc.person, i, point.Moving, point.Eligible, wantMoving[i], wantEligible[i])
+				}
 			}
 		}
 	}
+	t.Run("running", checkFlow)
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed', observation='unconfirmed', ended_at=$1
+		WHERE id='flow-direct-run'`, hour(3))
+	t.Run("abandoned", checkFlow)
 }
 
 // The chart read partitions overlapping intervals once, counts a shared release once,

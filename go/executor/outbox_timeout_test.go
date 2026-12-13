@@ -14,6 +14,15 @@ import (
 // A timed-out tool must leave the lane after bounded retries so the run can
 // report its remaining events and completion in order, even across a restart.
 func TestTimedOutToolDoesNotStrandTerminalReceipt(t *testing.T) {
+	for _, status := range []int{http.StatusGatewayTimeout, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			checkFailureAheadOfReceipt(t, status)
+		})
+	}
+}
+
+func checkFailureAheadOfReceipt(t *testing.T, status int) {
+	t.Helper()
 	resetRetryRows(t)
 	shortDelivery(t)
 	var mu sync.Mutex
@@ -26,8 +35,8 @@ func TestTimedOutToolDoesNotStrandTerminalReceipt(t *testing.T) {
 			toolAttempts++
 			first := toolAttempts == 1
 			mu.Unlock()
-			if first {
-				w.WriteHeader(http.StatusGatewayTimeout)
+			if first || status == http.StatusBadGateway {
+				w.WriteHeader(status)
 				io.WriteString(w, "{}")
 				return
 			}
@@ -93,7 +102,7 @@ func TestTimedOutToolDoesNotStrandTerminalReceipt(t *testing.T) {
 	if err := db.QueryRow("SELECT response FROM delegation_requests WHERE id='fixture-tool'").Scan(&response); err != nil {
 		t.Fatal(err)
 	}
-	if pending := count(db, "outbox"); toolAttempts != 3 || pending != 0 || !strings.Contains(reason, "row 1") ||
+	if pending := count(db, "outbox"); toolAttempts != 2 || pending != 0 || !strings.Contains(reason, "row 1") ||
 		!strings.Contains(response, "Outcome unknown") {
 		t.Fatalf("attempts=%d, pending=%d, reason=%q, response=%q", toolAttempts, pending, reason, response)
 	}
@@ -148,5 +157,72 @@ func TestEventBatchTimeoutFallsBackWithoutLosingTerminal(t *testing.T) {
 	defer mu.Unlock()
 	if batches != 1 || len(seen) != 2 || !terminal || count(db, "outbox") != 0 || count(db, "outbox_failed") != 0 {
 		t.Fatalf("batches=%d events=%d terminal=%v pending=%d", batches, len(seen), terminal, count(db, "outbox"))
+	}
+}
+
+// Completion reports survive repeated timeouts and settle with the same
+// tool key before the run's terminal receipt.
+func TestWorkerDoneOutboxSurvivesDeadline(t *testing.T) {
+	resetRetryRows(t)
+	db := journal(t)
+	defer db.Close()
+	var attempts, completed int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/api/hosts/agent-tools" {
+			if jStr(decM(string(body)), "agentToolKey") != "fixture-done" {
+				t.Error("completion tool identity changed")
+			}
+			attempts++
+			if attempts <= timeoutAttemptLimit {
+				w.WriteHeader(http.StatusGatewayTimeout)
+			}
+		} else if r.URL.Path == "/api/hosts/receipts" {
+			completed++
+		}
+		io.WriteString(w, "{}")
+	}))
+	defer server.Close()
+	report := M{"executionId": "fixture-run", "agentToolKey": "fixture-done", "request": M{
+		"method": "tools/call", "params": M{"name": "worker_done", "arguments": M{"outcome": "succeeded"}},
+	}}
+	if err := journalOnce(db, "fixture-done", enc(report), "/api/hosts/agent-tools", "fixture-run"); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue(db, "/api/hosts/receipts", M{"executionId": "fixture-run", "status": "completed"}); err != nil {
+		t.Fatal(err)
+	}
+	for range timeoutAttemptLimit {
+		if err := flush(db, server.URL, "invented-token", "fixture-host"); err == nil || count(db, "outbox") != 2 {
+			t.Fatalf("completion reports were lost or overtaken after timeout: %v", err)
+		}
+		retryDone(1)
+	}
+	if err := flush(db, server.URL, "invented-token", "fixture-host"); err != nil {
+		t.Fatal(err)
+	}
+	if completed != 1 || count(db, "outbox") != 0 || count(db, "outbox_failed") != 0 {
+		t.Fatal("completion did not settle after the request recovered")
+	}
+}
+
+func TestSpanTimeoutUsesFailedOutbox(t *testing.T) {
+	resetRetryRows(t)
+	db := journal(t)
+	defer db.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}))
+	defer server.Close()
+	if err := queue(db, spansRoute, M{"batchId": "fixture", "spans": []M{{}}}); err != nil {
+		t.Fatal(err)
+	}
+	for range timeoutAttemptLimit {
+		_ = flush(db, server.URL, "invented-token", "fixture-host")
+		clearRetry(spanRetryKey)
+	}
+	report := diagnosis(db)
+	if count(db, "outbox") != 0 || len(report.OutboxFailed) != 1 || !strings.Contains(report.OutboxFailed[0].Reason, "row 1") {
+		t.Fatalf("span timeout was not retained and reported: %+v", report.OutboxFailed)
 	}
 }

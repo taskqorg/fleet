@@ -757,7 +757,7 @@ func outboxDiagnosisFinding(host string, finding *contract.Finding, report contr
 	}
 	for _, row := range report.OutboxFailed {
 		if row.At <= 0 || row.At > report.At || report.At-row.At+max(sinceReport, 0).Milliseconds() >= (24*time.Hour).Milliseconds() ||
-			!strings.HasPrefix(row.Reason, contract.OutboxTimeoutReasonPrefix) {
+			!strings.HasPrefix(row.Reason, contract.OutboxSetAsideReasonPrefix) {
 			continue
 		}
 		subject := row.Route

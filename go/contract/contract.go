@@ -328,5 +328,5 @@ func (p *AntigravitySandboxProbe) SinceMs() int64 {
 	return *p.Since
 }
 
-// OutboxTimeoutReasonPrefix identifies a retained row with an unknown delivery outcome.
-const OutboxTimeoutReasonPrefix = "Delivery timed out for outbox row "
+// OutboxSetAsideReasonPrefix identifies a retained row with an unknown delivery outcome.
+const OutboxSetAsideReasonPrefix = "Set aside outbox row "

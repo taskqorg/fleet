@@ -488,7 +488,8 @@ type outboxRow struct {
 	route, body, execution, ln string
 	boardWait                  int
 	timeoutStreak              int
-	completion                 bool
+	lastIndividualRetry        string
+	completion, workerDone     bool
 	loaded                     bool // its body was read: still queued
 	queuedAt                   sql.NullInt64
 	queuedBehind               sql.NullBool
@@ -617,11 +618,14 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 	// A span batch (up to 1000 spans) has no execution: its body is not parsed on every scan.
 	rs, err := db.Query(`SELECT rowid,route,CASE WHEN route=? THEN '' WHEN json_valid(body) THEN CASE WHEN json_type(body,'$.executionId')='text'
 		THEN json_extract(body,'$.executionId') ELSE '' END ELSE '' END,
-		`+outboxBoardWaitSQL+`, tool_queued_at, tool_queued_behind, timeout_streak,
+		`+outboxBoardWaitSQL+`, tool_queued_at, tool_queued_behind, timeout_streak, last_individual_retry,
+		CASE WHEN route=? AND json_valid(body) THEN
+			coalesce(json_extract(body,'$.request.method')='tools/call'
+			  AND json_extract(body,'$.request.params.name')='worker_done',false) ELSE false END,
 		CASE WHEN route=? AND json_valid(body) THEN
 			coalesce(json_extract(body,'$.status') IN ('completed','failed','stopped','unknown')
 			OR json_type(body,'$.processClosed')='object',false) ELSE false END
-		FROM outbox ORDER BY rowid`, contract.RouteSpans.Path, contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds, contract.RouteReceipts.Path)
+		FROM outbox ORDER BY rowid`, contract.RouteSpans.Path, contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds, contract.RouteAgentTools.Path, contract.RouteReceipts.Path)
 	if err != nil {
 		laneMu.Unlock()
 		return nil, err
@@ -631,7 +635,7 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 	empty := true
 	for rs.Next() {
 		var r outboxRow
-		if err := rs.Scan(&r.n, &r.route, &r.execution, &r.boardWait, &r.queuedAt, &r.queuedBehind, &r.timeoutStreak, &r.completion); err != nil {
+		if err := rs.Scan(&r.n, &r.route, &r.execution, &r.boardWait, &r.queuedAt, &r.queuedBehind, &r.timeoutStreak, &r.lastIndividualRetry, &r.workerDone, &r.completion); err != nil {
 			rs.Close()
 			laneMu.Unlock()
 			return nil, err
@@ -752,7 +756,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 	nextTool := 0
 	lastCompletion := -1
 	for i, r := range rows {
-		if r.completion {
+		if r.completion || r.workerDone {
 			lastCompletion = i
 		}
 	}
@@ -764,8 +768,10 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			return nil
 		}
 		r := rows[i]
-		releaseCompletion := i < lastCompletion && !r.completion
-		retryForCompletion := releaseCompletion && r.timeoutStreak > 0
+		protected := r.completion || r.workerDone
+		releaseCompletion := i < lastCompletion && !protected
+		setAside := !protected && r.timeoutStreak >= timeoutAttemptLimit ||
+			releaseCompletion && r.lastIndividualRetry != ""
 		// hold ends the lane; route also holds the route for this pass's other lanes.
 		hold := func(route bool) {
 			p.mu.Lock()
@@ -775,11 +781,11 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			p.held = true
 			p.mu.Unlock()
 		}
-		if p.routeHeld(r.route) || edgeWait(r.route) {
+		if !setAside && (p.routeHeld(r.route) || edgeWait(r.route)) {
 			hold(true)
 			return nil
 		}
-		if !retryForCompletion && r.timeoutStreak < timeoutAttemptLimit && retryWait(r.n) {
+		if !setAside && !releaseCompletion && retryWait(r.n) {
 			hold(false)
 			return nil
 		}
@@ -798,8 +804,12 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			continue
 		}
 		value := decM(r.body)
-		if !r.completion && r.timeoutStreak >= timeoutAttemptLimit {
-			if err := p.poisoned(r, value, answer{timeout: true}, timeoutReason(r.n, r.timeoutStreak)); err != nil {
+		if setAside {
+			reason := timeoutReason(r.n, r.timeoutStreak)
+			if r.timeoutStreak < timeoutAttemptLimit {
+				reason = setAsideReason(r.n, "Failed before completion: "+r.lastIndividualRetry)
+			}
+			if err := p.poisoned(r, value, answer{kind: answerRetry}, reason); err != nil {
 				return err
 			}
 			retryDone(r.n)
@@ -833,7 +843,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			for i+len(batch) < len(rows) {
 				nx := rows[i+len(batch)]
 				events, _ := value["events"].([]any)
-				if !nx.loaded || nx.timeoutStreak > 0 || nx.route != r.route || nx.execution != r.execution || len(events) >= 500 || size+len(nx.body) > maxRequestBytes {
+				if !nx.loaded || nx.timeoutStreak > 0 || releaseCompletion && nx.lastIndividualRetry != "" || nx.route != r.route || nx.execution != r.execution || len(events) >= 500 || size+len(nx.body) > maxRequestBytes {
 					break
 				}
 				size += len(nx.body)
@@ -920,19 +930,24 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		stop := a.kind == answerRetry && (a.unreachable || busy)
 		answered(db, !stop, probe)
 		timeoutStreak := 0
+		individual := len(batch) == 1
+		localRetry := a.kind == answerRetry && !stop
 		if a.kind != answerOK {
 			for _, row := range batch {
-				if err := db.QueryRow(`UPDATE outbox SET attempts=attempts+1,last_error=?,
-					timeout_streak=CASE WHEN ? THEN timeout_streak WHEN ? THEN timeout_streak+1 ELSE 0 END
-					WHERE rowid=? RETURNING timeout_streak`,
-					outboxFailure(a), len(batch) > 1, a.timeout && !stop, row.n).Scan(&timeoutStreak); err != nil {
+				var err error
+				timeoutStreak, err = recordOutboxFailure(db, row.n, a, individual, localRetry)
+				if err != nil {
 					endEvent("observation_failed", err)
 					return err
 				}
 			}
 		}
-		if len(batch) == 1 && timeoutStreak > 0 && !r.completion && timeoutStreak >= timeoutAttemptLimit {
-			err := p.poisoned(r, value, a, timeoutReason(r.n, timeoutStreak))
+		if individual && localRetry && !protected && (releaseCompletion || timeoutStreak >= timeoutAttemptLimit) {
+			reason := timeoutReason(r.n, timeoutStreak)
+			if timeoutStreak < timeoutAttemptLimit {
+				reason = setAsideReason(r.n, "Failed before completion: "+outboxFailure(a))
+			}
+			err := p.poisoned(r, value, a, reason)
 			span.End(err)
 			if err != nil {
 				endEvent("dequeue_failed", err)
@@ -943,7 +958,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			i++
 			continue
 		}
-		serverFailed := a.kind == answerRetry && !stop && len(batch) == 1 && serverFailedLong(r.n, a)
+		serverFailed := individual && localRetry && !r.workerDone && serverFailedLong(r.n, a)
 		if serverFailed {
 			a.kind = answerReject // set aside below, reported as outbox.failed on its execution
 		}
@@ -964,14 +979,9 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				endEvent("coordinator_hold", nil)
 				return nil
 			}
-			if len(batch) > 1 && a.timeout {
-				single = true // A large idempotent event batch may exceed the transport deadline; let individual rows progress.
-				endEvent("batch_timeout", nil)
-				continue
-			}
-			if releaseCompletion && len(batch) == 1 && a.timeout {
-				rows[i].timeoutStreak = timeoutStreak
-				endEvent("retry_before_completion", nil)
+			if !individual && (a.timeout || releaseCompletion) {
+				single = true // Isolate the failing row before setting anything aside.
+				endEvent("batch_retry", nil)
 				continue
 			}
 			for _, b := range batch {
@@ -1100,8 +1110,23 @@ func outboxReplyKey(value M) string {
 	return ""
 }
 
+func recordOutboxFailure(db *sql.DB, rowID int64, a answer, individual, localRetry bool) (int, error) {
+	reason := outboxFailure(a)
+	var streak int
+	err := db.QueryRow(`UPDATE outbox SET attempts=attempts+1,last_error=?,
+		timeout_streak=CASE WHEN NOT ? THEN timeout_streak WHEN ? THEN timeout_streak+1 ELSE 0 END,
+		last_individual_retry=CASE WHEN NOT ? THEN last_individual_retry WHEN ? THEN ? ELSE '' END
+		WHERE rowid=? RETURNING timeout_streak`,
+		reason, individual, localRetry && a.timeout, individual, localRetry, reason, rowID).Scan(&streak)
+	return streak, err
+}
+
 func timeoutReason(rowID int64, streak int) string {
-	return fmt.Sprintf("%s%d. Consecutive timeouts %d. Outcome unknown.", contract.OutboxTimeoutReasonPrefix, rowID, streak)
+	return setAsideReason(rowID, fmt.Sprintf("Consecutive delivery timeouts %d", streak))
+}
+
+func setAsideReason(rowID int64, detail string) string {
+	return fmt.Sprintf("%s%d. %s. Outcome unknown.", contract.OutboxSetAsideReasonPrefix, rowID, detail)
 }
 
 func legacyReceiptBody(a answer) bool {
@@ -1147,7 +1172,7 @@ func (p *outboxPass) poisoned(r outboxRow, value M, a answer, reason string) err
 	}
 	defer tx.Rollback()
 	var replyKey string
-	if a.timeout {
+	if a.kind == answerRetry {
 		replyKey = outboxReplyKey(value)
 		if replyKey != "" {
 			reply := M{"error": "Outcome unknown. Check whether the request took effect before repeating it."}
