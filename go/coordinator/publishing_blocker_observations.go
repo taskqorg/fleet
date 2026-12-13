@@ -83,6 +83,9 @@ func (d deliveryBlocker) repositoryKey() string {
 }
 
 func (o deliveryEvidence) conflicts(d deliveryBlocker, afterReport bool) bool {
+	if d.isFleetRelease() {
+		return false // PR-head CI evidence cannot settle a post-merge release.
+	}
 	if revision, ok := o.Changes[d.Number]; ok {
 		if revision.Closed || revision.Branch != "" && revision.Branch != d.Branch ||
 			revision.Head != "" && d.Head != "" && revision.Head != d.Head {
@@ -131,6 +134,17 @@ func (d deliveryBlocker) isCI() bool {
 	return d.Operation == "ci_logs" || d.Operation == "rerun_failed"
 }
 
+func (d deliveryBlocker) isFleetRelease() bool {
+	return d.Operation == "release" && d.repositoryKey() == githubPublicRepo
+}
+
+func (d deliveryBlocker) coveredByNativeRelease(pr deliveryMergedPR) bool {
+	return d.Number > 0 && d.Number == pr.Number && d.Branch == pr.Branch && d.Head == pr.HeadSHA &&
+		validCommitSHA(d.Head) && validCommitSHA(pr.MergeSHA) && validCommitSHA(pr.ReleaseTarget) &&
+		pr.MergedAt != "" && pr.ReleaseCovered && strings.HasPrefix(pr.Release, "v") &&
+		releaseVersionRe.MatchString(releaseVersionOf(pr.Release))
+}
+
 func observeDeliveryProblems(q *Request, s deliveryState) error {
 	rows, err := q.db().OpenDeliveryProblems(q.ctx(), db.OpenDeliveryProblemsParams{})
 	if err != nil {
@@ -144,10 +158,21 @@ func observeDeliveryProblems(q *Request, s deliveryState) error {
 		if data.Delivery.mergePermission() {
 			continue
 		}
-		repo := s.repos[data.Delivery.repositoryKey()]
-		if repo != nil && slices.Contains(repo.projects, deref(p.ProjectID)) &&
-			!repo.ci.ReadAt.Before(p.SeenAt) && repo.ci.conflicts(data.Delivery, !repo.ci.OpenListReadAt.Before(p.SeenAt)) {
-			if err := closeDeliveryBlocker(q, p, "cleared", "The delivery head or CI run changed"); err != nil {
+		d := data.Delivery
+		repo := s.repos[d.repositoryKey()]
+		if repo == nil || !slices.Contains(repo.projects, deref(p.ProjectID)) || repo.ci.ReadAt.Before(p.SeenAt) {
+			continue
+		}
+		reason := ""
+		if d.isFleetRelease() {
+			if slices.ContainsFunc(repo.delivered, d.coveredByNativeRelease) {
+				reason = "A published native release covers the merged change"
+			}
+		} else if repo.ci.conflicts(d, !repo.ci.OpenListReadAt.Before(p.SeenAt)) {
+			reason = "The delivery head or CI run changed"
+		}
+		if reason != "" {
+			if err := closeDeliveryBlocker(q, p, "cleared", reason); err != nil {
 				return err
 			}
 		}
@@ -203,6 +228,9 @@ func observePublishingBlockers(q *Request, b *contract.PublishingHostRecord) err
 func publishingBlockerResolution(d deliveryBlocker, b *contract.PublishingHostRecord) string {
 	if d.mergePermission() {
 		return "" // Problems duty verifies the publishing identity after the owner restores access.
+	}
+	if d.isFleetRelease() {
+		return ""
 	}
 	if d.Provider != b.Provider || d.Branch != b.Branch || d.Number != 0 && d.Number != b.Number {
 		return ""
@@ -268,7 +296,7 @@ func observeCIRecoveryBlockers(q *Request, row db.PublishingCiRecovery, p ciReco
 			return err
 		}
 		d := data.Delivery
-		if d.mergePermission() || d.Branch != deref(p.Target.Branch) || d.Number != row.Number || d.Head != row.HeadSha {
+		if d.mergePermission() || d.isFleetRelease() || d.Branch != deref(p.Target.Branch) || d.Number != row.Number || d.Head != row.HeadSha {
 			continue
 		}
 		sameRun := d.Run == row.RunNumber

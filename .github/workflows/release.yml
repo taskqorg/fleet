@@ -43,6 +43,7 @@ jobs:
       ui: ${{ steps.check.outputs.ui }}
       ui_run: ${{ steps.qualify.outputs.ui_run }}
       urgency: ${{ steps.check.outputs.urgency }}
+      failed_stage: ${{ steps.qualify.outcome == 'failure' && 'Wait for exact-candidate qualification' || 'gate' }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -205,6 +206,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      failed_stage: ${{ steps.build.outcome == 'failure' && 'Build' || steps.selftest.outcome == 'failure' && 'Selftest linux binaries' || steps.migrate.outcome == 'failure' && 'New coordinator migrates, each recent one still serves' || 'build job' }}
     steps:
       # The persistent runner must keep its user's IPC across SSH logins, or the migration check's PostgreSQL loses its
       # shared memory (deploy/infrastructure/pds18-ci/README.md). Checked first, before any build work.
@@ -237,6 +240,7 @@ jobs:
           cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: go/go.sum
       - name: Build
+        id: build
         env:
           VERSION: ${{ needs.gate.outputs.version }}
           PREVIOUS: ${{ needs.gate.outputs.previous }}
@@ -254,11 +258,13 @@ jobs:
           deploy/build-release.sh "$SHA" out "$VERSION" "$PREVIOUS" linux/amd64 darwin/arm64
           printf '%s\n' "$RELEASE_PACING" > out/pacing.json
       - name: Selftest linux binaries
+        id: selftest
         run: |
           .release/deploy/verify-release.sh out new
       # Section 5 of fleet-delivery-pipeline.md. Same job as the build: the runner's disk is capped at 20 MB/s, so no
       # artifact round trip, and the recent coordinators stay extracted under ~/fleet-releases/v between runs.
       - name: New coordinator migrates, each recent one still serves
+        id: migrate
         if: needs.gate.outputs.recent != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -391,3 +397,33 @@ jobs:
           fi
           # Idempotent and retried on GitHub API errors; it handles the superseded 403 like the supersede job.
           .release/deploy/publish-release.sh "$@"
+  report-failure:
+    needs: [gate, build, supersede, publish]
+    if: >-
+      !cancelled() && needs.gate.outputs.ui != 'true'
+      && (needs.gate.result == 'failure' || needs.build.result == 'failure'
+          || needs.supersede.result == 'failure' || needs.publish.result == 'failure')
+    runs-on: ubuntu-24.04
+    # This job writes only to the workflow's own annotations and summary.
+    permissions: {}
+    steps:
+      - name: Record release recovery evidence
+        env:
+          CANDIDATE: ${{ needs.gate.outputs.sha }}
+          GATE_FAILURE: ${{ needs.gate.result == 'failure' && (needs.gate.outputs.failed_stage || 'gate') || '' }}
+          BUILD_FAILURE: ${{ needs.build.result == 'failure' && (needs.build.outputs.failed_stage || 'build job') || '' }}
+          SUPERSEDE_FAILURE: ${{ needs.supersede.result == 'failure' && 'supersede' || '' }}
+          PUBLISH_FAILURE: ${{ needs.publish.result == 'failure' && 'publish' || '' }}
+        run: |
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]] || CANDIDATE=unknown
+          target="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          for stage in "$GATE_FAILURE" "$BUILD_FAILURE" "$SUPERSEDE_FAILURE" "$PUBLISH_FAILURE"; do
+            [ -n "$stage" ] || continue
+            next='Inspect this attempt’s failed step before recovering through the release train.'
+            if [ -n "$PUBLISH_FAILURE" ] || [ "$CANDIDATE" = unknown ]; then
+              next='Read back the selected candidate, tag, release and assets before considering a retry. An unknown publication outcome stays unresolved.'
+            fi
+            message="Release failure at $stage for candidate $CANDIDATE. $next $target"
+            echo "::error::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          done

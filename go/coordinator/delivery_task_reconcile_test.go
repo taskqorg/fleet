@@ -355,6 +355,20 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.name == "automatic" {
+				published, err := supplementFleetTaskMerges(e.ctx, e.app, []string{project}, nil, taskDeliveryRollout{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := qualifyFleetTaskDeliveries(e.ctx, e.app, []string{project}, published, taskDeliveryRollout{}); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(published, func(pr deliveryMergedPR) bool {
+					return pr.Number == number && pr.ReleaseCovered && !pr.Delivered && len(pr.InstalledOn) == 0
+				}) {
+					t.Fatalf("published candidate did not prove coverage independently of installation: %+v", published)
+				}
+			}
 			if err := qualifyFleetTaskDeliveries(e.ctx, e.app, []string{project}, prs, rollout); err != nil {
 				t.Fatal(err)
 			}

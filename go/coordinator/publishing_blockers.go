@@ -43,6 +43,8 @@ type deliveryBlocker struct {
 
 type publishingBlockerData struct {
 	Delivery deliveryBlocker `json:"delivery"`
+	NextStep string          `json:"nextStep,omitempty"`
+	Links    []string        `json:"links,omitempty"`
 }
 
 func init() {
@@ -156,9 +158,18 @@ func raiseDeliveryBlocker(q *Request, project, taskCode string, d deliveryBlocke
 	if taskCode != "" {
 		label += " (" + taskCode + ")"
 	}
+	data := publishingBlockerData{Delivery: d}
+	if d.isFleetRelease() {
+		workflow := "https://github.com/" + githubPublicRepo + "/actions/workflows/release.yml"
+		if d.Run > 0 && d.Attempt > 0 {
+			workflow = fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/%d", githubPublicRepo, d.Run, d.Attempt)
+		}
+		data.Links = []string{workflow}
+		data.NextStep = "Inspect the failed native release attempt. If publication may have started, verify the tag, release and assets before retrying."
+	}
 	id, err := problemRaiseID(q, publishingBlockerSource, Problem{
 		Cause: d.cause(project), Text: label, ProjectID: project, RefreshText: true,
-		Data: publishingBlockerData{Delivery: d}, PreserveDataKey: ptr(publishingTechnicalBlockersKey),
+		Data: data, PreserveDataKey: ptr(publishingTechnicalBlockersKey),
 	})
 	if err != nil {
 		return db.Problem{}, err
