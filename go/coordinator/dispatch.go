@@ -1224,16 +1224,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 		return len(list)
 	}
-	if trialPin && qualification {
-		paused, err := qualificationPauseCandidate(q, e, k, requested, only, list)
-		if err != nil {
-			return nil, err
-		}
-		if paused != nil {
-			return []*candidate{paused}, nil
-		}
-	}
-
 	if !trialPin {
 		// Automatic placement includes owner-held subscriptions for full-access directors.
 		// Another holder’s subscription needs a take rule for this project.
@@ -2724,14 +2714,7 @@ func deferQualificationOnEnqueue(q *Request, run *agentExecution) (*candidate, e
 			return nil, err
 		}
 		k := &dispatchContext{accounts: accounts, quotaAliases: links.aliases}
-		only, err := k.projectOnly(q, deref(e.projectID()))
-		if err != nil {
-			return nil, err
-		}
-		snapshot, _ := jsonAs[projectSnapshot](e.ProjectSnapshot)
-		settings, _ := jsonAs[runSettings](snapshot.Settings)
-		account := dispatchAccountNamed(accounts, deref(e.Dispatch.Account))
-		return qualificationPauseCandidate(q, &e, k, account, only, nonNilStrings(settings.Subscriptions))
+		return qualificationPauseCandidate(q, &e, k)
 	})
 	if c != nil && err == nil {
 		run.State, run.WaitDetail = "waiting", c.Skipped
@@ -2744,22 +2727,41 @@ func deferQualificationOnEnqueue(q *Request, run *agentExecution) (*candidate, e
 	return c, err
 }
 
-func qualificationPauseCandidate(q *Request, e *dispatchExecution, k *dispatchContext, account *dispatchAccountRec, only contract.BalanceOnly, allowed []string) (*candidate, error) {
+func qualificationPauseCandidate(q *Request, e *dispatchExecution, k *dispatchContext) (*candidate, error) {
 	d := e.Dispatch
+	if d == nil || deref(d.Account) == "" || !qualificationProfile(jsonPathString(e.AgentConfig, "id")) {
+		return nil, nil
+	}
+	account := dispatchAccountNamed(k.accounts, *d.Account)
+	if account == nil || (d.Harness != "" && d.Harness != accountHarness(*account)) {
+		return nil, nil
+	}
 	dir, project := deref(e.DirectedBy), deref(d.ProjectID)
-	if account == nil || accountHarness(*account) != d.Harness ||
-		(len(allowed) > 0 && !slices.Contains(allowed, account.ID) && !slices.Contains(allowed, deref(account.Name))) ||
-		!placementSubscriptionAllowed(only, account, k.quotaAliases) ||
-		(deref(d.Host) != "" && !placementHostAllowed(only, *d.Host)) ||
-		(dir != "" && !sameText(account.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, project, account.takeProjects)) {
+	if dir != "" && !sameText(account.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, project, account.takeProjects) {
 		return nil, nil
 	}
 	paused := k.pausedSubscriptionIDs(account.ID)
 	if len(paused) == 0 {
 		return nil, nil
 	}
+	only, err := k.projectOnly(q, project)
+	if err != nil {
+		return nil, err
+	}
+	if !placementSubscriptionAllowed(only, account, k.quotaAliases) || (deref(d.Host) != "" && !placementHostAllowed(only, *d.Host)) {
+		return nil, nil
+	}
+	snapshot, _ := jsonAs[projectSnapshot](e.ProjectSnapshot)
+	if !jsonIsObject(snapshot.Settings) && project != "" {
+		snapshot.Settings = jsonBytes(projectSettingsOf(q, project))
+	}
+	settings, _ := jsonAs[runSettings](snapshot.Settings)
+	allowed := nonNilStrings(settings.Subscriptions)
+	if len(allowed) > 0 && !slices.Contains(allowed, account.ID) && !slices.Contains(allowed, deref(account.Name)) {
+		return nil, nil
+	}
 	effort, _ := jsonText(e.Effort)
-	c := &candidate{Harness: d.Harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(account), Host: deref(d.Host), deferQualification: true,
+	c := &candidate{Harness: accountHarness(*account), Model: e.Model, Effort: optStr(effort), Subscription: subOf(account), Host: deref(d.Host), deferQualification: true,
 		Warnings: []string{"Dispatch records this pause again only when the placement wait changes."}}
 	return c, pauseCandidate(q, c, paused)
 }

@@ -117,6 +117,12 @@ func modelClassRefOf(refs []contract.DefinitionRef, id string) *contract.Definit
 // rankCandidates resolves classes only for starts without a bound pair. Fixed and already-bound starts reuse the
 // established ranking, including native account and host preference for continuations.
 func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
+	// A hard subscription pin applies before any model in the class is selected.
+	if pause, err := qualificationPauseCandidate(q, e, k); err != nil {
+		return nil, err
+	} else if pause != nil {
+		return []*candidate{pause}, nil
+	}
 	p, _ := profileOf(e.AgentConfig)
 	if p.ModelClass == "" || e.Dispatch == nil {
 		return a.rankFixedCandidates(q, e, k)

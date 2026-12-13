@@ -34,55 +34,67 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 		"value": "out", "until": resume.UnixMilli()}, e.ownerHeaders(), &contract.BalanceSetReply{})
 	lifecycleSQL(t, e, `INSERT INTO experiment(id, project_id, kind, pipeline_id)
 		VALUES ('balance-experiment',$1,'single','pins-qualify')`, project)
-	var pausedRunID string
+	var pausedRunIDs []string
 	err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		profile, err := readTrustedProfile(q, "pins-qualify-codex")
 		if err != nil {
 			return err
 		}
-		s := agentSession{ID: "balance-qualification", ProjectID: project, DirectedBy: testOwnerEmail,
-			AgentConfig: jsonBytes(profile), Account: account}
-		if err := sessionPut(q, &s); err != nil {
-			return err
+		for _, modelClass := range []string{"", "coding"} {
+			if modelClass != "" {
+				delete(profile, "harness")
+				delete(profile, "model")
+				profile["modelClass"] = jsonBytes(modelClass)
+			}
+			s := agentSession{ID: "balance-qualification-" + modelClass, ProjectID: project, DirectedBy: testOwnerEmail,
+				AgentConfig: jsonBytes(profile), Account: account}
+			if err := sessionPut(q, &s); err != nil {
+				return err
+			}
+			run, err := agentEnqueue(q, &s, "Qualification fixture", newID(), nil, pipelineAgentExtra{ExperimentID: "balance-experiment"}, host, nil)
+			if err != nil {
+				return err
+			}
+			pausedRunIDs = append(pausedRunIDs, run.ID)
 		}
-		run, err := agentEnqueue(q, &s, "Qualification fixture", newID(), nil, pipelineAgentExtra{ExperimentID: "balance-experiment"}, host, nil)
-		pausedRunID = run.ID
-		return err
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var state string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id=$1 AND host_id IS NULL", pausedRunID).Scan(&state); err != nil || state != "waiting" {
-		t.Fatalf("qualification state at admission = %q (%v), want unassigned waiting", state, err)
-	}
-	for range 2 {
-		stalls := &dispatchStalls{subscriptions: map[string]subscriptionStall{}}
-		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			k, err := loadDispatchContext(q, q.ctx())
+	for _, pausedRunID := range pausedRunIDs {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id=$1 AND host_id IS NULL", pausedRunID).Scan(&state); err != nil || state != "waiting" {
+			t.Fatalf("qualification state at admission = %q (%v), want unassigned waiting", state, err)
+		}
+		for range 2 {
+			stalls := &dispatchStalls{subscriptions: map[string]subscriptionStall{}}
+			err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				k, err := loadDispatchContext(q, q.ctx())
+				if err != nil {
+					return err
+				}
+				return e.app.dispatchOne(q, pausedRunID, k, "", stalls)
+			})
 			if err != nil {
-				return err
+				t.Fatal(err)
 			}
-			return e.app.dispatchOne(q, pausedRunID, k, "", stalls)
-		})
-		if err != nil {
-			t.Fatal(err)
+			if len(stalls.subscriptions) != 0 || len(stalls.causes) != 0 {
+				t.Fatalf("deferred trial contributed a placement stall: %+v", stalls)
+			}
 		}
-		if len(stalls.subscriptions) != 0 || len(stalls.causes) != 0 {
-			t.Fatalf("deferred trial contributed a placement stall: %+v", stalls)
+		var routes contract.RouteDecisionsReply
+		e.opInto(t, "route_decisions", doc{"executionId": pausedRunID}, e.ownerHeaders(), &routes)
+		if len(routes.Decisions) != 1 || string(routes.Decisions[0].Winner) != "null" ||
+			!strings.Contains(string(routes.Decisions[0].Candidates), resume.Format("Jan 2, 15:04 UTC")) ||
+			!strings.Contains(string(routes.Decisions[0].Candidates), "only when the placement wait changes") {
+			t.Fatalf("expected one blocked decision with resume time and cadence, got %+v", routes.Decisions)
 		}
-	}
-	var routes contract.RouteDecisionsReply
-	e.opInto(t, "route_decisions", doc{"executionId": pausedRunID}, e.ownerHeaders(), &routes)
-	if len(routes.Decisions) != 1 || string(routes.Decisions[0].Winner) != "null" ||
-		!strings.Contains(string(routes.Decisions[0].Candidates), resume.Format("Jan 2, 15:04 UTC")) ||
-		!strings.Contains(string(routes.Decisions[0].Candidates), "only when the placement wait changes") {
-		t.Fatalf("expected one blocked decision with resume time and cadence, got %+v", routes.Decisions)
 	}
 	reset := time.Now().UTC().Add(time.Hour)
 	lifecycleSQL(t, e, `UPDATE execution SET data=data || jsonb_build_object('dispatchQuotaWait',
 		jsonb_build_object('harness','codex','resetAt',$1::bigint,'detail',data->>'waitDetail'))
-		WHERE id=$2`, reset.UnixMilli(), pausedRunID)
+		WHERE id=$2`, reset.UnixMilli(), pausedRunIDs[0])
 	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, project_id, config_ref, data) VALUES
 		('balance-quota','agent_run','preparing',$1,'{"profileId":"pins-qualify-antigravity"}',jsonb_build_object(
 		 'dispatch','{}'::jsonb,'waitDetail','quota limit','dispatchQuotaWait',
@@ -98,7 +110,7 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if summary.Running != 2 || summary.Queued != 3 || summary.Qualification.Running != 0 ||
-		summary.Qualification.Queued != 1 || summary.Qualification.Deferred != 1 || summary.Qualification.Label != "Model qualification" ||
+		summary.Qualification.Queued != 1 || summary.Qualification.Deferred != 2 || summary.Qualification.Label != "Model qualification" ||
 		len(summary.Qualification.Waits) != 2 {
 		t.Fatalf("unexpected balance summary: %+v", summary)
 	}
@@ -109,8 +121,8 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 	}
 	for i, want := range []string{"Subscription is paused, scheduled to resume " + resume.Format("Jan 2, 15:04 UTC"),
 		"Waiting for Antigravity quota, resets " + reset.Format("Jan 2, 15:04 UTC")} {
-		if got := summary.Qualification.Waits[i]; got.Count != 1 || got.Reason != want {
-			t.Errorf("qualification wait = %+v, want one run with reason %q", got, want)
+		if got := summary.Qualification.Waits[i]; got.Count != int64(2-i) || got.Reason != want {
+			t.Errorf("qualification wait = %+v, want %d runs with reason %q", got, 2-i, want)
 		}
 	}
 	if err := expireBalanceSettings(e.ctx, e.app, resume.UnixMilli()+1); err != nil {
@@ -121,8 +133,10 @@ func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
 	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id=$1", pausedRunID).Scan(&state); err != nil || state != "failed" {
-		t.Fatalf("qualification after expiry = %q (%v), want binding refusal from placement", state, err)
+	for _, pausedRunID := range pausedRunIDs {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id=$1", pausedRunID).Scan(&state); err != nil || state != "failed" {
+			t.Fatalf("qualification after expiry = %q (%v), want binding refusal from placement", state, err)
+		}
 	}
 }
 
