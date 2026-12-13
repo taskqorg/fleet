@@ -95,8 +95,11 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 			reason := scriptWait // the recorded hand-out wait of an agent run (a permission wait, pending inputs)
 			if row.Kind == "agent_run" {
 				reason = firstString(row.WaitDetail, "Waiting for the start hand-out")
-				if scoped {
+				if scoped { // the coarse kind (permission, handoff) names no resource
 					reason = "Waiting for the start hand-out"
+					if row.WaitReason != "" {
+						reason += ": " + row.WaitReason
+					}
 				}
 			}
 			waits.add("placement", reason, nil)

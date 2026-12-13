@@ -447,7 +447,8 @@ SELECT e.id, e.kind::text AS kind,
  (e.experiment_id IS NOT NULL)::boolean AS qualification,
  (coalesce(e.task_id, p.task_id, g.task_id, s.task_id) IS NOT NULL)::boolean AS task_linked,
  (e.state = 'preparing' AND e.kind = 'agent_run' AND e.host_id IS NULL)::boolean AS unplaced,
- coalesce(e.data->>'waitDetail', e.wait_reason, '')::text AS wait_detail
+ coalesce(e.data->>'waitDetail', e.wait_reason, '')::text AS wait_detail,
+ coalesce(e.wait_reason, '')::text AS wait_reason
 FROM execution e
 LEFT JOIN execution p ON p.id = e.parent_execution_id
 LEFT JOIN execution g ON g.id = p.parent_execution_id
@@ -466,6 +467,7 @@ type BalanceSummaryWorkRow struct {
 	TaskLinked    bool
 	Unplaced      bool
 	WaitDetail    string
+	WaitReason    string
 }
 
 // The summary's own read of active work. A Lab trial (experiment) is qualification; task work is work with a task
@@ -489,6 +491,7 @@ func (q *Queries) BalanceSummaryWork(ctx context.Context, projectID *string) ([]
 			&i.TaskLinked,
 			&i.Unplaced,
 			&i.WaitDetail,
+			&i.WaitReason,
 		); err != nil {
 			return nil, err
 		}
