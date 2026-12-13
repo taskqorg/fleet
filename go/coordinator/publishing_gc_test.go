@@ -215,3 +215,14 @@ func TestPublishingGCSupersededNeedsMatchingReplacement(t *testing.T) {
 		t.Fatalf("replacement in another repository retired the request: %q", got)
 	}
 }
+
+// Automatic retirements keep their source ref, including a row stored before that rule.
+func TestPublishingGCRetirementKeepsRef(t *testing.T) {
+	if !gcRetirement(publishingGCRequestPrefix+"x") || gcRetirement("operator-close") {
+		t.Fatal("only automatic retirement request IDs keep the ref unconditionally")
+	}
+	row := db.ForgeRetirement{RequestID: publishingGCRequestPrefix + "x", KeepBranch: false}
+	if !retirementMatches(row, contract.PublishingCommandPayload{RequestId: row.RequestID, KeepBranch: ptr(true)}, "") {
+		t.Fatal("a pre-rollout row must accept the keep-ref replacement")
+	}
+}

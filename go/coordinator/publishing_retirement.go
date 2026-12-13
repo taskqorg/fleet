@@ -153,6 +153,10 @@ func publishingRetirementCheckpoint(q *Request, b *contract.PublishingRetirement
 		if err := verifyRetirementGrant(wq, p); err != nil {
 			return err
 		}
+		if gcRetirement(p.RequestId) && !isTrue(p.KeepBranch) {
+			// A command queued before automatic retirement kept the source ref must not claim or delete it.
+			return fail(409, "Automatic publishing retirement must keep the source ref")
+		}
 		reply, err = applyRetirementCheckpoint(wq, b, p, operator.Email)
 		return err
 	})
