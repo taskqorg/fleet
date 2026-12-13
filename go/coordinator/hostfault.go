@@ -78,9 +78,6 @@ func requeueAfterFault(q *Request, e doc, cause string) error {
 	if err := put(q, "execution", attempt); err != nil {
 		return err
 	}
-	if err := exec(q, "UPDATE execution SET problem=$2 WHERE id=$1", aid, cause); err != nil {
-		return err
-	}
 	if err := exec(q, "UPDATE document SET data=jsonb_set(data,'{executionId}',to_jsonb($2::text)) WHERE kind IN ('event','event-delta') AND data->>'executionId'=$1", e["id"], aid); err != nil {
 		return err
 	}
@@ -210,7 +207,7 @@ func hostFaultSkips(q *Request, k *dispatchContext, e doc) (map[string]string, e
 // retryFailedTask: a failed task whose last run ended before the agent started, for a host or environment cause, runs
 // again: the same session gets a new run, placed by the ordinary dispatch (after the host is repaired).
 func retryFailedTask(q *Request, id string) error {
-	last, err := first(q, "SELECT id,session_id,problem,started_at FROM execution WHERE task_id=$1 AND kind='agent_run' ORDER BY seq DESC LIMIT 1", id)
+	last, err := first(q, "SELECT id,session_id,problem,started_at FROM execution WHERE task_id=$1 AND kind='agent_run' AND id NOT LIKE '%:fault:%' ORDER BY seq DESC LIMIT 1", id)
 	if err != nil {
 		return err
 	}
@@ -244,7 +241,7 @@ func pruneHostFaults(q *Request) error {
 	for _, f := range fs {
 		tasks, changed := mapOf(f["tasks"]), false
 		for key := range tasks {
-			waiting, err := has(q, "SELECT 1 FROM execution WHERE (task_id=$1 OR id=$1) AND kind='agent_run' AND state='preparing' AND host_id IS NULL", key)
+			waiting, err := has(q, "SELECT 1 FROM execution x WHERE (x.task_id=$1 OR x.id=$1) AND x.kind='agent_run' AND x.state='preparing' AND (x.task_id IS NULL OR EXISTS (SELECT 1 FROM task t WHERE t.id=x.task_id AND t.state IN ('queued','in_progress','waiting','paused')))", key)
 			if err != nil {
 				return err
 			}

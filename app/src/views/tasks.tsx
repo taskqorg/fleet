@@ -136,7 +136,7 @@ function TaskDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const now = Date.now(), off = !online.value;
   // A failed task retries only when its last run failed preparing on its host (the coordinator refuses any other).
-  const retryable = (x: any) => { const last = (x.executions ?? []).filter((r: any) => !r.kind || r.kind === 'agent_run').at(-1); return !!last && !last.startedAt && String(last.problem ?? '').startsWith('preparation failed'); };
+  const retryable = (x: any) => { const last = (x.executions ?? []).filter((r: any) => (!r.kind || r.kind === 'agent_run') && !String(r.id).includes(':fault:')).at(-1); return !!last && !last.startedAt && String(last.problem ?? '').startsWith('preparation failed'); };
   const act = async (action: string) => { setBusy(action); setFailure(null); try { await op('task_update', { taskId: id, action }); } catch (e: any) { setFailure(e.message); } finally { setBusy(null); setConfirming(false); } };
   if (error && !t) return <article class="detail" data-ui="detail" tabIndex={-1}><ErrorBanner text={`Task did not load: ${error}`} /></article>;
   if (!t) return <article class="detail" data-ui="detail" tabIndex={-1}><Skeleton rows={6} /></article>;
