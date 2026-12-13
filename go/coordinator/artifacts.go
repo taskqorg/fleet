@@ -1640,7 +1640,7 @@ func finishArtifactVerification(ctx context.Context, a *App, x *Artifact, s *Sto
 }
 
 // settleReservation: the verified copy and its stored artifact, without GLOBAL. The copy row lock (artifactCopyTransition)
-// and the object lock (a purge of the content takes it too) fence the reservation; the store host's lock fences host
+// fences the reservation (a purge maps the pending copy and leaves its object); the store host's lock fences host
 // removal; the execution lock, which receipts take
 // before they set an execution waiting on artifacts, makes waiting a decision that cannot change before this commit. A
 // request inside the caller's transaction keeps the caller's locks. waiting: the execution waits on artifacts, so the
@@ -1658,9 +1658,6 @@ func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c 
 		if err := acquireTxLocks(ctx, tx, locks...); err != nil {
 			return err
 		}
-		if err := objectLock(ctx, tx, s.ID, keyOf(x)); err != nil {
-			return err
-		}
 		fresh, err := copyOf(tctx, a, x.ID, s.ID)
 		if err != nil || !c.sameReservation(fresh) {
 			return err
@@ -1676,7 +1673,11 @@ func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
-		waiting = err == nil && e.State == "waiting" && deref(e.WaitReason) == "artifacts"
+		// The wait is recorded in the execution record (settleWaitingAs reads it there); the wait_reason column is the
+		// queued state's reason.
+		var w executionWaitOf
+		lenientDecode(e.Data, &w)
+		waiting = err == nil && e.State == "waiting" && w.WaitReason == "artifacts"
 		return err
 	}
 	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {

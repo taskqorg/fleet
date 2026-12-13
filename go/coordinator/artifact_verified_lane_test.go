@@ -107,7 +107,7 @@ func TestArtifactVerifiedSettlesWithoutGlobalLane(t *testing.T) {
 	}
 
 	// A run waiting on artifacts still settles under GLOBAL: the report answers once the lane is free.
-	exec(`UPDATE execution SET state='waiting', wait_reason='artifacts', data='{"declaredArtifacts":[]}' WHERE id='x-lane-run'`)
+	exec(`UPDATE execution SET state='waiting', data='{"waitReason":"artifacts","declaredArtifacts":[]}' WHERE id='x-lane-run'`)
 	reserve("a-lane-wait-0001")
 	done := verified("a-lane-wait-0001")
 	select {
