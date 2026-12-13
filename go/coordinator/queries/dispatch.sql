@@ -377,6 +377,14 @@ SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce
 -- name: DispQueuedIDs :many
 SELECT id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' ORDER BY seq;
 
+-- name: DispPlacedUnhandedIDs :many
+-- Placed agent runs whose newest start command no host has taken yet: placement may still replace them.
+SELECT e.id FROM execution e
+WHERE e.host_id IS NOT NULL AND e.state='preparing' AND e.kind='agent_run'
+  AND EXISTS(SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.host_id=e.host_id AND c.kind='start'
+             AND c.handed_out=false AND c.status='pending')
+ORDER BY e.seq;
+
 -- name: DispLockOrphanedPreparing :one
 -- A taskless run may still have a live pipeline or conversation that owns its placement.
 SELECT e.id FROM execution e

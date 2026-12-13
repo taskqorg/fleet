@@ -1235,6 +1235,35 @@ func (q *Queries) DispQueuedHostJobsByHost(ctx context.Context) ([]DispQueuedHos
 	return items, nil
 }
 
+const dispPlacedUnhandedIDs = `-- name: DispPlacedUnhandedIDs :many
+SELECT e.id FROM execution e
+WHERE e.host_id IS NOT NULL AND e.state='preparing' AND e.kind='agent_run'
+  AND EXISTS(SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.host_id=e.host_id AND c.kind='start'
+             AND c.handed_out=false AND c.status='pending')
+ORDER BY e.seq
+`
+
+// Placed agent runs whose newest start command no host has taken yet: placement may still replace them.
+func (q *Queries) DispPlacedUnhandedIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, dispPlacedUnhandedIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dispQueuedIDs = `-- name: DispQueuedIDs :many
 SELECT id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' ORDER BY seq
 `

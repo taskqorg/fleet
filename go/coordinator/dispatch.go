@@ -1803,7 +1803,7 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 	if a.updateDrain.Draining() {
 		return nil
 	}
-	var ids []string
+	var ids, placed []string
 	var k *dispatchContext
 	balanceEpoch := a.balanceEpoch.Load()
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -1811,7 +1811,10 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		rows, err := q.db().DispQueuedIDs(q.ctx())
 		queued.End(err)
 		ids = rows
-		if err != nil || len(ids) == 0 {
+		if err == nil && polling == "" {
+			placed, err = q.db().DispPlacedUnhandedIDs(q.ctx())
+		}
+		if err != nil || len(ids)+len(placed) == 0 {
 			return err
 		}
 		traceCtx, contextRead := obs.Start(q.ctx(), "dispatch.context-read", obs.KindInternal)
@@ -1822,6 +1825,27 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		return err
 	}
 	var passErr error
+	// A placed start no host has taken yet is placed again when its subscription went away (dispatch_replace.go).
+	for _, id := range placed {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !a.updateDrain.Enter(true) {
+			return passErr
+		}
+		err := a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
+			fresh, err := loadDispatchContext(q, q.ctx())
+			if err != nil {
+				return err
+			}
+			return a.replaceUnhandedStarts(q, []string{id}, fresh, polling, st)
+		})
+		a.updateDrain.Leave()
+		if err != nil {
+			st.skipped = true
+			passErr = errors.Join(passErr, fmt.Errorf("replace start %s: %w", id, err))
+		}
+	}
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return ctx.Err()
