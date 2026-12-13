@@ -264,12 +264,12 @@ SELECT EXISTS (
   AND NOT (newer.state='cancelled' AND newer.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded')
 )::boolean;
 
--- name: ExecutionUnhandedStart :one
-SELECT c.status::text AS status, c.stop_detail,
+-- name: ExecutionUnhandedStarts :many
+SELECT DISTINCT ON (e.id) e.id AS execution_id, c.status::text AS status, c.stop_detail,
  coalesce(CASE WHEN e.data->>'handoffPlacedAt' ~ '^[0-9]{1,15}$'
    THEN to_timestamp((e.data->>'handoffPlacedAt')::float8 / 1000) END,
    LEAST(c.updated_at, sqlc.arg(coordinator_started)::timestamptz))::timestamptz AS placed_at
 FROM execution e JOIN command c ON c.execution_id=e.id AND c.host_id=e.host_id
-WHERE e.id=sqlc.arg(execution_id)::text AND c.kind='start'
+WHERE e.id=ANY(sqlc.arg(execution_ids)::text[]) AND c.kind='start'
  AND c.handed_out=false AND c.status IN ('pending','stopped')
-ORDER BY c.seq DESC LIMIT 1;
+ORDER BY e.id, c.seq DESC;

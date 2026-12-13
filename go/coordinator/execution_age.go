@@ -36,19 +36,11 @@ func executionStartHandout(q *Request, e *agentExecution, now time.Time) (*contr
 	if e.State != "preparing" || e.HostID == nil {
 		return nil, nil
 	}
-	// Commands can lack a project even when the caller can see the execution.
-	// The caller has already resolved that exact execution under its own scope.
-	cmd, err := unscoped(q, func() (db.ExecutionUnhandedStartRow, error) {
-		return q.db().ExecutionUnhandedStart(q.ctx(), db.ExecutionUnhandedStartParams{
-			ExecutionID: e.ID, CoordinatorStarted: tsOf(&coordinatorStart),
-		})
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
+	starts, err := executionUnhandedStarts(q, []string{e.ID})
+	if err != nil || len(starts) == 0 {
 		return nil, err
 	}
+	cmd := starts[0]
 	placedAt := cmd.PlacedAt.Time
 	clockStart := placedAt
 	if coordinatorStart.After(clockStart) {
@@ -59,6 +51,19 @@ func executionStartHandout(q *Request, e *agentExecution, now time.Time) (*contr
 		Stalled: cmd.Status == "stopped" || !now.Before(clockStart.Add(executionHandoffLimit)),
 		Reason:  firstString(deref(cmd.StopDetail), e.WaitDetail, "Fleet has no recorded hand-out blocker."),
 	}, nil
+}
+
+// Commands can lack a project even when the caller can see the execution.
+// Accept only execution IDs already read in the caller's scope.
+func executionUnhandedStarts(q *Request, ids []string) ([]db.ExecutionUnhandedStartsRow, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return unscoped(q, func() ([]db.ExecutionUnhandedStartsRow, error) {
+		return q.db().ExecutionUnhandedStarts(q.ctx(), db.ExecutionUnhandedStartsParams{
+			ExecutionIds: ids, CoordinatorStarted: tsOf(&coordinatorStart),
+		})
+	})
 }
 
 // settleHandoffExpiry cancels a placed run that sent no event within its

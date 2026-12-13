@@ -50,6 +50,18 @@ func placeTasklessStart(t *testing.T, e *testCoordEnv, host, account string) str
 	return run
 }
 
+func scopeStartTestToProject(t *testing.T, e *testCoordEnv, task, sid, run string) map[string]string {
+	t.Helper()
+	// Dispatch's host command has no project ID. Give the operator a grant on
+	// the linked execution and task, leaving that command opaque under RLS.
+	lifecycleSQL(t, e, "UPDATE task SET project_id='desiign' WHERE id=$1", task)
+	lifecycleSQL(t, e, "UPDATE session SET project_id='desiign' WHERE id=$1", sid)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='desiign' WHERE id=$1", run)
+	headers := e.ownerHeaders()
+	headers["X-Fleet-Person"] = "member@trial.test"
+	return headers
+}
+
 func TestStartHandoutRetriesAccountContention(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	sinceDeploy(t)
@@ -58,7 +70,8 @@ func TestStartHandoutRetriesAccountContention(t *testing.T) {
 	lifecycleSQL(t, e, "INSERT INTO managed_account(id,holder,intake,payload) VALUES($1,$2,'active','{}')", account, testOwnerEmail)
 	const host = "task-start"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-	task, _, run := seedPlacedRunOnHost(t, e, host, false, now.Add(-executionDispatchWaitLimit-time.Minute))
+	task, sid, run := seedPlacedRunOnHost(t, e, host, false, now.Add(-executionDispatchWaitLimit-time.Minute))
+	member := scopeStartTestToProject(t, e, task, sid, run)
 	bindStartAccount(t, e, run, account)
 	var competitors [4]string
 	var taskless string
@@ -134,6 +147,13 @@ func TestStartHandoutRetriesAccountContention(t *testing.T) {
 	}) {
 		t.Fatalf("preparing task row omitted its host or account: %+v", live.Stalls)
 	}
+	e.opInto(t, "work_stalls_view", doc{}, member, &live)
+	if !slices.ContainsFunc(live.Stalls, func(s contract.WorkStallRow) bool {
+		return s.TaskId == task && strings.Contains(s.Reason, host) &&
+			strings.Contains(s.Reason, "account row lock") && !strings.Contains(s.Reason, account)
+	}) {
+		t.Fatalf("scoped preparing row lost the blocker or exposed the account ID: %+v", live.Stalls)
+	}
 
 	// Hold the lock for two seconds with the task and competing taskless
 	// starts pending, then allow the same long poll to deliver the start.
@@ -190,7 +210,8 @@ func TestStartHandoutRetriesAccountContention(t *testing.T) {
 func TestExecutionStopSettlesUnhandedStart(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	for _, prior := range []string{"pending", "unknown stop", "refused start"} {
-		_, _, run, host := seedPlacedRun(t, e, false, time.Now())
+		task, sid, run, host := seedPlacedRun(t, e, false, time.Now().Add(-executionDispatchWaitLimit-time.Minute))
+		member := scopeStartTestToProject(t, e, task, sid, run)
 		switch prior {
 		case "unknown stop":
 			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,payload)
@@ -198,9 +219,27 @@ func TestExecutionStopSettlesUnhandedStart(t *testing.T) {
 			lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"stopRequested":true}' WHERE id=$1`, run)
 		case "refused start":
 			lifecycleSQL(t, e, `UPDATE command SET status='stopped',stop_detail='handoff failed: invented refusal' WHERE execution_id=$1`, run)
+			var live contract.WorkStallsViewReply
+			e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
+			if !slices.ContainsFunc(live.Stalls, func(s contract.WorkStallRow) bool {
+				return s.TaskId == task && strings.Contains(s.Reason, "invented refusal")
+			}) {
+				t.Fatalf("preparing row lost its stop detail: %+v", live.Stalls)
+			}
+			e.opInto(t, "work_stalls_view", doc{}, member, &live)
+			if !slices.ContainsFunc(live.Stalls, func(s contract.WorkStallRow) bool {
+				return s.TaskId == task && strings.Contains(s.Reason, "Start hand-out was refused")
+			}) {
+				t.Fatalf("scoped preparing row lost the refusal: %+v", live.Stalls)
+			}
+			var status contract.ExecutionStatusReply
+			e.opInto(t, "execution_status", doc{"executionId": run}, member, &status)
+			if s := status.StartHandout; s == nil || !s.Stalled || !strings.Contains(s.Reason, "invented refusal") {
+				t.Fatalf("scoped execution status lost the refusal: %+v", s)
+			}
 		}
 		var stop contract.ExecutionStopReply
-		e.opInto(t, "execution_stop", doc{"executionId": run}, e.ownerHeaders(), &stop)
+		e.opInto(t, "execution_stop", doc{"executionId": run}, member, &stop)
 		if stop.Status != "stopped" || stop.Stop.Outcome != "proven" || stop.Stop.State != "cancelled" {
 			t.Fatalf("local stop (%s) = %+v", prior, stop)
 		}
