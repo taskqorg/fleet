@@ -861,6 +861,15 @@ func expCellAction(q *Request, id, cell, action string) (labExperimentView, erro
 			if pin == nil || variant == nil {
 				return fail(404, "Unknown example")
 			}
+			k, err := loadDispatchContext(q, context.Background())
+			if err != nil {
+				return err
+			}
+			if at, err := labTrialDeferred(q, k, variant); err != nil {
+				return err
+			} else if at != nil { // a retry would only sit Preparing on the paused pin
+				return fail(409, "The trial's subscription is paused; retry after it resumes")
+			}
 			_, err = expLaunchTrial(q, exp, pin, variant, c.Repeat, c.Attempt+1)
 			return err
 		}); err != nil {

@@ -21,18 +21,24 @@ func TestBalanceSummarySeparatesQualification(t *testing.T) {
 	 VALUES ('primary','fleet-primary','codex',$1,'paused','{}')`, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,at,payload,seq)
 	 VALUES ('pause-change','account:primary','intake','"paused"','owner',now(),jsonb_build_object('until',$1::bigint),1)`, resume.UnixMilli())
+	lifecycleSQL(t, e, "INSERT INTO task(id,title,state,directed_by) VALUES('task-1','task-1','in_progress',$1)", testOwnerEmail)
 	run := func(id, kind, state, host, experiment, data string) {
 		t.Helper()
-		var h, x *string
+		var h, x, task *string
+		if experiment == "" && !strings.HasPrefix(id, "chat") {
+			task = ptr("task-1") // task work: linked to a task
+		}
 		if host != "" {
 			h = &host
 		}
 		if experiment != "" {
 			x = &experiment
 		}
-		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,experiment_id,data) VALUES ($1,$2,$3,$4,$5,$6::jsonb)`, id, kind, state, h, x, data)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,experiment_id,task_id,data) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)`, id, kind, state, h, x, task, data)
 	}
 	run("task-running", "agent_run", "running", "windows", "", `{}`)
+	run("chat-running", "agent_run", "running", "windows", "", `{}`) // a conversation without a task is not task work
+	run("task-script-wait", "pipeline_step", "preparing", "", "", `{"placementWait":"No host can run the script"}`)
 	run("task-script", "host_job", "preparing", "windows", "", `{}`)
 	run("task-quota", "agent_run", "preparing", "", "", `{"dispatch":{},"waitDetail":"switch point 95 %","dispatchQuotaWait":{"harness":"antigravity","resetAt":`+
 		strconv.FormatInt(reset.UnixMilli(), 10)+`,"detail":"switch point 95 %"}}`)
@@ -41,17 +47,23 @@ func TestBalanceSummarySeparatesQualification(t *testing.T) {
 		`"detail":"Subscription fleet-primary is Paused","subscription":"primary"},"dispatchQuotaWait":{"harness":"antigravity","resetAt":` +
 		strconv.FormatInt(reset.UnixMilli(), 10) + `,"detail":"Subscription fleet-primary is Paused"}}`
 	run("qual-paused-1", "agent_run", "preparing", "", "exp", paused)
-	run("qual-paused-2", "agent_run", "preparing", "", "exp", paused)
+	// A wait recorded before the subscription was named still reads the pause and its resume time.
+	legacy := strings.Replace(strings.Replace(paused, `,"subscription":"primary"`, "", 1), `"experimentId":"exp"`, `"experimentId":"exp"`, 1)
+	run("qual-paused-2", "agent_run", "preparing", "", "exp", legacy)
 	run("qual-quota", "agent_run", "preparing", "", "exp", `{"experimentId":"exp","dispatch":{},"waitDetail":"weekly 100 %","dispatchQuotaWait":{"harness":"antigravity","resetAt":`+
 		strconv.FormatInt(reset.UnixMilli(), 10)+`,"detail":"weekly 100 %"}}`)
 	run("qual-running", "agent_run", "running", "windows", "exp", `{}`)
 
 	var out contract.BalanceSummaryReply
 	e.opInto(t, "balance_summary", doc{}, e.ownerHeaders(), &out)
-	if out.Running != 1 || out.Queued != 2 {
-		t.Errorf("task work running %d queued %d, want 1 and 2 (agent step, script step)", out.Running, out.Queued)
+	if out.Running != 1 || out.Queued != 3 {
+		t.Errorf("task work running %d queued %d, want 1 and 3 (agent step, script awaiting executor, script awaiting host)", out.Running, out.Queued)
 	}
-	if len(out.Waits) != 2 || out.Waits[0].Kind != "placement" || out.Waits[1].Kind != "quota" || valueOr(out.Waits[1].Until) != reset.UnixMilli() {
+	quotaSeen := false
+	for _, w := range out.Waits {
+		quotaSeen = quotaSeen || w.Kind == "quota" && valueOr(w.Until) == reset.UnixMilli()
+	}
+	if len(out.Waits) != 3 || !quotaSeen {
 		t.Errorf("task waits = %+v", out.Waits)
 	}
 	q := out.Qualification

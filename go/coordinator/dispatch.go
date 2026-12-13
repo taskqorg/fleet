@@ -2453,12 +2453,17 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			reason, cause, eligibility, eligibilityCause, eligibilityFix = r+". "+fix, c, true, r, fix
 		}
 		blocked := stallCandidates(cs, held)
-		if c, _ := ClassifyCauseString(cause); deref(e.ExperimentID) != "" && !eligibility && c == RefusalSubscriptionPaused && first != nil && first.Subscription != nil {
-			// A qualification trial waits for its paused pin to resume: say when, wherever the run is listed.
-			if until, err := accountPauseUntil(q, first.Subscription.ID, "paused"); err != nil {
+		// The paused subscription: itself or the shared quota account whose pause it follows; the resume time is that
+		// account's own.
+		var pausedBy *pausedPin
+		if c, _ := ClassifyCauseString(cause); !eligibility && c == RefusalSubscriptionPaused && first != nil && first.Subscription != nil {
+			var err error
+			if pausedBy, err = pausedPinOf(q, k, first.Subscription.ID); err != nil {
 				return err
-			} else if until != nil {
-				reason = pausedPin{Name: firstString(deref(first.Subscription.Name), first.Subscription.ID), Until: until}.message()
+			}
+			if pausedBy != nil && deref(e.ExperimentID) != "" && pausedBy.Until != nil {
+				// A qualification trial waits for its paused pin to resume: say when, wherever the run is listed.
+				reason = pausedBy.message()
 			}
 		}
 		var quota *dispatchQuotaWait
@@ -2474,8 +2479,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
-			if code == RefusalSubscriptionPaused && first != nil && first.Subscription != nil {
-				observedPlacement.Subscription = first.Subscription.ID
+			if pausedBy != nil {
+				observedPlacement.Subscription = pausedBy.ID
 			}
 		}
 		cur := &e
@@ -2546,7 +2551,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		if !eligibility {
+		if !eligibility && pausedBy == nil || !eligibility && deref(cur.ExperimentID) == "" {
+			// A paused pin of a qualification trial is a normal state, not a stall: no subscription digest row.
 			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
 		}
 		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&

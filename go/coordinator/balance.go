@@ -42,61 +42,71 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		}
 	}
 	project := optStr(q.hubProject)
-	// Task work and qualification trials are counted apart: a trial never stands for the project queue.
+	// Task work and qualification trials are counted apart: a trial never stands for the project queue. Other
+	// conversations are neither.
 	work, err := q.db().BalanceSummaryWork(q.ctx(), project)
 	if err != nil {
 		return out, err
 	}
 	byKind := map[string]int64{}
+	var quota *dispatchQuotaWait
 	var qual contract.BalanceSummaryQualification
 	var taskWaits, qualWaits summaryWaits
-	for _, row := range work {
-		const scriptWait = "Waiting for the executor to start the script"
-		switch {
-		case row.Qualification && row.OccupiesSlot:
-			qual.Running++
-		case row.Qualification: // a script step awaiting executor start is queued even with a host assigned
-			qual.Queued++
-			qualWaits.add("placement", scriptWait, nil)
-		case row.OccupiesSlot:
-			out.Running++
-			byKind["agent"]++
-		default:
-			out.Queued++
-			taskWaits.add("placement", scriptWait, nil)
-		}
-	}
-	queued, err := q.db().BalanceQueuedIDs(q.ctx(), project)
-	if err != nil {
-		return out, err
-	}
+	const scriptWait = "Waiting for the executor to start the script"
 	nowAt := nowMs()
 	accounts, err := accountRecs(q)
 	if err != nil {
 		return out, err
 	}
-	var quota *dispatchQuotaWait
-	for _, id := range queued {
-		run, err := executionGetAs[dispatchExecution](q, id)
-		if err != nil {
-			return out, err
-		}
-		if !claimable(&run) {
+	scoped := scopeOf(q.person) != nil
+	for _, row := range work {
+		if !row.Qualification && !row.TaskLinked {
 			continue
 		}
-		kind, reason, until, err := summaryWait(q, &run, accounts, nowAt)
-		if err != nil {
-			return out, err
+		waits, count := &taskWaits, &out.Queued
+		if row.Qualification {
+			waits, count = &qualWaits, &qual.Queued
 		}
-		if deref(run.ExperimentID) != "" {
+		switch {
+		case row.Unplaced:
+			run, err := executionGetAs[dispatchExecution](q, row.ID)
+			if err != nil {
+				return out, err
+			}
+			if !claimable(&run) {
+				continue
+			}
+			kind, reason, until, err := summaryWait(q, &run, accounts, nowAt, scoped)
+			if err != nil {
+				return out, err
+			}
+			*count++
+			waits.add(kind, reason, until)
+			if wait := run.QuotaWait; !row.Qualification && kind == "quota" && wait != nil && (quota == nil || wait.ResetAt < quota.ResetAt) {
+				quota = wait
+			}
+		case row.OccupiesSlot && row.Qualification:
+			qual.Running++
+		case row.OccupiesSlot:
+			out.Running++
+			byKind["agent"]++
+		default: // a script awaiting executor start, or a run waiting on its start hand-out, is queued even with a host
+			*count++
+			waits.add("placement", scriptWait, nil)
+		}
+	}
+	scripts, err := q.db().BalanceSummaryScriptWaits(q.ctx(), project)
+	if err != nil {
+		return out, err
+	}
+	for _, row := range scripts {
+		switch {
+		case row.Qualification:
 			qual.Queued++
-			qualWaits.add(kind, reason, until)
-			continue
-		}
-		out.Queued++
-		taskWaits.add(kind, reason, until)
-		if wait := run.QuotaWait; kind == "quota" && wait != nil && (quota == nil || wait.ResetAt < quota.ResetAt) {
-			quota = wait
+			qualWaits.add("placement", scriptReason(row.Reason, scoped), nil)
+		case row.TaskLinked:
+			out.Queued++
+			taskWaits.add("placement", scriptReason(row.Reason, scoped), nil)
 		}
 	}
 	out.Waits, qual.Waits = taskWaits.list(), qualWaits.list()
@@ -130,29 +140,52 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 }
 
 // summaryWait: the cause one queued run records for its own wait, with the time it ends. A paused subscription
-// outranks a quota reading recorded beside it. A run with no recorded cause yet is placing.
-func summaryWait(q *Request, run *dispatchExecution, accounts []accountRec, now int64) (kind, reason string, until *int64, err error) {
+// outranks a quota reading recorded beside it. A run with no recorded cause yet is placing. A scoped caller gets
+// the coarse reason, as in balance_view: a detail can name a host or subscription outside the caller's grants.
+func summaryWait(q *Request, run *dispatchExecution, accounts []accountRec, now int64, scoped bool) (kind, reason string, until *int64, err error) {
 	detail := deref(run.WaitDetail)
-	if p := run.PlacementWait; p != nil && p.Detail == detail && p.Code == RefusalSubscriptionPaused {
-		pin := pausedPin{Name: p.Subscription}
-		if i := slices.IndexFunc(accounts, func(a accountRec) bool { return a.ID == p.Subscription }); i >= 0 {
+	paused := run.PlacementWait != nil && run.PlacementWait.Detail == detail && run.PlacementWait.Code == RefusalSubscriptionPaused
+	// A wait recorded before the subscription was named: find the paused subscription the detail names.
+	id := ""
+	if paused {
+		id = run.PlacementWait.Subscription
+	}
+	if paused && id == "" {
+		if i := slices.IndexFunc(accounts, func(a accountRec) bool { return a.Intake == "paused" && strings.Contains(detail, a.Name) }); i >= 0 {
+			id = accounts[i].ID
+		}
+	}
+	if paused {
+		pin := pausedPin{}
+		if i := slices.IndexFunc(accounts, func(a accountRec) bool { return id != "" && a.ID == id }); i >= 0 {
 			pin.Name = firstString(accounts[i].Name, accounts[i].ID)
 			if pin.Until, err = accountPauseUntil(q, accounts[i].ID, accounts[i].Intake); err != nil {
 				return "", "", nil, err
 			}
 		}
-		if pin.Name == "" {
-			return "paused", "Waiting for a paused subscription", nil, nil
+		if pin.Name == "" || scoped {
+			return "paused", "Waiting for a paused subscription", pin.Until, nil
 		}
 		return "paused", pin.message(), pin.Until, nil
 	}
 	if w := run.QuotaWait; w != nil && w.Detail == detail {
 		return "quota", w.message(now), ptr(w.ResetAt), nil
 	}
+	if scoped {
+		detail = deref(run.WaitReason)
+	}
 	if detail == "" {
 		detail = "Waiting for placement"
 	}
 	return "placement", detail, nil, nil
+}
+
+// scriptReason: a script step's placement wait names hosts, so a scoped caller gets the coarse text.
+func scriptReason(reason string, scoped bool) string {
+	if scoped || reason == "" {
+		return "Waiting for a host to run the script"
+	}
+	return reason
 }
 
 func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceViewReply, error) {

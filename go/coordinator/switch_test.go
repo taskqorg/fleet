@@ -76,6 +76,7 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object(
 	 'period','weekly','pct',100,'resetsAt',$1::bigint)))))`, blockedReset.UnixMilli())
 	var runIDs []string
+	lifecycleSQL(t, e, "INSERT INTO task(id,title,state,directed_by,project_id) VALUES('quota-task','quota-task','queued',$1,$2)", testOwnerEmail, projectID)
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		offline, mode := "offline", "limits"
 		// A manual probe was stranded before the first placement pass.
@@ -84,7 +85,7 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 			return err
 		}
 		for i := range 5 {
-			s := agentSession{ID: fmt.Sprintf("quota-session-%d", i), DirectedBy: testOwnerEmail, ProjectID: projectID, Account: accountID}
+			s := agentSession{ID: fmt.Sprintf("quota-session-%d", i), DirectedBy: testOwnerEmail, ProjectID: projectID, Account: accountID, TaskID: "quota-task"}
 			if err := sessionPut(q, &s); err != nil {
 				return err
 			}

@@ -397,26 +397,79 @@ func (q *Queries) BalanceSettingChanges(ctx context.Context, targets []string) (
 	return items, nil
 }
 
-const balanceSummaryWork = `-- name: BalanceSummaryWork :many
-SELECT e.id, (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL))::boolean AS occupies_slot,
- (e.experiment_id IS NOT NULL)::boolean AS qualification
+const balanceSummaryScriptWaits = `-- name: BalanceSummaryScriptWaits :many
+SELECT e.id, (e.experiment_id IS NOT NULL)::boolean AS qualification, (e.task_id IS NOT NULL)::boolean AS task_linked,
+ (e.data->>'placementWait')::text AS reason
 FROM execution e
+WHERE e.kind = 'pipeline_step' AND e.state = 'preparing' AND e.tombstoned_at IS NULL
+ AND coalesce(e.data->>'placementWait', '') <> ''
+ AND ($1::text IS NULL OR e.project_id = $1)
+ORDER BY e.seq
+`
+
+type BalanceSummaryScriptWaitsRow struct {
+	ID            string
+	Qualification bool
+	TaskLinked    bool
+	Reason        string
+}
+
+// Script steps waiting for an eligible host: a Preparing pipeline step with a placement reason and no host job
+// yet. The step row carries the run's task and experiment.
+func (q *Queries) BalanceSummaryScriptWaits(ctx context.Context, projectID *string) ([]BalanceSummaryScriptWaitsRow, error) {
+	rows, err := q.db.Query(ctx, balanceSummaryScriptWaits, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BalanceSummaryScriptWaitsRow
+	for rows.Next() {
+		var i BalanceSummaryScriptWaitsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Qualification,
+			&i.TaskLinked,
+			&i.Reason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const balanceSummaryWork = `-- name: BalanceSummaryWork :many
+SELECT e.id, e.kind::text AS kind,
+ (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL AND e.wait_reason IS NULL))::boolean AS occupies_slot,
+ (e.experiment_id IS NOT NULL)::boolean AS qualification,
+ (coalesce(e.task_id, p.task_id, g.task_id, s.task_id) IS NOT NULL)::boolean AS task_linked,
+ (e.state = 'preparing' AND e.kind = 'agent_run' AND e.host_id IS NULL)::boolean AS unplaced
+FROM execution e
+LEFT JOIN execution p ON p.id = e.parent_execution_id
+LEFT JOIN execution g ON g.id = p.parent_execution_id
+LEFT JOIN session s ON s.id = e.session_id
 WHERE e.state IN ('preparing', 'running') AND e.kind IN ('agent_run', 'host_job')
  AND e.tombstoned_at IS NULL
  AND ($1::text IS NULL OR e.project_id = $1)
- AND (e.state = 'running' OR e.host_id IS NOT NULL OR e.kind = 'host_job')
 ORDER BY e.seq
 `
 
 type BalanceSummaryWorkRow struct {
 	ID            string
+	Kind          string
 	OccupiesSlot  bool
 	Qualification bool
+	TaskLinked    bool
+	Unplaced      bool
 }
 
-// The summary's own read of active work: a Lab trial (experiment) is qualification, everything else is task
-// work. A preparing agent run already assigned to a host reserves a slot; a preparing host job (a script step
-// awaiting executor start) is queued even with a host assigned.
+// The summary's own read of active work. A Lab trial (experiment) is qualification; task work is work with a task
+// through its own row, its pipeline ancestry or its session (counted once at the agent run or host job).
+// Other conversations are neither. A preparing agent run assigned to a host and not waiting on a hand-out
+// reserves a slot; a preparing host job (a script awaiting executor start) is queued even with a host assigned.
 func (q *Queries) BalanceSummaryWork(ctx context.Context, projectID *string) ([]BalanceSummaryWorkRow, error) {
 	rows, err := q.db.Query(ctx, balanceSummaryWork, projectID)
 	if err != nil {
@@ -426,7 +479,14 @@ func (q *Queries) BalanceSummaryWork(ctx context.Context, projectID *string) ([]
 	var items []BalanceSummaryWorkRow
 	for rows.Next() {
 		var i BalanceSummaryWorkRow
-		if err := rows.Scan(&i.ID, &i.OccupiesSlot, &i.Qualification); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.OccupiesSlot,
+			&i.Qualification,
+			&i.TaskLinked,
+			&i.Unplaced,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
