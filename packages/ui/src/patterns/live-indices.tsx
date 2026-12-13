@@ -306,6 +306,10 @@ export function LiveIndices(p: {
       timed != null && timed !== count ? `${timed} timed` : ''].filter(Boolean).join(' · ');
   };
   const completedThisHour = () => p.data?.taskCloses?.find(point => Date.parse(point.from) === at())?.completedTasks;
+  const closeDescription = () => {
+    const count = completedThisHour();
+    return count == null ? 'Task closes for this hour unknown' : `${count} ${count === 1 ? 'task' : 'tasks'} closed this hour`;
+  };
   const spendSummary = () => usd(knownSpend(w()));
   const chartName = {flow: 'Flow', lead: 'Lead Time', cost: 'Cost & Waste'};
   const plotArea = (kind: ChartKind, children: JSX.Element) =>
@@ -315,7 +319,8 @@ export function LiveIndices(p: {
       aria-valuemin={p.wall ? undefined : 0} aria-valuemax={p.wall ? undefined : hours().length - 1}
       aria-valuenow={p.wall ? undefined : index()}
       aria-valuetext={p.wall ? undefined : [formatHour(), `flow ${flowSummary()}`,
-        `${leadTitle()} ${leadSummary()}`, leadSamples(), `spend ${spendSummary()}`].filter(Boolean).join(', ')}
+        `${leadTitle()} ${leadSummary()}`, p.data?.taskCloses && closeDescription(),
+        leadSamples(), `spend ${spendSummary()}`].filter(Boolean).join(', ')}
       onPointerDown={p.wall ? undefined : e => { if (e.pointerType !== 'mouse') pick(atPointer(e)); }}
       onPointerMove={p.wall ? undefined : e => {
         if (e.pointerType === 'mouse') setHover(atPointer(e));
