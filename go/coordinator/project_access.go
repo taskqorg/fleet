@@ -276,7 +276,7 @@ func refreshRequestAccess(q *Request) error {
 		}
 		err = q.db().DefSetScope(ctx, db.DefSetScopeParams{Ids: ids, Person: person})
 		scopeRefresh.End(err)
-		if err == nil && q.hubProject != "" && !outsideAgentsAllowed(projectSettingsOf(q, q.hubProject)) {
+		if err == nil && q.hubProject != "" && q.hubFleet == nil && !outsideAgentsAllowed(projectSettingsOf(q, q.hubProject)) {
 			return fail(403, "Project "+q.hubProject+" is not accessible to your outside agent")
 		}
 		if err == nil {

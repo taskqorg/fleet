@@ -1,12 +1,15 @@
 -- Home view (home_view): failed sessions, bot ownership, and escalated/unowned problems.
 
--- name: HomeSessionQuestions :many
--- In a focused Home, count only questions that belong to the conversation's current project.
-SELECT s.id, count(q.id)::bigint AS open_questions, min(q.asked_at)::timestamptz AS waiting_since
+-- name: HomeSessionWork :many
+-- In a focused Home, count conversation work that belongs to its current project.
+SELECT s.id, q.open_questions, q.waiting_since,
+ (SELECT count(*) FROM execution e WHERE e.session_id = s.id AND e.project_id IS NOT DISTINCT FROM s.project_id)::bigint AS executions
 FROM session s
-LEFT JOIN question q ON q.session_id = s.id AND q.project_id IS NOT DISTINCT FROM s.project_id AND q.state = 'open'
-WHERE s.id = ANY(@ids::text[])
-GROUP BY s.id;
+CROSS JOIN LATERAL (
+ SELECT count(*)::bigint AS open_questions, min(q.asked_at)::timestamptz AS waiting_since
+ FROM question q WHERE q.session_id = s.id AND q.project_id IS NOT DISTINCT FROM s.project_id AND q.state = 'open'
+) q
+WHERE s.id = ANY(@ids::text[]);
 
 -- name: HomeFailedSessions :many
 -- For each failed session in ids, whether a bot owns it (directly, via bot_task, via site-agents, or via parent

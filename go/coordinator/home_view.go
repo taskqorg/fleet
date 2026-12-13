@@ -102,7 +102,7 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 		return out, err
 	}
 	if len(r.ProjectIds) > 0 && len(out.Sessions) > 0 {
-		if err := focusHomeSessionQuestions(q, out.Sessions); err != nil {
+		if err := focusHomeSessionWork(q, out.Sessions); err != nil {
 			return out, err
 		}
 	}
@@ -155,7 +155,7 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 
 	// Questions: every open question is a card's question, oldest first; problems are a summary, never questions.
 	// Only questions to people: one a bot owns (a question in a task it manages) is the bot's to answer.
-	qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, r.ProjectIds, r.ExcludeProjectIds, true)
+	qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true, OutsideProject: optStr(q.hubProject)}, r.ProjectIds, r.ExcludeProjectIds, true)
 	if err != nil {
 		return out, err
 	}
@@ -297,19 +297,20 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	return out, nil
 }
 
-func focusHomeSessionQuestions(q *Request, sessions []contract.SessionRow) error {
+func focusHomeSessionWork(q *Request, sessions []contract.SessionRow) error {
 	positions := make(map[string]int, len(sessions))
 	ids := make([]string, 0, len(sessions))
 	for i, session := range sessions {
 		positions[session.Id] = i
 		ids = append(ids, session.Id)
 	}
-	rows, err := q.db().HomeSessionQuestions(q.ctx(), ids)
+	rows, err := q.db().HomeSessionWork(q.ctx(), ids)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
 		session := &sessions[positions[row.ID]]
+		session.Executions = row.Executions
 		session.OpenQuestions = row.OpenQuestions
 		session.WaitingSince = nil
 		if row.WaitingSince.Valid {

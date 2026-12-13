@@ -370,43 +370,6 @@ func (q *Queries) HomeProblemsSummary(ctx context.Context, arg HomeProblemsSumma
 	return items, nil
 }
 
-const homeSessionQuestions = `-- name: HomeSessionQuestions :many
-
-SELECT s.id, count(q.id)::bigint AS open_questions, min(q.asked_at)::timestamptz AS waiting_since
-FROM session s
-LEFT JOIN question q ON q.session_id = s.id AND q.project_id IS NOT DISTINCT FROM s.project_id AND q.state = 'open'
-WHERE s.id = ANY($1::text[])
-GROUP BY s.id
-`
-
-type HomeSessionQuestionsRow struct {
-	ID            string
-	OpenQuestions int64
-	WaitingSince  pgtype.Timestamptz
-}
-
-// Home view (home_view): failed sessions, bot ownership, and escalated/unowned problems.
-// In a focused Home, count only questions that belong to the conversation's current project.
-func (q *Queries) HomeSessionQuestions(ctx context.Context, ids []string) ([]HomeSessionQuestionsRow, error) {
-	rows, err := q.db.Query(ctx, homeSessionQuestions, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []HomeSessionQuestionsRow
-	for rows.Next() {
-		var i HomeSessionQuestionsRow
-		if err := rows.Scan(&i.ID, &i.OpenQuestions, &i.WaitingSince); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const homeSessionTasks = `-- name: HomeSessionTasks :many
 SELECT id, task_id FROM session WHERE id=ANY($1::text[]) AND task_id IS NOT NULL
 `
@@ -426,6 +389,52 @@ func (q *Queries) HomeSessionTasks(ctx context.Context, dollar_1 []string) ([]Ho
 	for rows.Next() {
 		var i HomeSessionTasksRow
 		if err := rows.Scan(&i.ID, &i.TaskID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const homeSessionWork = `-- name: HomeSessionWork :many
+
+SELECT s.id, q.open_questions, q.waiting_since,
+ (SELECT count(*) FROM execution e WHERE e.session_id = s.id AND e.project_id IS NOT DISTINCT FROM s.project_id)::bigint AS executions
+FROM session s
+CROSS JOIN LATERAL (
+ SELECT count(*)::bigint AS open_questions, min(q.asked_at)::timestamptz AS waiting_since
+ FROM question q WHERE q.session_id = s.id AND q.project_id IS NOT DISTINCT FROM s.project_id AND q.state = 'open'
+) q
+WHERE s.id = ANY($1::text[])
+`
+
+type HomeSessionWorkRow struct {
+	ID            string
+	OpenQuestions int64
+	WaitingSince  pgtype.Timestamptz
+	Executions    int64
+}
+
+// Home view (home_view): failed sessions, bot ownership, and escalated/unowned problems.
+// In a focused Home, count conversation work that belongs to its current project.
+func (q *Queries) HomeSessionWork(ctx context.Context, ids []string) ([]HomeSessionWorkRow, error) {
+	rows, err := q.db.Query(ctx, homeSessionWork, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeSessionWorkRow
+	for rows.Next() {
+		var i HomeSessionWorkRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OpenQuestions,
+			&i.WaitingSince,
+			&i.Executions,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

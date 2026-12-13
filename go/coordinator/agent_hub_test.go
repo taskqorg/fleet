@@ -494,6 +494,9 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		t.Helper()
 		byName := make(map[string]mcpserve.Tool, len(offered))
 		for _, tool := range offered {
+			if _, duplicate := byName[tool.Name]; duplicate {
+				t.Errorf("tools/list advertised %s twice", tool.Name)
+			}
 			byName[tool.Name] = tool
 		}
 		for _, name := range readNames {
@@ -553,7 +556,6 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		return got
 	}
 	end := time.Now().UTC().Truncate(time.Hour)
-	window := doc{"from": end.Add(-2 * time.Hour).Format(time.RFC3339), "to": end.Format(time.RFC3339)}
 	personHeaders := e.ownerHeaders()
 	personHeaders["X-Fleet-Person"] = simonEmail
 	for _, call := range []struct {
@@ -565,7 +567,7 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		{"problems_list", doc{}, doc{"projectId": "cs-personal"}, false},
 		{"problem_get", doc{"id": "hub-visible"}, doc{"id": "hub-visible"}, false},
 		{"work_stalls_view", doc{}, doc{"projectIds": []string{"cs-personal"}}, false},
-		{"analytics_live_indices", doc{"window": window}, doc{"projectId": "cs-personal", "window": window, "triad": true}, false},
+		{"analytics_live_indices", doc{}, doc{"projectId": "cs-personal", "triad": true}, false},
 		{"analytics_work_report", doc{"to": end.Format(time.RFC3339)}, doc{"to": end.Format(time.RFC3339)}, true},
 		{"balance_summary", doc{}, doc{}, true},
 		{"delivery_status", doc{}, doc{"projectIds": []string{"cs-personal"}}, false},
@@ -574,6 +576,14 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 			call.hub["projectId"] = "cs-personal"
 		}
 		got := summaryCall(call.name, call.hub, false)
+		if call.name == "analytics_live_indices" {
+			var live contract.AnalyticsLiveIndicesReply
+			if err := json.Unmarshal(jsonBytes(got), &live); err != nil || len(live.Flow) != 24 || live.LeadMilestones == nil {
+				t.Fatalf("default live indices must return a complete day including the time-to-result fields, got %d hours, decode error %v",
+					len(live.Flow), err)
+			}
+			call.own["window"] = doc{"from": live.From, "to": live.To}
+		}
 		var own doc
 		e.opInto(t, call.name, call.own, personHeaders, &own)
 		if call.shapeOnly {
@@ -610,9 +620,9 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(jsonBytes(home)), "Confidential") || !slices.ContainsFunc(scopedHome.Sessions, func(session contract.SessionRow) bool {
-		return session.Id == secretSess.SessionID && session.OpenQuestions == 1
+		return session.Id == secretSess.SessionID && session.OpenQuestions == 1 && session.Executions == 0
 	}) || scopedHome.Problems == nil || scopedHome.Problems.Open != 1 {
-		t.Fatal("Home exposed prior-project conversation text or counted its questions")
+		t.Fatal("Home exposed prior-project conversation text, questions, executions or problems")
 	}
 	summaryCall("home_view", doc{"projectId": "ungranted"}, true)
 	summaryCall("problems_list", doc{"projectId": "secret-personal"}, true)
@@ -624,10 +634,19 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		t.Fatalf("expected one attributed live indices tool_run, got %d, query error %v", recorded, err)
 	}
 	// The owner shares the same boundary even though a native call has full roster authority.
+	lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, project_id, addressed_to, options, data) VALUES
+		('hub-owner-visible', 'operator_decision', 'open', 'Visible owner action', 'cs-personal', $1, $2, '{"ownerActionReason":"Promotion"}'),
+		('hub-owner-hidden', 'operator_decision', 'open', 'Confidential owner action', 'secret-personal', $1, $2, '{"ownerActionReason":"Promotion"}'),
+		('hub-owner-secret', 'secret', 'open', 'Confidential key request', 'cs-personal', $1, '{}'::jsonb, '{}'::jsonb)`,
+		testOwnerEmail, jsonBytes(doc{"ownerAction": doc{"kind": "promote_visual_impact", "visualImpact": "visual"}}))
 	ownerRead, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest(http.MethodPost, "/mcp", nil),
 		&hubAuthContext{person: owner}, "daily_summary_view", json.RawMessage(`{"projectId":"cs-personal"}`))
-	if err != nil || ownerRead.result == nil {
+	if err != nil {
 		t.Fatalf("owner daily summary: %v", err)
+	}
+	ownerSummary := ownerRead.result.(contract.DailySummaryViewReply)
+	if len(ownerSummary.OwnerActions) != 1 || ownerSummary.OwnerActions[0].Text != "Visible owner action" {
+		t.Fatalf("owner daily summary should include only the scoped owner action, got %+v", ownerSummary.OwnerActions)
 	}
 
 	// 9. Live grant update without reconnecting: remove alpha, add ungranted.

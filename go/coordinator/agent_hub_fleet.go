@@ -17,8 +17,7 @@ import (
 // Only these browser operations have a project binding on the outside hub.
 var hubFleetOps = []string{
 	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance",
-	"questions_list", "question_answer", "problems_list", "problem_recover",
-	"work_stalls_view", "analytics_live_indices",
+	"questions_list", "question_answer", "problem_recover",
 }
 
 func hubFleetOperation(name string) (contract.Operation, bool) {
@@ -53,9 +52,6 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 		if name == "task_create" {
 			description += " Use task_release to start work."
 		}
-		if name == "analytics_live_indices" {
-			description += " Provide a shorter window if the hub truncates the response."
-		}
 		tools = append(tools, mcpserve.Tool{Name: name, Description: description, InputSchema: jsonBytes(schema)})
 	}
 	return tools
@@ -81,14 +77,12 @@ func (a *App) dispatchHubFleetOp(ctx context.Context, r *http.Request, call *hub
 		return hubToolOutcome{}, fail(400, "Use the exact projectId from tools/list")
 	}
 	switch name {
-	case "questions_list", "work_stalls_view":
+	case "questions_list":
 		body["projectIds"] = jsonBytes([]string{project})
 		delete(body, "excludeProjectIds")
 		delete(body, "projectId")
 	case "task_create":
 		body["held"] = json.RawMessage("true")
-	case "problems_list", "analytics_live_indices":
-		// These browser operations already take projectId.
 	default:
 		delete(body, "projectId")
 	}

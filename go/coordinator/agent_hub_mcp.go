@@ -371,7 +371,7 @@ var hubSummaryReads = []struct{ name, focus string }{
 }
 
 func hubSummaryReadAllowed(op contract.Operation, p *Person) bool {
-	return op.Read && !op.Long && (op.Auth == "person" || op.Auth == "owner" && p.Owner)
+	return op.Read && !op.Long && op.Agent != "no" && (op.Auth == "person" || op.Auth == "owner" && p.Owner)
 }
 
 func hubSummaryTool(name string, op contract.Operation, projects []string) mcpserve.Tool {
@@ -384,7 +384,8 @@ func hubSummaryTool(name string, op contract.Operation, projects []string) mcpse
 		triad := recOf(props["triad"])
 		triad["default"] = json.RawMessage("true")
 		props["triad"] = jsonBytes(triad)
-		description += " Set window to a shorter interval if the hub truncates the reply."
+		description = "Read hourly task flow, closes, wait reasons, time to result and cost for a granted project. " +
+			"Defaults to the latest 24 complete UTC hours. Set window to a shorter interval if the hub truncates the reply."
 	}
 	var required []string
 	_ = json.Unmarshal(schema["required"], &required)
@@ -954,8 +955,17 @@ func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth 
 	case "projectIds":
 		args[focus] = jsonBytes([]string{pid})
 	}
-	if name == "analytics_live_indices" && args["triad"] == nil {
-		args["triad"] = json.RawMessage("true")
+	if name == "analytics_live_indices" {
+		if args["triad"] == nil {
+			args["triad"] = json.RawMessage("true")
+		}
+		if !jsonGiven(args["window"]) {
+			// The native seven-day default exceeds the hub's reply cap even with no activity.
+			to := time.Now().UTC().Truncate(time.Hour)
+			args["window"] = jsonBytes(contract.AnalyticsWindow{
+				From: jsonBytes(to.Add(-24 * time.Hour)), To: jsonBytes(to),
+			})
+		}
 	}
 	q := &Request{
 		app:        a,

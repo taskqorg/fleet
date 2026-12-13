@@ -124,7 +124,7 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 	if row.Kind == db.QuestionKindSecret && !mayAnswerKeyRequest(q) {
 		return fail(403, "Only the owner answers a key request")
 	}
-	if ownerActionOf(row.Options) != nil && !fullAccess(q.person) {
+	if ownerActionOf(row.Options) != nil && !q.person.Owner && !fullAccess(q.person) {
 		return fail(403, "This action requires Fleet owner authority")
 	}
 	if jsonGiven(data["siteAccessKeys"]) && !q.person.Owner {

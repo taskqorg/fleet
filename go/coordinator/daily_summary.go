@@ -309,6 +309,7 @@ func dailySummaryOwnerEntries(
 		IncludeOutside: includeOutside,
 		Excluded:       excluded,
 		ExcludeOutside: excludeOutside,
+		ExcludeSecret:  q.hubProject != "",
 	})
 	if err != nil {
 		return nil, err
