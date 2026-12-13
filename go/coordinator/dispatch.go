@@ -929,6 +929,7 @@ type dispatchExecution struct {
 	StopDetail            string               `json:"stopDetail,omitempty"`
 	WaitReason            *string              `json:"waitReason,omitempty"`
 	WaitDetail            *string              `json:"waitDetail,omitempty"`
+	QuotaWait             *dispatchQuotaWait   `json:"quotaWait,omitempty"`
 	DeliveryID            string               `json:"deliveryId,omitempty"`
 	DirectedBy            *string              `json:"directedBy,omitempty"`
 	TakenFrom             json.RawMessage      `json:"takenFrom,omitempty"`
@@ -2195,6 +2196,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
+			claimed.QuotaWait = nil
 			claimed.PlacementDefect = nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
@@ -2285,7 +2287,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			return nil
 		}
-		reason, cause := "no host can run this work", "execution:"+id+":no-candidate"
+		reason, cause := noDispatchHost, "execution:"+id+":no-candidate"
 		if first != nil {
 			if first.Skipped != "" {
 				reason = first.Skipped
@@ -2415,8 +2417,17 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
 		// when the probe then fails.
 		probeHold := probeWaits(cs)
-		defect := placementDefectWait(stallCandidates(cs, held))
-		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
+		blocked := stallCandidates(cs, held)
+		defect := placementDefectWait(blocked)
+		var quota *dispatchQuotaWait
+		if !eligibility {
+			quota = quotaWaitOf(blocked, first, reason, nowMs())
+		}
+		changed := func(run *dispatchExecution) bool {
+			return deref(run.WaitDetail) != reason || probeHold != (run.HomeProbeWaitSince != nil) ||
+				defect != isTrue(run.PlacementDefect) || valueOr(run.QuotaWait) != valueOr(quota)
+		}
+		if changed(cur) {
 			claimed, err := claimRow(q, id)
 			if err != nil {
 				return err
@@ -2426,9 +2437,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			cur = claimed
 		}
-		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
+		if changed(cur) {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
+			cur.QuotaWait = quota
 			cur.PlacementDefect = nil
 			if defect {
 				cur.PlacementDefect = new(true)
@@ -2472,7 +2484,6 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		blocked := stallCandidates(cs, held)
 		if !eligibility {
 			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
 		}
@@ -2627,6 +2638,8 @@ func pinnedHostLacks(e *dispatchExecution, cs []*candidate) bool {
 
 // dispatchStallCauses: the causes a dispatch pass raises and closes (problemsSet).
 const dispatchStallCauses = `^(subscription|placement|director|execution):|^host:(?![^:]+:(` + antigravitySandboxWrite + `|` + antigravitySandboxMeasuring + `)$)|^budget:.*:reached$`
+
+const noDispatchHost = "no host can run this work"
 
 // claimRow locks an execution's row for this transaction and returns it while it is still claimable, nil otherwise.
 // executionStop takes the same row lock; every dispatch write of a queued execution goes through here.

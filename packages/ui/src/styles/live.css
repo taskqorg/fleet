@@ -459,7 +459,7 @@
     overflow-wrap: anywhere;
     white-space: normal;
   }
-  .lr-in .stall-reason {
+  .lr-in .stall-reason:not(.stall-reason-wrap) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

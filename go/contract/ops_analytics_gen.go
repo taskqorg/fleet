@@ -112,14 +112,16 @@ func (v *AnalyticsFilter) Validate() error {
 }
 
 type AnalyticsLiveIndicesReply struct {
-	Cost           []LiveCostPoint     `json:"cost"`
-	Flow           []LiveFlowPoint     `json:"flow"`
-	From           string              `json:"from"`
-	Lead           []LiveLeadPoint     `json:"lead,omitempty"`
-	LeadMilestones *LiveLeadMilestones `json:"leadMilestones,omitempty"`
-	Notes          []string            `json:"notes"`
-	To             string              `json:"to"`
-	Waste          []LiveWastePoint    `json:"waste,omitempty"`
+	Cost              []LiveCostPoint     `json:"cost"`
+	Flow              []LiveFlowPoint     `json:"flow"`
+	From              string              `json:"from"`
+	Lead              []LiveLeadPoint     `json:"lead,omitempty"`
+	LeadMilestones    *LiveLeadMilestones `json:"leadMilestones,omitempty"`
+	Notes             []string            `json:"notes"`
+	RecentAgentWorkMs *float64            `json:"recentAgentWorkMs,omitempty"`
+	TaskCloses        []LiveTaskCloses    `json:"taskCloses,omitempty"`
+	To                string              `json:"to"`
+	Waste             []LiveWastePoint    `json:"waste,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -152,6 +154,11 @@ func (v *AnalyticsLiveIndicesReply) Validate() error {
 	}
 	if v.Notes == nil {
 		return Missing("notes")
+	}
+	for i := range v.TaskCloses {
+		if err := Check(&v.TaskCloses[i], "taskCloses"); err != nil {
+			return err
+		}
 	}
 	for i := range v.Waste {
 		if err := Check(&v.Waste[i], "waste"); err != nil {
@@ -643,6 +650,16 @@ func (v *LiveLeadSummary) Validate() error {
 			return err
 		}
 	}
+	return nil
+}
+
+type LiveTaskCloses struct {
+	CompletedTasks int64  `json:"completedTasks"`
+	From           string `json:"from"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveTaskCloses) Validate() error {
 	return nil
 }
 

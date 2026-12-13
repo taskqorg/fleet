@@ -53,6 +53,9 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	if err != nil {
 		return out, err
 	}
+	var quota *dispatchQuotaWait
+	noHost := false
+	at := nowMs()
 	for _, id := range queued {
 		run, err := executionGetAs[dispatchExecution](q, id)
 		if err != nil {
@@ -60,6 +63,10 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		}
 		if claimable(&run) {
 			out.Queued++
+			noHost = noHost || deref(run.WaitDetail) == noDispatchHost
+			if quota == nil {
+				quota = currentQuotaWait(run.QuotaWait, deref(run.WaitDetail), at)
+			}
 		}
 	}
 	running := make([]contract.BalanceLineRun, 0, len(byKind))
@@ -78,12 +85,22 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	now := "Next new task goes to available host."
 	if out.Queued > 0 && len(executing) > 0 && int(out.HostsOut) == len(executing) {
 		now = "New work waits because every eligible host is out."
+	} else if noHost || out.Queued > 0 && len(executing) == 0 {
+		now = "New work waits for a compatible host."
 	}
 	out.Line = contract.BalanceLine{
 		Now:        now,
 		Running:    running,
 		Out:        outHosts,
 		NeedsOwner: []string{},
+	}
+	if quota != nil {
+		settings, err := personSettings(q, q.person.Email)
+		if err != nil {
+			return out, err
+		}
+		out.Line.Now = quotaWaitSentence(quota, dailySummaryLocation(settings))
+		out.Line.WaitingForQuota = ptr(true)
 	}
 	return out, nil
 }
@@ -356,6 +373,11 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	if err != nil {
 		return out, err
 	}
+	if queued.quota != nil {
+		stageOne.Next = quotaWaitSentence(queued.quota, dailySummaryLocation(settings))
+	} else if queued.noHost {
+		stageOne.Next = "New work waits for a compatible host."
+	}
 	stageOne.InstallationEditable = ptr(q.person != nil && fullAccess(q.person))
 	out.StageOne = &stageOne
 	return out, nil
@@ -474,6 +496,8 @@ type balanceQueue struct {
 	projects map[string]int64
 	affected map[string][]string
 	eligible map[string][]balanceEligibleRun // account, then queued execution
+	quota    *dispatchQuotaWait              // first visible queued quota wait
+	noHost   bool
 }
 
 type balanceEligibleRun struct {
@@ -508,6 +532,7 @@ func balanceQueued(q *Request, project *string, visible *dispatchContext) (balan
 	// Queue IDs come from the caller's scope. Evaluate the same capacity and requirements dispatch sees.
 	// Return the visible queued execution IDs and count them only for visible hosts and accounts.
 	scoped := scopeOf(q.person) != nil
+	at := nowMs()
 	evaluate := func() (balanceQueue, error) {
 		k := visible
 		if scoped {
@@ -524,6 +549,10 @@ func balanceQueued(q *Request, project *string, visible *dispatchContext) (balan
 			if !claimable(&run) {
 				continue
 			}
+			if counts.quota == nil {
+				counts.quota = currentQuotaWait(run.QuotaWait, deref(run.WaitDetail), at)
+			}
+			counts.noHost = counts.noHost || deref(run.WaitDetail) == noDispatchHost
 			reason := run.WaitReason
 			// Wait details can name resources outside a scoped reader's visibility.
 			if !scoped && run.WaitDetail != nil {

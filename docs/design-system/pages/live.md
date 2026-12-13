@@ -145,3 +145,13 @@ Wall mode hides the app chrome, includes Human wait and keeps the charts static 
 [Metric definitions](../../designs/fleet-analytics.md#live-work-indices).
 
 The [hourly charts scene](../../../packages/ui/book/scenes/pages/live/indices/scene.json) exercises the normal and wall chart variants with the Option A replay.
+
+## Dispatch stalls and hourly closes
+
+The [flow-idle scene](../../../packages/ui/book/scenes/pages/live/flow-idle/scene.json) shows the quota wait, a run preparing on a host, an unplaced run, and the Lead Time close count.
+
+- Live's Balance line says “Waiting for Codex quota, resets 20:22” when dispatch confirms a quota wait and knows the reset. If timing is unavailable, show “reset unknown”. Account eligibility and switch points are owner settings in System › Balancing.
+- `work_stalls_view` returns confirmed quota dispatch stalls with the cause, harness and reset when known. It also returns task runs preparing for longer than ten minutes, with the host and time since entering preparation. For an unplaced run, show “No host assigned” and the recorded placement reason. If placement is unknown, show “Placement reason unknown”.
+- Live shows these observations in In work, with age last and the existing task-detail return. Wall shows the facts without actions. These passive rows have no recovery action without a separate addressed decision.
+- Lead Time shows the exact task close count for the inspected hour using the hourly `CompletedTasks` observation. The milestone breakdown describes the timing cohort. Releases only and Human wait filter lead-time statistics. The close count follows the selected hour. A missing close observation is unknown.
+- Flow shows the latest three hours of task-bound agent work using the digest observation. The figure stays on the same trailing window when the chart cursor moves. An observation failure reads unknown.

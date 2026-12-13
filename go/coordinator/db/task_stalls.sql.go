@@ -627,6 +627,69 @@ func (q *Queries) WorkStallStage(ctx context.Context, arg WorkStallStageParams) 
 	return err
 }
 
+const workStallsPreparing = `-- name: WorkStallsPreparing :many
+SELECT t.id, t.code, t.title, (e.host_id IS NOT NULL)::boolean AS placed,
+  coalesce(h.host_id, '')::text AS visible_host,
+  coalesce(e.data->>'waitDetail', '')::text AS wait_detail,
+  (e.data->'quotaWait')::jsonb AS quota_wait,
+  coalesce(e.started_at,
+    CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}(\.[0-9]+)?$'
+      THEN to_timestamp((e.data->>'createdAt')::float8 / 1000.0) END, e.updated_at)::pg_catalog.timestamptz AS since
+FROM task t JOIN execution e ON e.task_id=t.id
+LEFT JOIN host h ON h.host_id=e.host_id AND h.tombstoned_at IS NULL
+WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+  AND e.kind='agent_run' AND e.state='preparing' AND e.ended_at IS NULL AND e.tombstoned_at IS NULL
+  AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
+  AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
+  AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
+ORDER BY since,t.id,e.id
+`
+
+type WorkStallsPreparingParams struct {
+	Include []string
+	Exclude []string
+}
+
+type WorkStallsPreparingRow struct {
+	ID          string
+	Code        *string
+	Title       string
+	Placed      bool
+	VisibleHost string
+	WaitDetail  string
+	QuotaWait   []byte
+	Since       time.Time
+}
+
+func (q *Queries) WorkStallsPreparing(ctx context.Context, arg WorkStallsPreparingParams) ([]WorkStallsPreparingRow, error) {
+	rows, err := q.db.Query(ctx, workStallsPreparing, arg.Include, arg.Exclude)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkStallsPreparingRow
+	for rows.Next() {
+		var i WorkStallsPreparingRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.Title,
+			&i.Placed,
+			&i.VisibleHost,
+			&i.WaitDetail,
+			&i.QuotaWait,
+			&i.Since,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const workStallsView = `-- name: WorkStallsView :many
 SELECT t.id, t.code, t.title, p.stall_since,
   coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind

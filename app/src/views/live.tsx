@@ -115,6 +115,13 @@ export function Live(props: { wall: boolean }) {
   const now = createMemo(() => tick() + offset());
   const stale = createMemo(() => hostsOp.state === 'offline' || hostsOp.state === 'signed-out');
 
+  let refreshedPreparation: number | undefined;
+  createEffect(() => [now(), stalls.data?.nextPreparingAt] as const, ([clock, at]) => {
+    if (document.hidden || at == null || at > clock || at === refreshedPreparation) return;
+    refreshedPreparation = at;
+    stalls.reload();
+  });
+
   const hourBoundary = (time: number) => Math.floor(time / HOUR) * HOUR;
   const clockHour = createMemo(() => hourBoundary(now()));
   let refreshedHour: number | undefined;
@@ -465,11 +472,11 @@ export function Live(props: { wall: boolean }) {
       </header>
       <BalanceSummary passive={props.wall} />
       <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
-      <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></Show>
+      <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={props.wall ? undefined : stalls.reload} /></Show>
       <div class="live-cols">
         <div class="live-main">
           <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} retry={indices.reload}
-            wall={props.wall} initial={chartSelection} onSelection={selection => { chartSelection = selection; }} />
+            timezone={prefs.value.timezone || undefined} wall={props.wall} initial={chartSelection} onSelection={selection => { chartSelection = selection; }} />
           {figuresBlock()}
           <section class="live-hosts" aria-label="Hosts">
             <h2 class="live-h">Hosts · worker slots · 24h runs <span class="mono">{bands().length || ''}</span></h2>
@@ -501,8 +508,9 @@ export function Live(props: { wall: boolean }) {
                 <For each={feed(work())} keyed={t => t.id}>{row => {
                   const task = () => row().task;
                   const stall = () => row().stall;
+                  const preparing = () => stall()?.kind === 'preparing' || stall()?.kind === 'dispatch_quota';
                   const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
-                  return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: 'waiting' })} code={row().code ?? undefined}
+                  return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: preparing() ? 'queued' : 'waiting' })} code={row().code ?? undefined}
                     title={row().title} workStatus={runWorkText(task()?.runWork, now())} stale={stale()} returnKey={path()}
                     stallReturnKey={props.wall ? undefined : 'row:' + (row().code ?? row().id)}
                     onOpen={props.wall ? undefined : opener => {
@@ -513,8 +521,9 @@ export function Live(props: { wall: boolean }) {
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
                       workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
                       state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined}
-                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show>}
-                      time={stall() ? <LiveStallAge since={stall()!.since - offset()} /> : undefined} />} />;
+                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={preparing() ? item.reason : liveStallLabel(item.kind)}
+                        wrap={preparing()} tone={item.kind === 'question' || item.kind === 'dispatch_quota' ? 'attention' : 'danger'} />}</Show>}
+                      time={stall() ? <LiveStallAge since={stall()!.since - offset()} preparing={preparing()} /> : undefined} />} />;
                 }}</For>
               </ul>
             </section>

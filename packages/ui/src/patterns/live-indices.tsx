@@ -297,14 +297,15 @@ export function LiveIndices(p: {
     const composition = milestones ? [
       [milestones.onSite, 'on site'],
       [releasesOnly() ? 0 : milestones.merged, 'merged'],
-      [releasesOnly() ? 0 : milestones.done, 'done'],
+      [releasesOnly() ? 0 : milestones.done, 'accepted directly'],
     ] as const : [];
     const count = milestones ? composition.reduce((total, [n]) => total + n, 0) : timed ?? (p.data?.lead ? 0 : undefined);
     if (count == null) return '';
     const details = composition.flatMap(([n, label]) => n ? [`${n} ${label}`] : []).join(', ');
-    return [`${count} ${count === 1 ? 'task' : 'tasks'}`, details,
+    return [`${count} ${count === 1 ? 'milestone' : 'milestones'}`, details,
       timed != null && timed !== count ? `${timed} timed` : ''].filter(Boolean).join(' · ');
   };
+  const completedThisHour = () => p.data?.taskCloses?.find(point => Date.parse(point.from) === at())?.completedTasks;
   const spendSummary = () => usd(knownSpend(w()));
   const chartName = {flow: 'Flow', lead: 'Lead Time', cost: 'Cost & Waste'};
   const plotArea = (kind: ChartKind, children: JSX.Element) =>
@@ -391,6 +392,9 @@ export function LiveIndices(p: {
             {row(() => 'Moving', () => f()?.moving ?? '–', 'moving')}
             <Show when={hasInferred()}>{row(() => 'Inferred open', () => f()?.inferredOpen ?? 0)}</Show>
             {row(() => 'Open', () => f()?.eligible ?? '–', undefined, true)}
+            <Show when={p.data?.recentAgentWorkMs !== undefined}>
+              {row(() => 'Agent work · latest 3h', () => ms(p.data?.recentAgentWorkMs))}
+            </Show>
             <Show when={hasStall()}>{row(() => 'No task moved for', () => stallHours() ? stallHours() + ' h' : '–', 'stall')}</Show>
           </dl>
         </div>
@@ -399,6 +403,9 @@ export function LiveIndices(p: {
         <header class="li-head">
           <div><h2>{leadTitle()}</h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
           <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span>
+            <Show when={p.data?.taskCloses}>
+              <span class="li-samples"><b>{completedThisHour() ?? '–'}</b> {completedThisHour() === 1 ? 'task' : 'tasks'} closed this hour</span>
+            </Show>
             <Show when={leadSamples()}>{count => <span class="li-samples">{count()}</span>}</Show>
           </div>
         </header>

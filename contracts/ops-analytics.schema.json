@@ -27,9 +27,12 @@
         "lead": {"type": "array", "items": {"$ref": "#/$defs/LiveLeadPoint"}},
         "leadMilestones": {"$ref": "#/$defs/LiveLeadMilestones", "description": "Completed tasks by canonical milestone across the returned window."},
         "waste": {"type": "array", "items": {"$ref": "#/$defs/LiveWastePoint"}},
+        "taskCloses": {"type": "array", "items": {"$ref": "#/$defs/LiveTaskCloses"}, "description": "Task closes in each complete hour, including confirmed zero."},
+        "recentAgentWorkMs": {"type": ["number", "null"], "description": "Task-bound agent run time over the latest three hours under the digest rules."},
         "notes": {"type": "array", "items": {"type": "string"}}
       }
     },
+    "LiveTaskCloses": {"type":"object","additionalProperties":false,"required":["from","completedTasks"],"properties":{"from":{"type":"string"},"completedTasks":{"type":"integer"}}},
     "LiveLeadPoint": {"type":"object","additionalProperties":false,"required":["from","firstPass"],"properties":{"from":{"type":"string"},"lead":{"$ref":"#/$defs/LiveLeadStats"},"cycle":{"$ref":"#/$defs/LiveLeadStats"},"sampleCount":{"type":"integer"},"firstPass":{"type":["number","null"]},"milestones":{"$ref":"#/$defs/LiveLeadMilestones"},"releasesOnly":{"$ref":"#/$defs/LiveLeadSummary"}}},
     "LiveLeadMilestones": {"type":"object","additionalProperties":false,"required":["onSite","merged","done"],"properties":{"onSite":{"type":"integer"},"merged":{"type":"integer"},"done":{"type":"integer"}}},
     "LiveLeadSummary": {"type":"object","additionalProperties":false,"required":["sampleCount","firstPass"],"properties":{"lead":{"$ref":"#/$defs/LiveLeadStats"},"cycle":{"$ref":"#/$defs/LiveLeadStats"},"sampleCount":{"type":"integer"},"firstPass":{"type":["number","null"]}}},

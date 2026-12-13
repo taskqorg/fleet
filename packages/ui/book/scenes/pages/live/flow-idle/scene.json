@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/live.md",
+  "route": "/live",
+  "states": {
+    "default": "/live/flow-idle",
+    "wall": "/live/flow-idle-wall",
+    "clear": "/live/flow-idle-clear",
+    "unknown": "/live/flow-idle-unknown"
+  },
+  "landmark": "[data-flow-idle-preview]"
+}

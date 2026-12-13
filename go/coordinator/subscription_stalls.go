@@ -29,6 +29,55 @@ type subscriptionStallEvidence struct {
 	ValueIsLowerBound *bool    `json:"valueIsLowerBound,omitempty"`
 }
 
+// dispatchQuotaWait retains the placement result as well as the wait detail
+// it belongs to. Other dispatch exits can replace the detail independently.
+type dispatchQuotaWait struct {
+	Harness string `json:"harness"`
+	ResetAt int64  `json:"resetAt,omitempty"`
+	Detail  string `json:"detail"`
+}
+
+func quotaWaitOf(blocked []*candidate, first *candidate, detail string, now int64) *dispatchQuotaWait {
+	if first == nil || first.Stop {
+		return nil
+	}
+	var wait *dispatchQuotaWait
+	for _, c := range blocked {
+		if subscriptionCause(c) != "limit" || c.Harness == "" {
+			continue
+		}
+		if wait == nil {
+			wait = &dispatchQuotaWait{Harness: c.Harness, Detail: detail}
+		}
+		if c.Harness != wait.Harness || c.limitReading == nil {
+			continue
+		}
+		at := int64(valueOr(c.limitReading.ResetsAt))
+		if at > now && (wait.ResetAt == 0 || at < wait.ResetAt) {
+			wait.ResetAt = at
+		}
+	}
+	return wait
+}
+
+func currentQuotaWait(wait *dispatchQuotaWait, detail string, now int64) *dispatchQuotaWait {
+	if wait == nil || wait.Harness == "" || wait.Detail != detail || wait.ResetAt != 0 && wait.ResetAt <= now {
+		return nil
+	}
+	return wait
+}
+
+func quotaResetLabel(wait *dispatchQuotaWait, loc *time.Location) string {
+	if wait.ResetAt == 0 {
+		return "reset unknown"
+	}
+	return "resets " + time.UnixMilli(wait.ResetAt).In(loc).Format("15:04")
+}
+
+func quotaWaitSentence(wait *dispatchQuotaWait, loc *time.Location) string {
+	return "Waiting for " + coverageHarnessLabel(wait.Harness) + " quota, " + quotaResetLabel(wait, loc)
+}
+
 func unknownSubscriptionStall(p db.Problem) *Problem {
 	var data subscriptionStallEvidence
 	_ = json.Unmarshal(p.Data, &data)

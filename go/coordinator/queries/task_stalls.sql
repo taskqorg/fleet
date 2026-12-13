@@ -145,6 +145,23 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 ORDER BY p.stall_since,t.id;
 
+-- name: WorkStallsPreparing :many
+SELECT t.id, t.code, t.title, (e.host_id IS NOT NULL)::boolean AS placed,
+  coalesce(h.host_id, '')::text AS visible_host,
+  coalesce(e.data->>'waitDetail', '')::text AS wait_detail,
+  (e.data->'quotaWait')::jsonb AS quota_wait,
+  coalesce(e.started_at,
+    CASE WHEN e.data->>'createdAt' ~ '^[0-9]{1,15}(\.[0-9]+)?$'
+      THEN to_timestamp((e.data->>'createdAt')::float8 / 1000.0) END, e.updated_at)::pg_catalog.timestamptz AS since
+FROM task t JOIN execution e ON e.task_id=t.id
+LEFT JOIN host h ON h.host_id=e.host_id AND h.tombstoned_at IS NULL
+WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+  AND e.kind='agent_run' AND e.state='preparing' AND e.ended_at IS NULL AND e.tombstoned_at IS NULL
+  AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
+  AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
+  AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
+ORDER BY since,t.id,e.id;
+
 -- name: TaskOpenStall :one
 SELECT stall_since, coalesce(data->>'reason',text)::text AS reason,
   coalesce(data->>'stallKind','')::text AS kind

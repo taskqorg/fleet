@@ -3,6 +3,7 @@ import { Icon } from './primitives.tsx';
 
 export type BalanceLineData = {
   now: string;
+  waitingForQuota?: boolean;
   running: { kind: string; account: string | null; count: number }[];
   out: string[];
   needsOwner: string[];
@@ -16,7 +17,7 @@ export function BalanceLine(props: {
 }) {
   const facts = () => <>
     <span class="balance-line-label"><Icon name="sliders-horizontal" />Balancing</span>
-    <span class="balance-line-now">{props.data?.now ?? (props.loading ? 'Loading balance…' : 'Balance unknown')}</span>
+    <span class={['balance-line-now', { 't-attention': props.data?.waitingForQuota }]}>{props.data?.now ?? (props.loading ? 'Loading balance…' : 'Balance unknown')}</span>
     <Show when={props.data}>
       {data => <>
         <span class="balance-line-group" role="group" aria-label="Runs now">

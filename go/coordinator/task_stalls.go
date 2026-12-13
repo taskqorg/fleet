@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -113,16 +115,108 @@ func workStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract.Wor
 	rows, err := q.db().WorkStallsView(q.ctx(), db.WorkStallsViewParams{
 		Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...),
 	})
+	if err != nil {
+		return out, err
+	}
+	preparing, nextPreparingAt, err := workStallsPreparing(q, r)
+	if err != nil {
+		return out, err
+	}
+	out.Stalls = append(out.Stalls, preparing...)
+	out.NextPreparingAt = nextPreparingAt
+	seen := make(map[string]bool, len(preparing))
+	for _, row := range preparing {
+		seen[row.TaskId] = true
+	}
 	for _, row := range rows {
+		if seen[row.ID] {
+			continue
+		}
+		seen[row.ID] = true
 		out.Stalls = append(out.Stalls, contract.WorkStallRow{
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: row.Reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
 		})
 	}
-	if err != nil {
-		return out, err
-	}
+	slices.SortStableFunc(out.Stalls, func(a, b contract.WorkStallRow) int {
+		if a.Since == b.Since {
+			return strings.Compare(a.TaskId, b.TaskId)
+		}
+		return cmp.Compare(a.Since, b.Since)
+	})
 	out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds)
 	return out, err
+}
+
+func workStallsPreparing(q *Request, r *contract.WorkStallsViewRequest) ([]contract.WorkStallRow, *int64, error) {
+	rows, err := q.db().WorkStallsPreparing(q.ctx(), db.WorkStallsPreparingParams{
+		Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...),
+	})
+	if err != nil || len(rows) == 0 {
+		return nil, nil, err
+	}
+	settings, err := personSettings(q, q.person.Email)
+	if err != nil {
+		return nil, nil, err
+	}
+	loc, now := dailySummaryLocation(settings), time.Now()
+	stalls := make([]contract.WorkStallRow, 0, len(rows))
+	index := map[string]int{}
+	var next *int64
+	for _, row := range rows {
+		var quota *dispatchQuotaWait
+		waitDetail := row.WaitDetail
+		if !row.Placed && len(row.QuotaWait) != 0 {
+			var recorded *dispatchQuotaWait
+			if err := json.Unmarshal(row.QuotaWait, &recorded); err != nil {
+				return nil, nil, err
+			}
+			quota = currentQuotaWait(recorded, waitDetail, now.UnixMilli())
+			if quota == nil && recorded != nil && recorded.Detail == waitDetail {
+				waitDetail = ""
+			}
+		}
+		if quota == nil && now.Sub(row.Since) <= 10*time.Minute {
+			at := row.Since.Add(10*time.Minute).UnixMilli() + 1
+			if next == nil || at < *next {
+				next = &at
+			}
+			continue
+		}
+		stall := contract.WorkStallRow{TaskId: row.ID, Code: row.Code, Title: row.Title,
+			Since: row.Since.UnixMilli(), Kind: "preparing"}
+		switch {
+		case row.Placed:
+			stall.HostId = optStr(row.VisibleHost)
+			stall.Reason = "Waiting for runner to start"
+			if row.VisibleHost != "" {
+				stall.Reason = row.VisibleHost + " · " + stall.Reason
+			}
+		case quota != nil:
+			stall.Kind, stall.Harness = "dispatch_quota", &quota.Harness
+			if quota.ResetAt != 0 {
+				stall.ResetAt = &quota.ResetAt
+			}
+			stall.Reason = "No host assigned · " + coverageHarnessLabel(quota.Harness) + " quota " + quotaResetLabel(quota, loc)
+		default:
+			detail := "Placement reason unknown"
+			switch {
+			case waitDetail == noDispatchHost:
+				detail = "Waiting for a compatible host"
+			case waitDetail != "" && scopeOf(q.person) == nil:
+				detail = waitDetail
+			}
+			stall.Reason = "No host assigned · " + detail
+		}
+		if i, found := index[row.ID]; found {
+			if quota != nil && stalls[i].Kind != "dispatch_quota" {
+				stalls[i] = stall
+			}
+			continue
+		}
+		index[row.ID] = len(stalls)
+		stalls = append(stalls, stall)
+	}
+	return stalls, next, nil
 }
 
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {

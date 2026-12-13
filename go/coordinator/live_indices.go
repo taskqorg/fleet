@@ -29,7 +29,8 @@ func init() {
 
 func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (contract.AnalyticsLiveIndicesReply, error) {
 	var out contract.AnalyticsLiveIndicesReply
-	now := time.Now().UTC().Truncate(time.Hour)
+	observed := time.Now().UTC()
+	now := observed.Truncate(time.Hour)
 	from, to := now.Add(-7*24*time.Hour), now
 	if r.Window != nil {
 		first, err := parseAnalyticsBound(r.Window.From)
@@ -95,6 +96,14 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 		if err != nil {
 			return out, err
 		}
+		out.TaskCloses = liveTaskCloses(from, to, results)
+		runtime, err := liveIndexQuery(ctx, "RulesFlow", func(ctx context.Context) (db.RulesFlowRow, error) {
+			return d.RulesFlow(ctx, db.RulesFlowParams{ObservedAt: tstz(observed), ProjectID: r.ProjectId})
+		})
+		if err != nil {
+			return out, err
+		}
+		out.RecentAgentWorkMs = ptr(runtime.RunSecs3h * 1000)
 		out.LeadMilestones = &contract.LiveLeadMilestones{}
 		for _, point := range out.Lead {
 			out.LeadMilestones.OnSite += point.Milestones.OnSite
@@ -103,6 +112,20 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 		}
 	}
 	return out, nil
+}
+
+func liveTaskCloses(from, to time.Time, results []db.LiveIndexResultsRow) []contract.LiveTaskCloses {
+	counts := make(map[int64]int64, len(results))
+	for _, row := range results {
+		counts[row.HourAt.Unix()] = row.CompletedTasks
+	}
+	points := []contract.LiveTaskCloses{}
+	for hour := from; hour.Before(to); hour = hour.Add(time.Hour) {
+		points = append(points, contract.LiveTaskCloses{
+			From: hour.Format(time.RFC3339), CompletedTasks: counts[hour.Unix()],
+		})
+	}
+	return points
 }
 
 func liveIndexQuery[T any](ctx context.Context, name string, query func(context.Context) (T, error)) (T, error) {

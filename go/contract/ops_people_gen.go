@@ -210,10 +210,11 @@ func (v BalanceIntakeValue) Valid() bool {
 }
 
 type BalanceLine struct {
-	NeedsOwner []string         `json:"needsOwner"`
-	Now        string           `json:"now"`
-	Out        []string         `json:"out"`
-	Running    []BalanceLineRun `json:"running"`
+	NeedsOwner      []string         `json:"needsOwner"`
+	Now             string           `json:"now"`
+	Out             []string         `json:"out"`
+	Running         []BalanceLineRun `json:"running"`
+	WaitingForQuota *bool            `json:"waitingForQuota,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

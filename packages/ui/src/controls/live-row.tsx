@@ -80,10 +80,10 @@ export function LiveStallCount(p: { count: number }) {
   </Show>;
 }
 
-export function LiveStallReason(p: { reason: string; tone: 'attention' | 'danger' }) {
-  return <span class={['stall-reason', 't-' + p.tone]}>{p.reason}</span>;
+export function LiveStallReason(p: { reason: string; tone: 'attention' | 'danger'; wrap?: boolean }) {
+  return <span class={['stall-reason', 't-' + p.tone, { 'stall-reason-wrap': p.wrap }]}>{p.reason}</span>;
 }
 
-export function LiveStallAge(p: { since: number }) {
-  return <span class="stall-since">Stalled for <AgeChip t={p.since} /></span>;
+export function LiveStallAge(p: { since: number; preparing?: boolean }) {
+  return <span class="stall-since">{p.preparing ? 'Preparing for ' : 'Stalled for '}<AgeChip t={p.since} /></span>;
 }
