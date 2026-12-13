@@ -131,7 +131,7 @@ UPDATE problem SET
    END,
  severity = coalesce(sqlc.narg(severity)::text, severity),
  question_id = CASE WHEN severity <> 'critical' AND sqlc.narg(severity)::text = 'critical'
-   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')
    THEN NULL ELSE question_id END,
  phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'new' ELSE phase END,
  phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN now() ELSE phase_at END,
