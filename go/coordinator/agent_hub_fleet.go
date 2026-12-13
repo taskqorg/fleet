@@ -30,7 +30,14 @@ func hubFleetTools(person *Person, projects []string) []mcpserve.Tool {
 	if canManagePersonGroups(person) {
 		for _, name := range personGroupOperations {
 			if op, ok := hubFleetOperation(name); ok {
-				tools = append(tools, mcpserve.Tool{Name: name, Description: op.Description, InputSchema: op.InputSchema})
+				switch name {
+				case "project_person_groups", "project_person_groups_change":
+					if len(projects) > 0 {
+						tools = append(tools, hubSummaryTool(name, op, projects))
+					}
+				default:
+					tools = append(tools, mcpserve.Tool{Name: name, Description: op.Description, InputSchema: op.InputSchema})
+				}
 			}
 		}
 	}

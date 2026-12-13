@@ -1595,15 +1595,32 @@ func TestAgentAccessHubFleetActions(t *testing.T) {
 		defer setRole("operator")
 		listed := list()
 		for _, name := range []string{"person_groups", "person_group_change", "project_person_groups", "project_person_groups_change"} {
-			if !slices.ContainsFunc(listed, func(tool doc) bool { return tool["name"] == name }) {
+			i := slices.IndexFunc(listed, func(tool doc) bool { return tool["name"] == name })
+			if i < 0 {
 				t.Fatalf("tools/list omitted %s", name)
 			}
+			if strings.HasPrefix(name, "project_") {
+				props := recOf(recOf(json.RawMessage(jsonBytes(listed[i]["inputSchema"])))["properties"])
+				var prop hubSchemaProp
+				if err := json.Unmarshal(props["projectId"], &prop); err != nil || !slices.Equal(prop.Enum, []string{project}) {
+					t.Fatalf("%s project choices: %+v, %v", name, prop, err)
+				}
+			}
+		}
+		noProjects := hubFleetTools(&Person{Roles: []string{"architect"}}, nil)
+		if len(noProjects) != 2 || slices.ContainsFunc(noProjects, func(tool mcpserve.Tool) bool {
+			return strings.HasPrefix(tool.Name, "project_")
+		}) {
+			t.Fatalf("group tools without outside-enabled projects: %+v", noProjects)
 		}
 		var group contract.PersonGroupSummary
 		if err := json.Unmarshal([]byte(call("person_group_change", doc{"action": "create", "name": "Outside architects"}, false)), &group); err != nil || group.Id == "" {
 			t.Fatalf("create group: %+v, %v", group, err)
 		}
 		call("person_group_change", doc{"action": "rename", "group": group.Id, "name": "Fleet Architects"}, false)
+		if message := call("person_group_change", doc{"action": "rename", "group": "missing", "name": "Fleet Architects"}, true); !strings.Contains(message, "Unknown person group") {
+			t.Fatalf("rename of missing group returned %q", message)
+		}
 		call("person_group_change", doc{"action": "addMember", "group": group.Id, "email": person}, false)
 		call("person_group_change", doc{"action": "addMember", "group": group.Id, "email": "outsider@trial.test"}, false)
 		call("project_person_groups_change", doc{"projectId": other, "add": []string{group.Id}}, true)

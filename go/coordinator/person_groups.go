@@ -152,6 +152,22 @@ func personGroupChange(q *Request, r *contract.PersonGroupChangeRequest) (contra
 		return out, err
 	}
 	ctx, d := q.ctx(), q.db()
+	var group db.PersonGroup
+	var refs contract.PersonGroup
+	if r.Action != "create" {
+		var err error
+		group, err = d.PersonGroupGet(ctx, deref(r.Group))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return out, fail(404, "Unknown person group")
+		}
+		if err != nil {
+			return out, err
+		}
+		refs, err = requireManageableGroup(q, group)
+		if err != nil {
+			return out, err
+		}
+	}
 	name := strings.TrimSpace(deref(r.Name))
 	if r.Action == "create" || r.Action == "rename" {
 		if name == "" {
@@ -165,7 +181,7 @@ func personGroupChange(q *Request, r *contract.PersonGroupChangeRequest) (contra
 				}
 				return contract.PersonGroupSummary{Id: same.ID, Name: same.Name}, nil
 			}
-			if same.ID != deref(r.Group) {
+			if same.ID != group.ID {
 				return out, fail(409, "A group already has this name")
 			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -178,17 +194,6 @@ func personGroupChange(q *Request, r *contract.PersonGroupChangeRequest) (contra
 			return out, err
 		}
 		return out, auditPersonGroup(q, out.Id, "name", nil, name)
-	}
-	group, err := d.PersonGroupGet(ctx, deref(r.Group))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return out, fail(404, "Unknown person group")
-	}
-	if err != nil {
-		return out, err
-	}
-	refs, err := requireManageableGroup(q, group)
-	if err != nil {
-		return out, err
 	}
 	out = contract.PersonGroupSummary{Id: group.ID, Name: group.Name}
 	switch r.Action {
