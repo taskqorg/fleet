@@ -154,8 +154,8 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO bot(id,project_id,director,revision) VALUES($1,'fleet',$2,1)`, duty, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
 		VALUES($1,1,'Review duty','Recovery','pm','','','','UTC',true,'{"problems":{"projects":["fleet"]}}')`, duty)
-	// A preparing run with no host acknowledgement times out, hands off
-	// and can be restarted exactly once by an authorized operator.
+	// A late start acknowledgement cannot extend the preparation lease.
+	// The audit stops the run even while the task is Held.
 	old := plan
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		p, r, err := reviewReplanLoad(q, taskID)
@@ -179,6 +179,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='running',started_at=now() WHERE id=$1`, old.ExecutionID)
 	lifecycleSQL(t, e, `UPDATE task SET held_by=$2,held_by_name='Owner' WHERE id=$1`, taskID, testOwnerEmail)
 	if err := auditAutomaticDeadlines(e.ctx, e.app); err != nil {
 		t.Fatal(err)

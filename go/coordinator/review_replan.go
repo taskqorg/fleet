@@ -134,16 +134,22 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 			return "", time.Time{}, err
 		}
 	}
-	e, err := executionMaybe(q, r.ExecutionID)
+	run, err := q.db().ExecutionByID(q.ctx(), r.ExecutionID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && deref(run.SessionID) != r.SessionID {
+		return "review replan failed", time.Time{}, reviewReplanHandOff(q, p, &r, "Fleet could not verify replan execution ownership.")
+	}
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if e == nil || e.SessionID != r.SessionID {
-		return "review replan failed", time.Time{}, reviewReplanHandOff(q, p, &r, "Fleet could not verify replan execution ownership.")
+	e, err := executionAs[agentExecution](run)
+	if err != nil {
+		return "", time.Time{}, err
 	}
+	preparationDeadline := r.StartedAt.Add(reviewReplanPreparing)
+	missedStart := !now.Before(preparationDeadline) && !reviewReplanStartedInTime(run, preparationDeadline)
 	deadline := r.StartedAt.Add(recoveryWindow)
-	if e.State == "preparing" {
-		deadline = r.StartedAt.Add(reviewReplanPreparing)
+	if e.State == "preparing" || missedStart {
+		deadline = preparationDeadline
 	}
 	if !e.terminal() {
 		if now.Before(deadline) && !r.TimedOut {
@@ -157,7 +163,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	switch {
 	case e.unconfirmed():
 		return "review replan stop unconfirmed", time.Time{}, reviewReplanNote(q, p, "Fleet is waiting for confirmation that the earlier replan stopped.")
-	case r.TimedOut:
+	case r.TimedOut || missedStart:
 		return "review replan timed out", time.Time{}, reviewReplanHandOff(q, p, &r, "The replan timed out.")
 	case e.State != "succeeded" || e.Report != nil && e.Report.Outcome == "failed":
 		return "review replan failed", time.Time{}, reviewReplanHandOff(q, p, &r, "The replan ended unsuccessfully.")
@@ -170,6 +176,14 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	default:
 		return "review replan applied", time.Time{}, reviewReplanApply(q, t, p, &r, "")
 	}
+}
+
+func reviewReplanStartedInTime(run db.Execution, deadline time.Time) bool {
+	start := run.StartedAt
+	if start == nil && executionEnds(string(run.State)) {
+		start = run.EndedAt
+	}
+	return start != nil && start.Before(deadline)
 }
 
 // The deadline audit also runs while task decisions, operator pause or a Hold
@@ -189,8 +203,12 @@ func expireReviewReplanPreparation(q *Request, taskID string, now time.Time) err
 	if err := q.db().DispExecLock(q.ctx(), r.ExecutionID); err != nil {
 		return err
 	}
-	e, err := executionMaybe(q, r.ExecutionID)
-	if err != nil || e == nil || e.State != "preparing" || e.TaskID != taskID || e.SessionID != r.SessionID {
+	run, err := q.db().ExecutionByID(q.ctx(), r.ExecutionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || executionEnds(string(run.State)) || deref(run.TaskID) != taskID || deref(run.SessionID) != r.SessionID ||
+		reviewReplanStartedInTime(run, r.StartedAt.Add(reviewReplanPreparing)) {
 		return err
 	}
 	return stopReviewReplan(q, p, &r)
