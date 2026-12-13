@@ -12,6 +12,9 @@ pg=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -1 || true)
 [ -z "$pg" ] || PATH=$pg:$PATH
 step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 go_checks() {
+  # go test's default package timeout is 10m; the coordinator package alone runs about 13 minutes on a quiet 16-core machine
+  # and the PDS18 guest (12 vCPU, IO capped) hit the default on every push to main. The job limit in ci.yml bounds the whole step.
+  export gotimeout=${FLEET_GO_TEST_TIMEOUT:-25m}
   # Generated code is committed (go/contract): regenerating must not change the tree (local edits may be in it).
   local tree; tree() { { git status --porcelain -- go contracts; git diff -- go contracts; } | git hash-object --stdin; }
   local before; before=$(tree)
@@ -20,8 +23,8 @@ go_checks() {
   step bash -c 'cd go && go vet ./... && GOOS=windows GOARCH=amd64 go vet ./coordinator'
   step bash -c 'cd go && for c in coordinator executor gateway update watch; do CGO_ENABLED=0 go build -mod=readonly -o bin/fleet-$c ./$c || exit 1; done'
   # FLEET_REQUIRE_PG: the schema drift checks (TestMigrationSqlcSchema, TestMigrationSchemaFiles) never skip unnoticed.
-  step bash -c 'cd go && FLEET_REQUIRE_PG=1 go test -v ./coordinator -run "^TestWebAgentOperationParity$"'
-  step bash -c 'cd go && FLEET_REQUIRE_PG=1 go test ./... -skip "^TestWebAgentOperationParity$"'
+  step bash -c 'cd go && FLEET_REQUIRE_PG=1 go test -timeout "$gotimeout" -v ./coordinator -run "^TestWebAgentOperationParity$"'
+  step bash -c 'cd go && FLEET_REQUIRE_PG=1 go test -timeout "$gotimeout" ./... -skip "^TestWebAgentOperationParity$"'
   step node tests/trial/run.ts
 }
 app_checks() {
