@@ -737,6 +737,12 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	if s.ProjectID == "" && s.DirectorAccessRevokedAt != nil {
 		return none, fail(403, "The private conversation grant was revoked")
 	}
+	if archived, err := archivedTriggerRecipient(q, &s, source, triggerID); err != nil || archived {
+		if err == nil {
+			err = errArchivedRecipient
+		}
+		return none, err
+	}
 	// An addressed blocker is a coordinator wake. The bot's own authority is
 	// checked below, including when the wake queues behind an active turn.
 	botBlockerWake := s.BotID != "" && technicalBlockerWake(source, deref(r.RequestId), wake)
@@ -1147,7 +1153,11 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		skip, err := boardWakeTerminal(q, m)
 		ts.End(err)
 		if err == nil && !skip && m.Source == "trigger" { // archived after queueing: no eligible recipient (P-2845)
-			skip, err = sessionArchivedByID(q, sid)
+			if s, serr := sessionMaybe(q, sid); serr != nil || s == nil {
+				err = serr
+			} else {
+				skip, err = archivedTriggerRecipient(q, s, m.Source, m.TriggerID)
+			}
 		}
 		if err == nil && !skip {
 			skip, err = queuedTriggerDisabled(q, m)

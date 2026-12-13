@@ -1191,10 +1191,6 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		}
 	}
 	if target.bot == nil {
-		// An archived conversation is no eligible recipient (P-2845): skip, keep its history, never reopen it.
-		if archived, err := sessionArchivedByID(q, target.sessionID); err != nil || archived {
-			return false, err
-		}
 		text := strings.TrimSpace(strings.Join(slices.DeleteFunc([]string{t.Text, changes}, func(s string) bool { return s == "" }), "\n"))
 		if text == "" {
 			text = "Fleet: trigger " + t.Name
@@ -1204,6 +1200,9 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision, Instance: t.CreatedAt.UnixMicro(), PMChange: pmChange}
 		}
 		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake, nil)
+		if errors.Is(err, errArchivedRecipient) {
+			return false, nil // P-2845: an archived conversation is no eligible recipient; history stays archived
+		}
 		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
 			return false, logBlockedTrigger(q, agentSession{BotID: deref(target.session.BotID), ProjectID: deref(t.ProjectID)}, &t, legacyKey, cause, err)
 		}
@@ -1475,8 +1474,22 @@ type triggerShadowMatch struct {
 	Text   string  `json:"text"`
 }
 
-// sessionArchivedByID: the conversation is archived. A missing one reads as not archived (its own checks follow).
-func sessionArchivedByID(q *Request, id string) (bool, error) {
-	s, err := sessionMaybe(q, id)
-	return s != nil && s.ArchivedAt != nil, err
+var errArchivedRecipient = errors.New("recipient conversation is archived")
+
+// sessionTargetTrigger: the trigger wakes one conversation (not a bot, whose conversation botConversation reopens).
+func sessionTargetTrigger(q *Request, id string) (bool, error) {
+	t, err := unscoped(q, func() (db.Trigger, error) { return q.db().TriggerGet(q.ctx(), id) })
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && t.BotID == nil && t.SessionID != nil, err
+}
+
+// archivedTriggerRecipient: a session-targeted trigger wake whose conversation is archived (checked by the caller
+// under the session row lock).
+func archivedTriggerRecipient(q *Request, s *agentSession, source, triggerID string) (bool, error) {
+	if source != "trigger" || triggerID == "" || s.ArchivedAt == nil {
+		return false, nil
+	}
+	return sessionTargetTrigger(q, triggerID)
 }
