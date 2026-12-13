@@ -1146,7 +1146,7 @@ BEGIN
            FROM del_tree d
            JOIN execution e ON e.id = d.id
            LEFT JOIN execution_totals t ON t.execution_id = e.id
-           WHERE d.id NOT IN (SELECT exec_id FROM spawned_execs)
+           WHERE NOT EXISTS (SELECT 1 FROM spawned_execs s WHERE s.exec_id = d.id)
              AND e.kind NOT IN ('pipeline_run', 'pipeline_step')
              AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL))
    INTO cur_n;
@@ -1252,11 +1252,11 @@ WITH RECURSIVE
   UNION
   SELECT 'delegated'::text AS scope, ''::text AS scope_key, id AS leaf_id
   FROM del_tree
-  WHERE id NOT IN (SELECT exec_id FROM spawned_execs)
+  WHERE NOT EXISTS (SELECT 1 FROM spawned_execs s WHERE s.exec_id = del_tree.id)
   UNION
   SELECT 'own'::text AS scope, ''::text AS scope_key, id AS leaf_id
   FROM own_execs
-  WHERE id NOT IN (SELECT exec_id FROM spawned_execs) AND id NOT IN (SELECT id FROM del_tree)
+  WHERE NOT EXISTS (SELECT 1 FROM spawned_execs s WHERE s.exec_id = own_execs.id) AND NOT EXISTS (SELECT 1 FROM del_tree t WHERE t.id = own_execs.id)
  ),
  scoped_leaves AS (
   SELECT scope, scope_key, leaf_id FROM classified WHERE NOT $2
@@ -1544,7 +1544,7 @@ BEGIN
            FROM del_tree d
            JOIN execution e ON e.id = d.id
            LEFT JOIN execution_totals t ON t.execution_id = e.id
-           WHERE d.id NOT IN (SELECT exec_id FROM spawned_execs)
+           WHERE NOT EXISTS (SELECT 1 FROM spawned_execs s WHERE s.exec_id = d.id)
              AND e.kind NOT IN ('pipeline_run', 'pipeline_step')
              AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL))
    INTO cur_n;
@@ -1673,11 +1673,11 @@ WITH RECURSIVE
   UNION
   SELECT 'delegated'::text AS scope, ''::text AS scope_key, id AS leaf_id
   FROM del_tree
-  WHERE id NOT IN (SELECT exec_id FROM spawned_execs)
+  WHERE NOT EXISTS (SELECT 1 FROM spawned_execs s WHERE s.exec_id = del_tree.id)
   UNION
   SELECT 'own'::text AS scope, ''::text AS scope_key, id AS leaf_id
   FROM own_execs
-  WHERE id NOT IN (SELECT exec_id FROM spawned_execs) AND id NOT IN (SELECT id FROM del_tree)
+  WHERE NOT EXISTS (SELECT 1 FROM spawned_execs s WHERE s.exec_id = own_execs.id) AND NOT EXISTS (SELECT 1 FROM del_tree t WHERE t.id = own_execs.id)
  ),
  scoped_leaves AS (
   SELECT scope, scope_key, leaf_id FROM classified WHERE NOT $2
