@@ -912,6 +912,9 @@ func runWorker(args []string) error {
 		}
 		if projection["completed"] == true {
 			l.completed = true
+			if spec.Harness == "claude" && l.resultAt.IsZero() {
+				l.resultAt = time.Now()
+			}
 		}
 		mu.Unlock()
 		l.seq++
@@ -1057,6 +1060,15 @@ func runWorker(args []string) error {
 			mu.Unlock()
 		case <-beat.C:
 			recordOwned()
+			mu.Lock()
+			if l.settleDue(time.Now()) {
+				// A Claude process outlived its final result: end the owned tree through the scoped cleanup.
+				l.settled = true
+				if killOwned() != nil {
+					markCleanupUnknown(cleanupOwnedFailed)
+				}
+			}
+			mu.Unlock()
 			if exitedSent && !processesSettled {
 				checkProcesses()
 			}
@@ -1112,6 +1124,8 @@ func runWorker(args []string) error {
 	case stopped:
 		status = "stopped"
 	case l.state() != nil && l.state().Success() && completed:
+		status = "completed"
+	case l.settledCompleted():
 		status = "completed"
 	}
 	l.seq++
