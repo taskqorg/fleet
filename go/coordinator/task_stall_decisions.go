@@ -154,7 +154,7 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	d.Escalation = "work-stall"
 	text := workStallCardText(e, t, lang)
 	if len(d.Actions) == 0 {
-		if p.OwnerBotID != nil {
+		if p.OwnerBotID != nil && !problemOnlyOwnerStage(p) {
 			return "", recoveryCardFault(q, p, "")
 		}
 		d.Escalation = "only-you"
@@ -637,4 +637,14 @@ func init() {
 	} {
 		telegramWords["en"][name], telegramWords["ru"][name] = words[0], words[1]
 	}
+}
+
+// problemOnlyOwnerStage: the Problem waits on a person by its own state, not by a missing owner bot
+// (owner decision, 2026-12-13: every open Problem has an owner): the stall ladder's owner stage, or a
+// review replan that offers no restart.
+func problemOnlyOwnerStage(p db.Problem) bool {
+	if deref(p.StallStage) == "owner" {
+		return true
+	}
+	return isReviewReplanProblem(p) && jsonPathString(p.Data, "restartState") != replanRestartAvailable
 }

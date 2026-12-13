@@ -270,8 +270,6 @@ WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::te
 -- Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4).
 UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_id IS NULL
  AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
- AND (source <> 'review-convergence' OR cause NOT LIKE 'review-nonconvergent:%'
-  OR data->>'restartState' = 'available')
  AND (CASE WHEN @system::bool THEN project_id IS NULL OR NOT (project_id = ANY(@claimed::text[])) ELSE false END
   OR project_id = ANY(@projects::text[]));
 
@@ -319,7 +317,9 @@ WHERE state = 'open' AND phase = 'snoozed' AND snoozed_until <= now();
 SELECT p.* FROM problem p
 WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
  AND (
-   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz))
+   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR p.stall_stage = 'owner'
+     OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+     OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz))
    OR (
      (p.source <> 'reader-watch' OR p.severity = 'critical')
      AND EXISTS (
@@ -803,7 +803,7 @@ WHERE id = @id AND state = 'open' AND source = 'connection-health'
  AND (owner_bot_id IS DISTINCT FROM sqlc.narg(bot)::text OR data->>'reader' IS DISTINCT FROM @reader::text);
 
 -- name: ReviewReplanRecoveryCard :exec
-UPDATE problem SET owner_bot_id = sqlc.narg(owner_bot_id)::text, phase = @phase::text,
+UPDATE problem SET owner_bot_id = coalesce(sqlc.narg(owner_bot_id)::text, owner_bot_id), phase = @phase::text,
  phase_at = now(), text = @text::text, note = @note::text, woken_at = NULL, quiet_wakes = 0,
  wake_reason = CASE WHEN @wake::bool THEN 'changed' ELSE NULL END
 WHERE id = @id AND state = 'open' AND source = 'review-convergence';
@@ -831,6 +831,20 @@ LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED;
 -- Records the hand-off attempt and its rung in the Problem's evidence.
 UPDATE problem SET data = data || jsonb_build_object('ownerDeadlineAt', now(), 'ownerDeadlineRung', @rung::text)
 WHERE id = @id;
+
+-- name: ProblemsOwnerless :many
+-- Open Problems without an owner bot that take one (owner decision, 2026-12-13); watchdog, breaker and
+-- reader-watch Problems are never routed to a duty bot (D4).
+SELECT id, project_id FROM problem
+WHERE state = 'open' AND tombstoned_at IS NULL AND owner_bot_id IS NULL
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
+ORDER BY phase_at, seq LIMIT 200;
+
+-- name: ProblemSetOwnerWoken :execrows
+-- A Problem that only now has an owner is woken for it, except where it waits on a person by its own stage.
+UPDATE problem SET owner_bot_id = @bot::text,
+ wake_reason = CASE WHEN stall_stage = 'owner' OR phase = 'snoozed' THEN wake_reason ELSE coalesce(wake_reason, 'changed') END
+WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
 
 -- name: ProblemAssignDueOwner :execrows
 -- The deadline's next rung takes an unowned Problem and is woken for it.

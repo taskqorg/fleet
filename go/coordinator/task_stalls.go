@@ -521,6 +521,14 @@ func workStallStage(q *Request, id, project string, bot *string, stage string, s
 	if bot == nil && stage == "diagnosis" {
 		stage = "owner"
 	}
+	if bot == nil && stage == "owner" {
+		// Owner decision (2026-12-13): every open Problem has an owner. The owner stage is shown by
+		// stall_stage, not by a missing owner bot.
+		var err error
+		if bot, err = newProblemOwner(q, project); err != nil {
+			return err
+		}
+	}
 	var deadline *time.Time
 	if stage == "manager" || stage == "system" || stage == "diagnosis" {
 		deadline = new(now.Add(workStallPassWindow))

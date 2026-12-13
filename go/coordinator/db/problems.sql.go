@@ -1310,6 +1310,26 @@ func (q *Queries) ProblemRunEditDiagnostic(ctx context.Context, arg ProblemRunEd
 	return err
 }
 
+const problemSetOwnerWoken = `-- name: ProblemSetOwnerWoken :execrows
+UPDATE problem SET owner_bot_id = $1::text,
+ wake_reason = CASE WHEN stall_stage = 'owner' OR phase = 'snoozed' THEN wake_reason ELSE coalesce(wake_reason, 'changed') END
+WHERE id = $2 AND state = 'open' AND owner_bot_id IS NULL
+`
+
+type ProblemSetOwnerWokenParams struct {
+	Bot string
+	ID  string
+}
+
+// A Problem that only now has an owner is woken for it, except where it waits on a person by its own stage.
+func (q *Queries) ProblemSetOwnerWoken(ctx context.Context, arg ProblemSetOwnerWokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, problemSetOwnerWoken, arg.Bot, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const problemSiteAccessDecision = `-- name: ProblemSiteAccessDecision :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE project_id = $1::text AND kind = 'operator_decision'
@@ -1678,7 +1698,9 @@ const problemsCriticalDue = `-- name: ProblemsCriticalDue :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
 WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
  AND (
-   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
+   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR p.stall_stage = 'owner'
+     OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+     OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
    OR (
      (p.source <> 'reader-watch' OR p.severity = 'critical')
      AND EXISTS (
@@ -2111,11 +2133,43 @@ func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDuePara
 	return i, err
 }
 
+const problemsOwnerless = `-- name: ProblemsOwnerless :many
+SELECT id, project_id FROM problem
+WHERE state = 'open' AND tombstoned_at IS NULL AND owner_bot_id IS NULL
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
+ORDER BY phase_at, seq LIMIT 200
+`
+
+type ProblemsOwnerlessRow struct {
+	ID        string
+	ProjectID *string
+}
+
+// Open Problems without an owner bot that take one (owner decision, 2026-12-13); watchdog, breaker and
+// reader-watch Problems are never routed to a duty bot (D4).
+func (q *Queries) ProblemsOwnerless(ctx context.Context) ([]ProblemsOwnerlessRow, error) {
+	rows, err := q.db.Query(ctx, problemsOwnerless)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemsOwnerlessRow
+	for rows.Next() {
+		var i ProblemsOwnerlessRow
+		if err := rows.Scan(&i.ID, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
  AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
- AND (source <> 'review-convergence' OR cause NOT LIKE 'review-nonconvergent:%'
-  OR data->>'restartState' = 'available')
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
   OR project_id = ANY($4::text[]))
 `
@@ -2579,7 +2633,7 @@ func (q *Queries) QuestionsBotAddressees(ctx context.Context) ([]QuestionsBotAdd
 }
 
 const reviewReplanRecoveryCard = `-- name: ReviewReplanRecoveryCard :exec
-UPDATE problem SET owner_bot_id = $1::text, phase = $2::text,
+UPDATE problem SET owner_bot_id = coalesce($1::text, owner_bot_id), phase = $2::text,
  phase_at = now(), text = $3::text, note = $4::text, woken_at = NULL, quiet_wakes = 0,
  wake_reason = CASE WHEN $5::bool THEN 'changed' ELSE NULL END
 WHERE id = $6 AND state = 'open' AND source = 'review-convergence'

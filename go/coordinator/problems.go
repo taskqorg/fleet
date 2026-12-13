@@ -1829,6 +1829,9 @@ func problemsWatch(q *Request) error {
 			return err
 		}
 	}
+	if err := adoptOwnerlessProblems(q); err != nil {
+		return err
+	}
 	groupedIDs, err := reconcileUnavailableReaders(q, now)
 	if err != nil {
 		return err
@@ -2265,6 +2268,39 @@ func refreshTaskDuplicateProblems(q *Request) error {
 	for _, cause := range open {
 		if err := refreshTaskDuplicateProblem(q, strings.TrimPrefix(cause, taskDuplicatesCause)); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// adoptOwnerlessProblems gives every open Problem without an owner bot the duty bot of its project, or the
+// system duty bot (owner decision, 2026-12-13: every open Problem has an owner). With no running duty bot the
+// Problem stays unowned and the problem-ownerless rule reports it. Watchdog, breaker and reader-watch
+// Problems are exempt.
+func adoptOwnerlessProblems(q *Request) error {
+	rows, err := q.db().ProblemsOwnerless(q.ctx())
+	if err != nil {
+		return err
+	}
+	owners := map[string]*string{}
+	for _, r := range rows {
+		project := deref(r.ProjectID)
+		owner, ok := owners[project]
+		if !ok {
+			if owner, err = newProblemOwner(q, project); err != nil {
+				return err
+			}
+			owners[project] = owner
+		}
+		if owner == nil {
+			continue
+		}
+		n, err := q.db().ProblemSetOwnerWoken(q.ctx(), db.ProblemSetOwnerWokenParams{ID: r.ID, Bot: *owner})
+		if err != nil {
+			return err
+		}
+		if n > 0 && q.app != nil {
+			afterCommit(q, q.app.wakeBots)
 		}
 	}
 	return nil
