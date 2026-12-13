@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/obs"
 )
 
@@ -45,6 +46,7 @@ var (
 	ruleHostSilent      = 3 * time.Minute
 	rulePassMisses      = 3
 	ruleStuck           = 30 * time.Minute
+	ruleOwnerless       = time.Hour // an open Problem with no owner bot and no phase change this long is reported
 	ruleSpikeRatio      = 0.5
 	ruleSpikeCalls      = 10
 	ruleSpikeWindow     = 5 * time.Minute
@@ -198,7 +200,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
 		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency" || f.Rule == inboxReadBudgetRule
-		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "absence-store" || f.Rule == "resource-failing" || f.Rule == "work-stalled" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == hostHealthRule || f.Rule == "host-outbox", RefreshData: requestRule || f.Rule == "absence-store", Data: data}
+		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "absence-store" || f.Rule == "resource-failing" || f.Rule == problemOwnerlessRule || f.Rule == "work-stalled" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == hostHealthRule || f.Rule == "host-outbox", RefreshData: requestRule || f.Rule == "absence-store", Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
 		}
@@ -671,6 +673,17 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 			text(&f, fmt.Sprintf("Resource processing keeps failing for %d %s (%s). Retry pauses are up to %s.", len(items), noun, strings.Join(items, ", "), kitRetryEvery()))
 			out = append(out, f)
 		}
+		// problem-ownerless: open Problems that have had no owner bot for ruleOwnerless (owner rule, 2026-12-13).
+		// One Problem names them for the Problems duty; it clears when each has an owner or is closed.
+		ownerless, err := q.db().RulesProblemsOwnerless(q.ctx(), db.RulesProblemsOwnerlessParams{
+			OwnCause: problemOwnerlessCause, Secs: ruleOwnerless.Seconds(),
+		})
+		if err != nil {
+			return err
+		}
+		if f, ok := ownerlessFinding(ownerless); ok {
+			out = append(out, f)
+		}
 		// work-stalled: a queue of this process's work kit whose own bookkeeping (selection, failure writes) keeps
 		// failing, which no item's attempts can show.
 		if f, ok := workStalled(a); ok {
@@ -725,6 +738,35 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 		}
 	}
 	return out, active, err
+}
+
+const (
+	problemOwnerlessRule  = "problem-ownerless"
+	problemOwnerlessCause = "problem:ownerless"
+)
+
+// ownerlessFinding names the open Problems without an owner bot, oldest first; the text lists at most 20 codes.
+func ownerlessFinding(seqs []int64) (contract.Finding, bool) {
+	if len(seqs) == 0 {
+		return contract.Finding{}, false
+	}
+	codes := make([]string, 0, len(seqs))
+	for _, seq := range seqs {
+		codes = append(codes, problemCode(seq))
+	}
+	f := contract.Finding{Rule: problemOwnerlessRule, Subject: "problems", Value: float64(len(codes)),
+		Cause: problemOwnerlessCause, Exemplars: codes}
+	shown, more := codes, ""
+	if len(shown) > 20 {
+		shown, more = shown[:20], fmt.Sprintf(" and %d more", len(codes)-20)
+	}
+	noun, verb := "Problems have", "them"
+	if len(codes) == 1 {
+		noun, verb = "Problem has", "it"
+	}
+	text(&f, fmt.Sprintf("%d open %s had no owner bot for over %s: %s%s. Read each with problem_get and give %s an actor.",
+		len(codes), noun, ruleOwnerless, strings.Join(shown, ", "), more, verb))
+	return f, true
 }
 
 func outboxStallFinding(host string, row *contract.OutboxOldest) *contract.Finding {
