@@ -50,6 +50,7 @@ type deliveryRepo struct {
 	delivered      []deliveryMergedPR
 	gitLabInstalls map[string]map[string]*gitLabInstallation
 	gcOpen         []publishingGCObservation // positive observations from this process's provider reads
+	releaseCovered map[string]string         // Problem ID to covering native tag, from this pass only
 }
 
 // deliveryMergedPR records a merged pull request snapshot and whether its delivery/deployment has completed.
@@ -519,6 +520,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				r := *p
 				r.projects = t.projects
 				r.gcOpen = nil
+				r.releaseCovered = nil
 				return collection{repo: &r}, nil
 			}
 		}
@@ -616,6 +618,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 		facts := githubDeliveryFacts(g, observedAt)
 		facts.OpenListReadAt = openReadAt
 		r := &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}
+		if strings.EqualFold(name, githubPublicRepo) {
+			r.releaseCovered = observeFleetReleaseCoverage(pollCtx, a, t.projects, g)
+		}
 		for _, pr := range g.open {
 			r.gcOpen = append(r.gcOpen, publishingGCObserveGitHub(contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, pr, g))
 		}

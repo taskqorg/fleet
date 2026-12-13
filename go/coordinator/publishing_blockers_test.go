@@ -20,7 +20,9 @@ func TestFleetReleaseBlockerRequiresCoveringNativeRelease(t *testing.T) {
 	now := time.Now().UTC()
 	d := deliveryBlocker{Provider: "github", Host: "github.com", Repo: githubPublicRepo,
 		Branch: "fleet/release-fixture", Number: 123, Head: strings.Repeat("a", 40),
-		Run: 456, Attempt: 1, Job: 789, Operation: "release", Reason: "diagnostics_unavailable"}
+		Task: "ended-release-fixture", Run: 456, Attempt: 1, Job: 789,
+		Operation: "release", Reason: "diagnostics_unavailable"}
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES ($1,'specq','Ended release fixture','cancelled')`, d.Task)
 	write := func(fn func(*Request) error) {
 		t.Helper()
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
@@ -32,19 +34,19 @@ func TestFleetReleaseBlockerRequiresCoveringNativeRelease(t *testing.T) {
 		p, err = raiseDeliveryBlocker(q, "specq", "", d)
 		return err
 	})
-	pr := deliveryMergedPR{Repo: d.Repo, Number: d.Number, Branch: d.Branch, HeadSHA: d.Head,
-		MergeSHA: strings.Repeat("b", 40), MergedAt: now.Add(-time.Minute).Format(time.RFC3339),
-		Stage: string(contract.DeliveryStageReleasing)}
+	pr := ghPull{Number: d.Number, Head: ghPullHead{Ref: d.Branch, SHA: d.Head},
+		MergeSHA: strings.Repeat("b", 40), MergedAt: ptr(now.Add(-time.Minute).Format(time.RFC3339))}
+	pr.Head.Repo.FullName = d.Repo
 	receipt := contract.PublishingHostRecord{Provider: d.Provider, Host: d.Host, Repo: d.Repo,
 		Number: d.Number, Branch: d.Branch, HeadSha: d.Head, State: "MERGED", ProjectId: ptr("specq"),
 		Result: jsonBytes(doc{"observedAt": now.Add(time.Minute)})}
-	observe := func(pr deliveryMergedPR, want string) {
+	observe := func(pr ghPull, want string, releases ...ghRelease) {
 		t.Helper()
+		g := ghRepo{closed: []ghPull{pr}, releases: releases}
+		coverage := observeFleetReleaseCoverage(e.ctx, e.app, []string{"specq"}, g)
 		write(func(q *Request) error {
-			repo := &deliveryRepo{projects: []string{"specq"}, delivered: []deliveryMergedPR{pr},
-				ci: deliveryEvidence{ReadAt: now.Add(time.Minute), Changes: map[int64]deliveryRevision{
-					d.Number: {Branch: d.Branch, Head: d.Head, Closed: true},
-				}}}
+			repo := &deliveryRepo{projects: []string{"specq"}, releaseCovered: coverage,
+				ci: githubDeliveryFacts(g, now.Add(time.Minute))}
 			if err := observeDeliveryProblems(q, deliveryState{repos: map[string]*deliveryRepo{d.Repo: repo}}); err != nil {
 				return err
 			}
@@ -56,7 +58,7 @@ func TestFleetReleaseBlockerRequiresCoveringNativeRelease(t *testing.T) {
 				return err
 			}
 			if got.State != want {
-				t.Fatalf("release %q (coverage %t): Problem is %s, want %s", pr.Release, pr.ReleaseCovered, got.State, want)
+				t.Fatalf("release coverage %v: Problem is %s, want %s", coverage, got.State, want)
 			}
 			return nil
 		})
@@ -67,18 +69,15 @@ func TestFleetReleaseBlockerRequiresCoveringNativeRelease(t *testing.T) {
 		!slices.Equal(data.Links, []string{"https://github.com/taskqorg/fleet/actions/runs/456/attempts/1"}) {
 		t.Fatalf("missing diagnostic evidence: %s (%v)", p.Data, err)
 	}
-	pr.Release = "v1.261213.1"
-	pr.ReleaseTarget = strings.Repeat("c", 40)
-	pr.Stage = string(contract.DeliveryStageInstalling)
-	observe(pr, "open") // Timestamp selection alone does not prove ancestry.
-	pr.ReleaseCovered = true
+	native := ghRelease{Tag: "v1.261213.1", Target: pr.MergeSHA, Published: now.Format(time.RFC3339)}
+	ui := ghRelease{Tag: "ui-1.261213.0-v1.261213.1", Target: pr.MergeSHA, Published: now.Add(-time.Second).Format(time.RFC3339)}
+	unresolved := native
+	unresolved.Target = "main"
+	observe(pr, "open", ui, unresolved)
 	wrong := pr
-	wrong.HeadSHA = strings.Repeat("d", 40)
-	observe(wrong, "open")
-	wrong = pr
-	wrong.Release = "ui-1.261213.0-v1.261213.1"
-	observe(wrong, "open")
-	observe(pr, "closed")
+	wrong.Head.SHA = strings.Repeat("d", 40)
+	observe(wrong, "open", native)
+	observe(pr, "closed", ui, native)
 }
 
 // T-FLT-143: the normal worker route reports a single bot-owned operational

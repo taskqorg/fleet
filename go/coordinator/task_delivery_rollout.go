@@ -264,12 +264,15 @@ func qualifyFleetTaskDeliveries(ctx context.Context, a *App, projects []string, 
 		if candidates[pr.Number] {
 			pr.ObservedOn = rollout.observed()
 		}
-		displayedInstalled := pr.Delivered
-		pr.Delivered, pr.ReleaseCovered = false, false
+		if !pr.Delivered {
+			continue
+		}
+		pr.Delivered = false
 		if !candidates[pr.Number] {
 			continue
 		}
-		if !validCommitSHA(pr.ReleaseTarget) || !validCommitSHA(pr.MergeSHA) {
+		installation := rollout.installation(pr.Release)
+		if len(installation) == 0 || !validCommitSHA(pr.ReleaseTarget) || !validCommitSHA(pr.MergeSHA) {
 			continue
 		}
 		covered, err := fleetReleaseContains(ctx, a, projects[0], pr.MergeSHA, pr.ReleaseTarget)
@@ -278,11 +281,7 @@ func qualifyFleetTaskDeliveries(ctx context.Context, a *App, projects []string, 
 			continue
 		}
 		if covered {
-			pr.ReleaseCovered = true
-			if displayedInstalled {
-				pr.InstalledOn = rollout.installation(pr.Release)
-				pr.Delivered = len(pr.InstalledOn) != 0
-			}
+			pr.Delivered, pr.ReleaseCovered, pr.InstalledOn = true, true, installation
 		}
 	}
 	return failures

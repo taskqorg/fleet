@@ -93,6 +93,7 @@ jobs:
           git fetch --force --tags origin main
           sha=$(git rev-parse --verify --end-of-options "${INPUT_SHA:-origin/main}^{commit}")
           git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha is not on main"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           if ! latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/latest-release.err"); then
             grep -q '(HTTP 404)' "$RUNNER_TEMP/latest-release.err" || {
               cat "$RUNNER_TEMP/latest-release.err" >&2
@@ -143,7 +144,7 @@ jobs:
           # The migration check pairs the new coordinator with each of these (fleet-delivery-pipeline.md section 5).
           window=$(deploy/release-recent.sh)
           eval "$window"
-          { echo release=true; echo "sha=$sha"; echo "version=$version"; echo "previous=${latest#v}"; echo "recent=$recent"; echo "digests=$digests"; } >> "$GITHUB_OUTPUT"
+          { echo release=true; echo "version=$version"; echo "previous=${latest#v}"; echo "recent=$recent"; echo "digests=$digests"; } >> "$GITHUB_OUTPUT"
           echo "release $version from $sha, checked with: ${recent:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Wait for exact-candidate qualification
         id: qualify
