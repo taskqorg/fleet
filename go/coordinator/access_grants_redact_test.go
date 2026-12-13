@@ -132,6 +132,12 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 		redacted("outside agent of "+person, result.Content[0].Text)
 	}
 
+	// A person who is not shown the server list may omit it in a grant ask; with several servers Fleet cannot choose.
+	if code, reply := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "fx-ask", "kind": "postgres", "level": "read",
+		"scope": doc{"database": "appdb", "tables": []string{"orders"}}, "reason": "invented"}, as(operator)); code != 409 {
+		t.Fatalf("ask without a server among several: %d %v", code, reply)
+	}
+
 	// The replies of the grant and server operations a person may call carry the same form.
 	read := accessGrant{}
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { read, _, err = accessGrantGet(q, "fx-read"); return }); err != nil {

@@ -705,7 +705,17 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err != nil {
 		return no, err
 	}
-	_, server, err := accessHops(q, r.Server)
+	if deref(r.Server) == "" {
+		all, err := q.db().AccessServerList(q.ctx())
+		if err != nil {
+			return no, err
+		}
+		if len(all) != 1 {
+			return no, fail(409, "Name the access server: there is not exactly one")
+		}
+		r.Server = &all[0].ID
+	}
+	_, server, err := accessHops(q, *r.Server)
 	if err != nil {
 		return no, err
 	}
@@ -717,10 +727,10 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups}
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
-		if g.ServerID == r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
+		if g.ServerID == *r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
 			return accessGrantView(q, g, via), nil
 		}
-		if g.State != "asked" || g.ServerID != r.Server || g.Kind != string(r.Kind) || g.Level != string(r.Level) {
+		if g.State != "asked" || g.ServerID != *r.Server || g.Kind != string(r.Kind) || g.Level != string(r.Level) {
 			return no, fail(409, "Request "+r.RequestId+" already names grant "+g.ID+" ("+g.State+"): use a new requestId")
 		}
 		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named.
@@ -741,7 +751,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		g.QuestionID = &qid
 		return accessGrantView(q, g, via), nil
 	}
-	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: r.Server, Kind: string(r.Kind), Level: string(r.Level),
+	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: *r.Server, Kind: string(r.Kind), Level: string(r.Level),
 		State: "asked", RequestID: r.RequestId, AskedBy: actor(q, "operator"), CreatedAt: time.Now()}, accessGrantPayload: payload}
 	if err := accessGrantInsert(q, db.AccessGrantInsertParams{ID: g.ID, ProjectID: g.ProjectID, ServerID: g.ServerID, Kind: g.Kind, Level: g.Level,
 		RequestID: g.RequestID, AskedBy: g.AskedBy, Payload: jsonBytes(payload)}); err != nil {

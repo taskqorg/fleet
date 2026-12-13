@@ -148,11 +148,11 @@ The agent reads the grant's state from `access_grants` with its `requestId`, lik
 
 ### Who reads connection details
 
-Owner decision, 2026-12-14 (Problem P-2676). One function decides it for every reply that carries a grant or a server (`accessOwnerRead` in [access_grants.go](../../go/coordinator/access_grants.go)).
+Owner decision, 2026-12-13 (Problem P-2676). One function decides it for every reply that carries a grant or a server (`accessOwnerRead` in [access_grants.go](../../go/coordinator/access_grants.go)).
 
 - **Full access in Fleet itself** (the owner, a person with grant `{kind: "*"}`, the coordinator's own timers): every grant of every state and every server, with the address, the jump server, the pinned host key, the enroll command, the check's version, steps, error and database names, and for a grant the recipe, the OS user, the database role named in the recipe, the credential fingerprint, the asker, the reason, the approval question, the audience, the error and the probe's steps and error.
 - **Everyone else** (operator, architect, viewer, and every outside agent connection, the owner's too): only the grants the caller may use (the audience rule of [`my_access`](#grant-audiences)), never a `revoked` one. Each carries its id, project, server id, kind, level, scope, state, expiry, connection, request id, the caller's own source and whether the last probe passed (`probe {at, ok}`), with `redacted: true`. Servers are listed only when one of those grants is on them, each as its id, enrollment time and whether the last check passed, with `redacted: true`. Grants of other projects and people, and the database names a check found on a server, are not answered.
-- `access_grant_ask`, `access_grant_check` and `access_server_check` answer the same form to a caller without full access.
+- `access_grant_ask`, `access_grant_check` and `access_server_check` answer the same form to a caller without full access. A caller who is not shown the server list omits `server` in `access_grant_ask`: Fleet takes the only access server, and answers 409 when there is not exactly one.
 
 A Fleet run reads as its director. Scope stays in the redacted form because the grant's user needs it: the tables to query, the paths to list.
 
