@@ -12,7 +12,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)). The shel
 
 1. **Greeting and pulse line.**
    * A greeting with the person's name.
-   * One pulse line, read left to right: working, queued, done today, the problems count with its stuck and down pills, then blockers. Counts follow OR-29 ([pulse line](../controls/pulse-line.md); board `drafts/anomaly-routing` frames A, C, D).
+   * One pulse line, read left to right: working, queued, done today, the count of every open problem with its phases (count and oldest age), the problem blockers and the stuck and down pills, then the failed-run blockers. Counts follow OR-29 ([pulse line](../controls/pulse-line.md); board `drafts/anomaly-routing` frames A, C, D).
    * Each blocker is one chip in the danger tone, with its cause and `×N` ([OR-56](../owner-rules.md), [OR-58](../owner-rules.md)); a click opens [Live](live.md) at that host or cause.
    * The line ends with `Live ›` or `Problems ›` when there are open problems. The full link stays visible when the line wraps.
    * The shared [Balance line](live.md#balance) sits directly under the pulse and opens System › Balancing. The line may show agent kinds and account names. The 2026-12-09 owner decision permits this display on Home. Cost belongs on Spend.
@@ -83,7 +83,8 @@ Behaviour:
 | Everything waiting for a person: questions, acceptance, approvals | Waiting for you cards with the question in place |
 | Sessions, including with the PM: what each does now | Session cards; the card opens the session |
 | Bots: which are active, which sleep, run now | Working cards and the Asleep row with Wake |
-| Problems that need a look | The pulse line's problems count with the owner bot; loud only when stuck or without a working owner |
+| How many problems are open, and how old | The pulse line's count of every open problem, then each phase with its count and the age of its oldest open problem |
+| Problems that need a look | The pulse line's blockers with the owner bot; loud only when stuck or without a working owner |
 | Tasks across projects by state | Pulse line counts; drill-down through Live and Projects |
 
 ## Data
@@ -100,7 +101,7 @@ Home sessions use `home_view` (a view operation, [data layer](../../designs/flee
 | Asleep bots | `home_view.bots` with no `activeRunId`; Wake is `bot_run`; a message to a bot is `bot_run` with the text: it starts a turn in the bot's conversation without a subject, or queues there when it is busy |
 | Composer | Project PMs from `project_list` (the shell's read) and their open `pm` sessions (`message_send`); a PM with none starts from the project's PM preset (`session_presets` when sent, `session_start`); bots from `home_view.bots`. The last target picked stays in this browser |
 | Failed cards by cause | `home_view.failures`: the plain cause of each failed session's newest failed run |
-| Pulse line | Working and queued sessions (by `life`) from the cards' rows; done today: `home_view.counts.doneToday`; blockers: `home_view.blockers`, failed runs that need a look grouped by plain cause and host, and `home_view.problems`: open count, count by owner, the stuck ones and those without an owner (a down duty bot's problem has none) |
+| Pulse line | Working and queued sessions (by `life`) from the cards' rows; done today: `home_view.counts.doneToday`; blockers: `home_view.blockers`, failed runs that need a look grouped by plain cause and host, and `home_view.problems`: `total`, every open problem in the projects the caller may read; `phases`, per phase its count and `oldestOpenedAt`; `open`, the blockers that need a look, with their count by owner, the stuck ones and those without an owner (a down duty bot's problem has none). Agents read the same numbers from the operation |
 | Balance line | The shared view reads `balance_summary` with the same visibility as `balance_view` and coalesces matching change-feed updates within two seconds. |
 | Live updates | The change stream rereads `home_view` when sessions, executions, questions, tasks, problems, bots, bot runs or delivery change, at most once in 2 s |
 

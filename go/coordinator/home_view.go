@@ -182,6 +182,9 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	if out.Problems, err = homeProblems(q, problemScope); err != nil {
 		return out, err
 	}
+	if out.Problems.Total, out.Problems.Phases, err = homeProblemPhases(q, problemScope); err != nil {
+		return out, err
+	}
 	blockers := map[string]*contract.HomeBlocker{}
 	add := func(key string, b contract.HomeBlocker) {
 		if had := blockers[key]; had != nil {
@@ -417,6 +420,42 @@ func homeProblemsList(q *Request, scope db.HomeProblemsSummaryParams) ([]db.Prob
 		Scoped: scope.Scoped, Projects: scope.Projects, IncludeOutside: scope.IncludeOutside,
 		Excluded: scope.Excluded, ExcludeOutside: scope.ExcludeOutside, Lim: 200,
 	})
+}
+
+// homeProblemPhaseOrder: the order of home_view.problems.phases (owner decision 2026-12-14).
+var homeProblemPhaseOrder = []contract.ProblemPhase{
+	contract.ProblemPhaseNew, contract.ProblemPhaseWatching, contract.ProblemPhaseWorking, contract.ProblemPhaseStuck,
+	contract.ProblemPhaseSnoozed, contract.ProblemPhaseReview, contract.ProblemPhaseEscalated,
+}
+
+// homeProblemPhases: every open problem of the scope, as a total and per phase its count and its oldest opening time.
+// A person is counted only the projects they may read: the problem table's project_scope row policy applies to this
+// read as to every other one of the request (a problem outside projects goes to full access and architects).
+func homeProblemPhases(q *Request, scope db.HomeProblemsSummaryParams) (int64, []contract.HomeProblemPhase, error) {
+	rows, err := q.db().HomeProblemPhases(q.ctx(), db.HomeProblemPhasesParams{
+		Scoped: scope.Scoped, Projects: scope.Projects, IncludeOutside: scope.IncludeOutside,
+		Excluded: scope.Excluded, ExcludeOutside: scope.ExcludeOutside,
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	phases := make([]contract.HomeProblemPhase, len(homeProblemPhaseOrder))
+	at := map[string]*contract.HomeProblemPhase{}
+	for i, phase := range homeProblemPhaseOrder {
+		phases[i].Phase = phase
+		at[string(phase)] = &phases[i]
+	}
+	var total int64
+	for _, row := range rows {
+		ph := at[row.Phase]
+		if ph == nil {
+			continue
+		}
+		total += row.N
+		ph.N = row.N
+		ph.OldestOpenedAt = ptr(row.Oldest.Time.UnixMilli())
+	}
+	return total, phases, nil
 }
 
 // homeProblems: the pulse line's escalated, unowned, or paused/tombstoned-owner open problems.

@@ -268,6 +268,35 @@ try {
   }
   out.push('home: Working follows the composer when Waiting for you is empty, and the pulse Live label fits at 1440, 1366, 1100 and 390 px');
   await page.unroute('**/api/ops/home_view');
+  // Home problems (pulse-line.md): every open problem, each phase that has any with its oldest one's age, then the
+  // blockers under their own word. The handful of blockers is never shown as the count of open problems.
+  const hour = 3_600_000, opened = (hours: number) => Date.now() - hours * hour;
+  const problemsFixture: HomeViewReply = { ...homeFixture, blockers: [], problems: {
+    open: 5, total: 214, stuck: 0, unowned: 0, owners: [{ botId: 'hal0', name: 'HAL0', n: 5 }],
+    phases: [
+      { phase: 'new', n: 12, oldestOpenedAt: opened(3) }, { phase: 'watching', n: 150, oldestOpenedAt: opened(5 * 24) },
+      { phase: 'working', n: 5, oldestOpenedAt: opened(2 * 24) }, { phase: 'stuck', n: 0, oldestOpenedAt: null },
+      { phase: 'snoozed', n: 45, oldestOpenedAt: opened(6 * 24) }, { phase: 'review', n: 0, oldestOpenedAt: null },
+      { phase: 'escalated', n: 2, oldestOpenedAt: opened(26) },
+    ],
+  } };
+  await page.route('**/api/ops/home_view', route => route.fulfill({ json: problemsFixture }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(origin + '/home');
+  await pulse.getByRole('link', { name: '214 open problems', exact: true }).waitFor();
+  assert.deepEqual(await pulse.locator('[data-ui=problem-phase]').evaluateAll(els => els.map(e => e.textContent)),
+    ['12new · 3h', '150watching · 5d', '5working · 2d', '45snoozed · 6d', '2escalated · 1d']);
+  assert.equal(await pulse.getByRole('link', { name: '150 watching, oldest opened 5 days ago', exact: true }).count(), 1);
+  assert.equal(await pulse.getByRole('link', { name: '5 blockers, HAL0 on them', exact: true }).count(), 1);
+  assert.equal(await pulse.getByRole('link', { name: 'Problems ›', exact: true }).getAttribute('href'), '/system/problems');
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await pulse.evaluate(el => el.getBoundingClientRect().right <= innerWidth + 1 && document.documentElement.scrollWidth <= innerWidth),
+      `PulseLine problems run past the page at ${width}px`);
+    await page.screenshot({ path: `${shots}/home-problems-${width}.png` });
+  }
+  out.push('home: the pulse shows every open problem, the phases that have any with their oldest age, and the blockers, within the page at 1440 and 390 px');
+  await page.unroute('**/api/ops/home_view');
   // OR-39: the task detail shows no total that is unknown (no empty tokens or cost fields).
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(origin + `/projects/tasks/${running}`); await page.waitForSelector('[data-ui=detail] .detail-title');

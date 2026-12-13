@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Requirement: home_view (pages/home.md, docs/designs/fleet-data-layer.md) returns rows only for Home's cards and counts
@@ -265,4 +266,100 @@ func TestHomeViewCountsPausedAndTombstonedOwnerProblems(t *testing.T) {
 	if after.Problems == nil || after.Problems.Open != 1 || len(after.Problems.PausedItems) != 1 {
 		t.Fatalf("after resume, expected only tombstoned-owner problem on Home, got %+v", after.Problems)
 	}
+}
+
+// Requirement: home_view.problems (pages/home.md, controls/pulse-line.md) reports every open problem of the scope as
+// total and, for each of the seven phases, its count and the opening time of its oldest problem; open stays the
+// blockers that need a look. A caller is counted only the projects they may read. Risk: Home shows the handful of
+// blockers as "problems open" while hundreds are open, or a scoped person learns another project's counts.
+func TestHomeViewOpenProblemsByPhase(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	exec(`INSERT INTO bot (id, project_id, director, revision) VALUES ('hp-bot', 'fleet', $1, 1)`, testOwnerEmail)
+	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you) VALUES ('hp-bot', 1, 'HAL0', 'Ops', 'hal0', '', '', '', 'UTC', true)`)
+	hours := func(n int) time.Time { return now.Add(-time.Duration(n) * time.Hour) }
+	for _, p := range []struct {
+		id, project, phase, state string
+		owned                     bool
+		opened                    time.Time
+	}{
+		{"hp-w1", "fleet", "watching", "open", true, hours(30)},
+		{"hp-w2", "fleet", "watching", "open", true, hours(90)},
+		{"hp-w3", "cs", "watching", "open", true, hours(200)},
+		{"hp-k1", "fleet", "working", "open", true, hours(2)},
+		{"hp-s1", "fleet", "snoozed", "open", true, hours(50)},
+		{"hp-e1", "fleet", "escalated", "open", true, hours(5)},
+		{"hp-n1", "fleet", "new", "open", false, hours(1)},
+		{"hp-n2", "", "new", "open", true, hours(400)},
+		{"hp-c1", "fleet", "watching", "closed", true, hours(900)},
+	} {
+		exec(`INSERT INTO problem (id, cause, text, project_id, phase, state, owner_bot_id, opened_at, closed_at)
+		 VALUES ($1, 'problem:test:' || $1, 'Problem ' || $1, nullif($2, ''), $3, $4, CASE WHEN $5 THEN 'hp-bot' END, $6, CASE WHEN $4 = 'closed' THEN now() END)`,
+			p.id, p.project, p.phase, p.state, p.owned, p.opened)
+	}
+	type phase struct {
+		n      int64
+		oldest int64 // hours ago; 0: none
+	}
+	check := func(label string, got *contract.HomeProblems, total int64, want map[contract.ProblemPhase]phase) {
+		t.Helper()
+		if got == nil || got.Total != total {
+			t.Fatalf("%s: total %d open problems wanted: %+v", label, total, got)
+		}
+		order := []contract.ProblemPhase{"new", "watching", "working", "stuck", "snoozed", "review", "escalated"}
+		if len(got.Phases) != len(order) {
+			t.Fatalf("%s: seven phases wanted: %+v", label, got.Phases)
+		}
+		for i, ph := range got.Phases {
+			w := want[ph.Phase]
+			if ph.Phase != order[i] || ph.N != w.n {
+				t.Fatalf("%s: phase %d is %s with %d, want %s with %d: %+v", label, i, ph.Phase, ph.N, order[i], w.n, got.Phases)
+			}
+			if w.oldest == 0 && ph.OldestOpenedAt != nil || w.oldest != 0 && (ph.OldestOpenedAt == nil || *ph.OldestOpenedAt != hours(int(w.oldest)).UnixMilli()) {
+				t.Fatalf("%s: phase %s oldest %v, want %d h ago", label, ph.Phase, ph.OldestOpenedAt, w.oldest)
+			}
+		}
+	}
+
+	// The owner, no focus: every open problem, system-wide ones included; the closed one is not counted.
+	var all contract.HomeViewReply
+	e.opInto(t, "home_view", map[string]any{}, e.ownerHeaders(), &all)
+	check("owner", all.Problems, 8, map[contract.ProblemPhase]phase{
+		"new": {2, 400}, "watching": {3, 200}, "working": {1, 2}, "snoozed": {1, 50}, "escalated": {1, 5}})
+	// The blockers keep their own number: the unowned and the escalated one.
+	if all.Problems.Open != 2 || all.Problems.Unowned != 1 {
+		t.Fatalf("blockers: the unowned and the escalated problem: %+v", all.Problems)
+	}
+
+	// The focus narrows the counts with the rest of the reply.
+	var focused contract.HomeViewReply
+	e.opInto(t, "home_view", map[string]any{"projectIds": []string{"cs"}}, e.ownerHeaders(), &focused)
+	check("focus cs", focused.Problems, 1, map[contract.ProblemPhase]phase{"watching": {1, 200}})
+
+	// A person granted one project is counted that project only, with or without a focus on another one.
+	scope := func(p *Person, projects ...string) *contract.HomeProblems {
+		t.Helper()
+		var got *contract.HomeProblems
+		if err := e.appStore.Read(e.ctx, scopedRequest(e.ctx, e.app, p), func(q *Request) error {
+			named, outside := projectSplit(projects)
+			out := &contract.HomeProblems{}
+			var err error
+			out.Total, out.Phases, err = homeProblemPhases(q, db.HomeProblemsSummaryParams{Scoped: len(projects) > 0, Projects: named, IncludeOutside: outside})
+			got = out
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	limited := &Person{Email: "limited@trial.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: "cs"}}}
+	check("granted cs", scope(limited), 1, map[contract.ProblemPhase]phase{"watching": {1, 200}})
+	check("granted cs, focus fleet", scope(limited, "fleet"), 0, nil)
+	check("granted cs, focus outside projects", scope(limited, "-"), 0, nil)
 }
