@@ -356,6 +356,46 @@ func hubProjectProp(ids []string) hubSchemaProp {
 	return hubSchemaProp{Type: "string", Description: "Granted Fleet project id", Enum: ids}
 }
 
+// The fixed allowlist pairs the read operation with the input field that sets its project focus.
+// Reads without a focus field use the request's project-scoped identity.
+var hubSummaryReads = []struct{ name, focus string }{
+	{"home_view", "projectIds"},
+	{"problems_list", "projectId"},
+	{"problem_get", ""},
+	{"work_stalls_view", "projectIds"},
+	{"analytics_live_indices", "projectId"},
+	{"analytics_work_report", ""},
+	{"balance_summary", ""},
+	{"delivery_status", "projectIds"},
+	{"daily_summary_view", ""},
+}
+
+func hubSummaryReadAllowed(op contract.Operation, p *Person) bool {
+	return op.Read && !op.Long && (op.Auth == "person" || op.Auth == "owner" && p.Owner)
+}
+
+func hubSummaryTool(name string, op contract.Operation, projects []string) mcpserve.Tool {
+	schema := recOf(op.InputSchema)
+	props := recOf(schema["properties"])
+	delete(props, "projectIds")
+	props["projectId"] = jsonBytes(hubProjectProp(projects))
+	description := op.Description
+	if name == "analytics_live_indices" {
+		triad := recOf(props["triad"])
+		triad["default"] = json.RawMessage("true")
+		props["triad"] = jsonBytes(triad)
+		description += " Set window to a shorter interval if the hub truncates the reply."
+	}
+	var required []string
+	_ = json.Unmarshal(schema["required"], &required)
+	if !slices.Contains(required, "projectId") {
+		required = append(required, "projectId")
+	}
+	schema["required"] = jsonBytes(required)
+	schema["properties"] = jsonBytes(props)
+	return mcpserve.Tool{Name: name, Description: description, InputSchema: jsonBytes(schema)}
+}
+
 func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool, error) {
 	var projects []agentHubProject
 	err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -398,6 +438,11 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 		},
 	}
 	if len(allIDs) > 0 {
+		for _, read := range hubSummaryReads {
+			if op := contract.Operations[read.name]; hubSummaryReadAllowed(op, p) {
+				tools = append(tools, hubSummaryTool(read.name, op, allIDs))
+			}
+		}
 		tools = append(tools,
 			mcpserve.Tool{
 				Name:        "project_detail",
@@ -810,9 +855,11 @@ func (a *App) verifyHubProjectAccess(ctx context.Context, p *Person, projectID s
 // scopedPerson narrows a person's access to one specific project for a single read op call.
 func scopedPerson(p *Person, projectID string) *Person {
 	cp := copyPerson(p)
-	cp.Owner = false
 	cp.ProjectScope = []string{projectID}
 	cp.Grants = []personGrant{{Kind: "project", ID: projectID}}
+	if cp.MachineProjects != nil {
+		cp.MachineProjects = cp.ProjectScope
+	}
 	return cp
 }
 
@@ -872,8 +919,52 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 		return a.dispatchHubBugsinkTool(ctx, auth, tool, rawArgs)
 
 	default:
+		for _, read := range hubSummaryReads {
+			if read.name == tool {
+				return a.dispatchHubSummaryRead(ctx, r, auth, tool, read.focus, rawArgs)
+			}
+		}
 		return hubToolOutcome{status: 400, errorCode: new("unknown-tool")}, fail(400, "Tool "+tool+" is not available on the outside agent hub")
 	}
+}
+
+func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth *hubAuthContext, name, focus string, rawArgs json.RawMessage) (hubToolOutcome, error) {
+	op := contract.Operations[name]
+	if !hubSummaryReadAllowed(op, auth.person) {
+		return hubToolOutcome{}, fail(403, "Tool "+name+" is not available to this outside agent")
+	}
+	var args rawObject
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return hubToolOutcome{}, fail(400, "Invalid arguments")
+	}
+	pid := strings.TrimSpace(args.text("projectId"))
+	if pid == "" {
+		return hubToolOutcome{}, fail(400, "projectId is required")
+	}
+	if _, ok := args["projectIds"]; ok {
+		return hubToolOutcome{}, fail(400, "Use projectId to select one project")
+	}
+	if _, err := a.verifyHubProjectAccess(ctx, auth.person, pid); err != nil {
+		return hubToolOutcome{}, err
+	}
+	delete(args, "projectId")
+	switch focus {
+	case "projectId":
+		args[focus] = jsonBytes(pid)
+	case "projectIds":
+		args[focus] = jsonBytes([]string{pid})
+	}
+	if name == "analytics_live_indices" && args["triad"] == nil {
+		args["triad"] = json.RawMessage("true")
+	}
+	q := &Request{
+		app:        a,
+		r:          r.WithContext(ctx),
+		person:     scopedPerson(auth.person, pid),
+		hubProject: pid,
+	}
+	res, err := a.runOp(q, name, jsonBytes(args), nil)
+	return hubToolOutcome{projectID: &pid, result: res}, err
 }
 
 func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {

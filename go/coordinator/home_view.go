@@ -101,6 +101,11 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	if out.Sessions, err = sessionListRows(q, sql, p, err); err != nil {
 		return out, err
 	}
+	if len(r.ProjectIds) > 0 && len(out.Sessions) > 0 {
+		if err := focusHomeSessionQuestions(q, out.Sessions); err != nil {
+			return out, err
+		}
+	}
 	failed := []string{}
 	for _, s := range out.Sessions {
 		if s.State == "failed" {
@@ -170,7 +175,11 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	if out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds); err != nil {
 		return out, err
 	}
-	if out.Problems, err = homeProblems(q); err != nil {
+	problemScope := db.HomeProblemsSummaryParams{
+		Scoped: len(r.ProjectIds) > 0, Projects: named, IncludeOutside: includeOutside,
+		Excluded: excluded, ExcludeOutside: excludeOutside,
+	}
+	if out.Problems, err = homeProblems(q, problemScope); err != nil {
 		return out, err
 	}
 	blockers := map[string]*contract.HomeBlocker{}
@@ -187,15 +196,11 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	}
 	// Escalated or unowned open problems as blockers by family (a host problem by host and kind); bot-owned non-escalated
 	// problems stay in System > Problems.
-	ps, err := q.db().HomeProblemsList(q.ctx(), 200)
+	ps, err := homeProblemsList(q, problemScope)
 	if err != nil {
 		return out, err
 	}
 	for _, p := range ps {
-		if len(r.ProjectIds) > 0 && (p.ProjectID == nil || !slices.Contains(r.ProjectIds, *p.ProjectID)) ||
-			p.ProjectID != nil && slices.Contains(r.ExcludeProjectIds, *p.ProjectID) {
-			continue
-		}
 		parts := strings.Split(p.Cause, ":")
 		family := parts[0]
 		if family == "problem" && len(parts) > 1 {
@@ -292,6 +297,28 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	return out, nil
 }
 
+func focusHomeSessionQuestions(q *Request, sessions []contract.SessionRow) error {
+	positions := make(map[string]int, len(sessions))
+	ids := make([]string, 0, len(sessions))
+	for i, session := range sessions {
+		positions[session.Id] = i
+		ids = append(ids, session.Id)
+	}
+	rows, err := q.db().HomeSessionQuestions(q.ctx(), ids)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		session := &sessions[positions[row.ID]]
+		session.OpenQuestions = row.OpenQuestions
+		session.WaitingSince = nil
+		if row.WaitingSince.Valid {
+			session.WaitingSince = optTime(&row.WaitingSince.Time)
+		}
+	}
+	return nil
+}
+
 // homeMerged: the pull requests of allowed projects merged since since, one per project, repository and number, as
 // publishingStatus merges delivery's items with the publishing records (a record without a merge time keeps the item's).
 func homeTaskOutcomes(q *Request, sessions []contract.SessionRow) (map[string]contract.TaskOutcomeFacts, error) {
@@ -384,9 +411,16 @@ func homeDone(q *Request, f rowFilter, today, since time.Time) (int64, int64, er
 	return rs[0].Today, rs[0].Since, nil
 }
 
+func homeProblemsList(q *Request, scope db.HomeProblemsSummaryParams) ([]db.Problem, error) {
+	return q.db().HomeProblemsList(q.ctx(), db.HomeProblemsListParams{
+		Scoped: scope.Scoped, Projects: scope.Projects, IncludeOutside: scope.IncludeOutside,
+		Excluded: scope.Excluded, ExcludeOutside: scope.ExcludeOutside, Lim: 200,
+	})
+}
+
 // homeProblems: the pulse line's escalated, unowned, or paused/tombstoned-owner open problems.
-func homeProblems(q *Request) (*contract.HomeProblems, error) {
-	rows, err := q.db().HomeProblemsSummary(q.ctx())
+func homeProblems(q *Request, scope db.HomeProblemsSummaryParams) (*contract.HomeProblems, error) {
+	rows, err := q.db().HomeProblemsSummary(q.ctx(), scope)
 	if err != nil {
 		return nil, err
 	}
@@ -429,7 +463,7 @@ func homeProblems(q *Request) (*contract.HomeProblems, error) {
 		return out.Owners[i].Name < out.Owners[j].Name
 	})
 	if out.Stuck > 0 || anyPaused {
-		ps, err := q.db().HomeProblemsList(q.ctx(), 200)
+		ps, err := homeProblemsList(q, scope)
 		if err != nil {
 			return nil, err
 		}

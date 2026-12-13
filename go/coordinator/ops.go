@@ -248,7 +248,9 @@ func declaredAuth(q *Request, name string) error {
 			return fail(403, "Architect role required")
 		}
 	case auth == "owner", auth == "system":
-		return fail(403, "Only the owner may call "+name)
+		if auth != "owner" || !p.Owner {
+			return fail(403, "Only the owner may call "+name)
+		}
 	case strings.HasPrefix(auth, "holder:") && holderRole[kind] != "" && !hasRole(p, holderRole[kind]):
 		return fail(403, "Architect role required")
 	}

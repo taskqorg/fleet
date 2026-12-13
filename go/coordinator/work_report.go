@@ -170,22 +170,25 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	}
 
 	d, ctx := q.db(), q.ctx()
-	if in.runs, err = d.WorkReportRuns(ctx, db.WorkReportRunsParams{WinFrom: in.from, WinTo: in.to}); err != nil {
+	project := optStr(q.hubProject)
+	if in.runs, err = d.WorkReportRuns(ctx, db.WorkReportRunsParams{WinFrom: in.from, WinTo: in.to, ProjectID: project}); err != nil {
 		return out, err
 	}
-	if in.notStarted, err = d.WorkReportNotStarted(ctx, db.WorkReportNotStartedParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to}); err != nil {
+	if in.notStarted, err = d.WorkReportNotStarted(ctx, db.WorkReportNotStartedParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to, ProjectID: project}); err != nil {
 		return out, err
 	}
-	if in.preparing, err = d.WorkReportPreparing(ctx); err != nil {
+	if in.preparing, err = d.WorkReportPreparing(ctx, project); err != nil {
 		return out, err
 	}
-	if in.queue, err = d.WorkReportQueueWait(ctx, db.WorkReportQueueWaitParams{WinFrom: in.mid, WinTo: in.to}); err != nil {
+	if in.queue, err = d.WorkReportQueueWait(ctx, db.WorkReportQueueWaitParams{WinFrom: in.mid, WinTo: in.to, ProjectID: project}); err != nil {
 		return out, err
 	}
-	if in.questions, err = d.WorkReportQuestions(ctx, db.WorkReportQuestionsParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to}); err != nil {
+	if in.questions, err = d.WorkReportQuestions(ctx, db.WorkReportQuestionsParams{
+		WinFrom: in.from, WinMid: in.mid, WinTo: in.to, ProjectID: project,
+	}); err != nil {
 		return out, err
 	}
-	in.delivered, err = spendTaskOutcomes(q, db.AnalyticsSpendSummaryParams{WinFrom: in.from, WinTo: in.to}, nil, true)
+	in.delivered, err = spendTaskOutcomes(q, db.AnalyticsSpendSummaryParams{WinFrom: in.from, WinTo: in.to, ProjectID: project}, nil, true)
 	if err != nil {
 		return out, err
 	}
@@ -221,7 +224,7 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	}
 	out = workReportOf(in)
 	_, out.PreviousListPriceUsd, err = workReportPreviousSpend(q, db.AnalyticsSpendSummaryParams{
-		WinFrom: in.mid, WinTo: in.to, SystemMode: "exclude",
+		WinFrom: in.mid, WinTo: in.to, SystemMode: "exclude", ProjectID: project,
 	})
 	return out, err
 }

@@ -91,8 +91,15 @@ func (s *peopleSnapshot) list() []*Person {
 
 // fullAccess: nil (hosts, timers), the owner, or a person with grant {kind: "*"} (site-agents: owner-equivalent
 // visibility and operations, distinct actor; it manages people too, but never the owner's row or owner flag).
+// A request with an explicit project scope keeps its identity and narrows its visibility.
 func fullAccess(p *Person) bool {
-	if p == nil || p.Owner {
+	if p == nil {
+		return true
+	}
+	if p.ProjectScope != nil {
+		return false
+	}
+	if p.Owner {
 		return true
 	}
 	for _, g := range p.Grants {
