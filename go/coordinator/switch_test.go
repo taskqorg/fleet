@@ -35,13 +35,18 @@ func TestFullSubscriptionWithoutSwitchPointIsSkipped(t *testing.T) {
 	blocked := []*candidate{
 		{Harness: "codex", Host: "quota-host", Subscription: &candidateSubscription{ID: "limited"}, Skipped: "At switch point",
 			Cause: "subscription:limited:limit", quotaResetAt: int64(at)},
-		{Harness: "codex", Host: "standard-host", Skipped: "At concurrency limit", Cause: "host:standard-host:concurrency"},
+		{Harness: "codex", Host: "standard-host", Skipped: "At concurrency limit", Cause: "host:standard-host:concurrency", quotaPassed: true},
 	}
 	if wait := observedDispatchQuotaWait(blocked[:1], blocked[0].Skipped, nowMs()); wait == nil {
 		t.Error("a sole quota-blocked route should report the reset")
 	}
 	if wait := observedDispatchQuotaWait(blocked, blocked[0].Skipped, nowMs()); wait != nil {
 		t.Errorf("an unmanaged route at capacity is a competing placement wait: %+v", wait)
+	}
+	blocked[1] = &candidate{Harness: "codex", Host: "offline-review-host", Reviewer: "codex",
+		Skipped: "Offline before account admission", Cause: "host:offline-review-host:offline"}
+	if wait := observedDispatchQuotaWait(blocked, blocked[0].Skipped, nowMs()); wait == nil {
+		t.Error("a host refused before account admission cannot hide a known quota reset")
 	}
 }
 

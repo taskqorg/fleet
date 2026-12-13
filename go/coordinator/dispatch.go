@@ -345,6 +345,7 @@ type candidate struct {
 	limitAccount     *dispatchAccountRec
 	limitReading     *Reading
 	quotaResetAt     int64
+	quotaPassed      bool
 	probeSince       time.Time
 	RunningAgents    *int64        `json:"runningAgents,omitempty"`
 	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
@@ -1599,6 +1600,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				continue
 			}
+			// Host constraints reached here can compete with a quota-blocked route.
+			c.quotaPassed = true
 			slots := hostConcurrencyLimit(hv, k.loads[id], limitNow)
 			if slots > 0 {
 				c.RunningAgents, c.EffectiveSlots = ptr(k.runningAgents[id]), &slots

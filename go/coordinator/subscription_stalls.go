@@ -64,7 +64,7 @@ func observedDispatchQuotaWait(blocked []*candidate, detail string, now int64) *
 
 func competingHostWait(blocked []*candidate, harness string) RefusalCode {
 	for _, c := range blocked {
-		if c.Harness != harness {
+		if c.Harness != harness || !c.quotaPassed {
 			continue
 		}
 		code, _ := ClassifyCauseString(c.Cause)
