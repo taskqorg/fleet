@@ -2453,6 +2453,14 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			reason, cause, eligibility, eligibilityCause, eligibilityFix = r+". "+fix, c, true, r, fix
 		}
 		blocked := stallCandidates(cs, held)
+		if c, _ := ClassifyCauseString(cause); deref(e.ExperimentID) != "" && !eligibility && c == RefusalSubscriptionPaused && first != nil && first.Subscription != nil {
+			// A qualification trial waits for its paused pin to resume: say when, wherever the run is listed.
+			if until, err := accountPauseUntil(q, first.Subscription.ID, "paused"); err != nil {
+				return err
+			} else if until != nil {
+				reason = pausedPin{Name: firstString(deref(first.Subscription.Name), first.Subscription.ID), Until: until}.message()
+			}
+		}
 		var quota *dispatchQuotaWait
 		if !eligibility {
 			quota = observedDispatchQuotaWait(blocked, reason, nowMs())
@@ -2466,6 +2474,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
+			if code == RefusalSubscriptionPaused && first != nil && first.Subscription != nil {
+				observedPlacement.Subscription = first.Subscription.ID
+			}
 		}
 		cur := &e
 		// A wait for a home with an unmeasured capability keeps its start, also past the hold when no other route can

@@ -42,15 +42,28 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		}
 	}
 	project := optStr(q.hubProject)
-	work, err := q.db().BalanceActiveWork(q.ctx(), project)
+	// Task work and qualification trials are counted apart: a trial never stands for the project queue.
+	work, err := q.db().BalanceSummaryWork(q.ctx(), project)
 	if err != nil {
 		return out, err
 	}
 	byKind := map[string]int64{}
+	var qual contract.BalanceSummaryQualification
+	var taskWaits, qualWaits summaryWaits
 	for _, row := range work {
-		if row.OccupiesSlot && executing[deref(row.HostID)] {
+		const scriptWait = "Waiting for the executor to start the script"
+		switch {
+		case row.Qualification && row.OccupiesSlot:
+			qual.Running++
+		case row.Qualification: // a script step awaiting executor start is queued even with a host assigned
+			qual.Queued++
+			qualWaits.add("placement", scriptWait, nil)
+		case row.OccupiesSlot:
 			out.Running++
 			byKind["agent"]++
+		default:
+			out.Queued++
+			taskWaits.add("placement", scriptWait, nil)
 		}
 	}
 	queued, err := q.db().BalanceQueuedIDs(q.ctx(), project)
@@ -58,19 +71,36 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		return out, err
 	}
 	nowAt := nowMs()
+	accounts, err := accountRecs(q)
+	if err != nil {
+		return out, err
+	}
 	var quota *dispatchQuotaWait
 	for _, id := range queued {
 		run, err := executionGetAs[dispatchExecution](q, id)
 		if err != nil {
 			return out, err
 		}
-		if claimable(&run) {
-			out.Queued++
-			if wait := run.QuotaWait; wait != nil && wait.Detail == deref(run.WaitDetail) && (quota == nil || wait.ResetAt < quota.ResetAt) {
-				quota = wait
-			}
+		if !claimable(&run) {
+			continue
+		}
+		kind, reason, until, err := summaryWait(q, &run, accounts, nowAt)
+		if err != nil {
+			return out, err
+		}
+		if deref(run.ExperimentID) != "" {
+			qual.Queued++
+			qualWaits.add(kind, reason, until)
+			continue
+		}
+		out.Queued++
+		taskWaits.add(kind, reason, until)
+		if wait := run.QuotaWait; kind == "quota" && wait != nil && (quota == nil || wait.ResetAt < quota.ResetAt) {
+			quota = wait
 		}
 	}
+	out.Waits, qual.Waits = taskWaits.list(), qualWaits.list()
+	out.Qualification = qual
 	running := make([]contract.BalanceLineRun, 0, len(byKind))
 	for kind, count := range byKind {
 		running = append(running, contract.BalanceLineRun{Kind: kind, Count: count})
@@ -97,6 +127,32 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		NeedsOwner: []string{},
 	}
 	return out, nil
+}
+
+// summaryWait: the cause one queued run records for its own wait, with the time it ends. A paused subscription
+// outranks a quota reading recorded beside it. A run with no recorded cause yet is placing.
+func summaryWait(q *Request, run *dispatchExecution, accounts []accountRec, now int64) (kind, reason string, until *int64, err error) {
+	detail := deref(run.WaitDetail)
+	if p := run.PlacementWait; p != nil && p.Detail == detail && p.Code == RefusalSubscriptionPaused {
+		pin := pausedPin{Name: p.Subscription}
+		if i := slices.IndexFunc(accounts, func(a accountRec) bool { return a.ID == p.Subscription }); i >= 0 {
+			pin.Name = firstString(accounts[i].Name, accounts[i].ID)
+			if pin.Until, err = accountPauseUntil(q, accounts[i].ID, accounts[i].Intake); err != nil {
+				return "", "", nil, err
+			}
+		}
+		if pin.Name == "" {
+			return "paused", "Waiting for a paused subscription", nil, nil
+		}
+		return "paused", pin.message(), pin.Until, nil
+	}
+	if w := run.QuotaWait; w != nil && w.Detail == detail {
+		return "quota", w.message(now), ptr(w.ResetAt), nil
+	}
+	if detail == "" {
+		detail = "Waiting for placement"
+	}
+	return "placement", detail, nil, nil
 }
 
 func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceViewReply, error) {

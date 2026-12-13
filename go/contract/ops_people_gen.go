@@ -924,11 +924,32 @@ func (v *BalanceSuggestion) Validate() error {
 	return nil
 }
 
+type BalanceSummaryQualification struct {
+	Queued  int64                `json:"queued"`
+	Running int64                `json:"running"`
+	Waits   []BalanceSummaryWait `json:"waits"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceSummaryQualification) Validate() error {
+	if v.Waits == nil {
+		return Missing("waits")
+	}
+	for i := range v.Waits {
+		if err := Check(&v.Waits[i], "waits"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type BalanceSummaryReply struct {
-	HostsOut int64       `json:"hostsOut"`
-	Line     BalanceLine `json:"line"`
-	Queued   int64       `json:"queued"`
-	Running  int64       `json:"running"`
+	HostsOut      int64                       `json:"hostsOut"`
+	Line          BalanceLine                 `json:"line"`
+	Qualification BalanceSummaryQualification `json:"qualification"`
+	Queued        int64                       `json:"queued"`
+	Running       int64                       `json:"running"`
+	Waits         []BalanceSummaryWait        `json:"waits"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -936,10 +957,33 @@ func (v *BalanceSummaryReply) Validate() error {
 	if err := Check(&v.Line, "line"); err != nil {
 		return err
 	}
+	if err := Check(&v.Qualification, "qualification"); err != nil {
+		return err
+	}
+	if v.Waits == nil {
+		return Missing("waits")
+	}
+	for i := range v.Waits {
+		if err := Check(&v.Waits[i], "waits"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 type BalanceSummaryRequest = map[string]json.RawMessage
+
+type BalanceSummaryWait struct {
+	Count  int64  `json:"count"`
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+	Until  *int64 `json:"until"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceSummaryWait) Validate() error {
+	return nil
+}
 
 type BalanceTakeSetting struct {
 	Projects []string `json:"projects"`

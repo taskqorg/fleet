@@ -41,6 +41,19 @@ WHERE e.state IN ('preparing', 'running') AND e.kind IN ('agent_run', 'host_job'
  AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id))
 ORDER BY e.seq;
 
+-- name: BalanceSummaryWork :many
+-- The summary's own read of active work: a Lab trial (experiment) is qualification, everything else is task
+-- work. A preparing agent run already assigned to a host reserves a slot; a preparing host job (a script step
+-- awaiting executor start) is queued even with a host assigned.
+SELECT e.id, (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL))::boolean AS occupies_slot,
+ (e.experiment_id IS NOT NULL)::boolean AS qualification
+FROM execution e
+WHERE e.state IN ('preparing', 'running') AND e.kind IN ('agent_run', 'host_job')
+ AND e.tombstoned_at IS NULL
+ AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id))
+ AND (e.state = 'running' OR e.host_id IS NOT NULL OR e.kind = 'host_job')
+ORDER BY e.seq;
+
 -- name: BalanceAuditChange :one
 SELECT id, target, field, previous, value, holder, project_id, payload, seq
 FROM audit_log WHERE id = @id::text;

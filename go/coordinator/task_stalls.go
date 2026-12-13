@@ -236,6 +236,8 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 type placementWait struct {
 	Code   RefusalCode `json:"code"`
 	Detail string      `json:"detail"`
+	// Subscription: the paused subscription of a subscription_paused wait, so a reader names its resume time.
+	Subscription string `json:"subscription,omitempty"`
 }
 
 func placementStallLabel(code RefusalCode) string {

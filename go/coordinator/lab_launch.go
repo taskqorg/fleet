@@ -394,7 +394,8 @@ func labWorkStep(q *Request, now time.Time, c *kitClaim) error {
 			return nil
 		}
 	}
-	if err := labRecord(q, id, checked); err != nil {
+	var resume *time.Time
+	if err := labRecord(q, id, checked, &resume); err != nil {
 		return err
 	}
 	state, err := q.db().LabExperimentState(q.ctx(), id)
@@ -410,6 +411,9 @@ func labWorkStep(q *Request, now time.Time, c *kitClaim) error {
 	at := now.Add(100 * 365 * 24 * time.Hour) // only on wakes
 	if labLaterEvery > 0 {
 		at = time.Now().Add(labLaterEvery)
+	}
+	if resume != nil && resume.Before(at) {
+		at = *resume // a trial deferred for a paused subscription is launched when the pause ends
 	}
 	return kitSchedule(q, "lab", id, at)
 }
@@ -534,7 +538,7 @@ func labPendingChecks(q *Request, id string) (map[string]labPending, error) {
 
 // labRecord writes one look at experiment id: its requester, budgets, the evaluations (checked: the script checks just
 // run), the trials to launch and its end. A launched trial's run is on the kit from its first write.
-func labRecord(q *Request, id string, checked map[string]*labCheckRun) error {
+func labRecord(q *Request, id string, checked map[string]*labCheckRun, resume **time.Time) error {
 	var launched []string
 	exp, err := expRow(q, id)
 	if err != nil || exp.State == "draft" {
@@ -629,6 +633,7 @@ func labRecord(q *Request, id string, checked map[string]*labCheckRun) error {
 			room = math.Min(room, b.Limit-s.Trials.Value)
 		}
 	}
+	var dispatchK *dispatchContext
 launch:
 	for i := range exp.Examples {
 		for j := range exp.Variants {
@@ -639,6 +644,19 @@ launch:
 				}
 				if room <= 0 {
 					break launch
+				}
+				if dispatchK == nil {
+					if dispatchK, err = loadDispatchContext(q, context.Background()); err != nil {
+						return err
+					}
+				}
+				if at, err := labTrialDeferred(q, dispatchK, v); err != nil {
+					return err
+				} else if at != nil {
+					if *resume == nil || at.Before(**resume) {
+						*resume = at
+					}
+					continue // no run: a run for a paused pin would only sit preparing until the resume
 				}
 				rid, err := expLaunchTrial(q, exp, p, v, r, 0)
 				if err != nil {

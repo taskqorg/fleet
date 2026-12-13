@@ -397,6 +397,46 @@ func (q *Queries) BalanceSettingChanges(ctx context.Context, targets []string) (
 	return items, nil
 }
 
+const balanceSummaryWork = `-- name: BalanceSummaryWork :many
+SELECT e.id, (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL))::boolean AS occupies_slot,
+ (e.experiment_id IS NOT NULL)::boolean AS qualification
+FROM execution e
+WHERE e.state IN ('preparing', 'running') AND e.kind IN ('agent_run', 'host_job')
+ AND e.tombstoned_at IS NULL
+ AND ($1::text IS NULL OR e.project_id = $1)
+ AND (e.state = 'running' OR e.host_id IS NOT NULL OR e.kind = 'host_job')
+ORDER BY e.seq
+`
+
+type BalanceSummaryWorkRow struct {
+	ID            string
+	OccupiesSlot  bool
+	Qualification bool
+}
+
+// The summary's own read of active work: a Lab trial (experiment) is qualification, everything else is task
+// work. A preparing agent run already assigned to a host reserves a slot; a preparing host job (a script step
+// awaiting executor start) is queued even with a host assigned.
+func (q *Queries) BalanceSummaryWork(ctx context.Context, projectID *string) ([]BalanceSummaryWorkRow, error) {
+	rows, err := q.db.Query(ctx, balanceSummaryWork, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BalanceSummaryWorkRow
+	for rows.Next() {
+		var i BalanceSummaryWorkRow
+		if err := rows.Scan(&i.ID, &i.OccupiesSlot, &i.Qualification); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const balanceTaskCodes = `-- name: BalanceTaskCodes :many
 SELECT id, project_id, code FROM task WHERE id = ANY($1::text[])
 `
