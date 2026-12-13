@@ -19,6 +19,14 @@ type EdgeFailure = {
 const responseTraces = new WeakMap<object, { traceId: string; observesPagehide: boolean; departureSignal?: AbortSignal }>();
 const departure = new AbortController();
 const departureReason = new DOMException('Fleet document departed', 'AbortError');
+/** How long after beforeunload the document counts as leaving: a navigation the person cancels leaves no other event. */
+const LEAVING_MS = 10_000;
+let unloadAskedAt: number | undefined;
+/**
+ * The document is going away: a navigation asked to unload it or it was hidden for good. The browser cancels its
+ * requests then, so a transport failure or an interrupted body is expected and not an error.
+ */
+const leaving = () => departure.signal.aborted || (unloadAskedAt !== undefined && performance.now() - unloadAskedAt < LEAVING_MS);
 
 let ignored: (e: unknown) => boolean = () => false;
 const enabled = typeof window !== 'undefined' && !!bugsink.web;
@@ -31,6 +39,7 @@ export function configureErrors(o: { ignore: (e: unknown) => boolean; release: (
 
 if (enabled) {
   window.addEventListener('pagehide', event => { if (!event.persisted) departure.abort(departureReason); });
+  window.addEventListener('beforeunload', () => { unloadAskedAt = performance.now(); });
   const dedupe = dedupeIntegration();
   init({
     dsn: bugsink.web, tunnel: '/api/errors', environment: 'production',
@@ -129,9 +138,11 @@ export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: 
   if (r.ok) {
     if (data === undefined) {
       const replyStage = rejection ? classifyReplyRejection(rejection.error) : 'shape';
+      const departed = trace?.departureSignal?.reason === departureReason && rejection?.error === departureReason;
+      // The browser cancelled the body with the document.
+      if (!departed && (replyStage === 'body_read' || replyStage === 'body_aborted') && leaving()) return;
       captureEdge({ target, kind: 'reply', status: r.status, traceId, replyStage: traceId ? replyStage : undefined,
-        pagehide: trace?.observesPagehide && departure.signal.aborted,
-        departed: trace?.departureSignal?.reason === departureReason && rejection?.error === departureReason });
+        pagehide: trace?.observesPagehide && departure.signal.aborted, departed });
     }
     return;
   }
@@ -165,7 +176,9 @@ export async function fleetFetch(target: RequestTarget, url: string, init: Reque
     return response;
   } catch (error) {
     const departed = departureSignal?.reason === departureReason && error === departureReason;
-    if (!callerSignal?.aborted && (departed || !(error instanceof DOMException && error.name === 'AbortError'))) {
+    // A request the browser cancelled with the document is no edge failure; one with the departure signal's own
+    // evidence is still recorded as a departure.
+    if (!callerSignal?.aborted && (departed || !(error instanceof DOMException && error.name === 'AbortError' || leaving()))) {
       captureEdge({ target, kind: 'transport', traceId, departed, pagehide: observesPagehide && departure.signal.aborted });
     }
     throw error;
