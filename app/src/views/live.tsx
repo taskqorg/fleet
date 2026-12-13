@@ -6,6 +6,7 @@
 import { createEffect, createMemo, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
+import type { WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
   Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
@@ -107,6 +108,7 @@ export function Live(props: { wall: boolean }) {
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
   const stalls = useView('work_stalls_view', () => scopeIds());
   const stallByTask = createMemo(() => new Map(stalls.data?.stalls.map(stall => [stall.taskId, stall])));
+  const startStalls = createMemo(() => [...stallByTask().values()].filter(stall => stall.kind === 'preparing'));
   // Hourly charts over complete hours: reread on changes at most once a minute, not on every execution change (FLT-91).
   const indices = useView('analytics_live_indices', {triad: true}, { quiet: 60_000 });
 
@@ -115,18 +117,31 @@ export function Live(props: { wall: boolean }) {
   const now = createMemo(() => tick() + offset());
   const stale = createMemo(() => hostsOp.state === 'offline' || hostsOp.state === 'signed-out');
 
-  const hourBoundary = (time: number) => Math.floor(time / HOUR) * HOUR;
-  const clockHour = createMemo(() => hourBoundary(now()));
-  let refreshedHour: number | undefined;
-  const refreshHour = () => {
-    const hour = hourBoundary(Date.now() + offset()), end = indices.data?.to;
-    if (document.hidden || refreshedHour === hour || !end || Date.parse(end) >= hour) return;
-    refreshedHour = hour;
+  const boundary = (time: number, size: number) => Math.floor(time / size) * size;
+  const quarterHour = 15 * MIN;
+  const recentWorkExpired = createMemo(() => {
+    const observed = indices.data?.recentAgentWorkAt;
+    return observed != null && observed < boundary(now(), quarterHour);
+  });
+  const clockQuarter = createMemo(() => boundary(now(), quarterHour));
+  let refreshedQuarter: number | undefined;
+  const refreshIndices = () => {
+    const at = Date.now() + offset(), quarter = boundary(at, quarterHour), end = indices.data?.to;
+    if (document.hidden || refreshedQuarter === quarter || !end) return;
+    if (Date.parse(end) >= boundary(at, HOUR) && !recentWorkExpired()) return;
+    refreshedQuarter = quarter;
     indices.reload();
   };
-  createEffect(() => [clockHour(), indices.data?.to] as const, refreshHour);
-  document.addEventListener('visibilitychange', refreshHour);
-  onCleanup(() => document.removeEventListener('visibilitychange', refreshHour));
+  createEffect(() => [clockQuarter(), indices.data?.to, recentWorkExpired()] as const, refreshIndices);
+  document.addEventListener('visibilitychange', refreshIndices);
+  onCleanup(() => document.removeEventListener('visibilitychange', refreshIndices));
+
+  let refreshedPreparation: number | undefined;
+  createEffect(() => [now(), stalls.data?.nextPreparingAt] as const, ([at, deadline]) => {
+    if (document.hidden || deadline == null || deadline > at || refreshedPreparation === deadline) return;
+    refreshedPreparation = deadline;
+    stalls.reload();
+  });
 
   let view!: HTMLDivElement;
   const recovery = useRecoveryPage(scopeIds);
@@ -358,7 +373,7 @@ export function Live(props: { wall: boolean }) {
       .toSorted((a, b) => Number(isTaskActive(b)) - Number(isTaskActive(a))
         || (WORK_ORDER[a.state] ?? 3) - (WORK_ORDER[b.state] ?? 3)
         || (timeAt(a.startedAt) || Infinity) - (timeAt(b.startedAt) || Infinity) || a.title.localeCompare(b.title));
-    const stalled = [...stallByTask().values()].map(stall => ({
+    const stalled = [...stallByTask().values()].filter(stall => stall.kind !== 'preparing').map(stall => ({
       id: stall.taskId, code: stall.code, title: stall.title, task: taskById().get(stall.taskId), stall,
     }));
     return [...stalled, ...ordinary.filter(t => !stallByTask().has(t.id)).map(task => ({
@@ -442,6 +457,15 @@ export function Live(props: { wall: boolean }) {
     });
     return () => cancelAnimationFrame(frame);
   });
+  const startStallRow = (stall: () => WorkStallRow) => {
+    const key = () => stall().code ?? stall().taskId;
+    return <LiveRow kind="task" state="waiting" stateLabel="Start stalled" code={stall().code ?? undefined} title={stall().title}
+      stale={stale()} stallReturnKey={props.wall ? undefined : 'row:' + key()}
+      onOpen={props.wall ? undefined : opener => openStallRow(key(), opener, recovery.scope())}
+      facts={<WorkFacts before={<LiveStallReason reason={stall().reason} tone="danger" />}
+        time={<LiveStallAge since={stall().since - offset()} />} />} />;
+  };
+
   const figuresBlock = () => (
     <section class="live-figures" aria-label="Figures">
       <For each={figures()}>{f => (
@@ -466,9 +490,17 @@ export function Live(props: { wall: boolean }) {
       <BalanceSummary passive={props.wall} />
       <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
       <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></Show>
+      <Show when={startStalls().length}>
+        <section class="live-start-stalls" aria-label="Start stalls">
+          <h2 class="live-h">Start stalls</h2>
+          <ul class="live-list">
+            <For each={feed(startStalls())} keyed={stall => stall.taskId}>{startStallRow}</For>
+          </ul>
+        </section>
+      </Show>
       <div class="live-cols">
         <div class="live-main">
-          <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} retry={indices.reload}
+          <LiveIndices data={indices.data} error={Boolean(indices.error)} stale={stale()} recentWorkExpired={recentWorkExpired()} retry={indices.reload}
             wall={props.wall} initial={chartSelection} onSelection={selection => { chartSelection = selection; }} />
           {figuresBlock()}
           <section class="live-hosts" aria-label="Hosts">

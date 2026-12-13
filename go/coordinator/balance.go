@@ -57,6 +57,8 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	if err != nil {
 		return out, err
 	}
+	nowAt := nowMs()
+	var quota *dispatchQuotaWait
 	for _, id := range queued {
 		run, err := executionGetAs[dispatchExecution](q, id)
 		if err != nil {
@@ -64,6 +66,9 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		}
 		if claimable(&run) {
 			out.Queued++
+			if wait := run.QuotaWait; wait != nil && wait.Detail == deref(run.WaitDetail) && (quota == nil || wait.ResetAt < quota.ResetAt) {
+				quota = wait
+			}
 		}
 	}
 	running := make([]contract.BalanceLineRun, 0, len(byKind))
@@ -82,6 +87,8 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	now := "Next new task goes to available host."
 	if out.Queued > 0 && len(executing) > 0 && int(out.HostsOut) == len(executing) {
 		now = "New work waits because every eligible host is out."
+	} else if quota != nil {
+		now = quota.message(nowAt)
 	}
 	out.Line = contract.BalanceLine{
 		Now:        now,

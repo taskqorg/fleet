@@ -200,9 +200,9 @@ func TestOperationsFlowRules(t *testing.T) {
 		t.Fatalf("flow Problems: critical=%d normal=%d trend=%d linkedHeld=%d (%v)", critical, normal, trendProblems, linkedHeld, err)
 	}
 	// An unknown flow keeps the flow Problems open however many passes miss them; a known clean flow closes them.
-	sync := func(flowKnown bool, want int) {
+	sync := func(passes int, flowKnown bool, want int) {
 		t.Helper()
-		for range problemCleanRuns {
+		for range passes {
 			if err := e.app.store.Write(e.ctx, nil, []string{"problems:rules"}, func(q *Request) error {
 				return digestProblemsSync(q, nil, flowKnown, true, false)
 			}); err != nil {
@@ -215,8 +215,10 @@ func TestOperationsFlowRules(t *testing.T) {
 			t.Fatalf("flow known %v: %d open flow Problems, want %d (%v)", flowKnown, open, want, err)
 		}
 	}
-	sync(false, 3)
-	sync(true, 0)
+	sync(1, true, 3)
+	sync(problemCleanRuns, false, 3)
+	sync(1, true, 3)
+	sync(1, true, 0)
 
 	// A run in the last 3 hours ends the idle finding; thresholds are strict.
 	// An open run counts while its host confirms it: one never seen again adds 10 minutes, a confirmed one ends the idle finding.

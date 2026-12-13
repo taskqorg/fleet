@@ -401,6 +401,20 @@ func TestLiveLeadMilestones(t *testing.T) {
 		e.opInto(t, "analytics_live_indices", args, e.ownerHeaders(), &got)
 		return got
 	}
+	for _, tc := range []struct {
+		project string
+		closes  []int64
+	}{{"", []int64{2, 1, 3, 0}}, {"fleet", []int64{2, 0, 2, 0}}} {
+		flow := read(0, 240, tc.project).Flow
+		if len(flow) != len(tc.closes) {
+			t.Fatalf("project %q flow hours: got %d want %d", tc.project, len(flow), len(tc.closes))
+		}
+		for i, want := range tc.closes {
+			if flow[i].ClosedTasks == nil || *flow[i].ClosedTasks != want {
+				t.Errorf("project %q hour %d closed tasks: got %v want %d", tc.project, i, flow[i].ClosedTasks, want)
+			}
+		}
+	}
 	got := read(0, 60, "")
 	if len(got.Lead) != 1 || valueOr(got.LeadMilestones) != (contract.LiveLeadMilestones{OnSite: 1, Merged: 1, Done: 1}) {
 		t.Fatalf("milestones for the first hour: %+v / %+v", got.Lead, got.LeadMilestones)

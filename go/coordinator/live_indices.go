@@ -29,7 +29,8 @@ func init() {
 
 func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (contract.AnalyticsLiveIndicesReply, error) {
 	var out contract.AnalyticsLiveIndicesReply
-	now := time.Now().UTC().Truncate(time.Hour)
+	observed := time.Now().UTC()
+	now := observed.Truncate(time.Hour)
 	from, to := now.Add(-7*24*time.Hour), now
 	if r.Window != nil {
 		first, err := parseAnalyticsBound(r.Window.From)
@@ -90,11 +91,28 @@ func analyticsLiveIndices(q *Request, r *contract.AnalyticsLiveIndicesRequest) (
 			"Step price requires a current price per turn for every profile in the baseline basket.",
 		},
 	}
+	closed := make(map[string]int64, len(out.Flow))
+	for _, row := range results {
+		if !row.HourAt.Before(from) {
+			closed[row.HourAt.UTC().Format(time.RFC3339)] = row.CompletedTasks
+		}
+	}
+	for i := range out.Flow {
+		out.Flow[i].ClosedTasks = ptr(closed[out.Flow[i].From])
+	}
 	if isTrue(r.Triad) {
 		out.Lead, out.Waste, err = liveTriad(q, from, to, r.ProjectId)
 		if err != nil {
 			return out, err
 		}
+		runtime, err := liveIndexQuery(ctx, "RulesFlow", func(ctx context.Context) (db.RulesFlowRow, error) {
+			return d.RulesFlow(ctx, db.RulesFlowParams{ObservedAt: tstz(observed), ProjectID: r.ProjectId})
+		})
+		if err != nil {
+			return out, err
+		}
+		out.RecentAgentWorkMs = ptr(runtime.RunSecs3h * 1000)
+		out.RecentAgentWorkAt = ptr(observed.UnixMilli())
 		out.LeadMilestones = &contract.LiveLeadMilestones{}
 		for _, point := range out.Lead {
 			out.LeadMilestones.OnSite += point.Milestones.OnSite

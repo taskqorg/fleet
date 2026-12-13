@@ -344,6 +344,7 @@ type candidate struct {
 	binding          *resolvedAccount
 	limitAccount     *dispatchAccountRec
 	limitReading     *Reading
+	quotaResetAt     int64
 	probeSince       time.Time
 	RunningAgents    *int64        `json:"runningAgents,omitempty"`
 	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
@@ -930,6 +931,7 @@ type dispatchExecution struct {
 	StopDetail            string               `json:"stopDetail,omitempty"`
 	WaitReason            *string              `json:"waitReason,omitempty"`
 	WaitDetail            *string              `json:"waitDetail,omitempty"`
+	QuotaWait             *dispatchQuotaWait   `json:"dispatchQuotaWait,omitempty"`
 	DeliveryID            string               `json:"deliveryId,omitempty"`
 	DirectedBy            *string              `json:"directedBy,omitempty"`
 	TakenFrom             json.RawMessage      `json:"takenFrom,omitempty"`
@@ -1533,7 +1535,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
 						return !r.antigravityGrouped() || !r.appliesToModel(e.Model)
 					})
-					over, c.limitReading, since = placementLimit(switchPct, readings, limitNow, limitInterval)
+					over, c.limitReading, since, c.quotaResetAt = placementLimitWithReset(switchPct, readings, limitNow, limitInterval)
 					if len(readings) == 0 {
 						since = time.UnixMilli(limitNow - limitInterval.Milliseconds())
 					}
@@ -1544,9 +1546,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 							return !r.appliesToClaudeModel(model)
 						})
 					}
-					over, c.limitReading, since = placementLimit(switchPct, readings, limitNow, limitInterval)
+					over, c.limitReading, since, c.quotaResetAt = placementLimitWithReset(switchPct, readings, limitNow, limitInterval)
 				} else {
 					over, c.limitReading, since = reviewQuota(switchPct, readings, limitNow, limitInterval, e.Model)
+					if c.limitReading != nil && c.limitReading.ResetsAt != nil {
+						c.quotaResetAt = int64(*c.limitReading.ResetsAt)
+					}
 				}
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
@@ -2196,7 +2201,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
-			claimed.PlacementDefect = nil
+			claimed.PlacementDefect, claimed.QuotaWait = nil, nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -2411,13 +2416,22 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if r, fix, c := eligibilityWait(cs, deref(e.DirectedBy), deref(e.projectID())); c != "" {
 			reason, cause, eligibility, eligibilityCause, eligibilityFix = r+". "+fix, c, true, r, fix
 		}
+		blocked := stallCandidates(cs, held)
+		var quota *dispatchQuotaWait
+		if !eligibility {
+			quota = observedDispatchQuotaWait(blocked, reason, nowMs())
+		}
 		cur := &e
 		// A wait for a home with an unmeasured capability keeps its start, also past the hold when no other route can
 		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
 		// when the probe then fails.
 		probeHold := probeWaits(cs)
-		defect := placementDefectWait(stallCandidates(cs, held))
-		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
+		defect := placementDefectWait(blocked)
+		waitChanged := func(cur *dispatchExecution) bool {
+			return deref(cur.WaitDetail) != reason || valueOr(cur.QuotaWait) != valueOr(quota) ||
+				probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect)
+		}
+		if waitChanged(cur) {
 			claimed, err := claimRow(q, id)
 			if err != nil {
 				return err
@@ -2427,9 +2441,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			cur = claimed
 		}
-		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
+		if waitChanged(cur) {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
+			cur.QuotaWait = quota
 			cur.PlacementDefect = nil
 			if defect {
 				cur.PlacementDefect = new(true)
@@ -2473,7 +2488,6 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		blocked := stallCandidates(cs, held)
 		if !eligibility {
 			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
 		}

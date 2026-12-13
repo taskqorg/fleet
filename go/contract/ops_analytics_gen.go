@@ -112,14 +112,16 @@ func (v *AnalyticsFilter) Validate() error {
 }
 
 type AnalyticsLiveIndicesReply struct {
-	Cost           []LiveCostPoint     `json:"cost"`
-	Flow           []LiveFlowPoint     `json:"flow"`
-	From           string              `json:"from"`
-	Lead           []LiveLeadPoint     `json:"lead,omitempty"`
-	LeadMilestones *LiveLeadMilestones `json:"leadMilestones,omitempty"`
-	Notes          []string            `json:"notes"`
-	To             string              `json:"to"`
-	Waste          []LiveWastePoint    `json:"waste,omitempty"`
+	Cost              []LiveCostPoint     `json:"cost"`
+	Flow              []LiveFlowPoint     `json:"flow"`
+	From              string              `json:"from"`
+	Lead              []LiveLeadPoint     `json:"lead,omitempty"`
+	LeadMilestones    *LiveLeadMilestones `json:"leadMilestones,omitempty"`
+	Notes             []string            `json:"notes"`
+	RecentAgentWorkAt *int64              `json:"recentAgentWorkAt,omitempty"`
+	RecentAgentWorkMs *float64            `json:"recentAgentWorkMs,omitempty"`
+	To                string              `json:"to"`
+	Waste             []LiveWastePoint    `json:"waste,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -527,6 +529,7 @@ func (v *LiveCostPoint) Validate() error {
 }
 
 type LiveFlowPoint struct {
+	ClosedTasks  *int64           `json:"closedTasks,omitempty"`
 	Eligible     int64            `json:"eligible"`
 	Excluded     map[string]int64 `json:"excluded"`
 	From         string           `json:"from"`

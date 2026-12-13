@@ -134,6 +134,7 @@
   /* A band is a closed layout unit: a slot that ticks or changes never reflows the rest of the page. */
   .live-hosts > .hband { content-visibility: auto; contain-intrinsic-size: auto 100% auto calc(var(--size-row-2) * 4); }
   .live-h { margin: 0; font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); letter-spacing: .04em; text-transform: uppercase; color: var(--fg-muted); }
+  .live-start-stalls { display: flex; flex-direction: column; gap: var(--space-2); }
   .live-h .mono { margin-inline-start: var(--space-2); }
   /* History's day headings (docs/design-system/pages/history.md): the live heading's look, one per day in the list. */
   [data-ui=history] .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-inline-size: 0; }
@@ -319,6 +320,7 @@
   .li-stat { display: flex; align-items: flex-end; flex-direction: column; text-align: end; flex: 0 1 auto; }
   .li-stat strong { font-family: var(--font-mono); font-size: var(--font-size-xl); line-height: 1.25; white-space: nowrap; }
   .li-stat span { color: var(--fg-muted); font-size: var(--font-size-xs); }
+  .li-stat .li-closed { color: var(--fg); font-weight: var(--font-weight-medium); }
   /* The chart and its side list: the list names each colour and carries the inspected hour's numbers. */
   .li-body { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; gap: var(--space-4); align-items: start; }
   @container live-charts (width < 36rem) {
@@ -464,6 +466,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .live-start-stalls .stall-reason { overflow: visible; white-space: normal; }
   .stall-since {
     flex: none;
     white-space: nowrap;

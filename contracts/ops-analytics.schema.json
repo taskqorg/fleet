@@ -24,6 +24,8 @@
         "from": {"type": "string"}, "to": {"type": "string"},
         "flow": {"type": "array", "items": {"$ref": "#/$defs/LiveFlowPoint"}},
         "cost": {"type": "array", "items": {"$ref": "#/$defs/LiveCostPoint"}},
+        "recentAgentWorkMs": {"type": "number", "description": "Observed task agent-run time in the latest three hours."},
+        "recentAgentWorkAt": {"type": "integer", "description": "End of the latest three-hour observation in epoch milliseconds."},
         "lead": {"type": "array", "items": {"$ref": "#/$defs/LiveLeadPoint"}},
         "leadMilestones": {"$ref": "#/$defs/LiveLeadMilestones", "description": "Completed tasks by canonical milestone across the returned window."},
         "waste": {"type": "array", "items": {"$ref": "#/$defs/LiveWastePoint"}},
@@ -39,6 +41,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["from", "eligible", "moving", "inferredOpen", "reasons", "excluded", "share"],
       "properties": {
+        "closedTasks": {"type": "integer", "description": "Tasks closed in this UTC hour, independent of milestone time and release filters."},
         "from": {"type": "string", "description": "Start of this hour."},
         "eligible": {"type": "integer"}, "moving": {"type": "integer"}, "inferredOpen": {"type": "integer"},
         "reasons": {"type": "array", "items": {"$ref": "#/$defs/LiveFlowReason"}},

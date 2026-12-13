@@ -168,7 +168,7 @@ func TestStateLimitsEntriesAreComplete(t *testing.T) {
 func TestStateLimitsNumbers(t *testing.T) {
 	for name, got := range map[string][2]time.Duration{
 		"handoff":         {executionHandoffLimit, 15 * time.Minute},
-		"dispatch wait":   {executionDispatchWaitLimit, 30 * time.Minute},
+		"dispatch wait":   {executionDispatchWaitLimit, 10 * time.Minute},
 		"silent run":      {executionSilentLimit, time.Hour},
 		"task idle":       {taskIdleLimit, 2 * time.Hour},
 		"stall stage":     {workStallPassWindow, 25 * time.Minute},

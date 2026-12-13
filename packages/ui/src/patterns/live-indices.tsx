@@ -186,7 +186,8 @@ function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?
 }
 
 export function LiveIndices(p: {
-  data?: Reply | null; error?: boolean; stale?: boolean; retry?: () => void; timezone?: string; wall?: boolean;
+  data?: Reply | null; error?: boolean; stale?: boolean;
+  recentWorkExpired?: boolean; retry?: () => void; timezone?: string; wall?: boolean;
   initial?: LiveIndicesSelection; onSelection?: (selection: LiveIndicesSelection) => void;
 }) {
   const [hover, setHover] = createSignal<number>();
@@ -290,6 +291,10 @@ export function LiveIndices(p: {
   const flowSummary = () => share(f()?.share);
   const leadTitle = () => withoutHuman() ? 'Cycle Time' : 'Lead Time';
   const leadSummary = () => ms(l()?.p50Ms);
+  const closes = () => {
+    const n = f()?.closedTasks;
+    return n == null ? '' : `${n} closed this hour`;
+  };
   const leadSamples = () => {
     const point = leadPoint();
     const timed = leadCohort(point)?.sampleCount;
@@ -302,7 +307,7 @@ export function LiveIndices(p: {
     const count = milestones ? composition.reduce((total, [n]) => total + n, 0) : timed ?? (p.data?.lead ? 0 : undefined);
     if (count == null) return '';
     const details = composition.flatMap(([n, label]) => n ? [`${n} ${label}`] : []).join(', ');
-    return [`${count} ${count === 1 ? 'task' : 'tasks'}`, details,
+    return [`${count} ${count === 1 ? 'milestone' : 'milestones'}`, details,
       timed != null && timed !== count ? `${timed} timed` : ''].filter(Boolean).join(' · ');
   };
   const spendSummary = () => usd(knownSpend(w()));
@@ -314,7 +319,7 @@ export function LiveIndices(p: {
       aria-valuemin={p.wall ? undefined : 0} aria-valuemax={p.wall ? undefined : hours().length - 1}
       aria-valuenow={p.wall ? undefined : index()}
       aria-valuetext={p.wall ? undefined : [formatHour(), `flow ${flowSummary()}`,
-        `${leadTitle()} ${leadSummary()}`, leadSamples(), `spend ${spendSummary()}`].filter(Boolean).join(', ')}
+        `${leadTitle()} ${leadSummary()}`, closes(), leadSamples(), `spend ${spendSummary()}`].filter(Boolean).join(', ')}
       onPointerDown={p.wall ? undefined : e => { if (e.pointerType !== 'mouse') pick(atPointer(e)); }}
       onPointerMove={p.wall ? undefined : e => {
         if (e.pointerType === 'mouse') setHover(atPointer(e));
@@ -391,6 +396,9 @@ export function LiveIndices(p: {
             {row(() => 'Moving', () => f()?.moving ?? '–', 'moving')}
             <Show when={hasInferred()}>{row(() => 'Inferred open', () => f()?.inferredOpen ?? 0)}</Show>
             {row(() => 'Open', () => f()?.eligible ?? '–', undefined, true)}
+            <Show when={p.data?.recentAgentWorkMs != null}>
+              {row(() => 'Agent work · latest 3h', () => p.error || p.stale || p.recentWorkExpired ? 'Unknown' : ms(p.data?.recentAgentWorkMs))}
+            </Show>
             <Show when={hasStall()}>{row(() => 'No task moved for', () => stallHours() ? stallHours() + ' h' : '–', 'stall')}</Show>
           </dl>
         </div>
@@ -399,6 +407,7 @@ export function LiveIndices(p: {
         <header class="li-head">
           <div><h2>{leadTitle()}</h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
           <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span>
+            <Show when={closes()}>{label => <span class="li-closed">{label()}</span>}</Show>
             <Show when={leadSamples()}>{count => <span class="li-samples">{count()}</span>}</Show>
           </div>
         </header>

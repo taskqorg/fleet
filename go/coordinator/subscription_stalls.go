@@ -16,6 +16,60 @@ const (
 	subscriptionStallPrefix = "problem:subscription:"
 )
 
+// dispatchQuotaWait uses quota evidence from dispatch's blocked routes. The
+// sentence contains no account names or host details.
+type dispatchQuotaWait struct {
+	Harness string `json:"harness"`
+	ResetAt int64  `json:"resetAt"`
+	Detail  string `json:"detail"`
+}
+
+func (w dispatchQuotaWait) message(now int64) string {
+	harness := w.Harness
+	switch harness {
+	case "codex":
+		harness = "Codex"
+	case "claude":
+		harness = "Claude"
+	case "antigravity":
+		harness = "Antigravity"
+	}
+	if w.ResetAt <= now {
+		return "Waiting for a fresh " + harness + " quota reading"
+	}
+	return "Waiting for " + harness + " quota, resets " + time.UnixMilli(w.ResetAt).UTC().Format("Jan 2, 15:04 UTC")
+}
+
+func observedDispatchQuotaWait(blocked []*candidate, detail string, now int64) *dispatchQuotaWait {
+	var wait *dispatchQuotaWait
+	for _, c := range blocked {
+		if c.Skipped == "" || c.Stop {
+			return nil
+		}
+		if subscriptionCause(c) != "limit" || c.Harness == "" {
+			continue
+		}
+		if c.quotaResetAt <= now {
+			return nil
+		}
+		if wait == nil || c.quotaResetAt < wait.ResetAt {
+			wait = &dispatchQuotaWait{Harness: c.Harness, ResetAt: c.quotaResetAt, Detail: detail}
+		}
+	}
+	if wait != nil {
+		for _, c := range blocked {
+			// Dispatch checks quota before these host constraints. A bound route
+			// that reached a host constraint passed quota admission.
+			if c.Harness == wait.Harness && c.binding != nil && subscriptionCause(c) != "limit" &&
+				(c.Cause == "host:"+c.Host+":concurrency" || c.Cause == "host:"+c.Host+":overloaded" ||
+					c.Cause == "host:"+c.Host+":offline" || c.Cause == "host:"+c.Host+":updating") {
+				return nil
+			}
+		}
+	}
+	return wait
+}
+
 type subscriptionStall struct {
 	name, reason string
 	count        int

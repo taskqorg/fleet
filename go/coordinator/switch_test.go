@@ -28,6 +28,10 @@ func TestFullSubscriptionWithoutSwitchPointIsSkipped(t *testing.T) {
 	if got, _, _ := placementLimit(ptr(80.0), reading(85), nowMs(), time.Minute); !strings.HasPrefix(got, "switch point 80") {
 		t.Fatalf("switchPct 80: %q", got)
 	}
+	windows := append(reading(85), Reading{Period: "weekly", Pct: ptr(82.0), ResetsAt: ptr(at + 3600_000), At: nowMs() - 1000, State: "known"})
+	if _, _, _, reset := placementLimitWithReset(ptr(80.0), windows, nowMs(), time.Minute); reset != int64(at+3600_000) {
+		t.Errorf("a route blocked by two windows waits for the later reset: got %d, want %.0f", reset, at+3600_000)
+	}
 }
 
 // Requirement: a stale full reading triggers a native probe and the following dispatch pass can place the same run.
@@ -99,6 +103,16 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 			t.Fatal("the subscription took work before a fresh reading")
 		}
 	}
+	balance := func() string {
+		t.Helper()
+		var out contract.BalanceSummaryReply
+		e.opInto(t, "balance_summary", doc{}, e.ownerHeaders(), &out)
+		return out.Line.Now
+	}
+	if got, want := balance(), "Waiting for Codex quota, resets "+blockedReset.Format("Jan 2, 15:04 UTC"); got != want {
+		t.Errorf("balance line while quota blocks placement = %q, want %q", got, want)
+	}
+
 	// During rollout an incomplete dispatch can leave the legacy row open.
 	legacy := "subscription:" + accountID + ":limit"
 	if err := e.app.store.Write(e.ctx, nil, []string{DISPATCH}, func(q *Request) error {
@@ -168,6 +182,10 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object(
 	 'period','weekly','pct',96,'resetsAt',$1::bigint)))))`, switchReset.UnixMilli())
 	dispatch()
+	if got, want := balance(), "Waiting for Codex quota, resets "+switchReset.Format("Jan 2, 15:04 UTC"); got != want {
+		t.Errorf("balance line after a new quota reading = %q, want %q", got, want)
+	}
+
 	stalls = readProblems()
 	if len(stalls) != 1 || stalls[0].Id != problemID || stalls[0].QuestionId != nil ||
 		!strings.Contains(stalls[0].Text, "5 runs") || strings.Contains(stalls[0].Text, "at least") ||
@@ -195,6 +213,10 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 			t.Fatalf("placement after the probe = %q, want %q", got, host)
 		}
 	}
+	if got := balance(); strings.Contains(got, "quota") {
+		t.Errorf("balance line after placement still reports a quota wait: %q", got)
+	}
+
 	if stalls := readProblems(); len(stalls) != 0 {
 		t.Fatalf("subscription Problem stayed open after placement: %+v", stalls)
 	}
