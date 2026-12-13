@@ -90,6 +90,8 @@ func hostRead(q *Request, r *contract.HostReadRequest) (contract.HostReadReply, 
 			to = *r.To
 		}
 		switch {
+		case from <= 0:
+			return out, fail(400, "from must be a positive epoch time")
 		case to > now:
 			return out, fail(400, "to is in the future")
 		case from >= to:

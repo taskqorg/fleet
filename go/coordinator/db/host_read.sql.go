@@ -19,7 +19,7 @@ WITH own AS MATERIALIZED (
 ), totals AS (
   SELECT count(*)::bigint AS sessions,
          (count(*) FILTER (WHERE own.state = 'active'))::bigint AS active_sessions,
-         (count(*) FILTER (WHERE own.query IS NULL OR own.query = '<insufficient privilege>'))::bigint AS hidden_sessions
+         (count(*) FILTER (WHERE own.query IS NULL OR own.query = '<insufficient privilege>' OR own.state = 'disabled'))::bigint AS hidden_sessions
     FROM own
 )
 SELECT m.prefix::text AS prefix, totals.sessions, totals.active_sessions, totals.hidden_sessions,

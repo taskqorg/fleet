@@ -125,6 +125,8 @@ func TestHostReadWindowLimits(t *testing.T) {
 		"from after to":    {"from": now - hour, "to": now - 2*hour},
 		"over 24 h":        {"from": now - 25*hour, "to": now - hour + 1},
 		"over 24 h to now": {"from": now - 24*hour - 60_000},
+		"overflowing span": {"from": -9_000_000_000_000_000_000, "to": now - hour},
+		"zero from":        {"from": 0, "to": now - hour},
 	} {
 		if code := ask(body); code != 400 {
 			t.Errorf("%s = %d, want 400", name, code)
@@ -315,6 +317,18 @@ func TestHostReadAuthorityAndAudit(t *testing.T) {
 	if n, _, _, _, _ := audited(); n != 0 {
 		t.Fatalf("%d audit rows after refused agent calls", n)
 	}
+	// A viewer director sees project fleet: the run may call host_read although the operation is not a read.
+	viewer := &Person{Email: "member@trial.test", Roles: []string{"viewer"}, Grants: []personGrant{{"project", "fleet"}}}
+	lifecycleSQL(t, e, "UPDATE person SET roles=ARRAY['viewer'] WHERE email='member@trial.test'")
+	lifecycleSQL(t, e, "INSERT INTO person_grant(email,object_kind,object_id) VALUES ('member@trial.test','project','fleet')")
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at) VALUES ('host-read-viewer','agent_run','running','fleet','member@trial.test',now())`)
+	e.app.store.authMu.Lock()
+	e.app.store.authPeople = nil // the cached access of the member predates the new role and grant
+	e.app.store.authMu.Unlock()
+	if status := second(agent("host-read-viewer", viewer)); status != 200 {
+		t.Errorf("run directed by a viewer = %d, want 200", status)
+	}
+	lifecycleSQL(t, e, `DELETE FROM audit_log WHERE target = 'coordinator:host-read'`)
 	got, status := agent("host-read-fleet", owner)
 	reply, _ := got.(contract.HostReadReply)
 	if n, actor, behalf, project, _ := audited(); status != 200 || reply.State != "ok" || n != 1 || actor != "execution:host-read-fleet" || behalf != testOwnerEmail || project != "fleet" {
