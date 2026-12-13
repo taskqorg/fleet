@@ -407,9 +407,15 @@ FROM session s
 CROSS JOIN LATERAL (
  SELECT count(*)::bigint AS open_questions, min(q.asked_at)::timestamptz AS waiting_since
  FROM question q WHERE q.session_id = s.id AND q.project_id IS NOT DISTINCT FROM s.project_id AND q.state = 'open'
+   AND (NOT $1::boolean OR q.kind <> 'secret')
 ) q
-WHERE s.id = ANY($1::text[])
+WHERE s.id = ANY($2::text[])
 `
+
+type HomeSessionWorkParams struct {
+	ExcludeSecret bool
+	Ids           []string
+}
 
 type HomeSessionWorkRow struct {
 	ID            string
@@ -420,8 +426,8 @@ type HomeSessionWorkRow struct {
 
 // Home view (home_view): failed sessions, bot ownership, and escalated/unowned problems.
 // In a focused Home, count conversation work that belongs to its current project.
-func (q *Queries) HomeSessionWork(ctx context.Context, ids []string) ([]HomeSessionWorkRow, error) {
-	rows, err := q.db.Query(ctx, homeSessionWork, ids)
+func (q *Queries) HomeSessionWork(ctx context.Context, arg HomeSessionWorkParams) ([]HomeSessionWorkRow, error) {
+	rows, err := q.db.Query(ctx, homeSessionWork, arg.ExcludeSecret, arg.Ids)
 	if err != nil {
 		return nil, err
 	}

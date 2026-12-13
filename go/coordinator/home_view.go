@@ -304,7 +304,7 @@ func focusHomeSessionWork(q *Request, sessions []contract.SessionRow) error {
 		positions[session.Id] = i
 		ids = append(ids, session.Id)
 	}
-	rows, err := q.db().HomeSessionWork(q.ctx(), ids)
+	rows, err := q.db().HomeSessionWork(q.ctx(), db.HomeSessionWorkParams{Ids: ids, ExcludeSecret: q.hubProject != ""})
 	if err != nil {
 		return err
 	}

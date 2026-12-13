@@ -614,15 +614,19 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 			}
 		}
 	}
+	lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, project_id, session_id, addressed_to, asked_at)
+		VALUES ('hub-home-secret', 'secret', 'open', 'Confidential key request', 'cs-personal', $1, $2, '2000-01-01T00:00:00Z')`,
+		secretSess.SessionID, simonEmail)
 	home := summaryCall("home_view", doc{"projectId": "cs-personal"}, false)
 	var scopedHome contract.HomeViewReply
 	if err := json.Unmarshal(jsonBytes(home), &scopedHome); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(jsonBytes(home)), "Confidential") || !slices.ContainsFunc(scopedHome.Sessions, func(session contract.SessionRow) bool {
-		return session.Id == secretSess.SessionID && session.OpenQuestions == 1 && session.Executions == 0
+		return session.Id == secretSess.SessionID && session.OpenQuestions == 1 && session.Executions == 0 &&
+			session.WaitingSince != nil && !strings.HasPrefix(*session.WaitingSince, "2000-01-01")
 	}) || scopedHome.Problems == nil || scopedHome.Problems.Open != 1 {
-		t.Fatal("Home exposed prior-project conversation text, questions, executions or problems")
+		t.Fatal("Home exposed prior-project data or included a key request in the session summary")
 	}
 	summaryCall("home_view", doc{"projectId": "ungranted"}, true)
 	summaryCall("problems_list", doc{"projectId": "secret-personal"}, true)

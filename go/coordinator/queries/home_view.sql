@@ -8,6 +8,7 @@ FROM session s
 CROSS JOIN LATERAL (
  SELECT count(*)::bigint AS open_questions, min(q.asked_at)::timestamptz AS waiting_since
  FROM question q WHERE q.session_id = s.id AND q.project_id IS NOT DISTINCT FROM s.project_id AND q.state = 'open'
+   AND (NOT @exclude_secret::boolean OR q.kind <> 'secret')
 ) q
 WHERE s.id = ANY(@ids::text[]);
 
