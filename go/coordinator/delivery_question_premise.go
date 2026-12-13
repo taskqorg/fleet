@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -200,11 +201,14 @@ func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
 
 // Generic duty cards carry the premise without taking over typed recovery actions.
 func recoveryDecisionPremise(data []byte) deliveryQuestionPremise {
-	fields := recOf(data)
+	fields := recOf(json.RawMessage(data))
 	for _, key := range []string{"deliveryPremise", "closedChange", "recoveryPremise"} {
 		raw := fields[key]
 		var premise deliveryQuestionPremise
 		if json.Unmarshal(raw, &premise) == nil && premise.Change != "" {
+			if premise.Number == "" {
+				_, premise.Number, _ = strings.Cut(premise.Change, "#")
+			}
 			return premise
 		}
 	}
@@ -254,10 +258,42 @@ func recoveryDecisionEnded(row db.Question) bool {
 	if row.State == db.QuestionStateAnswered {
 		return true
 	}
+	var withdrawal struct {
+		Actor     string `json:"actor"`
+		Automatic bool   `json:"automatic"`
+	}
 	return row.State == db.QuestionStateWithdrawn &&
-		jsonPathString(row.Data, "withdrawal.actor") != "" &&
-		jsonPathString(row.Data, "withdrawal.actor") != "fleet" &&
-		jsonPathString(row.Data, "withdrawal.automatic") != "true"
+		json.Unmarshal(recOf(json.RawMessage(row.Data))["withdrawal"], &withdrawal) == nil &&
+		withdrawal.Actor != "" && withdrawal.Actor != "fleet" && !withdrawal.Automatic
+}
+
+func recoveryPremiseAtAsk(q *Request, row db.Question, task, project string) (deliveryQuestionPremise, error) {
+	premise := retainedRecoveryPremise(row)
+	if !premise.hasChange() || premise.Head != "" {
+		return premise, nil
+	}
+	target := premise.publication()
+	observation, err := q.db().DeliveryQuestionPublication(q.ctx(), db.DeliveryQuestionPublicationParams{
+		TaskID: task, ProjectID: project, Provider: target.Provider, Host: target.Host, Repo: target.Repo,
+		Number: premise.Number, ObservedBefore: pgtype.Timestamptz{Time: row.AskedAt, Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return premise, nil
+	}
+	if err != nil {
+		return premise, err
+	}
+	premise.Head = observation.Head
+	return premise, nil
+}
+
+func wasClosedChangeDecision(row db.Question) bool {
+	if recOf(json.RawMessage(row.Data))["closedChange"] != nil {
+		return true
+	}
+	text := strings.ToLower(row.Text)
+	return deref(row.AskedBy) == "fleet" &&
+		(strings.Contains(text, "closed this published change without a merge") || strings.Contains(text, "closed without merge"))
 }
 
 func genericRecoveryDecision(data map[string]json.RawMessage) bool {
@@ -271,7 +307,7 @@ func genericRecoveryDecision(data map[string]json.RawMessage) bool {
 
 func yieldGenericRecoveryDecision(q *Request, p db.Problem, specificID string) error {
 	row, err := linkedRecoveryQuestion(q, p)
-	if err != nil || row.ID == "" || row.ID == specificID || !genericRecoveryDecision(recOf(row.Data)) {
+	if err != nil || row.ID == "" || row.ID == specificID || !genericRecoveryDecision(recOf(json.RawMessage(row.Data))) {
 		return err
 	}
 	if err := withdrawLifecycleDecision(q, row.ID, row.ProjectID, "A specific decision already owns this task's recovery"); err != nil {
@@ -306,21 +342,17 @@ func prepareTaskRecoveryDecision(q *Request, p db.Problem, ask *questionAsk) (st
 		return "", err
 	}
 	premise := recoveryDecisionPremise(ask.Data)
-	generic := genericRecoveryDecision(data)
-	if generic {
-		specific, err := q.db().SpecificTaskRecoveryDecision(q.ctx(), db.SpecificTaskRecoveryDecisionParams{
+	if genericRecoveryDecision(data) {
+		rows, err := q.db().SpecificTaskRecoveryDecisions(q.ctx(), db.SpecificTaskRecoveryDecisionsParams{
 			TaskID: task.ID, QuestionID: p.QuestionID,
 		})
-		if err == nil {
-			row, err := q.db().TaskQuestion(q.ctx(), specific)
-			if err != nil {
-				return "", err
-			}
-			if jsonPathString(row.Data, "problemId") != p.ID || retainedRecoveryPremise(row).displacedBy(p) == "" {
-				return specific, yieldGenericRecoveryDecision(q, p, specific)
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil {
 			return "", err
+		}
+		for _, row := range rows {
+			if jsonPathString(row.Data, "problemId") != p.ID || retainedRecoveryPremise(row).displacedBy(p) == "" {
+				return row.ID, yieldGenericRecoveryDecision(q, p, row.ID)
+			}
 		}
 		premise = currentRecoveryPremise(p)
 		if premise.Change != "" && premise.Head != "" {
@@ -333,19 +365,25 @@ func prepareTaskRecoveryDecision(q *Request, p db.Problem, ask *questionAsk) (st
 	}
 	history, err := q.db().PriorRecoveryDecisions(q.ctx(), db.PriorRecoveryDecisionsParams{
 		TaskID: task.ID, Cause: p.Cause, ProblemID: p.ID, QuestionID: p.QuestionID,
+		Change: premise.Change, LegacyClosed: data["closedChange"] != nil,
 	})
 	if err != nil {
 		return "", err
 	}
-	closedAt, _ := time.Parse(time.RFC3339Nano, jsonPathString(p.Data, "forgeClosedAt"))
+	closedAt, _ := time.Parse(time.RFC3339Nano, firstString(jsonPathString(ask.Data, "forgeClosedAt"), jsonPathString(p.Data, "forgeClosedAt")))
 	for _, prior := range history {
 		row := prior.Question
-		priorPremise := retainedRecoveryPremise(row)
-		if !recoveryDecisionEnded(row) || priorPremise.Change != premise.Change || priorPremise.Head != premise.Head {
+		if !recoveryDecisionEnded(row) || (data["closedChange"] != nil && closedAt.After(row.AskedAt)) {
 			continue
 		}
-		if data["closedChange"] != nil && (closedAt.After(row.AskedAt) ||
-			(recOf(row.Data)["closedChange"] == nil && jsonPathString(p.Data, "code") == string(deliveryClosed))) {
+		priorPremise, err := recoveryPremiseAtAsk(q, row, task.ID, deref(task.ProjectID))
+		if err != nil {
+			return "", err
+		}
+		if priorPremise.Change != premise.Change || priorPremise.Head != premise.Head {
+			continue
+		}
+		if data["closedChange"] != nil && !wasClosedChangeDecision(row) {
 			continue
 		}
 		return row.ID, nil

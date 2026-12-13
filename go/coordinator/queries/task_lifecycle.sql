@@ -792,6 +792,20 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
  AND (sqlc.narg(task_id)::text IS NULL OR recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=sqlc.narg(task_id)::text)
  AND (sqlc.narg(problem_ids)::text[] IS NULL OR p.id=ANY(sqlc.narg(problem_ids)::text[]))
 UNION ALL
+SELECT q.id,q.project_id,q.seq,
+ (CASE
+  WHEN t.state='cancelled' AND q.data @> '{"taskLaunch":true}' THEN 'Requested launch withdrawn because the task was cancelled'
+  WHEN t.state='cancelled' AND q.data->'productChoice' ? 'unsealedArtifacts' THEN 'Design handoff withdrawn because its design task was cancelled'
+  WHEN q.data ? 'taskFailureTriage' THEN 'Fleet reconciled the installed delivery'
+  ELSE 'Task reached a terminal state: '||t.state::text
+ END)::text, -1
+FROM question q
+JOIN task t ON t.id=recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state IN ('completed','cancelled','failed')
+ AND NOT coalesce(recovery_failure_decision(t,q),false)
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
+ AND sqlc.narg(problem_ids)::text[] IS NULL
+UNION ALL
 -- Retired acceptance offers are withdrawn without scheduling work, including on paused and terminal tasks.
 SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason, 0 AS priority
 FROM question q

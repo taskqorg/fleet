@@ -77,6 +77,7 @@ type workStallDecision struct {
 	Key                *workStallKey            `json:"stallKey,omitempty"`
 	Actions            []string                 `json:"stallActions,omitempty"`
 	CardEvidence       []string                 `json:"stallCardEvidence,omitempty"`
+	ForgeClosedAt      *time.Time               `json:"forgeClosedAt,omitempty"`
 	ClosedChange       *closedChangeDecision    `json:"closedChange,omitempty"`
 	DeliveryPremise    *deliveryQuestionPremise `json:"deliveryPremise,omitempty"`
 }

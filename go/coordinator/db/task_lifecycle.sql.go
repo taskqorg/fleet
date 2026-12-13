@@ -211,6 +211,20 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
  AND ($1::text IS NULL OR recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=$1::text)
  AND ($2::text[] IS NULL OR p.id=ANY($2::text[]))
 UNION ALL
+SELECT q.id,q.project_id,q.seq,
+ (CASE
+  WHEN t.state='cancelled' AND q.data @> '{"taskLaunch":true}' THEN 'Requested launch withdrawn because the task was cancelled'
+  WHEN t.state='cancelled' AND q.data->'productChoice' ? 'unsealedArtifacts' THEN 'Design handoff withdrawn because its design task was cancelled'
+  WHEN q.data ? 'taskFailureTriage' THEN 'Fleet reconciled the installed delivery'
+  ELSE 'Task reached a terminal state: '||t.state::text
+ END)::text, -1
+FROM question q
+JOIN task t ON t.id=recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state IN ('completed','cancelled','failed')
+ AND NOT coalesce(recovery_failure_decision(t,q),false)
+ AND ($1::text IS NULL OR t.id=$1::text)
+ AND $2::text[] IS NULL
+UNION ALL
 SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason, 0 AS priority
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='acceptance' AND q.asked_by='fleet:recovery'

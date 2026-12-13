@@ -138,8 +138,13 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 				t.Fatal(err)
 			}
 			problem := assertTaskRecoveryProblem(t, e, task, "delivery", reason)
+			var failureAuthority string
 			if tc.historical {
+				failureAuthority = newID()
 				sql("UPDATE task SET state='failed' WHERE id=$1", task)
+				sql(`INSERT INTO question(id,kind,project_id,text,data) VALUES
+					($1,'operator_decision',$2,'Validated authority prerequisite',
+					jsonb_build_object('failureAuthorityTaskId',$3::text,'escalation','authority'))`, failureAuthority, project, task)
 				if err := reconcileTerminalTaskBacklog(e.ctx, e.app); err != nil {
 					t.Fatal(err)
 				}
@@ -207,6 +212,12 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 				}
 			}
 
+			if tc.historical {
+				var state string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", failureAuthority).Scan(&state); err != nil || state != "withdrawn" {
+					t.Fatalf("taskless failure authority was not withdrawn on completion: %q %v", state, err)
+				}
+			}
 			var state, gapState, requirement, detail, oldState, executionID string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,p.state,p.data->>'requirement',
 				p.data->>'reason',old.state,coalesce(p.data->>'executionId','')

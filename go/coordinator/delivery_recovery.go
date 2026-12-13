@@ -995,17 +995,6 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		}
 		return nil
 	}
-	if code == deliveryClosed {
-		answered, err := q.db().DeliveryClosedAnswered(q.ctx(), db.DeliveryClosedAnsweredParams{
-			TaskTarget: "task:" + t.ID, TaskID: t.ID, Change: target.key(),
-		})
-		if err != nil || answered {
-			if err == nil && len(deadEndActions) > 0 {
-				recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
-			}
-			return err
-		}
-	}
 	owner := ownerEmail(q)
 	if owner == "" {
 		if len(deadEndActions) > 0 {

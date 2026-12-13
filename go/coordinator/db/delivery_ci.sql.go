@@ -102,53 +102,6 @@ func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersPa
 	return items, nil
 }
 
-const deliveryClosedAnswered = `-- name: DeliveryClosedAnswered :one
-SELECT (EXISTS (
- SELECT FROM audit_log
- WHERE target = $1::text AND field = 'delivery-closed-decision'
-  AND value->>'change' = $2::text
-) OR EXISTS (
- SELECT FROM question
- WHERE task_id = $3::text AND state = 'answered'
-  AND data->'closedChange'->>'change' = $2::text
-) OR EXISTS (
- SELECT FROM question q
- WHERE q.task_id = $3::text AND q.state = 'answered'
-  AND q.asked_by = 'fleet'
-  AND q.data->'closedChange' IS NULL
-  AND (
-   (strpos(q.text, $2::text) > 0
-    AND substring(q.text FROM strpos(q.text, $2::text) + length($2::text) FOR 1) !~ '^[0-9]$'
-    AND (strpos(lower(q.text), 'closed this published change without a merge') > 0
-     OR strpos(lower(q.text), 'closed without merge') > 0))
-   OR EXISTS (
-    SELECT FROM problem p
-    WHERE p.question_id = q.id
-     AND p.data->>'code' = 'delivery-closed-without-merge'
-     AND (
-      p.data->>'change' = $2::text
-      OR (strpos(p.text, $2::text) > 0
-       AND substring(p.text FROM strpos(p.text, $2::text) + length($2::text) FOR 1) !~ '^[0-9]$')
-     )
-   )
-  )
-))::boolean
-`
-
-type DeliveryClosedAnsweredParams struct {
-	TaskTarget string
-	Change     string
-	TaskID     string
-}
-
-// Whether a closed-without-merge decision for this change was already answered (typed or legacy).
-func (q *Queries) DeliveryClosedAnswered(ctx context.Context, arg DeliveryClosedAnsweredParams) (bool, error) {
-	row := q.db.QueryRow(ctx, deliveryClosedAnswered, arg.TaskTarget, arg.Change, arg.TaskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const deliveryClosedDecision = `-- name: DeliveryClosedDecision :one
 SELECT coalesce((SELECT value->>'action' FROM audit_log
 WHERE target = $1::text AND field = 'delivery-closed-decision'
@@ -320,16 +273,18 @@ WHERE e.task_id = $1::text AND e.project_id = $2::text
  AND a.value->>'number' = $6::text
  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
  AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
-ORDER BY a.seq DESC LIMIT 1
+ AND ($7::timestamptz IS NULL OR a.at<=$7::timestamptz)
+ORDER BY a.at DESC,a.seq DESC LIMIT 1
 `
 
 type DeliveryQuestionPublicationParams struct {
-	TaskID    string
-	ProjectID string
-	Repo      string
-	Provider  string
-	Host      string
-	Number    string
+	TaskID         string
+	ProjectID      string
+	Repo           string
+	Provider       string
+	Host           string
+	Number         string
+	ObservedBefore pgtype.Timestamptz
 }
 
 type DeliveryQuestionPublicationRow struct {
@@ -347,6 +302,7 @@ func (q *Queries) DeliveryQuestionPublication(ctx context.Context, arg DeliveryQ
 		arg.Provider,
 		arg.Host,
 		arg.Number,
+		arg.ObservedBefore,
 	)
 	var i DeliveryQuestionPublicationRow
 	err := row.Scan(&i.State, &i.Head, &i.At)

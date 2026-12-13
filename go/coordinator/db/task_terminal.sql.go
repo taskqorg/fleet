@@ -23,8 +23,9 @@ func (q *Queries) ClosedHistoricalRecoveryProblem(ctx context.Context, cause str
 }
 
 const failureAuthorityDecisionOpen = `-- name: FailureAuthorityDecisionOpen :one
-SELECT EXISTS (SELECT FROM question q JOIN task t ON t.id=q.data->>'failureAuthorityTaskId'
-WHERE q.id=$1::text AND q.state='open' AND t.state='failed')
+SELECT EXISTS (SELECT FROM question q
+ JOIN task t ON t.id=recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)
+ WHERE q.id=$1::text AND q.state='open' AND recovery_failure_decision(t,q))
 `
 
 func (q *Queries) FailureAuthorityDecisionOpen(ctx context.Context, questionID string) (bool, error) {
@@ -82,15 +83,22 @@ WHERE q.kind='operator_decision' AND q.tombstoned_at IS NULL
  AND recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=$1::text
  AND (q.cause=$2::text OR q.id=$3::text
    OR q.data->>'problemId'=$4::text
-   OR EXISTS (SELECT FROM problem prior WHERE prior.id=q.data->>'problemId' AND prior.cause=$2::text))
+   OR EXISTS (SELECT FROM problem prior WHERE prior.id=q.data->>'problemId' AND prior.cause=$2::text)
+   OR ($5::bool AND q.state='answered' AND q.asked_by='fleet'
+     AND (q.data->'closedChange'->>'change'=$6::text OR (
+       strpos(q.text,$6::text)>0 AND (
+        strpos(lower(q.text),'closed this published change without a merge')>0 OR strpos(lower(q.text),'closed without merge')>0
+       )))))
 ORDER BY q.seq DESC
 `
 
 type PriorRecoveryDecisionsParams struct {
-	TaskID     string
-	Cause      string
-	QuestionID *string
-	ProblemID  string
+	TaskID       string
+	Cause        string
+	QuestionID   *string
+	ProblemID    string
+	LegacyClosed bool
+	Change       string
 }
 
 type PriorRecoveryDecisionsRow struct {
@@ -103,6 +111,8 @@ func (q *Queries) PriorRecoveryDecisions(ctx context.Context, arg PriorRecoveryD
 		arg.Cause,
 		arg.QuestionID,
 		arg.ProblemID,
+		arg.LegacyClosed,
+		arg.Change,
 	)
 	if err != nil {
 		return nil, err
@@ -177,7 +187,9 @@ func (q *Queries) QuestionOwnerForAdmission(ctx context.Context, arg QuestionOwn
 
 const recoveryProblemOwnerForAdmission = `-- name: RecoveryProblemOwnerForAdmission :one
 SELECT t.state FROM task t WHERE t.id=recovery_problem_owner(
- $1::text,$2::text,$3::text,$4::jsonb,'') FOR SHARE
+ $1::text,$2::text,$3::text,$4::jsonb,
+ (SELECT p.work FROM problem p WHERE p.cause=$3::text
+  ORDER BY (p.state='open') DESC,p.closed_at DESC NULLS LAST,p.seq DESC LIMIT 1)) FOR SHARE
 `
 
 type RecoveryProblemOwnerForAdmissionParams struct {
@@ -241,7 +253,9 @@ WHERE t.state='paused' AND t.pause_reason='held' AND t.held_by='fleet' AND t.cre
  AND ($1::text[] IS NULL OR p.id=ANY($1::text[]))
  AND ($2::text IS NULL OR t.id=$2::text)
  AND NOT EXISTS (SELECT FROM problem other WHERE other.state='open' AND other.tombstoned_at IS NULL
-   AND (other.work=c.code OR recovery_problem_owner(other.project_id,other.source,other.cause,other.data,other.work)=t.id
+   AND (upper(btrim(other.work))=upper(t.id)
+     OR EXISTS (SELECT FROM entity_code alias WHERE alias.type='T' AND alias.entity_id=t.id AND alias.code=upper(btrim(other.work)))
+     OR recovery_problem_owner(other.project_id,other.source,other.cause,other.data,other.work)=t.id
      OR ((other.project_id IS NULL OR other.project_id=t.project_id) AND (
        SELECT e.data->'report'->>'summary' FROM execution e WHERE e.task_id=t.id AND e.kind='agent_run'
         AND e.tombstoned_at IS NULL AND e.data ? 'report' ORDER BY e.seq DESC LIMIT 1
@@ -277,27 +291,64 @@ func (q *Queries) SettledProblemHeldTasks(ctx context.Context, arg SettledProble
 	return items, nil
 }
 
-const specificTaskRecoveryDecision = `-- name: SpecificTaskRecoveryDecision :one
-SELECT q.id FROM question q
+const specificTaskRecoveryDecisions = `-- name: SpecificTaskRecoveryDecisions :many
+SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL
  AND q.kind IN ('agent_question','operator_decision','acceptance')
  AND recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)=$1::text
  AND (q.data ?| ARRAY['blocker','deliveryAuthority','deliveryPremise','closedChange','reviewConvergence','productChoice','siteAccessKeys']
       OR (q.id IS DISTINCT FROM $2::text
           AND coalesce(q.data->>'problemId','')='' AND q.class IN ('owner_decision','bot_decision')))
-ORDER BY q.seq LIMIT 1
+ORDER BY q.seq
 `
 
-type SpecificTaskRecoveryDecisionParams struct {
+type SpecificTaskRecoveryDecisionsParams struct {
 	TaskID     string
 	QuestionID *string
 }
 
-func (q *Queries) SpecificTaskRecoveryDecision(ctx context.Context, arg SpecificTaskRecoveryDecisionParams) (string, error) {
-	row := q.db.QueryRow(ctx, specificTaskRecoveryDecision, arg.TaskID, arg.QuestionID)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+func (q *Queries) SpecificTaskRecoveryDecisions(ctx context.Context, arg SpecificTaskRecoveryDecisionsParams) ([]Question, error) {
+	rows, err := q.db.Query(ctx, specificTaskRecoveryDecisions, arg.TaskID, arg.QuestionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Question
+	for rows.Next() {
+		var i Question
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.ExecutionID,
+			&i.SessionID,
+			&i.Text,
+			&i.Options,
+			&i.AskedBy,
+			&i.AskedAt,
+			&i.Answer,
+			&i.AnsweredBy,
+			&i.AnsweredAt,
+			&i.State,
+			&i.UpdatedAt,
+			&i.Data,
+			&i.Seq,
+			&i.Cause,
+			&i.AddressedTo,
+			&i.RequestID,
+			&i.Code,
+			&i.TombstonedAt,
+			&i.Class,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskOwnedQuestionState = `-- name: TaskOwnedQuestionState :one
@@ -318,34 +369,55 @@ func (q *Queries) TaskOwnedQuestionState(ctx context.Context, questionID string)
 	return i, err
 }
 
-const terminalTaskBacklog = `-- name: TerminalTaskBacklog :many
-SELECT t.id FROM task t JOIN question q ON t.id=recovery_question_owner(q.project_id,q.task_id,q.execution_id,q.session_id,q.id,q.data)
-WHERE t.state IN ('completed','cancelled','failed') AND q.state='open' AND q.tombstoned_at IS NULL
- AND NOT coalesce(recovery_failure_decision(t,q),false)
-UNION
-SELECT t.id FROM task t JOIN problem p ON t.id=recovery_problem_owner(p.project_id,p.source,p.cause,p.data,p.work)
+const terminalRecoveryProblemPage = `-- name: TerminalRecoveryProblemPage :many
+SELECT p.id,p.seq,t.id AS task_id FROM problem p
+JOIN task t ON t.id=recovery_problem_owner(p.project_id,p.source,p.cause,p.data,p.work)
 WHERE t.state IN ('completed','cancelled','failed') AND p.state='open' AND p.tombstoned_at IS NULL
-ORDER BY id
+ AND p.seq>$1::bigint AND p.seq<=$2::bigint
+ORDER BY p.seq LIMIT $3::int
 `
 
-func (q *Queries) TerminalTaskBacklog(ctx context.Context) ([]string, error) {
-	rows, err := q.db.Query(ctx, terminalTaskBacklog)
+type TerminalRecoveryProblemPageParams struct {
+	AfterSeq   int64
+	ThroughSeq int64
+	PageSize   int32
+}
+
+type TerminalRecoveryProblemPageRow struct {
+	ID     string
+	Seq    int64
+	TaskID string
+}
+
+func (q *Queries) TerminalRecoveryProblemPage(ctx context.Context, arg TerminalRecoveryProblemPageParams) ([]TerminalRecoveryProblemPageRow, error) {
+	rows, err := q.db.Query(ctx, terminalRecoveryProblemPage, arg.AfterSeq, arg.ThroughSeq, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []TerminalRecoveryProblemPageRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i TerminalRecoveryProblemPageRow
+		if err := rows.Scan(&i.ID, &i.Seq, &i.TaskID); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return items, nil
+}
+
+const terminalRecoveryProblemSweepEnd = `-- name: TerminalRecoveryProblemSweepEnd :one
+SELECT coalesce(max(seq),0)::bigint FROM problem
+`
+
+func (q *Queries) TerminalRecoveryProblemSweepEnd(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, terminalRecoveryProblemSweepEnd)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const terminalTaskBacklogCounts = `-- name: TerminalTaskBacklogCounts :one
@@ -396,14 +468,20 @@ func (q *Queries) TerminalTaskBacklogCounts(ctx context.Context) (TerminalTaskBa
 }
 
 const terminalTaskBacklogReceipt = `-- name: TerminalTaskBacklogReceipt :one
-SELECT EXISTS (SELECT FROM audit_log WHERE field='terminal-task-backlog' AND target=ANY($1::text[]))
+SELECT value FROM audit_log WHERE field=$1::text AND target=ANY($2::text[])
+ORDER BY seq DESC LIMIT 1
 `
 
-func (q *Queries) TerminalTaskBacklogReceipt(ctx context.Context, targets []string) (bool, error) {
-	row := q.db.QueryRow(ctx, terminalTaskBacklogReceipt, targets)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+type TerminalTaskBacklogReceiptParams struct {
+	Field   string
+	Targets []string
+}
+
+func (q *Queries) TerminalTaskBacklogReceipt(ctx context.Context, arg TerminalTaskBacklogReceiptParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, terminalTaskBacklogReceipt, arg.Field, arg.Targets)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
 }
 
 const terminalTaskQuestions = `-- name: TerminalTaskQuestions :many

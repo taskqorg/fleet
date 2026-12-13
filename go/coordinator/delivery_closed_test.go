@@ -166,6 +166,31 @@ func TestDeliveryClosedOwnerWithdrawalReplay(t *testing.T) {
 	if _, changedHead := card(); changedHead != head {
 		t.Fatalf("new head card = %s, want %s", changedHead, head)
 	}
+	answeredID, _ := card()
+	answerRetainedCard := func(id string) {
+		// Retain an answered card without taking the answer's forge or task action in this fixture.
+		lifecycleSQL(t, e, "UPDATE question SET state='answered',answer=$2,answered_at=now() WHERE id=$1", id, closedChangeReopen)
+	}
+	answerRetainedCard(answeredID)
+	poll()
+	var open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&open); err != nil || open != 0 {
+		t.Fatalf("answered decision repeated on its original head: %d %v", open, err)
+	}
+	head = strings.Repeat("c", 40)
+	poll()
+	newHeadID, newHead := card()
+	if newHeadID == answeredID || newHead != head {
+		t.Fatalf("answered decision suppressed the different head: %q %q", newHeadID, newHead)
+	}
+	answerRetainedCard(newHeadID)
+	closedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	poll()
+	newClosureID, sameHead := card()
+	if newClosureID == newHeadID || sameHead != head {
+		t.Fatalf("answered decision suppressed a later closure at the same head: %q %q", newClosureID, sameHead)
+	}
+
 }
 
 func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
@@ -1288,8 +1313,16 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	})
 
 	t.Run("legacy answered closed-change question without typed binding suppresses repeat", func(t *testing.T) {
-		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "legacy-answered-no-repeat", "main", false)
+		project, _, taskID, _, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "legacy-answered-no-repeat", "main", false)
 		changeKey := "github:github.com/" + ref.Slug + "#42"
+		if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+			return audit(q, "publishing:"+ref.Slug, "status", nil, doc{
+				"sourceExecutionId": runID, "provider": ref.Provider, "host": ref.Host,
+				"number": "42", "state": "closed", "headSha": head,
+			}, auditExtra{ProjectID: &project})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		// Simulate a legacy answered card (like Q-FLT-1382 for PR #1811) with no typed data.closedChange binding.
 		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,answer)
 			VALUES($1,$2,$3,'operator_decision','answered',$4,'fleet','start fresh')`,

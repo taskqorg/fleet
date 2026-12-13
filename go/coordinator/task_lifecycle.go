@@ -200,8 +200,11 @@ func settleReviewDecisionReplies(q *Request, wakeIDs []string) error {
 }
 
 func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
-	backlogErr := reconcileTerminalTaskBacklog(ctx, a)
-	err := runPassItems(ctx, a, "stale-lifecycle-decisions", &a.staleDecisionCursor, taskWakeCohort, []string{GLOBAL},
+	return reconcileTerminalTaskBacklog(ctx, a)
+}
+
+func sweepLifecycleDecisions(ctx context.Context, a *App) error {
+	return runPassItems(ctx, a, "stale-lifecycle-decisions", &a.staleDecisionCursor, taskWakeCohort, []string{GLOBAL},
 		func(q *Request, page *passCursor) ([]db.StaleLifecycleDecisionsRow, error) {
 			if page.after == 0 {
 				through, err := q.db().LifecycleDecisionSweepEnd(q.ctx())
@@ -218,7 +221,6 @@ func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 		func(q *Request, row db.StaleLifecycleDecisionsRow) error {
 			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{DecisionID: &row.ID, AuditDelivery: true})
 		})
-	return errors.Join(backlogErr, err)
 }
 
 // A host inventory cannot name a conversation whose worktree is already gone.

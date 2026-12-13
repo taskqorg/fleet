@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -416,11 +417,16 @@ func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o 
 	}
 	options = append(options, closedChangeCancel)
 	actions = append(actions, closedActionCancel)
+	var closedAt *time.Time
+	if !o.closedAt.IsZero() {
+		closedAt = &o.closedAt
+	}
 	return options, workStallDecision{
 		ProblemID:       open.ID,
 		Problem:         problemCode(open.Seq),
 		Escalation:      "closed-change",
 		DeliveryPremise: target.questionPremise(head),
+		ForgeClosedAt:   closedAt,
 		ClosedChange: &closedChangeDecision{
 			Change:     target.key(),
 			Provider:   target.ref.Provider,

@@ -133,6 +133,9 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 			}
 			p, data = filtered, filteredData
 		}
+		if state, err := recoveryProblemAdmission(q, p, source, data); err != nil || terminalTaskState(state) {
+			return "", err
+		}
 		if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil {
 			return id, err
 		}

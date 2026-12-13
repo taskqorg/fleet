@@ -2016,6 +2016,11 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	if err != nil {
 		return db.Question{}, err
 	}
+	oldPremise, newPremise := retainedRecoveryPremise(cur), retainedRecoveryPremise(current)
+	if (oldPremise.Change != "" || newPremise.Change != "") &&
+		(!exactRecoveryPremise(oldPremise) || !exactRecoveryPremise(newPremise) || oldPremise != newPremise) {
+		return cur, nil
+	}
 	if !sameDeliveryAuthorityTerms(cur.Data, current.Data) {
 		return cur, nil
 	}

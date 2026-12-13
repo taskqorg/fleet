@@ -202,39 +202,6 @@ WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision
  AND value->>'change' = sqlc.arg(change)::text
 ORDER BY seq DESC LIMIT 1;
 
--- name: DeliveryClosedAnswered :one
--- Whether a closed-without-merge decision for this change was already answered (typed or legacy).
-SELECT (EXISTS (
- SELECT FROM audit_log
- WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision'
-  AND value->>'change' = sqlc.arg(change)::text
-) OR EXISTS (
- SELECT FROM question
- WHERE task_id = sqlc.arg(task_id)::text AND state = 'answered'
-  AND data->'closedChange'->>'change' = sqlc.arg(change)::text
-) OR EXISTS (
- SELECT FROM question q
- WHERE q.task_id = sqlc.arg(task_id)::text AND q.state = 'answered'
-  AND q.asked_by = 'fleet'
-  AND q.data->'closedChange' IS NULL
-  AND (
-   (strpos(q.text, sqlc.arg(change)::text) > 0
-    AND substring(q.text FROM strpos(q.text, sqlc.arg(change)::text) + length(sqlc.arg(change)::text) FOR 1) !~ '^[0-9]$'
-    AND (strpos(lower(q.text), 'closed this published change without a merge') > 0
-     OR strpos(lower(q.text), 'closed without merge') > 0))
-   OR EXISTS (
-    SELECT FROM problem p
-    WHERE p.question_id = q.id
-     AND p.data->>'code' = 'delivery-closed-without-merge'
-     AND (
-      p.data->>'change' = sqlc.arg(change)::text
-      OR (strpos(p.text, sqlc.arg(change)::text) > 0
-       AND substring(p.text FROM strpos(p.text, sqlc.arg(change)::text) + length(sqlc.arg(change)::text) FOR 1) !~ '^[0-9]$')
-     )
-   )
-  )
-))::boolean;
-
 -- name: DeliveryClosedWithdrawn :one
 -- Only a direct, audited administrator withdrawal of Fleet's typed card suppresses a repeat.
 -- A later forge closure can create a new card even when it has the same head.
@@ -302,7 +269,8 @@ WHERE e.task_id = sqlc.arg(task_id)::text AND e.project_id = sqlc.arg(project_id
  AND a.value->>'number' = sqlc.arg(number)::text
  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
  AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
-ORDER BY a.seq DESC LIMIT 1;
+ AND (sqlc.narg(observed_before)::timestamptz IS NULL OR a.at<=sqlc.narg(observed_before)::timestamptz)
+ORDER BY a.at DESC,a.seq DESC LIMIT 1;
 
 -- name: DeliveryStaleObservationCards :many
 -- Open Fleet-generated delivery-observation-unavailable questions for one task and change,

@@ -47,6 +47,9 @@ func TestTerminalTaskBacklogOwnership(t *testing.T) {
 			t.Fatalf("backlog readback %s: %t, %v", query, verified, err)
 		}
 	}
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,state,closed_at,close_reason,work)
+		SELECT 'legacy-work-problem','legacy-work','task-recovery','hello-world','Legacy work','closed',now(),'cleared',code
+		FROM task WHERE id='complete-old'`)
 	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 		_, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: "hello-world",
 			SessionID: ptr("legacy-close-session"), Text: "Late approval", Data: jsonBytes(map[string]any{"approval": map[string]any{}})})
@@ -58,6 +61,13 @@ func TestTerminalTaskBacklogOwnership(t *testing.T) {
 			Text: "Late recovery", Data: map[string]string{"sessionId": "legacy-close-session"}})
 		if err == nil && id != "" {
 			return fmt.Errorf("late recovery admitted as %s", id)
+		}
+		if err != nil {
+			return err
+		}
+		id, err = problemRaiseID(q, "task-recovery", Problem{Cause: "legacy-work", ProjectID: "hello-world", Text: "Late legacy reopen"})
+		if err == nil && id != "" {
+			return fmt.Errorf("terminal legacy Problem reopened as %s", id)
 		}
 		return err
 	}); err != nil {
@@ -87,7 +97,10 @@ func TestProblemSettlesOnlyItsFleetHold(t *testing.T) {
 				case "operator":
 					_, err = q.tx.Exec(q.ctx(), "UPDATE task SET held_by=$2 WHERE id="+task, p.Work, testOwnerEmail)
 				case "other":
-					_, err = q.tx.Exec(q.ctx(), "INSERT INTO problem(id,cause,source,text,work) VALUES ('other-hold','other-hold','digest-rules','Other',$1)", p.Work)
+					_, err = q.tx.Exec(q.ctx(), "INSERT INTO entity_code(code,entity_id,type,superseded_by) SELECT 'T-LGC-981',"+task+",'T',$1", p.Work)
+					if err == nil {
+						_, err = q.tx.Exec(q.ctx(), "INSERT INTO problem(id,cause,source,text,work) VALUES ('other-hold','other-hold','digest-rules','Other','T-LGC-981')")
+					}
 				case "active":
 					_, err = q.tx.Exec(q.ctx(), "INSERT INTO execution(id,kind,state,task_id,project_id) VALUES ('hold-active','agent_run','running',"+task+",'fleet')", p.Work)
 				case "pending":
@@ -158,6 +171,12 @@ func TestRecoveryDecisionSurvivesReopen(t *testing.T) {
 				if err == nil && (reply.QuestionId == prior) != test.expectReuse {
 					err = fmt.Errorf("reused=%t, want %t", reply.QuestionId == prior, test.expectReuse)
 				}
+				if err == nil && test.state == "withdrawn" && test.nextHead != head {
+					row, readErr := resolveQuestionForAnswer(q, prior)
+					if readErr != nil || row.ID != prior {
+						return fmt.Errorf("late answer moved across heads to %s: %v", row.ID, readErr)
+					}
+				}
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -200,10 +219,13 @@ func TestFailedTaskKeepsItsNominatedAuthorityDecision(t *testing.T) {
 
 func TestGenericRecoveryDecisionYieldsToSpecificBlocker(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	head := strings.Repeat("a", 40)
+	const change = "github:github.com/invented/repo#7"
 	const task, problem, specific = "generic-yields", "generic-problem", "specific-blocker"
 	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id) VALUES ($1,'Task with a specific blocker','hello-world')`, task)
 	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES
-		($1,$2,'task-recovery','hello-world','Recovery',jsonb_build_object('taskId',$3::text))`, problem, taskRecoveryCause(task, "result"), task)
+		($1,$2,'task-recovery','hello-world','Recovery',jsonb_build_object('taskId',$3::text,'change',$4::text,'head',$5::text))`,
+		problem, taskRecoveryCause(task, "result"), task, change, head)
 	ask := func() string {
 		t.Helper()
 		var id string
@@ -222,6 +244,9 @@ func TestGenericRecoveryDecisionYieldsToSpecificBlocker(t *testing.T) {
 		return id
 	}
 	generic := ask()
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,data) VALUES
+		('displaced-specific','operator_decision','hello-world',$1,'Older specific decision',$2)`, task,
+		jsonBytes(doc{"problemId": problem, "deliveryPremise": deliveryQuestionPremise{Change: change, Head: strings.Repeat("b", 40), Number: "7"}}))
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,data) VALUES
 		($1,'agent_question','hello-world',$2,'Specific authority blocker','{"blocker":"authority"}')`, specific, task)
 	if got := ask(); got != specific {

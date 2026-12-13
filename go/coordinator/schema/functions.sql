@@ -2238,7 +2238,13 @@ $$;
 
 CREATE OR REPLACE FUNCTION recovery_question_owner(project text, direct_task text, run text, conversation text, question_id text, data jsonb)
 RETURNS text LANGUAGE sql STABLE AS $$
- SELECT recovery_task_owner(project,direct_task,run,conversation,coalesce(
+ SELECT recovery_task_owner(project,coalesce(nullif(direct_task,''),nullif($6->>'failureAuthorityTaskId','')),run,conversation,coalesce(
+   (SELECT substring(a.target FROM 6) FROM question q JOIN audit_log a
+    ON a.payload->>'note'='Open retry prerequisite: '||q.code
+    WHERE q.id=$5 AND $6->>'escalation' IN ('authority','only-you')
+     AND split_part(a.target,':',1)='task' AND a.field='recovery' AND a.value='"fail"'::jsonb
+     AND a.at>=q.asked_at
+    ORDER BY a.seq DESC LIMIT 1),
    (SELECT recovery_problem_owner(p.project_id,p.source,p.cause,p.data,p.work)
     FROM problem p WHERE p.id=nullif($6->>'problemId','')
     OR (nullif($6->>'problemId','') IS NULL AND (
