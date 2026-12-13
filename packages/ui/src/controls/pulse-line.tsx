@@ -2,11 +2,19 @@
 import { createMemo, For, Show } from 'solid-js';
 import { type Life, states } from '../registry.ts';
 import { OfflineMarker } from './primitives.tsx';
+import { age } from '../format.ts';
 
 export type Blocker = { cause: string; n: number; href: string };
 
-/** The pulse line's problems: a quiet count with who owns them, then loud pills only for what no bot is fixing. */
-export type PulseProblems = { n: number; owner?: string; href: string; pills: { text: string; tone: 'attention' | 'danger'; href: string }[] };
+/**
+ * The pulse line's problems: the quiet count of every open problem (`n`), each phase that has any with its count and
+ * the opening time of its oldest problem (ms), the blockers among them (the ones that need a look) with who owns them,
+ * then loud pills only for what no bot is fixing.
+ */
+export type PulseProblems = {
+  n: number; phases?: { word: string; n: number; oldest?: number }[]; blockers?: number; owner?: string; href: string;
+  pills: { text: string; tone: 'attention' | 'danger'; href: string }[];
+};
 
 /** One cause of stuck work: a danger pill with the cause in words and ×N (OR-56, OR-58). */
 export function BlockerChip(p: Blocker) {
@@ -47,9 +55,24 @@ export function PulseLine(p: {
       </For>
       <Show when={p.problems && p.problems.n > 0 ? p.problems : undefined}>{pr => (
         <>
-          <a class="pulse-count t-neutral" href={pr().href} aria-label={`${pr().n} problems${pr().owner ? `, ${pr().owner} on them` : ''}`}>
-            <i aria-hidden="true" /><b class="num">{pr().n}</b><span>{pr().n === 1 ? 'problem' : 'problems'}{pr().owner ? ` · ${pr().owner} on them` : ''}</span>
+          <a class="pulse-count t-neutral" href={pr().href} aria-label={`${pr().n} open ${pr().n === 1 ? 'problem' : 'problems'}`} data-tip="Every open problem">
+            <i aria-hidden="true" /><b class="num">{pr().n}</b><span>{pr().n === 1 ? 'problem' : 'problems'}</span>
           </a>
+          <For each={pr().phases ?? []} keyed={x => x.word}>{x => {
+            const oldest = () => { const t = x().oldest; return t === undefined ? undefined : age(t, p.clock ?? Date.now()); };
+            return (
+              <a class="pulse-count" data-ui="problem-phase" href={pr().href} data-tip={oldest() ? `Oldest opened ${oldest()!.long}` : undefined}
+                aria-label={`${x().n} ${x().word}${oldest() ? `, oldest opened ${oldest()!.long}` : ''}`}>
+                <b class="num">{x().n}</b><span>{x().word}{oldest() ? ` · ${oldest()!.text}` : ''}</span>
+              </a>
+            );
+          }}</For>
+          <Show when={(pr().blockers ?? 0) > 0}>
+            <a class="pulse-count t-neutral" data-ui="problem-blockers" href={pr().href} data-tip="Open problems that need a look: escalated, without an owner, or with a paused owner"
+              aria-label={`${pr().blockers} ${pr().blockers === 1 ? 'blocker' : 'blockers'}${pr().owner ? `, ${pr().owner} on them` : ''}`}>
+              <b class="num">{pr().blockers}</b><span>{pr().blockers === 1 ? 'blocker' : 'blockers'}{pr().owner ? ` · ${pr().owner} on them` : ''}</span>
+            </a>
+          </Show>
           <For each={pr().pills} keyed={x => x.tone}>{x => (
             <a class={['blocker', `t-${x().tone}`]} data-ui="problem-pill" href={x().href} data-tip={x().text}><i aria-hidden="true" /><span class="blocker-cause">{x().text}</span></a>
           )}</For>

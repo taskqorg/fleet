@@ -226,6 +226,58 @@ func (q *Queries) HomeFailedTasks(ctx context.Context, arg HomeFailedTasksParams
 	return items, nil
 }
 
+const homeProblemPhases = `-- name: HomeProblemPhases :many
+SELECT p.phase, count(*)::bigint AS n, min(p.opened_at)::timestamptz AS oldest
+FROM problem p
+WHERE p.state = 'open'
+ AND (NOT $1::boolean OR p.project_id = ANY($2::text[]) OR ($3::boolean AND p.project_id IS NULL))
+ AND NOT coalesce(p.project_id = ANY($4::text[]), false)
+ AND (NOT $5::boolean OR p.project_id IS NOT NULL)
+GROUP BY 1
+`
+
+type HomeProblemPhasesParams struct {
+	Scoped         bool
+	Projects       []string
+	IncludeOutside bool
+	Excluded       []string
+	ExcludeOutside bool
+}
+
+type HomeProblemPhasesRow struct {
+	Phase  string
+	N      int64
+	Oldest pgtype.Timestamptz
+}
+
+// Every open problem of the scope by phase with the oldest opening time, for Home's total and phase counts. The
+// problem table's row policy keeps it to the projects the caller may read.
+func (q *Queries) HomeProblemPhases(ctx context.Context, arg HomeProblemPhasesParams) ([]HomeProblemPhasesRow, error) {
+	rows, err := q.db.Query(ctx, homeProblemPhases,
+		arg.Scoped,
+		arg.Projects,
+		arg.IncludeOutside,
+		arg.Excluded,
+		arg.ExcludeOutside,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeProblemPhasesRow
+	for rows.Next() {
+		var i HomeProblemPhasesRow
+		if err := rows.Scan(&i.Phase, &i.N, &i.Oldest); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const homeProblemsList = `-- name: HomeProblemsList :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
 LEFT JOIN bot b ON b.id = p.owner_bot_id
