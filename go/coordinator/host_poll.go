@@ -815,10 +815,15 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			}
 			pollCommandWaits.forget(cv.ID) // prepared: no longer waiting on an error
 			if fresh != nil {
+				command := fresh.command
 				if permit != nil {
-					fresh = withCapturePermit(fresh, *permit)
+					command = *withCapturePermit(&command, *permit)
 				}
-				out = append(out, *fresh)
+				out = append(out, command)
+				// Commit this deadline-bound start before preparing any later commands.
+				if fresh.finishPoll {
+					break
+				}
 			}
 		}
 		return nil
@@ -865,6 +870,11 @@ type pollGateCommand struct {
 type pollPreparedEntry struct {
 	revision string
 	cmd      contract.Command
+}
+
+type pollDelivery struct {
+	command    contract.Command
+	finishPoll bool
 }
 
 // pollPrepared: per host, the reply of each pending command the last committed poll handed out. A host gets a pending
@@ -914,6 +924,7 @@ type pollExecutionView struct {
 	AutomaticStop     string          `json:"automaticStop"`
 	StopRequested     *bool           `json:"stopRequested"`
 	TaskStopRequested *bool           `json:"taskStopRequested"`
+	ReviewReplan      bool            `json:"reviewReplan"`
 	ProjectID         json.RawMessage `json:"projectId"`
 	DirectedBy        json.RawMessage `json:"directedBy"`
 }
@@ -1021,7 +1032,7 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 
 // pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
 // command (delegation inputs), so the reply is the command as stored after it.
-func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, prepared map[string]pollPreparedEntry, caps []string, fixedCapture bool, accountLockWaitUntil time.Time) (*contract.Command, error) {
+func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, prepared map[string]pollPreparedEntry, caps []string, fixedCapture bool, accountLockWaitUntil time.Time) (*pollDelivery, error) {
 	ok, err := agentReady(wq, cv.Kind, cv.ExecutionID)
 	if err != nil || !ok {
 		return nil, err
@@ -1139,13 +1150,17 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			}
 		}
 	}
-	if cv.HandedOut != nil && !*cv.HandedOut && (cv.Kind == "start" || cv.Kind == "steer") {
+	firstHandout := cv.HandedOut != nil && !*cv.HandedOut
+	replanStart := cv.Kind == "start" && ev.ReviewReplan
+	finishPoll := false
+	if firstHandout && (cv.Kind == "start" || cv.Kind == "steer") {
 		run := agentView[agentExecution](e)
-		if cv.Kind == "start" && run.ReviewReplan {
+		if replanStart {
 			deadline, err := reviewReplanStartDeadline(wq, run)
-			if err != nil || !deadline.IsZero() && !time.Now().Before(deadline) {
+			if err != nil {
 				return nil, err
 			}
+			finishPoll = !deadline.IsZero()
 			if !deadline.IsZero() && (automaticDeadline.IsZero() || deadline.Before(automaticDeadline)) {
 				automaticDeadline = deadline
 			}
@@ -1181,7 +1196,8 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			}
 		}
 	}
-	if cv.Kind != "stop" && !fixedCapture {
+	// A replan's stopped writer identifies its review evidence. The replan has no delegated inputs to bind.
+	if cv.Kind != "stop" && !fixedCapture && !replanStart {
 		ok, err := a.delegationReady(wq, e)
 		if err != nil || !ok {
 			return nil, err
@@ -1219,13 +1235,8 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			}
 		}
 	}
-	if cv.HandedOut != nil && !*cv.HandedOut {
-		if cv.Kind == "start" && deref(row.WaitReason) == accountHandoutWaitReason {
-			if err := wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: cv.ExecutionID, WaitDetail: ptr("")}); err != nil {
-				return nil, err
-			}
-		}
-		if err := wq.db().CommandHandOut(wq.ctx(), cv.ID); err != nil {
+	if firstHandout && !finishPoll {
+		if err := recordCommandHandout(wq, cv, deref(row.WaitReason)); err != nil {
 			return nil, err
 		}
 	}
@@ -1247,11 +1258,34 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, fail(410, "command does not match the host protocol: "+err.Error()) // stopped with the reason
 		}
 	}
-	prepared[cv.ID] = pollPreparedEntry{revision, cmd}
+	reply := &cmd
 	if !contract.HasCapability(caps, string(contract.CapabilityAgentSiteAccessV1)) {
-		return fenceLegacySiteCommand(wq, cmd, rawText(cv.ProjectID))
+		reply, err = fenceLegacySiteCommand(wq, cmd, rawText(cv.ProjectID))
+		if err != nil {
+			return nil, err
+		}
 	}
-	return &cmd, nil
+	if finishPoll {
+		if !time.Now().Before(automaticDeadline) {
+			return nil, nil
+		}
+		// Commit next. The next poll will populate the cache at the new command revision.
+		if err := recordCommandHandout(wq, cv, deref(row.WaitReason)); err != nil {
+			return nil, err
+		}
+		return &pollDelivery{command: *reply, finishPoll: true}, nil
+	}
+	prepared[cv.ID] = pollPreparedEntry{revision, cmd}
+	return &pollDelivery{command: *reply}, nil
+}
+
+func recordCommandHandout(q *Request, cv pollCommandView, waitReason string) error {
+	if cv.Kind == "start" && waitReason == accountHandoutWaitReason {
+		if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: cv.ExecutionID, WaitDetail: ptr("")}); err != nil {
+			return err
+		}
+	}
+	return q.db().CommandHandOut(q.ctx(), cv.ID)
 }
 
 // pollCommandRefusal: what a command's failed preparation does. The command's own lasting failure (an authorization

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -78,21 +79,52 @@ func replanOwnerCards(t *testing.T, e *testCoordEnv, taskID string) int {
 }
 
 func TestReviewReplanAccountWaitHonorsPreparingDeadline(t *testing.T) {
+	t.Run("replan account locked", func(t *testing.T) { testReviewReplanAccountWait(t, false, false) })
+	t.Run("earlier start shares locked account", func(t *testing.T) { testReviewReplanAccountWait(t, true, false) })
+	t.Run("later start uses another locked account", func(t *testing.T) { testReviewReplanAccountWait(t, false, true) })
+}
+
+func testReviewReplanAccountWait(t *testing.T, earlier, later bool) {
+	t.Helper()
 	e := openTestCoordinator(t, false)
 	taskID, plan := startReplanForDeadline(t, e)
 	const host = "replan-account-deadline-host"
 	const account = "invented-deadline-account"
 	e.registerHost(t, host)
 	lifecycleSQL(t, e, "INSERT INTO managed_account(id,holder,intake,payload) VALUES($1,$2,'active','{}')", account, testOwnerEmail)
-	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2,
-		data=data || jsonb_build_object('effectiveAccount',$3::jsonb) WHERE id=$1`,
-		plan.ExecutionID, host, jsonBytes(resolvedAccount{AccountID: account, Holder: testOwnerEmail}))
-	command := newID()
-	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
-		VALUES($1,$2,$3,$4,'start','pending',false,'{"payload":{}}')`, command, plan.ExecutionID, plan.SessionID, host)
+
+	place := func(run, session, binding string) string {
+		t.Helper()
+		lifecycleSQL(t, e, `UPDATE execution SET host_id=$2,
+			data=data || jsonb_build_object('effectiveAccount',$3::jsonb) WHERE id=$1`,
+			run, host, jsonBytes(resolvedAccount{AccountID: binding, Holder: testOwnerEmail}))
+		command := newID()
+		lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
+			VALUES($1,$2,$3,$4,'start','pending',false,'{"payload":{}}')`, command, run, session, host)
+		return command
+	}
+	placeTaskless := func(binding string) string {
+		t.Helper()
+		session, run := newID(), newID()
+		lifecycleSQL(t, e, "INSERT INTO session(id,directed_by) VALUES($1,$2)", session, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,directed_by)
+			VALUES($1,'agent_run','preparing','confirmed',$2,$3)`, run, session, testOwnerEmail)
+		return place(run, session, binding)
+	}
+	if earlier {
+		placeTaskless(account)
+	}
+	command := place(plan.ExecutionID, plan.SessionID, account)
+	lockedAccount := account
+	var laterCommand string
+	if later {
+		lockedAccount = "invented-later-account"
+		lifecycleSQL(t, e, "INSERT INTO managed_account(id,holder,intake,payload) VALUES($1,$2,'active','{}')", lockedAccount, testOwnerEmail)
+		laterCommand = placeTaskless(lockedAccount)
+	}
 
 	acquired, committed, barrier := holdCaptureTestTx(t, e, func(q *Request) error {
-		_, err := q.db().AccountRowOfForUpdate(q.ctx(), account)
+		_, err := q.db().AccountRowOfForUpdate(q.ctx(), lockedAccount)
 		return err
 	})
 	select {
@@ -100,29 +132,44 @@ func TestReviewReplanAccountWaitHonorsPreparingDeadline(t *testing.T) {
 	case err := <-committed:
 		t.Fatalf("lock account: %v", err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	lifecycleSQL(t, e, `UPDATE problem SET data=data || jsonb_build_object('startedAt',$2::timestamptz) WHERE cause=$1`,
 		reviewReplanCause(taskID), deadline.Add(-recoveryWindow))
-	polled := make(chan error, 1)
-	go func() {
-		_, err := e.app.pollReadyCommands(e.ctx, host, nil)
-		polled <- err
-	}()
-	waitCaptureTestBlocker(t, e, barrier.pid)
-	<-time.After(time.Until(deadline))
+	ctx, cancel := context.WithTimeout(e.ctx, 8*time.Second)
+	defer cancel()
+	if !later {
+		// The lock stays held until the poll commits the timeout evidence.
+		if commands, err := e.app.pollReadyCommands(ctx, host, nil); err != nil || len(commands) != 0 {
+			t.Fatalf("locked account poll returned %d commands (%v)", len(commands), err)
+		}
+		<-time.After(time.Until(deadline))
+		var detail string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`,
+			plan.ExecutionID).Scan(&detail); err != nil || !strings.Contains(detail, account) {
+			t.Fatalf("replan omitted the account lock detail: %q (%v)", detail, err)
+		}
+	} else {
+		commands, err := e.app.pollReadyCommands(ctx, host, nil)
+		if err != nil || len(commands) != 1 || commands[0].ExecutionId() != plan.ExecutionID || !time.Now().Before(deadline) {
+			t.Fatalf("poll did not deliver the replan before waiting on the later start: %d commands (%v)", len(commands), err)
+		}
+		var handedOut bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id=$1", laterCommand).Scan(&handedOut); err != nil || handedOut {
+			t.Fatalf("later start handed out in the replan poll = %v (%v)", handedOut, err)
+		}
+	}
 	barrier.commit()
 	if err := <-committed; err != nil {
 		t.Fatal(err)
 	}
-	if err := <-polled; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.app.pollReadyCommands(e.ctx, host, nil); err != nil {
-		t.Fatal(err)
+	if !later {
+		if _, err := e.app.pollReadyCommands(ctx, host, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var handedOut bool
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id=$1", command).Scan(&handedOut); err != nil || handedOut {
-		t.Fatalf("replan handed out after deadline = %v (%v)", handedOut, err)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id=$1", command).Scan(&handedOut); err != nil || handedOut != later {
+		t.Fatalf("replan handed out = %v, want %v (%v)", handedOut, later, err)
 	}
 }
 
