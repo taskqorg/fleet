@@ -33,6 +33,7 @@ ORDER BY d.at DESC, d.id DESC LIMIT 50;
 -- Preparing agent runs already assigned to a host reserve a slot. Preparing
 -- host jobs are visible as queued work but do not occupy a slot (B7).
 SELECT e.id, e.project_id, e.task_id, t.code AS task_code, e.host_id, e.account_id, e.started_at,
+ coalesce(nullif(e.profile_id, ''), e.config_ref->>'profileId', e.data#>>'{agentConfig,id}', '')::text AS profile_id,
  (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL))::boolean AS occupies_slot
 FROM execution e
 LEFT JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id

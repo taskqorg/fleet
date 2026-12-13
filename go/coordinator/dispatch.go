@@ -346,6 +346,7 @@ type candidate struct {
 	limitReading     *Reading
 	quotaResetAt     int64
 	quotaPassed      bool
+	ResumeAt         int64 `json:"resumeAt,omitempty"`
 	probeSince       time.Time
 	RunningAgents    *int64        `json:"runningAgents,omitempty"`
 	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
@@ -916,6 +917,10 @@ type dispatchAgentProfile struct {
 	Connections     json.RawMessage `json:"connections"`
 }
 
+func qualificationProfile(id string) bool {
+	return strings.HasPrefix(id, "pins-qualify-") || id == "harness-capability-candidate"
+}
+
 // dispatchExecution: the execution record fields dispatch reads and writes; other fields stay in rest.
 type dispatchExecution struct {
 	CreatedAt             int64                `json:"createdAt,omitempty"`
@@ -1180,8 +1185,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	if account := deref(x.Account); account != "" {
 		requested = find(k.accounts, named(account))
 	}
-	// An experiment measures the named subscription; falling back would change its trial cell.
-	trialPin := deref(x.Account) != "" && deref(e.ExperimentID) != ""
+	// Experiments and qualification runs measure the named subscription.
+	qualification := qualificationProfile(prof.ID)
+	trialPin := deref(x.Account) != "" && (deref(e.ExperimentID) != "" || qualification)
 	ranks := map[*dispatchAccountRec]subscriptionRank{}
 	var ranked []*dispatchAccountRec
 	if requested != nil && accountHarness(*requested) == harness {
@@ -1216,6 +1222,20 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			return i
 		}
 		return len(list)
+	}
+	if trialPin && qualification && requested != nil && accountHarness(*requested) == harness &&
+		(len(list) == 0 || position(requested) < len(list)) && placementSubscriptionAllowed(only, requested, k.quotaAliases) &&
+		(deref(x.Host) == "" || placementHostAllowed(only, *x.Host)) &&
+		(dir == "" || sameText(requested.Holder, e.DirectedBy) || mayTakeAccount(q, dir, deref(projectID), requested.takeProjects)) {
+		paused := k.pausedSubscriptionIDs(requested.ID)
+		if len(paused) > 0 {
+			c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(requested), Host: deref(x.Host),
+				Warnings: []string{"Dispatch records this pause again only when the placement wait changes."}}
+			if err := pauseCandidate(q, c, paused); err != nil {
+				return nil, err
+			}
+			return []*candidate{c}, nil
+		}
 	}
 	if !trialPin {
 		// Automatic placement includes owner-held subscriptions for full-access directors.
@@ -1516,7 +1536,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 				if b.paused {
-					skip(RefusalSubscriptionPaused, "Subscription "+b.AccountName+" is Paused", "subscription:"+s.ID+":paused")
+					if err := pauseCandidate(q, c, k.pausedSubscriptionIDs(s.ID)); err != nil {
+						return nil, err
+					}
 					continue
 				}
 				if x.Reviewer != "" && deref(hv.Intake) == "paused" {
@@ -2434,6 +2456,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
+			if code == RefusalSubscriptionPaused && first != nil {
+				observedPlacement.ResumeAt = first.ResumeAt
+			}
 		}
 		cur := &e
 		// A wait for a home with an unmeasured capability keeps its start, also past the hold when no other route can

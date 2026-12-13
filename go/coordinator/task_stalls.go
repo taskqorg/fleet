@@ -234,8 +234,9 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 // Keep the classified cause tied to the recorded detail. Early dispatch exits
 // may replace the detail without running the ranked placement pass.
 type placementWait struct {
-	Code   RefusalCode `json:"code"`
-	Detail string      `json:"detail"`
+	Code     RefusalCode `json:"code"`
+	Detail   string      `json:"detail"`
+	ResumeAt int64       `json:"resumeAt,omitempty"`
 }
 
 func placementStallLabel(code RefusalCode) string {

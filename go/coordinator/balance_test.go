@@ -1,11 +1,84 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
+
+// T-FLT-979: visible task work can run on a host hidden from the project.
+// A pinned trial retains its pause and route evidence alongside quota waits.
+func TestProjectBalanceSummarySeparatesQualificationWaits(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, host, account = "hello-world", "foreign-host", "qualification-login"
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, `UPDATE host SET project_id='desiign' WHERE host_id=$1`, host)
+	lifecycleSQL(t, e, `INSERT INTO task(id, project_id, title) VALUES ('balance-task',$1,'Balance fixture')`, project)
+	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, project_id, task_id, host_id, data) VALUES
+		('balance-running','agent_run','running',$1,'balance-task',$2,'{}'),
+		('balance-queued','agent_run','preparing',$1,'balance-task',NULL,'{"dispatch":{}}')`, project, host)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		VALUES ($1,$1,'codex',$2,'all','{}')`, account, testOwnerEmail)
+	resume := time.Now().UTC().Add(24 * time.Hour)
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "subscription", "id": account}, "field": "intake",
+		"value": "out", "until": resume.UnixMilli()}, e.ownerHeaders(), &contract.BalanceSetReply{})
+	lifecycleSQL(t, e, `INSERT INTO experiment(id, project_id, kind, pipeline_id)
+		VALUES ('balance-experiment',$1,'single','pins-qualify')`, project)
+	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, project_id, experiment_id, data) VALUES
+		('balance-paused','agent_run','preparing',$1,'balance-experiment',jsonb_build_object(
+		 'agentConfig','{"id":"pins-qualify-codex"}'::jsonb, 'experimentId','balance-experiment',
+		 'dispatch',jsonb_build_object('projectId',$1::text,'harness','codex','account',$2::text,'host',$3::text),
+		 'directedBy',$4::text))`, project, account, host, testOwnerEmail)
+	for range 2 {
+		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			k, err := loadDispatchContext(q, q.ctx())
+			if err != nil {
+				return err
+			}
+			return e.app.dispatchOne(q, "balance-paused", k, "", &dispatchStalls{subscriptions: map[string]subscriptionStall{}})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var routes contract.RouteDecisionsReply
+	e.opInto(t, "route_decisions", doc{"executionId": "balance-paused"}, e.ownerHeaders(), &routes)
+	if len(routes.Decisions) != 1 || string(routes.Decisions[0].Winner) != "null" ||
+		!strings.Contains(string(routes.Decisions[0].Candidates), resume.Format("Jan 2, 15:04 UTC")) ||
+		!strings.Contains(string(routes.Decisions[0].Candidates), "only when the placement wait changes") {
+		t.Fatalf("expected one blocked decision with resume time and cadence, got %+v", routes.Decisions)
+	}
+	reset := time.Now().UTC().Add(time.Hour)
+	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, project_id, config_ref, data) VALUES
+		('balance-quota','agent_run','preparing',$1,'{"profileId":"pins-qualify-antigravity"}',jsonb_build_object(
+		 'dispatch','{}'::jsonb,'waitDetail','quota limit','dispatchQuotaWait',
+		 jsonb_build_object('harness','antigravity','resetAt',$2::bigint,'detail','quota limit')))`, project, reset.UnixMilli())
+	q := scopedRequest(e.ctx, e.app, scopedPerson(&Person{Email: testOwnerEmail, Owner: true}, project))
+	q.hubProject = project
+	raw, err := e.app.runOp(q, "balance_summary", json.RawMessage(`{}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary contract.BalanceSummaryReply
+	if err := json.Unmarshal(jsonBytes(raw), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.Running != 1 || summary.Queued != 1 || summary.Qualification.Running != 0 ||
+		summary.Qualification.Queued != 2 || summary.Qualification.Label != "Model qualification" ||
+		len(summary.Qualification.Waits) != 2 {
+		t.Fatalf("unexpected balance summary: %+v", summary)
+	}
+	for i, want := range []string{"Subscription is paused, scheduled to resume " + resume.Format("Jan 2, 15:04 UTC"),
+		"Waiting for Antigravity quota, resets " + reset.Format("Jan 2, 15:04 UTC")} {
+		if got := summary.Qualification.Waits[i]; got.Count != 1 || got.Reason != want {
+			t.Errorf("qualification wait = %+v, want one run with reason %q", got, want)
+		}
+	}
+}
 
 // FLT-56 / B4: each quota window uses the subscription_limits burn rate through its own reset.
 // An unavailable reading, reset or burn measurement must never look like measured zero.

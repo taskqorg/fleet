@@ -46,11 +46,19 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	if err != nil {
 		return out, err
 	}
-	byKind := map[string]int64{}
+	out.Qualification.Label = "Model qualification"
+	queuedWork := map[string]bool{} // execution ID to qualification status
 	for _, row := range work {
-		if row.OccupiesSlot && executing[deref(row.HostID)] {
+		qualification := qualificationProfile(row.ProfileID)
+		if !qualification && row.TaskID == nil && project != nil {
+			continue
+		}
+		if !row.OccupiesSlot {
+			queuedWork[row.ID] = qualification
+		} else if qualification {
+			out.Qualification.Running++
+		} else if row.TaskID != nil || executing[deref(row.HostID)] {
 			out.Running++
-			byKind["agent"]++
 		}
 	}
 	queued, err := q.db().BalanceQueuedIDs(q.ctx(), project)
@@ -58,37 +66,44 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		return out, err
 	}
 	nowAt := nowMs()
-	var quota *dispatchQuotaWait
+	taskWaits, qualificationWaits := map[string]int64{}, map[string]int64{}
 	for _, id := range queued {
+		qualification, counted := queuedWork[id]
+		if !counted {
+			continue
+		}
 		run, err := executionGetAs[dispatchExecution](q, id)
 		if err != nil {
 			return out, err
 		}
-		if claimable(&run) {
+		if !claimable(&run) {
+			continue
+		}
+		reason := balanceWaitReason(run, scopeOf(q.person) != nil, nowAt)
+		if qualification {
+			out.Qualification.Queued++
+			qualificationWaits[reason]++
+		} else {
 			out.Queued++
-			if wait := run.QuotaWait; wait != nil && wait.Detail == deref(run.WaitDetail) && (quota == nil || wait.ResetAt < quota.ResetAt) {
-				quota = wait
-			}
+			taskWaits[reason]++
 		}
 	}
-	running := make([]contract.BalanceLineRun, 0, len(byKind))
-	for kind, count := range byKind {
-		running = append(running, contract.BalanceLineRun{Kind: kind, Count: count})
+	out.Waits = balanceWaitGroups(taskWaits)
+	out.Qualification.Waits = balanceWaitGroups(qualificationWaits)
+	running := []contract.BalanceLineRun{}
+	if out.Running > 0 {
+		running = append(running, contract.BalanceLineRun{Kind: "agent", Count: out.Running})
 	}
-	slices.SortFunc(running, func(a, b contract.BalanceLineRun) int {
-		if a.Count != b.Count {
-			return int(b.Count - a.Count)
-		}
-		return strings.Compare(a.Kind, b.Kind)
-	})
 	if outHosts == nil {
 		outHosts = []string{}
 	}
 	now := "Next new task goes to available host."
 	if out.Queued > 0 && len(executing) > 0 && int(out.HostsOut) == len(executing) {
 		now = "New work waits because every eligible host is out."
-	} else if quota != nil {
-		now = quota.message(nowAt)
+	} else if len(out.Waits) == 1 {
+		now = out.Waits[0].Reason
+	} else if len(out.Waits) > 1 {
+		now = "Queued work has multiple placement waits."
 	}
 	out.Line = contract.BalanceLine{
 		Now:        now,
@@ -97,6 +112,37 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		NeedsOwner: []string{},
 	}
 	return out, nil
+}
+
+func balanceWaitGroups(counts map[string]int64) []contract.BalanceWaitGroup {
+	groups := make([]contract.BalanceWaitGroup, 0, len(counts))
+	for reason, count := range counts {
+		groups = append(groups, contract.BalanceWaitGroup{Reason: reason, Count: count})
+	}
+	slices.SortFunc(groups, func(a, b contract.BalanceWaitGroup) int { return strings.Compare(a.Reason, b.Reason) })
+	return groups
+}
+
+func balanceWaitReason(run dispatchExecution, scoped bool, now int64) string {
+	detail := deref(run.WaitDetail)
+	if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
+		return wait.message(now)
+	}
+	if wait := run.PlacementWait; wait != nil && wait.Detail == detail {
+		if wait.Code == RefusalSubscriptionPaused {
+			if !scoped {
+				return detail
+			}
+			return subscriptionPauseMessage("Subscription is paused", wait.ResumeAt)
+		}
+		if scoped {
+			return placementStallLabel(wait.Code)
+		}
+	}
+	if !scoped && detail != "" {
+		return detail
+	}
+	return firstString(deref(run.WaitReason), "Waiting for placement")
 }
 
 func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceViewReply, error) {
@@ -539,6 +585,9 @@ func balanceQueued(q *Request, project *string, visible *dispatchContext) (balan
 			// Wait details can name resources outside a scoped reader's visibility.
 			if !scoped && run.WaitDetail != nil {
 				reason = run.WaitDetail
+			}
+			if wait := run.PlacementWait; scoped && wait != nil && wait.Code == RefusalSubscriptionPaused && wait.Detail == deref(run.WaitDetail) {
+				reason = ptr(subscriptionPauseMessage("Subscription is paused", wait.ResumeAt))
 			}
 			counts.rows = append(counts.rows, contract.BalanceQueuedRun{
 				Id: run.ID, ProjectId: run.projectID(), At: run.CreatedAt, Reason: reason,

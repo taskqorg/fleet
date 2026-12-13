@@ -35,6 +35,43 @@ type balanceExpiry struct {
 	Fallback json.RawMessage `json:"fallback"`
 }
 
+func (k *dispatchContext) pausedSubscriptionIDs(id string) []string {
+	root := quotaAccountID(id, k.quotaAliases)
+	var paused []string
+	for _, account := range k.accounts {
+		if (account.ID == id || account.ID == root) && firstString(k.accountIntakeOverrides[account.ID], deref(account.Intake)) == "paused" {
+			paused = append(paused, account.ID)
+		}
+	}
+	return paused
+}
+
+func pauseCandidate(q *Request, c *candidate, paused []string) error {
+	for _, id := range paused {
+		change, err := q.db().BalanceLatestChange(q.ctx(), db.BalanceLatestChangeParams{Target: "account:" + id, Field: "intake"})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		expiry, _ := jsonAs[balanceExpiry](change.Payload)
+		if expiry.Until == nil || !sameJSON(change.Value, jsonBytes("paused")) || sameJSON(expiry.Fallback, jsonBytes("paused")) {
+			c.ResumeAt = 0
+			break
+		}
+		c.ResumeAt = max(c.ResumeAt, *expiry.Until)
+	}
+	name := firstString(deref(c.Subscription.Name), c.Subscription.ID)
+	skipCandidate(c, RefusalSubscriptionPaused, "subscription:"+c.Subscription.ID+":paused",
+		subscriptionPauseMessage("Subscription "+name+" is paused", c.ResumeAt))
+	return nil
+}
+
+func subscriptionPauseMessage(reason string, resumeAt int64) string {
+	if resumeAt == 0 {
+		return reason + ", no resume time recorded"
+	}
+	return reason + ", scheduled to resume " + time.UnixMilli(resumeAt).UTC().Format("Jan 2, 15:04 UTC")
+}
+
 func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.BalanceSetReply) (contract.BalanceSetReply, error) {
 	kind, field := r.Item.Kind, r.Field
 	value := r.Value

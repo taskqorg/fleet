@@ -59,6 +59,7 @@ func (q *Queries) BalanceAccountTakeSet(ctx context.Context, arg BalanceAccountT
 
 const balanceActiveWork = `-- name: BalanceActiveWork :many
 SELECT e.id, e.project_id, e.task_id, t.code AS task_code, e.host_id, e.account_id, e.started_at,
+ coalesce(nullif(e.profile_id, ''), e.config_ref->>'profileId', e.data#>>'{agentConfig,id}', '')::text AS profile_id,
  (e.state = 'running' OR (e.kind = 'agent_run' AND e.host_id IS NOT NULL))::boolean AS occupies_slot
 FROM execution e
 LEFT JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id
@@ -76,6 +77,7 @@ type BalanceActiveWorkRow struct {
 	HostID       *string
 	AccountID    *string
 	StartedAt    *time.Time
+	ProfileID    string
 	OccupiesSlot bool
 }
 
@@ -98,6 +100,7 @@ func (q *Queries) BalanceActiveWork(ctx context.Context, projectID *string) ([]B
 			&i.HostID,
 			&i.AccountID,
 			&i.StartedAt,
+			&i.ProfileID,
 			&i.OccupiesSlot,
 		); err != nil {
 			return nil, err
