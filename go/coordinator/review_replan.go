@@ -113,6 +113,8 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if legacy := r.Change.CloseError; strings.HasPrefix(legacy, replanAdmissionPrefix) {
 		// Earlier releases stored a failed admission as a terminal refusal.
 		r.Change.CloseError = ""
+		// Kept as an admission error so the resume pass persists the clear.
+		r.Change.CloseAdmissionError = legacy
 	}
 	if r.Change.CloseError != "" {
 		return "review replan PR retirement blocked", time.Time{}, nil
@@ -963,9 +965,9 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 	rc := &r.Change
 	rc.ReplanProblemID = p.ID
 	// Only an admission that fails in this pass asks the wake for a retry.
-	attempts := rc.CloseAdmissionAttempts
+	attempts, stored := rc.CloseAdmissionAttempts, rc.CloseAdmissionError != ""
 	rc.CloseAdmissionError, rc.CloseAdmissionAttempts = "", 0
-	if attempts > 0 {
+	if attempts > 0 || stored {
 		// Persist the clear: a stop before admission must not leave a promised retry behind.
 		if err := reviewReplanSave(q, p, *r); err != nil {
 			return err
