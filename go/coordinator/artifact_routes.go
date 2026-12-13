@@ -859,8 +859,15 @@ func placementLimitEvidence(switchPct *float64, list []Reading, now int64, inter
 		sw = *switchPct
 	}
 	cutoff := now - interval.Milliseconds()
+	recordReset := func(r *Reading) {
+		if r.ResetsAt != nil && *r.ResetsAt > float64(now) && r.State == "known" &&
+			(deref(r.Status) == "rejected" || r.Pct != nil && *r.Pct >= sw) {
+			resetAt = max(resetAt, int64(*r.ResetsAt))
+		}
+	}
 	for i := range list {
 		r := &list[i]
+		recordReset(r)
 		expired := r.ResetsAt != nil && *r.ResetsAt <= float64(now)
 		if expired || r.At > 0 && r.At <= cutoff {
 			since := cutoff
@@ -874,6 +881,7 @@ func placementLimitEvidence(switchPct *float64, list []Reading, now int64, inter
 		// A usage observation determines refresh timing. A separately retained
 		// provider rejection remains authoritative for admission until reset.
 		if stop := r.activeRejection; stop != nil && stop.ResetsAt != nil && *stop.ResetsAt > float64(now) {
+			recordReset(stop)
 			r = stop
 			expired = false
 		}
@@ -882,7 +890,6 @@ func placementLimitEvidence(switchPct *float64, list []Reading, now int64, inter
 		if expired || r.ResetsAt == nil || r.State != "known" || !denied && !over {
 			continue
 		}
-		resetAt = max(resetAt, int64(*r.ResetsAt))
 		if limitReadingStale(r.At, now) {
 			stale := *r
 			stale.State = "stale"

@@ -960,9 +960,16 @@ type dispatchExecution struct {
 	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
 	rest                  recordRest
+
+	PlacementWait *dispatchPlacementWait `json:"placementWait,omitempty"`
 	// requireProbedModels marks a ranking trial of one standard coding tier candidate (rankModelTier), where an unprobed
 	// Antigravity login is skipped (classModelRefusal); never stored.
 	requireProbedModels bool
+}
+
+type dispatchPlacementWait struct {
+	Detail string      `json:"detail"`
+	Code   RefusalCode `json:"code"`
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -2223,6 +2230,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
 			claimed.QuotaWait = nil
+			claimed.PlacementWait = nil
 			claimed.PlacementDefect = nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
@@ -2446,6 +2454,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		blocked := stallCandidates(cs, held)
 		defect := placementDefectWait(blocked)
 		var quota *dispatchQuotaWait
+		displayCause := cause
 		if !eligibility {
 			quota = quotaWaitOf(blocked, first, reason, nowMs())
 		}
@@ -2454,13 +2463,19 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			for _, c := range blocked {
 				if c.quotaNotConfirmed && subscriptionCause(c) != "limit" && c.Skipped != "" {
 					reason = c.Skipped
+					displayCause = c.Cause
 					break
 				}
 			}
 		}
+		var placementWait *dispatchPlacementWait
+		if code, _ := ClassifyCauseString(displayCause); code != "" {
+			placementWait = &dispatchPlacementWait{Detail: reason, Code: code}
+		}
 		changed := func(run *dispatchExecution) bool {
 			return deref(run.WaitDetail) != reason || probeHold != (run.HomeProbeWaitSince != nil) ||
-				defect != isTrue(run.PlacementDefect) || valueOr(run.QuotaWait) != valueOr(quota)
+				defect != isTrue(run.PlacementDefect) || valueOr(run.QuotaWait) != valueOr(quota) ||
+				valueOr(run.PlacementWait) != valueOr(placementWait)
 		}
 		if changed(cur) {
 			claimed, err := claimRow(q, id)
@@ -2476,6 +2491,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
 			cur.QuotaWait = quota
+			cur.PlacementWait = placementWait
 			cur.PlacementDefect = nil
 			if defect {
 				cur.PlacementDefect = new(true)

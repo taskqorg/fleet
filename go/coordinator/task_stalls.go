@@ -198,7 +198,7 @@ func workStallsPreparing(q *Request, r *contract.WorkStallsViewRequest) ([]contr
 			}
 			stall.Reason = "No host assigned · " + coverageHarnessLabel(quota.Harness) + " quota " + quotaResetLabel(quota, loc)
 		default:
-			detail := preparationWaitReason(waitDetail, row.WaitReason, scopeOf(q.person) == nil)
+			detail := preparationWaitReason(waitDetail, row.WaitReason, scopeOf(q.person) == nil, RefusalCode(row.PlacementRefusal))
 			stall.Reason = "No host assigned · " + detail
 		}
 		if i, found := index[row.ID]; found {
@@ -213,7 +213,7 @@ func workStallsPreparing(q *Request, r *contract.WorkStallsViewRequest) ([]contr
 	return stalls, next, nil
 }
 
-func preparationWaitReason(detail, reason string, full bool) string {
+func preparationWaitReason(detail, reason string, full bool, refusal RefusalCode) string {
 	switch detail {
 	case noDispatchHost:
 		return "Waiting for a compatible host"
@@ -229,7 +229,15 @@ func preparationWaitReason(detail, reason string, full bool) string {
 	if full && detail != "" {
 		return detail
 	}
-	if waitingForWorkerSlot(detail) {
+	switch refusal {
+	case RefusalHostConcurrency, RefusalHostOverloaded:
+		return "Waiting for a free worker slot"
+	case RefusalHostOffline, RefusalHostUpdating, RefusalHostPaused:
+		return "Waiting for a compatible host"
+	case RefusalReadinessSignInExpired, RefusalSubscriptionNotReady:
+		return "Waiting for an eligible sign-in"
+	}
+	if strings.Contains(detail, " is at concurrency limit (") {
 		return "Waiting for a free worker slot"
 	}
 	switch reason {
@@ -246,12 +254,15 @@ func preparationWaitReason(detail, reason string, full bool) string {
 	}
 }
 
-func waitingForWorkerSlot(detail string) bool {
-	return strings.Contains(detail, " is at concurrency limit (")
-}
-
-func waitingForDispatchHost(detail string) bool {
-	return detail == noDispatchHost || detail == waitHostOrQuota || waitingForWorkerSlot(detail)
+func waitingForDispatchHost(run dispatchExecution) bool {
+	detail := deref(run.WaitDetail)
+	if wait := run.PlacementWait; wait != nil && wait.Detail == detail {
+		switch wait.Code {
+		case RefusalHostOffline, RefusalHostUpdating, RefusalHostPaused, RefusalHostOverloaded, RefusalHostConcurrency:
+			return true
+		}
+	}
+	return detail == noDispatchHost || detail == waitHostOrQuota || strings.Contains(detail, " is at concurrency limit (")
 }
 
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {
