@@ -1621,7 +1621,7 @@ func finishArtifactVerification(ctx context.Context, a *App, x *Artifact, s *Sto
 	if err := promote(ctx, a, t, s, staging, keyOf(x), x.Size); err != nil {
 		return none, err
 	}
-	stored, err := settleReservation(ctx, a, x, s, c)
+	stored, waiting, err := settleReservation(ctx, a, x, s, c)
 	if err != nil {
 		return none, err
 	}
@@ -1631,25 +1631,65 @@ func finishArtifactVerification(ctx context.Context, a *App, x *Artifact, s *Sto
 	if err := t.Delete(s.Bucket, staging); err != nil {
 		slog.Warn("artifact staging object kept after verification", "artifact", x.ID, "store", s.ID, "key", staging, "err", err)
 	}
-	if err := settleCopy(ctx, a, x); err != nil {
-		return none, err
+	if waiting {
+		if err := settleCopy(ctx, a, x); err != nil {
+			return none, err
+		}
 	}
 	return contract.ArtifactStateReply{State: "stored"}, nil
 }
 
-func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) (bool, error) {
-	stored := false
-	err := txCtx(ctx, a, func(tx pgx.Tx) error {
-		stored = false
+// settleReservation: the verified copy and its stored artifact, without GLOBAL. The copy row lock (artifactCopyTransition)
+// and the object lock (a purge of the content takes it too) fence the reservation; the execution lock, which receipts take
+// before they set an execution waiting on artifacts, makes waiting a decision that cannot change before this commit. A
+// request inside the caller's transaction keeps the caller's locks. waiting: the execution waits on artifacts, so the
+// caller still settles it (settleCopy takes GLOBAL and DISPATCH); any other execution needs nothing: a receipt that
+// gates it later reads this stored artifact.
+func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) (stored, waiting bool, err error) {
+	var locks []string
+	if x.ExecutionID != nil {
+		locks = []string{"execution:" + *x.ExecutionID}
+	}
+	run := func(tx pgx.Tx) error {
+		stored, waiting = false, false
 		tctx := context.WithValue(ctx, txKey{}, tx)
+		if len(locks) > 0 {
+			if err := acquireTxLocks(ctx, tx, locks...); err != nil {
+				return err
+			}
+		}
+		if err := objectLock(ctx, tx, s.ID, keyOf(x)); err != nil {
+			return err
+		}
 		fresh, err := copyOf(tctx, a, x.ID, s.ID)
 		if err != nil || !c.sameReservation(fresh) {
 			return err
 		}
 		stored = true
-		return copyVerified(tctx, tx, x, s)
-	})
-	return stored, err
+		if err := copyVerified(tctx, tx, x, s); err != nil {
+			return err
+		}
+		if x.ExecutionID == nil || x.Role == contract.BlockedDiagnosticRole {
+			return nil
+		}
+		e, err := db.New(tx).ExecutionByID(ctx, *x.ExecutionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		waiting = err == nil && e.State == "waiting" && deref(e.WaitReason) == "artifacts"
+		return err
+	}
+	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
+		if !txWrites(tx) {
+			return false, false, errors.New("settleReservation inside a read transaction")
+		}
+		// The caller's transaction may hold no execution lock: settle unconditionally, as before.
+		err = run(tx)
+		waiting = waiting || stored
+		return stored, waiting, err
+	}
+	err = a.store.Write(ctx, nil, locks, func(q *Request) error { return run(q.tx) })
+	return stored, waiting, err
 }
 
 // artifactDeclare: an agent's required declaration (artifact_save required=true), recorded on the execution.
@@ -2072,7 +2112,7 @@ func expireLeases(ctx context.Context, a *App) error {
 					}
 				}
 			} else if n, err := objectSizeProbe(ctx, a, s, keyOf(x)); err == nil && n == x.Size {
-				stored, err := settleReservation(ctx, a, x, s, c)
+				stored, _, err := settleReservation(ctx, a, x, s, c)
 				if err != nil {
 					return err
 				}
