@@ -1682,8 +1682,8 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		status = "stopped"
 	case l.state != nil && l.state.Success() && l.completed:
 		status = "completed"
-	case l.settled && l.completed:
-		// Own teardown after the final result: the process was killed, so the exit code says nothing.
+	case l.settled && l.completed && l.state != nil && !l.state.Exited():
+		// Own teardown after the final result: only a process ended by our signal counts; a nonzero self-exit stays failed.
 		status = "completed"
 	}
 	if err := e.finish(l.command, status, l.native); err != nil {
