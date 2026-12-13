@@ -89,12 +89,18 @@ func testReviewReplanPreparingAtLimit(t *testing.T, placed, handedOut bool) {
 	t.Helper()
 	e := openTestCoordinator(t, false)
 	taskID, plan := startReplanForDeadline(t, e)
+	const lockedAccount = "invented-busy-account"
 	if placed {
 		host := "replan-prep-host"
 		e.registerHost(t, host)
 		lifecycleSQL(t, e, `UPDATE execution SET state='preparing', host_id=$2, data=data-'stopRequested' WHERE id=$1`, plan.ExecutionID, host)
 		lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
 			VALUES($1,$2,$3,$4,'start','pending',$5,'{}')`, newID(), plan.ExecutionID, plan.SessionID, host, handedOut)
+		if !handedOut {
+			lifecycleSQL(t, e, `UPDATE execution SET wait_reason=$2,
+				data=data || jsonb_build_object('waitReason',$2::text,'waitDetail',$3::text) WHERE id=$1`,
+				plan.ExecutionID, accountHandoutWaitReason, (accountHandoutLockTimeout{lockedAccount}).Error())
+		}
 	}
 	limit := plan.StartedAt.Add(recoveryWindow)
 	if got := replanDeadlineStep(t, e, taskID, limit.Add(-time.Minute)); got != "" {
@@ -110,6 +116,14 @@ func testReviewReplanPreparingAtLimit(t *testing.T, placed, handedOut bool) {
 	runLifecycleWake(t, e, wakeID, limit.Add(time.Minute))
 	if n := replanOwnerCards(t, e, taskID); n != 1 {
 		t.Fatalf("owner cards after a preparing replan expired = %d, want 1", n)
+	}
+	if placed && !handedOut {
+		var reason string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question
+			WHERE task_id=$1 AND state='open' AND data ? 'reviewConvergence'`, taskID).Scan(&reason); err != nil ||
+			!strings.Contains(reason, "account row lock") || !strings.Contains(reason, lockedAccount) {
+			t.Fatalf("replan owner card omitted the account lock wait: %q (%v)", reason, err)
+		}
 	}
 	var state string
 	var stop bool

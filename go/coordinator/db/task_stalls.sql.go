@@ -306,6 +306,8 @@ WITH signals AS (
              AND GREATEST(coalesce(last_ev.at, ax.started_at, ax.updated_at), $3::timestamptz) <= $2::timestamptz - make_interval(secs => $5::float8) THEN 'silent'
            ELSE '' END::text AS kind,
       CASE WHEN ax.state='running' THEN 'The run sent no progress for an hour'
+           WHEN ax.data->>'waitReason'='account-row-lock' AND nullif(ax.data->>'waitDetail','') IS NOT NULL
+             THEN ax.data->>'waitDetail'
            WHEN ax.state='cancelled' THEN 'The run never started on its host and was cancelled at its handoff limit'
            ELSE 'The run was placed on a host and sent no event within its handoff limit' END::text AS reason,
       CASE WHEN ax.state='running' THEN coalesce(last_ev.at, ax.started_at, ax.updated_at)

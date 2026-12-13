@@ -128,6 +128,10 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "Fleet could not verify replan execution ownership.")
 	}
 	deadline := r.StartedAt.Add(recoveryWindow)
+	accountWait := ""
+	if rawText(e.rest["waitReason"]) == accountHandoutWaitReason {
+		accountWait = rawText(e.rest["waitDetail"])
+	}
 	if !e.terminal() {
 		if now.Before(deadline) {
 			return "", deadline, nil
@@ -148,13 +152,13 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		}
 		reason := "The replan is still active " + reviewReplanStopGrace.String() + " after its limit."
 		if e.State == "preparing" {
-			reason = "Fleet did not observe the replan start within its limit."
+			reason = firstString(accountWait, "Fleet did not observe the replan start within its limit.")
 		}
 		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, reason)
 	}
 	switch {
 	case r.TimedOut:
-		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan timed out.")
+		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, firstString(accountWait, "The replan timed out."))
 	case e.unconfirmed():
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan stopped with an unconfirmed result.")
 	case e.State != "succeeded" || e.Report != nil && e.Report.Outcome == "failed":

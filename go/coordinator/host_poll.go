@@ -918,6 +918,13 @@ type pollExecutionView struct {
 }
 
 const handoutPermissionWait = "Waiting for current project and message authority to hand out the command."
+const accountHandoutWaitReason = "account-row-lock"
+
+type accountHandoutLockTimeout struct{ accountID string }
+
+func (e accountHandoutLockTimeout) Error() string {
+	return fmt.Sprintf("Waiting for the account row lock on account %s before handing out the start command.", e.accountID)
+}
 
 // Check authority before first delivery. A committed handout can already be in flight.
 func commandHandoutAuthority(q *Request, cv pollCommandView, e agentExecution, kind string) (bool, error) {
@@ -979,7 +986,22 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 	if json.Unmarshal(effective, &binding) != nil || binding.AccountID == "" {
 		return true, nil
 	}
-	row, err := q.db().AccountRowForHandout(q.ctx(), binding.AccountID)
+	var row db.ManagedAccount
+	err := withSavepoint(q, func(sub *Request) error {
+		// Queue behind short account writes while bounding the time the poll holds its other locks.
+		if err := sub.db().TxSetLockTimeout(sub.ctx(), "5s"); err != nil {
+			return err
+		}
+		var err error
+		row, err = sub.db().AccountRowForHandout(sub.ctx(), binding.AccountID)
+		if pgCode(err) == "55P03" {
+			return accountHandoutLockTimeout{binding.AccountID}
+		}
+		if err != nil {
+			return err
+		}
+		return sub.db().TxResetLockTimeout(sub.ctx())
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -1116,6 +1138,16 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	}
 	if cv.HandedOut != nil && !*cv.HandedOut && (cv.Kind == "start" || cv.Kind == "steer") {
 		allowed, err := commandHandoutAuthority(wq, cv, agentView[agentExecution](e), string(row.Kind))
+		var accountWait accountHandoutLockTimeout
+		if errors.As(err, &accountWait) {
+			// The account savepoint has rolled back. The execution fence still holds.
+			detail := accountWait.Error()
+			if deref(row.WaitReason) == accountHandoutWaitReason && rawText(e["waitDetail"]) == detail {
+				return nil, nil
+			}
+			return nil, wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: cv.ExecutionID,
+				WaitReason: ptr(accountHandoutWaitReason), WaitDetail: &detail})
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1171,6 +1203,11 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 	}
 	if cv.HandedOut != nil && !*cv.HandedOut {
+		if cv.Kind == "start" && deref(row.WaitReason) == accountHandoutWaitReason {
+			if err := wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: cv.ExecutionID, WaitDetail: ptr("")}); err != nil {
+				return nil, err
+			}
+		}
 		if err := wq.db().CommandHandOut(wq.ctx(), cv.ID); err != nil {
 			return nil, err
 		}
