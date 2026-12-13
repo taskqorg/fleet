@@ -955,7 +955,7 @@ func runWorker(args []string) error {
 			_ = lw.emit(workerRecord{Kind: "fleet_event", EventSeq: l.seq, EventType: string(contract.FleetEventTypeProcessCleanupUnknown), Data: json.RawMessage(enc(M{"reason": ownedErr.Error()}))})
 		}
 		orphans, scanErr := cleanupRun(spec.DataDir, spec.Execution)
-		l.orphans = orphans
+		l.orphans += orphans // a settle sweep's kills stay counted
 		if scanErr != nil {
 			mu.Lock()
 			markCleanupUnknown(cleanupRunScanFailed)
@@ -1025,6 +1025,15 @@ func runWorker(args []string) error {
 				// Descendants can keep stdout open or await their MCP owner.
 				processesUnresolved = !cleanup()
 				shutdownC = time.After(shutdownGrace)
+			} else {
+				// Claude exited after its final result but before the settle tick: an escaped descendant can
+				// still hold stdout open, so sweep the run now rather than wait for EOF.
+				mu.Lock()
+				late := !l.resultAt.IsZero() && !l.settled
+				mu.Unlock()
+				if late {
+					processesUnresolved = !cleanup()
+				}
 			}
 			checkProcesses()
 		case <-shutdownC:
@@ -1064,10 +1073,12 @@ func runWorker(args []string) error {
 			if l.settleDue(time.Now()) {
 				// A Claude process outlived its final result: end the owned tree, then sweep the run's escaped
 				// descendants, which can hold stdout open. settled is set only once our own kill went out.
+				// An already-dead leader is not our kill: settled needs the leader alive when cleanup began.
+				leaderAlive := l.leaderAlive()
 				if killOwned() != nil {
 					markCleanupUnknown(cleanupOwnedFailed)
 				} else {
-					l.settled = true
+					l.settled = leaderAlive
 				}
 				mu.Unlock()
 				if orphans, err := cleanupRun(spec.DataDir, spec.Execution); err != nil {
@@ -1076,7 +1087,7 @@ func runWorker(args []string) error {
 					mu.Unlock()
 				} else {
 					mu.Lock()
-					l.orphans = orphans
+					l.orphans += orphans
 					mu.Unlock()
 				}
 				mu.Lock()

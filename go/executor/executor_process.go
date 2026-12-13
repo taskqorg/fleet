@@ -317,6 +317,20 @@ func (l *live) settleDue(now time.Time) bool {
 	return !l.resultAt.IsZero() && !l.settled && !l.stopped && !l.cleanupUnknown && !l.exitedNow() && now.Sub(l.resultAt) >= resultGrace
 }
 
+// leaderAlive: the launched process is still running as the identity the run owns.
+func (l *live) leaderAlive() bool {
+	if l.cmd == nil || l.cmd.Process == nil || l.exitedNow() {
+		return false
+	}
+	pid := l.cmd.Process.Pid
+	table, err := processes()
+	if err != nil || !running(table, pid) {
+		return false
+	}
+	id, err := identity(pid)
+	return err == nil && id == l.owned[pid]
+}
+
 // settledCompleted: an own teardown after the final result; only a process ended by our SIGKILL counts, a nonzero
 // self-exit or another signal (a crash) stays failed.
 func (l *live) settledCompleted() bool {
@@ -1244,10 +1258,11 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 	}
 	if l.settleDue(time.Now()) {
 		// Tear down first; settled is set only once our own kill went out, so an earlier crash never counts as settled.
+		leaderAlive := l.leaderAlive() // an already-dead leader is not our kill
 		if l.cleanup() != nil {
 			l.cleanupUnknown = true
 		} else {
-			l.settled = true
+			l.settled = leaderAlive
 		}
 		if !l.swept {
 			var err error

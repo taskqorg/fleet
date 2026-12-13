@@ -703,6 +703,9 @@ func TestSettleAfterFinalResult(t *testing.T) {
 	if !l.settleDue(now.Add(resultGrace)) {
 		t.Fatal("not settled after the grace")
 	}
+	if !l.leaderAlive() {
+		t.Fatal("live leader not recognised")
+	}
 	if err := l.cleanup(); err != nil {
 		t.Fatal(err)
 	}
@@ -713,6 +716,9 @@ func TestSettleAfterFinalResult(t *testing.T) {
 	}
 	if l.settleDue(now.Add(time.Hour)) {
 		t.Fatal("settled an exited run")
+	}
+	if l.leaderAlive() {
+		t.Fatal("dead leader counted alive")
 	}
 }
 
