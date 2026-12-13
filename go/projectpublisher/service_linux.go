@@ -400,8 +400,13 @@ func (p *publisher) run(w http.ResponseWriter, r *http.Request, op Operation, pa
 	}
 	if op.Action == ClosePR {
 		ref := contract.RepoRef{Provider: "github", Host: Host, Slug: Repo}
-		result, err := ManagedRetirementStep(ref, op, func(method, path string, payload, out any) error {
-			return g.rest(ctx, method, path, payload, out)
+		result, err := ManagedRetirementStep(ctx, ref, op, func(callCtx context.Context, method, path string, payload, out any) error {
+			// Get an issue exposes the PR's current closer. Fleet's
+			// public repository supports this read without an Issues grant.
+			if method == http.MethodGet && path == repoPath+"/issues/"+strconv.FormatInt(op.Number, 10) {
+				return g.installation.api(callCtx, "", method, path, nil, out)
+			}
+			return g.rest(callCtx, method, path, payload, out)
 		}, Actor, func(branch, head string) error {
 			return deleteRemoteBranch(ctx, branch, head, t)
 		})

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +20,7 @@ func closeForgeRequest(ctx forgeContext, ref contract.RepoRef, head, requestID, 
 	if ref.Provider == "gitlab" {
 		cli = "glab"
 	}
-	api := func(method, path string, payload, out any) error {
+	api := func(_ context.Context, method, path string, payload, out any) error {
 		args := []string{"api", "--hostname", ref.Host, "--method", method, "--include", strings.TrimPrefix(path, "/")}
 		if payload != nil {
 			args = append(args, "--input", "-")
@@ -52,7 +53,7 @@ func closeForgeRequest(ctx forgeContext, ref contract.RepoRef, head, requestID, 
 		Base: ctx.Base, Head: head, Body: comment, KeepBranch: ctx.KeepBranch,
 	}
 	result, err := projectpublisher.RunRetirement(ref, op, func(step projectpublisher.Operation) (projectpublisher.RetirementObservation, error) {
-		return projectpublisher.ManagedRetirementStep(ref, step, api, "", func(branch, head string) error {
+		return projectpublisher.ManagedRetirementStep(context.Background(), ref, step, api, "", func(branch, head string) error {
 			return deleteForgeBranch(ctx, ref, cli, branch, head)
 		})
 	}, ctx.checkpointRetirement)
