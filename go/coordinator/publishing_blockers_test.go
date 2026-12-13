@@ -13,6 +13,73 @@ import (
 	"fleet/coordinator/db"
 )
 
+// A post-merge native release report survives PR reconciliation until there
+// is coverage for its exact merged head. Publication is independent of landing.
+func TestFleetReleaseBlockerRequiresCoveringNativeRelease(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now().UTC()
+	d := deliveryBlocker{Provider: "github", Host: "github.com", Repo: githubPublicRepo,
+		Branch: "fleet/release-fixture", Number: 123, Head: strings.Repeat("a", 40),
+		Task: "ended-release-fixture", Run: 456, Attempt: 1, Job: 789,
+		Operation: "release", Reason: "diagnostics_unavailable"}
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES ($1,'specq','Ended release fixture','cancelled')`, d.Task)
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var p db.Problem
+	write(func(q *Request) (err error) {
+		p, err = raiseDeliveryBlocker(q, "specq", "", d)
+		return err
+	})
+	pr := ghPull{Number: d.Number, Head: ghPullHead{Ref: d.Branch, SHA: d.Head},
+		MergeSHA: strings.Repeat("b", 40), MergedAt: ptr(now.Add(-time.Minute).Format(time.RFC3339))}
+	pr.Head.Repo.FullName = d.Repo
+	receipt := contract.PublishingHostRecord{Provider: d.Provider, Host: d.Host, Repo: d.Repo,
+		Number: d.Number, Branch: d.Branch, HeadSha: d.Head, State: "MERGED", ProjectId: ptr("specq"),
+		Result: jsonBytes(doc{"observedAt": now.Add(time.Minute)})}
+	observe := func(pr ghPull, want string, releases ...ghRelease) {
+		t.Helper()
+		g := ghRepo{closed: []ghPull{pr}, releases: releases}
+		coverage := observeFleetReleaseCoverage(e.ctx, e.app, []string{"specq"}, g)
+		write(func(q *Request) error {
+			repo := &deliveryRepo{projects: []string{"specq"}, releaseCovered: coverage,
+				ci: githubDeliveryFacts(g, now.Add(time.Minute))}
+			if err := observeDeliveryProblems(q, deliveryState{repos: map[string]*deliveryRepo{d.Repo: repo}}); err != nil {
+				return err
+			}
+			if err := observePublishingBlockers(q, &receipt); err != nil {
+				return err
+			}
+			got, err := q.db().ProblemGet(q.ctx(), p.ID)
+			if err != nil {
+				return err
+			}
+			if got.State != want {
+				t.Fatalf("release coverage %v: Problem is %s, want %s", coverage, got.State, want)
+			}
+			return nil
+		})
+	}
+	observe(pr, "open")
+	var data publishingBlockerData
+	if err := json.Unmarshal(p.Data, &data); err != nil || data.Delivery.Job != d.Job || data.NextStep == "" ||
+		!slices.Equal(data.Links, []string{"https://github.com/taskqorg/fleet/actions/runs/456/attempts/1"}) {
+		t.Fatalf("missing diagnostic evidence: %s (%v)", p.Data, err)
+	}
+	native := ghRelease{Tag: "v1.261213.1", Target: pr.MergeSHA, Published: now.Format(time.RFC3339)}
+	ui := ghRelease{Tag: "ui-1.261213.0-v1.261213.1", Target: pr.MergeSHA, Published: now.Add(-time.Second).Format(time.RFC3339)}
+	unresolved := native
+	unresolved.Target = "main"
+	observe(pr, "open", ui, unresolved)
+	wrong := pr
+	wrong.Head.SHA = strings.Repeat("d", 40)
+	observe(wrong, "open", native)
+	observe(pr, "closed", ui, native)
+}
+
 // T-FLT-143: the normal worker route reports a single bot-owned operational
 // Problem. Only a real structured decision reaches a person. An owner answer
 // reaches the duty bot once, even if two surfaces submit it at the same time.

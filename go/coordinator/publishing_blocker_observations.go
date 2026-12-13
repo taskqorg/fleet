@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,6 +85,9 @@ func (d deliveryBlocker) repositoryKey() string {
 }
 
 func (o deliveryEvidence) conflicts(d deliveryBlocker, afterReport bool) bool {
+	if d.isFleetRelease() {
+		return false // PR-head CI evidence cannot settle a post-merge release.
+	}
 	if revision, ok := o.Changes[d.Number]; ok {
 		if revision.Closed || revision.Branch != "" && revision.Branch != d.Branch ||
 			revision.Head != "" && d.Head != "" && revision.Head != d.Head {
@@ -131,6 +136,91 @@ func (d deliveryBlocker) isCI() bool {
 	return d.Operation == "ci_logs" || d.Operation == "rerun_failed"
 }
 
+func (d deliveryBlocker) isFleetRelease() bool {
+	return d.Operation == "release" && d.repositoryKey() == githubPublicRepo
+}
+
+// Observe release Problems independently of task activity and the first
+// display release, which may be UI-only. Provider reads run outside write locks.
+func observeFleetReleaseCoverage(ctx context.Context, a *App, projects []string, g ghRepo) map[string]string {
+	var problems []db.Problem
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		problems, err = q.db().OpenDeliveryProblems(q.ctx(), db.OpenDeliveryProblemsParams{
+			Host: ptr("github.com"), Repo: ptr(githubPublicRepo),
+		})
+		return err
+	}); err != nil {
+		log.Printf("delivery: read Fleet release Problems: %v", err)
+		return nil
+	}
+	covered := map[string]string{}
+	for _, p := range problems {
+		project := deref(p.ProjectID)
+		var data publishingBlockerData
+		if !slices.Contains(projects, project) || json.Unmarshal(p.Data, &data) != nil || !data.Delivery.isFleetRelease() {
+			continue
+		}
+		d := data.Delivery
+		if d.Number <= 0 || !validCommitSHA(d.Head) {
+			continue
+		}
+		pr, err := fleetReleaseBlockerPull(ctx, a, project, d.Number, g.closed)
+		if err != nil {
+			log.Printf("delivery: read Fleet release blocker PR %d: %v", d.Number, err)
+			continue
+		}
+		tag, err := coveringNativeRelease(d, pr, g.releases, func(merge, target string) (bool, error) {
+			return fleetReleaseContains(ctx, a, project, merge, target)
+		})
+		if err != nil {
+			log.Printf("delivery: read native release ancestry for PR %d: %v", d.Number, err)
+		}
+		if tag != "" {
+			covered[p.ID] = tag
+		}
+	}
+	return covered
+}
+
+func fleetReleaseBlockerPull(ctx context.Context, a *App, project string, number int64, closed []ghPull) (ghPull, error) {
+	for _, pr := range closed {
+		if pr.Number == number {
+			return pr, nil
+		}
+	}
+	owner, repo, _ := strings.Cut(githubPublicRepo, "/")
+	raw, _, err := githubRead(ctx, a, project, "pull_get", map[string]string{
+		"owner": owner, "repo": repo, "number": strconv.FormatInt(number, 10),
+	})
+	var pr ghPull
+	if err == nil {
+		err = json.Unmarshal(raw, &pr)
+	}
+	return pr, err
+}
+
+func coveringNativeRelease(d deliveryBlocker, pr ghPull, releases []ghRelease, contains func(string, string) (bool, error)) (string, error) {
+	merged, err := time.Parse(time.RFC3339, deref(pr.MergedAt))
+	if err != nil || pr.Number != d.Number || pr.Head.Ref != d.Branch || pr.Head.SHA != d.Head ||
+		!strings.EqualFold(pr.Head.Repo.FullName, d.Repo) || !validCommitSHA(pr.MergeSHA) {
+		return "", nil
+	}
+	var readErr error
+	for _, release := range releases {
+		published, err := time.Parse(time.RFC3339, release.Published)
+		if err != nil || published.Before(merged) || release.Draft || !strings.HasPrefix(release.Tag, "v") ||
+			!releaseVersionRe.MatchString(releaseVersionOf(release.Tag)) || !validCommitSHA(release.Target) {
+			continue
+		}
+		ok, err := contains(pr.MergeSHA, release.Target)
+		readErr = errors.Join(readErr, err)
+		if err == nil && ok {
+			return release.Tag, nil
+		}
+	}
+	return "", readErr
+}
+
 func observeDeliveryProblems(q *Request, s deliveryState) error {
 	rows, err := q.db().OpenDeliveryProblems(q.ctx(), db.OpenDeliveryProblemsParams{})
 	if err != nil {
@@ -144,10 +234,21 @@ func observeDeliveryProblems(q *Request, s deliveryState) error {
 		if data.Delivery.mergePermission() {
 			continue
 		}
-		repo := s.repos[data.Delivery.repositoryKey()]
-		if repo != nil && slices.Contains(repo.projects, deref(p.ProjectID)) &&
-			!repo.ci.ReadAt.Before(p.SeenAt) && repo.ci.conflicts(data.Delivery, !repo.ci.OpenListReadAt.Before(p.SeenAt)) {
-			if err := closeDeliveryBlocker(q, p, "cleared", "The delivery head or CI run changed"); err != nil {
+		d := data.Delivery
+		repo := s.repos[d.repositoryKey()]
+		if repo == nil || !slices.Contains(repo.projects, deref(p.ProjectID)) || repo.ci.ReadAt.Before(p.SeenAt) {
+			continue
+		}
+		reason := ""
+		if d.isFleetRelease() {
+			if tag := repo.releaseCovered[p.ID]; tag != "" {
+				reason = "Published native release " + tag + " covers the merged change"
+			}
+		} else if repo.ci.conflicts(d, !repo.ci.OpenListReadAt.Before(p.SeenAt)) {
+			reason = "The delivery head or CI run changed"
+		}
+		if reason != "" {
+			if err := closeDeliveryBlocker(q, p, "cleared", reason); err != nil {
 				return err
 			}
 		}
@@ -203,6 +304,9 @@ func observePublishingBlockers(q *Request, b *contract.PublishingHostRecord) err
 func publishingBlockerResolution(d deliveryBlocker, b *contract.PublishingHostRecord) string {
 	if d.mergePermission() {
 		return "" // Problems duty verifies the publishing identity after the owner restores access.
+	}
+	if d.isFleetRelease() {
+		return ""
 	}
 	if d.Provider != b.Provider || d.Branch != b.Branch || d.Number != 0 && d.Number != b.Number {
 		return ""
@@ -268,7 +372,7 @@ func observeCIRecoveryBlockers(q *Request, row db.PublishingCiRecovery, p ciReco
 			return err
 		}
 		d := data.Delivery
-		if d.mergePermission() || d.Branch != deref(p.Target.Branch) || d.Number != row.Number || d.Head != row.HeadSha {
+		if d.mergePermission() || d.isFleetRelease() || d.Branch != deref(p.Target.Branch) || d.Number != row.Number || d.Head != row.HeadSha {
 			continue
 		}
 		sameRun := d.Run == row.RunNumber
