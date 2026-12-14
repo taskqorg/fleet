@@ -327,3 +327,29 @@ WHERE q.state = 'open'
   AND p.data->>'code' = 'delivery-observation-unavailable'
   AND p.data->>'change' = sqlc.arg(change)::text
 ORDER BY q.seq;
+
+-- name: DeliveryLinkedReplacement :one
+-- Whether a closed change was retired by Fleet (a closed forge_retirement record for its exact request, branch and head)
+-- and a different live task in the project, joined to this task by an explicit task dependency in either direction,
+-- has its own managed publication of another request in the same repository. Free text is never read.
+SELECT EXISTS (
+ SELECT 1 FROM forge_retirement r
+ JOIN task_dependency d ON (d.task_id = sqlc.arg(task_id)::text OR d.depends_on_task_id = sqlc.arg(task_id)::text)
+ JOIN task rt ON rt.id = CASE WHEN d.task_id = sqlc.arg(task_id)::text THEN d.depends_on_task_id ELSE d.task_id END
+ JOIN execution e ON e.task_id = rt.id AND e.project_id = rt.project_id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+ WHERE r.project_id = sqlc.arg(project_id)::text AND r.forge_host = sqlc.arg(host)::text
+  AND (r.repo = sqlc.arg(repo)::text OR (r.provider = 'github' AND lower(r.repo) = lower(sqlc.arg(repo)::text)))
+  AND r.request_number = sqlc.arg(number)::bigint AND r.source_ref = sqlc.arg(source_ref)::text
+  AND r.expected_head_sha = sqlc.arg(head_sha)::text AND r.closed_at IS NOT NULL
+  AND rt.project_id = r.project_id AND rt.id <> sqlc.arg(task_id)::text
+  AND rt.state IN ('queued', 'in_progress', 'waiting', 'paused') AND rt.accepted_at IS NULL AND rt.tombstoned_at IS NULL
+  AND EXISTS (
+   SELECT 1 FROM audit_log a
+   WHERE a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
+    AND a.target = 'publishing:' || sqlc.arg(repo)::text
+    AND a.value->>'provider' = sqlc.arg(provider)::text AND a.value->>'host' = sqlc.arg(host)::text
+    AND a.field IN ('publish_draft', 'republish_draft')
+    AND coalesce(a.value->>'error', '') = ''
+    AND (a.value->>'number') ~ '^[0-9]+$' AND (a.value->>'number')::bigint <> sqlc.arg(number)::bigint
+  )
+)::boolean;

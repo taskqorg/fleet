@@ -493,6 +493,24 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		return skip("change-superseded")
 	}
+	if o.closed && readErr == nil {
+		// A closure Fleet recorded, whose slice moved to a linked live task that publishes its own change, needs no restart-or-cancel card.
+		// The linked task tracks its own change; this task, its other slices and every gate stay as they are.
+		w := target.worker
+		linked, err := q.db().DeliveryLinkedReplacement(q.ctx(), db.DeliveryLinkedReplacementParams{
+			TaskID: id, ProjectID: deref(t.ProjectID), Host: target.ref.Host, Repo: target.ref.Slug, Provider: target.ref.Provider,
+			Number: workerNumber(w.Number), SourceRef: w.Branch, HeadSha: w.Head,
+		})
+		if err != nil {
+			return err
+		}
+		if linked {
+			if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
+				return err
+			}
+			return skip("change-superseded-by-linked-task")
+		}
+	}
 	if o.closed && readErr == nil && deref(t.WaitReason) == awaitingReviewReplan {
 		_, decision := closedChangeQuestionSpec(db.Problem{}, target, o, o.head, false)
 		if _, _, err := closedChangeReplan(q, t, decision.ClosedChange); errors.Is(err, errTaskWaitingReviewReplan) {

@@ -310,6 +310,60 @@ func (q *Queries) DeliveryCompletionReceipt(ctx context.Context, executionID str
 	return i, err
 }
 
+const deliveryLinkedReplacement = `-- name: DeliveryLinkedReplacement :one
+SELECT EXISTS (
+ SELECT 1 FROM forge_retirement r
+ JOIN task_dependency d ON (d.task_id = $1::text OR d.depends_on_task_id = $1::text)
+ JOIN task rt ON rt.id = CASE WHEN d.task_id = $1::text THEN d.depends_on_task_id ELSE d.task_id END
+ JOIN execution e ON e.task_id = rt.id AND e.project_id = rt.project_id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+ WHERE r.project_id = $2::text AND r.forge_host = $3::text
+  AND (r.repo = $4::text OR (r.provider = 'github' AND lower(r.repo) = lower($4::text)))
+  AND r.request_number = $5::bigint AND r.source_ref = $6::text
+  AND r.expected_head_sha = $7::text AND r.closed_at IS NOT NULL
+  AND rt.project_id = r.project_id AND rt.id <> $1::text
+  AND rt.state IN ('queued', 'in_progress', 'waiting', 'paused') AND rt.accepted_at IS NULL AND rt.tombstoned_at IS NULL
+  AND EXISTS (
+   SELECT 1 FROM audit_log a
+   WHERE a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
+    AND a.target = 'publishing:' || $4::text
+    AND a.value->>'provider' = $8::text AND a.value->>'host' = $3::text
+    AND a.field IN ('publish_draft', 'republish_draft')
+    AND coalesce(a.value->>'error', '') = ''
+    AND (a.value->>'number') ~ '^[0-9]+$' AND (a.value->>'number')::bigint <> $5::bigint
+  )
+)::boolean
+`
+
+type DeliveryLinkedReplacementParams struct {
+	TaskID    string
+	ProjectID string
+	Host      string
+	Repo      string
+	Number    int64
+	SourceRef string
+	HeadSha   string
+	Provider  string
+}
+
+// Whether a closed change was retired by Fleet (a closed forge_retirement record for its exact request, branch and head)
+// and a different live task in the project, joined to this task by an explicit task dependency in either direction,
+// has its own managed publication of another request in the same repository. Free text is never read.
+func (q *Queries) DeliveryLinkedReplacement(ctx context.Context, arg DeliveryLinkedReplacementParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryLinkedReplacement,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Host,
+		arg.Repo,
+		arg.Number,
+		arg.SourceRef,
+		arg.HeadSha,
+		arg.Provider,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deliveryQuestionPublication = `-- name: DeliveryQuestionPublication :one
 SELECT lower(a.value->>'state')::text AS state, coalesce(a.value->>'headSha', '')::text AS head, a.at
 FROM execution e JOIN audit_log a ON a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
