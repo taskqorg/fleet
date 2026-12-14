@@ -230,10 +230,27 @@ func accessRecipe(g accessGrant, via string) []string {
 	return append(out, probe, "Credentials stay on PDS18 (fleet secrets); only fingerprints are stored")
 }
 
+// accessOwnerRead: who reads connection details through access_grants (the design's "Who reads connection details"):
+// a full-access caller in Fleet itself. An outside agent connection never does, whoever its person is.
+func accessOwnerRead(q *Request) bool {
+	return fullAccess(q.person) && q.hubProject == "" && q.hubFleet == nil
+}
+
+// redactAccessGrant: v as a caller without accessOwnerRead may read it: kind, level, scope, state, the connection that
+// serves it and whether the last probe passed; nothing that names an address, user, role, credential, recipe or person.
+func redactAccessGrant(v contract.AccessGrantView) contract.AccessGrantView {
+	out := contract.AccessGrantView{Id: v.Id, ProjectId: v.ProjectId, Server: v.Server, Kind: v.Kind, Level: v.Level, State: v.State,
+		RequestId: v.RequestId, Scope: v.Scope, CreatedAt: v.CreatedAt, ExpiresAt: v.ExpiresAt, Connection: v.Connection, Source: v.Source, Redacted: new(true)}
+	if v.Probe != nil {
+		out.Probe = &contract.AccessCheckResult{At: v.Probe.At, Ok: v.Probe.Ok}
+	}
+	return out
+}
+
 func accessGrantView(g accessGrant, via string) contract.AccessGrantView {
 	v := contract.AccessGrantView{Id: g.ID, ProjectId: g.ProjectID, Server: g.ServerID, Kind: contract.AccessKind(g.Kind), Level: contract.AccessLevel(g.Level),
-		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, AskedBy: g.AskedBy, QuestionId: g.QuestionID, Credential: g.Credential,
-		Scope: g.Scope, Reason: g.Reason, Recipe: accessRecipe(g, via), User: accessOSUser(g.ProjectID), Probe: g.Probe, CreatedAt: g.CreatedAt.UnixMilli(),
+		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, AskedBy: &g.AskedBy, QuestionId: g.QuestionID, Credential: g.Credential,
+		Scope: g.Scope, Reason: &g.Reason, Recipe: accessRecipe(g, via), User: new(accessOSUser(g.ProjectID)), Probe: g.Probe, CreatedAt: g.CreatedAt.UnixMilli(),
 		People: g.People, Groups: g.Groups}
 	if g.ExpiresAt != nil {
 		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
@@ -268,7 +285,7 @@ func (s *accessServer) hop() accessHop {
 }
 
 func (s *accessServer) view() contract.AccessServerView {
-	v := contract.AccessServerView{Id: s.ID, Address: s.Address, Via: s.Via, HostKey: s.HostKey, Checked: s.Checked}
+	v := contract.AccessServerView{Id: s.ID, Address: &s.Address, Via: s.Via, HostKey: s.HostKey, Checked: s.Checked}
 	if s.EnrolledAt != nil {
 		v.EnrolledAt = new(s.EnrolledAt.UnixMilli())
 	}
@@ -471,14 +488,49 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		return out, err
 	}
 	via := map[string]string{}
+	for _, s := range servers {
+		via[s.ID] = deref(s.Via)
+	}
+	rows, err := q.db().AccessGrantList(q.ctx(), project)
+	if err != nil {
+		return out, err
+	}
+	// Everyone but accessOwnerRead reads only the grants they may use, never a revoked one, in the redacted form,
+	// and only those grants' servers by id.
+	owner := accessOwnerRead(q)
+	used := map[string]bool{}
+	for _, r := range rows {
+		g := accessGrantOf(db.AccessGrantGetRow(r))
+		if !owner {
+			if source := grantAccessSource(g, q.person); g.State == "revoked" || !source.Project && !hasNamedSource(source) {
+				continue
+			}
+		}
+		view, err := accessGrantAudience(q, g, via[g.ServerID])
+		if err != nil {
+			return out, err
+		}
+		if !owner {
+			view = redactAccessGrant(view)
+		}
+		out.Grants = append(out.Grants, view)
+		used[g.ServerID] = true
+	}
 	enroll := ""
 	for _, s := range servers {
+		if !owner && !used[s.ID] {
+			continue
+		}
+		if !owner {
+			out.Servers = append(out.Servers, contract.AccessServerView{Id: s.ID, Redacted: new(true)})
+			continue
+		}
 		v := accessServer{AccessServerGetRow: db.AccessServerGetRow(s)}
 		_ = json.Unmarshal(s.Payload, &v.accessServerPayload)
 		sv := v.view()
 		// A server that needs enrollment shows its public provisioning command to Fleet administrators.
 		// The read only loads the provisioner key (access_server_add makes it); without it the read answers without the command.
-		if v.needsEnroll() && fullAccess(q.person) {
+		if v.needsEnroll() {
 			if enroll == "" {
 				if signer, err := accessKeyLoad("provisioner"); err == nil {
 					body, _ := accessPublic(signer)
@@ -490,19 +542,6 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 			}
 		}
 		out.Servers = append(out.Servers, sv)
-		via[s.ID] = deref(s.Via)
-	}
-	rows, err := q.db().AccessGrantList(q.ctx(), project)
-	if err != nil {
-		return out, err
-	}
-	for _, r := range rows {
-		g := accessGrantOf(db.AccessGrantGetRow(r))
-		view, err := accessGrantAudience(q, g, via[g.ServerID])
-		if err != nil {
-			return out, err
-		}
-		out.Grants = append(out.Grants, view)
 	}
 	out.Connectors, err = connectorAudiences(q, q.person, project, fullAccess(q.person))
 	return out, err
