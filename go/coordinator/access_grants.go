@@ -347,7 +347,11 @@ func accessHops(q *Request, id string) ([]accessHop, *accessServer, error) {
 		v, err := accessServerGet(q, *s.Via)
 		if err != nil || v == nil {
 			if err == nil {
-				err = fail(409, "Access server "+id+" is not reachable: its jump server is gone")
+				if !accessOwnerRead(q) {
+					err = fail(409, "Access server is not reachable: ask the owner")
+				} else {
+					err = fail(409, "Access server "+id+" is not reachable: its jump server is gone")
+				}
 			}
 			return nil, nil, err
 		}
@@ -775,13 +779,18 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		}
 		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named. Only
 		// someone who may withdraw that card replaces it; a card that cannot be read or judged is not replaced.
-		if hopErr != nil { // a replacement card states the exact recipe, hop included
-			return no, hopErr
-		}
 		if g.QuestionID != nil {
 			if err := accessCardWithdrawable(q, *g.QuestionID); err != nil {
 				return no, err
 			}
+		}
+		if hopErr != nil { // a replacement card states the exact recipe, hop included
+			if !accessOwnerRead(q) {
+				return no, fail(409, "Access server is not reachable: ask the owner")
+			}
+			return no, hopErr
+		}
+		if g.QuestionID != nil {
 			if err := questionsWithdrawKeep(q, *g.QuestionID); err != nil {
 				return no, err
 			}

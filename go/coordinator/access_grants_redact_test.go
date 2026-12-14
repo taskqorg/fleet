@@ -168,8 +168,9 @@ func TestAccessGrantAskAsker(t *testing.T) {
 		e.opInto(t, "project_create", doc{"id": id, "requestId": "create-" + id,
 			"content": doc{"settings": doc{"id": id, "name": id, "contextFiles": []string{}}, "contextFiles": []doc{}}}, e.ownerHeaders(), &doc{})
 	}
+	var boundCreated doc
 	e.opInto(t, "project_create", doc{"id": bound, "requestId": "create-" + bound, "content": doc{"settings": doc{"id": bound, "name": bound, "accessServer": "ask-spare",
-		"contextFiles": []string{}}, "contextFiles": []doc{}}}, e.ownerHeaders(), &doc{})
+		"contextFiles": []string{}}, "contextFiles": []doc{}}}, e.ownerHeaders(), &boundCreated)
 	for _, email := range []string{asker, other} {
 		e.opInto(t, "people_update", doc{"email": email, "name": email, "roles": []string{"operator"}, "projects": []string{project, empty, bound}, "baseVersion": ""},
 			e.ownerHeaders(), &contract.PeopleUpdateReply{})
@@ -255,6 +256,11 @@ func TestAccessGrantAskAsker(t *testing.T) {
 		t.Fatalf("ask behind jump server: %d %v", code, reply)
 	}
 	hopQID := reply["questionId"].(string)
+	// Also create a non-owner write ask (outside audience) on ask-behind before ask-jump is removed (F13).
+	if code, r := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "r-hop-non-owner", "server": "ask-behind", "kind": "postgres", "level": "write",
+		"scope": doc{"database": "appdb", "tables": []string{"orders"}}, "reason": "invented reason"}, as(asker)); code != 200 {
+		t.Fatalf("non-owner write ask behind jump server: %d %v", code, r)
+	}
 	lifecycleSQL(t, e, `ALTER TABLE access_server DROP CONSTRAINT access_server_via_fkey`)
 	lifecycleSQL(t, e, `DELETE FROM access_server WHERE id = 'ask-jump'`)
 	if code, again := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "r-hop", "server": "ask-behind", "kind": "postgres", "level": "read",
@@ -268,6 +274,29 @@ func TestAccessGrantAskAsker(t *testing.T) {
 	var hopCardState string
 	if err := e.app.store.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id = $1`, hopQID).Scan(&hopCardState); err != nil || hopCardState != "open" {
 		t.Fatalf("old approval card after failed scope change: state=%q err=%v", hopCardState, err)
+	}
+	// F13: non-owner changed-scope retry without server must not reveal server name or missing jump server.
+	if code, bad := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "r-hop-non-owner", "kind": "postgres", "level": "write",
+		"scope": doc{"database": "appdb", "tables": []string{"payments"}}, "reason": "invented reason"}, as(asker)); code != 403 && code != 409 || strings.Contains(string(jsonBytes(bad)), "ask-behind") || strings.Contains(strings.ToLower(string(jsonBytes(bad))), "jump") {
+		t.Fatalf("non-owner changed-scope retry leaked hop details: %d %v", code, bad)
+	}
+	// F14: only full access may set, replace, or clear accessServer in project settings.
+	if code, bad := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": "ask-op-create", "requestId": "create-ask-op",
+		"content": doc{"settings": doc{"id": "ask-op-create", "name": "ask-op-create", "accessServer": "ask-db", "contextFiles": []string{}}, "contextFiles": []doc{}}}, as(asker)); code != 403 {
+		t.Fatalf("operator project_create setting accessServer should be 403: %d %v", code, bad)
+	}
+	boundRev := boundCreated["revision"]
+	if code, bad := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": bound, "requestId": "upd-bound-replace", "baseRevision": boundRev,
+		"content": doc{"settings": doc{"id": bound, "name": bound, "accessServer": "ask-db", "contextFiles": []string{}}, "contextFiles": []doc{}}}, as(asker)); code != 403 {
+		t.Fatalf("operator project_update replacing accessServer should be 403: %d %v", code, bad)
+	}
+	if code, bad := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": bound, "requestId": "upd-bound-clear", "baseRevision": boundRev,
+		"content": doc{"settings": doc{"id": bound, "name": bound, "contextFiles": []string{}}, "contextFiles": []doc{}}}, as(asker)); code != 403 {
+		t.Fatalf("operator project_update clearing accessServer should be 403: %d %v", code, bad)
+	}
+	if code, okReply := e.callJSON(t, "POST", "/api/ops/project_update", doc{"projectId": bound, "requestId": "upd-bound-keep", "baseRevision": boundRev,
+		"content": doc{"settings": doc{"id": bound, "name": "ask-bound-renamed", "accessServer": "ask-spare", "contextFiles": []string{}}, "contextFiles": []doc{}}}, as(asker)); code != 200 {
+		t.Fatalf("operator project_update keeping accessServer unchanged should succeed: %d %v", code, okReply)
 	}
 	// A non-owner's native execution ask puts its recipe card on the owner queue, not in the asking conversation (F12).
 	var nativeQID string

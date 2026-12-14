@@ -121,7 +121,7 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	if !fullAccess(q.person) {
 		var previous json.RawMessage
 		if head != nil {
-			previous = recOf(head.Content)["settings"]
+			previous = recOf(json.RawMessage(head.Content))["settings"]
 		}
 		next := bundle["settings"]
 		if !slices.Equal(projectBugsinkNames(recOf(previous)), projectBugsinkNames(recOf(next))) {
@@ -129,6 +129,9 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		}
 		if js(jsonValue(projectCIRerunSetting(previous))) != js(jsonValue(projectCIRerunSetting(next))) {
 			return nil, fail(403, "Changing the CI rerun grant requires Fleet administration access")
+		}
+		if rawText(recOf(previous)["accessServer"]) != rawText(recOf(next)["accessServer"]) {
+			return nil, fail(403, "Changing the project access server requires Fleet administration access")
 		}
 	}
 	if create {
