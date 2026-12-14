@@ -816,12 +816,13 @@ WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.data ? 'nativeLaunchRejected')
+  AND NOT (e.id = ANY($2::text[]))
 `
 
 // Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery),
 // excluding host-fault attempt copies and rejected native launches.
-func (q *Queries) TaskAgentRunCount(ctx context.Context, taskID string) (int64, error) {
-	row := q.db.QueryRow(ctx, taskAgentRunCount, taskID)
+func (q *Queries) TaskAgentRunCount(ctx context.Context, taskID string, exclude []string) (int64, error) {
+	row := q.db.QueryRow(ctx, taskAgentRunCount, taskID, exclude)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -841,6 +842,7 @@ WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.data ? 'nativeLaunchRejected')
+  AND NOT (e.id = ANY($2::text[]))
 GROUP BY 1, 3
 ORDER BY 1, 3
 `
@@ -855,8 +857,8 @@ type TaskAgentRunKindsRow struct {
 
 // The counted agent_run executions of a task by kind (reviewer when attributed by review_task_id, else
 // writer) with observed priced spend per currency and the runs without a priced spend row.
-func (q *Queries) TaskAgentRunKinds(ctx context.Context, taskID string) ([]TaskAgentRunKindsRow, error) {
-	rows, err := q.db.Query(ctx, taskAgentRunKinds, taskID)
+func (q *Queries) TaskAgentRunKinds(ctx context.Context, taskID string, exclude []string) ([]TaskAgentRunKindsRow, error) {
+	rows, err := q.db.Query(ctx, taskAgentRunKinds, taskID, exclude)
 	if err != nil {
 		return nil, err
 	}
@@ -876,16 +878,45 @@ func (q *Queries) TaskAgentRunKinds(ctx context.Context, taskID string) ([]TaskA
 }
 
 const taskRunBudgetBaseline = `-- name: TaskRunBudgetBaseline :one
-SELECT coalesce((SELECT (value->>'count')::bigint FROM audit_log
-  WHERE target = 'task:' || $1::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), 0)::bigint
+SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'executionIds')) FROM audit_log
+  WHERE target = 'task:' || $1::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), '{}'::text[])::text[]
 `
 
-// The run count recorded when the latest budget outcome was applied (0 when none).
-func (q *Queries) TaskRunBudgetBaseline(ctx context.Context, taskID string) (int64, error) {
+// The run ids already counted when the latest budget outcome was applied (none when never applied).
+func (q *Queries) TaskRunBudgetBaseline(ctx context.Context, taskID string) ([]string, error) {
 	row := q.db.QueryRow(ctx, taskRunBudgetBaseline, taskID)
-	var column_1 int64
+	var column_1 []string
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const taskAgentRunIDs = `-- name: TaskAgentRunIDs :many
+SELECT e.id::text
+FROM execution e
+WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
+  AND e.kind = 'agent_run'
+  AND e.tombstoned_at IS NULL
+  AND NOT (e.data ? 'hostFaultOf')
+  AND NOT (e.data ? 'resumeReplacedBy')
+  AND NOT (e.data ? 'nativeLaunchRejected')
+`
+
+// The counted agent_run execution ids of a task (same rules as TaskAgentRunCount, nothing excluded).
+func (q *Queries) TaskAgentRunIDs(ctx context.Context, taskID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskAgentRunIDs, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var column_1 string
+		if err := rows.Scan(&column_1); err != nil {
+			return nil, err
+		}
+		items = append(items, column_1)
+	}
+	return items, rows.Err()
 }
 
 const totalsConfirmedUsage = `-- name: TotalsConfirmedUsage :exec

@@ -290,6 +290,18 @@ WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
+  AND NOT (e.data ? 'nativeLaunchRejected')
+  AND NOT (e.id = ANY(@exclude::text[]));
+
+-- name: TaskAgentRunIDs :many
+-- The counted agent_run execution ids of a task (same rules as TaskAgentRunCount, nothing excluded).
+SELECT e.id::text
+FROM execution e
+WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
+  AND e.kind = 'agent_run'
+  AND e.tombstoned_at IS NULL
+  AND NOT (e.data ? 'hostFaultOf')
+  AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.data ? 'nativeLaunchRejected');
 
 -- name: TaskAgentRunKinds :many
@@ -308,13 +320,14 @@ WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.data ? 'nativeLaunchRejected')
+  AND NOT (e.id = ANY(@exclude::text[]))
 GROUP BY 1, 3
 ORDER BY 1, 3;
 
 -- name: TaskRunBudgetBaseline :one
--- The run count recorded when the latest budget outcome was applied (0 when none).
-SELECT coalesce((SELECT (value->>'count')::bigint FROM audit_log
-  WHERE target = 'task:' || @task_id::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), 0)::bigint;
+-- The run ids already counted when the latest budget outcome was applied (none when never applied).
+SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'executionIds')) FROM audit_log
+  WHERE target = 'task:' || @task_id::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), '{}'::text[])::text[];
 
 -- name: ExecutionMarkNativeLaunchRejected :exec
 -- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.

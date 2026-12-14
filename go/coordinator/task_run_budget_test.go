@@ -294,6 +294,12 @@ func TestTaskRunBudgetProposal(t *testing.T) {
 	if p.Kind != "replan" || len([]rune(p.Text)) > len([]rune(long)) {
 		t.Fatalf("long text: kind=%s len=%d (task text %d), want replan not longer", p.Kind, len([]rune(p.Text)), len([]rune(long)))
 	}
+	tail := "verify the migration rollback"
+	longTail := long + tail
+	tk.ExpectedOutcome = &longTail
+	if p := taskRunBudgetProposalFor(tk, 15, 15); !strings.HasSuffix(p.Text, tail) {
+		t.Fatalf("replan dropped the closing acceptance item: %q", p.Text)
+	}
 	short := "Short."
 	tk.ExpectedOutcome = &short
 	if p := taskRunBudgetProposalFor(tk, 15, 15); p.Kind != "question" || !strings.Contains(p.Text, "T-X-1") {

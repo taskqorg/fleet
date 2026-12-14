@@ -98,11 +98,11 @@ type taskRunBudgetProblemData struct {
 // taskRunBudgetKind: runs of one kind with the priced spend observed in one currency. Runs without a
 // priced spend row are counted as unpriced, never as zero spend.
 type taskRunBudgetKind struct {
-	Kind     string  `json:"kind"`
-	Runs     int64   `json:"runs"`
-	Currency string  `json:"currency,omitempty"`
-	Spend    float64 `json:"spend"`
-	Unpriced int64   `json:"unpriced"`
+	Kind     string   `json:"kind"`
+	Runs     int64    `json:"runs"`
+	Currency string   `json:"currency,omitempty"`
+	Spend    *float64 `json:"spend,omitempty"`
+	Unpriced int64    `json:"unpriced"`
 }
 
 // taskRunBudgetProposal: the ready next step. Kind "replan" carries narrowing task text no longer than the
@@ -112,6 +112,9 @@ type taskRunBudgetProposal struct {
 	Text string `json:"text"`
 }
 
+// taskRunBudgetContinue: an owner answer starting with this word grants a fresh budget.
+const taskRunBudgetContinue = "continue"
+
 const taskRunBudgetReplanLead = "Finish only the unmet acceptance of the original task from the retained work. No new scope. Original: "
 
 // taskRunBudgetProposalFor builds the proposal for a task stopped at count runs. A replan text is offered
@@ -119,8 +122,10 @@ const taskRunBudgetReplanLead = "Finish only the unmet acceptance of the origina
 func taskRunBudgetProposalFor(t db.Task, count, budget int64) *taskRunBudgetProposal {
 	text := deref(t.ExpectedOutcome)
 	if room := utf8.RuneCountInString(text) - utf8.RuneCountInString(taskRunBudgetReplanLead) - 1; room >= 40 {
+		// Keep both ends of the brief so a closing acceptance item survives the cut.
 		runes := []rune(text)
-		return &taskRunBudgetProposal{Kind: "replan", Text: taskRunBudgetReplanLead + string(runes[:room]) + "…"}
+		head := room / 2
+		return &taskRunBudgetProposal{Kind: "replan", Text: taskRunBudgetReplanLead + string(runes[:head]) + " … " + string(runes[len(runes)-(room-head-2):])}
 	}
 	return &taskRunBudgetProposal{Kind: "question", Text: fmt.Sprintf(
 		"%s stopped at %d runs (budget %d) and its text is too short to narrow. Continue with a fresh budget, or stop? 1. Continue: plus: finishes the task; minus: more spend. 2. Stop: plus: no more spend; minus: task stays unfinished. Recommended: stop unless the last run was close to done.",
@@ -129,15 +134,11 @@ func taskRunBudgetProposalFor(t db.Task, count, budget int64) *taskRunBudgetProp
 
 // taskRunBudgetEffectiveCount: runs counted since the last applied budget outcome.
 func taskRunBudgetEffectiveCount(q *Request, taskID string) (int64, error) {
-	count, err := q.db().TaskAgentRunCount(q.ctx(), taskID)
-	if err != nil {
-		return 0, err
-	}
 	base, err := q.db().TaskRunBudgetBaseline(q.ctx(), taskID)
 	if err != nil {
 		return 0, err
 	}
-	return max(count-base, 0), nil
+	return q.db().TaskAgentRunCount(q.ctx(), taskID, base)
 }
 
 // applyTaskRunBudgetOutcome applies the outcome of an open budget Problem: the PM narrowed the task or the
@@ -149,14 +150,15 @@ func applyTaskRunBudgetOutcome(q *Request, t db.Task, outcome string) error {
 	} else if err != nil {
 		return err
 	}
-	count, err := q.db().TaskAgentRunCount(q.ctx(), t.ID)
+	ids, err := q.db().TaskAgentRunIDs(q.ctx(), t.ID)
 	if err != nil {
 		return err
 	}
 	if err := audit(q, "task:"+t.ID, "run-budget-applied", nil, struct {
-		Count   int64  `json:"count"`
-		Outcome string `json:"outcome"`
-	}{count, outcome}, auditExtra{ProjectID: t.ProjectID, Reason: "run budget outcome applied: " + outcome}); err != nil {
+		Count        int      `json:"count"`
+		Outcome      string   `json:"outcome"`
+		ExecutionIDs []string `json:"executionIds"`
+	}{len(ids), outcome, ids}, auditExtra{ProjectID: t.ProjectID, Reason: "run budget outcome applied: " + outcome}); err != nil {
 		return err
 	}
 	return problemClose(q, taskRunBudgetCause(t.ID))
@@ -164,7 +166,7 @@ func applyTaskRunBudgetOutcome(q *Request, t db.Task, outcome string) error {
 
 // applyTaskRunBudgetAnswer applies the outcome when the answered question is the one the open budget
 // Problem links.
-func applyTaskRunBudgetAnswer(q *Request, row db.Question) error {
+func applyTaskRunBudgetAnswer(q *Request, row db.Question, answer string) error {
 	if row.TaskID == nil {
 		return nil
 	}
@@ -180,6 +182,9 @@ func applyTaskRunBudgetAnswer(q *Request, row db.Question) error {
 	t, err := q.db().TaskGet(q.ctx(), *row.TaskID)
 	if err != nil {
 		return err
+	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(answer)), taskRunBudgetContinue) {
+		return nil // Stop (or any other answer) keeps the budget refusal in force.
 	}
 	return applyTaskRunBudgetOutcome(q, t, "owner-answer")
 }
@@ -253,7 +258,11 @@ func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, execu
 	}, auditExtra{ProjectID: t.ProjectID, Reason: msg}); err != nil {
 		return err
 	}
-	kinds, err := q.db().TaskAgentRunKinds(q.ctx(), t.ID)
+	base, err := q.db().TaskRunBudgetBaseline(q.ctx(), t.ID)
+	if err != nil {
+		return err
+	}
+	kinds, err := q.db().TaskAgentRunKinds(q.ctx(), t.ID, base)
 	if err != nil {
 		return err
 	}
@@ -262,7 +271,7 @@ func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, execu
 		Proposal: taskRunBudgetProposalFor(t, newCount, pending.budget),
 	}
 	for _, k := range kinds {
-		data.Kinds = append(data.Kinds, taskRunBudgetKind{Kind: k.Kind, Runs: k.Runs, Currency: k.Currency, Spend: k.Spend, Unpriced: k.Unpriced})
+		data.Kinds = append(data.Kinds, taskRunBudgetKind{Kind: k.Kind, Runs: k.Runs, Currency: k.Currency, Spend: pricedSpend(k), Unpriced: k.Unpriced})
 	}
 	_, err = problemRaiseID(q, taskRunBudgetSource, Problem{
 		Cause:       taskRunBudgetCause(t.ID),
@@ -272,4 +281,12 @@ func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, execu
 		Data:        data,
 	})
 	return err
+}
+
+// pricedSpend: the priced spend of a group, absent (unknown) when the group has no priced run.
+func pricedSpend(k db.TaskAgentRunKindsRow) *float64 {
+	if k.Currency == "" {
+		return nil
+	}
+	return &k.Spend
 }

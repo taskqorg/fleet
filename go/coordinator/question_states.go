@@ -113,7 +113,7 @@ func recordQuestionAnswer(q *Request, row db.Question, answer, by string) (bool,
 		auditExtra{ProjectID: project, AskedBy: row.AskedBy, AnsweredBy: &by}); err != nil {
 		return true, err
 	}
-	return true, applyTaskRunBudgetAnswer(q, row)
+	return true, applyTaskRunBudgetAnswer(q, row, answer)
 }
 
 func wakeAfterQuestionWithdrawal(q *Request, id string) error {
