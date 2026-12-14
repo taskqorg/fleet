@@ -1,9 +1,11 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -83,4 +85,150 @@ func TestWorkStallStuckCountsFromDeploy(t *testing.T) {
 	if stage, _ := advanceSeededStall(t, e, id, coordinatorStart.Add(workStallPassWindow+time.Minute)); stage != "owner" {
 		t.Fatalf("one window after the deploy: stage=%q, want owner", stage)
 	}
+}
+
+// An idle technical PR with no confirmed owner-only blocker stays with duty
+// after bounded diagnosis instead of generating an owner card. A confirmed
+// owner-only blocker still escalates to the owner.
+func TestWorkStallTechnicalDeliveryRouting(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	project := installedRecoveryTestProject(t, e)
+	headers := e.ownerHeaders()
+	const hal0 = "d2222222-2222-4333-8444-555555555555"
+	e.opInto(t, "bot_settings_save", doc{
+		"botId": hal0, "projectId": project, "baseRevision": 0,
+		"settings": doc{
+			"name": "HAL0", "purpose": "fixture", "profileId": "pm",
+			"instructions": "fixture", "soul": "fixture",
+			"duty": doc{"problems": doc{"system": true}},
+		},
+	}, headers, &doc{})
+
+	seedIdlePRTask := func(t *testing.T, ownerOnly OwnerOnlyReason) (taskID, problemID string, now time.Time) {
+		t.Helper()
+		taskID, sid, run := newID(), newID(), newID()
+		now = time.Now().UTC()
+		lifecycleTask(t, e, taskID, sid, run, "failed")
+		lifecycleSQL(t, e, `UPDATE task SET project_id=$2, state='waiting', wait_reason=$3, title='Idle technical PR task' WHERE id=$1`,
+			taskID, project, awaitingDeliveryProof)
+		lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id=$2, ended_at=$3 WHERE id=$1`, run, project, now.Add(-2*time.Hour))
+		deadline := now.Add(-time.Hour)
+
+		branch := "fleet/" + sid
+		pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
+		pr.Stage, pr.Delivered = string(contract.DeliveryStagePrOpen), false
+		pr.MergedAt, pr.MergeSHA, pr.DeliveredAt = "", "", ""
+		pr.HeadSHA = strings.Repeat("a", 40)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			task, err := taskLoad(q, taskID)
+			if err != nil {
+				return err
+			}
+			if err := q.db().TaskRecoveryStart(q.ctx(), db.TaskRecoveryStartParams{
+				TaskID: taskID, ProjectID: &project, Deadline: deadline,
+			}); err != nil {
+				return err
+			}
+			if err := retainTaskDelivery(q, task, pr); err != nil {
+				return err
+			}
+			return recordWorkStall(q, now, deadline, project, firstString(deref(task.Code), task.Title), workStallEvidence{
+				TaskID:          taskID,
+				TaskCode:        deref(task.Code),
+				ExecutionID:     run,
+				RecoveryKind:    recoveryExhaustedStall,
+				Kind:            recoveryExhaustedStall,
+				OwnerOnlyReason: ownerOnly,
+				Reason:          "The 90-minute recovery lease expired without an eligible result. PR pending exact-head review.",
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE cause=$1 AND state='open'`,
+			taskRecoveryCause(taskID, recoveryExhaustedStall)).Scan(&problemID); err != nil {
+			t.Fatal(err)
+		}
+		observed := &deliveryRepo{
+			projects: []string{project},
+			items: []contract.DeliveryItem{{
+				Repo: pr.Repo, Number: pr.Number, Branch: &branch,
+				Stage: contract.DeliveryStagePrOpen, HeadSha: ptr(pr.HeadSHA),
+			}},
+			ci: deliveryEvidence{ReadAt: now, OpenListComplete: true, OpenListReadAt: now},
+		}
+		deliveryMu.Lock()
+		previous := deliveryLast
+		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"github:github.com/" + strings.ToLower(pr.Repo): observed}}
+		deliveryMu.Unlock()
+		t.Cleanup(func() {
+			deliveryMu.Lock()
+			deliveryLast = previous
+			deliveryMu.Unlock()
+		})
+		return taskID, problemID, now
+	}
+
+	t.Run("idle technical PR stays with duty after bounded diagnosis", func(t *testing.T) {
+		taskID, problemID, now := seedIdlePRTask(t, ownerOnlyNone)
+		if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
+			t.Fatal(err)
+		}
+		var passID string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(stall_pass_id,'') FROM problem WHERE id=$1`, problemID).Scan(&passID); err != nil || passID == "" {
+			t.Fatalf("missing system pass execution: %q (%v)", passID, err)
+		}
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=$2 WHERE id=$1`, passID, now.Add(time.Minute))
+		if err := auditWorkStalls(e.ctx, e.app, now.Add(2*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		var stage, diagPassID string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(stall_stage,''), coalesce(stall_pass_id,'') FROM problem WHERE id=$1`, problemID).Scan(&stage, &diagPassID); err != nil || stage != "diagnosis" || diagPassID == "" {
+			t.Fatalf("expected diagnosis pass, got stage=%q pass=%q (%v)", stage, diagPassID, err)
+		}
+		// Duty finishes diagnosis without escalating to owner.
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=$2 WHERE id=$1`, diagPassID, now.Add(3*time.Minute))
+		if err := auditWorkStalls(e.ctx, e.app, now.Add(4*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		// Advance past the stuck window through the normal stall reconciliation entry point.
+		lifecycleSQL(t, e, `UPDATE problem SET phase_at=$2 WHERE id=$1`, problemID, now.Add(-workStallPassWindow-time.Minute))
+		if err := auditWorkStalls(e.ctx, e.app, now.Add(5*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		var phase, ownerBot, afterPassID string
+		var hasQuestion bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(stall_stage,''), phase, coalesce(owner_bot_id,''), coalesce(stall_pass_id,''), question_id IS NOT NULL FROM problem WHERE id=$1`,
+			problemID).Scan(&stage, &phase, &ownerBot, &afterPassID, &hasQuestion); err != nil {
+			t.Fatal(err)
+		}
+		if stage != "diagnosis" || phase != "stuck" || ownerBot != hal0 || afterPassID != diagPassID || hasQuestion {
+			t.Fatalf("idle technical PR escalated out of duty: stage=%q phase=%q ownerBot=%q pass=%q (want %q) hasQuestion=%v",
+				stage, phase, ownerBot, afterPassID, diagPassID, hasQuestion)
+		}
+		var taskState, taskWait string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, coalesce(wait_reason,'') FROM task WHERE id=$1`, taskID).Scan(&taskState, &taskWait); err != nil {
+			t.Fatal(err)
+		}
+		if taskState != "waiting" || taskWait != awaitingDeliveryProof {
+			t.Fatalf("task changed unexpectedly: state=%q wait=%q", taskState, taskWait)
+		}
+	})
+
+	t.Run("confirmed owner-only blocker still escalates to owner", func(t *testing.T) {
+		_, problemID, now := seedIdlePRTask(t, ownerOnlyAccess)
+		if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
+			t.Fatal(err)
+		}
+		var stage string
+		var hasQuestion bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(stall_stage,''), question_id IS NOT NULL FROM problem WHERE id=$1`,
+			problemID).Scan(&stage, &hasQuestion); err != nil {
+			t.Fatal(err)
+		}
+		if stage != "owner" || !hasQuestion {
+			t.Fatalf("confirmed owner-only blocker did not escalate: stage=%q hasQuestion=%v", stage, hasQuestion)
+		}
+	})
 }

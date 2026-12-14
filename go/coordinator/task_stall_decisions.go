@@ -137,6 +137,9 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		if err != nil || routed {
 			return "", err
 		}
+		if keepWithDuty, err := technicalDeliveryStallStaysWithDuty(q, p); err != nil || keepWithDuty {
+			return "", err
+		}
 	}
 	owner := ownerEmail(q)
 	if owner == "" {

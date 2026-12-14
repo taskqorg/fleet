@@ -1030,6 +1030,9 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	deadlineElapsed := p.StallDeadline != nil && !p.StallDeadline.After(now)
 	if *p.StallStage == "diagnosis" {
 		if p.StallDeadline == nil && p.Phase == "stuck" {
+			if keepWithDuty, err := technicalDeliveryStallStaysWithDuty(q, p); err != nil || keepWithDuty {
+				return err
+			}
 			// Stuck is not an end: after one more window the owner gets the card.
 			// The window starts no earlier than this coordinator, and a pass moves
 			// at most limitPassCap stalls, so a deploy brings no burst of cards.
@@ -1093,6 +1096,33 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		return nil
 	}
 	return admitWorkStallPass(q, p.OwnerBotID, p.ID, p.Reopened, *p.StallStage)
+}
+
+// An idle open or draft PR with a duty bot and no confirmed owner-only blocker
+// stays with duty after bounded diagnosis instead of generating an owner card.
+func technicalDeliveryStallStaysWithDuty(q *Request, p db.Problem) (bool, error) {
+	if p.OwnerBotID == nil {
+		return false, nil
+	}
+	var e workStallEvidence
+	if err := lenientDecode(p.Data, &e); err != nil {
+		return false, err
+	}
+	if e.TaskID == "" || e.OwnerOnlyReason != ownerOnlyNone || !prerequisiteWorkStall(e.Kind) {
+		return false, nil
+	}
+	t, err := taskLoad(q, e.TaskID)
+	if errors.Is(err, errNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	stage, err := pendingRecoveryDeliveryStage(q, t)
+	if err != nil {
+		return false, err
+	}
+	return stage == contract.DeliveryStagePrOpen, nil
 }
 
 func admitWorkStallPass(q *Request, owner *string, id string, reopened int32, stage string) error {
