@@ -299,6 +299,7 @@ WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text
 -- Open tasks the run-budget reconciler may need to change: any with a run, and any already showing the stop.
 SELECT t.id, t.project_id::text AS project_id, coalesce(t.wait_reason, '')::text AS wait_reason,
   EXISTS (SELECT 1 FROM problem p WHERE p.cause = 'task-run-budget:' || t.id AND p.state = 'open') AS has_problem,
+  coalesce((SELECT (p.data->>'count')::bigint FROM problem p WHERE p.cause = 'task-run-budget:' || t.id AND p.state = 'open' LIMIT 1), -1)::bigint AS problem_runs,
   (SELECT count(*) FROM execution e
    WHERE (e.task_id = t.id OR e.review_task_id = t.id
       OR e.data->>'pipelineRunId' IN (

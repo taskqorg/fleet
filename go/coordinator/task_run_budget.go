@@ -203,7 +203,7 @@ func taskRunBudgetDue(q *Request) ([]string, error) {
 		var needed bool
 		if over {
 			canShow := stopped || r.WaitReason == "" || r.WaitReason == workerStartRefused
-			needed = !r.HasProblem || (canShow && r.WaitReason != taskRunBudgetMessage(r.Runs))
+			needed = !r.HasProblem || r.ProblemRuns != r.Runs || (canShow && r.WaitReason != taskRunBudgetMessage(r.Runs))
 		} else {
 			needed = stopped || r.HasProblem
 		}
@@ -271,21 +271,25 @@ func taskRunBudgetReconcileTask(q *Request, taskID string) error {
 			return err
 		}
 	}
-	open := true
-	if _, err := q.db().ProblemOpenByCause(q.ctx(), taskRunBudgetCause(t.ID)); errors.Is(err, pgx.ErrNoRows) {
-		open = false
-	} else if err != nil {
+	open, err := q.db().ProblemOpenByCause(q.ctx(), taskRunBudgetCause(t.ID))
+	if err == nil {
+		// The same stop stays active: refresh its figures, keep the run that reached the budget and the tally.
+		text := fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, budget)
+		data, err := problemData(taskRunBudgetSource, Problem{Cause: taskRunBudgetCause(t.ID), ProjectID: deref(t.ProjectID),
+			Data: taskRunBudgetProblemData{TaskID: t.ID, TaskCode: deref(t.Code), Count: count, Budget: budget}})
+		if err != nil {
+			return err
+		}
+		return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: open.ID, Text: &text, Data: data, PreserveDataKey: ptr("executionId")})
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if open && changed == 0 {
-		return nil
-	}
 	_, err = problemRaiseID(q, taskRunBudgetSource, Problem{
-		Cause:       taskRunBudgetCause(t.ID),
-		ProjectID:   deref(t.ProjectID),
-		Text:        fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, budget),
-		RefreshText: true,
-		Data:        taskRunBudgetProblemData{TaskID: t.ID, TaskCode: deref(t.Code), Count: count, Budget: budget},
+		Cause:     taskRunBudgetCause(t.ID),
+		ProjectID: deref(t.ProjectID),
+		Text:      fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, budget),
+		Data:      taskRunBudgetProblemData{TaskID: t.ID, TaskCode: deref(t.Code), Count: count, Budget: budget},
 	})
 	return err
 }

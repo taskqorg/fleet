@@ -230,3 +230,26 @@ func TestTaskRunBudgetSettlementKeepsStopAndOneAudit(t *testing.T) {
 		t.Fatalf("run-budget audits = %d err=%v, want 1", audits, err)
 	}
 }
+
+func TestTaskRunBudgetRefreshKeepsReachingRunAndTally(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pid = "budget-refresh"
+	taskID, _ := budgetReconcileFixture(t, e, pid, 3, 5)
+	reconcileBudget(t, e)
+	lifecycleSQL(t, e, `UPDATE problem SET data = data || '{"executionId":"reaching-run"}' WHERE cause=$1`, taskRunBudgetCause(taskID))
+	// Another wait reason owns the task, and the count drops but stays over budget: the Problem still follows it.
+	lifecycleSQL(t, e, `UPDATE task SET wait_reason='permission' WHERE id=$1`, taskID)
+	lifecycleSQL(t, e, `UPDATE execution SET data = data || '{"nativeLaunchRejected":true}' WHERE id=$1`, pid+"-run-0")
+	reconcileBudget(t, e)
+	var text, exec string
+	var count int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text, coalesce(data->>'executionId',''), count FROM problem WHERE cause=$1 AND state='open'`, taskRunBudgetCause(taskID)).Scan(&text, &exec, &count); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "(4 runs)") || exec != "reaching-run" || count != 1 {
+		t.Fatalf("text=%q executionId=%q tally=%d, want 4 runs, reaching-run kept, tally 1", text, exec, count)
+	}
+	if wait, _ := budgetState(t, e, taskID); wait != "permission" {
+		t.Fatalf("wait=%q, want the other wait kept", wait)
+	}
+}

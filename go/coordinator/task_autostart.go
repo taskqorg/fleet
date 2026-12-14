@@ -138,6 +138,9 @@ func admitAutostartTask(q *Request, t db.DispStartableTasksRow) error {
 		return fail(409, *out.NextAction)
 	}
 	if t.WaitReason != "" {
+		if cur, err := taskLoad(q, t.ID); err != nil || isTaskRunBudgetWait(deref(cur.WaitReason)) {
+			return err // admission just showed the run-budget stop: keep it
+		}
 		return q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID})
 	}
 	return nil
