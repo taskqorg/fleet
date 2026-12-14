@@ -200,6 +200,11 @@ func settleReviewDecisionReplies(q *Request, wakeIDs []string) error {
 }
 
 func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
+	// The one-time terminal-link backlog runs first, so this audit cannot change its recorded baseline or reasons.
+	// A failed backlog holds the audit back until the next tick.
+	if err := terminalTaskLinksBacklog(ctx, a, terminalLinksBacklogTask); err != nil {
+		return fmt.Errorf("terminal task links backlog: %w", err)
+	}
 	err := runPassItems(ctx, a, "stale-lifecycle-decisions", &a.staleDecisionCursor, taskWakeCohort, []string{GLOBAL},
 		func(q *Request, page *passCursor) ([]db.StaleLifecycleDecisionsRow, error) {
 			if page.after == 0 {

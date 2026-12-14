@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"time"
 
 	"fleet/coordinator/db"
 
@@ -66,14 +65,6 @@ type terminalLinkCounts struct {
 	Approvals        int64 `json:"approvals"`
 	RecoveryProblems int64 `json:"taskRecoveryProblems"`
 	OpenProblems     int64 `json:"openProblems"`
-}
-
-func init() {
-	onStart(func(ctx context.Context, a *App) {
-		untilDone(ctx, "terminal-task-links", time.Minute, func(ctx context.Context) error {
-			return terminalTaskLinksBacklog(ctx, a, terminalLinksBacklogTask)
-		})
-	})
 }
 
 func readTerminalLinkCounts(ctx context.Context, a *App) (terminalLinkCounts, error) {
