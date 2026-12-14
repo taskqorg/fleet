@@ -78,6 +78,7 @@ site	project_access.go isManagedMachinePrincipal return p != nil && p.MachinePro
 site	project_access.go refreshRequestAccess q.caller != nil [da942d50d358f0bf]	1	Project app access refresh	Keeps refreshed project access inside the app's assigned grant.
 site	project_access.go resolveAccessQuery !serviceGrantName.MatchString(email) [359b4045660ffe75]	1	Authenticated credential binding	A credential-shaped name must resolve through its active managed enrollment.
 site	project_checkout.go projectPrepareCheckout q.agent != "" [5c047d78772c52fd]	non-refusal	Checkout job result attribution	Links the host job and its readiness result to the initiating agent conversation.
+site	project_definitions.go projectWrite q.agent != "" [f2846801c118f99a]	non-refusal	Checkout job result attribution	Links automatic project preparation and readiness results to the initiating agent conversation.
 site	project_definitions.go projectWrite create && q.agent != "" [9c3af7905722d269]	non-refusal	Project creation attribution	Records creation in the calling execution's project context.
 site	projects.go init q.caller != nil [324bac1edfbd9138]	1	Project app run read	Prevents an app credential from reading pipelines owned by another requester.
 site	publishing.go resolvePublishingTarget q.agent == "" [b50dba5028497fa6]	legacy	Publishing veto	Allows a direct caller to resume a vetoed merge through a path excluded for runs.
