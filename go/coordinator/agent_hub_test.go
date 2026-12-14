@@ -23,6 +23,7 @@ import (
 
 	"fleet/contract"
 	"fleet/mcpserve"
+	"fleet/obs"
 )
 
 // Requirement: Agent access hub slice 1 (T-FLT-797): OAuth 2.1 front door behind FLEET_AGENT_HUB_ORIGIN (off by
@@ -319,12 +320,40 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 	}
 
 	// tools/call project_detail and sessions_list on cs-personal -> succeed and write attributed tool_run.
+	var hubSpans []*obs.Span
+	obs.SetSink(func(s *obs.Span) { hubSpans = append(hubSpans, s) })
 	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
 		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
 		"params": map[string]any{"name": "project_detail", "arguments": map[string]any{"projectId": "cs-personal"}},
 	})
+	obs.SetSink(nil)
 	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), "CS Personal") {
 		t.Fatalf("project_detail(cs-personal) failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	// The call is attributed to bounded phases; no tool name, project or payload is an attribute.
+	phases := map[string]map[string]string{}
+	for _, sp := range hubSpans {
+		if strings.HasPrefix(sp.Name, "mcp.") {
+			phases[sp.Name] = sp.Attrs
+		}
+	}
+	for _, name := range []string{"mcp.auth", "mcp.body", "mcp.rpc", "mcp.tool.dispatch", "mcp.tool.audit"} {
+		if _, ok := phases[name]; !ok {
+			t.Fatalf("missing phase span %s in %v", name, phases)
+		}
+	}
+	if phases["mcp.rpc"]["fleet.mcp.method"] != "tools/call" || phases["mcp.tool.dispatch"]["fleet.mcp.tool_class"] != "read" {
+		t.Fatalf("phase attributes: %v", phases)
+	}
+	for _, attrs := range phases {
+		for _, v := range attrs {
+			if strings.Contains(v, "project_detail") || strings.Contains(v, "cs-personal") {
+				t.Fatalf("sensitive phase attribute %q", v)
+			}
+		}
+	}
+	if hubMethodLabel("x/secret") != "other" || hubMethodLabel("notifications/initialized") != "notification" || hubToolClass("sql_query", false) != "database" || hubToolClass("sql_unknown", false) != "unknown" {
+		t.Fatal("labels are not bounded")
 	}
 	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
 		"jsonrpc": "2.0", "id": 41, "method": "tools/call",
