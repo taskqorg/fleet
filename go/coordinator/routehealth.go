@@ -79,8 +79,7 @@ func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
 		s.State, s.Step = state, step
 		s.NextCheckAt = nil
 		if state == RouteDown {
-			next := now.Add(routeProbeEvery)
-			s.NextCheckAt = &next
+			s.NextCheckAt = &now // the first probe is due at once; later ones follow routeProbeEvery
 		}
 		return s
 	}
@@ -148,7 +147,15 @@ func routeObserveRun(q *Request, e db.Execution) error {
 		return nil
 	}
 	cause, _ := ClassifyRunOutcome(string(e.State), deref(e.Problem))
-	ev := routeEvent{Success: e.State == db.ExecutionStateSucceeded, Failure: e.State == db.ExecutionStateFailed && routeFailureCause(cause), Cause: cause,
+	// A failure input is a pre-agent host fault only: the problem text must name one (invalid input, a busy session or a
+	// forge permission denial also carry the generic "preparation" cause), and the agent must not have started.
+	if e.State == db.ExecutionStateFailed && e.StartedAt == nil {
+		if kind := hostFaultKind(deref(e.Problem)); kind != "" {
+			cause = kind
+		}
+	}
+	ev := routeEvent{Success: e.State == db.ExecutionStateSucceeded,
+		Failure: e.State == db.ExecutionStateFailed && e.StartedAt == nil && hostFaultKind(deref(e.Problem)) != "", Cause: cause,
 		Started: e.StartedAt != nil}
 	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
 }

@@ -55,8 +55,8 @@ func TestRouteNextTransitions(t *testing.T) {
 			t.Errorf("%s: next check %v with state %s", c.name, got.NextCheckAt, got.State)
 		}
 	}
-	if got := routeNext(routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, fail("host-remote"), now); !got.NextCheckAt.Equal(now.Add(routeProbeEvery)) {
-		t.Errorf("first probe is due %v after down", got.NextCheckAt.Sub(now))
+	if got := routeNext(routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, fail("host-remote"), now); !got.NextCheckAt.Equal(now) {
+		t.Errorf("first probe is due %v after down, want at once", got.NextCheckAt.Sub(now))
 	}
 }
 
@@ -194,5 +194,19 @@ func TestRouteCompletedReceiptClearsSuspect(t *testing.T) {
 	f.mustReceipt("windows", second, "completed", "")
 	if r := routeOne(t, f); r.State != RouteHealthy || r.LastSuccessAt == nil {
 		t.Fatalf("after a completed run: %+v", r)
+	}
+}
+
+// A preparation failure that is not a host fault (a forge permission denial, invalid input) never feeds route health,
+// however often it repeats.
+func TestRouteIgnoresNonHostPreparationFailures(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	for _, name := range []string{"route-np-one", "route-np-two", "route-np-three"} {
+		_, run := f.taskRun(name)
+		f.dispatch()
+		f.mustReceipt("windows", run, "failed", "preparation failed: invalid payload: missing field")
+	}
+	if rows := routeRows(t, f); len(rows) != 0 && rows[0].State != RouteHealthy {
+		t.Fatalf("non-host failures moved the route: %+v", rows)
 	}
 }
