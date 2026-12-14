@@ -92,7 +92,7 @@ function Lines(props: { lines?: string[] }) {
   </Show>;
 }
 
-const audienceLabel = (grant: AccessGrant) => [
+const audienceLabel = (grant: AccessGrant) => grant.redacted ? (grant.source?.project ? 'Project roster' : 'You') : [
   ...(grant.audience ?? []).map(g => g.name), ...(grant.people ?? []),
 ].join(', ') || (grant.kind !== 'youtrack' && (grant.kind === 'files' || grant.level === 'read') ? 'Project roster' : 'Nobody');
 

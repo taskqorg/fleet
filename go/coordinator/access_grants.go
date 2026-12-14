@@ -542,6 +542,18 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 	// Everyone but accessOwnerRead reads only the grants they may use and only those grants' servers.
 	owner := accessOwnerRead(q)
 	used := map[string]bool{}
+	youtrack := map[string]bool{} // the YouTrack grants the hub still serves this caller (as my_access reads them)
+	if !owner && slices.ContainsFunc(rows, func(row db.AccessGrantListRow) bool { return row.Kind == "youtrack" }) {
+		allowed, err := agentHubAllowedProjects(q, q.person)
+		if err != nil {
+			return out, err
+		}
+		for _, project := range allowed {
+			for _, grant := range project.Youtrack {
+				youtrack[grant.ID] = true
+			}
+		}
+	}
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
 		var view contract.AccessGrantRead
@@ -553,7 +565,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 			if err != nil {
 				return out, err
 			}
-		} else if accessGrantUsable(q, g) {
+		} else if accessGrantUsable(q, g) && (g.Kind != "youtrack" || g.State != "ready" || youtrack[g.ID]) {
 			view = accessGrantShort(g, grantAccessSource(g, q.person))
 		} else {
 			continue
