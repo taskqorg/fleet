@@ -46,6 +46,7 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	t.Cleanup(func() { youtrackOpen = oldOpen })
 	var posts int
 	commentAppEnabled := false
+	invalidComments := false
 	youtrackOpen = func(_ context.Context, _ *App, pid string) (youtrackCall, func(), error) {
 		if pid != project {
 			t.Fatalf("Opened YouTrack for %s", pid)
@@ -54,6 +55,9 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 			var output any
 			switch tool {
 			case "outside_issues_search":
+				if q := args.(hubYoutrackProviderArgs).Query; !strings.HasPrefix(q, "project: {FLT}") {
+					t.Fatalf("Search query %q", q)
+				}
 				output = []youtrackIssue{provider.issues[ytTestFirst], provider.issues[ytTestRemoteOther]}
 			case "outside_comment_ready":
 				if !commentAppEnabled {
@@ -72,6 +76,10 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 				commentAppEnabled = true
 				output = doc{"isActive": true}
 			case "outside_issue_comments":
+				if invalidComments {
+					output = nil // JSON null: Fleet rejects it as an invalid response
+					break
+				}
 				output = []doc{
 					{"id": "4-12", "text": "verification", "issue": doc{"project": doc{"id": ytTestProject}}},
 					{"id": "4-13", "text": "outside project", "issue": doc{"project": doc{"id": "0-99"}}},
@@ -80,6 +88,9 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 				params := args.(hubYoutrackProviderArgs)
 				if params.BoundProject != ytTestProject || params.Issue != issueKey {
 					t.Fatalf("Wrong comment target: %v", params)
+				}
+				if !strings.Contains(params.Text, "via Fleet") || !strings.Contains(params.Text, email) {
+					t.Fatalf("Comment lacks attribution: %q", params.Text)
 				}
 				posts++
 				output = doc{"id": "4-12", "text": params.Text}
@@ -184,7 +195,8 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	call := func(tool string, args doc, succeeds bool) string {
 		t.Helper()
 		args["projectId"] = project
-		result, rpcErr := e.app.agentHubToolCall(e.ctx, nil, auth, "mcp-yt-test", "youtrack_"+tool, jsonBytes(args))
+		raw, _ := json.Marshal(args) // not jsonBytes: the wire keeps \u0000 as sent by a caller
+		result, rpcErr := e.app.agentHubToolCall(e.ctx, nil, auth, "mcp-yt-test", "youtrack_"+tool, raw)
 		if rpcErr != nil || result.IsError == succeeds {
 			t.Fatalf("%s: %+v, %v", tool, result, rpcErr)
 		}
@@ -194,6 +206,9 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	call("issue_create", doc{"summary": "Comment cannot create"}, false)
 	if reply := call("issues_search", doc{"query": "project: OTHER"}, true); strings.Contains(reply, "OTHER-1") || !strings.Contains(reply, issueKey) {
 		t.Fatalf("Search scope: %s", reply)
+	}
+	if reply := call("issues_search", doc{"query": "issue id: " + issueKey}, true); strings.Contains(reply, "OTHER-1") || !strings.Contains(reply, issueKey) {
+		t.Fatalf("Text search: %s", reply)
 	}
 	call("issue_get", doc{"issue": issueKey}, true)
 	call("comment_add", doc{"issue": ytTestRemoteOther, "text": "Refuse by immutable ID"}, false)
@@ -213,6 +228,17 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	if err != nil || json.Unmarshal(history, &record) != nil || deref(record.AgentConnectionID) != "yt-agent" || deref(record.McpSessionID) != "mcp-yt-test" {
 		t.Fatalf("Comment attribution: %s, %v", history, err)
 	}
+	if deref(record.Detail) != issueKey {
+		t.Fatalf("History lacks the issue: %s", history)
+	}
+	if !strings.Contains(hubYoutrackAttribution(person), person.Email+") via Fleet") {
+		t.Fatalf("Attribution: %q", hubYoutrackAttribution(person))
+	}
+	var activityDetail string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT detail->>'detail' FROM activity
+		WHERE project_id = $1 AND detail->>'tool' = 'youtrack_comment_add' AND outcome = 'ok' LIMIT 1`, project).Scan(&activityDetail); err != nil || activityDetail != issueKey {
+		t.Fatalf("Activity detail %q: %v", activityDetail, err)
+	}
 	var own contract.MyAccessReply
 	headers := map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": email}
 	e.opInto(t, "my_access", doc{"projectId": project}, headers, &own)
@@ -220,11 +246,66 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 		t.Fatalf("Effective access: %+v", own)
 	}
 
+	// The recorded query is exactly as received, NUL removed, on every path.
+	recorded := func(detail string) int {
+		t.Helper()
+		var n int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution
+			WHERE kind = 'tool_run' AND directed_by = $1 AND data->>'detail' = $2`, email, detail).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	long := strings.Repeat("long query ", 30) + "end"
+	for _, c := range []struct {
+		name, query, want string
+		extra             doc
+		succeeds          bool
+	}{
+		{"whitespace kept", "  status: Open  ", "query:   status: Open  ", nil, true},
+		{"replacement char", "a\ufffd b", "query: a\ufffd b", nil, true},
+		{"long", long, "query: " + long, nil, true},
+		{"NUL removed", "a\x00b", "query: ab", nil, true},
+		{"unknown argument", " unknown arg ", "query:  unknown arg ", doc{"bogus": 1}, false},
+	} {
+		args := doc{"query": c.query}
+		for k, v := range c.extra {
+			args[k] = v
+		}
+		call("issues_search", args, c.succeeds)
+		if recorded(c.want) != 1 {
+			t.Errorf("%s: recorded %d times, want %q once", c.name, recorded(c.want), c.want)
+		}
+	}
+	call("issue_get", doc{"issue": " ref as received\x00 "}, false)
+	if recorded(" ref as received ") != 1 {
+		t.Error("issue reference not recorded as received")
+	}
+	// A refusal after the issue resolves still records the reference as sent.
+	call("comment_add", doc{"issue": ytTestFirst, "text": ""}, false)
+	if recorded(ytTestFirst) != 1 {
+		t.Error("refused comment did not record the issue as received")
+	}
+	invalidComments = true
+	call("issue_comments", doc{"issue": ytTestFirst}, false)
+	invalidComments = false
+	if recorded(ytTestFirst) != 2 {
+		t.Error("invalid comments response replaced the issue as sent")
+	}
+	call("issue_get", doc{"issue": ""}, false)
+	if recorded("") < 1 {
+		t.Error("empty issue not recorded as empty")
+	}
+
 	revoke(comment)
 	if got := tools(person); len(got) != 0 {
 		t.Fatalf("Revoked tool list: %v", got)
 	}
 	call("comment_add", doc{"issue": issueKey, "text": "Revoked"}, false)
+	call("issues_search", doc{"query": " after revoke "}, false)
+	if recorded("query:  after revoke ") != 1 {
+		t.Error("refused search after revoke did not record the query")
+	}
 
 	withoutUpdate := slices.DeleteFunc(slices.Clone(allTools), func(name string) bool { return name == "issue_update" })
 	setTools(withoutUpdate)

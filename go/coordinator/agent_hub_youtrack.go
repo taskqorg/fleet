@@ -191,6 +191,17 @@ type hubYoutrackArgs struct {
 func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
 	out := hubToolOutcome{connection: youtrackConnection}
 	var args hubYoutrackArgs
+	// History records what the call asked for, also when it is refused, even for
+	// arguments that fail strict decoding below.
+	var asked hubYoutrackArgs
+	_ = json.Unmarshal(rawArgs, &asked)
+	if tool == "issues_search" {
+		d := "query: " + youtrackAuditText(asked.Query)
+		out.detail = &d
+	} else if tool != "issue_create" {
+		ref := youtrackAuditText(asked.Issue) // empty stays recorded as empty
+		out.detail = &ref
+	}
 	decoder := json.NewDecoder(bytes.NewReader(rawArgs))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&args); err != nil {
@@ -214,16 +225,13 @@ func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext,
 	if grant.RemoteID == "" {
 		return out, fail(403, "No active YouTrack grant allows this action")
 	}
-	if ref := strings.TrimSpace(args.Issue); youtrackIssueKey.MatchString(ref) || youtrackEntityID.MatchString(ref) {
-		out.detail = &ref
-	}
 	call, release, err := youtrackOpen(ctx, a, proj.ID)
 	if err != nil {
 		return out, err
 	}
 	defer release()
 
-	line, err := runHubYoutrackTool(ctx, call, tool, grant, args)
+	line, err := runHubYoutrackTool(ctx, call, tool, grant, args, auth.person, &out.detail)
 	out.callID, out.status, out.outcome, out.errorCode = line.CallId, line.Status, line.Outcome, line.ErrorCode
 	out.failureClasses, out.result = line.CallFailureClasses, line.Output
 	if line.TokenSha256 != nil {
@@ -242,13 +250,32 @@ type hubYoutrackProviderArgs struct {
 	Description  *string `json:"description,omitempty"`
 }
 
-func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, grant hubYoutrackGrant, args hubYoutrackArgs) (contract.CallLine, error) {
+// youtrackAuditText is the recorded text of the spec: the caller's string exactly as
+// received, only NUL removed (PostgreSQL jsonb refuses it). Never trim or cap it.
+func youtrackAuditText(s string) string {
+	return strings.ReplaceAll(s, "\x00", "")
+}
+
+// hubYoutrackAttribution is the line every outside-agent comment ends with: the
+// shared "Fleet Agents" login wrote it, so the text names the person.
+func hubYoutrackAttribution(p *Person) string {
+	who := p.Email
+	if n := strings.TrimSpace(p.Name); n != "" && n != p.Email {
+		who = n + " (" + p.Email + ")"
+	}
+	return "\n\n— " + who + " via Fleet"
+}
+
+func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, grant hubYoutrackGrant, args hubYoutrackArgs, person *Person, detail **string) (contract.CallLine, error) {
 	params := hubYoutrackProviderArgs{BoundProject: grant.RemoteID}
+	var resolved string // readable ID, recorded only once the provider call succeeded
 	switch tool {
 	case "issues_search":
-		params.Query = "project: " + grant.Project
+		// YouTrack needs an explicit operator between the project term and a group.
+		// Rows of another project are dropped below either way.
+		params.Query = "project: {" + grant.Project + "}"
 		if query := strings.TrimSpace(args.Query); query != "" {
-			params.Query = "project: " + grant.Project + " (" + query + ")"
+			params.Query += " and (" + query + ")"
 		}
 		params.Skip = &args.Skip
 	case "issue_create":
@@ -268,6 +295,7 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			return contract.CallLine{}, err
 		}
 		params.Issue = issue.ID
+		resolved = issue.Key
 		if tool == "issue_comments" {
 			params.Skip = &args.Skip
 		}
@@ -277,7 +305,7 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			}
 			// The transactional project handler resolves the current readable ID.
 			params.Issue = issue.Key
-			params.Text = args.Text
+			params.Text = args.Text + hubYoutrackAttribution(person)
 		}
 		if tool == "issue_update" && args.Summary == nil && args.Description == nil {
 			return contract.CallLine{}, fail(400, "summary or description is required")
@@ -306,6 +334,11 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 		}
 		return line, fail(status, "YouTrack refused or could not complete the request")
 	}
+	if tool == "issue_create" {
+		if made, ok := jsonAs[youtrackIssue](line.Output); ok && made.Key != "" {
+			*detail = &made.Key
+		}
+	}
 	if tool == "issues_search" || tool == "issue_comments" {
 		var rows []json.RawMessage
 		if json.Unmarshal(line.Output, &rows) != nil || rows == nil {
@@ -331,6 +364,9 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			}
 		}
 		line.Output = jsonBytes(kept)
+	}
+	if resolved != "" {
+		*detail = &resolved
 	}
 	return line, nil
 }
