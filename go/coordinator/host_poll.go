@@ -1078,8 +1078,10 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 	if links, err := activeQuotaLinksWithTrace(q, nil); err != nil {
 		return false, err
 	} else if root := links.aliases[account.ID]; root != "" && root != account.ID { // the group's pause applies to every login
-		if rootRow, err := q.db().AccountRowOf(q.ctx(), root); err == nil && deref(rootRow.Intake) == "paused" {
+		if rootRow, err := accountForStartHandout(q, root); err == nil && deref(rootRow.Intake) == "paused" {
 			return false, nil
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
 		}
 	}
 	return account.Holder == binding.Holder &&

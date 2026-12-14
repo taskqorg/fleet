@@ -35,6 +35,7 @@ func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContex
 	probe := *e
 	spec := *e.Dispatch
 	probe.Dispatch, probe.HostID, probe.EffectiveAccount = &spec, nil, nil
+	probe.requireProbedModels = bound.ProbedModels
 	if err := loadDispatchHomes(q, &probe); err != nil {
 		return "", err
 	}
@@ -93,6 +94,9 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 	if _, err := commandStop(q, commandStopFilter{executionID: &id, hostID: e.HostID,
 		kinds: []string{"start"}, detail: &detail}); err != nil {
 		return false, err
+	}
+	if placed.ProbedModels {
+		e.rest["loanProbedModels"] = json.RawMessage("true")
 	}
 	e.HostID, e.EffectiveAccount, e.HandoffPlacedAt = nil, nil, 0
 	delete(e.rest, "effectiveAccount")

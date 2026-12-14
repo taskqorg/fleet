@@ -186,6 +186,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		}
 		out = append(out, ranked...)
 	}
+	ownBeforeLoans(out) // across tiers: a routine-tier loan never beats an own route of the kind
 	if len(out) == 0 {
 		return []*candidate{{Skipped: "No model belongs to the selected tier", Cause: "placement:model-class:" + class.Id}}, nil
 	}

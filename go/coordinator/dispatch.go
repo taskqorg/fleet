@@ -1266,18 +1266,14 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		sort.SliceStable(ranked, func(i, j int) bool { return weight(ranked[i]) < weight(ranked[j]) })
 		// Share-based task work borrows a ready subscription of the same kind when the director has none: the project's
 		// listed subscriptions first, then the installation owner's. Each ranks after every route the director may use.
-		lend, bound, err := a.lendingAllowed(q, e, k, deref(x.Host) != "" || x.Reviewer != "")
+		lend, _, err := a.lendingAllowed(q, e, k, deref(x.Host) != "" || x.Reviewer != "")
 		if err != nil {
 			return nil, err
 		}
-		if bound != nil && !e.requireProbedModels {
-			// A replaced loan keeps the standard tier's model-list check of its first placement.
-			if class, err := pinnedModelClass(q, bound.Class); err == nil && class.Id == codingClass &&
-				slices.ContainsFunc(class.Candidates, func(m contract.ModelClassCandidate) bool { return string(m.Harness) == harness && m.Model == e.Model }) {
-				probed := *e
-				probed.requireProbedModels = true
-				e = &probed
-			}
+		if string(e.rest["loanProbedModels"]) == "true" && !e.requireProbedModels {
+			probed := *e // a replaced loan keeps the model-list check of the tier it was first placed through
+			probed.requireProbedModels = true
+			e = &probed
 		}
 		if lend {
 			var loans []*dispatchAccountRec
@@ -1578,7 +1574,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
 				if c.Loan != nil {
-					b.Loan = c.Loan.Reason
+					b.Loan, b.ProbedModels = c.Loan.Reason, e.requireProbedModels
 				}
 				c.binding = b
 				onHost := bindingOn(s, id)
