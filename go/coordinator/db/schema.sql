@@ -1538,6 +1538,21 @@ CREATE TABLE route_decision (
   "candidates" jsonb NOT NULL,
   "winner" jsonb
 );
+CREATE TABLE route_health (
+  "host_id" text NOT NULL,
+  "agent_kind" text NOT NULL,
+  "account_id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "state" text NOT NULL,
+  "step" integer NOT NULL,
+  "last_cause" text NOT NULL,
+  "failures" integer NOT NULL,
+  "last_success_at" timestamp with time zone,
+  "since" timestamp with time zone NOT NULL,
+  "next_check_at" timestamp with time zone,
+  "diagnosis" text,
+  "last_execution_id" text NOT NULL
+);
 CREATE TABLE run_token (
   "id" text NOT NULL,
   "sha256" text,
