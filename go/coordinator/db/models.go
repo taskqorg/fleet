@@ -801,6 +801,16 @@ type Budget struct {
 	SetAt   time.Time
 }
 
+type BugsinkWaitingAlert struct {
+	IssueID        string
+	BugsinkProject string
+	ProjectID      *string
+	FirstAlertAt   time.Time
+	LastAlertAt    time.Time
+	LastCheckedAt  *time.Time
+	LastError      *string
+}
+
 type Change struct {
 	Seq                  int64
 	Xid                  pgtype.Uint64

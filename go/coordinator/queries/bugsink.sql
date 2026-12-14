@@ -44,3 +44,26 @@ SELECT p.id FROM problem p WHERE p.id = @id AND p.state = 'closed' AND p.closed_
  AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
  FOR UPDATE OF p;
+
+-- name: BugsinkWaitingUpsert :exec
+-- Record a NEW Bugsink alert waiting for the 5 events/day threshold.
+INSERT INTO bugsink_waiting_alert (issue_id, bugsink_project, project_id, first_alert_at, last_alert_at)
+ VALUES (@issue_id::text, @bugsink_project::text, NULLIF(@project_id::text, ''), now(), now())
+ ON CONFLICT (issue_id) DO UPDATE SET
+  bugsink_project = EXCLUDED.bugsink_project,
+  project_id = EXCLUDED.project_id,
+  last_alert_at = now();
+
+-- name: BugsinkWaitingList :many
+-- Waiting NEW Bugsink alerts ordered oldest first for the bugsink-waiting pass.
+SELECT issue_id, bugsink_project, coalesce(project_id, '')::text AS project, first_alert_at, last_alert_at
+ FROM bugsink_waiting_alert ORDER BY first_alert_at, issue_id;
+
+-- name: BugsinkWaitingChecked :exec
+-- Record the last check time and optional read error for a waiting alert without dropping it.
+UPDATE bugsink_waiting_alert SET last_checked_at = @checked_at::timestamptz, last_error = NULLIF(@last_error::text, '')
+ WHERE issue_id = @issue_id::text;
+
+-- name: BugsinkWaitingDelete :execrows
+-- Remove a waiting alert once its Problem opens, a Problem is already open, or Bugsink closes/deletes the issue.
+DELETE FROM bugsink_waiting_alert WHERE issue_id = @issue_id::text;

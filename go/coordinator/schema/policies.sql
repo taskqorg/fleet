@@ -129,6 +129,11 @@ ALTER TABLE budget ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON budget;
 CREATE POLICY project_scope ON budget FOR ALL TO public USING (((current_setting('fleet.project_ids'::text, true) = '*'::text) OR ((scope = 'project'::text) AND (scope_id = ANY (string_to_array(current_setting('fleet.project_ids'::text, true), ','::text)))) OR ((scope = 'person'::text) AND (scope_id = current_setting('fleet.person'::text, true)))));
 
+-- bugsink_waiting_alert
+ALTER TABLE bugsink_waiting_alert ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON bugsink_waiting_alert;
+CREATE POLICY project_scope ON bugsink_waiting_alert FOR ALL TO public USING (fleet_visible(project_id));
+
 -- change
 ALTER TABLE change ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS access_server_change ON change;

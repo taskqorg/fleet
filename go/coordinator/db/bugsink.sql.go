@@ -178,3 +178,94 @@ func (q *Queries) BugsinkProblemSeen(ctx context.Context, arg BugsinkProblemSeen
 	_, err := q.db.Exec(ctx, bugsinkProblemSeen, arg.Seen, arg.ReadAt, arg.ID)
 	return err
 }
+
+const bugsinkWaitingChecked = `-- name: BugsinkWaitingChecked :exec
+UPDATE bugsink_waiting_alert SET last_checked_at = $1::timestamptz, last_error = NULLIF($2::text, '')
+ WHERE issue_id = $3::text
+`
+
+type BugsinkWaitingCheckedParams struct {
+	CheckedAt pgtype.Timestamptz
+	LastError string
+	IssueID   string
+}
+
+// Record the last check time and optional read error for a waiting alert without dropping it.
+func (q *Queries) BugsinkWaitingChecked(ctx context.Context, arg BugsinkWaitingCheckedParams) error {
+	_, err := q.db.Exec(ctx, bugsinkWaitingChecked, arg.CheckedAt, arg.LastError, arg.IssueID)
+	return err
+}
+
+const bugsinkWaitingDelete = `-- name: BugsinkWaitingDelete :execrows
+DELETE FROM bugsink_waiting_alert WHERE issue_id = $1::text
+`
+
+// Remove a waiting alert once its Problem opens, a Problem is already open, or Bugsink closes/deletes the issue.
+func (q *Queries) BugsinkWaitingDelete(ctx context.Context, issueID string) (int64, error) {
+	result, err := q.db.Exec(ctx, bugsinkWaitingDelete, issueID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const bugsinkWaitingList = `-- name: BugsinkWaitingList :many
+SELECT issue_id, bugsink_project, coalesce(project_id, '')::text AS project, first_alert_at, last_alert_at
+ FROM bugsink_waiting_alert ORDER BY first_alert_at, issue_id
+`
+
+type BugsinkWaitingListRow struct {
+	IssueID        string
+	BugsinkProject string
+	Project        string
+	FirstAlertAt   time.Time
+	LastAlertAt    time.Time
+}
+
+// Waiting NEW Bugsink alerts ordered oldest first for the bugsink-waiting pass.
+func (q *Queries) BugsinkWaitingList(ctx context.Context) ([]BugsinkWaitingListRow, error) {
+	rows, err := q.db.Query(ctx, bugsinkWaitingList)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BugsinkWaitingListRow
+	for rows.Next() {
+		var i BugsinkWaitingListRow
+		if err := rows.Scan(
+			&i.IssueID,
+			&i.BugsinkProject,
+			&i.Project,
+			&i.FirstAlertAt,
+			&i.LastAlertAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const bugsinkWaitingUpsert = `-- name: BugsinkWaitingUpsert :exec
+INSERT INTO bugsink_waiting_alert (issue_id, bugsink_project, project_id, first_alert_at, last_alert_at)
+ VALUES ($1::text, $2::text, NULLIF($3::text, ''), now(), now())
+ ON CONFLICT (issue_id) DO UPDATE SET
+  bugsink_project = EXCLUDED.bugsink_project,
+  project_id = EXCLUDED.project_id,
+  last_alert_at = now()
+`
+
+type BugsinkWaitingUpsertParams struct {
+	IssueID        string
+	BugsinkProject string
+	ProjectID      string
+}
+
+// Record a NEW Bugsink alert waiting for the 5 events/day threshold.
+func (q *Queries) BugsinkWaitingUpsert(ctx context.Context, arg BugsinkWaitingUpsertParams) error {
+	_, err := q.db.Exec(ctx, bugsinkWaitingUpsert, arg.IssueID, arg.BugsinkProject, arg.ProjectID)
+	return err
+}
