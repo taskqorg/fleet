@@ -3215,53 +3215,54 @@ func (v *TaskDerivedDrift) Validate() error {
 
 // TaskDetail: A task with its progress, cost, scoped resources, executions, dependencies and questions (taskGet).
 type TaskDetail struct {
-	AcceptanceEvidence      *TaskAcceptanceEvidence `json:"acceptanceEvidence,omitempty"`
-	AcceptedArtifactIds     []string                `json:"acceptedArtifactIds"`
-	AcceptedAt              *string                 `json:"acceptedAt"`
-	AcceptedBy              *string                 `json:"acceptedBy"`
-	BotLink                 *BotTaskLink            `json:"botLink,omitempty"`
-	CanControl              *bool                   `json:"canControl,omitempty"`
-	Code                    *string                 `json:"code"`
-	CompletionReportMissing *bool                   `json:"completionReportMissing,omitempty"`
-	CompletionRequirements  json.RawMessage         `json:"completionRequirements"`
-	Cost                    []CostFigure            `json:"cost"`
-	Created                 *bool                   `json:"created,omitempty"`
-	CreatedAt               string                  `json:"createdAt"`
-	CreatedBy               *string                 `json:"createdBy"`
-	DeliveredResult         *TaskDeliveredResult    `json:"deliveredResult,omitempty"`
-	DeliveryGapProblem      *string                 `json:"deliveryGapProblem,omitempty"`
-	DeliveryMethod          json.RawMessage         `json:"deliveryMethod"`
-	Dependencies            []TaskDependency        `json:"dependencies"`
-	DirectedBy              *string                 `json:"directedBy"`
-	Executions              []ExecutionRow          `json:"executions"`
-	ExpectedOutcome         *string                 `json:"expectedOutcome"`
-	HeldBy                  *string                 `json:"heldBy,omitempty"`
-	HeldByName              *string                 `json:"heldByName,omitempty"`
-	History                 []TaskConversation      `json:"history,omitempty"`
-	Id                      string                  `json:"id"`
-	LatestResult            json.RawMessage         `json:"latestResult"`
-	NextAction              *TaskNextAction         `json:"nextAction,omitempty"`
-	OpenQuestions           json.RawMessage         `json:"openQuestions"`
-	Outcome                 *TaskOutcomeFacts       `json:"outcome,omitempty"`
-	PauseReason             *string                 `json:"pauseReason"`
-	PausedActiveRuns        *int64                  `json:"pausedActiveRuns,omitempty"`
-	PausedRunStop           *TaskPausedRunStop      `json:"pausedRunStop,omitempty"`
-	Priority                string                  `json:"priority"`
-	Progress                TaskProgress            `json:"progress"`
-	ProjectId               *string                 `json:"projectId"`
-	Questions               []QuestionRow           `json:"questions"`
-	RequestedBy             *string                 `json:"requestedBy"`
-	Resources               *ScopedResourceRollup   `json:"resources,omitempty"`
-	ResultDestination       *string                 `json:"resultDestination"`
-	RunWork                 *RunWork                `json:"runWork,omitempty"`
-	SimilarOpenTasks        []SimilarOpenTask       `json:"similarOpenTasks,omitempty"`
-	Stall                   *WorkStallRow           `json:"stall,omitempty"`
-	State                   TaskState               `json:"state"`
-	TakenFrom               *string                 `json:"takenFrom"`
-	Title                   string                  `json:"title"`
-	UpdatedAt               string                  `json:"updatedAt"`
-	VisualStage             *TaskVisualStage        `json:"visualStage,omitempty"`
-	WaitReason              *string                 `json:"waitReason"`
+	AcceptanceEvidence      *TaskAcceptanceEvidence    `json:"acceptanceEvidence,omitempty"`
+	AcceptedArtifactIds     []string                   `json:"acceptedArtifactIds"`
+	AcceptedAt              *string                    `json:"acceptedAt"`
+	AcceptedBy              *string                    `json:"acceptedBy"`
+	BotLink                 *BotTaskLink               `json:"botLink,omitempty"`
+	CanControl              *bool                      `json:"canControl,omitempty"`
+	Code                    *string                    `json:"code"`
+	CompletionReportMissing *bool                      `json:"completionReportMissing,omitempty"`
+	CompletionRequirements  json.RawMessage            `json:"completionRequirements"`
+	Cost                    []CostFigure               `json:"cost"`
+	Created                 *bool                      `json:"created,omitempty"`
+	CreatedAt               string                     `json:"createdAt"`
+	CreatedBy               *string                    `json:"createdBy"`
+	DeliveredResult         *TaskDeliveredResult       `json:"deliveredResult,omitempty"`
+	DeliveryGapProblem      *string                    `json:"deliveryGapProblem,omitempty"`
+	DeliveryMethod          json.RawMessage            `json:"deliveryMethod"`
+	Dependencies            []TaskDependency           `json:"dependencies"`
+	DirectedBy              *string                    `json:"directedBy"`
+	Executions              []ExecutionRow             `json:"executions"`
+	ExpectedOutcome         *string                    `json:"expectedOutcome"`
+	HeldBy                  *string                    `json:"heldBy,omitempty"`
+	HeldByName              *string                    `json:"heldByName,omitempty"`
+	History                 []TaskConversation         `json:"history,omitempty"`
+	Id                      string                     `json:"id"`
+	LatestResult            json.RawMessage            `json:"latestResult"`
+	LiveCheckAttestations   []TaskLiveCheckAttestation `json:"liveCheckAttestations,omitempty"`
+	NextAction              *TaskNextAction            `json:"nextAction,omitempty"`
+	OpenQuestions           json.RawMessage            `json:"openQuestions"`
+	Outcome                 *TaskOutcomeFacts          `json:"outcome,omitempty"`
+	PauseReason             *string                    `json:"pauseReason"`
+	PausedActiveRuns        *int64                     `json:"pausedActiveRuns,omitempty"`
+	PausedRunStop           *TaskPausedRunStop         `json:"pausedRunStop,omitempty"`
+	Priority                string                     `json:"priority"`
+	Progress                TaskProgress               `json:"progress"`
+	ProjectId               *string                    `json:"projectId"`
+	Questions               []QuestionRow              `json:"questions"`
+	RequestedBy             *string                    `json:"requestedBy"`
+	Resources               *ScopedResourceRollup      `json:"resources,omitempty"`
+	ResultDestination       *string                    `json:"resultDestination"`
+	RunWork                 *RunWork                   `json:"runWork,omitempty"`
+	SimilarOpenTasks        []SimilarOpenTask          `json:"similarOpenTasks,omitempty"`
+	Stall                   *WorkStallRow              `json:"stall,omitempty"`
+	State                   TaskState                  `json:"state"`
+	TakenFrom               *string                    `json:"takenFrom"`
+	Title                   string                     `json:"title"`
+	UpdatedAt               string                     `json:"updatedAt"`
+	VisualStage             *TaskVisualStage           `json:"visualStage,omitempty"`
+	WaitReason              *string                    `json:"waitReason"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -3318,6 +3319,11 @@ func (v *TaskDetail) Validate() error {
 	}
 	if v.LatestResult == nil {
 		return Missing("latestResult")
+	}
+	for i := range v.LiveCheckAttestations {
+		if err := Check(&v.LiveCheckAttestations[i], "liveCheckAttestations"); err != nil {
+			return err
+		}
 	}
 	if v.NextAction != nil {
 		if err := Check(v.NextAction, "nextAction"); err != nil {
@@ -3541,6 +3547,40 @@ func (v *TaskListRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskListRequest) Validate() error {
+	return nil
+}
+
+type TaskLiveCheckAttachReply = TaskDetail
+
+type TaskLiveCheckAttachRequest struct {
+	CheckedAt        string `json:"checkedAt"`
+	Complete         bool   `json:"complete"`
+	InstalledVersion string `json:"installedVersion"`
+	Key              string `json:"key"`
+	Observed         string `json:"observed"`
+	Outcome          string `json:"outcome"`
+	TaskId           string `json:"taskId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskLiveCheckAttachRequest) Validate() error {
+	return nil
+}
+
+type TaskLiveCheckAttestation struct {
+	CheckedAt        *string `json:"checkedAt,omitempty"`
+	Complete         bool    `json:"complete"`
+	Counted          bool    `json:"counted"`
+	Id               string  `json:"id"`
+	InstalledVersion string  `json:"installedVersion"`
+	Observed         string  `json:"observed"`
+	Outcome          string  `json:"outcome"`
+	RecordedAt       string  `json:"recordedAt"`
+	RecordedBy       string  `json:"recordedBy"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskLiveCheckAttestation) Validate() error {
 	return nil
 }
 
@@ -4107,6 +4147,7 @@ func init() {
 		"task_hold":                 {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Hold a task (taskId): no new work starts until task_release", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_lifecycle_check":      {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Read task lifecycle wake health and a bounded sample of missing task and question wakes under the caller's access.", InputSchema: json.RawMessage("{\"properties\":{},\"type\":\"object\"}")},
 		"task_list":                 {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Tasks, optionally of one project or state", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"task_live_check_attach":    {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Attach a live check made outside Fleet to a task with an installed delivery. Give observed (what was seen), checkedAt (RFC 3339 instant of the check), installedVersion, outcome and complete, and the key shown by task_get as outcome.verificationKey. Fleet stores the evidence as recorded; it counts as proof only while the one eligibility rule in task-lifecycle.md holds. It never bypasses visual evidence, required originals or human acceptance.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"checkedAt\":{\"type\":\"string\"},\"complete\":{\"type\":\"boolean\"},\"installedVersion\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"},\"observed\":{\"type\":\"string\"},\"outcome\":{\"enum\":[\"affirmative\",\"partial\",\"failed\"],\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"observed\",\"checkedAt\",\"installedVersion\",\"outcome\",\"complete\",\"key\"],\"type\":\"object\"}")},
 		"task_page":                 {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "List tasks using filter.projectId, excludeProjectId, state or search. When filter.projectId is omitted, an agent's explicit list of focused projects supplies it. Reads stay within the directing person's access. Defaults are no grouping, most recently changed first, and 100 rows. Pass the reply's nextAfter as after with the same filter, group and sort.", Changes: []string{"task", "execution", "question", "problem", "delivery:delivery-state:"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"after\":{\"description\":\"Use the reply's nextAfter cursor unchanged, with the same filter, group and sort. Omit or use null for the first page.\",\"items\":{},\"maxItems\":3,\"minItems\":3,\"type\":[\"array\",\"null\"]},\"filter\":{\"additionalProperties\":false,\"properties\":{\"excludeProjectId\":{\"description\":\"Exclude these projects after applying projectId. A null or '-' item excludes work outside projects.\",\"items\":{\"type\":[\"string\",\"null\"]},\"type\":\"array\"},\"projectId\":{\"description\":\"Include tasks in any of these projects. A null item selects work outside projects. For agents, omission uses the session's explicit list of focused projects, if set.\",\"items\":{\"type\":[\"string\",\"null\"]},\"minItems\":1,\"type\":\"array\"},\"search\":{\"description\":\"Search task titles, IDs and codes. Terms agent:, host: and project: match substrings, and state: matches a task list state.\",\"type\":\"string\"},\"state\":{\"description\":\"Match any listed state. Omit or pass an empty array for all states. Use held to match tasks paused with the held reason.\",\"items\":{\"enum\":[\"queued\",\"in_progress\",\"waiting\",\"held\",\"paused\",\"completed\",\"failed\",\"cancelled\"],\"type\":\"string\"},\"type\":\"array\"},\"untriaged\":{\"description\":\"Only failed tasks whose failure is still awaiting triage.\",\"type\":\"boolean\"}},\"type\":[\"object\",\"null\"]},\"group\":{\"default\":\"none\",\"description\":\"Group tasks on this field. Omit, use null, or use none for an ungrouped list.\",\"enum\":[\"none\",\"priority\",\"project\",\"agent\",\"host\",\"state\",null],\"type\":[\"string\",\"null\"]},\"groupCounts\":{\"default\":false,\"description\":\"Include per-state counts for each group when grouping is enabled.\",\"type\":[\"boolean\",\"null\"]},\"limit\":{\"default\":100,\"description\":\"Page size. Integer values are clamped to 1–500.\",\"type\":[\"integer\",\"null\"]},\"sort\":{\"default\":\"-changed\",\"description\":\"Order within each group. changed and created put the oldest first. A minus prefix puts the newest first. Omitted, null or empty uses -changed.\",\"enum\":[\"changed\",\"created\",\"-changed\",\"-created\",\"\",null],\"type\":[\"string\",\"null\"]}},\"type\":\"object\"}")},
 		"task_recheck_live_check":   {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 413, 503}, Auth: "person", Agent: "tool", Description: "Admit one same-session recheck of a registered installed Fleet visual delivery after a confirmed missing_fixture report. Supply the original key, the answered owner-addressed decision ID, and the original JSON binding and verification report artifact IDs from the fixture source task named in the decision. Calling confirms that the isolated fixture is usable under current grants. A second admission is refused.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"decisionId\":{\"type\":\"string\"},\"fixtureArtifactId\":{\"type\":\"string\"},\"fixtureReportArtifactId\":{\"type\":\"string\"},\"originalLiveCheck\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"originalLiveCheck\",\"decisionId\",\"fixtureArtifactId\",\"fixtureReportArtifactId\"],\"type\":\"object\"}")},
 		"task_reconcile_live_check": {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "With project write access, register an omitted live criterion for an exact installed Fleet visual delivery produced by another execution. Supply the retained pre-merge brief message and pin the managed publisher and owner selection. A successful call records one same-session verification admission. Replay the identical request to read its receipt.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"briefMessageId\":{\"type\":\"string\"},\"criterion\":{\"maxLength\":4000,\"type\":\"string\"},\"designSelectionId\":{\"type\":\"string\"},\"headSha\":{\"type\":\"string\"},\"mergeSha\":{\"type\":\"string\"},\"prUrl\":{\"type\":\"string\"},\"publisherExecutionId\":{\"type\":\"string\"},\"release\":{\"type\":\"string\"},\"releaseTarget\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"criterion\",\"briefMessageId\",\"prUrl\",\"headSha\",\"mergeSha\",\"release\",\"releaseTarget\",\"publisherExecutionId\",\"designSelectionId\"],\"type\":\"object\"}")},

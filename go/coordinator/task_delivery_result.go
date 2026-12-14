@@ -572,7 +572,7 @@ func taskDeliveryMilestone(q *Request, t db.Task, requirement string, pr deliver
 		AdmittedExecution: admittedExecution,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return earliestExternalLiveCheck(q, t, requirement, pr)
 	}
 	return verifiedAt, err
 }
@@ -1971,6 +1971,10 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	}
 	if recoveryBlocked != "" {
 		return recoveryBlocked, time.Time{}, nil
+	}
+	if exhausted && installed {
+		// The window ended without proof: wait for an attestation, a later admitted check or an operator retry.
+		return awaitingLiveCheckProof, time.Time{}, nil
 	}
 	if exhausted || superseded == "" && deliveryCheckRetryUnavailable(installed, attempts, latestID) {
 		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.")

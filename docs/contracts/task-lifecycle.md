@@ -85,6 +85,22 @@ Tasks and Home derive the outcome of delivery work from retained evidence and th
 - An observation is **eligible** when its project, task, head, installation and check identity match the delivery it verifies and it meets that check's existing requirements. Evidence for a replacement head belongs to the task that delivered the replacement. Choose the latest eligible evidence by its recorded observation order. A delayed observation has the same effect as if it had arrived on time. The same evidence produces the same outcome regardless of arrival order.
 - **Proof clears a gap** when an eligible affirmative check on the exact delivered head follows the gap in recorded observation order. Evidence reconciliation closes that verification-gap Problem even when a subsequent failed check is already recorded. The proof state and unproven mark still follow the latest eligible evidence, and any subsequent failure Problem remains visible. The task view and Home only read the result. A **historical gap** is a retained task verification gap from an earlier delivery disposition. Preserve its recorded reason and audit even when later evidence resolves it.
 
+### External live-check proof
+
+The 2026-12-14 owner decision (T-FLT-1042) adds one settlement path for a live check made outside Fleet, for example by a person or another session. `task_live_check_attach` (a person or session with current project write access) records an **attestation**: who attached it, `checkedAt` (when the check was made), `observed` (what was seen), `installedVersion`, `outcome` (`affirmative`, `partial` or `failed`), `complete` and the `key` the attester read from the task. Fleet stores the row as raw evidence and never edits it. A row whose `checkedAt` is not a valid instant or lies in the future stores `checkedAt` as NULL and is never counted.
+
+**Eligibility predicate (the only definition).** One function decides whether an attestation counts. It counts when all hold:
+
+1. `outcome` is `affirmative` and `complete` is true.
+2. `checkedAt` is a valid instant that is not in the future at the time of evaluation.
+3. `checkedAt` is at or after the installation of the currently selected delivery.
+4. `key` equals the task's current retained verification key.
+5. The task has no registered live check ([registered-fixture recheck](#recovery-and-reconciliation) keeps its own admission).
+
+Every consumer calls that function and nothing else decides it: the `counted` flag on the task detail (computed at read, not stored), `outcome.proof`, the verified-at time, closing a verification gap, offering a result and accepting it. A recorded gap clears only for the same key, by a counted attestation, even when the check was observed earlier than the gap was recorded (the gap records that Fleet could not observe it, not that the check was absent). A failure observed later supersedes the attestation under the ordinary latest-observation rule. Attestation never bypasses visual evidence, required originals or human acceptance, and does not replace a registered-fixture recheck.
+
+At the end of the verification window or retry budget of an installed delivery, the task keeps waiting with the reason `awaiting live-check proof (authorized verification execution)` and raises no Problem; an attestation, a later admitted check or an operator retry then settles it. The attestation, its actor and counted state appear on the task detail and in task history.
+
 Use the first applicable outcome. Addressed decisions and open Problems remain visible through their existing paths for every outcome.
 
 | Outcome | What determines it |

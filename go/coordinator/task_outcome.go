@@ -15,6 +15,7 @@ var taskOutcomeSince = time.Date(2026, 12, 11, 8, 25, 40, 0, time.UTC)
 type taskProofObservation struct {
 	id, verdict, reason string
 	at                  time.Time
+	key                 string // the current retained verification key, for task_live_check_attach
 }
 
 func latestTaskProof(observations []taskProofObservation) taskProofObservation {
@@ -47,6 +48,9 @@ func projectTaskOutcome(t db.Task, delivery string, waitsForViewer bool, proof t
 	if delivery != "not_delivered" {
 		out.Proof = &proof.verdict
 		out.ProofReason = strPtr(proof.reason)
+		if proof.key != "" {
+			out.VerificationKey = strPtr(proof.key)
+		}
 	}
 	if out.State != "delivered" {
 		reason := deref(t.WaitReason)
@@ -109,6 +113,9 @@ func taskOutcomeDeliveryWithPolicy(q *Request, row db.TaskOutcomeInputsRow, poli
 		return delivery, pending, err
 	}
 	proof, err := taskOutcomeVerification(q, t, retained, pr, installed)
+	if requirement, reqErr := taskLiveCheck(t); reqErr == nil && requirement != "" {
+		proof.key = taskDeliveryCheckKey(t, requirement, pr)
+	}
 	return delivery, proof, err
 }
 
@@ -201,7 +208,11 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	if err != nil {
 		return pending, err
 	}
-	if len(checks) == 0 && len(gaps) == 0 {
+	external, err := externalLiveChecks(q, t, requirement, pr)
+	if err != nil {
+		return pending, err
+	}
+	if len(checks) == 0 && len(gaps) == 0 && len(external) == 0 {
 		return pending, nil
 	}
 	observations := make([]taskProofObservation, 0, len(checks)+len(gaps))
@@ -215,7 +226,13 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 		}
 		observations = append(observations, observation)
 	}
+	for _, a := range external {
+		observations = append(observations, taskProofObservation{id: a.ID, at: *a.CheckedAt, verdict: "proven"})
+	}
 	for _, gap := range gaps {
+		if len(external) > 0 {
+			break // A counted attestation of the same key clears an earlier gap, whatever the order of observation.
+		}
 		observations = append(observations, taskProofObservation{id: gap.ID, at: gap.ObservedAt.Time, verdict: "cannot_be_proven", reason: gap.Reason})
 	}
 	return latestTaskProof(observations), nil
