@@ -1,0 +1,212 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+)
+
+// Route health (docs/designs/fleet-route-health.md): the transitions of the model, then the model fed by real receipts.
+func TestRouteNextTransitions(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	fail := func(cause string) routeEvent { return routeEvent{Failure: true, Cause: cause} }
+	ok := routeEvent{Success: true}
+	probeOK := routeEvent{Success: true, Probe: true}
+	probeFail := func(cause string) routeEvent { return routeEvent{Failure: true, Probe: true, Cause: cause} }
+	ranOther := routeEvent{Started: true}
+	next := now.Add(routeProbeEvery)
+	down := routeState{State: RouteDown, Cause: "host-remote", Failures: 2, NextCheckAt: &next}
+	steps := []struct {
+		name  string
+		from  routeState
+		ev    routeEvent
+		state string
+		step  int
+		cause string
+		share int
+	}{
+		{"no row reads healthy and one failure is suspect", routeState{}, fail("host-remote"), RouteSuspect, 0, "host-remote", 50},
+		{"a different cause restarts the streak", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, fail("host-files"), RouteSuspect, 0, "host-files", 50},
+		{"the same cause twice is down", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, fail("host-remote"), RouteDown, 0, "host-remote", 0},
+		{"a success clears suspect", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, ok, RouteHealthy, 0, "", 100},
+		{"a run that ran the agent clears suspect", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, ranOther, RouteHealthy, 0, "", 100},
+		{"an unknown event changes nothing", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, routeEvent{}, RouteSuspect, 0, "host-remote", 50},
+		{"a real success does not leave down", down, ok, RouteDown, 0, "host-remote", 0},
+		{"a failed real run keeps down unchanged", down, fail("host-files"), RouteDown, 0, "host-remote", 0},
+		{"a failed probe keeps down with its cause", down, probeFail("host-files"), RouteDown, 0, "host-files", 0},
+		{"a probe pass is recovering at 25%", down, probeOK, RouteRecovering, 1, "", 25},
+		{"recovering steps to 50%", routeState{State: RouteRecovering, Step: 1}, ok, RouteRecovering, 2, "", 50},
+		{"recovering ends healthy after the last step", routeState{State: RouteRecovering, Step: 2}, ok, RouteHealthy, 0, "", 100},
+		{"a failure while recovering is down at once", routeState{State: RouteRecovering, Step: 1}, fail("host-remote"), RouteDown, 0, "host-remote", 0},
+		{"a failed probe with a new cause restarts the count", routeState{State: RouteDown, Cause: "host-remote", Failures: 2, NextCheckAt: &next}, probeFail("host-files"), RouteDown, 0, "host-files", 0},
+		{"healthy ignores an unrelated outcome", routeState{State: RouteHealthy}, ranOther, RouteHealthy, 0, "", 100},
+	}
+	for _, c := range steps {
+		got := routeNext(c.from, c.ev, now)
+		if got.State != c.state || got.Step != c.step || got.Cause != c.cause || routeShare(got.State, got.Step) != c.share {
+			t.Errorf("%s: got %s step %d cause %q share %d", c.name, got.State, got.Step, got.Cause, routeShare(got.State, got.Step))
+		}
+		if c.name == "a failed probe with a new cause restarts the count" && got.Failures != 1 {
+			t.Errorf("%s: failures %d, want 1", c.name, got.Failures)
+		}
+		if (got.State == RouteDown) != (got.NextCheckAt != nil) {
+			t.Errorf("%s: next check %v with state %s", c.name, got.NextCheckAt, got.State)
+		}
+	}
+	if got := routeNext(routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, fail("host-remote"), now); !got.NextCheckAt.Equal(now) {
+		t.Errorf("first probe is due %v after down, want at once", got.NextCheckAt.Sub(now))
+	}
+}
+
+func TestRouteFailureCauses(t *testing.T) {
+	for cause, want := range map[string]bool{"host-checkout": true, "host-remote": true, "host-not-ready": true, "host-files": true, "preparation": true,
+		"provider-limit": false, "agent-crashed": false, "other": false, "host-login": false, "": false} {
+		if routeFailureCause(cause) != want {
+			t.Errorf("routeFailureCause(%q) != %v", cause, want)
+		}
+	}
+}
+
+func routeRows(t *testing.T, f *hostFaultFixture) []contract.RouteHealthRow {
+	t.Helper()
+	var reply contract.RouteHealthListReply
+	f.e.opInto(t, "route_health_list", doc{}, f.e.ownerHeaders(), &reply)
+	return reply.Routes
+}
+
+// The T-FLT-994 preparation failure is an input: one is suspect, a second with the same cause is down, a success
+// elsewhere on the route does not skip the model, and the list shows the state and share.
+func TestRoutePreparationFailuresFeedRouteHealth(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	_, first := f.taskRun("route-one")
+	f.dispatch()
+	f.mustReceipt("windows", first, "failed", gitFetchFault)
+	rows := routeRows(t, f)
+	if len(rows) != 1 || rows[0].Host != "windows" || rows[0].State != RouteSuspect || rows[0].Share != 50 || !routeFailureCause(rows[0].LastCause) {
+		t.Fatalf("after one failure: %+v", rows)
+	}
+	cause := rows[0].LastCause
+	_, second := f.taskRun("route-two")
+	f.dispatch()
+	if f.hostOf(second) != "windows" {
+		t.Fatalf("the suspect route still takes work: %q", f.hostOf(second))
+	}
+	f.mustReceipt("windows", second, "failed", gitFetchFault)
+	rows = routeRows(t, f)
+	if len(rows) != 1 || rows[0].State != RouteDown || rows[0].Share != 0 || rows[0].LastCause != cause || rows[0].Failures != 2 || rows[0].NextCheckAt == nil {
+		t.Fatalf("after two failures with one cause: %+v", rows)
+	}
+	var changes int
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*) FROM audit_log WHERE target LIKE 'route:windows/%' AND field='state'`).Scan(&changes); err != nil || changes != 2 {
+		t.Fatalf("state changes written = %d %v, want 2", changes, err)
+	}
+}
+
+func routeObserveTest(t *testing.T, f *hostFaultFixture, execution string, ev routeEvent) {
+	t.Helper()
+	err := f.e.ownerStore.Write(f.e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return routeObserve(q, "windows", "codex", "acct", "fleet", execution, ev)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func routeOne(t *testing.T, f *hostFaultFixture) contract.RouteHealthRow {
+	t.Helper()
+	rows := routeRows(t, f)
+	if len(rows) != 1 {
+		t.Fatalf("routes = %+v", rows)
+	}
+	return rows[0]
+}
+
+// A first success lists the route with its last success; an old execution replayed after others changes nothing;
+// two first failures with one cause (the second reading the row the first created) make the route down.
+func TestRouteObserveSeenFirstSuccessAndReplay(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	routeObserveTest(t, f, "run-a", routeEvent{Success: true})
+	if r := routeOne(t, f); r.State != RouteHealthy || r.LastSuccessAt == nil {
+		t.Fatalf("first success: %+v", r)
+	}
+	routeObserveTest(t, f, "run-b", routeEvent{Failure: true, Cause: "host-remote"})
+	routeObserveTest(t, f, "run-a", routeEvent{Success: true}) // replay of an older execution
+	if r := routeOne(t, f); r.State != RouteSuspect || r.Failures != 1 {
+		t.Fatalf("a replay of run-a cleared the streak: %+v", r)
+	}
+	routeObserveTest(t, f, "run-b", routeEvent{Failure: true, Cause: "host-remote"}) // replay of the failure
+	if r := routeOne(t, f); r.State != RouteSuspect || r.Failures != 1 {
+		t.Fatalf("a replay of run-b counted twice: %+v", r)
+	}
+	routeObserveTest(t, f, "run-c", routeEvent{Failure: true, Cause: "host-remote"})
+	if r := routeOne(t, f); r.State != RouteDown || r.Failures != 2 {
+		t.Fatalf("two failures with one cause: %+v", r)
+	}
+}
+
+// An abandoned run (agent started, outcome unconfirmed) is not evidence that the route works; a cancelled run that
+// ran the agent is.
+func TestRouteObserveRunOutcomes(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	now := time.Now()
+	run := func(id string, state db.ExecutionState, obs db.Observation, problem string) db.Execution {
+		h, a, p, hn := "windows", "acct", "fleet", "codex"
+		return db.Execution{ID: id, Kind: db.ExecutionKindAgentRun, State: state, Observation: obs, HostID: &h, AccountID: &a, ProjectID: &p, Harness: &hn,
+			StartedAt: &now, Problem: &problem}
+	}
+	apply := func(e db.Execution) {
+		t.Helper()
+		if err := f.e.ownerStore.Write(f.e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return routeObserveRun(q, e) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	routeObserveTest(t, f, "fail-1", routeEvent{Failure: true, Cause: "host-remote"})
+	apply(run("lost", db.ExecutionStateFailed, db.ObservationUnconfirmed, "unknown:abandoned"))
+	if r := routeOne(t, f); r.State != RouteSuspect {
+		t.Fatalf("an abandoned run cleared suspect: %+v", r)
+	}
+	apply(run("lost", db.ExecutionStateFailed, db.ObservationUnconfirmed, "unknown:abandoned")) // not claimed
+	apply(run("lost", db.ExecutionStateCancelled, db.ObservationConfirmed, ""))                 // the restored outcome is read
+	if r := routeOne(t, f); r.State != RouteHealthy {
+		t.Fatalf("the restored outcome of an abandoned run was dropped: %+v", r)
+	}
+	routeObserveTest(t, f, "fail-2", routeEvent{Failure: true, Cause: "host-remote"})
+	apply(run("stopped", db.ExecutionStateCancelled, db.ObservationConfirmed, ""))
+	if r := routeOne(t, f); r.State != RouteHealthy {
+		t.Fatalf("a cancelled run that ran the agent must clear suspect: %+v", r)
+	}
+}
+
+// An ordinary completed receipt (not the host-fault path) reaches the model in its own transaction.
+func TestRouteCompletedReceiptClearsSuspect(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	_, first := f.taskRun("route-recv-1")
+	f.dispatch()
+	f.mustReceipt("windows", first, "failed", gitFetchFault)
+	if r := routeOne(t, f); r.State != RouteSuspect {
+		t.Fatalf("after the failure: %+v", r)
+	}
+	_, second := f.taskRun("route-recv-2")
+	f.dispatch()
+	f.mustReceipt("windows", second, "started", "")
+	f.mustReceipt("windows", second, "completed", "")
+	if r := routeOne(t, f); r.State != RouteHealthy || r.LastSuccessAt == nil {
+		t.Fatalf("after a completed run: %+v", r)
+	}
+}
+
+// A preparation failure that is not a host fault (a forge permission denial, invalid input) never feeds route health,
+// however often it repeats.
+func TestRouteIgnoresNonHostPreparationFailures(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	for _, name := range []string{"route-np-one", "route-np-two", "route-np-three"} {
+		_, run := f.taskRun(name)
+		f.dispatch()
+		f.mustReceipt("windows", run, "failed", "preparation failed: invalid payload: missing field")
+	}
+	if rows := routeRows(t, f); len(rows) != 0 && rows[0].State != RouteHealthy {
+		t.Fatalf("non-host failures moved the route: %+v", rows)
+	}
+}

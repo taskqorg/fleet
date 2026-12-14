@@ -1152,6 +1152,11 @@ func settleWaitingAs(ctx context.Context, a *App, id, expired string) error {
 		if err := executionPut(q, &e); err != nil {
 			return err
 		}
+		if row, err := q.db().ExecutionByID(q.ctx(), id); err != nil {
+			return err
+		} else if err := routeObserveRun(q, row); err != nil { // the settled outcome of a run that waited for artifacts
+			return err
+		}
 		start := "start"
 		cs, err := executionCommands(q, id, &start, nil)
 		if err != nil {

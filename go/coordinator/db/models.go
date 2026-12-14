@@ -2040,6 +2040,28 @@ type RouteDecision struct {
 	Winner      []byte
 }
 
+type RouteHealth struct {
+	HostID          string
+	AgentKind       string
+	AccountID       string
+	ProjectID       string
+	State           string
+	Step            int32
+	LastCause       string
+	Failures        int32
+	LastSuccessAt   *time.Time
+	Since           time.Time
+	NextCheckAt     *time.Time
+	Diagnosis       *string
+	LastExecutionID string
+}
+
+type RouteHealthSeen struct {
+	ExecutionID string
+	ProjectID   string
+	SeenAt      time.Time
+}
+
 type RunToken struct {
 	ID                      string
 	Sha256                  *string

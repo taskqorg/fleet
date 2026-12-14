@@ -154,6 +154,9 @@ func ingestRunOutcome(q *Request, e db.Execution) error {
 	if e.Kind != db.ExecutionKindAgentRun {
 		return nil
 	}
+	if err := routeObserveRun(q, e); err != nil {
+		return err
+	}
 	if e.State != db.ExecutionStateSucceeded && e.State != db.ExecutionStateFailed {
 		return nil
 	}
