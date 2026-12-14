@@ -38,25 +38,23 @@ const forgeLoginRecheck = 10 * time.Minute
 // forgeLoginRetryRecheck: how soon a failed forge login check is retried so transient errors recover quickly.
 const forgeLoginRetryRecheck = 30 * time.Second
 
-// appLoginGrace: how long the repository App route keeps its last passing answer through probes that stay unknown
-// (a timeout or a busy host). Dropping the publishing capabilities on one slow probe made every publishing call on
-// every host fail with "no verified repository App route" until the next probe passed (T-FLT-1066). A definite
-// failed answer is never held.
-const appLoginGrace = 5 * time.Minute
+// appRoutePassed: the repository App route keeps its last passing answer through probes that stay unknown (a
+// timeout, a 5xx or a busy host): dropping the publishing capabilities on an inconclusive probe made every publishing
+// call on every host fail with "no verified repository App route" (T-FLT-1066). Only a confirmed refusal drops it.
+// ponytail: held with no time bound, as an inconclusive probe says nothing; add a bound if a stuck-unknown publisher shows up.
+var appRoutePassed = map[string]bool{}
 
-var appLoginPassedAt = map[string]time.Time{}
-
-// forgeLoginHold maps a probe answer to the state kept: the App route holds Passed for appLoginGrace after its
-// last pass while the probe is merely unknown. Call with forgeLogins locked.
-func forgeLoginHold(key, provider string, st contract.ReadinessProbeState, now time.Time) contract.ReadinessProbeState {
+// forgeLoginHold maps a probe answer to the state kept. Call with forgeLogins locked.
+func forgeLoginHold(key, provider string, st contract.ReadinessProbeState) contract.ReadinessProbeState {
 	if provider != projectpublisher.Mode {
 		return st
 	}
-	if st == contract.ReadinessProbeStatePassed {
-		appLoginPassedAt[key] = now
-	} else if st == contract.ReadinessProbeStateFailed {
-		delete(appLoginPassedAt, key) // a refusal ends the grace: a later timeout must not restore the route
-	} else if at, ok := appLoginPassedAt[key]; st == contract.ReadinessProbeStateUnknown && ok && now.Sub(at) < appLoginGrace {
+	switch {
+	case st == contract.ReadinessProbeStatePassed:
+		appRoutePassed[key] = true
+	case st == contract.ReadinessProbeStateFailed:
+		delete(appRoutePassed, key) // a refusal ends the hold: a later timeout must not restore the route
+	case st == contract.ReadinessProbeStateUnknown && appRoutePassed[key]:
 		return contract.ReadinessProbeStatePassed
 	}
 	return st
@@ -88,7 +86,7 @@ func forgeLoginObserve(provider, host string) (contract.ReadinessProbeState, int
 		errtrack.Go("forge-login", func() {
 			st := forgeLoginCheckState(provider, host)
 			forgeLogins.Lock()
-			st = forgeLoginHold(key, provider, st, time.Now())
+			st = forgeLoginHold(key, provider, st)
 			forgeLogins.state[key] = st
 			forgeLogins.ok[key], forgeLogins.at[key], forgeLogins.busy[key] = st == contract.ReadinessProbeStatePassed, time.Now(), false
 			delete(forgeLogins.since, key)

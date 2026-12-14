@@ -609,7 +609,7 @@ func appBranchExecution(q *Request, prefix, branch string) (agentExecution, erro
 
 func publishingAppHostReady(q *Request, online []publishingHostView) bool {
 	return slices.ContainsFunc(online, func(h publishingHostView) bool {
-		return h.id == projectpublisher.Executor && hostHolderAllowsProject(q, h.holder, "fleet") &&
+		return h.id == projectpublisher.Executor && h.updating == "" && hostHolderAllowsProject(q, h.holder, "fleet") &&
 			publishingAppExecutorReady(h.caps) && publishingAppLoginAvailable(h.forgeLogins)
 	})
 }

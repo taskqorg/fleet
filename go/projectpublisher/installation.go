@@ -177,21 +177,23 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 			Login string `json:"login"`
 		} `json:"owner"`
 	}
+	var apiErr error // the last provider error: a 401 is a confirmed refusal, a transient one is inconclusive
 	identity := func() bool {
 		app.ID, app.Slug, app.Public, app.Owner.Login = 0, "", nil, ""
-		return i.api(ctx, jwt, http.MethodGet, "/app", nil, &app) == nil && app.ID == i.app &&
+		apiErr = i.api(ctx, jwt, http.MethodGet, "/app", nil, &app)
+		return apiErr == nil && app.ID == i.app &&
 			app.Slug == Slug && (app.Public == nil || !*app.Public) && app.Owner.Login == "taskqorg"
 	}
 	// Bracket the public probe with fresh authenticated identity checks so a
 	// moved or renamed slug cannot establish privacy for the wrong App.
 	if !identity() {
-		return token{}, errors.New("publisher-app-identity-unverified")
+		return token{}, refusalOr(apiErr, "publisher-app-identity-unverified")
 	}
 	if !i.privateApp(ctx) {
 		return token{}, errors.New("publisher-app-visibility-unverified")
 	}
 	if !identity() {
-		return token{}, errors.New("publisher-app-identity-unverified")
+		return token{}, refusalOr(apiErr, "publisher-app-identity-unverified")
 	}
 	var binding struct {
 		ID          int64             `json:"id"`
@@ -223,12 +225,13 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 			body["repository_ids"] = repositoryIDs
 		}
 		issued.Value, issued.Expires, issued.Permissions = "", time.Time{}, nil
-		return i.api(ctx, jwt, http.MethodPost, path, body, &issued) == nil &&
+		apiErr = i.api(ctx, jwt, http.MethodPost, path, body, &issued)
+		return apiErr == nil &&
 			issued.Value != "" && issued.Expires.After(now.Add(2*time.Minute)) &&
 			!issued.Expires.After(now.Add(time.Hour+time.Minute)) && maps.Equal(issued.Permissions, permissions)
 	}
 	if !mint(baselinePermissions, nil) {
-		return token{}, errors.New("publisher-installation-token-unverified")
+		return token{}, refusalOr(apiErr, "publisher-installation-token-unverified")
 	}
 	inventory := issued.Value
 	// GitHub expires installation tokens automatically. Revoke the inventory token once the scope is read.
@@ -244,7 +247,7 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 		return token{}, errors.New("publisher-repository-scope-unverified")
 	}
 	if !mint(binding.Permissions, []int64{RepoID}) {
-		return token{}, errors.New("publisher-repository-token-unverified")
+		return token{}, refusalOr(apiErr, "publisher-repository-token-unverified")
 	}
 	return token{value: issued.Value, verified: now.UTC(), expires: issued.Expires, permissions: issued.Permissions}, nil
 }
@@ -459,7 +462,17 @@ func transientProviderError(err error) bool {
 		return false
 	}
 	m := err.Error()
-	return m == "publisher-provider-unavailable" || m == "publisher-provider-rate-limited" || strings.HasPrefix(m, "publisher-provider-http-5")
+	return m == "publisher-provider-unavailable" || m == "publisher-provider-rate-limited" || m == "publisher-provider-reply-invalid" ||
+		m == "publisher-provider-http-408" || m == "publisher-provider-http-429" || strings.HasPrefix(m, "publisher-provider-http-5")
+}
+
+// refusalOr: a 401 from GitHub on the App JWT or an installation token mint is a confirmed refusal of the App
+// (reported as the binding refusal, which readiness reads as failed); any other failure keeps its unverified reason.
+func refusalOr(err error, unverified string) error {
+	if err != nil && err.Error() == "publisher-provider-http-401" {
+		return errors.New("publisher-installation-binding-unverified")
+	}
+	return errors.New(unverified)
 }
 
 func (i *installation) api(ctx context.Context, bearer, method, endpoint string, payload, out any) error {

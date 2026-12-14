@@ -59,3 +59,17 @@ func TestPublishingRouteReadinessRowStaysWithoutCapabilities(t *testing.T) {
 		t.Fatal("a host that is not polling got a row")
 	}
 }
+
+// The publish call's gate agrees with placement and the row: an updating or draining publisher is not a route.
+func TestPublishingAppHostReadyRefusesUpdatingPublisher(t *testing.T) {
+	caps := []string{projectpublisher.Capability, projectpublisher.SourceCapability}
+	ok := &[]contract.ForgeLogin{{Provider: projectpublisher.Mode, Host: projectpublisher.Host, Ok: true}}
+	h := publishingHostView{id: projectpublisher.Executor, caps: caps, forgeLogins: ok}
+	if !publishingAppHostReady(nil, []publishingHostView{h}) {
+		t.Fatal("ready publisher refused")
+	}
+	h.updating = "9.9.9"
+	if publishingAppHostReady(nil, []publishingHostView{h}) {
+		t.Fatal("updating publisher admitted")
+	}
+}

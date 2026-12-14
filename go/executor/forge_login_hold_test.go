@@ -2,36 +2,33 @@ package main
 
 import (
 	"testing"
-	"time"
 
 	"fleet/contract"
 	"fleet/projectpublisher"
 )
 
-// T-FLT-1066: one unknown App probe must not drop the publishing route; a definite failure and other providers pass through.
+// T-FLT-1066: an inconclusive App probe never drops a verified route, however long it lasts; a confirmed refusal does.
 func TestForgeLoginHoldKeepsAppRouteThroughUnknown(t *testing.T) {
-	appLoginPassedAt = map[string]time.Time{}
-	now := time.Now()
+	appRoutePassed = map[string]bool{}
 	const passed, unknown, failed = contract.ReadinessProbeStatePassed, contract.ReadinessProbeStateUnknown, contract.ReadinessProbeStateFailed
 	app := projectpublisher.Mode
-	if got := forgeLoginHold("k", app, unknown, now); got != unknown {
+	if got := forgeLoginHold("k", app, unknown); got != unknown {
 		t.Fatalf("never-passed route held: %q", got)
 	}
-	forgeLoginHold("k", app, passed, now)
-	if got := forgeLoginHold("k", app, unknown, now.Add(time.Minute)); got != passed {
-		t.Fatalf("unknown within grace = %q, want passed", got)
+	forgeLoginHold("k", app, passed)
+	for i := 0; i < 20; i++ { // well past any clock bound
+		if got := forgeLoginHold("k", app, unknown); got != passed {
+			t.Fatalf("unknown #%d = %q, want passed", i, got)
+		}
 	}
-	if got := forgeLoginHold("k", app, unknown, now.Add(appLoginGrace+time.Second)); got != unknown {
-		t.Fatalf("unknown after grace = %q, want unknown", got)
-	}
-	if got := forgeLoginHold("k", app, failed, now.Add(time.Minute)); got != failed {
+	if got := forgeLoginHold("k", app, failed); got != failed {
 		t.Fatalf("failed = %q, want failed", got)
 	}
-	// A refusal ends the grace: the next timeout must not restore the route.
-	if got := forgeLoginHold("k", app, unknown, now.Add(2*time.Minute)); got != unknown {
+	// A refusal ends the hold: the next timeout must not restore the route.
+	if got := forgeLoginHold("k", app, unknown); got != unknown {
 		t.Fatalf("unknown after a refusal = %q, want unknown", got)
 	}
-	if got := forgeLoginHold("g", "github", unknown, now); got != unknown {
+	if got := forgeLoginHold("g", "github", unknown); got != unknown {
 		t.Fatalf("other provider held: %q", got)
 	}
 }
