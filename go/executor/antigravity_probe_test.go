@@ -496,7 +496,7 @@ func TestAntigravityProbeOutputExcerpt(t *testing.T) {
 	for _, h := range []string{home, `C:\Users\Example`} {
 		t.Setenv("HOME", h)
 		t.Setenv("USERPROFILE", h)
-		if got := antigravityProbeOutputExcerpt([]any{h + `\repo\.git\index.lock`}); strings.Contains(got, strings.ReplaceAll(h, `\`, `\\`)) || strings.Contains(got, h) {
+		if got := antigravityProbeOutputExcerpt([]any{h + `\repo\.git\index.lock`}, h); strings.Contains(got, strings.ReplaceAll(h, `\`, `\\`)) || strings.Contains(got, h) {
 			t.Fatalf("home path kept for %q: %s", h, got)
 		}
 	}

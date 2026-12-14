@@ -765,7 +765,7 @@ func antigravityProbeOutputExcerpt(output any, roots ...string) string {
 			continue
 		}
 		// The output is JSON-encoded, so scrub the escaped and slash spellings too (native Windows paths).
-		for _, form := range []string{root, filepath.ToSlash(root)} {
+		for _, form := range []string{root, strings.ReplaceAll(root, `\`, "/")} {
 			text = strings.ReplaceAll(strings.ReplaceAll(text, enc(form)[1:len(enc(form))-1], "~"), form, "~")
 		}
 	}
