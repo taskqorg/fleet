@@ -1948,23 +1948,48 @@ func applyStaleBaseMetadata(out M, u staleBaseUpdate) M {
 }
 
 func executePublishingAction(ctx forgeContext, action string, args publishingArgs) (M, error) {
-	var staleUpdate staleBaseUpdate
-	if action == "publish_draft" {
-		var err error
-		args, staleUpdate, err = ensureFreshBaseBeforePublish(ctx, args)
-		if err != nil {
-			return nil, err
-		}
-	}
 	ctx, cleanup, err := privatePublishingCheckout(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
+	var staleUpdate staleBaseUpdate
 	if ref, ok := ctx.resolvedRef(); ok && projectpublisher.Required(ref) {
+		if action == "publish_draft" && ctx.ProjectId == "fleet" && ctx.HostId != "" &&
+			contract.ForgeRepoGranted(ctx.Repositories, ref) {
+			args, staleUpdate, err = ensureFreshBaseBeforePublish(ctx, args)
+			if err != nil {
+				return nil, err
+			}
+			if staleUpdate.Updated && staleUpdate.Method == "rebase" {
+				statusOut, statusErr := appPublishing(ctx, ref, "status", publishingArgs{})
+				if statusErr != nil {
+					return nil, fmt.Errorf("stale base rebase updated head to %s, but live PR status could not be checked: %w", staleUpdate.HeadSha, statusErr)
+				}
+				pr := typed[forgePRView](statusOut)
+				if strings.EqualFold(pr.State, "OPEN") {
+					if !pr.IsDraft {
+						return nil, fmt.Errorf("stale base rebase updated head to %s, but PR #%d is ready for review; use reviewed rebase recovery", staleUpdate.HeadSha, pr.Number)
+					}
+					if pr.Number <= 0 || !validForgeHex40(pr.HeadRefOid) {
+						return nil, fmt.Errorf("stale base rebase updated head to %s, but live draft PR lease is unavailable", staleUpdate.HeadSha)
+					}
+					action = projectpublisher.RepublishDraft
+					num := pr.Number
+					args.Number = &num
+					args.leaseSHA = pr.HeadRefOid
+					args.ExpectedHeadSha = &staleUpdate.HeadSha
+					args.ArtifactId = nil
+					if args.RequestId == nil || strings.TrimSpace(*args.RequestId) == "" {
+						id := newID()
+						args.RequestId = &id
+					}
+				}
+			}
+		}
 		out, err := appPublishing(ctx, ref, action, args)
-		if err != nil && staleUpdate.Updated && staleUpdate.Method == "rebase" {
-			return nil, fmt.Errorf("%w (local branch was updated from %s to %s; if an existing draft PR is open, republish with number and expectedRemoteHeadSha)", err, ctx.Base, staleUpdate.HeadSha)
+		if err == nil && staleUpdate.Updated {
+			syncUpdatedPrivateWorktree(ctx, staleUpdate.HeadSha)
 		}
 		return applyStaleBaseMetadata(out, staleUpdate), err
 	}
@@ -1983,6 +2008,12 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 	}
 	if ctx.ReadOnly && action != "status" {
 		return nil, errors.New("project-forge-read-only")
+	}
+	if action == "publish_draft" {
+		args, staleUpdate, err = ensureFreshBaseBeforePublish(ctx, args)
+		if err != nil {
+			return nil, err
+		}
 	}
 	reqID := ""
 	if args.RequestId != nil {
@@ -2041,6 +2072,9 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		}
 		if err := adapter.pushBranch(ctx, ref, args.leaseSHA); err != nil {
 			return nil, err
+		}
+		if staleUpdate.Updated {
+			syncUpdatedPrivateWorktree(ctx, staleUpdate.HeadSha)
 		}
 		if existing, ok, err := adapter.findOpen(ctx); err != nil {
 			return nil, err

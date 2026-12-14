@@ -27,6 +27,7 @@ import (
 	"fleet/errtrack"
 	"fleet/harnessrelease"
 	"fleet/mcpserve"
+	"fleet/projectpublisher"
 )
 
 func repoRoot() string {
@@ -152,6 +153,20 @@ func jsType(v json.RawMessage) string {
 		return "object"
 	}
 	return "number"
+}
+
+// projectDeclaresFleetRepo reports whether any entry in repos targets the Fleet repository (which forbids merge commits).
+func projectDeclaresFleetRepo(raw json.RawMessage) bool {
+	var repos []projectRepo
+	if len(raw) == 0 || json.Unmarshal(raw, &repos) != nil {
+		return false
+	}
+	for _, r := range repos {
+		if ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host); ok && projectpublisher.Required(ref) {
+			return true
+		}
+	}
+	return false
 }
 
 // domainPattern: a bare host name such as revilio.com, without scheme, port or path.
@@ -442,8 +457,13 @@ func projectSettings(p any) (rawObject, []string, error) {
 				}
 				if k == "integration" && x == "staleBaseDays" {
 					var days int64
-					if err := json.Unmarshal(y, &days); err != nil || days < 0 {
+					if err := json.Unmarshal(y, &days); err != nil || days < 0 || days > 3650 {
 						return nil, nil, bad("integration.staleBaseDays")
+					}
+				}
+				if k == "integration" && x == "branchUpdateMethod" {
+					if m, _ := jsonString(y); m == "merge" && projectDeclaresFleetRepo(in["repos"]) {
+						return nil, nil, fail(400, "Invalid project setting integration.branchUpdateMethod: taskqorg/fleet requires rebase")
 					}
 				}
 				r[x] = y

@@ -405,6 +405,9 @@ func (g ciGitHub) recover(p contract.PublishingCommandPayload, claim func([]cont
 		current.Base.Ref != pull.Base.Ref || current.Base.Repo != pull.Base.Repo {
 		return ciRefused("stale_head"), false
 	}
+	if obs, refused := g.checkBaseFreshness(p, current); refused {
+		return obs, false
+	}
 	endpoint := "/rerun-failed-jobs"
 	if run.Conclusion == "cancelled" || slices.ContainsFunc(jobs, func(job ciJob) bool {
 		return ciJobCancelled(job) && slices.Contains(in.Policy.RequiredJobs, job.Name)
@@ -426,6 +429,51 @@ func (g ciGitHub) recover(p contract.PublishingCommandPayload, claim func([]cont
 		out.State, out.Reason = contract.PublishingCIStateHandoff, "provider_dispatch_denied"
 	}
 	return out, true
+}
+
+func (g ciGitHub) checkBaseFreshness(p contract.PublishingCommandPayload, pull ciGitHubPull) (contract.PublishingCIObservation, bool) {
+	days := int64(7)
+	if p.StaleBaseDays != nil {
+		days = *p.StaleBaseDays
+	}
+	if days <= 0 {
+		return contract.PublishingCIObservation{}, false
+	}
+	if days > 3650 {
+		days = 3650
+	}
+	var cmp struct {
+		BaseCommit struct {
+			Commit struct {
+				Committer struct {
+					Date string `json:"date"`
+				} `json:"committer"`
+			} `json:"commit"`
+		} `json:"base_commit"`
+		MergeBaseCommit struct {
+			Commit struct {
+				Committer struct {
+					Date string `json:"date"`
+				} `json:"committer"`
+			} `json:"commit"`
+		} `json:"merge_base_commit"`
+	}
+	res := g.request(http.MethodGet, "/compare/"+url.PathEscape(pull.Base.Ref)+"..."+url.PathEscape(pull.Head.SHA), &cmp)
+	if res.status != http.StatusOK {
+		return ciReadFailure(res, false), true
+	}
+	baseAt, err := time.Parse(time.RFC3339, strings.TrimSpace(cmp.BaseCommit.Commit.Committer.Date))
+	if err != nil {
+		return ciRefused("stale_base_unverified"), true
+	}
+	mbAt, err := time.Parse(time.RFC3339, strings.TrimSpace(cmp.MergeBaseCommit.Commit.Committer.Date))
+	if err != nil {
+		return ciRefused("stale_base_unverified"), true
+	}
+	if baseAt.Unix()-mbAt.Unix() > days*86400 {
+		return ciRefused("stale_base"), true
+	}
+	return contract.PublishingCIObservation{}, false
 }
 
 func (g ciGitHub) readback(run ciGitHubRun, in *contract.PublishingCICommand) contract.PublishingCIObservation {

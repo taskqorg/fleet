@@ -83,6 +83,8 @@ func TestCIRerunGitHub(t *testing.T) {
 			change: func(f *ciRerunFixture) { f.run.Attempt, f.run.Status = 2, "in_progress" }},
 		{name: "external retry races preflight", state: "observing", reason: "replacement_attempt_pending",
 			change: func(f *ciRerunFixture) { f.raceRetry = true }},
+		{name: "stale merge base refuses rerun", state: "refused", reason: "stale_base",
+			change: func(f *ciRerunFixture) { f.staleBase = true }},
 		{name: "another external run used the round", state: "observing", reason: "replacement_attempt_pending",
 			change: func(f *ciRerunFixture) {
 				other := f.run
@@ -143,6 +145,7 @@ type ciRerunFixture struct {
 	moveHead, raceRetry   bool
 	replacementConclusion string
 	reportFails           bool
+	staleBase             bool
 }
 
 func (f *ciRerunFixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -221,6 +224,16 @@ func (f *ciRerunFixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("history read was not scoped to the PR head")
 		}
 		data = map[string]any{"total_count": len(f.history), "workflow_runs": f.history}
+	case "/compare/" + f.pull.Base.Ref + "..." + f.pull.Head.SHA:
+		baseDate := "2026-12-14T10:00:00Z"
+		mbDate := "2026-12-13T10:00:00Z"
+		if f.staleBase {
+			mbDate = "2026-12-01T10:00:00Z"
+		}
+		data = map[string]any{
+			"base_commit":       map[string]any{"commit": map[string]any{"committer": map[string]any{"date": baseDate}}},
+			"merge_base_commit": map[string]any{"commit": map[string]any{"committer": map[string]any{"date": mbDate}}},
+		}
 	default:
 		f.t.Errorf("unexpected provider read %s", r.URL.Path)
 		w.WriteHeader(404)

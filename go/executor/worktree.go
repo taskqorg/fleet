@@ -473,6 +473,12 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		return
 	}
 	if existing && !private {
+		if detached && project.Worktree != nil && project.Worktree.BaseRef != nil && validForgeHex40(*project.Worktree.BaseRef) {
+			_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
+			if err = checkReviewHeadStaleBase(top, project, boundRepo, *project.Worktree.BaseRef); err != nil {
+				return "", "", false, false, err
+			}
+		}
 		return w, top, false, true, nil
 	}
 	if existing && privateGitPathExists(dir) {
@@ -481,6 +487,12 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		}
 		if _, err = privateWorktreeGit(w); err != nil {
 			return "", "", false, false, err
+		}
+		if detached && project.Worktree != nil && project.Worktree.BaseRef != nil && validForgeHex40(*project.Worktree.BaseRef) {
+			_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
+			if err = checkReviewHeadStaleBase(top, project, boundRepo, *project.Worktree.BaseRef); err != nil {
+				return "", "", false, false, err
+			}
 		}
 		return w, top, false, true, nil
 	}

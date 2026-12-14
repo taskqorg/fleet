@@ -170,10 +170,14 @@ func ciSource(q *Request, projectID, executionID, ownerAnswer string, automatic 
 			(len(settings.Execution.Profiles) > 0 && !slices.Contains(settings.Execution.Profiles, profile.ID)) {
 			continue
 		}
+		var staleDays *int64
+		if settings.Integration != nil && settings.Integration.StaleBaseDays != nil {
+			staleDays = settings.Integration.StaleBaseDays
+		}
 		return ciRecoveryPayload{Session: s.ID, Task: taskID, Director: director, OwnerAnswer: ownerAnswer, Automatic: automatic, Target: contract.PublishingCommandPayload{
 			Action: "rerun_failed", ProjectId: projectID, RepoId: &repo.ID, Repo: ref.Slug, Provider: ref.Provider, Host: ref.Host,
 			Prefix: &prefix, Branch: ptr(prefix + "/" + s.ID), BaseBranch: firstString(repo.DefaultBranch, "main"),
-			SourceExecutionId: &e.ID, CiRecovery: &contract.PublishingCICommand{Policy: *policy},
+			SourceExecutionId: &e.ID, StaleBaseDays: staleDays, CiRecovery: &contract.PublishingCICommand{Policy: *policy},
 		}}, nil
 	}
 	return result, fail(403, "Project CI rerun policy veto")

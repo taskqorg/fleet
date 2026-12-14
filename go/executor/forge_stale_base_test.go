@@ -213,4 +213,50 @@ func TestEnsureFreshBaseBeforePublish(t *testing.T) {
 			t.Fatalf("expected staleBaseDays=0 to allow reviewHeadSha, got: %v", err)
 		}
 	})
+
+	t.Run("fetch failure fails closed", func(t *testing.T) {
+		workDir, _, branchHead, _ := setupStaleBaseFixture(t, 5, false)
+		ctx := forgeContext{
+			Workdir: workDir,
+			Remote:  filepath.Join(t.TempDir(), "missing-remote.git"),
+			Base:    "main",
+			Branch:  "fleet/test-session",
+		}
+		if _, _, err := ensureFreshBaseBeforePublish(ctx, publishingArgs{ExpectedHeadSha: &branchHead}); err == nil || !strings.Contains(err.Error(), "could not fetch") {
+			t.Fatalf("expected fetch failure to fail closed, got: %v", err)
+		}
+	})
+
+	t.Run("large staleBaseDays threshold does not overflow", func(t *testing.T) {
+		workDir, remoteDir, branchHead, _ := setupStaleBaseFixture(t, 10, false)
+		huge := int64(106752)
+		ctx := forgeContext{Workdir: workDir, Remote: remoteDir, Base: "main", Branch: "fleet/test-session", StaleBaseDays: &huge}
+		_, upd, err := ensureFreshBaseBeforePublish(ctx, publishingArgs{ExpectedHeadSha: &branchHead})
+		if err != nil || upd.Updated {
+			t.Fatalf("expected large threshold to not overflow or update 10-day-old branch, got upd=%+v err=%v", upd, err)
+		}
+	})
+
+	t.Run("Fleet repository policy always enforces rebase over merge", func(t *testing.T) {
+		ctx := forgeContext{Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", BranchUpdateMethod: "merge"}
+		if got := branchUpdateMethod(ctx); got != "rebase" {
+			t.Fatalf("expected Fleet repo policy to force rebase, got %q", got)
+		}
+	})
+
+	t.Run("isolated bare staging repo rebases cleanly", func(t *testing.T) {
+		workDir, remoteDir, branchHead, mainHead := setupStaleBaseFixture(t, 10, false)
+		bare := filepath.Join(t.TempDir(), "stage.git")
+		runGitAt(t, filepath.Dir(bare), time.Now(), "clone", "--bare", workDir, bare)
+		runGitAt(t, bare, time.Now(), "symbolic-ref", "HEAD", "refs/heads/fleet/test-session")
+		ctx := forgeContext{Workdir: bare, Remote: remoteDir, Base: "main", Branch: "fleet/test-session"}
+		gotArgs, upd, err := ensureFreshBaseBeforePublish(ctx, publishingArgs{ExpectedHeadSha: &branchHead})
+		if err != nil || !upd.Updated || upd.Method != "rebase" || *gotArgs.ExpectedHeadSha != upd.HeadSha {
+			t.Fatalf("bare stage rebase failed: upd=%+v err=%v", upd, err)
+		}
+		parents := strings.Fields(runGitAt(t, bare, time.Now(), "rev-list", "--parents", "-n", "1", "refs/heads/fleet/test-session"))
+		if len(parents) != 2 || parents[1] != mainHead {
+			t.Fatalf("expected single parent %s in bare stage after rebase, got %v", mainHead, parents)
+		}
+	})
 }

@@ -78,9 +78,14 @@ func TestProjectSettingsStaleBase(t *testing.T) {
 	}
 	for _, badIn := range []map[string]any{
 		{"integration": map[string]any{"staleBaseDays": -1}},
+		{"integration": map[string]any{"staleBaseDays": 106752}},
 		{"integration": map[string]any{"staleBaseDays": 7.5}},
 		{"integration": map[string]any{"staleBaseDays": "7"}},
 		{"integration": map[string]any{"branchUpdateMethod": "squash"}},
+		{
+			"repos":       []map[string]any{{"id": "main", "remote": "https://github.com/taskqorg/fleet.git", "forge": "github", "defaultBranch": "main"}},
+			"integration": map[string]any{"branchUpdateMethod": "merge"},
+		},
 	} {
 		if _, _, err := projectSettings(raw(badIn)); err == nil {
 			t.Errorf("%v accepted", badIn)
