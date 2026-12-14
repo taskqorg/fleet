@@ -2916,7 +2916,10 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
    SELECT 1 FROM problem p
    WHERE p.cause='review-nonconvergent:'||t.id AND p.state='open' AND p.tombstoned_at IS NULL
     AND p.data ? 'appliedAt' AND t.held_by IS NULL
-    AND p.data->'change'->>'closeError' LIKE 'The exact PR retirement could not be admitted%'
+    AND (p.data->'change'->>'closeError' LIKE 'The exact PR retirement could not be admitted%'
+     -- or the coordinator's own pre-forge publisher refusal, stored as terminal before the retry.
+     OR (p.data->'change'->>'closeError' LIKE '409 {%"message":"Publisher command is inactive"}%'
+      AND p.data->'change'->>'appliedAction' IS DISTINCT FROM 'Cancel'))
   )
   OR EXISTS (
    -- Repair a missed terminal wake for a replan without a proposal.

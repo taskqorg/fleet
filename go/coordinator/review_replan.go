@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -54,6 +55,8 @@ type reviewReplan struct {
 	TimedOut            bool                               `json:"timedOut,omitempty"`
 	Escalated           bool                               `json:"escalated,omitempty"`
 	Finished            bool                               `json:"finished,omitempty"`
+	// Set in memory when this pass's fresh writer start was refused; the wake settles on it.
+	freshRefused bool
 }
 
 func reviewReplanCause(taskID string) string { return "review-nonconvergent:" + taskID }
@@ -115,6 +118,11 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		r.Change.CloseError = ""
 		// Kept as an admission error so the resume pass persists the clear.
 		r.Change.CloseAdmissionError = legacy
+	} else if refusal, ok := replanPreForgeCloseRefusal(legacy); ok && r.Change.AppliedAction != reviewConvergenceCancel {
+		// Earlier releases stored the coordinator's own pre-forge refusal as terminal.
+		r.Change.CloseError = ""
+		r.Change.CloseAdmissionError = refusal
+		r.Change.CloseAdmissionAttempts = max(r.Change.CloseAdmissionAttempts, 1)
 	}
 	if r.Change.CloseError != "" {
 		return "review replan PR retirement blocked", time.Time{}, nil
@@ -125,9 +133,15 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		}
 	}
 	if r.Change.ClosedAt != "" {
-		return "review replan PR retired", time.Time{}, reviewReplanFresh(q, t, p, &r)
+		if err := reviewReplanFresh(q, t, p, &r); err != nil || r.freshRefused {
+			return reviewReplanFreshRefused, time.Time{}, err
+		}
+		return "review replan PR retired", time.Time{}, nil
 	}
 	if r.AppliedAt != nil {
+		if retry := time.UnixMilli(r.Change.CloseRetryAt); r.Change.CloseAdmissionError != "" && now.Before(retry) {
+			return "review replan PR retirement awaits admission", retry, nil
+		}
 		return reviewReplanApplied(now, &r, reviewReplanResume(q, t, p, &r))
 	}
 	e, err := executionMaybe(q, r.ExecutionID)
@@ -195,6 +209,9 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 
 // An unadmitted retirement keeps the task wake scheduled for its retry.
 func reviewReplanApplied(now time.Time, r *reviewReplan, err error) (string, time.Time, error) {
+	if err == nil && r.freshRefused {
+		return reviewReplanFreshRefused, time.Time{}, nil
+	}
 	if err == nil && r.Change.CloseAdmissionError != "" {
 		return "review replan PR retirement awaits admission", now.Add(replanAdmissionBackoff(r.Change.CloseAdmissionAttempts)), nil
 	}
@@ -998,7 +1015,7 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 	rc.ReplanProblemID = p.ID
 	// Only an admission that fails in this pass asks the wake for a retry.
 	attempts, stored := rc.CloseAdmissionAttempts, rc.CloseAdmissionError != ""
-	rc.CloseAdmissionError, rc.CloseAdmissionAttempts = "", 0
+	rc.CloseAdmissionError, rc.CloseAdmissionAttempts, rc.CloseRetryAt = "", 0, 0
 	if attempts > 0 || stored {
 		// Persist the clear: a stop before admission must not leave a promised retry behind.
 		if err := reviewReplanSave(q, p, *r); err != nil {
@@ -1198,12 +1215,25 @@ func branchPrefix(branch string) string {
 	return branch[:at]
 }
 
+const reviewReplanFreshRefused = "review replan fresh start refused"
+
+// A refused fresh start (for example the task's run budget) leaves the replan
+// open and unfinished. The savepoint drops the refused admission's writes, the
+// Problem note names the refusal, and a later task wake starts it again.
 func reviewReplanFresh(q *Request, t db.Task, p db.Problem, r *reviewReplan) error {
 	r.Change.PRBaseBranch = "main"
-	sub := *q
-	sub.reviewReplanTask = t.ID
-	if err := startFreshReviewConvergenceTurn(&sub, t, firstString(r.RestartKey, p.ID), &r.Change); err != nil {
-		return err
+	err := withSavepoint(q, func(sub *Request) error {
+		sub.reviewReplanTask = t.ID
+		return startFreshReviewConvergenceTurn(sub, t, firstString(r.RestartKey, p.ID), &r.Change)
+	})
+	if err != nil {
+		var refusal *HTTPError
+		if !errors.As(err, &refusal) || refusal.Code >= 500 {
+			return err
+		}
+		r.freshRefused = true
+		return reviewReplanNote(q, p, "Review replan could not start the fresh writer: "+
+			strings.TrimRight(refusal.Msg, ".")+fmt.Sprintf(" (refusal %d). The next task wake tries again.", refusal.Code))
 	}
 	return reviewReplanFinish(q, p, r)
 }
@@ -1496,6 +1526,22 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 		return err
 	}
 	r.Change.ClosePending = false
+	// Owner cancellation keeps its terminal record; only the replan's own retirement retries.
+	if refusal, ok := replanPreForgeCloseRefusal(reason); ok && closedAt == "" && r.Change.AppliedAction != reviewConvergenceCancel {
+		// The coordinator refused the host's close before any forge call, so the PR
+		// is untouched. Admit the same request again after a backoff.
+		r.Change.CloseError = ""
+		r.Change.CloseAdmissionError = refusal
+		r.Change.CloseAdmissionAttempts++
+		r.Change.CloseRetryAt = time.Now().Add(replanAdmissionBackoff(r.Change.CloseAdmissionAttempts)).UnixMilli()
+		if err := reviewReplanSave(q, p, r); err != nil {
+			return err
+		}
+		if err := reviewReplanNote(q, p, "The PR retirement was refused before reaching the forge: "+refusal+". Fleet retries it with the same request."); err != nil {
+			return err
+		}
+		return wakeTask(q, t.ID)
+	}
 	r.Change.ClosedAt, r.Change.CloseError = closedAt, reason
 	if err := reviewReplanSave(q, p, r); err != nil {
 		return err
@@ -1513,4 +1559,33 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 		return reviewReplanFinish(q, p, &r)
 	}
 	return wakeTask(q, t.ID)
+}
+
+// The coordinator's own publisher refusals that end a close_pr host job before
+// any forge call. The executor reports them as "<code> <JSON error body>".
+var replanPreForgeCloseRefusals = map[string]int{"Publisher command is inactive": 409}
+
+// replanPreForgeCloseRefusal reports whether a close_pr failure is the
+// coordinator's pre-forge refusal, and names it with its status code.
+func replanPreForgeCloseRefusal(reason string) (string, bool) {
+	reason = strings.TrimSpace(reason)
+	codeText, body, ok := strings.Cut(reason, " ")
+	if !ok {
+		return "", false
+	}
+	code, err := strconv.Atoi(codeText)
+	if err != nil {
+		return "", false
+	}
+	var reply struct {
+		StatusCode int    `json:"statusCode"`
+		Message    string `json:"message"`
+	}
+	if json.Unmarshal([]byte(body), &reply) != nil || reply.StatusCode != code {
+		return "", false
+	}
+	if want, known := replanPreForgeCloseRefusals[reply.Message]; !known || want != code {
+		return "", false
+	}
+	return fmt.Sprintf("%s (refusal %d)", reply.Message, code), true
 }

@@ -172,7 +172,9 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	}
 	var out []*candidate
 	var parentHarness string
-	if e.ParentExecutionID != nil {
+	// A delegated child runs on its parent's harness. A review replan only reads the
+	// stopped writer as evidence, so it places on any harness of its model class.
+	if e.ParentExecutionID != nil && !e.ReviewReplan {
 		parent, err := executionGetAs[dispatchExecution](q, *e.ParentExecutionID)
 		if err != nil {
 			return nil, err
