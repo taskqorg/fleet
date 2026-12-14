@@ -1516,7 +1516,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 				if b.paused {
-					skip(RefusalSubscriptionPaused, "Subscription "+b.AccountName+" is Paused", "subscription:"+s.ID+":paused")
+					skip(RefusalSubscriptionPaused, pausedWhy(b.AccountName, b.resumeAt), "subscription:"+s.ID+":paused")
 					continue
 				}
 				if x.Reviewer != "" && deref(hv.Intake) == "paused" {
@@ -2535,10 +2535,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		if !eligibility {
+		// A qualification run waits out its subscription's pause: the pause is no fault, so no stall or Problem counts it.
+		qualificationPause := e.ExperimentID != nil && code == RefusalSubscriptionPaused
+		if !eligibility && !qualificationPause {
 			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
 		}
-		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
+		if (eligibility || subscriptionCause(first) == "") && !qualificationPause && cause != contract.ForgePermissionDenied &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) {
 			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
 			if first != nil && first.unprobedModel {

@@ -42,34 +42,48 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		}
 	}
 	project := optStr(q.hubProject)
-	work, err := q.db().BalanceActiveWork(q.ctx(), project)
-	if err != nil {
-		return out, err
-	}
-	byKind := map[string]int64{}
-	for _, row := range work {
-		if row.OccupiesSlot && executing[deref(row.HostID)] {
-			out.Running++
-			byKind["agent"]++
-		}
-	}
-	queued, err := q.db().BalanceQueuedIDs(q.ctx(), project)
+	work, err := q.db().BalanceSummaryWork(q.ctx(), project)
 	if err != nil {
 		return out, err
 	}
 	nowAt := nowMs()
+	groups := [2]*balanceGroupCount{newBalanceGroup("task"), newBalanceGroup("qualification")}
 	var quota *dispatchQuotaWait
-	for _, id := range queued {
-		run, err := executionGetAs[dispatchExecution](q, id)
-		if err != nil {
-			return out, err
+	for _, row := range work {
+		g := groups[0]
+		if row.Qualification {
+			g = groups[1]
 		}
-		if claimable(&run) {
-			out.Queued++
-			if wait := run.QuotaWait; wait != nil && wait.Detail == deref(run.WaitDetail) && (quota == nil || wait.ResetAt < quota.ResetAt) {
+		switch {
+		case row.State == "running" || row.Kind == "agent_run" && row.HostID != nil:
+			g.running++
+		case row.Kind == "host_job":
+			// A script awaiting its executor is queued, also with a host assigned.
+			g.queued++
+			g.waits["Waiting for the executor to start"]++
+		default:
+			run, err := executionGetAs[dispatchExecution](q, row.ID)
+			if err != nil {
+				return out, err
+			}
+			if !claimable(&run) {
+				continue
+			}
+			g.queued++
+			g.waits[balanceWaitReason(&run, nowAt)]++
+			if wait := run.QuotaWait; !row.Qualification && wait != nil && wait.Detail == deref(run.WaitDetail) && (run.PlacementWait == nil || run.PlacementWait.Code != RefusalSubscriptionPaused) &&
+				(quota == nil || wait.ResetAt < quota.ResetAt) {
 				quota = wait
 			}
 		}
+	}
+	out.Running, out.Queued = groups[0].running, groups[0].queued
+	for _, g := range groups {
+		out.Groups = append(out.Groups, g.view())
+	}
+	byKind := map[string]int64{"agent": groups[0].running}
+	if groups[0].running == 0 {
+		delete(byKind, "agent")
 	}
 	running := make([]contract.BalanceLineRun, 0, len(byKind))
 	for kind, count := range byKind {
@@ -97,6 +111,36 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		NeedsOwner: []string{},
 	}
 	return out, nil
+}
+
+type balanceGroupCount struct {
+	kind            string
+	running, queued int64
+	waits           map[string]int64
+}
+
+func newBalanceGroup(kind string) *balanceGroupCount {
+	return &balanceGroupCount{kind: kind, waits: map[string]int64{}}
+}
+
+func (g *balanceGroupCount) view() contract.BalanceGroup {
+	out := contract.BalanceGroup{Kind: g.kind, Running: g.running, Queued: g.queued, Waits: []contract.BalanceWait{}}
+	for _, reason := range slices.Sorted(maps.Keys(g.waits)) {
+		out.Waits = append(out.Waits, contract.BalanceWait{Reason: reason, Count: g.waits[reason]})
+	}
+	return out
+}
+
+// balanceWaitReason: the run's own recorded cause. A pause names its resume time and is never hidden by a quota observation.
+func balanceWaitReason(run *dispatchExecution, now int64) string {
+	detail := deref(run.WaitDetail)
+	if run.PlacementWait != nil && run.PlacementWait.Code == RefusalSubscriptionPaused && detail != "" {
+		return detail
+	}
+	if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
+		return wait.message(now)
+	}
+	return firstString(detail, "Waiting for placement")
 }
 
 func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceViewReply, error) {
