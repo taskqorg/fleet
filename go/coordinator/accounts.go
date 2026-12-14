@@ -1784,26 +1784,29 @@ func pinnedAccountPause(q *Request, pin string) string {
 	if err != nil {
 		return ""
 	}
-	for _, a := range as {
-		if a.ID != pin && a.Name != pin {
-			continue
-		}
-		pausedID := ""
-		if a.Intake == "paused" {
-			pausedID = a.ID
-		} else if root := quotaAccountID(a.ID, links.aliases); root != a.ID {
-			for _, r := range as {
-				if r.ID == root && r.Intake == "paused" {
-					pausedID = r.ID
-				}
+	// A name wins over an identifier equal to it.
+	i := slices.IndexFunc(as, func(a accountRec) bool { return a.Name == pin })
+	if i < 0 {
+		i = slices.IndexFunc(as, func(a accountRec) bool { return a.ID == pin })
+	}
+	if i < 0 {
+		return ""
+	}
+	a := as[i]
+	pausedID := ""
+	if a.Intake == "paused" {
+		pausedID = a.ID
+	} else if root := quotaAccountID(a.ID, links.aliases); root != a.ID {
+		for _, r := range as {
+			if r.ID == root && r.Intake == "paused" {
+				pausedID = r.ID
 			}
 		}
-		if pausedID == "" {
-			return ""
-		}
-		return pausedWhy(a.Name, accountPauseResume(q, pausedID))
 	}
-	return ""
+	if pausedID == "" {
+		return ""
+	}
+	return pausedWhy(a.Name, accountPauseResume(q, pausedID))
 }
 
 // mayTakeAccount reports whether the take settings or full-access exception cover this work.

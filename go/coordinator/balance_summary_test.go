@@ -81,16 +81,24 @@ func TestBalanceWaitReasonPause(t *testing.T) {
 	run := &dispatchExecution{}
 	run.WaitDetail = &detail
 	run.PlacementWait = &placementWait{Code: RefusalSubscriptionPaused, Detail: detail}
-	var got, stale string
+	var got, stale, scopedPause string
 	var paused, stalePaused bool
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		got, paused = balanceWaitReason(q, run, nowMs())
 		other := "Waiting for a host"
 		run.WaitDetail = &other
 		stale, stalePaused = balanceWaitReason(q, run, nowMs())
+		run.WaitDetail = &detail
+		owner := q.person
+		q.person = &Person{Email: "scoped@example.com", ProjectScope: []string{"hello-world"}}
+		scopedPause, _ = balanceWaitReason(q, run, nowMs())
+		q.person = owner
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if scopedPause != "Subscription paused" {
+		t.Errorf("scoped reader: %q", scopedPause)
 	}
 	if !paused || got != detail {
 		t.Errorf("pause: %q %v", got, paused)

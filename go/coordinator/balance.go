@@ -130,23 +130,28 @@ func (g *balanceGroupCount) view() contract.BalanceGroup {
 // resume time and is never hidden by a quota observation.
 func balanceWaitReason(q *Request, run *dispatchExecution, now int64) (string, bool) {
 	detail := deref(run.WaitDetail)
-	// A scoped reader sees the category only: details can name subscriptions and hosts outside its visibility.
-	if scopeOf(q.person) != nil {
-		return firstString(deref(run.WaitReason), "Waiting for placement"), false
-	}
+	scoped := scopeOf(q.person) != nil
 	// The pause counts only while it is the run's current wait: the recorded detail still matches.
 	if p := run.PlacementWait; p != nil && p.Code == RefusalSubscriptionPaused && detail != "" && p.Detail == detail {
-		if name, ok := strings.CutPrefix(detail, "Subscription "); ok {
-			if name, ok = strings.CutSuffix(name, " is Paused"); ok {
-				if why := pinnedAccountPause(q, name); why != "" {
-					return why, true
-				}
+		name, rest, _ := strings.Cut(strings.TrimPrefix(detail, "Subscription "), " is Paused")
+		if rest == "" {
+			if why := pinnedAccountPause(q, name); why != "" {
+				detail = why
+				_, rest, _ = strings.Cut(strings.TrimPrefix(detail, "Subscription "), " is Paused")
 			}
+		}
+		if scoped {
+			// A scoped reader sees the cause and its time, never the subscription's name.
+			return "Subscription paused" + rest, true
 		}
 		return detail, true
 	}
 	if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
 		return wait.message(now), false
+	}
+	if scoped {
+		// Other details can name subscriptions and hosts outside the reader's visibility.
+		return firstString(deref(run.WaitReason), "Waiting for placement"), false
 	}
 	return firstString(detail, "Waiting for placement"), false
 }
