@@ -201,7 +201,9 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 		Suspended   *time.Time        `json:"suspended_at"`
 		Permissions map[string]string `json:"permissions"`
 	}
-	if i.api(ctx, jwt, http.MethodGet, "/repos/"+Repo+"/installation", nil, &binding) != nil ||
+	if err := i.api(ctx, jwt, http.MethodGet, "/repos/"+Repo+"/installation", nil, &binding); transientProviderError(err) {
+		return token{}, err
+	} else if err != nil ||
 		binding.ID != i.id || binding.App != i.app || binding.Slug != Slug ||
 		binding.Selection != "selected" || binding.Suspended != nil ||
 		(!maps.Equal(binding.Permissions, baselinePermissions) && !maps.Equal(binding.Permissions, workflowPermissions) && !maps.Equal(binding.Permissions, ciPermissions)) {
@@ -235,7 +237,9 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 		Count        int64        `json:"total_count"`
 		Repositories []repository `json:"repositories"`
 	}
-	if i.api(ctx, issued.Value, http.MethodGet, "/installation/repositories?per_page=2", nil, &scope) != nil ||
+	if err := i.api(ctx, issued.Value, http.MethodGet, "/installation/repositories?per_page=2", nil, &scope); transientProviderError(err) {
+		return token{}, err
+	} else if err != nil ||
 		scope.Count != 1 || len(scope.Repositories) != 1 || !scope.Repositories[0].matches() {
 		return token{}, errors.New("publisher-repository-scope-unverified")
 	}
@@ -446,6 +450,16 @@ func privateLanding(doc *html.Node) bool {
 		}
 	}
 	return matches == 1
+}
+
+// transientProviderError: GitHub could not answer (network, rate limit, 5xx), so the read says nothing about the
+// installation. Its reason stays distinct from the refusal reasons, so readiness reads unknown, not failed (T-FLT-1066).
+func transientProviderError(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := err.Error()
+	return m == "publisher-provider-unavailable" || m == "publisher-provider-rate-limited" || strings.HasPrefix(m, "publisher-provider-http-5")
 }
 
 func (i *installation) api(ctx context.Context, bearer, method, endpoint string, payload, out any) error {

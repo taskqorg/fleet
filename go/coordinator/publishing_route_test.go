@@ -42,3 +42,20 @@ func TestPublishingRouteMissing(t *testing.T) {
 		}
 	}
 }
+
+// A remote host that lost git (so its source capability) still shows a failed row with the cause.
+func TestPublishingRouteReadinessRowStaysWithoutCapabilities(t *testing.T) {
+	okLogin := &[]contract.ForgeLogin{{Provider: projectpublisher.Mode, Host: projectpublisher.Host, Ok: true}}
+	pubCaps := []string{projectpublisher.Capability, projectpublisher.SourceCapability, string(contract.CapabilityArtifactStore)}
+	online := []publishingHostView{
+		{id: projectpublisher.Executor, caps: pubCaps, forgeLogins: okLogin},
+		{id: "owner-mac", caps: []string{string(contract.CapabilityArtifactStore)}},
+	}
+	e, ok := publishingRouteReadiness(nil, online, "owner-mac", online[1].caps)
+	if !ok || e.State != contract.ReadinessProbeStateFailed || e.Cause == nil || e.Detail == nil {
+		t.Fatalf("row = %+v, %v; want a failed row with cause", e, ok)
+	}
+	if _, ok := publishingRouteReadiness(nil, online, "unlisted", nil); ok {
+		t.Fatal("a host that is not polling got a row")
+	}
+}

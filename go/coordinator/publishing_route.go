@@ -13,12 +13,19 @@ const (
 // publishingRouteReadiness: the Fleet repository publishing route of one host as Hosts shows it: passed, or failed with
 // the cause. It answers from the same predicates as placement and the publishing call (publishingHostHasRoute and
 // publishingAppHostReady), so a passing row means neither refuses the host (T-FLT-1066). Hosts that carry no Fleet
-// repository capability get no row.
+// access to the Fleet project get no row.
 func publishingRouteReadiness(q *Request, online []publishingHostView, hostID string, caps []string) (contract.HostReadinessEntry, bool) {
 	ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
-	// The publisher always shows its row: a failed login removes its App capabilities, which must not hide the failure.
-	if hostID != projectpublisher.Executor && !hostCapsHaveLegacyRepo(caps, ref) && !contract.HasCapability(caps, projectpublisher.Capability) && !contract.HasCapability(caps, projectpublisher.SourceCapability) {
-		return contract.HostReadinessEntry{}, false
+	// A host whose holder can use the Fleet project always shows its row: losing git or a login removes the very
+	// capabilities that would otherwise reveal the host, and that must not hide the failure.
+	if hostID != projectpublisher.Executor {
+		shown := false
+		for _, h := range online {
+			shown = shown || h.id == hostID && hostHolderAllowsProject(q, h.holder, "fleet")
+		}
+		if !shown {
+			return contract.HostReadinessEntry{}, false
+		}
 	}
 	proj, target := "fleet", projectpublisher.Repo
 	e := contract.HostReadinessEntry{Project: &proj, Check: readinessCheckPublishingRoute, Target: &target, State: contract.ReadinessProbeStatePassed}
