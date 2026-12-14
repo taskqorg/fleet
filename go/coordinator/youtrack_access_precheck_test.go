@@ -11,16 +11,18 @@ import (
 )
 
 type ytPrecheckEnv struct {
-	e         *testCoordEnv
-	owner     map[string]string
-	project   string
-	email     string
-	rights    []string // permission names the connection user holds
-	ready     bool
-	opened    int
-	setTools  func([]string)
-	allTools  []string
-	connectTo func()
+	e           *testCoordEnv
+	owner       map[string]string
+	project     string
+	email       string
+	rights      []string // permission names the connection user holds
+	ready       bool
+	readyRefuse bool // the readiness endpoint answers 403
+	searchOut   any  // outside_issues_search answer; nil: an empty collection
+	opened      int
+	setTools    func([]string)
+	allTools    []string
+	connectTo   func()
 }
 
 // ytPrecheck: a project with the YouTrack connection, an outside-agent person and (when bind) a binding. The provider
@@ -57,6 +59,9 @@ func ytPrecheck(t *testing.T, project string, bind bool) *ytPrecheckEnv {
 			}
 			switch tool {
 			case "outside_comment_ready":
+				if env.readyRefuse {
+					return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 403, ErrorCode: new("http-403")}
+				}
 				if env.ready {
 					return ok(doc{"ready": true})
 				}
@@ -68,6 +73,9 @@ func ytPrecheck(t *testing.T, project string, bind bool) *ytPrecheckEnv {
 				}
 				return ok(rows)
 			case "outside_issues_search":
+				if env.searchOut != nil {
+					return ok(env.searchOut)
+				}
 				return ok([]doc{})
 			case "outside_app":
 				return ok(doc{"id": "9-1", "version": "1.0.0"})
@@ -300,5 +308,102 @@ func TestYoutrackAskLiveReadRunsOutsideGlobalLock(t *testing.T) {
 	close(proceed)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Unreadable app readiness is unknown: the app rights are not asked for, so the ask is not refused for them.
+func TestYoutrackAskUnreadableReadinessNeverRefuses(t *testing.T) {
+	env := ytPrecheck(t, "ytp-f4", true)
+	env.rights = []string{"Create Issue"}
+	env.readyRefuse = true
+	env.ask(t, "comment", "c1")
+}
+
+// A right of a write grant that disappears between ask and approval keeps the approved grant waiting.
+func TestYoutrackWriteWaitsWhenIssueRightDisappears(t *testing.T) {
+	env := ytPrecheck(t, "ytp-f5", true)
+	g := env.ask(t, "write", "w1")
+	env.rights = []string{ytUpdate + " Project", ytUpdate + " App Content", "Create Issue"}
+	env.approve(t, g)
+	got := env.grant(t, g.Id)
+	if got.State != "provisioning" || got.Error == nil || !strings.Contains(*got.Error, ytUpdate+" Issue") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A read grant is active only after the live search returns a collection of the bound project.
+func TestYoutrackReadActivationNeedsACollection(t *testing.T) {
+	env := ytPrecheck(t, "ytp-f6", true)
+	g := env.ask(t, "read", "r1")
+	env.searchOut = map[string]any{"not": "a collection"}
+	env.approve(t, g)
+	if got := env.grant(t, g.Id); got.State != "provisioning" {
+		t.Fatalf("%+v", got)
+	}
+	env.searchOut = []doc{{"project": doc{"id": "0-99"}}}
+	env.e.opInto(t, "access_grant_check", doc{"grant": g.Id}, env.owner, &doc{})
+	_ = kitOf(env.e.app).passQueue(env.e.ctx, kitQueueNamed("access-work"))
+	if got := env.grant(t, g.Id); got.State != "provisioning" {
+		t.Fatalf("another project's rows: %+v", got)
+	}
+	env.searchOut = nil
+	env.e.opInto(t, "access_grant_check", doc{"grant": g.Id}, env.owner, &doc{})
+	_ = kitOf(env.e.app).passQueue(env.e.ctx, kitQueueNamed("access-work"))
+	if got := env.grant(t, g.Id); got.State != "ready" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A ready grant whose tool vanished is moved to provisioning by access_grant_check, with the item named.
+func TestYoutrackCheckMovesReadyGrantToWaiting(t *testing.T) {
+	env := ytPrecheck(t, "ytp-f7", true)
+	g := env.ask(t, "comment", "c1")
+	env.approve(t, g)
+	if got := env.grant(t, g.Id); got.State != "ready" {
+		t.Fatalf("%+v", got)
+	}
+	env.setTools(slices.DeleteFunc(slices.Clone(env.allTools), func(n string) bool { return n == "project_app_attach" }))
+	env.e.opInto(t, "access_grant_check", doc{"grant": g.Id}, env.owner, &doc{})
+	if err := kitOf(env.e.app).passQueue(env.e.ctx, kitQueueNamed("access-work")); err != nil {
+		t.Fatal(err)
+	}
+	got := env.grant(t, g.Id)
+	if got.State != "provisioning" || got.Error == nil || !strings.Contains(*got.Error, "project_app_attach") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A missing connection names the operation that fixes that cause, not one fix for all.
+func TestYoutrackRefusalNamesTheConnectionFix(t *testing.T) {
+	env := ytPrecheck(t, "ytp-f8", true)
+	if err := env.e.app.store.Write(env.e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: youtrackConnection, Provider: youtrackConnection, Intake: "all",
+			Tools: env.allTools, Access: connAccess{Projects: []string{"other"}}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := env.refusal(t, "read", "r1"); !strings.Contains(msg, "connections_set_access") || strings.Contains(msg, "connections_update") {
+		t.Fatal(msg)
+	}
+}
+
+// A live read that outlives the deadline is abandoned, not waited for.
+func TestUntilDeadlineReturnsAtTheDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	release := make(chan struct{})
+	defer close(release)
+	start := time.Now()
+	_, ok := untilDeadline(ctx, func() int { <-release; return 1 })
+	if ok || time.Since(start) > 2*time.Second {
+		t.Fatalf("ok %v after %v", ok, time.Since(start))
+	}
+}
+
+// An ask whose live result was read for another bound project is not refused by it.
+func TestYoutrackLiveItemsApplyOnlyToTheirProject(t *testing.T) {
+	l := youtrackLive{Remote: "0-1", Items: []string{"x"}}
+	if len(l.itemsFor("0-2")) != 0 || len(l.itemsFor("0-1")) != 1 {
+		t.Fatal("items cross projects")
 	}
 }

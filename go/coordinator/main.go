@@ -556,7 +556,8 @@ type Request struct {
 	reviewReplanTask   string    // coordinator-owned writer continuation after an applied replan
 	reviewReplanParent *string   // replan admission and its stopped writer, when one exists
 	hubFleet           *hubFleetCall
-	hubProject         string // outside agent hub single-project RLS boundary (refreshRequestAccess)
+	youtrackLive       *youtrackLive // an access_grant_ask's live reads, made before the transaction that carries it
+	hubProject         string        // outside agent hub single-project RLS boundary (refreshRequestAccess)
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
 	// its locks (dispatch.promote); nil checks inside the transaction (boardWakeTerminal).
 	wakeTerminal map[string]bool

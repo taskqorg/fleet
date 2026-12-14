@@ -378,6 +378,19 @@ func parallel[T any](n, workers int, fn func(i int) (T, error)) ([]T, []error) {
 	return out, errs
 }
 
+// untilDeadline runs fn and answers its result, or ok false as soon as ctx ends. A call that outlives ctx finishes and
+// cleans up on its own; its result is dropped. One caller waiting on work it cannot cancel (a token mint's snapshot).
+func untilDeadline[T any](ctx context.Context, fn func() T) (out T, ok bool) {
+	done := make(chan T, 1)
+	go func() { done <- fn() }()
+	select {
+	case out = <-done:
+		return out, true
+	case <-ctx.Done():
+		return out, false
+	}
+}
+
 // retryCall runs fn up to tries times inside the caller's call while retry holds for its error, waiting a full-jitter
 // pause of up to base*2^attempt (at most limit) between tries: a remote call's transient failure (an object store's
 // 5xx or a dropped connection), not item work that outlives the call (the work kit's).

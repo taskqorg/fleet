@@ -65,14 +65,14 @@ func accessWorkStep(q *Request, now time.Time, c *kitClaim) error {
 		if err := youtrackGrantFatal(q, g); err != nil {
 			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: err.Error()})
 		}
-		missing, err := youtrackGrantMissing(q, g)
+		conn, missing, err := youtrackGrantConnection(q, g)
 		if err != nil {
 			return err
 		}
 		if len(missing) > 0 {
 			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: youtrackWaiting(missing)})
 		}
-		c.Call = youtrackAccessSetup(q.app, g)
+		c.Call = youtrackAccessSetup(q.app, g, conn.Tools)
 		return nil
 	}
 	p, err := accessPlanOf(q, g, w.Op)

@@ -52,10 +52,24 @@ func youtrackLevelTools(level string) []string {
 	return out
 }
 
+// youtrackConnectionFix: why the project has no usable YouTrack connection and the operation that fixes it.
+func youtrackConnectionFix(q *Request, project string) string {
+	c, err := unscoped(q, func() (*apiConnection, error) { return apiConnectionMaybe(q, "connection:"+youtrackConnection) })
+	switch {
+	case err != nil:
+		return "the youtrack connection could not be read"
+	case c == nil || c.Provider != youtrackConnection:
+		return "there is no youtrack connection (fix: connections_create with provider youtrack)"
+	case !connAllowedFor(*c, mintRun{ProjectID: &project}):
+		return "the youtrack connection is not open to this project (fix: connections_set_access, add the project)"
+	}
+	return "the youtrack connection takes no intake from this project (fix: connections_set_intake, set it to all)"
+}
+
 // youtrackMissingTools: the missing items of the connection for level: none, or one that names every absent tool.
-func youtrackMissingTools(c *apiConnection, level string) []string {
+func youtrackMissingTools(q *Request, project string, c *apiConnection, level string) []string {
 	if c == nil {
-		return []string{"the youtrack connection is not open to this project (fix: connections_update, open it to the project with intake all)"}
+		return []string{youtrackConnectionFix(q, project)}
 	}
 	var absent []string
 	for _, t := range youtrackLevelTools(level) {
@@ -110,22 +124,24 @@ func youtrackStoredFacts(q *Request, project, level string, key *string) (youtra
 	if f.Conn, err = hubYoutrackConnection(q, project); err != nil {
 		return f, err
 	}
-	f.Missing = append(f.Missing, youtrackMissingTools(f.Conn, level)...)
+	f.Missing = append(f.Missing, youtrackMissingTools(q, project, f.Conn, level)...)
 	return f, nil
 }
 
+// youtrackLive: the live items of an ask and the remote project they were read for; an item applies only to a card for
+// that project.
+type youtrackLive struct {
+	Remote string
+	Items  []string
+}
+
 // youtrackAskLive: the live items of an ask, read before the write transaction: the stored facts in a read transaction,
-// then the live reads outside any transaction. A request already stored needs neither.
-func youtrackAskLive(q *Request, r *contract.AccessGrantAskRequest) ([]string, error) {
+// then the live reads outside any transaction.
+func youtrackAskLive(q *Request, r *contract.AccessGrantAskRequest) (youtrackLive, error) {
 	var f youtrackFacts
-	var stored bool
 	if err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
 		if _, err := projectContext(q, r.ProjectId); err != nil {
 			return err
-		}
-		if _, err := q.db().AccessGrantByRequest(q.ctx(), db.AccessGrantByRequestParams{ProjectID: r.ProjectId, RequestID: r.RequestId}); err == nil {
-			stored = true
-			return nil
 		}
 		var key *string
 		if r.Scope != nil {
@@ -134,58 +150,73 @@ func youtrackAskLive(q *Request, r *contract.AccessGrantAskRequest) ([]string, e
 		var err error
 		f, err = youtrackStoredFacts(q, r.ProjectId, string(r.Level), key)
 		return err
-	}); err != nil || stored {
-		return nil, err
+	}); err != nil {
+		return youtrackLive{}, err
 	}
-	return youtrackLiveMissing(q.ctx(), q.app, r.ProjectId, string(r.Level), f), nil
+	if f.Binding == nil || f.Conn == nil {
+		return youtrackLive{}, nil
+	}
+	ctx, cancel := context.WithTimeout(q.ctx(), youtrackAskDeadline)
+	defer cancel()
+	// The whole read runs under the deadline: the token mint ends with a snapshot publication that cannot be cancelled.
+	items, _ := untilDeadline(ctx, func() []string {
+		return youtrackLiveItems(ctx, q.app, r.ProjectId, string(r.Level), f.Binding.RemoteProjectID, f.Binding.RemoteProjectKey, f.Conn.Tools)
+	})
+	return youtrackLive{Remote: f.Binding.RemoteProjectID, Items: items}, nil
 }
 
-// youtrackLiveMissing: what the connection user's YouTrack state lacks. Rights count only while the app is not ready in
-// the bound project. An unreadable state (no deadline left, no tool, no answer) is unknown: no item.
-func youtrackLiveMissing(ctx context.Context, a *App, project, level string, f youtrackFacts) []string {
-	if level == "read" || f.Binding == nil || f.Conn == nil || !slices.Contains(f.Conn.Tools, "issue_get") {
+// youtrackLiveItems opens the connection and reads what the connection user's YouTrack state lacks. An unreadable
+// state (no tool, no answer, no deadline left) is unknown: no item.
+func youtrackLiveItems(ctx context.Context, a *App, project, level, remote, key string, tools []string) []string {
+	if level == "read" || !slices.Contains(tools, "issue_get") {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, youtrackAskDeadline)
-	defer cancel()
 	call, release, err := youtrackOpen(ctx, a, project)
 	if err != nil {
 		return nil
 	}
 	defer release()
-	if slices.Contains(f.Conn.Tools, "comment_add") {
-		line := call(ctx, "outside_comment_ready", map[string]string{"boundProject": f.Binding.RemoteProjectID})
-		if body, ok := jsonAs[struct{ Ready bool }](line.Output); ok && line.Outcome == contract.CallOutcomeOk && body.Ready {
-			return nil
+	return youtrackRightsMissing(ctx, call, level, remote, key, tools)
+}
+
+// youtrackRightsMissing: the rights the level still needs. The app's rights count only when the app is known absent (a
+// 404 or a not-ready answer); the issue rights of a write grant always count. An unreadable answer is unknown.
+func youtrackRightsMissing(ctx context.Context, call youtrackCall, level, remote, key string, tools []string) []string {
+	var need []youtrackRight
+	if slices.Contains(tools, "comment_add") {
+		line := call(ctx, "outside_comment_ready", map[string]string{"boundProject": remote})
+		body, ok := jsonAs[struct{ Ready bool }](line.Output)
+		switch {
+		case line.Outcome == contract.CallOutcomeOk && ok && !body.Ready, line.Status == 404:
+			need = append(need, youtrackRightUpdateProject, youtrackRightUpdateApp)
 		}
+	}
+	if level == "write" {
+		need = append(need, youtrackRightCreateIssue, youtrackRightUpdateIssue)
+	}
+	if len(need) == 0 {
+		return nil
 	}
 	line := call(ctx, "handoff_permissions", struct{}{})
 	if line.Outcome != contract.CallOutcomeOk {
 		return nil
 	}
-	rows, ok := jsonAs[[]struct {
+	type permission struct {
 		Permission struct{ Key, Name string }
 		Global     bool
 		Projects   []struct{ ID string }
-	}](line.Output)
+	}
+	rows, ok := jsonAs[[]permission](line.Output)
 	if !ok || len(rows) == 0 {
 		return nil
 	}
 	has := func(r youtrackRight) bool {
-		return slices.ContainsFunc(rows, func(row struct {
-			Permission struct{ Key, Name string }
-			Global     bool
-			Projects   []struct{ ID string }
-		}) bool {
+		return slices.ContainsFunc(rows, func(row permission) bool {
 			if !slices.Contains(r.keys, row.Permission.Key) && !strings.EqualFold(row.Permission.Name, r.label) {
 				return false
 			}
-			return row.Global || slices.ContainsFunc(row.Projects, func(p struct{ ID string }) bool { return p.ID == f.Binding.RemoteProjectID })
+			return row.Global || slices.ContainsFunc(row.Projects, func(p struct{ ID string }) bool { return p.ID == remote })
 		})
-	}
-	need := []youtrackRight{youtrackRightUpdateProject, youtrackRightUpdateApp}
-	if level == "write" {
-		need = append(need, youtrackRightCreateIssue, youtrackRightUpdateIssue)
 	}
 	var lacks []string
 	for _, r := range need {
@@ -196,7 +227,7 @@ func youtrackLiveMissing(ctx context.Context, a *App, project, level string, f y
 	if len(lacks) == 0 {
 		return nil
 	}
-	return []string{"the YouTrack connection user lacks " + strings.Join(lacks, ", ") + " in " + f.Binding.RemoteProjectKey + " (fix: in YouTrack, give the connection user's role these permissions in that project)"}
+	return []string{"the YouTrack connection user lacks " + strings.Join(lacks, ", ") + " in " + key + " (fix: in YouTrack, give the connection user's role these permissions in that project)"}
 }
 
 // youtrackRefusal: one 400 that names every missing item.
@@ -228,11 +259,17 @@ func youtrackGrantFatal(q *Request, g accessGrant) error {
 
 // youtrackGrantMissing: the fixable items of an approved grant: the connection and its tools for the level.
 func youtrackGrantMissing(q *Request, g accessGrant) ([]string, error) {
+	_, missing, err := youtrackGrantConnection(q, g)
+	return missing, err
+}
+
+// youtrackGrantConnection: the connection of an approved grant and its missing items.
+func youtrackGrantConnection(q *Request, g accessGrant) (*apiConnection, []string, error) {
 	c, err := hubYoutrackConnection(q, g.ProjectID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return youtrackMissingTools(c, g.Level), nil
+	return c, youtrackMissingTools(q, g.ProjectID, c, g.Level), nil
 }
 
 // verifyYoutrackGrantBinding: nil only when nothing is missing and nothing is fatal.
@@ -269,4 +306,12 @@ func bindYoutrackAccessGrant(q *Request, r *contract.AccessGrantAskRequest, serv
 // youtrackWaiting: the error a waiting grant shows.
 func youtrackWaiting(missing []string) string {
 	return "Waiting, approval kept: " + strings.Join(missing, "; ")
+}
+
+// itemsFor: the live items when they were read for the remote project the card names; otherwise unknown.
+func (l youtrackLive) itemsFor(remote string) []string {
+	if l.Remote == "" || l.Remote != remote {
+		return nil
+	}
+	return l.Items
 }

@@ -751,8 +751,10 @@ func accessPeopleCheck(q *Request, project string, people []string) ([]string, e
 // accessGrantAsk creates a grant asked with its approval card, or reads it again by requestId. It is a long operation:
 // a YouTrack ask reads the live state before its write transaction, so no live call waits under the global lock.
 func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.AccessGrantAskReply, error) {
-	var live []string
-	if r.Kind == "youtrack" {
+	var live youtrackLive
+	if q.youtrackLive != nil { // read by the caller before its transaction (a native agent's receipt)
+		live = *q.youtrackLive
+	} else if r.Kind == "youtrack" {
 		var err error
 		if live, err = youtrackAskLive(q, r); err != nil {
 			return contract.AccessGrantAskReply{}, err
@@ -771,7 +773,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 
 // accessGrantAskTx: the ask's write transaction. live holds the missing items read before it; the stored facts are
 // read again here and both end in one refusal.
-func accessGrantAskTx(q *Request, r *contract.AccessGrantAskRequest, live []string) (contract.AccessGrantAskReply, error) {
+func accessGrantAskTx(q *Request, r *contract.AccessGrantAskRequest, live youtrackLive) (contract.AccessGrantAskReply, error) {
 	var no contract.AccessGrantAskReply
 	reason := strings.TrimSpace(r.Reason)
 	if r.RequestId == "" || len(r.RequestId) > 200 || reason == "" || len([]rune(reason)) > 1000 {
@@ -834,7 +836,7 @@ func accessGrantAskTx(q *Request, r *contract.AccessGrantAskRequest, live []stri
 		if g.State != "asked" || g.ServerID != serverID || g.Kind != string(r.Kind) || g.Level != string(r.Level) {
 			return no, fail(409, "Request "+r.RequestId+" already names grant "+g.ID+" ("+g.State+"): use a new requestId")
 		}
-		if items := append(missing, live...); len(items) > 0 {
+		if items := append(missing, live.itemsFor(payload.YoutrackProjectID)...); len(items) > 0 {
 			return no, youtrackRefusal(items)
 		}
 		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named.
@@ -855,7 +857,7 @@ func accessGrantAskTx(q *Request, r *contract.AccessGrantAskRequest, live []stri
 		g.QuestionID = &qid
 		return accessGrantView(g, via), nil
 	}
-	if items := append(missing, live...); len(items) > 0 {
+	if items := append(missing, live.itemsFor(payload.YoutrackProjectID)...); len(items) > 0 {
 		return no, youtrackRefusal(items)
 	}
 	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: serverID, Kind: string(r.Kind), Level: string(r.Level),
@@ -1020,11 +1022,8 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	if err != nil {
 		return contract.AccessGrantCheckReply{}, err
 	}
-	if g.Kind == "youtrack" && g.State == "ready" {
-		return accessGrantView(g, via), verifyYoutrackGrantBinding(q, g)
-	}
 	switch g.State {
-	case "ready":
+	case "ready": // a ready YouTrack grant is verified by the queue too: it moves to provisioning or failed with its error
 		if g.Kind == "postgres" && strings.HasPrefix(accessPGTables(g.Scope), "*") {
 			// Every table "that exists at provisioning": provisioning again reaches the tables added since. The grant
 			// stays ready meanwhile, so its connection keeps serving; the outcome moves it to ready or failed.

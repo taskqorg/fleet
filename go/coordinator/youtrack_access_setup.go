@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
+	"errors"
 	"strconv"
+	"strings"
 
 	"fleet/contract"
 )
@@ -13,7 +16,7 @@ var youtrackOutsideAppFiles embed.FS
 
 const youtrackOutsideApp = "fleet-outside-access"
 
-func youtrackAccessSetup(a *App, g accessGrant) func(context.Context) any {
+func youtrackAccessSetup(a *App, g accessGrant, tools []string) func(context.Context) any {
 	return func(ctx context.Context) any {
 		if g.Level == "read" {
 			if err := checkYoutrackRead(ctx, a, g); err != nil {
@@ -21,7 +24,7 @@ func youtrackAccessSetup(a *App, g accessGrant) func(context.Context) any {
 			}
 			return accessOutcome{Op: "provision", Steps: []string{"The bound YouTrack project can be searched"}}
 		}
-		if err := prepareYoutrackCommentApp(ctx, a, g); err != nil {
+		if err := prepareYoutrackCommentApp(ctx, a, g, tools); err != nil {
 			return accessOutcome{Op: "provision", Error: err.Error()}
 		}
 		return accessOutcome{Op: "provision", Steps: []string{"The project-scoped YouTrack comment endpoint is ready"}}
@@ -39,16 +42,36 @@ func checkYoutrackRead(ctx context.Context, a *App, g accessGrant) error {
 	if line.Outcome != contract.CallOutcomeOk {
 		return fail(503, "YouTrack could not search the bound project (status "+strconv.FormatInt(line.Status, 10)+", "+firstString(deref(line.ErrorCode), "no code")+")")
 	}
+	// The same shape the hub's search accepts: a collection, whose rows of the bound project are the ones that count.
+	var rows []json.RawMessage
+	if json.Unmarshal(line.Output, &rows) != nil || rows == nil {
+		return fail(503, "YouTrack returned no issue collection for the bound project")
+	}
+	matching := 0
+	for _, row := range rows {
+		if m, ok := jsonAs[struct {
+			Project youtrackRef `json:"project"`
+		}](row); ok && m.Project.ID == g.YoutrackProjectID {
+			matching++
+		}
+	}
+	if len(rows) > 0 && matching == 0 {
+		return fail(503, "YouTrack's search shows no issue of the bound project")
+	}
 	return nil
 }
 
-func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error {
+func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant, tools []string) error {
 	call, release, err := youtrackOpen(ctx, a, g.ProjectID)
 	if err != nil {
 		return err
 	}
 	defer release()
 
+	// A right that disappeared since the ask keeps the grant waiting; the app is not installed on a hope.
+	if items := youtrackRightsMissing(ctx, call, g.Level, g.YoutrackProjectID, deref(g.Scope.YoutrackProject), tools); len(items) > 0 {
+		return errors.New(strings.Join(items, "; "))
+	}
 	target := map[string]string{"boundProject": g.YoutrackProjectID}
 	check := func() contract.CallLine {
 		return call(ctx, "outside_comment_ready", target)

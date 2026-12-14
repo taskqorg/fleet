@@ -203,7 +203,7 @@ func projectReceipt(q *Request, operation string, args map[string]json.RawMessag
 	if !ok {
 		return nil, fail(404, "Unknown operation")
 	}
-	sub := &Request{app: q.app, r: q.r, tx: q.tx, host: q.host, body: []byte(js(jsonValue(jsonBytes(args))))}
+	sub := &Request{app: q.app, r: q.r, tx: q.tx, host: q.host, youtrackLive: q.youtrackLive, body: []byte(js(jsonValue(jsonBytes(args))))}
 	switch operation {
 	case "connections_key_request", "access_grant_ask": // its question shows in the asking agent's conversation
 		sub.agent = "execution:" + executionID
@@ -362,6 +362,16 @@ func accountReceiptIn(q *Request, b *contract.AccountReceipt) (any, error) {
 func projectReceiptRoute(q *Request, b *contract.ProjectReceipt) (any, error) {
 	op, ok := projectOperation(string(b.Delegation.Operation))
 	read := ok && op.read
+	if b.Delegation.Operation == "access_grant_ask" {
+		// The ask's live YouTrack reads must not run inside the GLOBAL transaction below.
+		r, _ := jsonAs[contract.AccessGrantAskRequest](jsonBytes(recOf(b.Delegation.Arguments)))
+		r.ProjectId = b.Delegation.ProjectId
+		if r.Kind == "youtrack" {
+			if live, err := youtrackAskLive(q, &r); err == nil {
+				q.youtrackLive = &live
+			}
+		}
+	}
 	locks := []string{GLOBAL}
 	if read {
 		locks = nil
