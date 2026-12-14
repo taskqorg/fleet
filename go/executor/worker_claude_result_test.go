@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,6 +19,8 @@ func TestWorkerClaudeFinalResultSettlement(t *testing.T) {
 	}{
 		{"descendant holds stdout after clean exit", "sleep 60 &\nexit 0\n", "completed"},
 		{"descendant holds stdout after nonzero exit", "sleep 60 &\nexit 3\n", "failed"},
+		{"error result, descendant holds stdout", "ERR sleep 60 &\nexit 1\n", "failed"},
+		{"error result, lingering leader", "ERR sleep 60\n", "unknown"},
 		{"lingering leader is torn down, outcome unknown", "sleep 60\n", "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -29,7 +32,11 @@ func TestWorkerClaudeFinalResultSettlement(t *testing.T) {
 				t.Fatal(err)
 			}
 			harness := filepath.Join(dir, "fake-claude")
-			if err := os.WriteFile(harness, []byte("#!/bin/sh\nread -r user\n"+result+tc.after), 0o700); err != nil {
+			body := result + tc.after
+			if rest, ok := strings.CutPrefix(tc.after, "ERR "); ok {
+				body = strings.Replace(result, `"is_error":false`, `"is_error":true`, 1) + rest
+			}
+			if err := os.WriteFile(harness, []byte("#!/bin/sh\nread -r user\n"+body), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			cmd := newCmd(harness, dir)

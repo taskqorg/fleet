@@ -871,6 +871,7 @@ func runWorker(args []string) error {
 		}
 	}
 
+	resultSeen := false // protected by mu
 	handleLine := func(line string) bool {
 		v, derr := dec(line)
 		event, isObj := v.(M)
@@ -923,7 +924,13 @@ func runWorker(args []string) error {
 		}
 		// A final native result on a plain-stdout harness (Claude) starts the same grace: the result records the
 		// harness outcome only, so the leader and every owned descendant must still be seen to settle.
-		finalResult := !protocol && spec.Kind == "harness" && projection["completed"] == true
+		// An error result is final too: it settles the run the same way, and the leader's status decides the outcome.
+		finalResult := !protocol && spec.Kind == "harness" && (kind == "result" || ev.event() == "result")
+		if finalResult {
+			mu.Lock()
+			resultSeen = true
+			mu.Unlock()
+		}
 		return finalResult || protocol && (kind == "turn.completed" || kind == "turn.failed" || kind == string(contract.FleetEventTypeProtocolFailed))
 	}
 
@@ -990,7 +997,7 @@ func runWorker(args []string) error {
 	exitCleaned := false
 	settleCompleted := func() {
 		mu.Lock()
-		done := l.completed
+		done := resultSeen
 		mu.Unlock()
 		if protocol || !exitedSent || exitCleaned || !done {
 			return
@@ -1063,7 +1070,10 @@ func runWorker(args []string) error {
 				processesSettled = true
 				l.cleanupUnknown = l.cleanupUnknown || processesUnresolved
 			} else if !l.exitedNow() {
-				markCleanupUnknown(cleanupHarnessExit)
+				// An accepted stop already signalled the leader; its exit is the stop's, not an unconfirmed one.
+				if !l.stopped {
+					markCleanupUnknown(cleanupHarnessExit)
+				}
 				_ = killOwned()
 			}
 			mu.Unlock()
