@@ -1738,6 +1738,12 @@ func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data question
 		if latest.ID != data.FailedCheckExecutionID {
 			return taskAcceptanceResult{}, fail(409, "The offer no longer matches the eligible result")
 		}
+		if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil || wait.Reason != "" {
+			if err == nil {
+				err = fail(409, wait.Reason)
+			}
+			return taskAcceptanceResult{}, err
+		}
 		selected, ok, err := installedDeliveryFailedCheckResult(q, t, latest, pending, data.Delivery)
 		if err != nil {
 			return taskAcceptanceResult{}, err

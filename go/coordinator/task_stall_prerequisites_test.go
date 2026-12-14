@@ -274,6 +274,7 @@ func TestScheduledObservationWaitControls(t *testing.T) {
 		{"enabled read-only", "Read-only %s follow-up. PR #2079 was installed.", true, true, false},
 		{"disabled", "Read-only %s follow-up. PR #2079 was installed.", false, false, false},
 		{"other change", "Read-only %s follow-up. PR #2080 was installed.", true, false, false},
+		{"same number in another repository", "Read-only %s follow-up. PR #2079 (example/other#2079) was installed.", true, false, false},
 		{"not the task", "Read-only follow-up of another task. PR #2079 was installed for %s.", true, false, false},
 		{"enabled without typed live check", "Read-only %s follow-up. PR #2079 was installed.", true, true, true},
 		{"disabled without typed live check", "Read-only %s follow-up. PR #2079 was installed.", false, false, true},

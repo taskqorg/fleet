@@ -55,6 +55,18 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 	return reviewReplanStallWait(q, t, change, open)
 }
 
+var qualifiedChangeReference = regexp.MustCompile(`(?i)([[:alnum:]_.-]+/[[:alnum:]_.-]+)(?:/(?:pull|-/merge_requests)/|#|!)([0-9]+)\b`)
+
+// A schedule that qualifies the change number with another repository observes that other change.
+func namesOtherRepository(text, repo, number string) bool {
+	for _, m := range qualifiedChangeReference.FindAllStringSubmatch(text, -1) {
+		if m[2] == number && !strings.EqualFold(m[1], repo) {
+			return true
+		}
+	}
+	return false
+}
+
 func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallWait, error) {
 	var none taskStallWait
 	if t.ProjectID == nil {
@@ -87,7 +99,7 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 		// The first change reference binds the observation. A later mention
 		// of another change cannot change what the schedule is observing.
 		ref := observationChangeReference.FindStringSubmatch(schedule.Text)
-		if ref == nil || ref[changeGroup] != number {
+		if ref == nil || ref[changeGroup] != number || namesOtherRepository(schedule.Text, installed.Repo, number) {
 			continue
 		}
 		at := triggerNext(schedule, now)
