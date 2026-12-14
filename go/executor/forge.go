@@ -48,9 +48,13 @@ type forgeContext struct {
 	SessionBranch    string `json:"sessionBranch,omitempty"`
 	Prefix           string `json:"prefix"`
 	Number           int64  `json:"number,omitempty"`
-	AutoMerge        bool   `json:"autoMerge"`
-	MergeMethod      string `json:"mergeMethod"`
-	Workdir          string `json:"workdir"`
+	AutoMerge          bool   `json:"autoMerge"`
+	MergeMethod        string `json:"mergeMethod"`
+	StaleBaseDays      *int64 `json:"staleBaseDays,omitempty"`
+	BranchUpdateMethod string `json:"branchUpdateMethod,omitempty"`
+	AuthorName         string `json:"authorName,omitempty"`
+	AuthorEmail        string `json:"authorEmail,omitempty"`
+	Workdir            string `json:"workdir"`
 	Home             string `json:"home"`
 	Store            string `json:"store"`
 	GlabStore        string `json:"glabStore,omitempty"`
@@ -1843,9 +1847,11 @@ func publishingCapabilitiesReply(ctx forgeContext, ref contract.RepoRef, adapter
 		"kind":        adapter.kind(),
 		"branch":      ctx.Branch,
 		"baseBranch":  ctx.Base,
-		"mergeMethod": ctx.MergeMethod,
-		"autoMerge":   ctx.AutoMerge,
-		"readOnly":    ctx.ReadOnly,
+		"mergeMethod":        ctx.MergeMethod,
+		"autoMerge":          ctx.AutoMerge,
+		"staleBaseDays":      staleBaseDays(ctx),
+		"branchUpdateMethod": branchUpdateMethod(ctx),
+		"readOnly":           ctx.ReadOnly,
 		"actions":     actions,
 	}
 }
@@ -1929,14 +1935,38 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 	return out, nil
 }
 
+func applyStaleBaseMetadata(out M, u staleBaseUpdate) M {
+	if !u.Updated || out == nil {
+		return out
+	}
+	out["branchUpdated"] = true
+	out["previousHeadSha"] = u.PreviousHeadSha
+	out["updateMethod"] = u.Method
+	out["staleBaseAgeDays"] = u.AgeDays
+	out["staleBaseThresholdDays"] = u.ThresholdDays
+	return out
+}
+
 func executePublishingAction(ctx forgeContext, action string, args publishingArgs) (M, error) {
+	var staleUpdate staleBaseUpdate
+	if action == "publish_draft" {
+		var err error
+		args, staleUpdate, err = ensureFreshBaseBeforePublish(ctx, args)
+		if err != nil {
+			return nil, err
+		}
+	}
 	ctx, cleanup, err := privatePublishingCheckout(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 	if ref, ok := ctx.resolvedRef(); ok && projectpublisher.Required(ref) {
-		return appPublishing(ctx, ref, action, args)
+		out, err := appPublishing(ctx, ref, action, args)
+		if err != nil && staleUpdate.Updated && staleUpdate.Method == "rebase" {
+			return nil, fmt.Errorf("%w (local branch was updated from %s to %s; if an existing draft PR is open, republish with number and expectedRemoteHeadSha)", err, ctx.Base, staleUpdate.HeadSha)
+		}
+		return applyStaleBaseMetadata(out, staleUpdate), err
 	}
 	if args.PackArtifactId != nil {
 		return nil, errors.New("publishing pack resume is only granted for the Fleet repository App")
@@ -2003,6 +2033,12 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 				return nil, err
 			}
 		}
+		if staleUpdate.Updated && staleUpdate.Method == "rebase" && args.leaseSHA == "" &&
+			strings.HasPrefix(ctx.Branch, "fleet/") && ctx.Branch == ctx.SessionBranch {
+			if existing, ok, err := adapter.findOpen(ctx); err == nil && ok && existing.IsDraft && validForgeHex40(existing.HeadRefOid) {
+				args.leaseSHA = existing.HeadRefOid
+			}
+		}
 		if err := adapter.pushBranch(ctx, ref, args.leaseSHA); err != nil {
 			return nil, err
 		}
@@ -2014,6 +2050,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 				"kind": adapter.kind(), "number": existing.Number, "url": existing.URL, "headSha": existing.HeadRefOid,
 				"isDraft": existing.IsDraft, "existing": true,
 			}
+			applyStaleBaseMetadata(out, staleUpdate)
 			if reqID != "" {
 				out["requestId"] = reqID
 			}
@@ -2032,6 +2069,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			"kind": adapter.kind(), "number": created.Number, "url": created.URL, "headSha": created.HeadRefOid,
 			"isDraft": true, "existing": false,
 		}
+		applyStaleBaseMetadata(out, staleUpdate)
 		if reqID != "" {
 			out["requestId"] = reqID
 		}
@@ -2425,9 +2463,11 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		Branch:           str0(p.Branch),
 		Prefix:           str0(p.Prefix),
 		Number:           num,
-		AutoMerge:        p.AutoMerge,
-		MergeMethod:      p.MergeMethod,
-		Workdir:          workdir,
+		AutoMerge:          p.AutoMerge,
+		MergeMethod:        p.MergeMethod,
+		StaleBaseDays:      p.StaleBaseDays,
+		BranchUpdateMethod: str0(p.BranchUpdateMethod),
+		Workdir:            workdir,
 		Home:             firstStr(os.Getenv("HOME"), os.TempDir()),
 		Store:            store,
 		GlabStore:        resolveGlabStore(store),

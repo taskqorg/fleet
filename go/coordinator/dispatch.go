@@ -701,11 +701,13 @@ type runSettings struct {
 	} `json:"execution"`
 	Environments []projectEnvironment `json:"environments"`
 	Integration  *struct {
-		Mode        string                            `json:"mode"`
-		AutoMerge   bool                              `json:"autoMerge"`
-		AutoAccept  *bool                             `json:"autoAccept"`
-		MergeMethod string                            `json:"mergeMethod"`
-		CiRerun     *contract.PublishingCIRerunPolicy `json:"ciRerun"`
+		Mode               string                            `json:"mode"`
+		AutoMerge          bool                              `json:"autoMerge"`
+		AutoAccept         *bool                             `json:"autoAccept"`
+		MergeMethod        string                            `json:"mergeMethod"`
+		CiRerun            *contract.PublishingCIRerunPolicy `json:"ciRerun"`
+		StaleBaseDays      *int64                            `json:"staleBaseDays"`
+		BranchUpdateMethod string                            `json:"branchUpdateMethod"`
 	} `json:"integration"`
 	Subscriptions []string      `json:"subscriptions"`
 	Repos         []projectRepo `json:"repos"`

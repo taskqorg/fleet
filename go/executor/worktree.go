@@ -529,6 +529,11 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 			if err = fetchCommit(top, project, boundRepo, explicit, *wt.BaseRef, ceil); err != nil {
 				return
 			}
+			if detached {
+				if err = checkReviewHeadStaleBase(top, project, boundRepo, *wt.BaseRef); err != nil {
+					return
+				}
+			}
 			base = *wt.BaseRef
 		} else if wt.BaseRef != nil {
 			baseRef := *wt.BaseRef

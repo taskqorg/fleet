@@ -1858,6 +1858,13 @@
         },
         "syncCheckoutAfterMerge": {
           "type": "boolean"
+        },
+        "staleBaseDays": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "branchUpdateMethod": {
+          "type": "string"
         }
       }
     },
@@ -3475,6 +3482,8 @@
         "lease": {"type": "string"},
         "description": {"type": "string"},
         "keepBranch": {"type": "boolean"},
+        "staleBaseDays": {"type": "integer", "minimum": 0},
+        "branchUpdateMethod": {"type": "string"},
         "ciRecovery": {"$ref": "#/$defs/PublishingCICommand"}
       }
     },

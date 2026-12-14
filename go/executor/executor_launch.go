@@ -527,8 +527,10 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		if err != nil || !refOK || !forgeRepoGrantedRef(ref) || (!projectpublisher.Required(ref) && !filepath.IsAbs(store)) {
 			return fail(1, "project-forge-unready")
 		}
-		prefix, mergeMethod := "fleet", "squash"
+		prefix, mergeMethod, branchUpdate := "fleet", "squash", "rebase"
 		var autoMerge bool
+		var staleDays *int64
+		var authorName, authorEmail string
 		if project.Worktree != nil && str0(project.Worktree.BranchPrefix) != "" {
 			prefix = str0(project.Worktree.BranchPrefix)
 		}
@@ -539,6 +541,16 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			if in.AutoMerge != nil {
 				autoMerge = *in.AutoMerge
 			}
+			if in.StaleBaseDays != nil {
+				staleDays = in.StaleBaseDays
+			}
+			if m := str0(in.BranchUpdateMethod); m != "" {
+				branchUpdate = m
+			}
+		}
+		if id := project.Identity; id != nil {
+			authorName = str0(id.Name)
+			authorEmail = str0(id.Email)
 		}
 		base := str0(repo.DefaultBranch)
 		if base == "" {
@@ -571,9 +583,13 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			Branch:           strings.TrimSpace(string(branchBytes)),
 			SessionBranch:    contract.SessionBranch(project, branchSession),
 			Prefix:           prefix,
-			AutoMerge:        autoMerge,
-			MergeMethod:      mergeMethod,
-			Workdir:          work,
+			AutoMerge:          autoMerge,
+			MergeMethod:        mergeMethod,
+			StaleBaseDays:      staleDays,
+			BranchUpdateMethod: branchUpdate,
+			AuthorName:         authorName,
+			AuthorEmail:        authorEmail,
+			Workdir:            work,
 			Home:             commandHome(cmd),
 			Store:            store,
 			GlabStore:        resolveGlabStore(store),

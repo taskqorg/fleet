@@ -121,7 +121,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	"worktree": {"envMode": "worktree", "baseRef": null, "startFromOrigin": true, "branchPrefix": "fleet", "linkPaths": [], "sharedDirectories": []},
 	"scripts": {"setup": null, "teardown": null}, "setupStart": "wait",
 	"execution": {"tools": [], "forge": false, "profiles": [], "environment": null},
-	"integration": {"mode": "pr", "mergeMethod": "squash", "autoMerge": true, "autoAccept": null, "syncCheckoutAfterMerge": true, "ciRerun": null},
+	"integration": {"mode": "pr", "mergeMethod": "squash", "autoMerge": true, "autoAccept": null, "syncCheckoutAfterMerge": true, "ciRerun": null, "staleBaseDays": 7, "branchUpdateMethod": "rebase"},
 	"cleanup": {"keepWhen": ["uncommitted", "unpushed", "teardown-failed"]}, "identity": null, "subscriptions": [], "placement": {},
 	"errors": {"bugsink": [], "ignore": []},
 	"presets": [], "data": "internal", "outsideAgents": null, "risks": {}, "approvals": {}}`), &d); err != nil {
@@ -137,7 +137,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 
 var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "outsideAgents", "risks", "approvals"}
 var itemKeys = map[string][]string{"repos": {"id", "remote", "forge", "host", "defaultBranch", "connection", "path"}, "environments": {"hostId", "checkoutPath", "repo", "nativeBun"}, "identity": {"name", "email"}}
-var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
+var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "integration.branchUpdateMethod": {"rebase", "merge"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
 
 // jsType: a JSON value's type as a setting's default and value compare (lists are objects).
 func jsType(v json.RawMessage) string {
@@ -439,6 +439,12 @@ func projectSettings(p any) (rawObject, []string, error) {
 				}
 				if k == "integration" && x == "autoAccept" && !isNull(y) && jsType(y) != "boolean" {
 					return nil, nil, bad("integration.autoAccept")
+				}
+				if k == "integration" && x == "staleBaseDays" {
+					var days int64
+					if err := json.Unmarshal(y, &days); err != nil || days < 0 {
+						return nil, nil, bad("integration.staleBaseDays")
+					}
 				}
 				r[x] = y
 			}
