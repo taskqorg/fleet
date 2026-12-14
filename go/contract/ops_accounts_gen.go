@@ -173,6 +173,72 @@ func (v *AccessGrantPeopleRequest) Validate() error {
 	return nil
 }
 
+// AccessGrantRead: access_grants only (docs/designs/fleet-project-access.md, Who reads connection details). Full-access callers get every field; everyone else gets id, projectId, server, kind, level, state, requestId, scope, expiresAt, connection, source, createdAt, the probe's at and ok, and redacted true.
+type AccessGrantRead struct {
+	AskedBy    *string                `json:"askedBy,omitempty"`
+	Audience   []PersonGroupSummary   `json:"audience,omitempty"`
+	Connection *string                `json:"connection,omitempty"`
+	CreatedAt  int64                  `json:"createdAt"`
+	Credential *string                `json:"credential,omitempty"`
+	Effective  []GrantEffectivePerson `json:"effective,omitempty"`
+	Error      *string                `json:"error,omitempty"`
+	ExpiresAt  *int64                 `json:"expiresAt,omitempty"`
+	Groups     []string               `json:"groups,omitempty"`
+	Id         string                 `json:"id"`
+	Kind       AccessKind             `json:"kind"`
+	Level      AccessLevel            `json:"level"`
+	People     []string               `json:"people,omitempty"`
+	Probe      *AccessCheckResult     `json:"probe,omitempty"`
+	ProjectId  string                 `json:"projectId"`
+	QuestionId *string                `json:"questionId,omitempty"`
+	Reason     *string                `json:"reason,omitempty"`
+	Recipe     []string               `json:"recipe,omitempty"`
+	Redacted   *bool                  `json:"redacted,omitempty"`
+	RequestId  string                 `json:"requestId"`
+	Scope      AccessScope            `json:"scope"`
+	Server     string                 `json:"server"`
+	Source     *GrantAccessSource     `json:"source,omitempty"`
+	State      AccessGrantState       `json:"state"`
+	User       *string                `json:"user,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccessGrantRead) Validate() error {
+	for i := range v.Audience {
+		if err := Check(&v.Audience[i], "audience"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Effective {
+		if err := Check(&v.Effective[i], "effective"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Kind, "kind"); err != nil {
+		return err
+	}
+	if err := Check(&v.Level, "level"); err != nil {
+		return err
+	}
+	if v.Probe != nil {
+		if err := Check(v.Probe, "probe"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Scope, "scope"); err != nil {
+		return err
+	}
+	if v.Source != nil {
+		if err := Check(v.Source, "source"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
+}
+
 type AccessGrantRevokeReply = AccessGrantView
 
 type AccessGrantRevokeRequest struct {
@@ -279,8 +345,8 @@ func (v *AccessGrantView) Validate() error {
 
 type AccessGrantsReply struct {
 	Connectors []ConnectorGrantView `json:"connectors,omitempty"`
-	Grants     []AccessGrantView    `json:"grants"`
-	Servers    []AccessServerView   `json:"servers"`
+	Grants     []AccessGrantRead    `json:"grants"`
+	Servers    []AccessServerRead   `json:"servers"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -641,6 +707,28 @@ type AccessServerCheckRequest struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AccessServerCheckRequest) Validate() error {
+	return nil
+}
+
+// AccessServerRead: access_grants only (docs/designs/fleet-project-access.md, Who reads connection details). Full-access callers get address, via, hostKey, enroll and the whole check; everyone else gets id, enrolledAt, the check's at and ok, and redacted true.
+type AccessServerRead struct {
+	Address    *string            `json:"address,omitempty"`
+	Checked    *AccessCheckResult `json:"checked,omitempty"`
+	Enroll     *string            `json:"enroll,omitempty"`
+	EnrolledAt *int64             `json:"enrolledAt,omitempty"`
+	HostKey    *string            `json:"hostKey,omitempty"`
+	Id         string             `json:"id"`
+	Redacted   *bool              `json:"redacted,omitempty"`
+	Via        *string            `json:"via,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccessServerRead) Validate() error {
+	if v.Checked != nil {
+		if err := Check(v.Checked, "checked"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -2835,7 +2923,7 @@ func init() {
 		"access_grant_check":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Probes a ready or failed grant again (grant: its id): read must work, write must fail for a read grant. The probe runs in the background; read the result with access_grants.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"grant\":{\"type\":\"string\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
 		"access_grant_people":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Changes a resource grant audience (add/remove roster emails, addGroups/removeGroups group IDs). Only the listed people's outside agents see and use a write grant; a server read grant with nobody listed serves everyone on the project roster. A YouTrack grant with nobody listed serves nobody. Each change is recorded in the grant's history and reaches the hub on the next call.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"add\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"addGroups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"grant\":{\"type\":\"string\"},\"remove\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"removeGroups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
 		"access_grant_revoke":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Revokes a grant (grant: its id): an asked grant is withdrawn with its card; a provisioned one has its database user, OS user and keys removed on the server and on PDS18, then is revoked. YouTrack grants revoke immediately.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"grant\":{\"type\":\"string\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
-		"access_grants":               {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Access servers and the project resource grants the caller sees (projectId optional): state (asked, provisioning, ready, failed, declined, withdrawn, revoking, revoked), level, scope, the recipe it runs, the last probe and error. Never a credential value.", Changes: []string{"access-grant", "access-server", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"access_grants":               {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "The project resource grants the caller may use and their access servers (projectId optional): kind, level, scope, state (asked, provisioning, ready, failed, declined, withdrawn, revoking) and whether the last probe passed. A full-access caller reads every grant (also revoked) and server with address, host key, recipe, OS user, credential fingerprint, probe steps and error. Never a credential value.", Changes: []string{"access-grant", "access-server", "api-connection", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"access_onboard":              {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Starts adding access. kind key: provider (and connection, default the provider's name); creates the connection when missing (owner) and answers where the key comes from; with projectId and requestId it asks the owner for the key under Needs you (the agent path). kind login: accountId, hostId, binding; answers the host login steps and, with projectId and requestId, asks the owner to sign in under Needs you. kind limit: connection and limit {amount, unit, period}: the monthly limit Fleet counts the connection's spend against (a warn budget). Browser-only code submission (owner or holder): code and optional startedAt identify the active login.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"},\"code\":{\"$comment\":\"One-time OAuth authorization code. Browser only. Never retained.\",\"type\":\"string\"},\"connection\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"key\",\"login\",\"limit\"],\"type\":\"string\"},\"limit\":{\"additionalProperties\":false,\"properties\":{\"amount\":{\"type\":\"number\"},\"period\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\"}},\"required\":[\"amount\",\"unit\"],\"type\":\"object\"},\"projectId\":{\"type\":\"string\"},\"provider\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"second\":{\"$comment\":\"kind key: a second connection of the provider by the given name, though one of that provider has no key yet.\",\"type\":\"boolean\"},\"start\":{\"$comment\":\"kind login: start the login on the host now (holder or owner, never an agent); the sign-in link and code appear on the host in access_status.\",\"type\":\"boolean\"},\"startedAt\":{\"$comment\":\"The waiting prompt’s start time, to fence an authorization code submission.\",\"type\":\"integer\"}},\"required\":[\"kind\"],\"type\":\"object\"}")},
 		"access_server_add":           {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Records a project server Fleet's provisioner may reach (docs/designs/fleet-project-access.md): id (a name such as pds9), address (host or host:port), via (the id of an enrolled jump server, optional). Learns and pins the server's SSH host key (a different key for a known id is 409) and answers enroll: the one command the owner runs as root on that server to install fleet-provision. Grants nothing.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"address\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"via\":{\"type\":\"string\"}},\"required\":[\"id\",\"address\"],\"type\":\"object\"}")},
 		"access_server_check":         {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Checks the installed fleet-provision version and lists MySQL and PostgreSQL database names. Updates older versions that support self-update and reads back the installed version. The first success marks the server enrolled.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
