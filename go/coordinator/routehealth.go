@@ -5,13 +5,16 @@ package main
 // This file is the model: states, transitions and the read. Placement, probes and diagnosis are later slices.
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"strings"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -50,10 +53,11 @@ func routeFailureCause(cause string) bool {
 }
 
 // routeEvent is one observation of a route. Cause is set for a failure and empty for a success; Started says an
-// outcome that is neither came from a real run that ended after the agent started; Probe says a probe run made it.
+// outcome that is neither came from a real run that ended after the agent started; Probe says a probe run made it; Trial says
+// it is the outcome of the one run placement admitted to a due down route (routeClaimTrial).
 type routeEvent struct {
-	Failure, Success, Started, Probe bool
-	Cause                            string
+	Failure, Success, Started, Probe, Trial bool
+	Cause                                   string
 }
 
 // routeState is the stored state of a route; no row is the zero value with State healthy.
@@ -84,6 +88,27 @@ func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
 		}
 		return s
 	}
+	if s.State == RouteDown && (ev.Probe || ev.Trial) {
+		// The check's outcome. Until the probe run exists (slice 4) the admitted trial run is the check: success leaves
+		// down, anything else keeps it down and moves the next check on; a confirmed host failure names the cause.
+		if ev.Success {
+			s.LastSuccessAt, s.Cause, s.Failures = &now, "", 0
+			return moved(RouteRecovering, 1)
+		}
+		if ev.Failure {
+			if s.Cause == ev.Cause {
+				s.Failures++
+			} else {
+				s.Cause, s.Failures = ev.Cause, 1
+			}
+		}
+		next := now.Add(routeProbeEvery)
+		s.NextCheckAt = &next
+		return s
+	}
+	if s.State == RouteDown {
+		return s // an ordinary run settles nothing on a down route: only the check does
+	}
 	switch {
 	case ev.Failure:
 		same := s.Cause == ev.Cause && s.State != RouteHealthy
@@ -101,26 +126,9 @@ func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
 		case RouteRecovering: // the cause is already confirmed: no second chance
 			s.Cause, s.Failures = ev.Cause, s.Failures+1
 			return moved(RouteDown, 0)
-		default: // down: a failed probe, or a failed trial run (below), keeps it down with the cause it hit, a probe cycle later
-			if s.Cause == ev.Cause {
-				s.Failures++
-			} else {
-				s.Cause, s.Failures = ev.Cause, 1
-			}
-			next := now.Add(routeProbeEvery)
-			s.NextCheckAt = &next
-			return s
 		}
 	case ev.Success:
 		switch s.State {
-		case RouteDown:
-			// Only a probe leaves down. Until the probe run exists (slice 4), the one real run that placement lets in
-			// when the next check is due is the probe (routePlace); a run that finishes before that changes nothing.
-			if !ev.Probe && (s.NextCheckAt == nil || now.Before(*s.NextCheckAt)) {
-				return s
-			}
-			s.LastSuccessAt, s.Cause, s.Failures = &now, "", 0
-			return moved(RouteRecovering, 1)
 		case RouteRecovering:
 			s.LastSuccessAt = &now
 			if s.Step >= routeLastStep {
@@ -183,6 +191,14 @@ func routeObserve(q *Request, host, agentKind, account, project, executionID str
 	}
 	cur := routeState{State: row.State, Step: int(row.Step), Cause: row.LastCause, Failures: int(row.Failures),
 		LastSuccessAt: row.LastSuccessAt, Since: row.Since, NextCheckAt: row.NextCheckAt}
+	if cur.State == RouteDown {
+		// Only the admitted trial settles a down route; any other outcome leaves the row, and its claim, as it is.
+		claim := row.LastExecutionID
+		ev.Trial = claim != "" && (executionID == claim || strings.HasPrefix(executionID, claim+":attempt:"))
+		if !ev.Trial && !ev.Probe {
+			return nil
+		}
+	}
 	next := routeNext(cur, ev, now)
 	ts := func(t *time.Time) pgtype.Timestamptz {
 		if t == nil {
@@ -266,3 +282,28 @@ func routeHealthList(q *Request, _ *contract.RouteHealthListRequest) (contract.R
 }
 
 func init() { op("route_health_list", routeHealthList) }
+
+// routeClaimTrial: the run placement chose for a down route whose check is due becomes the check. The claim moves the
+// next check ten minutes on, so no second run is admitted, and names the run, so only its outcome settles the route.
+func routeClaimTrial(q *Request, host, agentKind, account, project, executionID string) error {
+	key := normalizeOutcomeKey(host, agentKind, account, project)
+	row, err := q.db().RouteHealthLock(q.ctx(), db.RouteHealthLockParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	now := time.Now()
+	if err != nil || row.State != RouteDown || row.NextCheckAt == nil || now.Before(*row.NextCheckAt) {
+		return err
+	}
+	next := now.Add(routeProbeEvery)
+	return q.db().RouteHealthPut(q.ctx(), db.RouteHealthPutParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project,
+		State: row.State, Step: row.Step, LastCause: row.LastCause, Failures: row.Failures, LastSuccessAt: pgtype.Timestamptz{Time: timeOrZero(row.LastSuccessAt), Valid: row.LastSuccessAt != nil},
+		Since: pgtype.Timestamptz{Time: row.Since, Valid: true}, NextCheckAt: pgtype.Timestamptz{Time: next, Valid: true}, LastExecutionID: executionID})
+}
+
+func timeOrZero(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}

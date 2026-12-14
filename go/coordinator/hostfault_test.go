@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -178,6 +179,9 @@ func TestHostFaultOnlyHostRetriesThenWaitsOnDownRoute(t *testing.T) {
 	f.dispatch() // the first check is due at once: the run is the trial
 	if got := f.hostOf(run); got != "windows" {
 		t.Fatalf("the trial run was not placed: %q", got)
+	}
+	if rows := routeRows(t, f); rows[0].State != RouteDown || rows[0].NextCheckAt == nil || !routeTime(*rows[0].NextCheckAt).After(time.Now().Add(routeProbeEvery/2)) {
+		t.Fatalf("the claim moves the next check on: %+v", rows)
 	}
 	f.mustReceipt("windows", run, "failed", gitFetchFault)
 	f.dispatch()
@@ -475,4 +479,9 @@ func TestHostLossClearSurvivesDeletedProject(t *testing.T) {
 	if err != nil || len(marks) != 0 {
 		t.Fatalf("a deleted clearing run brought the skip back: %+v, %v", marks, err)
 	}
+}
+
+func routeTime(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, s)
+	return t
 }

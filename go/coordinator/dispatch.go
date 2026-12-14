@@ -1794,7 +1794,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
-	a.applyRouteHealth(e, out, routes, harness, deref(projectID), deref(x.Last) != "", time.UnixMilli(limitNow))
+	a.applyRouteHealth(e, out, routes, harness, deref(projectID), deref(x.Last), time.UnixMilli(limitNow))
 	movePausedHome, err := pausedHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
 		return nil, err
@@ -2323,6 +2323,13 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			if claimed == nil {
 				return nil
+			}
+			account := ""
+			if best.binding != nil {
+				account = best.binding.AccountID
+			}
+			if err := routeClaimTrial(q, best.Host, best.Harness, account, deref(e.projectID()), e.ID); err != nil {
+				return err
 			}
 			if best.sharesUntil != 0 && nowMs() >= best.sharesUntil { // after the row lock: waiting for it can cross the end time
 				wakeDispatchAfter(q) // the zero share ended while this pass ranked: rank again with the earlier shares
@@ -3510,6 +3517,12 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 			return c, nil, nil
 		}
 	}
+	for _, c := range cs { // a share never blocks work: with nothing else to run, the first-ranked route that lost its turn runs
+		if strings.HasPrefix(c.Cause, "route:") && strings.HasSuffix(c.Cause, ":share") {
+			c.Skipped, c.Cause = "", ""
+			return c, nil, nil
+		}
+	}
 	if len(cs) > 0 {
 		wait = cs[0]
 		for _, c := range cs { // a failed or losing host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
@@ -3526,10 +3539,8 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 type budgetStop struct{ id, reason string }
 
 // applyRouteHealth gives each live candidate the refusal its route's state calls for (routehealth.go). Share skips never
-// block work: when every live candidate would be skipped by share alone, the one the ranking already prefers runs.
-func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes map[routeKey]routeState, harness, project string, continuation bool, now time.Time) {
-	var shared []*candidate
-	live := 0
+// block work: dispatchChoice lifts the first-ranked share skip when nothing else can run, across every candidate group.
+func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes map[routeKey]routeState, harness, project, home string, now time.Time) {
 	for _, c := range out {
 		if c.Skipped != "" {
 			continue
@@ -3540,22 +3551,10 @@ func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes ma
 		}
 		s, ok := routes[k]
 		if !ok {
-			live++
 			continue
 		}
-		code, reason, cause := routeSkip(s, e.ID, k, now, continuation)
-		switch code {
-		case "":
-			live++
-		case RefusalRouteShare:
-			skipCandidate(c, code, cause, reason)
-			shared = append(shared, c)
-		default:
+		if code, reason, cause := routeSkip(s, e.ID, k, now, home != "" && c.Host == home); code != "" {
 			skipCandidate(c, code, cause, reason)
 		}
-	}
-	if live == 0 && len(shared) > 0 { // lift the share skip of the first-ranked: rank order is the order of out
-		c := shared[0]
-		c.Skipped, c.Cause = "", ""
 	}
 }
