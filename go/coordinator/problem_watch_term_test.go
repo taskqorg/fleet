@@ -244,6 +244,17 @@ func TestBugsinkProblemWatchTerm(t *testing.T) {
 		t.Fatalf("dormant issue in phase working: %s %s", state, reason)
 	}
 
+	// An event 1 day after a quiet-watch close, polled 8 days after it, still reopens the same row.
+	lifecycleSQL(t, e, `UPDATE problem SET close_reason='quiet-watch', closed_at=now()-interval '8 days' WHERE id=$1`, id)
+	answer = bugsinkIssue{LastSeen: at(-7 * day)}
+	if err := bugsinkReopenPass(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, _, _, reopened := row(); state != "open" || reopened < 1 {
+		t.Fatalf("event detected late: %s reopened=%d", state, reopened)
+	}
+	lifecycleSQL(t, e, `UPDATE problem SET state='closed', close_reason='quiet-watch', closed_at=now()-interval '8 days' WHERE id=$1`, id)
+
 	// An event later than 7 days after a quiet-watch close is a new occurrence, not a reopen.
 	lifecycleSQL(t, e, `UPDATE problem SET close_reason='quiet-watch', closed_at=now()-interval '8 days' WHERE id=$1`, id)
 	answer = bugsinkIssue{LastSeen: at(-time.Minute)}

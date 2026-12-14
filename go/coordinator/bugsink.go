@@ -678,8 +678,8 @@ func bugsinkReopen(q *Request, c db.BugsinkClosedProblemsRow, is bugsinkIssue) e
 	if !bugsinkProjectName.MatchString(project) {
 		project = ""
 	}
-	if c.CloseReason == "quiet-watch" && time.Since(c.ClosedAt.Time) > problemQuietReopen {
-		// An event later than 7 days after a quiet-watch close is a new occurrence, not a reopen.
+	if c.CloseReason == "quiet-watch" && is.LastSeen != nil && is.LastSeen.Sub(c.ClosedAt.Time) > problemQuietReopen {
+		// An event later than 7 days after a quiet-watch close (by its own time, not the poll's) is a new occurrence.
 		_, err := bugsinkProblem(q, issue, project, bugsinkUnresolved, is.Title)
 		return err
 	}
