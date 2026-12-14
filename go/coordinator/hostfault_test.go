@@ -542,3 +542,30 @@ func TestHostLossClearSurvivesDeletedProject(t *testing.T) {
 		t.Fatalf("a deleted clearing run brought the skip back: %+v, %v", marks, err)
 	}
 }
+
+// A preparation mark keeps ordinary visibility: a start in a deleted project does not clear it.
+func TestHostFaultPreparationMarkIgnoresDeletedProjectRuns(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	run := f.run("fault-del")
+	f.dispatch()
+	f.mustReceipt("windows", run, "failed", gitFetchFault)
+	other := f.run("fault-del-other")
+	f.dispatch()
+	f.mustReceipt("windows", other, "started", "")
+	tx, err := f.e.ownerStore.pool.Begin(f.e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{`SELECT set_config('fleet.deleted','on',true)`, `SELECT set_config('fleet.project_ids','*',true)`,
+		"UPDATE execution SET tombstoned_at=now() WHERE id='" + other + "'", "UPDATE command SET tombstoned_at=now() WHERE execution_id='" + other + "'"} {
+		if _, err := tx.Exec(f.e.ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(f.e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if marks, err := hostFaultMarksFor(f, run); err != nil || len(marks) != 1 || marks[0].Lost {
+		t.Fatalf("a deleted run's start cleared a preparation mark: %+v, %v", marks, err)
+	}
+}
