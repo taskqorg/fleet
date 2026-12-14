@@ -70,7 +70,7 @@ func taskRunBudgetReached(q *Request, projectID, taskID string) error {
 		return err
 	}
 	reason := taskRunBudgetWait(int(n))
-	if err := q.db().TaskRunBudgetStop(q.ctx(), db.TaskRunBudgetStopParams{ID: taskID, WaitReason: &reason}); err != nil {
+	if err := q.db().TaskRunBudgetStop(q.ctx(), db.TaskRunBudgetStopParams{ID: taskID, WaitReason: reason}); err != nil {
 		return err
 	}
 	return problemRaise(q, "task-run-budget", Problem{

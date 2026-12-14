@@ -11,7 +11,7 @@ import (
 
 const taskRunBudgetCount = `-- name: TaskRunBudgetCount :one
 SELECT count(*)::int FROM execution
-WHERE kind='agent_run' AND tombstoned_at IS NULL AND NOT (data ? 'resumeReplacedBy') AND (task_id=$1 OR review_task_id=$1)
+WHERE kind='agent_run' AND tombstoned_at IS NULL AND NOT (data ? 'resumeReplacedBy') AND (task_id = $1::text OR review_task_id = $1::text)
 `
 
 // The task's agent runs, each once: a failed host-fault copy is replaced by the run that went on, so it is skipped.
@@ -23,12 +23,12 @@ func (q *Queries) TaskRunBudgetCount(ctx context.Context, taskID string) (int32,
 }
 
 const taskRunBudgetStop = `-- name: TaskRunBudgetStop :exec
-UPDATE task SET wait_reason=$1, updated_at=now()
-WHERE id=$2 AND state IN ('queued','in_progress','waiting') AND wait_reason IS DISTINCT FROM $1
+UPDATE task SET wait_reason = $1::text, updated_at=now()
+WHERE id = $2::text AND state IN ('queued','in_progress','waiting') AND wait_reason IS DISTINCT FROM $1::text
 `
 
 type TaskRunBudgetStopParams struct {
-	WaitReason *string
+	WaitReason string
 	ID         string
 }
 
