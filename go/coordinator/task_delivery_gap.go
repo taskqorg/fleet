@@ -109,15 +109,15 @@ func planHistoricalDeliveryGap(q *Request, t db.Task, cache *recoveryReadinessCa
 	if check == "" || registeredLiveCheck(t) != nil || proof.VerificationKey != taskDeliveryCheckKey(t, check, pr) {
 		return plan, nil
 	}
-	verified, err := taskDeliveryVerified(q, t, check, pr)
-	if err != nil || verified {
-		return plan, err
-	}
 	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), proof.VerificationKey)
 	if err != nil {
 		return plan, err
 	}
 	if len(attempts) == 0 {
+		verified, err := taskDeliveryVerified(q, t, check, pr)
+		if err != nil || verified {
+			return plan, err
+		}
 		plan.check, plan.key = check, proof.VerificationKey
 		return plan, nil
 	}
@@ -132,6 +132,39 @@ func planHistoricalDeliveryGap(q *Request, t db.Task, cache *recoveryReadinessCa
 		delivery: pr, check: check, key: proof.VerificationKey,
 		runID: runID, gap: gap, kind: string(gap), detail: detail,
 	}, nil
+}
+
+func checkInstalledAdmittedVerificationAttempts(q *Request, t db.Task, pr deliveryMergedPR) error {
+	check, err := taskLiveCheck(t)
+	if err != nil && !errors.Is(err, errUnconfiguredObservation) {
+		return err
+	}
+	if check == "" || registeredLiveCheck(t) != nil {
+		return nil
+	}
+	key := taskDeliveryCheckKey(t, check, pr)
+	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), key)
+	if err != nil || len(attempts) == 0 {
+		return err
+	}
+	var nonAffirmative []db.TaskDeliveryVerification
+	for _, attempt := range attempts {
+		run, err := executionMaybe(q, attempt.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if run != nil && run.TaskID == t.ID && run.ProjectID == deref(t.ProjectID) &&
+			run.terminal() && run.Observation == "confirmed" &&
+			run.Report != nil && run.Report.Outcome == "succeeded" && deref(run.Report.LiveCheck) == key {
+			continue
+		}
+		nonAffirmative = append(nonAffirmative, attempt)
+	}
+	if len(nonAffirmative) == 0 {
+		return nil
+	}
+	_, _, _, _, err = evaluateDeliveryGapAttempts(q, t, key, nonAffirmative)
+	return err
 }
 
 func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
@@ -165,6 +198,9 @@ func tryInstalledDisposition(q *Request, t db.Task, plan deliveredGap) (bool, er
 		return false, err
 	}
 	ready := installedDispositionReady(q, current)
+	if ready == nil {
+		ready = checkInstalledAdmittedVerificationAttempts(q, current, plan.delivery)
+	}
 	if ready == nil {
 		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {

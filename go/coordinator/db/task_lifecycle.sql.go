@@ -2981,7 +2981,7 @@ WHERE t.state='failed' AND t.tombstoned_at IS NULL
  AND dr.proof->>'stage'='installed' AND dr.proof->>'delivered'='true'
  AND coalesce(dr.proof->>'rollbackConfirmed','false')<>'true'
  AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id
-  AND (w.disposition IS NULL OR w.disposition='historical installed delivery needs recovery'))
+  AND (w.disposition IS NULL OR w.disposition IN ('historical installed delivery gap eligible','historical installed delivery ineligible for gap')))
 ) candidate
 ORDER BY candidate.updated_at,candidate.id LIMIT $2::int
 `

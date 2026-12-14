@@ -647,19 +647,40 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 		VALUES ($1,'agent_run','running','confirmed',$2,$3)`, dutyRun, bot, testOwnerEmail)
 
 	for _, tc := range []struct {
-		name           string
-		mode           string
-		wantBlocked    string
-		wantGapKind    string
-		wantDetail     string
-		activeWork     bool
-		held           bool
-		useDutyCaller  bool
+		name               string
+		mode               string
+		wantBlocked        string
+		wantGapKind        string
+		wantDetail         string
+		activeWork         bool
+		held               bool
+		useDutyCaller      bool
+		earlierAttestation bool
+		earlierKeyedPass   bool
+		preUpgradeProblem  bool
 	}{
 		{
 			name:        "measured regression P-2167 case",
 			mode:        "regression",
 			wantBlocked: "An admitted check has a failure or unknown outcome without a recorded evidence gap",
+		},
+		{
+			name:               "measured regression with earlier affirmative attestation",
+			mode:               "regression",
+			earlierAttestation: true,
+			wantBlocked:        "An admitted check has a failure or unknown outcome without a recorded evidence gap",
+		},
+		{
+			name:             "measured regression with earlier keyed success",
+			mode:             "regression",
+			earlierKeyedPass: true,
+			wantBlocked:      "An admitted check has a failure or unknown outcome without a recorded evidence gap",
+		},
+		{
+			name:              "pre-upgrade open recovery problem refreshed on audit",
+			mode:              "regression",
+			preUpgradeProblem: true,
+			wantBlocked:       "An admitted check has a failure or unknown outcome without a recorded evidence gap",
 		},
 		{
 			name:          "missing_fixture P-2282 case",
@@ -717,6 +738,21 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 			var verifierRun string
 			switch tc.mode {
 			case "regression":
+				attemptNum := 1
+				if tc.earlierKeyedPass {
+					passRun := newID()
+					sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+						VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+						passRun, task, session, project, testOwnerEmail, merged.Add(10*time.Minute), merged.Add(12*time.Minute),
+						jsonBytes(doc{"report": doc{
+							"outcome":   "succeeded",
+							"liveCheck": key,
+							"summary":   "Earlier check passed before regression.",
+						}}))
+					sql(`INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
+						VALUES ($1,$2,$3,$4,$5,$6)`, key, task, project, passRun, merged.Add(deliveryCheckWindow), attemptNum)
+					attemptNum++
+				}
 				verifierRun = newID()
 				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
 					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
@@ -726,7 +762,7 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 						"summary": "Production timing failed on v1.261211.32 (PR #1903): desktop 30-day first content measured 6.411 s and 4.834 s vs 4 s required.",
 					}}))
 				sql(`INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
-					VALUES ($1,$2,$3,$4,$5,1)`, key, task, project, verifierRun, merged.Add(deliveryCheckWindow))
+					VALUES ($1,$2,$3,$4,$5,$6)`, key, task, project, verifierRun, merged.Add(deliveryCheckWindow), attemptNum)
 			case "missing_fixture", "unavailable_evidence":
 				verifierRun = newID()
 				summary := tc.wantDetail
@@ -758,9 +794,36 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 				if err := retainTaskDelivery(q, row, pr); err != nil {
 					return err
 				}
+				if tc.preUpgradeProblem {
+					_, err := problemRaiseID(q, "task-recovery", Problem{
+						Cause: taskRecoveryCause(task, "delivery"), ProjectID: project,
+						Text: "Historical installed delivery · Fleet recorded a failure despite a retained installation. Review the remaining evidence and complete with a gap. Eligible controls: complete_with_gap.",
+						Data: map[string]string{"taskId": task},
+					})
+					return err
+				}
 				return wakeTask(q, task)
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if tc.earlierAttestation {
+				var detail contract.TaskDetail
+				e.opInto(t, "task_live_check_attach", doc{
+					"taskId":           task,
+					"observed":         "Earlier affirmative check after install",
+					"checkedAt":        merged.Add(15 * time.Minute).Format(time.RFC3339),
+					"installedVersion": pr.Release,
+					"outcome":          "affirmative",
+					"complete":         true,
+				}, e.ownerHeaders(), &detail)
+			}
+			if tc.preUpgradeProblem {
+				sql(`INSERT INTO task_wake (id,kind,source_id,task_id,project_id,disposition)
+					VALUES ('task:'||$1,'task',$1,$1,$2,'historical installed delivery needs recovery')
+					ON CONFLICT (id) DO UPDATE SET disposition=excluded.disposition`, task, project)
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
 			}
 			runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(time.Second))
 
@@ -776,6 +839,24 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 			} else if !tc.activeWork && !tc.held {
 				if !strings.Contains(problemText, "Eligible controls: complete_with_gap.") {
 					t.Fatalf("expected complete_with_gap eligible in problem text for %s: %q", tc.mode, problemText)
+				}
+			}
+			if tc.preUpgradeProblem {
+				var listed contract.ProblemsListReply
+				e.opInto(t, "problems_list", doc{"projectId": project, "state": "open"}, e.ownerHeaders(), &listed)
+				idx := slices.IndexFunc(listed.Problems, func(p contract.ProblemRow) bool { return p.Id == problem })
+				if idx < 0 || strings.Contains(listed.Problems[idx].Text, "complete with a gap") || !strings.Contains(listed.Problems[idx].Text, tc.wantBlocked) {
+					t.Fatalf("problems_list retained stale guidance: %+v", listed.Problems)
+				}
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+				var disp string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id='task:'||$1`, task).Scan(&disp); err != nil {
+					t.Fatal(err)
+				}
+				if disp != "historical installed delivery ineligible for gap" {
+					t.Fatalf("audit re-queued already refreshed historical problem: disposition=%q", disp)
 				}
 			}
 
@@ -864,6 +945,73 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 			if state != "completed" || gapState != "open" || oldState != "closed" || gapKind != tc.wantGapKind || detail != tc.wantDetail || executionID != verifierRun {
 				t.Fatalf("state=%s gapState=%s oldState=%s gapKind=%q (want %q) detail=%q (want %q) executionID=%q (want %q)",
 					state, gapState, oldState, gapKind, tc.wantGapKind, detail, tc.wantDetail, executionID, verifierRun)
+			}
+		})
+	}
+}
+
+// Verify automatic expired-lease settlement does not turn a measured regression into expired_recovery_lease
+// when a later native binding failure triggers settleInstalledRecoveryLease.
+func TestInstalledBindingFailureLeaseDoesNotSettleRegression(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	const check = "Verify /system/spend desktop 30-day first content <= 4 s on production"
+	for _, tc := range []struct {
+		name           string
+		withRegression bool
+		wantState      string
+		wantGapCount   int
+	}{
+		{name: "regression before binding failure stays open", withRegression: true, wantState: "waiting", wantGapCount: 0},
+		{name: "no regression settles with expired recovery lease", withRegression: false, wantState: "completed", wantGapCount: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, sid, bindingRun := newID(), newID(), newID()
+			now := time.Now().UTC().Truncate(time.Second)
+			merged := now.Add(-20 * time.Minute)
+			pr := installedRecoveryTestPR(sid, merged)
+			key := deliveryCheckKey(task, check, pr)
+			sql := func(query string, args ...any) { lifecycleSQL(t, e, query, args...) }
+			sql(`INSERT INTO task(id,title,project_id,state,wait_reason,completion_requirements,directed_by)
+				VALUES($1,$1,$2,'waiting','awaiting recovery',$3,$4)`,
+				task, project, jsonBytes(doc{"liveCheck": check, "visualImpact": "nonvisual"}), testOwnerEmail)
+			sql(`INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`, sid, task, project, testOwnerEmail)
+			if tc.withRegression {
+				verifier := newID()
+				sql(`INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,started_at,ended_at,directed_by,data)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,$7,$8)`,
+					verifier, task, sid, project, merged.Add(time.Minute), merged.Add(2*time.Minute), testOwnerEmail,
+					jsonBytes(doc{"report": doc{"outcome": "failed", "summary": "Desktop 30-day first content measured 6.411 s vs 4 s."}}))
+				sql(`INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+					VALUES($1,$2,$3,$4,$5,1)`, key, task, project, verifier, merged.Add(deliveryCheckWindow))
+			}
+			sql(`INSERT INTO execution(id,kind,state,observation,problem,task_id,session_id,project_id,ended_at,directed_by,data)
+				VALUES($1,'agent_run','failed','confirmed',$2,$3,$4,$5,$6,$7,'{}')`,
+				bindingRun, nativeBindingPreparationFailure, task, sid, project, merged.Add(3*time.Minute), testOwnerEmail)
+			sql(`INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
+				VALUES($1,$2,$3,1,$4)`, task, project, now.Add(-time.Minute), bindingRun)
+			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				if err := retainTaskDelivery(q, row, pr); err != nil {
+					return err
+				}
+				return wakeTask(q, task)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(time.Second))
+
+			var state string
+			var gapCount int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,(SELECT count(*) FROM problem WHERE cause=$2 AND state='open') FROM task WHERE id=$1`,
+				task, deliveryGapCause(task)).Scan(&state, &gapCount); err != nil {
+				t.Fatal(err)
+			}
+			if state != tc.wantState || gapCount != tc.wantGapCount {
+				t.Fatalf("state=%s (want %s) gapCount=%d (want %d)", state, tc.wantState, gapCount, tc.wantGapCount)
 			}
 		})
 	}
