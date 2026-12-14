@@ -35,11 +35,11 @@ func youtrackGrantGone(q *Request, g accessGrant) error {
 
 // youtrackGrantMissing: the stored connection preconditions a retry can fix, one error naming every missing item.
 func youtrackGrantMissing(q *Request, g accessGrant) error {
-	c, err := hubYoutrackConnection(q, g.ProjectID)
+	m, err := youtrackConnectionMissing(q, g.ProjectID, g.Level)
 	if err != nil {
 		return err
 	}
-	if m := youtrackConnectionMissing(c, g.Level); len(m) > 0 {
+	if len(m) > 0 {
 		return fail(403, strings.Join(m, "; "))
 	}
 	return nil

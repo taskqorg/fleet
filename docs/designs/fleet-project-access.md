@@ -244,7 +244,7 @@ The ask checks stored preconditions only and makes no YouTrack call: outside age
 |---|---|---|
 | asked | Stored preconditions held at the ask; the card awaits the owner. | Approved (to approved-waiting or active), declined, withdrawn. |
 | approved-waiting (`provisioning`, error set) | Approved; a fixable precondition or setup call failed. | Fixed: next try or `access_grant_check` activates it. Cause no retry fixes: failed. |
-| active (`ready`) | Preconditions and setup hold. | Revoked; a later check can fail it. |
+| active (`ready`) | Preconditions and setup hold. | Revoked. |
 | failed | Outside agents no longer allowed, or the approved binding gone. | `access_grant_check` retries after the cause is undone; revoke. |
 
 - `read` offers `youtrack_issues_search`, `youtrack_issue_get` and `youtrack_issue_comments`. `comment` adds `youtrack_comment_add`. `write` adds `youtrack_issue_create` and `youtrack_issue_update` for issue summaries and descriptions.

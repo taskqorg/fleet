@@ -115,6 +115,8 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 	if g.Kind == "youtrack" && out.Error == "" {
 		if err := youtrackGrantGone(q, g); err != nil {
 			out.Error, out.Gone = err.Error(), true
+		} else if err := youtrackGrantMissing(q, g); err != nil {
+			out.Error = err.Error() // a precondition lost while the call ran: wait, never activate
 		}
 	}
 	res := contract.AccessCheckResult{At: now.UnixMilli(), Ok: out.Error == "", Steps: out.Steps}

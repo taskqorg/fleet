@@ -74,6 +74,18 @@ func TestYoutrackGrantWaitsInsteadOfFailing(t *testing.T) {
 		t.Fatalf("Ask with two missing tools: %d %s", status, body)
 	}
 
+	// A connection that is itself unusable still lists its missing tools in the same 400.
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: youtrackConnection, Provider: youtrackConnection, Intake: "",
+			Tools: without("issue_update", "project_app_attach"), Access: connAccess{Projects: []string{project}}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, raw = e.callJSON(t, "POST", "/api/ops/access_grant_ask", askBody("three-missing", "write"), owner)
+	if body = jsonBytes(raw); status != 400 || !strings.Contains(string(body), "not allowed") || !strings.Contains(string(body), "issue_update") || !strings.Contains(string(body), "project_app_attach") {
+		t.Fatalf("Ask with unusable connection: %d %s", status, body)
+	}
+
 	// asked: preconditions hold, the card waits for approval.
 	setTools(all)
 	read := ask("read", "read")

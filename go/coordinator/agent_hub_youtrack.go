@@ -39,15 +39,20 @@ func youtrackLevelAllows(level, required string) bool {
 	return level == required || level == "write" || level == "comment" && required == "read"
 }
 
-func hubYoutrackConnection(q *Request, project string) (*apiConnection, error) {
-	c, err := unscoped(q, func() (*apiConnection, error) {
+func youtrackStoredConnection(q *Request) (*apiConnection, error) {
+	return unscoped(q, func() (*apiConnection, error) {
 		return apiConnectionMaybe(q, "connection:"+youtrackConnection)
 	})
-	if err != nil || c == nil {
+}
+
+func youtrackConnectionUsable(c *apiConnection, project string) bool {
+	return c.Provider == youtrackConnection && c.Intake == "all" && connAllowedFor(*c, mintRun{ProjectID: &project})
+}
+
+func hubYoutrackConnection(q *Request, project string) (*apiConnection, error) {
+	c, err := youtrackStoredConnection(q)
+	if err != nil || c == nil || !youtrackConnectionUsable(c, project) {
 		return nil, err
-	}
-	if c.Provider != youtrackConnection || c.Intake != "all" || !connAllowedFor(*c, mintRun{ProjectID: &project}) {
-		return nil, nil
 	}
 	return c, nil
 }
@@ -69,11 +74,18 @@ var youtrackSetupTools = []string{"project_apps", "project_app_attach"}
 
 // youtrackConnectionMissing names, with its fix, each stored connection precondition a grant of level lacks: the
 // connection itself and every tool the level serves or provisions with. Stored state only: no YouTrack call.
-func youtrackConnectionMissing(c *apiConnection, level string) []string {
+func youtrackConnectionMissing(q *Request, project, level string) ([]string, error) {
+	c, err := youtrackStoredConnection(q)
+	if err != nil {
+		return nil, err
+	}
 	if c == nil {
-		return []string{"the YouTrack connection is missing or not allowed for this project (fix: connect YouTrack with intake all and this project in its access)"}
+		return []string{"the YouTrack connection is missing (fix: connect YouTrack)"}, nil
 	}
 	var out []string
+	if !youtrackConnectionUsable(c, project) {
+		out = append(out, "the YouTrack connection is not allowed for this project (fix: intake all and this project in its access)")
+	}
 	need := func(name string) {
 		if !slices.Contains(c.Tools, name) {
 			out = append(out, "connection tool "+name+" is missing (fix: grant it on the YouTrack connection)")
@@ -89,7 +101,7 @@ func youtrackConnectionMissing(c *apiConnection, level string) []string {
 			need(name)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // bindYoutrackAccessGrant checks the stored preconditions of a YouTrack grant and refuses with one 400 that lists every
@@ -128,11 +140,11 @@ func bindYoutrackAccessGrant(q *Request, project, server, level string, payload 
 	case binding == nil:
 		missing = append(missing, "no active YouTrack binding matches this project and scope (fix: bind the YouTrack project)")
 	}
-	c, err := hubYoutrackConnection(q, project)
+	conn, err := youtrackConnectionMissing(q, project, level)
 	if err != nil {
 		return err
 	}
-	missing = append(missing, youtrackConnectionMissing(c, level)...)
+	missing = append(missing, conn...)
 	if len(missing) > 0 {
 		return fail(400, "The YouTrack grant cannot be asked yet: "+strings.Join(missing, "; "))
 	}
