@@ -285,3 +285,57 @@ func legacyTechnicalRoute(t *testing.T, e *testCoordEnv, sql string, args ...any
 		t.Fatal(err)
 	}
 }
+
+func TestPMBotWithdrawsFleetIssuedQuestion(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, _, run, _ := taskBlockerFixture(t, e, blockerProject, "x", testOwnerEmail, time.Now())
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('invented-pm',$1,$2,1)`, blockerProject, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,profile_id,purpose,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you)
+		VALUES ('invented-pm',1,'PM','pm','','','','','UTC',false)`)
+	lifecycleSQL(t, e, `UPDATE execution SET bot_id='invented-pm' WHERE id=$1`, run)
+	other := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id) VALUES ($1,'agent_run','running','confirmed','recovery')`, other)
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('invented-other','recovery',$1,1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,profile_id,purpose,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you)
+		VALUES ('invented-other',1,'PM','pm','','','','','UTC',false)`)
+	lifecycleSQL(t, e, `UPDATE execution SET bot_id='invented-other' WHERE id=$1`, other)
+	ask := func(data string) string {
+		id := newID()
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,asked_by,asked_at,text,data)
+			VALUES ($1,'operator_decision',$2,$3,'fleet:stall',now(),'Invented diagnose or cancel',$4::jsonb)`, id, blockerProject, task, data)
+		return id
+	}
+	try := func(run, id, reason string) error {
+		return e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+			q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+run
+			out, err := e.app.runOp(q, "questions_withdraw", jsonBytes(doc{"ids": []string{id}, "reason": reason}), nil)
+			_ = out
+			return err
+		})
+	}
+	code := func(err error) int {
+		var h *HTTPError
+		if errors.As(err, &h) {
+			return h.Code
+		}
+		return 0
+	}
+	system, design := ask(`{}`), ask(`{"designOffer":{"x":1}}`)
+	if c := code(try(other, system, "false positive")); c != 403 {
+		t.Fatalf("other project bot = %d, want 403", c)
+	}
+	if c := code(try(run, design, "no")); c != 403 {
+		t.Fatalf("design card = %d, want 403", c)
+	}
+	if c := code(try(run, system, " ")); c != 400 {
+		t.Fatalf("empty reason = %d, want 400", c)
+	}
+	if err := try(run, system, "false positive"); err != nil {
+		t.Fatal(err)
+	}
+	var state, by, why string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,data->'withdrawal'->>'actor',data->'withdrawal'->>'reason' FROM question WHERE id=$1`, system).Scan(&state, &by, &why); err != nil ||
+		state != "withdrawn" || by != "execution:"+run || why != "false positive" {
+		t.Fatalf("withdrawal = %q %q %q %v", state, by, why, err)
+	}
+}

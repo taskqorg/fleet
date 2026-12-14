@@ -30,6 +30,11 @@ func mayWithdrawQuestion(q *Request, row db.Question) (bool, error) {
 		return true, nil
 	}
 	if bound {
+		if ok, err := dutyMayWithdrawSystemQuestion(q, row, eid); err != nil || ok {
+			return ok, err
+		}
+	}
+	if bound {
 		if row.TaskID != nil && row.SessionID != nil && row.ExecutionID != nil && deref(row.AskedBy) == "execution:"+*row.ExecutionID {
 			link, err := q.db().TaskExecutionLink(q.ctx(), eid)
 			if err != nil {
@@ -454,4 +459,40 @@ func routeTechnicalAskToPublishingProblem(q *Request, ask questionAsk, v contrac
 		return v, err
 	}
 	return publishingTechnicalRoute(v, p), nil
+}
+
+// fleetIssuedQuestion: the card was raised by Fleet itself, not by an agent or a person.
+func fleetIssuedQuestion(row db.Question) bool {
+	by := deref(row.AskedBy)
+	return row.Kind == db.QuestionKindOperatorDecision && (by == "fleet" || strings.HasPrefix(by, "fleet:") || strings.HasPrefix(by, "system:"))
+}
+
+// dutyMayWithdrawSystemQuestion: the project PM bot or a Problems-duty bot of the question's project may withdraw a
+// Fleet-issued card whose condition no longer holds. Owner-only cards (design approvals, keys, money, access grants,
+// owner actions) stay with the owner and the asker.
+func dutyMayWithdrawSystemQuestion(q *Request, row db.Question, eid string) (bool, error) {
+	project := deref(row.ProjectID)
+	if !fleetIssuedQuestion(row) || project == "" {
+		return false, nil
+	}
+	data := recOf(json.RawMessage(row.Data))
+	if ownerActionOf(row.Options) != nil || jsonGiven(data["designOffer"]) || jsonGiven(data["siteAccessKeys"]) ||
+		jsonGiven(data["budget"]) || jsonGiven(data["approval"]) || jsonGiven(data["humanOnly"]) {
+		return false, nil
+	}
+	bot, err := q.db().ExecutionBotID(q.ctx(), eid)
+	if err != nil || bot == "" {
+		return false, err
+	}
+	pms, err := q.db().ProjectPMBots(q.ctx(), project)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(pms, bot) {
+		return true, nil
+	}
+	duties, err := problemDuties(q)
+	return slices.ContainsFunc(duties, func(d problemDuty) bool {
+		return d.bot == bot && (d.system || slices.Contains(d.projects, project))
+	}), err
 }
