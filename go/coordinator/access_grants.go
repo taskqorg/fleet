@@ -274,6 +274,10 @@ func accessGrantView(q *Request, g accessGrant, via string) contract.AccessGrant
 	if g.ExpiresAt != nil {
 		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
 	}
+	if q.person != nil {
+		source := grantAccessSource(g, q.person)
+		v.Source = &source
+	}
 	if !accessOwnerRead(q) {
 		v.Redacted = new(true)
 		if g.Probe != nil {
@@ -343,7 +347,7 @@ func accessHops(q *Request, id string) ([]accessHop, *accessServer, error) {
 		v, err := accessServerGet(q, *s.Via)
 		if err != nil || v == nil {
 			if err == nil {
-				err = fail(409, "Jump server "+*s.Via+" is gone")
+				err = fail(409, "Access server "+id+" is not reachable: its jump server is gone")
 			}
 			return nil, nil, err
 		}
@@ -741,39 +745,26 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err := accessLevelCheck(string(r.Level), r.Scope); err != nil {
 		return no, err
 	}
-	people, err := accessPeopleCheck(q, r.ProjectId, r.People)
-	if err != nil {
-		return no, err
-	}
-	groups, err := groupIDs(q, r.Groups)
-	if err != nil {
-		return no, err
-	}
 	prev, err := q.db().AccessGrantByRequest(q.ctx(), db.AccessGrantByRequestParams{ProjectID: r.ProjectId, RequestID: r.RequestId})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return no, err
 	}
 	known := err == nil
 	srv := deref(r.Server)
-	if srv == "" {
-		if known {
-			srv = prev.ServerID
-		} else if srv, err = accessServerFor(q, r.ProjectId); err != nil {
-			return no, err
-		}
-	}
-	_, server, err := accessHops(q, srv)
-	if err != nil {
-		return no, err
-	}
-	via := deref(server.Via)
-	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups, Asker: q.person.Email}
 	if known {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
-		// A request id belongs to its asker (and to full access): another person learns nothing about the grant and
-		// leaves its card as it is.
-		if !accessOwnerRead(q) && !strings.EqualFold(accessGrantAsker(q, g), q.person.Email) {
+		// A request id belongs to its asker, whoever else reads: another person (full access too) learns nothing about the
+		// grant and leaves its card as it is.
+		if !strings.EqualFold(accessGrantAsker(q, g), q.person.Email) {
 			return no, fail(409, "Request "+r.RequestId+" is already used: use a new requestId")
+		}
+		if srv == "" {
+			srv = g.ServerID
+		}
+		// The jump server is best effort here: an unchanged retry answers state whatever became of the hop.
+		var via string
+		if _, server, err := accessHops(q, g.ServerID); err == nil {
+			via = deref(server.Via)
 		}
 		if g.ServerID == srv && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
 			return accessGrantAskView(q, g, via), nil
@@ -782,26 +773,16 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 			return no, fail(409, "Request "+r.RequestId+" already names grant "+g.ID+" ("+g.State+"): use a new requestId")
 		}
 		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named. Only
-		// someone who may withdraw that card replaces it.
+		// someone who may withdraw that card replaces it; a card that cannot be read or judged is not replaced.
 		if g.QuestionID != nil {
-			rows, err := q.db().ProjectsQuestionByID(q.ctx(), *g.QuestionID)
-			if err != nil {
+			if err := accessCardWithdrawable(q, *g.QuestionID); err != nil {
 				return no, err
-			}
-			for _, row := range rows {
-				ok, err := mayWithdrawQuestion(q, row)
-				if err != nil {
-					return no, err
-				}
-				if !ok {
-					return no, fail(403, "Request "+r.RequestId+" is pending: only who may withdraw its card changes its scope")
-				}
 			}
 			if err := questionsWithdrawKeep(q, *g.QuestionID); err != nil {
 				return no, err
 			}
 		}
-		payload.People, payload.Groups, payload.Asker = g.People, g.Groups, g.Asker // audience changes through access_grant_people
+		payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: g.People, Groups: g.Groups, Asker: g.Asker} // audience changes through access_grant_people
 		g.accessGrantPayload = payload
 		qid, err := accessAskCard(q, g, via)
 		if err != nil {
@@ -813,6 +794,25 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		g.QuestionID = &qid
 		return accessGrantAskView(q, g, via), nil
 	}
+	people, err := accessPeopleCheck(q, r.ProjectId, r.People)
+	if err != nil {
+		return no, err
+	}
+	groups, err := groupIDs(q, r.Groups)
+	if err != nil {
+		return no, err
+	}
+	if srv == "" {
+		if srv, err = accessServerFor(q, r.ProjectId); err != nil {
+			return no, err
+		}
+	}
+	_, server, err := accessHops(q, srv)
+	if err != nil {
+		return no, err
+	}
+	via := deref(server.Via)
+	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups, Asker: q.person.Email}
 	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: srv, Kind: string(r.Kind), Level: string(r.Level),
 		State: "asked", RequestID: r.RequestId, AskedBy: actor(q, "operator"), CreatedAt: time.Now()}, accessGrantPayload: payload}
 	if err := accessGrantInsert(q, db.AccessGrantInsertParams{ID: g.ID, ProjectID: g.ProjectID, ServerID: g.ServerID, Kind: g.Kind, Level: g.Level,
@@ -830,6 +830,32 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	return accessGrantAskView(q, g, via), nil
 }
 
+// accessCardWithdrawable: nil when the caller may withdraw the card of question id. Any kind of card is read; one that
+// cannot be found is refused.
+func accessCardWithdrawable(q *Request, id string) error {
+	refuse := fail(403, "The request is pending: only who may withdraw its card changes its scope")
+	rows, err := q.db().ProjectsQuestionByID(q.ctx(), id)
+	if err != nil {
+		return err
+	}
+	if agent, err := q.db().AgentQuestionByID(q.ctx(), id); err == nil {
+		rows = append(rows, agent)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if len(rows) == 0 {
+		return refuse
+	}
+	for _, row := range rows {
+		if ok, err := mayWithdrawQuestion(q, row); err != nil {
+			return err
+		} else if !ok {
+			return refuse
+		}
+	}
+	return nil
+}
+
 // accessGrantAskView: the reply to the asker. Its grant's state always comes back; the details only when the asker may
 // use the grant (or reads as full access).
 func accessGrantAskView(q *Request, g accessGrant, via string) contract.AccessGrantView {
@@ -841,7 +867,7 @@ func accessGrantAskView(q *Request, g accessGrant, via string) contract.AccessGr
 }
 
 // accessServerFor: the server a first ask without one means: the one the project already has a grant on, else the only
-// access server. Several candidates: 409 naming none the caller may not use.
+// access server. Several of the project's own: 409 naming them by id; several in Fleet and none of the project's: 409 without ids.
 func accessServerFor(q *Request, project string) (string, error) {
 	rows, err := q.db().AccessGrantList(q.ctx(), project)
 	if err != nil {
@@ -865,19 +891,14 @@ func accessServerFor(q *Request, project string) (string, error) {
 	if len(ids) == 1 {
 		return ids[0], nil
 	}
-	usable := []string{}
-	for _, r := range rows {
-		if g := accessGrantOf(db.AccessGrantGetRow(r)); (accessOwnerRead(q) || accessGrantUsable(q, g)) && !slices.Contains(usable, g.ServerID) {
-			usable = append(usable, g.ServerID)
-		}
-	}
 	if len(ids) == 0 {
 		return "", fail(409, "No access server is set up: ask the owner")
 	}
-	if len(usable) > 0 {
-		return "", fail(409, "Name the server: one of "+strings.Join(usable, ", "))
+	// The project's own servers, by id (the rows are the caller's project's); with none, the owner names the first one.
+	if len(rows) > 0 {
+		return "", fail(409, "Name the server: one of "+strings.Join(ids, ", "))
 	}
-	return "", fail(409, "Several access servers: ask the owner which one holds project "+project)
+	return "", fail(409, "Several access servers and none yet for project "+project+": name the server the owner gave you, or ask the owner")
 }
 
 // questionsWithdrawKeep withdraws a card without ending its grant (the grant asks again at once).

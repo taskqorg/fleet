@@ -206,7 +206,9 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
     void op('access_grant_revoke', { grant: g().id }).then(() => { setBusy(''); props.onChanged(); }, e => { setBusy(''); setErr(String(e.message ?? e)); });
   };
   return <div class="stack access-detail">
-    <Show when={!g().redacted}><GrantAudience g={g()} owner={!!me.data?.owner} onChanged={props.onChanged} /></Show>
+    <Show when={!g().redacted} fallback={<Show when={g().source && accessSourceLabel(g().source!)}>{label => <KvRow label="Your access" value={label()} />}</Show>}>
+      <GrantAudience g={g()} owner={!!me.data?.owner} onChanged={props.onChanged} />
+    </Show>
     <Disclosure summary={g().level === 'write' ? 'Write scope' : 'Read scope'}>
     <KvRow icon="shield" label="Scope" meta={g().user ? `${g().level} · OS user ${g().user}` : g().level} value={<span class="mono">{scope()}</span>} />
     <Show when={g().reason}><KvRow icon="message-circle-question" label="Reason" value={<span>{g().reason}</span>} /></Show>

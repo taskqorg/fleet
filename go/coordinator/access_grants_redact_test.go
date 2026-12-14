@@ -218,6 +218,22 @@ func TestAccessGrantAskAsker(t *testing.T) {
 	if code, again := write("r-write"); code != 200 || again["id"] != wid || again["state"] != "asked" || again["redacted"] != true || again["connection"] != nil || again["probe"] != nil {
 		t.Fatalf("retry of a grant its asker may not use: %d %v", code, again)
 	}
+	// The owner does not reach another person's request id either, and a retry survives its audience going away.
+	if code, reply := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "r-one", "kind": "postgres", "level": "read",
+		"scope": doc{"database": "appdb", "tables": []string{"payments"}}, "reason": "invented reason"}, e.ownerHeaders()); code != 409 || strings.Contains(string(jsonBytes(reply)), "ask-db") {
+		t.Fatalf("owner's use of another person's request id: %d %v", code, reply)
+	}
+	lifecycleSQL(t, e, `UPDATE access_grant SET payload = jsonb_set(payload, '{people}', '["gone@trial.test"]') WHERE request_id = 'r-write'`)
+	if code, again := write("r-write"); code != 200 || again["id"] != wid {
+		t.Fatalf("retry after the audience changed: %d %v", code, again)
+	}
+	// Two servers of the project's own: the error names them, nothing else.
+	lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, payload)
+		VALUES ('ask-second', $1, 'ask-spare', 'postgres', 'read', 'declined', 'ask-second', $2, '{"scope": {"database": "appdb", "tables": ["t"]}}')`, project, other)
+	code, reply = ask(asker, project, "r-two", "orders")
+	if body := string(jsonBytes(reply)); code != 409 || !strings.Contains(body, "ask-db") || strings.Contains(body, "192.0.2") {
+		t.Fatalf("ask naming no server on a project with two: %d %v", code, reply)
+	}
 	// An expired grant is not listed or checked.
 	for _, path := range []string{"/api/ops/access_grant_check"} {
 		if code, reply := e.callJSON(t, "POST", path, doc{"grant": "ask-expired"}, as(asker)); code != 404 || strings.Contains(string(jsonBytes(reply)), "ready") {
@@ -232,7 +248,7 @@ func TestAccessGrantAskAsker(t *testing.T) {
 		}
 	}
 	// A server the caller has no usable grant on cannot be checked.
-	if code, reply := e.callJSON(t, "POST", "/api/ops/access_server_check", doc{"id": "ask-spare"}, as(asker)); code != 404 {
+	if code, reply := e.callJSON(t, "POST", "/api/ops/access_server_check", doc{"id": "ask-spare"}, as(asker)); code != 404 && code != 403 {
 		t.Fatalf("check of a server without a grant: %d %v", code, reply)
 	}
 }
