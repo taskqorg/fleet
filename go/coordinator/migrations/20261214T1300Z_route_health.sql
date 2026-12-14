@@ -19,3 +19,12 @@ CREATE TABLE route_health(
 ALTER TABLE route_health ENABLE ROW LEVEL SECURITY;
 ALTER TABLE route_health FORCE ROW LEVEL SECURITY;
 CREATE POLICY project_scope ON route_health USING (fleet_visible(project_id));
+-- One row per execution already folded into a route: a replayed receipt or event batch changes nothing.
+CREATE TABLE route_health_seen(
+ execution_id text PRIMARY KEY,
+ project_id text NOT NULL,
+ seen_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE route_health_seen ENABLE ROW LEVEL SECURITY;
+ALTER TABLE route_health_seen FORCE ROW LEVEL SECURITY;
+CREATE POLICY project_scope ON route_health_seen USING (fleet_visible(project_id));

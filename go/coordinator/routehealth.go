@@ -5,14 +5,12 @@ package main
 // This file is the model: states, transitions and the read. Placement, probes and diagnosis are later slices.
 
 import (
-	"errors"
 	"fmt"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -105,7 +103,11 @@ func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
 			return moved(RouteDown, 0)
 		default: // down: a failed probe keeps it down with the cause it hit; a failed real run changes nothing
 			if ev.Probe {
-				s.Cause, s.Failures = ev.Cause, s.Failures+1
+				if s.Cause == ev.Cause {
+					s.Failures++
+				} else {
+					s.Cause, s.Failures = ev.Cause, 1
+				}
 				next := now.Add(routeProbeEvery)
 				s.NextCheckAt = &next
 			}
@@ -137,40 +139,53 @@ func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
 	return s
 }
 
-// routeObserve folds one outcome into the route's row in the receipt's transaction. It is idempotent per execution:
-// a replay of the same execution changes nothing. Every state change writes an audit entry.
+// routeObserveRun folds the terminal outcome of an agent run into its route; any other execution or state is ignored.
+// Both the receipt and the event batch call it, and the seen table makes the second call a no-op.
+func routeObserveRun(q *Request, e db.Execution) error {
+	if e.Kind != db.ExecutionKindAgentRun || e.HostID == nil ||
+		(e.State != db.ExecutionStateSucceeded && e.State != db.ExecutionStateFailed && e.State != db.ExecutionStateCancelled) {
+		return nil
+	}
+	cause, _ := ClassifyRunOutcome(string(e.State), deref(e.Problem))
+	// Started: the agent ran and the outcome is known, not an abandoned or unconfirmed run.
+	ev := routeEvent{Success: e.State == db.ExecutionStateSucceeded, Failure: e.State == db.ExecutionStateFailed && routeFailureCause(cause), Cause: cause,
+		Started: e.StartedAt != nil && e.Observation == db.ObservationConfirmed}
+	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
+}
+
+// routeObserve folds one outcome into the route's row in the caller's transaction. It is idempotent per execution
+// and serialized per route by the row lock. Every state change writes an audit entry.
 func routeObserve(q *Request, host, agentKind, account, project, executionID string, ev routeEvent) error {
 	key := normalizeOutcomeKey(host, agentKind, account, project)
 	if key.Host == "" {
 		return nil // no host ran it: no route
 	}
-	now := time.Now()
-	row, err := q.db().RouteHealthLock(q.ctx(), db.RouteHealthLockParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project})
-	cur := routeState{State: RouteHealthy, Since: now}
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		return err
-	default:
-		if executionID != "" && row.LastExecutionID == executionID {
-			return nil
-		}
-		cur = routeState{State: row.State, Step: int(row.Step), Cause: row.LastCause, Failures: int(row.Failures),
-			LastSuccessAt: row.LastSuccessAt, Since: row.Since, NextCheckAt: row.NextCheckAt}
-	}
-	next := routeNext(cur, ev, now)
-	if err == nil || next.State != RouteHealthy {
-		ts := func(t *time.Time) pgtype.Timestamptz {
-			if t == nil {
-				return pgtype.Timestamptz{}
-			}
-			return pgtype.Timestamptz{Time: *t, Valid: true}
-		}
-		if err := q.db().RouteHealthPut(q.ctx(), db.RouteHealthPutParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project,
-			State: next.State, Step: int32(next.Step), LastCause: next.Cause, Failures: int32(next.Failures), LastSuccessAt: ts(next.LastSuccessAt),
-			Since: pgtype.Timestamptz{Time: next.Since, Valid: true}, NextCheckAt: ts(next.NextCheckAt), LastExecutionID: executionID}); err != nil {
+	if executionID != "" {
+		if n, err := q.db().RouteHealthSeen(q.ctx(), db.RouteHealthSeenParams{ExecutionID: executionID, ProjectID: key.Project}); err != nil || n == 0 {
 			return err
 		}
+	}
+	now := time.Now()
+	if err := q.db().RouteHealthEnsure(q.ctx(), db.RouteHealthEnsureParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project}); err != nil {
+		return err
+	}
+	row, err := q.db().RouteHealthLock(q.ctx(), db.RouteHealthLockParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project})
+	if err != nil {
+		return err
+	}
+	cur := routeState{State: row.State, Step: int(row.Step), Cause: row.LastCause, Failures: int(row.Failures),
+		LastSuccessAt: row.LastSuccessAt, Since: row.Since, NextCheckAt: row.NextCheckAt}
+	next := routeNext(cur, ev, now)
+	ts := func(t *time.Time) pgtype.Timestamptz {
+		if t == nil {
+			return pgtype.Timestamptz{}
+		}
+		return pgtype.Timestamptz{Time: *t, Valid: true}
+	}
+	if err := q.db().RouteHealthPut(q.ctx(), db.RouteHealthPutParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project,
+		State: next.State, Step: int32(next.Step), LastCause: next.Cause, Failures: int32(next.Failures), LastSuccessAt: ts(next.LastSuccessAt),
+		Since: pgtype.Timestamptz{Time: next.Since, Valid: true}, NextCheckAt: ts(next.NextCheckAt), LastExecutionID: executionID}); err != nil {
+		return err
 	}
 	if next.State != cur.State {
 		return audit(q, fmt.Sprintf("route:%s/%s/%s/%s", key.Host, key.AgentKind, key.Account, key.Project), "state", cur.State, next.State,

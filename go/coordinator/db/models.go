@@ -2056,6 +2056,12 @@ type RouteHealth struct {
 	LastExecutionID string
 }
 
+type RouteHealthSeen struct {
+	ExecutionID string
+	ProjectID   string
+	SeenAt      time.Time
+}
+
 type RunToken struct {
 	ID                      string
 	Sha256                  *string

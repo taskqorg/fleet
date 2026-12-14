@@ -154,6 +154,9 @@ func ingestRunOutcome(q *Request, e db.Execution) error {
 	if e.Kind != db.ExecutionKindAgentRun {
 		return nil
 	}
+	if err := routeObserveRun(q, e); err != nil {
+		return err
+	}
 	if e.State != db.ExecutionStateSucceeded && e.State != db.ExecutionStateFailed {
 		return nil
 	}
@@ -179,8 +182,7 @@ func ingestRunOutcome(q *Request, e db.Execution) error {
 		Cause:     cause,
 		CheckName: check,
 	}, nowMs())
-	ev := routeEvent{Success: status == "succeeded", Failure: status == "failed" && routeFailureCause(cause), Cause: cause, Started: e.StartedAt != nil}
-	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
+	return nil
 }
 
 // RecordOutcome updates the combination's readiness state and returns:

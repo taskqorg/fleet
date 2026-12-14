@@ -1553,6 +1553,11 @@ CREATE TABLE route_health (
   "diagnosis" text,
   "last_execution_id" text NOT NULL
 );
+CREATE TABLE route_health_seen (
+  "execution_id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "seen_at" timestamp with time zone NOT NULL
+);
 CREATE TABLE run_token (
   "id" text NOT NULL,
   "sha256" text,

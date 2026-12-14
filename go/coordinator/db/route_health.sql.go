@@ -12,6 +12,29 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const routeHealthEnsure = `-- name: RouteHealthEnsure :exec
+INSERT INTO route_health(host_id, agent_kind, account_id, project_id, state)
+VALUES ($1::text, $2::text, $3::text, $4::text, 'healthy') ON CONFLICT DO NOTHING
+`
+
+type RouteHealthEnsureParams struct {
+	HostID    string
+	AgentKind string
+	AccountID string
+	ProjectID string
+}
+
+// The route's row exists (healthy) before it is locked, so two first observations queue on one row.
+func (q *Queries) RouteHealthEnsure(ctx context.Context, arg RouteHealthEnsureParams) error {
+	_, err := q.db.Exec(ctx, routeHealthEnsure,
+		arg.HostID,
+		arg.AgentKind,
+		arg.AccountID,
+		arg.ProjectID,
+	)
+	return err
+}
+
 const routeHealthList = `-- name: RouteHealthList :many
 SELECT host_id, agent_kind, account_id, project_id, state, step, last_cause, failures, last_success_at, since, next_check_at, diagnosis
 FROM route_health ORDER BY host_id, agent_kind, account_id, project_id
@@ -66,7 +89,6 @@ func (q *Queries) RouteHealthList(ctx context.Context) ([]RouteHealthListRow, er
 }
 
 const routeHealthLock = `-- name: RouteHealthLock :one
-
 SELECT host_id, agent_kind, account_id, project_id, state, step, last_cause, failures, last_success_at, since, next_check_at, diagnosis, last_execution_id
 FROM route_health WHERE host_id = $1::text AND agent_kind = $2::text AND account_id = $3::text AND project_id = $4::text
 FOR UPDATE
@@ -79,7 +101,6 @@ type RouteHealthLockParams struct {
 	ProjectID string
 }
 
-// Route health (routehealth.go): the derived state of each route.
 // The route's row, locked; no row reads as healthy.
 func (q *Queries) RouteHealthLock(ctx context.Context, arg RouteHealthLockParams) (RouteHealth, error) {
 	row := q.db.QueryRow(ctx, routeHealthLock,
@@ -147,4 +168,24 @@ func (q *Queries) RouteHealthPut(ctx context.Context, arg RouteHealthPutParams) 
 		arg.LastExecutionID,
 	)
 	return err
+}
+
+const routeHealthSeen = `-- name: RouteHealthSeen :execrows
+
+INSERT INTO route_health_seen(execution_id, project_id) VALUES ($1::text, $2::text) ON CONFLICT DO NOTHING
+`
+
+type RouteHealthSeenParams struct {
+	ExecutionID string
+	ProjectID   string
+}
+
+// Route health (routehealth.go): the derived state of each route.
+// Claims the execution: zero rows when it was already folded in.
+func (q *Queries) RouteHealthSeen(ctx context.Context, arg RouteHealthSeenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, routeHealthSeen, arg.ExecutionID, arg.ProjectID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
