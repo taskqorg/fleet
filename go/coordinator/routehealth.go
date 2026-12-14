@@ -143,13 +143,13 @@ func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
 // Both the receipt and the event batch call it, and the seen table makes the second call a no-op.
 func routeObserveRun(q *Request, e db.Execution) error {
 	if e.Kind != db.ExecutionKindAgentRun || e.HostID == nil ||
-		(e.State != db.ExecutionStateSucceeded && e.State != db.ExecutionStateFailed && e.State != db.ExecutionStateCancelled) {
+		(e.State != db.ExecutionStateSucceeded && e.State != db.ExecutionStateFailed && e.State != db.ExecutionStateCancelled) ||
+		e.Observation != db.ObservationConfirmed { // an unconfirmed (abandoned) outcome is not claimed: the restored one is read later
 		return nil
 	}
 	cause, _ := ClassifyRunOutcome(string(e.State), deref(e.Problem))
-	// Started: the agent ran and the outcome is known, not an abandoned or unconfirmed run.
 	ev := routeEvent{Success: e.State == db.ExecutionStateSucceeded, Failure: e.State == db.ExecutionStateFailed && routeFailureCause(cause), Cause: cause,
-		Started: e.StartedAt != nil && e.Observation == db.ObservationConfirmed}
+		Started: e.StartedAt != nil}
 	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
 }
 
