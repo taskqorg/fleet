@@ -48,6 +48,9 @@ func TestRouteNextTransitions(t *testing.T) {
 		if got.State != c.state || got.Step != c.step || got.Cause != c.cause || routeShare(got.State, got.Step) != c.share {
 			t.Errorf("%s: got %s step %d cause %q share %d", c.name, got.State, got.Step, got.Cause, routeShare(got.State, got.Step))
 		}
+		if c.name == "a failed probe with a new cause restarts the count" && got.Failures != 1 {
+			t.Errorf("%s: failures %d, want 1", c.name, got.Failures)
+		}
 		if (got.State == RouteDown) != (got.NextCheckAt != nil) {
 			t.Errorf("%s: next check %v with state %s", c.name, got.NextCheckAt, got.State)
 		}
@@ -164,6 +167,12 @@ func TestRouteObserveRunOutcomes(t *testing.T) {
 	if r := routeOne(t, f); r.State != RouteSuspect {
 		t.Fatalf("an abandoned run cleared suspect: %+v", r)
 	}
+	apply(run("lost", db.ExecutionStateFailed, db.ObservationUnconfirmed, "unknown:abandoned")) // not claimed
+	apply(run("lost", db.ExecutionStateCancelled, db.ObservationConfirmed, ""))                 // the restored outcome is read
+	if r := routeOne(t, f); r.State != RouteHealthy {
+		t.Fatalf("the restored outcome of an abandoned run was dropped: %+v", r)
+	}
+	routeObserveTest(t, f, "fail-2", routeEvent{Failure: true, Cause: "host-remote"})
 	apply(run("stopped", db.ExecutionStateCancelled, db.ObservationConfirmed, ""))
 	if r := routeOne(t, f); r.State != RouteHealthy {
 		t.Fatalf("a cancelled run that ran the agent must clear suspect: %+v", r)
