@@ -221,9 +221,14 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authReq, authSpan := hubPhase(r, "mcp.auth")
-	auth, ok := a.authenticateHubBearer(w, authReq)
+	rec := &obs.Recorder{ResponseWriter: w}
+	auth, ok := a.authenticateHubBearer(rec, authReq)
 	if !ok {
-		authSpan.Set("fleet.mcp.auth", "refused")
+		if rec.Status >= 500 {
+			authSpan.Fail("internal") // roster or token lookup failed: a server fault, not a refusal
+		} else {
+			authSpan.Outcome = obs.Refused
+		}
 	}
 	authSpan.End(nil)
 	if !ok {
@@ -310,6 +315,7 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Mcp-Session-Id", sessionID)
 	// JSON-RPC notifications (notifications/initialized, notifications/*, or any request without id): 202 Accepted.
 	if strings.HasPrefix(rpc.Method, "notifications/") || len(rpc.ID) == 0 || string(rpc.ID) == "null" {
+		rpcSpan.Set("fleet.mcp.method", "notification") // no id: accepted without running the method
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
@@ -803,21 +809,29 @@ func hubMethodLabel(method string) string {
 	return "other"
 }
 
-// hubToolClass names the dispatch path of a tool from a fixed set, never the tool name itself.
+// hubToolClass names the dispatch path a tool takes, mirroring dispatchHubTool; an unregistered name is "unknown".
 func hubToolClass(tool string, fleet bool) string {
-	switch {
-	case fleet:
-		return "fleet-op"
-	case tool == "artifact_get":
+	switch tool {
+	case "my_access", "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "access_grants":
+		return "read"
+	case "artifact_get":
 		return "artifact"
-	case strings.HasPrefix(tool, "sql_"):
+	case "sql_schema", "sql_query", "sql_execute":
 		return "database"
-	case strings.HasPrefix(tool, "bugsink_"):
+	case "bugsink_issues", "bugsink_issue_get", "bugsink_issue_events", "bugsink_event_get", "bugsink_event_stacktrace":
 		return "bugsink"
-	case strings.HasPrefix(tool, "youtrack_"):
+	case "youtrack_issues_search", "youtrack_issue_get", "youtrack_issue_comments", "youtrack_comment_add", "youtrack_issue_create", "youtrack_issue_update":
 		return "youtrack"
 	}
-	return "read"
+	if fleet {
+		return "fleet-op"
+	}
+	for _, read := range hubSummaryReads {
+		if read.name == tool {
+			return "read"
+		}
+	}
+	return "unknown"
 }
 
 func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {

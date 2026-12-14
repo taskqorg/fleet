@@ -352,7 +352,7 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 			}
 		}
 	}
-	if hubMethodLabel("x/secret") != "other" || hubMethodLabel("notifications/initialized") != "notification" || hubToolClass("sql_query", false) != "database" {
+	if hubMethodLabel("x/secret") != "other" || hubMethodLabel("notifications/initialized") != "notification" || hubToolClass("sql_query", false) != "database" || hubToolClass("sql_unknown", false) != "unknown" {
 		t.Fatal("labels are not bounded")
 	}
 	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
