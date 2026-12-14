@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -582,14 +581,13 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			continue
 		}
 		if h.Phase == "watching" && (!is.closed() || is.dormantOnly()) {
-			var seen pgtype.Timestamptz
+			// A read with no last_seen is no observation of the issue's events: it stamps nothing.
 			if is.LastSeen != nil {
-				seen = tstz(*is.LastSeen)
-			}
-			if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				return q.db().BugsinkProblemSeen(q.ctx(), db.BugsinkProblemSeenParams{ID: h.ID, Seen: seen, ReadAt: tstz(readAt)})
-			}); err != nil {
-				failed = errors.Join(failed, err)
+				if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return q.db().BugsinkProblemSeen(q.ctx(), db.BugsinkProblemSeenParams{ID: h.ID, Seen: tstz(*is.LastSeen), ReadAt: tstz(readAt)})
+				}); err != nil {
+					failed = errors.Join(failed, err)
+				}
 			}
 			continue
 		}
@@ -604,6 +602,9 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			}
 			if err != nil || current.ID != h.ID || current.Reopened != h.Reopened {
 				return err
+			}
+			if current.Phase == "watching" && is.dormantOnly() { // the owner started watching during issue_get
+				return nil
 			}
 			return problemsCloseIDs(q, []string{current.ID}, "cleared")
 		}); err != nil {
@@ -620,6 +621,8 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 func bugsinkReopenPass(ctx context.Context, a *App) error {
 	var closed []db.BugsinkClosedProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		// ponytail: quiet-watch rows are read for as long as their cause has no open row; stop at the first
+		// resolve or mute of the issue if telemetry shows the polling costs too much.
 		closed, err = q.db().BugsinkClosedProblems(q.ctx(), db.BugsinkClosedProblemsParams{
 			Prefix: bugsinkCause, Since: tsOf(new(time.Now().Add(-bugsinkQuiet)))})
 		return err
@@ -674,6 +677,11 @@ func bugsinkReopen(q *Request, c db.BugsinkClosedProblemsRow, is bugsinkIssue) e
 	project := c.BugsinkProject
 	if !bugsinkProjectName.MatchString(project) {
 		project = ""
+	}
+	if c.CloseReason == "quiet-watch" && time.Since(c.ClosedAt.Time) > problemQuietReopen {
+		// An event later than 7 days after a quiet-watch close is a new occurrence, not a reopen.
+		_, err := bugsinkProblem(q, issue, project, bugsinkUnresolved, is.Title)
+		return err
 	}
 	p := Problem{Cause: c.Cause, Data: bugsinkProblemData{AlertReason: bugsinkUnresolved, BugsinkProject: project, IssueID: issue,
 		URL: bugsinkURL() + "/issues/issue/" + issue + "/"}}

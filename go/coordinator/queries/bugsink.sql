@@ -18,10 +18,10 @@ SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS proj
  FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'open' ORDER BY seq;
 
 -- name: BugsinkProblemSeen :exec
--- A read of the issue: its last event (when it has one) becomes the open problem's seen_at, never moving it back, and
+-- A read of the issue: its last event becomes the watching problem's seen_at (Bugsink's time, not Fleet's receipt of an alert), and
 -- the read time is recorded for the watch term (problemsWatch).
-UPDATE problem SET seen_at = greatest(seen_at, coalesce(sqlc.narg(seen)::timestamptz, seen_at)), seen_read_at = @read_at::timestamptz
- WHERE id = @id AND state = 'open';
+UPDATE problem SET seen_at = @seen::timestamptz, seen_read_at = @read_at::timestamptz
+ WHERE id = @id AND state = 'open' AND phase = 'watching';
 
 -- name: BugsinkClosedProblems :many
 -- The newest closed row of each Bugsink cause without an open row, closed as fixed, duplicate or quiet-watch after since: the
@@ -31,7 +31,7 @@ SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, close
  close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
  FROM (SELECT DISTINCT ON (cause) * FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
- WHERE p.close_reason IN ('fixed','duplicate','quiet-watch') AND p.closed_at > @since::timestamptz
+ WHERE p.close_reason IN ('fixed','duplicate','quiet-watch') AND (p.closed_at > @since::timestamptz OR p.close_reason = 'quiet-watch')
  AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.state = 'open') ORDER BY p.seq;

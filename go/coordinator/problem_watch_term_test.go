@@ -172,7 +172,7 @@ func TestBugsinkProblemWatchTerm(t *testing.T) {
 	// Watching and quiet for the term, the term pass first: with no read after the term ended the watch stays open,
 	// a stale read cannot prove quietness.
 	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '8 days', seen_at=now()-interval '8 days', seen_read_at=now()-interval '9 days', watch_noisy_at=NULL WHERE id=$1`, id)
-	answer = bugsinkIssue{LastSeen: at(-8 * day)}
+	answer = bugsinkIssue{LastSeen: at(-9 * day)}
 	if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestBugsinkProblemWatchTerm(t *testing.T) {
 
 	// Read first, term pass second (the other order) closes the same way.
 	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '8 days', seen_at=now()-interval '8 days', seen_read_at=NULL WHERE id=$1`, id)
-	answer = bugsinkIssue{LastSeen: at(-8 * day)}
+	answer = bugsinkIssue{LastSeen: at(-9 * day)}
 	if err := bugsinkResolvedPass(e.ctx, e.app); err != nil {
 		t.Fatal(err)
 	}
@@ -211,12 +211,51 @@ func TestBugsinkProblemWatchTerm(t *testing.T) {
 	}
 	lifecycleSQL(t, e, `UPDATE problem SET state='open', closed_at=NULL, close_reason=NULL WHERE id=$1`, id)
 
+	watchPass := func() {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A read without last_seen is no observation: it stamps nothing and the watch stays.
+	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '8 days', seen_at=now()-interval '9 days', seen_read_at=NULL WHERE id=$1`, id)
+	answer = bugsinkIssue{}
+	if err := bugsinkResolvedPass(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	watchPass()
+	if state, phase, _, _, _ := row(); state != "open" || phase != "watching" {
+		t.Fatalf("watch after a read without last_seen: %s %s", state, phase)
+	}
+	// An event in the term with only a stale read: the noisy move waits for a read after the term ended.
+	lifecycleSQL(t, e, `UPDATE problem SET seen_at=now()-interval '1 day', seen_read_at=now()-interval '9 days' WHERE id=$1`, id)
+	watchPass()
+	if state, phase, _, _, _ := row(); state != "open" || phase != "watching" {
+		t.Fatalf("noisy Bugsink watch with a stale read: %s %s", state, phase)
+	}
+	lifecycleSQL(t, e, `UPDATE problem SET seen_at=now()-interval '9 days', seen_read_at=now() WHERE id=$1`, id)
+	lifecycleSQL(t, e, `UPDATE problem SET phase='working', phase_at=now() WHERE id=$1`, id)
+
 	// Phase working: dormancy still closes it as cleared.
 	lifecycleSQL(t, e, `UPDATE problem SET phase='working', phase_at=now() WHERE id=$1`, id)
 	answer = bugsinkIssue{LastSeen: at(-8 * day)}
 	passes()
 	if state, _, reason, _, _ := row(); state != "closed" || reason != "cleared" {
 		t.Fatalf("dormant issue in phase working: %s %s", state, reason)
+	}
+
+	// An event later than 7 days after a quiet-watch close is a new occurrence, not a reopen.
+	lifecycleSQL(t, e, `UPDATE problem SET close_reason='quiet-watch', closed_at=now()-interval '8 days' WHERE id=$1`, id)
+	answer = bugsinkIssue{LastSeen: at(-time.Minute)}
+	if err := bugsinkReopenPass(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var rows, open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), count(*) FILTER (WHERE state='open') FROM problem WHERE cause=$1`, cause).Scan(&rows, &open); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 || open != 1 {
+		t.Fatalf("event 8 days after a quiet close: rows=%d open=%d", rows, open)
 	}
 }
 
@@ -286,5 +325,39 @@ func TestProblemWatchTermConfiguredAndInstall(t *testing.T) {
 	watchPass()
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE id=$1 AND wake_reason='watch-expired'`, noisy).Scan(&wakes); err != nil || wakes != 1 {
 		t.Fatalf("wake after a second pass: %d (%v)", wakes, err)
+	}
+}
+
+// Requirement: fleet-system-management.md, Watching, noisy at term end: an event inside the term makes the watch noisy
+// however late the watchdog first checks it, and the close note names the configured term exactly. Risk: a late
+// watchdog pass closes a noisy watch as quiet.
+func TestProblemWatchTermLatePass(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
+	t.Setenv("FLEET_PROBLEMS_WATCH_TTL_MS", "20000")
+	raise := func(cause string) string {
+		t.Helper()
+		var id string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) (err error) {
+			id, err = problemRaiseID(q, "direct", Problem{Cause: cause, Text: "Invented"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	late, quiet := raise("problem:test:late-noisy"), raise("problem:test:late-quiet")
+	// Entered 3 hours ago; an event 30 minutes in (so 2.5 hours ago, past a 20 s term's end); none for the other.
+	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '3 hours', seen_at=now()-interval '150 minutes' WHERE id=$1`, late)
+	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '3 hours', seen_at=now()-interval '4 hours' WHERE id=$1`, quiet)
+	if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
+		t.Fatal(err)
+	}
+	var phase, state, note string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT phase FROM problem WHERE id=$1`, late).Scan(&phase); err != nil || phase != "working" {
+		t.Fatalf("late noisy watch: phase=%s (%v)", phase, err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, note FROM problem WHERE id=$1`, quiet).Scan(&state, &note); err != nil || state != "closed" || !strings.Contains(note, "20s") {
+		t.Fatalf("late quiet watch: state=%s note=%q (%v)", state, note, err)
 	}
 }

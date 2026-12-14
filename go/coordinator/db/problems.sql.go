@@ -1848,13 +1848,20 @@ func (q *Queries) ProblemsExpireSnoozed(ctx context.Context) (int64, error) {
 
 const problemsExpireWatching = `-- name: ProblemsExpireWatching :execrows
 UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired', watch_noisy_at = now()
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz AND seen_at > $1::timestamptz
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz AND seen_at > phase_at
+ AND (cause NOT LIKE 'problem:bugsink:%' OR seen_read_at >= phase_at + make_interval(secs => $2::float8))
 `
 
-// A watch term that ended with an event inside it: back to working with a wake, marked until an open fix task is
-// linked or the Problem is escalated (watch_noisy_at).
-func (q *Queries) ProblemsExpireWatching(ctx context.Context, watchBefore pgtype.Timestamptz) (int64, error) {
-	result, err := q.db.Exec(ctx, problemsExpireWatching, watchBefore)
+type ProblemsExpireWatchingParams struct {
+	WatchBefore pgtype.Timestamptz
+	TermSecs    float64
+}
+
+// A watch term that ended with an event inside it (seen_at after the watch began): back to working with a wake,
+// marked until an open fix task is linked or the Problem is escalated (watch_noisy_at). A Bugsink Problem needs a read
+// of its issue made after the term ended, as for a quiet one.
+func (q *Queries) ProblemsExpireWatching(ctx context.Context, arg ProblemsExpireWatchingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, problemsExpireWatching, arg.WatchBefore, arg.TermSecs)
 	if err != nil {
 		return 0, err
 	}
@@ -2172,7 +2179,7 @@ func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDuePara
 
 const problemsQuietWatch = `-- name: ProblemsQuietWatch :many
 SELECT id, seen_at FROM problem
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz AND seen_at <= $1::timestamptz
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz AND seen_at <= phase_at
  AND (cause NOT LIKE 'problem:bugsink:%' OR seen_read_at >= phase_at + make_interval(secs => $2::float8))
 ORDER BY seq FOR UPDATE
 `
@@ -2187,8 +2194,8 @@ type ProblemsQuietWatchRow struct {
 	SeenAt time.Time
 }
 
-// Watches whose term ended with no event inside it: they close as quiet-watch.
-// A Bugsink Problem needs a read of its issue made after the term ended: a stale or missing read proves nothing.
+// Watches whose term ended with no event after the watch began: they close as quiet-watch. A Bugsink Problem needs a
+// read of its issue made after the term ended: a stale or missing read proves nothing.
 func (q *Queries) ProblemsQuietWatch(ctx context.Context, arg ProblemsQuietWatchParams) ([]ProblemsQuietWatchRow, error) {
 	rows, err := q.db.Query(ctx, problemsQuietWatch, arg.WatchBefore, arg.TermSecs)
 	if err != nil {

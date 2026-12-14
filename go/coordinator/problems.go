@@ -1797,7 +1797,7 @@ const problemCloseQuietWatch = "quiet-watch"
 // quietWatchNote: the note of a quiet-watch close, with the term and the last event.
 func quietWatchNote(term time.Duration, seen time.Time) string {
 	return fmt.Sprintf("Closed as quiet-watch: no event in the watch term of %s. Last event %s.",
-		term.Round(time.Minute), seen.UTC().Format(time.RFC3339))
+		term, seen.UTC().Format(time.RFC3339))
 }
 
 // problemTaskCode: a task code inside a Problem's work.
@@ -1836,7 +1836,7 @@ func problemsWatch(q *Request) error {
 			return err
 		}
 	}
-	expired, err := q.db().ProblemsExpireWatching(q.ctx(), before)
+	expired, err := q.db().ProblemsExpireWatching(q.ctx(), db.ProblemsExpireWatchingParams{WatchBefore: before, TermSecs: ttl.Seconds()})
 	if err != nil {
 		return err
 	}

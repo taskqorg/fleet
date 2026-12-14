@@ -39,7 +39,7 @@ SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, close
  close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
  FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at FROM problem WHERE cause LIKE $1::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
- WHERE p.close_reason IN ('fixed','duplicate','quiet-watch') AND p.closed_at > $2::timestamptz
+ WHERE p.close_reason IN ('fixed','duplicate','quiet-watch') AND (p.closed_at > $2::timestamptz OR p.close_reason = 'quiet-watch')
  AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.state = 'open') ORDER BY p.seq
@@ -162,8 +162,8 @@ func (q *Queries) BugsinkIgnore(ctx context.Context, projectID string) ([]byte, 
 }
 
 const bugsinkProblemSeen = `-- name: BugsinkProblemSeen :exec
-UPDATE problem SET seen_at = greatest(seen_at, coalesce($1::timestamptz, seen_at)), seen_read_at = $2::timestamptz
- WHERE id = $3 AND state = 'open'
+UPDATE problem SET seen_at = $1::timestamptz, seen_read_at = $2::timestamptz
+ WHERE id = $3 AND state = 'open' AND phase = 'watching'
 `
 
 type BugsinkProblemSeenParams struct {
@@ -172,7 +172,7 @@ type BugsinkProblemSeenParams struct {
 	ID     string
 }
 
-// A read of the issue: its last event (when it has one) becomes the open problem's seen_at, never moving it back, and
+// A read of the issue: its last event becomes the watching problem's seen_at (Bugsink's time, not Fleet's receipt of an alert), and
 // the read time is recorded for the watch term (problemsWatch).
 func (q *Queries) BugsinkProblemSeen(ctx context.Context, arg BugsinkProblemSeenParams) error {
 	_, err := q.db.Exec(ctx, bugsinkProblemSeen, arg.Seen, arg.ReadAt, arg.ID)
