@@ -204,7 +204,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	}
 	if shouldDrawBalance(e, installation, marked) {
 		out = orderBalanceDraw(e.SessionID, *installation.Weights, out)
-		if k.shares != nil && k.shares.Until > nowMs() && slices.Contains(*installation.Weights, 0) {
+		if k.shares != nil && k.shares.live && slices.Contains(*installation.Weights, 0) {
 			for _, c := range out {
 				c.sharesUntil = k.shares.Until // the claim rechecks it
 			}
@@ -237,7 +237,7 @@ func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext
 			return nil, err
 		}
 		if len(ranked) == 0 {
-			ranked = []*candidate{{Harness: harness, Model: model.Model, Skipped: "No compatible host and subscription", Cause: cause}}
+			ranked = []*candidate{{Harness: harness, Model: model.Model, Skipped: "No compatible host and subscription", Cause: cause, noRoute: true}}
 		}
 		profile := json.RawMessage(jsonBytes(resolved))
 		for _, c := range ranked {

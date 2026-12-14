@@ -52,7 +52,7 @@ export const zeroShare = {
   weights: [0, 0, 10] as Weights,
   sharesActive: { setBy: 'Alex Morgan', until: clock + hour, restores: [4, 4, 2] as Weights },
   picks: initial.picks.map((pick, index): Pick => index === 0
-    ? { kind: 'codex', reason: '0% share overridden · Codex started because the task had no eligible Claude subscription.' }
+    ? { kind: 'codex', reason: '0% share overridden · Codex started because Claude could not start the task.' }
     : { kind: pick.kind }),
 };
 export type Window = keyof Overview['split'];

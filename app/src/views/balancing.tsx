@@ -33,7 +33,7 @@ export function Balancing() {
         if (!kind) return [];
         const drawn = kinds.find(kind => kind === start.drawn);
         if (drawn && start.override) {
-          const why = start.reason && start.reason !== 'No eligible route' ? `${harnesses[drawn].label} could not start: ${start.reason}` : `the task had no eligible ${harnesses[drawn].label} subscription`;
+          const why = start.reason && start.reason !== 'No eligible route' ? `${harnesses[drawn].label} could not start: ${start.reason}` : `${harnesses[drawn].label} could not start the task`;
           return [{ kind, reason: `0% share overridden · ${harnesses[kind].label} started because ${why}${why.endsWith('.') ? '' : '.'}` }];
         }
         return [{ kind, reason: drawn ? `Drawn ${harnesses[drawn].label} · ${start.reason ?? 'No eligible route'} · went to ${harnesses[kind].label}.` : undefined }];
@@ -42,7 +42,7 @@ export function Balancing() {
     };
   };
   // The end time of a zero share is the server's clock plus the duration: read it fresh, a cached snapshot may be old.
-  const serverNow = async () => { await read.reload(); return read.data?.serverNow ?? Date.now(); };
+  const serverNow = async () => (await op('balance_view', request())).serverNow;
   let receipt: string | undefined;
   const mutate = (change: Change, dryRun: boolean) => op('balance_set', {
     item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },

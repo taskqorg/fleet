@@ -30,6 +30,7 @@ func TestZeroShareOverrideRows(t *testing.T) {
 		{"no subscription applies", with(&candidate{Harness: "claude", Skipped: "None", Cause: "director:alex:fleet:claude"}), true, "codex"},
 		{"claude subscription lacks the model", with(&candidate{Harness: "claude", Skipped: "No model", Cause: "subscription:s:model:sonnet"}), true, "codex"},
 		{"claude has no route at all", ready(), true, "codex"},
+		{"claude model placeholder: no compatible host and subscription", with(&candidate{Harness: "claude", Skipped: "No compatible host and subscription", Cause: "placement:model-class:coding:claude", noRoute: true}), true, "codex"},
 		{"claude saturated by concurrency keeps the wait", with(&candidate{Harness: "claude", Skipped: "Full", Cause: "host:h:concurrency"}), false, ""},
 		{"claude saturated by load keeps the wait", with(&candidate{Harness: "claude", Skipped: "Busy", Cause: "host:h:overloaded"}), false, ""},
 		{"one claude route saturated, one paused: keeps the wait", with(
@@ -115,9 +116,15 @@ func TestZeroShareEndsAndRestores(t *testing.T) {
 		if err != nil || before.Weights == nil || (*before.Weights)[0] != 0 {
 			t.Fatalf("shares before the end time: %+v (%v)", before.Weights, err)
 		}
+		if !k.shares.live {
+			t.Fatalf("shares in force at read time must be marked live so a later claim re-ranks")
+		}
 		after, err := k.effectiveShares(q, k.settings[installationBalanceKey], until)
 		if err != nil || after.Weights == nil || (*after.Weights)[0] != 4 {
 			t.Fatalf("a pass crossing the end time placed with expired shares: %+v (%v)", after.Weights, err)
+		}
+		if k.shares.live {
+			t.Fatalf("expired shares must not be marked live")
 		}
 		return nil
 	}); err != nil {

@@ -76,6 +76,7 @@ func loadBalanceWeights(q *Request, lock bool) (balanceResource, error) {
 type sharesExpiry struct {
 	Until    int64
 	Fallback *contract.BalanceWeights
+	live     bool // the last read found the shares in force: a claim after Until must re-rank
 }
 
 // currentSharesExpiry reads the latest shares change (the audit row, unscoped) and keeps its end time when it
@@ -109,6 +110,7 @@ func (k *dispatchContext) effectiveShares(q *Request, ps contract.PersonSettings
 		}
 		k.shares = expiry
 	}
+	k.shares.live = k.shares.Until != 0 && k.shares.Until > now
 	if k.shares.Until != 0 && k.shares.Until <= now {
 		ps.Weights = k.shares.Fallback
 	}
@@ -197,6 +199,9 @@ func orderBalanceDraw(id string, weights []int64, candidates []*candidate) []*ca
 func shareUnusable(c *candidate) bool {
 	if c.Skipped == "" {
 		return false
+	}
+	if c.noRoute {
+		return true
 	}
 	code, _ := ClassifyCauseString(c.Cause)
 	switch code {
