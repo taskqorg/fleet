@@ -111,8 +111,10 @@ func TestTaskRetryOperation(t *testing.T) {
 	if code, _ := e.callJSON(t, "POST", "/api/ops/task_retry", doc{"taskId": task, "reason": " "}, h); code != 400 {
 		t.Fatalf("empty reason = HTTP %d, want 400", code)
 	}
-	if code, _ := e.callJSON(t, "POST", "/api/ops/task_retry", doc{"taskId": task, "reason": "x", "avoidHost": "nowhere"}, h); code != 400 {
-		t.Fatalf("unknown host = HTTP %d, want 400", code)
+	for _, bad := range []string{"nowhere", "", "  "} {
+		if code, _ := e.callJSON(t, "POST", "/api/ops/task_retry", doc{"taskId": task, "reason": "x", "avoidHost": bad}, h); code != 400 {
+			t.Fatalf("avoidHost %q = HTTP %d, want 400", bad, code)
+		}
 	}
 
 	var got contract.TaskDetail
@@ -176,5 +178,33 @@ func TestTaskRetryNonPMAgentRefused(t *testing.T) {
 	_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM task WHERE id=$1`, task).Scan(&state)
 	if state != "failed" {
 		t.Fatalf("state = %s", state)
+	}
+}
+
+// An avoided host never displaces a reached stop budget as the dispatch decision.
+func TestTaskRetryAvoidanceKeepsStopBudget(t *testing.T) {
+	stop := &candidate{Host: "b", Skipped: "budget", Cause: "budget:stop", Stop: true}
+	avoided := &candidate{Host: "a", Skipped: "y", Cause: "host:a:avoided"}
+	if _, wait, _ := dispatchChoice([]*candidate{stop, avoided}); wait != stop {
+		t.Fatalf("avoided host displaced the stop budget: %+v", wait)
+	}
+}
+
+// Only the owner or the PM bot retries: a non-owner writer is refused, and an open blocking dependency does not stop a retry.
+func TestTaskRetryAuthorityAndDependency(t *testing.T) {
+	e := retryFixture(t)
+	task, _ := seedFailedRetryTask(t, e)
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = "member@trial.test"
+	if code, _ := e.callJSON(t, "POST", "/api/ops/task_retry", doc{"taskId": task, "reason": "x"}, member); code != 403 {
+		t.Fatalf("non-owner retry = HTTP %d, want 403", code)
+	}
+	dep := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id, project_id, title, state, directed_by) VALUES ($1,'desiign','Blocker','in_progress',$2)`, dep, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO task_dependency(task_id, depends_on_task_id, kind) VALUES ($1,$2,'blocks')`, task, dep)
+	var got contract.TaskDetail
+	e.opInto(t, "task_retry", doc{"taskId": task, "reason": "dep"}, e.ownerHeaders(), &got)
+	if got.State == contract.TaskStateFailed {
+		t.Fatalf("retry with an open dependency left the task failed")
 	}
 }

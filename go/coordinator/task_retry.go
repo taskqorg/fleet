@@ -54,7 +54,7 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 		return none, fail(409, "The task has a retained installation: use the installed-delivery recovery control")
 	}
 	host := strings.TrimSpace(deref(r.AvoidHost))
-	if host != "" {
+	if r.AvoidHost != nil {
 		if ok, err := unscoped(q, func() (bool, error) {
 			return q.db().HostRegisteredInProject(q.ctx(), db.HostRegisteredInProjectParams{HostID: host, ProjectID: deref(t.ProjectID)})
 		}); err != nil {
@@ -62,11 +62,6 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 		} else if !ok {
 			return none, fail(400, "Host "+host+" is not registered in the project")
 		}
-	}
-	if dep, err := openDependency(q, id); err != nil {
-		return none, err
-	} else if dep {
-		return none, fail(409, "Task has an open blocking dependency")
 	}
 	if !profileForRole(projectSettingsOf(q, deref(t.ProjectID)), "worker") {
 		return none, fail(409, "The project maps no profile to the worker role")
@@ -97,6 +92,9 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if out.NextAction != nil {
 		return none, fail(409, *out.NextAction)
 	}
+	if isTrue(out.Existing) {
+		return none, fail(409, "requestId already started a run: use a new requestId")
+	}
 	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
 		return none, err
 	}
@@ -111,13 +109,16 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	return reply, audit(q, "task:"+id, "retry", "failed", "queued", auditExtra{ProjectID: t.ProjectID, Reason: reason, Note: host, Fallback: fallback})
 }
 
-// taskRetryAuthority: the project's PM bot, the coordinator or a person, each with current write access on the project.
+// taskRetryAuthority: the project's PM bot or the owner, each with current write access on the project.
 func taskRetryAuthority(q *Request, project string) error {
 	denied := fail(403, "Retry needs write access on the task project")
 	if q.person == nil || !mayWriteProject(q.person) || !mayAccessProjectID(q.person, project) {
 		return denied
 	}
 	if q.agent == "" {
+		if !q.person.Owner {
+			return fail(403, "Only the owner or the project's PM bot may retry a task")
+		}
 		return nil
 	}
 	e, err := getExecution(q, strings.TrimPrefix(q.agent, "execution:"))
