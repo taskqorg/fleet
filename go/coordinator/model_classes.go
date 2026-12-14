@@ -186,6 +186,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		}
 		out = append(out, ranked...)
 	}
+	ownBeforeLoans(out) // across tiers: a routine-tier loan never beats an own route of the kind
 	if len(out) == 0 {
 		return []*candidate{{Skipped: "No model belongs to the selected tier", Cause: "placement:model-class:" + class.Id}}, nil
 	}
@@ -246,6 +247,7 @@ func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext
 			return -1
 		}
 	})
+	ownBeforeLoans(out)
 	return out, nil
 }
 
@@ -282,4 +284,27 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 	s.AgentConfig, e.AgentConfig = c.modelProfile, c.modelProfile
 	e.rest["profileSha256"] = jsonBytes(frameHash(jsonValue(e.AgentConfig)))
 	return dispatchSessionPut(q, &s)
+}
+
+// lendingAllowed: only task work placed by the installation's shares may borrow a subscription. Taskless runs,
+// fixed profiles, pins, reviewers, pipeline and Lab runs, continuations, children and handoffs keep their placement.
+// A start already bound to a model class stays eligible, so the replacement of an unhanded loan keeps its route.
+func (a *App) lendingAllowed(q *Request, e *dispatchExecution, k *dispatchContext, pinned bool) (bool, *modelClassBinding, error) {
+	if pinned || e.Dispatch == nil || e.SessionID == "" || e.PipelineRunID != nil || deref(e.ExperimentID) != "" || e.ReviewReplan {
+		return false, nil, nil
+	}
+	installation, err := k.directorSettings(q, installationBalanceKey)
+	if err != nil {
+		return false, nil, err
+	}
+	marked, err := sessionMarkedStart(q, e)
+	if err != nil || !shouldDrawBalance(e, installation, marked) {
+		return false, nil, err
+	}
+	s, err := dispatchSessionByID(q, e.SessionID)
+	if err != nil || s.TaskID == "" {
+		return false, nil, err
+	}
+	p, _ := profileOf(e.AgentConfig)
+	return p.ModelClass != "" || s.ModelBinding != nil, s.ModelBinding, nil
 }

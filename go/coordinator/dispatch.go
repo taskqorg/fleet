@@ -326,6 +326,13 @@ type candidateSubscription struct {
 	Holder *string `json:"holder"`
 }
 
+// candidateLoan: a subscription of another person that this work borrows without a take rule (fleet-people-access.md §6).
+type candidateLoan struct {
+	Payer    string `json:"payer"`
+	Director string `json:"director"`
+	Reason   string `json:"reason"`
+}
+
 type candidate struct {
 	Reviewer         string `json:"reviewer,omitempty"`
 	reviewProfile    json.RawMessage
@@ -339,11 +346,13 @@ type candidate struct {
 	reviewRank       int
 	zeroShare        bool // its kind has no share: it waits on the share whatever else holds it
 	stopBudget       *budgetStop
+	noShare          bool                   // the installation's shares give this agent kind zero
 	Subscription     *candidateSubscription `json:"subscription"`
 	Host             string                 `json:"host"`
 	Skipped          string                 `json:"skipped,omitempty"`
 	Cause            string                 `json:"cause,omitempty"`
 	Warnings         []string               `json:"warnings"`
+	Loan             *candidateLoan         `json:"loan,omitempty"`
 	Stop             bool                   `json:"stop,omitempty"`
 	binding          *resolvedAccount
 	limitAccount     *dispatchAccountRec
@@ -1235,6 +1244,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		// Automatic placement includes owner-held subscriptions for full-access directors.
 		// Another holder’s subscription needs a take rule for this project.
 		p, owner := q.peopleSnapshot().person(dir), ownerEmail(q)
+		loanKinds := map[*dispatchAccountRec]int{}
+		var borrowed []*dispatchAccountRec
 		full := p != nil && fullAccess(p)
 		mine := func(s *dispatchAccountRec) bool {
 			return sameText(s.Holder, e.DirectedBy) || full && s.Holder != nil && *s.Holder == owner || projectID != nil && inList(s.takeProjects, *projectID)
@@ -1253,6 +1264,42 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 		sort.SliceStable(ranked, func(i, j int) bool { return weight(ranked[i]) < weight(ranked[j]) })
+		// Share-based task work borrows a ready subscription of the same kind when the director has none: the project's
+		// listed subscriptions first, then the installation owner's. Each ranks after every route the director may use.
+		lend, _, err := a.lendingAllowed(q, e, k, deref(x.Host) != "" || x.Reviewer != "")
+		if err != nil {
+			return nil, err
+		}
+		if string(e.rest["loanProbedModels"]) == "true" && !e.requireProbedModels {
+			probed := *e // a replaced loan keeps the model-list check of the tier it was first placed through
+			probed.requireProbedModels = true
+			e = &probed
+		}
+		if lend {
+			var loans []*dispatchAccountRec
+			for i := range accounts {
+				s := &accounts[i]
+				if mine(s) || accountHarness(*s) != harness || deref(s.Holder) == "" {
+					continue
+				}
+				switch {
+				case position(s) < len(list):
+					loanKinds[s] = 1
+				case *s.Holder == owner:
+					loanKinds[s] = 2
+				default:
+					continue
+				}
+				loans = append(loans, s)
+			}
+			sort.SliceStable(loans, func(i, j int) bool {
+				if loanKinds[loans[i]] != loanKinds[loans[j]] {
+					return loanKinds[loans[i]] < loanKinds[loans[j]]
+				}
+				return position(loans[i]) < position(loans[j])
+			})
+			borrowed = loans
+		}
 		var def *dispatchAccountRec
 		if harness == "codex" && defaultAccountBinding() != "" {
 			def = find(accounts, named(defaultAccountBinding()))
@@ -1262,10 +1309,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			subs = append(subs, def)
 			ranks[def] = subscriptionRank{tier: 0}
 		}
-		for _, s := range ranked {
-			if (def == nil || s.ID != def.ID) && (requested == nil || s.ID != requested.ID) {
+		for _, s := range append(slices.Clone(ranked), borrowed...) {
+			if (!useDef || s.ID != def.ID) && (requested == nil || s.ID != requested.ID) {
 				subs = append(subs, s)
-				ranks[s] = subscriptionRank{tier: 1}
+				ranks[s] = subscriptionRank{tier: 1, loan: loanKinds[s]}
 			}
 		}
 		if !useDef {
@@ -1310,6 +1357,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(s), Host: id, Warnings: []string{}}
 			c.subscriptionRank = ranks[s]
 			c.subscriptionRank.spare = k.spare(id)
+			if s != nil && c.subscriptionRank.loan > 0 {
+				kind := map[int]string{1: "project", 2: "installation"}[c.subscriptionRank.loan]
+				c.Loan = &candidateLoan{Payer: deref(s.Holder), Director: dir, Reason: fmt.Sprintf("%s has no ready %s subscription; borrowed from the %s's %s", dir, harness, kind, deref(s.Holder))}
+			}
 			out = append(out, c)
 			skip := func(code RefusalCode, reason, cause string) { skipCandidate(c, code, cause, reason) }
 			if !placementHostAllowed(only, id) {
@@ -1507,7 +1558,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if s != nil {
 				name := deref(s.Name)
-				if dir != "" && !sameText(s.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, deref(projectID), s.takeProjects) {
+				if dir != "" && c.Loan == nil && !sameText(s.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, deref(projectID), s.takeProjects) {
 					skip(RefusalSubscriptionNotTaken, "Subscription "+name+" does not take this project", "subscription:"+s.ID+":not-taken")
 					continue
 				}
@@ -1522,6 +1573,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 				b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
+				if c.Loan != nil {
+					b.Loan, b.ProbedModels = c.Loan.Reason, e.requireProbedModels
+				}
 				c.binding = b
 				onHost := bindingOn(s, id)
 				why := onHost.modelRefusal(e.Model)
@@ -1679,6 +1733,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 		return !k.spare(out[i].Host) && k.spare(out[j].Host)
 	})
+	ownBeforeLoans(out)
 	if deref(x.Host) == "" {
 		rankHostLoad(out)
 		if weightHeadroom {
@@ -1780,7 +1835,8 @@ func recordDecision(q *Request, e *dispatchExecution, polling string, cs []*cand
 			TraceID      string                 `json:"traceId,omitempty"`
 			Draw         *balanceDraw           `json:"draw,omitempty"`
 			Review       *reviewIndependence    `json:"review,omitempty"`
-		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move, reason, traceID, describeBalanceDraw(cs, winner), describeReviewIndependence(cs, winner)})
+			Loan         *candidateLoan         `json:"loan,omitempty"`
+		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move, reason, traceID, describeBalanceDraw(cs, winner), describeReviewIndependence(cs, winner), winner.Loan})
 	}
 	err := q.db().DispRouteDecision(q.ctx(), db.DispRouteDecisionParams{ExecutionID: e.ID, ProjectID: e.projectID(), HostID: strPtr(polling), Candidates: jsonBytes(cs), Winner: w})
 	span.End(err)

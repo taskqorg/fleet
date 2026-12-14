@@ -35,6 +35,7 @@ func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContex
 	probe := *e
 	spec := *e.Dispatch
 	probe.Dispatch, probe.HostID, probe.EffectiveAccount = &spec, nil, nil
+	probe.requireProbedModels = bound.ProbedModels
 	if err := loadDispatchHomes(q, &probe); err != nil {
 		return "", err
 	}
@@ -72,7 +73,10 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 		return false, err
 	}
 	s, err := dispatchSessionByID(q, e.SessionID)
-	if err != nil || s.ModelBinding != nil || deref(s.Role) == "reviewer" || s.rest["reviewChoice"] != nil {
+	var placed resolvedAccount
+	_ = json.Unmarshal(e.EffectiveAccount, &placed)
+	// A model-class start is kept, except a borrowed one: its refusal returns it to the shares' placement.
+	if err != nil || s.ModelBinding != nil && placed.Loan == "" || deref(s.Role) == "reviewer" || s.rest["reviewChoice"] != nil {
 		return false, err // placed through a model class or as a reviewer: those routes are kept
 	}
 	never, err := startNeverHandedOut(q, id)
@@ -90,6 +94,9 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 	if _, err := commandStop(q, commandStopFilter{executionID: &id, hostID: e.HostID,
 		kinds: []string{"start"}, detail: &detail}); err != nil {
 		return false, err
+	}
+	if placed.ProbedModels {
+		e.rest["loanProbedModels"] = json.RawMessage("true")
 	}
 	e.HostID, e.EffectiveAccount, e.HandoffPlacedAt = nil, nil, 0
 	delete(e.rest, "effectiveAccount")

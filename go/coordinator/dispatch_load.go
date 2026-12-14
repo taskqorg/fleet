@@ -9,6 +9,7 @@ import (
 type subscriptionRank struct {
 	// Lower tiers are tried first: the conversation preference, configured default, managed accounts, then unmanaged.
 	tier       int
+	loan       int // 0 own or permitted by a take rule, 1 the project's loan, 2 the installation's loan (fleet-people-access.md §6)
 	preference int
 	resetAt    float64
 	spare      bool
@@ -110,7 +111,7 @@ func rankSubscriptionPreferences(cs []*candidate, k *dispatchContext, now int64)
 	positions := map[int][]int{}
 	for i, c := range cs {
 		if c.Skipped == "" {
-			tier := c.subscriptionRank.tier
+			tier := c.subscriptionRank.tier*10 + c.subscriptionRank.loan
 			positions[tier] = append(positions[tier], i)
 		}
 	}
@@ -124,6 +125,26 @@ func rankSubscriptionPreferences(cs []*candidate, k *dispatchContext, now int64)
 		})
 		for j, i := range indices {
 			cs[i] = ready[j]
+		}
+	}
+}
+
+// ownBeforeLoans moves a loan behind every non-loan route of the same kind, whatever its model or tier, and the project's loans
+// before the installation's, whatever a spare host or a reset time ranked. Only slots of the same pair are exchanged,
+// so the order across kinds that the share draw and the class set stays.
+func ownBeforeLoans(cs []*candidate) {
+	groups := map[string][]int{}
+	for i, c := range cs {
+		groups[c.Harness] = append(groups[c.Harness], i)
+	}
+	for _, positions := range groups {
+		routes := make([]*candidate, len(positions))
+		for j, i := range positions {
+			routes[j] = cs[i]
+		}
+		slices.SortStableFunc(routes, func(a, b *candidate) int { return a.subscriptionRank.loan - b.subscriptionRank.loan })
+		for j, i := range positions {
+			cs[i] = routes[j]
 		}
 	}
 }

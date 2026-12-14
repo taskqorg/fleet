@@ -103,7 +103,7 @@ func orderBalanceDraw(id string, weights []int64, candidates []*candidate) []*ca
 	// Stable order preserves the existing model and resource ranking at equal weights.
 	slices.SortStableFunc(candidates, func(a, b *candidate) int { return int(order(b) - order(a)) })
 	for _, c := range candidates {
-		c.drawnKind = drawn
+		c.drawnKind, c.noShare = drawn, weight[c.Harness] == 0
 		if weight[c.Harness] == 0 {
 			c.zeroShare = c.Skipped == "" || passingCause(c.Cause)
 			if shareExcludable(c) {
