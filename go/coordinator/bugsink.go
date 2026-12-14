@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -557,8 +558,10 @@ func bugsinkFleetProject(q *Request, name string) (string, error) {
 	return id, err
 }
 
-// bugsinkResolvedPass closes problems for resolved, muted, dormant or missing Bugsink issues. Without the bugsink
-// connection (a gateway, intake, an active key) problems close through their answers.
+// bugsinkResolvedPass closes problems for resolved, muted, dormant or missing Bugsink issues. For a watching problem
+// it records the issue's last event as seen_at and the read time as seen_read_at, the observation the watch term needs
+// (problemsWatch), and dormancy closes nothing: the term closes it as quiet-watch. Without the bugsink connection (a
+// gateway, intake, an active key) problems close through their answers.
 func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	var held []db.BugsinkHeldProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
@@ -573,8 +576,24 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	var failed error
 	for _, h := range held {
 		cause := h.Cause
+		readAt := time.Now()
 		is, ok := bugsinkPassRead(ctx, a, h.Project, cause, &failed)
-		if !ok || !is.closed() {
+		if !ok {
+			continue
+		}
+		if h.Phase == "watching" && (!is.closed() || is.dormantOnly()) {
+			var seen pgtype.Timestamptz
+			if is.LastSeen != nil {
+				seen = tstz(*is.LastSeen)
+			}
+			if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				return q.db().BugsinkProblemSeen(q.ctx(), db.BugsinkProblemSeenParams{ID: h.ID, Seen: seen, ReadAt: tstz(readAt)})
+			}); err != nil {
+				failed = errors.Join(failed, err)
+			}
+			continue
+		}
+		if !is.closed() {
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -594,7 +613,7 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	return failed
 }
 
-// bugsinkReopenPass reopens a problem people closed as fixed or duplicate while its issue still fails: Bugsink alerts
+// bugsinkReopenPass reopens a problem closed as fixed, duplicate or quiet-watch while its issue still fails: Bugsink alerts
 // again only after a resolve or a mute, so the later events of an unresolved issue send nothing. It runs every 30
 // minutes, apart from the 5-minute pass over open problems, so closed rows of quiet issues are read no more often.
 // Without the bugsink connection nothing reopens. It only reads Bugsink.
@@ -682,6 +701,11 @@ type bugsinkIssue struct {
 	Missing, Resolved, Muted bool
 	LastSeen                 *time.Time
 	Title                    string
+}
+
+// dormantOnly: closed() holds only because the issue is quiet past bugsinkQuiet.
+func (is bugsinkIssue) dormantOnly() bool {
+	return is.closed() && !is.Missing && !is.Resolved && !is.Muted
 }
 
 // closed: the held problem of the issue closes: missing, resolved, muted or quiet past bugsinkQuiet.

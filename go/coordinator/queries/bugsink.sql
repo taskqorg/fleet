@@ -14,19 +14,25 @@ SELECT coalesce(r.content::jsonb #> '{settings,errors,ignore}', '[]'::jsonb)::js
 
 -- name: BugsinkHeldProblems :many
 -- The open problems of Bugsink issues, with their project ('' for none).
-SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS project
+SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS project, phase, seen_at
  FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'open' ORDER BY seq;
 
+-- name: BugsinkProblemSeen :exec
+-- A read of the issue: its last event (when it has one) becomes the open problem's seen_at, never moving it back, and
+-- the read time is recorded for the watch term (problemsWatch).
+UPDATE problem SET seen_at = greatest(seen_at, coalesce(sqlc.narg(seen)::timestamptz, seen_at)), seen_read_at = @read_at::timestamptz
+ WHERE id = @id AND state = 'open';
+
 -- name: BugsinkClosedProblems :many
--- The newest closed row of each Bugsink cause without an open row, closed as fixed or duplicate after since: the
+-- The newest closed row of each Bugsink cause without an open row, closed as fixed, duplicate or quiet-watch after since: the
 -- reopen check of the bugsink-reopen pass. A duplicate counts only while its canonical problem (the note
 -- "Duplicate of P-<seq>" problemUpdateOp writes) is closed too, so one error never holds two open problems.
 SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, closed_at::timestamptz AS closed_at,
  close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
  FROM (SELECT DISTINCT ON (cause) * FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
- WHERE p.close_reason IN ('fixed','duplicate') AND p.closed_at > @since::timestamptz
- AND (p.close_reason = 'fixed' OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
+ WHERE p.close_reason IN ('fixed','duplicate','quiet-watch') AND p.closed_at > @since::timestamptz
+ AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.state = 'open') ORDER BY p.seq;
 
@@ -35,6 +41,6 @@ SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, close
 -- canonical problem still closed; no row when anything moved.
 SELECT p.id FROM problem p WHERE p.id = @id AND p.state = 'closed' AND p.closed_at = @closed_at::timestamptz
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.id <> p.id AND (o.state = 'open' OR o.closed_at > p.closed_at))
- AND (p.close_reason = 'fixed' OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
+ AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
  FOR UPDATE OF p;

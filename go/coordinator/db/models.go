@@ -1678,6 +1678,8 @@ type Problem struct {
 	StallPassID   *string
 	Severity      string
 	SnoozedUntil  *time.Time
+	WatchNoisyAt  *time.Time
+	SeenReadAt    *time.Time
 }
 
 type ProblemDismissal struct {
