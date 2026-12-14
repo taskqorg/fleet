@@ -403,10 +403,17 @@ func reviewReplanPlacementBlocker(q *Request, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if reason, _ := asT[string](raw["waitReason"]); reason == "permission" {
+		return "", nil // an authority refusal stays with the owner
+	}
 	if run.WaitDetail != "" {
 		return "The replan could not start: " + run.WaitDetail, nil
 	}
 	if run.HostID != nil && run.AutomaticStop == "" {
+		never, err := startNeverHandedOut(q, id)
+		if err != nil || !never {
+			return "", err // a delivered start is not technical-blocked
+		}
 		var binding resolvedAccount
 		if json.Unmarshal(run.EffectiveAccount, &binding) == nil && binding.AccountID != "" {
 			_, err := accountForStartHandout(q, binding.AccountID)
