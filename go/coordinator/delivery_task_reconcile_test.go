@@ -524,6 +524,90 @@ func TestDeliveryObserverFollowsReplacementPublication(t *testing.T) {
 	}
 }
 
+// A review replan retires the task's published request and the next writer opens a new one on its own
+// session branch. The retired request must not stay the task's current publication, whatever its last
+// stage, or the observer never links the new request (T-CBZ-169: !213 pr_failed, then !217 unlinked).
+func TestDeliveryObserverLinksWriterAfterReplanRetirement(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	now := time.Now().UTC().Truncate(time.Second)
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, tc := range []struct {
+		name               string
+		retired, published bool
+		want               int64
+	}{
+		{name: "retired failed request, new request unrecorded", retired: true, want: 143},
+		{name: "unretired publication stays current", want: 141},
+		{name: "retired request, new request recorded", retired: true, published: true, want: 143},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := int64(i * 1000)
+			task, firstSession, firstRun, secondSession, secondRun := newID(), newID(), newID(), newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,created_at)
+				VALUES ($1,'Invented replanned delivery',$2,'waiting','awaiting delivery proof (project delivery observer)',$3,$4)`,
+				task, project, testOwnerEmail, now.Add(-4*time.Hour))
+			for _, worker := range [][2]string{{firstSession, firstRun}, {secondSession, secondRun}} {
+				lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by) VALUES ($1,$2,$3,$4)`,
+					worker[0], task, project, testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,task_id,project_id,directed_by,ended_at,data)
+					VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,'{"report":{"outcome":"succeeded"}}')`,
+					worker[1], worker[0], task, project, testOwnerEmail, now.Add(-30*time.Minute))
+			}
+			old := deliveryMergedPR{Repo: githubPublicRepo, Number: base + 141,
+				URL:     fmt.Sprintf("https://github.com/taskqorg/fleet/pull/%d", base+141),
+				HeadSHA: strings.Repeat("c", 40), Branch: "fleet/" + firstSession, Stage: "pr_failed"}
+			next := deliveryMergedPR{Repo: githubPublicRepo, Number: base + 143,
+				URL:     fmt.Sprintf("https://github.com/taskqorg/fleet/pull/%d", base+143),
+				HeadSHA: strings.Repeat("e", 40), Branch: "fleet/" + secondSession, Stage: "pr_open"}
+			write(func(q *Request) error {
+				publish := func(action, source string, pr deliveryMergedPR, observed time.Time) error {
+					return audit(q, "publishing:"+pr.Repo, action, nil, contract.PublishingHostRecord{
+						ProjectId: &project, SourceExecutionId: &source, Repo: pr.Repo, Host: "github.com", Provider: "github",
+						Number: pr.Number, Branch: pr.Branch, HeadSha: pr.HeadSHA, Url: pr.URL, State: "OPEN",
+						Result: jsonBytes(doc{"observedAt": observed}),
+					}, auditExtra{ProjectID: &project})
+				}
+				err := errors.Join(publish("publish_draft", firstRun, old, now.Add(-3*time.Hour)),
+					publish("republish_draft", firstRun, old, now.Add(-2*time.Hour)))
+				if tc.published {
+					err = errors.Join(err, publish("publish_draft", secondRun, next, now.Add(-20*time.Minute)))
+				}
+				return err
+			})
+			if tc.retired {
+				lifecycleSQL(t, e, `INSERT INTO forge_retirement(id, project_id, request_id, provider, forge_host, repo, repo_id,
+					provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by,
+					keep_branch, closing_comment, state, closed_at, closed_by)
+					VALUES ($1, $2, $1, 'github', 'github.com', $3, 'main', $4::bigint, $5, $6, 'main', 'fleet', $7, $8,
+					true, 'Closed after review replan; the branch is retained.', 'done', $9, 'invented-bot')`,
+					"review-convergence:close:replan:"+newID(), project, old.Repo, time.Now().UnixNano(), old.Number,
+					old.Branch, old.HeadSHA, testOwnerEmail, now.Add(-time.Hour).Format(time.RFC3339Nano))
+			}
+			lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES ($1,$2,$3,'invented-key')`,
+				task, project, jsonBytes(deliverySnapPR{deliveryMergedPR: old}))
+			write(func(q *Request) error {
+				return observeTaskDeliveries(q, map[string]*deliveryRepo{
+					githubPublicRepo: {projects: []string{project}, delivered: []deliveryMergedPR{next}},
+				})
+			})
+			var number, stage string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT proof->>'number',proof->>'stage' FROM task_delivery_result WHERE task_id=$1`,
+				task).Scan(&number, &stage); err != nil {
+				t.Fatal(err)
+			}
+			if want := fmt.Sprint(base + tc.want); number != want {
+				t.Fatalf("delivery proof names request %s (stage %s), want %s", number, stage, want)
+			}
+		})
+	}
+}
+
 // Requirement: verified delivery completes eligible results without creating a question or PilotQ card.
 // Human policy, required live evidence, earlier offers and prior rejections still control acceptance.
 func TestDeliveredTaskAcceptance(t *testing.T) {

@@ -36,6 +36,8 @@ SELECT payload FROM delivery_release ORDER BY id;
 -- The run id is read from JSON in a materialized step first: under row security a ->> is not leakproof, so a join on
 -- it cannot use execution_pkey and probed every run of the project instead (143 s on production, 2026-12-12,
 -- under the GLOBAL write lock; 0.14 s this way).
+-- A latest publication that Fleet retired afterwards (a review replan closes it) is no longer current:
+-- the task's next writer opens a new request, which the observer must be free to link.
 WITH drafts AS MATERIALIZED (
  SELECT a.project_id, a.target, a.value, a.at, a.seq,
   coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId') AS execution_id
@@ -48,7 +50,9 @@ WITH drafts AS MATERIALIZED (
  SELECT coalesce(e.task_id,s.task_id)::text AS task_id,
   split_part(a.target,':',2)::text AS repo, (a.value->>'host')::text AS host,
   (a.value->>'number')::bigint AS number, (a.value->>'headSha')::text AS head_sha,
-  coalesce(a.value->>'branch','')::text AS branch,
+  coalesce(a.value->>'branch','')::text AS branch, t.project_id,
+  coalesce(CASE WHEN pg_input_is_valid(a.value#>>'{result,observedAt}','timestamp with time zone')
+    THEN (a.value#>>'{result,observedAt}')::timestamptz END,a.at) AS published_at,
   row_number() OVER (PARTITION BY t.id ORDER BY coalesce(
    CASE WHEN pg_input_is_valid(a.value#>>'{result,observedAt}','timestamp with time zone')
     THEN (a.value#>>'{result,observedAt}')::timestamptz END,a.at) DESC,a.seq DESC) AS latest,
@@ -61,7 +65,11 @@ WITH drafts AS MATERIALIZED (
   AND t.accepted_at IS NULL AND t.tombstoned_at IS NULL
   AND (coalesce(cardinality(@project_ids::text[]),0)=0 OR t.project_id=ANY(@project_ids::text[]))
 )
-SELECT task_id,repo,host,number,head_sha,branch FROM publications WHERE latest=1 AND total>1;
+SELECT p.task_id,p.repo,p.host,p.number,p.head_sha,p.branch FROM publications p WHERE p.latest=1 AND p.total>1
+ AND NOT EXISTS (SELECT 1 FROM forge_retirement r
+  WHERE r.project_id=p.project_id AND lower(r.forge_host)=lower(p.host) AND lower(r.repo)=lower(p.repo)
+   AND r.request_number=p.number AND r.deleted_at IS NULL AND r.state IN ('closed','done')
+   AND pg_input_is_valid(r.closed_at,'timestamp with time zone') AND r.closed_at::timestamptz>=p.published_at);
 
 -- name: DeliveryTaskMergeHistory :many
 -- Fleet's history outlives the recent closed-PR read. Select historical merges named
