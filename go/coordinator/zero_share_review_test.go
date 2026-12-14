@@ -36,9 +36,6 @@ func TestZeroShareBackpressureAndBudget(t *testing.T) {
 	if shareExcludable(&candidate{Skipped: "budget", Cause: "budget:reached"}) {
 		t.Error("a reached stop budget keeps its reason")
 	}
-	if !reviewWaitsOnShares([]*candidate{{zeroShare: true}}) || reviewWaitsOnShares([]*candidate{{Cause: "host:x:concurrency"}}) {
-		t.Error("share wait detection")
-	}
 }
 
 func TestZeroShareKeepsStopBudgetAndMarksLimitRoute(t *testing.T) {

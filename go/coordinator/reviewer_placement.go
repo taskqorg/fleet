@@ -288,7 +288,7 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 		}
 	}
 	routes := reviewRouteHosts(q.app, k, cs, now)
-	if len(routes) == 0 && reviewWaitsOnShares(cs) {
+	if len(routes) == 0 && reviewWaitsOnShares(q.app, k, cs, now) {
 		return "", nil // compatible routes exist; they start when a share returns, whatever their hosts' load
 	}
 	if len(routes) == 0 {
@@ -318,8 +318,10 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 	return message + " Retry once a calling turn releases a slot.", nil
 }
 
-func reviewWaitsOnShares(cs []*candidate) bool {
-	return slices.ContainsFunc(cs, func(c *candidate) bool { return c.zeroShare })
+// reviewWaitsOnShares: a zero-share route on an online host can start once its share returns. An offline host is
+// no compatible route, so the placement error applies.
+func reviewWaitsOnShares(a *App, k *dispatchContext, cs []*candidate, now int64) bool {
+	return slices.ContainsFunc(cs, func(c *candidate) bool { return c.zeroShare && k.hostOnline(a, c.Host, now) })
 }
 
 func reviewRouteHosts(a *App, k *dispatchContext, candidates []*candidate, now int64) []string {
@@ -381,7 +383,7 @@ func reviewSlotsBlocked(q *Request, k *dispatchContext, callerID, callerHost str
 				return false, err
 			}
 			otherRoutes := reviewRouteHosts(q.app, k, cs, now)
-			if len(otherRoutes) == 0 && reviewWaitsOnShares(cs) {
+			if len(otherRoutes) == 0 && reviewWaitsOnShares(q.app, k, cs, now) {
 				// It waits on a share, not a slot, so it never releases its caller's slot.
 				if callers[sibling.CallerID] == nil {
 					callers[sibling.CallerID] = &reviewSlotCaller{host: host}
