@@ -355,3 +355,217 @@ func TestHostFaultKindClassification(t *testing.T) {
 		}
 	}
 }
+
+// T-FLT-1003: a run lost on its host (unknown:abandoned) sends the next run of the same work to another host.
+func (f *hostFaultFixture) abandon(run string) {
+	f.t.Helper()
+	var sid string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(session_id,'') FROM execution WHERE id=$1`, run).Scan(&sid); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.e.app.store.Write(f.e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + sid}, func(q *Request) error {
+		_, err := executionAbandon(q, run, "reconciled (missing_from_host_active_executions): live host no longer reports execution active")
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *hostFaultFixture) sessionOf(run string) string {
+	f.t.Helper()
+	var sid string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(session_id,'') FROM execution WHERE id=$1`, run).Scan(&sid); err != nil || sid == "" {
+		f.t.Fatalf("no session for %s: %v", run, err)
+	}
+	return sid
+}
+
+// latestRun: the newest agent run of a session.
+func (f *hostFaultFixture) latestRun(session string) string {
+	f.t.Helper()
+	var id string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT id FROM execution WHERE session_id=$1 AND kind='agent_run' ORDER BY seq DESC LIMIT 1`, session).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func (f *hostFaultFixture) succeed(run string) {
+	f.t.Helper()
+	lifecycleSQL(f.t, f.e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now() WHERE id=$1`, run)
+}
+
+func TestHostLossMovesTheContinuationToAnotherHost(t *testing.T) {
+	f := newHostFaultFixture(t, "windows", "owner-mac")
+	_, run := f.taskRun("loss-move")
+	f.dispatch()
+	first := f.hostOf(run)
+	if first == "" {
+		t.Fatal("the run was not placed")
+	}
+	other := map[string]string{"windows": "owner-mac", "owner-mac": "windows"}[first]
+	f.mustReceipt(first, run, "started", "")
+	f.abandon(run)
+	if got := f.state(run); got != "failed" {
+		t.Fatalf("the lost run must stay abandoned: state %s", got)
+	}
+	session := f.sessionOf(run)
+	f.e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "loss-continue", "text": "Invented continuation after a lost run."}, f.e.ownerHeaders(), &doc{})
+	next := f.latestRun(session)
+	if next == run {
+		t.Fatal("no continuation was queued")
+	}
+	f.dispatch()
+	if got := f.hostOf(next); got != other {
+		t.Fatalf("the continuation must leave %s, which lost the last run, for %s: got %q", first, other, got)
+	}
+	if marks, err := hostFaultMarksFor(f, next); err != nil || len(marks) != 1 || marks[0].Host != first || !marks[0].Lost {
+		t.Fatalf("marks = %+v, %v", marks, err)
+	}
+}
+
+// With no other host the work waits with host:<id>:lost. A run that started before the loss and succeeds later
+// does not clear the mark; a run started after the loss that succeeds there does.
+func TestHostLossOnlyHostWaitsForALaterSuccess(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	_, run := f.taskRun("loss-wait")
+	before := f.run("loss-before")
+	f.dispatch()
+	if f.hostOf(run) != "windows" || f.hostOf(before) != "windows" {
+		t.Fatal("both runs are placed on windows")
+	}
+	f.mustReceipt("windows", run, "started", "")
+	f.mustReceipt("windows", before, "started", "")
+	f.abandon(run)
+	session := f.sessionOf(run)
+	f.e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "loss-wait-continue", "text": "Invented continuation after a lost run."}, f.e.ownerHeaders(), &doc{})
+	next := f.latestRun(session)
+	f.dispatch()
+	if got := f.hostOf(next); got != "" {
+		t.Fatalf("the only host lost the last run: the continuation must wait, not go back to %q", got)
+	}
+	var kind, detail string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(wait_reason,''), coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, next).Scan(&kind, &detail); err != nil ||
+		kind != "placement" || !strings.Contains(detail, "windows lost the last run") {
+		t.Fatalf("wait = %q %q %v", kind, detail, err)
+	}
+	f.succeed(before) // started before the loss: proves nothing about the host after it
+	f.dispatch()
+	if got := f.hostOf(next); got != "" {
+		t.Fatalf("a run started before the loss cleared the mark: placed on %q", got)
+	}
+	later := f.run("loss-later")
+	f.dispatch()
+	if f.hostOf(later) != "windows" {
+		t.Fatal("other work is not marked and takes the host")
+	}
+	f.mustReceipt("windows", later, "started", "")
+	f.dispatch()
+	if got := f.hostOf(next); got != "" {
+		t.Fatalf("a start alone cleared a loss mark: placed on %q", got)
+	}
+	f.succeed(later)
+	f.dispatch()
+	if got := f.hostOf(next); got != "windows" {
+		t.Fatalf("after a later run succeeded on windows the waiting continuation must be placed there, got %q", got)
+	}
+}
+
+// A late terminal receipt of the lost run does not clear its mark: its start command predates the loss.
+func TestHostLossLateReceiptKeepsTheMark(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	_, run := f.taskRun("loss-late")
+	f.dispatch()
+	f.mustReceipt("windows", run, "started", "")
+	f.abandon(run)
+	f.mustReceipt("windows", run, "completed", "")
+	session := f.sessionOf(run)
+	f.e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "loss-late-continue", "text": "Invented continuation after a lost run."}, f.e.ownerHeaders(), &doc{})
+	next := f.latestRun(session)
+	f.dispatch()
+	if got := f.hostOf(next); got != "" {
+		t.Fatalf("a late receipt of the lost run cleared the mark: placed on %q", got)
+	}
+	if marks, err := hostFaultMarksFor(f, next); err != nil || len(marks) != 1 || !marks[0].Lost {
+		t.Fatalf("marks = %+v, %v", marks, err)
+	}
+}
+
+// A preparation mark and a loss mark on the same host: placement keeps the loss refusal.
+func TestHostLossWinsOverPreparationMark(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	_, run := f.taskRun("loss-both")
+	f.dispatch()
+	f.mustReceipt("windows", run, "started", "")
+	f.abandon(run)
+	lifecycleSQL(t, f.e, `INSERT INTO execution(id,kind,state,observation,last_seen_at,project_id,task_id,session_id,account_id,host_id,harness,harness_version,model,config_ref,problem,ended_at,updated_at,data,directed_by,definitions,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,system_actor,bot_id,app_id,review_task_id,spend_bot_id,seq)
+ SELECT id||'-prep',kind,'failed','confirmed',last_seen_at,project_id,task_id,session_id,account_id,host_id,harness,harness_version,model,config_ref,'host_fault',now(),now(),
+ jsonb_build_object('hostFaultOf',id,'hostFaultCause','git'),directed_by,definitions,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,system_actor,bot_id,app_id,review_task_id,spend_bot_id,seq FROM execution WHERE id=$1`, run)
+	session := f.sessionOf(run)
+	f.e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "loss-both-continue", "text": "Invented continuation after a lost run."}, f.e.ownerHeaders(), &doc{})
+	next := f.latestRun(session)
+	marks, err := hostFaultMarksFor(f, next)
+	if err != nil || len(marks) != 1 || !marks[0].Lost {
+		t.Fatalf("the loss mark must win on a host with both marks: %+v, %v", marks, err)
+	}
+}
+
+// Deleting the project of the run that cleared a loss does not bring the skip back.
+func TestHostLossClearSurvivesDeletedProject(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	_, run := f.taskRun("loss-del")
+	f.dispatch()
+	f.mustReceipt("windows", run, "started", "")
+	f.abandon(run)
+	session := f.sessionOf(run)
+	f.e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "loss-del-continue", "text": "Invented continuation after a lost run."}, f.e.ownerHeaders(), &doc{})
+	next := f.latestRun(session)
+	later := f.run("loss-del-later")
+	f.dispatch()
+	f.mustReceipt("windows", later, "started", "")
+	f.succeed(later)
+	tx, err := f.e.ownerStore.pool.Begin(f.e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{`SELECT set_config('fleet.deleted','on',true)`, `SELECT set_config('fleet.project_ids','*',true)`,
+		"UPDATE execution SET tombstoned_at=now() WHERE id='" + later + "'", "UPDATE command SET tombstoned_at=now() WHERE execution_id='" + later + "'"} {
+		if _, err := tx.Exec(f.e.ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(f.e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	marks, err := hostFaultMarksFor(f, next)
+	if err != nil || len(marks) != 0 {
+		t.Fatalf("a deleted clearing run brought the skip back: %+v, %v", marks, err)
+	}
+}
+
+// A preparation mark keeps ordinary visibility: a start in a deleted project does not clear it.
+func TestHostFaultPreparationMarkIgnoresDeletedProjectRuns(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	run := f.run("fault-del")
+	f.dispatch()
+	f.mustReceipt("windows", run, "failed", gitFetchFault)
+	other := f.run("fault-del-other")
+	f.dispatch()
+	f.mustReceipt("windows", other, "started", "")
+	tx, err := f.e.ownerStore.pool.Begin(f.e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{`SELECT set_config('fleet.deleted','on',true)`, `SELECT set_config('fleet.project_ids','*',true)`,
+		"UPDATE execution SET tombstoned_at=now() WHERE id='" + other + "'", "UPDATE command SET tombstoned_at=now() WHERE execution_id='" + other + "'"} {
+		if _, err := tx.Exec(f.e.ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(f.e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if marks, err := hostFaultMarksFor(f, run); err != nil || len(marks) != 1 || marks[0].Lost {
+		t.Fatalf("a deleted run's start cleared a preparation mark: %+v, %v", marks, err)
+	}
+}

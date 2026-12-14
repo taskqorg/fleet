@@ -37,6 +37,18 @@ WHERE me.id= @execution_id::text AND NOT EXISTS (SELECT 1 FROM execution s WHERE
    OR (s.kind='host_job' AND s.state='succeeded' AND s.ended_at > a.ended_at)))
 ORDER BY a.host_id, a.ended_at DESC;
 
+-- name: HostLostMarks :many
+-- The hosts that lost a run of that work (hostLostSeq), with no run started there after the loss that succeeded. A late
+-- receipt of the lost run keeps its mark. The caller shows deleted rows for this query only: a clearing run in a deleted
+-- project still clears.
+SELECT DISTINCT a.host_id::text AS host
+FROM execution me JOIN execution a ON a.kind='agent_run' AND a.data ? 'hostLostSeq' AND a.host_id IS NOT NULL
+ AND a.tombstoned_at IS NULL AND a.id<>me.id
+ AND ((me.task_id IS NOT NULL AND a.task_id=me.task_id) OR (me.task_id IS NULL AND a.session_id=me.session_id))
+WHERE me.id= @execution_id::text AND NOT EXISTS (SELECT 1 FROM execution s JOIN command sc ON sc.execution_id=s.id AND sc.kind='start'
+  AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostLostSeq')::bigint
+ WHERE s.host_id=a.host_id AND s.kind='agent_run' AND s.state='succeeded' AND s.observation='confirmed');
+
 -- name: HostFaultReplay :one
 -- A replayed receipt of a start that a host fault moved to an attempt.
 SELECT EXISTS (SELECT 1 FROM command c JOIN execution a ON a.id=c.execution_id
@@ -47,3 +59,8 @@ SELECT EXISTS (SELECT 1 FROM command c JOIN execution a ON a.id=c.execution_id
 -- only when its command was created after it.
 UPDATE execution SET data = data || jsonb_build_object('hostFaultSeq', (SELECT r.seq FROM execution r WHERE r.id = @execution_id::text))
 WHERE id = @attempt_id::text;
+
+-- name: HostLostSeq :one
+-- The loss's place in the sequence (hostfault.go): a start counts as later than the loss only when its command was
+-- created after it.
+SELECT nextval('fleet_seq')::bigint;

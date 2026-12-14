@@ -1382,7 +1382,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				continue
 			}
 			if m, bad := faulty[id]; bad {
-				skip(RefusalHostPreparation, fmt.Sprintf("%s failed preparing this work (%s)", id, m.Cause), hostFaultPlacementCause(id))
+				skip(m.placementSkip())
 				continue
 			}
 			if design && hv.Platform != string(contract.PlatformLinux) {
@@ -3507,8 +3507,8 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	}
 	if len(cs) > 0 {
 		wait = cs[0]
-		for _, c := range cs { // a failed host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
-			if causeHost.MatchString(c.Cause) && strings.HasSuffix(c.Cause, ":preparation") {
+		for _, c := range cs { // a failed or losing host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
+			if causeHost.MatchString(c.Cause) && (strings.HasSuffix(c.Cause, ":preparation") || strings.HasSuffix(c.Cause, ":lost")) {
 				wait = c
 				break
 			}
