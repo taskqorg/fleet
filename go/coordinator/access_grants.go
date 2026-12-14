@@ -1060,7 +1060,11 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 			return accessGrantView(g, via), err
 		}
 		g.State = "revoked"
-		err = q.db().AccessWorkDelete(q.ctx(), db.AccessWorkDeleteParams{GrantID: g.ID, Op: "provision"})
+		for _, work := range []string{"provision", "probe"} {
+			if err = q.db().AccessWorkDelete(q.ctx(), db.AccessWorkDeleteParams{GrantID: g.ID, Op: work}); err != nil {
+				break
+			}
+		}
 		return accessGrantView(g, via), err
 	}
 	switch g.State {

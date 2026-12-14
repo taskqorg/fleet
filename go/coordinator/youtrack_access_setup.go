@@ -16,18 +16,18 @@ var youtrackOutsideAppFiles embed.FS
 
 const youtrackOutsideApp = "fleet-outside-access"
 
-func youtrackAccessSetup(a *App, g accessGrant, tools []string) func(context.Context) any {
+func youtrackAccessSetup(a *App, g accessGrant, tools []string, work string) func(context.Context) any {
 	return func(ctx context.Context) any {
 		if g.Level == "read" {
 			if err := checkYoutrackRead(ctx, a, g); err != nil {
-				return accessOutcome{Op: "provision", Error: err.Error()}
+				return accessOutcome{Op: work, Error: err.Error()}
 			}
-			return accessOutcome{Op: "provision", Steps: []string{"The bound YouTrack project can be searched"}}
+			return accessOutcome{Op: work, Steps: []string{"The bound YouTrack project can be searched"}}
 		}
 		if err := prepareYoutrackCommentApp(ctx, a, g, tools); err != nil {
-			return accessOutcome{Op: "provision", Error: err.Error()}
+			return accessOutcome{Op: work, Error: err.Error()}
 		}
-		return accessOutcome{Op: "provision", Steps: []string{"The project-scoped YouTrack comment endpoint is ready"}}
+		return accessOutcome{Op: work, Steps: []string{"The project-scoped YouTrack comment endpoint is ready"}}
 	}
 }
 
@@ -69,8 +69,12 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant, tools
 	defer release()
 
 	// A right that disappeared since the ask keeps the grant waiting; the app is not installed on a hope.
-	if items := youtrackRightsMissing(ctx, call, g.Level, g.YoutrackProjectID, deref(g.Scope.YoutrackProject), tools); len(items) > 0 {
+	items, known := youtrackRightsChecked(ctx, call, g.Level, g.YoutrackProjectID, deref(g.Scope.YoutrackProject), tools)
+	if len(items) > 0 {
 		return errors.New(strings.Join(items, "; "))
+	}
+	if !known {
+		return errors.New("the connection user's YouTrack rights cannot be read yet, so the grant stays waiting")
 	}
 	target := map[string]string{"boundProject": g.YoutrackProjectID}
 	check := func() contract.CallLine {

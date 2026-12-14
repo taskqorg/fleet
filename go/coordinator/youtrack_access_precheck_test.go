@@ -17,6 +17,8 @@ type ytPrecheckEnv struct {
 	email       string
 	rights      []string // permission names the connection user holds
 	ready       bool
+	readyNull   bool // the readiness answer has no ready field
+	permsFail   bool
 	readyRefuse bool // the readiness endpoint answers 403
 	searchOut   any  // outside_issues_search answer; nil: an empty collection
 	opened      int
@@ -62,11 +64,17 @@ func ytPrecheck(t *testing.T, project string, bind bool) *ytPrecheckEnv {
 				if env.readyRefuse {
 					return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 403, ErrorCode: new("http-403")}
 				}
+				if env.readyNull {
+					return ok(doc{})
+				}
 				if env.ready {
 					return ok(doc{"ready": true})
 				}
 				return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 404, ErrorCode: new("http-404")}
 			case "handoff_permissions":
+				if env.permsFail {
+					return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 503}
+				}
 				var rows []doc
 				for _, name := range env.rights {
 					rows = append(rows, doc{"permission": doc{"key": "k", "name": name}, "global": true})
@@ -405,5 +413,62 @@ func TestYoutrackLiveItemsApplyOnlyToTheirProject(t *testing.T) {
 	l := youtrackLive{Remote: "0-1", Items: []string{"x"}}
 	if len(l.itemsFor("0-2")) != 0 || len(l.itemsFor("0-1")) != 1 {
 		t.Fatal("items cross projects")
+	}
+}
+
+// A readiness answer without a ready field is unknown, not "not ready".
+func TestYoutrackAskReadinessWithoutFieldIsUnknown(t *testing.T) {
+	env := ytPrecheck(t, "ytp-r2f4", true)
+	env.rights = []string{"Create Issue"}
+	env.readyNull = true
+	env.ask(t, "comment", "c1")
+}
+
+// A write grant stays waiting while its issue rights cannot be read, even with the app ready.
+func TestYoutrackWriteWaitsWhileRightsUnreadable(t *testing.T) {
+	env := ytPrecheck(t, "ytp-r2f5", true)
+	g := env.ask(t, "write", "w1")
+	env.ready, env.permsFail = true, true
+	env.approve(t, g)
+	if got := env.grant(t, g.Id); got.State != "provisioning" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A successful check of a ready grant clears its queued probe, and a revoke clears one still queued.
+func TestYoutrackCheckProbeIsCleared(t *testing.T) {
+	env := ytPrecheck(t, "ytp-r2f7", true)
+	g := env.ask(t, "read", "r1")
+	env.approve(t, g)
+	env.e.opInto(t, "access_grant_check", doc{"grant": g.Id}, env.owner, &doc{})
+	if err := kitOf(env.e.app).passQueue(env.e.ctx, kitQueueNamed("access-work")); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	q := `SELECT count(*) FROM access_work WHERE grant_id = $1`
+	if err := env.e.ownerStore.pool.QueryRow(env.e.ctx, q, g.Id).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("probe left queued: %d %v", n, err)
+	}
+	env.e.opInto(t, "access_grant_check", doc{"grant": g.Id}, env.owner, &doc{})
+	env.e.opInto(t, "access_grant_revoke", doc{"grant": g.Id}, env.owner, &doc{})
+	if err := env.e.ownerStore.pool.QueryRow(env.e.ctx, q, g.Id).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("revoke left work: %d %v", n, err)
+	}
+}
+
+// Access, intake and tools of one connection are reported together.
+func TestYoutrackRefusalListsConnectionProblemsTogether(t *testing.T) {
+	env := ytPrecheck(t, "ytp-r2f8", true)
+	if err := env.e.app.store.Write(env.e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: youtrackConnection, Provider: youtrackConnection, Intake: "paused",
+			Tools: []string{"issue_get"}, Access: connAccess{Projects: []string{"other"}}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msg := env.refusal(t, "read", "r1")
+	for _, want := range []string{"connections_set_access", "connections_set_intake", "connections_set_tools"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("lacks %s: %s", want, msg)
+		}
 	}
 }

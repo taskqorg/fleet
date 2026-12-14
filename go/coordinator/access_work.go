@@ -72,7 +72,7 @@ func accessWorkStep(q *Request, now time.Time, c *kitClaim) error {
 		if len(missing) > 0 {
 			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: youtrackWaiting(missing)})
 		}
-		c.Call = youtrackAccessSetup(q.app, g, conn.Tools)
+		c.Call = youtrackAccessSetup(q.app, g, conn.Tools, w.Op)
 		return nil
 	}
 	p, err := accessPlanOf(q, g, w.Op)

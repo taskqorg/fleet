@@ -363,14 +363,33 @@ func projectReceiptRoute(q *Request, b *contract.ProjectReceipt) (any, error) {
 	op, ok := projectOperation(string(b.Delegation.Operation))
 	read := ok && op.read
 	if b.Delegation.Operation == "access_grant_ask" {
-		// The ask's live YouTrack reads must not run inside the GLOBAL transaction below.
+		// The ask's live YouTrack reads must not run inside the GLOBAL transaction below, and only a receipt whose
+		// command, execution and project check out may start them; the transaction checks them again.
 		r, _ := jsonAs[contract.AccessGrantAskRequest](jsonBytes(recOf(b.Delegation.Arguments)))
 		r.ProjectId = b.Delegation.ProjectId
+		live := youtrackLive{} // unknown unless the receipt proves itself
 		if r.Kind == "youtrack" {
-			if live, err := youtrackAskLive(q, &r); err == nil {
-				q.youtrackLive = &live
+			owned := q.app.store.Read(q.ctx(), q, func(rq *Request) error {
+				c, err := commandOf(rq, b.HostId, b.ExecutionId, b.CommandId, "Project grant rejected")
+				if err != nil {
+					return err
+				}
+				s, err := sessionByID(rq, c.SessionID)
+				if err != nil {
+					return err
+				}
+				if s.ProjectID == "" || b.Delegation.ProjectId != s.ProjectID {
+					return fail(403, "Project grant rejected")
+				}
+				return nil
+			}) == nil
+			if owned {
+				if l, err := youtrackAskLive(q, &r); err == nil {
+					live = l
+				}
 			}
 		}
+		q.youtrackLive = &live
 	}
 	locks := []string{GLOBAL}
 	if read {
