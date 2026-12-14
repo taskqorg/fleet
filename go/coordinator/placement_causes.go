@@ -46,6 +46,7 @@ const (
 	RefusalHostOverloaded                  RefusalCode = "host_overloaded"
 	RefusalHostConcurrency                 RefusalCode = "host_concurrency"
 	RefusalHostPaused                      RefusalCode = "host_paused"
+	RefusalHostPreparation                 RefusalCode = "host_preparation"
 	RefusalSubscriptionPaused              RefusalCode = "subscription_paused"
 	RefusalSubscriptionLimit               RefusalCode = "subscription_limit"
 	RefusalBudgetReached                   RefusalCode = "budget_reached"
@@ -110,6 +111,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalHostOverloaded, Class: ClassPassing},
 	{Code: RefusalHostConcurrency, Class: ClassPassing},
 	{Code: RefusalHostPaused, Class: ClassPassing},
+	{Code: RefusalHostPreparation, Class: ClassPassing}, // Fleet retries after a start succeeds on the host, or one probe later
 	{Code: RefusalSubscriptionPaused, Class: ClassPassing},
 	{Code: RefusalSubscriptionLimit, Class: ClassPassing},
 	{Code: RefusalBudgetReached, Class: ClassPassing},
@@ -436,6 +438,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostConcurrency, res
 		case rest == "paused":
 			return RefusalHostPaused, res
+		case rest == "preparation":
+			return RefusalHostPreparation, res
 		case rest == "design-platform":
 			return RefusalHostDesignPlatform, res
 		case rest == "trust":
