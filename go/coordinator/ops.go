@@ -362,5 +362,5 @@ func body(q *Request) any {
 
 // reviewStartBody: a session_start that may place a Fleet Review (the handler decides; others end the probe early).
 func reviewStartBody(b json.RawMessage) bool {
-	return jsonPathString(b, "reviewer") != "" || jsonPathString(b, "role") == "reviewer" || jsonPathString(b, "preset") != ""
+	return jsonPathString(b, "reviewer") != "" || jsonPathString(b, "role") == "reviewer" || jsonPathString(b, "preset") != "" || jsonPathString(b, "profileId") != ""
 }

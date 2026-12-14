@@ -1605,6 +1605,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		if ref, err := reviewConvergenceCheck(q, convTaskID, pid, writerExecID, writerSessionID, reviewHead, "session_start"); err != nil {
 			return none, err
 		} else if ref != nil {
+			if q.reviewProbe.reading() {
+				return none, errReviewProbeDone // the write transaction decides and records the refusal once
+			}
 			app, baseCtx := q.app, context.WithoutCancel(q.ctx())
 			afterRollback(q, func() { recordReviewConvergenceRefusal(baseCtx, app, ref) })
 			return none, fail(409, reviewConvergenceRefusalMessage)
