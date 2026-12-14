@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -29,7 +30,7 @@ func TestShareBasedWorkBorrowsASubscription(t *testing.T) {
 	}
 	project := makeProject("loan-fixture", nil)
 	// Claude only, as the owner set it.
-	e.opInto(t, "balance_set", doc{"item": doc{"kind": "installation", "id": "balancing"}, "field": "weights", "value": []int64{0, 0, 10}}, owner, &contract.BalanceSetReply{})
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "installation", "id": "balancing"}, "field": "weights", "value": []int64{0, 0, 10}, "until": nowMs() + time.Hour.Milliseconds()}, owner, &contract.BalanceSetReply{})
 	asDirector := e.ownerHeaders()
 	asDirector["X-Fleet-Person"] = director
 

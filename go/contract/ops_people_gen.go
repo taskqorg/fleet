@@ -668,6 +668,8 @@ type BalanceStageOne struct {
 	Split                BalanceStageOneSplit      `json:"split"`
 	Starts               []BalanceStart            `json:"starts,omitempty"`
 	Weights              *BalanceWeights           `json:"weights,omitempty"`
+	WeightsChange        *BalanceChange            `json:"weightsChange,omitempty"`
+	WeightsRestores      *BalanceWeights           `json:"weightsRestores,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -714,6 +716,16 @@ func (v *BalanceStageOne) Validate() error {
 	}
 	if v.Weights != nil {
 		if err := Check(v.Weights, "weights"); err != nil {
+			return err
+		}
+	}
+	if v.WeightsChange != nil {
+		if err := Check(v.WeightsChange, "weightsChange"); err != nil {
+			return err
+		}
+	}
+	if v.WeightsRestores != nil {
+		if err := Check(v.WeightsRestores, "weightsRestores"); err != nil {
 			return err
 		}
 	}
@@ -835,9 +847,10 @@ func (v *BalanceStageOneSplit) Validate() error {
 }
 
 type BalanceStart struct {
-	Drawn   *string `json:"drawn,omitempty"`
-	Harness string  `json:"harness"`
-	Reason  *string `json:"reason,omitempty"`
+	Drawn    *string `json:"drawn,omitempty"`
+	Harness  string  `json:"harness"`
+	Override *bool   `json:"override,omitempty"`
+	Reason   *string `json:"reason,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

@@ -84,17 +84,21 @@ func readModelClass(q *Request, id string, revision int64) (contract.ModelClassD
 }
 
 func (k *dispatchContext) directorSettings(q *Request, email string) (contract.PersonSettings, error) {
-	if ps, ok := k.settings[email]; ok {
-		return ps, nil
-	}
-	ps, err := personSettings(q, email)
-	if err == nil {
+	ps, ok := k.settings[email]
+	if !ok {
+		var err error
+		if ps, err = personSettings(q, email); err != nil {
+			return ps, err
+		}
 		if k.settings == nil {
 			k.settings = map[string]contract.PersonSettings{}
 		}
 		k.settings[email] = ps
 	}
-	return ps, err
+	if email == installationBalanceKey {
+		return k.effectiveShares(q, ps, nowMs())
+	}
+	return ps, nil
 }
 
 func pinnedModelClass(q *Request, ref contract.DefinitionRef) (contract.ModelClassDefinition, error) {

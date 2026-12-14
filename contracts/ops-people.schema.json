@@ -102,9 +102,11 @@
       "computers": {"type": "array", "items": {"$ref": "#/$defs/BalanceStageOneComputer"}},
       "split": {"$ref": "#/$defs/BalanceStageOneSplit"},
       "weights": {"$ref": "#/$defs/BalanceWeights"},
+      "weightsChange": {"$ref": "#/$defs/BalanceChange", "$comment": "Who set the current shares, when, and the end time of a zero share. Read unscoped: every reader sees it."},
+      "weightsRestores": {"$ref": "#/$defs/BalanceWeights", "$comment": "The shares that return at the end time. Absent: preference order returns."},
       "starts": {"type": "array", "items": {"$ref": "#/$defs/BalanceStart"}}
     }},
-    "BalanceStart": {"type": "object", "required": ["harness"], "properties": {"harness": {"type": "string"}, "drawn": {"type": "string"}, "reason": {"type": "string"}}},
+    "BalanceStart": {"type": "object", "required": ["harness"], "properties": {"harness": {"type": "string"}, "drawn": {"type": "string"}, "reason": {"type": "string"}, "override": {"type": "boolean", "$comment": "The drawn kind has a zero share and took the start because no kind with a share could."}}},
     "BalanceStageOneQueued": {"type": "object", "additionalProperties": false, "required": ["count", "reason"], "properties": {"count": {"type": "integer"}, "reason": {"type": "string"}}},
     "BalanceStageOneAgent": {"type": "object", "additionalProperties": false, "required": ["id", "name", "running", "value", "availability"], "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "running": {"type": "integer"}, "value": {"type": "string"}, "availability": {"type": "string"}, "until": {"type": "integer"}, "preference": {"$ref": "#/$defs/BalancePreferenceView"}, "codingPreferences": {"$ref": "#/$defs/BalanceStageOneAgentCodingPreferences"}}},
     "BalanceStageOneAgentCodingPreferences": {"type": "object", "additionalProperties": false, "required": ["prefer", "default", "avoid"], "properties": {"prefer": {"$ref": "#/$defs/BalanceCodingPreference"}, "default": {"$ref": "#/$defs/BalanceCodingPreference"}, "avoid": {"$ref": "#/$defs/BalanceCodingPreference"}}},

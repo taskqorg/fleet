@@ -425,6 +425,9 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	stageOne := balanceStageOne(&out, k, coding, installation, settings, o.now)
 	if installation.Weights != nil && validBalanceWeights(*installation.Weights) {
 		stageOne.Weights = installation.Weights
+		if err := balanceSharesProvenance(q, &stageOne, installation.Weights); err != nil {
+			return out, err
+		}
 		var ready, blocked []string
 		for i, kind := range balanceWeightKinds {
 			if (*installation.Weights)[i] == 0 {

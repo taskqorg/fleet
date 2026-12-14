@@ -3,12 +3,17 @@ import { Slider, SliderControl, SliderThumb, SliderTrack } from '@ui-sdk/solid/s
 import { Button, ErrorBanner } from './primitives.tsx';
 import { FillBar } from './metrics.tsx';
 import { harnesses, balanceHarnesses } from '../registry.ts';
+import { zonedTime } from '../format.ts';
 
 export const kinds = balanceHarnesses.map(h => h.id);
 export type AgentKind = typeof kinds[number];
 const initials = Object.fromEntries(balanceHarnesses.map(h => [h.id, h.balanceToken]));
 export type Weights = [number, number, number];
 export type Pick = { kind: AgentKind; reason?: string };
+/** Who set the shares in force, and the end time of a zero share with what returns then (null: preference order). */
+export type ActiveShares = { setBy?: string | null; until?: number | null; restores?: Weights | null };
+/** A zero share ends within 7 days (work-allocation.md, Owner-set shares). */
+export const maxZeroShareMinutes = 7 * 24 * 60;
 export type AmountChange = { field: 'weights'; value: Weights | null; until?: number } | { field: 'switchPct'; id: string; value: number | null };
 export type AmountActions = {
   preview: (change: AmountChange) => Promise<string>;
@@ -76,15 +81,26 @@ function restore(anchor: Anchor) {
 
 export function ConversationShares(p: {
   weights: Weights | null; initialWeights: Weights; picks: Pick[] | null; actions: AmountActions; editable: boolean;
+  active?: ActiveShares | null; now?: () => number;
 }) {
   const [draft, setDraft] = createSignal<AgentKind[] | null>();
   const [anchor, setAnchor] = createSignal<Anchor>();
   const [review, setReview] = createSignal(false);
   const [receipt, setReceipt] = createSignal('');
   const [error, setError] = createSignal('');
+  const [minutes, setMinutes] = createSignal('');
+  const [until, setUntil] = createSignal<number>();
+  const minutesId = createUniqueId();
   const values = () => draft() ?? (p.weights ? toSlots(p.weights) : []);
   const counts = createMemo(() => summarize(values()));
-  const change = (): AmountChange => ({ field: 'weights', value: draft() ? counts() : null });
+  const hasZero = () => !!draft() && counts().includes(0);
+  const minutesValid = () => Number.isInteger(Number(minutes())) && Number(minutes()) >= 1 && Number(minutes()) <= maxZeroShareMinutes;
+  const change = (): AmountChange => ({ field: 'weights', value: draft() ? counts() : null, until: hasZero() ? until() : undefined });
+  const startReview = () => {
+    // One timestamp for Preview and Apply: the end time shown before Apply is the one sent.
+    if (hasZero()) setUntil((p.now ?? Date.now)() + Number(minutes()) * 60_000);
+    setReview(true);
+  };
   let firstToken: HTMLButtonElement | undefined;
   const begin = (opener: HTMLElement) => {
     setAnchor(anchorFor(opener));
@@ -96,6 +112,8 @@ export function ConversationShares(p: {
     setAnchor(undefined);
     setDraft(undefined);
     setReview(false);
+    setMinutes('');
+    setUntil(undefined);
     if (next) setReceipt(next);
     if (source) restore(source);
   }
@@ -123,6 +141,8 @@ export function ConversationShares(p: {
             </Show>}</For>
           </div>
           <p class="amount-sum" aria-live="polite">{kinds.map((kind, i) => `${harnesses[kind].label} ${counts()[i] * 10}%`).join(' · ')}</p>
+          <Show when={!anchor() && p.active?.setBy}><p class="muted">Set by {p.active!.setBy}</p></Show>
+          <Show when={!anchor() && p.active?.until}>{end => <p class="muted">Restores {p.active!.restores ? 'previous shares' : 'preference order'} {zonedTime(end(), 'UTC')}</p>}</Show>
         </Show>
         <Show when={anchor() && draft() && !review()}>
           <Slider class="amount-boundaries" min={0} max={10} step={1} value={[counts()[0], counts()[0] + counts()[1]]}
@@ -136,8 +156,15 @@ export function ConversationShares(p: {
             </SliderTrack></SliderControl>
           </Slider>
           <p class="muted">Tap a token to change its kind, or drag a boundary.</p>
+          <Show when={hasZero() && !review()}>
+            <label for={minutesId}>Restore after (minutes)</label>
+            <input id={minutesId} class="quota-number" type="number" inputmode="numeric" min="1" max={maxZeroShareMinutes} step="1" required
+              value={minutes()} onInput={event => setMinutes(event.currentTarget.value)} />
+            <p class="muted">A zero share requires an end time, up to 7 days away.</p>
+          </Show>
         </Show>
         <p class="muted">Each new conversation draws once. An unavailable kind passes the start to the next by weight.</p>
+        <Show when={p.weights?.includes(0) || hasZero()}><p class="muted">A 0% kind can start when no kind with a share can take the task.</p></Show>
       </div>
       <div class="amount-column">
         <h3>Last ten starts</h3>
@@ -153,11 +180,12 @@ export function ConversationShares(p: {
       </div>
     </div>
     <Show when={anchor()}><Show when={review()} fallback={<div class="amount-actions">
-      <Button label="Review shares" kind="primary" onClick={() => setReview(true)} />
+      <Button label="Review shares" kind="primary" disabledReason={hasZero() && !minutesValid() ? 'Enter minutes from 1 to ' + maxZeroShareMinutes + ' for a zero share' : undefined} onClick={startReview} />
       <Show when={p.weights}><Button label="Use preference order" kind="quiet" onClick={() => { setDraft(null); setReview(true); }} /></Show>
       <Button label="Cancel" kind="quiet" onClick={() => close()} />
     </div>}>
       <Show when={!draft()}><p>Return to Prefer, Normal and Avoid for new conversations.</p></Show>
+      <Show when={hasZero() && until()}>{end => <p>Restores {p.weights ? 'previous shares' : 'preference order'} {zonedTime(end(), 'UTC')}</p>}</Show>
       <AmountReview actions={p.actions} change={change()} cancel={() => close()} applied={close} />
     </Show></Show>
     <Show when={receipt() && !anchor()}><Button label="Undo shares" kind="quiet" onClick={async () => {
