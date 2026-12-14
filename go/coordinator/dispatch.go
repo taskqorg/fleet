@@ -2345,7 +2345,15 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				}
 				claimed.rest["reviewNote"] = jsonBytes("Review runs on the writer's agent kind in its own conversation and profile. " + review.Reason)
 			}
-			if _, err := a.startCandidate(q, claimed, best); err != nil {
+			_, startErr := a.startCandidate(q, claimed, best)
+			if best.sharesUntil != 0 && nowMs() >= best.sharesUntil { // the start command's own work can cross the end time, whatever it returned
+				if err := exec(q, "ROLLBACK TO SAVEPOINT start_command"); err != nil {
+					return err
+				}
+				wakeDispatchAfter(q)
+				return nil
+			}
+			if err := startErr; err != nil {
 				var pending *designBuildWait
 				if errors.As(err, &pending) || errors.Is(err, errTaskMessagePermission) {
 					reason := err.Error()
@@ -2391,13 +2399,6 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					skipCandidate(best, RefusalPlacementStartRefused, "placement:start-refused", queued.StopDetail)
 					return recordDecision(q, &queued, polling, cs, nil)
 				}
-				return nil
-			}
-			if best.sharesUntil != 0 && nowMs() >= best.sharesUntil { // the start command's own work can cross the end time too
-				if err := exec(q, "ROLLBACK TO SAVEPOINT start_command"); err != nil {
-					return err
-				}
-				wakeDispatchAfter(q)
 				return nil
 			}
 			if err := exec(q, "RELEASE SAVEPOINT start_command"); err != nil {

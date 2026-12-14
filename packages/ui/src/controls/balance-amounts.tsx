@@ -96,12 +96,17 @@ export function ConversationShares(p: {
   const hasZero = () => !!draft() && counts().includes(0);
   const minutesValid = () => Number.isInteger(Number(minutes())) && Number(minutes()) >= 1 && Number(minutes()) <= maxZeroShareMinutes;
   const change = (): AmountChange => ({ field: 'weights', value: draft() ? counts() : null, until: hasZero() ? until() : undefined });
+  let reading = false;
   const startReview = async () => {
+    if (reading) return; // a second click must not overwrite the end time a first reply already fixed
+    reading = true;
     // One timestamp for Preview and Apply: the end time shown before Apply is the one sent.
     if (hasZero()) {
       try { setUntil((await (p.now ?? Date.now)()) + Number(minutes()) * 60_000); }
       catch (err) { setError(err instanceof Error ? err.message : 'The time could not be read.'); return; }
+      finally { reading = false; }
     }
+    reading = false;
     setReview(true);
   };
   let firstToken: HTMLButtonElement | undefined;
