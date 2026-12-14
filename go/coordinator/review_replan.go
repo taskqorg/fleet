@@ -288,6 +288,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 			// same candidate continues without asking the owner.
 			r.KeepByRule, r.AppliedAt = true, nil
 			r.OldText, r.OldLiveCheck = deref(t.ExpectedOutcome), check
+			r.Change.ContinueKey = newID()
 			id, err := problemRaiseID(q, reviewReplanSource, Problem{
 				Cause: p.Cause, ProjectID: deref(t.ProjectID), Text: "Review continues on the same candidate for " + firstString(deref(t.Code), t.ID),
 				Data: r, RefreshText: true, Unowned: true,
@@ -626,7 +627,7 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 	if err := replanOwnerDecisionStated(proposal); err != nil {
 		return err
 	}
-	if proposal.OwnerDecision != nil && *proposal.OwnerDecision == "expected-outcome" && (r.ExpectedOutcome == nil || *r.ExpectedOutcome == planning.OldText) {
+	if proposal.OwnerDecision != nil && *proposal.OwnerDecision == "expected-outcome" && (r.ExpectedOutcome == nil || !droppedReviewOutcome(planning.OldText, *r.ExpectedOutcome)) {
 		return fail(400, "ownerDecision expected-outcome needs proposed text that drops or changes an expected-outcome line")
 	}
 	for _, value := range []*string{proposal.Level, proposal.Theme} {
@@ -886,7 +887,9 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		if r.ProposedText != nil {
 			// A changed live check is no longer the same slice.
 			r.KeepByRule = !changedDuringReplan && replanPreservesCandidate(r.OldText, *r.ProposedText) &&
-				(r.ProposedLiveCheck == nil || strings.TrimSpace(*r.ProposedLiveCheck) == r.OldLiveCheck)
+				(r.ProposedLiveCheck == nil || strings.TrimSpace(*r.ProposedLiveCheck) == r.OldLiveCheck) &&
+				landingCheckLine(r.OldText) == landingCheckLine(*r.ProposedText) &&
+				briefObservationWindow.MatchString(r.OldText) == briefObservationWindow.MatchString(*r.ProposedText)
 		} else if changedDuringReplan {
 			r.KeepByRule = false
 		}
@@ -1188,7 +1191,11 @@ func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConverge
 		if err := sessionPut(q, &s); err != nil {
 			return err
 		}
-		request := "review-replan:continue:" + p.ID + ":" + rc.PRHead
+		request := "review-replan:continue:" + p.ID
+		if rc.ContinueKey != "" {
+			// A second trip may keep the same head: its turn needs its own request.
+			request += ":" + rc.ContinueKey
+		}
 		submitted, err := agentSubmit(q, &contract.MessageSendRequest{
 			SessionId: &s.ID, RequestId: &request, Text: &text,
 		}, "wake")
@@ -1624,7 +1631,10 @@ func reviewFindingsShrinking(q *Request, taskID string, since *time.Time) (bool,
 		if err != nil {
 			return false, err
 		}
-		if _, verdict, _ := reviewVerdictDetail(report); strings.HasPrefix(strings.ToLower(verdict), "fail") {
+		_, verdict, _ := reviewVerdictDetail(report)
+		if strings.HasPrefix(strings.ToLower(verdict), "pass") {
+			counts = nil // a Pass resets the series
+		} else if strings.HasPrefix(strings.ToLower(verdict), "fail") {
 			counts = append(counts, len(replanFindingLine.FindAllString(report, -1)))
 		}
 	}

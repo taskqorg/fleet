@@ -35,6 +35,7 @@ type reviewConvergenceReportSlot struct {
 }
 
 type reviewConvergenceData struct {
+	ContinueKey             string                        `json:"continueKey,omitempty"`
 	TaskCode                string                        `json:"taskCode,omitempty"`
 	Title                   string                        `json:"title,omitempty"`
 	FailCount               int                           `json:"failCount"`
