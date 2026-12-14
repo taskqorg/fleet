@@ -224,3 +224,43 @@ func TestTaskRetryStartKeyConflictWritesNothing(t *testing.T) {
 		t.Fatalf("state = %s", state)
 	}
 }
+
+// The retry answers the open failure-triage card: none stays open, and a later failure opens exactly one new card.
+func TestTaskRetryWithdrawsFailureTriage(t *testing.T) {
+	e := retryFixture(t)
+	h := e.ownerHeaders()
+	task, _ := seedFailedRetryTask(t, e)
+	triage := func(state string) int {
+		t.Helper()
+		var n int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state=$2 AND data ? 'taskFailureTriage'`, task, state).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := triage("open"); n != 1 {
+		t.Fatalf("open triage before retry = %d, want 1", n)
+	}
+	var got contract.TaskDetail
+	e.opInto(t, "task_retry", doc{"taskId": task, "reason": "flaky host"}, h, &got)
+	if n := triage("open"); n != 0 {
+		t.Fatalf("open triage after retry = %d, want 0", n)
+	}
+	var reason, actor string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->'withdrawal'->>'reason',''), coalesce(data->'withdrawal'->>'actor','')
+		FROM question WHERE task_id=$1 AND state='withdrawn' AND data ? 'taskFailureTriage'`, task).Scan(&reason, &actor); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "Task retried: flaky host" || actor == "" {
+		t.Fatalf("withdrawal reason=%q actor=%q", reason, actor)
+	}
+	// The retried run fails as well: the task fails again with exactly one new open triage card.
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed', observation='confirmed', problem='step:boom' WHERE task_id=$1 AND state<>'failed'`, task)
+	e.opInto(t, "task_update", doc{"taskId": task, "action": "fail"}, h, &got)
+	if got.State != contract.TaskStateFailed {
+		t.Fatalf("state after second failure = %s", got.State)
+	}
+	if open, withdrawn := triage("open"), triage("withdrawn"); open != 1 || withdrawn != 1 {
+		t.Fatalf("after second failure open=%d withdrawn=%d, want 1 and 1", open, withdrawn)
+	}
+}

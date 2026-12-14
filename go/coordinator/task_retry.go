@@ -55,6 +55,9 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	}
 	host := strings.TrimSpace(deref(r.AvoidHost))
 	if bodyKeys(q)["avoidHost"] { // present, even as null or empty: it must name a registered host
+		if host == "" {
+			return none, fail(400, "avoidHost must name a registered host")
+		}
 		if ok, err := unscoped(q, func() (bool, error) {
 			return q.db().HostRegisteredInProject(q.ctx(), db.HostRegisteredInProjectParams{HostID: host, ProjectID: deref(t.ProjectID)})
 		}); err != nil {
@@ -99,6 +102,17 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	}
 	if isTrue(out.Existing) {
 		return none, fail(409, "requestId already started a run: use a new requestId")
+	}
+	// The retry answers the failure: its open triage card is withdrawn with the retry's actor and reason,
+	// so a later failure opens exactly one new card.
+	triage, err := q.db().TaskOpenFailureTriage(q.ctx(), &id)
+	if err != nil {
+		return none, err
+	}
+	for _, card := range triage {
+		if err := withdrawLifecycleDecision(q, card.ID, card.ProjectID, "Task retried: "+reason); err != nil {
+			return none, err
+		}
 	}
 	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
 		return none, err

@@ -749,6 +749,12 @@ WHERE t.id=sqlc.arg(task_id)::text AND w.closed_at IS NULL
 ORDER BY (s.task_id IS NOT DISTINCT FROM t.id) DESC, w.last_at DESC, w.id
 LIMIT 1;
 
+-- name: TaskOpenFailureTriage :many
+-- The open failure-triage cards of a task: a retry answers them by reopening the task.
+SELECT id,project_id FROM question
+WHERE task_id=$1 AND state='open' AND tombstoned_at IS NULL AND data ? 'taskFailureTriage'
+ORDER BY seq;
+
 -- name: TaskHasFailureTriage :one
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND data ? 'taskFailureTriage')::boolean;
 
