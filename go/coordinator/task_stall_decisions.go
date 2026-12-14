@@ -220,7 +220,20 @@ func withdrawTechnicalRecoveryCard(q *Request, p db.Problem, row db.Question) er
 			return err
 		}
 	}
-	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true})
+	params := db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true}
+	if p.Phase == "escalated" {
+		params.Phase = ptr("stuck") // no owner decision exists: duty's stuck reporting keeps the Problem
+	}
+	if err := q.db().ProblemUpdate(q.ctx(), params); err != nil {
+		return err
+	}
+	if p.StallStage != nil && *p.StallStage == "owner" && p.StallSince != nil {
+		// The owner stage is a person wait and leaves duty health: return to the stuck diagnosis stage.
+		return q.db().WorkStallStage(q.ctx(), db.WorkStallStageParams{
+			ID: p.ID, Since: tsOf(p.StallSince), Stage: "diagnosis", OwnerBotID: p.OwnerBotID,
+		})
+	}
+	return nil
 }
 
 // checkedRecoveryControls is shared by recovery card construction and projection.

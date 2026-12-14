@@ -2839,15 +2839,19 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				t.Fatalf("phase = %q, want stuck (%v)", phase, err)
 			}
 			// Stuck has a limit too: one window later the owner rung takes it. A technical
-			// stall (latest worker run succeeded, no typed owner-only reason) reaches the
-			// rung without an owner card; only a task with no worker run opens one.
+			// stall (latest worker run succeeded, no typed owner-only reason) stays stuck for
+			// duty with no owner card; only a task with no worker run reaches the owner.
 			pass(time.Now().Add(3*workStallPassWindow + time.Minute))
 			var stage string
 			var reached bool
+			wantStage := "diagnosis" // technical: stays stuck for duty, no owner rung
+			if tc.inferred {
+				wantStage = "owner"
+			}
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT stall_stage, question_id IS NOT NULL OR data ? 'cardFault'
 				FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, recoveryExhaustedStall)).Scan(&stage, &reached); err != nil ||
-				stage != "owner" || reached != tc.inferred {
-				t.Fatalf("stuck diagnosis past its limit: stage=%q card or fault=%v (%v), want the owner rung with card=%v", stage, reached, err, tc.inferred)
+				stage != wantStage || reached != tc.inferred {
+				t.Fatalf("stuck diagnosis past its limit: stage=%q card or fault=%v (%v), want stage %q with card=%v", stage, reached, err, wantStage, tc.inferred)
 			}
 		})
 	}

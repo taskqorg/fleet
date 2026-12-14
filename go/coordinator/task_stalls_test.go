@@ -978,6 +978,110 @@ func TestWorkStallUsesCurrentWorkerOutcome(t *testing.T) {
 		}
 	})
 
+	t.Run("coordinator path: worker failed then review succeeded opens the card; legacy card withdrawn then typed decision", func(t *testing.T) {
+		recovery := func(task, exec string) db.Problem {
+			pid := newID()
+			since := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+			lifecycleSQL(t, e, `INSERT INTO problem(id,project_id,cause,source,text,data,stall_since,stall_stage,owner_bot_id,phase)
+				VALUES($1,'specq',$2,'task-recovery','Recovery lease expired',
+					jsonb_build_object('taskId',$3::text,'executionId',$4::text,'stallKind','recovery_exhausted','reason','The recovery lease expired'),
+					$5,'owner',$6,'new')`, pid, taskRecoveryCause(task, recoveryExhaustedStall), task, exec, since, dutyBot)
+			var p db.Problem
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+				p, err = q.db().ProblemGet(q.ctx(), pid)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		ask := func(pid string) string {
+			t.Helper()
+			var card string
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				cur, err := q.db().ProblemGet(q.ctx(), pid)
+				if err != nil {
+					return err
+				}
+				card, err = askWorkStallDecision(q, cur, "")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return card
+		}
+		prep := func(workerState, reviewState string) (string, string) {
+			task, session, workerExec := newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, workerExec, workerState)
+			lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting delivery proof (project delivery observer)',directed_by=$2 WHERE id=$1`, task, testOwnerEmail)
+			lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, session)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq',started_at=now()-interval '5 minutes',ended_at=now()-interval '4 minutes' WHERE id=$1`, workerExec)
+			reviewSession := newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by,payload) VALUES($1,$2,$3,'{"access":"read","branch":false,"role":"reviewer"}'::jsonb)`, reviewSession, task, testOwnerEmail)
+			insertExec(task, reviewSession, newID(), reviewState, true, "")
+			return task, workerExec
+		}
+		openCards := func(pid string) (n int) {
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE data->>'problemId'=$1 AND state='open'`, pid).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+
+		// Worker failed, review succeeded: not technical, one card, repeats add none.
+		task, exec := prep("failed", "succeeded")
+		p := recovery(task, exec)
+		if first := ask(p.ID); first == "" {
+			t.Fatal("worker failed then review succeeded must open an owner card")
+		}
+		ask(p.ID)
+		if n := openCards(p.ID); n != 1 {
+			t.Fatalf("open cards = %d, want 1 (repeat must not duplicate)", n)
+		}
+
+		// Worker succeeded, review failed: technical. A legacy card without stallKey is
+		// withdrawn with the marker, repeats stay quiet, and a typed decision then opens one card.
+		task, exec = prep("succeeded", "failed")
+		p = recovery(task, exec)
+		legacy := newID()
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,asked_by,addressed_to,data)
+			VALUES($1,'operator_decision','specq','Recovery lease expired','["Diagnose","Cancel"]','fleet',$2,
+				jsonb_build_object('problemId',$3::text,'stallEscalation',true,'escalation','work-stall','stallActions',jsonb_build_array('diagnose','cancel')))`,
+			legacy, testOwnerEmail, p.ID)
+		lifecycleSQL(t, e, `UPDATE problem SET question_id=$2,phase='escalated' WHERE id=$1`, p.ID, legacy)
+		for i := 0; i < 2; i++ {
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				cur, err := q.db().ProblemGet(q.ctx(), p.ID)
+				if err != nil {
+					return err
+				}
+				if err := repairLegacyStallCard(q, cur); err != nil {
+					return err
+				}
+				_, err = askWorkStallDecision(q, cur, "")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var kind, phase string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(q.data->'withdrawal'->>'kind',''), p.phase FROM question q, problem p WHERE q.id=$1 AND p.id=$2`, legacy, p.ID).Scan(&kind, &phase); err != nil {
+			t.Fatal(err)
+		}
+		if kind != "technical_recovery" || phase != "stuck" || openCards(p.ID) != 0 {
+			t.Fatalf("legacy card: withdrawal=%q phase=%q open=%d, want technical_recovery/stuck/0", kind, phase, openCards(p.ID))
+		}
+		// The audit moves a typed owner-only stall back to the owner stage.
+		lifecycleSQL(t, e, `UPDATE problem SET data=data||'{"ownerOnlyReason":"access"}'::jsonb,stall_stage='owner' WHERE id=$1`, p.ID)
+		if card := ask(p.ID); card == "" || openCards(p.ID) != 1 {
+			t.Fatalf("typed owner-only decision after withdrawal: card=%q open=%d, want one card", card, openCards(p.ID))
+		}
+		ask(p.ID)
+		if n := openCards(p.ID); n != 1 {
+			t.Fatalf("typed repeat opened %d cards, want 1", n)
+		}
+	})
+
 	t.Run("failed placement attempt after succeeded execution is non-authoritative", func(t *testing.T) {
 		task, session, succeededExec := newID(), newID(), newID()
 		attemptExec := succeededExec + ":attempt:" + newID()

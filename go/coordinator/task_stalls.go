@@ -595,6 +595,19 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 	if !d.StallEscalation || deref(row.AskedBy) != "fleet" {
 		return nil
 	}
+	// A technical stall retires any open generated card with the marker, keyed or legacy,
+	// so a later typed owner-only decision is not matched to it.
+	if row.State == db.QuestionStateOpen {
+		var evidence workStallEvidence
+		if err := lenientDecode(p.Data, &evidence); err != nil {
+			return err
+		}
+		if quiet, err := technicalRecoveryStall(q, evidence); err != nil {
+			return err
+		} else if quiet {
+			return withdrawTechnicalRecoveryCard(q, p, row)
+		}
+	}
 	if d.Key != nil && !passive {
 		if row.State != db.QuestionStateOpen || (d.Escalation != "work-stall" && d.Escalation != "only-you") {
 			return nil
@@ -606,15 +619,6 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 				return err
 			}
 			return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true})
-		}
-		var evidence workStallEvidence
-		if err := lenientDecode(p.Data, &evidence); err != nil {
-			return err
-		}
-		if quiet, err := technicalRecoveryStall(q, evidence); err != nil {
-			return err
-		} else if quiet {
-			return withdrawTechnicalRecoveryCard(q, p, row)
 		}
 		var staleFailedCopy bool
 		if d.Key.Kind == recoveryExhaustedStall && d.Key.TaskID != "" {
@@ -1077,6 +1081,14 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			// at most limitPassCap stalls, so a deploy brings no burst of cards.
 			if limitClockStart(p.PhaseAt).Add(workStallPassWindow).After(now) || !takeLimitBudget(q) {
 				return nil
+			}
+			// A technical stall has no owner decision to wait for: it stays stuck for duty.
+			var evidence workStallEvidence
+			if err := lenientDecode(p.Data, &evidence); err != nil {
+				return err
+			}
+			if quiet, err := technicalRecoveryStall(q, evidence); err != nil || quiet {
+				return err
 			}
 			return workStallStage(q, p.ID, deref(p.ProjectID), nil, "owner", *p.StallSince, now)
 		}
