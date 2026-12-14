@@ -135,7 +135,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	return d
 }()
 
-var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "outsideAgents", "risks", "approvals"}
+var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "outsideAgents", "risks", "approvals", "accessServer"}
 var itemKeys = map[string][]string{"repos": {"id", "remote", "forge", "host", "defaultBranch", "connection", "path"}, "environments": {"hostId", "checkoutPath", "repo", "nativeBun"}, "identity": {"name", "email"}}
 var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
 
@@ -208,7 +208,7 @@ func identityCheck(what string, in map[string]json.RawMessage) error {
 func projectSettings(p any) (rawObject, []string, error) {
 	unknown := []string{}
 	bad := func(k string) error {
-		if k == "execution.profiles" || k == "errors.bugsink" || k == "errors.ignore" || k == "data" || k == "outsideAgents" || k == "risks" || k == "approvals" {
+		if k == "execution.profiles" || k == "errors.bugsink" || k == "errors.ignore" || k == "data" || k == "outsideAgents" || k == "risks" || k == "approvals" || k == "accessServer" {
 			return fail(400, "Invalid project setting "+k)
 		}
 		return fail(500, "Invalid project setting "+k)
@@ -216,6 +216,9 @@ func projectSettings(p any) (rawObject, []string, error) {
 	isObj := func(v json.RawMessage) bool { return jsonKind(v) == '{' }
 	isArr := func(v json.RawMessage) bool { return jsonKind(v) == '[' }
 	check := func(k string, v, d json.RawMessage) error {
+		if k == "accessServer" && !isNull(v) && jsType(v) != "string" {
+			return bad(k)
+		}
 		if k == "outsideAgents" && !isNull(v) && jsType(v) != "boolean" {
 			return bad(k)
 		}
@@ -242,7 +245,7 @@ func projectSettings(p any) (rawObject, []string, error) {
 		d := settingsDefaults[k]
 		v, present := in[k]
 		if !present {
-			if k == "agentSiteAccess" || k == "delivery" {
+			if k == "agentSiteAccess" || k == "delivery" || k == "accessServer" {
 				continue
 			}
 			out[k] = d

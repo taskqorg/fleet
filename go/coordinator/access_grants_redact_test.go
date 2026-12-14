@@ -162,14 +162,16 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 func TestAccessGrantAskAsker(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
-	const project, empty = "ask-fixture", "ask-empty"
+	const project, empty, bound = "ask-fixture", "ask-empty", "ask-bound"
 	const asker, other = "ask-asker@trial.test", "ask-other@trial.test"
 	for _, id := range []string{project, empty} {
 		e.opInto(t, "project_create", doc{"id": id, "requestId": "create-" + id,
 			"content": doc{"settings": doc{"id": id, "name": id, "contextFiles": []string{}}, "contextFiles": []doc{}}}, e.ownerHeaders(), &doc{})
 	}
+	e.opInto(t, "project_create", doc{"id": bound, "requestId": "create-" + bound, "content": doc{"settings": doc{"id": bound, "name": bound, "accessServer": "ask-spare",
+		"contextFiles": []string{}}, "contextFiles": []doc{}}}, e.ownerHeaders(), &doc{})
 	for _, email := range []string{asker, other} {
-		e.opInto(t, "people_update", doc{"email": email, "name": email, "roles": []string{"operator"}, "projects": []string{project, empty}, "baseVersion": ""},
+		e.opInto(t, "people_update", doc{"email": email, "name": email, "roles": []string{"operator"}, "projects": []string{project, empty, bound}, "baseVersion": ""},
 			e.ownerHeaders(), &contract.PeopleUpdateReply{})
 	}
 	for _, id := range []string{"ask-db", "ask-spare"} { // invented documentation addresses
@@ -187,6 +189,9 @@ func TestAccessGrantAskAsker(t *testing.T) {
 	}
 	if code, reply := ask(asker, empty, "r-multi", "orders"); code != 409 || strings.Contains(string(jsonBytes(reply)), "ask-db") || strings.Contains(string(jsonBytes(reply)), "ask-spare") {
 		t.Fatalf("first ask on a project with no server, several in Fleet: %d %v", code, reply)
+	}
+	if code, reply := ask(asker, bound, "r-bound", "orders"); code != 200 || reply["server"] != "ask-spare" {
+		t.Fatalf("first ask on a project bound to its server by the owner: %d %v", code, reply)
 	}
 	code, reply := ask(asker, project, "r-one", "orders")
 	if code != 200 || reply["server"] != "ask-db" || reply["state"] != "asked" || reply["redacted"] != true || reply["user"] != nil || reply["recipe"] != nil {
@@ -227,12 +232,71 @@ func TestAccessGrantAskAsker(t *testing.T) {
 	if code, again := write("r-write"); code != 200 || again["id"] != wid {
 		t.Fatalf("retry after the audience changed: %d %v", code, again)
 	}
-	// Two servers of the project's own: the error names them, nothing else.
+	// Two servers of the project's own: the error names only servers of grants the caller may use, never expired or
+	// out-of-audience grants (F10) or connection details.
+	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at, payload) VALUES ('ask-secret', '192.0.2.78', 'ssh-ed25519 AAAAinventedaskkey', now(), '{}')`)
+	lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, payload, expires_at)
+		VALUES ('ask-secret-exp', $1, 'ask-secret', 'postgres', 'read', 'ready', 'ask-secret-exp', $2, '{"scope": {"database": "appdb", "tables": ["t"]}}', now() - interval '1 hour')`, project, other)
+	lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, payload)
+		VALUES ('ask-secret-other', $1, 'ask-secret', 'postgres', 'write', 'ready', 'ask-secret-other', $2, $3)`, project, other, `{"scope": {"database": "appdb", "tables": ["t"]}, "people": ["`+other+`"]}`)
 	lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, payload)
 		VALUES ('ask-second', $1, 'ask-spare', 'postgres', 'read', 'declined', 'ask-second', $2, '{"scope": {"database": "appdb", "tables": ["t"]}}')`, project, other)
 	code, reply = ask(asker, project, "r-two", "orders")
-	if body := string(jsonBytes(reply)); code != 409 || !strings.Contains(body, "ask-db") || strings.Contains(body, "192.0.2") {
+	if body := string(jsonBytes(reply)); code != 409 || !strings.Contains(body, "ask-db") || strings.Contains(body, "ask-secret") || strings.Contains(body, "192.0.2") {
 		t.Fatalf("ask naming no server on a project with two: %d %v", code, reply)
+	}
+	// Scope change on a pending grant whose jump server is gone must fail without withdrawing the old card (F11);
+	// an unchanged retry still answers state.
+	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at, payload) VALUES ('ask-jump', '192.0.2.79', 'ssh-ed25519 AAAAinventedaskkey', now(), '{}')`)
+	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, via, host_key, enrolled_at, payload) VALUES ('ask-behind', '192.0.2.80', 'ask-jump', 'ssh-ed25519 AAAAinventedaskkey', now(), '{}')`)
+	code, reply = e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "r-hop", "server": "ask-behind", "kind": "postgres", "level": "read",
+		"scope": doc{"database": "appdb", "tables": []string{"orders"}}, "reason": "invented reason"}, e.ownerHeaders())
+	if code != 200 || reply["questionId"] == nil {
+		t.Fatalf("ask behind jump server: %d %v", code, reply)
+	}
+	hopQID := reply["questionId"].(string)
+	lifecycleSQL(t, e, `ALTER TABLE access_server DROP CONSTRAINT access_server_via_fkey`)
+	lifecycleSQL(t, e, `DELETE FROM access_server WHERE id = 'ask-jump'`)
+	if code, again := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "r-hop", "server": "ask-behind", "kind": "postgres", "level": "read",
+		"scope": doc{"database": "appdb", "tables": []string{"orders"}}, "reason": "invented reason"}, e.ownerHeaders()); code != 200 || again["state"] != "asked" {
+		t.Fatalf("unchanged retry after jump server removed: %d %v", code, again)
+	}
+	if code, bad := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "r-hop", "server": "ask-behind", "kind": "postgres", "level": "read",
+		"scope": doc{"database": "appdb", "tables": []string{"payments"}}, "reason": "invented reason"}, e.ownerHeaders()); code == 200 {
+		t.Fatalf("scope change with missing jump server should fail: %d %v", code, bad)
+	}
+	var hopCardState string
+	if err := e.app.store.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id = $1`, hopQID).Scan(&hopCardState); err != nil || hopCardState != "open" {
+		t.Fatalf("old approval card after failed scope change: state=%q err=%v", hopCardState, err)
+	}
+	// A non-owner's native execution ask puts its recipe card on the owner queue, not in the asking conversation (F12).
+	var nativeQID string
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		q.person = &Person{Email: asker, Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: bound}}}
+		q.agent = "execution:exec-non-owner-f12"
+		res, err := accessGrantAsk(q, &contract.AccessGrantAskRequest{
+			ProjectId: bound, RequestId: "r-native-non-owner", Kind: "postgres", Level: "read",
+			Scope: contract.AccessScope{Database: new("appdb"), Tables: []string{"orders"}}, Reason: "invented reason",
+		})
+		if err != nil {
+			return err
+		}
+		var qid *string
+		if err := q.tx.QueryRow(q.ctx(), `SELECT question_id FROM access_grant WHERE id = $1`, res.Id).Scan(&qid); err != nil {
+			return err
+		}
+		nativeQID = deref(qid)
+		return nil
+	}); err != nil {
+		t.Fatalf("native non-owner ask: %v", err)
+	}
+	var qKind string
+	var qSession, qExec *string
+	if err := e.app.store.pool.QueryRow(e.ctx, `SELECT kind, session_id, execution_id FROM question WHERE id = $1`, nativeQID).Scan(&qKind, &qSession, &qExec); err != nil {
+		t.Fatalf("read native non-owner card: %v", err)
+	}
+	if qKind != "operator_decision" || qSession != nil || qExec != nil {
+		t.Fatalf("non-owner native ask card leaked to conversation: kind=%q session=%v exec=%v", qKind, qSession, qExec)
 	}
 	// An expired grant is not listed or checked.
 	for _, path := range []string{"/api/ops/access_grant_check"} {

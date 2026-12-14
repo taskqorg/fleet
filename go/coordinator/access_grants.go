@@ -761,9 +761,10 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		if srv == "" {
 			srv = g.ServerID
 		}
-		// The jump server is best effort here: an unchanged retry answers state whatever became of the hop.
+		// The jump server is best effort for an unchanged retry, which answers state whatever became of the hop.
 		var via string
-		if _, server, err := accessHops(q, g.ServerID); err == nil {
+		_, server, hopErr := accessHops(q, g.ServerID)
+		if hopErr == nil {
 			via = deref(server.Via)
 		}
 		if g.ServerID == srv && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
@@ -774,6 +775,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		}
 		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named. Only
 		// someone who may withdraw that card replaces it; a card that cannot be read or judged is not replaced.
+		if hopErr != nil { // a replacement card states the exact recipe, hop included
+			return no, hopErr
+		}
 		if g.QuestionID != nil {
 			if err := accessCardWithdrawable(q, *g.QuestionID); err != nil {
 				return no, err
@@ -867,16 +871,29 @@ func accessGrantAskView(q *Request, g accessGrant, via string) contract.AccessGr
 }
 
 // accessServerFor: the server a first ask without one means: the one the project already has a grant on, else the only
-// access server. Several of the project's own: 409 naming them by id; several in Fleet and none of the project's: 409 without ids.
+// access server. Project settings accessServer decides first. Several: 409 naming only servers of grants the caller may use.
 func accessServerFor(q *Request, project string) (string, error) {
+	// The owner's binding of the project to its server: project settings "accessServer".
+	var set struct {
+		Server string `json:"accessServer"`
+	}
+	if raw := projectSettingsOf(q, project); raw != nil {
+		lenientDecode(jsonBytes(raw), &set)
+		if set.Server != "" {
+			return set.Server, nil
+		}
+	}
 	rows, err := q.db().AccessGrantList(q.ctx(), project)
 	if err != nil {
 		return "", err
 	}
-	var ids []string
+	var ids, usable []string
 	for _, r := range rows {
 		if !slices.Contains(ids, r.ServerID) {
 			ids = append(ids, r.ServerID)
+		}
+		if g := accessGrantOf(db.AccessGrantGetRow(r)); accessGrantUsable(q, g) && !slices.Contains(usable, g.ServerID) {
+			usable = append(usable, g.ServerID)
 		}
 	}
 	if len(ids) == 0 {
@@ -888,17 +905,15 @@ func accessServerFor(q *Request, project string) (string, error) {
 			ids = append(ids, s.ID)
 		}
 	}
-	if len(ids) == 1 {
+	switch {
+	case len(ids) == 1:
 		return ids[0], nil
-	}
-	if len(ids) == 0 {
+	case len(ids) == 0:
 		return "", fail(409, "No access server is set up: ask the owner")
+	case len(usable) > 0: // only servers of grants the caller may use are named
+		return "", fail(409, "Name the server: one of "+strings.Join(usable, ", "))
 	}
-	// The project's own servers, by id (the rows are the caller's project's); with none, the owner names the first one.
-	if len(rows) > 0 {
-		return "", fail(409, "Name the server: one of "+strings.Join(ids, ", "))
-	}
-	return "", fail(409, "Several access servers and none yet for project "+project+": name the server the owner gave you, or ask the owner")
+	return "", fail(409, "Several access servers: ask the owner to set accessServer in project "+project+"'s settings, or name the server")
 }
 
 // questionsWithdrawKeep withdraws a card without ending its grant (the grant asks again at once).
@@ -945,7 +960,9 @@ func accessAskCard(q *Request, g accessGrant, via string) (string, error) {
 		}{Approval: scope, Access: struct {
 			Grant string `json:"grant"`
 		}{g.ID}})}
-	if eid, ok := strings.CutPrefix(q.agent, "execution:"); ok {
+	// The card carries the whole recipe (OS user, database role, jump server): only a caller who reads connection details
+	// gets it in their own conversation; any other asker's card goes to the owner alone.
+	if eid, ok := strings.CutPrefix(q.agent, "execution:"); ok && accessOwnerRead(q) {
 		sid, err := q.db().ConnExecutionSession(q.ctx(), eid)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return "", err

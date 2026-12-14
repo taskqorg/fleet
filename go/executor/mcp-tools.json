@@ -412,7 +412,7 @@
         },
         "server": {
           "type": "string",
-          "description": "Optional: the access server's id. Left out, Fleet takes the project's one server; with several of the project's own it names them."
+          "description": "Optional: the access server's id. Left out, Fleet takes the project's configured or only server; with several it names only those of grants you may use."
         },
         "kind": {
           "type": "string",
