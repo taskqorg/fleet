@@ -38,6 +38,7 @@ type balanceExpiry struct {
 func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.BalanceSetReply) (contract.BalanceSetReply, error) {
 	kind, field := r.Item.Kind, r.Field
 	value := r.Value
+	var zeroTokens []int64
 	switch {
 	case field == "intake" && (kind == "host" || kind == "subscription"):
 		mode, _ := jsonAs[string](value)
@@ -72,6 +73,7 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 			if !validBalanceWeights(tokens) {
 				return out, fail(400, "Expected ten whole tokens across Codex, Antigravity and Claude")
 			}
+			zeroTokens = tokens
 			value = jsonBytes(tokens)
 		}
 	case field == "switchPct" && kind == "subscription":
@@ -111,6 +113,9 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 	}
 	resource.extra.Until, err = balanceUntil(r.Until, out.Item, visible, nowMs())
 	if err != nil {
+		return out, err
+	}
+	if err := checkZeroShareEnd(zeroTokens, resource.extra.Until, nowMs()); err != nil {
 		return out, err
 	}
 	out.Value = &r.Value

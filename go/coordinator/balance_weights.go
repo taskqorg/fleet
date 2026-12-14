@@ -73,8 +73,26 @@ const (
 )
 
 type balanceDraw struct {
-	Kind   string `json:"kind"`
-	Reason string `json:"reason,omitempty"`
+	Kind     string `json:"kind"`
+	Reason   string `json:"reason,omitempty"`
+	Override bool   `json:"override,omitempty"`
+}
+
+// maxZeroShareWindow: a zero share ends within this long (work-allocation.md, Owner-set shares).
+const maxZeroShareWindow = 7 * 24 * 60 * 60 * 1000
+
+// checkZeroShareEnd: shares with a zero need an end time at most seven days ahead.
+func checkZeroShareEnd(tokens []int64, until *int64, now int64) error {
+	if !slices.Contains(tokens, 0) {
+		return nil
+	}
+	if until == nil {
+		return fail(400, "until is required when a share is zero: the zero ends and the earlier shares return at that time")
+	}
+	if *until > now+maxZeroShareWindow {
+		return fail(400, "until must be at most 7 days ahead when a share is zero")
+	}
+	return nil
 }
 
 // Order independently of prior starts. Sort all candidates for a kind together
@@ -106,6 +124,7 @@ func orderBalanceDraw(id string, weights []int64, candidates []*candidate) []*ca
 		c.drawnKind = drawn
 		if weight[c.Harness] == 0 {
 			c.zeroShare = c.Skipped == "" || passingCause(c.Cause)
+			c.shareReady = c.Skipped == "" && c.stopBudget == nil
 			if shareExcludable(c) {
 				excludeShare(c)
 			}
@@ -127,6 +146,9 @@ func describeBalanceDraw(candidates []*candidate, winner *candidate) *balanceDra
 				break
 			}
 		}
+	}
+	if winner.shareOverride != "" {
+		draw.Override, draw.Reason = true, winner.shareOverride
 	}
 	return draw
 }
@@ -220,4 +242,37 @@ func balanceNewStarts(q *Request, project *string) ([]contract.BalanceStart, err
 		starts = append(starts, start)
 	}
 	return starts, nil
+}
+
+// applyShareOverride: a zero share never leaves a queued task with no route. When no route can start and every
+// kind with a share is unusable (no subscription applies, paused, out of quota), the first route of a zero-share
+// kind that could have started takes the task, and the decision records the override and why. A route that was
+// itself skipped (a subscription pause included) stays skipped, and a kind with a share that is only saturated
+// keeps the wait. Idempotent: the first pass marks the route.
+func applyShareOverride(cs []*candidate) {
+	var ready *candidate
+	var why string
+	for _, c := range cs {
+		switch {
+		case c.shareOverride != "" || c.Skipped == "" || c.isHome:
+			return
+		case c.shareReady:
+			if ready == nil {
+				ready = c
+			}
+		case c.zeroShare || c.Harness == "":
+		case isBackpressureCause(c.Cause):
+			return
+		case why == "" && c.drawnKind == c.Harness:
+			why = c.Skipped
+		}
+	}
+	if ready == nil {
+		return
+	}
+	if why == "" {
+		why = "no kind with a share can start it"
+	}
+	ready.Skipped, ready.Cause, ready.Stop, ready.shareReady = "", "", false, false
+	ready.shareOverride = "Share of " + ready.Harness + " is 0, used because no kind with a share could take the task: " + why
 }

@@ -182,7 +182,7 @@ export function BalancingStageOne(p: {
         }</For>
       </div>
     </section>
-    <Show when={p.amounts}><ConversationShares weights={p.data.weights ?? null} initialWeights={initialWeights()} picks={p.data.picks ?? null}
+    <Show when={p.amounts}><ConversationShares weights={p.data.weights ?? null} initialWeights={initialWeights()} picks={p.data.picks ?? null} ends={p.data.shareEnd}
       actions={p.amounts!} editable={p.data.installationEditable !== false} /></Show>
     <DetailSection title="Actual split" action={<Choice label="Split window" options={periods} value={p.window} onChange={id => p.setWindow(id as Window)} />}>
       <ShareBar label="Actual split by subscription-equivalent value" parts={split()} value={String} percentOnly

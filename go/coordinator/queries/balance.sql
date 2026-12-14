@@ -10,7 +10,7 @@ ORDER BY seq;
 SELECT DISTINCT ON (target, field) target, field, value, coalesce(on_behalf_of, actor)::text AS set_by, at,
  coalesce(payload->>'reason', '')::text AS reason, payload
 FROM audit_log
-WHERE target = ANY(@targets::text[]) AND field IN ('intake', 'maxConcurrent', 'only', 'take')
+WHERE target = ANY(@targets::text[]) AND field IN ('intake', 'maxConcurrent', 'only', 'take', 'weights')
 ORDER BY target, field, seq DESC;
 
 -- name: BalanceRecentPicks :many
@@ -62,7 +62,7 @@ ORDER BY seq DESC LIMIT 1;
 -- name: BalanceExpiredChanges :many
 SELECT a.id FROM audit_log a
 WHERE (
- (a.field IN ('intake', 'maxConcurrent', 'only', 'take') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= @now_ms::bigint)
+ (a.field IN ('intake', 'maxConcurrent', 'only', 'take', 'weights') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= @now_ms::bigint)
  OR ((a.field = 'preference' OR a.field LIKE 'harnessPreferences.%' OR a.field LIKE 'modelPreferences.%')
      AND a.value ? 'until' AND (a.value->>'until')::bigint <= @now_ms::bigint)
 )

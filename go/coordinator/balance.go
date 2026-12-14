@@ -235,6 +235,7 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		subscriptionIDs = append(subscriptionIDs, account.ID)
 		targets = append(targets, "account:"+account.ID)
 	}
+	targets = append(targets, installationBalanceTarget)
 	for _, id := range projects {
 		if project == "" || id == project {
 			targets = append(targets, "project:"+id)
@@ -425,6 +426,13 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	stageOne := balanceStageOne(&out, k, coding, installation, settings, o.now)
 	if installation.Weights != nil && validBalanceWeights(*installation.Weights) {
 		stageOne.Weights = installation.Weights
+		change := balanceChange(audit[installationBalanceTarget]["weights"], installation.Weights)
+		stageOne.WeightsChange = &change
+		if expiry, ok := jsonAs[balanceExpiry](audit[installationBalanceTarget]["weights"].Payload); ok && change.Until != nil {
+			if restore, ok := jsonAs[*contract.BalanceWeights](expiry.Fallback); ok {
+				stageOne.WeightsRestore = restore
+			}
+		}
 		var ready, blocked []string
 		for i, kind := range balanceWeightKinds {
 			if (*installation.Weights)[i] == 0 {

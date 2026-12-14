@@ -139,7 +139,7 @@ func TestZeroShareRoutesNewWorkToPermittedKind(t *testing.T) {
 	})
 
 	var weights contract.BalanceSetReply
-	e.opInto(t, "balance_set", doc{"item": doc{"kind": "installation", "id": "balancing"}, "field": "weights", "value": []int{0, 0, 10}}, h, &weights)
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "installation", "id": "balancing"}, "field": "weights", "value": []int{0, 0, 10}, "until": time.Now().Add(time.Hour).UnixMilli()}, h, &weights)
 
 	t.Run("zero share: the review runs on the writer's kind with the reviewer profile", func(t *testing.T) {
 		session, writer := review("claude", "claude-only")

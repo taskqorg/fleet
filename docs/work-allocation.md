@@ -64,6 +64,18 @@ Use the conversation ID for the same weighted draw in preview and placement. If 
 
 A fixed profile takes no part in the draw. When its kind has a zero share, its new conversation waits with the reason "Agent kind has no share for new conversations" (cause `placement:balance-shares`, a passing cause: the run starts when the share returns, and a pipeline or Lab step is not failed for it). A saturated route at a zero share also waits on the share. A binding refusal or a reached stop budget keeps its own disposition and reason. A review is a conversation of its own, so the zero share applies to it even when an agent started it. A continued conversation finishes on its kind: a continuation, fork, native resume, handoff and a non-review child keep their placement rules, and the next new conversation uses a permitted kind. Shares never relax trust, grants, a project's `subscriptions[]` or `only` lists, or a host's harness setting.
 
+A zero share always has an end time ([T-FLT-1018](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-1018)). A `balance_set` of installation shares with any kind at zero requires `until`, at most 7 days ahead; without it the operation answers 400 and names `until`. At that time Fleet restores the earlier shares (preference order when there were none) by itself, records it in the audit log as "Balance setting expired", and a newer change wins over the restoration, exactly as for a harness preference. The Balance view and `balance_view` (`stageOne.weightsChange`, `weightsRestore`) show the end time, who set the shares and what returns. Changing shares without a zero needs no end time.
+
+A zero share never leaves a new conversation without a route. A route that a zero share excluded keeps the kind it could have started on; when no route can start and every kind with a share is unusable for the task, the first such route takes it, and `route_decision.winner.draw` carries `override: true` and the reason. Scope: starts that draw a kind (class-backed starts); a fixed profile still waits (above). Reviewers and `pm` follow [T-FLT-1007](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-1007), not this rule.
+
+| Kinds with a share | Zero-share kind | Result |
+|---|---|---|
+| One can start | any | The kind with a share starts; no override. |
+| None can start: no subscription applies, subscription paused, out of quota or host out | can start | The zero-share kind starts; the decision records the override and why. |
+| None can start | itself paused, out of quota or no subscription | Waits with its reason. A subscription pause is never lifted or bypassed. |
+| Saturated only (slots or load full) | can start | Waits for the kind with a share; capacity frees on its own. |
+| Fixed profile of a zero-share kind | any | Waits on the share (above). |
+
 Use the account's existing `switchPct` as the quota line. Both changes use Balance preview, apply and undo. HAL0 resolves “six Antigravity, four Codex until Friday” into one `balance_set` mutation after a dry run. Send `item: {kind: "installation", id: "balancing"}`, `field: "weights"`, `value: [4, 6, 0]` in Codex, Antigravity, Claude order and one resolved return time. A null value restores preference order. For a subscription, pass `field: "switchPct"` with a percentage to set the quota line or null to clear it.
 
 Check a 4/4/2 distribution over 1,000 synthetic conversation IDs for sampling error and verify that an unavailable kind passes its share to the next ready kind by weight. Compare the deployed last-ten strip with the recorded route decisions.

@@ -1,4 +1,4 @@
-import type { Pick, Weights } from '../../../../../src/index.ts';
+import type { Pick, ShareEnd, Weights } from '../../../../../src/index.ts';
 
 type CodingPreference = { model: string; changesOrder: boolean };
 type Agent = {
@@ -42,7 +42,7 @@ export const initial = {
 };
 
 export type Overview = Omit<typeof initial, 'accounts' | 'weights' | 'picks' | 'computers'> & {
-  installationEditable?: boolean | null; weights?: Weights | null; picks?: Pick[] | null;
+  installationEditable?: boolean | null; weights?: Weights | null; shareEnd?: ShareEnd | null; picks?: Pick[] | null;
   computers: (Omit<typeof initial.computers[number], 'slots'> & { slots: number | null })[];
   accounts: (Omit<typeof initial.accounts[number], 'used' | 'reset' | 'switchPct'> & { used: number | null; reset: number | null; switchPct?: number | null; canEditQuota?: boolean })[];
 };

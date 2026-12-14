@@ -9,6 +9,8 @@ export type AgentKind = typeof kinds[number];
 const initials = Object.fromEntries(balanceHarnesses.map(h => [h.id, h.balanceToken]));
 export type Weights = [number, number, number];
 export type Pick = { kind: AgentKind; reason?: string };
+export type ShareEnd = { until: number | null; setBy: string | null; restore: Weights | null };
+const utc = (ms: number) => new Date(ms).toLocaleString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + ' · UTC';
 export type AmountChange = { field: 'weights'; value: Weights | null; until?: number } | { field: 'switchPct'; id: string; value: number | null };
 export type AmountActions = {
   preview: (change: AmountChange) => Promise<string>;
@@ -75,8 +77,10 @@ function restore(anchor: Anchor) {
 }
 
 export function ConversationShares(p: {
-  weights: Weights | null; initialWeights: Weights; picks: Pick[] | null; actions: AmountActions; editable: boolean;
+  weights: Weights | null; initialWeights: Weights; picks: Pick[] | null; actions: AmountActions; editable: boolean; ends?: ShareEnd | null;
 }) {
+  const [minutes, setMinutes] = createSignal('');
+  const minutesId = createUniqueId();
   const [draft, setDraft] = createSignal<AgentKind[] | null>();
   const [anchor, setAnchor] = createSignal<Anchor>();
   const [review, setReview] = createSignal(false);
@@ -84,7 +88,9 @@ export function ConversationShares(p: {
   const [error, setError] = createSignal('');
   const values = () => draft() ?? (p.weights ? toSlots(p.weights) : []);
   const counts = createMemo(() => summarize(values()));
-  const change = (): AmountChange => ({ field: 'weights', value: draft() ? counts() : null });
+  const hasZero = () => !!draft() && counts().includes(0);
+  const validMinutes = () => !hasZero() || (Number.isInteger(Number(minutes())) && Number(minutes()) >= 1 && Number(minutes()) <= 10080);
+  const change = (): AmountChange => ({ field: 'weights', value: draft() ? counts() : null, until: hasZero() ? Date.now() + Number(minutes()) * 60000 : undefined });
   let firstToken: HTMLButtonElement | undefined;
   const begin = (opener: HTMLElement) => {
     setAnchor(anchorFor(opener));
@@ -96,6 +102,7 @@ export function ConversationShares(p: {
     setAnchor(undefined);
     setDraft(undefined);
     setReview(false);
+    setMinutes('');
     if (next) setReceipt(next);
     if (source) restore(source);
   }
@@ -137,6 +144,17 @@ export function ConversationShares(p: {
           </Slider>
           <p class="muted">Tap a token to change its kind, or drag a boundary.</p>
         </Show>
+        <Show when={anchor() && !review() && hasZero()}>
+          <label for={minutesId}>Restore after (minutes)</label>
+          <input id={minutesId} class="quota-number" type="number" min="1" max="10080" step="1" required value={minutes()} aria-describedby={minutesId + '-help'}
+            onInput={event => setMinutes(event.currentTarget.value)} />
+          <p class="muted" id={minutesId + '-help'}>A zero share requires an end time, up to 7 days away.</p>
+        </Show>
+        <Show when={!anchor() && p.weights && p.ends?.until}>{until => <>
+          <Show when={p.ends?.setBy}>{by => <p class="muted">Set by {by()}</p>}</Show>
+          <p class="muted">Restores {p.ends?.restore ? 'previous shares' : 'preference order'} {utc(until())}</p>
+        </>}</Show>
+        <Show when={p.weights?.includes(0) || hasZero()}><p class="muted">A 0% kind can start when no kind with a share can take the task.</p></Show>
         <p class="muted">Each new conversation draws once. An unavailable kind passes the start to the next by weight.</p>
       </div>
       <div class="amount-column">
@@ -153,7 +171,7 @@ export function ConversationShares(p: {
       </div>
     </div>
     <Show when={anchor()}><Show when={review()} fallback={<div class="amount-actions">
-      <Button label="Review shares" kind="primary" onClick={() => setReview(true)} />
+      <Button label="Review shares" kind="primary" disabledReason={validMinutes() ? undefined : 'Enter minutes from 1 to 10080 for a zero share'} onClick={() => setReview(true)} />
       <Show when={p.weights}><Button label="Use preference order" kind="quiet" onClick={() => { setDraft(null); setReview(true); }} /></Show>
       <Button label="Cancel" kind="quiet" onClick={() => close()} />
     </div>}>

@@ -337,7 +337,9 @@ type candidate struct {
 	drawnKind        string
 	reviewWriter     string
 	reviewRank       int
-	zeroShare        bool // its kind has no share: it waits on the share whatever else holds it
+	zeroShare        bool   // its kind has no share: it waits on the share whatever else holds it
+	shareReady       bool   // zeroShare, and the route could have started (applyShareOverride may take it)
+	shareOverride    string // why this zero-share route took the task (applyShareOverride)
 	stopBudget       *budgetStop
 	Subscription     *candidateSubscription `json:"subscription"`
 	Host             string                 `json:"host"`
@@ -3418,6 +3420,7 @@ func stallCandidates(cs []*candidate, held *candidate) []*candidate {
 
 // dispatchChoice returns the first startable route or the reason dispatch would wait.
 func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
+	applyShareOverride(cs)
 	for _, c := range cs {
 		if c.isHome && c.Skipped != "" {
 			for _, blocked := range cs {

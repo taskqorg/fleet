@@ -147,7 +147,7 @@ func (q *Queries) BalanceAuditChange(ctx context.Context, id string) (BalanceAud
 const balanceExpiredChanges = `-- name: BalanceExpiredChanges :many
 SELECT a.id FROM audit_log a
 WHERE (
- (a.field IN ('intake', 'maxConcurrent', 'only', 'take') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= $1::bigint)
+ (a.field IN ('intake', 'maxConcurrent', 'only', 'take', 'weights') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= $1::bigint)
  OR ((a.field = 'preference' OR a.field LIKE 'harnessPreferences.%' OR a.field LIKE 'modelPreferences.%')
      AND a.value ? 'until' AND (a.value->>'until')::bigint <= $1::bigint)
 )
@@ -354,7 +354,7 @@ const balanceSettingChanges = `-- name: BalanceSettingChanges :many
 SELECT DISTINCT ON (target, field) target, field, value, coalesce(on_behalf_of, actor)::text AS set_by, at,
  coalesce(payload->>'reason', '')::text AS reason, payload
 FROM audit_log
-WHERE target = ANY($1::text[]) AND field IN ('intake', 'maxConcurrent', 'only', 'take')
+WHERE target = ANY($1::text[]) AND field IN ('intake', 'maxConcurrent', 'only', 'take', 'weights')
 ORDER BY target, field, seq DESC
 `
 
