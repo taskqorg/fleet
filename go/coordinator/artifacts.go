@@ -1247,7 +1247,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 			}
 			// Lease expiry rejects under GLOBAL alone: lock the copy row so it finishes before the re-read below (read
 			// committed) or waits for this commit, as the shared GLOBAL lock did.
-			if _, err := wq.tx.Exec(ctx, `SELECT 1 FROM artifact_copy WHERE artifact_id=$1 AND store_id=$2 FOR UPDATE`, x.ID, s.ID); err != nil {
+			if err := db.New(wq.tx).ArtCopyLock(ctx, db.ArtCopyLockParams{ArtifactID: x.ID, StoreID: s.ID}); err != nil {
 				return err
 			}
 			return commit(wq.tx)
@@ -1497,8 +1497,8 @@ func reject(ctx context.Context, a *App, x *Artifact, s *StoreRow, key, why stri
 			if reservation.expiredLease {
 				// A commit that renewed the lease holds this row lock without GLOBAL: reject only a lease still expired
 				// once the row is locked.
-				var expired bool
-				if err := tx.QueryRow(ctx, `SELECT lease_expires_at < now() FROM artifact_copy WHERE artifact_id=$1 AND store_id=$2 FOR UPDATE`, x.ID, s.ID).Scan(&expired); err != nil {
+				expired, err := db.New(tx).ArtCopyLockLeaseExpired(ctx, db.ArtCopyLockLeaseExpiredParams{ArtifactID: x.ID, StoreID: s.ID})
+				if err != nil {
 					return err
 				}
 				if !expired {

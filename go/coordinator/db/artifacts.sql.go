@@ -203,6 +203,37 @@ func (q *Queries) ArtCopyLease(ctx context.Context, arg ArtCopyLeaseParams) erro
 	return err
 }
 
+const artCopyLock = `-- name: ArtCopyLock :exec
+SELECT 1 FROM artifact_copy WHERE artifact_id= $1 AND store_id= $2 FOR UPDATE
+`
+
+type ArtCopyLockParams struct {
+	ArtifactID string
+	StoreID    string
+}
+
+func (q *Queries) ArtCopyLock(ctx context.Context, arg ArtCopyLockParams) error {
+	_, err := q.db.Exec(ctx, artCopyLock, arg.ArtifactID, arg.StoreID)
+	return err
+}
+
+const artCopyLockLeaseExpired = `-- name: ArtCopyLockLeaseExpired :one
+SELECT coalesce(lease_expires_at < now(), false)::boolean FROM artifact_copy WHERE artifact_id= $1 AND store_id= $2 FOR UPDATE
+`
+
+type ArtCopyLockLeaseExpiredParams struct {
+	ArtifactID string
+	StoreID    string
+}
+
+// Locks the copy row; whether its lease has run out (lease expiry re-checks it under this lock).
+func (q *Queries) ArtCopyLockLeaseExpired(ctx context.Context, arg ArtCopyLockLeaseExpiredParams) (bool, error) {
+	row := q.db.QueryRow(ctx, artCopyLockLeaseExpired, arg.ArtifactID, arg.StoreID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const artCopyReject = `-- name: ArtCopyReject :exec
 UPDATE artifact_copy SET state='failed',last_error= $1,upload_id=NULL,lease_expires_at=NULL,attempts=attempts+1,
  next_attempt_at=now()+least($2::float8,60000*power(2,least(attempts,30))) * interval '1 millisecond'
