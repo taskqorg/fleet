@@ -918,15 +918,18 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 						}
 						var carried bool
 						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS(SELECT 1 FROM message WHERE execution_id=$1 AND position($2 IN text)>0)`,
-							*reply.ExecutionId, key).Scan(&carried); err != nil {
-							t.Logf("message lookup: %v", err)
-						} else if !carried {
-							t.Fatal("operator retry did not carry the exact check key")
+							*reply.ExecutionId, key).Scan(&carried); err != nil || !carried {
+							t.Fatalf("operator retry did not carry the exact check key: %v (%v)", carried, err)
 						}
 						// A late affirmative report for the exact key verifies the delivery after the retry window.
-						exec(t, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=$2,data=$3 WHERE id=$1`,
-							*reply.ExecutionId, landedAt.Add(3*deliveryCheckWindow),
-							jsonBytes(doc{"report": doc{"outcome": "succeeded", "liveCheck": key, "summary": "Invented late scheduled proof"}}))
+						exec(t, `UPDATE execution SET state='running',observation='confirmed',started_at=$2 WHERE id=$1`,
+							*reply.ExecutionId, landedAt.Add(3*deliveryCheckWindow-time.Second))
+						accepted := reportAsFixtureWorker(t, e, *reply.ExecutionId, doc{"outcome": "succeeded", "liveCheck": key, "summary": "Invented late scheduled proof"})
+						if accepted.Action != "accepted" {
+							t.Fatalf("worker_done rejected the late keyed report: %+v", accepted)
+						}
+						exec(t, `UPDATE execution SET state='succeeded',ended_at=$2 WHERE id=$1`,
+							*reply.ExecutionId, landedAt.Add(3*deliveryCheckWindow))
 						var verified bool
 						if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 							task, err := taskLoad(q, id)
