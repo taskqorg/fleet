@@ -1071,6 +1071,40 @@ func TestWorkStallUsesCurrentWorkerOutcome(t *testing.T) {
 		if kind != "technical_recovery" || phase != "stuck" || openCards(p.ID) != 0 {
 			t.Fatalf("legacy card: withdrawal=%q phase=%q open=%d, want technical_recovery/stuck/0", kind, phase, openCards(p.ID))
 		}
+		// A cardless technical stall asked for the owner stage stays stuck in diagnosis for duty.
+		task2, exec2 := prep("succeeded", "failed")
+		p2 := recovery(task2, exec2)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return workStallStage(q, p2.ID, "specq", nil, "owner", *p2.StallSince, time.Now())
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var stage2, phase2 string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT stall_stage, phase FROM problem WHERE id=$1`, p2.ID).Scan(&stage2, &phase2); err != nil ||
+			stage2 != "diagnosis" || phase2 != "stuck" || openCards(p2.ID) != 0 {
+			t.Fatalf("technical owner stage: stage=%q phase=%q err=%v, want diagnosis/stuck", stage2, phase2, err)
+		}
+		// A duty decision that reused the generated card in place stays open through repair.
+		task3, exec3 := prep("succeeded", "failed")
+		p3 := recovery(task3, exec3)
+		duty := newID()
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,asked_by,addressed_to,data)
+			VALUES($1,'operator_decision','specq','Duty decision','["Yes","No"]','fleet',$2,
+				jsonb_build_object('problemId',$3::text,'stallEscalation',true,'escalation','product','stallActions',jsonb_build_array('diagnose','cancel'),
+				'stallKey',jsonb_build_object('TaskID',$4::text,'ExecutionID',$5::text,'Kind','recovery_exhausted','State','waiting')))`, duty, testOwnerEmail, p3.ID, task3, exec3)
+		lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, p3.ID, duty)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			cur, err := q.db().ProblemGet(q.ctx(), p3.ID)
+			if err != nil {
+				return err
+			}
+			return repairLegacyStallCard(q, cur)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n := openCards(p3.ID); n != 1 {
+			t.Fatalf("duty decision withdrawn by repair: open=%d, want 1", n)
+		}
 		// The audit moves a typed owner-only stall back to the owner stage.
 		lifecycleSQL(t, e, `UPDATE problem SET data=data||'{"ownerOnlyReason":"access"}'::jsonb,stall_stage='owner' WHERE id=$1`, p.ID)
 		if card := ask(p.ID); card == "" || openCards(p.ID) != 1 {

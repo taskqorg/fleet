@@ -519,7 +519,33 @@ func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStall
 		auditExtra{ProjectID: p.ProjectID, Reason: reason})
 }
 
+// technicalProblem reports whether the Problem's stall is technical (no owner decision to wait for).
+func technicalProblem(q *Request, p db.Problem) (bool, error) {
+	var evidence workStallEvidence
+	if err := lenientDecode(p.Data, &evidence); err != nil {
+		return false, err
+	}
+	return technicalRecoveryStall(q, evidence)
+}
+
 func workStallStage(q *Request, id, project string, bot *string, stage string, since, now time.Time) error {
+	if stage == "owner" || (bot == nil && stage == "diagnosis") {
+		// A technical stall never takes the person-only stage: it stays stuck in diagnosis for duty.
+		cur, err := q.db().ProblemGet(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		if quiet, err := technicalProblem(q, cur); err != nil {
+			return err
+		} else if quiet {
+			if err := q.db().WorkStallStage(q.ctx(), db.WorkStallStageParams{
+				ID: id, Since: tsOf(&since), Stage: "diagnosis", OwnerBotID: bot,
+			}); err != nil {
+				return err
+			}
+			return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: id, Phase: ptr("stuck")})
+		}
+	}
 	// A diagnosis nobody can be admitted to is skipped: without a bot the owner
 	// gets the card at once instead of waiting out a window no one works in.
 	if bot == nil && stage == "diagnosis" {
@@ -597,12 +623,9 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 	}
 	// A technical stall retires any open generated card with the marker, keyed or legacy,
 	// so a later typed owner-only decision is not matched to it.
-	if row.State == db.QuestionStateOpen {
-		var evidence workStallEvidence
-		if err := lenientDecode(p.Data, &evidence); err != nil {
-			return err
-		}
-		if quiet, err := technicalRecoveryStall(q, evidence); err != nil {
+	// A duty decision that reused the generated card in place carries another escalation kind and stays.
+	if row.State == db.QuestionStateOpen && (d.Escalation == "" || d.Escalation == "work-stall" || d.Escalation == "only-you") {
+		if quiet, err := technicalProblem(q, p); err != nil {
 			return err
 		} else if quiet {
 			return withdrawTechnicalRecoveryCard(q, p, row)
@@ -1068,6 +1091,11 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		return repairLegacyStallCard(q, p)
 	}
 	if *p.StallStage == "owner" {
+		if quiet, err := technicalProblem(q, p); err != nil {
+			return err
+		} else if quiet {
+			return workStallStage(q, p.ID, deref(p.ProjectID), p.OwnerBotID, "owner", *p.StallSince, now)
+		}
 		_, err := askWorkStallDecision(q, p, "")
 		return err
 	}
@@ -1079,16 +1107,16 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			// Stuck is not an end: after one more window the owner gets the card.
 			// The window starts no earlier than this coordinator, and a pass moves
 			// at most limitPassCap stalls, so a deploy brings no burst of cards.
-			if limitClockStart(p.PhaseAt).Add(workStallPassWindow).After(now) || !takeLimitBudget(q) {
+			if limitClockStart(p.PhaseAt).Add(workStallPassWindow).After(now) {
 				return nil
 			}
-			// A technical stall has no owner decision to wait for: it stays stuck for duty.
-			var evidence workStallEvidence
-			if err := lenientDecode(p.Data, &evidence); err != nil {
+			// A technical stall has no owner decision to wait for: it stays stuck for duty
+			// and takes no handoff slot.
+			if quiet, err := technicalProblem(q, p); err != nil || quiet {
 				return err
 			}
-			if quiet, err := technicalRecoveryStall(q, evidence); err != nil || quiet {
-				return err
+			if !takeLimitBudget(q) {
+				return nil
 			}
 			return workStallStage(q, p.ID, deref(p.ProjectID), nil, "owner", *p.StallSince, now)
 		}
