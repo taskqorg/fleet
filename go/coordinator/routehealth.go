@@ -285,18 +285,26 @@ func init() { op("route_health_list", routeHealthList) }
 
 // routeClaimTrial: the run placement chose for a down route whose check is due becomes the check. The claim moves the
 // next check ten minutes on, so no second run is admitted, and names the run, so only its outcome settles the route.
-func routeClaimTrial(q *Request, host, agentKind, account, project, executionID string) error {
+// It reports false when the locked row shows a down route whose check is not due (another pass claimed it, or the
+// route went down since this pass ranked): the caller ranks again instead of sending a run to a down route.
+func routeClaimTrial(q *Request, host, agentKind, account, project, executionID string) (bool, error) {
 	key := normalizeOutcomeKey(host, agentKind, account, project)
 	row, err := q.db().RouteHealthLock(q.ctx(), db.RouteHealthLockParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if row.State != RouteDown {
+		return true, nil
 	}
 	now := time.Now()
-	if err != nil || row.State != RouteDown || row.NextCheckAt == nil || now.Before(*row.NextCheckAt) {
-		return err
+	if row.NextCheckAt == nil || now.Before(*row.NextCheckAt) {
+		return false, nil
 	}
 	next := now.Add(routeProbeEvery)
-	return q.db().RouteHealthPut(q.ctx(), db.RouteHealthPutParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project,
+	return true, q.db().RouteHealthPut(q.ctx(), db.RouteHealthPutParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project,
 		State: row.State, Step: row.Step, LastCause: row.LastCause, Failures: row.Failures, LastSuccessAt: pgtype.Timestamptz{Time: timeOrZero(row.LastSuccessAt), Valid: row.LastSuccessAt != nil},
 		Since: pgtype.Timestamptz{Time: row.Since, Valid: true}, NextCheckAt: pgtype.Timestamptz{Time: next, Valid: true}, LastExecutionID: executionID})
 }

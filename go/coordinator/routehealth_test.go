@@ -274,7 +274,7 @@ func TestApplyRouteHealthSkipsAndDispatchChoiceLiftsShare(t *testing.T) {
 	for _, c := range out {
 		c.Harness = "claude"
 	}
-	a.applyRouteHealth(e, out, routes, "claude", "fleet", "", now)
+	a.applyRouteHealth(e, out, routes, "claude", "fleet", "", "", now)
 	if out[0].Cause != "route:windows:share" || out[1].Skipped != "" {
 		t.Fatalf("share skip with a healthy route live: %+v %+v", out[0], out[1])
 	}
@@ -283,19 +283,19 @@ func TestApplyRouteHealthSkipsAndDispatchChoiceLiftsShare(t *testing.T) {
 	}
 	// With nothing else to run the first-ranked share skip is lifted, across the whole candidate list.
 	out = []*candidate{{Host: "windows", Harness: "claude"}}
-	a.applyRouteHealth(e, out, routes, "claude", "fleet", "", now)
+	a.applyRouteHealth(e, out, routes, "claude", "fleet", "", "", now)
 	if best, _, _ := dispatchChoice(out); best != out[0] || out[0].Skipped != "" {
 		t.Fatalf("share skip left the work with nothing to run: %+v", out[0])
 	}
 	// A continuation is exempt on its home only: an alternate that loses its turn is skipped.
 	out = []*candidate{{Host: "windows", Harness: "claude"}, mk("mac")}
-	a.applyRouteHealth(e, out, routes, "claude", "fleet", "windows", now)
+	a.applyRouteHealth(e, out, routes, "claude", "fleet", "windows", "", now)
 	if out[0].Skipped != "" {
 		t.Fatalf("home keeps its share: %+v", out[0])
 	}
 	routes[routeKey{"mac", "claude", "", "fleet"}] = routeState{State: RouteSuspect}
 	out = []*candidate{{Host: "mac", Harness: "claude"}}
-	a.applyRouteHealth(e, out, routes, "claude", "fleet", "windows", now)
+	a.applyRouteHealth(e, out, routes, "claude", "fleet", "windows", "", now)
 	if out[0].Skipped == "" == routeShareTurn(routeState{State: RouteSuspect}, e.ID, routeKey{"mac", "claude", "", "fleet"}) {
 		// consistent with its own hash: not exempt
 	} else {
@@ -304,8 +304,115 @@ func TestApplyRouteHealthSkipsAndDispatchChoiceLiftsShare(t *testing.T) {
 	// A down route is never lifted.
 	routes[k] = routeState{State: RouteDown, NextCheckAt: ptr(now.Add(time.Minute))}
 	out = []*candidate{{Host: "windows", Harness: "claude"}}
-	a.applyRouteHealth(e, out, routes, "claude", "fleet", "", now)
+	a.applyRouteHealth(e, out, routes, "claude", "fleet", "", "", now)
 	if best, _, _ := dispatchChoice(out); best != nil || out[0].Cause != "route:windows:down" {
 		t.Fatalf("down route: %+v", out[0])
 	}
+}
+
+// Requirement (route health slice 3 with work-allocation.md shares): the route-share fallback never starts a kind the
+// owner gave no share, never bypasses a reached stop budget, and still lifts an ordinary share skip when nothing else
+// can run. Risk: a suspect route of a zero-share kind starting work the owner's shares exclude.
+func TestRouteShareLiftRespectsOwnerShares(t *testing.T) {
+	claudeOnly := []int64{0, 0, 10}
+	share := func(kind, host string) *candidate {
+		return &candidate{Harness: kind, Host: host, Skipped: host + " is suspect", Cause: "route:" + host + ":share"}
+	}
+	// A zero-share kind whose route lost its share turn waits on the owner share, not on the route share.
+	out := orderBalanceDraw("conversation-1", claudeOnly, []*candidate{
+		{Harness: "claude", Host: "a", Skipped: "Full", Cause: "host:a:concurrency"}, share("codex", "b")})
+	if best, _, _ := dispatchChoice(out); best != nil {
+		t.Fatalf("route-share lift started a zero-share kind: %+v", best)
+	}
+	for _, c := range out {
+		if c.Harness == "codex" && c.Cause != balanceSharesCause {
+			t.Fatalf("zero-share kind keeps the route-share cause: %+v", c)
+		}
+	}
+	// A reached stop budget is never lifted.
+	stop := share("claude", "a")
+	stop.stopBudget = &budgetStop{"b1", "Budget reached"}
+	if best, _, _ := dispatchChoice([]*candidate{stop}); best != nil {
+		t.Fatalf("route-share lift bypassed a stop budget: %+v", best)
+	}
+	// An ordinary share skip of a kind with a share runs when nothing else can.
+	out = orderBalanceDraw("conversation-1", claudeOnly, []*candidate{share("claude", "a"),
+		{Harness: "codex", Host: "b", Skipped: "Full", Cause: "host:b:concurrency"}})
+	if best, _, _ := dispatchChoice(out); best == nil || best.Harness != "claude" || best.Skipped != "" {
+		t.Fatalf("share skip left the work with nothing to run: %+v", best)
+	}
+	// Zero share override: every kind with a share is unusable, so the zero-share route that lost its share turn runs.
+	out = orderBalanceDraw("conversation-1", claudeOnly, []*candidate{
+		{Harness: "claude", Host: "a", Skipped: "Paused", Cause: "subscription:s:paused"}, share("codex", "b")})
+	if best, _, _ := dispatchChoice(out); best == nil || best.Harness != "codex" || !best.shareOverride {
+		t.Fatalf("zero share override with a route-share skip: %+v", best)
+	}
+}
+
+// Requirement: a continuation is exempt from the route share on its home route only, host and account.
+func TestRouteShareHomeExemptionMatchesAccount(t *testing.T) {
+	e := &dispatchExecution{}
+	k := routeKey{"windows", "claude", "acc-2", "fleet"}
+	for i := 0; ; i++ {
+		e.ID = fmt.Sprintf("run-%d", i)
+		if !routeShareTurn(routeState{State: RouteSuspect}, e.ID, k) {
+			break
+		}
+	}
+	routes := map[routeKey]routeState{k: {State: RouteSuspect}}
+	other := &candidate{Host: "windows", Harness: "claude", binding: &resolvedAccount{AccountID: "acc-2"}, Subscription: &candidateSubscription{ID: "acc-2"}}
+	(&App{}).applyRouteHealth(e, []*candidate{other}, routes, "claude", "fleet", "windows", "acc-1", time.Now())
+	if other.Cause != "route:windows:share" {
+		t.Fatalf("another account on the home host took the home exemption: %+v", other)
+	}
+	home := &candidate{Host: "windows", Harness: "claude", binding: &resolvedAccount{AccountID: "acc-2"}, Subscription: &candidateSubscription{ID: "acc-2"}}
+	(&App{}).applyRouteHealth(e, []*candidate{home}, routes, "claude", "fleet", "windows", "acc-2", time.Now())
+	if home.Skipped != "" {
+		t.Fatalf("home route keeps its share exemption: %+v", home)
+	}
+}
+
+// Requirement: one run is the check of a due down route. A second claim, after the first moved the next check on,
+// reports "not claimed", so dispatch ranks again instead of sending another run to the down route.
+func TestRouteClaimTrialOnlyOnce(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	routeObserveTest(t, f, "run-a", routeEvent{Failure: true, Cause: "host-remote"})
+	routeObserveTest(t, f, "run-b", routeEvent{Failure: true, Cause: "host-remote"})
+	if r := routeOne(t, f); r.State != RouteDown || r.NextCheckAt == nil {
+		t.Fatalf("down route: %+v", r)
+	}
+	claim := func(execution string) bool {
+		t.Helper()
+		var ok bool
+		if err := f.e.ownerStore.Write(f.e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			var err error
+			ok, err = routeClaimTrial(q, "windows", "codex", "acct", "fleet", execution)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !claim("run-c") {
+		t.Fatal("the due check was not claimed")
+	}
+	if claim("run-d") {
+		t.Fatal("a second run claimed the down route's check")
+	}
+	if !claimNoRow(t, f) {
+		t.Fatal("a route with no row is not down: the claim passes")
+	}
+}
+
+func claimNoRow(t *testing.T, f *hostFaultFixture) bool {
+	t.Helper()
+	var ok bool
+	if err := f.e.ownerStore.Write(f.e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var err error
+		ok, err = routeClaimTrial(q, "mac", "codex", "acct", "fleet", "run-f")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return ok
 }
