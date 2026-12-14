@@ -861,3 +861,129 @@ func TestFleetReviewPipelineRole(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewStartBody(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body doc
+		want bool
+	}{
+		{"reviewer auto", doc{"reviewer": "auto"}, true},
+		{"reviewer claude", doc{"reviewer": "claude"}, true},
+		{"reviewer codex", doc{"reviewer": "codex"}, true},
+		{"role reviewer", doc{"role": "reviewer"}, true},
+		{"preset review", doc{"preset": "review"}, true},
+		{"profileId claude-reviewer", doc{"profileId": claudeReviewProfile}, true},
+		{"profileId codex-reviewer", doc{"profileId": codexReviewProfile}, true},
+		{"role coder", doc{"role": "coder"}, false},
+		{"preset implement", doc{"preset": "implement"}, false},
+		{"profileId claude-coder", doc{"profileId": "claude-coder"}, false},
+		{"empty", doc{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := reviewStartBody(jsonBytes(tc.body)); got != tc.want {
+				t.Fatalf("reviewStartBody(%s) = %t, want %t", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReviewStartQuotaPreReadRechecksUnderLock(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const projectID = "review-quota-preread"
+	const host = "review-preread-host"
+
+	var people contract.PeopleSetReply
+	e.opInto(t, "people_set", doc{"people": []doc{
+		{"email": testOwnerEmail, "name": "Owner", "roles": []string{"operator", "architect"}, "owner": true},
+	}}, e.ownerHeaders(), &people)
+	var project projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "review-preread-project", "id": projectID, "content": doc{
+		"settings":     doc{"id": projectID, "name": "Review pre-read fixture", "roles": doc{"reviewer": codexReviewProfile}, "contextFiles": []string{"rules.md"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented review pre-read fixture."}},
+	}}, e.ownerHeaders(), &project)
+
+	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+		HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(),
+		Capabilities: []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex"},
+	}, hostHeaders); code != 200 {
+		t.Fatalf("host observation: %d %v", code, body)
+	}
+	binding := doc{"hostId": host, "binding": "review-login", "readiness": "ready", "models": []string{"gpt-6.2-sol"}}
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		VALUES ('review-account','review-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{
+		"bindings": []doc{binding}, "take": doc{"projects": []string{projectID}},
+	}))
+	readingExec := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
+		VALUES ($1,'agent_run','succeeded','review-account',$2,'{}')`, readingExec, host)
+	lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
+		VALUES ($1,$2,false,'limit_reading',1,now(),$3)`, newID(), readingExec,
+		jsonBytes(doc{"data": doc{"readings": []doc{{"period": "weekly", "pct": 10, "resetsAt": nowMs() + 3600000}}}}))
+
+	callerSession, callerExec := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO session (id,project_id,directed_by) VALUES ($1,$2,$3)`, callerSession, projectID, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,host_id,project_id,session_id,directed_by,data)
+		VALUES ($1,'agent_run','running',$2,$3,$4,$5,'{}')`, callerExec, host, projectID, callerSession, testOwnerEmail)
+
+	var updated contract.HostsUpdateReply
+	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 2}, e.ownerHeaders(), &updated)
+
+	ownerReq := Request{app: e.app, person: &Person{Email: testOwnerEmail, Owner: true, Roles: []string{"operator", "architect"}}}
+	snap := e.app.readReviewQuota(&ownerReq, "session_start")
+	if snap == nil || len(snap.readings["review-account"]) == 0 {
+		t.Fatalf("readReviewQuota returned %+v, want populated readings for review-account", snap)
+	}
+
+	// Verify loadDispatchContextWithQuota reuses the supplied snapshot instead of re-reading quota from DB.
+	sentinel := &reviewQuotaSnapshot{
+		aliases:       map[string]string{"sentinel-alias": "sentinel-target"},
+		members:       map[string]string{"sentinel-member": "sentinel-target"},
+		readings:      map[string][]Reading{"sentinel-target": {{Period: "weekly"}}},
+		localReadings: map[string][]Reading{},
+	}
+	if err := e.ownerStore.Read(e.ctx, &ownerReq, func(q *Request) error {
+		k, err := loadDispatchContextWithQuota(q, q.ctx(), sentinel)
+		if err != nil {
+			return err
+		}
+		if k.quotaAliases["sentinel-alias"] != "sentinel-target" || len(k.readings["sentinel-target"]) != 1 {
+			t.Fatalf("loadDispatchContextWithQuota did not reuse supplied quota snapshot: aliases=%v readings=%v", k.quotaAliases, k.readings)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	branch := false
+	reviewSession := agentSession{
+		ProjectID: projectID, DirectedBy: testOwnerEmail, Role: "reviewer",
+		HostID: host, Access: "read", Branch: &branch, ReviewChoice: reviewAuto,
+	}
+
+	// Slot-cycle race (F1): pre-read saw 2 slots (1 free), then hosts_update commits maxConcurrent=1 before GLOBAL.
+	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 1}, e.ownerHeaders(), &updated)
+	writeReq := ownerReq
+	writeReq.reviewQuota = snap
+	err := e.ownerStore.Write(e.ctx, &writeReq, []string{GLOBAL}, func(q *Request) error {
+		return preflightReviewSession(q, &reviewSession, nil, callerExec)
+	})
+	var he *HTTPError
+	if !asHTTP(err, &he) || he.Code != 409 || !strings.Contains(he.Msg, "Omit hostId") {
+		t.Fatalf("slot-cycle recheck under lock = %v, want 409 with Omit hostId", err)
+	}
+
+	// Sibling race: pre-read saw an eligible host, then hosts_update disallows its harness before GLOBAL.
+	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 2}, e.ownerHeaders(), &updated)
+	snap = e.app.readReviewQuota(&ownerReq, "session_start")
+	e.opInto(t, "hosts_update", doc{"id": host, "harnesses": doc{"codex": doc{"allowed": false}}}, e.ownerHeaders(), &updated)
+	writeReq = ownerReq
+	writeReq.reviewQuota = snap
+	err = e.ownerStore.Write(e.ctx, &writeReq, []string{GLOBAL}, func(q *Request) error {
+		return preflightReviewSession(q, &reviewSession, nil, callerExec)
+	})
+	if !asHTTP(err, &he) || he.Code != 409 || !strings.Contains(he.Msg, "No compatible online host") {
+		t.Fatalf("disallowed-harness recheck under lock = %v, want 409 with No compatible online host", err)
+	}
+}

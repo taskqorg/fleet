@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 const (
@@ -260,7 +261,7 @@ func preflightReviewSession(q *Request, s *agentSession, attachments []string, c
 	// session director's project, host and account authority to every route.
 	cs, err := unscoped(q, func() ([]*candidate, error) {
 		var err error
-		k, err = loadDispatchContext(q, q.ctx())
+		k, err = loadDispatchContextWithQuota(q, q.ctx(), q.reviewQuota)
 		if err != nil {
 			return nil, err
 		}
@@ -729,4 +730,60 @@ func (a *App) startCandidate(q *Request, e *dispatchExecution, selected *candida
 		return none, err
 	}
 	return a.startCommand(q, e, selected.Host, selected.binding)
+}
+
+// reviewQuotaSnapshot holds quota links and latest limit readings loaded in a read transaction before
+// session_start acquires GLOBAL, so preflightReviewSession does not hold GLOBAL during quota reads.
+// Mutable eligibility (hosts, observations, running counts, accounts, candidate ranking and slot cycles)
+// is still evaluated under GLOBAL; dispatch still loads fresh quota under its own lock.
+type reviewQuotaSnapshot struct {
+	aliases       map[string]string
+	members       map[string]string
+	readings      map[string][]Reading
+	localReadings map[string][]Reading
+}
+
+func (a *App) readReviewQuota(q *Request, name string) *reviewQuotaSnapshot {
+	var snap *reviewQuotaSnapshot
+	pq := *q
+	pq.tx, pq.accessTx, pq.reviewQuota = nil, nil, nil
+	_ = a.store.Read(withDBPoolOperation(q.ctx(), name), &pq, func(sub *Request) error {
+		if err := authorizeOp(sub, name); err != nil {
+			return err
+		}
+		var phaseCtx context.Context
+		var phase *obs.Span
+		if obs.From(sub.ctx()) != nil {
+			phaseCtx, phase = obs.Start(sub.ctx(), "session_start.preflight.quota-readings", obs.KindInternal)
+		}
+		s, err := unscoped(sub, func() (*reviewQuotaSnapshot, error) {
+			var linksCtx context.Context
+			var linkRead *obs.Span
+			if phaseCtx != nil {
+				linksCtx, linkRead = obs.Start(phaseCtx, "dispatch.context.quota-links", obs.KindInternal)
+			}
+			links, err := activeQuotaLinksWithTrace(sub, linksCtx)
+			linkRead.End(err)
+			if err != nil {
+				return nil, err
+			}
+			readings, localReadings, err := latestReadingsWithTrace(withTx(sub), a, links, phaseCtx)
+			if err != nil {
+				return nil, err
+			}
+			return &reviewQuotaSnapshot{
+				aliases:       links.aliases,
+				members:       links.members,
+				readings:      readings,
+				localReadings: localReadings,
+			}, nil
+		})
+		phase.End(err)
+		if err != nil {
+			return err
+		}
+		snap = s
+		return nil
+	})
+	return snap
 }

@@ -501,7 +501,11 @@ type dispatchAccountRec struct {
 	parsedBindings []accountBinding
 }
 
-func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchContext, err error) {
+func loadDispatchContext(q *Request, traceCtx context.Context) (*dispatchContext, error) {
+	return loadDispatchContextWithQuota(q, traceCtx, nil)
+}
+
+func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *reviewQuotaSnapshot) (_ *dispatchContext, err error) {
 	var phaseCtx context.Context
 	var phase *obs.Span
 	advance := func(name string) {
@@ -626,6 +630,12 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		if a.Preference != nil {
 			k.accountPreferences[a.ID] = *a.Preference
 		}
+	}
+
+	if quota != nil {
+		k.quotaAliases, k.quotaMembers = quota.aliases, quota.members
+		k.readings, k.localReadings = quota.readings, quota.localReadings
+		return k, nil
 	}
 
 	advance("dispatch.context.quota-readings")
