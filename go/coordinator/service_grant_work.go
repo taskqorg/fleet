@@ -29,6 +29,9 @@ func serviceGrantDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 }
 
 func serviceGrantStep(q *Request, _ time.Time, c *kitClaim) error {
+	if r, ok := c.Result.(serviceGrantWorkResult); ok {
+		c.Guard = []any{r.sequence} // the begun check is committed: a failure before the lock must still match its row
+	}
 	if err := kitLockClaim(q, c, GLOBAL); err != nil {
 		return err
 	}

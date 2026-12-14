@@ -256,3 +256,39 @@ func TestOverdueKitClaimCancelIsRecordedFailure(t *testing.T) {
 		t.Fatalf("retried grant = %+v, want processed exactly once", g)
 	}
 }
+
+// Requirement: a cancel while an overdue service-grant claim waits to record its provider result is a recorded failure
+// (the claim's guard already names the committed check, not the one the selection saw).
+func TestOverdueGrantResultWaitCancelIsRecordedFailure(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 40*time.Second)
+	defer cancel()
+	k := newWorkKit(e.app, time.Now, 1)
+	insertGrant(t, e, "sg-result", "2 minutes")
+	lifecycleSQL(t, e, `UPDATE service_grant SET check_sequence=1, check_started_at=now() WHERE name='sg-result'`)
+	c := &kitClaim{Key: "sg-result", Guard: []any{int64(0)}, WaitLock: taskWakeLockTimeout, DueAt: time.Now().Add(-2 * time.Minute),
+		Result: serviceGrantWorkResult{sequence: 1, observation: &serviceGrantObservation{}}}
+
+	release := holdGlobal(t, e)
+	defer release()
+	done := make(chan error, 1)
+	go func() {
+		stepErr, bookErr := k.one(context.WithValue(ctx, kitPassKey{}, true), k.queue(serviceGrantQueue), time.Now(), c)
+		done <- errors.Join(stepErr, bookErr)
+	}()
+	waitUntil(t, "the result recording waiting on GLOBAL", func() bool {
+		var n int
+		_ = e.appStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted`).Scan(&n)
+		return n > 0
+	})
+	if err := e.appStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks l, LATERAL pg_cancel_backend(l.pid) c
+		WHERE l.locktype='advisory' AND NOT l.granted AND c`).Scan(new(int)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil {
+		t.Fatal("cancelled result recording was not reported as a failure")
+	}
+	if g := grantRows(t, e)["sg-result"]; g.attempts != 1 || g.lastError == nil {
+		t.Fatalf("grant after cancelled result wait = %+v, want one recorded attempt", g)
+	}
+}
