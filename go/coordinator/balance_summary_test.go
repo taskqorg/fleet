@@ -71,3 +71,31 @@ func TestPausedWhyResumeText(t *testing.T) {
 		t.Errorf("resume text %q", got)
 	}
 }
+
+// Requirement: T-FLT-979. A pause detail without its time gets the resume time from the subscription's pause setting;
+// a pause whose detail no longer matches the run's wait does not override it.
+func TestBalanceWaitReasonPause(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES ('pin-a','fleet-primary','codex',$1,'paused','{}')`, testOwnerEmail)
+	detail := "Subscription fleet-primary is Paused"
+	run := &dispatchExecution{}
+	run.WaitDetail = &detail
+	run.PlacementWait = &placementWait{Code: RefusalSubscriptionPaused, Detail: detail}
+	var got, stale string
+	var paused, stalePaused bool
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		got, paused = balanceWaitReason(q, run, nowMs())
+		other := "Waiting for a host"
+		run.WaitDetail = &other
+		stale, stalePaused = balanceWaitReason(q, run, nowMs())
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !paused || got != detail {
+		t.Errorf("pause: %q %v", got, paused)
+	}
+	if stalePaused || stale != "Waiting for a host" {
+		t.Errorf("stale pause overrode the wait: %q %v", stale, stalePaused)
+	}
+}

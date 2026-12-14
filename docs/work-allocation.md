@@ -148,14 +148,15 @@ Fleet exposes all four balancing tools (`balance_view`, `balance_set`, `balance_
 
 ### Balance summary example
 
-`balance_summary` answers for the project's task runs first and lists qualification runs apart, so a queue of trials is not read as a balancing fault. A group names one reason per cause, each with its own time. Example reply (invented):
+`balance_summary` answers for the project's task runs first and lists qualification runs apart, so a queue of trials is not read as a balancing fault. A group names one reason per cause, each with its own time. A reader limited to some resources sees the wait category only, never the subscription or host names. Example reply (invented):
 
 ```json
 {"running": 2, "queued": 0, "hostsOut": 0,
+ "line": {"now": "Next new task goes to available host.", "running": [{"kind": "agent", "account": null, "count": 2}], "out": [], "needsOwner": []},
  "groups": [
   {"kind": "task", "running": 2, "queued": 0, "waits": []},
   {"kind": "qualification", "running": 0, "queued": 8, "waits": [
-    {"reason": "Waiting for Antigravity quota until Dec 14, 22:00 UTC", "count": 6},
+    {"reason": "Waiting for Antigravity quota, resets Dec 14, 22:00 UTC", "count": 6},
     {"reason": "Subscription fleet-primary is Paused until Dec 15, 15:10 UTC", "count": 2}]}]}
 ```
 

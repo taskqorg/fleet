@@ -130,13 +130,20 @@ func (g *balanceGroupCount) view() contract.BalanceGroup {
 // resume time and is never hidden by a quota observation.
 func balanceWaitReason(q *Request, run *dispatchExecution, now int64) (string, bool) {
 	detail := deref(run.WaitDetail)
-	if run.PlacementWait != nil && run.PlacementWait.Code == RefusalSubscriptionPaused {
-		if run.Dispatch != nil {
-			if why := pinnedAccountPause(q, deref(run.Dispatch.Account)); why != "" {
-				return why, true
+	// A scoped reader sees the category only: details can name subscriptions and hosts outside its visibility.
+	if scopeOf(q.person) != nil {
+		return firstString(deref(run.WaitReason), "Waiting for placement"), false
+	}
+	// The pause counts only while it is the run's current wait: the recorded detail still matches.
+	if p := run.PlacementWait; p != nil && p.Code == RefusalSubscriptionPaused && detail != "" && p.Detail == detail {
+		if name, ok := strings.CutPrefix(detail, "Subscription "); ok {
+			if name, ok = strings.CutSuffix(name, " is Paused"); ok {
+				if why := pinnedAccountPause(q, name); why != "" {
+					return why, true
+				}
 			}
 		}
-		return firstString(detail, "Subscription is Paused"), true
+		return detail, true
 	}
 	if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
 		return wait.message(now), false
