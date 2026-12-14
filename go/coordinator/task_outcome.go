@@ -79,8 +79,17 @@ func taskOutcomes(q *Request, ids []string) (map[string]contract.TaskOutcomeFact
 	if err != nil {
 		return nil, err
 	}
+	policies := make(map[string]deliveryProjectPolicy)
+	policyOf := func(projectID string) deliveryProjectPolicy {
+		if p, ok := policies[projectID]; ok {
+			return p
+		}
+		p := deliveryPolicyForProject(q, projectID)
+		policies[projectID] = p
+		return p
+	}
 	for _, row := range rows {
-		delivery, proof, err := taskOutcomeDelivery(q, row)
+		delivery, proof, err := taskOutcomeDeliveryWithPolicy(q, row, policyOf)
 		if err != nil {
 			return nil, err
 		}
@@ -91,11 +100,11 @@ func taskOutcomes(q *Request, ids []string) (map[string]contract.TaskOutcomeFact
 	return out, nil
 }
 
-func taskOutcomeDelivery(q *Request, row db.TaskOutcomeInputsRow) (string, taskProofObservation, error) {
+func taskOutcomeDeliveryWithPolicy(q *Request, row db.TaskOutcomeInputsRow, policyOf func(string) deliveryProjectPolicy) (string, taskProofObservation, error) {
 	pending := taskProofObservation{verdict: "not_yet_proven"}
 	t := row.Task
 	retained := db.TaskDeliveryResult{TaskID: t.ID, ProjectID: t.ProjectID, Proof: row.Proof, VerificationKey: row.VerificationKey}
-	delivery, pr, installed, err := taskOutcomeInstallation(q, t, retained)
+	delivery, pr, installed, err := taskOutcomeInstallationWithPolicy(q, t, retained, policyOf)
 	if err != nil || delivery != "installed" {
 		return delivery, pending, err
 	}
@@ -105,6 +114,10 @@ func taskOutcomeDelivery(q *Request, row db.TaskOutcomeInputsRow) (string, taskP
 
 // Spending needs the same installation decision and milestone without the separate live-check verdict.
 func taskOutcomeInstallation(q *Request, t db.Task, retained db.TaskDeliveryResult) (string, deliveryMergedPR, time.Time, error) {
+	return taskOutcomeInstallationWithPolicy(q, t, retained, nil)
+}
+
+func taskOutcomeInstallationWithPolicy(q *Request, t db.Task, retained db.TaskDeliveryResult, policyOf func(string) deliveryProjectPolicy) (string, deliveryMergedPR, time.Time, error) {
 	if len(retained.Proof) == 0 {
 		return "not_delivered", deliveryMergedPR{}, time.Time{}, nil
 	}
@@ -113,7 +126,12 @@ func taskOutcomeInstallation(q *Request, t db.Task, retained db.TaskDeliveryResu
 		return "", pr, time.Time{}, err
 	}
 	req, reqErr := taskAcceptancePolicy(t)
-	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+	var policy deliveryProjectPolicy
+	if policyOf != nil {
+		policy = policyOf(deref(t.ProjectID))
+	} else {
+		policy = deliveryPolicyForProject(q, deref(t.ProjectID))
+	}
 	merged, mergeErr := time.Parse(time.RFC3339Nano, pr.MergedAt)
 	if reqErr != nil || mergeErr != nil || pr.Stage == "ambiguous" || pr.Number <= 0 ||
 		!validCommitSHA(pr.HeadSHA) || !validCommitSHA(pr.MergeSHA) ||

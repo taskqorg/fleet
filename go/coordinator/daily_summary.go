@@ -7,7 +7,6 @@ package main
 // state of its own.
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -219,7 +218,9 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	}
 
 	// 1. Only you
+	done := phase(q.ctx(), "owner_actions")
 	actions, more, err := dailySummaryOwnerActions(q, owner, scoped, projects, includeOutside, excludedProjects, excludeOutside)
+	done()
 	if err != nil {
 		return out, err
 	}
@@ -227,27 +228,35 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	out.MoreActions = more
 
 	// 2. Degraded
+	done = phase(q.ctx(), "degraded")
 	degraded, err := dailySummaryDegraded(q, owner, excludedProjects, excludeOutside, loc)
+	done()
 	if err != nil {
 		return out, err
 	}
 	out.Degraded = degraded
 
 	// 3. Delivered since the last summary
+	done = phase(q.ctx(), "delivered")
 	delivered, err := dailySummaryDelivered(q, scoped, projects, includeOutside, excludedProjects, excludeOutside, bounds.WindowStart, bounds.WindowEnd, currentProof)
+	done()
 	if err != nil {
 		return out, err
 	}
 	out.Delivered = delivered
 
 	// 4. Lost or stopped
+	done = phase(q.ctx(), "stopped")
 	stopped, err := dailySummaryLostOrStopped(q, scoped, projects, includeOutside, excludedProjects, excludeOutside)
+	done()
 	if err != nil {
 		return out, err
 	}
+	done = phase(q.ctx(), "replans")
 	replans, err := q.db().TaskReviewReplanChanges(q.ctx(), db.TaskReviewReplanChangesParams{
 		WindowStart: bounds.WindowStart, WindowEnd: bounds.WindowEnd,
 	})
+	done()
 	if err != nil {
 		return out, err
 	}
@@ -281,11 +290,13 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	}
 	out.LostOrStopped = stopped
 
+	done = phase(q.ctx(), "information")
 	information, err := q.db().DailySummaryInformationCount(q.ctx(), db.DailySummaryInformationCountParams{
 		Scoped: scoped, Projects: projects, IncludeOutside: includeOutside,
 		Excluded: excludedProjects, ExcludeOutside: excludeOutside,
 		WindowStart: tsOf(&bounds.WindowStart), WindowEnd: tsOf(&bounds.WindowEnd),
 	})
+	done()
 	if err != nil {
 		return out, err
 	}
@@ -410,8 +421,57 @@ func dailySummaryOwnerQuestionIDs(q *Request, projectIDsFilter, excludeProjectID
 	return ids, nil
 }
 
+type dailySummaryDegradedState struct {
+	hostIDs       []string
+	hosts         map[string]hostRecord
+	persistedSeen map[string]float64
+	readiness     map[string][]contract.HostReadinessEntry
+	accounts      []db.ManagedAccount
+}
+
+// loadDailySummaryDegradedState reads only the host, observation and account state needed for the
+// Daily Summary degraded section, avoiding full dispatch context (memory percentiles and quota history).
+func loadDailySummaryDegradedState(q *Request) (*dailySummaryDegradedState, error) {
+	hs, err := hostsLive(q)
+	if err != nil {
+		return nil, err
+	}
+	s := &dailySummaryDegradedState{
+		hosts:         make(map[string]hostRecord, len(hs)),
+		persistedSeen: make(map[string]float64, len(hs)),
+		readiness:     map[string][]contract.HostReadinessEntry{},
+	}
+	for _, h := range hs {
+		if !h.executes() {
+			continue
+		}
+		s.hostIDs = append(s.hostIDs, h.ID)
+		s.hosts[h.ID] = h
+	}
+	hostObservations, err := q.db().HostObservations(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range hostObservations {
+		var o hostSeen
+		if err := lenientDecode(r.Payload, &o); err != nil {
+			return nil, err
+		}
+		s.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
+		if len(o.Readiness) > 0 {
+			s.readiness[r.ID] = o.Readiness
+		}
+	}
+	accounts, err := q.db().AccountRows(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	s.accounts = accounts
+	return s, nil
+}
+
 func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOutside bool, loc *time.Location) ([]contract.DailySummaryDegraded, error) {
-	k, err := loadDispatchContext(q, context.Background())
+	k, err := loadDailySummaryDegradedState(q)
 	if err != nil {
 		return nil, err
 	}
@@ -497,7 +557,7 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 			host.ProjectID != nil && (slices.Contains(ignored, *host.ProjectID) || !mayAccessProjectID(owner, *host.ProjectID)) {
 			continue
 		}
-		online := k.hostOnline(q.app, id, nowMillis)
+		online := float64(nowMillis)-q.app.placementHostSeen(k.persistedSeen, id) < onlineMs
 		hostOnlineMap[id] = online
 		if !online {
 			degradedHosts[id] = true
