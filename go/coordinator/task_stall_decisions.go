@@ -287,8 +287,11 @@ func recoveryQuestionActions(q *Request, row db.Question, d workStallDecision) (
 		if err != nil || reason != "" {
 			return nil, err
 		}
+		if linked, err := closedChangeDecisionLinkedReplacement(q, deref(row.TaskID), deref(row.ProjectID), cc, row.AskedAt); err != nil || linked {
+			return nil, err
+		}
 		return checkedRecoveryControls(cc.Actions, func(action string) error {
-			_, err := checkClosedChangeAction(q, p, deref(row.TaskID), cc, action, cc.SessionID)
+			_, err := checkClosedChangeAction(q, p, deref(row.TaskID), cc, action, cc.SessionID, row.AskedAt)
 			return err
 		})
 	}

@@ -328,3 +328,91 @@ WHERE q.state = 'open'
   AND p.data->>'code' = 'delivery-observation-unavailable'
   AND p.data->>'change' = sqlc.arg(change)::text
 ORDER BY q.seq;
+
+-- name: DeliveryLinkedReplacement :one
+-- Single predicate for linked-task supersession of a closed managed change.
+-- Closure = exact project, provider, host, repo (case-insensitive on GitHub), request number,
+-- source branch, forge head SHA and forge closure time (pre-rollout cards without closedAt match
+-- a retirement recorded at or before asked_before).
+-- Proven = a non-deleted Fleet forge_retirement equals that closure, and a different live,
+-- unaccepted, non-tombstoned task in the same project linked by task_dependency in either
+-- direction has another managed request in the same repo whose latest recorded state over all
+-- attempts is still open (and neither retired nor recorded merged/installed). Free text is never read.
+SELECT EXISTS (
+ SELECT 1 FROM forge_retirement r
+ JOIN task_dependency d ON (d.task_id = sqlc.arg(task_id)::text OR d.depends_on_task_id = sqlc.arg(task_id)::text)
+ JOIN task rt ON rt.id = CASE WHEN d.task_id = sqlc.arg(task_id)::text THEN d.depends_on_task_id ELSE d.task_id END
+ WHERE r.project_id = sqlc.arg(project_id)::text
+  AND r.provider = sqlc.arg(provider)::text
+  AND r.forge_host = sqlc.arg(host)::text
+  AND (r.repo = sqlc.arg(repo)::text OR (r.provider = 'github' AND lower(r.repo) = lower(sqlc.arg(repo)::text)))
+  AND r.request_number = sqlc.arg(number)::bigint
+  AND r.source_ref = sqlc.arg(source_ref)::text
+  AND r.expected_head_sha = sqlc.arg(head_sha)::text
+  AND r.deleted_at IS NULL
+  AND nullif(r.closed_at, '') IS NOT NULL
+  AND (
+   (sqlc.narg(closed_at)::timestamptz IS NOT NULL AND r.closed_at::timestamptz = sqlc.narg(closed_at)::timestamptz)
+   OR (sqlc.narg(closed_at)::timestamptz IS NULL AND sqlc.narg(asked_before)::timestamptz IS NOT NULL
+       AND r.closed_at::timestamptz <= sqlc.narg(asked_before)::timestamptz)
+  )
+  AND rt.project_id = r.project_id
+  AND rt.id <> sqlc.arg(task_id)::text
+  AND rt.state IN ('queued', 'in_progress', 'waiting', 'paused')
+  AND rt.accepted_at IS NULL
+  AND rt.tombstoned_at IS NULL
+  AND EXISTS (
+   SELECT 1 FROM (
+    SELECT DISTINCT (pub.value->>'number')::bigint AS rep_number
+    FROM execution e
+    JOIN audit_log pub ON pub.value->>'sourceExecutionId' = e.id AND pub.project_id = e.project_id
+    WHERE e.task_id = rt.id AND e.project_id = rt.project_id
+     AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND (pub.target = 'publishing:' || sqlc.arg(repo)::text
+          OR (sqlc.arg(provider)::text = 'github' AND lower(pub.target) = lower('publishing:' || sqlc.arg(repo)::text)))
+     AND pub.value->>'provider' = sqlc.arg(provider)::text
+     AND pub.value->>'host' = sqlc.arg(host)::text
+     AND pub.field IN ('publish_draft', 'republish_draft')
+     AND coalesce(pub.value->>'error', '') = ''
+     AND (pub.value->>'number') ~ '^[0-9]+$'
+     AND (pub.value->>'number')::bigint <> sqlc.arg(number)::bigint
+   ) rep
+   CROSS JOIN LATERAL (
+    SELECT lower(a.value->>'state') AS state, a.at
+    FROM audit_log a
+    WHERE a.project_id = rt.project_id
+     AND (a.target = 'publishing:' || sqlc.arg(repo)::text
+          OR (sqlc.arg(provider)::text = 'github' AND lower(a.target) = lower('publishing:' || sqlc.arg(repo)::text)))
+     AND a.value->>'provider' = sqlc.arg(provider)::text
+     AND a.value->>'host' = sqlc.arg(host)::text
+     AND a.value->>'number' = rep.rep_number::text
+     AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review', 'close_pr')
+     AND coalesce(a.value->>'state', '') <> ''
+     AND coalesce(a.value->>'error', '') = ''
+    ORDER BY a.seq DESC
+    LIMIT 1
+   ) latest
+   WHERE latest.state IN ('open', 'opened')
+    AND NOT EXISTS (
+     SELECT 1 FROM forge_retirement fr
+     WHERE fr.project_id = rt.project_id
+      AND fr.provider = sqlc.arg(provider)::text
+      AND fr.forge_host = sqlc.arg(host)::text
+      AND (fr.repo = sqlc.arg(repo)::text OR (fr.provider = 'github' AND lower(fr.repo) = lower(sqlc.arg(repo)::text)))
+      AND fr.request_number = rep.rep_number
+      AND fr.deleted_at IS NULL
+      AND nullif(fr.closed_at, '') IS NOT NULL
+      AND fr.closed_at::timestamptz >= latest.at
+    )
+    AND NOT EXISTS (
+     SELECT 1 FROM task_delivery_result tdr
+     WHERE tdr.task_id = rt.id
+      AND lower(coalesce(tdr.proof->>'url', '')) = lower(
+       'https://' || sqlc.arg(host)::text || '/' || sqlc.arg(repo)::text ||
+       CASE WHEN sqlc.arg(provider)::text = 'gitlab' THEN '/-/merge_requests/' ELSE '/pull/' END ||
+       rep.rep_number::text
+      )
+      AND coalesce(tdr.proof->>'stage', '') IN ('merged', 'releasing', 'installing', 'installed')
+    )
+  )
+)::boolean;
