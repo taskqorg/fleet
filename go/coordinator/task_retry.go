@@ -54,7 +54,7 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 		return none, fail(409, "The task has a retained installation: use the installed-delivery recovery control")
 	}
 	host := strings.TrimSpace(deref(r.AvoidHost))
-	if r.AvoidHost != nil {
+	if bodyKeys(q)["avoidHost"] { // present, even as null or empty: it must name a registered host
 		if ok, err := unscoped(q, func() (bool, error) {
 			return q.db().HostRegisteredInProject(q.ctx(), db.HostRegisteredInProjectParams{HostID: host, ProjectID: deref(t.ProjectID)})
 		}); err != nil {
@@ -73,12 +73,17 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if !mayWriteProject(director) || !mayAccessProjectID(director, deref(t.ProjectID)) {
 		return none, fail(409, "The task's director has no current write access to the project")
 	}
+	rid := firstString(deref(r.RequestId), newID())
+	key := "task-retry:" + id + ":" + rid
+	if old, err := sessionsByStartRequest(q, deref(t.ProjectID)+":"+key); err != nil { // checked before the first write
+		return none, err
+	} else if len(old) > 0 {
+		return none, fail(409, "requestId already started a run: use a new requestId")
+	}
 	if _, err := taskTransition(q, id, "retry", ""); err != nil {
 		return none, err
 	}
 	// The retry always starts a new session (no reuse, no unarchive). avoidHost rides on that run's start only.
-	rid := firstString(deref(r.RequestId), newID())
-	key := "task-retry:" + id + ":" + rid
 	text := fmt.Sprintf("Task %s: %s\n\nFleet retries this failed task. Read its history and the earlier runs' errors first, then do the task under the project rules.\n\nRetry reason:\n%s",
 		firstString(deref(t.Code), id), t.Title, reason)
 	req := contract.SessionStartRequest{ProjectId: t.ProjectID, TaskId: &id, Role: ptr("worker"), RequestId: &key, Text: &text}
