@@ -276,6 +276,15 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	if recorded(" ref as received ") != 1 {
 		t.Error("issue reference not recorded as received")
 	}
+	// A refusal after the issue resolves still records the reference as sent.
+	call("comment_add", doc{"issue": ytTestFirst, "text": ""}, false)
+	if recorded(ytTestFirst) != 1 {
+		t.Error("refused comment did not record the issue as received")
+	}
+	call("issue_get", doc{"issue": ""}, false)
+	if recorded("") < 1 {
+		t.Error("empty issue not recorded as empty")
+	}
 
 	revoke(comment)
 	if got := tools(person); len(got) != 0 {

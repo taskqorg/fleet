@@ -198,7 +198,8 @@ func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext,
 	if tool == "issues_search" {
 		d := "query: " + youtrackAuditText(asked.Query)
 		out.detail = &d
-	} else if ref := youtrackAuditText(asked.Issue); ref != "" {
+	} else if tool != "issue_create" {
+		ref := youtrackAuditText(asked.Issue) // empty stays recorded as empty
 		out.detail = &ref
 	}
 	decoder := json.NewDecoder(bytes.NewReader(rawArgs))
@@ -267,6 +268,7 @@ func hubYoutrackAttribution(p *Person) string {
 
 func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, grant hubYoutrackGrant, args hubYoutrackArgs, person *Person, detail **string) (contract.CallLine, error) {
 	params := hubYoutrackProviderArgs{BoundProject: grant.RemoteID}
+	var resolved string // readable ID, recorded only once the provider call succeeded
 	switch tool {
 	case "issues_search":
 		// YouTrack needs an explicit operator between the project term and a group.
@@ -293,9 +295,7 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			return contract.CallLine{}, err
 		}
 		params.Issue = issue.ID
-		if issue.Key != "" {
-			*detail = &issue.Key
-		}
+		resolved = issue.Key
 		if tool == "issue_comments" {
 			params.Skip = &args.Skip
 		}
@@ -333,6 +333,9 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			status = 503
 		}
 		return line, fail(status, "YouTrack refused or could not complete the request")
+	}
+	if resolved != "" {
+		*detail = &resolved
 	}
 	if tool == "issue_create" {
 		if made, ok := jsonAs[youtrackIssue](line.Output); ok && made.Key != "" {
