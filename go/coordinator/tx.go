@@ -92,7 +92,30 @@ func (s *Store) read(ctx context.Context, q *Request, retry bool, fn func(q *Req
 			return err
 		}
 	}
+	if queue := s.heavyReadQueue(ctx); queue != nil {
+		// Many-step views hold one slot for their whole transaction. Overlapping
+		// calls wait here, before checkout, so they cannot occupy the shared read
+		// pool together (P-3199). A cancelled caller leaves the line.
+		release, _, _, err := queue.enter(ctx, "read.admission")
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	return s.run(ctx, q, false, nil, retry, fn)
+}
+
+// heavyReadQueue names the admission line of a read operation whose transaction runs many
+// sequential queries and Go-side work on one connection. ponytail: one slot per operation;
+// share results between overlapping calls if the line grows.
+func (s *Store) heavyReadQueue(ctx context.Context) *transactionQueue {
+	switch ctx.Value(dbPoolOperationKey{}) {
+	case "balance_view":
+		return &s.balanceQueue
+	case "executions_runners":
+		return &s.runnersQueue
+	}
+	return nil
 }
 
 func (s *Store) write(ctx context.Context, q *Request, locks []string, retry bool, fn func(q *Request) error) error {

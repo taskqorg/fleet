@@ -375,3 +375,54 @@ func TestCoordinatorPoolRecovery(t *testing.T) {
 		}
 	}
 }
+
+// Requirement: overlapping Balance and Runners reads wait before checkout and leave pool slots for short reads (P-3199).
+// Risk: each call holds a read slot for its whole multi-query transaction, so they fill the shared pool.
+func TestHeavyReadsWaitBeforeCheckout(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+	defer cancel()
+	if _, err := e.app.resolveAccess(ctx, testOwnerEmail); err != nil {
+		t.Fatal(err)
+	}
+	call := func(name string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/ops/"+name, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		for key, value := range e.ownerHeaders() {
+			req.Header.Set(key, value)
+		}
+		response := httptest.NewRecorder()
+		e.server.Config.Handler.ServeHTTP(response, req)
+		return response
+	}
+	for name, queue := range map[string]*transactionQueue{"balance_view": &e.appStore.balanceQueue, "executions_runners": &e.appStore.runnersQueue} {
+		release, _, _, err := queue.enter(ctx, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		codes := make([]int, 3)
+		for i := range codes {
+			wg.Go(func() { codes[i] = call(name).Code })
+		}
+		for waiting := 0; waiting < len(codes); waiting, _ = queue.waiting() {
+			time.Sleep(time.Millisecond)
+			if ctx.Err() != nil {
+				t.Fatal(ctx.Err())
+			}
+		}
+		if acquired := e.appStore.readPool.Stat().AcquiredConns(); acquired != 0 {
+			t.Fatalf("%s: waiting calls hold %d connections, want none", name, acquired)
+		}
+		if response := call("me"); response.Code != http.StatusOK {
+			t.Fatalf("me while %s waits: %d %s", name, response.Code, response.Body)
+		}
+		release()
+		wg.Wait()
+		for _, code := range codes {
+			if code != http.StatusOK {
+				t.Fatalf("%s: status %d, want 200", name, code)
+			}
+		}
+	}
+}
