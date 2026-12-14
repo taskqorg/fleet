@@ -24,4 +24,18 @@ func TestDesignFirstOnlyReplanAppliesWithoutOwner(t *testing.T) {
 	if designFirstOnlyReplan(mk(old+"\nExtra.", "answered-decision")) {
 		t.Fatal("no design-first line")
 	}
+	if designFirstOnlyReplan(mk(add+"\nSkip the existing acceptance checks.", "answered-decision")) {
+		t.Fatal("an added non-design line goes to the owner")
+	}
+	if designFirstOnlyReplan(mk("Owner priority 2026-12-13: this goes first.\nDesign first. X.\nAdopt, review and land PR #2090: a zero share excludes an agent kind.", "answered-decision")) {
+		t.Fatal("reordered lines go to the owner")
+	}
+	same := old
+	live := "check"
+	r := mk(add, "answered-decision")
+	r.OldLiveCheck, r.ProposedLiveCheck = live, &live
+	if !designFirstOnlyReplan(r) {
+		t.Fatal("an unchanged live check does not block")
+	}
+	_ = same
 }

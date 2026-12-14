@@ -624,19 +624,26 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 // decision, so Fleet applies it and the audit records the reason.
 func designFirstOnlyReplan(r reviewReplan) bool {
 	if r.Proposal == nil || r.Proposal.OwnerDecision == nil || *r.Proposal.OwnerDecision != "answered-decision" ||
-		r.ProposedText == nil || r.ProposedLiveCheck != nil || droppedReviewOutcome(r.OldText, *r.ProposedText) {
+		r.ProposedText == nil || droppedReviewOutcome(r.OldText, *r.ProposedText) ||
+		r.ProposedLiveCheck != nil && strings.TrimSpace(*r.ProposedLiveCheck) != r.OldLiveCheck {
 		return false
 	}
-	next := strings.Split(*r.ProposedText, "\n")
-	hasDesign := slices.ContainsFunc(next, func(row string) bool {
-		return replanDesignFirstItem.MatchString(row) || replanDesignFirstLead.MatchString(row)
-	})
-	for _, row := range strings.Split(r.OldText, "\n") {
-		if strings.TrimSpace(row) != "" && !slices.ContainsFunc(next, func(n string) bool { return strings.TrimSpace(n) == strings.TrimSpace(row) }) {
-			return false
+	// Old and new text must differ only by added design-first lines, in order.
+	split := func(text string) (rest []string, design int) {
+		for _, row := range strings.Split(text, "\n") {
+			switch {
+			case strings.TrimSpace(row) == "":
+			case replanDesignFirstItem.MatchString(row) || replanDesignFirstLead.MatchString(row):
+				design++
+			default:
+				rest = append(rest, row)
+			}
 		}
+		return rest, design
 	}
-	return hasDesign
+	oldRest, oldDesign := split(r.OldText)
+	newRest, newDesign := split(*r.ProposedText)
+	return newDesign > oldDesign && slices.Equal(oldRest, newRest)
 }
 
 var replanDesignFirstLead = regexp.MustCompile(`(?i)^\s*[*_]*design[*_]*(?:-|\s+)[*_]*first\b`)
