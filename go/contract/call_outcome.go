@@ -11,6 +11,9 @@ const CallFailureClassesVersion int64 = 1
 
 const CallFailureClassesHeader = "X-Fleet-Call-Failure-Classes"
 
+// CallSQLStateHeader carries the SQLSTATE of a failed SQL call to the gateway client.
+const CallSQLStateHeader = "X-Fleet-Call-Sql-State"
+
 type CallClass string
 
 const (

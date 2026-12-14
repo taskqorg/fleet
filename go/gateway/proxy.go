@@ -917,6 +917,9 @@ func replyCall(w http.ResponseWriter, q *request, a *answer) {
 			w.Header().Set(contract.CallFailureClassesHeader, strconv.FormatInt(*stamp, 10))
 		}
 	}
+	if a.sqlState != "" {
+		w.Header().Set(contract.CallSQLStateHeader, a.sqlState)
+	}
 	if a.retryAfter != "" {
 		w.Header().Set("Retry-After", a.retryAfter)
 	}

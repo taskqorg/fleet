@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http/httptest"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -186,6 +187,12 @@ func TestAccessPostgresReadGrant(t *testing.T) {
 	}
 	if stamp := g.line(q, a).CallFailureClasses; stamp == nil || *stamp != contract.CallFailureClassesVersion {
 		t.Fatalf("split query refusal lacks its capability stamp: %v", stamp)
+	}
+	rec := httptest.NewRecorder()
+	q.id = "c1"
+	replyCall(rec, q, a)
+	if rec.Header().Get(contract.CallSQLStateHeader) != "42501" {
+		t.Fatalf("reply header lacks the state: %v", rec.Header())
 	}
 	if a.sqlState != "42501" || g.line(q, a).SqlState == nil || *g.line(q, a).SqlState != "42501" {
 		t.Fatalf("privilege refusal state %q", a.sqlState)
