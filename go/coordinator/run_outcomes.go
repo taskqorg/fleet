@@ -179,7 +179,8 @@ func ingestRunOutcome(q *Request, e db.Execution) error {
 		Cause:     cause,
 		CheckName: check,
 	}, nowMs())
-	return nil
+	ev := routeEvent{Success: status == "succeeded", Failure: status == "failed" && routeFailureCause(cause), Cause: cause, Started: e.StartedAt != nil}
+	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
 }
 
 // RecordOutcome updates the combination's readiness state and returns:

@@ -123,7 +123,7 @@ These are starting values, shown to the owner here; each is a constant in one pl
 Each slice is its own PR, in this order.
 
 1.  Lost-run signal: PR #2137 rebased onto the model's `run-lost` input; its tests kept. No separate rule is approved.
-2.  Model: `route_health` table, `routeObserve`, transitions, T-FLT-994 preparation failure as an input, `route_health_list`.
+2.  Model (built): `route_health` table, `routeObserve`, transitions, T-FLT-994 preparation failure as an input, `route_health_list`. Run outcomes feed it from `ingestRunOutcome`; nothing reads the state yet, so placement is unchanged until slice 3.
 3.  Placement share and `down` skips; the per-task `host_preparation` skip removed.
 4.  Probe run and `recovering` steps.
 5.  Work does not stop: requeue with handoff, all-down wait, 30-minute Problem.

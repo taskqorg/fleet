@@ -614,6 +614,11 @@ CREATE POLICY live ON route_decision AS RESTRICTIVE FOR SELECT TO public USING (
 DROP POLICY IF EXISTS project_scope ON route_decision;
 CREATE POLICY project_scope ON route_decision FOR ALL TO public USING (fleet_visible(project_id));
 
+-- route_health
+ALTER TABLE route_health ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON route_health;
+CREATE POLICY project_scope ON route_health FOR ALL TO public USING (fleet_visible(project_id));
+
 -- run_token
 ALTER TABLE run_token ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON run_token;
