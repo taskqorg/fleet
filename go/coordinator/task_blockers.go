@@ -497,7 +497,7 @@ func dutyMayWithdrawSystemQuestion(q *Request, row db.Question, eid string) (boo
 		return true, nil
 	}
 	b, err := readBotFull(q, bot)
-	if errors.Is(err, errNotFound) || err == nil && b.ProjectId != project {
+	if errors.Is(err, errNotFound) || err == nil && (b.ProjectId != project || b.Paused) {
 		return false, nil
 	}
 	if err != nil {
