@@ -55,6 +55,10 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 			g = groups[1]
 		}
 		switch {
+		case row.Kind == "pipeline_step":
+			// A step that waits to start has no run yet; its recorded reason is the wait.
+			g.queued++
+			g.waits[balanceScopedReason(q, row.StepWait, "Waiting for placement")]++
 		case row.State == "running" || row.Kind == "agent_run" && row.HostID != nil:
 			g.running++
 		case row.Kind == "host_job":
@@ -70,7 +74,7 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 				continue
 			}
 			g.queued++
-			g.waits[balanceWaitReason(&run, nowAt)]++
+			g.waits[balanceWaitReason(q, &run, nowAt)]++
 			if wait := run.QuotaWait; !row.Qualification && wait != nil && wait.Detail == deref(run.WaitDetail) && (run.PlacementWait == nil || run.PlacementWait.Code != RefusalSubscriptionPaused) &&
 				(quota == nil || wait.ResetAt < quota.ResetAt) {
 				quota = wait
@@ -131,9 +135,24 @@ func (g *balanceGroupCount) view() contract.BalanceGroup {
 	return out
 }
 
+// balanceScopedReason: a recorded wait detail, withheld from a scoped reader.
+func balanceScopedReason(q *Request, detail, fallback string) string {
+	if scopeOf(q.person) != nil || detail == "" {
+		return fallback
+	}
+	return detail
+}
+
 // balanceWaitReason: the run's own recorded cause. A pause names its resume time and is never hidden by a quota observation.
-func balanceWaitReason(run *dispatchExecution, now int64) string {
+func balanceWaitReason(q *Request, run *dispatchExecution, now int64) string {
 	detail := deref(run.WaitDetail)
+	if scopeOf(q.person) != nil {
+		// Details can name subscriptions, hosts and paths outside a scoped reader's visibility.
+		if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
+			return wait.message(now)
+		}
+		return firstString(deref(run.WaitReason), "Waiting for placement")
+	}
 	if run.PlacementWait != nil && run.PlacementWait.Code == RefusalSubscriptionPaused && detail != "" {
 		return detail
 	}

@@ -15,12 +15,15 @@ func TestBalanceSummarySeparatesQualification(t *testing.T) {
 	quota := `{"harness":"antigravity","resetAt":4102444800000,"detail":"Gemini quota"}`
 	pause := `"Subscription fleet-primary is Paused until Dec 15, 15:10 UTC"`
 	rows := []struct{ id, kind, state, host, experiment, data string }{
+		{"probe", "agent_run", "running", "windows", "", `{}`}, // no task: a readiness probe is neither group
+		{"q-step", "pipeline_step", "preparing", "", "exp", `{"placementWait":` + pause + `}`},
 		{"t-running", "agent_run", "running", "windows", "", `{}`},
 		{"t-queued", "agent_run", "preparing", "", "", `{"dispatch":{},"waitDetail":"Gemini quota","dispatchQuotaWait":` + quota + `}`},
 		{"t-script", "host_job", "preparing", "windows", "", `{}`},
 		{"q-quota", "agent_run", "preparing", "", "exp", `{"dispatch":{},"waitDetail":"Gemini quota","dispatchQuotaWait":` + quota + `}`},
 		{"q-paused", "agent_run", "preparing", "", "exp", `{"dispatch":{},"waitDetail":` + pause + `,"dispatchQuotaWait":` + quota + `,"dispatchPlacementWait":{"code":"subscription_paused","detail":` + pause + `}}`},
 	}
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id) VALUES ('task-1','t',$1)`, projectID)
 	for _, r := range rows {
 		var host, experiment any
 		if r.host != "" {
@@ -29,8 +32,12 @@ func TestBalanceSummarySeparatesQualification(t *testing.T) {
 		if r.experiment != "" {
 			experiment = r.experiment
 		}
-		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,host_id,experiment_id,data) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)`,
-			r.id, r.kind, r.state, projectID, host, experiment, r.data)
+		var task any
+		if r.experiment == "" && r.id != "probe" {
+			task = "task-1"
+		}
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,host_id,experiment_id,task_id,data) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+			r.id, r.kind, r.state, projectID, host, experiment, task, r.data)
 	}
 	var out contract.BalanceSummaryReply
 	e.opInto(t, "balance_summary", doc{}, e.ownerHeaders(), &out)
@@ -41,12 +48,12 @@ func TestBalanceSummarySeparatesQualification(t *testing.T) {
 		t.Fatalf("groups: %+v", out.Groups)
 	}
 	q := out.Groups[1]
-	if q.Running != 0 || q.Queued != 2 || len(q.Waits) != 2 {
+	if q.Running != 0 || q.Queued != 3 || len(q.Waits) != 2 {
 		t.Fatalf("qualification group: %+v", q)
 	}
 	var sawPause bool
 	for _, w := range q.Waits {
-		sawPause = sawPause || w.Reason == "Subscription fleet-primary is Paused until Dec 15, 15:10 UTC" && w.Count == 1
+		sawPause = sawPause || w.Reason == "Subscription fleet-primary is Paused until Dec 15, 15:10 UTC" && w.Count == 2
 	}
 	if !sawPause {
 		t.Errorf("the paused qualification must name its resume time: %+v", q.Waits)
