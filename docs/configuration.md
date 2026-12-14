@@ -105,10 +105,10 @@ Needs seen in the owner's repositories with no setting yet: submodules (pilotq);
 1. Write `config/projects/<id>/project.json` and `rules.md`: goal, context files, roles, repos, environments, identity, integration.
 2. Bind each repo to a connection; ask an architect for a missing one (missing access is a question).
    A GitHub connection needs these read tools: for the Delivery page `pulls_open`, `pulls_closed`, `runs_in_progress`, `runs_queued`, `runs_completed_pr`, `runs_completed_mq` and `releases`; for delivery history (fleet repository) also `pulls_closed_page`, `releases_page`, `workflow_runs_day`, `workflow_runs_sha` and `run_jobs`; for CI runners `org_runners` and `runs_recent`. To find a repository, a GitHub connection has `repos_search` and a GitLab connection `projects_search`. A new connection gets every provider tool. An existing connection does not get a tool that a later release adds to the provider: grant it with `connections_set_tools`. For example, without `runs_completed_pr` Delivery never shows a failed pull request, and without `runs_completed_mq` never one removed from the merge queue.
-3. Call `project_prepare_checkout` for each desired executor or all online executors. Install any separately required toolchains and provision repository access through the existing host credential path.
+3. Creating a project with a repository (or adding a repository) starts checkout and readiness preparation on every eligible online executor automatically (see [Automatic preparation and per-host readiness](#automatic-preparation-and-per-host-readiness)); call `project_prepare_checkout` manually to re-run or target a specific host. Install any separately required toolchains and provision repository access through the existing host credential path.
 4. Bind harness accounts per role on the chosen hosts (`account_*` operations; a missing binding is a login handoff).
 5. Create the project's Bugsink projects (team `fleet`), put their DSNs in the project's runtime config, map them in `project.json` `errors.bugsink`, and grant the `bugsink` connection to the project ([error tracking](designs/fleet-error-tracking.md#7-onboarding-a-project)).
-6. Run `project_readiness {projectId}`; read results with `execution_status`.
+6. Review per-host readiness in `project_context`, `project_detail`, `project_view`, or `project_readiness {projectId}` (`mode: "status"` for stored observations, omit to run fresh checks); read job details with `execution_status`.
 7. Run a smoke task: edit, commit with the project identity, push the branch, deliver.
 
 ### Prepare a project checkout
@@ -118,6 +118,21 @@ Needs seen in the owner's repositories with no setting yet: submodules (pilotq);
 The executor prepares the primary repository under its home directory in `Projects/<projectId>` on macOS and `projects/<projectId>` on Linux, including Windows through WSL. It uses the declared repository remote and existing host credentials. An existing binding is checked in place. An existing checkout must match the repository and is preserved, including local work. An unoccupied standard path receives a staged clone. Git, access, path and disk errors are reported through `execution_status` without raw credential-bearing output.
 
 Fleet records who requested each job and appends the environment after the executor confirms the checkout. Concurrent changes to the repository or target binding require a fresh request. A successful result links the queued readiness execution in `execution_status.readinessExecutionId`. Read that execution for the actual checks, or run `project_readiness` to request fresh observations.
+
+### Automatic preparation and per-host readiness
+
+*Not yet built (pending owner approval).*
+
+1. **Trigger.** `project_create` with a valid primary repository remote (`repos[0]`) and `project_update` that adds a repository, changes the primary repository remote, or enables `execution.forge` on a project with a repository automatically start one preparation wave across all eligible executor hosts in the same transaction. Project creation and updates still succeed when no executor host is online. Replaying the same `requestId` returns the original reply without starting a second wave.
+2. **Eligible hosts.** Every live executor host (`host.executes()`) that the directing actor may bind (`checkoutHostGranted`) and whose holder may run the project (`holderMayRun`).
+   - Online hosts advertising `prepare-checkout-v1` receive `prepare_checkout` (clone or verify in place, bind `environments[]` on success) followed by `readiness` (checking `checkout`, `remote`, `FLEET_FORGE_REPOSITORIES` / `forge`, `forge-merge`, `accounts`, and `execution.tools`). When `prepare_checkout` fails, Fleet still queues `readiness` without binding `environments[]` so repository-list and access gaps are reported alongside the checkout failure.
+   - Online hosts without `prepare-checkout-v1` are recorded as unsupported without blocking other hosts.
+   - Offline hosts are recorded in per-host readiness as `offline` (`unknown`), never silently omitted or reported as ready; they are not treated as missing keys.
+3. **Owner action for missing access.** Keys, forge tokens, and `FLEET_FORGE_REPOSITORIES` entries stay with the owner; Fleet never edits host secrets or service environment variables. Once all dispatched hosts in a wave settle (or after a 2-minute wave grace if a host goes offline mid-wave), Fleet reconciles owner-actionable gaps (`forge-repository-not-granted`, `forge-credential-store-missing`, `connection-missing`, `known-hosts-missing`, `connections-unconfigured`, clone/`ls-remote` auth or repository denial, and `forge-merge` permission denial) and maintains **at most one** open `owner_action` question per project (`data.ownerActionReason: "project_preparation"`), addressed to the Fleet owner.
+   - The question names the project, repository, and each affected host with its exact missing items (no raw secrets, UUIDs, or commit SHAs).
+   - A later wave updates the open question if the missing set changes, and withdraws it automatically once no owner-actionable gap remains.
+   - Answering the question triggers a fresh preparation and readiness pass on the unready hosts.
+4. **Per-host readiness view.** `ProjectSetup` (returned by `project_context`, `project_detail`, `project_view`, and `project_readiness {mode: "status"}`) includes `hosts[]`, one row per eligible host: `hostId`, overall `state`, component states (`checkout`, `forgeRepo`, `access`), `missing[]`, `reasonCode`, `observedAt`, and latest `executionId`. Observations from an earlier repository remote read `unknown`, never `ready`. `Projects › Setup › Readiness` renders each host row using the existing `KvRow` layout so per-host readiness is visible before the project's first task runs.
 
 ### Repository access
 
