@@ -317,11 +317,11 @@ func validateProductChoiceDetails(q *Request, project string, c *contract.Produc
 	for _, value := range c.Options {
 		option, ok := c.OptionDetails[value]
 		field := fmt.Sprintf("choice.optionDetails[%q]", value)
-		if !ok {
-			return fail(400, "Set "+field+".label and "+field+".effect")
-		}
 		if choiceReworkLabel(value) {
 			return fail(400, "Omit "+field+" and the option value "+strconv.Quote(value)+" from choice.options and choice.optionDetails: it is reserved, and Fleet adds Request changes automatically")
+		}
+		if !ok {
+			return fail(400, "Set "+field+".label and "+field+".effect")
 		}
 		label := choiceCopyKey(deref(option.Label))
 		if !deliveryDecisionLine(deref(option.Label), 64) || labels[label] || choiceReworkLabel(label) {

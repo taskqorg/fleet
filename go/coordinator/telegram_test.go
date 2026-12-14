@@ -883,7 +883,11 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 	if status != 400 || !strings.Contains(fmt.Sprint(reply), "Omit") || strings.Contains(fmt.Sprint(reply), "Set choice.optionDetails") {
 		t.Fatalf("expected the reserved-value error: %d %v", status, reply)
 	}
-	delete(details, "rework")
+	delete(details, "rework") // the same refusal without a matching detail entry
+	status, reply = e.callJSON(t, "POST", "/api/ops/question_ask", ask, e.ownerHeaders())
+	if status != 400 || !strings.Contains(fmt.Sprint(reply), "Omit") {
+		t.Fatalf("expected the reserved-value error without details: %d %v", status, reply)
+	}
 	choice["options"] = []string{"sidebar", "header"}
 	var result contract.QuestionAskReply
 	e.opInto(t, "question_ask", ask, e.ownerHeaders(), &result)
