@@ -1002,28 +1002,34 @@ func TestClaudeLaunchInstructionsBashSpelling(t *testing.T) {
 	}
 }
 
-// A stop the coordinator requested closes the ACP stream before a terminal outcome by design; an unrequested EOF is still a failure.
+// A stop the coordinator requested closes the ACP stream before a terminal outcome by design; an unrequested EOF
+// and any non-EOF read error are still failures.
 func TestACPEOFWithRequestedStop(t *testing.T) {
-	for _, stopped := range []bool{true, false} {
-		stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	for _, c := range []struct {
+		name            string
+		stopped, broken bool
+		want            int
+	}{{"stop+eof", true, false, 0}, {"eof", false, false, 1}, {"stop+read error", true, true, 1}} {
+		stdout, err := os.Open(os.DevNull) // clean EOF
+		if c.broken {
+			stdout, err = os.Create(filepath.Join(t.TempDir(), "w")) // write-only: reads fail with a non-EOF error
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = stdout.Close() // reads fail: a non-EOF error is never a requested-stop EOF
-		stdout, _ = os.Open(os.DevNull)
 		raw, err := os.Create(filepath.Join(t.TempDir(), "raw"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		out := make(chan string, 4)
 		var eof bool
-		readStdout(stdout, raw, nil, true, out, &eof, func() bool { return stopped })
+		readStdout(stdout, raw, nil, true, out, &eof, func() bool { return c.stopped })
 		n := 0
 		for range out {
 			n++
 		}
-		if want := map[bool]int{true: 0, false: 1}[stopped]; n != want {
-			t.Fatalf("stopped=%v: %d events, want %d", stopped, n, want)
+		if n != c.want {
+			t.Fatalf("%s: %d events, want %d", c.name, n, c.want)
 		}
 	}
 }
