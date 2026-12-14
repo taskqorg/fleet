@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
@@ -371,6 +373,7 @@ type closedChangeDecision struct {
 	Branch     string   `json:"branch"`
 	BaseBranch string   `json:"baseBranch"`
 	Head       string   `json:"head"`
+	ClosedAt   string   `json:"closedAt,omitempty"`
 	URL        string   `json:"url,omitempty"`
 	SessionID  string   `json:"sessionId,omitempty"`
 	Actions    []string `json:"actions"`
@@ -430,6 +433,7 @@ func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o 
 			Branch:     w.Branch,
 			BaseBranch: base,
 			Head:       head,
+			ClosedAt:   rfc3339OrEmpty(o.closedAt),
 			URL:        o.url,
 			SessionID:  deref(w.SessionID),
 			Actions:    actions,
@@ -1134,4 +1138,23 @@ func reopenClosedChangeTurn(q *Request, t db.Task, questionID, sid string, cc *c
 	}
 	wakeDispatchAfter(q)
 	return nil
+}
+
+// linkedReplacementOfClosed: Fleet recorded this closure (matched by forge-reported head and closure time) and a linked live
+// task publishes its own change. A zero closure time proves nothing.
+func linkedReplacementOfClosed(q *Request, taskID, project string, ref contract.RepoRef, number int64, branch, head string, closedAt time.Time) (bool, error) {
+	if closedAt.IsZero() {
+		return false, nil
+	}
+	return q.db().DeliveryLinkedReplacement(q.ctx(), db.DeliveryLinkedReplacementParams{
+		TaskID: taskID, ProjectID: project, Host: ref.Host, Repo: ref.Slug, Provider: ref.Provider,
+		Number: number, SourceRef: branch, HeadSha: head, ClosedAt: pgtype.Timestamptz{Time: closedAt, Valid: true},
+	})
+}
+
+func rfc3339OrEmpty(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }

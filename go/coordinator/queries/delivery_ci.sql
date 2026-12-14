@@ -329,7 +329,8 @@ WHERE q.state = 'open'
 ORDER BY q.seq;
 
 -- name: DeliveryLinkedReplacement :one
--- Whether a closed change was retired by Fleet (a closed forge_retirement record for its exact request, branch and head)
+-- Whether a closed change was retired by Fleet (a closed forge_retirement record for its exact request, branch and forge-reported
+-- head, recorded within minutes of the forge's reported closure time, so an earlier retirement never covers a later closure)
 -- and a different live task in the project, joined to this task by an explicit task dependency in either direction,
 -- has its own managed publication of another request in the same repository. Free text is never read.
 SELECT EXISTS (
@@ -341,6 +342,8 @@ SELECT EXISTS (
   AND (r.repo = sqlc.arg(repo)::text OR (r.provider = 'github' AND lower(r.repo) = lower(sqlc.arg(repo)::text)))
   AND r.request_number = sqlc.arg(number)::bigint AND r.source_ref = sqlc.arg(source_ref)::text
   AND r.expected_head_sha = sqlc.arg(head_sha)::text AND r.closed_at IS NOT NULL
+  AND sqlc.narg(closed_at)::timestamptz IS NOT NULL
+  AND r.closed_at::timestamptz BETWEEN sqlc.narg(closed_at)::timestamptz - interval '2 minutes' AND sqlc.narg(closed_at)::timestamptz + interval '10 minutes'
   AND rt.project_id = r.project_id AND rt.id <> sqlc.arg(task_id)::text
   AND rt.state IN ('queued', 'in_progress', 'waiting', 'paused') AND rt.accepted_at IS NULL AND rt.tombstoned_at IS NULL
   AND EXISTS (

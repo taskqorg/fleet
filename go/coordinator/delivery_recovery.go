@@ -497,10 +497,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		// A closure Fleet recorded, whose slice moved to a linked live task that publishes its own change, needs no restart-or-cancel card.
 		// The linked task tracks its own change; this task, its other slices and every gate stay as they are.
 		w := target.worker
-		linked, err := q.db().DeliveryLinkedReplacement(q.ctx(), db.DeliveryLinkedReplacementParams{
-			TaskID: id, ProjectID: deref(t.ProjectID), Host: target.ref.Host, Repo: target.ref.Slug, Provider: target.ref.Provider,
-			Number: workerNumber(w.Number), SourceRef: w.Branch, HeadSha: w.Head,
-		})
+		linked, err := linkedReplacementOfClosed(q, id, deref(t.ProjectID), target.ref, workerNumber(w.Number), w.Branch, o.head, o.closedAt)
 		if err != nil {
 			return err
 		}

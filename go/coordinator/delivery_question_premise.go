@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -182,6 +183,18 @@ func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
 	}
 	if reason := premise.displacedBy(p); reason != "" {
 		return reason, nil
+	}
+	if cc := decision.ClosedChange; cc != nil && cc.ClosedAt != "" {
+		if at, perr := time.Parse(time.RFC3339Nano, cc.ClosedAt); perr == nil {
+			ref := contract.RepoRef{Provider: cc.Provider, Host: cc.Host, Slug: cc.Repo}
+			linked, err := linkedReplacementOfClosed(q, deref(row.TaskID), deref(row.ProjectID), ref, workerNumber(cc.Number), cc.Branch, cc.Head, at)
+			if err != nil {
+				return "", err
+			}
+			if linked {
+				return supersededClosedQuestion, nil
+			}
+		}
 	}
 	if premise.hasChange() {
 		newer, err := premise.superseded(q, row)
