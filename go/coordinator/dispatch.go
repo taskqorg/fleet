@@ -1264,8 +1264,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			all := []*dispatchAccountRec{}
 			for i := range accounts {
 				// A subscription the project's lists exclude is neither the director's ready one nor lendable.
-				if len(list) > 0 && position(&accounts[i]) == len(list) || !placementSubscriptionAllowed(only, &accounts[i], k.quotaAliases) ||
-					!slices.ContainsFunc(accounts[i].parsedBindings, func(b accountBinding) bool { return placementHostAllowed(only, deref(b.HostID)) }) {
+				if len(list) > 0 && position(&accounts[i]) == len(list) || !placementSubscriptionAllowed(only, &accounts[i], k.quotaAliases) {
 					continue
 				}
 				all = append(all, &accounts[i])
@@ -1273,7 +1272,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					own = append(own, &accounts[i])
 				}
 			}
-			state, lent := borrowPlan(own, all, owner, k.accountIntakeOverrides)
+			state, lent := borrowPlan(own, all, owner, k.accountIntakeOverrides, func(h string) bool { return placementHostAllowed(only, h) })
 			// A start already bound to a borrowed subscription keeps it as a candidate, so a later pause or
 			// sign-in loss is seen as that subscription's refusal and replaces the unhanded start.
 			if e.boundBorrow != "" {

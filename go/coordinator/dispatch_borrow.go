@@ -9,12 +9,12 @@ const (
 )
 
 // subscriptionReady: not paused and some binding is signed in and ready. Intake overrides are the balance preview's.
-func subscriptionReady(s *dispatchAccountRec, overrides map[string]string) bool {
+func subscriptionReady(s *dispatchAccountRec, overrides map[string]string, hostOK func(string) bool) bool {
 	if firstString(overrides[s.ID], deref(s.Intake)) == "paused" {
 		return false
 	}
 	for _, b := range s.parsedBindings {
-		if b.AuthFailedAt == 0 && deref(b.Readiness) == "ready" {
+		if b.AuthFailedAt == 0 && deref(b.Readiness) == "ready" && (hostOK == nil || hostOK(deref(b.HostID))) {
 			return true
 		}
 	}
@@ -24,15 +24,15 @@ func subscriptionReady(s *dispatchAccountRec, overrides map[string]string) bool 
 // borrowPlan: the people-access §6 state table. own holds the director's usable subscriptions of the kind, all every
 // subscription of the kind. In the borrow state the ready, unpaused ones come back with the owner's first; a pause is
 // never lifted, so a paused subscription is never lent.
-func borrowPlan(own, all []*dispatchAccountRec, owner string, overrides map[string]string) (string, []*dispatchAccountRec) {
+func borrowPlan(own, all []*dispatchAccountRec, owner string, overrides map[string]string, hostOK func(string) bool) (string, []*dispatchAccountRec) {
 	for _, s := range own {
-		if subscriptionReady(s, overrides) {
+		if subscriptionReady(s, overrides, hostOK) {
 			return ownState, nil
 		}
 	}
 	lent := []*dispatchAccountRec{}
 	for _, s := range all {
-		if subscriptionReady(s, overrides) {
+		if subscriptionReady(s, overrides, hostOK) {
 			lent = append(lent, s)
 		}
 	}

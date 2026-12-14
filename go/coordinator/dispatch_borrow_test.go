@@ -30,7 +30,7 @@ func TestBorrowPlanStateTable(t *testing.T) {
 		{"none is ready: ask once", nil, []*dispatchAccountRec{ownersPaused, notReady}, askState, ""},
 	}
 	for _, c := range cases {
-		state, lent := borrowPlan(c.own, c.all, owner, nil)
+		state, lent := borrowPlan(c.own, c.all, owner, nil, nil)
 		if state != c.state {
 			t.Fatalf("%s: state %s, want %s", c.name, state, c.state)
 		}
