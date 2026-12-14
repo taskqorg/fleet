@@ -114,6 +114,9 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if decisionID != "" {
 		return "", nil
 	}
+	if quiet, err := technicalRecoveryStall(q, e); err != nil || quiet {
+		return "", err
+	}
 	if e.TaskID != "" {
 		// The audit's earlier signal may predate an operator pause or hold.
 		if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
@@ -193,6 +196,24 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		return "", err
 	}
 	return reply.QuestionId, nil
+}
+
+// A recovery lease that expired after a succeeded worker run is a technical
+// delivery wait (for example reviewer admission), not a failure or an owner-only
+// act. The Problem stays visible to duty; only a typed owner-only reason or a
+// duty problem_escalate reaches Needs you.
+func technicalRecoveryStall(q *Request, e workStallEvidence) (bool, error) {
+	if e.Kind != recoveryExhaustedStall || e.OwnerOnlyReason != ownerOnlyNone || e.TaskID == "" {
+		return false, nil
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &e.TaskID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return latest.State == db.ExecutionStateSucceeded && latest.Outcome != "failed", nil
 }
 
 // checkedRecoveryControls is shared by recovery card construction and projection.
@@ -387,7 +408,12 @@ func addWorkStallCardEvidence(q *Request, p db.Problem, e workStallEvidence, d *
 }
 
 func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
-	message := firstString(e.Blocker, "failed")
+	message := e.Blocker
+	if message == "" && e.Kind != "blocked" {
+		message = recoveryExhaustedStall // never claim a failed run without a typed blocker
+	} else if message == "" {
+		message = "incomplete"
+	}
 	switch e.Kind {
 	case "system":
 		return say(lang, "stall_system", "")
