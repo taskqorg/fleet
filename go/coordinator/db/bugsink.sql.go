@@ -161,6 +161,18 @@ func (q *Queries) BugsinkIgnore(ctx context.Context, projectID string) ([]byte, 
 	return ignore, err
 }
 
+const bugsinkLastClosedAt = `-- name: BugsinkLastClosedAt :one
+SELECT coalesce(max(closed_at), 'epoch'::timestamptz)::timestamptz AS closed_at FROM problem WHERE cause = $1::text AND state = 'closed'
+`
+
+// When the newest closed row of the cause closed (zero time for none): a held issue opens only on a later event.
+func (q *Queries) BugsinkLastClosedAt(ctx context.Context, cause string) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, bugsinkLastClosedAt, cause)
+	var closed_at pgtype.Timestamptz
+	err := row.Scan(&closed_at)
+	return closed_at, err
+}
+
 const bugsinkPendingAdd = `-- name: BugsinkPendingAdd :exec
 INSERT INTO bugsink_pending (issue, bugsink_project) VALUES ($1::text, $2::text) ON CONFLICT (issue) DO NOTHING
 `

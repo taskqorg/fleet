@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -569,9 +570,19 @@ func bugsinkPendingPass(ctx context.Context, a *App) error {
 			continue
 		}
 		is, ok := bugsinkPassRead(ctx, a, fleetProject, bugsinkCause+p.Issue, &failed)
-		stale := time.Since(p.AlertedAt) > bugsinkQuiet
 		open := ok && !is.closed() && is.perDay(time.Now()) >= bugsinkOpenPerDay
-		if !open && !(ok && is.closed()) && !(stale && (!ok || is.LastSeen == nil)) {
+		if open { // events before a close of this issue's problem do not open a fresh one: the reopen rule needs a later event
+			var closedAt pgtype.Timestamptz
+			if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+				closedAt, err = q.db().BugsinkLastClosedAt(q.ctx(), bugsinkCause+p.Issue)
+				return err
+			}); err != nil {
+				failed = errors.Join(failed, err)
+				continue
+			}
+			open = is.LastSeen != nil && is.LastSeen.After(closedAt.Time)
+		}
+		if !open && !(ok && is.closed()) {
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -798,11 +809,10 @@ type bugsinkIssue struct {
 
 // perDay: the issue's events a day since its first event; the first day counts as one day.
 func (is bugsinkIssue) perDay(now time.Time) float64 {
-	days := 1.0
-	if is.FirstSeen != nil {
-		days = max(days, now.Sub(*is.FirstSeen).Hours()/24)
+	if is.FirstSeen == nil { // no first_seen, no evidence of a rate
+		return 0
 	}
-	return float64(is.Events) / days
+	return float64(is.Events) / max(1.0, now.Sub(*is.FirstSeen).Hours()/24)
 }
 
 // dormantOnly: closed() holds only because the issue is quiet past bugsinkQuiet.
@@ -852,8 +862,6 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 		IsResolved      *bool  `json:"is_resolved"`
 		IsMuted         bool   `json:"is_muted"`
 		LastSeen        string `json:"last_seen"`
-		FirstSeen       string `json:"first_seen"`
-		Events          int64  `json:"digested_event_count"`
 		Title           string `json:"title"`
 		CalculatedType  string `json:"calculated_type"`
 		CalculatedValue string `json:"calculated_value"`
@@ -864,7 +872,18 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 	if raw.IsResolved == nil {
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": no is_resolved")
 	}
-	is := bugsinkIssue{Resolved: *raw.IsResolved, Muted: raw.IsMuted, Events: raw.Events, Title: raw.Title + "\n" + raw.CalculatedType + ": " + raw.CalculatedValue}
+	is := bugsinkIssue{Resolved: *raw.IsResolved, Muted: raw.IsMuted, Title: raw.Title + "\n" + raw.CalculatedType + ": " + raw.CalculatedValue}
+	// The threshold fields never reject a response: a malformed one reads as no evidence of a rate.
+	var rate struct {
+		FirstSeen string `json:"first_seen"`
+		Events    int64  `json:"digested_event_count"`
+	}
+	if json.Unmarshal(line.Output, &rate) == nil {
+		is.Events = rate.Events
+		if firstSeen, err := time.Parse(time.RFC3339Nano, rate.FirstSeen); err == nil {
+			is.FirstSeen = &firstSeen
+		}
+	}
 	if is.Resolved || is.Muted || raw.LastSeen == "" {
 		return is, nil
 	}
@@ -873,9 +892,6 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": invalid last_seen")
 	}
 	is.LastSeen = &lastSeen
-	if firstSeen, err := time.Parse(time.RFC3339Nano, raw.FirstSeen); err == nil {
-		is.FirstSeen = &firstSeen
-	}
 	return is, nil
 }
 
