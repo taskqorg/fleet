@@ -531,6 +531,11 @@ func retainedDelivery(row db.TaskDeliveryResult) (deliveryMergedPR, error) {
 }
 
 func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (bool, error) {
+	if pr.Delivered {
+		if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil || wait.Reason != "" {
+			return false, err
+		}
+	}
 	if requirement == "" && registeredLiveCheck(t) == nil {
 		return pr.Delivered, nil
 	}
@@ -1284,6 +1289,11 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	if expected != nil && !sameDeliveryRef(&pr, expected) {
 		return none, false, errAcceptanceDeliveryProof
 	}
+	if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil {
+		return none, false, err
+	} else if wait.Reason != "" {
+		return none, false, fail(409, wait.Reason)
+	}
 	var result taskAcceptanceResult
 	var pubEndedAt *time.Time
 	var earlierRequired bool
@@ -1810,6 +1820,11 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	}
 	if reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: latest.SessionID}); err != nil || reply {
 		return "pending owner answer", now.Add(5 * time.Second), err
+	}
+	if taskDeliveryInstalled(pr) {
+		if wait, err := scheduledStallObservation(q, t, now); err != nil || wait.Reason != "" {
+			return wait.Reason, wait.ScheduledAt, err
+		}
 	}
 	if needsDesignSelection(t) && proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
 		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
