@@ -46,13 +46,15 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 	grant("fx-read", project, "fx-db", "read", "ready", `{`+scope+`, "probe": {"at": 9, "ok": true, "steps": ["`+probeStep+`"], "error": "`+probeError+`"}, "error": "`+grantError+`"}`)
 	grant("fx-write", project, "fx-db", "write", "ready", `{`+scope+`, "people": ["`+colleague+`"]}`)
 	grant("fx-revoked", project, "fx-db", "read", "revoked", `{`+scope+`}`)
+	lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, credential, expires_at, payload)
+		VALUES ('fx-expired', $1, 'fx-db', 'postgres', 'read', 'ready', 'fx-expired', $2, $3, now() - interval '1 hour', $4)`, project, colleague, fingerprint, `{`+scope+`}`)
 	grant("fx-other", other, "fx-other", "read", "ready", `{`+scope+`}`)
 
 	as := func(email string) map[string]string {
 		return map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": email}
 	}
 	secrets := []string{"192.0.2.", "198.51.100.", "2201", "AAAAinvented", fingerprint, "fx-jump", "fleet-grant-fixture", "fleet_grant", "OS user", "CREATE", "GRANT SELECT",
-		probeStep, probeError, grantError, "invented server step", "otherdb", "invented reason", colleague, "fx-write", "fx-revoked", "fx-other"}
+		probeStep, probeError, grantError, "invented server step", "otherdb", "invented reason", colleague, "fx-write", "fx-revoked", "fx-expired", "fx-other"}
 	redacted := func(who, raw string) {
 		t.Helper()
 		for _, s := range secrets {
@@ -88,11 +90,11 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 	// A full-access caller still reads every grant and server with the details.
 	var full contract.AccessGrantsReply
 	e.opInto(t, "access_grants", doc{}, e.ownerHeaders(), &full)
-	servers := map[string]contract.AccessServerView{}
+	servers := map[string]contract.AccessServerRead{}
 	for _, s := range full.Servers {
 		servers[s.Id] = s
 	}
-	grants := map[string]contract.AccessGrantView{}
+	grants := map[string]contract.AccessGrantRead{}
 	for _, g := range full.Grants {
 		grants[g.Id] = g
 	}
@@ -130,11 +132,5 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 			t.Fatalf("outside agent of %s: access_grants: %d %v", person, code, reply)
 		}
 		redacted("outside agent of "+person, result.Content[0].Text)
-	}
-
-	server := &accessServer{}
-	server.ID, server.Address, server.Via, server.HostKey = "fx-db", serverAddress, new("fx-jump"), new(serverKey)
-	if v := server.viewAs(true); deref(v.Address) != serverAddress || deref(v.HostKey) != serverKey || v.Redacted != nil {
-		t.Fatalf("owner's server view: %+v", v)
 	}
 }

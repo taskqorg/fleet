@@ -230,33 +230,18 @@ func accessRecipe(g accessGrant, via string) []string {
 	return append(out, probe, "Credentials stay on PDS18 (fleet secrets); only fingerprints are stored")
 }
 
-// accessOwnerRead: who reads connection details (the design's "Who reads connection details"): a full-access caller
-// in Fleet itself. An outside agent connection never does, whoever its person is.
-func accessOwnerRead(q *Request) bool {
-	return fullAccess(q.person) && q.hubProject == "" && q.hubFleet == nil
-}
-
-// accessGrantView: g as the caller may read it. Everyone gets kind, level, scope, state, the connection and whether
-// the last probe passed; the recipe, OS user, credential fingerprint, people, asker, reason, error and the probe's
-// steps and error go to accessOwnerRead only.
-func accessGrantView(full bool, g accessGrant, via string) contract.AccessGrantView {
+func accessGrantView(g accessGrant, via string) contract.AccessGrantView {
 	v := contract.AccessGrantView{Id: g.ID, ProjectId: g.ProjectID, Server: g.ServerID, Kind: contract.AccessKind(g.Kind), Level: contract.AccessLevel(g.Level),
-		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, Scope: g.Scope, CreatedAt: g.CreatedAt.UnixMilli(), Connection: g.connection()}
+		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, AskedBy: g.AskedBy, QuestionId: g.QuestionID, Credential: g.Credential,
+		Scope: g.Scope, Reason: g.Reason, Recipe: accessRecipe(g, via), User: accessOSUser(g.ProjectID), Probe: g.Probe, CreatedAt: g.CreatedAt.UnixMilli(),
+		People: g.People, Groups: g.Groups}
 	if g.ExpiresAt != nil {
 		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
 	}
-	if !full {
-		v.Redacted = new(true)
-		if g.Probe != nil {
-			v.Probe = &contract.AccessCheckResult{At: g.Probe.At, Ok: g.Probe.Ok}
-		}
-		return v
-	}
-	v.AskedBy, v.QuestionId, v.Credential, v.Reason, v.Recipe, v.User = &g.AskedBy, g.QuestionID, g.Credential, &g.Reason, accessRecipe(g, via), new(accessOSUser(g.ProjectID))
-	v.Probe, v.People, v.Groups = g.Probe, g.People, g.Groups
 	if g.Error != "" {
 		v.Error = new(g.Error)
 	}
+	v.Connection = g.connection()
 	return v
 }
 
@@ -282,21 +267,11 @@ func (s *accessServer) hop() accessHop {
 	return accessHop{ID: s.ID, Address: s.Address, HostKey: deref(s.HostKey)}
 }
 
-// view: s as the caller may read it: its id, enrollment and whether its last check passed for everyone; the address,
-// jump server, host key and the check's version, error, steps and database names for accessOwnerRead only.
-func (s *accessServer) viewAs(full bool) contract.AccessServerView {
-	v := contract.AccessServerView{Id: s.ID}
+func (s *accessServer) view() contract.AccessServerView {
+	v := contract.AccessServerView{Id: s.ID, Address: s.Address, Via: s.Via, HostKey: s.HostKey, Checked: s.Checked}
 	if s.EnrolledAt != nil {
 		v.EnrolledAt = new(s.EnrolledAt.UnixMilli())
 	}
-	if !full {
-		v.Redacted = new(true)
-		if s.Checked != nil {
-			v.Checked = &contract.AccessCheckResult{At: s.Checked.At, Ok: s.Checked.Ok}
-		}
-		return v
-	}
-	v.Address, v.Via, v.HostKey, v.Checked = &s.Address, s.Via, s.HostKey, s.Checked
 	return v
 }
 
@@ -399,7 +374,7 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 				return err
 			}
 		}
-		out = cur.viewAs(true)
+		out = cur.view()
 		if cur.needsEnroll() {
 			out.Enroll = new(accessEnrollCommand(body))
 		}
@@ -464,7 +439,7 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 		}
 		s, err := accessServerGet(q, r.Id)
 		if err == nil && s != nil {
-			out = s.viewAs(true)
+			out = s.view()
 		}
 		return err
 	})
@@ -483,8 +458,44 @@ func (s *accessServer) needsEnroll() bool {
 	return s.EnrolledAt == nil
 }
 
+// accessOwnerRead: who reads connection details (the design's "Who reads connection details"): a full-access caller
+// in Fleet itself. An outside agent connection never does, whoever its person is.
+func accessOwnerRead(q *Request) bool {
+	return fullAccess(q.person) && q.hubProject == "" && q.hubFleet == nil
+}
+
+// accessGrantUsable: g is one the non-owner caller may use: in its audience, not revoked, not expired, and offered by
+// the caller's transport (an outside agent connection has no file grants).
+func accessGrantUsable(q *Request, g accessGrant) bool {
+	if g.State == "revoked" || g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now()) || g.Kind == "files" && (q.hubProject != "" || q.hubFleet != nil) {
+		return false
+	}
+	source := grantAccessSource(g, q.person)
+	return source.Project || hasNamedSource(source)
+}
+
+// accessGrantShort: g as everyone but accessOwnerRead reads it: kind, level, scope, state, expiry, connection and
+// whether the last probe passed.
+func accessGrantShort(g accessGrant, source contract.GrantAccessSource) contract.AccessGrantRead {
+	v := contract.AccessGrantRead{Id: g.ID, ProjectId: g.ProjectID, Server: g.ServerID, Kind: contract.AccessKind(g.Kind), Level: contract.AccessLevel(g.Level),
+		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, Scope: g.Scope, CreatedAt: g.CreatedAt.UnixMilli(), Connection: g.connection(),
+		Source: &source, Redacted: new(true)}
+	if g.ExpiresAt != nil {
+		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
+	}
+	if g.Probe != nil {
+		v.Probe = &contract.AccessCheckResult{At: g.Probe.At, Ok: g.Probe.Ok}
+	}
+	return v
+}
+
+// accessAsRead: the full view v in the access_grants reply type (same JSON, fields optional there).
+func accessAsRead[R any](v any) (r R, err error) {
+	return r, json.Unmarshal(jsonBytes(v), &r)
+}
+
 func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessGrantsReply, error) {
-	out := contract.AccessGrantsReply{Servers: []contract.AccessServerView{}, Grants: []contract.AccessGrantView{}}
+	out := contract.AccessGrantsReply{Servers: []contract.AccessServerRead{}, Grants: []contract.AccessGrantRead{}}
 	project := deref(r.ProjectId)
 	if project != "" {
 		if _, err := projectContext(q, project); err != nil {
@@ -503,19 +514,24 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 	if err != nil {
 		return out, err
 	}
-	// Everyone but accessOwnerRead reads only the grants they may use, never a revoked one, and only those grants' servers.
+	// Everyone but accessOwnerRead reads only the grants they may use and only those grants' servers.
 	owner := accessOwnerRead(q)
 	used := map[string]bool{}
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
-		if !owner {
-			if source := grantAccessSource(g, q.person); g.State == "revoked" || !source.Project && !hasNamedSource(source) {
-				continue
+		var view contract.AccessGrantRead
+		if owner {
+			full, err := accessGrantAudience(q, g, via[g.ServerID])
+			if err == nil {
+				view, err = accessAsRead[contract.AccessGrantRead](full)
 			}
-		}
-		view, err := accessGrantAudience(q, g, via[g.ServerID], owner)
-		if err != nil {
-			return out, err
+			if err != nil {
+				return out, err
+			}
+		} else if accessGrantUsable(q, g) {
+			view = accessGrantShort(g, grantAccessSource(g, q.person))
+		} else {
+			continue
 		}
 		out.Grants = append(out.Grants, view)
 		used[g.ServerID] = true
@@ -527,10 +543,24 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		}
 		v := accessServer{AccessServerGetRow: db.AccessServerGetRow(s)}
 		_ = json.Unmarshal(s.Payload, &v.accessServerPayload)
-		sv := v.viewAs(owner)
+		if !owner {
+			sv := contract.AccessServerRead{Id: s.ID, Redacted: new(true)}
+			if v.EnrolledAt != nil {
+				sv.EnrolledAt = new(v.EnrolledAt.UnixMilli())
+			}
+			if v.Checked != nil {
+				sv.Checked = &contract.AccessCheckResult{At: v.Checked.At, Ok: v.Checked.Ok}
+			}
+			out.Servers = append(out.Servers, sv)
+			continue
+		}
+		sv, err := accessAsRead[contract.AccessServerRead](v.view())
+		if err != nil {
+			return out, err
+		}
 		// A server that needs enrollment shows its public provisioning command to Fleet administrators.
 		// The read only loads the provisioner key (access_server_add makes it); without it the read answers without the command.
-		if v.needsEnroll() && owner {
+		if v.needsEnroll() {
 			if enroll == "" {
 				if signer, err := accessKeyLoad("provisioner"); err == nil {
 					body, _ := accessPublic(signer)
@@ -543,7 +573,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		}
 		out.Servers = append(out.Servers, sv)
 	}
-	out.Connectors, err = connectorAudiences(q, q.person, project, fullAccess(q.person))
+	out.Connectors, err = connectorAudiences(q, q.person, project, owner)
 	return out, err
 }
 
@@ -718,7 +748,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
 		if g.ServerID == r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
-			return accessGrantView(true, g, via), nil
+			return accessGrantView(g, via), nil
 		}
 		if g.State != "asked" || g.ServerID != r.Server || g.Kind != string(r.Kind) || g.Level != string(r.Level) {
 			return no, fail(409, "Request "+r.RequestId+" already names grant "+g.ID+" ("+g.State+"): use a new requestId")
@@ -739,7 +769,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 			return no, err
 		}
 		g.QuestionID = &qid
-		return accessGrantView(true, g, via), nil
+		return accessGrantView(g, via), nil
 	}
 	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: r.Server, Kind: string(r.Kind), Level: string(r.Level),
 		State: "asked", RequestID: r.RequestId, AskedBy: actor(q, "operator"), CreatedAt: time.Now()}, accessGrantPayload: payload}
@@ -755,7 +785,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		return no, err
 	}
 	g.QuestionID = &qid
-	return accessGrantView(true, g, via), nil
+	return accessGrantView(g, via), nil
 }
 
 // questionsWithdrawKeep withdraws a card without ending its grant (the grant asks again at once).
@@ -897,7 +927,7 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	default:
 		err = fail(409, "Grant "+g.ID+" is "+g.State+": only a ready or failed grant is checked")
 	}
-	return accessGrantView(true, g, via), err
+	return accessGrantView(g, via), err
 }
 
 // accessGrantRevoke: an asked grant is withdrawn with its card; a provisioned one is revoked on the server.
@@ -923,7 +953,7 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 	default:
 		err = fail(409, "Grant "+g.ID+" is "+g.State)
 	}
-	return accessGrantView(true, g, via), err
+	return accessGrantView(g, via), err
 }
 
 // accessGrantPeople adds and removes people on a database grant (owner): only the listed people's outside agents see
@@ -935,7 +965,7 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 	if err != nil {
 		return contract.AccessGrantPeopleReply{}, err
 	}
-	view := accessGrantView(true, g, via)
+	view := accessGrantView(g, via)
 	switch g.State {
 	case "declined", "withdrawn", "revoking", "revoked":
 		return view, fail(409, "Grant "+g.ID+" is "+g.State)
@@ -980,5 +1010,5 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 		publish(q)
 	}
 	g.People, g.Groups = people, groups
-	return accessGrantAudience(q, g, via, true)
+	return accessGrantAudience(q, g, via)
 }

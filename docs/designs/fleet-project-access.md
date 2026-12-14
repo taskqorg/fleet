@@ -152,15 +152,15 @@ Owner decision 2026-12-13 (Problem P-2676), in force: `access_grants` returns on
 
 | Field of the reply | Owner / full access in Fleet | Everyone else |
 |---|---|---|
-| Grants listed | every grant, every state | only grants the caller may use (audience rule of [`my_access`](#grant-audiences)), never `revoked` |
-| Grant id, project, server id, kind, level, scope, state, expiry, connection, request id, own source | yes | yes, with `redacted: true` |
+| Grants listed | every grant, every state | only grants the caller may use (audience rule of [`my_access`](#grant-audiences)), never `revoked` or expired, and no `files` grant through an outside agent connection (it offers none) |
+| Grant id, project, server id, kind, level, scope, state, expiry, connection, request id, created time, own source | yes | yes, with `redacted: true` |
 | Probe | `at`, `ok`, steps, error | `at`, `ok` only |
 | Recipe, OS user, database role, credential fingerprint, asker, reason, approval question, error, audience (people, groups, effective) | yes | no |
 | Servers listed | every server | only a server carrying one of the caller's listed grants |
-| Server id, enrollment time, check passed | yes | yes, with `redacted: true` |
+| Server id, enrollment time, time and result of the last check | yes | yes, with `redacted: true` |
 | Address, port, jump server, host key, `enroll` command, check version, steps, error, database names | yes | no |
 
-Scope stays in the short form because the grant's user needs it: the tables to query, the paths to list. `access_grant_ask`, `access_grant_check` and `access_server_check` are outside this change and still answer the full form to a person who may call them; narrowing them is a follow-up task.
+Scope stays in the short form because the grant's user needs it: the tables to query, the paths to list. A run reads as the person that directs it. The short form has its own schema types (`AccessGrantRead`, `AccessServerRead`); the other operations keep `AccessGrantView` and `AccessServerView`. `access_grant_ask`, `access_grant_check` and `access_server_check` are outside this change and still answer the full form to a person who may call them; narrowing them is a follow-up task.
 
 ## Recipes
 
