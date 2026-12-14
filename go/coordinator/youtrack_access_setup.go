@@ -38,7 +38,7 @@ func checkYoutrackRead(ctx context.Context, a *App, g accessGrant) error {
 		return err
 	}
 	defer release()
-	line := call(ctx, "outside_issues_search", map[string]string{"query": "project: " + deref(g.Scope.YoutrackProject), "skip": "0"})
+	line := call(ctx, "outside_issues_search", hubYoutrackProviderArgs{Query: "project: {" + deref(g.Scope.YoutrackProject) + "}", Skip: new(0)})
 	if line.Outcome != contract.CallOutcomeOk {
 		return fail(503, "YouTrack could not search the bound project (status "+strconv.FormatInt(line.Status, 10)+", "+firstString(deref(line.ErrorCode), "no code")+")")
 	}
