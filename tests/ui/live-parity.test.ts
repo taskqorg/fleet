@@ -20,6 +20,9 @@ test('figure text reads as a number', () => {
   assert.equal(shownNumber('718'), 718);
   assert.equal(shownNumber('7.2k'), 7200);
   assert.equal(shownNumber('–'), null);
+  assert.equal(shownNumber('1.2e-7, month $0'), 1.2e-7);
+  assert.equal(shownNumber('5e-7'), 5e-7);
+  assert.equal(shownNumber('-3, UTC day'), -3);
 });
 
 test('figure names read from /live are compared with the source by label', async () => {

@@ -333,8 +333,8 @@ export function Live(props: { wall: boolean }) {
   const kindRuns = (k: string) => sum(today().filter(s => s.kind === k).map(s => s.runs));
   const tokensOf = (rows: typeof today extends () => infer R ? R : never) => rows.some(s => s.tokens != null) ? sum(rows.map(s => s.tokens ?? 0)) : null;
   const agentRuns = createMemo(() => runs().filter(r => r.kind === 'agent_run' || r.kind === 'child_agent'));
-  // More pages exist and the last one read is still today: the count is a lower bound.
-  const doneCapped = () => { const d = doneTasks.data; return !!d && d.nextAfter != null && ms(d.tasks.at(-1)?.stateAt) >= startOfDay(now() - offset()); };
+  // The page is sorted by last change: more pages exist and the last row read changed today, so a later page can still hold today's completions: the count is a lower bound.
+  const doneCapped = () => { const d = doneTasks.data; return !!d && d.nextAfter != null && ms(d.tasks.at(-1)?.updatedAt) >= startOfDay(now() - offset()); };
   const done = createMemo(() => { const from = startOfDay(now() - offset()); return (doneTasks.data?.tasks ?? []).filter(x => ms(x.stateAt) >= from); });
   // Starts on hosts (agent runs and host jobs), not tool calls: a provider refusing a call is not a failed start.
   const failedStarts = createMemo(() => runs().filter(r => r.state === 'failed' && !!r.hostId && (r.startedAt ?? r.endedAt ?? 0) > now() - 6 * HOUR));
@@ -504,7 +504,7 @@ export function Live(props: { wall: boolean }) {
         <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at}
           onOpen={pill().state === 'stalled' ? (props.wall ? undefined : openStalls) : pill().host ? open('/system') : undefined} />
         <span class="grow" />
-        <Show when={pill().state !== 'stalled' && !stalls.error && stalls.data && !stalls.restored}><LiveStallCount count={stallByTask().size} /></Show>
+        <Show when={pill().state !== 'stalled' && stalls.data && !stalls.restored}><LiveStallCount count={stallByTask().size} /></Show>
         <Show when={props.wall}>
           <span class="live-focus muted">focus: {focus()}</span>
           <time class="live-clock mono">{wallClock()}</time>

@@ -21,8 +21,8 @@ export function parityFailures(readings: readonly Reading[]): string[] {
 const UNITS: Record<string, number> = { k: 1e3, m: 1e6, b: 1e9 };
 /** The number in a figure's text: "7.2k" is 7200, "$12.50" is 12.5, "–" is null. */
 export function shownNumber(text: string): number | null {
-  const m = /^\D{0,2}(-?\d[\d,]*(?:\.\d+)?)([kKmMbB])?(?![a-zA-Z])/.exec(text.split(',')[0].trim());
-  return m ? Number(m[1].replace(/,/g, '')) * (UNITS[(m[2] ?? '').toLowerCase()] ?? 1) : null;
+  const m = /^[^\d-]{0,2}(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)([kKmMbB])?(?![a-zA-Z])/.exec(text.split(', ')[0].trim());
+  return m ? Number(m[1]) * (UNITS[(m[2] ?? '').toLowerCase()] ?? 1) : null;
 }
 
 /** Readings from the figure tiles' accessible names on /live (`Label: value[ of N], sub` or `Label: unknown, reason`), matched with the source's numbers by label. */
