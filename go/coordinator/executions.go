@@ -667,6 +667,11 @@ func writeExecutionRecord(q *Request, e rawObject, settleIdle, restoreReceipt bo
 		if err != nil {
 			return err
 		}
+		if inserted && kind == "agent_run" {
+			if err := taskRunBudgetReached(q, project, firstString(task, reviewTask)); err != nil {
+				return err
+			}
+		}
 	}
 	if !inserted {
 		writeObservation := observation

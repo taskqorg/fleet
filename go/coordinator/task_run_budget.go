@@ -3,10 +3,11 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
+
+	"fleet/coordinator/db"
 )
 
 // defaultTaskRunBudget is the project setting taskRunBudget's default; 0 turns the budget off.
@@ -31,17 +32,8 @@ func taskRunBudgetOf(q *Request, projectID string) int {
 	return defaultTaskRunBudget
 }
 
-// taskRunCount counts the task's agent runs once each: writer, reviewer, replan and recovery runs, priced or not.
-func taskRunCount(q *Request, taskID string) (int, error) {
-	var n int
-	err := q.tx.QueryRow(q.ctx(),
-		`SELECT count(*) FROM execution WHERE kind='agent_run' AND tombstoned_at IS NULL AND (task_id=$1 OR review_task_id=$1)`,
-		taskID).Scan(&n)
-	return n, err
-}
-
-// taskRunBudgetCheck refuses a new agent run of a task that is at its budget. The refusal is also recorded after the
-// request rolls back: the task's wait reason and one proposal for the PM.
+// taskRunBudgetCheck refuses a new agent run of a task that is at its budget. The task row lock orders concurrent
+// admissions of one task, so two runs cannot both read the count below the budget.
 func taskRunBudgetCheck(q *Request, projectID, taskID string) error {
 	if taskID == "" {
 		return nil
@@ -50,29 +42,47 @@ func taskRunBudgetCheck(q *Request, projectID, taskID string) error {
 	if budget <= 0 {
 		return nil
 	}
-	n, err := taskRunCount(q, taskID)
-	if err != nil || n < budget {
+	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
+		return nil // no such task row: nothing to budget
+	}
+	n, err := q.db().TaskRunBudgetCount(q.ctx(), taskID)
+	if err != nil {
 		return err
 	}
-	app, baseCtx := q.app, context.WithoutCancel(q.ctx())
-	afterRollback(q, func() { recordTaskRunBudget(baseCtx, app, projectID, taskID, n) })
-	return fail(409, taskRunBudgetWait(n))
+	if int(n) >= budget {
+		return fail(409, taskRunBudgetWait(int(n)))
+	}
+	return nil
 }
 
-// recordTaskRunBudget stops the task visibly (wait reason, shown on the task and /live) and raises one proposal.
-func recordTaskRunBudget(ctx context.Context, a *App, projectID, taskID string, n int) {
-	if a == nil {
-		return
+// taskRunBudgetReached runs in the transaction that admitted a run: when it was the budget's last, the task shows the
+// stop and the PM gets one proposal. The next admission is refused by taskRunBudgetCheck.
+func taskRunBudgetReached(q *Request, projectID, taskID string) error {
+	if taskID == "" {
+		return nil
 	}
-	_ = a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-		reason := taskRunBudgetWait(n)
-		if err := exec(q, `UPDATE task SET wait_reason=$2, updated_at=now() WHERE id=$1 AND state IN ('queued','in_progress','waiting') AND wait_reason IS DISTINCT FROM $2`, taskID, reason); err != nil {
-			return err
-		}
-		return problemRaise(q, "task-run-budget", Problem{
-			Cause: "task-run-budget:" + taskID, ProjectID: projectID, Rule: "task-run-budget", Severity: "normal",
-			Text: fmt.Sprintf("Task %s %s. Propose one of two moves: narrow the task with the replan text, or ask the owner one question. Run counts and spend are in the task's execution list.", taskID, reason),
-			Data: map[string]any{"taskId": taskID, "runs": n},
-		})
+	budget := taskRunBudgetOf(q, projectID)
+	if budget <= 0 {
+		return nil
+	}
+	n, err := q.db().TaskRunBudgetCount(q.ctx(), taskID)
+	if err != nil || int(n) < budget {
+		return err
+	}
+	reason := taskRunBudgetWait(int(n))
+	if err := q.db().TaskRunBudgetStop(q.ctx(), db.TaskRunBudgetStopParams{ID: taskID, WaitReason: &reason}); err != nil {
+		return err
+	}
+	return problemRaise(q, "task-run-budget", Problem{
+		Cause: "task-run-budget:" + taskID, ProjectID: projectID, Rule: "task-run-budget", Severity: "normal",
+		Text: fmt.Sprintf("Task %s: %s. Propose one of two moves: narrow the task with the replan text, or ask the owner one question. To admit more runs, raise the project's taskRunBudget.", taskID, reason),
+		Data: runBudgetEvidence{TaskID: taskID, Runs: int(n), Budget: budget},
 	})
+}
+
+// runBudgetEvidence is the Problem's evidence.
+type runBudgetEvidence struct {
+	TaskID string `json:"taskId"`
+	Runs   int    `json:"runs"`
+	Budget int    `json:"budget"`
 }
