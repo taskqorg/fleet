@@ -1317,24 +1317,30 @@ func sessionUnarchive(q *Request, r *contract.SessionUnarchiveRequest) (contract
 	if s.ArchivedAt == nil {
 		return none, fail(409, "Session is not archived")
 	}
-	at := *s.ArchivedAt
+	withdrawn, err := unarchiveSession(q, s, reason)
+	if err != nil {
+		return none, err
+	}
+	return contract.SessionUnarchiveReply{SessionId: sid, TeardownsWithdrawn: int64(withdrawn)}, nil
+}
+
+// unarchiveSession clears the archive mark of an archived session, withdraws its unfetched teardowns and audits it.
+func unarchiveSession(q *Request, s agentSession, reason string) (int, error) {
+	sid, at := s.ID, *s.ArchivedAt
 	s.ArchivedAt, s.ID = nil, sid
 	if err := sessionPut(q, &s); err != nil {
-		return none, err
+		return 0, err
 	}
 	// A teardown no host has fetched yet would remove the worktree of a live session again.
 	pending, err := teardownPending(q, sid)
 	if err != nil {
-		return none, err
+		return 0, err
 	}
 	for _, x := range pending {
 		x.Status = "stopped"
 		if err := commandPut(q, &x); err != nil {
-			return none, err
+			return 0, err
 		}
 	}
-	if err := audit(q, "session:"+sid, "archivedAt", at, nil, auditExtra{Reason: reason}); err != nil {
-		return none, err
-	}
-	return contract.SessionUnarchiveReply{SessionId: sid, TeardownsWithdrawn: int64(len(pending))}, nil
+	return len(pending), audit(q, "session:"+sid, "archivedAt", at, nil, auditExtra{Reason: reason})
 }
