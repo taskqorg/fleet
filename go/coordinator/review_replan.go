@@ -631,32 +631,27 @@ func designFirstOnlyReplan(r reviewReplan) bool {
 		r.ProposedLiveCheck != nil && strings.TrimSpace(*r.ProposedLiveCheck) != r.OldLiveCheck {
 		return false
 	}
-	// Old and new text must differ only by added design-first lines: the
-	// other lines and the old design-first lines stay, in order.
-	split := func(text string) (rest, design []string) {
-		for _, row := range strings.Split(text, "\n") {
-			switch {
-			case strings.TrimSpace(row) == "":
-			case replanDesignFirstItem.MatchString(row) || replanDesignFirstLead.MatchString(row):
-				design = append(design, row)
-			default:
-				rest = append(rest, row)
-			}
+	// Walk the new text against the old: every old nonblank line must appear
+	// in order, and each other new line must be an added design-first line.
+	var old []string
+	for _, row := range strings.Split(r.OldText, "\n") {
+		if strings.TrimSpace(row) != "" {
+			old = append(old, row)
 		}
-		return rest, design
 	}
-	oldRest, oldDesign := split(r.OldText)
-	newRest, newDesign := split(*r.ProposedText)
-	if len(newDesign) <= len(oldDesign) || !slices.Equal(oldRest, newRest) {
-		return false
-	}
-	at := 0
-	for _, row := range newDesign {
-		if at < len(oldDesign) && row == oldDesign[at] {
+	at, added := 0, 0
+	for _, row := range strings.Split(*r.ProposedText, "\n") {
+		switch {
+		case strings.TrimSpace(row) == "":
+		case at < len(old) && row == old[at]:
 			at++
+		case replanDesignFirstItem.MatchString(row) || replanDesignFirstLead.MatchString(row):
+			added++
+		default:
+			return false
 		}
 	}
-	return at == len(oldDesign)
+	return added > 0 && at == len(old)
 }
 
 var replanDesignFirstLead = regexp.MustCompile(`(?i)^\s*[*_]*design[*_]*(?:-|\s+)[*_]*first\b`)

@@ -47,4 +47,11 @@ func TestDesignFirstOnlyReplanAppliesWithoutOwner(t *testing.T) {
 	if designFirstOnlyReplan(r) {
 		t.Fatal("an edited existing design-first line goes to the owner")
 	}
+	moved := "## Acceptance\n- Keep B.\n- Design first. A.\n"
+	r = reviewReplan{OldText: moved, Proposal: &contract.TaskReviewReplanProposal{OwnerDecision: ptrTo("answered-decision")}}
+	next = "## Acceptance\n- Design first. A.\n- Keep B.\n- Design first. C.\n"
+	r.ProposedText = &next
+	if designFirstOnlyReplan(r) {
+		t.Fatal("a moved existing line goes to the owner")
+	}
 }
