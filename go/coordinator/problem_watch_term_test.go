@@ -82,6 +82,9 @@ func TestProblemWatchTerm(t *testing.T) {
 	if status, body := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": noisy, "phase": "watching"}, h); status != 409 {
 		t.Fatalf("watching without a fix task: status=%d (%v)", status, body)
 	}
+	if status, body := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": noisy, "phase": "snoozed"}, h); status != 409 {
+		t.Fatalf("snoozing a noisy Problem without a fix task: status=%d (%v)", status, body)
+	}
 	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state, directed_by) VALUES ('t-watch-done', 'fleet', 'Done fix', 'completed', $1),
 		('t-watch-open', 'fleet', 'Open fix', 'paused', $1)`, testOwnerEmail)
 	code := func(id string) (c string) {
@@ -431,6 +434,11 @@ func TestBugsinkOpenThreshold(t *testing.T) {
 	if reads[rare] != before+1 || reads[burst] != 1 || reads[resolved] != 1 {
 		t.Errorf("reads after a second pass: rare %d (was %d), burst %d, resolved %d", reads[rare], before, reads[burst], reads[resolved])
 	}
+	// The problem carries the issue's own last event, not the poll time (the event clock of the watch term).
+	var seenAgo float64
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT extract(epoch FROM now()-seen_at) FROM problem WHERE cause=$1 AND state='open'`, bugsinkCause+burst).Scan(&seenAgo); err != nil || seenAgo < 50 {
+		t.Fatalf("opened problem seen_at is %.0fs old, want the issue's last event (about 60s): %v", seenAgo, err)
+	}
 	// The slow issue passes the threshold later; the unreadable one is readable later; a regression never waits.
 	answers[slow] = bugsinkIssue{Events: 4 * bugsinkOpenPerDay, FirstSeen: at(-4*day + time.Hour), LastSeen: at(-time.Minute)}
 	answers[unread] = bugsinkIssue{Events: 3 * bugsinkOpenPerDay, FirstSeen: at(-day), LastSeen: at(-time.Minute)}
@@ -446,6 +454,14 @@ func TestBugsinkOpenThreshold(t *testing.T) {
 	alert(unknown, "UNMUTED")
 	if got := state(unknown); got != "open/none" {
 		t.Fatalf("unmute: %s", got)
+	}
+
+	// A REGRESSED alert inside the window of a quiet-watch close is the same occurrence: the row reopens, none is added.
+	lifecycleSQL(t, e, `UPDATE problem SET state='closed', phase='watching', close_reason='quiet-watch', closed_at=now()-interval '3 days' WHERE cause=$1`, bugsinkCause+burst)
+	alert(burst, "REGRESSED")
+	var rows, reopened int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), max(reopened) FROM problem WHERE cause=$1`, bugsinkCause+burst).Scan(&rows, &reopened); err != nil || rows != 1 || reopened != 1 {
+		t.Fatalf("regression after a quiet-watch close: %d rows, reopened=%d (%v)", rows, reopened, err)
 	}
 
 	// A repeated NEW across the reopen boundary: the closed quiet-watch row is the reopen pass's, so the alert holds

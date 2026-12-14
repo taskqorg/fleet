@@ -211,30 +211,56 @@ func (q *Queries) BugsinkPendingList(ctx context.Context) ([]BugsinkPending, err
 	return items, nil
 }
 
-const bugsinkProblemObserved = `-- name: BugsinkProblemObserved :exec
-UPDATE problem SET event_observed_at = now() WHERE id = $1 AND state = 'open'
-`
-
-// A valid read with no event time: only the read time.
-func (q *Queries) BugsinkProblemObserved(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, bugsinkProblemObserved, id)
-	return err
-}
-
 const bugsinkProblemSeen = `-- name: BugsinkProblemSeen :exec
-UPDATE problem SET seen_at = greatest(seen_at, $1::timestamptz), event_observed_at = now() WHERE id = $2 AND state = 'open'
+UPDATE problem SET seen_at = greatest(seen_at, $1::timestamptz), event_observed_at = $2::timestamptz WHERE id = $3 AND state = 'open'
 `
 
 type BugsinkProblemSeenParams struct {
-	Seen pgtype.Timestamptz
-	ID   string
+	Seen     pgtype.Timestamptz
+	Observed pgtype.Timestamptz
+	ID       string
 }
 
 // A valid read: the issue's last event as the open problem's seen_at (so the watch term sees Bugsink events; never
 // moved back) and the read time as event_observed_at, in one statement, so a late event is on the row before a close.
 func (q *Queries) BugsinkProblemSeen(ctx context.Context, arg BugsinkProblemSeenParams) error {
-	_, err := q.db.Exec(ctx, bugsinkProblemSeen, arg.Seen, arg.ID)
+	_, err := q.db.Exec(ctx, bugsinkProblemSeen, arg.Seen, arg.Observed, arg.ID)
 	return err
+}
+
+const bugsinkProblemSeenSet = `-- name: BugsinkProblemSeenSet :exec
+UPDATE problem SET seen_at = $1::timestamptz, event_observed_at = $2::timestamptz WHERE cause = $3::text AND state = 'open'
+`
+
+type BugsinkProblemSeenSetParams struct {
+	Seen     pgtype.Timestamptz
+	Observed pgtype.Timestamptz
+	Cause    string
+}
+
+// A problem opened or reopened from a read: the issue's own last event as seen_at (not the poll time) and the read time.
+func (q *Queries) BugsinkProblemSeenSet(ctx context.Context, arg BugsinkProblemSeenSetParams) error {
+	_, err := q.db.Exec(ctx, bugsinkProblemSeenSet, arg.Seen, arg.Observed, arg.Cause)
+	return err
+}
+
+const bugsinkQuietClosedRow = `-- name: BugsinkQuietClosedRow :one
+SELECT p.id FROM problem p WHERE p.cause = $1::text AND p.state = 'closed' AND p.close_reason = 'quiet-watch'
+ AND p.closed_at > $2::timestamptz AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND (o.state = 'open' OR o.closed_at > p.closed_at))
+ ORDER BY p.closed_at DESC LIMIT 1 FOR UPDATE OF p
+`
+
+type BugsinkQuietClosedRowParams struct {
+	Cause string
+	Since pgtype.Timestamptz
+}
+
+// The newest closed quiet-watch row of the cause within the window, with no open row: an alert reopens this row.
+func (q *Queries) BugsinkQuietClosedRow(ctx context.Context, arg BugsinkQuietClosedRowParams) (string, error) {
+	row := q.db.QueryRow(ctx, bugsinkQuietClosedRow, arg.Cause, arg.Since)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const bugsinkReopenWindow = `-- name: BugsinkReopenWindow :one

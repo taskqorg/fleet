@@ -190,12 +190,12 @@ func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 		reason string
 		answer bugsinkIssue
 	}{
-		"muted":                       {"fixed", bugsinkIssue{Muted: true}},
-		"resolved":                    {"fixed", bugsinkIssue{Resolved: true}},
-		"missing":                     {"fixed", bugsinkIssue{Missing: true}},
-		"no event after":              {"fixed", bugsinkIssue{LastSeen: at(-2 * time.Hour)}},
-		"no last_seen":                {"fixed", bugsinkIssue{}},
-		"cleared by Bugsink":          {"cleared", bugsinkIssue{LastSeen: at(-time.Minute)}},
+		"muted":                              {"fixed", bugsinkIssue{Muted: true}},
+		"resolved":                           {"fixed", bugsinkIssue{Resolved: true}},
+		"missing":                            {"fixed", bugsinkIssue{Missing: true}},
+		"no event after":                     {"fixed", bugsinkIssue{LastSeen: at(-2 * time.Hour)}},
+		"no last_seen":                       {"fixed", bugsinkIssue{}},
+		"cleared by Bugsink":                 {"cleared", bugsinkIssue{LastSeen: at(-time.Minute)}},
 		"quiet watch, no event in the floor": {"quiet-watch", bugsinkIssue{LastSeen: at(-8 * 24 * time.Hour)}},
 	} {
 		t.Run("stays closed: "+name, func(t *testing.T) {

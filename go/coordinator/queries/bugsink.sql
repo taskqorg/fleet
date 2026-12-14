@@ -20,11 +20,17 @@ SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS proj
 -- name: BugsinkProblemSeen :exec
 -- A valid read: the issue's last event as the open problem's seen_at (so the watch term sees Bugsink events; never
 -- moved back) and the read time as event_observed_at, in one statement, so a late event is on the row before a close.
-UPDATE problem SET seen_at = greatest(seen_at, @seen::timestamptz), event_observed_at = now() WHERE id = @id AND state = 'open';
+UPDATE problem SET seen_at = greatest(seen_at, @seen::timestamptz), event_observed_at = @observed::timestamptz WHERE id = @id AND state = 'open';
 
--- name: BugsinkProblemObserved :exec
--- A valid read with no event time: only the read time.
-UPDATE problem SET event_observed_at = now() WHERE id = @id AND state = 'open';
+-- name: BugsinkProblemSeenSet :exec
+-- A problem opened or reopened from a read: the issue's own last event as seen_at (not the poll time) and the read time.
+UPDATE problem SET seen_at = @seen::timestamptz, event_observed_at = @observed::timestamptz WHERE cause = @cause::text AND state = 'open';
+
+-- name: BugsinkQuietClosedRow :one
+-- The newest closed quiet-watch row of the cause within the window, with no open row: an alert reopens this row.
+SELECT p.id FROM problem p WHERE p.cause = @cause::text AND p.state = 'closed' AND p.close_reason = 'quiet-watch'
+ AND p.closed_at > @since::timestamptz AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND (o.state = 'open' OR o.closed_at > p.closed_at))
+ ORDER BY p.closed_at DESC LIMIT 1 FOR UPDATE OF p;
 
 -- name: BugsinkReopenWindow :one
 -- Whether the cause's newest closed row is one the reopen pass still reads (and no row is open).

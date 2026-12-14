@@ -938,11 +938,11 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			if p.Source == stuckClusterSource {
 				return contract.ProblemUpdateReply{}, fail(409, "Cluster summaries track stuck members. Update the affected Problems.")
 			}
-		case contract.ProblemSetPhaseWatching:
-			if p.Source == "task-recovery" {
+		case contract.ProblemSetPhaseWatching, contract.ProblemSetPhaseSnoozed:
+			if *r.Phase == contract.ProblemSetPhaseWatching && p.Source == "task-recovery" {
 				return contract.ProblemUpdateReply{}, fail(409, "Task recovery Problems cannot use watching. Follow problem_recover or problem_escalate.")
 			}
-			if p.WatchNoisyAt != nil && p.Phase != "watching" {
+			if p.WatchNoisyAt != nil && p.Phase != "watching" && p.Phase != "snoozed" {
 				work := p.Work
 				if r.Work != nil {
 					work = *r.Work
@@ -950,7 +950,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 				if open, err := problemWorkOpenTask(q, work); err != nil {
 					return contract.ProblemUpdateReply{}, err
 				} else if !open {
-					return contract.ProblemUpdateReply{}, fail(409, "The last watch ended with new events. Link an open fix task in work, or use problem_escalate.")
+					return contract.ProblemUpdateReply{}, fail(409, "The last watch ended with new events. Link an open fix task in work, or use problem_escalate; it cannot be watched or snoozed first.")
 				}
 			}
 		}
