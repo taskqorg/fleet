@@ -69,7 +69,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	seedFleetReviewProject(t, e)
 	seedReplanStore(t, e)
 	taskID, writer, executionID := seedWriterTask(t, e, "Narrow the delivery work",
-		"Expected outcome:\nReturn a delivery receipt.\n\nAcceptance checks:\nRead task status.")
+		"Expected outcome:\nReturn a delivery receipt.\n\nAcceptance checks:\nRead task status and the full delivery history of the task, including every earlier attempt, receipt and review report.")
 	const theme = "docs/contracts/task-lifecycle.md#delivery-and-proof-states"
 	now := time.Now().UTC()
 	var oldReview string
@@ -322,7 +322,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	}
 }
 
-func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
+func TestReviewReplanPR1911CountsAgainstPR1929(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	seedFleetReviewProject(t, e)
 	taskID, writer, executionID := seedWriterTask(t, e, "Replacement PR", "Old rounds stay on the old PR.")
@@ -397,26 +397,27 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('createdAt',$2::bigint) WHERE id=$1`,
 			eid, start.Add(6*time.Minute).UnixMilli())
 	}
-	assertReplacementAdmitted := func() {
+	assertCountContinues := func() {
 		t.Helper()
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			ref, err := reviewConvergenceCheck(q, taskID, "fleet", executionID, writer, newHead, "session_start")
-			if ref != nil || err != nil {
-				t.Fatalf("unreviewed PR 1929 blocked by PR 1911: %+v %v", ref, err)
+			// The Fail count belongs to the task: the replacement PR continues it.
+			if ref == nil || err != nil || ref.FailCount != 9 {
+				t.Fatalf("replacement PR 1929 must continue the task's Fail count: %+v %v", ref, err)
 			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	assertReplacementAdmitted()
+	assertCountContinues()
 	// The only durable observation of the moved head can be the close receipt.
 	lifecycleSQL(t, e, `DELETE FROM audit_log WHERE field='status' AND target='publishing:taskqorg/fleet'
 		AND project_id='fleet' AND value->>'number'='1911' AND value->>'headSha'=$1`, movedHead)
 	deliveryMu.Lock()
 	deliveryLast = deliveryState{}
 	deliveryMu.Unlock()
-	assertReplacementAdmitted()
+	assertCountContinues()
 }
 
 func TestReviewReplanPassRequiresTheReviewedCheckout(t *testing.T) {
@@ -1110,7 +1111,8 @@ func TestReviewReplanRecordedDecisionIsNotAskedAgain(t *testing.T) {
 	const old = "Adopt, review and land PR #7 (branch outside/invented): the list shows details only to the owner.\n\n" +
 		"Owner decision 2026-01-02: details are read only by the owner.\n\n" +
 		"Expected outcome:\nPR landed and installed.\n\n" +
-		"Rules: this PR was written outside Fleet. Do not rewrite it from scratch."
+		"Rules: this PR was written outside Fleet. Do not rewrite it from scratch.\n\n" +
+		"Out list: this long section only gives history and is dropped when the task is narrowed, it is not an outcome line."
 	taskID, writer, executionID := seedWriterTask(t, e, "Land PR #7: details only to the owner", old)
 	now := time.Now().UTC()
 	for i := range reviewConvergenceFailLimit {
@@ -1152,7 +1154,7 @@ func TestReviewReplanRecordedDecisionIsNotAskedAgain(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	next := "Design first. Write the audience rule against the existing PR #7 before further fixes.\n\n" + old
+	next := "Design first. Write the audience rule.\n\n" + strings.Replace(old, "\n\nOut list: this long section only gives history and is dropped when the task is narrowed, it is not an outcome line.", "", 1)
 	propose := func(replan doc) error {
 		request := &Request{app: e.app, agent: "execution:" + plan.ExecutionID}
 		request.person = e.app.people.Load().person(testOwnerEmail)
@@ -1209,5 +1211,32 @@ func TestReviewReplanOwnerQuestionStatesTheDecision(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("replan prompt lacks %q", want)
 		}
+	}
+}
+
+func TestReviewReplanRefusesLongerText(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	seedReplanStore(t, e)
+	const old = "Expected outcome:\nKeep the receipt."
+	taskID, writer, executionID := seedWriterTask(t, e, "Narrow", old)
+	seedReviewRound(t, e, taskID, writer, executionID, strings.Repeat("a", 40), reviewFail, "x", time.Now().Add(-time.Hour), false)
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		task, err := q.db().TaskGet(q.ctx(), taskID)
+		if err != nil {
+			return err
+		}
+		planning := reviewReplan{TaskID: taskID, OldText: old}
+		longer := old + " And more."
+		req := &contract.TaskUpdateRequest{ExpectedOutcome: &longer,
+			ReviewReplan: &contract.TaskReviewReplanProposal{Summary: "longer"}}
+		err = reviewReplanUpdate(q, task, req, db.Problem{}, planning)
+		var refusal *HTTPError
+		if !errors.As(err, &refusal) || refusal.Code != 400 || !strings.Contains(refusal.Error(), "not be longer") {
+			t.Fatalf("longer replan = %v, want 400", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
