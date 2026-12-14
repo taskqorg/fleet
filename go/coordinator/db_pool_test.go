@@ -426,3 +426,17 @@ func TestHeavyReadsWaitBeforeCheckout(t *testing.T) {
 		}
 	}
 }
+
+// Requirement: host-bound MCP reads of the heavy views use the same admission lines as the operation route (P-3199).
+// Risk: a label missing on one route lets 16 calls fill the read pool.
+func TestHeavyReadLines(t *testing.T) {
+	s := &Store{}
+	for name, want := range map[string]*transactionQueue{"balance_view": &s.balanceQueue, "executions_runners": &s.runnersQueue, "me": nil, "work_stalls_view": nil} {
+		if got := s.heavyReadQueue(withDBPoolOperation(context.Background(), name)); got != want {
+			t.Errorf("%s: wrong line", name)
+		}
+		if heavyReadOperation(name) != (want != nil) {
+			t.Errorf("%s: heavyReadOperation disagrees with the line", name)
+		}
+	}
+}

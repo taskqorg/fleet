@@ -740,6 +740,9 @@ func init() {
 			ctx := q.ctx()
 			if rpc.Method == "tools/call" && workStallRead(rpc.Params.Name, rpc.Params.Arguments) {
 				ctx = withDBPoolOperation(ctx, workStallsOperation)
+			} else if rpc.Method == "tools/call" && heavyReadOperation(rpc.Params.Name) {
+				// Queue before checkout, as the HTTP route does (P-3199).
+				ctx = withDBPoolOperation(ctx, rpc.Params.Name)
 			}
 			err := q.app.store.Read(ctx, q, func(q *Request) error {
 				if err := prove(); err != nil {

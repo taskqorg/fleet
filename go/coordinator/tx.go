@@ -118,6 +118,8 @@ func (s *Store) heavyReadQueue(ctx context.Context) *transactionQueue {
 	return nil
 }
 
+func heavyReadOperation(name string) bool { return name == "balance_view" || name == "executions_runners" }
+
 func (s *Store) write(ctx context.Context, q *Request, locks []string, retry bool, fn func(q *Request) error) error {
 	if q != nil && q.tx != nil {
 		if !txWrites(q.tx) {
