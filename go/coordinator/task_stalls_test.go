@@ -791,3 +791,274 @@ func TestStaleDecisionAuditWithdrawsClearedStallCard(t *testing.T) {
 		t.Errorf("withdrawal audits = %d (%v)", n, err)
 	}
 }
+
+// Stale or non-authoritative failed attempts must neither open nor retain a
+// last-worker-failed owner card after a newer succeeded execution, while
+// genuine latest-run failures, holds and recovery_exhausted copy stay accurate.
+func TestWorkStallUsesCurrentWorkerOutcome(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const dutyBot = "d3333333-2222-4333-8444-555555555555"
+	e.opInto(t, "bot_settings_save", doc{
+		"botId": dutyBot, "projectId": "specq", "baseRevision": 0,
+		"settings": doc{
+			"name": "Duty", "purpose": "fixture", "profileId": "pm",
+			"instructions": "fixture", "soul": "fixture",
+			"duty": doc{"problems": doc{"system": true}},
+		},
+	}, e.ownerHeaders(), &doc{})
+
+	insertExec := func(task, session, id, state string, started bool, data string) {
+		t.Helper()
+		var startedAt any
+		if started {
+			startedAt = time.Now().Add(-2 * time.Minute)
+		}
+		if data == "" {
+			data = `{}`
+		}
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,started_at,ended_at,data)
+			VALUES($1,'agent_run',$2,'confirmed',$3,$4,'specq',$5,now(),$6::jsonb)`, id, state, task, session, startedAt, data)
+	}
+	seedBlockedProblem := func(task, execID string) db.Problem {
+		t.Helper()
+		pid := newID()
+		since := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+		lifecycleSQL(t, e, `INSERT INTO problem(id,project_id,cause,source,text,data,stall_since,stall_stage)
+			VALUES($1,'specq',$2,'task-recovery','Failed worker',
+				jsonb_build_object('taskId',$3::text,'executionId',$4::text,'stallKind','blocked','blocker','failed','reason','The last worker execution failed'),
+				$5,'owner')`,
+			pid, taskRecoveryCause(task, "run_failed"), task, execID, since)
+		var p db.Problem
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+			p, err = q.db().ProblemGet(q.ctx(), pid)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	readSignals := func(task string) []db.TaskStallSignalsRow {
+		t.Helper()
+		var signals []db.TaskStallSignalsRow
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+			signals, err = q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(time.Now(), &task))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return signals
+	}
+
+	t.Run("failed then succeeded neither opens nor retains a last-worker-failed card", func(t *testing.T) {
+		task, session, failedExec, succeededExec := newID(), newID(), newID(), newID()
+		lifecycleTask(t, e, task, session, failedExec, "failed")
+		lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting delivery proof (project delivery observer)' WHERE id=$1`, task)
+		lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, session)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id='specq',started_at=now()-interval '5 minutes',ended_at=now()-interval '4 minutes' WHERE id=$1`, failedExec)
+		insertExec(task, session, succeededExec, "succeeded", true, `{}`)
+
+		if signals := readSignals(task); len(signals) != 0 {
+			t.Fatalf("stale failed execution raised stall signal: %+v", signals)
+		}
+		p := seedBlockedProblem(task, failedExec)
+		var card string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) (err error) {
+			card, err = askWorkStallDecision(q, p, "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if card != "" {
+			t.Fatalf("stale blocked stall opened owner card %q", card)
+		}
+
+		// A previously opened last-worker-failed card must be withdrawn once a newer execution succeeded.
+		retainedCard := newID()
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,asked_by,addressed_to,data)
+			VALUES($1,'operator_decision','specq','Task. The last worker run failed.','["Diagnose and fix the cause","Cancel task"]','fleet',$2,
+				jsonb_build_object('problemId',$3::text,'stallEscalation',true,'escalation','work-stall',
+					'stallActions',jsonb_build_array('diagnose','cancel'),
+					'stallKey',jsonb_build_object('TaskID',$4::text,'ExecutionID',$5::text,'Kind','blocked','Blocker','failed','State','waiting','WaitReason','awaiting delivery proof (project delivery observer)')))`,
+			retainedCard, testOwnerEmail, p.ID, task, failedExec)
+		lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, p.ID, retainedCard)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			cur, err := q.db().ProblemGet(q.ctx(), p.ID)
+			if err != nil {
+				return err
+			}
+			return repairLegacyStallCard(q, cur)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var qState, fault string
+		var linked *string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state, p.question_id, coalesce(p.data->>'cardFault','')
+			FROM question q JOIN problem p ON p.id=$2 WHERE q.id=$1`, retainedCard, p.ID).Scan(&qState, &linked, &fault); err != nil {
+			t.Fatal(err)
+		}
+		if qState != "withdrawn" || linked != nil || fault != "" {
+			t.Fatalf("stale card after repair: state=%q linked=%v fault=%q, want withdrawn/nil/empty", qState, linked, fault)
+		}
+	})
+
+	t.Run("succeeded then failed preserves genuine failure and respects hold", func(t *testing.T) {
+		task, session, succeededExec, failedExec := newID(), newID(), newID(), newID()
+		lifecycleTask(t, e, task, session, succeededExec, "succeeded")
+		lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='in_progress',directed_by=$2 WHERE id=$1`, task, testOwnerEmail)
+		lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, session)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id='specq',started_at=now()-interval '5 minutes',ended_at=now()-interval '4 minutes' WHERE id=$1`, succeededExec)
+		insertExec(task, session, failedExec, "failed", true, `{}`)
+
+		signals := readSignals(task)
+		if len(signals) != 1 || signals[0].StallKind != "blocked" || signals[0].ExecutionID != failedExec || signals[0].Blocker != "failed" {
+			t.Fatalf("want genuine blocked failure for %s, got %+v", failedExec, signals)
+		}
+		p := seedBlockedProblem(task, failedExec)
+		// Held task must not open an owner card.
+		lifecycleSQL(t, e, `UPDATE task SET held_by=$2 WHERE id=$1`, task, testOwnerEmail)
+		var heldCard string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) (err error) {
+			heldCard, err = askWorkStallDecision(q, p, "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if heldCard != "" {
+			t.Fatalf("held task opened owner card %q", heldCard)
+		}
+		lifecycleSQL(t, e, `UPDATE task SET held_by=NULL WHERE id=$1`, task)
+
+		var card string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) (err error) {
+			card, err = askWorkStallDecision(q, p, "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if card == "" {
+			t.Fatal("genuine latest-run failure did not open an owner card")
+		}
+		var text string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE id=$1`, card).Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(text, "The last worker run failed.") {
+			t.Fatalf("genuine failure card text = %q, want last-worker-failed wording", text)
+		}
+	})
+
+	t.Run("failed placement attempt after succeeded execution is non-authoritative", func(t *testing.T) {
+		task, session, succeededExec := newID(), newID(), newID()
+		attemptExec := succeededExec + ":attempt:" + newID()
+		lifecycleTask(t, e, task, session, succeededExec, "succeeded")
+		lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting delivery proof (project delivery observer)' WHERE id=$1`, task)
+		lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, session)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id='specq',started_at=now()-interval '5 minutes',ended_at=now()-interval '4 minutes' WHERE id=$1`, succeededExec)
+		insertExec(task, session, attemptExec, "failed", false, fmt.Sprintf(`{"hostFaultOf":%q,"resumeReplacedBy":%q}`, succeededExec, succeededExec))
+
+		if signals := readSignals(task); len(signals) != 0 {
+			t.Fatalf("failed placement attempt raised stall signal: %+v", signals)
+		}
+		p := seedBlockedProblem(task, attemptExec)
+		var card string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) (err error) {
+			card, err = askWorkStallDecision(q, p, "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if card != "" {
+			t.Fatalf("failed placement attempt opened owner card %q", card)
+		}
+	})
+
+	t.Run("recovery_exhausted after succeeded execution uses recovery copy and repairs false failed card", func(t *testing.T) {
+		task, session, succeededExec := newID(), newID(), newID()
+		attemptExec := succeededExec + ":attempt:" + newID()
+		lifecycleTask(t, e, task, session, succeededExec, "succeeded")
+		lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting delivery proof (project delivery observer)',directed_by=$2 WHERE id=$1`, task, testOwnerEmail)
+		lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, session)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id='specq',started_at=now()-interval '5 minutes',ended_at=now()-interval '4 minutes' WHERE id=$1`, succeededExec)
+		insertExec(task, session, attemptExec, "failed", false, fmt.Sprintf(`{"hostFaultOf":%q,"resumeReplacedBy":%q}`, succeededExec, succeededExec))
+
+		deadline := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
+		lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline) VALUES($1,'specq',$2)`, task, deadline)
+		pid := newID()
+		lifecycleSQL(t, e, `INSERT INTO problem(id,project_id,cause,source,text,data,stall_since,stall_stage,owner_bot_id)
+			VALUES($1,'specq',$2,'task-recovery','Recovery lease expired',
+				jsonb_build_object('taskId',$3::text,'executionId',$4::text,'stallKind','recovery_exhausted','reason','The 90-minute recovery lease expired without an eligible result. awaiting delivery proof (project delivery observer)'),
+				$5,'owner',$6)`,
+			pid, taskRecoveryCause(task, recoveryExhaustedStall), task, succeededExec, deadline, dutyBot)
+
+		var tRow db.Task
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+			tRow, err = taskLoad(q, task)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Both EN and RU card copy must describe expired recovery, not a failed worker run.
+		for lang, forbidden := range map[string]string{"en": "last worker run failed", "ru": "завершился ошибкой"} {
+			got := workStallCardText(workStallEvidence{Kind: recoveryExhaustedStall, ExecutionID: succeededExec}, tRow, lang)
+			if strings.Contains(strings.ToLower(got), forbidden) || got == "" {
+				t.Errorf("lang=%s recovery_exhausted card text = %q, must not claim worker failed", lang, got)
+			}
+		}
+
+		// Seed a legacy false last-worker-failed card (matching Q-FLT-1724) and confirm repair replaces it once.
+		falseCard := newID()
+		falseText := say("ru", "stall_failed", stallTaskName(tRow))
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,asked_by,addressed_to,data)
+			VALUES($1,'operator_decision','specq',$2,'["Диагностировать и починить причину","Отменить задачу"]','fleet',$3,
+				jsonb_build_object('problemId',$4::text,'stallEscalation',true,'escalation','work-stall',
+					'stallActions',jsonb_build_array('diagnose','cancel'),
+					'stallKey',jsonb_build_object('TaskID',$5::text,'ExecutionID',$6::text,'Kind','recovery_exhausted','Blocker','','State','waiting','WaitReason','awaiting delivery proof (project delivery observer)','IdleSince',$7::bigint)))`,
+			falseCard, falseText, testOwnerEmail, pid, task, succeededExec, deadline.UnixMicro())
+		lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, pid, falseCard)
+
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			cur, err := q.db().ProblemGet(q.ctx(), pid)
+			if err != nil {
+				return err
+			}
+			return repairLegacyStallCard(q, cur)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var oldState, newCard, newText string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT oldq.state, coalesce(p.question_id,''), coalesce(newq.text,'')
+			FROM problem p
+			JOIN question oldq ON oldq.id=$2
+			LEFT JOIN question newq ON newq.id=p.question_id
+			WHERE p.id=$1`, pid, falseCard).Scan(&oldState, &newCard, &newText); err != nil {
+			t.Fatal(err)
+		}
+		if oldState != "withdrawn" || newCard == "" || newCard == falseCard {
+			t.Fatalf("repair did not replace false card: oldState=%q newCard=%q", oldState, newCard)
+		}
+		if strings.Contains(newText, "last worker run failed") || strings.Contains(newText, "завершился ошибкой") ||
+			!strings.Contains(newText, "Automatic recovery expired without a deliverable result.") {
+			t.Fatalf("repaired card text = %q, want recovery_exhausted wording", newText)
+		}
+
+		// A second repair pass must keep the corrected card stable without re-asking.
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			cur, err := q.db().ProblemGet(q.ctx(), pid)
+			if err != nil {
+				return err
+			}
+			return repairLegacyStallCard(q, cur)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var stableCard string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(question_id,'') FROM problem WHERE id=$1`, pid).Scan(&stableCard); err != nil {
+			t.Fatal(err)
+		}
+		if stableCard != newCard {
+			t.Fatalf("second repair pass churned card: got %q, want %q", stableCard, newCard)
+		}
+	})
+}

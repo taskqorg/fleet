@@ -566,6 +566,16 @@ func sameStallKey(a, b *workStallKey) bool {
 	return x == y
 }
 
+func stallCardHasFailedCopy(text string, t db.Task) bool {
+	name := stallTaskName(t)
+	for _, lang := range []string{"en", "ru"} {
+		if prefix := say(lang, "stall_failed", name); prefix != "" && strings.HasPrefix(text, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func repairLegacyStallCard(q *Request, p db.Problem) error {
 	if p.QuestionID == nil {
 		return nil
@@ -586,17 +596,38 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 		return nil
 	}
 	if d.Key != nil && !passive {
-		if row.State != db.QuestionStateOpen || d.Escalation != "work-stall" {
+		if row.State != db.QuestionStateOpen || (d.Escalation != "work-stall" && d.Escalation != "only-you") {
 			return nil
 		}
-		recipient := *q
-		recipient.person = q.peopleSnapshot().person(deref(row.AddressedTo))
-		_, eligible, err := eligibleWorkStallActions(&recipient, p, d, d.Actions)
-		if err != nil || slices.Equal(eligible, d.Actions) {
+		if current, err := blockedStallCurrent(q, p, d); err != nil {
 			return err
+		} else if !current {
+			if err := questionsWithdraw(q, []string{row.ID}); err != nil {
+				return err
+			}
+			return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true})
 		}
-		if len(eligible) == 0 {
-			return recoveryCardFault(q, p, row.ID)
+		var staleFailedCopy bool
+		if d.Key.Kind == recoveryExhaustedStall && d.Key.TaskID != "" {
+			if t, err := taskLoad(q, d.Key.TaskID); err == nil {
+				staleFailedCopy = stallCardHasFailedCopy(row.Text, t)
+			} else if !errors.Is(err, errNotFound) {
+				return err
+			}
+		}
+		if d.Escalation == "only-you" && !staleFailedCopy {
+			return nil
+		}
+		if d.Escalation == "work-stall" {
+			recipient := *q
+			recipient.person = q.peopleSnapshot().person(deref(row.AddressedTo))
+			_, eligible, err := eligibleWorkStallActions(&recipient, p, d, d.Actions)
+			if err != nil || (!staleFailedCopy && slices.Equal(eligible, d.Actions)) {
+				return err
+			}
+			if len(eligible) == 0 {
+				return recoveryCardFault(q, p, row.ID)
+			}
 		}
 		// Withdraw before recomputing the choices so older messages retain their
 		// original choices and cannot submit them against different terms.
