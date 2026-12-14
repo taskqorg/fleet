@@ -106,7 +106,7 @@ function PulseDemo() {
     <PulseLine working={4} queued={0} done={41} liveHref="#pulse-line" countHref={s => `#${s}`}
       blockers={[{ cause: 'Codex cannot start on pds18-native', n: 22, href: '#pds18' }, { cause: 'windows host offline', n: 3, href: '#windows' }, { cause: 'GitHub rate limit', n: 2, href: '#github' }]} />
     <PulseLine working={4} queued={7} done={41} liveHref="#pulse-line" countHref={s => `#${s}`} clock={NOW}
-      problems={{ n: 214, blockers: 5, owner: 'HAL0', href: '#problems', pills: [{ text: '1 stuck: Provider out of quota', tone: 'attention', href: '#problems' }],
+      problems={{ n: 214, blockers: 5, owner: 'HAL0', href: '#problems', pills: [{ text: '1 stuck blocker: Provider out of quota', tone: 'attention', href: '#problems' }],
         phases: [{ word: 'new', n: 12, oldest: NOW - 3 * 60 * min }, { word: 'watching', n: 150, oldest: NOW - 12 * 24 * 60 * min }, { word: 'working', n: 5, oldest: NOW - 2 * 24 * 60 * min },
           { word: 'stuck', n: 1, oldest: NOW - 4 * 24 * 60 * min }, { word: 'snoozed', n: 44, oldest: NOW - 6 * 24 * 60 * min }, { word: 'escalated', n: 2, oldest: NOW - 26 * 60 * min }] }} />
     <PulseLine working={4} queued={7} done={41} liveHref="#pulse-line" countHref={s => `#${s}`} staleSince={NOW - 18 * min} clock={NOW} />

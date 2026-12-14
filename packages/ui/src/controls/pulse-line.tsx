@@ -12,7 +12,7 @@ export type Blocker = { cause: string; n: number; href: string };
  * then loud pills only for what no bot is fixing.
  */
 export type PulseProblems = {
-  n: number; phases?: { word: string; n: number; oldest?: number }[]; blockers?: number; owner?: string; href: string;
+  n?: number; phases?: { word: string; n: number; oldest?: number }[]; blockers?: number; owner?: string; href: string;
   pills: { text: string; tone: 'attention' | 'danger'; href: string }[];
 };
 
@@ -53,22 +53,15 @@ export function PulseLine(p: {
           </Show>
         )}
       </For>
-      <Show when={p.problems && p.problems.n > 0 ? p.problems : undefined}>{pr => (
+      <Show when={p.problems}>{pr => (
         <>
+          <Show when={pr().n !== undefined}>
           <a class="pulse-count t-neutral" href={pr().href} aria-label={`${pr().n} open ${pr().n === 1 ? 'problem' : 'problems'}`} data-tip="Every open problem">
             <i aria-hidden="true" /><b class="num">{pr().n}</b><span>{pr().n === 1 ? 'problem' : 'problems'}</span>
           </a>
-          <For each={pr().phases ?? []} keyed={x => x.word}>{x => {
-            const oldest = () => { const t = x().oldest; return t === undefined ? undefined : age(t, p.clock ?? Date.now()); };
-            return (
-              <a class="pulse-count" data-ui="problem-phase" href={pr().href} data-tip={oldest() ? `Oldest opened ${oldest()!.long}` : undefined}
-                aria-label={`${x().n} ${x().word}${oldest() ? `, oldest opened ${oldest()!.long}` : ''}`}>
-                <b class="num">{x().n}</b><span>{x().word}{oldest() ? ` · ${oldest()!.text}` : ''}</span>
-              </a>
-            );
-          }}</For>
+          </Show>
           <Show when={(pr().blockers ?? 0) > 0}>
-            <a class="pulse-count t-neutral" data-ui="problem-blockers" href={pr().href} data-tip="Open problems that need a look: escalated, without an owner, or with a paused owner"
+            <a class="pulse-count t-neutral pulse-touch" data-ui="problem-blockers" href={pr().href} data-tip="Open problems that need a look: escalated, without an owner, or with a paused owner"
               aria-label={`${pr().blockers} ${pr().blockers === 1 ? 'blocker' : 'blockers'}${pr().owner ? `, ${pr().owner} on them` : ''}`}>
               <b class="num">{pr().blockers}</b><span>{pr().blockers === 1 ? 'blocker' : 'blockers'}{pr().owner ? ` · ${pr().owner} on them` : ''}</span>
             </a>
@@ -81,9 +74,23 @@ export function PulseLine(p: {
       <For each={shown()} keyed={b => b.cause}>{b => <BlockerChip cause={b().cause} n={b().n} href={b().href} />}</For>
       <Show when={more() > 0}><a class="pulse-more" href={p.moreHref ?? p.liveHref} aria-label={`${more()} more blockers`}>+{more()}</a></Show>
       <Show when={p.staleSince !== undefined}><OfflineMarker state="offline" since={p.staleSince} now={p.clock ?? Date.now()} /></Show>
-      <Show when={p.problems && p.problems.n > 0} fallback={<a class="pulse-live" href={p.liveHref}>Live ›</a>}>
+      <Show when={p.problems && ((p.problems.n ?? 0) > 0 || (p.problems.blockers ?? 0) > 0 || p.problems.pills.length > 0)} fallback={<a class="pulse-live" href={p.liveHref}>Live ›</a>}>
         <a class="pulse-live" href={p.problems!.href}>Problems ›</a>
       </Show>
+      <Show when={p.problems && (p.problems.phases ?? []).length > 0 ? p.problems : undefined}>{pr => (
+        <span class="pulse-phases" role="group" aria-label="By phase, oldest opened">
+          <span class="pulse-phases-h">By phase · oldest opened</span>
+          <For each={pr().phases ?? []} keyed={x => x.word}>{x => {
+            const oldest = () => { const t = x().oldest; return t === undefined ? undefined : age(t, p.clock ?? Date.now()); };
+            return (
+              <a class="pulse-count pulse-touch" data-ui="problem-phase" href={pr().href} data-tip={oldest() ? `Oldest opened ${oldest()!.long}` : undefined}
+                aria-label={`${x().n} ${x().word}${oldest() ? `, oldest opened ${oldest()!.long}` : ''}`}>
+                <b class="num">{x().n}</b><span>{x().word}{oldest() ? ` · ${oldest()!.text}` : ''}</span>
+              </a>
+            );
+          }}</For>
+        </span>
+      )}</Show>
     </div>
   );
 }

@@ -267,9 +267,9 @@ function HomePage() {
     }
     if (p.stuck > 0) pills.push({ text: `${p.stuck} stuck ${p.stuck === 1 ? 'blocker' : 'blockers'}${p.firstStuck ? `: ${headline(p.firstStuck.text)}` : ''}`, tone: 'attention', href: p.firstStuck ? `/system/problems/${p.firstStuck.code}` : '/system/problems' });
     // Every open problem, then the phases that have any (OR-29) with their oldest one's age, then the blockers.
-    // A reply kept from before the fields existed has neither: the blockers stand in until the next read.
+    // A reply kept from before the fields existed has neither: no total or phases show until the next read, never the blockers as the total.
     const phases = (p.phases as typeof p.phases | undefined ?? []).filter(x => x.n > 0).map(x => ({ word: PHASE_WORD[x.phase], n: x.n, oldest: x.oldestOpenedAt ?? undefined }));
-    return { n: p.total as number | undefined ?? p.open, phases, blockers: p.open, owner: p.owners.length === 1 ? p.owners[0].name : undefined, href: '/system/problems', pills };
+    return { n: p.total as number | undefined, phases, blockers: p.open, owner: p.owners.length === 1 ? p.owners[0].name : undefined, href: '/system/problems', pills };
   });
   const pausedItems = createMemo<HomePausedProblem[]>(() => view.data?.problems?.pausedItems ?? []);
   const [pausedBusy, setPausedBusy] = createSignal<Record<string, boolean>>({});
