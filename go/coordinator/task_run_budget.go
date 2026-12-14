@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -74,9 +76,10 @@ func projectTaskRunBudget(q *Request, projectID string) int64 {
 }
 
 type taskRunBudgetPending struct {
-	task   db.Task
-	count  int64
-	budget int64
+	task     db.Task
+	count    int64
+	budget   int64
+	approval *singleRunApproval // set when a recorded single-run decision admits this run at the budget
 }
 
 type taskRunBudgetAudit struct {
@@ -240,9 +243,79 @@ func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBud
 		return nil, err
 	}
 	if count >= budget {
-		return nil, fail(409, taskRunBudgetMessage(count))
+		approval, err := findSingleRunApproval(q, s, t)
+		if err != nil {
+			return nil, err
+		}
+		if approval == nil {
+			return nil, fail(409, taskRunBudgetMessage(count))
+		}
+		return &taskRunBudgetPending{task: t, count: count, budget: budget, approval: approval}, nil
 	}
 	return &taskRunBudgetPending{task: t, count: count, budget: budget}, nil
+}
+
+const (
+	singleRunWriterAnswer = "Allow one writer turn"
+	singleRunReviewAnswer = "Allow one exact-head review"
+	singleRunAuditField   = "run-budget-single-run"
+)
+
+type singleRunApproval struct {
+	QuestionID   string `json:"questionId"`
+	QuestionCode string `json:"questionCode,omitempty"`
+	Answer       string `json:"answer"`
+	SessionID    string `json:"sessionId"`
+	Head         string `json:"head,omitempty"`
+	ExecutionID  string `json:"executionId,omitempty"`
+	Count        int64  `json:"count"`
+	Budget       int64  `json:"budget"`
+}
+
+var singleRunHeadToken = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+
+// findSingleRunApproval: the oldest answered, unconsumed authority decision of this task that approves exactly
+// this admission: one writer turn for a non-review run, or one review of the exact head a detached reviewer
+// starts at (the decision text names that head or a prefix of it). The answerer must have full access and the
+// decision must be addressed to the owner. The budget baseline is untouched; the admitted run is counted.
+func findSingleRunApproval(q *Request, s *agentSession, t db.Task) (*singleRunApproval, error) {
+	review := s.ReviewTaskID != "" || s.ReviewHead != ""
+	want := singleRunWriterAnswer
+	if review {
+		want = singleRunReviewAnswer
+	}
+	rows, err := q.db().TaskSingleRunApprovals(q.ctx(), t.ID)
+	if err != nil {
+		return nil, err
+	}
+	owner := ownerEmail(q)
+	for _, row := range rows {
+		if deref(row.Answer) != want || row.AnsweredAt == nil || owner == "" || deref(row.AddressedTo) != owner ||
+			deref(row.ProjectID) != deref(t.ProjectID) {
+			continue
+		}
+		if approver := q.peopleSnapshot().person(deref(row.AnsweredBy)); approver == nil || !fullAccess(approver) {
+			continue
+		}
+		var options []string
+		_ = json.Unmarshal(row.Options, &options)
+		if !slices.Contains(options, want) {
+			continue
+		}
+		if review {
+			head := strings.ToLower(s.ReviewHead)
+			named := false
+			for _, tok := range singleRunHeadToken.FindAllString(strings.ToLower(row.Text), -1) {
+				named = named || (head != "" && strings.HasPrefix(head, tok))
+			}
+			if !named {
+				continue
+			}
+		}
+		return &singleRunApproval{QuestionID: row.ID, QuestionCode: deref(row.Code), Answer: want,
+			SessionID: s.ID, Head: s.ReviewHead}, nil
+	}
+	return nil, nil
 }
 
 // recordTaskRunBudgetReached records the task audit entry and opens one Problem when the newly
@@ -250,6 +323,13 @@ func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBud
 func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, executionID string) error {
 	if pending == nil {
 		return nil
+	}
+	if a := pending.approval; a != nil {
+		// Consume the decision in the admission's transaction: a refused or failed admission rolls it back and
+		// leaves it unconsumed, a replayed admission finds it consumed. The Problem stays as raised.
+		a.ExecutionID, a.Count, a.Budget = executionID, pending.count+1, pending.budget
+		return audit(q, "task:"+pending.task.ID, singleRunAuditField, nil, a, auditExtra{ProjectID: pending.task.ProjectID,
+			Reason: "single-run decision " + a.QuestionCode + " admitted one run past the budget (" + a.Answer + ")"})
 	}
 	newCount := pending.count + 1
 	if newCount < pending.budget {

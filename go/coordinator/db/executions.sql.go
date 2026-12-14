@@ -938,6 +938,41 @@ func (q *Queries) TaskRunBudgetBaseline(ctx context.Context, taskID string) ([]s
 	return column_1, err
 }
 
+const taskSingleRunApprovals = `-- name: TaskSingleRunApprovals :many
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question q WHERE q.task_id = $1::text AND q.kind = 'operator_decision' AND q.state = 'answered'
+  AND q.tombstoned_at IS NULL AND q.data->>'escalation' = 'authority'
+  AND q.answer IN ('Allow one writer turn', 'Allow one exact-head review')
+  AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || $1::text
+    AND a.field = 'run-budget-single-run' AND a.value->>'questionId' = q.id)
+ORDER BY q.answered_at, q.seq
+`
+
+// Answered, unconsumed single-run decisions of a task, oldest first. Consumption is a "run-budget-single-run"
+// task audit entry naming the question.
+func (q *Queries) TaskSingleRunApprovals(ctx context.Context, taskID string) ([]Question, error) {
+	rows, err := q.db.Query(ctx, taskSingleRunApprovals, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Question
+	for rows.Next() {
+		var i Question
+		if err := rows.Scan(
+			&i.ID, &i.Kind, &i.ProjectID, &i.TaskID, &i.ExecutionID, &i.SessionID, &i.Text, &i.Options,
+			&i.AskedBy, &i.AskedAt, &i.Answer, &i.AnsweredBy, &i.AnsweredAt, &i.State, &i.UpdatedAt, &i.Data,
+			&i.Seq, &i.Cause, &i.AddressedTo, &i.RequestID, &i.Code, &i.TombstonedAt, &i.Class,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const totalsConfirmedUsage = `-- name: TotalsConfirmedUsage :exec
 INSERT INTO execution_totals(execution_id,project_id,directed_by,billing_basis,computed_at)
  SELECT id,project_id,directed_by,CASE

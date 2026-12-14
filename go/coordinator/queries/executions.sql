@@ -329,6 +329,16 @@ ORDER BY 1, 3;
 SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'executionIds')) FROM audit_log
   WHERE target = 'task:' || @task_id::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), '{}'::text[])::text[];
 
+-- name: TaskSingleRunApprovals :many
+-- Answered, unconsumed single-run decisions of a task, oldest first. Consumption is a "run-budget-single-run"
+-- task audit entry naming the question.
+SELECT * FROM question q WHERE q.task_id = @task_id::text AND q.kind = 'operator_decision' AND q.state = 'answered'
+  AND q.tombstoned_at IS NULL AND q.data->>'escalation' = 'authority'
+  AND q.answer IN ('Allow one writer turn', 'Allow one exact-head review')
+  AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || @task_id::text
+    AND a.field = 'run-budget-single-run' AND a.value->>'questionId' = q.id)
+ORDER BY q.answered_at, q.seq;
+
 -- name: ExecutionMarkNativeLaunchRejected :exec
 -- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
 UPDATE execution

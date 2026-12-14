@@ -846,3 +846,123 @@ func TestTaskRunBudgetExcludesRejectedNativeLaunchModes(t *testing.T) {
 		})
 	}
 }
+
+// A recorded single-run decision admits exactly one matching run past the budget without touching the budget.
+func TestTaskRunBudgetSingleRunApproval(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pid = "single-run-proj"
+	var proj projectWriteResult
+	e.opInto(t, "project_create", json.RawMessage(`{
+		"requestId":"single-run-proj-create","id":"single-run-proj",
+		"content":{"settings":{"id":"single-run-proj","name":"Single Run","contextFiles":["rules.md"],
+			"roles":{"worker":"coding-worker","reviewer":"claude-reviewer","pm":"pm"},"taskRunBudget":2},
+			"contextFiles":[{"path":"rules.md","text":"Invented fixture."}]}}`), e.ownerHeaders(), &proj)
+	var created struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", doc{"requestId": "single-run-task", "projectId": pid, "title": "Single run",
+		"expectedOutcome": "Verify single-run approvals."}, e.ownerHeaders(), &created)
+	taskID := created.ID
+	var ws contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": pid, "taskId": taskID, "requestId": "single-run-w1",
+		"profileId": "coding-worker", "text": "First."}, e.ownerHeaders(), &ws)
+	first, _ := jsonText(ws.ExecutionId)
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, first)
+	send := func(id string) (int, map[string]any) {
+		return e.callJSON(t, "POST", "/api/ops/message_send", doc{"sessionId": ws.SessionId, "requestId": id, "text": "turn"}, e.ownerHeaders())
+	}
+	if code, body := send("single-run-w2"); code >= 400 {
+		t.Fatalf("second run = %d %+v", code, body)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE task_id=$1`, taskID)
+	count := func() int64 {
+		var n int64
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE (task_id=$1 OR review_task_id=$1)
+			AND kind='agent_run' AND tombstoned_at IS NULL`, taskID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	auditCount := func(field string) (n int) {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field=$2`,
+			"task:"+taskID, field).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if count() != 2 || auditCount("run-budget") != 1 {
+		t.Fatalf("setup: runs=%d budget audits=%d, want 2 and 1", count(), auditCount("run-budget"))
+	}
+	const head = "71bf09e8a1b2c3d4e5f60718293a4b5c6d7e8f90"
+	ask := func(id, answer, addressed, text string) {
+		lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, project_id, task_id, addressed_to, options, answer, answered_by, answered_at, data)
+			VALUES ($1,'operator_decision','answered',$2,$3,$4,$5,$6::jsonb,$7,$8,now(),'{"escalation":"authority"}')`,
+			id, text, pid, taskID, addressed, `["Allow one writer turn","Allow one exact-head review","Keep the task paused"]`, answer, testOwnerEmail)
+	}
+	ask("sr-paused", "Keep the task paused", testOwnerEmail, "MR is draft at 71bf09e8.")
+	ask("sr-review-for-writer", singleRunReviewAnswer, testOwnerEmail, "MR is draft at 71bf09e8.")
+	ask("sr-stranger", singleRunWriterAnswer, "someone@example.test", "MR is draft.")
+	if code, body := send("single-run-w3"); code != http.StatusConflict || !strings.Contains(astr(body["message"]), "run budget reached (2 runs)") {
+		t.Fatalf("declined, mismatched or misaddressed decisions admitted work: %d %+v", code, body)
+	}
+	if count() != 2 || auditCount(singleRunAuditField) != 0 {
+		t.Fatalf("refusals changed state: runs=%d consumed=%d", count(), auditCount(singleRunAuditField))
+	}
+
+	// A writer approval whose admission fails later keeps the approval unconsumed.
+	ask("sr-writer", singleRunWriterAnswer, testOwnerEmail, "Allow one writer turn to apply findings.")
+	failed := errors.New("placement failed")
+	err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + ws.SessionId}, func(q *Request) error {
+		s, err := sessionLocked(q, ws.SessionId)
+		if err != nil {
+			return err
+		}
+		if _, err := agentEnqueue(q, &s, "Rework.", "single-run-fail", nil, nil, "", nil); err != nil {
+			return err
+		}
+		return failed
+	})
+	if !errors.Is(err, failed) || count() != 2 || auditCount(singleRunAuditField) != 0 {
+		t.Fatalf("failed placement: err=%v runs=%d consumed=%d, want rollback", err, count(), auditCount(singleRunAuditField))
+	}
+	if code, body := send("single-run-w3"); code >= 400 {
+		t.Fatalf("approved writer turn = %d %+v", code, body)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE task_id=$1`, taskID)
+	if count() != 3 || auditCount(singleRunAuditField) != 1 || auditCount("run-budget-applied") != 0 || auditCount("run-budget") != 1 {
+		t.Fatalf("after approval: runs=%d consumed=%d applied=%d reached=%d", count(), auditCount(singleRunAuditField),
+			auditCount("run-budget-applied"), auditCount("run-budget"))
+	}
+	var problems int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
+		taskRunBudgetCause(taskID)).Scan(&problems); err != nil || problems != 1 {
+		t.Fatalf("budget problems=%d err=%v, want the one raised at the budget", problems, err)
+	}
+	// Replay: the decision cannot be consumed twice.
+	if code, _ := send("single-run-w4"); code != http.StatusConflict || count() != 3 {
+		t.Fatalf("replayed approval admitted work: code=%d runs=%d", code, count())
+	}
+
+	// Exact-head review: another head or a writer run does not use the review decision; the named head does once.
+	reviewer := func(id, reviewHead string) error {
+		return e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			rs := agentSession{ID: id, CreatedAt: nowMs(), ProjectID: pid, ReviewTaskID: taskID, ReviewHead: reviewHead, Access: "read",
+				Branch: ptr(false), Role: "reviewer", DirectedBy: testOwnerEmail,
+				AgentConfig: jsonBytes(doc{"id": "claude-reviewer", "harness": "claude"})}
+			if err := sessionPut(q, &rs); err != nil {
+				return err
+			}
+			_, err := agentEnqueue(q, &rs, "Review.", id+"-req", nil, nil, "", nil)
+			return err
+		})
+	}
+	if err := reviewer("sr-rev-other", "ffffffffffffffffffffffffffffffffffffffff"); err == nil || !strings.Contains(err.Error(), "run budget reached") {
+		t.Fatalf("review of another head = %v, want refusal", err)
+	}
+	if err := reviewer("sr-rev-ok", head); err != nil {
+		t.Fatalf("review of the approved head: %v", err)
+	}
+	if err := reviewer("sr-rev-replay", head); err == nil || count() != 4 || auditCount(singleRunAuditField) != 2 {
+		t.Fatalf("review replay = %v runs=%d consumed=%d, want refusal, 4 and 2", err, count(), auditCount(singleRunAuditField))
+	}
+}
