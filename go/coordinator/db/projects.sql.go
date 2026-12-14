@@ -76,6 +76,181 @@ func (q *Queries) ProjectBlockerPMs(ctx context.Context, arg ProjectBlockerPMsPa
 	return items, nil
 }
 
+const projectHostPreparationLatest = `-- name: ProjectHostPreparationLatest :many
+SELECT DISTINCT ON (c.host_id, c.kind)
+  c.host_id,
+  c.kind,
+  c.execution_id,
+  c.status AS command_status,
+  c.payload AS command_payload,
+  e.state AS execution_state,
+  coalesce(e.problem, '') AS execution_error,
+  (extract(epoch FROM coalesce(e.ended_at, e.updated_at)) * 1000)::bigint AS observed_at_ms,
+  (extract(epoch FROM coalesce(e.started_at, e.updated_at)) * 1000)::bigint AS created_at_ms,
+  (
+    SELECT ev.payload->'data'
+    FROM event ev
+    WHERE NOT ev.delta AND ev.execution_id = c.execution_id AND ev.type = 'readiness'
+    ORDER BY ev.event_seq DESC, ev.seq DESC
+    LIMIT 1
+  )::jsonb AS readiness_data
+FROM command c
+JOIN execution e ON e.id = c.execution_id
+WHERE c.project_id = $1::text
+  AND c.kind IN ('prepare-checkout', 'readiness')
+  AND c.host_id IS NOT NULL
+  AND c.tombstoned_at IS NULL
+  AND e.tombstoned_at IS NULL
+ORDER BY c.host_id, c.kind, c.seq DESC
+`
+
+type ProjectHostPreparationLatestRow struct {
+	HostID         *string
+	Kind           string
+	ExecutionID    *string
+	CommandStatus  CommandStatus
+	CommandPayload []byte
+	ExecutionState ExecutionState
+	ExecutionError string
+	ObservedAtMs   int64
+	CreatedAtMs    int64
+	ReadinessData  []byte
+}
+
+// Latest prepare_checkout and readiness host jobs per host for a project, with the readiness event payload when present.
+func (q *Queries) ProjectHostPreparationLatest(ctx context.Context, projectID string) ([]ProjectHostPreparationLatestRow, error) {
+	rows, err := q.db.Query(ctx, projectHostPreparationLatest, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProjectHostPreparationLatestRow
+	for rows.Next() {
+		var i ProjectHostPreparationLatestRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.Kind,
+			&i.ExecutionID,
+			&i.CommandStatus,
+			&i.CommandPayload,
+			&i.ExecutionState,
+			&i.ExecutionError,
+			&i.ObservedAtMs,
+			&i.CreatedAtMs,
+			&i.ReadinessData,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const projectPreparationOpenQuestion = `-- name: ProjectPreparationOpenQuestion :many
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+WHERE project_id = $1::text
+  AND state = 'open'
+  AND tombstoned_at IS NULL
+  AND data->>'ownerActionReason' = 'project_preparation'
+ORDER BY seq DESC
+FOR UPDATE
+`
+
+// Open owner_action preparation questions for a project (at most one by invariant).
+func (q *Queries) ProjectPreparationOpenQuestion(ctx context.Context, projectID string) ([]Question, error) {
+	rows, err := q.db.Query(ctx, projectPreparationOpenQuestion, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Question
+	for rows.Next() {
+		var i Question
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.ExecutionID,
+			&i.SessionID,
+			&i.Text,
+			&i.Options,
+			&i.AskedBy,
+			&i.AskedAt,
+			&i.Answer,
+			&i.AnsweredBy,
+			&i.AnsweredAt,
+			&i.State,
+			&i.UpdatedAt,
+			&i.Data,
+			&i.Seq,
+			&i.Cause,
+			&i.AddressedTo,
+			&i.RequestID,
+			&i.Code,
+			&i.TombstonedAt,
+			&i.Class,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const projectPreparationPendingProjects = `-- name: ProjectPreparationPendingProjects :many
+SELECT DISTINCT c.project_id
+FROM command c
+JOIN execution e ON e.id = c.execution_id
+WHERE c.kind IN ('prepare-checkout', 'readiness')
+  AND c.project_id IS NOT NULL
+  AND c.tombstoned_at IS NULL
+  AND e.tombstoned_at IS NULL
+  AND e.updated_at >= now() - interval '15 minutes'
+`
+
+// Projects with a recent prepare_checkout or readiness command whose preparation wave may need grace reconciliation.
+func (q *Queries) ProjectPreparationPendingProjects(ctx context.Context) ([]*string, error) {
+	rows, err := q.db.Query(ctx, projectPreparationPendingProjects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*string
+	for rows.Next() {
+		var project_id *string
+		if err := rows.Scan(&project_id); err != nil {
+			return nil, err
+		}
+		items = append(items, project_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const projectPreparationQuestionUpdate = `-- name: ProjectPreparationQuestionUpdate :exec
+UPDATE question SET text = $1::text, data = $2::jsonb WHERE id = $3::text AND state = 'open'
+`
+
+type ProjectPreparationQuestionUpdateParams struct {
+	Text string
+	Data []byte
+	ID   string
+}
+
+func (q *Queries) ProjectPreparationQuestionUpdate(ctx context.Context, arg ProjectPreparationQuestionUpdateParams) error {
+	_, err := q.db.Exec(ctx, projectPreparationQuestionUpdate, arg.Text, arg.Data, arg.ID)
+	return err
+}
+
 const projectRecommendation = `-- name: ProjectRecommendation :many
 SELECT jsonb_build_object('id', id, 'projectId', project_id, 'methodId', method_id, 'selectedAt', (extract(epoch FROM selected_at) * 1000)::bigint, 'actor', actor)::jsonb
 FROM project_recommendation WHERE project_id = $1::text

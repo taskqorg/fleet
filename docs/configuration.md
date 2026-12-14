@@ -121,8 +121,6 @@ Fleet records who requested each job and appends the environment after the execu
 
 ### Automatic preparation and per-host readiness
 
-*Not yet built (pending owner approval).*
-
 1. **Trigger.** `project_create` with a valid primary repository remote (`repos[0]`) and `project_update` that adds a repository, changes the primary repository remote, or enables `execution.forge` on a project with a repository automatically start one preparation wave across all eligible executor hosts in the same transaction. Project creation and updates still succeed when no executor host is online. Replaying the same `requestId` returns the original reply without starting a second wave.
 2. **Eligible hosts.** Every live executor host (`host.executes()`) that the directing actor may bind (`checkoutHostGranted`) and whose holder may run the project (`holderMayRun`).
    - Online hosts advertising `prepare-checkout-v1` receive `prepare_checkout` (clone or verify in place, bind `environments[]` on success) followed by `readiness` (checking `checkout`, `remote`, `FLEET_FORGE_REPOSITORIES` / `forge`, `forge-merge`, `accounts`, and `execution.tools`). When `prepare_checkout` fails, Fleet still queues `readiness` without binding `environments[]` so repository-list and access gaps are reported alongside the checkout failure.

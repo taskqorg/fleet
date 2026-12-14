@@ -32,7 +32,7 @@ Architecture standard: [docs/designs/fleet-standard.md](../../docs/designs/fleet
 
 [`execution_status` and `execution_stop`](../../docs/contracts/execution-and-dispatch.md#handoff-and-turn-recovery) show and settle starts awaiting their first host hand-out.
 
-`project_prepare_checkout` dispatches durable host jobs under project edit authority, records the initiating actor, and applies a successful checkout receipt to the current project revision before queuing readiness.
+`project_prepare_checkout` dispatches durable host jobs under project edit authority, records the initiating actor, and applies a successful checkout receipt to the current project revision before queuing readiness. `project_create` (with a valid primary repository) and `project_update` (adding a repository, changing the primary remote, or enabling `execution.forge`) automatically start the same preparation wave across eligible online executors, queue readiness on both checkout success and failure, expose per-host readiness in `ProjectSetup.hosts`, and maintain one deduplicated `owner_action` question per project for owner-actionable host access gaps (`project_preparation.go`).
 
 `design_renderer_readiness` reads the PDS18 updater's typed, point-in-time renderer qualification receipt for project `fleet`. Agent reads are fenced to executions assigned to PDS18. The read starts no renderer work.
 

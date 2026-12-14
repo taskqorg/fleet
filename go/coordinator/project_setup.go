@@ -284,7 +284,12 @@ func projectSetupFor(q *Request, pid string, settings rawObject, hosts []project
 	site, access := projectSiteSetup(q, pid, project, hosts, now)
 	checks := projectRepositorySetup(q, pid, agentView[runSettings](settings), hosts)
 	checks = append(checks, site, projectPMSetup(q, pid, settings, hosts))
-	return contract.ProjectSetup{Checks: checks, State: summarizeProjectSetup(checks)}, access
+	prepHosts := projectPreparationHosts(q, pid, settings, hosts, now)
+	state := summarizeProjectSetup(checks)
+	if len(prepHosts) > 0 {
+		state = combineProjectSetupWithHosts(state, prepHosts)
+	}
+	return contract.ProjectSetup{Checks: checks, Hosts: prepHosts, State: state}, access
 }
 
 func readProjectSetup(q *Request, pid string, settings rawObject) (contract.ProjectSetup, contract.ProjectSiteAccess) {

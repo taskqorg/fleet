@@ -25,7 +25,10 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		every(ctx, readinessProblemSource, time.Minute, func(ctx context.Context) error {
 			return a.store.Write(ctx, nil, nil, func(q *Request) error {
-				return syncReadinessProblems(q, nowMs())
+				if err := syncReadinessProblems(q, nowMs()); err != nil {
+					return err
+				}
+				return reconcilePendingProjectPreparations(q)
 			})
 		})
 	})

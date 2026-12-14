@@ -254,6 +254,26 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	var beforeSettings rawObject
+	if head != nil {
+		beforeSettings = recOf(recOf(json.RawMessage(head.Content))["settings"])
+	}
+	afterSettings := recOf(bundle["settings"])
+	var callerSession string
+	if q.agent != "" {
+		if callerExec, err := getExecution(q, strings.TrimPrefix(q.agent, "execution:")); err == nil {
+			callerSession = callerExec.SessionID
+		}
+	}
+	if shouldAutoPrepareProject(create, beforeSettings, afterSettings) {
+		normalizedAfter, _, err := projectSettings(bundle["settings"])
+		if err != nil {
+			return nil, err
+		}
+		if err := startProjectPreparation(q, id, normalizedAfter, callerSession, false); err != nil {
+			return nil, err
+		}
+	}
 	if !sameJSON(beforeOnly, afterOnly) {
 		if err := wakeWaitingScripts(q); err != nil {
 			return nil, err
