@@ -93,6 +93,9 @@ func (a *App) requeueHostFault(q *Request, e *agentExecution, c *agentCommand, r
 	if err := q.db().HostFaultRequeued(q.ctx(), e.ID); err != nil {
 		return false, err
 	}
+	if err := q.db().HostFaultMarkSeq(q.ctx(), db.HostFaultMarkSeqParams{ExecutionID: e.ID, AttemptID: attempt}); err != nil {
+		return false, err
+	}
 	if err := audit(q, "execution:"+e.ID, "host-fault", nil, cause, auditExtra{ProjectID: strPtr(e.ProjectID),
 		Reason: fmt.Sprintf("%s failed preparing; attempt %s: %s", c.HostID, attempt, problem)}); err != nil {
 		return false, err

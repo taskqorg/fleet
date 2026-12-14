@@ -391,3 +391,26 @@ func TestHostFaultStaleReceiptsAndOrder(t *testing.T) {
 		t.Fatalf("the run must stay newer than its attempt: %d %d %v", attemptSeq, runSeq, err)
 	}
 }
+
+// A run queued after the victim that started before the fault, with its receipt delayed past it, does not clear the
+// mark; a host job that succeeds on the host after the fault does.
+func TestHostFaultRecoveryNeedsALaterStart(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	victim, late := f.run("fault-victim-first"), f.run("fault-late")
+	f.dispatch()
+	if f.hostOf(victim) != "windows" || f.hostOf(late) != "windows" {
+		t.Fatal("both runs are placed on windows")
+	}
+	f.mustReceipt("windows", victim, "failed", gitFetchFault)
+	f.mustReceipt("windows", late, "started", "") // started before the fault, reported after it
+	f.dispatch()
+	if got := f.hostOf(victim); got != "" {
+		t.Fatalf("a delayed receipt of an earlier start sent the victim back to %q", got)
+	}
+	// A successful host job after the fault (a readiness or repair check) proves the preparation works again.
+	lifecycleSQL(t, f.e, `INSERT INTO execution(id,kind,state,host_id,data) VALUES ($1,'host_job','succeeded','windows','{}')`, newID())
+	f.dispatch()
+	if got := f.hostOf(victim); got != "windows" {
+		t.Fatalf("after a successful host job the run must be placed again, got %q", got)
+	}
+}

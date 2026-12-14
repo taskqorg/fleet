@@ -50,8 +50,11 @@ SELECT DISTINCT a.host_id::text AS host
 FROM execution w JOIN execution a ON a.kind='agent_run' AND a.data ? 'hostFaultOf' AND a.host_id IS NOT NULL AND a.tombstoned_at IS NULL
  AND ((w.task_id IS NOT NULL AND a.task_id=w.task_id) OR (w.task_id IS NULL AND a.session_id=w.session_id))
 WHERE w.kind='agent_run' AND w.state='preparing' AND w.host_id IS NULL AND w.tombstoned_at IS NULL
+ AND starts_with(coalesce(w.data->>'waitDetail',''), a.host_id || ' failed preparing this work')
  AND (w.task_id IS NULL OR EXISTS (SELECT 1 FROM task t WHERE t.id=w.task_id AND t.state IN ('queued','in_progress','waiting')))
- AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND s.kind='agent_run' AND s.started_at IS NOT NULL AND s.seq > a.seq AND NOT (s.data ? 'hostFaultOf'))
+ AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND NOT (s.data ? 'hostFaultOf')
+  AND ((s.kind='agent_run' AND s.started_at IS NOT NULL AND EXISTS (SELECT 1 FROM command sc WHERE sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostFaultSeq')::bigint))
+   OR (s.kind='host_job' AND s.state='succeeded' AND s.seq > (a.data->>'hostFaultSeq')::bigint)))
 ORDER BY 1
 `
 
@@ -76,11 +79,30 @@ func (q *Queries) HostFaultHosts(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const hostFaultMarkSeq = `-- name: HostFaultMarkSeq :exec
+UPDATE execution SET data = data || jsonb_build_object('hostFaultSeq', (SELECT r.seq FROM execution r WHERE r.id = $1::text))
+WHERE id = $2::text
+`
+
+type HostFaultMarkSeqParams struct {
+	ExecutionID string
+	AttemptID   string
+}
+
+// The fault's place in the sequence: the run's new sequence, taken in the same transaction. A start counts as later
+// only when its command was created after it.
+func (q *Queries) HostFaultMarkSeq(ctx context.Context, arg HostFaultMarkSeqParams) error {
+	_, err := q.db.Exec(ctx, hostFaultMarkSeq, arg.ExecutionID, arg.AttemptID)
+	return err
+}
+
 const hostFaultMarks = `-- name: HostFaultMarks :many
 SELECT DISTINCT ON (a.host_id) a.host_id::text AS host, coalesce(a.data->>'hostFaultCause','')::text AS cause
 FROM execution me JOIN execution a ON a.kind='agent_run' AND a.data ? 'hostFaultOf' AND a.host_id IS NOT NULL AND a.tombstoned_at IS NULL
  AND ((me.task_id IS NOT NULL AND a.task_id=me.task_id) OR (me.task_id IS NULL AND a.session_id=me.session_id))
-WHERE me.id= $1::text AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND s.kind='agent_run' AND s.started_at IS NOT NULL AND s.seq > a.seq AND NOT (s.data ? 'hostFaultOf'))
+WHERE me.id= $1::text AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND NOT (s.data ? 'hostFaultOf')
+  AND ((s.kind='agent_run' AND s.started_at IS NOT NULL AND EXISTS (SELECT 1 FROM command sc WHERE sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostFaultSeq')::bigint))
+   OR (s.kind='host_job' AND s.state='succeeded' AND s.seq > (a.data->>'hostFaultSeq')::bigint)))
 ORDER BY a.host_id, a.ended_at DESC
 `
 
@@ -185,10 +207,13 @@ const hostFaultWaiters = `-- name: HostFaultWaiters :many
 SELECT DISTINCT coalesce(
   (SELECT c.code FROM entity_code c WHERE c.entity_id=w.task_id AND c.type='T' AND c.superseded_by IS NULL LIMIT 1), w.task_id, w.id)::text AS name
 FROM execution w WHERE w.kind='agent_run' AND w.state='preparing' AND w.host_id IS NULL AND w.tombstoned_at IS NULL
+ AND starts_with(coalesce(w.data->>'waitDetail',''), $1::text || ' failed preparing this work')
  AND (w.task_id IS NULL OR EXISTS (SELECT 1 FROM task t WHERE t.id=w.task_id AND t.state IN ('queued','in_progress','waiting')))
  AND EXISTS (SELECT 1 FROM execution a WHERE a.kind='agent_run' AND a.data ? 'hostFaultOf' AND a.host_id= $1::text AND a.tombstoned_at IS NULL
   AND ((w.task_id IS NOT NULL AND a.task_id=w.task_id) OR (w.task_id IS NULL AND a.session_id=w.session_id))
-  AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND s.kind='agent_run' AND s.started_at IS NOT NULL AND s.seq > a.seq AND NOT (s.data ? 'hostFaultOf')))
+  AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND NOT (s.data ? 'hostFaultOf')
+  AND ((s.kind='agent_run' AND s.started_at IS NOT NULL AND EXISTS (SELECT 1 FROM command sc WHERE sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostFaultSeq')::bigint))
+   OR (s.kind='host_job' AND s.state='succeeded' AND s.seq > (a.data->>'hostFaultSeq')::bigint))))
 ORDER BY 1
 `
 
