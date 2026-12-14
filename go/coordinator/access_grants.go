@@ -477,8 +477,50 @@ func (s *accessServer) needsEnroll() bool {
 	return s.EnrolledAt == nil
 }
 
+// accessOwnerRead: who reads connection details (the design's "Who reads connection details"): a full-access caller
+// in Fleet itself. An outside agent connection never does, whoever its person is.
+func accessOwnerRead(q *Request) bool {
+	return fullAccess(q.person) && q.hubProject == "" && q.hubFleet == nil
+}
+
+// accessGrantUsable: g is one the non-owner caller may use: in its audience, not revoked, not expired, and offered by
+// the caller's transport (an outside agent connection has no file grants).
+func accessGrantUsable(q *Request, g accessGrant) bool {
+	if g.State == "revoked" || g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now()) || g.Kind == "files" && (q.hubProject != "" || q.hubFleet != nil) {
+		return false
+	}
+	source := grantAccessSource(g, q.person)
+	return source.Project || hasNamedSource(source)
+}
+
+// accessGrantShort: g as everyone but accessOwnerRead reads it: kind, level, scope, state, expiry, connection and
+// whether the last probe passed.
+func accessGrantShort(g accessGrant, source contract.GrantAccessSource) contract.AccessGrantRead {
+	v := contract.AccessGrantRead{Id: g.ID, ProjectId: g.ProjectID, Server: g.ServerID, Kind: contract.AccessKind(g.Kind), Level: contract.AccessLevel(g.Level),
+		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, Scope: g.Scope, CreatedAt: g.CreatedAt.UnixMilli(), Source: &source, Redacted: new(true)}
+	if g.Kind == "youtrack" {
+		if g.State == "ready" {
+			v.Connection = new(youtrackConnection)
+		}
+	} else {
+		v.Connection = g.connection()
+	}
+	if g.ExpiresAt != nil {
+		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
+	}
+	if g.Probe != nil {
+		v.Probe = &contract.AccessCheckResult{At: g.Probe.At, Ok: g.Probe.Ok}
+	}
+	return v
+}
+
+// accessAsRead: the full view v in the access_grants reply type (same JSON, fields optional there).
+func accessAsRead[R any](v any) (r R, err error) {
+	return r, json.Unmarshal(jsonBytes(v), &r)
+}
+
 func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessGrantsReply, error) {
-	out := contract.AccessGrantsReply{Servers: []contract.AccessServerView{}, Grants: []contract.AccessGrantView{}}
+	out := contract.AccessGrantsReply{Servers: []contract.AccessServerRead{}, Grants: []contract.AccessGrantRead{}}
 	project := deref(r.ProjectId)
 	if project != "" {
 		if _, err := projectContext(q, project); err != nil {
@@ -490,14 +532,72 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		return out, err
 	}
 	via := map[string]string{}
+	for _, s := range servers {
+		via[s.ID] = deref(s.Via)
+	}
+	rows, err := q.db().AccessGrantList(q.ctx(), project)
+	if err != nil {
+		return out, err
+	}
+	// Everyone but accessOwnerRead reads only the grants they may use and only those grants' servers.
+	owner := accessOwnerRead(q)
+	used := map[string]bool{}
+	youtrack := map[string]bool{} // the YouTrack grants the hub still serves this caller (as my_access reads them)
+	if !owner && slices.ContainsFunc(rows, func(row db.AccessGrantListRow) bool { return row.Kind == "youtrack" }) {
+		allowed, err := agentHubAllowedProjects(q, q.person)
+		if err != nil {
+			return out, err
+		}
+		for _, project := range allowed {
+			for _, grant := range project.Youtrack {
+				youtrack[grant.ID] = true
+			}
+		}
+	}
+	for _, r := range rows {
+		g := accessGrantOf(db.AccessGrantGetRow(r))
+		var view contract.AccessGrantRead
+		if owner {
+			full, err := accessGrantAudience(q, g, via[g.ServerID])
+			if err == nil {
+				view, err = accessAsRead[contract.AccessGrantRead](full)
+			}
+			if err != nil {
+				return out, err
+			}
+		} else if accessGrantUsable(q, g) && (g.Kind != "youtrack" || g.State != "ready" || youtrack[g.ID]) {
+			view = accessGrantShort(g, grantAccessSource(g, q.person))
+		} else {
+			continue
+		}
+		out.Grants = append(out.Grants, view)
+		used[g.ServerID] = true
+	}
 	enroll := ""
 	for _, s := range servers {
+		if !owner && !used[s.ID] {
+			continue
+		}
 		v := accessServer{AccessServerGetRow: db.AccessServerGetRow(s)}
 		_ = json.Unmarshal(s.Payload, &v.accessServerPayload)
-		sv := v.view()
+		if !owner {
+			sv := contract.AccessServerRead{Id: s.ID, Redacted: new(true)}
+			if v.EnrolledAt != nil {
+				sv.EnrolledAt = new(v.EnrolledAt.UnixMilli())
+			}
+			if v.Checked != nil {
+				sv.Checked = &contract.AccessCheckResult{At: v.Checked.At, Ok: v.Checked.Ok}
+			}
+			out.Servers = append(out.Servers, sv)
+			continue
+		}
+		sv, err := accessAsRead[contract.AccessServerRead](v.view())
+		if err != nil {
+			return out, err
+		}
 		// A server that needs enrollment shows its public provisioning command to Fleet administrators.
 		// The read only loads the provisioner key (access_server_add makes it); without it the read answers without the command.
-		if v.needsEnroll() && fullAccess(q.person) {
+		if v.needsEnroll() {
 			if enroll == "" {
 				if signer, err := accessKeyLoad("provisioner"); err == nil {
 					body, _ := accessPublic(signer)
@@ -509,21 +609,8 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 			}
 		}
 		out.Servers = append(out.Servers, sv)
-		via[s.ID] = deref(s.Via)
 	}
-	rows, err := q.db().AccessGrantList(q.ctx(), project)
-	if err != nil {
-		return out, err
-	}
-	for _, r := range rows {
-		g := accessGrantOf(db.AccessGrantGetRow(r))
-		view, err := accessGrantAudience(q, g, via[g.ServerID])
-		if err != nil {
-			return out, err
-		}
-		out.Grants = append(out.Grants, view)
-	}
-	out.Connectors, err = connectorAudiences(q, q.person, project, fullAccess(q.person))
+	out.Connectors, err = connectorAudiences(q, q.person, project, owner)
 	return out, err
 }
 

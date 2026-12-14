@@ -171,7 +171,7 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 
 	var grants contract.AccessGrantsReply
 	e.opInto(t, "access_grants", doc{"projectId": project}, owner, &grants)
-	if !slices.ContainsFunc(grants.Grants, func(g contract.AccessGrantView) bool {
+	if !slices.ContainsFunc(grants.Grants, func(g contract.AccessGrantRead) bool {
 		return g.Id == comment.Id && g.State == "ready" && g.Server == "" && deref(g.Connection) == youtrackConnection
 	}) {
 		t.Fatalf("Access grants did not list the active YouTrack grant: %+v", grants)
