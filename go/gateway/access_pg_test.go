@@ -195,7 +195,7 @@ func TestAccessPostgresReadGrant(t *testing.T) {
 		"SELECT id FROM":                   "42601", // syntax
 		"SELECT 1/0":                       "22012", // data
 	} {
-		if a := call("sql_query", sql); a.err != "query-refused" || a.sqlState != want || strings.Contains(string(g.line(q, a).Output), want) {
+		if a := call("sql_query", sql); a.err != "query-refused" || a.sqlState != want || strings.Contains(string(a.body), "sqlState") {
 			t.Fatalf("%s: err %q state %q, want %s", sql, a.err, a.sqlState, want)
 		}
 	}
