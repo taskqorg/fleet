@@ -38,6 +38,49 @@ const forgeLoginRecheck = 10 * time.Minute
 // forgeLoginRetryRecheck: how soon a failed forge login check is retried so transient errors recover quickly.
 const forgeLoginRetryRecheck = 30 * time.Second
 
+// appRouteHold: the repository App route keeps its last passing answer for this long through probes that stay unknown
+// (a timeout, a 5xx, a rate limit): dropping the publishing capabilities on one inconclusive probe made every
+// publishing call on every host fail with "no verified repository App route" (T-FLT-1066). A refusal is never held.
+const appRouteHold = 5 * time.Minute
+
+// appRoutePassedAt: when the App probe last passed; appServiceDownSince: since when the publisher service has not
+// answered at all. Both keyed like forgeLogins and guarded by its lock.
+var appRoutePassedAt, appServiceDownSince = map[string]time.Time{}, map[string]time.Time{}
+
+// forgeLoginHold maps a probe answer (state and publisher reason) at now to the state kept. Call with forgeLogins locked.
+// Unknown reads passed within appRouteHold of the last pass and unknown after; a publisher service that stays
+// unreachable for appRouteHold reads failed.
+func forgeLoginHold(key, provider string, st contract.ReadinessProbeState, reason string, now time.Time) contract.ReadinessProbeState {
+	if provider != projectpublisher.Mode {
+		return st
+	}
+	if reason == appServiceUnavailable {
+		if appServiceDownSince[key].IsZero() {
+			appServiceDownSince[key] = now
+		}
+	} else {
+		delete(appServiceDownSince, key)
+	}
+	switch st {
+	case contract.ReadinessProbeStatePassed:
+		appRoutePassedAt[key] = now
+	case contract.ReadinessProbeStateFailed:
+		delete(appRoutePassedAt, key) // a refusal ends the hold: a later timeout must not restore the route
+	case contract.ReadinessProbeStateUnknown:
+		if reason == appServiceUnavailable && now.Sub(appServiceDownSince[key]) >= appRouteHold {
+			delete(appRoutePassedAt, key)
+			return contract.ReadinessProbeStateFailed
+		}
+		if at, ok := appRoutePassedAt[key]; ok {
+			if now.Sub(at) < appRouteHold {
+				return contract.ReadinessProbeStatePassed
+			}
+			delete(appRoutePassedAt, key)
+		}
+	}
+	return st
+}
+
 // forgeLoginVerified: the last answer for provider and host; a missing or stale one starts a background check.
 func forgeLoginVerified(provider, host string) bool {
 	state, _, _ := forgeLoginObserve(provider, host)
@@ -62,8 +105,16 @@ func forgeLoginObserve(provider, host string) (contract.ReadinessProbeState, int
 	if (!seen || now.Sub(at) > recheck) && !forgeLogins.busy[key] {
 		forgeLogins.busy[key] = true
 		errtrack.Go("forge-login", func() {
-			st := forgeLoginCheckState(provider, host)
+			var st contract.ReadinessProbeState
+			reason := ""
+			if provider == projectpublisher.Mode {
+				r := appProbe(20 * time.Second)
+				st, reason = appProbeState(r), r.Reason
+			} else {
+				st = forgeLoginCheckState(provider, host)
+			}
 			forgeLogins.Lock()
+			st = forgeLoginHold(key, provider, st, reason, time.Now())
 			forgeLogins.state[key] = st
 			forgeLogins.ok[key], forgeLogins.at[key], forgeLogins.busy[key] = st == contract.ReadinessProbeStatePassed, time.Now(), false
 			delete(forgeLogins.since, key)
@@ -87,12 +138,26 @@ func forgeLoginCheck(provider, host string) bool {
 	return forgeLoginCheckState(provider, host) == contract.ReadinessProbeStatePassed
 }
 
+// appServiceUnavailable: the publisher service itself did not answer the probe (socket missing or probe timed out).
+const appServiceUnavailable = "publisher-service-unavailable"
+
+// appProbeState: the publisher answered ready (passed); could not answer, or GitHub could not answer it (service
+// unreachable, provider timeout, 408, 429, 5xx, a cut reply: unknown, held by forgeLoginHold); or gave any other reason,
+// a definite refusal (App visibility, App ID/slug/owner identity, installation binding, repository scope, token
+// permission mismatch, 401, 404: failed, never held).
+func appProbeState(r projectpublisher.Readiness) contract.ReadinessProbeState {
+	switch {
+	case r.Ready:
+		return contract.ReadinessProbeStatePassed
+	case r.Reason == "" || r.Reason == appServiceUnavailable || projectpublisher.InconclusiveReason(r.Reason):
+		return contract.ReadinessProbeStateUnknown
+	}
+	return contract.ReadinessProbeStateFailed
+}
+
 func forgeLoginCheckState(provider, host string) contract.ReadinessProbeState {
 	if provider == projectpublisher.Mode {
-		if appProbe(20 * time.Second).Ready {
-			return contract.ReadinessProbeStatePassed
-		}
-		return contract.ReadinessProbeStateUnknown
+		return appProbeState(appProbe(20 * time.Second))
 	}
 	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
 	ctx := forgeContext{Provider: provider, Host: host, Store: store, GlabStore: resolveGlabStore(store), Home: os.TempDir(),

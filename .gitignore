@@ -31,6 +31,8 @@ go/gateway/gateway
 go/update/update
 go/gen/gen
 go/.cache/
+# Executor runtime state (gh device id and other XDG state written under a package dir by tests or local runs).
+.local/
 
 # Shared rules checked out by CI (ci.yml); untracked there, it marked CI builds dirty in /api/health.
 .specq/

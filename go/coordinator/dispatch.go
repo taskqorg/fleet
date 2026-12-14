@@ -383,6 +383,7 @@ type dispatchContext struct {
 	hosts                  map[string]dispatchHost // registered execution hosts (roles empty)
 	persistedSeen          map[string]float64      // database fallback for live liveness checks
 	caps                   map[string][]string
+	forgeLogins            map[string]*[]contract.ForgeLogin
 	sandboxRefused         map[string]bool  // hosts whose last poll carried a failed Antigravity sandbox write probe
 	sandboxMeasuring       map[string]int64 // hosts whose last poll reported Antigravity sandbox write not-measured (since ms)
 	readiness              map[string][]contract.HostReadinessEntry
@@ -405,6 +406,22 @@ type dispatchContext struct {
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
 func (k *dispatchContext) spare(id string) bool { return deref(k.hosts[id].Intake) == "spare" }
+
+// hostUpdatingTarget: the version a host is being drained or updated to, "" when it is not; placement refuses it
+// (RefusalHostUpdating) and the Hosts publishing route row reads the same answer.
+func hostUpdatingTarget(version *string, drain *contract.DrainReport, update mergedUpdate) string {
+	upd := &update.UpdateResult
+	if len(update.Parts) > 0 {
+		upd = update.Parts["executor"]
+	}
+	if drain != nil && drain.Fenced && olderVersion(deref(version), drain.Target) {
+		return drain.Target
+	}
+	if upd != nil && upd.State == contract.UpdateStatePending && olderVersion(deref(version), upd.Version) {
+		return upd.Version
+	}
+	return ""
+}
 
 func (k *dispatchContext) hostOnline(a *App, id string, now int64) bool {
 	return float64(now)-a.placementHostSeen(k.persistedSeen, id) < onlineMs
@@ -454,6 +471,7 @@ type dispatchHost struct {
 type hostSeen struct {
 	Platform        string                    `json:"platform"`
 	Capabilities    []string                  `json:"capabilities"`
+	ForgeLogins     *[]contract.ForgeLogin    `json:"forgeLogins"`
 	HarnessVersions []contract.HarnessVersion `json:"harnessVersions"`
 	GitConnections  *[]string                 `json:"gitConnections"`
 	ProjectRoots    *[]string                 `json:"projectRoots"`
@@ -541,6 +559,10 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			return nil, err
 		}
 		k.caps[r.ID] = nonNilStrings(o.Capabilities)
+		if k.forgeLogins == nil {
+			k.forgeLogins = map[string]*[]contract.ForgeLogin{}
+		}
+		k.forgeLogins[r.ID] = o.ForgeLogins
 		k.reviewHarnesses[r.ID] = o.reviewerHarnesses()
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
 		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Failed() {
@@ -568,14 +590,8 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			})
 			k.hosts[r.ID] = h
 		}
-		upd := &o.Update.UpdateResult
-		if len(o.Update.Parts) > 0 {
-			upd = o.Update.Parts["executor"]
-		}
-		if o.Drain != nil && o.Drain.Fenced && olderVersion(deref(o.Version), o.Drain.Target) {
-			k.updating[r.ID] = o.Drain.Target
-		} else if upd != nil && upd.State == contract.UpdateStatePending && olderVersion(deref(o.Version), upd.Version) {
-			k.updating[r.ID] = upd.Version
+		if v := hostUpdatingTarget(o.Version, o.Drain, o.Update); v != "" {
+			k.updating[r.ID] = v
 		}
 		if o.GitConnections != nil {
 			k.conns[r.ID] = nonNilStrings(*o.GitConnections)
@@ -1351,6 +1367,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	}
 	appReady := deref(projectID) == "fleet" && publisherWait == "" &&
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
+		publishingAppLoginAvailable(k.forgeLogins[projectpublisher.Executor]) &&
 		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
 	trusted := map[string]bool{}
 	for _, s := range subs {

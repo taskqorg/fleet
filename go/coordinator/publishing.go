@@ -194,7 +194,9 @@ func hostProjectPublishingRefusal(caps []string, settings runSettings, hostID st
 			return publisherWait, "GitHub App publishing host " + projectpublisher.Executor + " is updating", false
 		}
 	}
-	if publishingHostHasRoute(caps, ref, hostID, appReady) {
+	// The publishing call also needs the executor's App login; appReady carries it, so a host never runs a
+	// publishing task into the 409 "no verified repository App route".
+	if publishingHostHasRoute(caps, ref, hostID, appReady) && (!app || appReady) {
 		return "", "", app && appReady
 	}
 	if app {
@@ -230,6 +232,7 @@ type publishingHostView struct {
 	caps        []string
 	holder      string
 	forgeLogins *[]contract.ForgeLogin
+	updating    string // the version the host is draining or updating to, "" when not
 }
 
 func publishingOnlineHosts(q *Request) ([]publishingHostView, error) {
@@ -262,7 +265,12 @@ func publishingOnlineHosts(q *Request) ([]publishingHostView, error) {
 		if hr != nil && deref(hr.Holder) != "" {
 			holder = *hr.Holder
 		}
-		out = append(out, publishingHostView{id: r.ID, caps: *obs.Capabilities, holder: holder, forgeLogins: obs.ForgeLogins})
+		var upd mergedUpdate
+		if obs.Update != nil {
+			_ = lenientDecode(jsonBytes(obs.Update), &upd)
+		}
+		out = append(out, publishingHostView{id: r.ID, caps: *obs.Capabilities, holder: holder, forgeLogins: obs.ForgeLogins,
+			updating: hostUpdatingTarget(obs.Version, obs.Drain, upd)})
 	}
 	return out, nil
 }

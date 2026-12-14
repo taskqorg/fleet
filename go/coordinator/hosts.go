@@ -680,6 +680,7 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 	if err != nil {
 		return reply, err
 	}
+	online, onlineErr := publishingOnlineHosts(q) // route rows read the publisher's state, not the host's own
 	now := nowMs()
 	out := make([]contract.HostRow, 0, len(ids))
 	for _, id := range ids {
@@ -740,6 +741,11 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 				}
 				if len(o.Readiness) > 0 {
 					h.Readiness = visibleHostReadiness(q, o.Readiness)
+				}
+				if onlineErr == nil && o.Capabilities != nil {
+					if e, ok := publishingRouteReadiness(q, online, id, o.Capabilities); ok {
+						h.Readiness = append(h.Readiness, visibleHostReadiness(q, []contract.HostReadinessEntry{e})...)
+					}
 				}
 			}
 			if l := q.app.effectiveHostLoad(id, o.Load); polling && l != nil && now-l.UpdatedAt < hostLoadStaleMs {
