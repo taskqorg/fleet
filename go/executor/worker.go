@@ -115,6 +115,7 @@ type workerExit struct {
 	Stopped             bool                               `json:"stopped"`
 	Completed           bool                               `json:"completed"`
 	Succeeded           bool                               `json:"succeeded"`
+	ResultTeardown      bool                               `json:"resultTeardown,omitempty"` // the worker ended a leader lingering after its final native result
 	Native              string                             `json:"native,omitempty"`
 	Seq                 uint64                             `json:"seq"`
 	Orphans             int                                `json:"orphans"`
@@ -995,6 +996,8 @@ func runWorker(args []string) error {
 	// A plain-stdout harness gets its owned-tree teardown once the leader has exited after a final result, whichever
 	// was seen last. Other exits keep the single teardown after the loop.
 	exitCleaned := false
+	// The worker killed a leader that was still alive when the grace after its final native result ended.
+	resultTeardown := false // protected by mu
 	settleCompleted := func() {
 		mu.Lock()
 		done := resultSeen
@@ -1070,11 +1073,19 @@ func runWorker(args []string) error {
 				processesSettled = true
 				l.cleanupUnknown = l.cleanupUnknown || processesUnresolved
 			} else if !l.exitedNow() {
-				// An accepted stop already signalled the leader; its exit is the stop's, not an unconfirmed one.
-				if !l.stopped {
+				switch {
+				case l.stopped:
+					// An accepted stop already signalled the leader; its exit is the stop's, not an unconfirmed one.
+				case resultSeen:
+					// The final native result already states the harness outcome. The leader only lingers (a
+					// background task, a slow shutdown), so this teardown ends the run without making it unknown.
+					resultTeardown = true
+				default:
 					markCleanupUnknown(cleanupHarnessExit)
 				}
-				_ = killOwned()
+				if err := killOwned(); err != nil && resultTeardown {
+					markCleanupUnknown(cleanupOwnedFailed)
+				}
 			}
 			mu.Unlock()
 		case <-deadlineC:
@@ -1131,6 +1142,14 @@ func runWorker(args []string) error {
 	for _, c := range l.cpu {
 		cpu += c
 	}
+	// Only the worker's own kill of a leader it saw alive counts as this teardown. A leader that exited by itself
+	// in the same instant keeps its own exit status.
+	tornDown := false
+	if st := l.state(); resultTeardown && st != nil {
+		ws, ok := st.Sys().(syscall.WaitStatus)
+		tornDown = ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
+	}
+	succeeded := l.state() != nil && l.state().Success() || tornDown && l.completed
 	cleanupUnknown := l.cleanupUnknown
 	exitCleanupCause := cleanupCause
 	timedOut := l.timedOut
@@ -1145,7 +1164,7 @@ func runWorker(args []string) error {
 	case timedOut || quotaStopped:
 	case stopped:
 		status = "stopped"
-	case l.state() != nil && l.state().Success() && completed:
+	case succeeded && completed:
 		status = "completed"
 	}
 	l.seq++
@@ -1160,7 +1179,8 @@ func runWorker(args []string) error {
 		TimedOut:            timedOut,
 		Stopped:             stopped,
 		Completed:           completed,
-		Succeeded:           l.state() != nil && l.state().Success(),
+		Succeeded:           succeeded,
+		ResultTeardown:      tornDown,
 		Native:              l.native,
 		Seq:                 l.seq,
 		Orphans:             l.orphans,
