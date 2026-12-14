@@ -23,9 +23,9 @@ export type WorkerSlotProps = {
    *  harness name. Data, not an element, so a caller that rebuilds its props every tick keeps the same nodes (OR-6).
    *  A failing slot puts its cause first on that line. */
   work?: WorkFactsProps;
-  /** Busy: the run's real state in words (Preparing, Running); with `started` it shows the time in that state. */
+  /** Busy: the run's real phase in words (Preparing, Running, Finishing); with `started` it shows the time in that phase. */
   phase?: string;
-  /** Busy: when the run started (the elapsed time ticks). */
+  /** Busy: when the run's current phase began (the elapsed time ticks). */
   started?: number;
   /** Failing: when it retries, and the cause in words. */
   retryAt?: number; cause?: string;
@@ -49,7 +49,7 @@ export function WorkerSlot(p: WorkerSlotProps) {
         <StateDot state={p.state === 'busy' ? 'working' : 'failed'} bare />
         <span class="ws-title">{p.title}</span>
         <Show when={p.state === 'busy'} fallback={<Show when={retry()} keyed>{r => <span class="ws-r mono">retry {r.text}</span>}</Show>}>
-          <Show when={elapsed() || p.phase} keyed>{() => <span class="ws-r mono">{p.phase}{p.phase && elapsed() ? ' ' : ''}{elapsed()?.text}</span>}</Show>
+          <Show when={elapsed() || p.phase}><span class="ws-r mono">{p.phase}{p.phase && elapsed() ? ' ' : ''}{elapsed()?.text}</span></Show>
         </Show>
       </span>
       <span class="ws-l2">

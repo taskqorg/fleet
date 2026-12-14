@@ -6,7 +6,7 @@
 
 **Anatomy.** A tile in the [host band](host-band.md)'s slot row, height `size-row-2` plus one line:
 * a 3 px bar on the left edge in the project's colour;
-* first line: a running dot, the task title in `font-weight-medium`, the elapsed time in mono on the right ([OR-2](number.md#rules-kept-here));
+* first line: a running dot, the task title in `font-weight-medium`, then in mono on the right the run's real phase and the time in it: `Preparing 0:42` since the handoff to the host, `Running 12m` since the start, `Finishing 0:05` once the agent's process closed and the run waits for settlement (hosts_list `phase`, `phaseAt`); a phase without a recorded time shows its word only ([OR-2](number.md#rules-kept-here)). A run without a task names itself by its conversation's title and code; a host job without either says "host job", never "Starting…";
 * second line in `font-size-xs`, `fg-muted`: the [entity code](entity-card.md) and project, then the [work facts](work-facts.md) on the right: `×N` attempts of the task, its time in work since the first attempt (when that is earlier than this run), and the agent mark. Tokens are left out: the slot answers how the work goes, not what it costs ([OR-54](../owner-rules.md)). Without work facts (the book's older demo) the second line keeps the harness name and tokens.
 
 **States.**

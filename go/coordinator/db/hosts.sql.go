@@ -681,8 +681,12 @@ func (q *Queries) HostRemovedSecretCount(ctx context.Context, removedSecretHash 
 
 const hostRuns = `-- name: HostRuns :many
 SELECT e.host_id::text AS host_id, e.id, e.state::text AS state, e.started_at, e.task_id, e.session_id,
- coalesce(t.code, s.code) AS code, coalesce(nullif(t.title,''), s.title, CASE WHEN e.kind = 'host_job' THEN 'host job' END) AS title
+ coalesce(t.code, s.code) AS code, coalesce(nullif(t.title,''), s.title, CASE WHEN e.kind = 'host_job' THEN 'host job' END) AS title,
+ (CASE WHEN e.state = 'running' AND fin.at IS NOT NULL THEN 'finishing' ELSE e.state::text END)::text AS phase,
+ (CASE WHEN e.state = 'running' AND fin.at IS NOT NULL THEN fin.at WHEN e.state = 'running' THEN e.started_at
+  WHEN e.data->>'handoffPlacedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'handoffPlacedAt')::bigint/1000.0) END)::timestamptz AS phase_at
  FROM execution e LEFT JOIN task t ON t.id = e.task_id LEFT JOIN session s ON s.id = e.session_id
+ LEFT JOIN LATERAL (SELECT min(c.updated_at) AS at FROM command c WHERE c.execution_id = e.id AND c.kind = 'start' AND c.status = 'completed') fin ON true
  WHERE e.state IN ('preparing','running') AND e.host_id IS NOT NULL AND (e.kind <> 'host_job' OR e.state = 'running')
  ORDER BY e.host_id, e.started_at NULLS LAST, e.seq
 `
@@ -696,10 +700,15 @@ type HostRunsRow struct {
 	SessionID *string
 	Code      *string
 	Title     *string
+	Phase     string
+	PhaseAt   pgtype.Timestamptz
 }
 
 // The runs on hosts the caller may see (row-level security), per host oldest start first: the order slot tiles fill.
 // A host job shows once it runs (work-allocation B7), as dispatch counts it.
+// phase: preparing, running, or finishing (the start command completed, so the agent's process closed, and the run
+// waits for its settlement); phase_at: when that phase began: the handoff to the host (data.handoffPlacedAt) while
+// preparing, the start while running, the start command's completion while finishing; null when not recorded.
 func (q *Queries) HostRuns(ctx context.Context) ([]HostRunsRow, error) {
 	rows, err := q.db.Query(ctx, hostRuns)
 	if err != nil {
@@ -718,6 +727,8 @@ func (q *Queries) HostRuns(ctx context.Context) ([]HostRunsRow, error) {
 			&i.SessionID,
 			&i.Code,
 			&i.Title,
+			&i.Phase,
+			&i.PhaseAt,
 		); err != nil {
 			return nil, err
 		}

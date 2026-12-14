@@ -2073,6 +2073,8 @@ func (v *HostRow) Validate() error {
 // HostRun: One run on a host, in the order slot tiles are filled (go/coordinator/hosts.go hostRuns).
 type HostRun struct {
 	Id        string  `json:"id"`
+	Phase     *string `json:"phase,omitempty"`
+	PhaseAt   *string `json:"phaseAt,omitempty"`
 	SessionId *string `json:"sessionId,omitempty"`
 	StartedAt *string `json:"startedAt"`
 	State     string  `json:"state"`
