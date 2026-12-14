@@ -50,6 +50,7 @@ type accessGrantPayload struct {
 	Reason string                      `json:"reason"`
 	People []string                    `json:"people,omitempty"`
 	Groups []string                    `json:"groups,omitempty"`
+	Asker  string                      `json:"asker,omitempty"` // the authenticated person who asked, across executions
 	Probe  *contract.AccessCheckResult `json:"probe,omitempty"`
 	Error  string                      `json:"error,omitempty"`
 }
@@ -236,6 +237,34 @@ func accessOwnerRead(q *Request) bool {
 	return fullAccess(q.person) && q.hubProject == "" && q.hubFleet == nil
 }
 
+// accessGrantUsable: g is one the caller may use: never a revoked or expired one, and one whose audience names the
+// caller. Full access (accessOwnerRead) reads every grant instead.
+func accessGrantUsable(q *Request, g accessGrant) bool {
+	if g.State == "revoked" || g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now()) {
+		return false
+	}
+	source := grantAccessSource(g, q.person)
+	return source.Project || hasNamedSource(source)
+}
+
+// accessGrantAsker: the person who asked for g. A new grant records the authenticated person; an earlier one is read
+// through its verified provenance: the director of the asking execution, or the person named as asker.
+func accessGrantAsker(q *Request, g accessGrant) string {
+	if g.Asker != "" {
+		return g.Asker
+	}
+	if eid, ok := strings.CutPrefix(g.AskedBy, "execution:"); ok {
+		if row, err := q.db().ExecutionByID(q.ctx(), eid); err == nil {
+			return deref(row.DirectedBy)
+		}
+		return ""
+	}
+	if strings.Contains(g.AskedBy, "@") {
+		return g.AskedBy
+	}
+	return ""
+}
+
 // accessGrantView: g as the caller may read it. Everyone gets kind, level, scope, state, the connection and whether
 // the last probe passed; the recipe, OS user, credential fingerprint, people, asker, reason, error and the probe's
 // steps and error go to accessOwnerRead only.
@@ -412,7 +441,19 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contract.AccessServerCheckReply, error) {
 	var no contract.AccessServerCheckReply
 	var hops []accessHop
-	if err := q.app.store.Read(q.ctx(), q, func(q *Request) (err error) { hops, _, err = accessHops(q, r.Id); return }); err != nil {
+	if err := q.app.store.Read(q.ctx(), q, func(q *Request) (err error) {
+		if !accessOwnerRead(q) { // only a server the caller has a usable grant on
+			if rows, err := q.db().AccessGrantList(q.ctx(), ""); err != nil {
+				return err
+			} else if !slices.ContainsFunc(rows, func(row db.AccessGrantListRow) bool {
+				return row.ServerID == r.Id && accessGrantUsable(q, accessGrantOf(db.AccessGrantGetRow(row)))
+			}) {
+				return fail(404, "Unknown access server "+r.Id)
+			}
+		}
+		hops, _, err = accessHops(q, r.Id)
+		return
+	}); err != nil {
 		return no, err
 	}
 	res := contract.AccessCheckResult{At: nowMs()}
@@ -509,7 +550,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
 		if !owner {
-			if source := grantAccessSource(g, q.person); g.State == "revoked" || !source.Project && !hasNamedSource(source) {
+			if !accessGrantUsable(q, g) {
 				continue
 			}
 		}
@@ -684,6 +725,9 @@ func accessPeopleCheck(q *Request, project string, people []string) ([]string, e
 // accessGrantAsk creates a grant asked with its approval card, or reads it again by requestId.
 func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.AccessGrantAskReply, error) {
 	var no contract.AccessGrantAskReply
+	if q.person == nil {
+		return no, fail(403, "Person required")
+	}
 	reason := strings.TrimSpace(r.Reason)
 	if r.RequestId == "" || len(r.RequestId) > 200 || reason == "" || len([]rune(reason)) > 1000 {
 		return no, fail(400, "Expected requestId and a reason of at most 1000 characters")
@@ -705,31 +749,59 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err != nil {
 		return no, err
 	}
-	_, server, err := accessHops(q, r.Server)
-	if err != nil {
-		return no, err
-	}
-	via := deref(server.Via)
 	prev, err := q.db().AccessGrantByRequest(q.ctx(), db.AccessGrantByRequestParams{ProjectID: r.ProjectId, RequestID: r.RequestId})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return no, err
 	}
-	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups}
-	if err == nil {
-		g := accessGrantOf(db.AccessGrantGetRow(prev))
-		if g.ServerID == r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
-			return accessGrantView(q, g, via), nil
+	known := err == nil
+	srv := deref(r.Server)
+	if srv == "" {
+		if known {
+			srv = prev.ServerID
+		} else if srv, err = accessServerFor(q, r.ProjectId); err != nil {
+			return no, err
 		}
-		if g.State != "asked" || g.ServerID != r.Server || g.Kind != string(r.Kind) || g.Level != string(r.Level) {
+	}
+	_, server, err := accessHops(q, srv)
+	if err != nil {
+		return no, err
+	}
+	via := deref(server.Via)
+	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups, Asker: q.person.Email}
+	if known {
+		g := accessGrantOf(db.AccessGrantGetRow(prev))
+		// A request id belongs to its asker (and to full access): another person learns nothing about the grant and
+		// leaves its card as it is.
+		if !accessOwnerRead(q) && !strings.EqualFold(accessGrantAsker(q, g), q.person.Email) {
+			return no, fail(409, "Request "+r.RequestId+" is already used: use a new requestId")
+		}
+		if g.ServerID == srv && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
+			return accessGrantAskView(q, g, via), nil
+		}
+		if g.State != "asked" || g.ServerID != srv || g.Kind != string(r.Kind) || g.Level != string(r.Level) {
 			return no, fail(409, "Request "+r.RequestId+" already names grant "+g.ID+" ("+g.State+"): use a new requestId")
 		}
-		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named.
+		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named. Only
+		// someone who may withdraw that card replaces it.
 		if g.QuestionID != nil {
+			rows, err := q.db().ProjectsQuestionByID(q.ctx(), *g.QuestionID)
+			if err != nil {
+				return no, err
+			}
+			for _, row := range rows {
+				ok, err := mayWithdrawQuestion(q, row)
+				if err != nil {
+					return no, err
+				}
+				if !ok {
+					return no, fail(403, "Request "+r.RequestId+" is pending: only who may withdraw its card changes its scope")
+				}
+			}
 			if err := questionsWithdrawKeep(q, *g.QuestionID); err != nil {
 				return no, err
 			}
 		}
-		payload.People, payload.Groups = g.People, g.Groups // audience changes through access_grant_people
+		payload.People, payload.Groups, payload.Asker = g.People, g.Groups, g.Asker // audience changes through access_grant_people
 		g.accessGrantPayload = payload
 		qid, err := accessAskCard(q, g, via)
 		if err != nil {
@@ -739,9 +811,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 			return no, err
 		}
 		g.QuestionID = &qid
-		return accessGrantView(q, g, via), nil
+		return accessGrantAskView(q, g, via), nil
 	}
-	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: r.Server, Kind: string(r.Kind), Level: string(r.Level),
+	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: srv, Kind: string(r.Kind), Level: string(r.Level),
 		State: "asked", RequestID: r.RequestId, AskedBy: actor(q, "operator"), CreatedAt: time.Now()}, accessGrantPayload: payload}
 	if err := accessGrantInsert(q, db.AccessGrantInsertParams{ID: g.ID, ProjectID: g.ProjectID, ServerID: g.ServerID, Kind: g.Kind, Level: g.Level,
 		RequestID: g.RequestID, AskedBy: g.AskedBy, Payload: jsonBytes(payload)}); err != nil {
@@ -755,7 +827,57 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		return no, err
 	}
 	g.QuestionID = &qid
-	return accessGrantView(q, g, via), nil
+	return accessGrantAskView(q, g, via), nil
+}
+
+// accessGrantAskView: the reply to the asker. Its grant's state always comes back; the details only when the asker may
+// use the grant (or reads as full access).
+func accessGrantAskView(q *Request, g accessGrant, via string) contract.AccessGrantView {
+	v := accessGrantView(q, g, via)
+	if !accessOwnerRead(q) && !accessGrantUsable(q, g) {
+		v.Connection, v.Probe, v.ExpiresAt = nil, nil, nil
+	}
+	return v
+}
+
+// accessServerFor: the server a first ask without one means: the one the project already has a grant on, else the only
+// access server. Several candidates: 409 naming none the caller may not use.
+func accessServerFor(q *Request, project string) (string, error) {
+	rows, err := q.db().AccessGrantList(q.ctx(), project)
+	if err != nil {
+		return "", err
+	}
+	var ids []string
+	for _, r := range rows {
+		if !slices.Contains(ids, r.ServerID) {
+			ids = append(ids, r.ServerID)
+		}
+	}
+	if len(ids) == 0 {
+		servers, err := q.db().AccessServerList(q.ctx())
+		if err != nil {
+			return "", err
+		}
+		for _, s := range servers {
+			ids = append(ids, s.ID)
+		}
+	}
+	if len(ids) == 1 {
+		return ids[0], nil
+	}
+	usable := []string{}
+	for _, r := range rows {
+		if g := accessGrantOf(db.AccessGrantGetRow(r)); (accessOwnerRead(q) || accessGrantUsable(q, g)) && !slices.Contains(usable, g.ServerID) {
+			usable = append(usable, g.ServerID)
+		}
+	}
+	if len(ids) == 0 {
+		return "", fail(409, "No access server is set up: ask the owner")
+	}
+	if len(usable) > 0 {
+		return "", fail(409, "Name the server: one of "+strings.Join(usable, ", "))
+	}
+	return "", fail(409, "Several access servers: ask the owner which one holds project "+project)
 }
 
 // questionsWithdrawKeep withdraws a card without ending its grant (the grant asks again at once).
@@ -869,6 +991,9 @@ func accessGrantGet(q *Request, id string) (accessGrant, string, error) {
 		return accessGrant{}, "", err
 	}
 	g := accessGrantOf(r)
+	if !accessOwnerRead(q) && !accessGrantUsable(q, g) { // a grant the caller may not use does not exist for them
+		return accessGrant{}, "", fail(404, "Unknown grant")
+	}
 	s, err := accessServerGet(q, g.ServerID)
 	if err != nil || s == nil {
 		return g, "", err

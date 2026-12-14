@@ -206,7 +206,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
     void op('access_grant_revoke', { grant: g().id }).then(() => { setBusy(''); props.onChanged(); }, e => { setBusy(''); setErr(String(e.message ?? e)); });
   };
   return <div class="stack access-detail">
-    <GrantAudience g={g()} owner={!!me.data?.owner} onChanged={props.onChanged} />
+    <Show when={!g().redacted}><GrantAudience g={g()} owner={!!me.data?.owner} onChanged={props.onChanged} /></Show>
     <Disclosure summary={g().level === 'write' ? 'Write scope' : 'Read scope'}>
     <KvRow icon="shield" label="Scope" meta={g().user ? `${g().level} · OS user ${g().user}` : g().level} value={<span class="mono">{scope()}</span>} />
     <Show when={g().reason}><KvRow icon="message-circle-question" label="Reason" value={<span>{g().reason}</span>} /></Show>
@@ -243,6 +243,8 @@ export function ProjectAccess(props: { projectId: string; data?: string }) {
   const byId = createMemo(() => new Map((read.data?.grants ?? []).map(g => [g.id, g])));
   const ids = createMemo(() => (read.data?.grants ?? []).toSorted((a, b) => b.createdAt - a.createdAt).map(g => g.id));
   const open = () => new URLSearchParams(search()).get('grant') ?? '';
+  // Without full access the audience names other people and groups, so it is withheld: no column (redacted grants).
+  const withheld = () => !!read.data?.grants.some(g => g.redacted);
   const toggle = (id: string) => {
     const q = new URLSearchParams(search());
     if (open() === id) q.delete('grant'); else q.set('grant', id);
@@ -253,14 +255,14 @@ export function ProjectAccess(props: { projectId: string; data?: string }) {
     <Show when={read.error && !read.data}><ErrorBanner text={read.error ?? ''} onRetry={read.reload} /></Show>
     <Show when={read.data} fallback={<Show when={!read.error}><Skeleton rows={3} /></Show>}>
       <Show when={ids().length} fallback={<p class="muted">Nothing granted yet.</p>}>
-        <ReflowTable label="Project access" head={['Resource', 'State', 'Access', 'Audience']}
-          cols="minmax(8rem, 1fr) auto auto minmax(6rem, 0.8fr)">
+        <ReflowTable label="Project access" head={withheld() ? ['Resource', 'State', 'Access'] : ['Resource', 'State', 'Access', 'Audience']}
+          cols={withheld() ? 'minmax(8rem, 1fr) auto auto' : 'minmax(8rem, 1fr) auto auto minmax(6rem, 0.8fr)'}>
           <For each={ids()}>{id => <Show when={byId().get(id)}>{grant =>
             <ReflowRow name={KIND[grant().kind] + (grant().scope.database ? ' · ' + grant().scope.database : ' · ' + grant().server)} selected={open() === id} revealBlock="nearest" onOpen={() => toggle(id)}
               cells={[
                 { part: 'state', el: <StateBadge family="accessGrant" state={grant().state} /> },
                 { part: 'meta', el: grant().level === 'write' ? 'Write' : 'Read' },
-                { part: 'meta', el: audienceLabel(grant()) },
+                ...(grant().redacted ? [] : [{ part: 'meta' as const, el: audienceLabel(grant()) }]),
               ]}
               detail={<GrantDetail g={grant()} onChanged={read.reload} />} />
           }</Show>}</For>
@@ -288,24 +290,29 @@ export function AccessServers() {
   };
   const server = (id?: string) => read.data?.servers.find(x => x.id === id);
   const serverIds = createMemo(() => (read.data?.servers ?? []).map(x => x.id));
+  // A person without full access gets the servers of their usable grants by id (redacted): no address, via or host key, so no such columns.
+  const withheld = () => !!read.data?.servers.some(x => x.redacted);
   return <Show when={read.data?.servers.length}><DetailSection title="Servers">
     <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
-    <ReflowTable label="Servers" head={['Server', 'Address', 'Via', 'State', 'Host key', 'Checked']} cols="minmax(6rem, 1fr) auto auto minmax(8rem, 2fr) auto auto">
+    <ReflowTable label="Servers" head={withheld() ? ['Server', 'State', 'Checked'] : ['Server', 'Address', 'Via', 'State', 'Host key', 'Checked']}
+      cols={withheld() ? 'minmax(6rem, 1fr) minmax(8rem, 2fr) auto' : 'minmax(6rem, 1fr) auto auto minmax(8rem, 2fr) auto auto'}>
       <For each={serverIds()}>{id => <Show when={server(id)}>{srv => {
         // Keyed by id: a reread keeps the open detail (the fingerprint, a selection in the command).
         const st = createMemo(() => serverState(srv()));
         const grants = createMemo(() => (read.data?.grants ?? []).filter(g => g.server === srv().id && !ENDED.has(g.state)));
         return <ReflowRow name={srv().id} selected={open() === srv().id} onOpen={() => toggle(srv().id)}
           cells={[
-            { part: 'meta', el: srv().address },
-            { part: 'meta', el: srv().via ? `via ${srv().via}` : undefined },
+            ...(srv().redacted ? [] : [
+              { part: 'meta' as const, el: srv().address },
+              { part: 'meta' as const, el: srv().via ? `via ${srv().via}` : undefined },
+            ]),
             { part: 'state', el: <StateBadge family="accessServer" state={st().state} reason={st().reason} /> },
-            { part: 'meta', el: <HostKey line={srv().hostKey} /> },
+            ...(srv().redacted ? [] : [{ part: 'meta' as const, el: <HostKey line={srv().hostKey} /> }]),
             { part: 'time', el: srv().checked ? <span class={srv().checked?.ok ? undefined : 't-danger'}><AgeChip t={srv().checked!.at} /></span> : undefined },
           ]}
           detail={<div class="stack access-detail">
             <Show when={srv().hostKey}>{key => <KvRow icon="shield" label="Host key" meta="pinned" value={<HostKey line={key()} full />} />}</Show>
-            <KvRow icon="history" label="Last check" meta={srv().checked ? (srv().checked?.ok ? `fleet-provision ${srv().checked?.version ?? ''}`.trim() : 'failed') : 'never checked'}
+            <KvRow icon="history" label="Last check" meta={srv().checked ? (srv().checked?.ok ? (srv().redacted ? 'passed' : `fleet-provision ${srv().checked?.version ?? ''}`.trim()) : 'failed') : 'never checked'}
               value={<Show when={srv().checked}>{c => <span class={c().ok ? 'muted' : 't-danger'}><AgeChip t={c().at} /></span>}</Show>} />
             <Show when={srv().checked && !srv().checked?.ok && srv().checked?.error}>{e => <ErrorBanner text={e()} />}</Show>
             <Show when={srv().checked?.steps?.length}><Lines lines={srv().checked!.steps} /></Show>

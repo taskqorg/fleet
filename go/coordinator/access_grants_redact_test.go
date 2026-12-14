@@ -153,3 +153,86 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 		t.Fatalf("owner's server view: %+v", v)
 	}
 }
+
+// Requirement: the ask path follows the same rules (docs/designs/fleet-project-access.md, "Who reads connection
+// details"). A first ask without a server resolves the project's one server or names none the caller may not use; the
+// asker's unchanged retry answers its grant's state; another person's use of the request id, a grant the caller may not
+// use, a revoked one and an expired one disclose nothing and leave the card intact. Risk: a retry, a check or a conflict
+// error is an oracle for grants, servers or addresses the caller may not read.
+func TestAccessGrantAskAsker(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+	const project, empty = "ask-fixture", "ask-empty"
+	const asker, other = "ask-asker@trial.test", "ask-other@trial.test"
+	for _, id := range []string{project, empty} {
+		e.opInto(t, "project_create", doc{"id": id, "requestId": "create-" + id,
+			"content": doc{"settings": doc{"id": id, "name": id, "contextFiles": []string{}}, "contextFiles": []doc{}}}, e.ownerHeaders(), &doc{})
+	}
+	for _, email := range []string{asker, other} {
+		e.opInto(t, "people_update", doc{"email": email, "name": email, "roles": []string{"operator"}, "projects": []string{project, empty}, "baseVersion": ""},
+			e.ownerHeaders(), &contract.PeopleUpdateReply{})
+	}
+	for _, id := range []string{"ask-db", "ask-spare"} { // invented documentation addresses
+		lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at, payload) VALUES ($1, '192.0.2.77', 'ssh-ed25519 AAAAinventedaskkey', now(), '{}')`, id)
+	}
+	lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, payload)
+		VALUES ('ask-expired', $1, 'ask-db', 'postgres', 'read', 'ready', 'ask-expired', $2, '{"scope": {"database": "appdb", "tables": ["old"]}}')`, project, other)
+	lifecycleSQL(t, e, `UPDATE access_grant SET expires_at = now() - interval '1 hour' WHERE id = 'ask-expired'`)
+	as := func(email string) map[string]string {
+		return map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": email}
+	}
+	ask := func(email, project, request string, tables ...string) (int, map[string]any) {
+		return e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": request, "kind": "postgres", "level": "read",
+			"scope": doc{"database": "appdb", "tables": tables}, "reason": "invented reason"}, as(email))
+	}
+	if code, reply := ask(asker, empty, "r-multi", "orders"); code != 409 || strings.Contains(string(jsonBytes(reply)), "ask-db") || strings.Contains(string(jsonBytes(reply)), "ask-spare") {
+		t.Fatalf("first ask on a project with no server, several in Fleet: %d %v", code, reply)
+	}
+	code, reply := ask(asker, project, "r-one", "orders")
+	if code != 200 || reply["server"] != "ask-db" || reply["state"] != "asked" || reply["redacted"] != true || reply["user"] != nil || reply["recipe"] != nil {
+		t.Fatalf("first ask without a server: %d %v", code, reply)
+	}
+	id := reply["id"]
+	if code, again := ask(asker, project, "r-one", "orders"); code != 200 || again["id"] != id {
+		t.Fatalf("asker's unchanged retry: %d %v", code, again)
+	}
+	// The asker is not in the audience of its own pending read grant? A read grant serves the roster: it is, so the
+	// details stay redacted; another person using the request id learns nothing and the card stays.
+	code, reply = ask(other, project, "r-one", "payments")
+	if body := string(jsonBytes(reply)); code != 409 || strings.Contains(body, id.(string)) || strings.Contains(body, "ask-db") {
+		t.Fatalf("another person's use of the request id: %d %v", code, reply)
+	}
+	if code, again := ask(asker, project, "r-one", "orders"); code != 200 || again["state"] != "asked" || again["questionId"] != nil {
+		t.Fatalf("card after the conflict: %d %v", code, again)
+	}
+	// A write grant naming nobody serves nobody, its asker included: the retry still answers its state, with no details.
+	write := func(request string) (int, map[string]any) {
+		return e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": request, "kind": "postgres", "level": "write",
+			"scope": doc{"database": "appdb", "tables": []string{"orders"}}, "reason": "invented reason"}, as(asker))
+	}
+	code, reply = write("r-write")
+	wid := reply["id"]
+	if code != 200 || reply["server"] != "ask-db" {
+		t.Fatalf("write ask: %d %v", code, reply)
+	}
+	if code, again := write("r-write"); code != 200 || again["id"] != wid || again["state"] != "asked" || again["redacted"] != true || again["connection"] != nil || again["probe"] != nil {
+		t.Fatalf("retry of a grant its asker may not use: %d %v", code, again)
+	}
+	// An expired grant is not listed or checked.
+	for _, path := range []string{"/api/ops/access_grant_check"} {
+		if code, reply := e.callJSON(t, "POST", path, doc{"grant": "ask-expired"}, as(asker)); code != 404 || strings.Contains(string(jsonBytes(reply)), "ready") {
+			t.Fatalf("check of an expired grant: %d %v", code, reply)
+		}
+	}
+	var listed contract.AccessGrantsReply
+	e.opInto(t, "access_grants", doc{"projectId": project}, as(asker), &listed)
+	for _, g := range listed.Grants {
+		if g.Id == "ask-expired" {
+			t.Fatalf("expired grant listed: %+v", listed.Grants)
+		}
+	}
+	// A server the caller has no usable grant on cannot be checked.
+	if code, reply := e.callJSON(t, "POST", "/api/ops/access_server_check", doc{"id": "ask-spare"}, as(asker)); code != 404 {
+		t.Fatalf("check of a server without a grant: %d %v", code, reply)
+	}
+}
