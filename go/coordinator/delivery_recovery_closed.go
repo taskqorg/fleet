@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
@@ -371,6 +373,7 @@ type closedChangeDecision struct {
 	Branch     string   `json:"branch"`
 	BaseBranch string   `json:"baseBranch"`
 	Head       string   `json:"head"`
+	ClosedAt   string   `json:"closedAt,omitempty"`
 	URL        string   `json:"url,omitempty"`
 	SessionID  string   `json:"sessionId,omitempty"`
 	Actions    []string `json:"actions"`
@@ -430,6 +433,7 @@ func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o 
 			Branch:     w.Branch,
 			BaseBranch: base,
 			Head:       head,
+			ClosedAt:   rfc3339OrEmpty(o.closedAt),
 			URL:        o.url,
 			SessionID:  deref(w.SessionID),
 			Actions:    actions,
@@ -543,7 +547,7 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 		}
 		return err
 	}
-	t, err := checkClosedChangeAction(q, p, tid, cc, action, reopenSid)
+	t, err := checkClosedChangeAction(q, p, tid, cc, action, reopenSid, row.AskedAt)
 	if err != nil {
 		return err
 	}
@@ -597,7 +601,7 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 	return fail(409, "The closed-change action is unavailable")
 }
 
-func checkClosedChangeAction(q *Request, p db.Problem, tid string, cc *closedChangeDecision, action, reopenSid string) (db.Task, error) {
+func checkClosedChangeAction(q *Request, p db.Problem, tid string, cc *closedChangeDecision, action, reopenSid string, askedAt time.Time) (db.Task, error) {
 	t, err := taskLoad(q, tid)
 	if err != nil {
 		return t, err
@@ -617,8 +621,13 @@ func checkClosedChangeAction(q *Request, p db.Problem, tid string, cc *closedCha
 			return t, err
 		}
 		if newer {
-			return t, fail(409, "A newer published change has superseded this closed change")
+			return t, fail(409, supersededClosedQuestion)
 		}
+	}
+	if superseded, err := closedChangeDecisionLinkedReplacement(q, t.ID, deref(t.ProjectID), cc, askedAt); err != nil {
+		return t, err
+	} else if superseded {
+		return t, fail(409, supersededClosedQuestion)
 	}
 	if _, _, err := closedChangeReplan(q, t, cc); err != nil {
 		return t, err
@@ -1134,4 +1143,46 @@ func reopenClosedChangeTurn(q *Request, t db.Task, questionID, sid string, cc *c
 	}
 	wakeDispatchAfter(q)
 	return nil
+}
+
+// linkedReplacementOfClosed is the single predicate for linked-task supersession of a closed
+// managed change (docs/contracts/task-lifecycle.md#recovery-and-reconciliation).
+// Closure = exact request, branch, forge head and forge closure time. Pre-rollout cards that
+// did not record closedAt supply askedBefore instead. Absent or unparseable fields prove nothing.
+func linkedReplacementOfClosed(q *Request, taskID, project string, ref contract.RepoRef, number int64, branch, head string, closedAt, askedBefore time.Time) (bool, error) {
+	if taskID == "" || project == "" || ref.Provider == "" || ref.Host == "" || ref.Slug == "" ||
+		number <= 0 || branch == "" || head == "" || (closedAt.IsZero() && askedBefore.IsZero()) {
+		return false, nil
+	}
+	return q.db().DeliveryLinkedReplacement(q.ctx(), db.DeliveryLinkedReplacementParams{
+		TaskID: taskID, ProjectID: project, Host: ref.Host, Repo: ref.Slug, Provider: ref.Provider,
+		Number: number, SourceRef: branch, HeadSha: head,
+		ClosedAt:    pgtype.Timestamptz{Time: closedAt, Valid: !closedAt.IsZero()},
+		AskedBefore: pgtype.Timestamptz{Time: askedBefore, Valid: closedAt.IsZero()},
+	})
+}
+
+func closedChangeDecisionLinkedReplacement(q *Request, taskID, project string, cc *closedChangeDecision, askedAt time.Time) (bool, error) {
+	if cc == nil {
+		return false, nil
+	}
+	var closedAt, askedBefore time.Time
+	if cc.ClosedAt != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, cc.ClosedAt)
+		if err != nil || parsed.IsZero() {
+			return false, nil
+		}
+		closedAt = parsed
+	} else {
+		askedBefore = askedAt
+	}
+	ref := contract.RepoRef{Provider: cc.Provider, Host: cc.Host, Slug: cc.Repo}
+	return linkedReplacementOfClosed(q, taskID, project, ref, workerNumber(cc.Number), cc.Branch, cc.Head, closedAt, askedBefore)
+}
+
+func rfc3339OrEmpty(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }

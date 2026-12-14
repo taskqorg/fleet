@@ -183,6 +183,15 @@ func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
 	if reason := premise.displacedBy(p); reason != "" {
 		return reason, nil
 	}
+	if cc := decision.ClosedChange; cc != nil {
+		linked, err := closedChangeDecisionLinkedReplacement(q, deref(row.TaskID), deref(row.ProjectID), cc, row.AskedAt)
+		if err != nil {
+			return "", err
+		}
+		if linked {
+			return supersededClosedQuestion, nil
+		}
+	}
 	if premise.hasChange() {
 		newer, err := premise.superseded(q, row)
 		if err != nil {

@@ -493,6 +493,20 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		return skip("change-superseded")
 	}
+	if o.closed && readErr == nil {
+		// A closure Fleet recorded, whose slice moved to a linked live task with an open request,
+		// needs no restart-or-cancel card. Other slices, live work and gates stay unchanged.
+		linked, err := linkedReplacementOfClosed(q, id, deref(t.ProjectID), target.ref, workerNumber(w.Number), w.Branch, o.head, o.closedAt, time.Time{})
+		if err != nil {
+			return err
+		}
+		if linked {
+			if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
+				return err
+			}
+			return skip("change-superseded-by-linked-task")
+		}
+	}
 	if o.closed && readErr == nil && deref(t.WaitReason) == awaitingReviewReplan {
 		_, decision := closedChangeQuestionSpec(db.Problem{}, target, o, o.head, false)
 		if _, _, err := closedChangeReplan(q, t, decision.ClosedChange); errors.Is(err, errTaskWaitingReviewReplan) {
@@ -1087,7 +1101,7 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	recipient.person = q.peopleSnapshot().person(owner)
 	cc := decision.ClosedChange
 	eligible, err := checkedRecoveryControls(cc.Actions, func(action string) error {
-		_, err := checkClosedChangeAction(&recipient, open, t.ID, cc, action, cc.SessionID)
+		_, err := checkClosedChangeAction(&recipient, open, t.ID, cc, action, cc.SessionID, time.Time{})
 		return err
 	})
 	if err != nil {
