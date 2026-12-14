@@ -265,7 +265,8 @@
       "level": {"type": "string", "maxLength": 200, "description": "The level at which the original plan was wrong, when known."},
       "theme": {"type": "string", "maxLength": 200, "description": "The recurring review theme, when known."},
       "keepHead": {"type": "string", "description": "Exact PR head whose entire diff is within the revised slice. Omit when this cannot be verified."},
-      "ownerDecision": {"type": "string", "enum": ["expected-outcome", "answered-decision", "false-premise"], "description": "Owner decision affected by the proposal, if any."}
+      "ownerDecision": {"type": "string", "enum": ["expected-outcome", "answered-decision", "false-premise"], "description": "Set only when the proposed text itself needs the owner: it drops or changes an expected-outcome line, contradicts a decision the owner recorded, or the expected outcome rests on a false premise of the task. Requires decision. Omit when the proposal keeps the expected outcome and the recorded decisions."},
+      "decision": {"type": "string", "maxLength": 500, "description": "One line stating the decision the owner must make that no record answers yet. Required with ownerDecision."}
     }},
     "ResourceMetricNameV1": {"type": "string", "enum": ["input", "output", "cacheRead", "cacheWrite", "reasoning", "wallMs", "activeMs", "apiMs", "cpuMs", "peakMemoryBytes", "credits", "turns", "toolCalls", "toolErrors", "tokenActors", "processActors", "toolActors"]},
     "ResourceMetricV1": {"type": "object", "required": ["value", "basis", "expected", "reason"], "properties": {"value": {"type": ["string", "null"]}, "basis": {"$ref": "ops.schema.json#/$defs/ResourceBasis"}, "expected": {"type": "boolean"}, "reason": {"type": ["string", "null"]}}, "additionalProperties": false},

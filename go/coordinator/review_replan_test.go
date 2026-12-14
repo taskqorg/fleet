@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1096,5 +1097,111 @@ func TestReviewReplanAuditWakesLegacyRetirementError(t *testing.T) {
 	var open int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_wake WHERE id=$1 AND disposition IS NULL`, "task:"+taskID).Scan(&open); err != nil || open != 1 {
 		t.Fatalf("the audit must wake a legacy retirement error again: %d %v", open, err)
+	}
+}
+
+// An adoption task quotes the owner's decision with its date. Three Fail rounds
+// with code findings sent its design-first replan to the owner because the
+// replanner labelled the recorded decision. Invented fixture values.
+func TestReviewReplanRecordedDecisionIsNotAskedAgain(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	seedReplanStore(t, e)
+	const old = "Adopt, review and land PR #7 (branch outside/invented): the list shows details only to the owner.\n\n" +
+		"Owner decision 2026-01-02: details are read only by the owner.\n\n" +
+		"Expected outcome:\nPR landed and installed.\n\n" +
+		"Rules: this PR was written outside Fleet. Do not rewrite it from scratch."
+	taskID, writer, executionID := seedWriterTask(t, e, "Land PR #7: details only to the owner", old)
+	now := time.Now().UTC()
+	for i := range reviewConvergenceFailLimit {
+		head := strings.Repeat(strconv.Itoa(i+1), 40)
+		review, _ := seedReviewRound(t, e, taskID, writer, executionID, head, reviewFail,
+			"An in-scope defect", now.Add(time.Duration(i-5)*time.Minute), false)
+		seedReviewText(t, e, review, "head_sha: "+head+"\n## Verdict\nFail: an in-scope defect\n\n"+
+			"F"+strconv.Itoa(i+1)+" [code] docs/designs/invented.md#who-reads-details: A caller outside the audience reads the details.\n")
+	}
+	if status, body := e.callJSON(t, "POST", "/api/ops/session_start", doc{
+		"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false,
+		"requestId": newID(), "callerSessionId": writer, "callerExecutionId": executionID,
+	}, e.ownerHeaders()); status != 409 || !strings.Contains(string(jsonBytes(body)), reviewConvergenceRefusalMessage) {
+		t.Fatalf("review admission = %d %v", status, body)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', observation='confirmed', ended_at=now() WHERE id=$1`, executionID)
+	step := func() string {
+		t.Helper()
+		var result string
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			task, err := taskLoad(q, taskID)
+			if err != nil {
+				return err
+			}
+			result, _, err = decideTaskAction(q, time.Now().UTC(), db.TaskWake{SourceID: task.ID})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if got := step(); got != "" {
+		t.Fatalf("start replan step = %q", got)
+	}
+	var plan reviewReplan
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
+		_, plan, err = reviewReplanLoad(q, taskID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next := "Design first. Write the audience rule against the existing PR #7 before further fixes.\n\n" + old
+	propose := func(replan doc) error {
+		request := &Request{app: e.app, agent: "execution:" + plan.ExecutionID}
+		request.person = e.app.people.Load().person(testOwnerEmail)
+		_, err := e.app.runOp(request, "task_update", jsonBytes(doc{"taskId": taskID, "expectedOutcome": next, "reviewReplan": replan}), nil)
+		return err
+	}
+	const summary = "Put design first and keep the owner's 2026-01-02 disclosure rule."
+	// The label alone names no decision the owner has not already made.
+	err := propose(doc{"summary": summary, "ownerDecision": "answered-decision"})
+	var refusal *HTTPError
+	if !errors.As(err, &refusal) || refusal.Code != 400 || !strings.Contains(refusal.Error(), "reviewReplan.decision") {
+		t.Fatalf("a label without a stated decision = %v, want 400 naming reviewReplan.decision", err)
+	}
+	if err := propose(doc{"summary": summary, "decision": "Confirm the rule."}); !errors.As(err, &refusal) || refusal.Code != 400 {
+		t.Fatalf("a decision without a kind = %v, want 400", err)
+	}
+	if err := propose(doc{"summary": summary}); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=now() WHERE id=$1`, plan.ExecutionID)
+	if got := step(); got != "review replan applied" {
+		t.Fatalf("apply replan step = %q", got)
+	}
+	var stored, actor, change string
+	var questions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.expected_outcome,
+		(SELECT count(*) FROM question WHERE task_id=t.id),
+		(SELECT actor FROM audit_log WHERE target='task:'||t.id AND field='review-replan'),
+		(SELECT value->>'Change' FROM audit_log WHERE target='task:'||t.id AND field='review-replan')
+		FROM task t WHERE t.id=$1`, taskID).Scan(&stored, &questions, &actor, &change); err != nil ||
+		stored != next || questions != 0 || actor != "fleet" || change != summary {
+		t.Fatalf("stored=%q questions=%d actor=%q change=%q err=%v", stored, questions, actor, change, err)
+	}
+}
+
+func TestReviewReplanOwnerQuestionStatesTheDecision(t *testing.T) {
+	const decision = "Defer the indirect links that the answered scope included?"
+	if err := replanOwnerDecisionStated(&contract.TaskReviewReplanProposal{OwnerDecision: ptr("answered-decision"), Decision: ptr(decision)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "  ", "two\nlines", strings.Repeat("x", 501)} {
+		if err := replanOwnerDecisionStated(&contract.TaskReviewReplanProposal{OwnerDecision: ptr("false-premise"), Decision: &bad}); err == nil {
+			t.Fatalf("decision %q was accepted", bad)
+		}
+	}
+	prompt := reviewReplanPrompt("invented")
+	for _, want := range []string{"reviewReplan.decision", "already made", "sets no ownerDecision", "adopts an existing pull request"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("replan prompt lacks %q", want)
+		}
 	}
 }
