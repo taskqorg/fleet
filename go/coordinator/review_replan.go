@@ -394,6 +394,9 @@ func reviewReplanPlacementBlocker(q *Request, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if reason, _ := asT[string](raw["waitReason"]); reason == "permission" {
+		return "", nil // an authority refusal stays with the owner
+	}
 	if v, ok := raw["dispatchPlacementWait"]; ok {
 		if wait, _ := asT[*placementWait](v); wait != nil {
 			return "Placement could not start the replan: " + firstString(wait.Detail, string(wait.Code)), nil
@@ -402,9 +405,6 @@ func reviewReplanPlacementBlocker(q *Request, id string) (string, error) {
 	run, err := getExecution(q, id)
 	if err != nil {
 		return "", err
-	}
-	if reason, _ := asT[string](raw["waitReason"]); reason == "permission" {
-		return "", nil // an authority refusal stays with the owner
 	}
 	if run.WaitDetail != "" {
 		return "The replan could not start: " + run.WaitDetail, nil

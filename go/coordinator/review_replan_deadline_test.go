@@ -283,3 +283,15 @@ func TestReviewReplanWaitDetailKeepsTechnicalRoute(t *testing.T) {
 		t.Fatalf("blocker not retained: %+v", got)
 	}
 }
+
+// A permission refusal is an authority matter and goes to the owner, even when
+// an earlier placement wait is still recorded.
+func TestReviewReplanPermissionWaitStaysWithOwner(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, plan := startReplanForDeadline(t, e)
+	lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"waitReason":"permission","waitDetail":"The director lost project write access.","dispatchPlacementWait":{"code":"host_offline","detail":"hosts are full"}}'::jsonb WHERE id=$1`, plan.ExecutionID)
+	replanDeadlineStep(t, e, taskID, plan.StartedAt.Add(recoveryWindow+time.Minute))
+	if n := replanOwnerCards(t, e, taskID); n != 1 {
+		t.Fatalf("owner cards for a permission refusal = %d, want 1", n)
+	}
+}
