@@ -288,6 +288,15 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
 	if err := dispatchStep(ctx, "dispatch.autostart", a.taskAutoStart); err != nil {
 		return err
 	}
+	if err := dispatchStep(ctx, "dispatch.run-budget", func(ctx context.Context) error {
+		var due []string
+		if err := a.store.Read(ctx, nil, func(q *Request) (err error) { due, err = taskRunBudgetDue(q); return }); err != nil || len(due) == 0 {
+			return err
+		}
+		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, taskRunBudgetReconcile)
+	}); err != nil {
+		return err
+	}
 	return dispatchStep(ctx, "dispatch.place", func(ctx context.Context) error {
 		reachedPlacement = true
 		return a.dispatchRun(ctx, "")

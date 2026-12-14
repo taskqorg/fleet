@@ -66,6 +66,11 @@ func autoStartTask(q *Request, id string) error {
 	if err := withSavepoint(q, func(q *Request) error {
 		return admitAutostartTask(q, t)
 	}); err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && isTaskRunBudgetWait(refusal.Msg) {
+			// The refusal is the stop itself: keep its text, not "worker start refused".
+			return q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID, WaitReason: &refusal.Msg})
+		}
 		if t.WaitReason != workerStartRefused {
 			log.Printf("task autostart %s: %v", firstString(t.Code, t.ID), err)
 		}

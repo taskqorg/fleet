@@ -93,13 +93,21 @@ type taskRunBudgetProblemData struct {
 }
 
 // taskRunBudgetCheck enforces the per-task agent_run budget under the task row lock before a new
-// task-bound agent_run is admitted. Bot turns and pipeline steps are outside this slice.
+// task-bound agent_run is admitted, including a task-bound pipeline agent step. Bot turns are outside it.
 func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBudgetPending, error) {
-	if s.BotID != "" || s.PipelineRunID != "" {
+	if s.BotID != "" {
 		return nil, nil
 	}
 	if taskID == "" {
 		taskID = s.ReviewTaskID
+	}
+	if taskID == "" && s.PipelineRunID != "" {
+		// A task-bound pipeline agent step carries no task id: its run's primary task owns it.
+		id, err := q.db().PipelinePrimaryTaskForRun(q.ctx(), s.PipelineRunID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		taskID = deref(id)
 	}
 	if taskID == "" && s.ReviewHead != "" && s.ProjectID != "" {
 		if id, writer, _ := resolveSessionStartReviewTask(q, "", "", s.ProjectID, s.CreatedByExecutionID, s.CreatedBySessionID); writer != "" {
@@ -164,6 +172,113 @@ func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, execu
 			Count:       newCount,
 			Budget:      pending.budget,
 		},
+	})
+	return err
+}
+
+func isTaskRunBudgetWait(reason string) bool {
+	return strings.HasPrefix(reason, "run budget reached")
+}
+
+// taskRunBudgetDue lists the open tasks whose run-budget stop or Problem differs from the live run count: at or over the
+// budget without the stop or Problem, or showing the stop or an open Problem while under it.
+func taskRunBudgetDue(q *Request) ([]string, error) {
+	rows, err := q.db().TaskRunBudgetCandidates(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	budgets := map[string]int64{}
+	var due []string
+	for _, r := range rows {
+		budget, ok := budgets[r.ProjectID]
+		if !ok {
+			budget = projectTaskRunBudget(q, r.ProjectID)
+			budgets[r.ProjectID] = budget
+		}
+		over := budget > 0 && r.Runs >= budget
+		stopped := isTaskRunBudgetWait(r.WaitReason)
+		if !over && !stopped && r.Runs == 0 {
+			continue
+		}
+		_, err := q.db().ProblemOpenByCause(q.ctx(), taskRunBudgetCause(r.ID))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		hasProblem := err == nil
+		if (over && (!stopped || !hasProblem)) || (!over && (stopped || hasProblem)) {
+			due = append(due, r.ID)
+		}
+	}
+	return due, nil
+}
+
+// taskRunBudgetReconcile sets and clears the run-budget stop and its Problem from the live run count: a task at or over
+// its project's budget shows "run budget reached (N runs)" and has one open Problem; a task under the budget (a raised
+// budget, 0, or fewer counted runs) loses the stop and the Problem closes.
+func taskRunBudgetReconcile(q *Request) error {
+	due, err := taskRunBudgetDue(q)
+	if err != nil {
+		return err
+	}
+	for _, id := range due {
+		if err := taskRunBudgetReconcileTask(q, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// taskRunBudgetReconcileTask re-reads the count under the task row lock and applies the stop or lifts it.
+func taskRunBudgetReconcileTask(q *Request, taskID string) error {
+	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
+		return err
+	}
+	t, err := q.db().TaskGet(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	budget := projectTaskRunBudget(q, deref(t.ProjectID))
+	count, err := q.db().TaskAgentRunCount(q.ctx(), t.ID)
+	if err != nil {
+		return err
+	}
+	if budget <= 0 || count < budget {
+		changed, err := q.db().TaskRunBudgetClearWait(q.ctx(), t.ID)
+		if err != nil {
+			return err
+		}
+		if changed > 0 {
+			if err := audit(q, "task:"+t.ID, "run-budget-cleared", nil, taskRunBudgetAudit{Count: count, Budget: budget},
+				auditExtra{ProjectID: t.ProjectID, Reason: fmt.Sprintf("run budget lifted (%d runs, budget %d)", count, budget)}); err != nil {
+				return err
+			}
+		}
+		return problemClose(q, taskRunBudgetCause(t.ID))
+	}
+	msg := taskRunBudgetMessage(count)
+	changed, err := q.db().TaskRunBudgetSetWait(q.ctx(), db.TaskRunBudgetSetWaitParams{ID: t.ID, WaitReason: msg})
+	if err != nil {
+		return err
+	}
+	if changed > 0 {
+		if err := audit(q, "task:"+t.ID, "run-budget", nil, taskRunBudgetAudit{Count: count, Budget: budget},
+			auditExtra{ProjectID: t.ProjectID, Reason: msg}); err != nil {
+			return err
+		}
+	}
+	if _, err := q.db().ProblemOpenByCause(q.ctx(), taskRunBudgetCause(t.ID)); err == nil {
+		return nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	_, err = problemRaiseID(q, taskRunBudgetSource, Problem{
+		Cause:     taskRunBudgetCause(t.ID),
+		ProjectID: deref(t.ProjectID),
+		Text:      fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, budget),
+		Data:      taskRunBudgetProblemData{TaskID: t.ID, TaskCode: deref(t.Code), Count: count, Budget: budget},
 	})
 	return err
 }

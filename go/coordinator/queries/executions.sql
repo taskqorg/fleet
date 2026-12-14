@@ -281,16 +281,44 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: TaskAgentRunCount :one
--- Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery),
--- excluding host-fault attempt copies and rejected native launches.
+-- Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery, and the agent steps of
+-- the task's primary pipeline runs that carry no task id), excluding host-fault attempt copies and rejected native launches.
 SELECT count(*)::bigint
 FROM execution e
-WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
+WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text
+    OR e.data->>'pipelineRunId' IN (
+      SELECT pr.id FROM execution pr WHERE pr.kind = 'pipeline_run' AND pr.task_id = @task_id::text
+        AND pr.parent_execution_id IS NULL AND pr.experiment_id IS NULL AND pr.tombstoned_at IS NULL))
   AND e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.data ? 'nativeLaunchRejected');
+
+-- name: TaskRunBudgetCandidates :many
+-- Open tasks the run-budget reconciler may need to change: any with a run, and any already showing the stop.
+SELECT t.id, t.project_id::text AS project_id, coalesce(t.wait_reason, '')::text AS wait_reason,
+  (SELECT count(*) FROM execution e
+   WHERE (e.task_id = t.id OR e.review_task_id = t.id
+      OR e.data->>'pipelineRunId' IN (
+        SELECT pr.id FROM execution pr WHERE pr.kind = 'pipeline_run' AND pr.task_id = t.id
+          AND pr.parent_execution_id IS NULL AND pr.experiment_id IS NULL AND pr.tombstoned_at IS NULL))
+     AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'resumeReplacedBy') AND NOT (e.data ? 'nativeLaunchRejected'))::bigint AS runs
+FROM task t
+WHERE t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.state IN ('queued', 'in_progress', 'waiting')
+ORDER BY t.id;
+
+-- name: TaskRunBudgetSetWait :execrows
+-- The stop is only shown where no other wait reason or a refused start already says why the task idles.
+UPDATE task SET wait_reason = @wait_reason::text, updated_at = now()
+WHERE id = @id::text AND state IN ('queued', 'in_progress', 'waiting') AND tombstoned_at IS NULL
+  AND (wait_reason IS NULL OR wait_reason = 'worker start refused' OR wait_reason LIKE 'run budget reached%')
+  AND wait_reason IS DISTINCT FROM @wait_reason::text;
+
+-- name: TaskRunBudgetClearWait :execrows
+UPDATE task SET wait_reason = NULL, updated_at = now()
+WHERE id = @id::text AND wait_reason LIKE 'run budget reached%';
 
 -- name: ExecutionMarkNativeLaunchRejected :exec
 -- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
