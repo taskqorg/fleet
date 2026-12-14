@@ -3830,6 +3830,7 @@ type PublishingCommandPayload struct {
 	Lease              *string              `json:"lease,omitempty"`
 	MergeMethod        string               `json:"mergeMethod"`
 	Number             *int64               `json:"number,omitempty"`
+	OperatorVetoSeq    *int64               `json:"operatorVetoSeq,omitempty"`
 	PackArtifactId     *string              `json:"packArtifactId,omitempty"`
 	Prefix             *string              `json:"prefix,omitempty"`
 	ProjectId          string               `json:"projectId"`

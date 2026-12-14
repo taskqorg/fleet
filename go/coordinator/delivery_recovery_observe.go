@@ -154,6 +154,9 @@ type deliveryRequiredCheck struct {
 }
 
 func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead, o deliveryRecoveryObservation) (deliveryRecoveryObservation, error) {
+	if contract.DeclaresNoMergeQueue(deref(target.worker.ProjectID), target.ref, target.worker.BaseBranch) {
+		return observeDeclaredGitHubCI(ctx, target, read, o)
+	}
 	var rules []struct {
 		Type       string
 		Parameters struct {
@@ -161,13 +164,9 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		}
 	}
 	var required []deliveryRequiredCheck
-	declared := contract.DeclaresNoMergeQueue(deref(target.worker.ProjectID), target.ref, target.worker.BaseBranch)
-	switch {
-	case declared:
-		required = []deliveryRequiredCheck{{Context: contract.LeadAssistantCIJob}}
-	case target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main":
+	if target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main" {
 		required = []deliveryRequiredCheck{{Context: "go"}, {Context: "app"}}
-	default:
+	} else {
 		err := readGitLabDelivery(ctx, read, "delivery_required_checks", map[string]string{"ref": target.worker.BaseBranch}, &rules)
 		if err != nil {
 			return o, err
@@ -227,9 +226,6 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 			}
 		}
 		if latest.ID == 0 {
-			if declared {
-				return o, errors.New("required CI / check is missing on the pull request head")
-			}
 			missing = append(missing, name)
 			continue
 		}
@@ -239,9 +235,6 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		}
 		if latest.Conclusion == "cancelled" {
 			cancelled = append(cancelled, deliveryCancelledCheck{latest.Name, firstString(latest.URL, o.url+"/checks")})
-		}
-		if declared && latest.Conclusion != "success" && !failedRequiredCI(latest.Conclusion) && latest.Conclusion != "cancelled" {
-			return o, errors.New("required CI / check has no passing conclusion on the pull request head")
 		}
 		if !failedRequiredCI(latest.Conclusion) || o.check != "" {
 			continue
@@ -275,6 +268,84 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		checked.cancelledChecks = cancelled
 	}
 	return checked, err
+}
+
+func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead, o deliveryRecoveryObservation) (deliveryRecoveryObservation, error) {
+	var reply struct {
+		Errors []json.RawMessage
+		Data   struct {
+			Repository struct {
+				PullRequest struct {
+					Number                  int64
+					BaseRefName, HeadRefOid string
+					Commits                 struct {
+						Nodes []struct {
+							Commit struct {
+								OID               string
+								StatusCheckRollup struct {
+									Contexts struct {
+										PageInfo struct{ HasNextPage *bool }
+										Nodes    []struct {
+											Name, Status, Conclusion, DetailsURL string
+											CheckSuite                           struct {
+												App         struct{ Slug string }
+												WorkflowRun struct{ Workflow struct{ ID, Name string } }
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	var readAt time.Time
+	if err := readGitLabDelivery(context.WithValue(ctx, forgeReadAtKey{}, &readAt), read, "delivery_declared_ci",
+		map[string]string{"number": target.worker.Number}, &reply); err != nil {
+		return o, err
+	}
+	pr := reply.Data.Repository.PullRequest
+	if len(reply.Errors) != 0 || strconv.FormatInt(pr.Number, 10) != target.worker.Number ||
+		pr.BaseRefName != target.worker.BaseBranch || pr.HeadRefOid != o.head ||
+		len(pr.Commits.Nodes) != 1 || pr.Commits.Nodes[0].Commit.OID != o.head {
+		return o, errors.New("GitHub did not return declared CI for the exact pull request head")
+	}
+	if !readAt.IsZero() && readAt.Before(o.readAt) {
+		o.readAt = readAt
+	}
+	contexts := pr.Commits.Nodes[0].Commit.StatusCheckRollup.Contexts
+	if contexts.PageInfo.HasNextPage == nil || *contexts.PageInfo.HasNextPage {
+		return o, errors.New("GitHub exact-head check list is incomplete")
+	}
+	var workflowID string
+	for _, check := range contexts.Nodes {
+		workflow := check.CheckSuite.WorkflowRun.Workflow
+		if check.Name != contract.LeadAssistantCIJob || workflow.Name != "CI" || workflow.ID == "" ||
+			check.CheckSuite.App.Slug != "github-actions" {
+			continue
+		}
+		if workflowID != "" && workflow.ID != workflowID {
+			return o, errors.New("GitHub returned more than one CI workflow on the pull request head")
+		}
+		workflowID = workflow.ID
+		if check.Status != "COMPLETED" {
+			o.running = true
+			continue
+		}
+		switch conclusion := strings.ToLower(check.Conclusion); {
+		case conclusion == "success":
+		case failedRequiredCI(conclusion) || conclusion == "cancelled":
+			o.check, o.firstLine, o.checkURL = check.Name, conclusion, firstString(check.DetailsURL, o.url+"/checks")
+		default:
+			return o, errors.New("required CI / check has no passing conclusion on the pull request head")
+		}
+	}
+	if workflowID == "" {
+		return o, errors.New("required CI / check is missing on the pull request head")
+	}
+	return o, nil
 }
 
 func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead, o deliveryRecoveryObservation, missing []deliveryRequiredCheck) (deliveryRecoveryObservation, error) {

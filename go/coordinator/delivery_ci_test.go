@@ -501,20 +501,22 @@ func TestGitHubDeliveryRecoveryReadsOnlyRequiredCurrentHead(t *testing.T) {
 func TestDeclaredNoQueueDeliveryReadsExactHeadCI(t *testing.T) {
 	head, stale := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	for _, tc := range []struct {
-		name, project, checkHead, conclusion string
-		want                                 deliveryRecoveryCode
-		wantError                            string
+		name, project, checkHead, conclusion, app, workflow string
+		want                                                deliveryRecoveryCode
+		wantError                                           string
 	}{
-		{name: "declared", project: "lead-assistant", checkHead: head, conclusion: "success", want: deliveryMerge},
-		{name: "failed check", project: "lead-assistant", checkHead: head, conclusion: "failure", want: deliveryCheckFailed},
-		{name: "stale check", project: "lead-assistant", checkHead: stale, conclusion: "success", wantError: "missing on the pull request head"},
-		{name: "skipped check", project: "lead-assistant", checkHead: head, conclusion: "skipped", wantError: "no passing conclusion"},
+		{name: "declared", project: "lead-assistant", checkHead: head, conclusion: "SUCCESS", app: "github-actions", workflow: "CI", want: deliveryMerge},
+		{name: "failed required check and green namesake", project: "lead-assistant", checkHead: head, conclusion: "FAILURE", app: "github-actions", workflow: "CI", want: deliveryCheckFailed},
+		{name: "stale check", project: "lead-assistant", checkHead: stale, conclusion: "SUCCESS", app: "github-actions", workflow: "CI", wantError: "did not return declared CI"},
+		{name: "skipped check", project: "lead-assistant", checkHead: head, conclusion: "SKIPPED", app: "github-actions", workflow: "CI", wantError: "no passing conclusion"},
+		{name: "wrong app", project: "lead-assistant", checkHead: head, conclusion: "SUCCESS", app: "invented-app", workflow: "CI", wantError: "missing on the pull request head"},
+		{name: "wrong workflow", project: "lead-assistant", checkHead: head, conclusion: "SUCCESS", app: "github-actions", workflow: "Other", wantError: "missing on the pull request head"},
 		{name: "unknown declaration", project: "another-project", checkHead: head, conclusion: "success", wantError: "HTTP 403"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target := deliveryRecoveryTarget{
 				ref:    contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/lead-assistant"},
-				worker: db.DeliveryCIWorkersRow{ProjectID: &tc.project, BaseBranch: "main"},
+				worker: db.DeliveryCIWorkersRow{ProjectID: &tc.project, BaseBranch: "main", Number: "3"},
 			}
 			rulesReads := 0
 			read := func(_ context.Context, tool string, fields map[string]string) ([]byte, error) {
@@ -522,15 +524,22 @@ func TestDeclaredNoQueueDeliveryReadsExactHeadCI(t *testing.T) {
 				case "delivery_required_checks":
 					rulesReads++
 					return nil, errors.New("HTTP 403")
-				case "delivery_check_runs":
-					if fields["sha"] != head {
-						t.Fatalf("check runs requested for %q", fields["sha"])
+				case "delivery_declared_ci":
+					if fields["number"] != target.worker.Number {
+						t.Fatalf("check runs requested for %q", fields["number"])
 					}
-					return jsonBytes(doc{"total_count": 1, "check_runs": []doc{
-						{"id": 7, "name": "check", "head_sha": tc.checkHead, "status": "completed", "conclusion": tc.conclusion},
-					}}), nil
-				case "delivery_check_annotations":
-					return []byte(`[]`), nil
+					check := func(app, workflow, id, conclusion string) doc {
+						return doc{"name": "check", "status": "COMPLETED", "conclusion": conclusion,
+							"checkSuite": doc{"app": doc{"slug": app}, "workflowRun": doc{"workflow": doc{"id": id, "name": workflow}}}}
+					}
+					contexts := doc{"pageInfo": doc{"hasNextPage": false}, "nodes": []doc{
+						check(tc.app, tc.workflow, "invented-required", tc.conclusion),
+						check("github-actions", "Optional", "invented-optional", "SUCCESS"),
+					}}
+					commit := doc{"oid": tc.checkHead, "statusCheckRollup": doc{"contexts": contexts}}
+					pr := doc{"number": 3, "baseRefName": "main", "headRefOid": head,
+						"commits": doc{"nodes": []doc{{"commit": commit}}}}
+					return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": pr}}}), nil
 				default:
 					t.Fatalf("unexpected forge read %s", tool)
 					return nil, nil

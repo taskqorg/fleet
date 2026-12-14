@@ -111,12 +111,12 @@ WITH history AS (
     ))
 )
 SELECT coalesce((
- SELECT d.field <> 'merge_resume' FROM decisions d CROSS JOIN scope s
+ SELECT CASE WHEN d.field <> 'merge_resume' THEN d.seq ELSE 0 END FROM decisions d CROSS JOIN scope s
  WHERE (s.number = d.number OR s.branch = d.branch)
    AND (s.number IS NULL OR d.number IS NULL OR d.number = s.number)
    AND (s.branch IS NULL OR d.branch IS NULL OR d.branch = s.branch)
  ORDER BY d.seq DESC LIMIT 1
-), false)::boolean AS vetoed;
+), 0)::bigint AS veto_seq;
 
 -- name: AuditMergeAdmission :one
 SELECT field, at, value FROM audit_log

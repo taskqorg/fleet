@@ -151,12 +151,12 @@ WITH history AS (
     ))
 )
 SELECT coalesce((
- SELECT d.field <> 'merge_resume' FROM decisions d CROSS JOIN scope s
+ SELECT CASE WHEN d.field <> 'merge_resume' THEN d.seq ELSE 0 END FROM decisions d CROSS JOIN scope s
  WHERE (s.number = d.number OR s.branch = d.branch)
    AND (s.number IS NULL OR d.number IS NULL OR d.number = s.number)
    AND (s.branch IS NULL OR d.branch IS NULL OR d.branch = s.branch)
  ORDER BY d.seq DESC LIMIT 1
-), false)::boolean AS vetoed
+), 0)::bigint AS veto_seq
 `
 
 type AuditForgeMergeVetoParams struct {
@@ -168,16 +168,16 @@ type AuditForgeMergeVetoParams struct {
 
 // Apply intent order. A receipt without intent can represent a legacy veto only
 // when it came from a coordinator cancellation command, not a worker turn.
-func (q *Queries) AuditForgeMergeVeto(ctx context.Context, arg AuditForgeMergeVetoParams) (bool, error) {
+func (q *Queries) AuditForgeMergeVeto(ctx context.Context, arg AuditForgeMergeVetoParams) (int64, error) {
 	row := q.db.QueryRow(ctx, auditForgeMergeVeto,
 		arg.Target,
 		arg.ProjectID,
 		arg.Number,
 		arg.Branch,
 	)
-	var vetoed bool
-	err := row.Scan(&vetoed)
-	return vetoed, err
+	var veto_seq int64
+	err := row.Scan(&veto_seq)
+	return veto_seq, err
 }
 
 const auditInsert = `-- name: AuditInsert :exec

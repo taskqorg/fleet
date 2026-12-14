@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1403,12 +1404,29 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			decision = "merge_resume"
 		}
 	}
-	if q.agent == "" && contract.DeclaresNoMergeQueue(projectID, chosenRef, defBranch) && (payload.Number != nil || branch != "") {
+	if q.agent == "" && q.person != nil && contract.DeclaresNoMergeQueue(projectID, chosenRef, defBranch) {
 		switch p.action {
 		case "cancel_merge_request":
-			decision = "merge_veto"
+			if payload.Number != nil || branch != "" {
+				decision = "merge_veto"
+			}
 		case "request_merge":
-			decision = "merge_resume"
+			if !contract.ValidPublishingSHA(deref(payload.ExpectedHeadSha)) {
+				return "", "", "", fail(400, "Declared no-queue delivery requires exact expectedHeadSha")
+			}
+			var number string
+			if payload.Number != nil {
+				number = strconv.FormatInt(*payload.Number, 10)
+			}
+			if number != "" || branch != "" {
+				vetoSeq, err := publishingVetoSequence(q, projectID, chosenRef.Slug, number, branch)
+				if err != nil {
+					return "", "", "", err
+				}
+				if vetoSeq != 0 {
+					payload.OperatorVetoSeq = &vetoSeq
+				}
+			}
 		}
 	}
 	if p.action == projectpublisher.ClosePR {

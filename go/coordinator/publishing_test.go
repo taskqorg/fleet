@@ -43,11 +43,11 @@ func TestDeclaredNoQueueMergeAdmission(t *testing.T) {
 	const project, repo, branch = "lead-assistant", "taskqorg/lead-assistant", "fleet/invented"
 	head, stale := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		cmd := agentCommand{ID: "invented-command", ProjectID: project, Kind: string(contract.CommandKindPublishing),
-			Payload: jsonBytes(contract.PublishingCommandPayload{
-				Action: "request_merge", ProjectId: project, RequestId: "invented-request", Provider: "github",
-				Host: "github.com", Repo: repo, BaseBranch: "main", Number: ptr(int64(3)), ExpectedHeadSha: &head,
-			})}
+		payload := contract.PublishingCommandPayload{
+			Action: "request_merge", ProjectId: project, RequestId: "invented-request", Provider: "github",
+			Host: "github.com", Repo: repo, BaseBranch: "main", Number: ptr(int64(3)), ExpectedHeadSha: &head,
+		}
+		cmd := agentCommand{ID: "invented-command", ProjectID: project, Kind: string(contract.CommandKindPublishing)}
 		record := contract.PublishingHostRecord{
 			ProjectId: ptr(project), Action: ptr(contract.ForgeMergeScopeCheck), RequestId: ptr("invented-request"),
 			Provider: "github", Host: "github.com", Repo: repo, BaseBranch: ptr("main"), Number: 3,
@@ -64,6 +64,7 @@ func TestDeclaredNoQueueMergeAdmission(t *testing.T) {
 		}
 		admit := func(refusal string) {
 			t.Helper()
+			cmd.Payload = jsonBytes(payload)
 			_, err := recordLegacyMergePermission(q, &record, cmd, "")
 			if refusal == "" && err != nil || refusal != "" && (err == nil || !strings.Contains(err.Error(), refusal)) {
 				t.Fatalf("merge admission error = %v, want %q", err, refusal)
@@ -76,16 +77,36 @@ func TestDeclaredNoQueueMergeAdmission(t *testing.T) {
 		record.Result = nil
 		admit("does not support the project's declared no-queue merge policy")
 		record.Result = jsonBytes(doc{"mergeQueuePolicy": "none"})
-		for _, field := range []string{"merge_veto", "merge_resume"} {
-			if err := audit(q, "publishing:"+repo, field, nil, doc{"number": 3, "branch": branch}, auditExtra{ProjectID: ptr(project)}); err != nil {
-				return err
+		veto := func() int64 {
+			t.Helper()
+			if err := audit(q, "publishing:"+repo, "merge_veto", nil, doc{"number": 3, "branch": branch}, auditExtra{ProjectID: ptr(project)}); err != nil {
+				t.Fatal(err)
 			}
-			if field == "merge_veto" {
-				admit("on hold after a merge veto")
-			} else {
-				admit("")
+			seq, err := publishingVetoSequence(q, project, repo, "3", branch)
+			if err != nil || seq == 0 {
+				t.Fatalf("veto sequence = %d, %v", seq, err)
 			}
+			return seq
 		}
+		first := veto()
+		admit("on hold after a merge veto")
+		for _, tc := range []struct {
+			head *string
+			want string
+		}{
+			{nil, "on hold after a merge veto"},
+			{&stale, "does not match the dispatched operation"},
+		} {
+			payload.ExpectedHeadSha, payload.OperatorVetoSeq = tc.head, &first
+			admit(tc.want)
+		}
+		newer := veto()
+		payload.ExpectedHeadSha = &head
+		admit("on hold after a merge veto")
+		payload.OperatorVetoSeq = &newer
+		admit("")
+		payload.OperatorVetoSeq = nil
+		admit("on hold after a merge veto")
 		return nil
 	}); err != nil {
 		t.Fatal(err)

@@ -805,6 +805,11 @@ func recordedPublishingReview(q *Request, project string, ref contract.RepoRef, 
 }
 
 func publishingVetoed(q *Request, project, repo, number, branch string) (bool, error) {
+	seq, err := publishingVetoSequence(q, project, repo, number, branch)
+	return seq != 0, err
+}
+
+func publishingVetoSequence(q *Request, project, repo, number, branch string) (int64, error) {
 	return q.db().AuditForgeMergeVeto(q.ctx(), db.AuditForgeMergeVetoParams{
 		Target: "publishing:" + repo, ProjectID: project, Number: number, Branch: branch,
 	})
