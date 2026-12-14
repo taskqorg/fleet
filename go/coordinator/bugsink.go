@@ -35,7 +35,7 @@ const (
 	bugsinkBodyMax = 1 << 20
 	bugsinkCause   = "problem:bugsink:"
 	bugsinkConn    = "bugsink"
-	bugsinkQuiet   = 7 * 24 * time.Hour
+	bugsinkQuiet   = problemEventFloor
 	// bugsinkOpenPerDay: a new issue opens its problem once it averages this many events a day since its first
 	// event (the first day counts as one day). On 2026-12-13 5 a day kept 58 of 207 unresolved fleet-* issues,
 	// which held 95% of their events (fleet-error-tracking.md, Alerts become problems).
@@ -457,18 +457,10 @@ func (a *App) bugsinkAlert(w http.ResponseWriter, r *http.Request) {
 	if !bugsinkProjectName.MatchString(name) {
 		name = ""
 	}
-	// A new issue waits for the events-per-day threshold when the bugsink-pending pass can read it.
-	measured := false
-	if p.AlertReason == "NEW" {
-		if measured, err = bugsinkKeyed(r.Context(), a); err != nil {
-			writeError(w, err)
-			return
-		}
-	}
 	var asked bool
 	if err := a.store.Write(r.Context(), nil, []string{GLOBAL}, func(q *Request) (err error) {
 		title := p.Title + "\n" + p.CalculatedType + ": " + p.CalculatedValue
-		if measured {
+		if p.AlertReason == "NEW" {
 			if pended, err := bugsinkPend(q, p.ID, name, title); err != nil || pended {
 				return err
 			}
@@ -528,15 +520,22 @@ func bugsinkProblem(q *Request, issue, project, reason, title string) (bool, err
 	return true, problemRaise(q, "direct", Problem{Cause: cause, Text: bugsinkText(issue, project, reason), ProjectID: fleetProject, Data: data})
 }
 
-// bugsinkPend holds a new issue of a mapped project for the bugsink-pending pass instead of opening its problem; false
-// when it opens now: no Fleet project maps the Bugsink project, so no pass can read the issue. An issue with an open
-// problem or an ignored title is held nowhere and opens nothing.
+// bugsinkPend holds a new issue for the bugsink-pending pass instead of opening its problem: opening needs valid
+// evidence of the events-per-day threshold, which only the pass can read. The alert makes no read. An issue with an open
+// problem, a closed row the reopen pass still reads (it owns the issue: a repeated NEW makes no second read or
+// problem) or an ignored title is held nowhere and opens nothing.
 func bugsinkPend(q *Request, issue, project, title string) (bool, error) {
-	if open, err := q.db().ProblemIsOpen(q.ctx(), bugsinkCause+issue); err != nil || open {
-		return open, err
+	cause := bugsinkCause + issue
+	if open, err := q.db().ProblemIsOpen(q.ctx(), cause); err != nil || open {
+		return true, err
+	}
+	now := time.Now()
+	if held, err := q.db().BugsinkReopenWindow(q.ctx(), db.BugsinkReopenWindowParams{Cause: cause,
+		Since: tstz(now.Add(-bugsinkQuiet)), SinceQuiet: tstz(now.Add(-2 * bugsinkQuiet))}); err != nil || held {
+		return true, err
 	}
 	fleetProject, err := bugsinkFleetProject(q, project)
-	if err != nil || fleetProject == "" {
+	if err != nil {
 		return false, err
 	}
 	if ignored, err := bugsinkIgnored(q, fleetProject, title); err != nil || ignored {
@@ -568,11 +567,16 @@ func bugsinkPendingPass(ctx context.Context, a *App) error {
 			failed = errors.Join(failed, err)
 			continue
 		}
+		if fleetProject == "" {
+			continue // no Fleet project maps the Bugsink project yet: the issue waits
+		}
 		is, ok := bugsinkPassRead(ctx, a, fleetProject, bugsinkCause+p.Issue, &failed)
-		stale := time.Since(p.AlertedAt) > bugsinkQuiet
-		open := ok && !is.closed() && is.perDay(time.Now()) >= bugsinkOpenPerDay
-		if !open && !(ok && is.closed()) && !(stale && (!ok || is.LastSeen == nil)) {
-			continue
+		if !ok {
+			continue // unreadable: it waits, nothing is opened or dropped on unknown
+		}
+		open := !is.closed() && is.enoughEvidence() && is.perDay(time.Now()) >= bugsinkOpenPerDay
+		if !open && !is.closed() {
+			continue // below the threshold or no valid evidence: it waits
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			if open {
@@ -665,7 +669,8 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			continue
 		}
 		if !is.closed() || (is.dormantOnly() && (h.Phase == "new" || h.Phase == "watching")) {
-			if is.LastSeen != nil && is.LastSeen.After(h.SeenAt) {
+			// A valid last_seen is the event clock; a watching problem also records the read, so a quiet close can rely on it.
+			if is.LastSeen != nil && (h.Phase == "watching" || is.LastSeen.After(h.SeenAt)) {
 				seen = append(seen, db.BugsinkProblemSeenParams{ID: h.ID, Seen: tstz(*is.LastSeen)})
 			}
 			continue
@@ -707,7 +712,7 @@ func bugsinkReopenPass(ctx context.Context, a *App) error {
 	var closed []db.BugsinkClosedProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		closed, err = q.db().BugsinkClosedProblems(q.ctx(), db.BugsinkClosedProblemsParams{
-			Prefix: bugsinkCause, Since: tsOf(new(time.Now().Add(-bugsinkQuiet)))})
+			Prefix: bugsinkCause, Since: tsOf(new(time.Now().Add(-bugsinkQuiet))), SinceQuiet: tsOf(new(time.Now().Add(-2 * bugsinkQuiet)))})
 		return err
 	}); err != nil || len(closed) == 0 {
 		return err
@@ -718,7 +723,7 @@ func bugsinkReopenPass(ctx context.Context, a *App) error {
 	var failed error
 	for _, c := range closed {
 		is, ok := bugsinkPassRead(ctx, a, c.Project, c.Cause, &failed)
-		if !ok || !is.failsSince(c.ClosedAt.Time) {
+		if !ok || !is.reopensClosed(c.CloseReason, c.ClosedAt.Time) {
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -767,18 +772,22 @@ func bugsinkReopen(q *Request, c db.BugsinkClosedProblemsRow, is bugsinkIssue) e
 	if err != nil {
 		return err
 	}
-	return q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: c.ID, Text: bugsinkReopenText(issue, project, c.CloseReason),
+	return q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: c.ID, Text: bugsinkReopenText(issue, project, c.CloseReason, is.LastSeen != nil && !is.LastSeen.After(c.ClosedAt.Time)),
 		Data: data, OwnerBotID: owner, Severity: p.severity()})
 }
 
 // bugsinkReopenText: bugsinkText's fixed wording for a problem the pass reopened, with the reason it was closed.
-func bugsinkReopenText(issue, project, closeReason string) string {
+func bugsinkReopenText(issue, project, closeReason string, late bool) string {
 	where := ""
 	if project != "" {
 		where = " in Bugsink project " + project
 	}
+	when := " and had new events after the close"
+	if late {
+		when = " and had an event before the close that Bugsink showed only after it"
+	}
 	return "Reopened: this error issue was closed here as " + closeReason + ", but it is still unresolved" + where +
-		" and had new events after the close (issue " + issue[:min(8, len(issue))] + ")."
+		when + " (issue " + issue[:min(8, len(issue))] + ")."
 }
 
 // bugsinkIssue: what the pass needs of issue_get. Title joins the reported title, type and value as the alert does;
@@ -807,6 +816,22 @@ func (is bugsinkIssue) perDay(now time.Time) float64 {
 // closed: the held problem of the issue closes: missing, resolved, muted or quiet past bugsinkQuiet.
 func (is bugsinkIssue) closed() bool {
 	return is.Missing || is.Resolved || is.Muted || (is.LastSeen != nil && time.Since(*is.LastSeen) > bugsinkQuiet)
+}
+
+// enoughEvidence: the read holds what the threshold needs: a valid first_seen and last_seen and an event count above 0.
+func (is bugsinkIssue) enoughEvidence() bool {
+	return is.FirstSeen != nil && is.LastSeen != nil && is.Events > 0
+}
+
+// reopensClosed: the issue is unresolved and its event time reopens a row closed as reason at closedAt. A fixed or
+// duplicate row needs an event after the close. A quiet-watch row also reopens for an event after its floor cutoff
+// (closedAt minus bugsinkQuiet, a late-observed event) and not after closedAt plus bugsinkQuiet: event time, not
+// poll time, bounds the window.
+func (is bugsinkIssue) reopensClosed(reason string, closedAt time.Time) bool {
+	if reason != problemCloseQuietWatch {
+		return is.failsSince(closedAt)
+	}
+	return is.failsSince(closedAt.Add(-bugsinkQuiet)) && !is.LastSeen.After(closedAt.Add(bugsinkQuiet))
 }
 
 // failsSince: the issue is neither resolved nor muted in Bugsink and had an event after t.
@@ -863,7 +888,7 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 		return is, nil
 	}
 	lastSeen, err := time.Parse(time.RFC3339Nano, raw.LastSeen)
-	if err != nil {
+	if err != nil || lastSeen.After(time.Now().Add(24*time.Hour)) {
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": invalid last_seen")
 	}
 	is.LastSeen = &lastSeen

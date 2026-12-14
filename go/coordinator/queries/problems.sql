@@ -310,15 +310,18 @@ WHERE state = 'open' AND (
 );
 
 -- name: ProblemsExpireWatching :execrows
--- A watch term that ended with an event inside it: back to working with a wake, marked until an open fix task is
--- linked or the Problem is escalated (watch_noisy_at).
+-- A watch term that ended with an event during the watch (after phase_at) and inside the floor: back to working with one wake, marked until an
+-- open fix task is linked or the Problem is escalated (watch_noisy_at).
 UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired', watch_noisy_at = now()
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at > @watch_before::timestamptz;
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= @term_before::timestamptz AND seen_at > phase_at AND seen_at > @floor_cutoff::timestamptz;
 
 -- name: ProblemsQuietWatch :many
--- Watches whose term ended with no event inside it: they close as quiet-watch.
+-- Watches whose term ended and whose last event is not after the floor cutoff. A Bugsink Problem also needs a valid
+-- read after its term ended (event_observed_at); an unknown or stale observation proves nothing.
 SELECT id, seen_at FROM problem
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at <= @watch_before::timestamptz
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= @term_before::timestamptz
+ AND seen_at <= @floor_cutoff::timestamptz
+ AND (cause NOT LIKE 'problem:bugsink:%' OR event_observed_at >= phase_at + make_interval(secs => @term_secs::float8))
 ORDER BY seq FOR UPDATE;
 
 -- name: ProblemWorkOpenTask :one

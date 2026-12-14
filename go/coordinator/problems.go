@@ -1765,10 +1765,13 @@ const (
 // problemCloseQuietWatch: the close reason of a watch whose term ended with no event in it.
 const problemCloseQuietWatch = "quiet-watch"
 
+// problemEventFloor: a Problem with an event this recently is never closed automatically; separate from the watch term.
+const problemEventFloor = 7 * 24 * time.Hour
+
 // quietWatchNote: the note of a quiet-watch close, with the term and the last event.
 func quietWatchNote(term time.Duration, seen time.Time) string {
-	return fmt.Sprintf("Closed as quiet-watch: no event in the watch term of %s. Last event %s.",
-		term.Round(time.Minute), seen.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("Closed as quiet-watch: the watch term of %s ended with no event in the last seven days. Last event %s UTC.",
+		term.Round(time.Minute), seen.UTC().Format("2006-01-02T15:04:05Z"))
 }
 
 // problemTaskCode: a task code inside a Problem's work.
@@ -1798,7 +1801,8 @@ func problemsWatch(q *Request) error {
 		ttl = problemWatchTTL
 	}
 	before := tstz(now.Add(-ttl))
-	quiet, err := q.db().ProblemsQuietWatch(q.ctx(), before)
+	quiet, err := q.db().ProblemsQuietWatch(q.ctx(), db.ProblemsQuietWatchParams{TermBefore: before,
+		FloorCutoff: tstz(now.Add(-problemEventFloor)), TermSecs: ttl.Seconds()})
 	if err != nil {
 		return err
 	}
@@ -1807,7 +1811,7 @@ func problemsWatch(q *Request) error {
 			return err
 		}
 	}
-	expired, err := q.db().ProblemsExpireWatching(q.ctx(), before)
+	expired, err := q.db().ProblemsExpireWatching(q.ctx(), db.ProblemsExpireWatchingParams{TermBefore: before, FloorCutoff: tstz(now.Add(-problemEventFloor))})
 	if err != nil {
 		return err
 	}

@@ -37,17 +37,19 @@ func (q *Queries) BugsinkClosedProblemLock(ctx context.Context, arg BugsinkClose
 const bugsinkClosedProblems = `-- name: BugsinkClosedProblems :many
 SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, closed_at::timestamptz AS closed_at,
  close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
- FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at FROM problem WHERE cause LIKE $1::text || '%' AND state = 'closed'
+ FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, event_observed_at FROM problem WHERE cause LIKE $1::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
- WHERE p.close_reason IN ('fixed','duplicate','quiet-watch') AND p.closed_at > $2::timestamptz
+ WHERE ((p.close_reason IN ('fixed','duplicate') AND p.closed_at > $2::timestamptz)
+  OR (p.close_reason = 'quiet-watch' AND p.closed_at > $3::timestamptz))
  AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.state = 'open') ORDER BY p.seq
 `
 
 type BugsinkClosedProblemsParams struct {
-	Prefix string
-	Since  pgtype.Timestamptz
+	Prefix     string
+	Since      pgtype.Timestamptz
+	SinceQuiet pgtype.Timestamptz
 }
 
 type BugsinkClosedProblemsRow struct {
@@ -59,11 +61,11 @@ type BugsinkClosedProblemsRow struct {
 	BugsinkProject string
 }
 
-// The newest closed row of each Bugsink cause without an open row, closed as fixed, duplicate or quiet-watch after since: the
+// The newest closed row of each Bugsink cause without an open row, closed as fixed or duplicate after since, or quiet-watch after since_quiet: the
 // reopen check of the bugsink-reopen pass. A duplicate counts only while its canonical problem (the note
 // "Duplicate of P-<seq>" problemUpdateOp writes) is closed too, so one error never holds two open problems.
 func (q *Queries) BugsinkClosedProblems(ctx context.Context, arg BugsinkClosedProblemsParams) ([]BugsinkClosedProblemsRow, error) {
-	rows, err := q.db.Query(ctx, bugsinkClosedProblems, arg.Prefix, arg.Since)
+	rows, err := q.db.Query(ctx, bugsinkClosedProblems, arg.Prefix, arg.Since, arg.SinceQuiet)
 	if err != nil {
 		return nil, err
 	}
@@ -209,8 +211,18 @@ func (q *Queries) BugsinkPendingList(ctx context.Context) ([]BugsinkPending, err
 	return items, nil
 }
 
+const bugsinkProblemObserved = `-- name: BugsinkProblemObserved :exec
+UPDATE problem SET event_observed_at = now() WHERE id = $1 AND state = 'open'
+`
+
+// A valid read with no event time: only the read time.
+func (q *Queries) BugsinkProblemObserved(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, bugsinkProblemObserved, id)
+	return err
+}
+
 const bugsinkProblemSeen = `-- name: BugsinkProblemSeen :exec
-UPDATE problem SET seen_at = $1::timestamptz WHERE id = $2 AND state = 'open' AND seen_at < $1::timestamptz
+UPDATE problem SET seen_at = greatest(seen_at, $1::timestamptz), event_observed_at = now() WHERE id = $2 AND state = 'open'
 `
 
 type BugsinkProblemSeenParams struct {
@@ -218,8 +230,31 @@ type BugsinkProblemSeenParams struct {
 	ID   string
 }
 
-// The issue's last event as the open problem's seen_at, so the watch term sees Bugsink events. Never moves it back.
+// A valid read: the issue's last event as the open problem's seen_at (so the watch term sees Bugsink events; never
+// moved back) and the read time as event_observed_at, in one statement, so a late event is on the row before a close.
 func (q *Queries) BugsinkProblemSeen(ctx context.Context, arg BugsinkProblemSeenParams) error {
 	_, err := q.db.Exec(ctx, bugsinkProblemSeen, arg.Seen, arg.ID)
 	return err
+}
+
+const bugsinkReopenWindow = `-- name: BugsinkReopenWindow :one
+SELECT EXISTS (
+ SELECT 1 FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, event_observed_at FROM problem WHERE cause = $1::text AND state = 'closed' ORDER BY cause, closed_at DESC) p
+ WHERE ((p.close_reason IN ('fixed','duplicate') AND p.closed_at > $2::timestamptz)
+     OR (p.close_reason = 'quiet-watch' AND p.closed_at > $3::timestamptz))
+)::bool AS held
+`
+
+type BugsinkReopenWindowParams struct {
+	Cause      string
+	Since      pgtype.Timestamptz
+	SinceQuiet pgtype.Timestamptz
+}
+
+// Whether the cause's newest closed row is one the reopen pass still reads (and no row is open).
+func (q *Queries) BugsinkReopenWindow(ctx context.Context, arg BugsinkReopenWindowParams) (bool, error) {
+	row := q.db.QueryRow(ctx, bugsinkReopenWindow, arg.Cause, arg.Since, arg.SinceQuiet)
+	var held bool
+	err := row.Scan(&held)
+	return held, err
 }
