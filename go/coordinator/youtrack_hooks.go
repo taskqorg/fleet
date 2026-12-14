@@ -94,7 +94,7 @@ func youtrackAppError(step string, line contract.CallLine, retry string) error {
 	case deref(line.ErrorCode) == "unknown-tool":
 		return fail(403, "YouTrack connection needs project_apps and project_app_attach (connections_set_tools)")
 	case line.Status == 403:
-		return fail(403, "YouTrack refused to "+step+": the connection user needs Update Project and Update App Content in the bound project")
+		return fail(403, "YouTrack refused to "+step+": the connection user needs Update Project, Update App Content and Create Comment in the bound project")
 	case line.Outcome == contract.CallOutcomeUnknown:
 		return fail(503, "YouTrack may or may not have applied: "+step+". "+retry)
 	}

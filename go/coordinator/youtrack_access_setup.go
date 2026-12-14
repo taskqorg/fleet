@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"slices"
+	"strings"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -14,7 +15,8 @@ var youtrackOutsideAppFiles embed.FS
 
 const youtrackOutsideApp = "fleet-outside-access"
 
-func verifyYoutrackGrantBinding(q *Request, g accessGrant) error {
+// youtrackGrantGone: the causes a retry cannot fix: outside agents no longer allowed, or the approved binding gone.
+func youtrackGrantGone(q *Request, g accessGrant) error {
 	if !outsideAgentsAllowed(projectSettingsOf(q, g.ProjectID)) {
 		return fail(403, "The project must allow outside agents")
 	}
@@ -27,6 +29,25 @@ func verifyYoutrackGrantBinding(q *Request, g accessGrant) error {
 		return b.ID == g.YoutrackBinding && b.RemoteProjectID == g.YoutrackProjectID && b.Instance == youtrackInstance
 	}) {
 		return fail(409, "The approved YouTrack binding is no longer active")
+	}
+	return nil
+}
+
+// youtrackGrantMissing: the stored connection preconditions a retry can fix, one error naming every missing item.
+func youtrackGrantMissing(q *Request, g accessGrant) error {
+	m, err := youtrackConnectionMissing(q, g.ProjectID, g.Level)
+	if err != nil {
+		return err
+	}
+	if len(m) > 0 {
+		return fail(403, strings.Join(m, "; "))
+	}
+	return nil
+}
+
+func verifyYoutrackGrantBinding(q *Request, g accessGrant) error {
+	if err := youtrackGrantGone(q, g); err != nil {
+		return err
 	}
 	c, err := hubYoutrackConnection(q, g.ProjectID)
 	if err != nil {

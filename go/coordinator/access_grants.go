@@ -931,10 +931,8 @@ func accessQuestionEnded(q *Request, questionID string, ev questionEvent) error 
 			if err != nil {
 				return err
 			}
-			if err := verifyYoutrackGrantBinding(q, g); err != nil {
-				return err
-			}
-			if g.Level == "read" {
+			// Approval is never rolled back: a missing precondition leaves the grant waiting (provisioning) with its error.
+			if g.Level == "read" && verifyYoutrackGrantBinding(q, g) == nil {
 				return accessGrantTransition(q, id, "ready")
 			}
 		}
@@ -1004,6 +1002,11 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	case "failed":
 		err = accessQueue(q, g.ID, "provisioning", "provision")
 		g.State = "provisioning"
+	case "provisioning":
+		if g.Kind != "youtrack" {
+			return accessGrantView(g, via), fail(409, "Grant "+g.ID+" is provisioning: only a ready or failed grant is checked")
+		}
+		err = accessQueue(q, g.ID, "", "provision") // waiting on a fixable cause: try now
 	default:
 		err = fail(409, "Grant "+g.ID+" is "+g.State+": only a ready or failed grant is checked")
 	}

@@ -39,15 +39,20 @@ func youtrackLevelAllows(level, required string) bool {
 	return level == required || level == "write" || level == "comment" && required == "read"
 }
 
-func hubYoutrackConnection(q *Request, project string) (*apiConnection, error) {
-	c, err := unscoped(q, func() (*apiConnection, error) {
+func youtrackStoredConnection(q *Request) (*apiConnection, error) {
+	return unscoped(q, func() (*apiConnection, error) {
 		return apiConnectionMaybe(q, "connection:"+youtrackConnection)
 	})
-	if err != nil || c == nil {
+}
+
+func youtrackConnectionUsable(c *apiConnection, project string) bool {
+	return c.Provider == youtrackConnection && c.Intake == "all" && connAllowedFor(*c, mintRun{ProjectID: &project})
+}
+
+func hubYoutrackConnection(q *Request, project string) (*apiConnection, error) {
+	c, err := youtrackStoredConnection(q)
+	if err != nil || c == nil || !youtrackConnectionUsable(c, project) {
 		return nil, err
-	}
-	if c.Provider != youtrackConnection || c.Intake != "all" || !connAllowedFor(*c, mintRun{ProjectID: &project}) {
-		return nil, nil
 	}
 	return c, nil
 }
@@ -64,19 +69,58 @@ func requireHubYoutrackLevel(c *apiConnection, level string) error {
 	return nil
 }
 
+// youtrackSetupTools: the connection tools that installing and attaching the outside-access app needs (comment and write).
+var youtrackSetupTools = []string{"project_apps", "project_app_attach"}
+
+// youtrackConnectionMissing names, with its fix, each stored connection precondition a grant of level lacks: the
+// connection itself and every tool the level serves or provisions with. Stored state only: no YouTrack call.
+func youtrackConnectionMissing(q *Request, project, level string) ([]string, error) {
+	c, err := youtrackStoredConnection(q)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return []string{"the YouTrack connection is missing (fix: connect YouTrack)"}, nil
+	}
+	var out []string
+	if !youtrackConnectionUsable(c, project) {
+		out = append(out, "the YouTrack connection is not allowed for this project (fix: intake all and this project in its access)")
+	}
+	need := func(name string) {
+		if !slices.Contains(c.Tools, name) {
+			out = append(out, "connection tool "+name+" is missing (fix: grant it on the YouTrack connection)")
+		}
+	}
+	for _, tool := range hubYoutrackTools {
+		if youtrackLevelAllows(level, tool.level) {
+			need(tool.name)
+		}
+	}
+	if level != "read" {
+		for _, name := range youtrackSetupTools {
+			need(name)
+		}
+	}
+	return out, nil
+}
+
+// bindYoutrackAccessGrant checks the stored preconditions of a YouTrack grant and refuses with one 400 that lists every
+// missing item and its fix (docs/designs/fleet-project-access.md#outside-agent-youtrack-access).
 func bindYoutrackAccessGrant(q *Request, project, server, level string, payload *accessGrantPayload) error {
 	key := payload.Scope.YoutrackProject
 	if server != "" || !sameScope(payload.Scope, contract.AccessScope{YoutrackProject: key}) {
 		return fail(400, "YouTrack grants use scope.youtrackProject and no access server")
 	}
+	var missing []string
 	if !outsideAgentsAllowed(projectSettingsOf(q, project)) {
-		return fail(403, "The project must allow outside agents")
+		missing = append(missing, "the project does not allow outside agents (fix: allow outside agents in the project settings)")
 	}
 	rows, err := q.db().YoutrackBindingsActive(q.ctx(), &project)
 	if err != nil {
 		return err
 	}
 	var binding *db.YoutrackBinding
+	ambiguous := false
 	for _, row := range rows {
 		b := row.YoutrackBinding
 		if (key != nil && !strings.EqualFold(b.RemoteProjectKey, *key)) || b.Instance != youtrackInstance ||
@@ -84,21 +128,25 @@ func bindYoutrackAccessGrant(q *Request, project, server, level string, payload 
 			continue
 		}
 		if binding != nil && binding.RemoteProjectID != b.RemoteProjectID {
-			return fail(409, "Specify scope.youtrackProject to select a bound YouTrack project")
+			ambiguous = true
 		}
 		if binding == nil {
 			binding = &b
 		}
 	}
-	if binding == nil {
-		return fail(409, "No active YouTrack binding matches this project and scope")
+	switch {
+	case ambiguous:
+		missing = append(missing, "several YouTrack projects are bound (fix: set scope.youtrackProject to one bound project key)")
+	case binding == nil:
+		missing = append(missing, "no active YouTrack binding matches this project and scope (fix: bind the YouTrack project)")
 	}
-	c, err := hubYoutrackConnection(q, project)
+	conn, err := youtrackConnectionMissing(q, project, level)
 	if err != nil {
 		return err
 	}
-	if err := requireHubYoutrackLevel(c, level); err != nil {
-		return err
+	missing = append(missing, conn...)
+	if len(missing) > 0 {
+		return fail(400, "The YouTrack grant cannot be asked yet: "+strings.Join(missing, "; "))
 	}
 	payload.YoutrackBinding = binding.ID
 	payload.YoutrackProjectID = binding.RemoteProjectID

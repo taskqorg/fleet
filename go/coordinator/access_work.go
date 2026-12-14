@@ -16,6 +16,9 @@ import (
 	"fleet/coordinator/db"
 )
 
+// youtrackGrantRetry: how long an approved YouTrack grant waits on a fixable cause before it is tried again.
+const youtrackGrantRetry = 5 * time.Minute
+
 func init() {
 	kitRegister(&kitQueue{Name: "access-work", Period: 2 * time.Second, Limit: 4, Workers: 1, Due: accessWorkDue, Step: accessWorkStep,
 		Retry: kitRetry{Table: "access_work", Key: "grant_id", Guard: `access_work.attempts=$5::int`, Class: func(error) string { return "access_work_failed" }}})
@@ -61,8 +64,14 @@ func accessWorkStep(q *Request, now time.Time, c *kitClaim) error {
 		return accessWorkRecord(q, now, g, out.Op, out)
 	}
 	if g.Kind == "youtrack" {
-		if err := verifyYoutrackGrantBinding(q, g); err != nil {
+		if err := youtrackGrantGone(q, g); err != nil {
+			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: err.Error(), Gone: true})
+		}
+		if err := youtrackGrantMissing(q, g); err != nil {
 			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: err.Error()})
+		}
+		if g.Level == "read" { // nothing to provision: the checks above are the whole probe
+			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Op: w.Op})
 		}
 		c.Call = youtrackAccessSetup(q.app, g)
 		return nil
@@ -104,8 +113,10 @@ func accessPlanOf(q *Request, g accessGrant, op string) (accessPlan, error) {
 // a revoke that worked revokes it, one that failed keeps it revoking with its error (access_grant_revoke runs it again).
 func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out accessOutcome) error {
 	if g.Kind == "youtrack" && out.Error == "" {
-		if err := verifyYoutrackGrantBinding(q, g); err != nil {
-			out.Error = err.Error()
+		if err := youtrackGrantGone(q, g); err != nil {
+			out.Error, out.Gone = err.Error(), true
+		} else if err := youtrackGrantMissing(q, g); err != nil {
+			out.Error = err.Error() // a precondition lost while the call ran: wait, never activate
 		}
 	}
 	res := contract.AccessCheckResult{At: now.UnixMilli(), Ok: out.Error == "", Steps: out.Steps}
@@ -125,6 +136,13 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 	}
 	var err error
 	switch {
+	case g.Kind == "youtrack" && !res.Ok && !out.Gone && op != "revoke" && g.State == "provisioning":
+		// Approved and waiting: the error names what is missing; the work stays and the next pass (five minutes, or
+		// access_grant_check at once) provisions it without a second approval.
+		if err = note("probe", res); err == nil {
+			err = kitSchedule(q, "access-work", g.ID, now.Add(youtrackGrantRetry))
+		}
+		return err
 	case op != "revoke" && g.State == "revoking": // revoked meanwhile: the revoke that replaced this work decides
 		err = note("probe", res)
 	case op == "revoke" && res.Ok && g.State == "revoking":
