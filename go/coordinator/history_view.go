@@ -74,6 +74,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 			var tool string
 			if json.Unmarshal(s.e.Detail["tool"], &tool) == nil && tool != "" {
 				s.e.Title = "Outside agent · " + tool
+				var d string
+				if json.Unmarshal(s.e.Detail["detail"], &d) == nil && d != "" && strings.HasPrefix(tool, "youtrack_") {
+					s.e.Title += " · " + d
+				}
 			}
 		}
 		s.e.FirstAt, s.e.N = s.e.At, 1

@@ -54,6 +54,9 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 			var output any
 			switch tool {
 			case "outside_issues_search":
+				if q := args.(hubYoutrackProviderArgs).Query; strings.ContainsAny(q, "()") || !strings.HasPrefix(q, "project: {FLT}") {
+					t.Fatalf("Search query %q", q)
+				}
 				output = []youtrackIssue{provider.issues[ytTestFirst], provider.issues[ytTestRemoteOther]}
 			case "outside_comment_ready":
 				if !commentAppEnabled {
@@ -80,6 +83,9 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 				params := args.(hubYoutrackProviderArgs)
 				if params.BoundProject != ytTestProject || params.Issue != issueKey {
 					t.Fatalf("Wrong comment target: %v", params)
+				}
+				if !strings.Contains(params.Text, "via Fleet") || !strings.Contains(params.Text, email) {
+					t.Fatalf("Comment lacks attribution: %q", params.Text)
 				}
 				posts++
 				output = doc{"id": "4-12", "text": params.Text}
@@ -195,6 +201,9 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	if reply := call("issues_search", doc{"query": "project: OTHER"}, true); strings.Contains(reply, "OTHER-1") || !strings.Contains(reply, issueKey) {
 		t.Fatalf("Search scope: %s", reply)
 	}
+	if reply := call("issues_search", doc{"query": "issue id: " + issueKey}, true); strings.Contains(reply, "OTHER-1") || !strings.Contains(reply, issueKey) {
+		t.Fatalf("Text search: %s", reply)
+	}
 	call("issue_get", doc{"issue": issueKey}, true)
 	call("comment_add", doc{"issue": ytTestRemoteOther, "text": "Refuse by immutable ID"}, false)
 	call("comment_add", doc{"issue": "OTHER-1", "text": "Refuse by readable key"}, false)
@@ -212,6 +221,12 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	var record callData
 	if err != nil || json.Unmarshal(history, &record) != nil || deref(record.AgentConnectionID) != "yt-agent" || deref(record.McpSessionID) != "mcp-yt-test" {
 		t.Fatalf("Comment attribution: %s, %v", history, err)
+	}
+	if deref(record.Detail) != issueKey {
+		t.Fatalf("History lacks the issue: %s", history)
+	}
+	if !strings.Contains(hubYoutrackAttribution(person), person.Email+") via Fleet") {
+		t.Fatalf("Attribution: %q", hubYoutrackAttribution(person))
 	}
 	var own contract.MyAccessReply
 	headers := map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": email}
