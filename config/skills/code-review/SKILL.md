@@ -43,6 +43,14 @@ F<number> [<level>] <clause>: <text>
 
 Number findings in order starting at `F1`. In later rounds keep the numbers of carried findings and number new ones after the highest number supplied from earlier rounds. Use one of the three literal level tags above. For the clause, use `task text L<number>` or a repository-relative design reference in `path#section-anchor` form. Use `-` when no clause applies, except that a `brief-design` finding always names its clause. The text describes the observed issue on the same line.
 
+A blocking `code` finding also carries:
+
+- The defect class: the rule that is broken and every input the reviewer knows that breaks it, not one example.
+- Evidence: a failing test, or a concrete reachable scenario (inputs, steps, wrong result). A hypothetical race or a suspicion from reading alone is one non-blocking line in the PR description.
+- In rounds 2+, a list of behaviour that is present in the new head, absent in the previous reviewed head and not required by an open finding. Each item is a blocking finding "remove it", not "finish it".
+
+For a task with visual impact the review input must include the owner's chosen design and the browser comparison captures. Without them a design-first finding does not block; list it as a question for the PM.
+
 A round fails only for a `code` finding that meets the defect definition, cites the clause it breaks and is eligible in that round. In the verdict's `Fail: <reason>` line, cite the blocking finding numbers and their clauses. An uncited finding stays non-blocking. Brief-design findings, neighbouring subsystem findings and other non-blocking remarks each become one line in the PR description and require no push. On both Pass and Fail include a count line, for example `design findings: 2, neighbouring: 1`. Accept the writer's answer “out of scope, written into the PR text” for a `brief-design` or `neighbouring-subsystem` finding. That answer does not apply to `code` findings.
 
 ## Depth levels
@@ -87,7 +95,7 @@ Review `origin/<base>...HEAD` inside the managed worktree as a self-check, then 
    - **Later rounds (round 2+)**: pass the previous reviewed head (for reviewers with Git), the open numbered findings from earlier rounds, and the delta patch since that head (`git diff <prev_head>..HEAD`, inline when small or attached via `artifact_save` + `attachments`, so shell-less reviewers can inspect the exact changed lines). Ask the reviewer to check only those earlier findings plus the delta and apply [Findings and verdict](#findings-and-verdict).
    - Wait for the reviewer's result (`Review result stored as <artifactId>`) and read it with `artifact_get`. Only `Pass` on the exact head sets the check.
    - **Non-blocking remarks (on both `Pass` and `Fail`)**: never push a commit for non-blocking remarks. Record them as one line each in the PR description via an authorized PR-update tool (or, if the PR already exists and no PR-body edit tool is granted, include them in the delivery summary / task handoff without pushing).
-   - **On a cited `Fail`**: On `Fail`, fix the findings, commit, push with `publish_draft`, and request a review of the new head. Fix only the blocking defects. If reviewer admission returns `409 "review not converging"`, end the turn. Fleet handles the [replan and any owner decision](../../../docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded). Each review attests only to the head it names.
+   - **On a cited `Fail`**: On `Fail`, fix the findings, commit, push with `publish_draft`, and request a review of the new head. Fix only the blocking defects, and close each defect class: add one table test over every input the finding names plus the sibling inputs you find, and list the covered inputs in the reply to the reviewer. Add no behaviour the findings do not require; a fix that adds a button, identifier, retry or cooldown becomes a blocking finding "remove it". If reviewer admission returns `409 "review not converging"`, end the turn. Fleet handles the [replan and any owner decision](../../../docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded). Each review attests only to the head it names.
    - **On an unsupported verdict**: if a `Fail` has no cited blocking code finding, record its remarks in the PR description and ask for a corrected verdict on the same head. If Fleet calls the verdict unreadable, ask for the same head's verdict in the required form.
 
 7. **Record and finish via `project-publishing`**
