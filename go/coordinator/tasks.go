@@ -62,7 +62,7 @@ var taskTransitions = map[string][]string{
 	"waiting":     {"queued", "in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
 	"paused":      {"queued", "in_progress", "waiting", "cancelled"},
 	"completed":   nil,
-	"failed":      {"completed"},
+	"failed":      {"completed", "queued"},
 	"cancelled":   nil,
 }
 
@@ -79,6 +79,7 @@ var taskRules = map[string]taskRule{
 	"hold":                {[]string{"queued"}, "paused"},
 	"release":             {[]string{"paused"}, "previous"},
 	"resume":              {[]string{"paused"}, "previous"},
+	"retry":               {[]string{"failed"}, "queued"},
 	"cancel":              {[]string{"queued", "in_progress", "waiting", "paused"}, "cancelled"},
 }
 
@@ -3408,6 +3409,7 @@ func init() {
 			return taskDetail(q, r.TaskId)
 		})
 	}
+	op("task_retry", taskRetry)
 	op("task_get", func(q *Request, r *contract.TaskGetRequest) (contract.TaskDetail, error) {
 		if !idOK(r.TaskId) {
 			return contract.TaskDetail{}, fail(400, "Expected taskId")

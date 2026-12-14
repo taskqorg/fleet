@@ -553,6 +553,7 @@ type Request struct {
 	agent              string    // execution:<id> when a host agent calls on behalf of its director
 	agentRunProject    string    // set only after proving the project execution and its conversation match
 	reviewReplanWake   *kitClaim // external evidence for the current task wake
+	avoidHost          string    // task_retry: the host the next run skips (a start-request property, never stored on the task)
 	reviewReplanTask   string    // coordinator-owned writer continuation after an applied replan
 	reviewReplanParent *string   // replan admission and its stopped writer, when one exists
 	hubFleet           *hubFleetCall
@@ -564,7 +565,7 @@ type Request struct {
 	// unknownEmail: the email Access signed in for a person Fleet does not know, set only for boot (bootUnknownAllowed).
 	unknownEmail string
 	body         json.RawMessage
-	accessSplit  bool              // live gateway confirmation sampled before the Access read transaction
+	accessSplit  bool                 // live gateway confirmation sampled before the Access read transaction
 	taskYoutrack *taskYoutrackLink    // verified before the task_create write transaction
 	reviewQuota  *reviewQuotaSnapshot // quota links and readings loaded before session_start takes GLOBAL (reviewer_placement.go)
 	tx           pgx.Tx

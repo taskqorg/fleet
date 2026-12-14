@@ -139,3 +139,9 @@ SELECT EXISTS (
  WHERE project_id = @project_id::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'republish_draft')
    AND value->>'error' IS NULL AND value->>'branch' = @branch::text AND value->>'headSha' = @head_sha::text
 );
+
+-- name: TaskRetryReply :one
+-- The reply of the first task_retry that carried this requestId, for an exact replay.
+SELECT (payload->'fallback'->'reply')::text AS reply FROM audit_log
+WHERE target = @target::text AND field = 'retry' AND payload->'fallback'->>'requestId' = @request_id::text
+ORDER BY seq LIMIT 1;

@@ -17,6 +17,10 @@ SELECT EXISTS (SELECT 1 FROM host WHERE host_id=$1 AND state='removed');
 -- A host record or an observation names the host.
 SELECT EXISTS (SELECT 1 FROM host WHERE host_id= @host_id::text UNION ALL SELECT 1 FROM host_observation WHERE id= @host_id::text);
 
+-- name: HostRegisteredInProject :one
+-- task_retry avoidHost: a host record that is not removed and belongs to no other project.
+SELECT EXISTS (SELECT 1 FROM host WHERE host_id = @host_id::text AND state <> 'removed' AND coalesce(project_id, '') IN ('', @project_id::text));
+
 -- name: HostRemovedSecretCount :one
 SELECT count(*) FROM host WHERE removed_secret_hash=$1;
 
