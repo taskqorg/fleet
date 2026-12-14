@@ -219,3 +219,8 @@ ORDER BY e.seq LIMIT 100;
 INSERT INTO host_diagnosis(host_id, requested_at)
 SELECT id, now() FROM host_observation WHERE last_seen_at > now() - interval '2 minutes' AND tombstoned_at IS NULL
 ON CONFLICT (host_id) DO UPDATE SET requested_at = now();
+
+-- name: HostRegisteredForProject :one
+-- task_retry avoidHost: a registered host (not removed) that belongs to no other project.
+SELECT EXISTS (SELECT 1 FROM host WHERE host_id= @host_id::text AND state<>'removed'
+ AND (project_id IS NULL OR project_id='' OR project_id= @project_id::text));

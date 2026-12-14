@@ -619,6 +619,24 @@ func (q *Queries) HostRegister(ctx context.Context, arg HostRegisterParams) erro
 	return err
 }
 
+const hostRegisteredForProject = `-- name: HostRegisteredForProject :one
+SELECT EXISTS (SELECT 1 FROM host WHERE host_id= $1::text AND state<>'removed'
+ AND (project_id IS NULL OR project_id='' OR project_id= $2::text))
+`
+
+type HostRegisteredForProjectParams struct {
+	HostID    string
+	ProjectID string
+}
+
+// task_retry avoidHost: a registered host (not removed) that belongs to no other project.
+func (q *Queries) HostRegisteredForProject(ctx context.Context, arg HostRegisteredForProjectParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hostRegisteredForProject, arg.HostID, arg.ProjectID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const hostRemoveCounts = `-- name: HostRemoveCounts :one
 SELECT
  (SELECT count(*) FROM execution WHERE host_id= $1::text AND state IN ('preparing','running','waiting'))::bigint AS running,

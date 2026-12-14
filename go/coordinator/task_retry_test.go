@@ -241,3 +241,35 @@ func TestTaskRetryNonPMAgentRefused(t *testing.T) {
 		t.Fatalf("state = %s", state)
 	}
 }
+
+// Refusals before any write: a non-owner person, an open dependency and a blank avoidHost.
+func TestTaskRetryRefusalsChangeNothing(t *testing.T) {
+	e := retryFixture(t)
+	h := e.ownerHeaders()
+	task, _ := seedFailedRetryTask(t, e)
+	blocker := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id, project_id, title, state, directed_by) VALUES ($1,'hello-world','Blocker','in_progress',$2)`, blocker, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO task_dependency(task_id,depends_on_task_id,kind) VALUES ($1,$2,'blocks')`, task, blocker)
+	if code, _ := e.callJSON(t, "POST", "/api/ops/task_retry", doc{"taskId": task, "reason": "x"}, h); code != 409 {
+		t.Fatalf("open dependency = HTTP %d, want 409", code)
+	}
+	lifecycleSQL(t, e, `DELETE FROM task_dependency WHERE task_id=$1`, task)
+	if code, _ := e.callJSON(t, "POST", "/api/ops/task_retry", doc{"taskId": task, "reason": "x", "avoidHost": "  "}, h); code != 400 {
+		t.Fatalf("blank avoidHost = HTTP %d, want 400", code)
+	}
+	p := *e.app.peopleSnapshot().person(testOwnerEmail)
+	p.Owner = false
+	err := e.appStore.Write(e.ctx, &Request{app: e.app, person: &p}, nil, func(q *Request) error {
+		_, err := taskRetry(q, &contract.TaskRetryRequest{TaskId: task, Reason: "x"})
+		return err
+	})
+	var he *HTTPError
+	if !asHTTP(err, &he) || (he.Code != 403 && he.Code != 404) {
+		t.Fatalf("non-owner person = %v, want a refusal", err)
+	}
+	var state string
+	_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM task WHERE id=$1`, task).Scan(&state)
+	if state != "failed" {
+		t.Fatalf("state = %s", state)
+	}
+}

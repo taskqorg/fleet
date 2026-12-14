@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"fleet/contract"
@@ -24,9 +25,14 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if reason == "" {
 		return none, fail(400, "Expected reason")
 	}
-	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
-		return none, err
+	host := ""
+	if r.AvoidHost != nil {
+		if host = strings.TrimSpace(*r.AvoidHost); host == "" {
+			return none, fail(400, "avoidHost, when given, names a registered host")
+		}
 	}
+	// Lock order: the session lock before the task row, as message admission takes them. The latest run is read
+	// unlocked to find its session, then read again under both locks.
 	t, err := taskLoad(q, id)
 	if err != nil {
 		return none, err
@@ -34,22 +40,28 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if err := taskRetryAuthority(q, deref(t.ProjectID)); err != nil {
 		return none, err
 	}
-	last, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	probe, err := retryLatestRun(q, id)
+	if err != nil {
 		return none, err
 	}
-	requestID := ""
-	if rid := deref(r.RequestId); rid != "" {
-		requestID = "task-retry:" + id + ":" + rid
-		var first []byte
-		err := q.tx.QueryRow(q.ctx(), `SELECT payload->'fallback'->'reply' FROM audit_log
-			WHERE target=$1 AND field='retry' AND payload->'fallback'->>'requestId'=$2`, "task:"+id, rid).Scan(&first)
-		if err == nil && len(first) > 0 {
-			var reply contract.TaskDetail
-			return reply, json.Unmarshal(first, &reply) // a replay returns the first result
-		}
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if probe != nil && probe.SessionID != "" {
+		if err := kitLock(q, "session:"+probe.SessionID); err != nil {
 			return none, err
+		}
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+		return none, err
+	}
+	if t, err = taskLoad(q, id); err != nil {
+		return none, err
+	}
+	latest, err := retryLatestRun(q, id)
+	if err != nil {
+		return none, err
+	}
+	if rid := deref(r.RequestId); rid != "" {
+		if reply, found, err := retryReplay(q, id, rid); err != nil || found {
+			return reply, err // a replay returns the first result
 		}
 	}
 	if t.State != db.TaskStateFailed {
@@ -60,7 +72,14 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	} else if installed {
 		return none, fail(409, "The task has a retained installation: use the installed-delivery recovery control")
 	}
-	host := strings.TrimSpace(deref(r.AvoidHost))
+	if (probe == nil) != (latest == nil) || (latest != nil && probe.SessionID != latest.SessionID) {
+		return none, fail(409, "The task's latest run changed while retrying; retry again")
+	}
+	if open, err := openDependency(q, id); err != nil {
+		return none, err
+	} else if open {
+		return none, fail(409, "The task has an open dependency: retry after it completes")
+	}
 	if host != "" {
 		if ok, err := hostRegisteredFor(q, host, deref(t.ProjectID)); err != nil {
 			return none, err
@@ -68,18 +87,12 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 			return none, fail(400, "Host "+host+" is not registered in the project")
 		}
 	}
-	e, err := executionMaybe(q, last.ID)
+	s, err := retrySession(q, t, latest)
 	if err != nil {
 		return none, err
 	}
-	s, err := retrySession(q, t, e)
-	if err != nil {
-		return none, err
-	}
-	if requestID == "" {
-		requestID = "task-retry:" + id + ":" + newID()
-	}
-	if s.ArchivedAt != nil { // all checks passed: the first write
+	// Every check passed: the writes start here and roll back together on any refusal.
+	if s.ArchivedAt != nil {
 		if _, err := unarchiveSession(q, *s, "task_retry: "+reason); err != nil {
 			return none, err
 		}
@@ -91,13 +104,18 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	q.avoidHost = host
 	input := fmt.Sprintf("Fleet retry of failed task %s. Inspect the failed run and its error, resume the existing task and worktree from retained work, and record the result with worker_done.\n\nRetry reason:\n%s",
 		firstString(deref(t.Code), t.Title), reason)
-	continued, err := submitTaskContinuation(q, s, requestID, input)
+	// A fresh message identity: the caller's requestId is replayed through the audit, never the session's message namespace.
+	continued, err := submitTaskContinuation(q, s, "task-retry:"+id+":"+newID(), input)
 	q.avoidHost = ""
 	if err != nil {
+		var he *HTTPError
+		if asHTTP(err, &he) && he.Code != 409 && he.Code < 500 {
+			return none, fail(409, "The latest run's session cannot take the retried run: "+he.Msg)
+		}
 		return none, err
 	}
 	if continued == nil {
-		return none, fail(409, "The task's conversation is busy; retry again when it is idle")
+		return none, fail(409, "The latest run's session cannot start the run now: it is queued behind another turn or a workspace release")
 	}
 	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
 		return none, err
@@ -108,9 +126,59 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	}
 	var fallback json.RawMessage
 	if rid := deref(r.RequestId); rid != "" {
-		fallback = jsonBytes(map[string]any{"requestId": rid, "reply": reply})
+		fallback = jsonBytes(retryReceipt{RequestID: rid, Reply: reply})
 	}
 	return reply, audit(q, "task:"+id, "retry", "failed", "queued", auditExtra{ProjectID: t.ProjectID, Reason: reason, Note: host, Fallback: fallback})
+}
+
+// retryReceipt is the first result of a retry, kept in its audit row so a replay with the same requestId returns it.
+type retryReceipt struct {
+	RequestID string              `json:"requestId"`
+	Reply     contract.TaskDetail `json:"reply"`
+}
+
+func retryReplay(q *Request, id, requestID string) (contract.TaskDetail, bool, error) {
+	rows, err := q.db().AuditRecords(q.ctx(), db.AuditRecordsParams{Target: "task:" + id, Lim: 500})
+	if err != nil {
+		return contract.TaskDetail{}, false, err
+	}
+	for _, row := range rows {
+		var rec struct {
+			Field    string       `json:"field"`
+			Fallback retryReceipt `json:"fallback"`
+		}
+		if json.Unmarshal(row.Data, &rec) == nil && rec.Field == "retry" && rec.Fallback.RequestID == requestID {
+			return rec.Fallback.Reply, true, nil
+		}
+	}
+	return contract.TaskDetail{}, false, nil
+}
+
+// retryLatestRun: the task's newest run in any of its conversations, whatever its state (a superseded or deadline
+// cancel counts), nil when it has none.
+func retryLatestRun(q *Request, id string) (*agentExecution, error) {
+	sids, err := q.db().TaskSessionIDs(q.ctx(), &id)
+	if err != nil {
+		return nil, err
+	}
+	if last, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id}); err == nil {
+		if last.SessionID != nil && !slices.Contains(sids, *last.SessionID) {
+			sids = append(sids, *last.SessionID)
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	var latest *agentExecution
+	for _, sid := range sids {
+		runs, err := agentExecutions(q, sid)
+		if err != nil {
+			return nil, err
+		}
+		if n := len(runs); n > 0 && (latest == nil || runs[n-1].CreatedAt > latest.CreatedAt) {
+			latest = &runs[n-1]
+		}
+	}
+	return latest, nil
 }
 
 // taskRetryAuthority: the project's PM bot, the coordinator or a person, each with current write access on the project.
@@ -120,6 +188,9 @@ func taskRetryAuthority(q *Request, project string) error {
 		return denied
 	}
 	if q.agent == "" {
+		if !q.person.Owner {
+			return fail(403, "Only the owner or the project's PM bot may retry a task")
+		}
 		return nil
 	}
 	e, err := getExecution(q, strings.TrimPrefix(q.agent, "execution:"))
@@ -146,15 +217,7 @@ func taskRetryAuthority(q *Request, project string) error {
 // hostRegisteredFor: a host record that is not removed and belongs to no other project.
 func hostRegisteredFor(q *Request, host, project string) (bool, error) {
 	return unscoped(q, func() (bool, error) {
-		if removed, err := q.db().HostRemovedByHostID(q.ctx(), host); err != nil || removed {
-			return false, err
-		}
-		var scope *string
-		err := q.tx.QueryRow(q.ctx(), `SELECT project_id FROM host WHERE host_id=$1`, host).Scan(&scope)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		return err == nil && (scope == nil || *scope == "" || *scope == project), err
+		return q.db().HostRegisteredForProject(q.ctx(), db.HostRegisteredForProjectParams{HostID: host, ProjectID: project})
 	})
 }
 
