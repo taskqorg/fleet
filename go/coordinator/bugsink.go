@@ -551,7 +551,7 @@ func bugsinkPend(q *Request, issue, project, title string) (bool, error) {
 	}
 	now := time.Now()
 	if held, err := q.db().BugsinkReopenWindow(q.ctx(), db.BugsinkReopenWindowParams{Cause: cause,
-		Since: tstz(now.Add(-bugsinkQuiet)), SinceQuiet: tstz(now.Add(-2 * bugsinkQuiet))}); err != nil || held {
+		Since: tstz(now.Add(-bugsinkQuiet - bugsinkReadSlack)), SinceQuiet: tstz(now.Add(-2*bugsinkQuiet - bugsinkReadSlack))}); err != nil || held {
 		return true, err
 	}
 	fleetProject, err := bugsinkFleetProject(q, project)
