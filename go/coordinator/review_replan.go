@@ -611,6 +611,9 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 			return fail(400, "Proposed text and live check each allow at most 4,000 Unicode code points")
 		}
 	}
+	if r.ExpectedOutcome != nil && utf8.RuneCountInString(*r.ExpectedOutcome) > utf8.RuneCountInString(planning.OldText) {
+		return fail(400, "A replan narrows the task: the proposed text must not be longer than the original task text. Move what does not fit into separate linked Held tasks, one per cause")
+	}
 	if proposal.OwnerDecision == nil &&
 		(r.ExpectedOutcome == nil || *r.ExpectedOutcome == planning.OldText) &&
 		(r.LiveCheck == nil || strings.TrimSpace(*r.LiveCheck) == planning.OldLiveCheck) {

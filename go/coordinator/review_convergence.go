@@ -269,9 +269,7 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 	if err != nil {
 		return nil, err
 	}
-	if replacementAt.After(since) {
-		since = replacementAt
-	}
+	// The Fail count belongs to the task: a replacement PR does not reset it.
 	problem, err := q.db().TaskReviewReplanProblem(q.ctx(), taskID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -312,10 +310,11 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 		if r.ArtifactStored {
 			reports = append(reports, round)
 		}
-		if !r.FinishedAt.After(restartAt) || r.RequestedAt.Before(replacementAt) || previousHeads[reviewHead] {
+		if !r.FinishedAt.After(restartAt) {
 			continue
 		}
-		if verdict == reviewPass && forgeSHAPattern.MatchString(parsedHead) && r.ArtifactID != "" && r.ArtifactStored {
+		retiredRound := r.RequestedAt.Before(replacementAt) || previousHeads[reviewHead]
+		if verdict == reviewPass && !retiredRound && forgeSHAPattern.MatchString(parsedHead) && r.ArtifactID != "" && r.ArtifactStored {
 			eligible := reviewConvergencePassEligible(q, passPR, r.ExecutionID, parsedHead)
 			// A recovery Pass can move the PR only under the lease it reviewed.
 			if eligible && parsedHead != pr.HeadSha {
