@@ -444,7 +444,7 @@ test('cancellation withdraws task-bound questions and preserves decisions on oth
   const replay = await tool(pm, 'ask', agentArgs);
   assert.equal(replay.id, agent.id);
   assert.equal(replay.state, 'withdrawn');
-  assert.equal(replay.withdrawal.reason, 'Requested launch withdrawn because the task was cancelled');
+  assert.match(replay.withdrawal.reason, /^Task \S+ cancelled: Requested launch withdrawn because the task was cancelled$/);
 });
 
 test('a coordinator follow-up joins and answers the bot-addressed task blocker (Q-CBZ-411, Q-CBZ-413, T-FLT-690)', async () => {
