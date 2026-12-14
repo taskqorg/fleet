@@ -959,9 +959,29 @@ func (q *Queries) TaskSingleRunApprovals(ctx context.Context, taskID string) ([]
 	for rows.Next() {
 		var i Question
 		if err := rows.Scan(
-			&i.ID, &i.Kind, &i.ProjectID, &i.TaskID, &i.ExecutionID, &i.SessionID, &i.Text, &i.Options,
-			&i.AskedBy, &i.AskedAt, &i.Answer, &i.AnsweredBy, &i.AnsweredAt, &i.State, &i.UpdatedAt, &i.Data,
-			&i.Seq, &i.Cause, &i.AddressedTo, &i.RequestID, &i.Code, &i.TombstonedAt, &i.Class,
+			&i.ID,
+			&i.Kind,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.ExecutionID,
+			&i.SessionID,
+			&i.Text,
+			&i.Options,
+			&i.AskedBy,
+			&i.AskedAt,
+			&i.Answer,
+			&i.AnsweredBy,
+			&i.AnsweredAt,
+			&i.State,
+			&i.UpdatedAt,
+			&i.Data,
+			&i.Seq,
+			&i.Cause,
+			&i.AddressedTo,
+			&i.RequestID,
+			&i.Code,
+			&i.TombstonedAt,
+			&i.Class,
 		); err != nil {
 			return nil, err
 		}
