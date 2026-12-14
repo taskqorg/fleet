@@ -834,6 +834,42 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					if task.State == "completed" {
 						t.Fatal("a fixture gap cannot replace a successful work result")
 					}
+					if !tc.displacedCheck {
+						// The ended window waits for proof; an attached outside check supplies it.
+						var open int
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
+							taskRecoveryCause(id, "delivery")).Scan(&open); err != nil || open != 0 || deref(task.WaitReason) != awaitingLiveCheckProof {
+							t.Fatalf("ended window: wait=%q, open delivery problems=%d (%v)", deref(task.WaitReason), open, err)
+						}
+						var release string
+						if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+							proof, err := q.db().TaskDeliveryProof(q.ctx(), id)
+							if err != nil {
+								return err
+							}
+							pr, err := retainedDelivery(proof)
+							release = pr.MergeSHA
+							return err
+						}); err != nil || release == "" {
+							t.Fatalf("retained merge %q (%v)", release, err)
+						}
+						attach := func(version string, affirmative bool) {
+							var detail contract.TaskDetail
+							e.opInto(t, "task_attach_live_check", doc{"taskId": id, "checkedBy": "Invented Checker", "checkedAt": time.Now().UTC().Format(time.RFC3339),
+								"observed": "Invented observation", "installedVersion": version, "affirmative": affirmative}, headers, &detail)
+						}
+						attach(release, false)
+						attach("other-release", true)
+						var counted int
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_external_live_check WHERE task_id=$1 AND matches`, id).Scan(&counted); err != nil || counted != 0 {
+							t.Fatalf("a mismatched or non-affirmative attachment counted: %d (%v)", counted, err)
+						}
+						attach(release, true)
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_external_live_check WHERE task_id=$1 AND matches`, id).Scan(&counted); err != nil || counted != 1 {
+							t.Fatalf("the affirmative attachment did not count: %d (%v)", counted, err)
+						}
+						return
+					}
 					deliveryProblem := assertTaskRecoveryProblem(t, e, id, "delivery", "without an affirmative live check")
 					const idleReason = "Invented idle alert for the exhausted live check"
 					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {

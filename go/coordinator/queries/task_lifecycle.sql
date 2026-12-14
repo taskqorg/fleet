@@ -529,7 +529,7 @@ SELECT v.execution_id, v.deadline, v.verification_key FROM task_delivery_verific
 JOIN execution e ON e.id=v.execution_id WHERE v.task_id=$1 AND e.state IN ('preparing','running','waiting');
 
 -- name: TaskDeliveryVerifiedAt :one
-SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
+SELECT u.verified_at FROM (SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
  WHERE e.task_id=sqlc.arg(task_id) AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND e.project_id IS NOT DISTINCT FROM t.project_id
  AND e.state='succeeded' AND e.observation='confirmed'
@@ -542,7 +542,12 @@ SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
    WHERE v.execution_id=e.id AND v.task_id=e.task_id AND v.project_id IS NOT DISTINCT FROM e.project_id
     AND v.verification_key=sqlc.arg(verification_key)::text AND e.ended_at<=v.deadline)
  ))
- ORDER BY e.ended_at LIMIT 1;
+ UNION ALL
+ SELECT x.checked_at FROM task_external_live_check x
+ WHERE x.task_id=sqlc.arg(task_id) AND sqlc.narg(admitted_execution)::text IS NULL
+ AND x.matches AND x.affirmative AND x.verification_key=sqlc.arg(verification_key)::text
+ AND x.checked_at>=sqlc.arg(delivered_at)::timestamptz
+) u ORDER BY verified_at LIMIT 1;
 
 -- name: TaskInstalledCheckContinuesPublisher :one
 -- The latest primary result is an admitted check, with only reportless turns
@@ -1264,3 +1269,10 @@ SELECT EXISTS (
 SELECT * FROM question WHERE task_id=$1 AND state='answered' AND answer= @rework
  AND (data ? 'designOffer' OR data->'productChoice' ? 'unsealedArtifacts')
 ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskExternalLiveCheckInsert :exec
+INSERT INTO task_external_live_check(id,task_id,project_id,verification_key,matches,affirmative,checked_by,checked_at,observed,installed_version,recorded_by)
+VALUES (@id,@task_id,@project_id,@verification_key,@matches,@affirmative,@checked_by,@checked_at,@observed,@installed_version,@recorded_by);
+
+-- name: TaskExternalLiveChecks :many
+SELECT * FROM task_external_live_check WHERE task_id=$1 ORDER BY checked_at, id;

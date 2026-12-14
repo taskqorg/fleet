@@ -1972,7 +1972,21 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if recoveryBlocked != "" {
 		return recoveryBlocked, time.Time{}, nil
 	}
-	if exhausted || superseded == "" && deliveryCheckRetryUnavailable(installed, attempts, latestID) {
+	if exhausted {
+		// The window ended: wait for an attached or reported live check, no Problem.
+		// An existing delivery Problem stays the recovery control; none is opened here.
+		open, err := q.db().ProblemsOpenOf(q.ctx(), db.ProblemsOpenOfParams{Causes: []string{taskRecoveryCause(t.ID, "delivery")}})
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if len(open) == 0 && deref(t.WaitReason) != awaitingLiveCheckProof {
+			if _, err := taskTransition(q, t.ID, "blocked", awaitingLiveCheckProof); err != nil {
+				return "", time.Time{}, err
+			}
+		}
+		return awaitingLiveCheckProof, time.Time{}, nil
+	}
+	if superseded == "" && deliveryCheckRetryUnavailable(installed, attempts, latestID) {
 		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.")
 	}
 	if len(attempts) == 1 && e != nil && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {

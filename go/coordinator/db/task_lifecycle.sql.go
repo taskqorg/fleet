@@ -1034,7 +1034,7 @@ func (q *Queries) TaskDeliveryVerificationSuperseded(ctx context.Context, arg Ta
 }
 
 const taskDeliveryVerifiedAt = `-- name: TaskDeliveryVerifiedAt :one
-SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
+SELECT u.verified_at FROM (SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
  WHERE e.task_id=$1 AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND e.project_id IS NOT DISTINCT FROM t.project_id
  AND e.state='succeeded' AND e.observation='confirmed'
@@ -1047,7 +1047,12 @@ SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
    WHERE v.execution_id=e.id AND v.task_id=e.task_id AND v.project_id IS NOT DISTINCT FROM e.project_id
     AND v.verification_key=$2::text AND e.ended_at<=v.deadline)
  ))
- ORDER BY e.ended_at LIMIT 1
+ UNION ALL
+ SELECT x.checked_at FROM task_external_live_check x
+ WHERE x.task_id=$1 AND $4::text IS NULL
+ AND x.matches AND x.affirmative AND x.verification_key=$2::text
+ AND x.checked_at>=$3::timestamptz
+) u ORDER BY verified_at LIMIT 1
 `
 
 type TaskDeliveryVerifiedAtParams struct {
@@ -1140,6 +1145,79 @@ func (q *Queries) TaskExecutionHasDeletedRequiredOriginal(ctx context.Context, a
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const taskExternalLiveCheckInsert = `-- name: TaskExternalLiveCheckInsert :exec
+INSERT INTO task_external_live_check(id,task_id,project_id,verification_key,matches,affirmative,checked_by,checked_at,observed,installed_version,recorded_by)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+`
+
+type TaskExternalLiveCheckInsertParams struct {
+	ID               string
+	TaskID           string
+	ProjectID        *string
+	VerificationKey  string
+	Matches          bool
+	Affirmative      bool
+	CheckedBy        string
+	CheckedAt        time.Time
+	Observed         string
+	InstalledVersion string
+	RecordedBy       string
+}
+
+func (q *Queries) TaskExternalLiveCheckInsert(ctx context.Context, arg TaskExternalLiveCheckInsertParams) error {
+	_, err := q.db.Exec(ctx, taskExternalLiveCheckInsert,
+		arg.ID,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.VerificationKey,
+		arg.Matches,
+		arg.Affirmative,
+		arg.CheckedBy,
+		arg.CheckedAt,
+		arg.Observed,
+		arg.InstalledVersion,
+		arg.RecordedBy,
+	)
+	return err
+}
+
+const taskExternalLiveChecks = `-- name: TaskExternalLiveChecks :many
+SELECT id, task_id, project_id, verification_key, matches, affirmative, checked_by, checked_at, observed, installed_version, recorded_by, recorded_at FROM task_external_live_check WHERE task_id=$1 ORDER BY checked_at, id
+`
+
+func (q *Queries) TaskExternalLiveChecks(ctx context.Context, taskID string) ([]TaskExternalLiveCheck, error) {
+	rows, err := q.db.Query(ctx, taskExternalLiveChecks, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskExternalLiveCheck
+	for rows.Next() {
+		var i TaskExternalLiveCheck
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskID,
+			&i.ProjectID,
+			&i.VerificationKey,
+			&i.Matches,
+			&i.Affirmative,
+			&i.CheckedBy,
+			&i.CheckedAt,
+			&i.Observed,
+			&i.InstalledVersion,
+			&i.RecordedBy,
+			&i.RecordedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskFailureDecisions = `-- name: TaskFailureDecisions :one

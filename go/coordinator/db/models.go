@@ -2318,6 +2318,21 @@ type TaskDerived struct {
 	LastAgent     *string
 }
 
+type TaskExternalLiveCheck struct {
+	ID               string
+	TaskID           string
+	ProjectID        *string
+	VerificationKey  string
+	Matches          bool
+	Affirmative      bool
+	CheckedBy        string
+	CheckedAt        time.Time
+	Observed         string
+	InstalledVersion string
+	RecordedBy       string
+	RecordedAt       time.Time
+}
+
 type TaskRecovery struct {
 	TaskID        string
 	ProjectID     *string

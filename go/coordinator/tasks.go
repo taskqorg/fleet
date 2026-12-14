@@ -2949,6 +2949,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	if err := taskPausedRunFacts(q, t, &d); err != nil {
 		return none, err
 	}
+	if d.ExternalLiveChecks, err = externalLiveChecks(q, t); err != nil {
+		return none, err
+	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
 	d.VisualStage, err = taskVisualStage(q, t)
