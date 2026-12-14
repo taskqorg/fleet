@@ -125,7 +125,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	"integration": {"mode": "pr", "mergeMethod": "squash", "autoMerge": true, "autoAccept": null, "syncCheckoutAfterMerge": true, "ciRerun": null, "staleBaseDays": 7, "branchUpdateMethod": "rebase"},
 	"cleanup": {"keepWhen": ["uncommitted", "unpushed", "teardown-failed"]}, "identity": null, "subscriptions": [], "placement": {},
 	"errors": {"bugsink": [], "ignore": []},
-	"presets": [], "data": "internal", "outsideAgents": null, "risks": {}, "approvals": {}}`), &d); err != nil {
+	"presets": [], "data": "internal", "outsideAgents": null, "risks": {}, "approvals": {}, "taskRunBudget": 15}`), &d); err != nil {
 		panic(err)
 	}
 	// errors.bugsink: the Bugsink projects (names) holding this project's errors (docs/designs/fleet-error-tracking.md);
@@ -136,7 +136,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	return d
 }()
 
-var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "outsideAgents", "risks", "approvals"}
+var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "outsideAgents", "risks", "approvals", "taskRunBudget"}
 var itemKeys = map[string][]string{"repos": {"id", "remote", "forge", "host", "defaultBranch", "connection", "path"}, "environments": {"hostId", "checkoutPath", "repo", "nativeBun"}, "identity": {"name", "email"}}
 var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "integration.branchUpdateMethod": {"rebase", "merge"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
 
@@ -469,6 +469,11 @@ func projectSettings(p any) (rawObject, []string, error) {
 				r[x] = y
 			}
 			out[k] = jsonBytes(r)
+		case k == "taskRunBudget": // runs per task before new runs stop; 0 is off
+			if n, ok := jsonNumber(v); !ok || n < 0 || n != float64(int(n)) {
+				return nil, nil, bad(k)
+			}
+			out[k] = v
 		default:
 			if err := check(k, v, d); err != nil {
 				return nil, nil, err

@@ -643,6 +643,11 @@ func writeExecutionRecord(q *Request, e rawObject, settleIdle, restoreReceipt bo
 				}
 			}
 		}
+		if kind == "agent_run" {
+			if err := taskRunBudgetCheck(q, project, firstString(task, reviewTask)); err != nil {
+				return err
+			}
+		}
 		var spendBotID string
 		if id := firstString(task, reviewTask); kind == "agent_run" && botID == "" && id != "" {
 			link, err := q.db().BotTaskGetByTask(q.ctx(), id)
