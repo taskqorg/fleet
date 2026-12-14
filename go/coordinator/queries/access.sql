@@ -20,14 +20,14 @@ WHERE id = @id;
 
 -- name: AccessGrantInsert :exec
 INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, payload)
-VALUES (@id, @project_id, @server_id, @kind, @level, 'asked', @request_id, @asked_by, @question_id, @payload);
+VALUES (@id, @project_id, NULLIF(@server_id::text, ''), @kind, @level, 'asked', @request_id, @asked_by, @question_id, @payload);
 
 -- name: AccessGrantByRequest :one
-SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE project_id = @project_id AND request_id = @request_id AND deleted_at IS NULL;
 
 -- name: AccessGrantGet :one
-SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: AccessGrantByQuestion :one
@@ -35,7 +35,7 @@ SELECT id FROM access_grant WHERE question_id = $1 AND deleted_at IS NULL;
 
 -- name: AccessGrantList :many
 -- Grants visible to the caller (row-level security), of one project or of all.
-SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE deleted_at IS NULL AND (@project_id::text = '' OR project_id = @project_id::text)
 ORDER BY project_id, created_at;
 
@@ -46,7 +46,7 @@ WHERE project_id = @project_id AND server_id = @server_id AND id <> @id AND dele
  AND state IN ('provisioning', 'ready', 'failed');
 
 -- name: AccessGrantLockState :one
-SELECT state, project_id FROM access_grant WHERE id = $1 FOR UPDATE;
+SELECT state, project_id, kind FROM access_grant WHERE id = $1 FOR UPDATE;
 
 -- name: AccessGrantMove :exec
 UPDATE access_grant SET state = @state, updated_at = clock_timestamp() WHERE id = @id;
@@ -77,7 +77,7 @@ DELETE FROM access_work WHERE grant_id = @grant_id AND op = @op;
 
 -- name: AccessGrantByConnection :one
 -- The ready grant a project access connection serves (payload.connection names it).
-SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE payload->>'connection' = @connection::text AND state = 'ready' AND deleted_at IS NULL
 ORDER BY updated_at DESC, created_at, id LIMIT 1;
 
@@ -94,7 +94,7 @@ ORDER BY (state = 'ready') DESC, CASE WHEN state = 'ready' THEN updated_at END D
 
 -- name: AccessGrantsForConnectionRepair :many
 -- Ready grants need open connections. Other live holders may need their duplicate reservations cleared.
-SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE deleted_at IS NULL
- AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
+ AND kind <> 'youtrack' AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
 ORDER BY (state = 'ready') DESC, created_at, id;

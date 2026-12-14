@@ -19,7 +19,7 @@ func grantAccessSource(g accessGrant, p *Person) contract.GrantAccessSource {
 		return contract.GrantAccessSource{Groups: []contract.PersonGroupSummary{}}
 	}
 	source := audienceSource(p, g.People, g.Groups)
-	source.Project = len(g.People)+len(g.Groups) == 0 && (g.Level == "read" || g.Kind == "files")
+	source.Project = len(g.People)+len(g.Groups) == 0 && grantUsesProjectAudience(g)
 	return source
 }
 
@@ -88,8 +88,19 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 	}
 	outside := outsideProjects != nil
 	offered := map[string][]string{}
+	youtrack := map[string]bool{}
+	if !outside && slices.ContainsFunc(rows, func(row db.AccessGrantListRow) bool { return row.Kind == "youtrack" }) {
+		outsideProjects, err = agentHubAllowedProjects(q, p)
+		if err != nil {
+			return out, err
+		}
+	}
+
 	for _, project := range outsideProjects {
 		offered[project.ID] = project.readable()
+		for _, grant := range project.Youtrack {
+			youtrack[grant.ID] = true
+		}
 	}
 	grants := map[string][]contract.MyAccessGrant{}
 	for _, row := range rows {
@@ -97,13 +108,19 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 		if g.State != "ready" || g.ExpiresAt != nil && g.ExpiresAt.UnixMilli() <= nowMs() {
 			continue
 		}
-		if outside && !slices.Contains(offered[g.ProjectID], deref(g.connection())) {
+		connection := g.connection()
+		if g.Kind == "youtrack" {
+			if !youtrack[g.ID] {
+				continue
+			}
+			connection = new(youtrackConnection)
+		} else if outside && !slices.Contains(offered[g.ProjectID], deref(connection)) {
 			continue
 		}
 		source := grantAccessSource(g, p)
 		if source.Project || hasNamedSource(source) {
 			grants[g.ProjectID] = append(grants[g.ProjectID], contract.MyAccessGrant{Id: g.ID, Kind: contract.AccessKind(g.Kind),
-				Level: contract.AccessLevel(g.Level), Scope: g.Scope, Source: source, Connection: g.connection()})
+				Level: contract.AccessLevel(g.Level), Scope: g.Scope, Source: source, Connection: connection})
 		}
 	}
 	for _, h := range heads {

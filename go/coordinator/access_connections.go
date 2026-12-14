@@ -246,9 +246,13 @@ func accessGrantServing(q *Request, name string) (*accessGrant, error) {
 // grantAudienceAllows assumes project access has already been checked.
 func grantAudienceAllows(g accessGrant, p *Person) bool {
 	if len(g.People)+len(g.Groups) == 0 {
-		return g.Level == "read" || g.Kind == "files"
+		return grantUsesProjectAudience(g)
 	}
 	return hasNamedSource(audienceSource(p, g.People, g.Groups))
+}
+
+func grantUsesProjectAudience(g accessGrant) bool {
+	return g.Kind != "youtrack" && (g.Level == "read" || g.Kind == "files")
 }
 
 // accessSQLWrite: c serves a database write grant. Those reach only the outside agent hub's tokens of the grant's

@@ -10,7 +10,7 @@ CREATE TYPE task_state AS ENUM ('queued', 'in_progress', 'waiting', 'paused', 'c
 CREATE TABLE access_grant (
   "id" text NOT NULL,
   "project_id" text NOT NULL,
-  "server_id" text NOT NULL,
+  "server_id" text,
   "kind" text NOT NULL,
   "level" text NOT NULL,
   "state" text NOT NULL,

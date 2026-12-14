@@ -254,11 +254,12 @@ func outsideAgentsAllowed(set rawObject) bool {
 }
 
 type agentHubProject struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Databases       []string `json:"databases"`
-	WriteDatabases  []string `json:"writeDatabases"`
-	BugsinkProjects []string `json:"bugsinkProjects"`
+	ID              string             `json:"id"`
+	Name            string             `json:"name"`
+	Databases       []string           `json:"databases"`
+	WriteDatabases  []string           `json:"writeDatabases"`
+	BugsinkProjects []string           `json:"bugsinkProjects"`
+	Youtrack        []hubYoutrackGrant `json:"youtrack,omitempty"`
 }
 
 // readable: every database connection the person may read (read grants and their own write grants).
@@ -303,6 +304,19 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 		}
 		into[g.ProjectID] = append(into[g.ProjectID], c.Name)
 	}
+	rows, err := q.db().AccessGrantList(q.ctx(), "")
+	if err != nil {
+		return nil, err
+	}
+	youtrackByProject := map[string][]accessGrant{}
+	for _, row := range rows {
+		if row.Kind != "youtrack" || row.State != "ready" || row.ExpiresAt != nil && row.ExpiresAt.UnixMilli() <= nowMs() {
+			continue
+		}
+		if mayAccessProjectID(p, row.ProjectID) {
+			youtrackByProject[row.ProjectID] = append(youtrackByProject[row.ProjectID], accessGrantOf(db.AccessGrantGetRow(row)))
+		}
+	}
 	out := []agentHubProject{}
 	for _, h := range heads {
 		if !mayAccessProjectID(p, h.id) {
@@ -318,7 +332,11 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 		writes := append([]string{}, writeByProject[h.id]...)
 		sort.Strings(writes)
 		bugsink := projectBugsinkNames(set)
-		out = append(out, agentHubProject{ID: h.id, Name: name, Databases: dbs, WriteDatabases: writes, BugsinkProjects: bugsink})
+		youtrack, err := hubYoutrackGrants(q, p, h.id, youtrackByProject[h.id])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, agentHubProject{ID: h.id, Name: name, Databases: dbs, WriteDatabases: writes, BugsinkProjects: bugsink, Youtrack: youtrack})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil

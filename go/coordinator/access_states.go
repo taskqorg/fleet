@@ -14,9 +14,9 @@ import (
 )
 
 var accessGrantTransitions = map[string][]string{
-	"asked":        {"provisioning", "declined", "withdrawn"},
+	"asked":        {"ready", "provisioning", "declined", "withdrawn"},
 	"provisioning": {"ready", "failed", "revoking"},
-	"ready":        {"provisioning", "failed", "revoking"},
+	"ready":        {"revoked", "provisioning", "failed", "revoking"},
 	"failed":       {"provisioning", "revoking"},
 	"revoking":     {"revoked"},
 	"declined":     nil,

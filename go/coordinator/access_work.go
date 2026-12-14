@@ -74,7 +74,7 @@ func accessPlanOf(q *Request, g accessGrant, op string) (accessPlan, error) {
 	if err != nil {
 		return accessPlan{}, err
 	}
-	others, err := q.db().AccessGrantLiveForUser(q.ctx(), db.AccessGrantLiveForUserParams{ProjectID: g.ProjectID, ServerID: g.ServerID, ID: g.ID})
+	others, err := q.db().AccessGrantLiveForUser(q.ctx(), db.AccessGrantLiveForUserParams{ProjectID: g.ProjectID, ServerID: new(g.ServerID), ID: g.ID})
 	if err != nil {
 		return accessPlan{}, err
 	}

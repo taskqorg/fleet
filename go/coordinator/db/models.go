@@ -388,7 +388,7 @@ func (ns NullTaskState) Value() (driver.Value, error) {
 type AccessGrant struct {
 	ID         string
 	ProjectID  string
-	ServerID   string
+	ServerID   *string
 	Kind       string
 	Level      string
 	State      string

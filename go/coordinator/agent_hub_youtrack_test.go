@@ -1,0 +1,206 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/contract"
+)
+
+// A named YouTrack grant controls discovery and dispatch, with provider project
+// confinement and history attribution even on a long-lived MCP session.
+func TestAgentHubYoutrackGrant(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
+	owner := e.ownerHeaders()
+	const email = "outside-youtrack@trial.test"
+	const project = "yt-outside"
+	const issueKey = "FIX-12"
+
+	e.opInto(t, "project_create", doc{"requestId": project, "id": project,
+		"content": doc{"settings": doc{"id": project, "name": "YouTrack fixture", "contextFiles": []string{}}, "contextFiles": []doc{}}}, owner, &doc{})
+	e.opInto(t, "people_update", doc{"email": email, "baseVersion": "", "name": "Fixture agent owner", "roles": []string{"operator"}, "projects": []string{project}}, owner, &doc{})
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: youtrackConnection, Provider: youtrackConnection, Intake: "all",
+			Tools: toolNames(youtrackConnection), Access: connAccess{Projects: []string{project}}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	issue := ytTestIssue(ytTestFirst, ytTestProject, ytTestReviewer, time.Now().Add(-time.Minute).UnixMilli())
+	issue.Key = issueKey
+	provider := &ytTestProvider{issues: map[string]youtrackIssue{
+		ytTestFirst:       issue,
+		ytTestRemoteOther: {ID: ytTestRemoteOther, Key: "OTHER-1", Project: youtrackRef{ID: "0-99"}},
+	}}
+	oldOpen := youtrackOpen
+	t.Cleanup(func() { youtrackOpen = oldOpen })
+	var posts int
+	youtrackOpen = func(_ context.Context, _ *App, pid string) (youtrackCall, func(), error) {
+		if pid != project {
+			t.Fatalf("Opened YouTrack for %s", pid)
+		}
+		return func(ctx context.Context, tool string, args any) contract.CallLine {
+			var output any
+			switch tool {
+			case "outside_issues_search":
+				output = []youtrackIssue{provider.issues[ytTestFirst], provider.issues[ytTestRemoteOther]}
+			case "outside_issue_get", "outside_issue_comments", "outside_comment_add", "outside_issue_create", "outside_issue_update":
+				params := args.(map[string]any)
+				if params["boundProject"] != ytTestProject || tool != "outside_issue_create" && params["issue"] != ytTestFirst {
+					t.Fatalf("Wrong provider target: %s %v", tool, params)
+				}
+				switch tool {
+				case "outside_issue_comments":
+					output = []doc{{"id": "4-12", "text": "verification"}}
+				case "outside_comment_add":
+					posts++
+					output = doc{"id": "4-12", "text": params["text"]}
+				default:
+					output = provider.issues[ytTestFirst]
+				}
+			default:
+				return provider.call(ctx, tool, args)
+			}
+			return contract.CallLine{CallId: "fixture-call", Outcome: contract.CallOutcomeOk, Status: 200, Output: jsonBytes(output)}
+		}, func() {}, nil
+	}
+
+	binding := newID()
+	e.opInto(t, "youtrack_project_connect", contract.YoutrackProjectConnectRequest{BindingId: binding,
+		ProjectId: project, YoutrackProjectId: ytTestProject, IssueIds: []string{ytTestFirst},
+		ReviewerUserId: new(ytTestReviewer), ReviewerPerson: testOwnerEmail, WebhookTokenSha256: sha256hex([]byte(ytTestSecret)), ZeroPii: true},
+		owner, &doc{})
+
+	person, err := e.app.resolveAccess(e.ctx, email)
+	if err != nil || person == nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	tools := func(p *Person) []string {
+		t.Helper()
+		list, err := e.app.agentHubToolsList(e.ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := []string{}
+		for _, tool := range list {
+			if strings.HasPrefix(tool.Name, "youtrack_") {
+				names = append(names, tool.Name)
+			}
+		}
+		return names
+	}
+	ask := func(level string) contract.AccessGrantView {
+		t.Helper()
+		var grant contract.AccessGrantView
+		e.opInto(t, "access_grant_ask", doc{"projectId": project, "requestId": level, "kind": "youtrack",
+			"level": level, "people": []string{email}, "reason": "Verify outside-agent YouTrack access"}, owner, &grant)
+		return grant
+	}
+	approve := func(g contract.AccessGrantView) {
+		t.Helper()
+		if g.QuestionId == nil {
+			t.Fatalf("No approval for %+v", g)
+		}
+		e.opInto(t, "question_answer", doc{"questionId": *g.QuestionId, "answer": approvalYes}, owner, &doc{})
+	}
+	revoke := func(g contract.AccessGrantView) {
+		t.Helper()
+		var view contract.AccessGrantView
+		e.opInto(t, "access_grant_revoke", doc{"grant": g.Id}, owner, &view)
+		if view.State != "revoked" {
+			t.Fatalf("Revoke state: %s", view.State)
+		}
+	}
+	read := ask("read")
+	if got := tools(person); len(got) != 0 {
+		t.Fatalf("Pending grant advertised %v", got)
+	}
+	approve(read)
+	if got := tools(person); !slices.Equal(got, []string{"youtrack_issues_search", "youtrack_issue_get", "youtrack_issue_comments"}) {
+		t.Fatalf("Read tools: %v", got)
+	}
+	revoke(read)
+	comment := ask("comment")
+	approve(comment)
+	if got := tools(person); len(got) != 4 || !slices.Contains(got, "youtrack_comment_add") {
+		t.Fatalf("Comment tools: %v", got)
+	}
+	other, err := e.app.resolveAccess(e.ctx, testOwnerEmail)
+	if err != nil || len(tools(other)) != 0 {
+		t.Fatalf("Unnamed owner discovered YouTrack tools: %v", err)
+	}
+
+	var grants contract.AccessGrantsReply
+	e.opInto(t, "access_grants", doc{"projectId": project}, owner, &grants)
+	if !slices.ContainsFunc(grants.Grants, func(g contract.AccessGrantView) bool {
+		return g.Id == comment.Id && g.State == "ready" && g.Server == "" && deref(g.Connection) == youtrackConnection
+	}) {
+		t.Fatalf("Access grants did not list the active YouTrack grant: %+v", grants)
+	}
+	lifecycleSQL(t, e, `INSERT INTO oauth_client (client_id, client_name, redirect_uris)
+		VALUES ('yt-client', 'fixture', ARRAY['http://localhost/callback']);
+		INSERT INTO agent_connection (id, person_email, label, client_id, client_claim, run_token_id)
+		VALUES ('yt-agent', 'outside-youtrack@trial.test', 'fixture', 'yt-client', 'fixture', 'fixture-token')`)
+	auth := &hubAuthContext{person: person, connID: "yt-agent"}
+	call := func(tool string, args doc, succeeds bool) string {
+		t.Helper()
+		args["projectId"] = project
+		result, rpcErr := e.app.agentHubToolCall(e.ctx, nil, auth, "mcp-yt-test", "youtrack_"+tool, jsonBytes(args))
+		if rpcErr != nil || result.IsError == succeeds {
+			t.Fatalf("%s: %+v, %v", tool, result, rpcErr)
+		}
+		return result.Content[0].Text
+	}
+
+	call("issue_create", doc{"summary": "Comment cannot create"}, false)
+	if reply := call("issues_search", doc{"query": "project: OTHER"}, true); strings.Contains(reply, "OTHER-1") || !strings.Contains(reply, issueKey) {
+		t.Fatalf("Search scope: %s", reply)
+	}
+	call("issue_get", doc{"issue": issueKey}, true)
+	call("comment_add", doc{"issue": ytTestRemoteOther, "text": "Refuse by immutable ID"}, false)
+	call("comment_add", doc{"issue": "OTHER-1", "text": "Refuse by readable key"}, false)
+	call("comment_add", doc{"issue": issueKey, "text": "verification"}, true)
+	call("issue_comments", doc{"issue": issueKey}, true)
+	if posts != 1 {
+		t.Fatalf("Provider accepted %d comments", posts)
+	}
+	var history json.RawMessage
+	err = e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM execution
+		WHERE kind = 'tool_run' AND project_id = $1 AND directed_by = $2 AND state = 'succeeded'
+		  AND data->>'tool' = 'youtrack_comment_add'`, project, email).Scan(&history)
+	var record callData
+	if err != nil || json.Unmarshal(history, &record) != nil || deref(record.AgentConnectionID) != "yt-agent" || deref(record.McpSessionID) != "mcp-yt-test" {
+		t.Fatalf("Comment attribution: %s, %v", history, err)
+	}
+	var own contract.MyAccessReply
+	headers := map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": email}
+	e.opInto(t, "my_access", doc{"projectId": project}, headers, &own)
+	if len(own.Projects) != 1 || len(own.Projects[0].Grants) != 1 || own.Projects[0].Grants[0].Id != comment.Id {
+		t.Fatalf("Effective access: %+v", own)
+	}
+
+	revoke(comment)
+	if got := tools(person); len(got) != 0 {
+		t.Fatalf("Revoked tool list: %v", got)
+	}
+	call("comment_add", doc{"issue": issueKey, "text": "Revoked"}, false)
+
+	write := ask("write")
+	approve(write)
+	if got := tools(person); len(got) != 6 {
+		t.Fatalf("Write tool list: %v", got)
+	}
+	call("issue_create", doc{"summary": "Fixture", "project": doc{"id": "0-99"}}, false)
+	call("issue_create", doc{"summary": "Fixture"}, true)
+	call("issue_update", doc{"issue": issueKey, "description": ""}, true)
+	lifecycleSQL(t, e, `UPDATE youtrack_binding SET remote_project_id = '0-99' WHERE project_id = 'yt-outside'`)
+	if got := tools(person); len(got) != 0 {
+		t.Fatalf("A rebound grant advertised %v", got)
+	}
+	call("issue_update", doc{"issue": "OTHER-1", "summary": "Refuse after rebound"}, false)
+}
