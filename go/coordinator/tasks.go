@@ -2955,6 +2955,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	if d.LiveCheckAttestations, err = taskLiveCheckAttestationFacts(q, t); err != nil {
 		return none, err
 	}
+	if d.LiveCheckKey, err = taskLiveCheckKeyOf(q, t); err != nil {
+		return none, err
+	}
 	if err := taskPausedRunFacts(q, t, &d); err != nil {
 		return none, err
 	}

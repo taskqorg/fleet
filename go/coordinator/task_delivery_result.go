@@ -571,10 +571,25 @@ func taskDeliveryMilestone(q *Request, t db.Task, requirement string, pr deliver
 		TaskID: &t.ID, VerificationKey: taskDeliveryCheckKey(t, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: at, Valid: true},
 		AdmittedExecution: admittedExecution,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return earliestExternalLiveCheck(q, t, requirement, pr)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
 	}
-	return verifiedAt, err
+	external, extErr := externalLiveChecks(q, t, requirement, pr)
+	if extErr != nil || len(external) == 0 {
+		return verifiedAt, extErr
+	}
+	// The latest eligible observation decides, as for outcome.proof: a later confirmed failure supersedes it.
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err != nil {
+		return nil, err
+	}
+	if v, err := taskOutcomeEvidence(q, t, proof, pr, at, requirement); err != nil || v.verdict != "proven" {
+		return nil, err
+	}
+	if verifiedAt != nil && verifiedAt.Before(*external[0].CheckedAt) {
+		return verifiedAt, nil
+	}
+	return external[0].CheckedAt, nil
 }
 
 func taskDeliveryInstalled(pr deliveryMergedPR) bool {
@@ -1974,6 +1989,11 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	}
 	if exhausted && installed {
 		// The window ended without proof: wait for an attestation, a later admitted check or an operator retry.
+		if deref(t.WaitReason) != awaitingLiveCheckProof && (t.State == db.TaskStateWaiting || t.State == db.TaskStateInProgress || t.State == db.TaskStateQueued) {
+			if _, err := taskTransition(q, t.ID, "blocked", awaitingLiveCheckProof); err != nil {
+				return "", time.Time{}, err
+			}
+		}
 		return awaitingLiveCheckProof, time.Time{}, nil
 	}
 	if exhausted || superseded == "" && deliveryCheckRetryUnavailable(installed, attempts, latestID) {

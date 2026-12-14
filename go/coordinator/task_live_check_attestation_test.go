@@ -71,12 +71,12 @@ func TestLiveCheckAttestationConsumers(t *testing.T) {
 				id, project, jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered}), key)
 			var detail contract.TaskDetail
 			e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
-			if detail.Outcome == nil || detail.Outcome.VerificationKey == nil || *detail.Outcome.VerificationKey != key {
-				t.Fatalf("outcome lacks the current key: %+v", detail.Outcome)
+			if detail.LiveCheckKey == nil || *detail.LiveCheckKey != key {
+				t.Fatalf("detail lacks the current key: %v", detail.LiveCheckKey)
 			}
 			sent := c.key
 			if sent == "" {
-				sent = *detail.Outcome.VerificationKey
+				sent = *detail.LiveCheckKey
 			}
 			e.opInto(t, "task_live_check_attach", doc{"taskId": id, "observed": "Status read", "checkedAt": c.checkedAt(merged), "installedVersion": pr.Release,
 				"outcome": c.outcome, "complete": c.complete, "key": sent}, e.ownerHeaders(), &detail)
@@ -107,4 +107,91 @@ func TestLiveCheckAttestationConsumers(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLiveCheckAttestationSupersessionAndKey(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	const requirement = "Read installed status"
+	setup := func() (id string, pr deliveryMergedPR, key string, merged time.Time) {
+		id, sid := newID(), newID()
+		merged = time.Now().Add(-30 * time.Minute).Truncate(time.Second)
+		pr = installedRecoveryTestPR(sid, merged)
+		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,created_at,completion_requirements)
+		 VALUES($1,$1,$2,'waiting','awaiting live-check proof',$3,$4,$5)`, id, project, testOwnerEmail, taskOutcomeSince.Add(time.Second), jsonBytes(doc{"liveCheck": requirement}))
+		lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`, sid, id, project, testOwnerEmail)
+		key = deliveryCheckKey(id, requirement, pr)
+		lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3,$4)`,
+			id, project, jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered}), key)
+		return
+	}
+	attach := func(id, key string, at time.Time) contract.TaskDetail {
+		var d contract.TaskDetail
+		e.opInto(t, "task_live_check_attach", doc{"taskId": id, "observed": "Status read", "checkedAt": at.Format(time.RFC3339Nano), "installedVersion": "v1",
+			"outcome": "affirmative", "complete": true, "key": key}, e.ownerHeaders(), &d)
+		return d
+	}
+	verified := func(id string, pr deliveryMergedPR, requirement string) (v bool, at *time.Time) {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			task, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			if at, err = taskDeliveryMilestone(q, task, requirement, pr); err != nil {
+				return err
+			}
+			v = at != nil
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	t.Run("later failure supersedes and a gap Problem closes", func(t *testing.T) {
+		id, pr, key, merged := setup()
+		lifecycleSQL(t, e, `INSERT INTO problem(id,project_id,source,cause,state,text,data,opened_at) VALUES($1,$2,'delivery-verification-gap',$3,'open','gap',$4,$5)`,
+			newID(), project, "delivery-verification-gap:"+id, jsonBytes(doc{"taskId": id, "liveCheck": key, "reason": "no fixture"}), merged.Add(10*time.Minute))
+		checked := merged.Add(5 * time.Minute)
+		d := attach(id, key, checked)
+		if d.Outcome == nil || *d.Outcome.Proof != "proven" {
+			t.Fatalf("gap not cleared: %+v", d.Outcome)
+		}
+		var open int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, "delivery-verification-gap:"+id).Scan(&open); err != nil || open != 0 {
+			t.Fatalf("gap Problem still open: %d %v", open, err)
+		}
+		if v, at := verified(id, pr, requirement); !v || !at.Equal(checked) {
+			t.Fatalf("verified-at = %v, want %v", at, checked)
+		}
+		run := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,ended_at,data)
+		 VALUES($1,'agent_run','failed','confirmed',$2,$3,$4,$5,$6)`, run, project, id, merged.Add(2*time.Minute), time.Now().Add(-time.Minute), jsonBytes(doc{"report": doc{"outcome": "failed"}}))
+		lifecycleSQL(t, e, `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt) VALUES($1,$2,$3,$4,$5,1)`,
+			key, id, project, run, time.Now().Add(time.Hour))
+		e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &d)
+		if d.Outcome == nil || *d.Outcome.Proof != "not_yet_proven" {
+			t.Fatalf("outcome = %+v", d.Outcome)
+		}
+		if v, _ := verified(id, pr, requirement); v {
+			t.Fatal("milestone survived a later confirmed failure")
+		}
+	})
+
+	t.Run("a changed criterion counts nothing until rekeyed", func(t *testing.T) {
+		id, pr, key, merged := setup()
+		lifecycleSQL(t, e, `UPDATE task SET completion_requirements=$2 WHERE id=$1`, id, jsonBytes(doc{"liveCheck": "A different check"}))
+		var d contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &d)
+		if d.LiveCheckKey != nil {
+			t.Fatalf("advertised key %v while the retained key is stale", *d.LiveCheckKey)
+		}
+		d = attach(id, key, merged.Add(5*time.Minute))
+		if len(d.LiveCheckAttestations) != 1 || d.LiveCheckAttestations[0].Counted {
+			t.Fatalf("counted against a stale retained key: %+v", d.LiveCheckAttestations)
+		}
+		if v, _ := verified(id, pr, "A different check"); v {
+			t.Fatal("verified against a stale retained key")
+		}
+	})
 }

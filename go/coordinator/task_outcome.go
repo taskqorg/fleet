@@ -15,7 +15,6 @@ var taskOutcomeSince = time.Date(2026, 12, 11, 8, 25, 40, 0, time.UTC)
 type taskProofObservation struct {
 	id, verdict, reason string
 	at                  time.Time
-	key                 string // the current retained verification key, for task_live_check_attach
 }
 
 func latestTaskProof(observations []taskProofObservation) taskProofObservation {
@@ -48,9 +47,6 @@ func projectTaskOutcome(t db.Task, delivery string, waitsForViewer bool, proof t
 	if delivery != "not_delivered" {
 		out.Proof = &proof.verdict
 		out.ProofReason = strPtr(proof.reason)
-		if proof.key != "" {
-			out.VerificationKey = strPtr(proof.key)
-		}
 	}
 	if out.State != "delivered" {
 		reason := deref(t.WaitReason)
@@ -113,9 +109,6 @@ func taskOutcomeDeliveryWithPolicy(q *Request, row db.TaskOutcomeInputsRow, poli
 		return delivery, pending, err
 	}
 	proof, err := taskOutcomeVerification(q, t, retained, pr, installed)
-	if requirement, reqErr := taskLiveCheck(t); reqErr == nil && requirement != "" {
-		proof.key = taskDeliveryCheckKey(t, requirement, pr)
-	}
 	return delivery, proof, err
 }
 
@@ -163,6 +156,13 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	} else if wait.Reason != "" {
 		return taskProofObservation{verdict: "not_yet_proven", reason: wait.Reason}, nil
 	}
+	return taskOutcomeEvidence(q, t, retained, pr, installed, requirement)
+}
+
+// taskOutcomeEvidence is the latest eligible observation without the scheduled-observation wait,
+// which the delivery milestone itself consults.
+func taskOutcomeEvidence(q *Request, t db.Task, retained db.TaskDeliveryResult, pr deliveryMergedPR, installed time.Time, requirement string) (taskProofObservation, error) {
+	pending := taskProofObservation{verdict: "not_yet_proven", reason: "Waiting for the required live check"}
 	registration := registeredLiveCheck(t)
 	if requirement == "" && registration == nil {
 		return taskProofObservation{verdict: "proven"}, nil
@@ -217,6 +217,9 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	}
 	observations := make([]taskProofObservation, 0, len(checks)+len(gaps))
 	for _, check := range checks {
+		if len(external) > 0 && check.Verdict == "cannot_be_proven" {
+			continue // A counted attestation of the same key clears an admitted evidence gap too.
+		}
 		observation := taskProofObservation{id: check.ID, at: *check.ObservedAt, verdict: check.Verdict}
 		switch check.Verdict {
 		case "cannot_be_proven":

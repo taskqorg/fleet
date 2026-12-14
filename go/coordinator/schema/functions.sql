@@ -309,7 +309,7 @@ BEGIN
   -- Only operator-facing semantic changes project into History. The audit keeps every source row.
   namespace := split_part(r.target, ':', 1);
   k := CASE
-   WHEN namespace = 'task' AND r.field = 'designImpactReduction' THEN 'task'
+   WHEN namespace = 'task' AND r.field IN ('designImpactReduction', 'live_check_attached') THEN 'task'
    WHEN r.target LIKE 'publishing:%' AND r.field IN ('publish_draft', 'mark_ready', 'record_code_review', 'request_merge', 'cancel_merge_request') THEN 'delivery'
    WHEN r.target LIKE 'host:%' AND r.field = 'release' THEN 'release'
    WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key', 'agent-connection')

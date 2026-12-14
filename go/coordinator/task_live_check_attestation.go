@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // External live-check proof (docs/contracts/task-lifecycle.md, External live-check proof).
@@ -25,20 +28,32 @@ func liveCheckAttestationCounts(a db.TaskLiveCheckAttestation, s liveCheckSubjec
 		s.key != "" && a.VerificationKey == s.key
 }
 
-func liveCheckSubjectFor(t db.Task, requirement string, pr deliveryMergedPR) (liveCheckSubject, bool) {
+// liveCheckSubjectFor binds the predicate to the retained key; nothing counts while the live-check
+// criterion differs from the one the retained delivery was keyed with.
+func liveCheckSubjectFor(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (liveCheckSubject, bool, error) {
 	installed, err := time.Parse(time.RFC3339Nano, pr.DeliveredAt)
 	if err != nil || requirement == "" {
-		return liveCheckSubject{}, false
+		return liveCheckSubject{}, false, nil
 	}
-	return liveCheckSubject{installedAt: installed, key: taskDeliveryCheckKey(t, requirement, pr),
-		registered: registeredLiveCheck(t) != nil, now: time.Now()}, true
+	retained, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return liveCheckSubject{}, false, nil
+	}
+	if err != nil {
+		return liveCheckSubject{}, false, err
+	}
+	if retained.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
+		return liveCheckSubject{}, false, nil
+	}
+	return liveCheckSubject{installedAt: installed, key: retained.VerificationKey,
+		registered: registeredLiveCheck(t) != nil, now: time.Now()}, true, nil
 }
 
 // externalLiveChecks returns the counted attestations of the task's current delivery, earliest check first.
 func externalLiveChecks(q *Request, t db.Task, requirement string, pr deliveryMergedPR) ([]db.TaskLiveCheckAttestation, error) {
-	s, ok := liveCheckSubjectFor(t, requirement, pr)
-	if !ok {
-		return nil, nil
+	s, ok, err := liveCheckSubjectFor(q, t, requirement, pr)
+	if err != nil || !ok {
+		return nil, err
 	}
 	rows, err := q.db().TaskLiveCheckAttestations(q.ctx(), t.ID)
 	if err != nil {
@@ -58,13 +73,27 @@ func externalLiveChecks(q *Request, t db.Task, requirement string, pr deliveryMe
 	return out, nil
 }
 
-// earliestExternalLiveCheck is the verified-at time supplied by attestations.
-func earliestExternalLiveCheck(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (*time.Time, error) {
-	counted, err := externalLiveChecks(q, t, requirement, pr)
-	if err != nil || len(counted) == 0 {
+// taskLiveCheckKeyOf is the key task_live_check_attach needs: the retained key of an installed, unregistered delivery.
+func taskLiveCheckKeyOf(q *Request, t db.Task) (*string, error) {
+	requirement, err := taskLiveCheck(t)
+	if err != nil || requirement == "" {
+		return nil, nil
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
-	return counted[0].CheckedAt, nil
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil || !taskDeliveryInstalled(pr) {
+		return nil, nil
+	}
+	if s, ok, err := liveCheckSubjectFor(q, t, requirement, pr); err != nil || !ok || s.registered {
+		return nil, err
+	}
+	return strPtr(proof.VerificationKey), nil
 }
 
 func taskLiveCheckAttestationFacts(q *Request, t db.Task) ([]contract.TaskLiveCheckAttestation, error) {
@@ -77,7 +106,9 @@ func taskLiveCheckAttestationFacts(q *Request, t db.Task) ([]contract.TaskLiveCh
 	if requirement, reqErr := taskLiveCheck(t); reqErr == nil {
 		if proof, perr := q.db().TaskDeliveryProof(q.ctx(), t.ID); perr == nil {
 			if pr, rerr := scopedRetainedDelivery(q, proof); rerr == nil && taskDeliveryInstalled(pr) {
-				s, have = liveCheckSubjectFor(t, requirement, pr)
+				if s, have, err = liveCheckSubjectFor(q, t, requirement, pr); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -133,9 +164,38 @@ func init() {
 		if err := audit(q, "task:"+t.ID, "live_check_attached", nil, row, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return none, err
 		}
+		if counted, err := taskLiveCheckCounted(q, t, row.ID); err != nil {
+			return none, err
+		} else if counted {
+			if err := problemClose(q, "delivery-verification-gap:"+t.ID); err != nil {
+				return none, err
+			}
+		}
 		if err := wakeTask(q, t.ID); err != nil {
 			return none, err
 		}
 		return taskDetail(q, t.ID)
 	})
+}
+
+func taskLiveCheckCounted(q *Request, t db.Task, id string) (bool, error) {
+	requirement, err := taskLiveCheck(t)
+	if err != nil {
+		return false, err
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err != nil {
+		return false, err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil {
+		return false, err
+	}
+	counted, err := externalLiveChecks(q, t, requirement, pr)
+	for _, a := range counted {
+		if a.ID == id {
+			return true, err
+		}
+	}
+	return false, err
 }

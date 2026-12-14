@@ -828,12 +828,11 @@ func (v SystemActivity) Valid() bool {
 }
 
 type TaskOutcomeFacts struct {
-	Delivery        string  `json:"delivery"`
-	Proof           *string `json:"proof,omitempty"`
-	ProofReason     *string `json:"proofReason,omitempty"`
-	Reason          *string `json:"reason,omitempty"`
-	State           string  `json:"state"`
-	VerificationKey *string `json:"verificationKey,omitempty"`
+	Delivery    string  `json:"delivery"`
+	Proof       *string `json:"proof,omitempty"`
+	ProofReason *string `json:"proofReason,omitempty"`
+	Reason      *string `json:"reason,omitempty"`
+	State       string  `json:"state"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
