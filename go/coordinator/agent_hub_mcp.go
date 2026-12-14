@@ -24,6 +24,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/mcpserve"
+	"fleet/obs"
 )
 
 func init() {
@@ -219,7 +220,12 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Origin rejected", http.StatusForbidden)
 		return
 	}
-	auth, ok := a.authenticateHubBearer(w, r)
+	authReq, authSpan := hubPhase(r, "mcp.auth")
+	auth, ok := a.authenticateHubBearer(w, authReq)
+	if !ok {
+		authSpan.Set("fleet.mcp.auth", "refused")
+	}
+	authSpan.End(nil)
 	if !ok {
 		return
 	}
@@ -231,7 +237,9 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	_, bodySpan := hubPhase(r, "mcp.body")
 	body, err := io.ReadAll(io.LimitReader(r.Body, agentHubMaxRequestBodySize))
+	bodySpan.End(err)
 	if err != nil {
 		writeHubJSON(w, http.StatusBadRequest, hubRPCReply{
 			JSONRPC: "2.0",
@@ -247,6 +255,9 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	r, rpcSpan := hubPhase(r, "mcp.rpc")
+	rpcSpan.Set("fleet.mcp.method", hubMethodLabel(rpc.Method))
+	defer rpcSpan.End(nil)
 	if rpc.Method == "initialize" {
 		sessionID := a.hub().createSession(auth.connID)
 		w.Header().Set("Mcp-Session-Id", sessionID)
@@ -713,11 +724,14 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	op, fleet := hubFleetOperation(tool)
 	var out hubToolOutcome
 	var callErr error
+	dispatchCtx, dispatchSpan := obs.Start(ctx, "mcp.tool.dispatch", obs.KindInternal)
+	dispatchSpan.Set("fleet.mcp.tool_class", hubToolClass(tool, fleet))
 	if fleet {
-		out, callErr = a.dispatchHubFleetOp(ctx, r, &hubFleetCall{auth: auth, sessionID: sessionID, started: started}, tool, rawArgs)
+		out, callErr = a.dispatchHubFleetOp(dispatchCtx, r, &hubFleetCall{auth: auth, sessionID: sessionID, started: started}, tool, rawArgs)
 	} else {
-		out, callErr = a.dispatchHubTool(ctx, r, auth, tool, rawArgs)
+		out, callErr = a.dispatchHubTool(dispatchCtx, r, auth, tool, rawArgs)
 	}
+	dispatchSpan.End(nil) // a tool's own failure is a normal reply; the span times the phase only
 	elapsedMs := max(time.Since(started).Milliseconds(), 0)
 	if out.connection == "" {
 		out.connection = "agent-hub"
@@ -749,7 +763,10 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	}
 	// Successful Fleet writes already recorded their attribution with the mutation.
 	if !fleet || op.Read || callErr != nil {
-		if err := a.recordHubToolRun(auditCtx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs); err != nil {
+		auditSpanCtx, auditSpan := obs.Start(auditCtx, "mcp.tool.audit", obs.KindInternal)
+		err := a.recordHubToolRun(auditSpanCtx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs)
+		auditSpan.End(err)
+		if err != nil {
 			return hubCallResult{}, &hubRPCError{Code: -32603, Message: "Could not record tool call"}
 		}
 	}
@@ -767,6 +784,40 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	return hubCallResult{
 		Content: []hubTextContent{{Type: "text", Text: text}},
 	}, nil
+}
+
+// hubPhase starts one child span of the request's span and returns the request carrying it.
+func hubPhase(r *http.Request, name string) (*http.Request, *obs.Span) {
+	ctx, s := obs.Start(r.Context(), name, obs.KindInternal)
+	return r.WithContext(ctx), s
+}
+
+// hubMethodLabel bounds the JSON-RPC method to the served set; a caller-chosen method never becomes an attribute.
+func hubMethodLabel(method string) string {
+	switch {
+	case method == "initialize", method == "ping", method == "tools/list", method == "tools/call":
+		return method
+	case strings.HasPrefix(method, "notifications/"):
+		return "notification"
+	}
+	return "other"
+}
+
+// hubToolClass names the dispatch path of a tool from a fixed set, never the tool name itself.
+func hubToolClass(tool string, fleet bool) string {
+	switch {
+	case fleet:
+		return "fleet-op"
+	case tool == "artifact_get":
+		return "artifact"
+	case strings.HasPrefix(tool, "sql_"):
+		return "database"
+	case strings.HasPrefix(tool, "bugsink_"):
+		return "bugsink"
+	case strings.HasPrefix(tool, "youtrack_"):
+		return "youtrack"
+	}
+	return "read"
 }
 
 func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
