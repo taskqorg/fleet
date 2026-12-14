@@ -846,3 +846,36 @@ func TestTaskRunBudgetExcludesRejectedNativeLaunchModes(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskRunBudgetStopShowsOnRowAndDetail(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pid = "budget-stop-proj"
+	var proj projectWriteResult
+	e.opInto(t, "project_create", json.RawMessage(`{"requestId":"bs-proj","id":"budget-stop-proj","content":{"settings":{"id":"budget-stop-proj","name":"Budget Stop","contextFiles":["rules.md"],"roles":{"worker":"coding-worker","reviewer":"claude-reviewer","pm":"pm"},"taskRunBudget":2},"contextFiles":[{"path":"rules.md","text":"Invented."}]}}`), e.ownerHeaders(), &proj)
+	var created struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", doc{"requestId": "bs-task", "projectId": pid, "title": "Stopped", "expectedOutcome": "x"}, e.ownerHeaders(), &created)
+	lifecycleSQL(t, e, `UPDATE task SET state='in_progress' WHERE id=$1`, created.ID)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,data)
+		VALUES ('bs-run-1','agent_run','succeeded',$1,$2,'{}'),('bs-run-2','agent_run','succeeded',$1,$2,'{}')`, pid, created.ID)
+	var d struct {
+		WaitReason *string `json:"waitReason"`
+	}
+	e.opInto(t, "task_get", doc{"taskId": created.ID}, e.ownerHeaders(), &d)
+	if d.WaitReason == nil || *d.WaitReason != "run budget reached (2 runs)" {
+		t.Fatalf("waitReason = %v", d.WaitReason)
+	}
+	var c2 struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", doc{"requestId": "bs-task-2", "projectId": pid, "title": "Active", "expectedOutcome": "x"}, e.ownerHeaders(), &c2)
+	lifecycleSQL(t, e, `UPDATE task SET state='in_progress' WHERE id=$1`, c2.ID)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,data)
+		VALUES ('bs-run-3','agent_run','succeeded',$1,$2,'{}'),('bs-run-4','agent_run','running',$1,$2,'{}')`, pid, c2.ID)
+	d.WaitReason = nil
+	e.opInto(t, "task_get", doc{"taskId": c2.ID}, e.ownerHeaders(), &d)
+	if d.WaitReason != nil && *d.WaitReason != "" {
+		t.Fatalf("active run must not show the stop: %v", *d.WaitReason)
+	}
+}

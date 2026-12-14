@@ -2946,6 +2946,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName,
 		CanControl: ptr(q.person != nil && !isViewer(q.person)),
 		Progress:   it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
+	if reason := taskRunBudgetStopReason(q, t.ID, t.ProjectID, string(t.State), taskDetailActive(q, id)); reason != "" {
+		d.WaitReason = &reason
+	}
 	outcomes, err := taskOutcomes(q, []string{id})
 	if err != nil {
 		return none, err
@@ -3139,7 +3142,12 @@ func taskListRows(q *Request, sql string, p []any, err error) ([]contract.TaskRo
 	ids := make([]string, 0, len(rs))
 	for _, r := range rs {
 		out = append(out, r.row())
-		ids = append(ids, out[len(out)-1].Id)
+		row := &out[len(out)-1]
+		active := deref(row.ActiveState) == "running" || deref(row.ActiveState) == "preparing"
+		if reason := taskRunBudgetStopReason(q, row.Id, row.ProjectId, string(row.State), active); reason != "" {
+			row.WaitReason = &reason
+		}
+		ids = append(ids, row.Id)
 	}
 	stages, err := taskDeliveryStages(q, ids)
 	if err != nil {
@@ -4141,4 +4149,12 @@ func deliveryRejectedEarlier(q *Request, taskID, executionID string, pr delivery
 		}
 	}
 	return false, nil
+}
+
+// taskDetailActive: whether the task has a preparing or running execution (as sqlActiveExec reads it).
+func taskDetailActive(q *Request, taskID string) bool {
+	rs, err := typedRows[struct {
+		N int64 `db:"n"`
+	}](q, `SELECT count(*)::bigint AS n FROM execution e WHERE e.task_id=$1 AND e.kind<>'tool_run' AND e.state IN ('preparing','running')`, []any{taskID})
+	return err != nil || len(rs) > 0 && rs[0].N > 0
 }
