@@ -754,6 +754,21 @@ func antigravityProbeCommandDenial(output any, work string) string {
 	return ""
 }
 
+const antigravityProbeExcerptMax = 4000
+
+// antigravityProbeOutputExcerpt keeps the denied command's output after the fixed diagnostic so the cause can be read
+// from the host's probe Detail (T-FLT-1068). It is bounded and the home directory is scrubbed.
+func antigravityProbeOutputExcerpt(output any) string {
+	text := enc(output)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		text = strings.ReplaceAll(text, home, "~")
+	}
+	if len(text) > antigravityProbeExcerptMax {
+		text = strings.ToValidUTF8(text[:antigravityProbeExcerptMax], "") + "…"
+	}
+	return "\nTool output: " + text
+}
+
 func antigravityToolResult(event M) (status string, update acpUpdate) {
 	ev := typed[harnessEvent](event)
 	if kind, _ := valStr(ev.Type); kind != "acp.update" {

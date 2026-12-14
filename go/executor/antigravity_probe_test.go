@@ -476,3 +476,10 @@ func TestAntigravitySandboxPromptChecksQuotaAtWrite(t *testing.T) {
 		t.Fatalf("clear quota should send the serialized prompt: %v", err)
 	}
 }
+
+func TestAntigravityProbeOutputExcerptBounded(t *testing.T) {
+	got := antigravityProbeOutputExcerpt([]any{strings.Repeat("x", 3*antigravityProbeExcerptMax)})
+	if !strings.HasPrefix(got, "\nTool output: ") || len(got) > antigravityProbeExcerptMax+64 {
+		t.Fatalf("excerpt not bounded: %d bytes", len(got))
+	}
+}
