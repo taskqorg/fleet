@@ -627,7 +627,7 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 	if err := replanOwnerDecisionStated(proposal); err != nil {
 		return err
 	}
-	if proposal.OwnerDecision != nil && *proposal.OwnerDecision == "expected-outcome" && (r.ExpectedOutcome == nil || !droppedReviewOutcome(planning.OldText, *r.ExpectedOutcome)) {
+	if proposal.OwnerDecision != nil && *proposal.OwnerDecision == "expected-outcome" && (r.ExpectedOutcome == nil || replanPreservesCandidate(planning.OldText, *r.ExpectedOutcome) || !droppedReviewOutcome(planning.OldText, *r.ExpectedOutcome)) {
 		return fail(400, "ownerDecision expected-outcome needs proposed text that drops or changes an expected-outcome line")
 	}
 	for _, value := range []*string{proposal.Level, proposal.Theme} {
@@ -1574,6 +1574,10 @@ func replanLines(text string) []string {
 	return out
 }
 
+// An added line that reads as a check, acceptance, live check, landing or
+// observation window changes what is verified, so it is not additive.
+var replanCheckLine = regexp.MustCompile(`(?i)\b(how to check|check|acceptance|live[\s-]*check|landing|observation|observe|verify|verified|test|tests|window)\b|\bfor \d+ (hours?|days?|weeks?)\b`)
+
 var replanDesignFirstMention = regexp.MustCompile(`(?i)design[\s*_-]*first`)
 
 // Reorder-only text has the same lines. Additive design-first keeps every
@@ -1604,6 +1608,9 @@ func replanPreservesCandidate(old, next string) bool {
 	for _, extra := range extras {
 		switch {
 		case replanDesignFirstMention.MatchString(extra):
+			if replanCheckLine.MatchString(extra) {
+				return false
+			}
 			designFirst = true
 		case strings.EqualFold(strings.Trim(strings.TrimSpace(extra), "#*_: "), "checklist"):
 		default:

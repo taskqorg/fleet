@@ -1219,6 +1219,7 @@ func TestReplanPreservesCandidate(t *testing.T) {
 		"unrelated extra line":                {"Adopt PR #7.\n\nChecklist:\n- Design first.\n- Also rewrite the UI.\n- Write tests.\n\nAcceptance:\n- Tests pass.\n- Question names the decision.", false},
 		"edited check":                        {"Adopt PR #7.\n\nChecklist:\n- Design first.\n- Write tests.\n\nAcceptance:\n- Tests mostly pass.\n- Question names the decision.", false},
 		"moved line within acceptance":        {"Adopt PR #7.\n\nChecklist:\n- Design first.\n- Write tests.\n\nAcceptance:\n- Question names the decision.\n- Tests pass.", false},
+		"added design-first check line":       {"Adopt PR #7.\n\nChecklist:\n- Design first.\n- Write tests.\n\nAcceptance:\n- Tests pass.\n- Verify the design-first workflow for 7 days.\n- Question names the decision.", false},
 		"no design first":                     {"Adopt PR #7.\n\nChecklist:\n- Write tests.\n- Other.\n\nAcceptance:\n- Tests pass.\n- Question names the decision.", false},
 	} {
 		if got := replanPreservesCandidate(old, tc.next); got != tc.want {
