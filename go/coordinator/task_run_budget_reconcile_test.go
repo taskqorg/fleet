@@ -253,3 +253,41 @@ func TestTaskRunBudgetRefreshKeepsReachingRunAndTally(t *testing.T) {
 		t.Fatalf("wait=%q, want the other wait kept", wait)
 	}
 }
+
+func TestTaskRunBudgetStopSurvivesFirstExecutionAndFailedRun(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pid = "budget-start"
+	taskID, _ := budgetReconcileFixture(t, e, pid, 1, 1)
+	lifecycleSQL(t, e, `UPDATE execution SET state='running' WHERE project_id=$1`, pid)
+	reconcileBudget(t, e)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		_, err := taskTransition(q, taskID, "first_execution", "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	lifecycleRow := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text FROM task WHERE id=$1`, taskID)
+	if err := lifecycleRow.Scan(&state); err != nil || state != "in_progress" {
+		t.Fatalf("state=%q err=%v, want in_progress", state, err)
+	}
+	if wait, _ := budgetState(t, e, taskID); wait != "run budget reached (1 runs)" {
+		t.Fatalf("wait=%q after first_execution, want the stop kept", wait)
+	}
+	// The started run fails: settlement keeps the stop, and the reconciler adds no second audit.
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed', observation='confirmed' WHERE project_id=$1`, pid)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		_, err := settleTask(q, taskID, "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileBudget(t, e)
+	if wait, open := budgetState(t, e, taskID); wait != "run budget reached (1 runs)" || open != 1 {
+		t.Fatalf("wait=%q problems=%d, want the stop and its Problem", wait, open)
+	}
+	var audits int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='run-budget'`, "task:"+taskID).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("run-budget audits = %d err=%v, want 1", audits, err)
+	}
+}

@@ -370,6 +370,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		}
 		set.WaitReason = strPtr(reason)
 	}
+	if stop := deref(t.WaitReason); isTaskRunBudgetWait(stop) && (to == "in_progress" || to == "queued") {
+		set.WaitReason = &stop // starting or unblocking work does not lift the run-budget stop
+	}
 	if trigger == "pause" || trigger == "hold" {
 		set.StateBeforePause = &t.State
 		if trigger == "pause" && deref(t.WaitReason) == awaitingReviewReplan {
