@@ -46,6 +46,7 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	t.Cleanup(func() { youtrackOpen = oldOpen })
 	var posts int
 	commentAppEnabled := false
+	invalidComments := false
 	youtrackOpen = func(_ context.Context, _ *App, pid string) (youtrackCall, func(), error) {
 		if pid != project {
 			t.Fatalf("Opened YouTrack for %s", pid)
@@ -75,6 +76,10 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 				commentAppEnabled = true
 				output = doc{"isActive": true}
 			case "outside_issue_comments":
+				if invalidComments {
+					output = nil // JSON null: Fleet rejects it as an invalid response
+					break
+				}
 				output = []doc{
 					{"id": "4-12", "text": "verification", "issue": doc{"project": doc{"id": ytTestProject}}},
 					{"id": "4-13", "text": "outside project", "issue": doc{"project": doc{"id": "0-99"}}},
@@ -280,6 +285,12 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	call("comment_add", doc{"issue": ytTestFirst, "text": ""}, false)
 	if recorded(ytTestFirst) != 1 {
 		t.Error("refused comment did not record the issue as received")
+	}
+	invalidComments = true
+	call("issue_comments", doc{"issue": ytTestFirst}, false)
+	invalidComments = false
+	if recorded(ytTestFirst) != 2 {
+		t.Error("invalid comments response replaced the issue as sent")
 	}
 	call("issue_get", doc{"issue": ""}, false)
 	if recorded("") < 1 {

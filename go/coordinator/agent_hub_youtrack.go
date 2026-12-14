@@ -334,9 +334,6 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 		}
 		return line, fail(status, "YouTrack refused or could not complete the request")
 	}
-	if resolved != "" {
-		*detail = &resolved
-	}
 	if tool == "issue_create" {
 		if made, ok := jsonAs[youtrackIssue](line.Output); ok && made.Key != "" {
 			*detail = &made.Key
@@ -367,6 +364,9 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			}
 		}
 		line.Output = jsonBytes(kept)
+	}
+	if resolved != "" {
+		*detail = &resolved
 	}
 	return line, nil
 }
