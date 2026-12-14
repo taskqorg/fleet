@@ -37,3 +37,11 @@ test('figure names read from /live are compared with the source by label', async
   assert.equal(shownNumber('100, month 1.2k, UTC day'), 100);
   assert.equal(parityFailures(readFigures(['Tokens today: 100, month 1.2k, UTC day'], { 'Tokens today': 100 })).length, 0);
 });
+
+test('a lower bound passes up to the source and a stale mark does not hide the number', async () => {
+  const { readFigures } = await import('./live-parity.ts');
+  assert.deepEqual(parityFailures(readFigures(['Tasks done today: at least 60, at least, newest 200 read · local day'], { 'Tasks done today': 74 })), []);
+  assert.equal(parityFailures(readFigures(['Tasks done today: at least 90, local day'], { 'Tasks done today': 74 })).length, 1);
+  assert.deepEqual(parityFailures(readFigures(['Agent runs today: 718, UTC day, stale'], { 'Agent runs today': 718 })), []);
+  assert.equal(parityFailures(readFigures(['Agent runs today: 0, UTC day, stale'], { 'Agent runs today': 718 })).length, 1);
+});

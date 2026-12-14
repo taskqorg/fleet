@@ -42,6 +42,7 @@ function StatusPillDemo() {
   return <div class="row">
     <StatusPill state="working" />
     <StatusPill state="problem" text="pds18-native cannot start Codex" more={1} onOpen={() => {}} />
+    <StatusPill state="stalled" text="6 tasks stalled" onOpen={() => {}} />
     <StatusPill state="connecting" />
     <StatusPill state="stale" at={NOW - 2 * min} />
   </div>;
@@ -288,8 +289,8 @@ type Entry = [string, string, string | undefined, () => JSX.Element, (() => JSX.
 /** Appended to the book's SECTIONS. */
 export const BLOCK_SECTIONS: Entry[] = [
   ['infinite-list', 'Lists: infinite list and card preview', undefined, () => <InfiniteDemo />, () => <>OR-65. The left list loads its next page as its end scrolls within about five rows (one request in flight); the third page fails once and shows the danger row with Retry; after the last row there is nothing. The right card previews five rows; its title with the count opens the full list.</>],
-  ['status-pill', 'Live: status pill', 'status-pill', () => <StatusPillDemo />, () => <>Working, problem (opens the cause, "· N more"), connecting, stale. role="status": the words change in place and are announced politely.</>],
-  ['figure-tile', 'Live: figure tile with sparkline', 'figure-tile', () => <FigureDemo />, () => <>Normal, alert (the value and the latest bars turn danger, the sub-line names the cause), unknown (?, never 0), stale (dimmed, opens nothing). A dot on the base is a bar with no reading.</>],
+  ['status-pill', 'Live: status pill', 'status-pill', () => <StatusPillDemo />, () => <>Working (only after a confirmed read of zero stalled tasks), problem (opens the cause, "· N more"), stalled (attention, opens the stalled list), connecting, stale. role="status": the words change in place and are announced politely.</>],
+  ['figure-tile', 'Live: figure tile with sparkline', 'figure-tile', () => <FigureDemo />, () => <>Normal, alert (the value and the latest bars turn danger, the sub-line names the cause), unknown (a dash with the reason in words, never 0), stale (dimmed, opens nothing). A dot on the base is a bar with no reading.</>],
   ['gauge', 'Live: gauge', 'fill-bar', () => <GaugeDemo />, () => <>The fill bar's one-value form. Attention past the host's warning threshold, danger past its critical one; both are host settings. Unknown is ?.</>],
   ['run-strip', 'Live: run strip', 'time-strip', () => <RunStripDemo />, () => <>One host's last 24 hours: a tick per run in the running tone, failures in danger.</>],
   ['worker-slot', 'Live: worker slot', 'worker-slot', () => <SlotDemo />, () => <>Busy (pulsing dot, elapsed time, project colour bar), idle (dashed, opens nothing), failing (what fails ×N, retry countdown, cause). The title takes the width and truncates. With work facts the second line shows code · project, then ×N, time in work and the agent mark; a failing slot shows its cause, ×N and the time since the latest failed start.</>],
