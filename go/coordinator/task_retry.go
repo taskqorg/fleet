@@ -277,7 +277,16 @@ func retrySession(q *Request, t db.Task, latest *agentExecution) (*agentSession,
 		return nil, fail(409, "The latest run's session has an earlier reply pending")
 	}
 	// The refusals admission would raise after the writes, raised here before them.
-	if releasing, err := q.db().SessionReleasePending(q.ctx(), &sid); err != nil {
+	// Reopening withdraws an archived session's unfetched teardowns, so only a release a host already took blocks.
+	if s.ArchivedAt != nil {
+		for _, status := range []string{"accepted", "started"} {
+			if held, err := commandsList(q, db.CommandsParams{SessionID: &sid, Kind: ptr("teardown"), Status: ptr(status)}); err != nil {
+				return nil, err
+			} else if len(held) > 0 {
+				return nil, fail(409, "The latest run's session is still releasing its host workspace")
+			}
+		}
+	} else if releasing, err := q.db().SessionReleasePending(q.ctx(), &sid); err != nil {
 		return nil, err
 	} else if releasing {
 		return nil, fail(409, "The latest run's session is still releasing its host workspace")
@@ -289,8 +298,8 @@ func retrySession(q *Request, t db.Task, latest *agentExecution) (*agentSession,
 			return nil, fail(409, taskRunBudgetMessage(count))
 		}
 	}
-	probe := *s // read-only: the profile the run would start with
-	if _, err := resolveCurrentProfile(q, &probe); err != nil {
+	probe := *s // read-only: the profile the run would start with; a queued transition is applied by admission, not probed here
+	if _, err := resolveCurrentProfile(q, &probe); err != nil && s.PendingTransition == nil {
 		var he *HTTPError
 		if asHTTP(err, &he) && he.Code < 500 {
 			return nil, fail(409, "The latest run's session profile cannot be used: "+he.Msg)
