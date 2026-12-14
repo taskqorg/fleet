@@ -624,11 +624,15 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 	// A technical stall retires any open generated card with the marker, keyed or legacy,
 	// so a later typed owner-only decision is not matched to it.
 	// A duty decision that reused the generated card in place carries another escalation kind and stays.
-	if row.State == db.QuestionStateOpen && (d.Escalation == "" || d.Escalation == "work-stall" || d.Escalation == "only-you") {
+	// Any other kind, including only-you, is a duty decision and is left as asked.
+	if row.State == db.QuestionStateOpen {
 		if quiet, err := technicalProblem(q, p); err != nil {
 			return err
 		} else if quiet {
-			return withdrawTechnicalRecoveryCard(q, p, row)
+			if d.Escalation == "" || d.Escalation == "work-stall" {
+				return withdrawTechnicalRecoveryCard(q, p, row)
+			}
+			return nil
 		}
 	}
 	if d.Key != nil && !passive {

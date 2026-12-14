@@ -1105,6 +1105,26 @@ func TestWorkStallUsesCurrentWorkerOutcome(t *testing.T) {
 		if n := openCards(p3.ID); n != 1 {
 			t.Fatalf("duty decision withdrawn by repair: open=%d, want 1", n)
 		}
+		// The same holds for an explicit only-you decision without a stallKey (duty reused the card in place).
+		task4, exec4 := prep("succeeded", "failed")
+		p4 := recovery(task4, exec4)
+		onlyYou := newID()
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,asked_by,addressed_to,data)
+			VALUES($1,'operator_decision','specq','Only you','["Yes","No"]','fleet',$2,
+				jsonb_build_object('problemId',$3::text,'stallEscalation',true,'escalation','only-you'))`, onlyYou, testOwnerEmail, p4.ID)
+		lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, p4.ID, onlyYou)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			cur, err := q.db().ProblemGet(q.ctx(), p4.ID)
+			if err != nil {
+				return err
+			}
+			return repairLegacyStallCard(q, cur)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n := openCards(p4.ID); n != 1 {
+			t.Fatalf("only-you decision withdrawn by repair: open=%d, want 1", n)
+		}
 		// The audit moves a typed owner-only stall back to the owner stage.
 		lifecycleSQL(t, e, `UPDATE problem SET data=data||'{"ownerOnlyReason":"access"}'::jsonb,stall_stage='owner' WHERE id=$1`, p.ID)
 		if card := ask(p.ID); card == "" || openCards(p.ID) != 1 {
