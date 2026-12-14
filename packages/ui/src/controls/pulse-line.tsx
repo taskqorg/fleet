@@ -2,6 +2,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import { type Life, states } from '../registry.ts';
 import { Ago, OfflineMarker } from './primitives.tsx';
+import { exact } from '../format.ts';
 
 export type Blocker = { cause: string; n: number; href: string };
 
@@ -81,7 +82,7 @@ export function PulseLine(p: {
           <span class="pulse-phases-h">By phase · oldest opened</span>
           <For each={pr().phases ?? []} keyed={x => x.word}>{x => {
             return (
-              <a class="pulse-count pulse-touch" data-ui="problem-phase" href={pr().href}>
+              <a class="pulse-count pulse-touch" data-ui="problem-phase" href={pr().href} data-tip={x().oldest !== undefined ? `Oldest opened ${exact(x().oldest!)}` : undefined}>
                 <b class="num">{x().n}</b><span>{x().word}{x().oldest !== undefined ? <> · <Ago t={x().oldest!} clockOffsetMs={(p.clock ?? Date.now()) - Date.now()} /></> : ''}</span>
               </a>
             );
