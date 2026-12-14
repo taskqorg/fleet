@@ -407,6 +407,22 @@ type dispatchContext struct {
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
 func (k *dispatchContext) spare(id string) bool { return deref(k.hosts[id].Intake) == "spare" }
 
+// hostUpdatingTarget: the version a host is being drained or updated to, "" when it is not; placement refuses it
+// (RefusalHostUpdating) and the Hosts publishing route row reads the same answer.
+func hostUpdatingTarget(version *string, drain *contract.DrainReport, update mergedUpdate) string {
+	upd := &update.UpdateResult
+	if len(update.Parts) > 0 {
+		upd = update.Parts["executor"]
+	}
+	if drain != nil && drain.Fenced && olderVersion(deref(version), drain.Target) {
+		return drain.Target
+	}
+	if upd != nil && upd.State == contract.UpdateStatePending && olderVersion(deref(version), upd.Version) {
+		return upd.Version
+	}
+	return ""
+}
+
 func (k *dispatchContext) hostOnline(a *App, id string, now int64) bool {
 	return float64(now)-a.placementHostSeen(k.persistedSeen, id) < onlineMs
 }
@@ -574,14 +590,8 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			})
 			k.hosts[r.ID] = h
 		}
-		upd := &o.Update.UpdateResult
-		if len(o.Update.Parts) > 0 {
-			upd = o.Update.Parts["executor"]
-		}
-		if o.Drain != nil && o.Drain.Fenced && olderVersion(deref(o.Version), o.Drain.Target) {
-			k.updating[r.ID] = o.Drain.Target
-		} else if upd != nil && upd.State == contract.UpdateStatePending && olderVersion(deref(o.Version), upd.Version) {
-			k.updating[r.ID] = upd.Version
+		if v := hostUpdatingTarget(o.Version, o.Drain, o.Update); v != "" {
+			k.updating[r.ID] = v
 		}
 		if o.GitConnections != nil {
 			k.conns[r.ID] = nonNilStrings(*o.GitConnections)

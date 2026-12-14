@@ -18,6 +18,8 @@ func TestPublishingRouteMissing(t *testing.T) {
 	pub := func(caps []string, l *[]contract.ForgeLogin) publishingHostView {
 		return publishingHostView{id: projectpublisher.Executor, caps: caps, forgeLogins: l}
 	}
+	updating := pub(pubCaps, okLogin)
+	updating.updating = "9.9.9"
 	for _, tt := range []struct {
 		name   string
 		online []publishingHostView
@@ -31,6 +33,8 @@ func TestPublishingRouteMissing(t *testing.T) {
 		{"App login failed on publisher", []publishingHostView{pub(pubCaps, badLogin)}, projectpublisher.Executor, pubCaps, "login failed"},
 		{"App login failed seen from a remote host", []publishingHostView{pub(pubCaps, badLogin)}, "windows", remote, "login failed"},
 		{"publisher lacks capabilities", []publishingHostView{pub(nil, okLogin)}, "windows", remote, "does not advertise"},
+		{"publisher updating", []publishingHostView{updating}, "owner-mac", remote, "updating"},
+		{"publisher with login failed and no App caps", []publishingHostView{pub(nil, badLogin)}, projectpublisher.Executor, nil, "login failed"},
 		{"remote host lacks source capability", []publishingHostView{pub(pubCaps, okLogin)}, "windows", nil, "lacks the capabilities"},
 	} {
 		if got := publishingRouteMissing(nil, tt.online, tt.host, tt.caps, ref); (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {

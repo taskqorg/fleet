@@ -54,6 +54,8 @@ func forgeLoginHold(key, provider string, st contract.ReadinessProbeState, now t
 	}
 	if st == contract.ReadinessProbeStatePassed {
 		appLoginPassedAt[key] = now
+	} else if st == contract.ReadinessProbeStateFailed {
+		delete(appLoginPassedAt, key) // a refusal ends the grace: a later timeout must not restore the route
 	} else if at, ok := appLoginPassedAt[key]; st == contract.ReadinessProbeStateUnknown && ok && now.Sub(at) < appLoginGrace {
 		return contract.ReadinessProbeStatePassed
 	}
@@ -110,13 +112,16 @@ func forgeLoginCheck(provider, host string) bool {
 	return forgeLoginCheckState(provider, host) == contract.ReadinessProbeStatePassed
 }
 
-// appProbeState: the publisher answered ready (passed), answered "not ready" (a confirmed refusal such as a suspended
-// installation or lost repository access: failed, never held by forgeLoginHold) or did not answer (unknown).
+// appProbeState: the publisher answered ready (passed); named the installation or its repository access as refused
+// (suspended installation, lost repository: failed, never held by forgeLoginHold); or gave any other answer or none
+// (unreachable, GitHub identity, visibility or token checks that a provider error can also fail: unknown, held).
+// ponytail: the publisher folds a provider read error into the binding/scope reasons; a blip there reads failed
+// until the next probe (30 s); split the reasons in projectpublisher if that shows up in telemetry.
 func appProbeState(r projectpublisher.Readiness) contract.ReadinessProbeState {
 	switch {
 	case r.Ready:
 		return contract.ReadinessProbeStatePassed
-	case r.Reason != "" && r.Reason != "publisher-service-unavailable":
+	case r.Reason == "publisher-installation-binding-unverified" || r.Reason == "publisher-repository-scope-unverified":
 		return contract.ReadinessProbeStateFailed
 	}
 	return contract.ReadinessProbeStateUnknown

@@ -16,7 +16,8 @@ const (
 // repository capability get no row.
 func publishingRouteReadiness(q *Request, online []publishingHostView, hostID string, caps []string) (contract.HostReadinessEntry, bool) {
 	ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
-	if !hostCapsHaveLegacyRepo(caps, ref) && !contract.HasCapability(caps, projectpublisher.Capability) && !contract.HasCapability(caps, projectpublisher.SourceCapability) {
+	// The publisher always shows its row: a failed login removes its App capabilities, which must not hide the failure.
+	if hostID != projectpublisher.Executor && !hostCapsHaveLegacyRepo(caps, ref) && !contract.HasCapability(caps, projectpublisher.Capability) && !contract.HasCapability(caps, projectpublisher.SourceCapability) {
 		return contract.HostReadinessEntry{}, false
 	}
 	proj, target := "fleet", projectpublisher.Repo
@@ -30,13 +31,20 @@ func publishingRouteReadiness(q *Request, online []publishingHostView, hostID st
 }
 
 func publishingRouteMissing(q *Request, online []publishingHostView, hostID string, caps []string, ref contract.RepoRef) string {
-	var pub *publishingHostView
+	var pub, self *publishingHostView
 	for i := range online {
 		if online[i].id == projectpublisher.Executor {
 			pub = &online[i]
 		}
+		if online[i].id == hostID {
+			self = &online[i]
+		}
 	}
 	switch {
+	case pub != nil && pub.updating != "":
+		return projectpublisher.Executor + " is draining or updating to " + pub.updating
+	case self != nil && self.updating != "":
+		return hostID + " is draining or updating to " + self.updating
 	case pub == nil:
 		return projectpublisher.Executor + " is offline, so the repository App publisher is unreachable"
 	case publishingForgeLoginRank(pub.forgeLogins, projectpublisher.Mode, projectpublisher.Host) >= publishingLoginFailed:

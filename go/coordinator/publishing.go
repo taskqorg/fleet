@@ -232,6 +232,7 @@ type publishingHostView struct {
 	caps        []string
 	holder      string
 	forgeLogins *[]contract.ForgeLogin
+	updating    string // the version the host is draining or updating to, "" when not
 }
 
 func publishingOnlineHosts(q *Request) ([]publishingHostView, error) {
@@ -264,7 +265,12 @@ func publishingOnlineHosts(q *Request) ([]publishingHostView, error) {
 		if hr != nil && deref(hr.Holder) != "" {
 			holder = *hr.Holder
 		}
-		out = append(out, publishingHostView{id: r.ID, caps: *obs.Capabilities, holder: holder, forgeLogins: obs.ForgeLogins})
+		var upd mergedUpdate
+		if obs.Update != nil {
+			_ = lenientDecode(jsonBytes(obs.Update), &upd)
+		}
+		out = append(out, publishingHostView{id: r.ID, caps: *obs.Capabilities, holder: holder, forgeLogins: obs.ForgeLogins,
+			updating: hostUpdatingTarget(obs.Version, obs.Drain, upd)})
 	}
 	return out, nil
 }

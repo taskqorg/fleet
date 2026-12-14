@@ -27,6 +27,10 @@ func TestForgeLoginHoldKeepsAppRouteThroughUnknown(t *testing.T) {
 	if got := forgeLoginHold("k", app, failed, now.Add(time.Minute)); got != failed {
 		t.Fatalf("failed = %q, want failed", got)
 	}
+	// A refusal ends the grace: the next timeout must not restore the route.
+	if got := forgeLoginHold("k", app, unknown, now.Add(2*time.Minute)); got != unknown {
+		t.Fatalf("unknown after a refusal = %q, want unknown", got)
+	}
 	if got := forgeLoginHold("g", "github", unknown, now); got != unknown {
 		t.Fatalf("other provider held: %q", got)
 	}
@@ -42,6 +46,8 @@ func TestAppProbeState(t *testing.T) {
 		{"unreachable", projectpublisher.Readiness{Reason: "publisher-service-unavailable"}, contract.ReadinessProbeStateUnknown},
 		{"no answer", projectpublisher.Readiness{}, contract.ReadinessProbeStateUnknown},
 		{"installation refused", projectpublisher.Readiness{Reason: "publisher-installation-binding-unverified"}, contract.ReadinessProbeStateFailed},
+		{"repository access lost", projectpublisher.Readiness{Reason: "publisher-repository-scope-unverified"}, contract.ReadinessProbeStateFailed},
+		{"provider identity check inconclusive", projectpublisher.Readiness{Reason: "publisher-app-identity-unverified"}, contract.ReadinessProbeStateUnknown},
 	} {
 		if got := appProbeState(tt.r); got != tt.want {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
