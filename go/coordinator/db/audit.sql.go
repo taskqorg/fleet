@@ -110,10 +110,10 @@ func (q *Queries) AuditFleetRepublishOwned(ctx context.Context, arg AuditFleetRe
 	return exists, err
 }
 
-const auditFleetRepublishVeto = `-- name: AuditFleetRepublishVeto :one
+const auditForgeMergeVeto = `-- name: AuditForgeMergeVeto :one
 WITH history AS (
  SELECT seq, field, value FROM audit_log
- WHERE target = 'publishing:taskqorg/fleet' AND project_id = 'fleet'
+ WHERE target = $1::text AND project_id = $2::text
    AND field IN ('publish_draft', 'republish_draft', 'status', 'merge_veto', 'merge_veto_legacy', 'merge_resume', 'cancel_merge_request')
    AND value->>'error' IS NULL
 ), binding AS (
@@ -122,12 +122,12 @@ WITH history AS (
  WHERE field IN ('publish_draft', 'republish_draft', 'status', 'cancel_merge_request')
    AND nullif(value->>'number', '') IS NOT NULL AND value->>'number' <> '0'
    AND nullif(value->>'branch', '') IS NOT NULL
-   AND ($1::text = '' OR value->>'number' = $1::text)
-   AND ($2::text = '' OR value->>'branch' = $2::text)
+   AND ($3::text = '' OR value->>'number' = $3::text)
+   AND ($4::text = '' OR value->>'branch' = $4::text)
  ORDER BY seq DESC LIMIT 1
 ), scope AS (
- SELECT nullif($1::text, '') AS number,
-        coalesce(nullif($2::text, ''), (SELECT branch FROM binding)) AS branch
+ SELECT nullif($3::text, '') AS number,
+        coalesce(nullif($4::text, ''), (SELECT branch FROM binding)) AS branch
 ), decisions AS (
  SELECT h.seq, h.field,
         coalesce(h.value->>'number', receipt.value->>'number') AS number,
@@ -159,15 +159,22 @@ SELECT coalesce((
 ), false)::boolean AS vetoed
 `
 
-type AuditFleetRepublishVetoParams struct {
-	Number string
-	Branch string
+type AuditForgeMergeVetoParams struct {
+	Target    string
+	ProjectID string
+	Number    string
+	Branch    string
 }
 
 // Apply intent order. A receipt without intent can represent a legacy veto only
 // when it came from a coordinator cancellation command, not a worker turn.
-func (q *Queries) AuditFleetRepublishVeto(ctx context.Context, arg AuditFleetRepublishVetoParams) (bool, error) {
-	row := q.db.QueryRow(ctx, auditFleetRepublishVeto, arg.Number, arg.Branch)
+func (q *Queries) AuditForgeMergeVeto(ctx context.Context, arg AuditForgeMergeVetoParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditForgeMergeVeto,
+		arg.Target,
+		arg.ProjectID,
+		arg.Number,
+		arg.Branch,
+	)
 	var vetoed bool
 	err := row.Scan(&vetoed)
 	return vetoed, err

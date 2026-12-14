@@ -14,6 +14,117 @@ import (
 	"fleet/contract"
 )
 
+// The managed route must keep the exact head, CI, review and permission fences
+// when the declared Lead Assistant target cannot read GitHub branch rules.
+func TestGitHubDeclaredNoQueueMerge(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("FLEET_FORGE_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "hosts.yml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const head = "8e2b58389701d06726bd716f568a0cef73d5476f"
+	const ci = `{"__typename":"CheckRun","name":"check","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS"}`
+	const review = `{"__typename":"StatusContext","context":"code-review","state":"SUCCESS"}`
+	for _, tc := range []struct {
+		name, project, checks, rules, merge, wantError               string
+		oldCoordinator, denyWrite, stale, queueEnabled, queueUnknown bool
+	}{
+		{name: "declared", project: "lead-assistant", checks: ci + "," + review, merge: "mergePullRequest"},
+		{name: "unknown policy", project: "another-project", checks: ci + "," + review, wantError: "merge queue policy unavailable"},
+		{name: "queue", project: "another-project", checks: ci + "," + review, rules: `[{"type":"merge_queue"}]`, merge: "enqueuePullRequest"},
+		{name: "declaration contradicted by GitHub", project: "lead-assistant", checks: ci + "," + review, queueEnabled: true, wantError: "has not confirmed the declared no-queue policy"},
+		{name: "queue unreadable", project: "lead-assistant", checks: ci + "," + review, queueUnknown: true, wantError: "has not confirmed the declared no-queue policy"},
+		{name: "failed CI", project: "lead-assistant", checks: strings.Replace(ci, "SUCCESS", "FAILURE", 1) + "," + review, wantError: "CI / check"},
+		{name: "missing CI", project: "lead-assistant", checks: review, wantError: "CI / check"},
+		{name: "missing review", project: "lead-assistant", checks: ci, wantError: "code-review"},
+		{name: "unknown permission", project: "lead-assistant", checks: ci + "," + review, denyWrite: true, wantError: "forge-repository-push-unready"},
+		{name: "coordinator without declaration", project: "lead-assistant", checks: ci + "," + review, oldCoordinator: true, wantError: "no-queue admission unavailable"},
+		{name: "head moved", project: "lead-assistant", checks: ci + "," + review, stale: true, wantError: "head changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const repo = "taskqorg/lead-assistant"
+			ctx := forgeContext{
+				Provider: "github", Host: "github.com", Repo: repo, Repositories: repo,
+				Base: "main", Branch: "fleet/invented", Number: 3, AutoMerge: true, MergeMethod: "squash",
+				HostId: "fixture-host", ProjectId: tc.project, CommandId: "fixture-command", ExecutionId: "fixture-execution",
+				Store: dir, Home: dir, CredentialHome: dir, Journal: t.TempDir(), SkipWorktreeHead: true,
+			}
+			admission := `{"ok":true,"mergeScopeChecked":true}`
+			if !tc.oldCoordinator && tc.project == "lead-assistant" {
+				admission = `{"ok":true,"mergeScopeChecked":true,"mergeQueuePolicy":"none"}`
+			}
+			ctx.checkMergePermission = func(rec contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
+				if rec.HeadSha != head || rec.Repo != repo || rec.Branch != ctx.Branch || rec.Number != ctx.Number {
+					t.Fatalf("unbound admission: %+v", rec)
+				}
+				return typedRaw[contract.PublishingHostRecordReply]([]byte(admission)), nil
+			}
+			push := `"push":true`
+			if tc.denyWrite {
+				push = ""
+			}
+			providerHead := head
+			if tc.stale {
+				providerHead = strings.Repeat("b", 40)
+			}
+			queue := "false"
+			if tc.queueEnabled {
+				queue = "true"
+			}
+			if tc.queueUnknown {
+				queue = "null"
+			}
+			rules := "echo 'gh: HTTP 403' >&2; exit 1"
+			if tc.rules != "" {
+				rules = "echo '" + tc.rules + "'"
+			}
+			mutated := filepath.Join(ctx.Journal, "mutation")
+			rulesRead := filepath.Join(ctx.Journal, "rules")
+			script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  "pr view "*) echo '{"id":"PR_fixture","number":3,"state":"OPEN","baseRefName":"main","headRefName":"fleet/invented","headRefOid":"%s","isCrossRepository":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[%s]}' ;;
+  *"query=mutation"*)
+    printf '%%s' "$*" > %q
+    echo '{"data":{"%s":{"pullRequest":{"state":"MERGED","headRefOid":"%s"}}}}' ;;
+  *"/rules/branches/main") : > %q; %s ;;
+  *"repos/%s") echo '{"full_name":"%s","permissions":{%s}}' ;;
+  *" user") echo '{"login":"invented-bot"}' ;;
+  *" graphql "*) echo '{"data":{"repository":{"pullRequest":{"id":"PR_fixture","headRefOid":"%s","baseRefName":"main","isMergeQueueEnabled":%s}}}}' ;;
+  *) exit 2 ;;
+esac
+`, providerHead, tc.checks, mutated, tc.merge, head, rulesRead, rules, repo, repo, push, head, queue)
+			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			result, err := executePublishingAction(ctx, "request_merge", publishingArgs{ExpectedHeadSha: new(head)})
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("expected %q, got %+v, %v", tc.wantError, result, err)
+				}
+				if _, err := os.Stat(mutated); !os.IsNotExist(err) {
+					t.Fatalf("refusal reached a merge mutation: %v", err)
+				}
+			} else {
+				args, readErr := os.ReadFile(mutated)
+				if err != nil || readErr != nil || result["headSha"] != head || !strings.Contains(string(args), tc.merge) ||
+					!strings.Contains(string(args), "expectedHeadOid:$head") || !strings.Contains(string(args), "head="+head) {
+					t.Fatalf("wrong exact-head mutation: %+v, %v, %s, %v", result, err, args, readErr)
+				}
+				if tc.project == "lead-assistant" && (result["state"] != "MERGED" || result["autoMergeEnabled"] != false ||
+					!strings.Contains(string(args), "method=SQUASH")) {
+					t.Fatalf("wrong direct merge receipt: %+v, %s", result, args)
+				}
+			}
+			if tc.project == "lead-assistant" {
+				if _, err := os.Stat(rulesRead); !os.IsNotExist(err) {
+					t.Fatalf("declared route read REST branch rules: %v", err)
+				}
+			}
+		})
+	}
+}
+
 // Exercise the native worker's journal and outbox with invented forge and coordinator replies.
 func TestLegacyGitLabAutoMergeReceivesAdmission(t *testing.T) {
 	dir := t.TempDir()

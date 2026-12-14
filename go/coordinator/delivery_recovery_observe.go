@@ -161,9 +161,13 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		}
 	}
 	var required []deliveryRequiredCheck
-	if target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main" {
+	declared := contract.DeclaresNoMergeQueue(deref(target.worker.ProjectID), target.ref, target.worker.BaseBranch)
+	switch {
+	case declared:
+		required = []deliveryRequiredCheck{{Context: contract.LeadAssistantCIJob}}
+	case target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main":
 		required = []deliveryRequiredCheck{{Context: "go"}, {Context: "app"}}
-	} else {
+	default:
 		err := readGitLabDelivery(ctx, read, "delivery_required_checks", map[string]string{"ref": target.worker.BaseBranch}, &rules)
 		if err != nil {
 			return o, err
@@ -223,6 +227,9 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 			}
 		}
 		if latest.ID == 0 {
+			if declared {
+				return o, errors.New("required CI / check is missing on the pull request head")
+			}
 			missing = append(missing, name)
 			continue
 		}
@@ -232,6 +239,9 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		}
 		if latest.Conclusion == "cancelled" {
 			cancelled = append(cancelled, deliveryCancelledCheck{latest.Name, firstString(latest.URL, o.url+"/checks")})
+		}
+		if declared && latest.Conclusion != "success" && !failedRequiredCI(latest.Conclusion) && latest.Conclusion != "cancelled" {
+			return o, errors.New("required CI / check has no passing conclusion on the pull request head")
 		}
 		if !failedRequiredCI(latest.Conclusion) || o.check != "" {
 			continue

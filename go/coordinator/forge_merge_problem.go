@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -171,6 +172,30 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 		if code != "" {
 			return code, associateMergePermission(q, source, code)
 		}
+		var admission any
+		if contract.DeclaresNoMergeQueue(project, ref, deref(b.BaseBranch)) {
+			var facts struct {
+				MergeQueuePolicy string `json:"mergeQueuePolicy"`
+			}
+			if json.Unmarshal(b.Result, &facts) != nil || facts.MergeQueuePolicy != "none" {
+				return "", fail(409, "Publisher does not support the project's declared no-queue merge policy")
+			}
+			reviewed, err := recordedPublishingReview(q, project, ref, b.Branch, b.HeadSha, true)
+			if err != nil {
+				return "", err
+			}
+			if !reviewed {
+				return "", fail(409, "Declared no-queue delivery requires a recorded independent review of the exact head")
+			}
+			vetoed, err := publishingVetoed(q, project, ref.Slug, strconv.FormatInt(b.Number, 10), b.Branch)
+			if err != nil {
+				return "", err
+			}
+			if vetoed {
+				return "", fail(409, "Delivery is on hold after a merge veto; ask the orchestrator to resume delivery")
+			}
+			admission = facts
+		}
 		_, err = q.db().AuditMergeAdmission(q.ctx(), db.AuditMergeAdmissionParams{Target: binding, ProjectID: project})
 		if !errors.Is(err, pgx.ErrNoRows) {
 			if err == nil {
@@ -178,7 +203,7 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 			}
 			return "", err
 		}
-		return "", audit(q, binding, "merge_admitted", nil, nil, auditExtra{ProjectID: &project})
+		return "", audit(q, binding, "merge_admitted", nil, admission, auditExtra{ProjectID: &project})
 	}
 	admitted, err := q.db().AuditMergeAdmission(q.ctx(), db.AuditMergeAdmissionParams{Target: binding, ProjectID: project})
 	if errors.Is(err, pgx.ErrNoRows) {

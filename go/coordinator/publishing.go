@@ -924,7 +924,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 	if deref(b.Error) != "" {
 		outcome = "failed"
 	}
-	var problem string
+	var problem, queuePolicy string
 	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(wq *Request) error {
 		if !hostHolderAllowsProject(wq, wq.host.Holder, rec.ProjectId) {
 			return fail(403, "Publishing host project rejected")
@@ -995,6 +995,10 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		}
 		problem = code
 		if action == contract.ForgeMergeScopeCheck {
+			if code == "" && contract.DeclaresNoMergeQueue(rec.ProjectId,
+				contract.RepoRef{Provider: b.Provider, Host: b.Host, Slug: b.Repo}, deref(b.BaseBranch)) {
+				queuePolicy = "none"
+			}
 			return nil
 		}
 		mayObserve := true
@@ -1085,7 +1089,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 	if err != nil {
 		return none, err
 	}
-	reply := contract.PublishingHostRecordReply{Ok: true, ProblemCode: optStr(problem)}
+	reply := contract.PublishingHostRecordReply{Ok: true, ProblemCode: optStr(problem), MergeQueuePolicy: optStr(queuePolicy)}
 	if action == contract.ForgeMergeScopeCheck {
 		reply.MergeScopeChecked = ptr(true)
 	}
@@ -1399,6 +1403,14 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			decision = "merge_resume"
 		}
 	}
+	if q.agent == "" && contract.DeclaresNoMergeQueue(projectID, chosenRef, defBranch) && (payload.Number != nil || branch != "") {
+		switch p.action {
+		case "cancel_merge_request":
+			decision = "merge_veto"
+		case "request_merge":
+			decision = "merge_resume"
+		}
+	}
 	if p.action == projectpublisher.ClosePR {
 		cmdID, err = queueRetirementCommand(q, targetHost, payload)
 		if err == nil {
@@ -1415,7 +1427,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			Number    *int64  `json:"number,omitempty"`
 			CommandID string  `json:"commandId"`
 		}{Branch: optStr(decisionBranch), Number: payload.Number, CommandID: cmdID}
-		err = audit(q, "publishing:"+projectpublisher.Repo, decision, nil, scope, auditExtra{ProjectID: &projectID})
+		err = audit(q, "publishing:"+chosenRef.Slug, decision, nil, scope, auditExtra{ProjectID: &projectID})
 	}
 	return projectID, targetHost, cmdID, err
 }

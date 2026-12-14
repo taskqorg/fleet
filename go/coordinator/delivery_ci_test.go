@@ -498,6 +498,59 @@ func TestGitHubDeliveryRecoveryReadsOnlyRequiredCurrentHead(t *testing.T) {
 	}
 }
 
+func TestDeclaredNoQueueDeliveryReadsExactHeadCI(t *testing.T) {
+	head, stale := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, tc := range []struct {
+		name, project, checkHead, conclusion string
+		want                                 deliveryRecoveryCode
+		wantError                            string
+	}{
+		{name: "declared", project: "lead-assistant", checkHead: head, conclusion: "success", want: deliveryMerge},
+		{name: "failed check", project: "lead-assistant", checkHead: head, conclusion: "failure", want: deliveryCheckFailed},
+		{name: "stale check", project: "lead-assistant", checkHead: stale, conclusion: "success", wantError: "missing on the pull request head"},
+		{name: "skipped check", project: "lead-assistant", checkHead: head, conclusion: "skipped", wantError: "no passing conclusion"},
+		{name: "unknown declaration", project: "another-project", checkHead: head, conclusion: "success", wantError: "HTTP 403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := deliveryRecoveryTarget{
+				ref:    contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/lead-assistant"},
+				worker: db.DeliveryCIWorkersRow{ProjectID: &tc.project, BaseBranch: "main"},
+			}
+			rulesReads := 0
+			read := func(_ context.Context, tool string, fields map[string]string) ([]byte, error) {
+				switch tool {
+				case "delivery_required_checks":
+					rulesReads++
+					return nil, errors.New("HTTP 403")
+				case "delivery_check_runs":
+					if fields["sha"] != head {
+						t.Fatalf("check runs requested for %q", fields["sha"])
+					}
+					return jsonBytes(doc{"total_count": 1, "check_runs": []doc{
+						{"id": 7, "name": "check", "head_sha": tc.checkHead, "status": "completed", "conclusion": tc.conclusion},
+					}}), nil
+				case "delivery_check_annotations":
+					return []byte(`[]`), nil
+				default:
+					t.Fatalf("unexpected forge read %s", tool)
+					return nil, nil
+				}
+			}
+			got, err := observeGitHubRecoveryChecks(t.Context(), target, read, deliveryRecoveryObservation{head: head})
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("error = %v, want %q", err, tc.wantError)
+				}
+			} else if err != nil || got.work(true).code != tc.want {
+				t.Fatalf("work = %+v, error = %v, want %s", got.work(true), err, tc.want)
+			}
+			if (rulesReads == 0) != (tc.project == "lead-assistant") {
+				t.Fatalf("branch rules read %d times for project %s", rulesReads, tc.project)
+			}
+		})
+	}
+}
+
 func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
 	head, other := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	target := deliveryRecoveryTarget{

@@ -83,6 +83,7 @@ SELECT EXISTS (
  AND project_id = sqlc.arg(project_id)::text AND value->>'headSha' = sqlc.arg(head)::text
  AND value->>'branch' = sqlc.arg(branch)::text
  AND value->>'host' = sqlc.arg(host)::text AND value->>'provider' = sqlc.arg(provider)::text
+ AND (NOT sqlc.arg(independent_only)::boolean OR value->>'independent' = 'true')
 )::boolean;
 
 -- name: DeliveryCompletionReceipt :one

@@ -3894,6 +3894,7 @@ func (v *PublishingHostRecord) Validate() error {
 func (*PublishingHostRecord) Closed() bool { return true }
 
 type PublishingHostRecordReply struct {
+	MergeQueuePolicy  *string `json:"mergeQueuePolicy,omitempty"`
 	MergeScopeChecked *bool   `json:"mergeScopeChecked,omitempty"`
 	Ok                bool    `json:"ok"`
 	ProblemCode       *string `json:"problemCode,omitempty"`

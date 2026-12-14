@@ -3494,7 +3494,8 @@
       "properties": {
         "ok": {"type": "boolean"},
         "problemCode": {"type": "string"},
-        "mergeScopeChecked": {"type": "boolean"}
+        "mergeScopeChecked": {"type": "boolean"},
+        "mergeQueuePolicy": {"type": "string", "description": "Explicit queue policy admitted for this exact merge request. Absent when provider discovery is required."}
       }
     },
     "PublishingHostRecord": {
