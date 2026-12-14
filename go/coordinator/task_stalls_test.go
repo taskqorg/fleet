@@ -1035,30 +1035,45 @@ func TestWorkStallUsesCurrentWorkerOutcome(t *testing.T) {
 			WHERE p.id=$1`, pid, falseCard).Scan(&oldState, &newCard, &newText); err != nil {
 			t.Fatal(err)
 		}
-		if oldState != "withdrawn" || newCard == "" || newCard == falseCard {
-			t.Fatalf("repair did not replace false card: oldState=%q newCard=%q", oldState, newCard)
+		// The execution succeeded and the blocker is technical: the false card is
+		// withdrawn and no owner card replaces it. The Problem stays visible to duty.
+		if oldState != "withdrawn" || newCard != "" {
+			t.Fatalf("repair must withdraw the false card without a replacement: oldState=%q newCard=%q", oldState, newCard)
 		}
-		if strings.Contains(newText, "last worker run failed") || strings.Contains(newText, "завершился ошибкой") ||
-			!strings.Contains(newText, "Automatic recovery expired without a deliverable result.") {
-			t.Fatalf("repaired card text = %q, want recovery_exhausted wording", newText)
+		var open bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state='open' AND stall_stage IS NOT NULL FROM problem WHERE id=$1`, pid).Scan(&open); err != nil || !open {
+			t.Fatalf("stall Problem must stay open for duty: open=%v err=%v", open, err)
 		}
-
-		// A second repair pass must keep the corrected card stable without re-asking.
+		// Repeated passes stay quiet (duplicate suppression).
+		for i := 0; i < 2; i++ {
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				cur, err := q.db().ProblemGet(q.ctx(), pid)
+				if err != nil {
+					return err
+				}
+				return repairLegacyStallCard(q, cur)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var cards int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE data->>'problemId'=$1 AND state='open'`, pid).Scan(&cards); err != nil || cards != 0 {
+			t.Fatalf("open owner cards = %d err=%v, want 0", cards, err)
+		}
+		// A genuine typed owner-only blocker still reaches the owner.
+		lifecycleSQL(t, e, `UPDATE problem SET data=data||'{"ownerOnlyReason":"access"}'::jsonb WHERE id=$1`, pid)
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			cur, err := q.db().ProblemGet(q.ctx(), pid)
 			if err != nil {
 				return err
 			}
-			return repairLegacyStallCard(q, cur)
+			_, err = askWorkStallDecision(q, cur, "")
+			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		var stableCard string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(question_id,'') FROM problem WHERE id=$1`, pid).Scan(&stableCard); err != nil {
-			t.Fatal(err)
-		}
-		if stableCard != newCard {
-			t.Fatalf("second repair pass churned card: got %q, want %q", stableCard, newCard)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE data->>'problemId'=$1 AND state='open'`, pid).Scan(&cards); err != nil || cards != 1 {
+			t.Fatalf("owner-only stall cards = %d err=%v, want 1", cards, err)
 		}
 	})
 }
