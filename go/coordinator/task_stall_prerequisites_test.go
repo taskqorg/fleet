@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // A stale generic card must neither block a known prerequisite nor replace an
@@ -268,11 +269,15 @@ func TestScheduledObservationWaitControls(t *testing.T) {
 		name, text string
 		enabled    bool
 		want       bool
+		noCheck    bool
 	}{
-		{"enabled read-only", "Read-only %s follow-up. PR #2079 was installed.", true, true},
-		{"disabled", "Read-only %s follow-up. PR #2079 was installed.", false, false},
-		{"other change", "Read-only %s follow-up. PR #2080 was installed.", true, false},
-		{"not the task", "Read-only follow-up of another task. PR #2079 was installed for %s.", true, false},
+		{"enabled read-only", "Read-only %s follow-up. PR #2079 was installed.", true, true, false},
+		{"disabled", "Read-only %s follow-up. PR #2079 was installed.", false, false, false},
+		{"other change", "Read-only %s follow-up. PR #2080 was installed.", true, false, false},
+		{"not the task", "Read-only follow-up of another task. PR #2079 was installed for %s.", true, false, false},
+		{"enabled without typed live check", "Read-only %s follow-up. PR #2079 was installed.", true, true, true},
+		{"disabled without typed live check", "Read-only %s follow-up. PR #2079 was installed.", false, false, true},
+		{"missing follow-up without typed live check", "Read-only follow-up of another task. PR #2079 was installed for %s.", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -280,6 +285,9 @@ func TestScheduledObservationWaitControls(t *testing.T) {
 			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3,
 				completion_requirements='{"liveCheck":"Observe matching scheduled proof"}' WHERE id=$1`, id, project, awaitingRecovery)
 			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			if tc.noCheck {
+				lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{}' WHERE id=$1`, id)
+			}
 			var code string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id=$1`, id).Scan(&code); err != nil {
 				t.Fatal(err)
@@ -303,7 +311,20 @@ func TestScheduledObservationWaitControls(t *testing.T) {
 					return err
 				}
 				wait, err = scheduledStallObservation(q, task, now)
-				return err
+				if err != nil {
+					return err
+				}
+				if tc.noCheck {
+					// An installed task without a typed check is proven only once no scheduled observation is pending.
+					proof, err := taskOutcomeVerification(q, task, db.TaskDeliveryResult{TaskID: id, ProjectID: task.ProjectID}, pr, now)
+					if err != nil {
+						return err
+					}
+					if tc.want == (proof.verdict == "proven") {
+						return fmt.Errorf("proof verdict %q with scheduled wait %t", proof.verdict, tc.want)
+					}
+				}
+				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}

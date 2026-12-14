@@ -60,7 +60,8 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	if t.ProjectID == nil {
 		return none, nil
 	}
-	if check, err := taskLiveCheck(t); err != nil || check == "" {
+	// A task without a typed live check can still wait for a scheduled observation of its installation.
+	if _, err := taskLiveCheck(t); err != nil {
 		return none, nil // Invalid policy goes through its existing recovery path.
 	}
 	_, installed, ok, err := retainedTaskInstallation(q, t, nil)

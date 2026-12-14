@@ -2295,9 +2295,13 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 		abandoned, postMerge, tail                        bool
 		reportless, pendingReply, bindingFailure          bool
 		refusedArtifact, changedDirector, optionalRefusal bool
+		schedule                                          string
 		want                                              string
 	}{
 		{name: "pre-merge incomplete", policy: "{}", want: "complete"},
+		{name: "enabled scheduled observation outlasts the lease", policy: "{}", schedule: "enabled", want: "scheduled_wait"},
+		{name: "disabled scheduled observation", policy: "{}", schedule: "disabled", want: "complete"},
+		{name: "scheduled observation of another change", policy: "{}", schedule: "other", want: "complete"},
 		{name: "pre-merge abandoned", policy: "{}", abandoned: true, want: "complete"},
 		{name: "human acceptance", policy: `{"acceptance":"human"}`, abandoned: true, want: "offer"},
 		{name: "requires artifacts", policy: `{"artifacts":["report.txt"]}`, want: "recovery"},
@@ -2367,6 +2371,28 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id) VALUES('reply:'||$1,'reply',$1,$2,$3)`,
 					reply, id, project)
 			}
+			if tc.schedule != "" {
+				bot, scheduleSession := newID(), newID()
+				e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": project, "baseRevision": 0, "settings": doc{
+					"name": "Fixture Problems duty", "purpose": "fixture", "profileId": "pm", "instructions": "fixture", "soul": "fixture",
+					"duty": doc{"problems": doc{"projects": []string{project}}},
+				}}, e.ownerHeaders(), &doc{})
+				var code string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id=$1`, id).Scan(&code); err != nil {
+					t.Fatal(err)
+				}
+				number := 42
+				if tc.schedule == "other" {
+					number = 43
+				}
+				lifecycleSQL(t, e, `INSERT INTO session(id,project_id,bot_id,subject,directed_by) VALUES($1,$2,$3,'problems',$4)`,
+					scheduleSession, project, bot, testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,project_id,revision,name,preset_id,text,when_kind,
+					enabled,daily_time,daily_zone,effective_since,last_slot,fires)
+					VALUES($1,$2,$3,1,'Scheduled observation','',$4::text,'daily',$5,'06:30','UTC',$6,'2026-12-13',1)`,
+					newID(), scheduleSession, project, fmt.Sprintf("Read-only %s follow-up. PR #%d was installed.", code, number),
+					tc.schedule != "disabled", now.Add(-24*time.Hour))
+			}
 			deadline := now.Add(-time.Minute)
 			if tc.want == "recovery" || tc.want == "verify_recovery" {
 				deadline = now.Add(recoveryWindow)
@@ -2429,6 +2455,14 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 					Scan(&gap, &accepted)
 				if err != nil || state != "completed" || accepted || gap != gapRecoveryLease || attempts != 0 {
 					t.Fatalf("state %s accepted %t gap %q attempts %d, error %v", state, accepted, gap, attempts, err)
+				}
+			case "scheduled_wait":
+				if state != "waiting" || offers != 0 || attempts != 0 {
+					t.Fatalf("state %s offers %d attempts %d during the scheduled wait", state, offers, attempts)
+				}
+				var gaps int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1`, deliveryGapCause(id)).Scan(&gaps); err != nil || gaps != 0 {
+					t.Fatalf("delivery gap Problems %d during the scheduled wait, error %v", gaps, err)
 				}
 			case "complete":
 				if state != "completed" || offers != 0 || attempts != 0 {

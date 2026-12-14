@@ -1814,6 +1814,12 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	if needsDesignSelection(t) && proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
 		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
 	}
+	if requirement == "" && registeredLiveCheck(t) == nil {
+		// Installation counts as verification only while no scheduled observation of it is pending.
+		if wait, err := scheduledStallObservation(q, t, now); err != nil || wait.Reason != "" {
+			return wait.Reason, wait.ScheduledAt, err
+		}
+	}
 	verified, err := taskDeliveryVerified(q, t, requirement, pr)
 	if err != nil {
 		return "", time.Time{}, err
