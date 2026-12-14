@@ -286,7 +286,7 @@ try {
   await pulse.getByRole('link', { name: '214 open problems', exact: true }).waitFor();
   assert.deepEqual(await pulse.locator('[data-ui=problem-phase]').evaluateAll(els => els.map(e => e.textContent)),
     ['12new · 3h', '150watching · 5d', '5working · 2d', '45snoozed · 6d', '2escalated · 1d']);
-  assert.equal(await pulse.getByRole('link', { name: '150 watching, oldest opened 5 days ago', exact: true }).count(), 1);
+  assert.equal(await pulse.getByRole('link', { name: '150 watching · 5 days ago', exact: true }).count(), 1);
   assert.equal(await pulse.getByRole('link', { name: '5 blockers, HAL0 on them', exact: true }).count(), 1);
   assert.equal(await pulse.getByRole('link', { name: 'Problems ›', exact: true }).getAttribute('href'), '/system/problems');
   for (const width of [1440, 390]) {

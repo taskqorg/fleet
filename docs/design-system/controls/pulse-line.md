@@ -24,9 +24,9 @@
 * The line wraps as space runs out. The final link stays on one line at its full width. At phone width, chips keep the cause and fold `×N` into the tooltip.
 * The line never runs past its column: a cause longer than the line ends in an ellipsis inside its chip, and the chip's tooltip holds the full cause ([OR-20](../owner-rules.md)).
 
-**Keyboard.** Each count and chip is a link in reading order. On touch devices the phase and blocker links are at least 44 × 44 px (any touch input or phone width).
+**Keyboard.** Each count and chip is a link in reading order. On touch devices every problems link (the count, the blockers, the pills, the phases and `Problems ›`) is at least 44 × 44 px (any touch input or phone width).
 
-**Accessibility.** `role="group"` named "Pulse"; each count is named "4 working"; the problems count "214 open problems", a phase "150 watching, oldest opened 5 days ago", the blockers "5 blockers, HAL0 on them"; a chip is named "Blocker: Codex cannot start on pds18-native, 22 times".
+**Accessibility.** `role="group"` named "Pulse"; each count is named "4 working"; the problems count "214 open problems", a phase "150 watching · 5 days ago" (the age is the live age primitive: it ticks without a reload and its tooltip holds the exact opening time), the blockers "5 blockers, HAL0 on them"; a chip is named "Blocker: Codex cannot start on pds18-native, 22 times".
 
 **Do.** Keep the line on one row when it fits. **Don't.** Add arrows to show trends ([OR-7](../owner-rules.md)) or a chip per repeat.
 

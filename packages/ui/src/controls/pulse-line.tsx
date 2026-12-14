@@ -1,8 +1,7 @@
 // Pulse line and blocker chip: how much is in flight and what is stuck, at the top of Home (controls/pulse-line.md, OR-50).
 import { createMemo, For, Show } from 'solid-js';
 import { type Life, states } from '../registry.ts';
-import { OfflineMarker } from './primitives.tsx';
-import { age } from '../format.ts';
+import { Ago, OfflineMarker } from './primitives.tsx';
 
 export type Blocker = { cause: string; n: number; href: string };
 
@@ -56,7 +55,7 @@ export function PulseLine(p: {
       <Show when={p.problems}>{pr => (
         <>
           <Show when={pr().n !== undefined}>
-          <a class="pulse-count t-neutral" href={pr().href} aria-label={`${pr().n} open ${pr().n === 1 ? 'problem' : 'problems'}`} data-tip="Every open problem">
+          <a class="pulse-count t-neutral pulse-touch" href={pr().href} aria-label={`${pr().n} open ${pr().n === 1 ? 'problem' : 'problems'}`} data-tip="Every open problem">
             <i aria-hidden="true" /><b class="num">{pr().n}</b><span>{pr().n === 1 ? 'problem' : 'problems'}</span>
           </a>
           </Show>
@@ -67,7 +66,7 @@ export function PulseLine(p: {
             </a>
           </Show>
           <For each={pr().pills} keyed={x => x.tone}>{x => (
-            <a class={['blocker', `t-${x().tone}`]} data-ui="problem-pill" href={x().href} data-tip={x().text}><i aria-hidden="true" /><span class="blocker-cause">{x().text}</span></a>
+            <a class={['blocker pulse-touch', `t-${x().tone}`]} data-ui="problem-pill" href={x().href} data-tip={x().text}><i aria-hidden="true" /><span class="blocker-cause">{x().text}</span></a>
           )}</For>
         </>
       )}</Show>
@@ -75,17 +74,15 @@ export function PulseLine(p: {
       <Show when={more() > 0}><a class="pulse-more" href={p.moreHref ?? p.liveHref} aria-label={`${more()} more blockers`}>+{more()}</a></Show>
       <Show when={p.staleSince !== undefined}><OfflineMarker state="offline" since={p.staleSince} now={p.clock ?? Date.now()} /></Show>
       <Show when={p.problems && ((p.problems.n ?? 0) > 0 || (p.problems.blockers ?? 0) > 0 || p.problems.pills.length > 0)} fallback={<a class="pulse-live" href={p.liveHref}>Live ›</a>}>
-        <a class="pulse-live" href={p.problems!.href}>Problems ›</a>
+        <a class="pulse-live pulse-touch" href={p.problems!.href}>Problems ›</a>
       </Show>
       <Show when={p.problems && (p.problems.phases ?? []).length > 0 ? p.problems : undefined}>{pr => (
         <span class="pulse-phases" role="group" aria-label="By phase, oldest opened">
           <span class="pulse-phases-h">By phase · oldest opened</span>
           <For each={pr().phases ?? []} keyed={x => x.word}>{x => {
-            const oldest = () => { const t = x().oldest; return t === undefined ? undefined : age(t, p.clock ?? Date.now()); };
             return (
-              <a class="pulse-count pulse-touch" data-ui="problem-phase" href={pr().href} data-tip={oldest() ? `Oldest opened ${oldest()!.long}` : undefined}
-                aria-label={`${x().n} ${x().word}${oldest() ? `, oldest opened ${oldest()!.long}` : ''}`}>
-                <b class="num">{x().n}</b><span>{x().word}{oldest() ? ` · ${oldest()!.text}` : ''}</span>
+              <a class="pulse-count pulse-touch" data-ui="problem-phase" href={pr().href}>
+                <b class="num">{x().n}</b><span>{x().word}{x().oldest !== undefined ? <> · <Ago t={x().oldest!} clockOffsetMs={(p.clock ?? Date.now()) - Date.now()} /></> : ''}</span>
               </a>
             );
           }}</For>
