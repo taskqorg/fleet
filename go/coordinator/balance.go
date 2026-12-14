@@ -135,7 +135,9 @@ func balanceWaitReason(q *Request, run *dispatchExecution, now int64) (string, b
 	if p := run.PlacementWait; p != nil && p.Code == RefusalSubscriptionPaused && detail != "" && p.Detail == detail {
 		name, rest, _ := strings.Cut(strings.TrimPrefix(detail, "Subscription "), " is Paused")
 		if rest == "" {
-			if why := pinnedAccountPause(q, name); why != "" {
+			// The pause is read across holders: a scoped reader still gets the time, never the name.
+			why, _ := unscoped(q, func() (string, error) { return pinnedAccountPause(q, name), nil })
+			if why != "" {
 				detail = why
 				_, rest, _ = strings.Cut(strings.TrimPrefix(detail, "Subscription "), " is Paused")
 			}

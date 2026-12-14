@@ -148,7 +148,7 @@ Fleet exposes all four balancing tools (`balance_view`, `balance_set`, `balance_
 
 ### Balance summary example
 
-`balance_summary` answers for the project's task runs first and lists qualification runs apart, so a queue of trials is not read as a balancing fault. A group names one reason per cause, each with its own time. A reader limited to some resources sees the wait category only, never the subscription or host names. Example reply (invented):
+`balance_summary` answers for the project's task runs first and lists qualification runs apart, so a queue of trials is not read as a balancing fault. A group names one reason per cause, each with its own time. A reader limited to some resources sees the cause and its time, never subscription or host names. Example reply (invented):
 
 ```json
 {"running": 2, "queued": 0, "hostsOut": 0,

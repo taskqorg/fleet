@@ -97,7 +97,7 @@ func TestBalanceWaitReasonPause(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if scopedPause != "Subscription paused" {
+	if scopedPause != "Subscription paused" { // the fixture records no resume time
 		t.Errorf("scoped reader: %q", scopedPause)
 	}
 	if !paused || got != detail {
