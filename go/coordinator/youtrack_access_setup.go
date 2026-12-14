@@ -3,10 +3,9 @@ package main
 import (
 	"context"
 	"embed"
-	"slices"
+	"strconv"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
 //go:embed youtrack_outside_app/manifest.json youtrack_outside_app/comments.js
@@ -14,34 +13,33 @@ var youtrackOutsideAppFiles embed.FS
 
 const youtrackOutsideApp = "fleet-outside-access"
 
-func verifyYoutrackGrantBinding(q *Request, g accessGrant) error {
-	if !outsideAgentsAllowed(projectSettingsOf(q, g.ProjectID)) {
-		return fail(403, "The project must allow outside agents")
-	}
-	rows, err := q.db().YoutrackBindingsActive(q.ctx(), &g.ProjectID)
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(rows, func(row db.YoutrackBindingsActiveRow) bool {
-		b := row.YoutrackBinding
-		return b.ID == g.YoutrackBinding && b.RemoteProjectID == g.YoutrackProjectID && b.Instance == youtrackInstance
-	}) {
-		return fail(409, "The approved YouTrack binding is no longer active")
-	}
-	c, err := hubYoutrackConnection(q, g.ProjectID)
-	if err != nil {
-		return err
-	}
-	return requireHubYoutrackLevel(c, g.Level)
-}
-
 func youtrackAccessSetup(a *App, g accessGrant) func(context.Context) any {
 	return func(ctx context.Context) any {
+		if g.Level == "read" {
+			if err := checkYoutrackRead(ctx, a, g); err != nil {
+				return accessOutcome{Op: "provision", Error: err.Error()}
+			}
+			return accessOutcome{Op: "provision", Steps: []string{"The bound YouTrack project can be searched"}}
+		}
 		if err := prepareYoutrackCommentApp(ctx, a, g); err != nil {
 			return accessOutcome{Op: "provision", Error: err.Error()}
 		}
 		return accessOutcome{Op: "provision", Steps: []string{"The project-scoped YouTrack comment endpoint is ready"}}
 	}
+}
+
+// checkYoutrackRead: a read grant is active only when the connection really reads the bound project.
+func checkYoutrackRead(ctx context.Context, a *App, g accessGrant) error {
+	call, release, err := youtrackOpen(ctx, a, g.ProjectID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	line := call(ctx, "outside_issues_search", map[string]string{"query": "project: " + deref(g.Scope.YoutrackProject), "skip": "0"})
+	if line.Outcome != contract.CallOutcomeOk {
+		return fail(503, "YouTrack could not search the bound project (status "+strconv.FormatInt(line.Status, 10)+", "+firstString(deref(line.ErrorCode), "no code")+")")
+	}
+	return nil
 }
 
 func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error {

@@ -61,8 +61,16 @@ func accessWorkStep(q *Request, now time.Time, c *kitClaim) error {
 		return accessWorkRecord(q, now, g, out.Op, out)
 	}
 	if g.Kind == "youtrack" {
-		if err := verifyYoutrackGrantBinding(q, g); err != nil {
+		// A fatal cause or a missing item is recorded without a call; accessWorkRecord tells them apart.
+		if err := youtrackGrantFatal(q, g); err != nil {
 			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: err.Error()})
+		}
+		missing, err := youtrackGrantMissing(q, g)
+		if err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: youtrackWaiting(missing)})
 		}
 		c.Call = youtrackAccessSetup(q.app, g)
 		return nil
@@ -103,9 +111,17 @@ func accessPlanOf(q *Request, g accessGrant, op string) (accessPlan, error) {
 // accessWorkRecord: the outcome of one run. A provision or probe sets the probe and moves the grant to ready or failed;
 // a revoke that worked revokes it, one that failed keeps it revoking with its error (access_grant_revoke runs it again).
 func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out accessOutcome) error {
-	if g.Kind == "youtrack" && out.Error == "" {
-		if err := verifyYoutrackGrantBinding(q, g); err != nil {
-			out.Error = err.Error()
+	waiting := false // a YouTrack grant with a fixable problem waits in provisioning; only a fatal cause fails it
+	if g.Kind == "youtrack" && op != "revoke" {
+		if fatal := youtrackGrantFatal(q, g); fatal != nil {
+			out.Error = fatal.Error()
+		} else if missing, err := youtrackGrantMissing(q, g); err != nil {
+			return err
+		} else if len(missing) > 0 {
+			out.Error = youtrackWaiting(missing)
+			waiting = true
+		} else {
+			waiting = out.Error != ""
 		}
 	}
 	res := contract.AccessCheckResult{At: now.UnixMilli(), Ok: out.Error == "", Steps: out.Steps}
@@ -139,6 +155,16 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 		if err == nil && g.Kind != "youtrack" {
 			err = accessConnectionUp(q, g, false)
 		}
+	case waiting:
+		// The approval stands: the grant keeps its work item and is verified again in five minutes, or at once by
+		// access_grant_check.
+		if err = note("probe", res); err == nil && g.State != "provisioning" {
+			err = accessGrantTransition(q, g.ID, "provisioning")
+		}
+		if err == nil {
+			err = kitSchedule(q, "access-work", g.ID, now.Add(youtrackProbeEvery))
+		}
+		return err
 	default:
 		if err = note("probe", res); err == nil {
 			err = accessGrantTransition(q, g.ID, "failed")

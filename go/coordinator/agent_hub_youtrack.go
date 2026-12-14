@@ -64,48 +64,6 @@ func requireHubYoutrackLevel(c *apiConnection, level string) error {
 	return nil
 }
 
-func bindYoutrackAccessGrant(q *Request, project, server, level string, payload *accessGrantPayload) error {
-	key := payload.Scope.YoutrackProject
-	if server != "" || !sameScope(payload.Scope, contract.AccessScope{YoutrackProject: key}) {
-		return fail(400, "YouTrack grants use scope.youtrackProject and no access server")
-	}
-	if !outsideAgentsAllowed(projectSettingsOf(q, project)) {
-		return fail(403, "The project must allow outside agents")
-	}
-	rows, err := q.db().YoutrackBindingsActive(q.ctx(), &project)
-	if err != nil {
-		return err
-	}
-	var binding *db.YoutrackBinding
-	for _, row := range rows {
-		b := row.YoutrackBinding
-		if (key != nil && !strings.EqualFold(b.RemoteProjectKey, *key)) || b.Instance != youtrackInstance ||
-			!youtrackProjectKey.MatchString(b.RemoteProjectKey) || !youtrackEntityID.MatchString(b.RemoteProjectID) {
-			continue
-		}
-		if binding != nil && binding.RemoteProjectID != b.RemoteProjectID {
-			return fail(409, "Specify scope.youtrackProject to select a bound YouTrack project")
-		}
-		if binding == nil {
-			binding = &b
-		}
-	}
-	if binding == nil {
-		return fail(409, "No active YouTrack binding matches this project and scope")
-	}
-	c, err := hubYoutrackConnection(q, project)
-	if err != nil {
-		return err
-	}
-	if err := requireHubYoutrackLevel(c, level); err != nil {
-		return err
-	}
-	payload.YoutrackBinding = binding.ID
-	payload.YoutrackProjectID = binding.RemoteProjectID
-	payload.Scope.YoutrackProject = &binding.RemoteProjectKey
-	return nil
-}
-
 // Active grants are joined to their original binding. Repointing a binding
 // cannot transfer a person's existing access to the new YouTrack project.
 func hubYoutrackGrants(q *Request, p *Person, project string, grants []accessGrant) ([]hubYoutrackGrant, error) {

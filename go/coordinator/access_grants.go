@@ -748,8 +748,30 @@ func accessPeopleCheck(q *Request, project string, people []string) ([]string, e
 	return out, nil
 }
 
-// accessGrantAsk creates a grant asked with its approval card, or reads it again by requestId.
+// accessGrantAsk creates a grant asked with its approval card, or reads it again by requestId. It is a long operation:
+// a YouTrack ask reads the live state before its write transaction, so no live call waits under the global lock.
 func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.AccessGrantAskReply, error) {
+	var live []string
+	if r.Kind == "youtrack" {
+		var err error
+		if live, err = youtrackAskLive(q, r); err != nil {
+			return contract.AccessGrantAskReply{}, err
+		}
+	}
+	var out contract.AccessGrantAskReply
+	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) (err error) {
+		out, err = accessGrantAskTx(q, r, live)
+		return err
+	})
+	if err == nil {
+		q.app.wakeDispatch()
+	}
+	return out, err
+}
+
+// accessGrantAskTx: the ask's write transaction. live holds the missing items read before it; the stored facts are
+// read again here and both end in one refusal.
+func accessGrantAskTx(q *Request, r *contract.AccessGrantAskRequest, live []string) (contract.AccessGrantAskReply, error) {
 	var no contract.AccessGrantAskReply
 	reason := strings.TrimSpace(r.Reason)
 	if r.RequestId == "" || len(r.RequestId) > 200 || reason == "" || len([]rune(reason)) > 1000 {
@@ -763,8 +785,10 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if r.Scope != nil {
 		payload.Scope = *r.Scope
 	}
+	var missing []string
 	if r.Kind == "youtrack" {
-		if err := bindYoutrackAccessGrant(q, r.ProjectId, serverID, string(r.Level), &payload); err != nil {
+		var err error
+		if missing, err = bindYoutrackAccessGrant(q, r, serverID, &payload); err != nil {
 			return no, err
 		}
 	} else {
@@ -787,7 +811,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		return no, err
 	}
 	if r.Kind == "youtrack" && len(people)+len(groups) == 0 {
-		return no, fail(400, "Name people or groups for the YouTrack grant")
+		missing = append(missing, "no audience: name people or groups for the grant")
 	}
 	payload.People, payload.Groups = people, groups
 	via := ""
@@ -810,6 +834,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		if g.State != "asked" || g.ServerID != serverID || g.Kind != string(r.Kind) || g.Level != string(r.Level) {
 			return no, fail(409, "Request "+r.RequestId+" already names grant "+g.ID+" ("+g.State+"): use a new requestId")
 		}
+		if items := append(missing, live...); len(items) > 0 {
+			return no, youtrackRefusal(items)
+		}
 		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named.
 		if g.QuestionID != nil {
 			if err := questionsWithdrawKeep(q, *g.QuestionID); err != nil {
@@ -827,6 +854,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		}
 		g.QuestionID = &qid
 		return accessGrantView(g, via), nil
+	}
+	if items := append(missing, live...); len(items) > 0 {
+		return no, youtrackRefusal(items)
 	}
 	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: serverID, Kind: string(r.Kind), Level: string(r.Level),
 		State: "asked", RequestID: r.RequestId, AskedBy: actor(q, "operator"), CreatedAt: time.Now()}, accessGrantPayload: payload}
@@ -931,11 +961,12 @@ func accessQuestionEnded(q *Request, questionID string, ev questionEvent) error 
 			if err != nil {
 				return err
 			}
-			if err := verifyYoutrackGrantBinding(q, g); err != nil {
-				return err
-			}
-			if g.Level == "read" {
-				return accessGrantTransition(q, id, "ready")
+			// The approval stands. A cause no retry fixes fails the grant; anything else waits in provisioning.
+			if fatal := youtrackGrantFatal(q, g); fatal != nil {
+				if err := q.db().AccessGrantNote(q.ctx(), db.AccessGrantNoteParams{ID: id, Field: "error", Value: jsonBytes(fatal.Error())}); err != nil {
+					return err
+				}
+				return accessGrantTransition(q, id, "failed")
 			}
 		}
 		return accessQueue(q, id, "provisioning", "provision")
@@ -1004,6 +1035,12 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	case "failed":
 		err = accessQueue(q, g.ID, "provisioning", "provision")
 		g.State = "provisioning"
+	case "provisioning":
+		if g.Kind != "youtrack" {
+			err = fail(409, "Grant "+g.ID+" is provisioning: only a ready or failed grant is checked")
+			break
+		}
+		err = accessQueue(q, g.ID, "", "provision") // a waiting YouTrack grant verifies again now
 	default:
 		err = fail(409, "Grant "+g.ID+" is "+g.State+": only a ready or failed grant is checked")
 	}

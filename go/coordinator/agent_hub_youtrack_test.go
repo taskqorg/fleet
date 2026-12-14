@@ -64,6 +64,13 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 					return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 404, ErrorCode: new("http-404")}
 				}
 				output = doc{"ready": true}
+			case "handoff_permissions":
+				output = []doc{
+					{"permission": doc{"key": "k1", "name": "Update Project"}, "global": true},
+					{"permission": doc{"key": "k2", "name": "Update App Content"}, "global": true},
+					{"permission": doc{"key": "k3", "name": "Create Issue"}, "global": true},
+					{"permission": doc{"key": "k4", "name": "Update Issue"}, "global": true},
+				}
 			case "outside_app":
 				output = doc{"id": "9-1", "version": "1.0.0"}
 			case "handoff_project_apps":
@@ -144,13 +151,11 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 			t.Fatalf("No approval for %+v", g)
 		}
 		e.opInto(t, "question_answer", doc{"questionId": *g.QuestionId, "answer": approvalYes}, owner, &doc{})
-		if g.Level != "read" {
-			if got := tools(person); len(got) != 0 {
-				t.Fatalf("Tools before comment app provisioning: %v", got)
-			}
-			if err := kitOf(e.app).passQueue(e.ctx, kitQueueNamed("access-work")); err != nil {
-				t.Fatal(err)
-			}
+		if got := tools(person); len(got) != 0 {
+			t.Fatalf("Tools before the grant is verified: %v", got)
+		}
+		if err := kitOf(e.app).passQueue(e.ctx, kitQueueNamed("access-work")); err != nil {
+			t.Fatal(err)
 		}
 	}
 	revoke := func(g contract.AccessGrantView) {
@@ -311,7 +316,7 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	setTools(withoutUpdate)
 	status, _ := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "write-unavailable", "kind": "youtrack",
 		"level": "write", "people": []string{email}, "reason": "Missing update capability"}, owner)
-	if status != 403 {
+	if status != 400 {
 		t.Fatalf("Write grant accepted without issue_update: %d", status)
 	}
 	setTools(allTools)

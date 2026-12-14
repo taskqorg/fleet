@@ -31,7 +31,7 @@ var errGitHubAppAuth = errors.New("GitHub App authentication failed")
 
 // keyedEntry holds the per-key mutex and active holder/waiter reference count for keyedLock.
 type keyedEntry struct {
-	mu   sync.Mutex
+	held chan struct{} // one slot: held by the current holder, so a waiter can also stop on its context
 	refs int
 }
 
@@ -42,26 +42,40 @@ type keyedLock struct {
 }
 
 func (k *keyedLock) lock(key string) func() {
+	unlock, _ := k.lockCtx(context.Background(), key)
+	return unlock
+}
+
+// lockCtx waits for key until ctx ends; its error is then ctx's and nothing is held.
+func (k *keyedLock) lockCtx(ctx context.Context, key string) (func(), error) {
 	k.mu.Lock()
 	if k.entries == nil {
 		k.entries = map[string]*keyedEntry{}
 	}
 	e := k.entries[key]
 	if e == nil {
-		e = &keyedEntry{}
+		e = &keyedEntry{held: make(chan struct{}, 1)}
 		k.entries[key] = e
 	}
 	e.refs++
 	k.mu.Unlock()
-	e.mu.Lock()
-	return func() {
-		e.mu.Unlock()
+	release := func() {
 		k.mu.Lock()
 		if e.refs--; e.refs == 0 {
 			delete(k.entries, key)
 		}
 		k.mu.Unlock()
 	}
+	select {
+	case e.held <- struct{}{}:
+	case <-ctx.Done():
+		release()
+		return nil, ctx.Err()
+	}
+	return func() {
+		<-e.held
+		release()
+	}, nil
 }
 
 var (
@@ -431,8 +445,12 @@ func readTokenForActor(ctx context.Context, a *App, connection, project, system 
 	caller := gatewayReadCaller(ctx, system)
 	_, lockWait := gatewayTiming(ctx, "read-token-lock-wait", caller)
 	_, pollWait := telegramPollStage(ctx, "read-token-lock")
-	unlock := readTokLocks.lock(key) // concurrent reads of one key share its mint; other keys never wait
-	lockWait.End(nil)
+	unlock, err := readTokLocks.lockCtx(ctx, key) // concurrent reads of one key share its mint; other keys never wait
+	lockWait.End(err)
+	if err != nil {
+		pollWait.End(err)
+		return "", nil, fmt.Errorf("token for %s: %w", connection, err)
+	}
 	defer unlock()
 	readTokMu.Lock()
 	pollWait.End(nil)

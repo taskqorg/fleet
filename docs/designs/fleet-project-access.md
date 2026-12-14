@@ -127,7 +127,7 @@ viewer binding through the trusted operator. Fleet pause only stops future refre
 
 | From | To |
 |---|---|
-| `asked` | `provisioning` (approved), `declined`, `withdrawn` |
+| `asked` | `provisioning` (approved), `failed` (a YouTrack approval that finds a cause retry cannot fix), `declined`, `withdrawn` |
 | `provisioning` | `ready` (probe passed), `failed` (recipe or probe failed), `revoking` |
 | `ready` | `provisioning` (re-provision, rotation), `failed` (a later probe failed), `revoking` |
 | `failed` | `provisioning` (retry), `revoking` |
@@ -235,9 +235,34 @@ Owner decision of 2026-12-11: an outside agent may write to a project's database
 
 ## Outside-agent YouTrack access
 
-Use `access_grant_ask {projectId, requestId, kind: "youtrack", level, people, reason}` and the existing owner approval. The project must allow outside agents and have a connected YouTrack project binding. When more than one YouTrack project is bound, specify `scope.youtrackProject` using the bound project key. Fleet records the chosen binding and immutable YouTrack project ID. Read grants can activate at approval. For comment and write grants, Fleet provisions and checks the project-scoped Fleet Outside Access app through the bound connection before activating the grant. The connection must grant every tool for the requested level, and provisioning a missing app needs its existing project app administration grants. A revoked grant leaves the shared app available for other grants. A direct or group audience is required at every level, and an empty audience serves nobody.
+Use `access_grant_ask {projectId, requestId, kind: "youtrack", level, people, reason}` and the existing owner approval. A grant needs these **checkable preconditions**, and the ask checks all of them before it opens a question:
 
-- `read` offers `youtrack_issues_search`, `youtrack_issue_get` and `youtrack_issue_comments`. `comment` adds `youtrack_comment_add`. `write` adds `youtrack_issue_create` and `youtrack_issue_update` for issue summaries and descriptions.
+- the project allows outside agents;
+- exactly one active YouTrack binding matches (`scope.youtrackProject` names the bound project key when several are bound);
+- the YouTrack connection is open to the project and grants every tool of the level: `read` offers `issues_search`, `issue_get`, `issue_comments`; `comment` adds `comment_add`; `write` adds `issue_create`, `issue_update`; `comment` and `write` also need `project_apps` and `project_app_attach` to install and attach the Fleet Outside Access app;
+- a direct or group audience (an empty audience serves nobody);
+- for `comment` and `write`, while the app is not ready in the bound project, the connection user holds Update Project and Update App Content there; `write` also holds Create Issue and Update Issue. Fleet reads these rights through the connection.
+
+A missing precondition is one 400 that lists every missing item with the operation or YouTrack setting that fixes it, so one fix round clears them all; no question is opened. A grant waits for a fixable item and fails only for a cause a retry cannot fix.
+
+| State | Meaning | Leaves it |
+|---|---|---|
+| asked | Every checkable precondition held at the ask; the owner's card is open. | Approve → approved-waiting; Not now → declined; withdrawn. |
+| approved-waiting | `provisioning` with an error naming the missing item (a tool, a right, the app, an unreachable YouTrack). The approval stands. | `access_grant_check` or the 5-minute probe re-verifies; once everything holds → active, with no second approval. Revoke ends it. |
+| active | `ready`: tools (including `project_apps` and `project_app_attach` for `comment`/`write`), binding and, for `read`, a live read all verified. | Verification fails later → approved-waiting (fixable) or failed. |
+| failed | Only a cause a retry cannot fix: outside agents no longer allowed, or the approved binding gone. An approval that finds one of these records the answer and fails the grant; no card stays open. | Revoke; a new ask. |
+
+### Ask order
+
+The ask is a long operation (no transaction of its own) so no live YouTrack call runs while the global lock is held: a token mint needs that lock, and a read inside the transaction would stall on its own deadline.
+
+1. A read transaction reads the stored facts (settings, binding, connection tools) and any grant already stored under the request.
+2. Outside any transaction, the live reads run through the normal read-token path under one deadline that every wait honours (the token mint and its per-key lock stop at the deadline; there is no cached-token-only path): whether the app is ready and, if not, the connection user's rights. A live state that cannot be read within the deadline, or whose tool the connection lacks, is unknown and never refuses.
+3. The write transaction rechecks the stored facts, merges them with the live result into the one refusal, and only then opens the grant and its card.
+
+Work after approval runs on the access work queue (`access-work`, scheduled with `kitSchedule`): it re-verifies every item, provisions the app for `comment`/`write` and, for `read`, checks that the grant can read the bound project. A fixable failure keeps the work item and schedules the next probe five minutes later.
+
+- Tools by level: `read` offers `youtrack_issues_search`, `youtrack_issue_get` and `youtrack_issue_comments`. `comment` adds `youtrack_comment_add`. `write` adds `youtrack_issue_create` and `youtrack_issue_update` for issue summaries and descriptions.
 - Fleet checks the person's current project access, audience, grant state, expiry, binding and project connection on each tool list and call. Calls use the project's existing YouTrack connection through Fleet. Only the bound remote project can supply issue data or receive mutations. Search and comment read responses are scoped by their immutable project metadata. The comment handler checks the issue against its project in the same YouTrack transaction as the write. Issue moves and caller-supplied destination fields are outside this tool surface. Fleet records interrupted or ambiguous writes as unknown and does not resend them.
 - Search text becomes `project: {KEY} and (<query>)`: the project term and the caller's group are joined by an explicit `and`, which YouTrack requires. A query with `or` stays inside its group; Fleet also drops every returned row whose immutable project is not the bound one.
 - Attribution in YouTrack: the shared `Fleet Agents` login writes every comment, so each comment written through a grant ends with a blank line and `— <name> (<email>) via Fleet` (the email alone when the person has no name). Fleet appends it; the agent cannot remove it.
