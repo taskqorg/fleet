@@ -396,8 +396,8 @@ func TestDesignStateWrites(t *testing.T) {
 }
 
 var (
-	designBackgroundHelpers    = map[string]bool{"every": true, "everyWake": true, "coalesced": true, "untilDone": true, "parallel": true, "retryCall": true}
-	designBackgroundOwnedFuncs = map[string]bool{"everyWake": true, "coalesced": true, "untilDone": true, "parallel": true, "retryCall": true}
+	designBackgroundHelpers    = map[string]bool{"every": true, "everyWake": true, "coalesced": true, "untilDone": true, "parallel": true, "retryCall": true, "untilDeadline": true}
+	designBackgroundOwnedFuncs = map[string]bool{"everyWake": true, "coalesced": true, "untilDone": true, "parallel": true, "retryCall": true, "untilDeadline": true}
 	designBackgroundStartCalls = map[string]bool{"every": true, "everyWake": true, "untilDone": true}
 	designSchedulingBanned     = map[string]bool{
 		"time.NewTicker": true, "time.After": true, "time.NewTimer": true,
@@ -832,7 +832,7 @@ func TestDesignTransactions(t *testing.T) {
 // entries stay.
 var designRulesOwned = map[string]map[string]string{
 	"background.go": {
-		"R-GO": "S6: every()/everyWake() is the one periodic-pass loop (everyWake also runs on a wake channel and at start), coalesced() the one runner of a coalesced after-commit effect (the gateway snapshot), untilDone() the one retried start-up step (the span schema), parallel() the one bounded fan-out inside a call (Delivery's side-by-side gateway reads) and retryCall() the one bounded retry of a remote call (an object store request)",
+		"R-GO": "S6: every()/everyWake() is the one periodic-pass loop (everyWake also runs on a wake channel and at start), coalesced() the one runner of a coalesced after-commit effect (the gateway snapshot), untilDone() the one retried start-up step (the span schema), parallel() the one bounded fan-out inside a call (Delivery's side-by-side gateway reads) retryCall() the one bounded retry of a remote call (an object store request) and untilDeadline() the one abandonment of a call that outlives its deadline (an ask's live YouTrack read)",
 	},
 	"main.go": {
 		"R-GO": "S6: HTTP plumbing: the signal handler that stops the long polls and the stream and drains the server",
