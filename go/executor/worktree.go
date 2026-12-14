@@ -563,6 +563,12 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		return
 	}
 	if existing && !private {
+		if detached && project.Worktree != nil && project.Worktree.BaseRef != nil && validForgeHex40(*project.Worktree.BaseRef) {
+			_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
+			if err = checkReviewHeadStaleBase(top, project, boundRepo, *project.Worktree.BaseRef); err != nil {
+				return "", "", false, false, err
+			}
+		}
 		return w, top, false, true, nil
 	}
 	if existing && privateGitPathExists(dir) {
@@ -571,6 +577,12 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		}
 		if _, err = privateWorktreeGit(w); err != nil {
 			return "", "", false, false, err
+		}
+		if detached && project.Worktree != nil && project.Worktree.BaseRef != nil && validForgeHex40(*project.Worktree.BaseRef) {
+			_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
+			if err = checkReviewHeadStaleBase(top, project, boundRepo, *project.Worktree.BaseRef); err != nil {
+				return "", "", false, false, err
+			}
 		}
 		return w, top, false, true, nil
 	}
@@ -618,6 +630,11 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		if wt.BaseRef != nil && validForgeHex40(*wt.BaseRef) {
 			if err = fetchCommit(top, project, boundRepo, explicit, *wt.BaseRef, ceil); err != nil {
 				return
+			}
+			if detached {
+				if err = checkReviewHeadStaleBase(top, project, boundRepo, *wt.BaseRef); err != nil {
+					return
+				}
 			}
 			base = *wt.BaseRef
 		} else if wt.BaseRef != nil {

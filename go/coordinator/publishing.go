@@ -1372,6 +1372,14 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	if p.keepBranch {
 		payload.KeepBranch = ptr(true)
 	}
+	if settings.Integration != nil {
+		if settings.Integration.StaleBaseDays != nil {
+			payload.StaleBaseDays = settings.Integration.StaleBaseDays
+		}
+		if settings.Integration.BranchUpdateMethod != "" {
+			payload.BranchUpdateMethod = optStr(settings.Integration.BranchUpdateMethod)
+		}
+	}
 
 	var decision string
 	decisionBranch := branch

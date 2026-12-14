@@ -192,9 +192,10 @@ func TestPublishingHostJobFromLinkedWorktree(t *testing.T) {
 			}
 			for _, test := range cases {
 				id := action + "-" + test.name
+				staleBaseDisabled := int64(0)
 				p := contract.PublishingCommandPayload{Action: action, ProjectId: "fleet", Provider: "github", Host: "github.com", Repo: projectpublisher.Repo,
 					RequestId: id, BaseBranch: "main", Prefix: optStr("fleet"), Branch: &test.branch, ExpectedHeadSha: &test.head, SourceExecutionId: optStr(source),
-					Title: optStr("Fixture"), Body: optStr("Review fixture"), ArtifactId: optStr("review-fixture"), Description: optStr("Independent fixture review"), MergeMethod: "squash"}
+					StaleBaseDays: &staleBaseDisabled, Title: optStr("Fixture"), Body: optStr("Review fixture"), ArtifactId: optStr("review-fixture"), Description: optStr("Independent fixture review"), MergeMethod: "squash"}
 				if err := e.run(M{"id": id, "executionId": "job-" + id, "kind": "publishing", "payload": p}); err != nil {
 					t.Fatal(err)
 				}

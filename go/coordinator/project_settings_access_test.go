@@ -49,3 +49,46 @@ func TestProjectSettingsAccessKeys(t *testing.T) {
 		}
 	}
 }
+
+// Requirement: T-FLT-1045 — integration.staleBaseDays (default 7, >=0 integer) and
+// integration.branchUpdateMethod (default rebase, rebase|merge) survive projectSettings validation.
+func TestProjectSettingsStaleBase(t *testing.T) {
+	raw := func(v any) rawObject { var r rawObject; _ = json.Unmarshal(jsonBytes(v), &r); return r }
+	def, unknown, err := projectSettings(raw(map[string]any{}))
+	if err != nil || len(unknown) != 0 {
+		t.Fatalf("default settings failed: unknown=%v err=%v", unknown, err)
+	}
+	var got struct {
+		StaleBaseDays      int64  `json:"staleBaseDays"`
+		BranchUpdateMethod string `json:"branchUpdateMethod"`
+	}
+	if err := json.Unmarshal(def["integration"], &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.StaleBaseDays != 7 || got.BranchUpdateMethod != "rebase" {
+		t.Fatalf("unexpected defaults: %+v", got)
+	}
+	for _, okIn := range []map[string]any{
+		{"integration": map[string]any{"staleBaseDays": 0, "branchUpdateMethod": "merge"}},
+		{"integration": map[string]any{"staleBaseDays": 14, "branchUpdateMethod": "rebase"}},
+	} {
+		if _, unknown, err := projectSettings(raw(okIn)); err != nil || len(unknown) != 0 {
+			t.Errorf("%v rejected: unknown=%v err=%v", okIn, unknown, err)
+		}
+	}
+	for _, badIn := range []map[string]any{
+		{"integration": map[string]any{"staleBaseDays": -1}},
+		{"integration": map[string]any{"staleBaseDays": 106752}},
+		{"integration": map[string]any{"staleBaseDays": 7.5}},
+		{"integration": map[string]any{"staleBaseDays": "7"}},
+		{"integration": map[string]any{"branchUpdateMethod": "squash"}},
+		{
+			"repos":       []map[string]any{{"id": "main", "remote": "https://github.com/taskqorg/fleet.git", "forge": "github", "defaultBranch": "main"}},
+			"integration": map[string]any{"branchUpdateMethod": "merge"},
+		},
+	} {
+		if _, _, err := projectSettings(raw(badIn)); err == nil {
+			t.Errorf("%v accepted", badIn)
+		}
+	}
+}

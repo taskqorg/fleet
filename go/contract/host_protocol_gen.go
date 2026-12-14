@@ -3389,8 +3389,10 @@ func (v *ProjectIdentity) Validate() error {
 
 type ProjectIntegration struct {
 	AutoMerge              *bool   `json:"autoMerge,omitempty"`
+	BranchUpdateMethod     *string `json:"branchUpdateMethod,omitempty"`
 	MergeMethod            *string `json:"mergeMethod,omitempty"`
 	Mode                   *string `json:"mode,omitempty"`
+	StaleBaseDays          *int64  `json:"staleBaseDays,omitempty"`
 	SyncCheckoutAfterMerge *bool   `json:"syncCheckoutAfterMerge,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
@@ -3813,30 +3815,32 @@ func (v *PublishingCommand) Validate() error {
 
 // PublishingCommandPayload: Payload for kind=publishing host commands dispatched by publishing_* operations.
 type PublishingCommandPayload struct {
-	Action            string               `json:"action"`
-	ArtifactId        *string              `json:"artifactId,omitempty"`
-	AutoMerge         bool                 `json:"autoMerge"`
-	BaseBranch        string               `json:"baseBranch"`
-	Body              *string              `json:"body,omitempty"`
-	Branch            *string              `json:"branch,omitempty"`
-	CiRecovery        *PublishingCICommand `json:"ciRecovery,omitempty"`
-	Description       *string              `json:"description,omitempty"`
-	ExpectedHeadSha   *string              `json:"expectedHeadSha,omitempty"`
-	Host              string               `json:"host"`
-	KeepBranch        *bool                `json:"keepBranch,omitempty"`
-	Lease             *string              `json:"lease,omitempty"`
-	MergeMethod       string               `json:"mergeMethod"`
-	Number            *int64               `json:"number,omitempty"`
-	PackArtifactId    *string              `json:"packArtifactId,omitempty"`
-	Prefix            *string              `json:"prefix,omitempty"`
-	ProjectId         string               `json:"projectId"`
-	Provider          string               `json:"provider"`
-	Remote            *string              `json:"remote,omitempty"`
-	Repo              string               `json:"repo"`
-	RepoId            *string              `json:"repoId,omitempty"`
-	RequestId         string               `json:"requestId"`
-	SourceExecutionId *string              `json:"sourceExecutionId,omitempty"`
-	Title             *string              `json:"title,omitempty"`
+	Action             string               `json:"action"`
+	ArtifactId         *string              `json:"artifactId,omitempty"`
+	AutoMerge          bool                 `json:"autoMerge"`
+	BaseBranch         string               `json:"baseBranch"`
+	Body               *string              `json:"body,omitempty"`
+	Branch             *string              `json:"branch,omitempty"`
+	BranchUpdateMethod *string              `json:"branchUpdateMethod,omitempty"`
+	CiRecovery         *PublishingCICommand `json:"ciRecovery,omitempty"`
+	Description        *string              `json:"description,omitempty"`
+	ExpectedHeadSha    *string              `json:"expectedHeadSha,omitempty"`
+	Host               string               `json:"host"`
+	KeepBranch         *bool                `json:"keepBranch,omitempty"`
+	Lease              *string              `json:"lease,omitempty"`
+	MergeMethod        string               `json:"mergeMethod"`
+	Number             *int64               `json:"number,omitempty"`
+	PackArtifactId     *string              `json:"packArtifactId,omitempty"`
+	Prefix             *string              `json:"prefix,omitempty"`
+	ProjectId          string               `json:"projectId"`
+	Provider           string               `json:"provider"`
+	Remote             *string              `json:"remote,omitempty"`
+	Repo               string               `json:"repo"`
+	RepoId             *string              `json:"repoId,omitempty"`
+	RequestId          string               `json:"requestId"`
+	SourceExecutionId  *string              `json:"sourceExecutionId,omitempty"`
+	StaleBaseDays      *int64               `json:"staleBaseDays,omitempty"`
+	Title              *string              `json:"title,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
