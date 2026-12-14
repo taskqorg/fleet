@@ -7,7 +7,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -192,17 +191,20 @@ type hubYoutrackArgs struct {
 func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
 	out := hubToolOutcome{connection: youtrackConnection}
 	var args hubYoutrackArgs
+	// History records what the call asked for, also when it is refused, even for
+	// arguments that fail strict decoding below.
+	var asked hubYoutrackArgs
+	_ = json.Unmarshal(rawArgs, &asked)
+	if tool == "issues_search" {
+		d := "query: " + youtrackAuditText(asked.Query)
+		out.detail = &d
+	} else if ref := strings.TrimSpace(asked.Issue); youtrackIssueKey.MatchString(ref) || youtrackEntityID.MatchString(ref) {
+		out.detail = &ref
+	}
 	decoder := json.NewDecoder(bytes.NewReader(rawArgs))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&args); err != nil {
 		return out, fail(400, "Invalid YouTrack arguments")
-	}
-	// History records what the call asked for, also when it is refused.
-	if tool == "issues_search" {
-		d := "query: " + youtrackAuditText(args.Query)
-		out.detail = &d
-	} else if ref := strings.TrimSpace(args.Issue); youtrackIssueKey.MatchString(ref) || youtrackEntityID.MatchString(ref) {
-		out.detail = &ref
 	}
 	proj, err := a.verifyHubProjectAccess(ctx, auth.person, args.ProjectID)
 	if err != nil {
@@ -247,19 +249,10 @@ type hubYoutrackProviderArgs struct {
 	Description  *string `json:"description,omitempty"`
 }
 
-// youtrackAuditText is caller text made safe for the jsonb audit record: no NUL
-// (PostgreSQL refuses it) and at most 200 runes.
+// youtrackAuditText is caller text made safe for the jsonb audit record: PostgreSQL
+// refuses NUL; everything else is kept so History shows the search that ran.
 func youtrackAuditText(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if r == 0 || r == utf8.RuneError {
-			return -1
-		}
-		return r
-	}, strings.TrimSpace(s))
-	if r := []rune(s); len(r) > 200 {
-		s = string(r[:200])
-	}
-	return s
+	return strings.ReplaceAll(strings.TrimSpace(s), "\x00", "")
 }
 
 // hubYoutrackAttribution is the line every outside-agent comment ends with: the

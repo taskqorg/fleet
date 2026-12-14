@@ -204,7 +204,7 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	if reply := call("issues_search", doc{"query": "issue id: " + issueKey}, true); strings.Contains(reply, "OTHER-1") || !strings.Contains(reply, issueKey) {
 		t.Fatalf("Text search: %s", reply)
 	}
-	call("issues_search", doc{"query": "a\x00b"}, true)
+	call("issues_search", doc{"query": "a\x00b \ufffd"}, true)
 	call("issue_get", doc{"issue": issueKey}, true)
 	call("comment_add", doc{"issue": ytTestRemoteOther, "text": "Refuse by immutable ID"}, false)
 	call("comment_add", doc{"issue": "OTHER-1", "text": "Refuse by readable key"}, false)
