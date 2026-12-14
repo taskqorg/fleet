@@ -143,8 +143,18 @@ func balanceScopedReason(q *Request, detail, fallback string) string {
 	if scopeOf(q.person) == nil {
 		return detail
 	}
-	if strings.Contains(detail, " is Paused") {
+	return balanceStepReason(detail, fallback)
+}
+
+// balanceStepReason: a step wait's category and time without the resource names.
+func balanceStepReason(detail, fallback string) string {
+	switch {
+	case strings.Contains(detail, " is Paused"):
 		return balancePausedWithout(detail)
+	case strings.HasSuffix(detail, " is paused"):
+		return "Host paused"
+	case strings.HasPrefix(detail, "Project placement excludes "):
+		return "Project placement excludes the host"
 	}
 	return fallback
 }
@@ -161,12 +171,12 @@ func balancePausedWithout(detail string) string {
 func balanceWaitReason(q *Request, run *dispatchExecution, now int64) string {
 	detail := deref(run.WaitDetail)
 	if scopeOf(q.person) != nil {
-		// Details can name subscriptions, hosts and paths outside a scoped reader's visibility.
-		if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
-			return wait.message(now)
-		}
+		// Details can name subscriptions, hosts and paths outside a scoped reader's visibility. A pause comes first.
 		if run.PlacementWait != nil && run.PlacementWait.Code == RefusalSubscriptionPaused {
 			return balancePausedWithout(detail)
+		}
+		if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
+			return wait.message(now)
 		}
 		if run.PlacementWait != nil {
 			if label := placementStallLabel(run.PlacementWait.Code); label != "" {

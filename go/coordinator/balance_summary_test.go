@@ -92,3 +92,15 @@ func TestBalancePausedWithoutName(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestBalanceScopedStepReasons(t *testing.T) {
+	for detail, want := range map[string]string{
+		"windows is paused":                                "Host paused",
+		"Project placement excludes windows":               "Project placement excludes the host",
+		"Subscription a is Paused until Dec 15, 15:10 UTC": "Subscription paused until Dec 15, 15:10 UTC",
+	} {
+		if got := balanceStepReason(detail, "Waiting for placement"); got != want {
+			t.Errorf("%q: got %q want %q", detail, got, want)
+		}
+	}
+}
