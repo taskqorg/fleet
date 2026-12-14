@@ -623,6 +623,8 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	return failed
 }
 
+// bugsinkReopenPass polls only rows closed within the last 7 days, so an event it sees lies inside the reopen window; a later
+// event is a new occurrence. ponytail: an event inside the window followed by a later one is missed only if no poll ran in between (30 min cadence).
 // bugsinkReopenPass reopens a problem closed as fixed, duplicate or quiet-watch while its issue still fails: Bugsink alerts
 // again only after a resolve or a mute, so the later events of an unresolved issue send nothing. It runs every 30
 // minutes, apart from the 5-minute pass over open problems, so closed rows of quiet issues are read no more often.
@@ -631,7 +633,7 @@ func bugsinkReopenPass(ctx context.Context, a *App) error {
 	var closed []db.BugsinkClosedProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		closed, err = q.db().BugsinkClosedProblems(q.ctx(), db.BugsinkClosedProblemsParams{
-			Prefix: bugsinkCause, Since: tsOf(new(time.Now().Add(-bugsinkQuiet - bugsinkObservationFresh)))})
+			Prefix: bugsinkCause, Since: tsOf(new(time.Now().Add(-bugsinkQuiet)))})
 		return err
 	}); err != nil || len(closed) == 0 {
 		return err
@@ -642,7 +644,7 @@ func bugsinkReopenPass(ctx context.Context, a *App) error {
 	var failed error
 	for _, c := range closed {
 		is, ok := bugsinkPassRead(ctx, a, c.Project, c.Cause, &failed)
-		if !ok || !is.failsWithin(c.ClosedAt.Time, bugsinkQuiet) {
+		if !ok || !is.failsSince(c.ClosedAt.Time) {
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -726,11 +728,6 @@ func (is bugsinkIssue) closed() bool {
 // failsSince: the issue is neither resolved nor muted in Bugsink and had an event after t.
 func (is bugsinkIssue) failsSince(t time.Time) bool {
 	return !is.Missing && !is.Resolved && !is.Muted && is.LastSeen != nil && is.LastSeen.After(t)
-}
-
-// failsWithin: failsSince, and the last event is no later than d after t, so an event past the reopen window is a new occurrence.
-func (is bugsinkIssue) failsWithin(t time.Time, d time.Duration) bool {
-	return is.failsSince(t) && !is.LastSeen.After(t.Add(d))
 }
 
 // bugsinkIssueRead reads issue_get as the project. A variable so tests answer without a gateway.

@@ -208,22 +208,3 @@ func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 		})
 	}
 }
-
-// An event within the reopen window of the close reopens the row; one past it is a new occurrence.
-func TestBugsinkFailsWithinReopenWindow(t *testing.T) {
-	closed := time.Now().Add(-7*24*time.Hour - 10*time.Minute)
-	for name, c := range map[string]struct {
-		last time.Time
-		want bool
-	}{
-		"inside":      {closed.Add(6 * 24 * time.Hour), true},
-		"at 7 days":   {closed.Add(bugsinkQuiet), true},
-		"past 7 days": {closed.Add(bugsinkQuiet + 10*time.Minute), false},
-		"before":      {closed.Add(-time.Minute), false},
-	} {
-		is := bugsinkIssue{LastSeen: &c.last}
-		if got := is.failsWithin(closed, bugsinkQuiet); got != c.want {
-			t.Fatalf("%s: %v", name, got)
-		}
-	}
-}
