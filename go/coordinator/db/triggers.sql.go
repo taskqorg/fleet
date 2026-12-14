@@ -688,7 +688,8 @@ SET revision = revision + 1, name = $1, preset_id = $2, text = $3, when_kind = $
     enabled = $9, enabled_by = $10, scheduled_fires = CASE WHEN effective_since = $11 THEN scheduled_fires ELSE '{}' END,
     effective_since = $11, change_cursor = $12, next_at = $13,
     delivery_watch = $14, shadow = $15,
-    observed_schedule_day = CASE WHEN effective_since = $11 THEN observed_schedule_day END
+    observed_schedule_day = CASE WHEN effective_since = $11 THEN observed_schedule_day END,
+    last_fire_at = CASE WHEN text = $3 THEN last_fire_at END
 WHERE id = $16 AND revision = $17
 `
 

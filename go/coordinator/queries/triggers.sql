@@ -63,7 +63,8 @@ SET revision = revision + 1, name = @name, preset_id = @preset_id, text = @text,
     enabled = @enabled, enabled_by = @enabled_by, scheduled_fires = CASE WHEN effective_since = @effective_since THEN scheduled_fires ELSE '{}' END,
     effective_since = @effective_since, change_cursor = @change_cursor, next_at = sqlc.narg(next_at),
     delivery_watch = @delivery_watch, shadow = @shadow,
-    observed_schedule_day = CASE WHEN effective_since = @effective_since THEN observed_schedule_day END
+    observed_schedule_day = CASE WHEN effective_since = @effective_since THEN observed_schedule_day END,
+    last_fire_at = CASE WHEN text = @text THEN last_fire_at END
 WHERE id = @id AND revision = @revision;
 
 -- name: TriggerDelete :execrows

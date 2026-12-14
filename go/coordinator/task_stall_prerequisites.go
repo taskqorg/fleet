@@ -55,7 +55,17 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 	return reviewReplanStallWait(q, t, change, open)
 }
 
-var qualifiedChangeReference = regexp.MustCompile(`(?i)([[:alnum:]_.-]+/[[:alnum:]_.-]+)(?:/(?:pull|-/merge_requests)/|#|!)([0-9]+)\b`)
+var qualifiedChangeReference = regexp.MustCompile(`(?i)((?:[[:alnum:]_.-]+/)+[[:alnum:]_.-]+)(?:/(?:pull|-/merge_requests)/|#|!)([0-9]+)\b`)
+
+// sameRepository: an unqualified reference means the installed repository; a qualified one must name it,
+// optionally behind a host (a first segment with a dot) but never behind more group segments.
+func sameRepository(ref, repo string) bool {
+	if ref == "" || strings.EqualFold(ref, repo) {
+		return true
+	}
+	host, rest, found := strings.Cut(ref, "/")
+	return found && strings.Contains(host, ".") && strings.EqualFold(rest, repo)
+}
 
 // firstObservedChange returns the repository (empty when unqualified) and number of the first change
 // reference. The first reference binds the observation; a later mention cannot change it.
@@ -106,7 +116,7 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	installedAt, _ := time.Parse(time.RFC3339, installed.DeliveredAt)
 	for _, schedule := range schedules {
 		repo, ref, ok := firstObservedChange(schedule.Text, changeGroup == 2)
-		if !ok || ref != number || (repo != "" && !strings.EqualFold(repo, installed.Repo)) {
+		if !ok || ref != number || !sameRepository(repo, installed.Repo) {
 			continue
 		}
 		// A follow-up that already ran after installation recorded its evidence: it is mature and ends the wait.
@@ -114,7 +124,10 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 			continue
 		}
 		at := triggerNext(schedule, now)
-		if at != nil && at.After(now) && (next == nil || at.Before(*next)) {
+		if _, due := triggerDue(schedule, now); due && schedule.Enabled {
+			at = &now // An unserved slot that is already due is about to run: still pending.
+		}
+		if at != nil && !at.Before(now) && (next == nil || at.Before(*next)) {
 			next, selected = at, schedule
 		}
 	}

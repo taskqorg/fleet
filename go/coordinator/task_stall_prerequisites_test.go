@@ -282,6 +282,7 @@ func TestScheduledObservationWaitControls(t *testing.T) {
 		{"missing follow-up without typed live check", "Read-only follow-up of another task. PR #2079 was installed for %s.", true, false, true, false},
 		{"mature: ran after installation", "Read-only %s follow-up. PR #2079 was installed.", true, false, true, true},
 		{"mature with typed live check", "Read-only %s follow-up. PR #2079 was installed.", true, false, false, true},
+		{"nested group of another repository", "Read-only %s follow-up. division/taskqorg/fleet#2079 was installed.", true, false, true, false},
 		{"exact qualified reference", "Read-only %s follow-up. taskqorg/fleet#2079 was installed.", true, true, true, false},
 		{"valid first reference, later other repository", "Read-only %s follow-up. PR #2079 was installed; compare example/other#2079.", true, true, true, false},
 	} {
