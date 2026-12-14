@@ -3512,8 +3512,8 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	}
 	if len(cs) > 0 {
 		wait = cs[0]
-		for _, c := range cs { // a failed or losing host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
-			if causeHost.MatchString(c.Cause) && (strings.HasSuffix(c.Cause, ":preparation") || strings.HasSuffix(c.Cause, ":lost")) {
+		for _, c := range cs { // a failed, losing or avoided host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
+			if causeHost.MatchString(c.Cause) && (strings.HasSuffix(c.Cause, ":preparation") || strings.HasSuffix(c.Cause, ":lost") || strings.HasSuffix(c.Cause, ":avoided")) {
 				wait = c
 				break
 			}

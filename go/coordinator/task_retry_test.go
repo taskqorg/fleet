@@ -139,3 +139,43 @@ func TestTaskRetryOperation(t *testing.T) {
 		t.Fatalf("second retry while open = HTTP %d, want 409", code)
 	}
 }
+
+// A retry that avoids the continuation's home starts on another ready host, not on a wait for the home.
+func TestTaskRetryAvoidsContinuationHome(t *testing.T) {
+	e := retryFixture(t)
+	err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		k, err := loadDispatchContext(q, q.ctx())
+		if err != nil {
+			return err
+		}
+		for _, h := range []string{"retry-a", "retry-b"} {
+			k.persistedSeen[h] = float64(nowMs())
+			e.app.enterHostPoll(h)
+			defer e.app.exitHostPoll(h)
+		}
+		run := dispatchExecution{Model: "sonnet[1m]", DirectedBy: ptr(testOwnerEmail), CreatedAt: nowMs(),
+			Dispatch: &dispatchSpec{Harness: "claude", Last: ptr("retry-a"), AvoidHost: ptr("retry-a")}}
+		routes, err := e.app.executionCandidates(q, &run, k)
+		if err != nil {
+			return err
+		}
+		routes = e.app.placeContinuation(routes, k, *run.Dispatch, nil, &run, nowMs(), false)
+		best, _, _ := dispatchChoice(routes)
+		if best == nil || best.Host != "retry-b" {
+			t.Fatalf("retry avoiding its home chose %+v", best)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The wait cause of a run whose only eligible host is avoided names that host.
+func TestTaskRetryWaitNamesAvoidedHost(t *testing.T) {
+	other := &candidate{Host: "b", Skipped: "x", Cause: "placement:only:host"}
+	avoided := &candidate{Host: "a", Skipped: "y", Cause: "host:a:avoided"}
+	if _, wait, _ := dispatchChoice([]*candidate{other, avoided}); wait != avoided {
+		t.Fatalf("wait = %+v", wait)
+	}
+}

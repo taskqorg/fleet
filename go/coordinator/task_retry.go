@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -30,8 +31,8 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if err != nil {
 		return none, err
 	}
-	if q.person == nil || !mayWriteProject(q.person) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
-		return none, fail(403, "Retry needs write access on the task project")
+	if err := taskRetryAuthority(q, deref(t.ProjectID)); err != nil {
+		return none, err
 	}
 	last, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -40,14 +41,15 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	requestID := ""
 	if rid := deref(r.RequestId); rid != "" {
 		requestID = "task-retry:" + id + ":" + rid
-		if deref(last.SessionID) != "" {
-			sent, err := messagesBySession(q, deref(last.SessionID), &requestID)
-			if err != nil {
-				return none, err
-			}
-			if len(sent) > 0 {
-				return taskDetail(q, id) // a replay returns the first result
-			}
+		var first []byte
+		err := q.tx.QueryRow(q.ctx(), `SELECT payload->'fallback'->'reply' FROM audit_log
+			WHERE target=$1 AND field='retry' AND payload->'fallback'->>'requestId'=$2`, "task:"+id, rid).Scan(&first)
+		if err == nil && len(first) > 0 {
+			var reply contract.TaskDetail
+			return reply, json.Unmarshal(first, &reply) // a replay returns the first result
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
 		}
 	}
 	if t.State != db.TaskStateFailed {
@@ -60,10 +62,10 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	}
 	host := strings.TrimSpace(deref(r.AvoidHost))
 	if host != "" {
-		if ok, err := knownHost(q, host); err != nil {
+		if ok, err := hostRegisteredFor(q, host, deref(t.ProjectID)); err != nil {
 			return none, err
 		} else if !ok {
-			return none, fail(400, "Unknown host "+host)
+			return none, fail(400, "Host "+host+" is not registered in the project")
 		}
 	}
 	e, err := executionMaybe(q, last.ID)
@@ -80,7 +82,7 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 			}
 		}
 	}
-	s, err := checkTaskContinuationSession(q, t, e, true, false)
+	s, err := checkTaskContinuationSession(q, t, e, true, true) // a run the host lost is failed and unconfirmed; the retry still reopens it
 	if err != nil {
 		return none, err
 	}
@@ -101,11 +103,61 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if continued == nil {
 		return none, fail(409, "The task's conversation is busy; retry again when it is idle")
 	}
-	if err := audit(q, "task:"+id, "retry", "failed", "queued", auditExtra{ProjectID: t.ProjectID, Reason: reason, Note: host}); err != nil {
-		return none, err
-	}
 	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
 		return none, err
 	}
-	return taskDetail(q, id)
+	reply, err := taskDetail(q, id)
+	if err != nil {
+		return none, err
+	}
+	var fallback json.RawMessage
+	if rid := deref(r.RequestId); rid != "" {
+		fallback = jsonBytes(map[string]any{"requestId": rid, "reply": reply})
+	}
+	return reply, audit(q, "task:"+id, "retry", "failed", "queued", auditExtra{ProjectID: t.ProjectID, Reason: reason, Note: host, Fallback: fallback})
+}
+
+// taskRetryAuthority: the project's PM bot, the coordinator or a person, each with current write access on the project.
+func taskRetryAuthority(q *Request, project string) error {
+	denied := fail(403, "Retry needs write access on the task project")
+	if q.person == nil || !mayWriteProject(q.person) || !mayAccessProjectID(q.person, project) {
+		return denied
+	}
+	if q.agent == "" {
+		return nil
+	}
+	e, err := getExecution(q, strings.TrimPrefix(q.agent, "execution:"))
+	if err != nil {
+		return err
+	}
+	s, err := sessionByID(q, e.SessionID)
+	if err != nil {
+		return err
+	}
+	if s.BotID == "" {
+		return fail(403, "Only the project's PM bot may retry a task as an agent")
+	}
+	bot, err := readBotFull(q, s.BotID)
+	if err != nil {
+		return err
+	}
+	if checkTechnicalBlockerBot(q, &bot, project) != nil {
+		return fail(403, "Only the project's PM bot may retry a task as an agent")
+	}
+	return nil
+}
+
+// hostRegisteredFor: a host record that is not removed and belongs to no other project.
+func hostRegisteredFor(q *Request, host, project string) (bool, error) {
+	return unscoped(q, func() (bool, error) {
+		if removed, err := q.db().HostRemovedByHostID(q.ctx(), host); err != nil || removed {
+			return false, err
+		}
+		var scope *string
+		err := q.tx.QueryRow(q.ctx(), `SELECT project_id FROM host WHERE host_id=$1`, host).Scan(&scope)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return err == nil && (scope == nil || *scope == "" || *scope == project), err
+	})
 }
