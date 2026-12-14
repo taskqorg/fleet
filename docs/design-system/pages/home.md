@@ -12,7 +12,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)). The shel
 
 1. **Greeting and pulse line.**
    * A greeting with the person's name.
-   * One pulse line, read left to right: working, queued, done today, the count of every open problem with its phases (count and oldest age), the problem blockers and the stuck and down pills, then the failed-run blockers. Counts follow OR-29 ([pulse line](../controls/pulse-line.md); board `drafts/anomaly-routing` frames A, C, D).
+   * One pulse line, read left to right: working, queued, done today, the count of every open problem, the problem blockers and the stuck and down pills, then the failed-run blockers; the phases (count and oldest age) follow on their own row under `By phase · oldest opened`. Counts follow OR-29 ([pulse line](../controls/pulse-line.md); board `drafts/anomaly-routing` frames A, C, D).
    * Each blocker is one chip in the danger tone, with its cause and `×N` ([OR-56](../owner-rules.md), [OR-58](../owner-rules.md)); a click opens [Live](live.md) at that host or cause.
    * The line ends with `Live ›` or `Problems ›` when there are open problems. The full link stays visible when the line wraps.
    * The shared [Balance line](live.md#balance) sits directly under the pulse and opens System › Balancing. The line may show agent kinds and account names. The 2026-12-09 owner decision permits this display on Home. Cost belongs on Spend.
