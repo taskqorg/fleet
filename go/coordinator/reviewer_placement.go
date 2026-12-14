@@ -288,6 +288,9 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 		}
 	}
 	routes := reviewRouteHosts(q.app, k, cs, now)
+	if len(routes) == 0 && reviewWaitsOnShares(q.app, k, cs, now) {
+		return "", nil // compatible routes exist; they start when a share returns, whatever their hosts' load
+	}
 	if len(routes) == 0 {
 		message := "No compatible online host and subscription for " + reviewLabel(e.Dispatch.Reviewer) + "."
 		if e.Dispatch.Reviewer == reviewClaude {
@@ -315,9 +318,19 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 	return message + " Retry once a calling turn releases a slot.", nil
 }
 
+// reviewWaitsOnShares: a zero-share route on an online host can start once its share returns. An offline host is
+// no compatible route, so the placement error applies.
+func reviewWaitsOnShares(a *App, k *dispatchContext, cs []*candidate, now int64) bool {
+	return slices.ContainsFunc(cs, func(c *candidate) bool { return c.zeroShare && k.hostOnline(a, c.Host, now) })
+}
+
 func reviewRouteHosts(a *App, k *dispatchContext, candidates []*candidate, now int64) []string {
 	var hosts []string
 	for _, c := range candidates {
+		// A zero-share route waits on the share, so a freed slot cannot start it.
+		if c.zeroShare {
+			continue
+		}
 		if c.Skipped == "" || passingCause(c.Cause) && k.hostOnline(a, c.Host, now) {
 			if !slices.Contains(hosts, c.Host) {
 				hosts = append(hosts, c.Host)
@@ -370,6 +383,13 @@ func reviewSlotsBlocked(q *Request, k *dispatchContext, callerID, callerHost str
 				return false, err
 			}
 			otherRoutes := reviewRouteHosts(q.app, k, cs, now)
+			if len(otherRoutes) == 0 && reviewWaitsOnShares(q.app, k, cs, now) {
+				// It waits on a share, not a slot, so it never releases its caller's slot.
+				if callers[sibling.CallerID] == nil {
+					callers[sibling.CallerID] = &reviewSlotCaller{host: host}
+				}
+				continue
+			}
 			if len(otherRoutes) == 0 || slices.ContainsFunc(otherRoutes, open) {
 				canFinish[sibling.CallerID] = true
 				delete(callers, sibling.CallerID)
@@ -505,10 +525,25 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 		}
 		candidates = append(candidates, ranked...)
 	}
+	writer, err := reviewWriterHarness(q, e, pipeline, index)
+	if err != nil {
+		return nil, err
+	}
 	// Keep standby hosts behind all active hosts and pick the most useful explanation when no candidate can run.
+	// Among routes that can start with the same rank (requested account, active, standby), another agent kind than the writer's comes first.
 	slices.SortStableFunc(candidates, func(a, b *candidate) int {
-		return reviewPlacementRank(a, k) - reviewPlacementRank(b, k)
+		ra, rb := reviewPlacementRank(a, k), reviewPlacementRank(b, k)
+		if a.Skipped == "" && b.Skipped == "" && ra == rb && (a.Reviewer == writer) != (b.Reviewer == writer) {
+			if a.Reviewer == writer {
+				return 1
+			}
+			return -1
+		}
+		return ra - rb
 	})
+	for _, item := range candidates {
+		item.reviewWriter, item.reviewRank = writer, reviewPlacementRank(item, k)
+	}
 	if pipeline != nil && settingsRefuse(candidates) {
 		return candidates, nil
 	}
@@ -526,6 +561,87 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 		}
 	}
 	return candidates, nil
+}
+
+// reviewWriterHarness: the agent kind that wrote the reviewed work, or "" when no agent run is known as its writer.
+func reviewWriterHarness(q *Request, e *dispatchExecution, pipeline *runRecord, index int) (string, error) {
+	var ids []string
+	if pipeline != nil {
+		for i := index - 1; i >= 0; i-- {
+			if pipeline.def(i).Kind == "agent" {
+				ids = append(ids, pipeline.Steps[i].ExecutionID)
+				break
+			}
+		}
+	} else if e.SessionID != "" {
+		session, err := sessionByID(q, e.SessionID)
+		if err != nil {
+			return "", err
+		}
+		ids = append(ids, session.CreatedByExecutionID)
+	}
+	ids = append(ids, deref(e.ParentExecutionID))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		writer, err := executionMaybeAs[dispatchExecution](q, id)
+		if err != nil {
+			return "", err
+		}
+		// A class-backed writer has a kind only once its start bound one.
+		if p, ok := profileOf(writer.agentConfig()); ok && p.ModelClass == "" {
+			return harnessOfProfile(writer.agentConfig()), nil
+		}
+	}
+	return "", nil
+}
+
+// reviewIndependence is the route decision's record of the review's agent kind against the writer's.
+type reviewIndependence struct {
+	WriterHarness string `json:"writerHarness"`
+	SameHarness   bool   `json:"sameHarness"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+func describeReviewIndependence(cs []*candidate, winner *candidate) *reviewIndependence {
+	if winner == nil || winner.Reviewer == "" || winner.reviewWriter == "" {
+		return nil
+	}
+	review := &reviewIndependence{WriterHarness: winner.reviewWriter, SameHarness: winner.Reviewer == winner.reviewWriter}
+	if !review.SameHarness {
+		return review
+	}
+	review.Reason = "No other agent kind is permitted for this review."
+	for _, c := range cs {
+		if c.Reviewer == winner.Reviewer {
+			continue
+		}
+		if c.Skipped == "" {
+			// Another kind was ready but ranked below the winner: the host tier or the requested account decided.
+			if winner.reviewRank != -1 && c.reviewRank == 1 {
+				review.Reason = reviewLabel(c.Reviewer) + ": ready only on a standby host; active hosts take work first."
+			} else {
+				review.Reason = reviewLabel(c.Reviewer) + ": ready, but the requested account ordering placed the " + reviewLabel(winner.Reviewer) + " route first."
+			}
+			break
+		}
+		// The skip already carries the "Waiting for <reviewer>. " label of the candidate list.
+		reason := c.Skipped
+		if rest, ok := strings.CutPrefix(reason, "Waiting for "); ok {
+			_, reason, _ = strings.Cut(rest, ". ")
+		}
+		review.Reason = reviewLabel(c.Reviewer) + ": " + strings.TrimPrefix(reason, reviewLabel(c.Reviewer)+": ")
+		break
+	}
+	return review
+}
+
+func (e *dispatchExecution) agentConfig() json.RawMessage {
+	if e == nil {
+		return nil
+	}
+	return e.AgentConfig
 }
 
 func autoCodexReviewNote(cs []*candidate) string {

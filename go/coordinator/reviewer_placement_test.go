@@ -642,8 +642,9 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 		if err := json.Unmarshal([]byte(response.Result.Content[0].Text), &reply); err != nil {
 			t.Fatal(err)
 		}
+		// The role and the standard preset name no provider: Auto binds the profile at placement.
 		profile := jsonBytes(codexReviewProfile)
-		if route["reviewer"] == "auto" {
+		if route["profileId"] == nil {
 			profile = jsonBytes(nil)
 		}
 		if reply.SessionId == "" || string(reply.ProjectId) != string(jsonBytes(projectID)) ||
