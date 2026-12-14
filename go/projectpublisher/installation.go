@@ -177,7 +177,7 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 			Login string `json:"login"`
 		} `json:"owner"`
 	}
-	var apiErr error // the last provider error: a 401 is a confirmed refusal, a transient one is inconclusive
+	var apiErr error // the last provider error: a transient one is inconclusive, anything else a refusal
 	identity := func() bool {
 		app.ID, app.Slug, app.Public, app.Owner.Login = 0, "", nil, ""
 		apiErr = i.api(ctx, jwt, http.MethodGet, "/app", nil, &app)
@@ -189,8 +189,8 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 	if !identity() {
 		return token{}, refusalOr(apiErr, "publisher-app-identity-unverified")
 	}
-	if !i.privateApp(ctx) {
-		return token{}, errors.New("publisher-app-visibility-unverified")
+	if err := i.privateApp(ctx); err != nil {
+		return token{}, err
 	}
 	if !identity() {
 		return token{}, refusalOr(apiErr, "publisher-app-identity-unverified")
@@ -255,31 +255,40 @@ func (i *installation) acquire(ctx context.Context, now time.Time) (token, error
 // privateApp requires the first-party GitHub landing page's exact private-app
 // banner, structurally separate from the App owner's description. A changed,
 // hidden, duplicate or otherwise ambiguous page fails closed.
-func (i *installation) privateApp(ctx context.Context) bool {
+// privateApp: nil when the public App page shows the private landing; a transient provider error when GitHub could not
+// answer (network, 408, 429, 5xx: inconclusive); publisher-app-visibility-unverified for any other answer (a refusal).
+func (i *installation) privateApp(ctx context.Context) error {
+	refused := errors.New("publisher-app-visibility-unverified")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://github.com/apps/"+Slug, nil)
 	if err != nil {
-		return false
+		return refused
 	}
 	req.Header.Set("Accept", "text/html")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	req.Header.Set("Cache-Control", "no-cache")
 	resp, err := i.do(req)
 	if err != nil {
-		return false
+		return errors.New("publisher-provider-unavailable")
 	}
 	defer resp.Body.Close()
+	if status := fmt.Errorf("publisher-provider-http-%d", resp.StatusCode); transientProviderError(status) {
+		return status
+	}
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
-		return false
+		return refused
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20+1))
-	if err != nil || len(body) > 2<<20 {
-		return false
+	if err != nil {
+		return errors.New("publisher-provider-reply-invalid")
+	}
+	if len(body) > 2<<20 {
+		return refused
 	}
 	doc, err := html.Parse(bytes.NewReader(body))
-	if err != nil {
-		return false
+	if err != nil || !privateLanding(doc) {
+		return refused
 	}
-	return privateLanding(doc)
+	return nil
 }
 
 func privateLanding(doc *html.Node) bool {
@@ -455,6 +464,13 @@ func privateLanding(doc *html.Node) bool {
 	return matches == 1
 }
 
+// InconclusiveReason: a readiness reason that says nothing about the App or its installation (GitHub could not answer),
+// or the check outran the caller (verification pending), so the executor reads it as unknown; every other not-ready
+// reason is a refusal (T-FLT-1066).
+func InconclusiveReason(reason string) bool {
+	return reason == "publisher-installation-verification-pending" || transientProviderError(errors.New(reason))
+}
+
 // transientProviderError: GitHub could not answer (network, rate limit, 5xx), so the read says nothing about the
 // installation. Its reason stays distinct from the refusal reasons, so readiness reads unknown, not failed (T-FLT-1066).
 func transientProviderError(err error) bool {
@@ -466,9 +482,13 @@ func transientProviderError(err error) bool {
 		m == "publisher-provider-http-408" || m == "publisher-provider-http-429" || strings.HasPrefix(m, "publisher-provider-http-5")
 }
 
-// refusalOr: a 401 from GitHub on the App JWT or an installation token mint is a confirmed refusal of the App
-// (reported as the binding refusal, which readiness reads as failed); any other failure keeps its unverified reason.
+// refusalOr: a transient provider error stays as is (inconclusive); a 401 from GitHub on the App JWT or an installation
+// token mint is a confirmed refusal of the App (reported as the binding refusal); any other failure (an identity or
+// permission mismatch, another provider status) keeps its unverified reason, also a refusal.
 func refusalOr(err error, unverified string) error {
+	if transientProviderError(err) {
+		return err
+	}
 	if err != nil && err.Error() == "publisher-provider-http-401" {
 		return errors.New("publisher-installation-binding-unverified")
 	}

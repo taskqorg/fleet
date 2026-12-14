@@ -39,7 +39,13 @@ func TestProviderAnswerClasses(t *testing.T) {
 	if got := refusalOr(errors.New("publisher-provider-http-401"), "publisher-app-identity-unverified"); got.Error() != "publisher-installation-binding-unverified" {
 		t.Errorf("401 = %v, want the refusal reason", got)
 	}
-	if got := refusalOr(errors.New("publisher-provider-http-503"), "publisher-installation-token-unverified"); got.Error() != "publisher-installation-token-unverified" {
-		t.Errorf("503 = %v, want the unverified reason", got)
+	if got := refusalOr(errors.New("publisher-provider-http-503"), "publisher-installation-token-unverified"); got.Error() != "publisher-provider-http-503" {
+		t.Errorf("503 = %v, want the transient reason kept", got)
+	}
+	if got := refusalOr(nil, "publisher-app-identity-unverified"); got.Error() != "publisher-app-identity-unverified" {
+		t.Errorf("mismatch = %v, want the unverified reason", got)
+	}
+	if !InconclusiveReason("publisher-provider-rate-limited") || InconclusiveReason("publisher-app-visibility-unverified") {
+		t.Error("InconclusiveReason misclassifies")
 	}
 }
