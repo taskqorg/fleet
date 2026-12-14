@@ -119,7 +119,10 @@ func balanceMissingReadings(q *Request) []string {
 	_, ordered := balanceAccountGroups(k.accounts, k.quotaAliases, q.hubProject)
 	for _, group := range ordered {
 		account := group[0]
-		if len(balanceAccountReadings(k, account)) > 0 {
+		usable := slices.ContainsFunc(balanceAccountReadings(k, account), func(r Reading) bool {
+			return !limitReadingStale(r.At, nowMs()) && (r.ResetsAt == nil || int64(*r.ResetsAt) > nowMs())
+		})
+		if usable {
 			continue
 		}
 		name := deref(account.Name)

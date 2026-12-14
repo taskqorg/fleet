@@ -21,3 +21,14 @@ test('figure text reads as a number', () => {
   assert.equal(shownNumber('7.2k'), 7200);
   assert.equal(shownNumber('–'), null);
 });
+
+test('figure names read from /live are compared with the source by label', async () => {
+  const { readFigures } = await import('./live-parity.ts');
+  const source = { 'Agent runs today': 718, 'Spend today': null, 'Tasks done today': 74 };
+  const good = ['Agent runs today: 718, UTC day', 'Spend today: unknown, No price for 3 runs', 'Tasks done today: 74, local day'];
+  assert.deepEqual(parityFailures(readFigures(good, source)), []);
+  const zeros = ['Agent runs today: 0, UTC day', 'Spend today: 0', 'Tasks done today: 74'];
+  assert.equal(parityFailures(readFigures(zeros, source)).length, 2);
+  assert.equal(parityFailures(readFigures(['Spend today: unknown'], { 'Spend today': null })).length, 1);
+  assert.equal(parityFailures(readFigures([], { 'Agent runs today': 5 })).length, 1);
+});

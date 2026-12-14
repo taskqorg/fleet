@@ -9,7 +9,7 @@ import { useLocation } from '../router.ts';
 import type { WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, openStates,
   timeOf, usdOf,
@@ -315,13 +315,14 @@ export function Live(props: { wall: boolean }) {
     if (t.length) return { state: 'problem' as const, text: t[0].text, more: t.length - 1, host: t[0].host };
     // Green only when the current stalls were read and none is stalled; unread or failed is never green.
     if (stalls.error) return { state: 'problem' as const, text: 'Stalled tasks could not be confirmed', more: 0, host: null };
-    if (!stalls.data) return { state: 'connecting' as const };
+    if (!stalls.data || stalls.restored) return { state: 'connecting' as const };
     const n = stallByTask().size;
     return n ? { state: 'stalled' as const, text: `${n} ${n === 1 ? 'task' : 'tasks'} stalled` } : { state: 'working' as const };
   });
   // The stalled pill opens the list: In work leads with the stalled rows.
   const openStalls = () => {
-    const section = view.querySelector<HTMLElement>('section[aria-label="In work"]');
+    const inWork = view.querySelector<HTMLElement>('section[aria-label="In work"]');
+    const section = inWork && work().some(row => row.stall) ? inWork : view.querySelector<HTMLElement>('section[aria-label="Start stalls"]') ?? inWork;
     section?.scrollIntoView({ block: 'start' });
     section?.querySelector<HTMLElement>('a, button')?.focus({ preventScroll: true });
   };
@@ -349,12 +350,12 @@ export function Live(props: { wall: boolean }) {
     // Concurrency per bucket: runs active at the bucket's end.
     const working = Array.from({ length: 12 }, (_, i) => { const at = t - (11 - i) * 2 * HOUR; return agentRuns().filter(r => r.startedAt != null && r.startedAt <= at && (ACTIVE.has(r.state) || (r.endedAt ?? 0) >= at)).length; });
     return [
-      { key: 'working', label: 'Agents working', value: m(busy), of: slots || undefined, sub: `of ${slots} slots`, trend: working, trendLabel: 'agents working, last 24 hours' },
+      { key: 'working', label: 'Agents working', value: hostsOp.data ? m(busy) : m(null, { reason: hostsOp.error ? 'Hosts could not be read.' : 'Loading hosts…' }), of: hostsOp.data ? slots || undefined : undefined, sub: `of ${slots} slots`, trend: working, trendLabel: 'agents working, last 24 hours' },
       { key: 'runs', label: 'Agent runs today', value: runsGone() ? m(null, { reason: runsGone() }) : m(kindRuns('agent_run') + kindRuns('child_agent')), sub: [hostJobs ? `+${hostJobs} host jobs` : '', toolCalls ? `${toolCalls} tool calls` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(agentRuns(), r => r.startedAt, t), trendLabel: 'agent runs started, last 24 hours' },
-      { key: 'done', label: 'Tasks done today', value: doneTasks.data ? m(done().length) : m(null, { reason: doneTasks.error ? 'Done tasks could not be read.' : 'Loading done tasks…' }), sub: lead != null ? `lead time P50 ${duration(lead / 1000).text} · local day` : 'local day', trend: buckets(doneTasks.data?.tasks ?? [], x => ms(x.stateAt), t), trendLabel: 'tasks done, last 24 hours' },
-      { key: 'tokens', label: 'Tokens today', value: runsGone() ? m(null, { reason: runsGone() }) : tokToday != null ? m(tokToday) : m(null, { reason: 'No token counts reported yet' }), sub: [tokMonth != null ? `month ${count(tokMonth).text}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(runs(), r => r.startedAt, t, 12, 2 * HOUR, r => r.tokens ?? 0), trendLabel: 'tokens, last 24 hours' },
+      { key: 'done', label: 'Tasks done today', value: doneTasks.data ? m(done().length, doneTasks.data.tasks.length >= 200 ? { partial: 'at least' } : {}) : m(null, { reason: doneTasks.error ? 'Done tasks could not be read.' : 'Loading done tasks…' }), sub: [doneTasks.data && doneTasks.data.tasks.length >= 200 ? 'at least, newest 200 read' : '', lead != null ? `lead time P50 ${duration(lead / 1000).text}` : '', 'local day'].filter(Boolean).join(' · '), trend: buckets(doneTasks.data?.tasks ?? [], x => ms(x.stateAt), t), trendLabel: 'tasks done, last 24 hours' },
+      { key: 'tokens', label: 'Tokens today', value: runsGone() ? m(null, { reason: runsGone() }) : tokToday != null && !(tokToday === 0 && kindRuns('agent_run') > 0) ? m(tokToday) : m(null, { reason: 'No token counts reported yet' }), sub: [tokMonth ? `month ${count(tokMonth).text}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(runs(), r => r.startedAt, t, 12, 2 * HOUR, r => r.tokens ?? 0), trendLabel: 'tokens, last 24 hours' },
       { key: 'spend', label: 'Spend today', value: runsGone() ? m(null, { reason: runsGone() }) : usdToday === 0 && unpriced() > 0 ? m(null, { reason: `No price for ${unpriced()} ${unpriced() === 1 ? 'run' : 'runs'}` }) : m(usdToday, { currency: 'USD' }), kind: 'money' as const, sub: [`month ${money(usdMonth).text}`, unpriced() > 0 && usdToday > 0 ? `${unpriced()} ${unpriced() === 1 ? 'run' : 'runs'} unpriced` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(runs(), r => r.startedAt, t, 12, 2 * HOUR, r => usdOf(r.cost)), trendLabel: 'spend at list price, last 24 hours' },
-      { key: 'failed', label: 'Failed starts 6h', value: runsGone() ? m(null, { reason: runsGone() }) : m(fs.length), alert: !!cause, sub: cause?.text, trend: buckets(fs, r => r.startedAt ?? r.endedAt, t, 12, 30 * MIN), trendLabel: 'failed starts, last 6 hours' },
+      { key: 'failed', label: 'Failed starts 6h', value: runsGone() ? m(null, { reason: runsGone() }) : runs().filter(r => r.kind !== 'tool_run').length >= 500 ? m(null, { reason: 'Only the latest 500 runs were read' }) : m(fs.length), alert: !!cause, sub: cause?.text, trend: buckets(fs, r => r.startedAt ?? r.endedAt, t, 12, 30 * MIN), trendLabel: 'failed starts, last 6 hours' },
     ];
   });
 
@@ -501,6 +502,7 @@ export function Live(props: { wall: boolean }) {
         <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at}
           onOpen={pill().state === 'stalled' ? (props.wall ? undefined : openStalls) : pill().host ? open('/system') : undefined} />
         <span class="grow" />
+        <Show when={pill().state !== 'stalled' && !stalls.error && !stale() && stalls.data && !stalls.restored}><LiveStallCount count={stallByTask().size} /></Show>
         <Show when={props.wall}>
           <span class="live-focus muted">focus: {focus()}</span>
           <time class="live-clock mono">{wallClock()}</time>
