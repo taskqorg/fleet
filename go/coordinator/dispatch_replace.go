@@ -35,6 +35,9 @@ func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContex
 	probe := *e
 	spec := *e.Dispatch
 	probe.Dispatch, probe.HostID, probe.EffectiveAccount = &spec, nil, nil
+	if bound.Borrowed {
+		probe.boundBorrow = bound.AccountID
+	}
 	if err := loadDispatchHomes(q, &probe); err != nil {
 		return "", err
 	}

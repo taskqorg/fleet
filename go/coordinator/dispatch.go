@@ -969,6 +969,7 @@ type dispatchExecution struct {
 	// requireProbedModels marks a ranking trial of one standard coding tier candidate (rankModelTier), where an unprobed
 	// Antigravity login is skipped (classModelRefusal); never stored.
 	requireProbedModels bool
+	boundBorrow         string // the borrowed subscription a placed start is bound to (replace probe)
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -1197,7 +1198,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	// An experiment measures the named subscription; falling back would change its trial cell.
 	trialPin := deref(x.Account) != "" && deref(e.ExperimentID) != ""
 	ranks := map[*dispatchAccountRec]subscriptionRank{}
-	borrowed := map[*dispatchAccountRec]string{}
+	borrowed := map[string]string{}
 	var ranked []*dispatchAccountRec
 	if requested != nil && accountHarness(*requested) == harness {
 		subs = append(subs, requested)
@@ -1242,7 +1243,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 		weight := func(s *dispatchAccountRec) int {
 			w := position(s)
-			if _, lent := borrowed[s]; lent {
+			if _, lent := borrowed[s.ID]; lent {
 				w += 1000000 // the project owner's subscriptions before the installation's others
 				if !sameText(s.Holder, &owner) {
 					w += 1000000
@@ -1262,17 +1263,31 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			own := []*dispatchAccountRec{}
 			all := []*dispatchAccountRec{}
 			for i := range accounts {
+				// A subscription the project's lists exclude is neither the director's ready one nor lendable.
+				if len(list) > 0 && position(&accounts[i]) == len(list) || !placementSubscriptionAllowed(only, &accounts[i], k.quotaAliases) {
+					continue
+				}
 				all = append(all, &accounts[i])
 				if mine(&accounts[i]) {
 					own = append(own, &accounts[i])
 				}
 			}
 			state, lent := borrowPlan(own, all, owner, k.accountIntakeOverrides)
+			// A start already bound to a borrowed subscription keeps it as a candidate, so a later pause or
+			// sign-in loss is seen as that subscription's refusal and replaces the unhanded start.
+			if e.boundBorrow != "" {
+				for _, s := range all {
+					if s.ID == e.boundBorrow && !slices.Contains(lent, s) && !mine(s) {
+						lent = append(lent, s)
+						state = borrowState
+					}
+				}
+			}
 			if state == borrowState {
 				for _, s := range lent {
 					if !slices.Contains(ranked, s) {
 						ranked = append(ranked, s)
-						borrowed[s] = fmt.Sprintf("%s has no ready %s subscription; %s's %s was borrowed without a take rule", dir, harness, deref(s.Holder), deref(s.Name))
+						borrowed[s.ID] = fmt.Sprintf("%s has no ready %s subscription; %s's %s was borrowed without a take rule", dir, harness, deref(s.Holder), deref(s.Name))
 					}
 				}
 			}
@@ -1282,7 +1297,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if harness == "codex" && defaultAccountBinding() != "" {
 			def = find(accounts, named(defaultAccountBinding()))
 		}
-		useDef := def != nil && mine(def)
+		useDef := def != nil && (mine(def) || borrowed[def.ID] != "")
 		if useDef && (requested == nil || def.ID != requested.ID) {
 			subs = append(subs, def)
 			ranks[def] = subscriptionRank{tier: 0}
@@ -1290,12 +1305,16 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		for _, s := range ranked {
 			if (def == nil || s.ID != def.ID) && (requested == nil || s.ID != requested.ID) {
 				subs = append(subs, s)
-				ranks[s] = subscriptionRank{tier: 1}
+				tier := 1
+				if _, lent := borrowed[s.ID]; lent && !sameText(s.Holder, &owner) {
+					tier = 2 // the owner's lent subscriptions, then the installation's others, before unmanaged
+				}
+				ranks[s] = subscriptionRank{tier: tier}
 			}
 		}
 		if !useDef {
 			subs = append(subs, nil)
-			ranks[nil] = subscriptionRank{tier: 2}
+			ranks[nil] = subscriptionRank{tier: 3}
 		}
 	}
 	unmanagedHome := deref(x.Last) != "" && x.LastAccount == nil && !slices.Contains(subs, nil) && !trialPin
@@ -1334,7 +1353,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(s), Host: id, Warnings: []string{}}
 			c.subscriptionRank = ranks[s]
-			if why, lent := borrowed[s]; lent {
+			if why, lent := borrowed[subID(s)]; lent {
 				c.Subscription.BorrowedFor, c.Subscription.BorrowedReason = dir, why
 			}
 			c.subscriptionRank.spare = k.spare(id)
@@ -1535,7 +1554,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if s != nil {
 				name := deref(s.Name)
-				if _, lent := borrowed[s]; dir != "" && !lent && !sameText(s.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, deref(projectID), s.takeProjects) {
+				if _, lent := borrowed[subID(s)]; dir != "" && !lent && !sameText(s.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, deref(projectID), s.takeProjects) {
 					skip(RefusalSubscriptionNotTaken, "Subscription "+name+" does not take this project", "subscription:"+s.ID+":not-taken")
 					continue
 				}
@@ -1550,7 +1569,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 				b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
-				if why, lent := borrowed[s]; lent {
+				if why, lent := borrowed[subID(s)]; lent {
 					b.Borrowed, b.BorrowedFor, b.BorrowedReason = true, dir, why
 				}
 				c.binding = b

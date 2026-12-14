@@ -44,3 +44,11 @@ func borrowPlan(own, all []*dispatchAccountRec, owner string, overrides map[stri
 	})
 	return borrowState, lent
 }
+
+// subID: the subscription's id, "" for the unmanaged native login (nil).
+func subID(s *dispatchAccountRec) string {
+	if s == nil {
+		return ""
+	}
+	return s.ID
+}
