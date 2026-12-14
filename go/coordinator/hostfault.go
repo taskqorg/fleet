@@ -28,7 +28,8 @@ func hostFaultKind(problem string) string {
 	}
 	if strings.HasPrefix(problem, "preparation failed: executor error before the harness started") ||
 		strings.HasPrefix(problem, "preparation failed: harness did not start") ||
-		strings.HasPrefix(problem, "preparation failed: workspace") {
+		strings.HasPrefix(problem, "preparation failed: workspace") ||
+		strings.HasPrefix(problem, "preparation failed: working directory unavailable") {
 		return "preparation"
 	}
 	f := contract.PlainCause(problem, problem)
@@ -51,7 +52,7 @@ func (a *App) requeueHostFault(q *Request, e *agentExecution, c *agentCommand, r
 	if err != nil {
 		return false, err
 	}
-	if row.Kind != db.ExecutionKindAgentRun || row.StartedAt != nil || e.Dispatch == nil || deref(row.HostID) != c.HostID ||
+	if row.Kind != db.ExecutionKindAgentRun || row.StartedAt != nil || row.PipelineID != nil || e.Dispatch == nil || deref(row.HostID) != c.HostID ||
 		isTrue(e.StopRequested) || isTrue(e.TaskStopRequested) || e.ResumeReplacedBy != "" {
 		return false, nil
 	}

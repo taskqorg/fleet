@@ -125,7 +125,7 @@ const gitFetchFault = "preparation failed: git fetch failed for origin/main"
 
 func TestHostFaultMovesRunToAnotherHost(t *testing.T) {
 	f := newHostFaultFixture(t, "windows", "owner-mac")
-	run := f.run("fault-move")
+	task, run := f.taskRun("fault-move")
 	f.dispatch()
 	first := f.hostOf(run)
 	if first == "" {
@@ -146,6 +146,10 @@ func TestHostFaultMovesRunToAnotherHost(t *testing.T) {
 	f.mustReceipt(other, run, "started", "")
 	if got := f.state(run); got != "running" {
 		t.Fatalf("state after the start on the second host = %s", got)
+	}
+	var counted int // the task's runs as its attempt count reads them: the failed start is skipped
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*) FROM execution WHERE task_id=$1 AND kind='agent_run' AND task_primary_attempt(execution)`, task.Id).Scan(&counted); err != nil || counted != 1 {
+		t.Fatalf("counted attempts = %d %v, want 1", counted, err)
 	}
 	// The failed host stays marked until a start succeeds on it.
 	if marks, err := hostFaultMarksFor(f, run); err != nil || len(marks) != 1 || marks[0].Host != first {
@@ -335,5 +339,19 @@ func TestHostFaultRecoveryNeedsALaterStart(t *testing.T) {
 	f.dispatch()
 	if got := f.hostOf(victim); got != "windows" {
 		t.Fatalf("after a successful host job the run must be placed again, got %q", got)
+	}
+}
+
+func TestHostFaultKindClassification(t *testing.T) {
+	for problem, want := range map[string]string{
+		"preparation failed: working directory unavailable": "preparation",
+		"preparation failed: workspace: no space left":      "preparation",
+		gitFetchFault: "host-remote",
+		"preparation failed: invalid start payload: x": "",
+		"turn.failed: other: timed out":                "",
+	} {
+		if got := hostFaultKind(problem); got != want && !(want == "host-remote" && got != "") {
+			t.Errorf("hostFaultKind(%q) = %q, want %q", problem, got, want)
+		}
 	}
 }
