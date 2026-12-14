@@ -1753,35 +1753,46 @@ type resolvedAccount struct {
 	verifyQuotaIdentity bool
 }
 
-// pausedWithResume: "Subscription X is Paused until T" for a paused subscription (or one aliased to a paused root) that records an end; "" otherwise.
-func pausedWithResume(q *Request, name string) string {
-	as, err := accountRecs(q)
-	if err != nil {
+// pausedSubscription: the pause on a subscription, by id or name (or one aliased to a paused root), read without the
+// reader's visibility so a scoped reader still gets the resume time. "" when it is not paused.
+// Reporting only: it reads, and changes no pause.
+func pausedSubscription(q *Request, pin string) string {
+	if pin == "" {
 		return ""
 	}
-	links, err := activeQuotaLinksWithTrace(q, nil)
-	if err != nil {
-		return ""
-	}
-	for _, a := range as {
-		if a.Name != name {
-			continue
-		}
-		pausedID := a.ID
-		if a.Intake != "paused" {
-			pausedID = quotaAccountID(a.ID, links.aliases)
-		}
-		change, err := balanceLatestChange(q, "account:"+pausedID, "intake")
+	out, _ := unscoped(q, func() (string, error) {
+		as, err := accountRecs(q)
 		if err != nil {
-			return ""
+			return "", nil
 		}
-		expiry, _ := jsonAs[balanceExpiry](change.Payload)
-		if expiry.Until == nil || *expiry.Until <= nowMs() {
-			return ""
+		links, err := activeQuotaLinksWithTrace(q, nil)
+		if err != nil {
+			return "", nil
 		}
-		return "Subscription " + name + " is Paused until " + time.UnixMilli(*expiry.Until).UTC().Format("Jan 2, 15:04 UTC")
-	}
-	return ""
+		for _, a := range as {
+			if a.ID != pin && a.Name != pin {
+				continue
+			}
+			pausedID := ""
+			for _, r := range as {
+				if r.Intake == "paused" && (r.ID == a.ID || r.ID == quotaAccountID(a.ID, links.aliases)) {
+					pausedID = r.ID
+				}
+			}
+			if pausedID == "" {
+				return "", nil
+			}
+			change, err := q.db().BalanceLatestChange(q.ctx(), db.BalanceLatestChangeParams{Target: "account:" + pausedID, Field: "intake"})
+			if err == nil {
+				if expiry, _ := jsonAs[balanceExpiry](change.Payload); expiry.Until != nil && *expiry.Until > nowMs() {
+					return "Subscription " + a.Name + " is Paused until " + time.UnixMilli(*expiry.Until).UTC().Format("Jan 2, 15:04 UTC"), nil
+				}
+			}
+			return "Subscription " + a.Name + " is Paused", nil
+		}
+		return "", nil
+	})
+	return out
 }
 
 // mayTakeAccount reports whether the take settings or full-access exception cover this work.

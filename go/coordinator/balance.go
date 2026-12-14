@@ -134,40 +134,34 @@ func balancePausedWithout(detail string) string {
 	return "Subscription paused"
 }
 
-// balancePauseWithResume: "Subscription X is Paused" gains the resume time recorded on the subscription.
-func balancePauseWithResume(q *Request, detail string) string {
-	name, ok := strings.CutPrefix(detail, "Subscription ")
-	if name, ok2 := strings.CutSuffix(name, " is Paused"); ok && ok2 {
-		if why := pausedWithResume(q, name); why != "" {
-			return why
-		}
-	}
-	return detail
-}
-
 // balanceWaitReason: the run's own recorded cause. A pause names its resume time and is never hidden by a quota observation.
 func balanceWaitReason(q *Request, run *dispatchExecution, now int64) string {
 	detail := deref(run.WaitDetail)
-	if run.PlacementWait != nil && run.PlacementWait.Code == RefusalSubscriptionPaused {
-		detail = balancePauseWithResume(q, detail)
+	// The pause of the subscription the run is pinned to is read now, so a quota observation on another route never hides it.
+	paused := ""
+	if run.Dispatch != nil {
+		paused = pausedSubscription(q, deref(run.Dispatch.Account))
+	}
+	if paused == "" && run.PlacementWait != nil && run.PlacementWait.Code == RefusalSubscriptionPaused && run.PlacementWait.Detail == detail {
+		paused = detail
+	}
+	if paused != "" {
+		if scopeOf(q.person) != nil {
+			return balancePausedWithout(paused)
+		}
+		return paused
 	}
 	if scopeOf(q.person) != nil {
-		// Details can name subscriptions, hosts and paths outside a scoped reader's visibility. A pause comes first.
-		if run.PlacementWait != nil && run.PlacementWait.Code == RefusalSubscriptionPaused {
-			return balancePausedWithout(detail)
-		}
+		// Details can name subscriptions, hosts and paths outside a scoped reader's visibility.
 		if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
 			return wait.message(now)
 		}
-		if run.PlacementWait != nil {
+		if run.PlacementWait != nil && run.PlacementWait.Code != RefusalSubscriptionPaused {
 			if label := placementStallLabel(run.PlacementWait.Code); label != "" {
 				return label
 			}
 		}
 		return firstString(deref(run.WaitReason), "Waiting for placement")
-	}
-	if run.PlacementWait != nil && run.PlacementWait.Code == RefusalSubscriptionPaused && detail != "" {
-		return detail
 	}
 	if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
 		return wait.message(now)
