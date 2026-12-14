@@ -304,21 +304,20 @@ func stallPremiseCurrent(p db.Problem, d workStallDecision) bool {
 }
 
 func blockedStallCurrent(q *Request, p db.Problem, d workStallDecision) (bool, error) {
-	if d.Key == nil || d.Key.Kind != "blocked" {
+	if d.Key == nil || d.Key.Kind != "blocked" || d.Key.TaskID == "" || d.Key.ExecutionID == "" {
 		return true, nil
 	}
 	if !stallPremiseCurrent(p, d) {
 		return false, nil
 	}
-	_, err := observeWorkStall(q, *d.Key, false)
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &d.Key.TaskID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		var refusal *HTTPError
-		if errors.As(err, &refusal) && refusal.Code < 500 {
-			return false, nil
-		}
 		return false, err
 	}
-	return true, nil
+	return latest.ID == d.Key.ExecutionID, nil
 }
 
 func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, actions []string) (db.Task, []string, error) {
