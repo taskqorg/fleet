@@ -3519,7 +3519,14 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 			}
 		}
 	}
+	if wait != nil && stopped(cs) && strings.HasSuffix(wait.Cause, ":avoided") {
+		wait = cs[slices.IndexFunc(cs, func(c *candidate) bool { return c.Stop })]
+	}
 	return nil, wait, nil
+}
+
+func stopped(cs []*candidate) bool {
+	return slices.ContainsFunc(cs, func(c *candidate) bool { return c.Stop })
 }
 
 // budgetStop: a reached stop budget noted on a candidate whose skip it did not replace.

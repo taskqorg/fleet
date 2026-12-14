@@ -72,17 +72,7 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	if err != nil {
 		return none, err
 	}
-	// Failing the task released its sessions; the retry reopens the one that ran it, and the host prepares the worktree again.
-	if e != nil && e.SessionID != "" {
-		if prior, err := sessionMaybe(q, e.SessionID); err != nil {
-			return none, err
-		} else if prior != nil && prior.ArchivedAt != nil && taskContinuationScope(t, e, prior) {
-			if _, err := unarchiveSession(q, *prior, "task_retry: "+reason); err != nil {
-				return none, err
-			}
-		}
-	}
-	s, err := checkTaskContinuationSession(q, t, e, true, true) // a run the host lost is failed and unconfirmed; the retry still reopens it
+	s, err := retrySession(q, t, e, reason)
 	if err != nil {
 		return none, err
 	}
@@ -160,4 +150,44 @@ func hostRegisteredFor(q *Request, host, project string) (bool, error) {
 		}
 		return err == nil && (scope == nil || *scope == "" || *scope == project), err
 	})
+}
+
+// retrySession picks the conversation that takes the retried run: the latest run's own, else another idle,
+// authorized session of the task. Failing the task released its sessions; the retry reopens the chosen one and
+// the host prepares its worktree again.
+func retrySession(q *Request, t db.Task, latest *agentExecution, reason string) (*agentSession, error) {
+	try := func(e *agentExecution) (*agentSession, error) {
+		if e == nil || e.SessionID == "" {
+			return nil, fail(409, "The task has no previous session")
+		}
+		if prior, err := sessionMaybe(q, e.SessionID); err != nil {
+			return nil, err
+		} else if prior != nil && prior.ArchivedAt != nil && taskContinuationScope(t, e, prior) {
+			if _, err := unarchiveSession(q, *prior, "task_retry: "+reason); err != nil {
+				return nil, err
+			}
+		}
+		return checkTaskContinuationSession(q, t, e, true, false) // an unconfirmed last run needs reconciliation first
+	}
+	s, firstErr := try(latest)
+	if firstErr == nil {
+		return s, nil
+	}
+	sids, err := q.db().TaskSessionIDs(q.ctx(), &t.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, sid := range sids {
+		if latest != nil && sid == latest.SessionID {
+			continue
+		}
+		runs, err := agentExecutions(q, sid)
+		if err != nil || len(runs) == 0 {
+			continue
+		}
+		if s, err := try(&runs[len(runs)-1]); err == nil {
+			return s, nil
+		}
+	}
+	return nil, firstErr
 }

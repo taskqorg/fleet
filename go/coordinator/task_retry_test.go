@@ -179,3 +179,12 @@ func TestTaskRetryWaitNamesAvoidedHost(t *testing.T) {
 		t.Fatalf("wait = %+v", wait)
 	}
 }
+
+// An avoided host never displaces a reached stop budget as the dispatch decision.
+func TestTaskRetryAvoidanceKeepsStopBudget(t *testing.T) {
+	stop := &candidate{Host: "b", Skipped: "budget", Cause: "budget:stop", Stop: true}
+	avoided := &candidate{Host: "a", Skipped: "y", Cause: "host:a:avoided"}
+	if _, wait, _ := dispatchChoice([]*candidate{avoided, stop}); wait == avoided {
+		t.Fatalf("avoided host displaced the stop budget: %+v", wait)
+	}
+}
