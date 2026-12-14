@@ -173,6 +173,8 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 			forced = since > 0 && now-since >= continuationHostWait
 		case home.Cause == "host:"+host+":updating":
 			forced = e.HomeUpdateWaitSince != nil && now-*e.HomeUpdateWaitSince >= continuationHostWait
+		case home.Cause == hostFaultPlacementCause(host): // the home failed preparing this work: another host takes it
+			forced = true
 		case home.Cause == "placement:home-login" || strings.HasPrefix(home.Cause, "placement:only:"):
 			forced = true
 		case home.Cause == antigravitySandboxWriteCause(host) || home.Cause == antigravitySandboxMeasuringCause(host):

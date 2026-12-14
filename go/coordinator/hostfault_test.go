@@ -166,7 +166,7 @@ func TestHostFaultMovesRunToAnotherHost(t *testing.T) {
 		t.Fatalf("state after the start on the second host = %s", got)
 	}
 	// The failed host stays marked until a start succeeds on it.
-	if marks, err := hostFaultMarksFor(f, run); err != nil || len(marks) != 1 || marks[0].Host != first || !marks[0].Blocking {
+	if marks, err := hostFaultMarksFor(f, run); err != nil || len(marks) != 1 || marks[0].Host != first {
 		t.Fatalf("marks = %+v, %v", marks, err)
 	}
 }
@@ -216,7 +216,11 @@ func TestHostFaultOnlyHostWaitsThenStartsAfterAPreparationSucceeds(t *testing.T)
 
 	// Other work that starts on the host proves its preparation works again: the waiting run follows.
 	other := f.run("fault-other")
-	lifecycleSQL(t, f.e, `UPDATE execution SET state='succeeded',host_id='windows',started_at=now()+interval '1 second' WHERE id=$1`, other)
+	f.dispatch()
+	if f.hostOf(other) != "windows" {
+		t.Fatal("other work is not marked and takes the host")
+	}
+	f.mustReceipt("windows", other, "started", "")
 	f.dispatch()
 	if got := f.hostOf(run); got != "windows" {
 		t.Fatalf("after a start succeeded on windows the waiting run must be placed there, got %q", got)
@@ -356,5 +360,34 @@ func TestHostFaultRetryOfFailedTask(t *testing.T) {
 	}
 	if code, _ := f.e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task.Id, "action": "retry"}, f.e.ownerHeaders()); code != 409 {
 		t.Fatalf("Retry of a started failure: %d", code)
+	}
+}
+
+// A delayed started receipt of a run placed before the fault, a replay of the failed receipt, and the order of the
+// attempt: the mark stays, the replay is accepted, and the run stays the latest execution.
+func TestHostFaultStaleReceiptsAndOrder(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	older, victim := f.run("fault-older"), f.run("fault-victim")
+	f.dispatch()
+	if f.hostOf(older) != "windows" || f.hostOf(victim) != "windows" {
+		t.Fatal("both runs are placed on windows")
+	}
+	command := f.startCommand(victim)
+	f.mustReceipt("windows", victim, "failed", gitFetchFault)
+	// The older run's started receipt reaches the coordinator after the fault.
+	f.mustReceipt("windows", older, "started", "")
+	if marks, err := hostFaultMarksFor(f, victim); err != nil || len(marks) != 1 {
+		t.Fatalf("a delayed started receipt of an older run cleared the mark: %+v %v", marks, err)
+	}
+	b := contract.Receipt{HostId: "windows", CommandId: command, ExecutionId: victim, Status: contract.ReceiptStatusFailed, Error: ptr(gitFetchFault)}
+	if code, body := f.e.callJSON(t, "POST", "/api/hosts/receipts", b, f.headers["windows"]); code != 200 {
+		t.Fatalf("a replay of the failed receipt: %d %v", code, body)
+	}
+	if f.attempts(victim) != 1 {
+		t.Fatalf("the replay made another attempt: %d", f.attempts(victim))
+	}
+	var attemptSeq, runSeq int64
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT (SELECT seq FROM execution WHERE data->>'hostFaultOf'=$1), (SELECT seq FROM execution WHERE id=$1)`, victim).Scan(&attemptSeq, &runSeq); err != nil || attemptSeq >= runSeq {
+		t.Fatalf("the run must stay newer than its attempt: %d %d %v", attemptSeq, runSeq, err)
 	}
 }

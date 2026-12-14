@@ -1183,9 +1183,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	}
 	faulty := map[string]hostFaultMark{}
 	for _, m := range faultMarks {
-		if m.Blocking {
-			faulty[m.Host] = m
-		}
+		faulty[m.Host] = m
 	}
 	var subs []*dispatchAccountRec
 	var requested *dispatchAccountRec
@@ -2595,15 +2593,22 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 			tail = fmt.Sprintf(" Ask %v, or change the setting.", c.ask)
 		}
 		p := Problem{Cause: cause, Text: fmt.Sprintf("Work is waiting: %v.%s", c.reason, tail), ProjectID: c.projectID}
-		if m := hostFaultCause.FindStringSubmatch(cause); m != nil { // one Problem per host and cause, naming its waiting work
-			text, err := hostFaultProblemText(q, m[1], c.reason)
-			if err != nil {
-				return err
-			}
-			p.Text, p.RefreshText = text, true
+		if !hostFaultCause.MatchString(cause) { // a failed host has its own Problem below
+			stalls = append(stalls, p)
 		}
-		stalls = append(stalls, p)
 	}
+	faults, err := hostFaultProblems(q)
+	if err != nil {
+		return err
+	}
+	stalls = append(stalls, faults...)
+	if err := dispatchStallsApply(q, st, stalls); err != nil {
+		return err
+	}
+	return hostFaultRefresh(q, faults)
+}
+
+func dispatchStallsApply(q *Request, st *dispatchStalls, stalls []Problem) error {
 	if st.skipped {
 		// A placement skipped for a busy session raised no cause: closing the causes this pass did not raise would close
 		// its stall and open it again next pass. Raise the new ones, close none.

@@ -425,6 +425,9 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
+	if replay, err := hostFaultReplay(q, b); err != nil || replay {
+		return contract.ReceiptReply{Ok: true}, "", err
+	}
 	if err := ownedBody(q, b.HostId, b.ExecutionId); err != nil {
 		return nil, "", err
 	}

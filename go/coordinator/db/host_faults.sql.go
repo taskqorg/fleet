@@ -14,12 +14,12 @@ const executionHostFaultAttempt = `-- name: ExecutionHostFaultAttempt :exec
 INSERT INTO execution(id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,
  parent_execution_id,session_id,account_id,host_id,environment_id,harness,harness_version,model,config_ref,problem,started_at,
  ended_at,updated_at,data,directed_by,definitions,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,
- system_actor,bot_id,app_id,review_task_id,spend_bot_id)
+ system_actor,bot_id,app_id,review_task_id,spend_bot_id,seq)
 SELECT $1::text,kind,'failed','confirmed',last_seen_at,project_id,task_id,experiment_id,variant,
  parent_execution_id,session_id,account_id,host_id,environment_id,harness,harness_version,model,config_ref,$2::text,NULL,
  now(),now(),data||jsonb_build_object('hostFaultOf',id,'hostFaultCause',$3::text,'resumeReplacedBy',id,'finishedAt',$4::bigint),
  directed_by,definitions,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,
- system_actor,bot_id,app_id,review_task_id,spend_bot_id FROM execution WHERE id= $5::text
+ system_actor,bot_id,app_id,review_task_id,spend_bot_id,seq FROM execution WHERE id= $5::text
 `
 
 type ExecutionHostFaultAttemptParams struct {
@@ -45,31 +45,53 @@ func (q *Queries) ExecutionHostFaultAttempt(ctx context.Context, arg ExecutionHo
 	return err
 }
 
+const hostFaultHosts = `-- name: HostFaultHosts :many
+SELECT DISTINCT a.host_id::text AS host
+FROM execution w JOIN execution a ON a.kind='agent_run' AND a.data ? 'hostFaultOf' AND a.host_id IS NOT NULL AND a.tombstoned_at IS NULL
+ AND ((w.task_id IS NOT NULL AND a.task_id=w.task_id) OR (w.task_id IS NULL AND a.session_id=w.session_id))
+WHERE w.kind='agent_run' AND w.state='preparing' AND w.host_id IS NULL AND w.tombstoned_at IS NULL
+ AND (w.task_id IS NULL OR EXISTS (SELECT 1 FROM task t WHERE t.id=w.task_id AND t.state IN ('queued','in_progress','waiting')))
+ AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND s.kind='agent_run' AND s.started_at IS NOT NULL AND s.seq > a.seq AND NOT (s.data ? 'hostFaultOf'))
+ORDER BY 1
+`
+
+// The hosts with an unrecovered attempt of work that waits for a placement: each has one Problem.
+func (q *Queries) HostFaultHosts(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, hostFaultHosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, err
+		}
+		items = append(items, host)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const hostFaultMarks = `-- name: HostFaultMarks :many
-SELECT DISTINCT ON (a.host_id) a.host_id::text AS host, coalesce(a.data->>'hostFaultCause','')::text AS cause,
- (a.ended_at > now() - make_interval(secs => $1::float8))::bool AS blocking
+SELECT DISTINCT ON (a.host_id) a.host_id::text AS host, coalesce(a.data->>'hostFaultCause','')::text AS cause
 FROM execution me JOIN execution a ON a.kind='agent_run' AND a.data ? 'hostFaultOf' AND a.host_id IS NOT NULL AND a.tombstoned_at IS NULL
  AND ((me.task_id IS NOT NULL AND a.task_id=me.task_id) OR (me.task_id IS NULL AND a.session_id=me.session_id))
-WHERE me.id= $2::text AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND s.kind='agent_run'
- AND s.started_at > a.ended_at AND NOT (s.data ? 'hostFaultOf'))
+WHERE me.id= $1::text AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND s.kind='agent_run' AND s.started_at IS NOT NULL AND s.seq > a.seq AND NOT (s.data ? 'hostFaultOf'))
 ORDER BY a.host_id, a.ended_at DESC
 `
 
-type HostFaultMarksParams struct {
-	ProbeSecs   float64
-	ExecutionID string
-}
-
 type HostFaultMarksRow struct {
-	Host     string
-	Cause    string
-	Blocking bool
+	Host  string
+	Cause string
 }
 
 // The hosts the work of a queued execution failed preparing on, with no run started on them since the attempt ended.
-// blocking: the attempt ended within the probe delay.
-func (q *Queries) HostFaultMarks(ctx context.Context, arg HostFaultMarksParams) ([]HostFaultMarksRow, error) {
-	rows, err := q.db.Query(ctx, hostFaultMarks, arg.ProbeSecs, arg.ExecutionID)
+func (q *Queries) HostFaultMarks(ctx context.Context, executionID string) ([]HostFaultMarksRow, error) {
+	rows, err := q.db.Query(ctx, hostFaultMarks, executionID)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +99,7 @@ func (q *Queries) HostFaultMarks(ctx context.Context, arg HostFaultMarksParams) 
 	var items []HostFaultMarksRow
 	for rows.Next() {
 		var i HostFaultMarksRow
-		if err := rows.Scan(&i.Host, &i.Cause, &i.Blocking); err != nil {
+		if err := rows.Scan(&i.Host, &i.Cause); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -119,10 +141,41 @@ func (q *Queries) HostFaultMoveEvents(ctx context.Context, arg HostFaultMoveEven
 	return err
 }
 
-const hostFaultRequeued = `-- name: HostFaultRequeued :exec
-UPDATE execution SET problem=NULL,ended_at=NULL,wait_reason=NULL WHERE id=$1
+const hostFaultOpenText = `-- name: HostFaultOpenText :one
+SELECT text FROM problem WHERE cause = $1::text AND state = 'open'
 `
 
+func (q *Queries) HostFaultOpenText(ctx context.Context, cause string) (string, error) {
+	row := q.db.QueryRow(ctx, hostFaultOpenText, cause)
+	var text string
+	err := row.Scan(&text)
+	return text, err
+}
+
+const hostFaultReplay = `-- name: HostFaultReplay :one
+SELECT EXISTS (SELECT 1 FROM command c JOIN execution a ON a.id=c.execution_id
+ WHERE c.id = $1::text AND c.host_id = $2::text AND a.data->>'hostFaultOf' = $3::text)::bool
+`
+
+type HostFaultReplayParams struct {
+	CommandID   string
+	HostID      string
+	ExecutionID string
+}
+
+// A replayed receipt of a start that a host fault moved to an attempt.
+func (q *Queries) HostFaultReplay(ctx context.Context, arg HostFaultReplayParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hostFaultReplay, arg.CommandID, arg.HostID, arg.ExecutionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const hostFaultRequeued = `-- name: HostFaultRequeued :exec
+UPDATE execution SET problem=NULL,ended_at=NULL,wait_reason=NULL,seq=DEFAULT WHERE id=$1
+`
+
+// The run takes a new sequence: the attempt keeps the old one, so the run stays the latest of its task and conversation.
 func (q *Queries) HostFaultRequeued(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, hostFaultRequeued, id)
 	return err
@@ -135,8 +188,7 @@ FROM execution w WHERE w.kind='agent_run' AND w.state='preparing' AND w.host_id 
  AND (w.task_id IS NULL OR EXISTS (SELECT 1 FROM task t WHERE t.id=w.task_id AND t.state IN ('queued','in_progress','waiting')))
  AND EXISTS (SELECT 1 FROM execution a WHERE a.kind='agent_run' AND a.data ? 'hostFaultOf' AND a.host_id= $1::text AND a.tombstoned_at IS NULL
   AND ((w.task_id IS NOT NULL AND a.task_id=w.task_id) OR (w.task_id IS NULL AND a.session_id=w.session_id))
-  AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND s.kind='agent_run' AND s.started_at > a.ended_at
-   AND NOT (s.data ? 'hostFaultOf')))
+  AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND s.kind='agent_run' AND s.started_at IS NOT NULL AND s.seq > a.seq AND NOT (s.data ? 'hostFaultOf')))
 ORDER BY 1
 `
 

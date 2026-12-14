@@ -14,16 +14,17 @@ package main
 // the tasks that wait on it.
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
-)
 
-const hostFaultProbe = 10 * time.Minute
+	"github.com/jackc/pgx/v5"
+)
 
 // hostFaultKind: the vocabulary cause of a pre-agent failure that belongs to the host or its environment; "" for any
 // other failure (invalid input, a busy session, a forge permission, a subscription login stay failures).
@@ -32,6 +33,7 @@ func hostFaultKind(problem string) string {
 		return ""
 	}
 	if strings.HasPrefix(problem, "preparation failed: executor error before the harness started") ||
+		strings.HasPrefix(problem, "preparation failed: harness did not start") ||
 		strings.HasPrefix(problem, "preparation failed: workspace") {
 		return "preparation"
 	}
@@ -104,21 +106,18 @@ func (a *App) requeueHostFault(q *Request, e *agentExecution, c *agentCommand, r
 	return true, nil
 }
 
-type hostFaultMark struct {
-	Host, Cause string
-	Blocking    bool // within the probe delay
-}
+type hostFaultMark struct{ Host, Cause string }
 
 // hostFaultMarks: the hosts a queued execution's work failed preparing on and that no run started on since. Blocking
 // marks skip the host in placement; a lapsed mark lets one probe start through.
 func hostFaultMarks(q *Request, executionID string) ([]hostFaultMark, error) {
-	rows, err := q.db().HostFaultMarks(q.ctx(), db.HostFaultMarksParams{ProbeSecs: hostFaultProbe.Seconds(), ExecutionID: executionID})
+	rows, err := q.db().HostFaultMarks(q.ctx(), executionID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]hostFaultMark, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, hostFaultMark{Host: r.Host, Cause: r.Cause, Blocking: r.Blocking})
+		out = append(out, hostFaultMark{Host: r.Host, Cause: r.Cause})
 	}
 	return out, nil
 }
@@ -129,17 +128,50 @@ func hostFaultWaiters(q *Request, host string) ([]string, error) {
 }
 
 // hostFaultProblemText: the one Problem of a host and cause names the work waiting on it.
-func hostFaultProblemText(q *Request, host, reason string) (string, error) {
+func hostFaultProblemText(q *Request, host string) (string, error) {
 	waiters, err := hostFaultWaiters(q, host)
 	if err != nil {
 		return "", err
 	}
-	text := fmt.Sprintf("Work is waiting: %s.", reason)
-	if len(waiters) > 0 {
-		text += " Waiting: " + strings.Join(waiters, ", ") + "."
+	return fmt.Sprintf("Work is waiting: %s failed preparing it. Waiting: %s. Fleet places it on another host, and on this one again after a run starts there.",
+		host, strings.Join(waiters, ", ")), nil
+}
+
+// hostFaultProblems: the Problem of every host that work waits on, one per host and cause. They are system Problems:
+// the waiting work can belong to several projects.
+func hostFaultProblems(q *Request) ([]Problem, error) {
+	hosts, err := q.db().HostFaultHosts(q.ctx())
+	if err != nil {
+		return nil, err
 	}
-	return text + " Fleet places it on another host, and tries this one again after a start succeeds there or " +
-		fmt.Sprintf("%d minutes pass.", int(hostFaultProbe.Minutes())), nil
+	out := make([]Problem, 0, len(hosts))
+	for _, h := range hosts {
+		text, err := hostFaultProblemText(q, h)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Problem{Cause: hostFaultPlacementCause(h), Text: text, RefreshText: true})
+	}
+	return out, nil
+}
+
+// hostFaultRefresh: an open host Problem names the work waiting now, not the work it opened for.
+func hostFaultRefresh(q *Request, current []Problem) error {
+	for _, p := range current {
+		text, err := q.db().HostFaultOpenText(q.ctx(), p.Cause)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if text != p.Text {
+			if err := problemRaise(q, "", p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // hostFaultRetry: whether a failed task may be retried because its latest run failed before the agent started, for a
@@ -203,9 +235,22 @@ func retryHostFaultTask(q *Request, id string) error {
 	if _, err := taskTransition(q, id, "retry", ""); err != nil {
 		return err
 	}
-	if _, err := agentEnqueue(q, &s, prev.Dispatch.Input, "host-fault-retry:"+newID(), nil,
+	var payload map[string]json.RawMessage
+	if len(prev.Dispatch.Payload) > 0 {
+		if err := json.Unmarshal(prev.Dispatch.Payload, &payload); err != nil {
+			return err
+		}
+	}
+	if _, err := agentEnqueue(q, &s, prev.Dispatch.Input, "host-fault-retry:"+newID(), payload,
 		rawObject{"deliveryId": jsonBytes(id)}, deref(prev.Dispatch.Host), &agentProvenance{Source: "wake", AutomationSource: "host-fault-retry"}); err != nil {
 		return err
 	}
 	return nil
+}
+
+// hostFaultReplay: a replay of the failed receipt of a start that a host fault moved to an attempt. The execution no
+// longer belongs to the reporting host, so the ordinary ownership check would refuse a retry of an outbox entry whose
+// reply was lost; the receipt was applied once and changes nothing.
+func hostFaultReplay(q *Request, b *contract.Receipt) (bool, error) {
+	return q.db().HostFaultReplay(q.ctx(), db.HostFaultReplayParams{CommandID: b.CommandId, HostID: b.HostId, ExecutionID: b.ExecutionId})
 }
