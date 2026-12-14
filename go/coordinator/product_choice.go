@@ -75,7 +75,7 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 	}
 	if len(choice.Options) == 0 || len(unique(choice.Options)) != len(choice.Options) ||
 		slices.ContainsFunc(choice.Options, func(o string) bool { return strings.TrimSpace(o) == "" || o == designRework }) {
-		return "", fail(400, "Set choice.options to distinct, nonempty answer values other than Rework")
+		return "", fail(400, "Set choice.options to distinct, nonempty answer values; omit Request changes from choice.options and choice.optionDetails, because Fleet adds it automatically")
 	}
 	if err := checkQuestionRecommendation(choice.Recommendation, choice.Options); err != nil {
 		return "", err
@@ -320,9 +320,11 @@ func validateProductChoiceDetails(q *Request, project string, c *contract.Produc
 		if !ok {
 			return fail(400, "Set "+field+".label and "+field+".effect")
 		}
+		if choiceReworkLabel(value) {
+			return fail(400, "Omit "+field+" and the option value "+strconv.Quote(value)+" from choice.options and choice.optionDetails: it is reserved, and Fleet adds Request changes automatically")
+		}
 		label := choiceCopyKey(deref(option.Label))
-		if !deliveryDecisionLine(deref(option.Label), 64) || labels[label] ||
-			choiceReworkLabel(label) || choiceReworkLabel(value) {
+		if !deliveryDecisionLine(deref(option.Label), 64) || labels[label] || choiceReworkLabel(label) {
 			return fail(400, "Set "+field+".label to a unique short label of up to 64 characters, distinct from Rework")
 		}
 		labels[label] = true
