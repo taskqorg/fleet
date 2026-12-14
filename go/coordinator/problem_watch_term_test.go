@@ -598,6 +598,12 @@ func TestBugsinkIssueStateMalformedThreshold(t *testing.T) {
 	if is, err := issueState(contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"is_resolved":true,"last_seen":"x"}`)}, "x"); err != nil || !is.closed() {
 		t.Errorf("resolved: %+v %v", is, err)
 	}
+	if is, err := issueState(contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"is_resolved":false,"is_muted":true,"last_seen":123}`)}, "x"); err != nil || !is.closed() {
+		t.Errorf("muted, numeric last_seen: %+v %v", is, err)
+	}
+	if _, err := issueState(contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"is_resolved":false,"last_seen":123}`)}, "x"); err == nil {
+		t.Error("numeric last_seen accepted")
+	}
 	for _, body := range []string{
 		`{"is_resolved":false,"last_seen":"2026-12-10T00:00:00Z","first_seen":5,"digested_event_count":"many"}`,
 		`{"is_resolved":false,"last_seen":"2026-12-10T00:00:00Z","first_seen":"not a time","digested_event_count":9}`,
@@ -615,6 +621,6 @@ func TestBugsinkIssueStateMalformedThreshold(t *testing.T) {
 
 // bugsinkPendTestRaise opens the cause's problem as a pass elsewhere (the reopen step) would.
 func bugsinkPendTestRaise(q *Request, issue string) error {
-	_, err := bugsinkProblem(q, issue, "threshold-coordinator", "UNMUTED", "x")
+	_, err := bugsinkProblem(q, issue, "threshold-coordinator", "NEW", "x")
 	return err
 }

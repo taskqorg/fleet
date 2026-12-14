@@ -581,6 +581,9 @@ func bugsinkPendingPass(ctx context.Context, a *App) error {
 			drop := func() error {
 				return q.db().BugsinkPendingDeleteRow(q.ctx(), db.BugsinkPendingDeleteRowParams{Issue: p.Issue, AlertedAt: p.AlertedAt})
 			}
+			if now, err := bugsinkFleetProject(q, p.BugsinkProject); err != nil || now != fleetProject {
+				return err // the mapping moved since the read: it was read under another project's grant and rules
+			}
 			if is.closed() {
 				return drop()
 			}
@@ -880,7 +883,7 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 	var raw struct {
 		IsResolved      *bool  `json:"is_resolved"`
 		IsMuted         bool   `json:"is_muted"`
-		LastSeen        string `json:"last_seen"`
+		LastSeen        any    `json:"last_seen"`
 		Title           string `json:"title"`
 		CalculatedType  string `json:"calculated_type"`
 		CalculatedValue string `json:"calculated_value"`
@@ -903,10 +906,11 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 			is.FirstSeen = &firstSeen
 		}
 	}
-	if is.Resolved || is.Muted || raw.LastSeen == "" {
+	if is.Resolved || is.Muted || raw.LastSeen == nil || raw.LastSeen == "" {
 		return is, nil
 	}
-	lastSeen, err := time.Parse(time.RFC3339Nano, raw.LastSeen)
+	text, _ := raw.LastSeen.(string) // a number, bool, array or object is as invalid as a bad string
+	lastSeen, err := time.Parse(time.RFC3339Nano, text)
 	if err != nil {
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": invalid last_seen")
 	}
