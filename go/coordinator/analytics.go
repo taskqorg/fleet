@@ -1554,7 +1554,13 @@ func spendRowsFromAcc(buckets map[string]*spendBucketAcc, totalsUsd float64) []c
 
 // spendSummary returns spend breakdown for the requested dimension, always accompanied by purpose totals and
 // completed-task efficiency ("what it bought") in a single rollup-backed pass.
-func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.SpendSummaryReply, err error) {
+func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSummaryReply, error) {
+	return spendSummaryOutcome(q, r, true)
+}
+
+// spendSummaryOutcome: outcome=false skips the delivered-task projection (execution join, task lookups) for callers
+// that read only Rows/Totals/ByPurpose (runners); Bought is then left empty.
+func spendSummaryOutcome(q *Request, r *contract.SpendSummaryRequest, outcome bool) (out contract.SpendSummaryReply, err error) {
 	ctx := q.ctx()
 	var handler *obs.Span
 	if obs.From(ctx) != nil {
@@ -1634,7 +1640,7 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 		IncludeDaily:    overview != nil || (r.IncludeDaily != nil && *r.IncludeDaily),
 		IncludeOverview: overview != nil,
 		TokenOnlyGemini: overview != nil,
-		IncludeOutcome:  true,
+		IncludeOutcome:  outcome || overview != nil,
 	}
 	summaryRows, err := q.db().AnalyticsSpendSummary(q.ctx(), params)
 	summary.End(err)
@@ -1787,9 +1793,11 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 		bought.ConversationCost = convAcc.costFigures()
 	}
 
-	deliveredProjects, err := summarizeSpendOutcomes(q, params, details, overview, dayFor)
-	if err != nil {
-		return out, err
+	var deliveredProjects map[string]spendDeliveredProject
+	if params.IncludeOutcome {
+		if deliveredProjects, err = summarizeSpendOutcomes(q, params, details, overview, dayFor); err != nil {
+			return out, err
+		}
 	}
 	seenProj := map[string]bool{}
 	projKeys := []string{}

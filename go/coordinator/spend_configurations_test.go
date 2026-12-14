@@ -78,3 +78,36 @@ func TestSpendConfigurationsSeparateFromSummary(t *testing.T) {
 		t.Fatalf("No project = %d %v", status, body)
 	}
 }
+
+// Requirement: runners reads host spend without the delivered-task projection; host rows, totals and purposes match
+// the full summary, including a run at the exact UTC day boundary.
+func TestSpendSummaryOutcomeSkipKeepsHostRows(t *testing.T) {
+	t.Setenv("FLEET_DB_STATEMENT_TIMEOUT_MS", "5000")
+	e := openTestCoordinator(t, false)
+	day := time.Now().UTC().Truncate(24 * time.Hour)
+	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state, accepted_at, accepted_by)
+		VALUES ('par-task', 'fleet', 'Parity', 'completed', $1, $2)`, day, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, kind, state, project_id, task_id, host_id, started_at, ended_at, config_ref, data)
+		VALUES ('par-a', 'agent_run', 'succeeded', 'fleet', 'par-task', 'h1', $1, $1, '{}', '{}'),
+		       ('par-b', 'agent_run', 'failed', 'fleet', 'par-task', NULL, $2, $2, '{}', '{}')`, day, day.Add(-time.Nanosecond))
+	lifecycleSQL(t, e, `INSERT INTO execution_spend (execution_id, project_id, started_at, kind, state, purpose, tokens_input, tokens_output, cost_unpriced, host_id)
+		VALUES ('par-a', 'fleet', $1, 'agent_run', 'succeeded', 'task', 5, 6, 1, 'h1'),
+		       ('par-b', 'fleet', $2, 'agent_run', 'failed', 'task', 7, 8, 0, NULL)
+		ON CONFLICT (execution_id) DO UPDATE SET stale=false`, day, day.Add(-time.Nanosecond))
+	include := contract.SystemActivityInclude
+	req := &contract.SpendSummaryRequest{By: contract.SpendGroupByHost, System: &include, Window: contract.AnalyticsWindow{
+		From: jsonBytes(day.Add(-time.Hour).Format(time.RFC3339)), To: jsonBytes(day.Add(24 * time.Hour).Format(time.RFC3339))}}
+	var full, lean contract.SpendSummaryReply
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
+		if full, err = spendSummaryOutcome(q, req, true); err != nil {
+			return err
+		}
+		lean, err = spendSummaryOutcome(q, req, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Rows) == 0 || !reflect.DeepEqual(full.Rows, lean.Rows) || !reflect.DeepEqual(full.Totals, lean.Totals) || !reflect.DeepEqual(full.ByPurpose, lean.ByPurpose) {
+		t.Fatalf("full %+v differs from lean %+v", full, lean)
+	}
+}
