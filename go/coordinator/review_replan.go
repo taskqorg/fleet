@@ -55,8 +55,10 @@ type reviewReplan struct {
 	TimedOut            bool                               `json:"timedOut,omitempty"`
 	Escalated           bool                               `json:"escalated,omitempty"`
 	Finished            bool                               `json:"finished,omitempty"`
-	// Set in memory when this pass's fresh writer start was refused; the wake settles on it.
-	freshRefused bool
+	// Retryable refusals of the fresh writer start since the replan was applied.
+	FreshStartRefusals int `json:"freshStartRefusals,omitempty"`
+	// Set in memory when this pass's fresh writer start was refused: the wake retries then.
+	freshRetryAt time.Time
 }
 
 func reviewReplanCause(taskID string) string { return "review-nonconvergent:" + taskID }
@@ -122,7 +124,8 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		// Earlier releases stored the coordinator's own pre-forge refusal as terminal.
 		r.Change.CloseError = ""
 		r.Change.CloseAdmissionError = refusal
-		r.Change.CloseAdmissionAttempts = max(r.Change.CloseAdmissionAttempts, 1)
+		r.Change.CloseRefusals = max(r.Change.CloseRefusals, 1)
+		r.Change.CloseAdmissionAttempts = r.Change.CloseRefusals
 	}
 	if r.Change.CloseError != "" {
 		return "review replan PR retirement blocked", time.Time{}, nil
@@ -133,8 +136,8 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		}
 	}
 	if r.Change.ClosedAt != "" {
-		if err := reviewReplanFresh(q, t, p, &r); err != nil || r.freshRefused {
-			return reviewReplanFreshRefused, time.Time{}, err
+		if err := reviewReplanFresh(q, t, p, &r); err != nil || !r.freshRetryAt.IsZero() {
+			return reviewReplanFreshRefused, r.freshRetryAt, err
 		}
 		return "review replan PR retired", time.Time{}, nil
 	}
@@ -209,8 +212,8 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 
 // An unadmitted retirement keeps the task wake scheduled for its retry.
 func reviewReplanApplied(now time.Time, r *reviewReplan, err error) (string, time.Time, error) {
-	if err == nil && r.freshRefused {
-		return reviewReplanFreshRefused, time.Time{}, nil
+	if err == nil && !r.freshRetryAt.IsZero() {
+		return reviewReplanFreshRefused, r.freshRetryAt, nil
 	}
 	if err == nil && r.Change.CloseAdmissionError != "" {
 		return "review replan PR retirement awaits admission", now.Add(replanAdmissionBackoff(r.Change.CloseAdmissionAttempts)), nil
@@ -1217,25 +1220,61 @@ func branchPrefix(branch string) string {
 
 const reviewReplanFreshRefused = "review replan fresh start refused"
 
-// A refused fresh start (for example the task's run budget) leaves the replan
-// open and unfinished. The savepoint drops the refused admission's writes, the
-// Problem note names the refusal, and a later task wake starts it again.
+// reviewReplanBudgetRetry: how often a replan parked on the task run budget
+// tries its fresh writer again, so a raised budget needs no other wake.
+const reviewReplanBudgetRetry = 15 * time.Minute
+
+// Refusals that no later wake can resolve: the start fails the wake as before.
+var replanFreshPermanent = []string{
+	"The task has no project",
+	"The project has no configured worker role and no previous session profile",
+	"The previous task session is unavailable",
+	"The previous task session has no worker profile",
+}
+
+// replanFreshRetry: the delay before the given retryable refusal of a fresh
+// writer start is tried again, or false when it fails the wake.
+func replanFreshRetry(refusal *HTTPError, refusals int) (time.Duration, bool) {
+	switch {
+	case refusal.Code >= 500 || refusal.Code == 400 || refusal.Code == 403 || refusal.Code == 404 ||
+		slices.Contains(replanFreshPermanent, refusal.Msg):
+		return 0, false
+	case strings.HasPrefix(refusal.Msg, "run budget reached"):
+		return reviewReplanBudgetRetry, true
+	default:
+		return replanAdmissionBackoff(refusals), true
+	}
+}
+
+// A refused fresh start leaves the replan open and unfinished. The savepoint
+// drops the refused admission's writes. A reached run budget retries every
+// reviewReplanBudgetRetry; another conflict (such as an open conversation)
+// retries after the growing admission backoff. Permission, missing records and
+// the permanent refusals above still fail the wake.
 func reviewReplanFresh(q *Request, t db.Task, p db.Problem, r *reviewReplan) error {
 	r.Change.PRBaseBranch = "main"
 	err := withSavepoint(q, func(sub *Request) error {
 		sub.reviewReplanTask = t.ID
 		return startFreshReviewConvergenceTurn(sub, t, firstString(r.RestartKey, p.ID), &r.Change)
 	})
-	if err != nil {
-		var refusal *HTTPError
-		if !errors.As(err, &refusal) || refusal.Code >= 500 {
-			return err
-		}
-		r.freshRefused = true
-		return reviewReplanNote(q, p, "Review replan could not start the fresh writer: "+
-			strings.TrimRight(refusal.Msg, ".")+fmt.Sprintf(" (refusal %d). The next task wake tries again.", refusal.Code))
+	if err == nil {
+		return reviewReplanFinish(q, p, r)
 	}
-	return reviewReplanFinish(q, p, r)
+	var refusal *HTTPError
+	if !errors.As(err, &refusal) {
+		return err
+	}
+	wait, retry := replanFreshRetry(refusal, r.FreshStartRefusals+1)
+	if !retry {
+		return err
+	}
+	r.FreshStartRefusals++
+	r.freshRetryAt = time.Now().Add(wait)
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return err
+	}
+	return reviewReplanNote(q, p, "Review replan could not start the fresh writer: "+
+		strings.TrimRight(refusal.Msg, ".")+fmt.Sprintf(" (refusal %d). Fleet tries again in %s.", refusal.Code, wait))
 }
 
 func reviewReplanFinish(q *Request, p db.Problem, r *reviewReplan) error {
@@ -1532,8 +1571,10 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 		// is untouched. Admit the same request again after a backoff.
 		r.Change.CloseError = ""
 		r.Change.CloseAdmissionError = refusal
-		r.Change.CloseAdmissionAttempts++
-		r.Change.CloseRetryAt = time.Now().Add(replanAdmissionBackoff(r.Change.CloseAdmissionAttempts)).UnixMilli()
+		// The resume pass clears the admission count; these refusals keep their own so the delay grows.
+		r.Change.CloseRefusals++
+		r.Change.CloseAdmissionAttempts = r.Change.CloseRefusals
+		r.Change.CloseRetryAt = time.Now().Add(replanAdmissionBackoff(r.Change.CloseRefusals)).UnixMilli()
 		if err := reviewReplanSave(q, p, r); err != nil {
 			return err
 		}

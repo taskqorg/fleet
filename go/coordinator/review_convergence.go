@@ -72,6 +72,8 @@ type reviewConvergenceData struct {
 	CloseAdmissionAttempts int    `json:"closeAdmissionAttempts,omitempty"`
 	// Unix ms before which a review replan does not admit the retirement again.
 	CloseRetryAt int64 `json:"closeRetryAt,omitempty"`
+	// Pre-forge refusals of this replan's retirement; the retry delay grows with them.
+	CloseRefusals int `json:"closeRefusals,omitempty"`
 }
 
 type reviewConvergenceRound struct {

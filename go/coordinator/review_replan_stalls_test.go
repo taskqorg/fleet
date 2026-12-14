@@ -84,8 +84,8 @@ func TestReviewReplanPlacesOffTheParentHarness(t *testing.T) {
 }
 
 // T-LA-2: after an owner Narrow the fresh writer start hit the task's run budget.
-// The refusal is a settled disposition with a note, not a wake error; once the
-// budget allows it, the next wake starts the writer and finishes the replan.
+// The refusal settles the wake with a note and a due time, not a wake error;
+// after the owner raises the budget, that wake starts the writer by itself.
 func TestReviewReplanFreshStartRefusalIsRetryable(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	seedFleetReviewProject(t, e)
@@ -100,52 +100,84 @@ func TestReviewReplanFreshStartRefusalIsRetryable(t *testing.T) {
 	rc := reviewConvergenceData{WriterSessionID: sid, PRBranch: "fleet/" + sid, PRBaseBranch: "main",
 		PRProvider: "github", PRHost: "github.com", PRRepo: "taskqorg/fleet", PRHead: strings.Repeat("a", 40),
 		PRNumber: 1930, CloseRequestID: reviewReplanClosePrefix + "invented-fresh", ClosedAt: now.Format(time.RFC3339)}
-	step := func(t *testing.T) (string, reviewReplan, db.Problem) {
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if _, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
+			Text: "Invented fresh start", Data: reviewReplan{TaskID: taskID, Change: rc, AppliedAt: &now}}); err != nil {
+			return err
+		}
+		return wakeTask(q, taskID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	load := func() (reviewReplan, db.Problem) {
 		t.Helper()
 		var (
-			wait string
-			r    reviewReplan
-			p    db.Problem
+			r reviewReplan
+			p db.Problem
 		)
-		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			task, err := taskLoad(q, taskID)
-			if err != nil {
-				return err
-			}
-			if wait, _, err = reviewReplanStep(q, task, now); err != nil {
-				return err
-			}
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
 			p, r, err = reviewReplanLoad(q, taskID)
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		return wait, r, p
+		return r, p
 	}
-	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-		_, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
-			Text: "Invented fresh start", Data: reviewReplan{TaskID: taskID, Change: rc, AppliedAt: &now}})
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	wake := func() (disposition *string, due time.Time) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT disposition, next_attempt_at FROM task_wake WHERE id=$1`,
+			"task:"+taskID).Scan(&disposition, &due); err != nil {
+			t.Fatal(err)
+		}
+		return disposition, due
 	}
-	wait, r, p := step(t)
-	if wait != reviewReplanFreshRefused || r.Finished || r.Change.RestartSessionID != "" || p.State != "open" {
-		t.Fatalf("refused fresh start must leave the replan open: %q %+v", wait, r.Change)
+
+	runLifecycleWake(t, e, "task:"+taskID, now.Add(time.Second))
+	r, p := load()
+	if r.Finished || r.Change.RestartSessionID != "" || p.State != "open" || r.FreshStartRefusals != 1 {
+		t.Fatalf("refused fresh start must leave the replan open: %+v", r)
 	}
-	if note := p.Note; !strings.Contains(note, "run budget reached (15 runs)") || !strings.Contains(note, "refusal 409") {
-		t.Fatalf("the note must name the refusal: %q", note)
+	if !strings.Contains(p.Note, "run budget reached (15 runs)") || !strings.Contains(p.Note, "refusal 409") || !strings.Contains(p.Note, "15m0s") {
+		t.Fatalf("the note must name the refusal and the retry: %q", p.Note)
+	}
+	disposition, due := wake()
+	if disposition != nil || due.Before(now.Add(reviewReplanBudgetRetry-time.Minute)) || due.After(time.Now().Add(reviewReplanBudgetRetry+time.Minute)) {
+		t.Fatalf("the parked replan must retry by itself in %s: %v %v", reviewReplanBudgetRetry, deref(disposition), due)
 	}
 	var sessions int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM session WHERE task_id=$1`, taskID).Scan(&sessions); err != nil || sessions != 1 {
 		t.Fatalf("the refused start leaked a session: %d %v", sessions, err)
 	}
 
-	// Room under the budget again (here: the invented runs are removed); the next wake retries.
+	// Room under the budget again (here: the invented runs are removed); the due wake starts the writer.
 	lifecycleSQL(t, e, `DELETE FROM execution WHERE id LIKE 'budget-run-%' AND task_id=$1`, taskID)
-	wait, r, p = step(t)
-	if wait != "review replan PR retired" || !r.Finished || r.Change.RestartSessionID == "" || r.Change.RestartSessionID == sid || p.ClosedAt == nil {
-		t.Fatalf("the retry did not start the fresh writer: %q %+v", wait, r.Change)
+	runLifecycleWake(t, e, "task:"+taskID, due.Add(time.Second))
+	r, p = load()
+	if !r.Finished || r.Change.RestartSessionID == "" || r.Change.RestartSessionID == sid || p.ClosedAt == nil {
+		t.Fatalf("the retry did not start the fresh writer: %+v", r.Change)
+	}
+}
+
+func TestReplanFreshRetryClassifiesRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		code  int
+		msg   string
+		wait  time.Duration
+		retry bool
+	}{
+		{409, "run budget reached (15 runs)", reviewReplanBudgetRetry, true},
+		{409, "Conversation c1 is open about T-1: message it, or archive it first", 60 * time.Second, true},
+		{409, "The task has no project", 0, false},
+		{409, "The project has no configured worker role and no previous session profile", 0, false},
+		{409, "The previous task session is unavailable", 0, false},
+		{403, "No eligible director with project write access can start a fresh worker turn", 0, false},
+		{404, "Not found", 0, false},
+		{500, "internal", 0, false},
+	} {
+		wait, retry := replanFreshRetry(&HTTPError{Code: tc.code, Msg: tc.msg}, 2)
+		if wait != tc.wait || retry != tc.retry {
+			t.Errorf("%d %q: got %s %v, want %s %v", tc.code, tc.msg, wait, retry, tc.wait, tc.retry)
+		}
 	}
 }
 
@@ -243,7 +275,7 @@ func TestReviewReplanRetriesPreForgeCloseRefusal(t *testing.T) {
 			} else {
 				got := change()
 				const refusal = "Publisher command is inactive (refusal 409)"
-				if got.ClosePending || got.CloseError != "" || got.CloseAdmissionError != refusal || got.CloseAdmissionAttempts != 1 ||
+				if got.ClosePending || got.CloseError != "" || got.CloseAdmissionError != refusal || got.CloseAdmissionAttempts != 1 || got.CloseRefusals != 1 ||
 					got.CloseRetryAt <= time.Now().UnixMilli() {
 					t.Fatalf("a pre-forge refusal must stay retryable after a backoff: %+v", got)
 				}
@@ -276,6 +308,21 @@ func TestReviewReplanRetriesPreForgeCloseRefusal(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command
 				WHERE kind='publishing' AND payload->'payload'->>'requestId'=$1`, requestID).Scan(&commands); err != nil || commands != 1 {
 				t.Fatalf("expected one retirement command for %s, got %d %v", requestID, commands, err)
+			}
+			// The admitted command is refused again before the forge: the delay grows, it does not restart at 30 s.
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				return failReviewConvergencePRCloseByRequest(q, requestID, stored)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			got = change()
+			const want = 2 // the receipt, or the converted stored row, was the first refusal
+			if got.CloseRefusals != want || got.CloseAdmissionAttempts != want || got.CloseError != "" ||
+				got.CloseRetryAt < time.Now().Add(replanAdmissionBackoff(want)-5*time.Second).UnixMilli() {
+				t.Fatalf("the retry delay must grow with each pre-forge refusal: %+v", got)
+			}
+			if replanAdmissionBackoff(want) <= replanAdmissionBackoff(1) {
+				t.Fatal("backoff fixture does not grow")
 			}
 		})
 	}
