@@ -162,19 +162,20 @@ func (q *Queries) BugsinkIgnore(ctx context.Context, projectID string) ([]byte, 
 }
 
 const bugsinkProblemSeen = `-- name: BugsinkProblemSeen :exec
-UPDATE problem SET seen_at = $1::timestamptz, watch_observed_at = now()
-WHERE id = $2 AND state = 'open'
+UPDATE problem SET seen_at = $1::timestamptz, watch_observed_at = $2::timestamptz
+WHERE id = $3 AND state = 'open'
 `
 
 type BugsinkProblemSeenParams struct {
-	Seen pgtype.Timestamptz
-	ID   string
+	Seen     pgtype.Timestamptz
+	Observed pgtype.Timestamptz
+	ID       string
 }
 
 // A successful read of the issue that names its last event: that time becomes the open problem's seen_at (the event
-// time, not Fleet's own raise time) and the read time is stamped (watch_observed_at): a quiet close needs a read from
+// time, not Fleet's own raise time) and the time the read was taken (not written) is stamped (watch_observed_at): a quiet close needs a read from
 // after the term ended.
 func (q *Queries) BugsinkProblemSeen(ctx context.Context, arg BugsinkProblemSeenParams) error {
-	_, err := q.db.Exec(ctx, bugsinkProblemSeen, arg.Seen, arg.ID)
+	_, err := q.db.Exec(ctx, bugsinkProblemSeen, arg.Seen, arg.Observed, arg.ID)
 	return err
 }

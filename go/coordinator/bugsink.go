@@ -578,6 +578,7 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	var seen []db.BugsinkProblemSeenParams
 	for _, h := range held {
 		cause := h.Cause
+		readAt := time.Now()
 		is, ok := bugsinkPassRead(ctx, a, h.Project, cause, &failed)
 		if !ok {
 			continue
@@ -585,7 +586,7 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 		if !is.closed() || (is.dormantOnly() && (h.Phase == "new" || h.Phase == "watching")) {
 			// Only a read that names the last event is an observation; a null last_seen proves nothing.
 			if is.LastSeen != nil {
-				seen = append(seen, db.BugsinkProblemSeenParams{ID: h.ID, Seen: tstz(*is.LastSeen)})
+				seen = append(seen, db.BugsinkProblemSeenParams{ID: h.ID, Seen: tstz(*is.LastSeen), Observed: tstz(readAt)})
 			}
 			continue
 		}
@@ -641,7 +642,7 @@ func bugsinkReopenPass(ctx context.Context, a *App) error {
 	var failed error
 	for _, c := range closed {
 		is, ok := bugsinkPassRead(ctx, a, c.Project, c.Cause, &failed)
-		if !ok || !is.failsSince(c.ClosedAt.Time) {
+		if !ok || !is.failsWithin(c.ClosedAt.Time, bugsinkQuiet) {
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -725,6 +726,11 @@ func (is bugsinkIssue) closed() bool {
 // failsSince: the issue is neither resolved nor muted in Bugsink and had an event after t.
 func (is bugsinkIssue) failsSince(t time.Time) bool {
 	return !is.Missing && !is.Resolved && !is.Muted && is.LastSeen != nil && is.LastSeen.After(t)
+}
+
+// failsWithin: failsSince, and the last event is no later than d after t, so an event past the reopen window is a new occurrence.
+func (is bugsinkIssue) failsWithin(t time.Time, d time.Duration) bool {
+	return is.failsSince(t) && !is.LastSeen.After(t.Add(d))
 }
 
 // bugsinkIssueRead reads issue_get as the project. A variable so tests answer without a gateway.

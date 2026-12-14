@@ -19,9 +19,9 @@ SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS proj
 
 -- name: BugsinkProblemSeen :exec
 -- A successful read of the issue that names its last event: that time becomes the open problem's seen_at (the event
--- time, not Fleet's own raise time) and the read time is stamped (watch_observed_at): a quiet close needs a read from
+-- time, not Fleet's own raise time) and the time the read was taken (not written) is stamped (watch_observed_at): a quiet close needs a read from
 -- after the term ended.
-UPDATE problem SET seen_at = @seen::timestamptz, watch_observed_at = now()
+UPDATE problem SET seen_at = @seen::timestamptz, watch_observed_at = @observed::timestamptz
 WHERE id = @id AND state = 'open';
 
 -- name: BugsinkClosedProblems :many
