@@ -21,7 +21,7 @@ export function parityFailures(readings: readonly Reading[]): string[] {
 const UNITS: Record<string, number> = { k: 1e3, m: 1e6, b: 1e9 };
 /** The number in a figure's text: "7.2k" is 7200, "$12.50" is 12.5, "–" is null. */
 export function shownNumber(text: string): number | null {
-  const m = /(-?\d[\d,]*(?:\.\d+)?)\s*([kKmMbB])?/.exec(text);
+  const m = /^\D{0,2}(-?\d[\d,]*(?:\.\d+)?)([kKmMbB])?(?![a-zA-Z])/.exec(text.split(',')[0].trim());
   return m ? Number(m[1].replace(/,/g, '')) * (UNITS[(m[2] ?? '').toLowerCase()] ?? 1) : null;
 }
 
@@ -32,6 +32,6 @@ export function readFigures(names: readonly string[], source: Record<string, num
     if (!name) return { label, shown: null, reason: null, expected };
     const rest = name.slice(label.length + 2);
     if (rest.startsWith('unknown')) return { label, shown: null, reason: rest.replace(/^unknown,?\s*/, '') || null, expected };
-    return { label, shown: shownNumber(rest), reason: null, expected };
+    return { label, shown: shownNumber(rest.replace(/^(\S+) of \d+/, '$1')), reason: null, expected };
   });
 }

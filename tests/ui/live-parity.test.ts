@@ -31,4 +31,6 @@ test('figure names read from /live are compared with the source by label', async
   assert.equal(parityFailures(readFigures(zeros, source)).length, 2);
   assert.equal(parityFailures(readFigures(['Spend today: unknown'], { 'Spend today': null })).length, 1);
   assert.equal(parityFailures(readFigures([], { 'Agent runs today': 5 })).length, 1);
+  assert.equal(shownNumber('100, month 1.2k, UTC day'), 100);
+  assert.equal(parityFailures(readFigures(['Tokens today: 100, month 1.2k, UTC day'], { 'Tokens today': 100 })).length, 0);
 });
