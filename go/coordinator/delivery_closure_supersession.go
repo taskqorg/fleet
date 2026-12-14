@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -36,15 +38,16 @@ func closureSupersededBy(q *Request, project, taskID string, c deliveryClosure) 
 	})
 }
 
-// A closed-change card names the closure it asked about. A card raised before it recorded the closure time takes the
-// time from the retained delivery record of the very same request, branch and head.
+// A closed-change card names the closure it asked about. The retained delivery record of the very same request
+// (provider, host, repository, number, branch, head and project) is the latest observation and takes precedence over the
+// closure time on the card, which a card raised before this rule does not have.
 func cardClosure(q *Request, row db.Question, cc *closedChangeDecision) (deliveryClosure, error) {
 	c := deliveryClosure{
 		provider: cc.Provider, host: cc.Host, repo: cc.Repo, number: workerNumber(cc.Number),
 		branch: cc.Branch, head: cc.Head,
 	}
 	c.closedAt, _ = time.Parse(time.RFC3339Nano, cc.ClosedAt)
-	if !c.closedAt.IsZero() || !c.named() {
+	if !c.named() {
 		return c, nil
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), deref(row.TaskID))
@@ -55,8 +58,20 @@ func cardClosure(q *Request, row db.Question, cc *closedChangeDecision) (deliver
 		return c, err
 	}
 	pr, err := retainedDelivery(proof)
-	if err == nil && pr.Stage == "closed" && pr.Repo == c.repo && pr.Number == c.number && pr.Branch == c.branch && pr.HeadSHA == c.head {
-		c.closedAt, _ = time.Parse(time.RFC3339Nano, pr.ClosedAt)
+	if err != nil || deref(proof.ProjectID) != deref(row.ProjectID) || pr.Stage != "closed" ||
+		pr.Repo != c.repo || pr.Number != c.number || pr.Branch != c.branch || pr.HeadSHA != c.head {
+		return c, nil
+	}
+	u, uerr := url.Parse(pr.URL)
+	path := "/" + c.repo + "/pull/" + strconv.FormatInt(c.number, 10)
+	if c.provider == "gitlab" {
+		path = "/" + c.repo + "/-/merge_requests/" + strconv.FormatInt(c.number, 10)
+	}
+	if uerr != nil || u.Hostname() != c.host || u.Path != path {
+		return c, nil
+	}
+	if at, perr := time.Parse(time.RFC3339Nano, pr.ClosedAt); perr == nil {
+		c.closedAt = at
 	}
 	return c, nil
 }

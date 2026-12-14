@@ -134,6 +134,40 @@ func TestDeliveryClosureSupersededByLinkedTask(t *testing.T) {
 		}
 	})
 
+	t.Run("replacement closed by Fleet retirement keeps the card", func(t *testing.T) {
+		f := supersessionScenario(t, e, "retired-replacement")
+		f.retire(t, e, 42, f.head, f.closedAt)
+		f.publish(t, e, "2167", "open")
+		lifecycleSQL(t, e, `INSERT INTO forge_retirement(id, project_id, request_id, provider, forge_host, repo, repo_id,
+			provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, keep_branch, state, closed_at, closed_by)
+			VALUES ($1, $2, $1, 'github', 'github.com', $3, $3, $4, 2167, 'fleet/linked', 'main', 'fleet/', $5, $6, true, 'closed', $7, 'test')`,
+			newID(), f.project, f.repo, time.Now().UnixNano()+1, strings.Repeat("b", 40), testOwnerEmail, time.Now().Format(time.RFC3339Nano))
+		poll(f)
+		if open, skipped := f.counts(t, e); open != 1 || skipped {
+			t.Fatalf("retired replacement: open questions %d, skipped %t", open, skipped)
+		}
+	})
+
+	t.Run("a later retained closure time than the card is not proven", func(t *testing.T) {
+		f := supersessionScenario(t, e, "later-closure")
+		poll(f)
+		var qid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, f.taskID).Scan(&qid); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, `DELETE FROM task_delivery_result WHERE task_id=$1`, f.taskID)
+		lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key,stage_since)
+			VALUES ($1,$2,$3::jsonb,'invented-key',now())`,
+			f.taskID, f.project, string(jsonBytes(map[string]any{"repo": f.repo, "number": 42, "url": "https://github.com/" + f.repo + "/pull/42",
+				"branch": f.branch, "headSha": f.head, "stage": "closed", "closedAt": f.closedAt.Add(10 * time.Minute).Format(time.RFC3339Nano)})))
+		f.retire(t, e, 42, f.head, f.closedAt)
+		f.publish(t, e, "2167", "open")
+		if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": qid, "answer": closedChangeCancel}, e.ownerHeaders()); code == 409 &&
+			reply["message"] == supersededByLinkedTaskQuestion {
+			t.Fatalf("reclosed request treated as superseded: %d %v", code, reply)
+		}
+	})
+
 	for _, pre := range []bool{false, true} {
 		name := "stale card is refused and withdrawn"
 		if pre {

@@ -116,13 +116,14 @@ func staleObservedRecoveryDecision(q *Request, target deliveryRecoveryTarget, ob
 		return card, mergedDeliveryQuestion, nil
 	case decision.ClosedChange != nil && !observation.closed:
 		return card, "The published change is no longer closed", nil
-	case decision.ClosedChange != nil:
+	case observation.head != "" && premise.Head != "" && observation.head != premise.Head:
+		return card, changedDeliveryHead, nil
+	}
+	if decision.ClosedChange != nil {
 		by, err := closureSupersededBy(q, deref(card.ProjectID), deref(card.TaskID), target.closure(observation))
 		if err != nil || by != "" {
 			return card, supersededByLinkedTaskQuestion, err
 		}
-	case observation.head != "" && premise.Head != "" && observation.head != premise.Head:
-		return card, changedDeliveryHead, nil
 	}
 	return card, "", nil
 }

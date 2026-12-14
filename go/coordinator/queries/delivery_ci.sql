@@ -364,6 +364,11 @@ SELECT coalesce((
     ORDER BY a.target, a.value->>'provider', a.value->>'host', a.value->>'number', a.seq DESC
    ) latest
    WHERE latest.state IN ('open', 'opened')
+    AND NOT EXISTS (
+     SELECT 1 FROM forge_retirement x
+     WHERE x.project_id = sqlc.arg(project_id)::text AND x.forge_host = latest.host AND x.provider = latest.provider
+      AND 'publishing:' || x.repo = latest.target AND x.request_number::text = latest.number
+      AND x.closed_at IS NOT NULL AND x.deleted_at IS NULL)
     AND NOT (latest.target = 'publishing:' || sqlc.arg(repo)::text AND latest.provider = sqlc.arg(provider)::text
      AND latest.host = sqlc.arg(host)::text AND latest.number = sqlc.arg(number)::bigint::text))
  ORDER BY l.id LIMIT 1
