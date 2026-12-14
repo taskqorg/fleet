@@ -19,6 +19,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"fleet/contract"
@@ -142,7 +143,29 @@ func (m hostFaultMark) placementSkip() (RefusalCode, string, string) {
 // hostFaultMarks: the hosts a queued execution's work failed preparing on and that no run started on since, and
 // the hosts that lost a run of it and on which no later run succeeded. Marks skip the host in placement.
 func hostFaultMarks(q *Request, executionID string) ([]hostFaultMark, error) {
-	// A run that succeeded clears a loss whether or not its project was deleted since: read it with deleted rows shown.
+	rows, err := q.db().HostFaultMarks(q.ctx(), executionID)
+	if err != nil {
+		return nil, err
+	}
+	lost, err := hostLostMarks(q, executionID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]hostFaultMark, 0, len(rows)+len(lost))
+	for _, h := range lost { // a loss mark wins over a preparation mark on the same host
+		out = append(out, hostFaultMark{Host: h, Cause: "lost", Lost: true})
+	}
+	for _, r := range rows {
+		if !slices.Contains(lost, r.Host) {
+			out = append(out, hostFaultMark{Host: r.Host, Cause: r.Cause})
+		}
+	}
+	return out, nil
+}
+
+// hostLostMarks reads with deleted rows shown, for this lookup only: a run that succeeded clears a loss whether or not
+// its project was deleted since, while a preparation mark keeps its ordinary visibility.
+func hostLostMarks(q *Request, executionID string) ([]string, error) {
 	vis, err := q.db().TxVisibility(q.ctx())
 	if err != nil {
 		return nil, err
@@ -153,15 +176,7 @@ func hostFaultMarks(q *Request, executionID string) ([]hostFaultMark, error) {
 		}
 		defer func() { _ = q.db().TxShowDeleted(q.ctx(), vis.Deleted) }()
 	}
-	rows, err := q.db().HostFaultMarks(q.ctx(), executionID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]hostFaultMark, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, hostFaultMark{Host: r.Host, Cause: r.Cause, Lost: r.Lost})
-	}
-	return out, nil
+	return q.db().HostLostMarks(q.ctx(), executionID)
 }
 
 // hostFaultReplay: a replay of the failed receipt of a start that a host fault moved to an attempt. The execution no
