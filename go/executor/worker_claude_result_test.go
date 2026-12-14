@@ -8,10 +8,11 @@ import (
 	"time"
 )
 
-// A final native Claude result records the harness outcome only. The worker must still settle the leader and its
-// owned descendants, and must not turn its own teardown of a lingering leader into success. Reproduces the stall in
-// which the result was recorded while the run stayed live: the leader lingered, or exited while a descendant held
-// stdout open.
+// A final native Claude result records the harness outcome. The worker must still settle the leader and its owned
+// descendants. A leader that exits by itself keeps its own exit status. A leader still alive when the grace ends
+// is ended by the worker, and the run then takes the outcome its result stated: an unknown outcome here made the
+// coordinator abandon finished turns (production, 2026-12-14). Reproduces the stall in which the result was
+// recorded while the run stayed live: the leader lingered, or exited while a descendant held stdout open.
 func TestWorkerClaudeFinalResultSettlement(t *testing.T) {
 	const result = `printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'` + "\n"
 	for _, tc := range []struct {
@@ -20,8 +21,9 @@ func TestWorkerClaudeFinalResultSettlement(t *testing.T) {
 		{"descendant holds stdout after clean exit", "sleep 60 &\nexit 0\n", "completed"},
 		{"descendant holds stdout after nonzero exit", "sleep 60 &\nexit 3\n", "failed"},
 		{"error result, descendant holds stdout", "ERR sleep 60 &\nexit 1\n", "failed"},
-		{"error result, lingering leader", "ERR sleep 60\n", "unknown"},
-		{"lingering leader is torn down, outcome unknown", "sleep 60\n", "unknown"},
+		{"error result, lingering leader is torn down", "ERR sleep 60\n", "failed"},
+		{"lingering leader is torn down, the result's outcome stands", "sleep 60\n", "completed"},
+		{"lingering leader with a background child is torn down", "sleep 60 &\nsleep 60\n", "completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, root := scriptExecutor(t)
