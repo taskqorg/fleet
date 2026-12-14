@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -57,14 +58,15 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 
 var qualifiedChangeReference = regexp.MustCompile(`(?i)((?:[[:alnum:]_.-]+/)+[[:alnum:]_.-]+)(?:/(?:pull|-/merge_requests)/|#|!)([0-9]+)\b`)
 
-// sameRepository: an unqualified reference means the installed repository; a qualified one must name it,
-// optionally behind a host (a first segment with a dot) but never behind more group segments.
-func sameRepository(ref, repo string) bool {
+// sameRepository: an unqualified reference means the installed repository; a qualified one must name its
+// path, or the installed change's own host followed by that path.
+func sameRepository(ref, repo, changeURL string) bool {
 	if ref == "" || strings.EqualFold(ref, repo) {
 		return true
 	}
 	host, rest, found := strings.Cut(ref, "/")
-	return found && strings.Contains(host, ".") && strings.EqualFold(rest, repo)
+	u, err := url.Parse(changeURL)
+	return found && err == nil && strings.EqualFold(host, u.Hostname()) && strings.EqualFold(rest, repo)
 }
 
 // firstObservedChange returns the repository (empty when unqualified) and number of the first change
@@ -116,7 +118,7 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	installedAt, _ := time.Parse(time.RFC3339, installed.DeliveredAt)
 	for _, schedule := range schedules {
 		repo, ref, ok := firstObservedChange(schedule.Text, changeGroup == 2)
-		if !ok || ref != number || !sameRepository(repo, installed.Repo) {
+		if !ok || ref != number || !sameRepository(repo, installed.Repo, installed.URL) {
 			continue
 		}
 		// A follow-up that already ran after installation recorded its evidence: it is mature and ends the wait.
