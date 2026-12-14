@@ -65,6 +65,9 @@ type deliveryRecoveryAdmission struct {
 	Fingerprint string               `json:"fingerprint"`
 	Rung        deliveryRecoveryRung `json:"rung"`
 	ExecutionID string               `json:"executionId"`
+	// The lost (unknown:abandoned) run this turn continues, and whether its host had stopped polling.
+	LostWriter      string `json:"lostWriter,omitempty"`
+	LostHostOffline bool   `json:"lostHostOffline,omitempty"`
 }
 
 type deliveryRecoveryRefusal struct {
@@ -625,7 +628,25 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if execution != nil {
 		execution.DirectedBy = deref(latest.DirectedBy)
 	}
-	session, err := taskContinuationSession(q, t, execution)
+	// A lost writer keeps the route to its own conversation (task-lifecycle.md, lost writer with a pending delivery).
+	lostWriter := execution != nil && abandonedAgentRun(latest.Kind, latest.State, latest.Observation, latest.Problem) &&
+		strings.HasPrefix(execution.Error, "abandoned: reconciled (process_closed_")
+	lostHostOffline := false
+	if lostWriter {
+		unconfirmed, err := q.db().LostRunPublishingUnconfirmed(q.ctx(), latest.ID)
+		if err != nil {
+			return err
+		}
+		if unconfirmed {
+			return problem(deliveryCustody, "The lost run's last publishing action has no confirmed forge result")
+		}
+		online, err := reviewReplanHostOnline(q, deref(execution.HostID))
+		if err != nil {
+			return err
+		}
+		lostHostOffline = !online
+	}
+	session, err := taskContinuationSessionFor(q, t, execution, lostWriter)
 	if err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
@@ -684,6 +705,18 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			"For a rebased draft, call publish_draft with the existing PR number, exact candidate head, observed remote head and requestId. " +
 			"Omit artifactId. Start independent review on the confirmed pushed head before marking ready."
 	}
+	if lostWriter {
+		// The lost turn never answered its rung, so the ladder does not advance past the writer's own host.
+		rung = deliverySameSession
+		input += "\nFleet lost the previous run of this conversation on its host before it reported an outcome. " +
+			"Processes it started may still run in the worktree. Before editing, compare the worktree with the published head: " +
+			"commits that are not on the published branch were never published. Keep them and publish them through the managed route."
+		if lostHostOffline {
+			// Its retained worktree cannot be reached: the conversation goes on from what the forge holds.
+			rung = max(rung, deliveryOtherHost)
+			input += "\nThe lost run's host is not polling. Commits it did not publish stayed on that host: continue from the published head and say so in the report."
+		}
+	}
 	for ; rung < deliveryPerson; rung++ {
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
 		run, refusal, err := submitDeliveryRecovery(q, session, execution, rung, req, input, o.head, w.Branch)
@@ -706,8 +739,17 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			continue
 		}
 		admission := deliveryRecoveryAdmission{Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID}
+		if lostWriter {
+			admission.LostWriter, admission.LostHostOffline = latest.ID, lostHostOffline
+		}
 		if err := audit(q, "task:"+id, "delivery-recovery-admission", nil, admission, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return err
+		}
+		if lostWriter {
+			// The admitted turn is the recovery of the loss.
+			if err := closeTaskRecoveryKind(q, id, "abandoned"); err != nil {
+				return err
+			}
 		}
 		if err := closeTaskRecoveryKind(q, id, "delivery"); err != nil {
 			return err
