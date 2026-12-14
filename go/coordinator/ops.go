@@ -132,6 +132,12 @@ var opLocks = map[string]func(b json.RawMessage) string{
 		}
 		return ""
 	},
+	"focus_set": func(b json.RawMessage) string {
+		if sid := jsonPathString(b, "sessionId"); sid != "" {
+			return "session:" + sid
+		}
+		return ""
+	},
 	"work_plan_set": func(b json.RawMessage) string {
 		if k, id := jsonPathString(b, "scopeKind"), jsonPathString(b, "scopeId"); k != "" && id != "" {
 			return "board:" + k + ":" + id

@@ -437,6 +437,7 @@ WHERE e.task_id = $1::text AND e.project_id = $2::text
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND a.target = 'publishing:' || $3::text
  AND a.value->>'provider' = $4::text AND a.value->>'host' = $5::text
+ AND (a.value->>'number') ~ '^[0-9]+$'
  AND a.value->>'number' = $6::text
  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
  AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''

@@ -62,7 +62,7 @@ func localAgentCheck(q *Request, machine, harness string) error {
 }
 
 func localAgentLive(q *Request, name string) (*runToken, error) {
-	toks, err := runTokensAll(q)
+	toks, err := runTokensPersonal(q)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func localAgentDisconnect(q *Request, r *contract.LocalAgentDisconnectRequest) (
 // and drift against what the person may use now.
 func localAgents(q *Request, _ *contract.LocalAgentsRequest) (contract.LocalAgentsReply, error) {
 	out := contract.LocalAgentsReply{Agents: []contract.LocalAgent{}}
-	toks, err := runTokensAll(q)
+	toks, err := runTokensPersonal(q)
 	if err != nil {
 		return out, err
 	}

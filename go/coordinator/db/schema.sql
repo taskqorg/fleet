@@ -1706,7 +1706,9 @@ CREATE TABLE session (
   "updated_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone,
   "bot_id" text,
-  "subject" text
+  "subject" text,
+  "start_request" text,
+  "has_start_aliases" boolean
 );
 CREATE TABLE session_fork (
   "id" text NOT NULL,

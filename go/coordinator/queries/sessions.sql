@@ -56,8 +56,15 @@ ORDER BY seq LIMIT @page_size;
 SELECT * FROM session WHERE id=$1 FOR UPDATE;
 
 -- name: SessionsByStartRequest :many
-SELECT * FROM session WHERE payload->>'startRequest' = @start_request::text
- OR payload->'startAliases' @> jsonb_build_array(@start_request::text) ORDER BY seq;
+SELECT * FROM session
+WHERE start_request = @start_request::text
+   OR (has_start_aliases AND payload->'startAliases' @> jsonb_build_array(@start_request::text))
+ORDER BY seq;
+
+-- name: SessionSetFocus :exec
+UPDATE session
+SET payload = jsonb_set(payload, '{focus}', @focus::jsonb, true), updated_at = now()
+WHERE id = @id::text;
 
 -- name: SessionPublishingSuperseded :one
 SELECT EXISTS (

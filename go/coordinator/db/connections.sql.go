@@ -1095,3 +1095,83 @@ func (q *Queries) RunTokens(ctx context.Context) ([]RunToken, error) {
 	}
 	return items, nil
 }
+
+const runTokensOpen = `-- name: RunTokensOpen :many
+SELECT id, sha256, execution_id, pipeline_run_id, personal, step, directed_by, created_at, revoked_at, director_access_revoked_at, project_id, payload, seq, updated_at, tombstoned_at FROM run_token WHERE revoked_at IS NULL ORDER BY seq
+`
+
+func (q *Queries) RunTokensOpen(ctx context.Context) ([]RunToken, error) {
+	rows, err := q.db.Query(ctx, runTokensOpen)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RunToken
+	for rows.Next() {
+		var i RunToken
+		if err := rows.Scan(
+			&i.ID,
+			&i.Sha256,
+			&i.ExecutionID,
+			&i.PipelineRunID,
+			&i.Personal,
+			&i.Step,
+			&i.DirectedBy,
+			&i.CreatedAt,
+			&i.RevokedAt,
+			&i.DirectorAccessRevokedAt,
+			&i.ProjectID,
+			&i.Payload,
+			&i.Seq,
+			&i.UpdatedAt,
+			&i.TombstonedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const runTokensPersonal = `-- name: RunTokensPersonal :many
+SELECT id, sha256, execution_id, pipeline_run_id, personal, step, directed_by, created_at, revoked_at, director_access_revoked_at, project_id, payload, seq, updated_at, tombstoned_at FROM run_token WHERE personal IS NOT NULL ORDER BY seq
+`
+
+func (q *Queries) RunTokensPersonal(ctx context.Context) ([]RunToken, error) {
+	rows, err := q.db.Query(ctx, runTokensPersonal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RunToken
+	for rows.Next() {
+		var i RunToken
+		if err := rows.Scan(
+			&i.ID,
+			&i.Sha256,
+			&i.ExecutionID,
+			&i.PipelineRunID,
+			&i.Personal,
+			&i.Step,
+			&i.DirectedBy,
+			&i.CreatedAt,
+			&i.RevokedAt,
+			&i.DirectorAccessRevokedAt,
+			&i.ProjectID,
+			&i.Payload,
+			&i.Seq,
+			&i.UpdatedAt,
+			&i.TombstonedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

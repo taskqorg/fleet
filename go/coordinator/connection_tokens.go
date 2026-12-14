@@ -17,7 +17,7 @@ func connectionsTokenCreate(q *Request, r *contract.ConnectionsTokenCreateReques
 	if !connName.MatchString(name) {
 		return nil, fail(400, "Expected token name")
 	}
-	toks, err := runTokensAll(q)
+	toks, err := runTokensPersonal(q)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +45,7 @@ func connectionsTokenCreate(q *Request, r *contract.ConnectionsTokenCreateReques
 // specs, never the value.
 func connectionsTokenSet(q *Request, r *contract.ConnectionsTokenSetRequest) (contract.ConnectionsTokenSetReply, error) {
 	var no contract.ConnectionsTokenSetReply
-	toks, err := runTokensAll(q)
+	toks, err := runTokensPersonal(q)
 	if err != nil {
 		return no, err
 	}
@@ -77,7 +77,7 @@ func connectionsTokenSet(q *Request, r *contract.ConnectionsTokenSetRequest) (co
 
 func connectionsTokenList(q *Request) (contract.ConnectionsTokenListReply, error) {
 	out := contract.ConnectionsTokenListReply{Tokens: []contract.TokenInfo{}}
-	toks, err := runTokensAll(q)
+	toks, err := runTokensPersonal(q)
 	if err != nil {
 		return out, err
 	}
@@ -92,7 +92,7 @@ func connectionsTokenList(q *Request) (contract.ConnectionsTokenListReply, error
 
 func connectionsTokenRevoke(q *Request, r *contract.ConnectionsTokenRevokeRequest) (contract.ConnectionsTokenRevokeReply, error) {
 	var no contract.ConnectionsTokenRevokeReply
-	toks, err := runTokensAll(q)
+	toks, err := runTokensPersonal(q)
 	if err != nil {
 		return no, err
 	}

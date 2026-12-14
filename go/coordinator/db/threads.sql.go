@@ -735,6 +735,69 @@ func (q *Queries) ThreadRowsSearch(ctx context.Context, arg ThreadRowsSearchPara
 	return items, nil
 }
 
+const threadRowsSearchSession = `-- name: ThreadRowsSearchSession :many
+SELECT x.seq, x.src, x.v FROM (
+ (
+  SELECT mm.seq, 'message'::text AS src, jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') AS v
+  FROM (SELECT id, session_id, execution_id, project_id, request_id, text, sent_by, source, payload, seq, updated_at, tombstoned_at FROM message WHERE session_id = $1::text AND seq <= $2::bigint ORDER BY seq DESC OFFSET 0) mm
+  WHERE mm.execution_id = ANY($3::text[]) AND mm.text ILIKE $4::text
+  LIMIT $5::int
+ )
+ UNION ALL
+ (
+  SELECT ev.seq, 'event'::text AS src, jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') AS v
+  FROM (SELECT id, delta, execution_id, session_id, project_id, event_seq, type, at, payload, seq, updated_at, tombstoned_at, payload_refs, archive_store, archive_sha256, frame_digest FROM event WHERE session_id = $1::text AND seq <= $2::bigint ORDER BY seq DESC OFFSET 0) ev
+  WHERE ev.execution_id = ANY($3::text[]) AND NOT ev.delta
+   AND (ev.type='execution.ended' OR jsonb_array_length(coalesce(ev.payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))>0)
+   AND (SELECT string_agg(concat_ws(' ',b->>'markdown',b->>'name',(b->'input')::text,(b->'output')::text),' ')
+    FROM jsonb_array_elements(coalesce(ev.payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) b) ILIKE $4::text
+  LIMIT $5::int
+ )
+) x ORDER BY x.seq DESC LIMIT $5::int
+`
+
+type ThreadRowsSearchSessionParams struct {
+	SessionID string
+	FromSeq   int64
+	Ids       []string
+	Pattern   string
+	Lim       int32
+}
+
+type ThreadRowsSearchSessionRow struct {
+	Seq int64
+	Src string
+	V   []byte
+}
+
+// Session-scoped thread_search: walk message_session and event_session backward with an OFFSET 0 fence
+// so Postgres stops at @lim matches instead of scanning every execution in large bot sessions.
+func (q *Queries) ThreadRowsSearchSession(ctx context.Context, arg ThreadRowsSearchSessionParams) ([]ThreadRowsSearchSessionRow, error) {
+	rows, err := q.db.Query(ctx, threadRowsSearchSession,
+		arg.SessionID,
+		arg.FromSeq,
+		arg.Ids,
+		arg.Pattern,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ThreadRowsSearchSessionRow
+	for rows.Next() {
+		var i ThreadRowsSearchSessionRow
+		if err := rows.Scan(&i.Seq, &i.Src, &i.V); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const threadSessionExists = `-- name: ThreadSessionExists :one
 SELECT EXISTS (SELECT 1 FROM session WHERE id=$1)
 `
