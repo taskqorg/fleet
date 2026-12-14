@@ -217,13 +217,17 @@ func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext,
 	if ref := strings.TrimSpace(args.Issue); youtrackIssueKey.MatchString(ref) || youtrackEntityID.MatchString(ref) {
 		out.detail = &ref
 	}
+	if q := strings.TrimSpace(args.Query); tool == "issues_search" {
+		d := "query: " + q
+		out.detail = &d
+	}
 	call, release, err := youtrackOpen(ctx, a, proj.ID)
 	if err != nil {
 		return out, err
 	}
 	defer release()
 
-	line, err := runHubYoutrackTool(ctx, call, tool, grant, args)
+	line, err := runHubYoutrackTool(ctx, call, tool, grant, args, auth.person, &out.detail)
 	out.callID, out.status, out.outcome, out.errorCode = line.CallId, line.Status, line.Outcome, line.ErrorCode
 	out.failureClasses, out.result = line.CallFailureClasses, line.Output
 	if line.TokenSha256 != nil {
@@ -242,13 +246,25 @@ type hubYoutrackProviderArgs struct {
 	Description  *string `json:"description,omitempty"`
 }
 
-func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, grant hubYoutrackGrant, args hubYoutrackArgs) (contract.CallLine, error) {
+// hubYoutrackAttribution is the line every outside-agent comment ends with: the
+// shared "Fleet Agents" login wrote it, so the text names the person.
+func hubYoutrackAttribution(p *Person) string {
+	who := p.Email
+	if n := strings.TrimSpace(p.Name); n != "" && n != p.Email {
+		who = n + " (" + p.Email + ")"
+	}
+	return "\n\n— " + who + " via Fleet"
+}
+
+func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, grant hubYoutrackGrant, args hubYoutrackArgs, person *Person, detail **string) (contract.CallLine, error) {
 	params := hubYoutrackProviderArgs{BoundProject: grant.RemoteID}
 	switch tool {
 	case "issues_search":
-		params.Query = "project: " + grant.Project
+		// YouTrack rejects parentheses in a query, so the caller's terms follow the
+		// project term. Rows of another project are dropped below either way.
+		params.Query = "project: {" + grant.Project + "}"
 		if query := strings.TrimSpace(args.Query); query != "" {
-			params.Query = "project: " + grant.Project + " (" + query + ")"
+			params.Query += " " + query
 		}
 		params.Skip = &args.Skip
 	case "issue_create":
@@ -268,6 +284,9 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			return contract.CallLine{}, err
 		}
 		params.Issue = issue.ID
+		if issue.Key != "" {
+			*detail = &issue.Key
+		}
 		if tool == "issue_comments" {
 			params.Skip = &args.Skip
 		}
@@ -277,7 +296,7 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			}
 			// The transactional project handler resolves the current readable ID.
 			params.Issue = issue.Key
-			params.Text = args.Text
+			params.Text = args.Text + hubYoutrackAttribution(person)
 		}
 		if tool == "issue_update" && args.Summary == nil && args.Description == nil {
 			return contract.CallLine{}, fail(400, "summary or description is required")
@@ -305,6 +324,11 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			status = 503
 		}
 		return line, fail(status, "YouTrack refused or could not complete the request")
+	}
+	if tool == "issue_create" {
+		if made, ok := jsonAs[youtrackIssue](line.Output); ok && made.Key != "" {
+			*detail = &made.Key
+		}
 	}
 	if tool == "issues_search" || tool == "issue_comments" {
 		var rows []json.RawMessage
