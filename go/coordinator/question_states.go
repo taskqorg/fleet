@@ -109,8 +109,11 @@ func recordQuestionAnswer(q *Request, row db.Question, answer, by string) (bool,
 	if err != nil || !moved {
 		return moved, err
 	}
-	return true, audit(q, "question:"+row.ID, "state", "open", "answered",
-		auditExtra{ProjectID: project, AskedBy: row.AskedBy, AnsweredBy: &by})
+	if err := audit(q, "question:"+row.ID, "state", "open", "answered",
+		auditExtra{ProjectID: project, AskedBy: row.AskedBy, AnsweredBy: &by}); err != nil {
+		return true, err
+	}
+	return true, applyTaskRunBudgetAnswer(q, row, answer)
 }
 
 func wakeAfterQuestionWithdrawal(q *Request, id string) error {

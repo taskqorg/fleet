@@ -816,13 +816,124 @@ WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.data ? 'nativeLaunchRejected')
+  AND NOT (e.id = ANY($2::text[]))
 `
+
+type TaskAgentRunCountParams struct {
+	TaskID  string
+	Exclude []string
+}
 
 // Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery),
 // excluding host-fault attempt copies and rejected native launches.
-func (q *Queries) TaskAgentRunCount(ctx context.Context, taskID string) (int64, error) {
-	row := q.db.QueryRow(ctx, taskAgentRunCount, taskID)
+func (q *Queries) TaskAgentRunCount(ctx context.Context, arg TaskAgentRunCountParams) (int64, error) {
+	row := q.db.QueryRow(ctx, taskAgentRunCount, arg.TaskID, arg.Exclude)
 	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskAgentRunIDs = `-- name: TaskAgentRunIDs :many
+SELECT e.id::text
+FROM execution e
+WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
+  AND e.kind = 'agent_run'
+  AND e.tombstoned_at IS NULL
+  AND NOT (e.data ? 'hostFaultOf')
+  AND NOT (e.data ? 'resumeReplacedBy')
+  AND NOT (e.data ? 'nativeLaunchRejected')
+`
+
+// The counted agent_run execution ids of a task (same rules as TaskAgentRunCount, nothing excluded).
+func (q *Queries) TaskAgentRunIDs(ctx context.Context, taskID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskAgentRunIDs, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var e_id string
+		if err := rows.Scan(&e_id); err != nil {
+			return nil, err
+		}
+		items = append(items, e_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskAgentRunKinds = `-- name: TaskAgentRunKinds :many
+SELECT CASE WHEN e.review_task_id = $1::text THEN 'reviewer' ELSE 'writer' END::text AS kind,
+       count(DISTINCT e.id)::bigint AS runs,
+       coalesce(s.cost_currency, '')::text AS currency,
+       coalesce(sum(s.cost_value), 0)::float8 AS spend,
+       count(DISTINCT e.id) FILTER (WHERE s.cost_value IS NULL)::bigint AS unpriced
+FROM execution e
+LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.tombstoned_at IS NULL AND s.cost_value IS NOT NULL
+WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
+  AND e.kind = 'agent_run'
+  AND e.tombstoned_at IS NULL
+  AND NOT (e.data ? 'hostFaultOf')
+  AND NOT (e.data ? 'resumeReplacedBy')
+  AND NOT (e.data ? 'nativeLaunchRejected')
+  AND NOT (e.id = ANY($2::text[]))
+GROUP BY 1, 3
+ORDER BY 1, 3
+`
+
+type TaskAgentRunKindsParams struct {
+	TaskID  string
+	Exclude []string
+}
+
+type TaskAgentRunKindsRow struct {
+	Kind     string
+	Runs     int64
+	Currency string
+	Spend    float64
+	Unpriced int64
+}
+
+// The counted agent_run executions of a task by kind (reviewer when attributed by review_task_id, else
+// writer) with observed priced spend per currency and the runs without a priced spend row.
+func (q *Queries) TaskAgentRunKinds(ctx context.Context, arg TaskAgentRunKindsParams) ([]TaskAgentRunKindsRow, error) {
+	rows, err := q.db.Query(ctx, taskAgentRunKinds, arg.TaskID, arg.Exclude)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskAgentRunKindsRow
+	for rows.Next() {
+		var i TaskAgentRunKindsRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.Runs,
+			&i.Currency,
+			&i.Spend,
+			&i.Unpriced,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskRunBudgetBaseline = `-- name: TaskRunBudgetBaseline :one
+SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'executionIds')) FROM audit_log
+  WHERE target = 'task:' || $1::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), '{}'::text[])::text[]
+`
+
+// The run ids already counted when the latest budget outcome was applied (none when never applied).
+func (q *Queries) TaskRunBudgetBaseline(ctx context.Context, taskID string) ([]string, error) {
+	row := q.db.QueryRow(ctx, taskRunBudgetBaseline, taskID)
+	var column_1 []string
 	err := row.Scan(&column_1)
 	return column_1, err
 }

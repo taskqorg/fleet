@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func TestTaskRunBudgetProjectSetting(t *testing.T) {
@@ -251,6 +252,58 @@ func TestTaskRunBudgetCountsAndEnforces(t *testing.T) {
 		`SELECT count(*) FROM execution WHERE (task_id=$1 OR review_task_id=$1) AND kind='agent_run' AND tombstoned_at IS NULL`,
 		taskID).Scan(&totalRuns); err != nil || totalRuns != 4 {
 		t.Fatalf("totalRuns=%d err=%v, want 4", totalRuns, err)
+	}
+
+	// The Problem carries runs by kind and a ready proposal; a task text too short to narrow gets one owner question.
+	var full struct {
+		Kinds    []taskRunBudgetKind    `json:"kinds"`
+		Proposal *taskRunBudgetProposal `json:"proposal"`
+	}
+	if err := json.Unmarshal(probData, &full); err != nil || full.Proposal == nil || full.Proposal.Kind != "question" || full.Proposal.Text == "" {
+		t.Fatalf("problem proposal = %+v err=%v, want one owner question", full.Proposal, err)
+	}
+	byKind := map[string]int64{}
+	for _, k := range full.Kinds {
+		byKind[k.Kind] += k.Runs
+	}
+	if byKind["reviewer"] != 1 || byKind["writer"] != 3 {
+		t.Fatalf("runs by kind = %v, want writer 3 reviewer 1", byKind)
+	}
+
+	// The PM narrows the task text: the outcome is applied, the Problem closes and the same count no longer refuses.
+	e.opInto(t, "task_update", doc{"taskId": taskID, "expectedOutcome": "Verify budget."}, e.ownerHeaders(), &contract.TaskDetail{})
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, taskRunBudgetCause(taskID)).Scan(&problemCount); err != nil || problemCount != 0 {
+		t.Fatalf("after narrowing: open problems=%d err=%v, want 0", problemCount, err)
+	}
+	code, body = e.callJSON(t, "POST", "/api/ops/message_send", doc{
+		"sessionId": writerSession.SessionId,
+		"requestId": "budget-writer-after-narrow",
+		"text":      "Admitted after narrowing.",
+	}, e.ownerHeaders())
+	if code >= 400 {
+		t.Fatalf("message_send after narrowing = %d %+v, want admitted", code, body)
+	}
+}
+
+func TestTaskRunBudgetProposal(t *testing.T) {
+	long := strings.Repeat("Deliver the whole feature end to end. ", 10)
+	code := "T-X-1"
+	tk := db.Task{ID: "t1", Code: &code, ExpectedOutcome: &long}
+	p := taskRunBudgetProposalFor(tk, 15, 15)
+	if p.Kind != "replan" || len([]rune(p.Text)) > len([]rune(long)) {
+		t.Fatalf("long text: kind=%s len=%d (task text %d), want replan not longer", p.Kind, len([]rune(p.Text)), len([]rune(long)))
+	}
+	tail := "verify the migration rollback"
+	longTail := long + tail
+	tk.ExpectedOutcome = &longTail
+	if p := taskRunBudgetProposalFor(tk, 15, 15); !strings.HasSuffix(p.Text, tail) {
+		t.Fatalf("replan dropped the closing acceptance item: %q", p.Text)
+	}
+	short := "Short."
+	tk.ExpectedOutcome = &short
+	if p := taskRunBudgetProposalFor(tk, 15, 15); p.Kind != "question" || !strings.Contains(p.Text, "T-X-1") {
+		t.Fatalf("short text: %+v, want owner question naming the task", p)
 	}
 }
 
