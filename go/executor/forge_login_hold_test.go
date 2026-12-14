@@ -31,3 +31,20 @@ func TestForgeLoginHoldKeepsAppRouteThroughUnknown(t *testing.T) {
 		t.Fatalf("other provider held: %q", got)
 	}
 }
+
+func TestAppProbeState(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		r    projectpublisher.Readiness
+		want contract.ReadinessProbeState
+	}{
+		{"ready", projectpublisher.Readiness{Ready: true}, contract.ReadinessProbeStatePassed},
+		{"unreachable", projectpublisher.Readiness{Reason: "publisher-service-unavailable"}, contract.ReadinessProbeStateUnknown},
+		{"no answer", projectpublisher.Readiness{}, contract.ReadinessProbeStateUnknown},
+		{"installation refused", projectpublisher.Readiness{Reason: "publisher-installation-binding-unverified"}, contract.ReadinessProbeStateFailed},
+	} {
+		if got := appProbeState(tt.r); got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}

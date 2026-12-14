@@ -110,12 +110,21 @@ func forgeLoginCheck(provider, host string) bool {
 	return forgeLoginCheckState(provider, host) == contract.ReadinessProbeStatePassed
 }
 
+// appProbeState: the publisher answered ready (passed), answered "not ready" (a confirmed refusal such as a suspended
+// installation or lost repository access: failed, never held by forgeLoginHold) or did not answer (unknown).
+func appProbeState(r projectpublisher.Readiness) contract.ReadinessProbeState {
+	switch {
+	case r.Ready:
+		return contract.ReadinessProbeStatePassed
+	case r.Reason != "" && r.Reason != "publisher-service-unavailable":
+		return contract.ReadinessProbeStateFailed
+	}
+	return contract.ReadinessProbeStateUnknown
+}
+
 func forgeLoginCheckState(provider, host string) contract.ReadinessProbeState {
 	if provider == projectpublisher.Mode {
-		if appProbe(20 * time.Second).Ready {
-			return contract.ReadinessProbeStatePassed
-		}
-		return contract.ReadinessProbeStateUnknown
+		return appProbeState(appProbe(20 * time.Second))
 	}
 	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
 	ctx := forgeContext{Provider: provider, Host: host, Store: store, GlabStore: resolveGlabStore(store), Home: os.TempDir(),

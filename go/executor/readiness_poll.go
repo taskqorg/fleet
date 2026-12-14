@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -13,7 +12,6 @@ import (
 
 	"fleet/contract"
 	"fleet/errtrack"
-	"fleet/projectpublisher"
 )
 
 const (
@@ -22,9 +20,6 @@ const (
 	readinessCheckWorktreeWrite = "worktree-write"
 	readinessCheckForgeLogin    = "forge-login"
 	readinessCheckClaudeLogin   = "claude-login"
-
-	readinessCheckPublishingRoute = "publishing-route"
-	readinessCausePublishingRoute = "publishing-route-missing"
 
 	readinessCauseWorktreeReadOnly = "worktree-root-readonly"
 	readinessCauseForgeMissing     = "forge-credentials-missing"
@@ -196,42 +191,6 @@ func (c *hostReadinessCache) observeWorktreeWrite(key worktreeProbeKey, sig, ses
 	return entry
 }
 
-// publishingRouteEntry: whether this host can publish to the Fleet repository through the GitHub App. The publisher
-// host answers from its App probe; any other host needs git to hand its source to the publisher. A route that is
-// not passed carries the cause, so System > Hosts shows "missing" with its reason instead of a later 409.
-func publishingRouteEntry(project, provider, host string) (contract.HostReadinessEntry, bool) {
-	ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
-	if project != "fleet" || provider != "github" || host != projectpublisher.Host || !forgeRepoGrantedRef(ref) {
-		return contract.HostReadinessEntry{}, false
-	}
-	proj, target := project, projectpublisher.Repo
-	e := contract.HostReadinessEntry{Project: &proj, Check: readinessCheckPublishingRoute, Target: &target}
-	if os.Getenv("FLEET_HOST_ID") == projectpublisher.Executor {
-		state, checkedAt, since := forgeLoginObserve(projectpublisher.Mode, projectpublisher.Host)
-		e.State = state
-		if state == contract.ReadinessProbeStateNotMeasured && since > 0 {
-			e.Since = &since
-		} else if checkedAt > 0 {
-			e.CheckedAt = &checkedAt
-		}
-		if state != contract.ReadinessProbeStatePassed && state != contract.ReadinessProbeStateNotMeasured {
-			cause, detail := readinessCausePublishingRoute, "GitHub App probe did not pass on "+projectpublisher.Executor
-			e.Cause, e.Detail = &cause, &detail
-		}
-		return e, true
-	}
-	now := time.Now().UnixMilli()
-	e.CheckedAt = &now
-	if _, err := exec.LookPath("git"); err != nil {
-		e.State = contract.ReadinessProbeStateFailed
-		cause, detail := readinessCausePublishingRoute, "git is missing, so the source cannot reach "+projectpublisher.Executor
-		e.Cause, e.Detail = &cause, &detail
-		return e, true
-	}
-	e.State = contract.ReadinessProbeStatePassed
-	return e, true
-}
-
 func harnessVersionString(versions []contract.HarnessVersion, harness string) string {
 	for _, v := range versions {
 		if v.Harness == harness && v.Observed != nil {
@@ -336,9 +295,6 @@ func (c *hostReadinessCache) observeAll(
 			entry.Cause = &cause
 		}
 		out = append(out, entry)
-		if e, ok := publishingRouteEntry(t.Project, provider, forgeHost); ok {
-			out = append(out, e)
-		}
 	}
 
 	// 3. Claude login credential presence on windows-wsl.
