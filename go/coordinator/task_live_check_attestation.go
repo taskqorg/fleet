@@ -169,7 +169,7 @@ func init() {
 		if err != nil {
 			return none, err
 		}
-		summary := map[string]any{"outcome": row.Outcome, "complete": row.Complete, "observed": row.Observed, "installedVersion": row.InstalledVersion,
+		summary := map[string]any{"outcome": row.Outcome, "complete": row.Complete, "observed": truncateRunes(row.Observed, 600), "installedVersion": row.InstalledVersion,
 			"checkedAt": row.CheckedAt, "recordedBy": row.RecordedBy, "counted": counted}
 		if err := audit(q, "task:"+t.ID, "live_check_attached", nil, summary, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return none, err
@@ -210,4 +210,12 @@ func taskLiveCheckCounted(q *Request, t db.Task, id string) (bool, error) {
 		}
 	}
 	return false, err
+}
+
+// truncateRunes keeps the History summary inside the activity payload limit; the stored row keeps the full text.
+func truncateRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }

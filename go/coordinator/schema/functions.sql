@@ -325,7 +325,7 @@ BEGIN
   IF k = 'release' THEN hid := substr(r.target, length('host:') + 1); END IF;
   IF k = 'task' THEN tid := substr(r.target, length('task:') + 1); END IF;
   v := 'changed'; o := 'info'; sec := CASE WHEN k = 'task' THEN 'work' ELSE 'system' END;
-  subj := r.target; act := r.actor; hold := r.holder; gk := r.target || ':' || r.field;
+  subj := r.target; act := r.actor; hold := r.holder; gk := r.target || ':' || r.field || CASE WHEN r.field = 'live_check_attached' THEN ':' || r.id ELSE '' END;
   det := jsonb_strip_nulls(jsonb_build_object('field', r.field, 'previous', CASE WHEN length(r.previous::text) <= 2000 THEN r.previous END,
    'value', CASE WHEN length(r.value::text) <= 2000 THEN r.value END));
  ELSE RETURN NULL; END IF;
