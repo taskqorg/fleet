@@ -9,11 +9,13 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -1208,6 +1210,22 @@ func init() {
 	longRoute("POST /api/tools", func(q *Request) (any, error) { return q.app.mcp(q, "fleet", operations) })
 }
 
+// membershipPhase: a child span of the list_membership request for one phase of one list ("rows": the membership
+// rows with their derived facts; "summary": counts and groups), so a slow call is split without logs. Fixed names and
+// counts only: no ids, filters or values. The returned func ends it with the phase's error and size.
+func membershipPhase(q *Request, name, list string) func(error, int) {
+	_, span := obs.Start(q.baseCtx(), "list_membership."+name, obs.KindInternal)
+	span.Set("fleet.list", list)
+	return func(err error, n int) {
+		if err != nil { // no size was collected: unknown, never zero
+			span.Set("missing.list_membership_size", "check_failed")
+		} else {
+			span.Set("fleet.list_membership.size", strconv.Itoa(n))
+		}
+		span.End(err)
+	}
+}
+
 // listMembership: which of ids each named list (tasks, sessions) holds, with the list's counts and groups.
 func listMembership(q *Request, b *contract.ListMembershipRequest) (contract.ListMembershipReply, error) {
 	out := contract.ListMembershipReply{Lists: []contract.MembershipAnswer{}}
@@ -1236,14 +1254,19 @@ func listMembership(q *Request, b *contract.ListMembershipRequest) (contract.Lis
 			if err != nil {
 				return out, err
 			}
+			end := membershipPhase(q, "rows", l.Name)
 			rs, err := taskMembership(q, f, l.Group, l.Sort, b.Ids)
+			end(err, len(rs))
 			if err != nil {
 				return out, err
 			}
 			for _, r := range rs {
 				a.Rows = append(a.Rows, jsonBytes(r))
 			}
-			if a.Counts, a.Groups, err = taskSummary(q, f, l.Group, false); err != nil {
+			end = membershipPhase(q, "summary", l.Name)
+			a.Counts, a.Groups, err = taskSummary(q, f, l.Group, false)
+			end(err, len(a.Groups))
+			if err != nil {
 				return out, err
 			}
 		case "sessions":
@@ -1255,15 +1278,20 @@ func listMembership(q *Request, b *contract.ListMembershipRequest) (contract.Lis
 			if err != nil {
 				return out, err
 			}
+			end := membershipPhase(q, "rows", l.Name)
 			sql, p, err := sqlSessionRows(f, o, b.Ids)
 			rs, err := sessionListRows(q, sql, p, err)
+			end(err, len(rs))
 			if err != nil {
 				return out, err
 			}
 			for _, r := range rs {
 				a.Rows = append(a.Rows, jsonBytes(r))
 			}
-			if a.Counts, a.Groups, err = sessionSummary(q, f, o); err != nil {
+			end = membershipPhase(q, "summary", l.Name)
+			a.Counts, a.Groups, err = sessionSummary(q, f, o)
+			end(err, len(a.Groups))
+			if err != nil {
 				return out, err
 			}
 		default:
