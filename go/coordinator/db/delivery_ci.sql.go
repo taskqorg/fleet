@@ -264,7 +264,7 @@ SELECT coalesce((
    SELECT 1 FROM (
     SELECT DISTINCT ON (a.target, a.value->>'provider', a.value->>'host', a.value->>'number')
      a.target, a.value->>'provider' AS provider, a.value->>'host' AS host, a.value->>'number' AS number,
-     lower(a.value->>'state') AS state
+     lower(a.value->>'state') AS state, a.at
     FROM execution e JOIN audit_log a ON a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
     WHERE e.task_id = l.id AND e.project_id = $1::text
      AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
@@ -277,8 +277,10 @@ SELECT coalesce((
     AND NOT EXISTS (
      SELECT 1 FROM forge_retirement x
      WHERE x.project_id = $1::text AND x.forge_host = latest.host AND x.provider = latest.provider
-      AND 'publishing:' || x.repo = latest.target AND x.request_number::text = latest.number
-      AND x.closed_at IS NOT NULL AND x.deleted_at IS NULL)
+      AND (('publishing:' || x.repo) = latest.target
+       OR (x.provider = 'github' AND lower('publishing:' || x.repo) = lower(latest.target)))
+      AND x.request_number::text = latest.number
+      AND x.closed_at IS NOT NULL AND x.deleted_at IS NULL AND x.closed_at::timestamptz > latest.at)
     AND NOT (latest.target = 'publishing:' || $5::text AND latest.provider = $4::text
      AND latest.host = $3::text AND latest.number = $6::bigint::text))
  ORDER BY l.id LIMIT 1

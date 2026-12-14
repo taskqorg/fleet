@@ -148,6 +148,21 @@ func TestDeliveryClosureSupersededByLinkedTask(t *testing.T) {
 		}
 	})
 
+	t.Run("replacement reopened after its retirement supersedes", func(t *testing.T) {
+		f := supersessionScenario(t, e, "reopened-replacement")
+		f.retire(t, e, 42, f.head, f.closedAt)
+		f.publish(t, e, "2167", "open")
+		lifecycleSQL(t, e, `INSERT INTO forge_retirement(id, project_id, request_id, provider, forge_host, repo, repo_id,
+			provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, keep_branch, state, closed_at, closed_by)
+			VALUES ($1, $2, $1, 'github', 'github.com', upper($3), $3, $4, 2167, 'fleet/linked', 'main', 'fleet/', $5, $6, true, 'closed', $7, 'test')`,
+			newID(), f.project, f.repo, time.Now().UnixNano()+2, strings.Repeat("b", 40), testOwnerEmail, time.Now().Add(-time.Minute).Format(time.RFC3339Nano))
+		f.publish(t, e, "2167", "open")
+		poll(f)
+		if open, skipped := f.counts(t, e); open != 0 || !skipped {
+			t.Fatalf("reopened replacement: open questions %d, skipped %t", open, skipped)
+		}
+	})
+
 	t.Run("a later retained closure time than the card is not proven", func(t *testing.T) {
 		f := supersessionScenario(t, e, "later-closure")
 		poll(f)

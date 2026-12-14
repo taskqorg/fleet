@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -59,7 +60,7 @@ func cardClosure(q *Request, row db.Question, cc *closedChangeDecision) (deliver
 	}
 	pr, err := retainedDelivery(proof)
 	if err != nil || deref(proof.ProjectID) != deref(row.ProjectID) || pr.Stage != "closed" ||
-		pr.Repo != c.repo || pr.Number != c.number || pr.Branch != c.branch || pr.HeadSHA != c.head {
+		!strings.EqualFold(pr.Repo, c.repo) || pr.Number != c.number || pr.Branch != c.branch || pr.HeadSHA != c.head {
 		return c, nil
 	}
 	u, uerr := url.Parse(pr.URL)
@@ -67,10 +68,11 @@ func cardClosure(q *Request, row db.Question, cc *closedChangeDecision) (deliver
 	if c.provider == "gitlab" {
 		path = "/" + c.repo + "/-/merge_requests/" + strconv.FormatInt(c.number, 10)
 	}
-	if uerr != nil || u.Hostname() != c.host || u.Path != path {
+	if uerr != nil || !strings.EqualFold(u.Hostname(), c.host) || !strings.EqualFold(u.Path, path) {
 		return c, nil
 	}
-	if at, perr := time.Parse(time.RFC3339Nano, pr.ClosedAt); perr == nil {
+	// A reclosure is later than the closure the card asked about; the later observed time is the one to prove.
+	if at, perr := time.Parse(time.RFC3339Nano, pr.ClosedAt); perr == nil && at.After(c.closedAt) {
 		c.closedAt = at
 	}
 	return c, nil
