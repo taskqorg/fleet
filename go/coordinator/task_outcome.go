@@ -201,10 +201,22 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	if err != nil {
 		return pending, err
 	}
-	if len(checks) == 0 && len(gaps) == 0 {
+	var external []db.TaskExternalLiveCheck
+	if registration == nil {
+		if rows, err := q.db().TaskExternalLiveChecks(q.ctx(), t.ID); err != nil {
+			return pending, err
+		} else {
+			for _, x := range rows {
+				if x.Matches && x.Affirmative && x.VerificationKey == retained.VerificationKey && !x.CheckedAt.Before(installed) {
+					external = append(external, x)
+				}
+			}
+		}
+	}
+	if len(checks) == 0 && len(gaps) == 0 && len(external) == 0 {
 		return pending, nil
 	}
-	observations := make([]taskProofObservation, 0, len(checks)+len(gaps))
+	observations := make([]taskProofObservation, 0, len(checks)+len(gaps)+len(external))
 	for _, check := range checks {
 		observation := taskProofObservation{id: check.ID, at: *check.ObservedAt, verdict: check.Verdict}
 		switch check.Verdict {
@@ -217,6 +229,9 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	}
 	for _, gap := range gaps {
 		observations = append(observations, taskProofObservation{id: gap.ID, at: gap.ObservedAt.Time, verdict: "cannot_be_proven", reason: gap.Reason})
+	}
+	for _, x := range external {
+		observations = append(observations, taskProofObservation{id: x.ID, at: x.CheckedAt, verdict: "proven"})
 	}
 	return latestTaskProof(observations), nil
 }

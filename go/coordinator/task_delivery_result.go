@@ -1979,7 +1979,9 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		if len(open) == 0 && deref(t.WaitReason) != awaitingLiveCheckProof {
+		if fresh, err := taskLoad(q, t.ID); err != nil {
+			return "", time.Time{}, err
+		} else if len(open) == 0 && deref(fresh.WaitReason) != awaitingLiveCheckProof {
 			if _, err := taskTransition(q, t.ID, "blocked", awaitingLiveCheckProof); err != nil {
 				return "", time.Time{}, err
 			}
@@ -2307,9 +2309,27 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return taskAcceptanceResult{}, false, err
 	}
-	if latest.Kind != db.ExecutionKindAgentRun || designStageExecution(latest) || latest.State != db.ExecutionStateSucceeded ||
-		latest.Observation != db.ObservationConfirmed || latest.Outcome != "" {
+	if latest.Kind != db.ExecutionKindAgentRun || designStageExecution(latest) {
 		return result, false, resultErr
+	}
+	if latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome != "" {
+		// An unsuccessful verifier yields to an attached live check that proved this delivery.
+		checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID)
+		if err != nil || !checkTurn {
+			return result, false, resultErr
+		}
+		requirement, err := taskLiveCheck(t)
+		if err != nil || requirement == "" || registeredLiveCheck(t) != nil {
+			return result, false, resultErr
+		}
+		attached, err := taskDeliveryVerified(q, t, requirement, pr)
+		if err != nil || !attached {
+			return result, false, resultErr
+		}
+		var ran bool
+		if ran, err = q.db().TaskExternalProofExists(q.ctx(), db.TaskExternalProofExistsParams{TaskID: t.ID, VerificationKey: taskDeliveryCheckKey(t, requirement, pr)}); err != nil || !ran {
+			return result, false, resultErr
+		}
 	}
 	earlier, err := eligibleTaskResult(q, t.ID, true, pending, true, &pr)
 	if err != nil {

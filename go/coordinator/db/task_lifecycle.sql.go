@@ -1220,6 +1220,22 @@ func (q *Queries) TaskExternalLiveChecks(ctx context.Context, taskID string) ([]
 	return items, nil
 }
 
+const taskExternalProofExists = `-- name: TaskExternalProofExists :one
+SELECT EXISTS (SELECT 1 FROM task_external_live_check WHERE task_id=$1 AND verification_key=$2 AND matches AND affirmative)::boolean
+`
+
+type TaskExternalProofExistsParams struct {
+	TaskID          string
+	VerificationKey string
+}
+
+func (q *Queries) TaskExternalProofExists(ctx context.Context, arg TaskExternalProofExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskExternalProofExists, arg.TaskID, arg.VerificationKey)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskFailureDecisions = `-- name: TaskFailureDecisions :one
 SELECT coalesce(array_agg(id),'{}')::text[] FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet'

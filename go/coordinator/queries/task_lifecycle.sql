@@ -1276,3 +1276,6 @@ VALUES (@id,@task_id,@project_id,@verification_key,@matches,@affirmative,@checke
 
 -- name: TaskExternalLiveChecks :many
 SELECT * FROM task_external_live_check WHERE task_id=$1 ORDER BY checked_at, id;
+
+-- name: TaskExternalProofExists :one
+SELECT EXISTS (SELECT 1 FROM task_external_live_check WHERE task_id=$1 AND verification_key=$2 AND matches AND affirmative)::boolean;
