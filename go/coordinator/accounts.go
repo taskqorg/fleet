@@ -17,6 +17,7 @@ import (
 	"fleet/coordinator/db"
 	"fleet/obs"
 	"strings"
+	"time"
 )
 
 var accountName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,79}$`)
@@ -1750,6 +1751,59 @@ type resolvedAccount struct {
 	Taken               bool            `json:"taken"`
 	paused              bool
 	verifyQuotaIdentity bool
+}
+
+// accountPauseResume: when the pause on the subscription ends (ms), 0 when it records no end.
+func accountPauseResume(q *Request, id string) int64 {
+	change, err := balanceLatestChange(q, "account:"+id, "intake")
+	if err != nil {
+		return 0
+	}
+	expiry, _ := jsonAs[balanceExpiry](change.Payload)
+	if expiry.Until == nil || *expiry.Until <= nowMs() {
+		return 0
+	}
+	return *expiry.Until
+}
+
+// pausedWhy names a paused subscription with its resume time.
+func pausedWhy(name string, resumeAt int64) string {
+	if resumeAt <= 0 {
+		return "Subscription " + name + " is Paused"
+	}
+	return "Subscription " + name + " is Paused until " + time.UnixMilli(resumeAt).UTC().Format("Jan 2, 15:04 UTC")
+}
+
+// pinnedAccountPause: the pause on the subscription an experiment run pins, "" when it is not paused or not found.
+func pinnedAccountPause(q *Request, pin string) string {
+	as, err := accountRecs(q)
+	if err != nil || pin == "" {
+		return ""
+	}
+	links, err := activeQuotaLinksWithTrace(q, nil)
+	if err != nil {
+		return ""
+	}
+	for _, a := range as {
+		if a.ID != pin && a.Name != pin {
+			continue
+		}
+		pausedID := ""
+		if a.Intake == "paused" {
+			pausedID = a.ID
+		} else if root := quotaAccountID(a.ID, links.aliases); root != a.ID {
+			for _, r := range as {
+				if r.ID == root && r.Intake == "paused" {
+					pausedID = r.ID
+				}
+			}
+		}
+		if pausedID == "" {
+			return ""
+		}
+		return pausedWhy(a.Name, accountPauseResume(q, pausedID))
+	}
+	return ""
 }
 
 // mayTakeAccount reports whether the take settings or full-access exception cover this work.

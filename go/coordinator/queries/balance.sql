@@ -102,3 +102,12 @@ WHERE d.winner IS NOT NULL
       AND prior.winner IS NOT NULL AND (prior.at, prior.id) < (d.at, d.id)
   )
 ORDER BY e.started_at DESC, d.id DESC LIMIT 10;
+
+-- name: BalanceSummaryWork :many
+-- Agent runs that run or wait. A task run carries its task; a qualification trial carries its experiment and no task.
+SELECT id, state, host_id, (task_id IS NOT NULL)::boolean AS has_task
+FROM execution
+WHERE state IN ('preparing', 'running') AND kind = 'agent_run' AND tombstoned_at IS NULL
+ AND (task_id IS NOT NULL OR experiment_id IS NOT NULL)
+ AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id))
+ORDER BY seq;

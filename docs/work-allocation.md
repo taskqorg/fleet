@@ -139,12 +139,25 @@ Fleet exposes all four balancing tools (`balance_view`, `balance_set`, `balance_
 | Operation | Does | Authority |
 |---|---|---|
 | `balance_view {project?, window?}` | Every item with its effective state: hosts (intake, cap, running of slots), accounts (intake, preference, reading, `expectedUnused`, who may use it, and each login with its host and state), configured model preferences (own or inherited, visible without model class access), model classes (effective candidate order for the caller), agent kind preferences with installation values and each effective preference marked own or inherited, installation preference previews (first ordinary coding candidate and whether the setting changes that tier’s current order), projects with `only` lists; each with `until`, set by, reason and `queuedAffected`. Plus visible queued runs and their wait reasons, the open suggestions, the placement order in plain words, and the latest picks and moves with their reasons. | Person; rows filtered by existing visibility |
-| `balance_summary {}` | Counts of occupied slots, queued agent runs and out-of-intake hosts, with the same visibility and counting rules as `balance_view`. | Person; rows filtered by existing visibility |
+| `balance_summary {}` | Counts of occupied slots, queued task runs and out-of-intake hosts, with the same visibility and counting rules as `balance_view`. `running` and `queued` count task runs: agent runs that have a task, once each. Qualification runs (no task) are the separate `qualification` entry of `groups`, never part of the project queue. Each group lists its waits as `{reason, count}` with the run's own cause: a quota wait with its reset time, a paused subscription with its resume time; a quota observation never hides a pause. Reporting only: it changes no run state, admission or dispatch. | Person; rows filtered by existing visibility |
 | `balance_set {item, field, value, preferenceScope?, until?, reason?, dryRun?}` | Writes one field above, with its audit row and wakes dispatch. With `dryRun`, writes nothing and returns what would change: queued runs that would move or wait, running work left as is. Without it, returns the same report and the change id. For a harness or model, the default scope is `installation`. Pass `preferenceScope: "director"` to narrow the caller’s own work. | As in [Balance state](#balance-state) |
 | `balance_undo {change}` | Restores the previous value and wakes dispatch. If that field has changed again, returns a conflict. | Same as the change |
 | `hosts_update {id, intake?, maxConcurrent?, harnesses?, autoUpdate?}` | Updates host settings, including intake, cap and harness placement. | Host holder or owner |
 | `route_decisions {execution}` | Why a run waits or went where it went. | Existing |
 | `definition_*` with kind `model-class` | Read and edit model classes. | Existing definition authority |
+
+### Balance summary example
+
+`balance_summary` answers for the project's task runs first and lists qualification runs apart, so a queue of trials is not read as a balancing fault. A group names one reason per cause, each with its own time. Example reply (invented):
+
+```json
+{"running": 2, "queued": 0, "hostsOut": 0,
+ "groups": [
+  {"kind": "task", "running": 2, "queued": 0, "waits": []},
+  {"kind": "qualification", "running": 0, "queued": 8, "waits": [
+    {"reason": "Waiting for Antigravity quota until Dec 14, 22:00 UTC", "count": 6},
+    {"reason": "Subscription fleet-primary is Paused until Dec 15, 15:10 UTC", "count": 2}]}]}
+```
 
 Host cap and resource intake use the existing host and subscription settings. Project restrictions are saved as a project revision. An expiry restores the standing setting and adds an audit row. Newer edits take precedence.
 
