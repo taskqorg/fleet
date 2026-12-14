@@ -191,7 +191,8 @@ ORDER BY seq DESC LIMIT 1;
 -- name: WorkStallStage :exec
 UPDATE problem SET stall_since= @since::timestamptz, stall_stage= @stage::text,
   stall_deadline=sqlc.narg(deadline)::timestamptz, stall_pass_id=NULL,
-  owner_bot_id=sqlc.narg(owner_bot_id)::text,
+  -- The owner stage waits for a person: the bot owner stays. Other stages set exactly what the caller names.
+  owner_bot_id=CASE WHEN @stage::text = 'owner' THEN coalesce(sqlc.narg(owner_bot_id)::text, owner_bot_id) ELSE sqlc.narg(owner_bot_id)::text END,
   wake_reason=CASE WHEN sqlc.narg(owner_bot_id)::text IS NULL OR @stage::text IN ('diagnosis','owner') THEN NULL ELSE 'changed' END,
   quiet_wakes=0, question_id=NULL
 WHERE id= @id AND state='open';

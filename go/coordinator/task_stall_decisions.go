@@ -163,7 +163,8 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	d.Escalation = "work-stall"
 	text := workStallCardText(e, t, lang)
 	if len(d.Actions) == 0 {
-		if p.OwnerBotID != nil {
+		// The owner stage keeps its bot owner while a person decides, so the stage, not a missing owner, marks this card.
+		if p.OwnerBotID != nil && (p.StallStage == nil || *p.StallStage != "owner") {
 			return "", recoveryCardFault(q, p, "")
 		}
 		d.Escalation = "only-you"

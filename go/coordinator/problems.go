@@ -689,6 +689,26 @@ func problemsAdoptOnResume(q *Request, botID string) error {
 	return problemsAdopt(q, botID, b.Settings.Duty)
 }
 
+// problemsAdoptOwnerless: every watchdog pass gives open Problems without an owner to an unpaused duty bot that
+// names them (owner decision 2026-12-13, A). A Problem of a project whose duty is paused stays ownerless for the
+// owner: a paused project duty never hands it to the system duty. The ownerless rule alerts after an hour.
+func problemsAdoptOwnerless(q *Request) error {
+	duties, err := problemDuties(q)
+	if err != nil {
+		return err
+	}
+	for _, d := range duties {
+		if d.paused {
+			continue
+		}
+		system := d.system
+		if err := problemsAdopt(q, d.bot, &contract.BotDuty{Problems: &contract.BotProblemDuty{System: &system, Projects: d.projects}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Operations.
 
 func init() {
@@ -917,7 +937,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	if r.Close != nil && p.StallStage != nil {
 		return contract.ProblemUpdateReply{}, fail(409, "Resolve the task blocker. Fleet clears the stall when it observes recovery.")
 	}
-	if r.Close != nil && isReviewReplanProblem(p) && jsonPathString(p.Data, "restartState") != "" {
+	if r.Close != nil && isReviewReplanProblem(p) {
 		t, err := taskLoad(q, jsonPathString(p.Data, "taskId"))
 		if err != nil && !errors.Is(err, errNotFound) {
 			return contract.ProblemUpdateReply{}, err
@@ -1784,6 +1804,9 @@ func problemsWatch(q *Request) error {
 		return err
 	}
 	if err := botFailures(q); err != nil {
+		return err
+	}
+	if err := problemsAdoptOwnerless(q); err != nil {
 		return err
 	}
 	bots, err := q.db().ProblemDutyHealth(q.ctx())
