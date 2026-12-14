@@ -201,7 +201,7 @@ func shareUnusable(c *candidate) bool {
 	code, _ := ClassifyCauseString(c.Cause)
 	switch code {
 	case RefusalSubscriptionPaused, RefusalSubscriptionLimit, RefusalHostOffline, RefusalHostUpdating, RefusalHostPaused,
-		RefusalHostRemoved, RefusalPlacementOnlyHost, RefusalPlacementOnlySubscription, RefusalSubscriptionHarness:
+		RefusalHostRemoved, RefusalPlacementOnlyHost, RefusalPlacementOnlySubscription, RefusalSubscriptionHarness, RefusalSubscriptionModel:
 		return true
 	}
 	return eligibilityRefusal(code)

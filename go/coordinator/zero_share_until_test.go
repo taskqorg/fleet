@@ -28,6 +28,7 @@ func TestZeroShareOverrideRows(t *testing.T) {
 		{"claude host offline", with(&candidate{Harness: "claude", Skipped: "Offline", Cause: "host:h:offline"}), true, "codex"},
 		{"claude host updating", with(&candidate{Harness: "claude", Skipped: "Updating", Cause: "host:h:updating"}), true, "codex"},
 		{"no subscription applies", with(&candidate{Harness: "claude", Skipped: "None", Cause: "director:alex:fleet:claude"}), true, "codex"},
+		{"claude subscription lacks the model", with(&candidate{Harness: "claude", Skipped: "No model", Cause: "subscription:s:model:sonnet"}), true, "codex"},
 		{"claude has no route at all", ready(), true, "codex"},
 		{"claude saturated by concurrency keeps the wait", with(&candidate{Harness: "claude", Skipped: "Full", Cause: "host:h:concurrency"}), false, ""},
 		{"claude saturated by load keeps the wait", with(&candidate{Harness: "claude", Skipped: "Busy", Cause: "host:h:overloaded"}), false, ""},
