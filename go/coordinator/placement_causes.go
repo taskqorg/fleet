@@ -541,7 +541,7 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 		}
 		code, _ := ClassifyCauseString(c.Cause)
 		switch {
-		case eligibilityRefusal(code), code == RefusalPlacementOnlySubscription && c.Subscription == nil:
+		case eligibilityRefusal(code), code == RefusalPlacementOnlySubscription && c.drawnKind != "":
 			// The project's own subscription list leaves the director no subscription at all.
 			refused = true
 		case code == RefusalSubscriptionPaused && c.Subscription != nil:
@@ -555,6 +555,7 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 			harnesses = append(harnesses, c.Harness)
 		}
 	}
+	slices.Sort(harnesses) // the draw orders kinds per run; one cause per set of kinds
 	if !refused || len(harnesses) == 0 {
 		return "", "", ""
 	}

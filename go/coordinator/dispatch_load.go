@@ -129,13 +129,13 @@ func rankSubscriptionPreferences(cs []*candidate, k *dispatchContext, now int64)
 	}
 }
 
-// ownBeforeLoans moves a loan behind every non-loan route of the same harness and model, and the project's loans
+// ownBeforeLoans moves a loan behind every non-loan route of the same kind, whatever its model or tier, and the project's loans
 // before the installation's, whatever a spare host or a reset time ranked. Only slots of the same pair are exchanged,
 // so the order across kinds that the share draw and the class set stays.
 func ownBeforeLoans(cs []*candidate) {
-	groups := map[[2]string][]int{}
+	groups := map[string][]int{}
 	for i, c := range cs {
-		groups[[2]string{c.Harness, c.Model}] = append(groups[[2]string{c.Harness, c.Model}], i)
+		groups[c.Harness] = append(groups[c.Harness], i)
 	}
 	for _, positions := range groups {
 		routes := make([]*candidate, len(positions))

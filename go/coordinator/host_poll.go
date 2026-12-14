@@ -1072,7 +1072,17 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 	if err != nil {
 		return false, err
 	}
-	return account.Intake != "paused" && account.Holder == binding.Holder &&
+	if account.Intake == "paused" {
+		return false, nil
+	}
+	if links, err := activeQuotaLinksWithTrace(q, nil); err != nil {
+		return false, err
+	} else if root := links.aliases[account.ID]; root != "" && root != account.ID { // the group's pause applies to every login
+		if rootRow, err := q.db().AccountRowOf(q.ctx(), root); err == nil && deref(rootRow.Intake) == "paused" {
+			return false, nil
+		}
+	}
+	return account.Holder == binding.Holder &&
 		(binding.Loan != "" || account.Holder == director.Email || fullAccess(director) || project != "" && inList(takeProjectsOf(account.Take), project)), nil
 }
 

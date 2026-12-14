@@ -288,22 +288,22 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 // lendingAllowed: only task work placed by the installation's shares may borrow a subscription. Taskless runs,
 // fixed profiles, pins, reviewers, pipeline and Lab runs, continuations, children and handoffs keep their placement.
 // A start already bound to a model class stays eligible, so the replacement of an unhanded loan keeps its route.
-func (a *App) lendingAllowed(q *Request, e *dispatchExecution, k *dispatchContext, pinned bool) (bool, error) {
+func (a *App) lendingAllowed(q *Request, e *dispatchExecution, k *dispatchContext, pinned bool) (bool, *modelClassBinding, error) {
 	if pinned || e.Dispatch == nil || e.SessionID == "" || e.PipelineRunID != nil || deref(e.ExperimentID) != "" || e.ReviewReplan {
-		return false, nil
+		return false, nil, nil
 	}
 	installation, err := k.directorSettings(q, installationBalanceKey)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	marked, err := sessionMarkedStart(q, e)
 	if err != nil || !shouldDrawBalance(e, installation, marked) {
-		return false, err
+		return false, nil, err
 	}
 	s, err := dispatchSessionByID(q, e.SessionID)
 	if err != nil || s.TaskID == "" {
-		return false, err
+		return false, nil, err
 	}
 	p, _ := profileOf(e.AgentConfig)
-	return p.ModelClass != "" || s.ModelBinding != nil, nil
+	return p.ModelClass != "" || s.ModelBinding != nil, s.ModelBinding, nil
 }
