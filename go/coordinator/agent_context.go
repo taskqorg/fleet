@@ -1074,8 +1074,7 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 		Environments []struct {
 			HostID string `json:"hostId"`
 		} `json:"environments"`
-		Roles map[string]json.RawMessage `json:"roles"`
-		Repos []projectRepo              `json:"repos"`
+		Repos []projectRepo `json:"repos"`
 	}](project)
 	hosts := make([]string, 0, len(settings.Environments)+1)
 	for _, env := range settings.Environments {
@@ -1099,38 +1098,45 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 			out.Hosts = append(out.Hosts, contract.ProjectReadinessHost{HostId: hid, Problem: ptr("unregistered host " + hid)})
 			continue
 		}
-		// A host job is no conversation: no session. The caller's session may read its result (execution_status).
-		id := newID()
-		e := agentExecution{ID: id, ExecutionID: id, HostID: &hid, State: "preparing", CreatedAt: nowMs(), Actor: "program-worker", ProjectID: pid,
-			ReadinessOfSessionID: deref(r.CallerSessionId)}
-		if err := executionPut(q, &e); err != nil {
-			return none, err
-		}
-		roles := map[string]string{}
-		for role, v := range settings.Roles {
-			vs, _ := jsonText(v)
-			if p := roleProfile(q, vs); p != nil {
-				roles[role] = firstString(agentView[agentProfile](p).Harness, "codex")
-			} else {
-				roles[role] = vs
-			}
-		}
-		pr := recOf(project) // the project as the host reads it: its profile ids and their harnesses
-		pr["profileIds"] = json.RawMessage("null")
-		if jsonGiven(pr["roles"]) {
-			pr["profileIds"] = pr["roles"]
-		}
-		pr["roles"] = jsonBytes(roles)
-		c := agentCommand{ID: newID(), ExecutionID: id, HostID: hid, ProjectID: pid, Kind: "readiness", Status: "pending", Payload: jsonBytes(struct {
-			ProjectID string                     `json:"projectId"`
-			Project   map[string]json.RawMessage `json:"project"`
-		}{pid, pr})}
-		if err := commandPut(q, &c); err != nil {
+		id, err := queueProjectReadiness(q, pid, hid, deref(r.CallerSessionId), project, "")
+		if err != nil {
 			return none, err
 		}
 		out.Hosts = append(out.Hosts, contract.ProjectReadinessHost{HostId: hid, ExecutionId: &id})
 	}
 	return out, nil
+}
+
+// A host job has no conversation. The caller's session can read its result.
+func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, project rawObject, checkoutDirector string) (string, error) {
+	id := newID()
+	e := agentExecution{ID: id, ExecutionID: id, HostID: &hostID, State: "preparing", CreatedAt: nowMs(),
+		Actor: "program-worker", ProjectID: projectID, ReadinessOfSessionID: sessionID, DirectedBy: checkoutDirector,
+		CheckoutPreparation: checkoutDirector != ""}
+	if err := executionPut(q, &e); err != nil {
+		return "", err
+	}
+	roles := map[string]string{}
+	for role, v := range recOf(project["roles"]) {
+		vs, _ := jsonText(v)
+		if p := roleProfile(q, vs); p != nil {
+			roles[role] = firstString(agentView[agentProfile](p).Harness, "codex")
+		} else {
+			roles[role] = vs
+		}
+	}
+	pr := recOf(project) // the project as the host reads it: its profile ids and their harnesses
+	pr["profileIds"] = json.RawMessage("null")
+	if jsonGiven(pr["roles"]) {
+		pr["profileIds"] = pr["roles"]
+	}
+	pr["roles"] = jsonBytes(roles)
+	c := agentCommand{ID: newID(), ExecutionID: id, HostID: hostID, ProjectID: projectID, Kind: "readiness",
+		Status: "pending", Payload: jsonBytes(rawObject{"projectId": jsonBytes(projectID), "project": jsonBytes(pr)})}
+	if e.CheckoutPreparation {
+		c.HandedOut = ptr(false)
+	}
+	return id, commandPut(q, &c)
 }
 
 // taskFor: the task exists, and a project session only takes a task of its own project (exact: also a projectless one).

@@ -975,6 +975,12 @@ func (e *executor) reconcile() error {
 		if err == nil && e.live[execution] != nil {
 			continue
 		}
+		if cmd.PrepareCheckout != nil {
+			if err := e.runProjectCheckout(cmd); err != nil {
+				return err
+			}
+			continue
+		}
 		if personalScriptJob(cmd) {
 			var launched bool
 			cid, err := idOf(cmd, "id")

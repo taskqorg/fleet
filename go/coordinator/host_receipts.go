@@ -459,6 +459,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if c.ExecutionID != b.ExecutionId || c.HostID != b.HostId {
 		return nil, "", fail(403, "Command rejected")
 	}
+	if c.Status == "stopped" && c.StopDetail == checkoutHolderRevoked {
+		// An already delivered command can report after revocation. Retain
+		// the access refusal and avoid applying or retrying the stale receipt.
+		return contract.ReceiptReply{Ok: true}, "", nil
+	}
 	cur := receiptRank[c.Status]
 	restore := lateStartReceiptCandidate(c, status) &&
 		abandonedAgentRun(locked.Kind, locked.State, locked.Observation, locked.Problem)
@@ -508,6 +513,16 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		return nil, "", err
 	}
 	wasFinal, kind := e.terminal(), c.Kind
+	if b.PreparedCheckout != nil && (kind != string(contract.CommandKindPrepareCheckout) || status != "completed") {
+		return nil, "", fail(400, "Invalid prepared checkout receipt")
+	}
+	checkoutProblem := ""
+	if !wasFinal && kind == string(contract.CommandKindPrepareCheckout) && status == "completed" {
+		checkoutProblem, err = settleProjectCheckout(q, &e, c, deref(b.PreparedCheckout))
+		if err != nil {
+			return nil, "", err
+		}
+	}
 	if !wasFinal && b.NativeSpawn != nil {
 		observeNativeSpawn(q, &e, &c, b)
 	}
@@ -562,6 +577,10 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return contract.ReceiptReply{Ok: true}, "", nil
 		}
 	}
+	reason := deref(b.Error)
+	if checkoutProblem != "" {
+		status, reason = "failed", checkoutProblem
+	}
 	lost := false
 	confirmed := false
 	if (!wasFinal || restore) && kind != "steer" && (kind != "stop" || status == "stopped") {
@@ -583,11 +602,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if kind != "steer" && (status == "completed" || status == "failed" || status == "stopped") && !jsonGiven(e.FinishedAt) && !restore {
 		e.FinishedAt = jsonBytes(e.UpdatedAt)
 	}
-	if deref(b.Error) != "" {
-		e.Error = *b.Error
+	if reason != "" {
+		e.Error = reason
 	}
 	if !wasFinal && e.State == "failed" {
-		if err := recordExecutionProblem(q, e.ID, deref(b.Error)); err != nil {
+		if err := recordExecutionProblem(q, e.ID, reason); err != nil {
 			return nil, "", err
 		}
 	}

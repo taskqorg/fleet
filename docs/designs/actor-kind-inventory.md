@@ -32,8 +32,8 @@ site	audit.go auditChange q.agent != "" && q.person != nil [34fe759c8d0e5ff5]	no
 site	bots_runtime.go botTaskLinkOp q.agent != "" [2dcac94177c6b896]	1	Bot task link	Verifies the bot's binding to the run before it changes the link.
 site	connection_gateway.go connSnapshot project, email := deref(t.ProjectID), deref(t.DirectedBy) / project != "" && personEmail.MatchString(email) && !mayAccessProjectID(person(email), project) [4d0a466631b7c012]	1	Gateway token project scope	Removes a roster person's project-scoped token from the published snapshot when their project grant ends.
 site	connection_keys.go mayAnswerKeyRequest return q.agent == "" && fullAccess(q.person)	4	Connection key request	Uses the dedicated authority for the secret intake workflow.
-site	definitions_write.go appendRevision q.agent != "" [893c0a557f249415]	non-refusal	Definition revision audit record	Attributes the revision to its producing execution.
-site	definitions_write.go appendRevision q.person == nil && q.agent == "" [0b7ed4618a4a3fd6]	non-refusal	Definition revision audit record	Attributes revisions without an acting person or execution to the system.
+site	definitions_write.go appendRevisionWithDraft q.agent != "" [893c0a557f249415]	non-refusal	Definition revision audit record	Attributes the revision to its producing execution.
+site	definitions_write.go appendRevisionWithDraft q.person == nil && q.agent == "" [0b7ed4618a4a3fd6]	non-refusal	Definition revision audit record	Attributes revisions without an acting person or execution to the system.
 site	definitions_write.go draftOwner q.agent != "" [ea582dcc091f79b0]	non-refusal	Definition draft ownership	Uses the execution identity to keep drafts from distinct runs separate.
 site	design_renderer_readiness.go getDesignRendererReadiness !mayAccessProjectID(q.person, "fleet") || q.caller != nil && q.caller.ProjectID != "fleet" [56c03a7b9c890810]	1	Fleet renderer readiness	Prevents a credential granted to another project from reading Fleet renderer evidence.
 site	design_renderer_readiness.go getDesignRendererReadiness q.agent != "" [fc35566571f244d3]	1	Fleet renderer host probe	Requires the run to be bound to the Fleet project and the designated capture host.
@@ -77,6 +77,7 @@ site	product_choice.go productChoiceDefaultRecipient mayWriteProject(person) && 
 site	project_access.go isManagedMachinePrincipal return p != nil && p.MachineProjects != nil	non-refusal	Managed enrollment scope	Identifies whether the request principal has a managed credential grant so its bound project can be replayed.
 site	project_access.go refreshRequestAccess q.caller != nil [da942d50d358f0bf]	1	Project app access refresh	Keeps refreshed project access inside the app's assigned grant.
 site	project_access.go resolveAccessQuery !serviceGrantName.MatchString(email) [359b4045660ffe75]	1	Authenticated credential binding	A credential-shaped name must resolve through its active managed enrollment.
+site	project_checkout.go projectPrepareCheckout q.agent != "" [5c047d78772c52fd]	non-refusal	Checkout job result attribution	Links the host job and its readiness result to the initiating agent conversation.
 site	project_definitions.go projectWrite create && q.agent != "" [9c3af7905722d269]	non-refusal	Project creation attribution	Records creation in the calling execution's project context.
 site	projects.go init q.caller != nil [324bac1edfbd9138]	1	Project app run read	Prevents an app credential from reading pipelines owned by another requester.
 site	publishing.go resolvePublishingTarget q.agent == "" [b50dba5028497fa6]	legacy	Publishing veto	Allows a direct caller to resume a vetoed merge through a path excluded for runs.

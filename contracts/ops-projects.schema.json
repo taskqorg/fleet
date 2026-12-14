@@ -25,6 +25,13 @@
       "agent": "bound:project",
       "description": "Save a new revision of a project (requestId, projectId, baseRevision, content, optional repoSha); refused when the head moved. content.settings carries name and the optional description (one line, at most 160 characters) and domain (a host name such as example.com) that the project head shows, and the identity color (rose, violet, sky, teal, lime, sand, coral, slate) and pattern (solid, hatch) of its tile, absent for automatic; read the current content with project_detail first"
     },
+    "project_prepare_checkout": {
+      "read": false,
+      "errors": [400, 403, 404, 409],
+      "auth": "project:projectId",
+      "agent": "bound:project",
+      "description": "Prepare the primary repository checkout on hostId or all online executor hosts in scope using their existing credentials. Requires project_update authority. Reuse requestId to retrieve the original dispatch. Read each executionId with execution_status for failure reasons or the linked readinessExecutionId."
+    },
     "project_initial_access_revoke": {
       "read": false,
       "errors": [
@@ -135,6 +142,23 @@
     "ProjectUpdateReply": {
       "type": "object",
       "additionalProperties": true
+    },
+    "ProjectPrepareCheckoutRequest": {
+      "type": "object",
+      "required": ["projectId", "requestId"],
+      "properties": {
+        "projectId": {"type": "string"},
+        "requestId": {"type": "string", "maxLength": 200},
+        "hostId": {"type": "string"}
+      }
+    },
+    "ProjectPrepareCheckoutReply": {
+      "type": "object",
+      "required": ["projectId", "hosts"],
+      "properties": {
+        "projectId": {"type": "string"},
+        "hosts": {"type": "array", "items": {"$ref": "ops-tasks.schema.json#/$defs/ProjectReadinessHost"}}
+      }
     },
     "ProjectInitialAccessRevokeRequest": {
       "type": "object",

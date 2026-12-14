@@ -677,6 +677,9 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			if missing && !cv.firstStart() {
 				continue
 			}
+			if cv.Kind == string(contract.CommandKindPrepareCheckout) && !contract.HasCapability(caps, string(contract.CapabilityPrepareCheckoutV1)) {
+				continue
+			}
 			if cv.Kind == string(contract.CommandKindAccountInspect) {
 				cmd, err := commandGet(wq, cv.ID)
 				if err != nil {
@@ -959,12 +962,13 @@ func (p *preparedCommands) keep(host string, entries map[string]pollPreparedEntr
 
 // pollExecutionView: the fields of a command's execution the poll reads.
 type pollExecutionView struct {
-	AutomaticStop     string          `json:"automaticStop"`
-	ReviewReplan      bool            `json:"reviewReplan"`
-	StopRequested     *bool           `json:"stopRequested"`
-	TaskStopRequested *bool           `json:"taskStopRequested"`
-	ProjectID         json.RawMessage `json:"projectId"`
-	DirectedBy        json.RawMessage `json:"directedBy"`
+	CheckoutPreparation bool            `json:"checkoutPreparation"`
+	AutomaticStop       string          `json:"automaticStop"`
+	ReviewReplan        bool            `json:"reviewReplan"`
+	StopRequested       *bool           `json:"stopRequested"`
+	TaskStopRequested   *bool           `json:"taskStopRequested"`
+	ProjectID           json.RawMessage `json:"projectId"`
+	DirectedBy          json.RawMessage `json:"directedBy"`
 }
 
 const handoutPermissionWait = "Waiting for current project and message authority to hand out the command."
@@ -1167,7 +1171,8 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		return nil, nil
 	}
 	// Held-host trust: work that carries project content goes only to a host whose holder may see the project.
-	if k := cv.Kind; k == "start" || k == "script" || k == "delivery-step" || k == string(contract.CommandKindPublishing) {
+	checkoutWork := ev.CheckoutPreparation
+	if k := cv.Kind; k == "start" || k == "script" || k == "delivery-step" || k == string(contract.CommandKindPublishing) || checkoutWork {
 		project, _ := nonNil(rawAny(ev.ProjectID), rawAny(cv.ProjectID)).(string)
 		director, _ := rawAny(ev.DirectedBy).(string)
 		allowed, err := holderMayRun(wq, hostDoc.holder(), project, director)
@@ -1175,6 +1180,23 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, err
 		}
 		if !allowed {
+			if checkoutWork {
+				// A delivered response and a lost response both leave the
+				// command pending until a receipt arrives.
+				locked, err := wq.db().HostPollLockExecution(wq.ctx(), cv.ExecutionID)
+				if err != nil || !locked {
+					return nil, err
+				}
+				status, err := commandStatus(wq, cv.ID)
+				if err != nil || status != "pending" {
+					return nil, err
+				}
+				if err := stopPipelineCommand(wq, cv.gate(), checkoutHolderRevoked); err != nil {
+					return nil, err
+				}
+				_, err = executionTransition(wq, cv.ExecutionID, executionEvent{To: "failed", Problem: ptr(checkoutHolderRevoked)})
+				return nil, err
+			}
 			return nil, setStartHandoutWait(wq, cv, handoffStall, "The host holder lacks access to the project.")
 		}
 	}

@@ -149,6 +149,11 @@ func (e *executor) run(c M) error {
 			}
 		}
 		return e.finish(cmd, "failed", "")
+	case contract.CommandKindPrepareCheckout:
+		if typedErr != nil {
+			return e.finishReceipt(cmd, "failed", "", nil, nil, "invalid checkout preparation command")
+		}
+		return e.runProjectCheckout(cmd)
 	case contract.CommandKindReadiness:
 		req, _ := contractOf[contract.ProjectPayload](payload)
 		project, _ := projectContext(req.Project)
