@@ -105,8 +105,8 @@ ORDER BY e.started_at DESC, d.id DESC LIMIT 10;
 
 -- name: BalanceSummaryWork :many
 -- Task work and qualification trials that run or wait. A trial carries its experiment; task work has a task, or a
--- pipeline run (agent run, script host job or deferred step) whose own task it belongs to. Other runs (readiness
--- probes, untasked sessions) are neither. Pipeline runs and started steps are not listed: their agent run or host job is
+-- pipeline run (script host job or deferred step) whose own task it belongs to. An agent run is always a direct run.
+-- Host jobs without either (readiness probes) are neither. Pipeline runs and started steps are not listed: their agent run or host job is
 -- the work; a step that waits to start (placementWait) is listed itself.
 SELECT e.id, e.kind, e.state, e.host_id, (e.experiment_id IS NOT NULL)::boolean AS qualification,
  coalesce(e.data->>'placementWait', '')::text AS step_wait
@@ -115,6 +115,6 @@ WHERE e.tombstoned_at IS NULL
  AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id))
  AND ((e.state IN ('preparing', 'running') AND e.kind IN ('agent_run', 'host_job'))
    OR (e.kind = 'pipeline_step' AND e.state = 'preparing' AND e.data ? 'placementWait'))
- AND (e.experiment_id IS NOT NULL OR e.task_id IS NOT NULL
+ AND (e.kind = 'agent_run' OR e.experiment_id IS NOT NULL OR e.task_id IS NOT NULL
    OR EXISTS (SELECT 1 FROM execution p WHERE p.id = coalesce(e.data->>'pipelineRunId', e.parent_execution_id) AND p.task_id IS NOT NULL))
 ORDER BY e.seq;
