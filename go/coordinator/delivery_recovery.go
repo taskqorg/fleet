@@ -493,6 +493,23 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		return skip("change-superseded")
 	}
+	if o.closed && readErr == nil {
+		// A different open task recorded as a `blocks` prerequisite of this task already delivers a newer open change:
+		// the closure was a transfer, not an abandonment. Free-text PR bodies carry no authority here.
+		replaced, err := q.db().DeliveryClosedChangeReplaced(q.ctx(), db.DeliveryClosedChangeReplacedParams{
+			ProjectID: deref(t.ProjectID), Repo: target.ref.Slug, Provider: target.ref.Provider, Host: target.ref.Host,
+			Number: workerNumber(target.worker.Number), TaskID: id,
+		})
+		if err != nil {
+			return err
+		}
+		if replaced {
+			if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
+				return err
+			}
+			return skip("change-replaced-by-task")
+		}
+	}
 	if o.closed && readErr == nil && deref(t.WaitReason) == awaitingReviewReplan {
 		_, decision := closedChangeQuestionSpec(db.Problem{}, target, o, o.head, false)
 		if _, _, err := closedChangeReplan(q, t, decision.ClosedChange); errors.Is(err, errTaskWaitingReviewReplan) {

@@ -149,6 +149,51 @@ func (q *Queries) DeliveryClosedAnswered(ctx context.Context, arg DeliveryClosed
 	return column_1, err
 }
 
+const deliveryClosedChangeReplaced = `-- name: DeliveryClosedChangeReplaced :one
+SELECT EXISTS (
+ SELECT 1 FROM task_dependency d
+ JOIN task r ON r.id = d.depends_on_task_id AND r.project_id = $1::text
+ JOIN execution e ON e.task_id = r.id AND e.project_id = r.project_id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+ CROSS JOIN LATERAL (
+  SELECT lower(a.value->>'state') AS state FROM audit_log a
+  WHERE a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
+   AND a.target = 'publishing:' || $2::text
+   AND a.value->>'provider' = $3::text AND a.value->>'host' = $4::text
+   AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+   AND coalesce(a.value->>'error', '') = ''
+   AND (a.value->>'number') ~ '^[0-9]+$' AND (a.value->>'number')::bigint > $5::bigint
+  ORDER BY a.seq DESC LIMIT 1
+ ) latest
+ WHERE d.task_id = $6::text AND d.kind = 'blocks' AND r.id <> d.task_id
+  AND r.state IN ('queued', 'in_progress', 'waiting') AND r.tombstoned_at IS NULL
+  AND latest.state IN ('open', 'opened')
+)::boolean
+`
+
+type DeliveryClosedChangeReplacedParams struct {
+	ProjectID string
+	Repo      string
+	Provider  string
+	Host      string
+	Number    int64
+	TaskID    string
+}
+
+// Whether a different open task, recorded as a `blocks` prerequisite of this task, has a newer change still open in the same repository.
+func (q *Queries) DeliveryClosedChangeReplaced(ctx context.Context, arg DeliveryClosedChangeReplacedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryClosedChangeReplaced,
+		arg.ProjectID,
+		arg.Repo,
+		arg.Provider,
+		arg.Host,
+		arg.Number,
+		arg.TaskID,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deliveryClosedDecision = `-- name: DeliveryClosedDecision :one
 SELECT coalesce((SELECT value->>'action' FROM audit_log
 WHERE target = $1::text AND field = 'delivery-closed-decision'

@@ -1678,3 +1678,60 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 		t.Fatalf("veto delivery problem retry = %d %v, want 409 unauthorized retry cause", code, body)
 	}
 }
+
+// A closure the PM made to transfer a slice to a linked open task is not an abandonment; any other closure keeps its card.
+func TestDeliveryClosedChangeReplacedByLinkedTask(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	cases := []struct {
+		name        string
+		link        bool   // the owning task records the replacement as a blocks prerequisite
+		replacement string // latest state of the replacement's change; "" publishes none
+		number      int    // the replacement change number
+		taskState   string
+		replaced    bool // the closure is recorded as a transfer
+	}{
+		{"proven supersession", true, "OPEN", 43, "queued", true},
+		{"no recorded link", false, "OPEN", 43, "queued", false},
+		{"replacement published nothing", true, "", 0, "queued", false},
+		{"replacement change closed too", true, "CLOSED", 43, "queued", false},
+		{"replacement change is older", true, "OPEN", 41, "queued", false},
+		{"replacement task finished", true, "OPEN", 43, "cancelled", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			slug := strings.NewReplacer(" ", "-").Replace(c.name)
+			project, repo, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "replaced-"+slug, "main", false)
+			replacement, rsid, rrun := newID(), newID(), newID()
+			lifecycleTask(t, e, replacement, rsid, rrun, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state=$3 WHERE id=$1", replacement, project, c.taskState)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", rrun, project)
+			if c.link {
+				lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES($1,$2,'blocks',$3)", taskID, replacement, project)
+			}
+			if c.replacement != "" {
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
+						ProjectId: ptr(project), SourceExecutionId: &rrun, Number: int64(c.number), State: c.replacement,
+						Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: strings.Repeat("b", 40), Branch: "fleet/" + rsid, BaseBranch: ptr("main"),
+					}, auditExtra{ProjectID: ptr(project)})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+			var skips, questions int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+				(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='delivery-recovery-skip' AND value->>'reason'='change-replaced-by-task'),
+				(SELECT count(*) FROM question WHERE task_id=$1 AND state='open')`, taskID).Scan(&skips, &questions); err != nil {
+				t.Fatal(err)
+			}
+			if (skips > 0) != c.replaced || (c.replaced && questions != 0) || (!c.link && questions == 0) {
+				t.Fatalf("replaced skips = %d, open questions = %d, want replaced %v", skips, questions, c.replaced)
+			}
+			var state string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM task WHERE id=$1`, taskID).Scan(&state); err != nil || state != "waiting" {
+				t.Fatalf("parent task state = %q, err %v", state, err)
+			}
+		})
+	}
+}

@@ -327,3 +327,24 @@ WHERE q.state = 'open'
   AND p.data->>'code' = 'delivery-observation-unavailable'
   AND p.data->>'change' = sqlc.arg(change)::text
 ORDER BY q.seq;
+
+-- name: DeliveryClosedChangeReplaced :one
+-- Whether a different open task, recorded as a `blocks` prerequisite of this task, has a newer change still open in the same repository.
+SELECT EXISTS (
+ SELECT 1 FROM task_dependency d
+ JOIN task r ON r.id = d.depends_on_task_id AND r.project_id = sqlc.arg(project_id)::text
+ JOIN execution e ON e.task_id = r.id AND e.project_id = r.project_id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+ CROSS JOIN LATERAL (
+  SELECT lower(a.value->>'state') AS state FROM audit_log a
+  WHERE a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
+   AND a.target = 'publishing:' || sqlc.arg(repo)::text
+   AND a.value->>'provider' = sqlc.arg(provider)::text AND a.value->>'host' = sqlc.arg(host)::text
+   AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+   AND coalesce(a.value->>'error', '') = ''
+   AND (a.value->>'number') ~ '^[0-9]+$' AND (a.value->>'number')::bigint > sqlc.arg(number)::bigint
+  ORDER BY a.seq DESC LIMIT 1
+ ) latest
+ WHERE d.task_id = sqlc.arg(task_id)::text AND d.kind = 'blocks' AND r.id <> d.task_id
+  AND r.state IN ('queued', 'in_progress', 'waiting') AND r.tombstoned_at IS NULL
+  AND latest.state IN ('open', 'opened')
+)::boolean;
