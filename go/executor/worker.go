@@ -764,7 +764,9 @@ func runWorker(args []string) error {
 	if spec.Kind == "harness" {
 		w := l.wire
 		acpProto := spec.ACP
-		errtrack.Go("worker.stdout", func() { readStdout(pr, rawLog, w, acpProto, lines, &stdoutEOF, func() bool { mu.Lock(); defer mu.Unlock(); return l.stopped }) })
+		errtrack.Go("worker.stdout", func() {
+			readStdout(pr, rawLog, w, acpProto, lines, &stdoutEOF, func() bool { mu.Lock(); defer mu.Unlock(); return l.stopped })
+		})
 	} else {
 		close(lines)
 	}
