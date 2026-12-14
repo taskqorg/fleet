@@ -150,8 +150,9 @@ func settleProjectCheckoutFailed(q *Request, e *agentExecution, c agentCommand) 
 	return nil
 }
 
-func commandRemoteMatches(kind string, raw json.RawMessage, wantRemote string) bool {
-	if wantRemote == "" {
+func commandMatchesProject(kind string, raw json.RawMessage, cfg preparationSettings, hostID string) bool {
+	primary := cfg.primaryRepo()
+	if primary == nil || primary.Remote == nil || *primary.Remote == "" {
 		return false
 	}
 	payload := raw
@@ -161,25 +162,51 @@ func commandRemoteMatches(kind string, raw json.RawMessage, wantRemote string) b
 	if json.Unmarshal(raw, &wrapped) == nil && len(wrapped.Payload) > 0 {
 		payload = wrapped.Payload
 	}
+	binding := cfg.primaryBinding(hostID)
 	switch kind {
 	case string(contract.CommandKindPrepareCheckout):
 		var p contract.PrepareCheckoutPayload
-		if json.Unmarshal(payload, &p) != nil || p.Repo.Remote == nil {
+		if json.Unmarshal(payload, &p) != nil || p.Repo.Remote == nil || *p.Repo.Remote != *primary.Remote {
 			return false
 		}
-		return *p.Repo.Remote == wantRemote
+		if binding != nil && p.CheckoutPath != nil && *p.CheckoutPath != binding.CheckoutPath {
+			return false
+		}
+		return true
 	case "readiness":
 		var p struct {
 			Project struct {
 				Repos []struct {
 					Remote string `json:"remote"`
 				} `json:"repos"`
+				Environments []struct {
+					HostID       string  `json:"hostId"`
+					CheckoutPath string  `json:"checkoutPath"`
+					Repo         *string `json:"repo"`
+				} `json:"environments"`
 			} `json:"project"`
 		}
-		if json.Unmarshal(payload, &p) != nil || len(p.Project.Repos) == 0 {
+		if json.Unmarshal(payload, &p) != nil || len(p.Project.Repos) != len(cfg.Repos) {
 			return false
 		}
-		return p.Project.Repos[0].Remote == wantRemote
+		for i := range cfg.Repos {
+			if p.Project.Repos[i].Remote != deref(cfg.Repos[i].Remote) {
+				return false
+			}
+		}
+		if binding != nil {
+			matchedPath := false
+			for _, env := range p.Project.Environments {
+				if env.HostID == hostID && env.CheckoutPath == binding.CheckoutPath {
+					matchedPath = true
+					break
+				}
+			}
+			if !matchedPath {
+				return false
+			}
+		}
+		return true
 	default:
 		return false
 	}
@@ -257,6 +284,17 @@ func missingForgeText(checkName, reason, repoSlug string) (string, bool) {
 	}
 }
 
+func missingOtherCheckText(checkName, target, reason string) string {
+	detail := checkName
+	if target != "" {
+		detail += " (" + target + ")"
+	}
+	if reason != "" {
+		return fmt.Sprintf("Readiness check %s failed: %s", detail, reason)
+	}
+	return fmt.Sprintf("Readiness check %s failed", detail)
+}
+
 func appendUnique(items []string, value string) []string {
 	if value == "" || slices.Contains(items, value) {
 		return items
@@ -280,6 +318,13 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 	connName := deref(primary.Connection)
 	needsForge := cfg.Execution.Forge
 	ref, hasRef := contract.ParseRepoRemote(wantRemote, deref(primary.Forge), deref(primary.Host))
+	hasForgeRepo := hasRef
+	for i := range cfg.Repos {
+		if _, ok := contract.ParseRepoRemote(deref(cfg.Repos[i].Remote), deref(cfg.Repos[i].Forge), deref(cfg.Repos[i].Host)); ok {
+			hasForgeRepo = true
+			break
+		}
+	}
 
 	var live []hostRecord
 	var latest []db.ProjectHostPreparationLatestRow
@@ -312,10 +357,15 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 	waveActive := false
 	for i := range latest {
 		row := &latest[i]
-		if !commandRemoteMatches(row.Kind, row.CommandPayload, wantRemote) {
+		hid := deref(row.HostID)
+		if !commandMatchesProject(row.Kind, row.CommandPayload, cfg, hid) {
 			continue
 		}
-		hid := deref(row.HostID)
+		onlineHost, hostOnline := onlineByID[hid]
+		active := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
+		if hostOnline && !active && onlineHost.onlineSince > 0 && row.ObservedAtMs < onlineHost.onlineSince {
+			continue
+		}
 		hj := jobsByHost[hid]
 		if hj == nil {
 			hj = &hostJobs{}
@@ -326,8 +376,7 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 		} else if row.Kind == "readiness" {
 			hj.ready = row
 		}
-		if (row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning) &&
-			now-row.CreatedAtMs < projectPreparationWaveGraceMs {
+		if active && (hostOnline || now-row.CreatedAtMs < projectPreparationWaveGraceMs) {
 			waveActive = true
 		}
 	}
@@ -345,7 +394,7 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 			Access:    contract.ProjectSetupCheckStateUnknown,
 			Missing:   []string{},
 		}
-		if needsForge {
+		if hasForgeRepo {
 			row.ForgeRepo = contract.ProjectSetupCheckStateUnknown
 		}
 		if binding := cfg.primaryBinding(h.ID); binding != nil {
@@ -421,6 +470,7 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 		// Evaluate readiness event checks when available.
 		var rdata contract.Readiness
 		hasReadiness := hj != nil && hj.ready != nil && len(hj.ready.ReadinessData) > 0 && json.Unmarshal(hj.ready.ReadinessData, &rdata) == nil
+		otherFailed := false
 		if hasReadiness {
 			var sawCheckout, sawRemote, sawForge bool
 			var checkoutBad, remoteBad, forgeBad bool
@@ -429,16 +479,32 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 				switch c.Check {
 				case "checkout":
 					sawCheckout = true
-					if c.Status != contract.CheckStatusOk {
+					if c.Status == contract.CheckStatusFailed {
 						checkoutBad = true
 						setReason(reason)
 					}
 				case "remote":
 					sawRemote = true
-					if c.Status != contract.CheckStatusOk {
+					if c.Status == contract.CheckStatusFailed {
 						remoteBad = true
 						setReason(reason)
-						msg, actionable := missingRemoteText(reason, repoSlug, connName)
+						targetSlug := firstString(c.Target, repoSlug)
+						msg, actionable := missingRemoteText(reason, targetSlug, connName)
+						row.Missing = appendUnique(row.Missing, msg)
+						if actionable {
+							ownerMissing = appendUnique(ownerMissing, msg)
+						}
+					}
+				case "forge-repo":
+					if !hasForgeRepo {
+						continue
+					}
+					sawForge = true
+					if c.Status == contract.CheckStatusFailed {
+						forgeBad = true
+						setReason(reason)
+						targetSlug := firstString(c.Target, repoSlug)
+						msg, actionable := missingForgeText(c.Check, reason, targetSlug)
 						row.Missing = appendUnique(row.Missing, msg)
 						if actionable {
 							ownerMissing = appendUnique(ownerMissing, msg)
@@ -449,7 +515,8 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 						continue
 					}
 					sawForge = true
-					if c.Status != contract.CheckStatusOk {
+					// Only confirmed failures (not unknown observations such as non-publisher hosts) are gaps.
+					if c.Status == contract.CheckStatusFailed {
 						forgeBad = true
 						setReason(reason)
 						msg, actionable := missingForgeText(c.Check, reason, repoSlug)
@@ -457,6 +524,12 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 						if actionable {
 							ownerMissing = appendUnique(ownerMissing, msg)
 						}
+					}
+				default:
+					if c.Status == contract.CheckStatusFailed {
+						otherFailed = true
+						setReason(firstString(reason, c.Check))
+						row.Missing = appendUnique(row.Missing, missingOtherCheckText(c.Check, c.Target, reason))
 					}
 				}
 			}
@@ -474,7 +547,7 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 					row.Access = contract.ProjectSetupCheckStateReady
 				}
 			}
-			if needsForge && sawForge {
+			if hasForgeRepo && sawForge {
 				if forgeBad {
 					row.ForgeRepo = contract.ProjectSetupCheckStateMissing
 				} else {
@@ -483,9 +556,10 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 			}
 		}
 
-		// Incorporate prepare_checkout failure details (especially when checkout failed before binding).
+		// Incorporate prepare-checkout failure details. A failed prepare-checkout (for example
+		// checkout-origin-mismatch) is never cleared by a follow-up readiness check that only sees .git.
 		if hj != nil && hj.prep != nil {
-			if hj.prep.ExecutionState == db.ExecutionStateFailed && row.Checkout != contract.ProjectSetupCheckStateReady {
+			if hj.prep.ExecutionState == db.ExecutionStateFailed {
 				row.Checkout = contract.ProjectSetupCheckStateBlocked
 				setReason(hj.prep.ExecutionError)
 				msg, actionable := missingCheckoutText(hj.prep.ExecutionError, repoSlug, connName)
@@ -499,18 +573,19 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 		}
 
 		// Fallback to live host poll capabilities when readiness has not observed forge yet.
-		if needsForge && row.ForgeRepo == contract.ProjectSetupCheckStateUnknown && hasRef {
+		if hasForgeRepo && row.ForgeRepo == contract.ProjectSetupCheckStateUnknown && hasRef {
 			if publishingHostHasRoute(onlineHost.capabilities, ref, onlineHost.id, appReady) {
 				row.ForgeRepo = contract.ProjectSetupCheckStateReady
 			}
 		}
 
-		// Summarize host state.
+		// Summarize host state. A failed readiness execution or check never reports Ready.
+		readinessFailed := (hasReadiness && !rdata.Ok) || (hj != nil && hj.ready != nil && hj.ready.ExecutionState == db.ExecutionStateFailed)
 		switch {
 		case row.Checkout == contract.ProjectSetupCheckStateMissing || row.ForgeRepo == contract.ProjectSetupCheckStateMissing || row.Access == contract.ProjectSetupCheckStateMissing:
 			row.State = contract.ProjectSetupCheckStateMissing
 			row.ReasonCode = firstString(firstReason, "missing_prerequisite")
-		case row.Checkout == contract.ProjectSetupCheckStateBlocked || row.ForgeRepo == contract.ProjectSetupCheckStateBlocked || row.Access == contract.ProjectSetupCheckStateBlocked || len(row.Missing) > 0:
+		case row.Checkout == contract.ProjectSetupCheckStateBlocked || row.ForgeRepo == contract.ProjectSetupCheckStateBlocked || row.Access == contract.ProjectSetupCheckStateBlocked || otherFailed || readinessFailed || len(row.Missing) > 0:
 			row.State = contract.ProjectSetupCheckStateBlocked
 			row.ReasonCode = firstString(firstReason, "preparation_blocked")
 		case row.Checkout == contract.ProjectSetupCheckStateReady && row.Access == contract.ProjectSetupCheckStateReady &&

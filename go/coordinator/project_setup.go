@@ -43,6 +43,7 @@ type projectSetupHost struct {
 	capabilities []string
 	connections  []string
 	seen         int64
+	onlineSince  int64
 }
 
 func projectSetupHosts(q *Request, now int64) ([]projectSetupHost, error) {
@@ -62,7 +63,7 @@ func projectSetupHosts(q *Request, now int64) ([]projectSetupHost, error) {
 				return nil, err
 			}
 			out = append(out, projectSetupHost{id: row.ID, holder: deref(row.Holder), browser: p.BrowserTargets,
-				active: valueOr(p.ActiveExecutions), capabilities: valueOr(p.Capabilities), connections: valueOr(p.GitConnections), seen: seen})
+				active: valueOr(p.ActiveExecutions), capabilities: valueOr(p.Capabilities), connections: valueOr(p.GitConnections), seen: seen, onlineSince: p.OnlineSince})
 		}
 		return out, nil
 	})

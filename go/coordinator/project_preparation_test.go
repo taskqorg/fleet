@@ -269,3 +269,228 @@ func TestProjectAutoPreparationAndOwnerAction(t *testing.T) {
 		t.Fatalf("expected both online hosts ready, got %+v", final)
 	}
 }
+
+func TestProjectPreparationReviewDefectClasses(t *testing.T) {
+	// F1 & F7: commandMatchesProject invalidates stale readiness on added secondary repo or changed checkoutPath.
+	cfgOne := preparationSettings{
+		Repos:        []contract.ProjectRepo{{Id: ptr("a"), Remote: ptr("https://github.com/taskqorg/a.git")}},
+		Environments: []projectEnvironment{{HostID: "h1", CheckoutPath: "/home/fleet-agent/projects/p1"}},
+	}
+	cfgTwo := preparationSettings{
+		Repos: []contract.ProjectRepo{
+			{Id: ptr("a"), Remote: ptr("https://github.com/taskqorg/a.git")},
+			{Id: ptr("b"), Remote: ptr("https://github.com/taskqorg/b.git")},
+		},
+		Environments: []projectEnvironment{{HostID: "h1", CheckoutPath: "/home/fleet-agent/projects/p1"}},
+	}
+	cfgMoved := preparationSettings{
+		Repos:        cfgOne.Repos,
+		Environments: []projectEnvironment{{HostID: "h1", CheckoutPath: "/home/fleet-agent/projects/p1-moved"}},
+	}
+	readyPayloadOne := jsonBytes(doc{"payload": doc{"project": doc{
+		"repos":        []doc{{"remote": "https://github.com/taskqorg/a.git"}},
+		"environments": []doc{{"hostId": "h1", "checkoutPath": "/home/fleet-agent/projects/p1"}},
+	}}})
+	prepPayloadOne := jsonBytes(doc{"payload": doc{
+		"projectId":    "p1",
+		"repo":         doc{"remote": "https://github.com/taskqorg/a.git"},
+		"checkoutPath": "/home/fleet-agent/projects/p1",
+	}})
+	for _, tc := range []struct {
+		name string
+		kind string
+		raw  json.RawMessage
+		cfg  preparationSettings
+		want bool
+	}{
+		{"matching readiness", "readiness", readyPayloadOne, cfgOne, true},
+		{"F1 added secondary repo invalidates readiness", "readiness", readyPayloadOne, cfgTwo, false},
+		{"F7 changed checkoutPath invalidates readiness", "readiness", readyPayloadOne, cfgMoved, false},
+		{"F7 changed checkoutPath invalidates prepare-checkout", string(contract.CommandKindPrepareCheckout), prepPayloadOne, cfgMoved, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := commandMatchesProject(tc.kind, tc.raw, tc.cfg, "h1"); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// F2, F4, F5, F6, F7 (offline->reconnect), F8 (online host past 2m grace) end-to-end against coordinator.
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	h1Hdr := map[string]string{"Authorization": "Bearer " + e.registerHost(t, "h1")}
+	h2Hdr := map[string]string{"Authorization": "Bearer " + e.registerHost(t, "h2")}
+	poll := func(host string, hdr map[string]string) []contract.Command {
+		t.Helper()
+		var out struct {
+			Commands []contract.Command `json:"commands"`
+		}
+		code, body := e.callJSON(t, "POST", "/api/hosts/poll", doc{
+			"hostId":       host,
+			"capabilities": []string{string(contract.CapabilityPrepareCheckoutV1)},
+		}, hdr)
+		if code != http.StatusOK {
+			t.Fatalf("poll %s: %d %s", host, code, body)
+		}
+		if err := json.Unmarshal(jsonBytes(body), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Commands
+	}
+	poll("h1", h1Hdr)
+	poll("h2", h2Hdr)
+
+	const pid = "prep-defects"
+	// Create project with default execution.forge: false (F2).
+	e.opInto(t, "project_create", doc{
+		"id":        pid,
+		"requestId": "prep-defects-create",
+		"content": doc{
+			"settings": doc{
+				"id":           pid,
+				"name":         "Prep Defects",
+				"contextFiles": []string{},
+				"repos":        []doc{{"id": "main", "remote": "https://github.com/taskqorg/prep-defects.git", "forge": "github"}},
+			},
+			"contextFiles": []doc{},
+		},
+	}, owner, &struct{}{})
+
+	c1 := poll("h1", h1Hdr)
+	c2 := poll("h2", h2Hdr)
+	if len(c1) != 1 || len(c2) != 1 {
+		t.Fatalf("expected 1 prepare-checkout per host, got h1=%d h2=%d", len(c1), len(c2))
+	}
+
+	sendReceipt := func(host string, hdr map[string]string, body doc) {
+		t.Helper()
+		if code, resp := e.callJSON(t, "POST", "/api/hosts/receipts", body, hdr); code != http.StatusOK {
+			t.Fatalf("receipt %s: %d %s", host, code, resp)
+		}
+	}
+	sendReadiness := func(host string, hdr map[string]string, cmd contract.Command, checks []contract.ReadinessCheck, ok bool) {
+		t.Helper()
+		if code, resp := e.callJSON(t, "POST", "/api/hosts/events", doc{
+			"hostId":      host,
+			"executionId": cmd.ExecutionId(),
+			"events": []doc{{
+				"id":        cmd.Id() + "-0",
+				"seq":       0,
+				"type":      string(contract.FleetEventTypeReadiness),
+				"timestamp": nowMs(),
+				"data":      contract.Readiness{HostId: host, Ok: ok, Checks: checks},
+			}},
+		}, hdr); code != http.StatusOK {
+			t.Fatalf("events %s: %d %s", host, code, resp)
+		}
+		st := "completed"
+		if !ok {
+			st = "failed"
+		}
+		sendReceipt(host, hdr, doc{"hostId": host, "commandId": cmd.Id(), "executionId": cmd.ExecutionId(), "status": st})
+	}
+
+	// F5: h1 fails prepare-checkout with checkout-origin-mismatch, yet follow-up readiness sees .git ok + unknown forge-merge (F4) + failed tool:node (F6).
+	sendReceipt("h1", h1Hdr, doc{
+		"hostId":      "h1",
+		"commandId":   c1[0].Id(),
+		"executionId": c1[0].ExecutionId(),
+		"status":      "failed",
+		"error":       "checkout-origin-mismatch",
+	})
+	r1 := poll("h1", h1Hdr)
+	if len(r1) != 1 {
+		t.Fatalf("expected readiness on h1, got %+v", r1)
+	}
+	sendReadiness("h1", h1Hdr, r1[0], []contract.ReadinessCheck{
+		{Check: "checkout", Target: "/home/fleet-agent/projects/" + pid, Status: contract.CheckStatusOk},
+		{Check: "remote", Target: "main", Status: contract.CheckStatusOk},
+		{Check: "forge-repo", Target: "taskqorg/" + pid, Status: contract.CheckStatusFailed, Reason: ptr("forge-repository-not-granted")},
+		{Check: "forge-merge", Target: "taskqorg/" + pid + "@main", Status: contract.CheckStatusUnknown, Reason: ptr("unknown: observe the App publisher on its configured host")},
+		{Check: "tool:node", Target: "codex-1", Status: contract.CheckStatusFailed, Reason: ptr("coding-tool-unready")},
+	}, false)
+
+	// F8: while h2 is STILL online and active even past 2 minutes, no owner question opens yet.
+	if err := e.app.store.Write(t.Context(), nil, nil, func(q *Request) error {
+		_, err := q.tx.Exec(q.ctx(), "UPDATE execution SET updated_at = now() - interval '5 minutes', started_at = now() - interval '5 minutes' WHERE id = $1", c2[0].ExecutionId())
+		if err != nil {
+			return err
+		}
+		return reconcileProjectPreparationQuestion(q, pid)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var qHist struct {
+		Questions []struct {
+			ID    string `json:"id"`
+			Class string `json:"class"`
+			State string `json:"state"`
+			Text  string `json:"text"`
+		} `json:"questions"`
+	}
+	e.opInto(t, "question_history", doc{"projectId": pid}, owner, &qHist)
+	if len(qHist.Questions) != 0 {
+		t.Fatalf("F8: wave should remain active while h2 is online, got questions %+v", qHist.Questions)
+	}
+
+	// Finish h2 cleanly -> wave settles -> F2 raises owner_action for forge-repo on h1, F4 does NOT mention merge permission.
+	sendReceipt("h2", h2Hdr, doc{
+		"hostId":           "h2",
+		"commandId":        c2[0].Id(),
+		"executionId":      c2[0].ExecutionId(),
+		"status":           "completed",
+		"preparedCheckout": "/home/fleet-agent/projects/" + pid,
+	})
+	r2 := poll("h2", h2Hdr)
+	sendReadiness("h2", h2Hdr, r2[0], []contract.ReadinessCheck{
+		{Check: "checkout", Target: "/home/fleet-agent/projects/" + pid, Status: contract.CheckStatusOk},
+		{Check: "remote", Target: "main", Status: contract.CheckStatusOk},
+		{Check: "forge-repo", Target: "taskqorg/" + pid, Status: contract.CheckStatusOk},
+	}, true)
+
+	e.opInto(t, "question_history", doc{"projectId": pid}, owner, &qHist)
+	if len(qHist.Questions) != 1 {
+		t.Fatalf("F2: expected 1 owner_action question, got %+v", qHist.Questions)
+	}
+	qText := qHist.Questions[0].Text
+	if !strings.Contains(qText, "FLEET_FORGE_REPOSITORIES") {
+		t.Fatalf("F2: expected FLEET_FORGE_REPOSITORIES in question, got %s", qText)
+	}
+	if strings.Contains(qText, "merge permission") {
+		t.Fatalf("F4: unknown forge-merge must not ask for merge permission, got %s", qText)
+	}
+
+	var status contract.ProjectReadinessReply
+	e.opInto(t, "project_readiness", doc{"projectId": pid, "mode": "status"}, owner, &status)
+	byHost := map[string]contract.ProjectSetupHost{}
+	for _, h := range status.Setup.Hosts {
+		byHost[h.HostId] = h
+	}
+	if byHost["h1"].Checkout != contract.ProjectSetupCheckStateBlocked {
+		t.Fatalf("F5: failed prepare-checkout must stay blocked, got %+v", byHost["h1"])
+	}
+	if !strings.Contains(strings.Join(byHost["h1"].Missing, " | "), "tool:node") {
+		t.Fatalf("F6: failed tool:node must appear in missing[], got %+v", byHost["h1"].Missing)
+	}
+	if byHost["h2"].State != contract.ProjectSetupCheckStateReady {
+		t.Fatalf("expected h2 ready, got %+v", byHost["h2"])
+	}
+
+	// F7: simulate h2 going offline and reconnecting -> old receipt is stale, h2 reads unknown until rechecked.
+	if err := e.app.store.Write(t.Context(), nil, nil, func(q *Request) error {
+		_, err := q.tx.Exec(q.ctx(), "UPDATE host_observation SET last_seen_at = now() - interval '10 minutes' WHERE id = 'h2'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.app.pollMu.Lock()
+	delete(e.app.heartbeats, "h2")
+	e.app.pollMu.Unlock()
+	poll("h2", h2Hdr)
+	e.opInto(t, "project_readiness", doc{"projectId": pid, "mode": "status"}, owner, &status)
+	for _, h := range status.Setup.Hosts {
+		if h.HostId == "h2" && h.State != contract.ProjectSetupCheckStateUnknown {
+			t.Fatalf("F7: reconnected h2 must read unknown without fresh check, got %+v", h)
+		}
+	}
+}
