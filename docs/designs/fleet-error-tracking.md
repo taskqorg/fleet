@@ -67,7 +67,25 @@ Dispatch requests the `bugsink` connection for each project worker turn with a n
 
 Bugsink alerts (new issue, regression, unmute; [alerts](https://www.bugsink.com/docs/alerts/)) go to a custom webhook on each `fleet-*` project: `POST http://127.0.0.1:9470/api/bugsink/alert/<secret>`, the coordinator on PDS18's loopback (Caddy sends no unauthenticated request to it, and Bugsink runs with host networking). Bugsink signs nothing, so the secret is the last path segment, compared in constant time with the content of `FLEET_BUGSINK_ALERT_SECRET_FILE` (read per alert; no file, the route answers 404).
 
-*   `alert_reason` `NEW` opens the problem `problem:bugsink:<issue UUID>` once while its cause is open; `REGRESSED` and `UNMUTED` reopen it whatever happened before; `TEST` opens nothing.
+*   `alert_reason` `NEW` opens the problem `problem:bugsink:<issue UUID>` once while its cause is open, after the issue passes the events-per-day threshold below; `REGRESSED` and `UNMUTED` reopen it whatever happened before, with no threshold: people resolved or muted the issue and it came back; `TEST` opens nothing.
+*   **Threshold.** A new issue opens its problem once it averages five events a day since its first event (`bugsinkOpenPerDay`; the first day counts as one day, so five events in the first 24 hours open it). On 2026-12-13 the three `fleet-*` projects held 207 unresolved issues: 55 had at most three events, and the 58 at five a day or more held 95% of all events. A `NEW` alert for an issue of a mapped project whose cause is not open and whose title is not ignored is held as a pending row in `bugsink_pending`, the only state between alert and problem. The `bugsink-pending` step of the `bugsink-reopen` pass reads each row with `issue_get` (`digested_event_count`, `first_seen`, `last_seen`) and applies the first matching line of this table; `TestBugsinkOpenThreshold` has one case per line. The row's age alone never deletes it.
+
+    | Situation | Row | Problem |
+    |---|---|---|
+    | `NEW` alert, no pass can read the issue (no `bugsink` connection, gateway or active key, or no Fleet project maps the Bugsink project) | none | opens at once (fallback) |
+    | `NEW` alert, cause open or title ignored | none | none |
+    | `NEW` alert otherwise, including a replay for a cause with a closed row | added | none |
+    | `REGRESSED` or `UNMUTED` alert | deleted | opens at once, no threshold |
+    | Read error, outage or invalid `last_seen` | kept, retried next pass | none |
+    | Bugsink reports resolved, muted or missing (its own 404) | deleted | none |
+    | `last_seen` more than seven days ago | deleted | none |
+    | Title now ignored, or cause already open | deleted | none |
+    | `first_seen` or `digested_event_count` missing or malformed (no evidence of a rate), or rate below five a day | kept | none |
+    | Rate at five a day or more, cause never closed (`last_seen` not required) | deleted | opens |
+    | Rate at five a day or more, cause closed before, `last_seen` after `closed_at` | deleted | opens |
+    | Rate at five a day or more, cause closed before, `last_seen` missing or not after `closed_at` | kept | none (a later event opens it) |
+
+    The last-close read and the open decision run in one `GLOBAL` write transaction, so a close since the Bugsink read counts. The shared issue decoder never rejects a response because `first_seen` or `digested_event_count` is malformed; it reads them as no evidence of a rate and keeps the `last_seen` observation the watch term needs. Without the `bugsink` connection the pass does nothing and rows stay.
 *   The problem text is fixed wording and the project name (checked against `^[a-z0-9][a-z0-9_-]{0,63}$`, else left out); the issue link `https://bugsink.ufobe.com/issues/issue/<id>/` is in the problem's data (`url`), never in its words (OR-38), and the issue id in `issueId` for `issue_get`. The title, values and every event field are reported data and never enter it, the same rule as for every problem ([system management, Problems](fleet-system-management.md#problems-anomalies-with-a-bot-owner)).
 *   The problem belongs to the Fleet project whose `errors.bugsink` names the Bugsink project; its owner is that project's duty bot (HAL0 for `fleet`). It is not a question.
 *   An issue whose reported title holds one of that project's `errors.ignore` substrings opens nothing; the issue stays in Bugsink, where people mute or resolve it. The title is only matched, never shown.
@@ -101,9 +119,9 @@ Bugsink alerts (new issue, regression, unmute; [alerts](https://www.bugsink.com/
 
 ## Verification
 
-`go test ./coordinator -run TestErrorsSetting` (the setting), `go test ./gateway -run 'TestBugsinkCatalogue|TestTextReply'` (each catalogue tool's path, bearer and id checks against a fake Bugsink) and `go test ./errtrack` (no DSN no events; pass errors and panics as events). The tunnel, the alert webhook, source maps and browser errors reaching Bugsink are checked live on the deployed site.
+`go test ./coordinator -run TestErrorsSetting` (the setting), `go test ./coordinator -run TestBugsinkOpenThreshold` (the threshold), `go test ./gateway -run 'TestBugsinkCatalogue|TestTextReply'` (each catalogue tool's path, bearer and id checks against a fake Bugsink) and `go test ./errtrack` (no DSN no events; pass errors and panics as events). The tunnel, the alert webhook, source maps and browser errors reaching Bugsink are checked live on the deployed site.
 
 ## Not built
 
 - Bugsink's own retention, quotas and backup are Bugsink's host configuration, outside this repository.
-- A cap on the problems alerts open: each new Bugsink issue opens one, and Bugsink's grouping, not Fleet, bounds their number.
+- A cap on the problems alerts open: each new Bugsink issue past the threshold opens one, and Bugsink's grouping, not Fleet, bounds their number.
