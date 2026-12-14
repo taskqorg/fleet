@@ -210,15 +210,15 @@ func ensureFreshBaseBeforePublish(ctx forgeContext, args publishingArgs) (publis
 	}
 	symOut, symErr := boundedOutput(hardenedGit("-C", ctx.Workdir, "symbolic-ref", "--short", "HEAD"), probeWait)
 	if symErr != nil || strings.TrimSpace(string(symOut)) != ctx.Branch {
-		return args, staleBaseUpdate{}, errors.New("stale base check: execution branch does not match HEAD")
+		return args, staleBaseUpdate{}, errors.New("execution branch changed")
 	}
 	headOut, err := boundedOutput(hardenedGit("-C", ctx.Workdir, "rev-parse", "--verify", "HEAD^{commit}"), probeWait)
 	if err != nil {
-		return args, staleBaseUpdate{}, errors.New("stale base check: execution head unavailable")
+		return args, staleBaseUpdate{}, errors.New("execution head unavailable")
 	}
 	curHead := strings.TrimSpace(string(headOut))
 	if args.ExpectedHeadSha != nil && strings.TrimSpace(*args.ExpectedHeadSha) != "" && curHead != strings.TrimSpace(*args.ExpectedHeadSha) {
-		return args, staleBaseUpdate{}, errors.New("local branch head does not match expectedHeadSha")
+		return args, staleBaseUpdate{}, errors.New("local branch head does not match reviewed head_sha")
 	}
 
 	if err := fetchStaleBaseRef(ctx, baseBranch); err != nil {
