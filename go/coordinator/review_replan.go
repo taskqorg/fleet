@@ -387,20 +387,39 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 	return "", now.Add(recoveryWindow), nil
 }
 
-// A recorded placement refusal on a replan start that never ran.
+// A recorded blocker on a replan start that never ran: a placement wait, the
+// run's wait detail, or a contended account lock. "" when Fleet recorded none.
 func reviewReplanPlacementBlocker(q *Request, id string) (string, error) {
 	raw, err := executionRawGet(q, id)
 	if err != nil {
 		return "", err
 	}
-	var wait *placementWait
 	if v, ok := raw["dispatchPlacementWait"]; ok {
-		wait, _ = asT[*placementWait](v)
+		if wait, _ := asT[*placementWait](v); wait != nil {
+			return "Placement could not start the replan: " + firstString(wait.Detail, string(wait.Code)), nil
+		}
 	}
-	if wait == nil {
-		return "", nil
+	run, err := getExecution(q, id)
+	if err != nil {
+		return "", err
 	}
-	return "Placement could not start the replan: " + firstString(wait.Detail, string(wait.Code)), nil
+	if run.WaitDetail != "" {
+		return "The replan could not start: " + run.WaitDetail, nil
+	}
+	if run.HostID != nil && run.AutomaticStop == "" {
+		var binding resolvedAccount
+		if json.Unmarshal(run.EffectiveAccount, &binding) == nil && binding.AccountID != "" {
+			_, err := accountForStartHandout(q, binding.AccountID)
+			var busy *handoutAccountLock
+			if errors.As(err, &busy) {
+				return "The replan could not start: " + busy.Error(), nil
+			}
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return "", err
+			}
+		}
+	}
+	return "", nil
 }
 
 func replanChange(t db.Task, ref reviewConvergenceRefusal) reviewConvergenceData {

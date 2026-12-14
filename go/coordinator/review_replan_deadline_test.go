@@ -86,7 +86,7 @@ func TestReviewReplanAccountContentionAndDeadline(t *testing.T) {
 		t.Fatalf("ready replans did not pass the still contended start or withheld replan: %v retry=%v (%v)", commands, retry, err)
 	}
 	releaseLater()
-	if got := replanDeadlineStep(t, e, task, time.Now().UTC()); got != "review replan timed out" {
+	if got := replanDeadlineStep(t, e, task, time.Now().UTC()); got != "review replan awaits restart" {
 		t.Fatalf("expired replan = %q", got)
 	}
 	checkReplanAccountReason(t, e, task, accounts[0])
@@ -101,7 +101,7 @@ func TestReviewReplanDeadlineRecordsAccountBeforePoll(t *testing.T) {
 	lifecycleSQL(t, e, "INSERT INTO managed_account(id,holder,intake,payload) VALUES($1,$2,'active','{}')", account, testOwnerEmail)
 	placeReplanForDeadline(t, e, plan, host, account)
 	release := holdStartAccount(t, e, account)
-	if got := replanDeadlineStep(t, e, task, plan.StartedAt.Add(recoveryWindow+time.Second)); got != "review replan timed out" {
+	if got := replanDeadlineStep(t, e, task, plan.StartedAt.Add(recoveryWindow+time.Second)); got != "review replan awaits restart" {
 		t.Fatalf("expired replan = %q", got)
 	}
 	release()
@@ -110,10 +110,12 @@ func TestReviewReplanDeadlineRecordsAccountBeforePoll(t *testing.T) {
 
 func checkReplanAccountReason(t *testing.T, e *testCoordEnv, task, account string) {
 	t.Helper()
-	var reason string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE task_id=$1 AND state='open' AND data ? 'reviewConvergence'`, task).Scan(&reason); err != nil ||
-		!strings.Contains(reason, (&handoutAccountLock{id: account}).Error()) {
-		t.Fatalf("owner card omitted the account lock reason: %q (%v)", reason, err)
+	// The account lock is a technical blocker: retained for duty, no owner scope question.
+	if n := replanOwnerCards(t, e, task); n != 0 {
+		t.Fatalf("owner cards for an account lock = %d, want 0", n)
+	}
+	if got := replanDeadlinePlan(t, e, task); !strings.Contains(got.StartBlocker, (&handoutAccountLock{id: account}).Error()) {
+		t.Fatalf("account lock reason not retained: %+v", got)
 	}
 }
 
@@ -263,5 +265,21 @@ func TestReviewReplanPlacementRefusalKeepsTechnicalRoute(t *testing.T) {
 	}
 	if n := replanOwnerCards(t, e, taskID); n != 0 {
 		t.Fatalf("owner cards after restart offer = %d, want 0", n)
+	}
+}
+
+// A recorded wait detail (for example a missing capability) is technical too.
+func TestReviewReplanWaitDetailKeepsTechnicalRoute(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, plan := startReplanForDeadline(t, e)
+	lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"waitDetail":"The host lacks executor capability start-access-v1."}'::jsonb WHERE id=$1`, plan.ExecutionID)
+	if got := replanDeadlineStep(t, e, taskID, plan.StartedAt.Add(recoveryWindow+time.Minute)); got != "review replan awaits restart" {
+		t.Fatalf("at the limit = %q", got)
+	}
+	if n := replanOwnerCards(t, e, taskID); n != 0 {
+		t.Fatalf("owner cards = %d, want 0", n)
+	}
+	if got := replanDeadlinePlan(t, e, taskID); !strings.Contains(got.StartBlocker, "start-access-v1") {
+		t.Fatalf("blocker not retained: %+v", got)
 	}
 }
