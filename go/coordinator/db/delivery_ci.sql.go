@@ -264,14 +264,15 @@ SELECT coalesce((
    SELECT 1 FROM (
     SELECT DISTINCT ON (a.target, a.value->>'provider', a.value->>'host', a.value->>'number')
      a.target, a.value->>'provider' AS provider, a.value->>'host' AS host, a.value->>'number' AS number,
-     lower(a.value->>'state') AS state, a.at
+     lower(a.value->>'state') AS state, coalesce(CASE WHEN a.value->'result'->>'observedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN (a.value->'result'->>'observedAt')::timestamptz END, a.at) AS at
     FROM execution e JOIN audit_log a ON a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
     WHERE e.task_id = l.id AND e.project_id = $1::text
      AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
      AND a.target LIKE 'publishing:%'
      AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
      AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
-    ORDER BY a.target, a.value->>'provider', a.value->>'host', a.value->>'number', a.seq DESC
+    ORDER BY a.target, a.value->>'provider', a.value->>'host', a.value->>'number',
+     coalesce(CASE WHEN a.value->'result'->>'observedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN (a.value->'result'->>'observedAt')::timestamptz END, a.at) DESC, a.seq DESC
    ) latest
    WHERE latest.state IN ('open', 'opened')
     AND NOT EXISTS (

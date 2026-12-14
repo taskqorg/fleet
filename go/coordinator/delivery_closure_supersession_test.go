@@ -163,6 +163,22 @@ func TestDeliveryClosureSupersededByLinkedTask(t *testing.T) {
 		}
 	})
 
+	t.Run("late-delivered open receipt predating retirement keeps the card", func(t *testing.T) {
+		f := supersessionScenario(t, e, "late-open")
+		f.retire(t, e, 42, f.head, f.closedAt)
+		f.publish(t, e, "2167", "open")
+		lifecycleSQL(t, e, `UPDATE audit_log SET value=jsonb_set(value,'{result}',jsonb_build_object('observedAt',$2::text))
+			WHERE target=$1 AND value->>'number'='2167'`, "publishing:"+f.repo, time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339Nano))
+		lifecycleSQL(t, e, `INSERT INTO forge_retirement(id, project_id, request_id, provider, forge_host, repo, repo_id,
+			provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, keep_branch, state, closed_at, closed_by)
+			VALUES ($1, $2, $1, 'github', 'github.com', $3, $3, $4, 2167, 'fleet/linked', 'main', 'fleet/', $5, $6, true, 'closed', $7, 'test')`,
+			newID(), f.project, f.repo, time.Now().UnixNano()+3, strings.Repeat("b", 40), testOwnerEmail, time.Now().Add(-time.Hour).Format(time.RFC3339Nano))
+		poll(f)
+		if open, skipped := f.counts(t, e); open != 1 || skipped {
+			t.Fatalf("late open receipt: open questions %d, skipped %t", open, skipped)
+		}
+	})
+
 	t.Run("a later retained closure time than the card is not proven", func(t *testing.T) {
 		f := supersessionScenario(t, e, "later-closure")
 		poll(f)
