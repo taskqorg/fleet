@@ -39,6 +39,7 @@ type reviewReplan struct {
 	OldText             string                             `json:"oldText"`
 	OldLiveCheck        string                             `json:"oldLiveCheck"`
 	CompleteDiff        bool                               `json:"completeDiff,omitempty"`
+	KeepByRule          bool                               `json:"keepByRule,omitempty"`
 	OldTextArtifact     string                             `json:"oldTextArtifact,omitempty"`
 	Proposal            *contract.TaskReviewReplanProposal `json:"proposal,omitempty"`
 	ProposedText        *string                            `json:"proposedText,omitempty"`
@@ -272,10 +273,32 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 		r.Change = replanChange(t, ref)
 		r.Finished, r.Escalated = false, false
 		r.EscalationReason = ""
+		r.KeepByRule = false
 		// The first proposal has already been tried. Offer a fresh owner
 		// amendment against the current scope without scheduling a replanner.
 		r.Proposal, r.ProposedText, r.ProposedLiveCheck = nil, nil, nil
 		r.ProposalTextHash = ""
+		shrinking, err := reviewFindingsShrinking(q, t.ID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if shrinking {
+			// No decision is stated and each round left fewer findings: the
+			// same candidate continues without asking the owner.
+			r.KeepByRule = true
+			id, err := problemRaiseID(q, reviewReplanSource, Problem{
+				Cause: p.Cause, ProjectID: deref(t.ProjectID), Text: "Review continues on the same candidate for " + firstString(deref(t.Code), t.ID),
+				Data: r, RefreshText: true, Unowned: true,
+			})
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			p, err = problemFind(q, id, "")
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			return reviewReplanApplied(now, &r, reviewReplanApply(q, t, p, &r, ""))
+		}
 		id, err := problemRaiseID(q, reviewReplanSource, Problem{
 			Cause: p.Cause, ProjectID: deref(t.ProjectID), Text: "Review did not converge after replan on " + firstString(deref(t.Code), t.ID),
 			Data: r, RefreshText: true,
@@ -589,7 +612,7 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 	if planning.Proposal != nil {
 		return fail(409, "The replan already recorded a proposal")
 	}
-	if r.LiveCheck != nil && registeredLiveCheck(t) != nil {
+	if r.LiveCheck != nil && registeredLiveCheck(t) != nil && strings.TrimSpace(*r.LiveCheck) != planning.OldLiveCheck {
 		return fail(409, "The live check is bound to a registered installation.")
 	}
 	proposal := r.ReviewReplan
@@ -855,11 +878,15 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		if changedDuringReplan && r.Proposal != nil {
 			r.Proposal.KeepHead = nil
 		}
-		if next.LiveCheck != nil && registeredLiveCheck(t) != nil {
-			return fail(409, "The live check is bound to a registered installation.")
-		}
+		r.KeepByRule = !changedDuringReplan && r.ProposedText != nil && replanPreservesCandidate(r.OldText, *r.ProposedText)
 		if next.LiveCheck != nil {
 			next.LiveCheck = ptr(strings.TrimSpace(*next.LiveCheck))
+			// Repeating the stored check changes nothing, registered or not.
+			if stored, _ := taskLiveCheck(t); *next.LiveCheck == stored {
+				next.LiveCheck = nil
+			} else if registeredLiveCheck(t) != nil {
+				return fail(409, "The live check is bound to a registered installation.")
+			}
 		}
 		if err := q.db().TaskUpdateFields(q.ctx(), next); err != nil {
 			return err
@@ -1004,7 +1031,7 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 	if open && !reviewReplanSamePR(pr, *rc) {
 		return reviewReplanNote(q, p, "The pull request changed after the replan. The current branch owner and head need verification before continuing.")
 	}
-	if open && r.Proposal != nil && deref(r.Proposal.KeepHead) == rc.PRHead && rc.PRHead != "" {
+	if open && rc.PRHead != "" && reviewReplanKeepsPR(r, rc.PRHead) {
 		observed, ready := reviewReplanHeadProof(q, t, *rc)
 		if !ready {
 			if q.reviewReplanWake == nil {
@@ -1505,4 +1532,90 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 		return reviewReplanFinish(q, p, &r)
 	}
 	return wakeTask(q, t.ID)
+}
+
+// A same-PR rule: a supplied keepHead was verified against the complete diff
+// when the proposal was saved; without one, text that only reorders or adds
+// design-first leaves the candidate in place.
+func reviewReplanKeepsPR(r *reviewReplan, head string) bool {
+	if r.Proposal != nil && r.Proposal.KeepHead != nil {
+		return *r.Proposal.KeepHead == head
+	}
+	return r.KeepByRule
+}
+
+func replanLines(text string) []string {
+	var out []string
+	for _, row := range strings.Split(text, "\n") {
+		if row = strings.TrimRight(row, " \t\r"); strings.TrimSpace(row) != "" {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+var replanDesignFirstMention = regexp.MustCompile(`(?i)design[\s*_-]*first`)
+
+// Reorder-only text has the same lines. Additive design-first keeps every
+// existing line, its wording and relative order, and adds only design-first
+// lines (and a Checklist heading when none exists).
+func replanPreservesCandidate(old, next string) bool {
+	oldLines, nextLines := replanLines(old), replanLines(next)
+	if slices.Equal(oldLines, nextLines) {
+		return false
+	}
+	sortedOld, sortedNext := slices.Sorted(slices.Values(oldLines)), slices.Sorted(slices.Values(nextLines))
+	if slices.Equal(sortedOld, sortedNext) {
+		return true
+	}
+	var extras []string
+	at := 0
+	for _, line := range nextLines {
+		if at < len(oldLines) && line == oldLines[at] {
+			at++
+		} else {
+			extras = append(extras, line)
+		}
+	}
+	if at != len(oldLines) || len(extras) == 0 {
+		return false
+	}
+	designFirst := false
+	for _, extra := range extras {
+		switch {
+		case replanDesignFirstMention.MatchString(extra):
+			designFirst = true
+		case strings.EqualFold(strings.Trim(strings.TrimSpace(extra), "#*_: "), "checklist"):
+		default:
+			return false
+		}
+	}
+	return designFirst
+}
+
+var replanFindingLine = regexp.MustCompile(`(?m)^F[0-9]+ \[`)
+
+// Findings shrink when the Fail rounds' counts never grow and end below the first.
+func reviewFindingsShrinking(q *Request, taskID string) (bool, error) {
+	rounds, err := q.db().TaskReviewRounds(q.ctx(), taskID)
+	if err != nil {
+		return false, err
+	}
+	var counts []int
+	for _, round := range rounds {
+		report, err := reviewRoundText(q, round, true)
+		if err != nil {
+			return false, err
+		}
+		if _, verdict, _ := reviewVerdictDetail(report); strings.HasPrefix(strings.ToLower(verdict), "fail") {
+			counts = append(counts, len(replanFindingLine.FindAllString(report, -1)))
+		}
+	}
+	if len(counts) > 3 {
+		counts = counts[len(counts)-3:]
+	}
+	if len(counts) < 2 || counts[len(counts)-1] >= counts[0] {
+		return false, nil
+	}
+	return slices.IsSortedFunc(counts, func(a, b int) int { return b - a }), nil
 }

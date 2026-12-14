@@ -1205,3 +1205,24 @@ func TestReviewReplanOwnerQuestionStatesTheDecision(t *testing.T) {
 		}
 	}
 }
+
+func TestReplanPreservesCandidate(t *testing.T) {
+	const old = "Adopt PR #7.\n\nChecklist:\n- Write tests.\n\nAcceptance:\n- Tests pass.\n- Question names the decision."
+	for name, tc := range map[string]struct {
+		next string
+		want bool
+	}{
+		"design first added to the checklist": {"Adopt PR #7.\n\nChecklist:\n- Design first against PR #7.\n- Write tests.\n\nAcceptance:\n- Tests pass.\n- Question names the decision.", true},
+		"design first with a new checklist":   {"Adopt PR #7.\n\nChecklist:\n- Design first against PR #7.\n- Write tests.\n\nAcceptance:\n- Tests pass.\n- Question names the decision.", true},
+		"checklist moved first":               {"Checklist:\n- Write tests.\n\nAdopt PR #7.\n\nAcceptance:\n- Tests pass.\n- Question names the decision.", true},
+		"unchanged":                           {old, false},
+		"unrelated extra line":                {"Adopt PR #7.\n\nChecklist:\n- Design first.\n- Also rewrite the UI.\n- Write tests.\n\nAcceptance:\n- Tests pass.\n- Question names the decision.", false},
+		"edited check":                        {"Adopt PR #7.\n\nChecklist:\n- Design first.\n- Write tests.\n\nAcceptance:\n- Tests mostly pass.\n- Question names the decision.", false},
+		"moved line within acceptance":        {"Adopt PR #7.\n\nChecklist:\n- Design first.\n- Write tests.\n\nAcceptance:\n- Question names the decision.\n- Tests pass.", false},
+		"no design first":                     {"Adopt PR #7.\n\nChecklist:\n- Write tests.\n- Other.\n\nAcceptance:\n- Tests pass.\n- Question names the decision.", false},
+	} {
+		if got := replanPreservesCandidate(old, tc.next); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}
