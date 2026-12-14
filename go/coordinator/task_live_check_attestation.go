@@ -169,7 +169,7 @@ func init() {
 		if err != nil {
 			return none, err
 		}
-		summary := map[string]any{"outcome": row.Outcome, "complete": row.Complete, "observed": truncateRunes(row.Observed, 600), "installedVersion": row.InstalledVersion,
+		summary := map[string]any{"outcome": row.Outcome, "complete": row.Complete, "observed": truncateRunes(row.Observed, 600), "installedVersion": truncateRunes(row.InstalledVersion, 200),
 			"checkedAt": row.CheckedAt, "recordedBy": row.RecordedBy, "counted": counted}
 		if err := audit(q, "task:"+t.ID, "live_check_attached", nil, summary, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return none, err
