@@ -1007,6 +1007,17 @@ func jsOr(v any) string {
 	return js(v)
 }
 
+func threadRowsSearchSession(q *Request, sessionID string, ids []string, from int64, limit int, pattern string) ([]trow, error) {
+	rs, err := q.db().ThreadRowsSearchSession(q.ctx(), db.ThreadRowsSearchSessionParams{
+		SessionID: sessionID, Ids: ids, FromSeq: from, Lim: int32(limit), Pattern: pattern,
+	})
+	out := make([]trow, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, trow{r.Seq, r.Src, r.V})
+	}
+	return out, err
+}
+
 func threadSearch(q *Request, b *contract.ThreadSearchRequest) (contract.ThreadSearchReply, error) {
 	var none contract.ThreadSearchReply
 	key, err := threadKeyOf(b.Key)
@@ -1041,7 +1052,13 @@ func threadSearch(q *Request, b *contract.ThreadSearchRequest) (contract.ThreadS
 	}
 	hits, seen := []contract.SearchHit{}, map[string]bool{}
 	for {
-		batch, err := threadRows(q, ids, "<", cursor, limit+1, &like)
+		var batch []trow
+		var err error
+		if key.session != "" {
+			batch, err = threadRowsSearchSession(q, key.session, ids, cursor, limit+1, like)
+		} else {
+			batch, err = threadRows(q, ids, "<", cursor, limit+1, &like)
+		}
 		if err != nil {
 			return none, err
 		}

@@ -1139,11 +1139,14 @@ func sessionView(q *Request, sid string) (sessionQueues, error) {
 	if err != nil {
 		return out, err
 	}
-	out.Queued = []map[string]json.RawMessage{}
+	out.Queued = make([]map[string]json.RawMessage, 0, len(ms))
+	pos := 0
 	for _, m := range ms {
-		v, err := queueView(q, m)
-		if err != nil {
-			return out, err
+		v := recOf(m)
+		v["queued"], v["position"] = json.RawMessage("true"), json.RawMessage("null")
+		if m.State == "queued" {
+			pos++
+			v["position"] = jsonBytes(pos)
 		}
 		out.Queued = append(out.Queued, v)
 	}

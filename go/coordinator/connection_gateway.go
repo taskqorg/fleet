@@ -161,7 +161,7 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 		}
 		snap.Connections[c.Name] = gc
 	}
-	toks, err := runTokensAll(q)
+	toks, err := runTokensOpen(q)
 	if err != nil {
 		return snap, err
 	}

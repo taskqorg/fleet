@@ -126,6 +126,28 @@ SELECT x.seq, x.src, x.v FROM (
 
 ) x ORDER BY x.seq DESC LIMIT @lim::int;
 
+-- name: ThreadRowsSearchSession :many
+-- Session-scoped thread_search: walk message_session and event_session backward with an OFFSET 0 fence
+-- so Postgres stops at @lim matches instead of scanning every execution in large bot sessions.
+SELECT x.seq, x.src, x.v FROM (
+ (
+  SELECT mm.seq, 'message'::text AS src, jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') AS v
+  FROM (SELECT * FROM message WHERE session_id = sqlc.arg(session_id)::text AND seq <= @from_seq::bigint ORDER BY seq DESC OFFSET 0) mm
+  WHERE mm.execution_id = ANY(@ids::text[]) AND mm.text ILIKE @pattern::text
+  LIMIT @lim::int
+ )
+ UNION ALL
+ (
+  SELECT ev.seq, 'event'::text AS src, jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') AS v
+  FROM (SELECT * FROM event WHERE session_id = sqlc.arg(session_id)::text AND seq <= @from_seq::bigint ORDER BY seq DESC OFFSET 0) ev
+  WHERE ev.execution_id = ANY(@ids::text[]) AND NOT ev.delta
+   AND (ev.type='execution.ended' OR jsonb_array_length(coalesce(ev.payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))>0)
+   AND (SELECT string_agg(concat_ws(' ',b->>'markdown',b->>'name',(b->'input')::text,(b->'output')::text),' ')
+    FROM jsonb_array_elements(coalesce(ev.payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) b) ILIKE @pattern::text
+  LIMIT @lim::int
+ )
+) x ORDER BY x.seq DESC LIMIT @lim::int;
+
 -- name: ThreadStreamClosed :one
 -- An event of the execution closes stream @delta_of.
 SELECT EXISTS (SELECT 1 FROM event WHERE NOT delta AND execution_id= @execution_id::text AND payload->'data'->'fleetNormalized'->'closes' ? @delta_of::text);

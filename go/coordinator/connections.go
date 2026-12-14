@@ -417,11 +417,7 @@ func runTokenMaybe(q *Request, id string) (*runToken, error) {
 	return &t, nil
 }
 
-func runTokensAll(q *Request) ([]runToken, error) {
-	rs, err := q.db().RunTokens(q.ctx())
-	if err != nil {
-		return nil, err
-	}
+func decodeRunTokens(rs []db.RunToken) ([]runToken, error) {
 	out := make([]runToken, 0, len(rs))
 	for _, r := range rs {
 		t, err := runTokenOf(r)
@@ -431,6 +427,30 @@ func runTokensAll(q *Request) ([]runToken, error) {
 		out = append(out, t)
 	}
 	return out, nil
+}
+
+func runTokensAll(q *Request) ([]runToken, error) {
+	rs, err := q.db().RunTokens(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	return decodeRunTokens(rs)
+}
+
+func runTokensOpen(q *Request) ([]runToken, error) {
+	rs, err := q.db().RunTokensOpen(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	return decodeRunTokens(rs)
+}
+
+func runTokensPersonal(q *Request) ([]runToken, error) {
+	rs, err := q.db().RunTokensPersonal(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	return decodeRunTokens(rs)
 }
 
 func runTokenPayloadBytes(t runToken) []byte {

@@ -158,6 +158,12 @@ SELECT * FROM run_token WHERE id=$1;
 -- name: RunTokens :many
 SELECT * FROM run_token ORDER BY seq;
 
+-- name: RunTokensOpen :many
+SELECT * FROM run_token WHERE revoked_at IS NULL ORDER BY seq;
+
+-- name: RunTokensPersonal :many
+SELECT * FROM run_token WHERE personal IS NOT NULL ORDER BY seq;
+
 -- name: RunTokenPut :exec
 INSERT INTO run_token(id, sha256, execution_id, pipeline_run_id, personal, step, directed_by, created_at, revoked_at, director_access_revoked_at, project_id, payload)
 VALUES (@id, sqlc.narg(sha256), sqlc.narg(execution_id), sqlc.narg(pipeline_run_id), sqlc.narg(personal), sqlc.narg(step), sqlc.narg(directed_by), sqlc.narg(created_at), sqlc.narg(revoked_at), sqlc.narg(director_access_revoked_at), sqlc.narg(project_id), @payload)
