@@ -37,8 +37,23 @@ func TestOverdueGCAndServiceGrantClaimsWait(t *testing.T) {
 	if waits["gc-overdue"] != taskWakeLockTimeout || waits["gc-fresh"] != 0 {
 		t.Fatalf("gc waits = %v, want overdue %s and fresh 0", waits, taskWakeLockTimeout)
 	}
-	if sg := kitOverdueWait(time.Now(), time.Now().Add(-time.Minute)); sg != taskWakeLockTimeout {
-		t.Fatalf("overdue wait = %s", sg)
+	lifecycleSQL(t, e, `INSERT INTO service_grant(name,project_id,request_id,asked_by,role,project_ids,approved_at,next_attempt_at)
+		VALUES('sg-overdue','fleet','r1','a@b.c','viewer',ARRAY['fleet'],now(),now()-interval '2 minutes'),
+		('sg-fresh','fleet','r2','a@b.c','viewer',ARRAY['fleet'],now(),now()-interval '2 seconds')`)
+	var grants []*kitClaim
+	if err := k.read(ctx, func(r *Request) error {
+		var err error
+		grants, err = k.queue(serviceGrantQueue).Due(r, time.Now(), 16)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gw := map[string]time.Duration{}
+	for _, c := range grants {
+		gw[c.Key] = c.WaitLock
+	}
+	if gw["sg-overdue"] != taskWakeLockTimeout || gw["sg-fresh"] != 0 {
+		t.Fatalf("service-grant waits = %v", gw)
 	}
 
 	// GLOBAL is held for a bounded time; the overdue item is processed once it is released, the fresh one is skipped.

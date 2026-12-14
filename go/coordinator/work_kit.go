@@ -814,7 +814,11 @@ func (k *workKit) fail(ctx context.Context, q *kitQueue, now time.Time, c *kitCl
 // recordFailure also lets a completed call commit its confirmed refusal and the retry together.
 func (k *workKit) recordFailure(r *Request, q *kitQueue, now time.Time, c *kitClaim, cause error) error {
 	rt := q.Retry
-	next := now.Add(k.backoff(c.Attempts))
+	next := now
+	if t := k.now(); t.After(next) {
+		next = t
+	}
+	next = next.Add(k.backoff(c.Attempts)) // from the failure, not the pass start: a lock wait must not eat the pause
 	args := append([]any{c.Key, c.Attempts + 1, next, rt.Class(cause)}, c.Guard...)
 	set := `attempts=$2,next_attempt_at=$3,last_error=$4` + rt.Set
 	sql := `UPDATE ` + rt.Table + ` SET ` + set + ` WHERE ` + rt.Key + `=$1 AND ` + rt.Guard

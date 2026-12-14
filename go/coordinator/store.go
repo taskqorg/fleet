@@ -347,7 +347,7 @@ func acquireTxLocksWait(ctx context.Context, tx pgx.Tx, noWait bool, timeout tim
 				timing.writeLock += time.Since(start)
 			}
 			if err != nil {
-				if timeout > 0 && pgCode(err) == "55P03" {
+				if timeout > 0 && (pgCode(err) == "55P03" || pgCode(err) == "57014") { // lock or statement timeout: contention, not a failure
 					return advisoryBusyError(k)
 				}
 				return err
