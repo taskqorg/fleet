@@ -171,23 +171,17 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 			}
 		}
 		if e.State == "preparing" {
-			blocker, err := reviewReplanStartBlocker(q, e.ID)
+			blocker, err := cancelUnhandedStartClassified(q, e.ID, reviewReplanDeadlineStop,
+				func() (string, error) { return reviewReplanStartBlocker(q, e.ID) })
 			if err != nil {
 				return "", time.Time{}, err
 			}
-			if err := cancelUnhandedStart(q, e.ID, reviewReplanDeadlineStop); err != nil {
-				return "", time.Time{}, err
-			}
 			if blocker != "" {
-				if run, err := getExecution(q, e.ID); err != nil {
+				r.StartBlocker = blocker
+				if err := reviewReplanSave(q, p, r); err != nil {
 					return "", time.Time{}, err
-				} else if run.State == "cancelled" && run.AutomaticStop == reviewReplanDeadlineStop {
-					r.StartBlocker = blocker
-					if err := reviewReplanSave(q, p, r); err != nil {
-						return "", time.Time{}, err
-					}
-					return "review replan awaits restart", now.Add(time.Minute), nil
 				}
+				return "review replan awaits restart", now.Add(time.Minute), nil
 			}
 		}
 		if e.State != "preparing" && now.Before(deadline.Add(reviewReplanStopGrace)) {

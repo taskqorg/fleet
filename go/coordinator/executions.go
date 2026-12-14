@@ -879,24 +879,39 @@ func requestExecutionStop(q *Request, id string, taskCancellation bool) (contrac
 
 // cancelUnhandedStart checks the handoff under the lock also used by host polling.
 func cancelUnhandedStart(q *Request, id, reason string) error {
+	_, err := cancelUnhandedStartClassified(q, id, reason, nil)
+	return err
+}
+
+// cancelUnhandedStartClassified reads classify under the execution lock, so a concurrent poll cannot change the
+// wait between the read and the stop. It answers classify's text only when this call cancelled the start.
+func cancelUnhandedStartClassified(q *Request, id, reason string, classify func() (string, error)) (string, error) {
 	if err := lockExecutionTask(q, id); err != nil {
-		return err
+		return "", err
 	}
 	if err := q.db().DispExecLock(q.ctx(), id); err != nil {
-		return err
+		return "", err
 	}
 	run, err := executionMaybe(q, id)
 	if err != nil || run == nil || run.State != "preparing" || isTrue(run.StopRequested) {
-		return err
+		return "", err
 	}
 	if run.HostID != nil {
 		never, err := startNeverHandedOut(q, id)
 		if err != nil || !never {
-			return err
+			return "", err
 		}
 	}
-	_, err = requestExecutionStopWithPolicy(q, id, false, reason)
-	return err
+	var text string
+	if classify != nil {
+		if text, err = classify(); err != nil {
+			return "", err
+		}
+	}
+	if _, err = requestExecutionStopWithPolicy(q, id, false, reason); err != nil {
+		return "", err
+	}
+	return text, nil
 }
 
 // A visible execution can have host commands with no project ID.
