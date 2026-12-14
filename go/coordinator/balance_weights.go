@@ -8,6 +8,9 @@ import (
 	"slices"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var balanceWeightKinds = func() (kinds [3]string) {
@@ -60,11 +63,78 @@ func loadBalanceWeights(q *Request, lock bool) (balanceResource, error) {
 		return err
 	}
 	r.apply = func(k *dispatchContext, value json.RawMessage) {
+		k.shares = &sharesExpiry{} // a preview carries no end time of the setting it replaces
 		ps := k.settings[installationBalanceKey]
 		ps.Weights, _ = jsonAs[*contract.BalanceWeights](value)
 		k.settings[installationBalanceKey] = ps
 	}
 	return r, nil
+}
+
+// sharesExpiry: the end time of the installation's current shares and what returns then. Until is zero when the
+// shares end at no time.
+type sharesExpiry struct {
+	Until    int64
+	Fallback *contract.BalanceWeights
+	live     bool // the last read found the shares in force: a claim after Until must re-rank
+}
+
+// currentSharesExpiry reads the latest shares change (the audit row, unscoped) and keeps its end time when it
+// still describes the stored shares.
+func currentSharesExpiry(q *Request, current *contract.BalanceWeights) (*sharesExpiry, error) {
+	latest, err := balanceLatestChange(q, installationBalanceTarget, "weights")
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &sharesExpiry{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	expiry, _ := jsonAs[balanceExpiry](latest.Payload)
+	if expiry.Until == nil || !sameJSON(latest.Value, jsonBytes(current)) {
+		return &sharesExpiry{}, nil
+	}
+	fallback, _ := jsonAs[*contract.BalanceWeights](expiry.Fallback)
+	return &sharesExpiry{Until: *expiry.Until, Fallback: fallback}, nil
+}
+
+// effectiveShares: shares are in force until their end time, read at the moment of use, not at the next
+// expiry sweep. From the end time the earlier shares apply, so a pass that crosses it never places with them.
+func (k *dispatchContext) effectiveShares(q *Request, ps contract.PersonSettings, now int64) (contract.PersonSettings, error) {
+	if ps.Weights == nil {
+		return ps, nil
+	}
+	if k.shares == nil {
+		expiry, err := currentSharesExpiry(q, ps.Weights)
+		if err != nil {
+			return ps, err
+		}
+		k.shares = expiry
+	}
+	k.shares.live = k.shares.Until != 0 && k.shares.Until > now
+	if k.shares.Until != 0 && k.shares.Until <= now {
+		ps.Weights = k.shares.Fallback
+	}
+	return ps, nil
+}
+
+// balanceSharesProvenance: who set the shares in force, when, and the end time of a zero share with what returns
+// then. The audit row is read unscoped, so a project-scoped reader sees it as the owner does.
+func balanceSharesProvenance(q *Request, out *contract.BalanceStageOne, current *contract.BalanceWeights) error {
+	row, err := unscoped(q, func() (db.BalanceWeightsChangeRow, error) { return q.db().BalanceWeightsChange(q.ctx()) })
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || !sameJSON(row.Value, jsonBytes(current)) {
+		return err
+	}
+	expiry, _ := jsonAs[balanceExpiry](row.Payload)
+	note, _ := jsonAs[struct{ Reason string }](row.Payload)
+	change := contract.BalanceChange{SetBy: strPtr(row.SetBy), SetAt: ptr(row.At.UnixMilli()), Reason: strPtr(note.Reason), Until: expiry.Until}
+	out.WeightsChange = &change
+	if expiry.Until != nil {
+		out.WeightsRestores, _ = jsonAs[*contract.BalanceWeights](expiry.Fallback)
+	}
+	return nil
 }
 
 const (
@@ -73,8 +143,9 @@ const (
 )
 
 type balanceDraw struct {
-	Kind   string `json:"kind"`
-	Reason string `json:"reason,omitempty"`
+	Kind     string `json:"kind"`
+	Reason   string `json:"reason,omitempty"`
+	Override bool   `json:"override,omitempty"` // the winner's kind has a zero share and took the start: no kind with a share could
 }
 
 // Order independently of prior starts. Sort all candidates for a kind together
@@ -104,21 +175,62 @@ func orderBalanceDraw(id string, weights []int64, candidates []*candidate) []*ca
 	slices.SortStableFunc(candidates, func(a, b *candidate) int { return int(order(b) - order(a)) })
 	for _, c := range candidates {
 		c.drawnKind, c.noShare = drawn, weight[c.Harness] == 0
-		if weight[c.Harness] == 0 {
-			c.zeroShare = c.Skipped == "" || passingCause(c.Cause)
-			if shareExcludable(c) {
-				excludeShare(c)
-			}
+	}
+	takeOver := shareOverride(candidates, weight)
+	for _, c := range candidates {
+		if !c.noShare {
+			continue
+		}
+		c.zeroShare = c.Skipped == "" || passingCause(c.Cause)
+		if takeOver && c.Skipped == "" {
+			c.shareOverride = true // a ready route of a zero-share kind takes the start: nothing with a share can
+			continue
+		}
+		if shareExcludable(c) {
+			excludeShare(c)
 		}
 	}
 	return candidates
+}
+
+// shareUnusable: the route cannot serve the start and will not by itself within the wait: no subscription applies,
+// it is paused or out of quota, or its host is out, removed or updating. A saturated route (slots or load full)
+// is not unusable: it frees up, so the start keeps waiting on the share.
+func shareUnusable(c *candidate) bool {
+	if c.Skipped == "" {
+		return false
+	}
+	if c.noRoute {
+		return true
+	}
+	code, _ := ClassifyCauseString(c.Cause)
+	switch code {
+	case RefusalSubscriptionPaused, RefusalSubscriptionLimit, RefusalHostOffline, RefusalHostUpdating, RefusalHostPaused,
+		RefusalHostRemoved, RefusalPlacementOnlyHost, RefusalPlacementOnlySubscription, RefusalSubscriptionHarness, RefusalSubscriptionModel:
+		return true
+	}
+	return eligibilityRefusal(code)
+}
+
+// shareOverride: every kind with a share is unusable (a kind with no route counts) and a zero-share kind has a
+// ready route. A zero share then never leaves the start without a route (work-allocation.md, Zero share override).
+func shareOverride(candidates []*candidate, weight map[string]int64) bool {
+	ready := false
+	for _, c := range candidates {
+		if weight[c.Harness] == 0 {
+			ready = ready || c.Skipped == ""
+		} else if !shareUnusable(c) {
+			return false
+		}
+	}
+	return ready
 }
 
 func describeBalanceDraw(candidates []*candidate, winner *candidate) *balanceDraw {
 	if winner == nil || winner.drawnKind == "" {
 		return nil
 	}
-	draw := &balanceDraw{Kind: winner.drawnKind}
+	draw := &balanceDraw{Kind: winner.drawnKind, Override: winner.shareOverride}
 	if winner.Harness != draw.Kind {
 		draw.Reason = "No eligible route"
 		for _, c := range candidates {
@@ -211,6 +323,7 @@ func balanceNewStarts(q *Request, project *string) ([]contract.BalanceStart, err
 		start := contract.BalanceStart{Harness: winner.Harness}
 		if winner.Draw != nil && winner.Draw.Kind != winner.Harness {
 			start.Drawn = strPtr(winner.Draw.Kind)
+			start.Override = ptr(winner.Draw.Override)
 			if fullAccess(q.person) {
 				start.Reason = strPtr(winner.Draw.Reason)
 			} else {

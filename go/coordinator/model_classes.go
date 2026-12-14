@@ -84,17 +84,21 @@ func readModelClass(q *Request, id string, revision int64) (contract.ModelClassD
 }
 
 func (k *dispatchContext) directorSettings(q *Request, email string) (contract.PersonSettings, error) {
-	if ps, ok := k.settings[email]; ok {
-		return ps, nil
-	}
-	ps, err := personSettings(q, email)
-	if err == nil {
+	ps, ok := k.settings[email]
+	if !ok {
+		var err error
+		if ps, err = personSettings(q, email); err != nil {
+			return ps, err
+		}
 		if k.settings == nil {
 			k.settings = map[string]contract.PersonSettings{}
 		}
 		k.settings[email] = ps
 	}
-	return ps, err
+	if email == installationBalanceKey {
+		return k.effectiveShares(q, ps, nowMs())
+	}
+	return ps, nil
 }
 
 func pinnedModelClass(q *Request, ref contract.DefinitionRef) (contract.ModelClassDefinition, error) {
@@ -194,8 +198,18 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	if err != nil {
 		return nil, err
 	}
+	// Shares end at the moment of use: read them again after ranking, which can cross the end time.
+	if installation, err = k.directorSettings(q, installationBalanceKey); err != nil {
+		return nil, err
+	}
 	if shouldDrawBalance(e, installation, marked) {
-		return orderBalanceDraw(e.SessionID, *installation.Weights, out), nil
+		out = orderBalanceDraw(e.SessionID, *installation.Weights, out)
+		if k.shares != nil && k.shares.live && slices.Contains(*installation.Weights, 0) {
+			for _, c := range out {
+				c.sharesUntil = k.shares.Until // the claim rechecks it
+			}
+		}
+		return out, nil
 	}
 	return out, nil
 }
@@ -223,7 +237,7 @@ func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext
 			return nil, err
 		}
 		if len(ranked) == 0 {
-			ranked = []*candidate{{Harness: harness, Model: model.Model, Skipped: "No compatible host and subscription", Cause: cause}}
+			ranked = []*candidate{{Harness: harness, Model: model.Model, Skipped: "No compatible host and subscription", Cause: cause, noRoute: true}}
 		}
 		profile := json.RawMessage(jsonBytes(resolved))
 		for _, c := range ranked {

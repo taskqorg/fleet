@@ -6,12 +6,14 @@
     "default": "/system/balancing",
     "preset": "/system/balancing-preset",
     "computers": "/system/balancing-computers",
-    "accounts": "/system/balancing-accounts"
+    "accounts": "/system/balancing-accounts",
+    "shares": "/system/balancing-shares"
   },
   "landmark": "[data-balancing-ready]",
   "stateLandmarks": {
     "preset": ".bal-review",
     "computers": "[data-bal-computers]",
-    "accounts": "[data-bal-accounts]"
+    "accounts": "[data-bal-accounts]",
+    "shares": ".amount-panel"
   }
 }

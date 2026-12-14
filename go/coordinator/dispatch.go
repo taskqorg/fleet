@@ -347,6 +347,9 @@ type candidate struct {
 	zeroShare        bool // its kind has no share: it waits on the share whatever else holds it
 	stopBudget       *budgetStop
 	noShare          bool                   // the installation's shares give this agent kind zero
+	sharesUntil      int64                  // the end time of the zero share this ranking drew with; a claim at or after it re-ranks
+	noRoute          bool                   // placeholder: no host and subscription can serve this model at all
+	shareOverride    bool                   // a zero-share route that takes the start because every kind with a share is unusable
 	Subscription     *candidateSubscription `json:"subscription"`
 	Host             string                 `json:"host"`
 	Skipped          string                 `json:"skipped,omitempty"`
@@ -397,6 +400,7 @@ type dispatchContext struct {
 	quotaAliases           map[string]string
 	quotaMembers           map[string]string
 	settings               map[string]contract.PersonSettings // directors’ placement settings, read once per pass
+	shares                 *sharesExpiry                      // the installation shares' end time, read once per pass
 }
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
@@ -2315,6 +2319,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if claimed == nil {
 				return nil
 			}
+			if best.sharesUntil != 0 && nowMs() >= best.sharesUntil { // after the row lock: waiting for it can cross the end time
+				wakeDispatchAfter(q) // the zero share ended while this pass ranked: rank again with the earlier shares
+				return nil
+			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
 			claimed.PlacementDefect, claimed.QuotaWait, claimed.PlacementWait = nil, nil, nil
 			claimed.Dispatch = e.Dispatch
@@ -2339,7 +2347,15 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				}
 				claimed.rest["reviewNote"] = jsonBytes("Review runs on the writer's agent kind in its own conversation and profile. " + review.Reason)
 			}
-			if _, err := a.startCandidate(q, claimed, best); err != nil {
+			_, startErr := a.startCandidate(q, claimed, best)
+			if best.sharesUntil != 0 && nowMs() >= best.sharesUntil { // the start command's own work can cross the end time, whatever it returned
+				if err := exec(q, "ROLLBACK TO SAVEPOINT start_command"); err != nil {
+					return err
+				}
+				wakeDispatchAfter(q)
+				return nil
+			}
+			if err := startErr; err != nil {
 				var pending *designBuildWait
 				if errors.As(err, &pending) || errors.Is(err, errTaskMessagePermission) {
 					reason := err.Error()

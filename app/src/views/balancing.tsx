@@ -24,15 +24,25 @@ export function Balancing() {
     return {
       ...raw,
       weights,
+      sharesActive: weights && raw.weightsChange?.setBy ? {
+        setBy: raw.weightsChange.setBy, until: raw.weightsChange.until,
+        restores: raw.weightsRestores?.length === 3 ? raw.weightsRestores as Weights : null,
+      } : null,
       picks: (raw.starts ?? []).flatMap(start => {
         const kind = kinds.find(kind => kind === start.harness);
         if (!kind) return [];
         const drawn = kinds.find(kind => kind === start.drawn);
+        if (drawn && start.override) {
+          const why = start.reason && start.reason !== 'No eligible route' ? `${harnesses[drawn].label} could not start: ${start.reason}` : `${harnesses[drawn].label} could not start the task`;
+          return [{ kind, reason: `0% share overridden · ${harnesses[kind].label} started because ${why}${why.endsWith('.') ? '' : '.'}` }];
+        }
         return [{ kind, reason: drawn ? `Drawn ${harnesses[drawn].label} · ${start.reason ?? 'No eligible route'} · went to ${harnesses[kind].label}.` : undefined }];
       }),
       split: { now: raw.split.now, '24h': raw.split.h24, '7d': raw.split.d7 },
     };
   };
+  // The end time of a zero share is the server's clock plus the duration: read it fresh, a cached snapshot may be old.
+  const serverNow = async () => (await read.refresh()).serverNow;
   let receipt: string | undefined;
   const mutate = (change: Change, dryRun: boolean) => op('balance_set', {
     item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },
@@ -51,7 +61,7 @@ export function Balancing() {
     <Show when={hasWorkOrigin()}><WorkReturn parent="/system" close={false} /></Show>
     <Show when={read.error}>{error => <ErrorBanner text={error()} onRetry={read.reload} />}</Show>
     <Show when={overview() != null} fallback={<Skeleton rows={5} />}>
-      <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock}
+      <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock} now={serverNow}
         amounts={{
           preview: async change => {
             const result = await amountMutation(change, true);
