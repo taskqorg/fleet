@@ -171,6 +171,72 @@ func (v *AccessGrantPeopleRequest) Validate() error {
 	return nil
 }
 
+// AccessGrantRead: access_grants gives a caller without full access (and every outside agent connection) only id, projectId, server, kind, level, state, requestId, scope, createdAt, expiresAt, connection, source and the probe's at and ok, with redacted true (docs/designs/fleet-project-access.md, Who reads connection details).
+type AccessGrantRead struct {
+	AskedBy    *string                `json:"askedBy,omitempty"`
+	Audience   []PersonGroupSummary   `json:"audience,omitempty"`
+	Connection *string                `json:"connection,omitempty"`
+	CreatedAt  int64                  `json:"createdAt"`
+	Credential *string                `json:"credential,omitempty"`
+	Effective  []GrantEffectivePerson `json:"effective,omitempty"`
+	Error      *string                `json:"error,omitempty"`
+	ExpiresAt  *int64                 `json:"expiresAt,omitempty"`
+	Groups     []string               `json:"groups,omitempty"`
+	Id         string                 `json:"id"`
+	Kind       AccessKind             `json:"kind"`
+	Level      AccessLevel            `json:"level"`
+	People     []string               `json:"people,omitempty"`
+	Probe      *AccessCheckResult     `json:"probe,omitempty"`
+	ProjectId  string                 `json:"projectId"`
+	QuestionId *string                `json:"questionId,omitempty"`
+	Reason     *string                `json:"reason,omitempty"`
+	Recipe     []string               `json:"recipe,omitempty"`
+	Redacted   *bool                  `json:"redacted,omitempty"`
+	RequestId  string                 `json:"requestId"`
+	Scope      AccessScope            `json:"scope"`
+	Server     string                 `json:"server"`
+	Source     *GrantAccessSource     `json:"source,omitempty"`
+	State      AccessGrantState       `json:"state"`
+	User       *string                `json:"user,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccessGrantRead) Validate() error {
+	for i := range v.Audience {
+		if err := Check(&v.Audience[i], "audience"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Effective {
+		if err := Check(&v.Effective[i], "effective"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Kind, "kind"); err != nil {
+		return err
+	}
+	if err := Check(&v.Level, "level"); err != nil {
+		return err
+	}
+	if v.Probe != nil {
+		if err := Check(v.Probe, "probe"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Scope, "scope"); err != nil {
+		return err
+	}
+	if v.Source != nil {
+		if err := Check(v.Source, "source"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
+}
+
 type AccessGrantRevokeReply = AccessGrantView
 
 type AccessGrantRevokeRequest struct {
@@ -208,9 +274,8 @@ func (v AccessGrantState) Valid() bool {
 	return false
 }
 
-// AccessGrantView: access_grants gives a caller without full access (and every outside agent connection) only id, projectId, server, kind, level, state, requestId, scope, createdAt, expiresAt, connection, source and the probe's at and ok, with redacted true (docs/designs/fleet-project-access.md, Who reads connection details).
 type AccessGrantView struct {
-	AskedBy    *string                `json:"askedBy,omitempty"`
+	AskedBy    string                 `json:"askedBy"`
 	Audience   []PersonGroupSummary   `json:"audience,omitempty"`
 	Connection *string                `json:"connection,omitempty"`
 	CreatedAt  int64                  `json:"createdAt"`
@@ -226,15 +291,14 @@ type AccessGrantView struct {
 	Probe      *AccessCheckResult     `json:"probe,omitempty"`
 	ProjectId  string                 `json:"projectId"`
 	QuestionId *string                `json:"questionId,omitempty"`
-	Reason     *string                `json:"reason,omitempty"`
-	Recipe     []string               `json:"recipe,omitempty"`
-	Redacted   *bool                  `json:"redacted,omitempty"`
+	Reason     string                 `json:"reason"`
+	Recipe     []string               `json:"recipe"`
 	RequestId  string                 `json:"requestId"`
 	Scope      AccessScope            `json:"scope"`
 	Server     string                 `json:"server"`
 	Source     *GrantAccessSource     `json:"source,omitempty"`
 	State      AccessGrantState       `json:"state"`
-	User       *string                `json:"user,omitempty"`
+	User       string                 `json:"user"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -260,6 +324,9 @@ func (v *AccessGrantView) Validate() error {
 			return err
 		}
 	}
+	if v.Recipe == nil {
+		return Missing("recipe")
+	}
 	if err := Check(&v.Scope, "scope"); err != nil {
 		return err
 	}
@@ -276,8 +343,8 @@ func (v *AccessGrantView) Validate() error {
 
 type AccessGrantsReply struct {
 	Connectors []ConnectorGrantView `json:"connectors,omitempty"`
-	Grants     []AccessGrantView    `json:"grants"`
-	Servers    []AccessServerView   `json:"servers"`
+	Grants     []AccessGrantRead    `json:"grants"`
+	Servers    []AccessServerRead   `json:"servers"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -638,8 +705,8 @@ func (v *AccessServerCheckRequest) Validate() error {
 	return nil
 }
 
-// AccessServerView: access_grants gives a caller without full access (and every outside agent connection) only the id and redacted true (docs/designs/fleet-project-access.md, Who reads connection details).
-type AccessServerView struct {
+// AccessServerRead: access_grants gives a caller without full access (and every outside agent connection) only the id and redacted true (docs/designs/fleet-project-access.md, Who reads connection details).
+type AccessServerRead struct {
 	Address    *string            `json:"address,omitempty"`
 	Checked    *AccessCheckResult `json:"checked,omitempty"`
 	Enroll     *string            `json:"enroll,omitempty"`
@@ -647,6 +714,26 @@ type AccessServerView struct {
 	HostKey    *string            `json:"hostKey,omitempty"`
 	Id         string             `json:"id"`
 	Redacted   *bool              `json:"redacted,omitempty"`
+	Via        *string            `json:"via,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccessServerRead) Validate() error {
+	if v.Checked != nil {
+		if err := Check(v.Checked, "checked"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type AccessServerView struct {
+	Address    string             `json:"address"`
+	Checked    *AccessCheckResult `json:"checked,omitempty"`
+	Enroll     *string            `json:"enroll,omitempty"`
+	EnrolledAt *int64             `json:"enrolledAt,omitempty"`
+	HostKey    *string            `json:"hostKey,omitempty"`
+	Id         string             `json:"id"`
 	Via        *string            `json:"via,omitempty"`
 }
 

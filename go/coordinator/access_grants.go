@@ -236,10 +236,33 @@ func accessOwnerRead(q *Request) bool {
 	return fullAccess(q.person) && q.hubProject == "" && q.hubFleet == nil
 }
 
+// accessGrantListed: whether a caller without accessOwnerRead may read g: not revoked, not expired, the caller's own
+// audience, and usable on the caller's transport: an outside agent only through a connection the hub offers (no files
+// tools, no write grant of a person it does not name), a Fleet run without database write grants (as accessExpand).
+func accessGrantListed(g accessGrant, q *Request, offered map[string][]string) bool {
+	if g.State == "revoked" || g.ExpiresAt != nil && g.ExpiresAt.UnixMilli() <= nowMs() {
+		return false
+	}
+	source := grantAccessSource(g, q.person)
+	if !source.Project && !hasNamedSource(source) {
+		return false
+	}
+	if offered != nil {
+		return slices.Contains(offered[g.ProjectID], deref(g.connection()))
+	}
+	return !(q.agent != "" && g.Level == "write" && g.Kind != "files")
+}
+
+// reread: v as another contract type of the same JSON shape (the full view as access_grants' wider reply type).
+func reread[T any](v any) (out T) {
+	_ = json.Unmarshal(jsonBytes(v), &out)
+	return out
+}
+
 // redactAccessGrant: v as a caller without accessOwnerRead may read it: kind, level, scope, state, the connection that
 // serves it and whether the last probe passed; nothing that names an address, user, role, credential, recipe or person.
-func redactAccessGrant(v contract.AccessGrantView) contract.AccessGrantView {
-	out := contract.AccessGrantView{Id: v.Id, ProjectId: v.ProjectId, Server: v.Server, Kind: v.Kind, Level: v.Level, State: v.State,
+func redactAccessGrant(v contract.AccessGrantView) contract.AccessGrantRead {
+	out := contract.AccessGrantRead{Id: v.Id, ProjectId: v.ProjectId, Server: v.Server, Kind: v.Kind, Level: v.Level, State: v.State,
 		RequestId: v.RequestId, Scope: v.Scope, CreatedAt: v.CreatedAt, ExpiresAt: v.ExpiresAt, Connection: v.Connection, Source: v.Source, Redacted: new(true)}
 	if v.Probe != nil {
 		out.Probe = &contract.AccessCheckResult{At: v.Probe.At, Ok: v.Probe.Ok}
@@ -249,8 +272,8 @@ func redactAccessGrant(v contract.AccessGrantView) contract.AccessGrantView {
 
 func accessGrantView(g accessGrant, via string) contract.AccessGrantView {
 	v := contract.AccessGrantView{Id: g.ID, ProjectId: g.ProjectID, Server: g.ServerID, Kind: contract.AccessKind(g.Kind), Level: contract.AccessLevel(g.Level),
-		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, AskedBy: &g.AskedBy, QuestionId: g.QuestionID, Credential: g.Credential,
-		Scope: g.Scope, Reason: &g.Reason, Recipe: accessRecipe(g, via), User: new(accessOSUser(g.ProjectID)), Probe: g.Probe, CreatedAt: g.CreatedAt.UnixMilli(),
+		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, AskedBy: g.AskedBy, QuestionId: g.QuestionID, Credential: g.Credential,
+		Scope: g.Scope, Reason: g.Reason, Recipe: accessRecipe(g, via), User: accessOSUser(g.ProjectID), Probe: g.Probe, CreatedAt: g.CreatedAt.UnixMilli(),
 		People: g.People, Groups: g.Groups}
 	if g.ExpiresAt != nil {
 		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
@@ -285,7 +308,7 @@ func (s *accessServer) hop() accessHop {
 }
 
 func (s *accessServer) view() contract.AccessServerView {
-	v := contract.AccessServerView{Id: s.ID, Address: &s.Address, Via: s.Via, HostKey: s.HostKey, Checked: s.Checked}
+	v := contract.AccessServerView{Id: s.ID, Address: s.Address, Via: s.Via, HostKey: s.HostKey, Checked: s.Checked}
 	if s.EnrolledAt != nil {
 		v.EnrolledAt = new(s.EnrolledAt.UnixMilli())
 	}
@@ -476,7 +499,7 @@ func (s *accessServer) needsEnroll() bool {
 }
 
 func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessGrantsReply, error) {
-	out := contract.AccessGrantsReply{Servers: []contract.AccessServerView{}, Grants: []contract.AccessGrantView{}}
+	out := contract.AccessGrantsReply{Servers: []contract.AccessServerRead{}, Grants: []contract.AccessGrantRead{}}
 	project := deref(r.ProjectId)
 	if project != "" {
 		if _, err := projectContext(q, project); err != nil {
@@ -498,11 +521,23 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 	// Everyone but accessOwnerRead reads only the grants they may use, never a revoked one, in the redacted form,
 	// and only those grants' servers by id.
 	owner := accessOwnerRead(q)
+	var offered map[string][]string // an outside agent's offered connections per project (nil: not an outside agent)
+	if !owner && q.hubProject != "" {
+		// Connection definitions may be held by another person; only the offered names and projects of this caller are used.
+		projects, err := unscoped(q, func() ([]agentHubProject, error) { return agentHubAllowedProjects(q, q.person) })
+		if err != nil {
+			return out, err
+		}
+		offered = map[string][]string{}
+		for _, p := range projects {
+			offered[p.ID] = p.readable()
+		}
+	}
 	used := map[string]bool{}
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
 		if !owner {
-			if source := grantAccessSource(g, q.person); g.State == "revoked" || !source.Project && !hasNamedSource(source) {
+			if !accessGrantListed(g, q, offered) {
 				continue
 			}
 		}
@@ -510,10 +545,11 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		if err != nil {
 			return out, err
 		}
-		if !owner {
-			view = redactAccessGrant(view)
+		if owner {
+			out.Grants = append(out.Grants, reread[contract.AccessGrantRead](view))
+		} else {
+			out.Grants = append(out.Grants, redactAccessGrant(view))
 		}
-		out.Grants = append(out.Grants, view)
 		used[g.ServerID] = true
 	}
 	enroll := ""
@@ -522,7 +558,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 			continue
 		}
 		if !owner {
-			out.Servers = append(out.Servers, contract.AccessServerView{Id: s.ID, Redacted: new(true)})
+			out.Servers = append(out.Servers, contract.AccessServerRead{Id: s.ID, Redacted: new(true)})
 			continue
 		}
 		v := accessServer{AccessServerGetRow: db.AccessServerGetRow(s)}
@@ -541,7 +577,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 				sv.Enroll = new(enroll)
 			}
 		}
-		out.Servers = append(out.Servers, sv)
+		out.Servers = append(out.Servers, reread[contract.AccessServerRead](sv))
 	}
 	out.Connectors, err = connectorAudiences(q, q.person, project, fullAccess(q.person))
 	return out, err

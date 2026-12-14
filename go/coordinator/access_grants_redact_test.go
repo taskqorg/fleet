@@ -23,7 +23,7 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 	const operator, architect, colleague = "grant-operator@trial.test", "grant-architect@trial.test", "grant-colleague@trial.test"
 	for _, id := range []string{project, other} {
 		e.opInto(t, "project_create", doc{"id": id, "requestId": "create-" + id,
-			"content": doc{"settings": doc{"id": id, "name": id, "contextFiles": []string{}}, "contextFiles": []doc{}}}, e.ownerHeaders(), &doc{})
+			"content": doc{"settings": doc{"id": id, "name": id, "outsideAgents": true, "contextFiles": []string{}}, "contextFiles": []doc{}}}, e.ownerHeaders(), &doc{})
 	}
 	for email, roles := range map[string][]string{operator: {"operator"}, architect: {"operator", "architect"}, colleague: {"operator"}} {
 		e.opInto(t, "people_update", doc{"email": email, "name": email, "roles": roles, "projects": []string{project}, "baseVersion": ""},
@@ -37,34 +37,50 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, via, host_key, enrolled_at, payload) VALUES ('fx-db', $1, 'fx-jump', $2, now(), $3)`,
 		serverAddress, serverKey, `{"checked": {"at": 5, "ok": true, "version": "7", "steps": ["invented server step"], "databases": ["postgres:otherdb"]}}`)
 	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at, payload) VALUES ('fx-other', $1, $2, now(), '{}')`, otherAddress, serverKey)
-	grant := func(id, projectID, server, level, state, payload string) {
+	grant := func(id, projectID, server, level, state, payload string, kinds ...string) {
 		t.Helper()
+		kind := "postgres"
+		if len(kinds) > 0 {
+			kind = kinds[0]
+		}
 		lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, credential, payload)
-			VALUES ($1, $2, $3, 'postgres', $4, $5, $1, $6, $7, $8)`, id, projectID, server, level, state, colleague, fingerprint, payload)
+			VALUES ($1, $2, $3, $9, $4, $5, $1, $6, $7, $8)`, id, projectID, server, level, state, colleague, fingerprint, payload, kind)
 	}
 	scope := `"scope": {"database": "appdb", "tables": ["orders"]}, "reason": "invented reason"`
-	grant("fx-read", project, "fx-db", "read", "ready", `{`+scope+`, "probe": {"at": 9, "ok": true, "steps": ["`+probeStep+`"], "error": "`+probeError+`"}, "error": "`+grantError+`"}`)
+	lifecycleSQL(t, e, `INSERT INTO api_connection (id, name, provider, holder, payload) VALUES ('connection:fx-conn', 'fx-conn', 'project-postgres', 'owner@trial.test',
+		$1)`, `{"access":{"projects":["`+project+`"]},"intake":"all","tools":["sql_schema","sql_query"]}`)
+	grant("fx-read", project, "fx-db", "read", "ready", `{`+scope+`, "connection": "fx-conn", "probe": {"at": 9, "ok": true, "steps": ["`+probeStep+`"], "error": "`+probeError+`"}, "error": "`+grantError+`"}`)
 	grant("fx-write", project, "fx-db", "write", "ready", `{`+scope+`, "people": ["`+colleague+`"]}`)
 	grant("fx-revoked", project, "fx-db", "read", "revoked", `{`+scope+`}`)
+	grant("fx-expired", project, "fx-db", "read", "ready", `{`+scope+`, "connection": "fx-conn-old"}`)
+	lifecycleSQL(t, e, `UPDATE access_grant SET expires_at = now() - interval '1 hour' WHERE id = 'fx-expired'`)
+	grant("fx-files", project, "fx-db", "read", "ready", `{"scope": {"paths": ["/srv/invented"]}}`, "files")
 	grant("fx-other", other, "fx-other", "read", "ready", `{`+scope+`}`)
 
 	as := func(email string) map[string]string {
 		return map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": email}
 	}
 	secrets := []string{"192.0.2.", "198.51.100.", "2201", "AAAAinvented", fingerprint, "fx-jump", "fleet-grant-fixture", "fleet_grant", "OS user", "CREATE", "GRANT SELECT",
-		probeStep, probeError, grantError, "invented server step", "otherdb", "invented reason", colleague, "fx-write", "fx-revoked", "fx-other"}
-	redacted := func(who, raw string) {
+		probeStep, probeError, grantError, "invented server step", "otherdb", "invented reason", colleague, "fx-write", "fx-revoked", "fx-other", "fx-expired"}
+	redacted := func(who, raw string, files bool) {
 		t.Helper()
 		for _, s := range secrets {
 			if strings.Contains(raw, s) {
 				t.Fatalf("%s reads %q in access_grants: %s", who, s, raw)
 			}
 		}
+		if !files && strings.Contains(raw, "fx-files") {
+			t.Fatalf("%s reads a files grant, which the outside agent hub offers no tools for: %s", who, raw)
+		}
 		var r contract.AccessGrantsReply
 		if err := json.Unmarshal([]byte(raw), &r); err != nil {
 			t.Fatal(err)
 		}
-		if len(r.Grants) != 1 || len(r.Servers) != 1 {
+		wantGrants := 1
+		if files {
+			wantGrants = 2
+		}
+		if len(r.Grants) != wantGrants || len(r.Servers) != 1 {
 			t.Fatalf("%s reads %d grants and %d servers, want its one grant and that grant's server: %s", who, len(r.Grants), len(r.Servers), raw)
 		}
 		g, s := r.Grants[0], r.Servers[0]
@@ -80,19 +96,19 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 	}
 	for _, email := range []string{operator, architect} {
 		_, reply := e.callJSON(t, "POST", "/api/ops/access_grants", doc{"projectId": project}, as(email))
-		redacted(email, string(jsonBytes(reply)))
+		redacted(email, string(jsonBytes(reply)), true)
 		_, reply = e.callJSON(t, "POST", "/api/ops/access_grants", doc{}, as(email))
-		redacted(email+" (every project)", string(jsonBytes(reply)))
+		redacted(email+" (every project)", string(jsonBytes(reply)), true)
 	}
 
 	// A full-access caller still reads every grant and server with the details.
 	var full contract.AccessGrantsReply
 	e.opInto(t, "access_grants", doc{}, e.ownerHeaders(), &full)
-	servers := map[string]contract.AccessServerView{}
+	servers := map[string]contract.AccessServerRead{}
 	for _, s := range full.Servers {
 		servers[s.Id] = s
 	}
-	grants := map[string]contract.AccessGrantView{}
+	grants := map[string]contract.AccessGrantRead{}
 	for _, g := range full.Grants {
 		grants[g.Id] = g
 	}
@@ -129,6 +145,6 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 		if code != 200 || len(result.Content) != 1 || result.IsError {
 			t.Fatalf("outside agent of %s: access_grants: %d %v", person, code, reply)
 		}
-		redacted("outside agent of "+person, result.Content[0].Text)
+		redacted("outside agent of "+person, result.Content[0].Text, false)
 	}
 }

@@ -92,7 +92,7 @@ function Lines(props: { lines?: string[] }) {
   </Show>;
 }
 
-const audienceLabel = (grant: AccessGrant) => [
+const audienceLabel = (grant: AccessGrant) => grant.redacted ? '—' : [
   ...(grant.audience ?? []).map(g => g.name), ...(grant.people ?? []),
 ].join(', ') || (grant.kind === 'files' || grant.level === 'read' ? 'Project roster' : 'Nobody');
 
@@ -138,7 +138,7 @@ function GrantAudience(props: { g: AccessGrant; owner: boolean; onChanged: () =>
   </Show>}>
     <Show when={props.g.audience?.length}><KvRow label="Groups" value={<span>{props.g.audience?.map(g => g.name).join(', ')}</span>} /></Show>
     <Show when={people().length}><KvRow label="People" value={<span>{people().join(', ')}</span>} /></Show>
-    <Show when={!props.g.audience?.length && !people().length}><KvRow label="Access" value={audienceLabel(props.g)} /></Show>
+    <Show when={!props.g.redacted && !props.g.audience?.length && !people().length}><KvRow label="Access" value={audienceLabel(props.g)} /></Show>
     <Show when={props.g.effective?.length}>
       <b>Effective access</b>
       <For each={props.g.effective}>{p => <KvRow label={p.name} value={<span>{accessSourceLabel(p.source)}</span>} />}</For>
@@ -299,17 +299,17 @@ export function AccessServers() {
           cells={[
             { part: 'meta', el: srv().address },
             { part: 'meta', el: srv().via ? `via ${srv().via}` : undefined },
-            { part: 'state', el: <StateBadge family="accessServer" state={st().state} reason={st().reason} /> },
+            { part: 'state', el: srv().redacted ? undefined : <StateBadge family="accessServer" state={st().state} reason={st().reason} /> },
             { part: 'meta', el: <HostKey line={srv().hostKey} /> },
             { part: 'time', el: srv().checked ? <span class={srv().checked?.ok ? undefined : 't-danger'}><AgeChip t={srv().checked!.at} /></span> : undefined },
           ]}
           detail={<div class="stack access-detail">
             <Show when={srv().hostKey}>{key => <KvRow icon="shield" label="Host key" meta="pinned" value={<HostKey line={key()} full />} />}</Show>
-            <KvRow icon="history" label="Last check" meta={srv().checked ? (srv().checked?.ok ? `fleet-provision ${srv().checked?.version ?? ''}`.trim() : 'failed') : 'never checked'}
-              value={<Show when={srv().checked}>{c => <span class={c().ok ? 'muted' : 't-danger'}><AgeChip t={c().at} /></span>}</Show>} />
+            <Show when={!srv().redacted}><KvRow icon="history" label="Last check" meta={srv().checked ? (srv().checked?.ok ? `fleet-provision ${srv().checked?.version ?? ''}`.trim() : 'failed') : 'never checked'}
+              value={<Show when={srv().checked}>{c => <span class={c().ok ? 'muted' : 't-danger'}><AgeChip t={c().at} /></span>}</Show>} /></Show>
             <Show when={srv().checked && !srv().checked?.ok && srv().checked?.error}>{e => <ErrorBanner text={e()} />}</Show>
             <Show when={srv().checked?.steps?.length}><Lines lines={srv().checked!.steps} /></Show>
-            <Show when={srv().enroll} fallback={<Show when={!srv().enrolledAt}><span class="muted">Not enrolled. The enroll command shows here to full-access people once Fleet's provisioner key exists (access_server_add makes it).</span></Show>}>{cmd =>
+            <Show when={srv().enroll} fallback={<Show when={!srv().enrolledAt && !srv().redacted}><span class="muted">Not enrolled. The enroll command shows here to full-access people once Fleet's provisioner key exists (access_server_add makes it).</span></Show>}>{cmd =>
               <Enroll server={srv()} via={server(srv().via)} command={cmd()} />}</Show>
             <div class="res-bar">
               <Show when={srv().enroll}>{cmd => <Button label="Copy command" icon="copy" kind="primary" onClick={() => void copyText(cmd())} />}</Show>

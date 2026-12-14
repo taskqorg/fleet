@@ -148,7 +148,7 @@ The agent reads the grant's state from `access_grants` with its `requestId`, lik
 
 ### Who reads connection details
 
-Owner decision, 2026-12-13 (Problem P-2676), for the read `access_grants` only. A caller with full access inside Fleet (the owner, a person with grant `{kind: "*"}`, a run directed by them) reads the full form. Every other caller, and every outside agent connection (the owner's too), reads only the grants they may use (the audience rule of [`my_access`](#grant-audiences)), never a revoked one, and only those grants' servers by id. `accessOwnerRead` in [access_grants.go](../../go/coordinator/access_grants.go) decides it. `access_grant_ask`, `access_grant_check` and `access_server_check` are not changed here; their replies are a follow-up.
+Owner decision, 2026-12-13 (Problem P-2676), for the read `access_grants` only. A caller with full access inside Fleet (the owner, a person with grant `{kind: "*"}`, a run directed by them) reads the full form. Every other caller, and every outside agent connection (the owner's too), reads only the grants they may use, never a revoked or expired one, and only those grants' servers by id. May use: the audience rule of [`my_access`](#grant-audiences) and the caller's transport. An outside agent lists a grant only through a connection the hub offers it (so no files grant and no write grant it is not named on); a Fleet run lists no database write grant, as `project-access` leaves them out. `accessOwnerRead` in [access_grants.go](../../go/coordinator/access_grants.go) decides it. `access_grant_ask`, `access_grant_check` and `access_server_check` are not changed here; their replies are a follow-up.
 
 | Field | Full access | Everyone else |
 |---|---|---|
