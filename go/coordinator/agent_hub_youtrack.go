@@ -56,10 +56,14 @@ func requireHubYoutrackLevel(c *apiConnection, level string) error {
 	if c == nil {
 		return fail(403, "YouTrack connection is unavailable to this Fleet project")
 	}
+	var missing []string
 	for _, tool := range hubYoutrackTools {
 		if youtrackLevelAllows(level, tool.level) && !slices.Contains(c.Tools, tool.name) {
-			return fail(403, "YouTrack connection needs "+tool.name+" for "+level+" access")
+			missing = append(missing, tool.name)
 		}
+	}
+	if len(missing) > 0 {
+		return fail(403, "YouTrack connection needs "+strings.Join(missing, ", ")+" for "+level+" access")
 	}
 	return nil
 }
@@ -97,8 +101,8 @@ func bindYoutrackAccessGrant(q *Request, project, server, level string, payload 
 	if err != nil {
 		return err
 	}
-	if err := requireHubYoutrackLevel(c, level); err != nil {
-		return err
+	if missing := youtrackAskMissing(q, project, binding.RemoteProjectID, c, level); len(missing) > 0 {
+		return fail(400, "Cannot ask for this YouTrack grant yet. Missing: "+strings.Join(missing, "; "))
 	}
 	payload.YoutrackBinding = binding.ID
 	payload.YoutrackProjectID = binding.RemoteProjectID

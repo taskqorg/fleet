@@ -16,6 +16,9 @@ import (
 	"fleet/coordinator/db"
 )
 
+// accessWaitRetry: how often an approved grant that waits on a fixable precondition is tried again.
+const accessWaitRetry = 5 * time.Minute
+
 func init() {
 	kitRegister(&kitQueue{Name: "access-work", Period: 2 * time.Second, Limit: 4, Workers: 1, Due: accessWorkDue, Step: accessWorkStep,
 		Retry: kitRetry{Table: "access_work", Key: "grant_id", Guard: `access_work.attempts=$5::int`, Class: func(error) string { return "access_work_failed" }}})
@@ -61,8 +64,11 @@ func accessWorkStep(q *Request, now time.Time, c *kitClaim) error {
 		return accessWorkRecord(q, now, g, out.Op, out)
 	}
 	if g.Kind == "youtrack" {
-		if err := verifyYoutrackGrantBinding(q, g); err != nil {
+		if err := verifyYoutrackBinding(q, g); err != nil {
 			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: err.Error()})
+		}
+		if err := youtrackConnectionReady(q, g); err != nil {
+			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: err.Error(), Wait: true})
 		}
 		c.Call = youtrackAccessSetup(q.app, g)
 		return nil
@@ -104,8 +110,10 @@ func accessPlanOf(q *Request, g accessGrant, op string) (accessPlan, error) {
 // a revoke that worked revokes it, one that failed keeps it revoking with its error (access_grant_revoke runs it again).
 func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out accessOutcome) error {
 	if g.Kind == "youtrack" && out.Error == "" {
-		if err := verifyYoutrackGrantBinding(q, g); err != nil {
+		if err := verifyYoutrackBinding(q, g); err != nil {
 			out.Error = err.Error()
+		} else if err := youtrackConnectionReady(q, g); err != nil {
+			out.Error, out.Wait = err.Error(), true
 		}
 	}
 	res := contract.AccessCheckResult{At: now.UnixMilli(), Ok: out.Error == "", Steps: out.Steps}
@@ -139,6 +147,13 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 		if err == nil && g.Kind != "youtrack" {
 			err = accessConnectionUp(q, g, false)
 		}
+	case out.Wait && g.State == "provisioning":
+		// Approved and waiting: the approval stays, the error names what is missing, and the work is tried again
+		// later (access_grant_check tries it at once) with no second approval.
+		if err = note("probe", res); err == nil {
+			err = exec(q, `UPDATE access_work SET attempts=0,last_error=NULL,next_attempt_at=$2 WHERE grant_id=$1`, g.ID, now.Add(accessWaitRetry))
+		}
+		return err
 	default:
 		if err = note("probe", res); err == nil {
 			err = accessGrantTransition(q, g.ID, "failed")

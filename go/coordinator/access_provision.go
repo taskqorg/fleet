@@ -23,6 +23,7 @@ type accessOutcome struct {
 	Op         string // the work that ran: the row may name newer work by the time it is recorded
 	Steps      []string
 	Error      string
+	Wait       bool // the error can be fixed and retried: the approved grant waits, it does not fail
 	Credential string
 }
 

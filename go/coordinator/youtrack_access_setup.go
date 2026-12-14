@@ -14,7 +14,16 @@ var youtrackOutsideAppFiles embed.FS
 
 const youtrackOutsideApp = "fleet-outside-access"
 
+// verifyYoutrackGrantBinding: the binding and the connection, both. A broken binding cannot be fixed by retry; the
+// connection's tools can (youtrackConnectionReady), so an approved grant waits on them.
 func verifyYoutrackGrantBinding(q *Request, g accessGrant) error {
+	if err := verifyYoutrackBinding(q, g); err != nil {
+		return err
+	}
+	return youtrackConnectionReady(q, g)
+}
+
+func verifyYoutrackBinding(q *Request, g accessGrant) error {
 	if !outsideAgentsAllowed(projectSettingsOf(q, g.ProjectID)) {
 		return fail(403, "The project must allow outside agents")
 	}
@@ -28,6 +37,10 @@ func verifyYoutrackGrantBinding(q *Request, g accessGrant) error {
 	}) {
 		return fail(409, "The approved YouTrack binding is no longer active")
 	}
+	return nil
+}
+
+func youtrackConnectionReady(q *Request, g accessGrant) error {
 	c, err := hubYoutrackConnection(q, g.ProjectID)
 	if err != nil {
 		return err
@@ -37,8 +50,11 @@ func verifyYoutrackGrantBinding(q *Request, g accessGrant) error {
 
 func youtrackAccessSetup(a *App, g accessGrant) func(context.Context) any {
 	return func(ctx context.Context) any {
+		if g.Level == "read" {
+			return accessOutcome{Op: "provision", Steps: []string{"The project's YouTrack connection serves the read tools"}}
+		}
 		if err := prepareYoutrackCommentApp(ctx, a, g); err != nil {
-			return accessOutcome{Op: "provision", Error: err.Error()}
+			return accessOutcome{Op: "provision", Error: err.Error(), Wait: true}
 		}
 		return accessOutcome{Op: "provision", Steps: []string{"The project-scoped YouTrack comment endpoint is ready"}}
 	}
@@ -119,4 +135,44 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error
 		return setupError("verify the bound project's Fleet Outside Access app", line)
 	}
 	return nil
+}
+
+// youtrackAskMissing: everything the grant's approval would wait on, found before the owner is asked. The connection's
+// tools come first (a missing tool makes the live reads below impossible); then, for a comment or write grant whose
+// app is not ready, the connection user's rights to install it. An unreadable live state is unknown, never a refusal.
+func youtrackAskMissing(q *Request, project, remote string, c *apiConnection, level string) []string {
+	if c == nil {
+		return []string{"the YouTrack connection is unavailable to this Fleet project (connections_set_tools, access.projects)"}
+	}
+	var missing []string
+	has := func(tool string) bool { return slices.Contains(c.Tools, tool) }
+	for _, tool := range hubYoutrackTools {
+		if youtrackLevelAllows(level, tool.level) && !has(tool.name) {
+			missing = append(missing, "connection tool "+tool.name+" (fix: connections_set_tools)")
+		}
+	}
+	if level == "read" {
+		return missing
+	}
+	for _, tool := range []string{"project_apps", "project_app_attach"} {
+		if !has(tool) {
+			missing = append(missing, "connection tool "+tool+" to install the comment app (fix: connections_set_tools)")
+		}
+	}
+	if len(missing) > 0 {
+		return missing
+	}
+	call, release, err := youtrackOpen(q.ctx(), q.app, project)
+	if err != nil {
+		return nil
+	}
+	defer release()
+	line := call(q.ctx(), "outside_comment_ready", map[string]string{"boundProject": remote})
+	if line.Status != 404 { // ready, or not readable now
+		return nil
+	}
+	if line = call(q.ctx(), "handoff_project_update", map[string]string{"project": remote}); line.Status == 403 {
+		missing = append(missing, "the connection user needs Update Project and Update App Content in the bound YouTrack project (fix: YouTrack role of the connection user)")
+	}
+	return missing
 }

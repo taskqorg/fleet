@@ -230,7 +230,7 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	setTools(withoutUpdate)
 	status, _ := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "write-unavailable", "kind": "youtrack",
 		"level": "write", "people": []string{email}, "reason": "Missing update capability"}, owner)
-	if status != 403 {
+	if status != 400 {
 		t.Fatalf("Write grant accepted without issue_update: %d", status)
 	}
 	setTools(allTools)
