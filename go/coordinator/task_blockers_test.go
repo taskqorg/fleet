@@ -333,6 +333,11 @@ func TestPMBotWithdrawsFleetIssuedQuestion(t *testing.T) {
 	if c := code(try(run, system, " ")); c != 400 {
 		t.Fatalf("empty reason = %d, want 400", c)
 	}
+	lifecycleSQL(t, e, `UPDATE bot SET paused=true WHERE id='invented-pm'`)
+	if c := code(try(run, system, "paused")); c != 403 {
+		t.Fatalf("paused PM = %d, want 403", c)
+	}
+	lifecycleSQL(t, e, `UPDATE bot SET paused=false WHERE id='invented-pm'`)
 	if err := try(run, system, "false positive"); err != nil {
 		t.Fatal(err)
 	}

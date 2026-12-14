@@ -485,6 +485,13 @@ func dutyMayWithdrawSystemQuestion(q *Request, row db.Question, eid string) (boo
 	if err != nil || bot == "" {
 		return false, err
 	}
+	b, err := readBotFull(q, bot)
+	if errors.Is(err, errNotFound) || err == nil && b.Paused {
+		return false, nil // a paused bot withdraws nothing, by duty or as PM
+	}
+	if err != nil {
+		return false, err
+	}
 	duties, err := problemDuties(q)
 	if err != nil {
 		return false, err
@@ -496,12 +503,8 @@ func dutyMayWithdrawSystemQuestion(q *Request, row db.Question, eid string) (boo
 	} else if slices.ContainsFunc(duties, func(d problemDuty) bool { return d.bot == bot && d.system }) {
 		return true, nil
 	}
-	b, err := readBotFull(q, bot)
-	if errors.Is(err, errNotFound) || err == nil && (b.ProjectId != project || b.Paused) {
+	if b.ProjectId != project {
 		return false, nil
-	}
-	if err != nil {
-		return false, err
 	}
 	settings := projectSettingsOf(q, project)
 	return settings != nil && b.Settings.ProfileId == firstString(presetSettingsOf(settings).Roles["pm"], "pm"), nil
