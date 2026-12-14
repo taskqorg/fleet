@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,35 +104,57 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		Now:        now,
 		Running:    running,
 		Out:        outHosts,
-		NeedsOwner: balanceMissingReadings(q),
+		NeedsOwner: balanceMissingReadings(q, out.Queued),
 	}
 	return out, nil
 }
 
-// balanceMissingReadings names each subscription that has no quota reading and what it needs, so the Live line says
-// which account lacks data instead of "Balance unknown". Empty when every account has a reading or none is known.
-func balanceMissingReadings(q *Request) []string {
+// balanceMissingReadings names each subscription whose quota data is missing and what it needs, so the Live line says
+// which account lacks data instead of "Balance unknown": no reading, only stale ones (older than 6 minutes), or only
+// readings from before their reset. It speaks only while work is queued: an idle account's readings age by design (a
+// reading arrives with a run), so naming them then would be a standing false alarm.
+func balanceMissingReadings(q *Request, queued int64) []string {
 	out := []string{}
+	if queued == 0 {
+		return out
+	}
 	k, err := loadDispatchContext(q, context.Background())
 	if err != nil {
 		return append(out, "Account data could not be read: reload to retry")
 	}
 	_, ordered := balanceAccountGroups(k.accounts, k.quotaAliases, q.hubProject)
+	now := nowMs()
 	for _, group := range ordered {
 		account := group[0]
-		usable := slices.ContainsFunc(balanceAccountReadings(k, account), func(r Reading) bool {
-			return !limitReadingStale(r.At, nowMs()) && (r.ResetsAt == nil || int64(*r.ResetsAt) > nowMs())
-		})
-		if usable {
-			continue
+		if why := balanceReadingGap(balanceAccountReadings(k, account), now); why != "" {
+			name := deref(account.Name)
+			if name == "" {
+				name = account.ID
+			}
+			out = append(out, name+": "+why)
 		}
-		name := deref(account.Name)
-		if name == "" {
-			name = account.ID
-		}
-		out = append(out, name+": no quota reading, refresh it on System › Balancing")
 	}
 	return out
+}
+
+// balanceReadingGap: why an account's quota readings cannot place work, with what is needed; empty when one is usable.
+func balanceReadingGap(readings []Reading, now int64) string {
+	if len(readings) == 0 {
+		return "no quota reading yet; a run on it or a refresh on System › Balancing brings one"
+	}
+	newest, reset := int64(0), false
+	for _, r := range readings {
+		past := r.ResetsAt != nil && int64(*r.ResetsAt) <= now
+		if !limitReadingStale(r.At, now) && !past {
+			return ""
+		}
+		reset = reset || past
+		newest = max(newest, r.At)
+	}
+	if reset {
+		return "quota reading is from before its reset; refresh it on System › Balancing"
+	}
+	return "quota reading " + strconv.FormatInt(max(0, (now-newest)/60000), 10) + " min old; refresh it on System › Balancing"
 }
 
 type balanceGroupCount struct {

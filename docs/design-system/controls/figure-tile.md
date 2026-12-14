@@ -1,6 +1,6 @@
 # Figure tile
 
-**Code.** `FigureTile` and its `Sparkline` in `packages/ui` (`src/controls/figure-tile.tsx`); the number is [`Num`](number.md), an unknown value is `?`. Demo: [book](../book/index.html#figure-tile). Board: [blocks.bl](../board/blocks.bl), master `Figure tile`.
+**Code.** `FigureTile` and its `Sparkline` in `packages/ui` (`src/controls/figure-tile.tsx`); the number is [`Num`](number.md), an unknown value is a dash with its reason. Demo: [book](../book/index.html#figure-tile). Board: [blocks.bl](../board/blocks.bl), master `Figure tile`.
 
 **Purpose.** One headline figure on [Live](../pages/live.md) with its recent trend, readable from across a room (principle 1).
 
@@ -13,8 +13,9 @@
 **States.**
 * *Normal:* value in `fg`.
 * *Alert:* the value and the latest bars turn `danger-fg` when the figure means trouble (failed starts), and the sub-line names the cause ([OR-18](../owner-rules.md), [OR-56](../owner-rules.md)).
-* *Unknown:* the value is `?`, never `0` ([principles §2](../principles.md#2-measurement-basis)).
-* *Stale:* dimmed, nothing pulses ([offline marker](offline-marker.md)).
+* *Unknown:* the value is a dash and the sub-line gives the short reason ("Loading run data…", "No price for 3 runs"), never `0` or `?` ([principles §2](../principles.md#2-measurement-basis)). The accessible name reads "unknown, <reason>".
+* *Lower bound:* "at least N" (`partial`), in the value and the accessible name.
+* *Stale:* dimmed, nothing pulses, the accessible name ends ", stale" ([offline marker](offline-marker.md)); also a value kept after a failed refresh or restored from the stored copy.
 
 **Behaviour.**
 * Values update in place with fixed-width figures and the change tint ([OR-6](../owner-rules.md)).
