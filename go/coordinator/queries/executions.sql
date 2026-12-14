@@ -336,9 +336,9 @@ SET data = data || '{"nativeLaunchRejected":true}'::jsonb
 WHERE id = @id::text;
 
 -- name: TaskAgentRunActive :one
--- A preparing or running agent_run of the task, by task_id or review_task_id (the run budget counts both).
+-- A preparing or running execution of the task other than a tool call, by task_id or review_task_id.
 SELECT EXISTS (
  SELECT 1 FROM execution e
  WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
-  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running')
+  AND e.kind <> 'tool_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running')
 )::boolean;

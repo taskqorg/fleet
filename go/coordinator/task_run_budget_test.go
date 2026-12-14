@@ -890,4 +890,11 @@ func TestTaskRunBudgetStopShowsOnRowAndDetail(t *testing.T) {
 	if d.WaitReason != nil && *d.WaitReason != "" {
 		t.Fatalf("a running reviewer run must not show the stop: %v", *d.WaitReason)
 	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id='bs-run-6'`)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,data) VALUES ('bs-pipe-1','pipeline_run','running',$1,$2,'{}')`, pid, c3.ID)
+	d.WaitReason = nil
+	e.opInto(t, "task_get", doc{"taskId": c3.ID}, e.ownerHeaders(), &d)
+	if d.WaitReason != nil && *d.WaitReason != "" {
+		t.Fatalf("a running task-bound pipeline must not show the stop: %v", *d.WaitReason)
+	}
 }

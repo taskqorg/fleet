@@ -311,7 +311,7 @@ func taskRunBudgetStopReason(q *Request, taskID string, projectID *string, state
 	if err != nil || count < budget {
 		return ""
 	}
-	// A run linked by task_id or review_task_id that is still preparing or running has not stopped the task yet.
+	// An execution (not a tool call) linked by task_id or review_task_id that is still preparing or running has not stopped the task yet.
 	if active, err := q.db().TaskAgentRunActive(q.ctx(), taskID); err != nil || active {
 		return ""
 	}
