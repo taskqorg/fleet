@@ -133,6 +133,23 @@ func kitLockClaim(q *Request, c *kitClaim, keys ...string) error {
 // and try-locks the remaining keys so it never holds GLOBAL while waiting for DISPATCH.
 // A lock timeout (55P03) is converted to errKitSkip so it is never recorded as a failed attempt.
 func kitLockWait(q *Request, timeout time.Duration, keys ...string) error {
+	// Only lock_timeout bounds the wait: a statement timeout (57014) is not contention, so it is off while waiting
+	// and restored once the locks are held. A failed wait aborts the transaction, which the caller rolls back.
+	var prev string
+	if err := q.tx.QueryRow(q.ctx(), `SELECT current_setting('statement_timeout')`).Scan(&prev); err != nil {
+		return err
+	}
+	if _, err := q.tx.Exec(q.ctx(), `SELECT set_config('statement_timeout','0',true)`); err != nil {
+		return err
+	}
+	err := kitLockWaitLocked(q, timeout, keys...)
+	if err == nil {
+		_, err = q.tx.Exec(q.ctx(), `SELECT set_config('statement_timeout',$1,true)`, prev)
+	}
+	return err
+}
+
+func kitLockWaitLocked(q *Request, timeout time.Duration, keys ...string) error {
 	var err error
 	if len(keys) > 1 {
 		waitKey := ""
@@ -814,7 +831,11 @@ func (k *workKit) fail(ctx context.Context, q *kitQueue, now time.Time, c *kitCl
 // recordFailure also lets a completed call commit its confirmed refusal and the retry together.
 func (k *workKit) recordFailure(r *Request, q *kitQueue, now time.Time, c *kitClaim, cause error) error {
 	rt := q.Retry
-	next := now.Add(k.backoff(c.Attempts))
+	next := now
+	if t := k.now(); t.After(next) {
+		next = t
+	}
+	next = next.Add(k.backoff(c.Attempts)) // from the failure, not the pass start: a lock wait must not eat the pause
 	args := append([]any{c.Key, c.Attempts + 1, next, rt.Class(cause)}, c.Guard...)
 	set := `attempts=$2,next_attempt_at=$3,last_error=$4` + rt.Set
 	sql := `UPDATE ` + rt.Table + ` SET ` + set + ` WHERE ` + rt.Key + `=$1 AND ` + rt.Guard

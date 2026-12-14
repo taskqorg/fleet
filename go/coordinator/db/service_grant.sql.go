@@ -272,7 +272,12 @@ func (q *Queries) ServiceGrantDue(ctx context.Context, arg ServiceGrantDueParams
 	var items []ServiceGrantDueRow
 	for rows.Next() {
 		var i ServiceGrantDueRow
-		if err := rows.Scan(&i.Name, &i.Attempts, &i.CheckSequence, &i.NextAttemptAt); err != nil {
+		if err := rows.Scan(
+			&i.Name,
+			&i.Attempts,
+			&i.CheckSequence,
+			&i.NextAttemptAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
