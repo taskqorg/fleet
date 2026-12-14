@@ -30,8 +30,9 @@ func taskAttachLiveCheckOp(q *Request, r *contract.TaskAttachLiveCheckRequest) (
 	}
 	// An incomplete observation is retained as evidence and verifies nothing.
 	checkedAt, timeErr := time.Parse(time.RFC3339, deref(r.CheckedAt))
-	complete := by != "" && observed != "" && version != "" && timeErr == nil && !checkedAt.After(time.Now().Add(time.Minute))
-	if timeErr != nil || checkedAt.After(time.Now().Add(time.Minute)) {
+	future := timeErr == nil && checkedAt.After(time.Now())
+	complete := by != "" && observed != "" && version != "" && timeErr == nil && !future
+	if timeErr != nil || future {
 		checkedAt = time.Time{} // Kept as unknown: it never stands in for the check time.
 	}
 	affirmative := r.Affirmative != nil && *r.Affirmative
@@ -61,11 +62,13 @@ func taskAttachLiveCheckOp(q *Request, r *contract.TaskAttachLiveCheckRequest) (
 		return none, fail(409, "The task has no installed delivery")
 	}
 	key := taskDeliveryCheckKey(t, requirement, pr)
-	deliveredAt, deliveredErr := time.Parse(time.RFC3339, pr.DeliveredAt)
-	// Only an eligible observation counts: current retained key, no registered check, after installation.
-	eligible := proof.VerificationKey == key && registeredLiveCheck(t) == nil && deliveredErr == nil && !checkedAt.Before(deliveredAt) &&
-		deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr)
-	matches := eligible && complete && affirmative && (version == key || version == pr.Release || len(version) >= 7 && strings.HasPrefix(pr.MergeSHA, version))
+	target, err := externalProofTarget(q, t)
+	if err != nil {
+		return none, err
+	}
+	// Only an eligible observation counts: the delivery acceptance would select, after installation.
+	matches := target.ok && target.key == key && !checkedAt.IsZero() && !checkedAt.Before(target.installed) &&
+		complete && affirmative && (version == key || version == pr.Release || len(version) >= 7 && strings.HasPrefix(pr.MergeSHA, version))
 	id := newID()
 	if err := q.db().TaskExternalLiveCheckInsert(q.ctx(), db.TaskExternalLiveCheckInsertParams{
 		ID: id, TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: key,
@@ -79,16 +82,22 @@ func taskAttachLiveCheckOp(q *Request, r *contract.TaskAttachLiveCheckRequest) (
 		return none, err
 	}
 	if matches {
-		// Proof observed after the latest matching gap clears that gap.
+		// Proof clears a gap for the same key only when it follows every matching gap.
 		gaps, err := q.db().TaskOutcomeGaps(q.ctx(), db.TaskOutcomeGapsParams{
-			TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: key, InstalledAt: pgtype.Timestamptz{Time: deliveredAt, Valid: true},
+			TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: key, InstalledAt: pgtype.Timestamptz{Time: target.installed, Valid: true},
 		})
 		if err != nil {
 			return none, err
 		}
-		if !slices.ContainsFunc(gaps, func(g db.TaskOutcomeGapsRow) bool { return g.ObservedAt.Time.After(checkedAt) }) {
-			if err := problemClose(q, deliveryGapCause(t.ID)); err != nil {
+		if !slices.ContainsFunc(gaps, func(g db.TaskOutcomeGapsRow) bool { return !g.ObservedAt.Time.Before(checkedAt) }) {
+			open, err := q.db().ProblemOpenGet(q.ctx(), deliveryGapCause(t.ID))
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return none, err
+			}
+			if err == nil && jsonPathString(open.Data, "liveCheck") == key {
+				if err := problemsCloseIDs(q, []string{open.ID}, "cleared"); err != nil {
+					return none, err
+				}
 			}
 		}
 		if err := wakeTask(q, t.ID); err != nil {
@@ -103,23 +112,17 @@ func externalLiveChecks(q *Request, t db.Task) ([]contract.TaskExternalLiveCheck
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	// Counted means the acceptance gate counts it: current key, observed after installation.
-	var key string
-	var installed time.Time
-	if requirement, err := taskLiveCheck(t); err == nil && requirement != "" && registeredLiveCheck(t) == nil {
-		if proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); err == nil {
-			if pr, err := retainedDelivery(proof); err == nil && taskDeliveryInstalled(pr) {
-				key = taskDeliveryCheckKey(t, requirement, pr)
-				installed, _ = time.Parse(time.RFC3339, pr.DeliveredAt)
-			}
-		}
+	// Counted means the acceptance gate counts it now.
+	target, err := externalProofTarget(q, t)
+	if err != nil {
+		return nil, err
 	}
 	var out []contract.TaskExternalLiveCheck
 	for _, x := range rows {
 		out = append(out, contract.TaskExternalLiveCheck{
 			Id: x.ID, CheckedBy: x.CheckedBy, CheckedAt: formatCheckedAt(derefTime(x.CheckedAt)), Observed: x.Observed,
 			InstalledVersion: x.InstalledVersion, Affirmative: x.Affirmative,
-			Counted:    x.Matches && key != "" && x.VerificationKey == key && x.CheckedAt != nil && !x.CheckedAt.Before(installed),
+			Counted:    x.Matches && target.ok && x.VerificationKey == target.key && x.CheckedAt != nil && !x.CheckedAt.Before(target.installed),
 			RecordedBy: x.RecordedBy, RecordedAt: x.RecordedAt.UTC().Format(time.RFC3339),
 		})
 	}
@@ -145,4 +148,43 @@ func derefTime(t *time.Time) time.Time {
 		return time.Time{}
 	}
 	return *t
+}
+
+type externalTarget struct {
+	ok        bool
+	key       string
+	installed time.Time
+}
+
+// externalProofTarget: the installed delivery whose live-check proof an attachment can supply,
+// under the same selection, repository and key rules as requestedAcceptanceDelivery.
+func externalProofTarget(q *Request, t db.Task) (externalTarget, error) {
+	var none externalTarget
+	requirement, err := taskLiveCheck(t)
+	if err != nil || requirement == "" || registeredLiveCheck(t) != nil {
+		return none, nil
+	}
+	req, err := taskAcceptancePolicy(t)
+	if err != nil {
+		return none, nil
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	pr, err := retainedDelivery(proof)
+	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+	if err != nil || !taskDeliveryInstalled(pr) || deref(proof.ProjectID) != deref(t.ProjectID) ||
+		!deliveryRepositoryAllowed(policy, pr) || !taskSelectsRetainedDelivery(t, req, pr, policy) {
+		return none, nil
+	}
+	key := taskDeliveryCheckKey(t, requirement, pr)
+	installed, err := time.Parse(time.RFC3339, pr.DeliveredAt)
+	if err != nil || proof.VerificationKey != key {
+		return none, nil
+	}
+	return externalTarget{ok: true, key: key, installed: installed}, nil
 }

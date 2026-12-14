@@ -865,7 +865,11 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 							t.Fatalf("a mismatched or non-affirmative attachment counted: %d (%v)", counted, err)
 						}
 						attach(release, true)
-						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_external_live_check WHERE task_id=$1 AND matches`, id).Scan(&counted); err != nil || counted != 1 {
+						want := 1
+						if strings.Contains(tc.requirements, "invalid") {
+							want = 0 // A malformed acceptance policy blocks the gate, so the attachment cannot count.
+						}
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_external_live_check WHERE task_id=$1 AND matches`, id).Scan(&counted); err != nil || counted != want {
 							t.Fatalf("the affirmative attachment did not count: %d (%v)", counted, err)
 						}
 						return
