@@ -1217,7 +1217,11 @@ func membershipPhase(q *Request, name, list string) func(error, int) {
 	_, span := obs.Start(q.baseCtx(), "list_membership."+name, obs.KindInternal)
 	span.Set("fleet.list", list)
 	return func(err error, n int) {
-		span.Set("fleet.list_membership.size", strconv.Itoa(n))
+		if err != nil { // no size was collected: unknown, never zero
+			span.Set("missing.list_membership_size", "check_failed")
+		} else {
+			span.Set("fleet.list_membership.size", strconv.Itoa(n))
+		}
 		span.End(err)
 	}
 }
