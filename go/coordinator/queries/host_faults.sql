@@ -28,14 +28,26 @@ WHERE execution_id= @execution_id::text;
 UPDATE execution SET problem=NULL,ended_at=NULL,wait_reason=NULL,seq=DEFAULT WHERE id=$1;
 
 -- name: HostFaultMarks :many
--- The hosts the work of a queued execution failed preparing on, with no run started on them since the attempt ended.
-SELECT DISTINCT ON (a.host_id) a.host_id::text AS host, coalesce(a.data->>'hostFaultCause','')::text AS cause
-FROM execution me JOIN execution a ON a.kind='agent_run' AND a.data ? 'hostFaultOf' AND a.host_id IS NOT NULL AND a.tombstoned_at IS NULL
- AND ((me.task_id IS NOT NULL AND a.task_id=me.task_id) OR (me.task_id IS NULL AND a.session_id=me.session_id))
-WHERE me.id= @execution_id::text AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND NOT (s.data ? 'hostFaultOf')
-  AND ((s.kind='agent_run' AND s.started_at IS NOT NULL AND EXISTS (SELECT 1 FROM command sc WHERE sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostFaultSeq')::bigint))
-   OR (s.kind='host_job' AND s.state='succeeded' AND s.ended_at > a.ended_at)))
-ORDER BY a.host_id, a.ended_at DESC;
+-- The hosts the work of a queued execution failed preparing on, with no run started on them since the attempt ended,
+-- and the hosts that lost a run of that work (unknown:abandoned, hostLostSeq), with no run started there after the
+-- loss that succeeded. A preparation mark wins over a loss mark on the same host.
+WITH marks AS (
+ SELECT a.host_id::text AS host, coalesce(a.data->>'hostFaultCause','')::text AS cause, false AS lost, a.ended_at
+ FROM execution me JOIN execution a ON a.kind='agent_run' AND a.data ? 'hostFaultOf' AND a.host_id IS NOT NULL AND a.tombstoned_at IS NULL
+  AND ((me.task_id IS NOT NULL AND a.task_id=me.task_id) OR (me.task_id IS NULL AND a.session_id=me.session_id))
+ WHERE me.id= @execution_id::text AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND NOT (s.data ? 'hostFaultOf')
+   AND ((s.kind='agent_run' AND s.started_at IS NOT NULL AND EXISTS (SELECT 1 FROM command sc WHERE sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostFaultSeq')::bigint))
+    OR (s.kind='host_job' AND s.state='succeeded' AND s.ended_at > a.ended_at)))
+ UNION ALL
+ SELECT a.host_id::text, 'lost'::text, true, a.ended_at
+ FROM execution me JOIN execution a ON a.kind='agent_run' AND a.problem='unknown:abandoned' AND a.data ? 'hostLostSeq' AND a.host_id IS NOT NULL
+  AND a.tombstoned_at IS NULL AND a.id<>me.id
+  AND ((me.task_id IS NOT NULL AND a.task_id=me.task_id) OR (me.task_id IS NULL AND a.session_id=me.session_id))
+ WHERE me.id= @execution_id::text AND NOT EXISTS (SELECT 1 FROM execution s JOIN command sc ON sc.execution_id=s.id AND sc.kind='start'
+   AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostLostSeq')::bigint
+  WHERE s.host_id=a.host_id AND s.kind='agent_run' AND s.state='succeeded' AND s.observation='confirmed')
+)
+SELECT DISTINCT ON (host) host::text AS host, cause::text AS cause, lost::bool AS lost FROM marks ORDER BY host, lost, ended_at DESC;
 
 -- name: HostFaultReplay :one
 -- A replayed receipt of a start that a host fault moved to an attempt.
@@ -47,3 +59,8 @@ SELECT EXISTS (SELECT 1 FROM command c JOIN execution a ON a.id=c.execution_id
 -- only when its command was created after it.
 UPDATE execution SET data = data || jsonb_build_object('hostFaultSeq', (SELECT r.seq FROM execution r WHERE r.id = @execution_id::text))
 WHERE id = @attempt_id::text;
+
+-- name: HostLostSeq :one
+-- The loss's place in the sequence (hostfault.go): a start counts as later than the loss only when its command was
+-- created after it.
+SELECT nextval('fleet_seq')::bigint;
