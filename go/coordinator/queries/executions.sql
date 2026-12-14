@@ -279,3 +279,21 @@ ORDER BY e.id, c.seq DESC;
 SELECT EXISTS (
  SELECT 1 FROM event WHERE execution_id = @execution_id AND type = 'process.closed' AND NOT delta AND tombstoned_at IS NULL
 )::boolean;
+
+-- name: TaskAgentRunCount :one
+-- Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery),
+-- excluding host-fault attempt copies and rejected native launches.
+SELECT count(*)::bigint
+FROM execution e
+WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
+  AND e.kind = 'agent_run'
+  AND e.tombstoned_at IS NULL
+  AND NOT (e.data ? 'hostFaultOf')
+  AND NOT (e.data ? 'resumeReplacedBy')
+  AND NOT (e.data ? 'nativeLaunchRejected');
+
+-- name: ExecutionMarkNativeLaunchRejected :exec
+-- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
+UPDATE execution
+SET data = data || '{"nativeLaunchRejected":true}'::jsonb
+WHERE id = @id::text;
