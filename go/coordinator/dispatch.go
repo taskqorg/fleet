@@ -2537,8 +2537,13 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		}
 		// A qualification run waits out its subscription's pause: the pause is no fault, so no stall or Problem counts it.
 		qualificationPause := e.ExperimentID != nil && code == RefusalSubscriptionPaused
-		if !eligibility && !qualificationPause {
-			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
+		if !eligibility {
+			counted := blocked
+			if e.ExperimentID != nil {
+				// A qualification waits out a paused pin even when another route is refused for another cause.
+				counted = slices.DeleteFunc(slices.Clone(blocked), func(c *candidate) bool { return subscriptionCause(c) == "paused" })
+			}
+			afterCommit(q, func() { st.addSubscriptions(counted, cur.CreatedAt) })
 		}
 		if (eligibility || subscriptionCause(first) == "") && !qualificationPause && cause != contract.ForgePermissionDenied &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) {
