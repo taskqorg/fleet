@@ -44,3 +44,13 @@ SELECT p.id FROM problem p WHERE p.id = @id AND p.state = 'closed' AND p.closed_
  AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
  FOR UPDATE OF p;
+
+-- name: BugsinkPendingAdd :exec
+-- A NEW alert below the events-per-day threshold waits here.
+INSERT INTO bugsink_pending (issue, bugsink_project) VALUES (@issue::text, @bugsink_project::text) ON CONFLICT (issue) DO NOTHING;
+
+-- name: BugsinkPendingList :many
+SELECT issue, bugsink_project, alerted_at FROM bugsink_pending ORDER BY alerted_at;
+
+-- name: BugsinkPendingDelete :exec
+DELETE FROM bugsink_pending WHERE issue = @issue::text;

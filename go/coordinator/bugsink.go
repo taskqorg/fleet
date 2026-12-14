@@ -36,6 +36,10 @@ const (
 	bugsinkCause   = "problem:bugsink:"
 	bugsinkConn    = "bugsink"
 	bugsinkQuiet   = 7 * 24 * time.Hour
+	// bugsinkOpenPerDay: a new issue opens its problem once it averages this many events a day since its first
+	// event (the first day counts as one day). On 2026-12-13 5 a day kept 58 of 207 unresolved fleet-* issues,
+	// which held 95% of their events (fleet-error-tracking.md, Alerts become problems).
+	bugsinkOpenPerDay = 5
 	// bugsinkUnresolved: the data alertReason of a problem the pass reopened (not a Bugsink alert reason).
 	bugsinkUnresolved = "UNRESOLVED"
 )
@@ -55,7 +59,7 @@ func init() {
 			return bugsinkResolvedPass(ctx, a)
 		})
 		every(ctx, "bugsink-reopen", envMs("FLEET_BUGSINK_REOPEN_TICK_MS", 1_800_000), func(ctx context.Context) error {
-			return bugsinkReopenPass(ctx, a)
+			return errors.Join(bugsinkReopenPass(ctx, a), bugsinkPendingPass(ctx, a))
 		})
 	})
 }
@@ -453,9 +457,23 @@ func (a *App) bugsinkAlert(w http.ResponseWriter, r *http.Request) {
 	if !bugsinkProjectName.MatchString(name) {
 		name = ""
 	}
+	// A new issue waits for the events-per-day threshold when the bugsink-pending pass can read it.
+	measured := false
+	if p.AlertReason == "NEW" {
+		if measured, err = bugsinkKeyed(r.Context(), a); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	var asked bool
 	if err := a.store.Write(r.Context(), nil, []string{GLOBAL}, func(q *Request) (err error) {
-		asked, err = bugsinkProblem(q, p.ID, name, p.AlertReason, p.Title+"\n"+p.CalculatedType+": "+p.CalculatedValue)
+		title := p.Title + "\n" + p.CalculatedType + ": " + p.CalculatedValue
+		if measured {
+			if pended, err := bugsinkPend(q, p.ID, name, title); err != nil || pended {
+				return err
+			}
+		}
+		asked, err = bugsinkProblem(q, p.ID, name, p.AlertReason, title)
 		return err
 	}); err != nil {
 		writeError(w, err)
@@ -490,8 +508,14 @@ func bugsinkProblem(q *Request, issue, project, reason, title string) (bool, err
 		if open, err := q.db().ProblemIsOpen(q.ctx(), cause); err != nil || open {
 			return false, err
 		}
-	} else if err := problemClose(q, cause); err != nil {
-		return false, err
+	} else {
+		// The issue came back after people resolved or muted it: no threshold, and it is held no longer.
+		if err := q.db().BugsinkPendingDelete(q.ctx(), issue); err != nil {
+			return false, err
+		}
+		if err := problemClose(q, cause); err != nil {
+			return false, err
+		}
 	}
 	fleetProject, err := bugsinkFleetProject(q, project)
 	if err != nil {
@@ -502,6 +526,66 @@ func bugsinkProblem(q *Request, issue, project, reason, title string) (bool, err
 	}
 	data := bugsinkProblemData{AlertReason: reason, BugsinkProject: project, IssueID: issue, URL: bugsinkURL() + "/issues/issue/" + issue + "/"}
 	return true, problemRaise(q, "direct", Problem{Cause: cause, Text: bugsinkText(issue, project, reason), ProjectID: fleetProject, Data: data})
+}
+
+// bugsinkPend holds a new issue of a mapped project for the bugsink-pending pass instead of opening its problem; false
+// when it opens now: no Fleet project maps the Bugsink project, so no pass can read the issue. An issue with an open
+// problem or an ignored title is held nowhere and opens nothing.
+func bugsinkPend(q *Request, issue, project, title string) (bool, error) {
+	if open, err := q.db().ProblemIsOpen(q.ctx(), bugsinkCause+issue); err != nil || open {
+		return open, err
+	}
+	fleetProject, err := bugsinkFleetProject(q, project)
+	if err != nil || fleetProject == "" {
+		return false, err
+	}
+	if ignored, err := bugsinkIgnored(q, fleetProject, title); err != nil || ignored {
+		return ignored, err
+	}
+	return true, q.db().BugsinkPendingAdd(q.ctx(), db.BugsinkPendingAddParams{Issue: issue, BugsinkProject: project})
+}
+
+// bugsinkPendingPass opens the problem of a held new issue once it passes bugsinkOpenPerDay, and drops an issue
+// that is resolved, muted, gone or quiet past bugsinkQuiet. It only reads Bugsink.
+func bugsinkPendingPass(ctx context.Context, a *App) error {
+	var pending []db.BugsinkPending
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		pending, err = q.db().BugsinkPendingList(q.ctx())
+		return err
+	}); err != nil || len(pending) == 0 {
+		return err
+	}
+	if ok, err := bugsinkKeyed(ctx, a); err != nil || !ok {
+		return err
+	}
+	var failed error
+	for _, p := range pending {
+		var fleetProject string
+		if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+			fleetProject, err = bugsinkFleetProject(q, p.BugsinkProject)
+			return err
+		}); err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		is, ok := bugsinkPassRead(ctx, a, fleetProject, bugsinkCause+p.Issue, &failed)
+		stale := time.Since(p.AlertedAt) > bugsinkQuiet
+		open := ok && !is.closed() && is.perDay(time.Now()) >= bugsinkOpenPerDay
+		if !open && !(ok && is.closed()) && !(stale && (!ok || is.LastSeen == nil)) {
+			continue
+		}
+		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if open {
+				if _, err := bugsinkProblem(q, p.Issue, p.BugsinkProject, "NEW", is.Title); err != nil {
+					return err
+				}
+			}
+			return q.db().BugsinkPendingDelete(q.ctx(), p.Issue)
+		}); err != nil {
+			failed = errors.Join(failed, err)
+		}
+	}
+	return failed
 }
 
 // bugsinkIgnored: whether the title holds one of the Fleet project's errors.ignore substrings.
@@ -707,8 +791,18 @@ func bugsinkReopenText(issue, project, closeReason string) string {
 // it is untrusted and only matched against errors.ignore.
 type bugsinkIssue struct {
 	Missing, Resolved, Muted bool
-	LastSeen                 *time.Time
+	LastSeen, FirstSeen      *time.Time
+	Events                   int64
 	Title                    string
+}
+
+// perDay: the issue's events a day since its first event; the first day counts as one day.
+func (is bugsinkIssue) perDay(now time.Time) float64 {
+	days := 1.0
+	if is.FirstSeen != nil {
+		days = max(days, now.Sub(*is.FirstSeen).Hours()/24)
+	}
+	return float64(is.Events) / days
 }
 
 // dormantOnly: closed() holds only because the issue is quiet past bugsinkQuiet.
@@ -758,6 +852,8 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 		IsResolved      *bool  `json:"is_resolved"`
 		IsMuted         bool   `json:"is_muted"`
 		LastSeen        string `json:"last_seen"`
+		FirstSeen       string `json:"first_seen"`
+		Events          int64  `json:"digested_event_count"`
 		Title           string `json:"title"`
 		CalculatedType  string `json:"calculated_type"`
 		CalculatedValue string `json:"calculated_value"`
@@ -768,7 +864,7 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 	if raw.IsResolved == nil {
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": no is_resolved")
 	}
-	is := bugsinkIssue{Resolved: *raw.IsResolved, Muted: raw.IsMuted, Title: raw.Title + "\n" + raw.CalculatedType + ": " + raw.CalculatedValue}
+	is := bugsinkIssue{Resolved: *raw.IsResolved, Muted: raw.IsMuted, Events: raw.Events, Title: raw.Title + "\n" + raw.CalculatedType + ": " + raw.CalculatedValue}
 	if is.Resolved || is.Muted || raw.LastSeen == "" {
 		return is, nil
 	}
@@ -777,6 +873,9 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": invalid last_seen")
 	}
 	is.LastSeen = &lastSeen
+	if firstSeen, err := time.Parse(time.RFC3339Nano, raw.FirstSeen); err == nil {
+		is.FirstSeen = &firstSeen
+	}
 	return is, nil
 }
 

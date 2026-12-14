@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -370,5 +371,91 @@ func TestProblemWatchTermLatePass(t *testing.T) {
 	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, note FROM problem WHERE id=$1`, quiet).Scan(&state, &note); err != nil || state != "closed" || !strings.Contains(note, "20s") {
 		t.Fatalf("late quiet watch: state=%s note=%q (%v)", state, note, err)
+	}
+}
+
+// Requirement: fleet-error-tracking.md, Alerts become problems: with the bugsink connection, a NEW alert opens no
+// problem until the issue averages bugsinkOpenPerDay events a day; a resolved, muted, missing or quiet issue is
+// dropped; a regression opens at once. Risk: every one-event issue becomes an open Problem (55 of 207 unresolved
+// fleet-* issues had at most three events on 2026-12-13).
+func TestBugsinkOpenThreshold(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
+	secret := filepath.Join(t.TempDir(), "alert-secret")
+	if err := os.WriteFile(secret, []byte("invented-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEET_BUGSINK_ALERT_SECRET_FILE", secret)
+	var created projectWriteResult
+	e.opInto(t, "project_create", doc{"id": "threshold-errors", "requestId": "threshold-errors", "content": doc{
+		"settings": doc{"id": "threshold-errors", "name": "threshold-errors", "contextFiles": []string{"rules.md"},
+			"errors": doc{"bugsink": []string{"threshold-coordinator"}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Bugsink threshold fixture."}},
+	}}, e.ownerHeaders(), &created)
+	answers := map[string]bugsinkIssue{}
+	keyed, read := bugsinkKeyed, bugsinkIssueRead
+	t.Cleanup(func() { bugsinkKeyed, bugsinkIssueRead = keyed, read })
+	bugsinkKeyed = func(context.Context, *App) (bool, error) { return true, nil }
+	bugsinkIssueRead = func(_ context.Context, _ *App, _, issue string) (bugsinkIssue, error) {
+		is, ok := answers[issue]
+		if !ok {
+			t.Fatalf("read issue %s", issue)
+		}
+		return is, nil
+	}
+	alert := func(issue, reason string) {
+		t.Helper()
+		if status, body := e.callJSON(t, "POST", "/api/bugsink/alert/invented-secret",
+			doc{"id": issue, "project_name": "threshold-coordinator", "alert_reason": reason, "title": "Invented error"}, nil); status != 200 {
+			t.Fatalf("alert %s: status=%d (%v)", reason, status, body)
+		}
+	}
+	state := func(issue string) string {
+		t.Helper()
+		var open, pending int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM problem WHERE cause=$1 AND state='open'),
+			(SELECT count(*) FROM bugsink_pending WHERE issue=$2)`, bugsinkCause+issue, issue).Scan(&open, &pending); err != nil {
+			t.Fatal(err)
+		}
+		return map[bool]string{true: "open", false: "none"}[open > 0] + "/" + map[bool]string{true: "pending", false: "none"}[pending > 0]
+	}
+	pass := func() {
+		t.Helper()
+		if err := bugsinkPendingPass(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(d time.Duration) *time.Time { return new(time.Now().Add(d)) }
+	day := 24 * time.Hour
+	const rare, burst, slow, resolved, quiet, back = "0f1e2d3c-4b5a-4968-8776-000000000001", "0f1e2d3c-4b5a-4968-8776-000000000002",
+		"0f1e2d3c-4b5a-4968-8776-000000000003", "0f1e2d3c-4b5a-4968-8776-000000000004", "0f1e2d3c-4b5a-4968-8776-000000000005",
+		"0f1e2d3c-4b5a-4968-8776-000000000006"
+	for _, issue := range []string{rare, burst, slow, resolved, quiet} {
+		alert(issue, "NEW")
+		if got := state(issue); got != "none/pending" {
+			t.Fatalf("new alert %s: %s", issue, got)
+		}
+	}
+	answers[rare] = bugsinkIssue{Events: bugsinkOpenPerDay - 1, FirstSeen: at(-time.Hour), LastSeen: at(-time.Minute)}
+	answers[burst] = bugsinkIssue{Events: bugsinkOpenPerDay, FirstSeen: at(-time.Hour), LastSeen: at(-time.Minute)}
+	answers[slow] = bugsinkIssue{Events: 4*bugsinkOpenPerDay - 1, FirstSeen: at(-4 * day), LastSeen: at(-time.Minute)}
+	answers[resolved] = bugsinkIssue{Resolved: true, Events: 100}
+	answers[quiet] = bugsinkIssue{Events: 100, FirstSeen: at(-9 * day), LastSeen: at(-8 * day)}
+	pass()
+	for issue, want := range map[string]string{rare: "none/pending", burst: "open/none", slow: "none/pending", resolved: "none/none", quiet: "none/none"} {
+		if got := state(issue); got != want {
+			t.Errorf("after the pass %s: %s, want %s", issue, got, want)
+		}
+	}
+	// The slow issue passes the threshold later; a regression never waits.
+	answers[slow] = bugsinkIssue{Events: 4 * bugsinkOpenPerDay, FirstSeen: at(-4*day + time.Hour), LastSeen: at(-time.Minute)}
+	pass()
+	if got := state(slow); got != "open/none" {
+		t.Fatalf("slow issue at the threshold: %s", got)
+	}
+	alert(rare, "REGRESSED")
+	alert(back, "REGRESSED")
+	if a, b := state(rare), state(back); a != "open/none" || b != "open/none" {
+		t.Fatalf("regressions: %s %s", a, b)
 	}
 }

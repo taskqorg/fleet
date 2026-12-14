@@ -161,6 +161,54 @@ func (q *Queries) BugsinkIgnore(ctx context.Context, projectID string) ([]byte, 
 	return ignore, err
 }
 
+const bugsinkPendingAdd = `-- name: BugsinkPendingAdd :exec
+INSERT INTO bugsink_pending (issue, bugsink_project) VALUES ($1::text, $2::text) ON CONFLICT (issue) DO NOTHING
+`
+
+type BugsinkPendingAddParams struct {
+	Issue          string
+	BugsinkProject string
+}
+
+// A NEW alert below the events-per-day threshold waits here.
+func (q *Queries) BugsinkPendingAdd(ctx context.Context, arg BugsinkPendingAddParams) error {
+	_, err := q.db.Exec(ctx, bugsinkPendingAdd, arg.Issue, arg.BugsinkProject)
+	return err
+}
+
+const bugsinkPendingDelete = `-- name: BugsinkPendingDelete :exec
+DELETE FROM bugsink_pending WHERE issue = $1::text
+`
+
+func (q *Queries) BugsinkPendingDelete(ctx context.Context, issue string) error {
+	_, err := q.db.Exec(ctx, bugsinkPendingDelete, issue)
+	return err
+}
+
+const bugsinkPendingList = `-- name: BugsinkPendingList :many
+SELECT issue, bugsink_project, alerted_at FROM bugsink_pending ORDER BY alerted_at
+`
+
+func (q *Queries) BugsinkPendingList(ctx context.Context) ([]BugsinkPending, error) {
+	rows, err := q.db.Query(ctx, bugsinkPendingList)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BugsinkPending
+	for rows.Next() {
+		var i BugsinkPending
+		if err := rows.Scan(&i.Issue, &i.BugsinkProject, &i.AlertedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const bugsinkProblemSeen = `-- name: BugsinkProblemSeen :exec
 UPDATE problem SET seen_at = $1::timestamptz, seen_read_at = $2::timestamptz
  WHERE id = $3 AND state = 'open' AND phase = 'watching'
