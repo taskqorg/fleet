@@ -11,7 +11,7 @@ import (
 )
 
 const accessGrantByConnection = `-- name: AccessGrantByConnection :one
-SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE payload->>'connection' = $1::text AND state = 'ready' AND deleted_at IS NULL
 ORDER BY updated_at DESC, created_at, id LIMIT 1
 `
@@ -68,7 +68,7 @@ func (q *Queries) AccessGrantByQuestion(ctx context.Context, questionID *string)
 }
 
 const accessGrantByRequest = `-- name: AccessGrantByRequest :one
-SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE project_id = $1 AND request_id = $2 AND deleted_at IS NULL
 `
 
@@ -117,7 +117,7 @@ func (q *Queries) AccessGrantByRequest(ctx context.Context, arg AccessGrantByReq
 }
 
 const accessGrantGet = `-- name: AccessGrantGet :one
-SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE id = $1 AND deleted_at IS NULL
 `
 
@@ -162,7 +162,7 @@ func (q *Queries) AccessGrantGet(ctx context.Context, id string) (AccessGrantGet
 
 const accessGrantInsert = `-- name: AccessGrantInsert :exec
 INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, payload)
-VALUES ($1, $2, $3, $4, $5, 'asked', $6, $7, $8, $9)
+VALUES ($1, $2, NULLIF($3::text, ''), $4, $5, 'asked', $6, $7, $8, $9)
 `
 
 type AccessGrantInsertParams struct {
@@ -193,7 +193,7 @@ func (q *Queries) AccessGrantInsert(ctx context.Context, arg AccessGrantInsertPa
 }
 
 const accessGrantList = `-- name: AccessGrantList :many
-SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE deleted_at IS NULL AND ($1::text = '' OR project_id = $1::text)
 ORDER BY project_id, created_at
 `
@@ -259,7 +259,7 @@ WHERE project_id = $1 AND server_id = $2 AND id <> $3 AND deleted_at IS NULL
 
 type AccessGrantLiveForUserParams struct {
 	ProjectID string
-	ServerID  string
+	ServerID  *string
 	ID        string
 }
 
@@ -297,18 +297,19 @@ func (q *Queries) AccessGrantLiveForUser(ctx context.Context, arg AccessGrantLiv
 }
 
 const accessGrantLockState = `-- name: AccessGrantLockState :one
-SELECT state, project_id FROM access_grant WHERE id = $1 FOR UPDATE
+SELECT state, project_id, kind FROM access_grant WHERE id = $1 FOR UPDATE
 `
 
 type AccessGrantLockStateRow struct {
 	State     string
 	ProjectID string
+	Kind      string
 }
 
 func (q *Queries) AccessGrantLockState(ctx context.Context, id string) (AccessGrantLockStateRow, error) {
 	row := q.db.QueryRow(ctx, accessGrantLockState, id)
 	var i AccessGrantLockStateRow
-	err := row.Scan(&i.State, &i.ProjectID)
+	err := row.Scan(&i.State, &i.ProjectID, &i.Kind)
 	return i, err
 }
 
@@ -397,9 +398,9 @@ func (q *Queries) AccessGrantSetQuestion(ctx context.Context, arg AccessGrantSet
 }
 
 const accessGrantsForConnectionRepair = `-- name: AccessGrantsForConnectionRepair :many
-SELECT id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
+SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE deleted_at IS NULL
- AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
+ AND kind <> 'youtrack' AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
 ORDER BY (state = 'ready') DESC, created_at, id
 `
 

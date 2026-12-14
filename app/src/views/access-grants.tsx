@@ -15,7 +15,7 @@ import { op, type Ops } from '../api.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
 import { toTarget } from '../routes.ts';
-import { accessSourceLabel, GroupChoices } from './person-groups.tsx';
+import { accessLevelLabel, accessSourceLabel, GroupChoices, resourceKind } from './person-groups.tsx';
 
 type Reply = Ops['access_grants']['reply'];
 export type AccessServer = Reply['servers'][number];
@@ -60,14 +60,14 @@ export function HostKey(props: { line?: string; full?: boolean }) {
   </Show>;
 }
 
-const KIND: Record<AccessGrant['kind'], string> = { mysql: 'MySQL', postgres: 'PostgreSQL', files: 'Files' };
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** A grant's resource: kind, what it covers (a database's every table, a tables count, a paths count) and its server. */
 export function grantResource(g: AccessGrant): string {
+  if (g.kind === 'youtrack') return resourceKind(g.kind) + ' · ' + g.scope.youtrackProject;
   const t = g.scope.tables ?? [], p = g.scope.paths ?? [];
   const what = g.kind !== 'files' ? (t.length === 1 && t[0] === '*' ? g.scope.database ?? 'every table' : plural(t.length, 'table')) : plural(p.length, 'path');
-  return `${KIND[g.kind]} · ${what} · ${g.server}`;
+  return `${resourceKind(g.kind)} · ${what} · ${g.server}`;
 }
 
 /** The last probe in words: read works and, for read, write is refused; or that it failed. */
@@ -93,7 +93,7 @@ function Lines(props: { lines?: string[] }) {
 
 const audienceLabel = (grant: AccessGrant) => [
   ...(grant.audience ?? []).map(g => g.name), ...(grant.people ?? []),
-].join(', ') || (grant.kind === 'files' || grant.level === 'read' ? 'Project roster' : 'Nobody');
+].join(', ') || (grant.kind !== 'youtrack' && (grant.kind === 'files' || grant.level === 'read') ? 'Project roster' : 'Nobody');
 
 function GrantAudience(props: { g: AccessGrant; owner: boolean; onChanged: () => void }) {
   const [edit, setEdit] = createSignal(false);
@@ -176,17 +176,19 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
   // after: the probe time before this page's Check (null: no check waits); a newer probe is its answer.
   const [after, setAfter] = createSignal<number | null>(null);
   const g = () => props.g;
+  const youtrack = () => g().kind === 'youtrack';
   const settle = () => { setAfter(null); setBusy(''); };
   let timer = 0;
   onCleanup(() => clearTimeout(timer));
   createEffect(() => [after(), g().probe?.at ?? 0] as const, ([before, at]) => { if (before !== null && at > before) { clearTimeout(timer); settle(); } });
   const scope = createMemo(() => {
     const s = g().scope;
+    if (youtrack()) return s.youtrackProject ?? '—';
     const except = s.exclude?.length ? ` except ${s.exclude.join(', ')}` : '';
     return g().kind !== 'files' ? `${s.database ?? '—'}: ${(s.tables ?? []).join(', ')}${except}` : (s.paths ?? []).join(', ');
   });
   // Check probes a ready grant again; on a failed one the server provisions it again (access_grant_check).
-  const canCheck = () => g().state === 'ready' || g().state === 'failed';
+  const canCheck = () => g().state === 'failed' || (!youtrack() && g().state === 'ready');
   const checkLabel = () => (g().state === 'failed' ? 'Provision again' : 'Check');
   // Revoke is the owner's (access_grant_revoke); a revoke that failed runs again.
   const canRevoke = () => !!me.data?.owner && !ENDED.has(g().state) && (g().state !== 'revoking' || !!g().error);
@@ -206,13 +208,17 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
   };
   return <div class="stack access-detail">
     <GrantAudience g={g()} owner={!!me.data?.owner} onChanged={props.onChanged} />
-    <Disclosure summary={g().level === 'write' ? 'Write scope' : 'Read scope'}>
-    <KvRow icon="shield" label="Scope" meta={`${g().level} · OS user ${g().user}`} value={<span class="mono">{scope()}</span>} />
+    <Disclosure summary={accessLevelLabel(g().level) + ' scope'}>
+    <KvRow icon="shield" label="Scope" meta={youtrack() ? 'YouTrack project' : `${g().level} · OS user ${g().user}`} value={<span class="mono">{scope()}</span>} />
     <Show when={g().reason}><KvRow icon="message-circle-question" label="Reason" value={<span>{g().reason}</span>} /></Show>
-    <div><b>Recipe</b><Lines lines={g().recipe} /></div>
-    <KvRow label="Access server" value={g().server} />
+    <Show when={!youtrack()}>
+      <div><b>Recipe</b><Lines lines={g().recipe} /></div>
+      <KvRow label="Access server" value={g().server} />
+    </Show>
     <Show when={g().connection}>{name => <KvRow label="Connection" value={name()} />}</Show>
-    <div><b>Probe</b> <GrantProbe g={g()} age /><Show when={g().probe?.steps?.length}><Lines lines={g().probe?.steps} /></Show></div>
+    <Show when={!youtrack()}>
+      <div><b>Probe</b> <GrantProbe g={g()} age /><Show when={g().probe?.steps?.length}><Lines lines={g().probe?.steps} /></Show></div>
+    </Show>
     <Show when={g().error ?? g().probe?.error}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={g().credential}>{c => <KvRow icon="shield" label="Credential" meta="fingerprint" value={<span class="mono">{c()}</span>} />}</Show>
     <Show when={g().questionId}>{q => <KvRow icon="message-circle-question" label="Approval" meta={`asked by ${g().askedBy}`} value={<EntityCode kind="question" id={q()} label />} />}</Show>
@@ -224,6 +230,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
       <div class="res-bar">
         <span>{g().state === 'asked'
           ? 'Withdraw the ask and its approval card? The project can ask again.'
+          : youtrack() ? `Revoke ${grantResource(g())}? Fleet removes access from outside agents.`
           : `Revoke ${grantResource(g())}? Fleet removes the database user, OS user and keys on ${g().server} and on PDS18; the project can ask again.`}</span>
         <Button label={revokeLabel()} kind="danger" onClick={revoke} />
         <Button label="Cancel" kind="quiet" onClick={() => setConfirm(false)} />
@@ -255,10 +262,10 @@ export function ProjectAccess(props: { projectId: string; data?: string }) {
         <ReflowTable label="Project access" head={['Resource', 'State', 'Access', 'Audience']}
           cols="minmax(8rem, 1fr) auto auto minmax(6rem, 0.8fr)">
           <For each={ids()}>{id => <Show when={byId().get(id)}>{grant =>
-            <ReflowRow name={KIND[grant().kind] + (grant().scope.database ? ' · ' + grant().scope.database : ' · ' + grant().server)} selected={open() === id} revealBlock="nearest" onOpen={() => toggle(id)}
+            <ReflowRow name={resourceKind(grant().kind) + ' · ' + (grant().scope.youtrackProject ?? grant().scope.database ?? grant().server)} selected={open() === id} revealBlock="nearest" onOpen={() => toggle(id)}
               cells={[
                 { part: 'state', el: <StateBadge family="accessGrant" state={grant().state} /> },
-                { part: 'meta', el: grant().level === 'write' ? 'Write' : 'Read' },
+                { part: 'meta', el: accessLevelLabel(grant().level) },
                 { part: 'meta', el: audienceLabel(grant()) },
               ]}
               detail={<GrantDetail g={grant()} onChanged={read.reload} />} />

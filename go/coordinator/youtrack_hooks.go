@@ -41,10 +41,14 @@ func init() { op("youtrack_hooks_connect", youtrackHooksConnect) }
 
 // youtrackAppPackage: the app as the ZIP YouTrack imports, manifest.json at its root; the same bytes on every build.
 func youtrackAppPackage() ([]byte, error) {
+	return zipYoutrackApp(youtrackAppFiles, "youtrack_app", "manifest.json", "settings.json", "handoff.js")
+}
+
+func zipYoutrackApp(files embed.FS, dir string, names ...string) ([]byte, error) {
 	var out bytes.Buffer
 	w := zip.NewWriter(&out)
-	for _, name := range []string{"manifest.json", "settings.json", "handoff.js"} {
-		raw, err := youtrackAppFiles.ReadFile("youtrack_app/" + name)
+	for _, name := range names {
+		raw, err := files.ReadFile(dir + "/" + name)
 		if err != nil {
 			return nil, err
 		}
@@ -64,13 +68,17 @@ func youtrackAppPackage() ([]byte, error) {
 
 // youtrackImport uploads the app package as the one multipart part of the gateway's upload tool.
 var youtrackImport = func(ctx context.Context, a *App, project string, pkg []byte) contract.CallLine {
+	return uploadYoutrackApp(ctx, a, project, youtrackAppName, pkg)
+}
+
+func uploadYoutrackApp(ctx context.Context, a *App, project, name string, pkg []byte) contract.CallLine {
 	token, release, err := readTokenForActor(ctx, a, youtrackConnection, project, youtrackActor)
 	if err != nil {
 		return contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: strPtr("connection-unavailable")}
 	}
 	defer release()
 	line := contract.GatewayUpload(ctx, gatewayTarget(token, false), youtrackConnection, "handoff_app_import", nil,
-		contract.Upload{File: bytes.NewReader(pkg), Size: int64(len(pkg)), Name: youtrackAppName + ".zip", MediaType: "application/zip", Sha256: sha256hex(pkg)})
+		contract.Upload{File: bytes.NewReader(pkg), Size: int64(len(pkg)), Name: name + ".zip", MediaType: "application/zip", Sha256: sha256hex(pkg)})
 	grantRefused(youtrackConnection, "handoff_app_import", line)
 	return line
 }
@@ -78,13 +86,17 @@ var youtrackImport = func(ctx context.Context, a *App, project string, pkg []byt
 // youtrackHooksError: a failed step as the caller may read it. Provider text is never included: the settings call
 // carries secrets, and a reply could echo them.
 func youtrackHooksError(step string, line contract.CallLine) error {
+	return youtrackAppError(step, line, "Run youtrack_hooks_connect again; it repeats every step safely")
+}
+
+func youtrackAppError(step string, line contract.CallLine, retry string) error {
 	switch {
 	case deref(line.ErrorCode) == "unknown-tool":
 		return fail(403, "YouTrack connection needs project_apps and project_app_attach (connections_set_tools)")
 	case line.Status == 403:
 		return fail(403, "YouTrack refused to "+step+": the connection user needs Update Project and Update App Content in the bound project")
 	case line.Outcome == contract.CallOutcomeUnknown:
-		return fail(503, "YouTrack may or may not have applied: "+step+". Run youtrack_hooks_connect again; it repeats every step safely")
+		return fail(503, "YouTrack may or may not have applied: "+step+". "+retry)
 	}
 	return fail(503, "YouTrack could not "+step+" (status "+strconv.FormatInt(line.Status, 10)+", "+firstString(deref(line.ErrorCode), "no code")+")")
 }
@@ -108,12 +120,16 @@ type youtrackApp struct {
 }
 
 func youtrackHooksApp(ctx context.Context, call youtrackCall) (youtrackApp, bool, error) {
-	line := call(ctx, "handoff_app", struct{}{})
+	return readYoutrackApp(ctx, call, "handoff_app")
+}
+
+func readYoutrackApp(ctx context.Context, call youtrackCall, tool string) (youtrackApp, bool, error) {
+	line := call(ctx, tool, struct{}{})
 	if line.Outcome != contract.CallOutcomeOk {
 		if line.Status == 404 && deref(line.ErrorCode) == "http-404" {
 			return youtrackApp{}, false, nil
 		}
-		return youtrackApp{}, false, youtrackHooksError("read the fleet-handoff app", line)
+		return youtrackApp{}, false, youtrackHooksError("read the app", line)
 	}
 	app, ok := jsonAs[youtrackApp](line.Output)
 	if !ok || !youtrackEntityID.MatchString(app.ID) {

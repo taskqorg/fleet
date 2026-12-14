@@ -182,7 +182,12 @@ func argumentsFit(name string, args M) error {
 			return fmt.Errorf("Invalid project request: %s is longer than %d characters", k, int(*p.MaxLength))
 		}
 	}
-	for _, k := range schema.Required {
+	required := schema.Required
+	if name == "access_grant_ask" && args["kind"] != "youtrack" {
+		// Server grants need an explicit scope. YouTrack derives it from the binding.
+		required = append(slices.Clone(required), "server", "scope")
+	}
+	for _, k := range required {
 		switch v := args[k].(type) {
 		case string:
 			if strings.TrimSpace(v) != "" {

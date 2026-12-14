@@ -2,7 +2,7 @@
 
 One standard for giving Fleet agents access to a project's own resources: its production database (MySQL or PostgreSQL) and files on the project's servers. Every project goes through the same steps, so access is never set up by hand: a server is enrolled once, a grant is asked, the owner approves it once, Fleet's provisioner applies a fixed recipe on the server, and a probe proves that reading works and writing fails. Agents and people use the same operations ([agentic first](../../fleet.md#principles)). Code in `go/coordinator`: `access_grants.go` (operations, card), `access_states.go` (grant states), `access_work.go` (the provisioner's queue), `access_provision.go` and `access_ssh.go` (SSH work), and `fleet-provision.sh`, the server side, embedded in the coordinator for enrollment and updates.
 
-API connections ([connections](fleet-connections.md)) reach HTTP providers with keys; this design reaches servers over SSH. Root on a project server never reaches an agent session.
+[API connections](fleet-connections.md) reach HTTP providers with keys. Server resource grants use SSH. [YouTrack grants](#outside-agent-youtrack-access) use the project's existing connection.
 
 ## Agent Site Access
 
@@ -114,13 +114,13 @@ viewer binding through the trusted operator. Fleet pause only stops future refre
 - **Enrollment:** the owner's one action per server: running the installer Fleet shows, as root. It installs `/usr/local/sbin/fleet-provision` and the provisioner's key limited to that command.
 - **Provisioner:** the coordinator's `access-work` queue on PDS18. It alone holds the provisioner key (`<FLEET_SECRET_DIR>/access/provisioner/id_ed25519`) and runs recipes over SSH.
 - **Recipe:** one fixed, idempotent operation of `fleet-provision` (below). Nothing else runs as root.
-- **Grant:** one resource of one project at one level on one server: `{project, server, kind, level, scope}`, and for a database the people whose outside agents may use it.
+- **Server grant:** one resource of one project at one level on one server: `{project, server, kind, level, scope}`, and for a database the people whose outside agents may use it.
 - **Probe:** the check after every provisioning: read works, write fails (for a write grant: an empty write works, its read-only tables and hidden columns are refused).
 
 ## Model
 
 - `access_server`: `id` (a name such as `pds9`), `address` (`host` or `host:port`), `via` (another server's id, nullable), `host_key` (the pinned key, learned on first contact and shown to the owner), `enrolled_at`, `checked` (the last check: time, fleet-provision version, error).
-- `access_grant`: `id`, `project_id`, `server_id`, `kind` (`mysql`, `postgres` or `files`), `level` (`read` or `write`), `scope` (`{database, tables}` for `mysql`; `{database, tables, exclude?, readOnly?, columns?, actorSettings?, denyFunctions?}` for `postgres`, where the lists beside `tables: ["*"]` form a [deny list](#people-on-a-grant-and-writes); `{paths}` for `files`), `people` (roster emails, in `payload`), `reason`, `request_id`, `asked_by`, `question_id`, `state`, `expires_at` (an owner field; empty means no expiry, no invented number), `probe` (the last probe), `credential` (the fingerprint of the key or password; never a value), audit through `audit()`.
+- `access_grant`: `id`, `project_id`, `server_id`, `kind` (`mysql`, `postgres`, `files` or `youtrack`), `level` (`read` or `write`, plus `comment` for YouTrack), `scope` (`{database, tables}` for `mysql`; `{database, tables, exclude?, readOnly?, columns?, actorSettings?, denyFunctions?}` for `postgres`, where the lists beside `tables: ["*"]` form a [deny list](#people-on-a-grant-and-writes); `{paths}` for `files`; `{youtrackProject}` for `youtrack`, with binding IDs in the payload and a null server), `people` (roster emails, in `payload`), `reason`, `request_id`, `asked_by`, `question_id`, `state`, `expires_at` (an owner field; empty means no expiry, no invented number), `probe` (the last probe), `credential` (the fingerprint of the key or password; never a value), audit through `audit()`.
 - `access_work`: one row per grant with pending provisioner work (`provision`, `probe`, `revoke`), on the work kit with `attempts`, `next_attempt_at`, `last_error`.
 
 ### Grant states
@@ -216,6 +216,15 @@ Owner decision of 2026-12-11: an outside agent may write to a project's database
 - **Enrollment.** The deny-list rules need fleet-provision 4; older scripts need the one-time version 5 bootstrap and keep serving existing grants.
 - **Revoke.** Remove the person (`access_grant_people`), or revoke the grant (`access_grant_revoke` removes serving authority and drops the database role, then pauses the connection if no other live grant needs it). Removing a person from the roster ends their agent connections.
 - **Not built.** Calls into the application's own API (merges with its checks), so duplicate merges stay in the application's admin screens until then.
+
+## Outside-agent YouTrack access
+
+Use `access_grant_ask {projectId, requestId, kind: "youtrack", level, people, reason}` and the existing owner approval. The project must allow outside agents and have a connected YouTrack project binding. When more than one YouTrack project is bound, specify `scope.youtrackProject` using the bound project key. Fleet records the chosen binding and immutable YouTrack project ID. Read grants can activate at approval. For comment and write grants, Fleet provisions and checks the project-scoped Fleet Outside Access app through the bound connection before activating the grant. The connection must grant every tool for the requested level, and provisioning a missing app needs its existing project app administration grants. A revoked grant leaves the shared app available for other grants. A direct or group audience is required at every level, and an empty audience serves nobody.
+
+- `read` offers `youtrack_issues_search`, `youtrack_issue_get` and `youtrack_issue_comments`. `comment` adds `youtrack_comment_add`. `write` adds `youtrack_issue_create` and `youtrack_issue_update` for issue summaries and descriptions.
+- Fleet checks the person's current project access, audience, grant state, expiry, binding and project connection on each tool list and call. Calls use the project's existing YouTrack connection through Fleet. Only the bound remote project can supply issue data or receive mutations. Search and comment read responses are scoped by their immutable project metadata. The comment handler checks the issue against its project in the same YouTrack transaction as the write. Issue moves and caller-supplied destination fields are outside this tool surface. Fleet records interrupted or ambiguous writes as unknown and does not resend them.
+- Each call, including a refusal, records the Fleet person and outside agent connection in history. `access_grants` lists the grant and `my_access` shows effective access. Revocation takes effect for subsequent lists and calls on existing sessions. An in-flight call can finish.
+- Install first, then temporarily grant the shared assistant `comment` access to `cs` (CBZ). Verify discovery, search, issue read, a test comment and its attributed Fleet history, refusal outside CBZ, and tool disappearance and refusal after revoke. Record the evidence on the task. Simon's grant follows confirmation of this proof and the owner's rollout decision.
 
 ## Project HTTP access
 
