@@ -1,4 +1,4 @@
-import { createSignal, Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
 import { ErrorBanner, Skeleton, type AmountChange, harnesses, kinds, type Weights } from '../../../packages/ui/src/index.ts';
 import { BalancingStageOne } from '../../../packages/ui/book/scenes/pages/system/balancing/scene.tsx';
 import { clock, type Change, type Overview, type Window } from '../../../packages/ui/book/scenes/pages/system/balancing/fixture.ts';
@@ -32,12 +32,19 @@ export function Balancing() {
         const kind = kinds.find(kind => kind === start.harness);
         if (!kind) return [];
         const drawn = kinds.find(kind => kind === start.drawn);
-        if (drawn && start.override) return [{ kind, reason: `0% share overridden · ${harnesses[kind].label} started because the task had no eligible ${harnesses[drawn].label} subscription.` }];
+        if (drawn && start.override) {
+          const why = start.reason && start.reason !== 'No eligible route' ? `${harnesses[drawn].label} could not start: ${start.reason}` : `the task had no eligible ${harnesses[drawn].label} subscription`;
+          return [{ kind, reason: `0% share overridden · ${harnesses[kind].label} started because ${why}${why.endsWith('.') ? '' : '.'}` }];
+        }
         return [{ kind, reason: drawn ? `Drawn ${harnesses[drawn].label} · ${start.reason ?? 'No eligible route'} · went to ${harnesses[kind].label}.` : undefined }];
       }),
       split: { now: raw.split.now, '24h': raw.split.h24, '7d': raw.split.d7 },
     };
   };
+  // The end time of a zero share is the server's clock plus the duration, not the age of the last read plus it.
+  let skew = 0;
+  createEffect(() => read.data?.serverNow, at => { if (at != null) skew = at - Date.now(); });
+  const serverNow = () => Date.now() + skew;
   let receipt: string | undefined;
   const mutate = (change: Change, dryRun: boolean) => op('balance_set', {
     item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },
@@ -56,7 +63,7 @@ export function Balancing() {
     <Show when={hasWorkOrigin()}><WorkReturn parent="/system" close={false} /></Show>
     <Show when={read.error}>{error => <ErrorBanner text={error()} onRetry={read.reload} />}</Show>
     <Show when={overview() != null} fallback={<Skeleton rows={5} />}>
-      <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock}
+      <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock} now={serverNow}
         amounts={{
           preview: async change => {
             const result = await amountMutation(change, true);

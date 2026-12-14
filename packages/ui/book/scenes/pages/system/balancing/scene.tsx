@@ -22,6 +22,8 @@ export function BalancingStageOne(p: {
   window: Window;
   setWindow: (window: Window) => void;
   clock: number;
+  /** The server's current time; the scene's fixed clock when absent. */
+  now?: () => number;
   preview: (change: Change) => Promise<string>;
   apply: (change: Change) => Promise<string | void>;
   undo: () => Promise<void>;
@@ -182,7 +184,7 @@ export function BalancingStageOne(p: {
         }</For>
       </div>
     </section>
-    <Show when={p.amounts}><ConversationShares weights={p.data.weights ?? null} initialWeights={initialWeights()} picks={p.data.picks ?? null} active={p.data.sharesActive} now={() => p.clock}
+    <Show when={p.amounts}><ConversationShares weights={p.data.weights ?? null} initialWeights={initialWeights()} picks={p.data.picks ?? null} active={p.data.sharesActive} now={p.now ?? (() => p.clock)}
       actions={p.amounts!} editable={p.data.installationEditable !== false} /></Show>
     <DetailSection title="Actual split" action={<Choice label="Split window" options={periods} value={p.window} onChange={id => p.setWindow(id as Window)} />}>
       <ShareBar label="Actual split by subscription-equivalent value" parts={split()} value={String} percentOnly

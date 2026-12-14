@@ -347,6 +347,7 @@ type candidate struct {
 	zeroShare        bool // its kind has no share: it waits on the share whatever else holds it
 	stopBudget       *budgetStop
 	noShare          bool                   // the installation's shares give this agent kind zero
+	sharesUntil      int64                  // the end time of the zero share this ranking drew with; a claim at or after it re-ranks
 	shareOverride    bool                   // a zero-share route that takes the start because every kind with a share is unusable
 	Subscription     *candidateSubscription `json:"subscription"`
 	Host             string                 `json:"host"`
@@ -2308,6 +2309,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			// Lock the row and read it again before the claim: a stop (or any writer) committed since the read above
 			// wins, and none commits between here and this claim. Only before a write, never per candidate: a row lock
 			// gives the pass a transaction id, which holds back the change stream until it ends (stream.go visible).
+			if best.sharesUntil != 0 && nowMs() >= best.sharesUntil {
+				wakeDispatchAfter(q) // the zero share ended while this pass ranked: rank again with the earlier shares
+				return nil
+			}
 			claimed, err := claimRow(q, id)
 			if err != nil {
 				return err
