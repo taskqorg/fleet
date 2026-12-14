@@ -254,7 +254,7 @@ func TestCodexProtocolDrainsQuotaAfterTurn(t *testing.T) {
 		stdin: open("stdin"), log: open("outbound")}
 	out := make(chan string, 4)
 	var eof bool
-	readStdout(stdout, open("raw"), w, false, out, &eof)
+	readStdout(stdout, open("raw"), w, false, out, &eof, nil)
 	var events []M
 	for line := range out {
 		events = append(events, j(line))
@@ -282,7 +282,7 @@ func TestReadStdoutRequiresJournaledFinalLine(t *testing.T) {
 	}
 	out := make(chan string, 1)
 	var eof bool
-	readStdout(stdout, raw, nil, false, out, &eof)
+	readStdout(stdout, raw, nil, false, out, &eof, nil)
 	if _, ok := <-out; eof || ok {
 		t.Fatal("a final line lost before journaling must not confirm the output drain")
 	}
@@ -999,5 +999,29 @@ func TestClaudeLaunchInstructionsBashSpelling(t *testing.T) {
 	without := claudeLaunchInstructions(&exec.Cmd{Args: []string{"claude", "--tools", "Read"}}, "/i", "/o")
 	if strings.Contains(without, "never `bash`") || !strings.Contains(without, "Native Bash is unavailable") {
 		t.Fatalf("without Bash: %q", without)
+	}
+}
+
+// A stop the coordinator requested closes the ACP stream before a terminal outcome by design; an unrequested EOF is still a failure.
+func TestACPEOFWithRequestedStop(t *testing.T) {
+	for _, stopped := range []bool{true, false} {
+		stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.Create(filepath.Join(t.TempDir(), "raw"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make(chan string, 4)
+		var eof bool
+		readStdout(stdout, raw, nil, true, out, &eof, func() bool { return stopped })
+		n := 0
+		for range out {
+			n++
+		}
+		if want := map[bool]int{true: 0, false: 1}[stopped]; n != want {
+			t.Fatalf("stopped=%v: %d events, want %d", stopped, n, want)
+		}
 	}
 }

@@ -748,6 +748,7 @@ func runWorker(args []string) error {
 	}
 
 	lines := make(chan string, 1024)
+	var mu sync.Mutex
 	var stdoutEOF bool
 	l.lines = lines
 	if protocol {
@@ -763,7 +764,7 @@ func runWorker(args []string) error {
 	if spec.Kind == "harness" {
 		w := l.wire
 		acpProto := spec.ACP
-		errtrack.Go("worker.stdout", func() { readStdout(pr, rawLog, w, acpProto, lines, &stdoutEOF) })
+		errtrack.Go("worker.stdout", func() { readStdout(pr, rawLog, w, acpProto, lines, &stdoutEOF, func() bool { mu.Lock(); defer mu.Unlock(); return l.stopped }) })
 	} else {
 		close(lines)
 	}
@@ -778,7 +779,6 @@ func runWorker(args []string) error {
 	}
 	sendReply(workerStartReply{Ok: true, Pid: proc.Pid, Grp: proc.Pid, Owned: l.owned, MCPDir: mcpDir, NativeSpawn: report})
 
-	var mu sync.Mutex
 	var closedSock atomic.Bool
 	var quotaRejected bool
 	var cleanupCause workerCleanupCause // protected by mu
