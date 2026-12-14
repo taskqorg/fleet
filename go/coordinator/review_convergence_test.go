@@ -1121,3 +1121,33 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		}
 	})
 }
+
+// A task-bound writer starting a reviewed rebase need not name its own task: it binds from the
+// execution, and the convergence resolver then uses it even when a subject names another task.
+func TestReviewRecoveryBindsWriterTask(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, writerSessionID, writerExecID := seedWriterTask(t, e, "Recovery bind", "Bind task from writer execution.")
+	otherTask, _, _ := seedWriterTask(t, e, "Other", "Other task.")
+	req := &contract.SessionStartRequest{
+		CallerExecutionId: ptr(writerExecID),
+		ReviewRecovery:    &contract.ReviewRecoveryRequest{Number: 1},
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		q.agent = "execution:" + writerExecID
+		got := reviewRecoveryTask(q, req, "fleet", "")
+		if got != taskID {
+			t.Fatalf("writer: task=%q want %q", got, taskID)
+		}
+		conv, wExec, wSess := resolveSessionStartReviewTask(q, got, "task:"+otherTask, "fleet", writerExecID, writerSessionID)
+		if conv != taskID || wExec != writerExecID || wSess != writerSessionID {
+			t.Fatalf("resolver: %q %q %q", conv, wExec, wSess)
+		}
+		q.agent = "execution:other"
+		if got := reviewRecoveryTask(q, req, "fleet", ""); got != "" {
+			t.Fatalf("non-writer bound task %q", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

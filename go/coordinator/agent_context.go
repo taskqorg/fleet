@@ -1581,6 +1581,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(409, "Task is Held: release it first")
 		}
 	}
+	taskID = reviewRecoveryTask(q, r, pid, taskID)
 	recovery, err := bindReviewRecovery(q, r, pid, taskID, reviewHead)
 	if err != nil {
 		return none, err

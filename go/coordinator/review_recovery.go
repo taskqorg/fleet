@@ -119,3 +119,16 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 		Bundle: contract.ReviewBundleCheckout{ArtifactId: artifact.ID, Sha256: artifact.ContentHash, Size: artifact.Size},
 	}, nil
 }
+
+// reviewRecoveryTask binds the task of a reviewed rebase from the authenticated writer execution
+// when the caller names none, so the review limits apply to the writer's own task.
+func reviewRecoveryTask(q *Request, r *contract.SessionStartRequest, project, task string) string {
+	callerID := deref(r.CallerExecutionId)
+	if r.ReviewRecovery == nil || task != "" || callerID == "" || q.agent != "execution:"+callerID {
+		return task
+	}
+	if e, _ := executionMaybe(q, callerID); e != nil && e.ProjectID == project {
+		return e.TaskID
+	}
+	return task
+}
