@@ -273,19 +273,20 @@ func TestTaskRetryOperatorAuthority(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO bot(id,project_id,director,revision) VALUES('retry-duty','fleet',$1,1)`, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
 		VALUES('retry-duty',1,'Duty','Recovery','pm','','','','UTC',false,$1)`, dutyJSON)
-	agentRun := func(label, project, bot string) string {
+	agentRun := func(label, project, bot string, profile ...string) string {
+		profile = append(profile, "pm")
 		sid, run := "s-"+label, "run-"+label
 		var b any
 		if bot != "" {
 			b = bot
 		}
-		lifecycleSQL(t, e, `INSERT INTO session(id, project_id, bot_id) VALUES ($1,$2,$3)`, sid, project, b)
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id, bot_id, payload) VALUES ($1,$2,$3,jsonb_build_object('agentConfig', jsonb_build_object('id', $4::text)))`, sid, project, b, profile[0])
 		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, session_id, project_id, bot_id, data, config_ref)
 			VALUES ($1,'agent_run','running',$2,$3,$4,'{}','{}')`, run, sid, project, b)
 		return "execution:" + run
 	}
 	lifecycleSQL(t, e, `INSERT INTO task(id, project_id, title, state) VALUES ('bound-task','desiign','Bound','in_progress')`)
-	agentRun("sworker", "desiign", "")
+	agentRun("sworker", "desiign", "", "coding-worker")
 	lifecycleSQL(t, e, `UPDATE session SET task_id='bound-task' WHERE id='s-sworker'`)
 	lifecycleSQL(t, e, `INSERT INTO bot(id,project_id,director,revision) VALUES('retry-sys','fleet',$1,1)`, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
@@ -302,6 +303,7 @@ func TestTaskRetryOperatorAuthority(t *testing.T) {
 		{"coordinator session", siteAgents, agentRun("coord", "desiign", ""), true},
 		{"duty bot", owner, agentRun("duty", "fleet", "retry-duty"), true},
 		{"worker agent of the project", owner, agentRun("worker", "desiign", ""), false},
+		{"site-agents worker profile without task or role", siteAgents, agentRun("rworker", "desiign", "", "coding-worker"), false},
 		{"site-agents worker with a task", siteAgents, "execution:run-sworker", false},
 		{"system duty bot of a project with its own duty bot", owner, agentRun("sys", "fleet", "retry-sys"), false},
 		{"agent of another project", siteAgents, agentRun("other", "specq", ""), false},

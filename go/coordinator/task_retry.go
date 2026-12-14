@@ -154,7 +154,7 @@ func taskRetryAuthority(q *Request, project string) error {
 		return err
 	}
 	if s.BotID == "" {
-		if operator && s.ProjectID == project && s.TaskID == "" && s.Role != "worker" && s.Role != "reviewer" {
+		if operator && s.ProjectID == project && s.TaskID == "" && (s.Role == "" || s.Role == "pm") && sessionProfileID(s) == firstString(presetSettingsOf(projectSettingsOf(q, project)).Roles["pm"], "pm") {
 			return nil
 		}
 		return fail(403, refused)
@@ -183,4 +183,13 @@ func taskRetryAuthority(q *Request, project string) error {
 type retryReceipt struct {
 	RequestID string              `json:"requestId"`
 	Reply     contract.TaskDetail `json:"reply"`
+}
+
+// sessionProfileID: the profile a session runs under (its agentConfig id), empty when unknown.
+func sessionProfileID(s agentSession) string {
+	var c struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(s.AgentConfig, &c)
+	return c.ID
 }
