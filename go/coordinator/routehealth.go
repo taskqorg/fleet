@@ -5,12 +5,16 @@ package main
 // This file is the model: states, transitions and the read. Placement, probes and diagnosis are later slices.
 
 import (
+	"errors"
 	"fmt"
+	"hash/fnv"
+	"strings"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -49,10 +53,11 @@ func routeFailureCause(cause string) bool {
 }
 
 // routeEvent is one observation of a route. Cause is set for a failure and empty for a success; Started says an
-// outcome that is neither came from a real run that ended after the agent started; Probe says a probe run made it.
+// outcome that is neither came from a real run that ended after the agent started; Probe says a probe run made it; Trial says
+// it is the outcome of the one run placement admitted to a due down route (routeClaimTrial).
 type routeEvent struct {
-	Failure, Success, Started, Probe bool
-	Cause                            string
+	Failure, Success, Started, Probe, Trial bool
+	Cause                                   string
 }
 
 // routeState is the stored state of a route; no row is the zero value with State healthy.
@@ -83,6 +88,27 @@ func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
 		}
 		return s
 	}
+	if s.State == RouteDown && (ev.Probe || ev.Trial) {
+		// The check's outcome. Until the probe run exists (slice 4) the admitted trial run is the check: success leaves
+		// down, anything else keeps it down and moves the next check on; a confirmed host failure names the cause.
+		if ev.Success {
+			s.LastSuccessAt, s.Cause, s.Failures = &now, "", 0
+			return moved(RouteRecovering, 1)
+		}
+		if ev.Failure {
+			if s.Cause == ev.Cause {
+				s.Failures++
+			} else {
+				s.Cause, s.Failures = ev.Cause, 1
+			}
+		}
+		next := now.Add(routeProbeEvery)
+		s.NextCheckAt = &next
+		return s
+	}
+	if s.State == RouteDown {
+		return s // an ordinary run settles nothing on a down route: only the check does
+	}
 	switch {
 	case ev.Failure:
 		same := s.Cause == ev.Cause && s.State != RouteHealthy
@@ -100,26 +126,9 @@ func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
 		case RouteRecovering: // the cause is already confirmed: no second chance
 			s.Cause, s.Failures = ev.Cause, s.Failures+1
 			return moved(RouteDown, 0)
-		default: // down: a failed probe keeps it down with the cause it hit; a failed real run changes nothing
-			if ev.Probe {
-				if s.Cause == ev.Cause {
-					s.Failures++
-				} else {
-					s.Cause, s.Failures = ev.Cause, 1
-				}
-				next := now.Add(routeProbeEvery)
-				s.NextCheckAt = &next
-			}
-			return s
 		}
 	case ev.Success:
 		switch s.State {
-		case RouteDown:
-			if !ev.Probe {
-				return s // only a probe leaves down
-			}
-			s.LastSuccessAt, s.Cause, s.Failures = &now, "", 0
-			return moved(RouteRecovering, 1)
 		case RouteRecovering:
 			s.LastSuccessAt = &now
 			if s.Step >= routeLastStep {
@@ -182,6 +191,14 @@ func routeObserve(q *Request, host, agentKind, account, project, executionID str
 	}
 	cur := routeState{State: row.State, Step: int(row.Step), Cause: row.LastCause, Failures: int(row.Failures),
 		LastSuccessAt: row.LastSuccessAt, Since: row.Since, NextCheckAt: row.NextCheckAt}
+	if cur.State == RouteDown {
+		// Only the admitted trial settles a down route; any other outcome leaves the row, and its claim, as it is.
+		claim := row.LastExecutionID
+		ev.Trial = claim != "" && (executionID == claim || strings.HasPrefix(executionID, claim+":attempt:"))
+		if !ev.Trial && !ev.Probe {
+			return nil
+		}
+	}
 	next := routeNext(cur, ev, now)
 	ts := func(t *time.Time) pgtype.Timestamptz {
 		if t == nil {
@@ -199,6 +216,51 @@ func routeObserve(q *Request, host, agentKind, account, project, executionID str
 			auditExtra{ProjectID: strPtr(key.Project), Reason: next.Cause})
 	}
 	return nil
+}
+
+// routeKey names a route in placement: the same four parts the outcomes are classified by.
+type routeKey struct{ host, kind, account, project string }
+
+// routeStates reads every stored route; a route with no row is healthy.
+func routeStates(q *Request) (map[routeKey]routeState, error) {
+	rows, err := q.db().RouteHealthList(q.ctx())
+	out := make(map[routeKey]routeState, len(rows))
+	for _, r := range rows {
+		out[routeKey{r.HostID, r.AgentKind, r.AccountID, r.ProjectID}] = routeState{State: r.State, Step: int(r.Step), Cause: r.LastCause,
+			Failures: int(r.Failures), LastSuccessAt: r.LastSuccessAt, Since: r.Since, NextCheckAt: r.NextCheckAt}
+	}
+	return out, err
+}
+
+// routeShareTurn: whether this work takes the route's turn at its share. The turn is a fixed function of the work and
+// the route (a 0..99 hash against the share percent), so a pass repeated with nothing changed decides the same and the
+// long-run fraction of work is the share. ponytail: stateless hash; a per-route counter if the spread proves uneven.
+func routeShareTurn(s routeState, work string, k routeKey) bool {
+	share := routeShare(s.State, s.Step)
+	if share >= 100 {
+		return true
+	}
+	h := fnv.New32a()
+	fmt.Fprintf(h, "%s|%s|%s|%s|%s", work, k.host, k.kind, k.account, k.project)
+	return int(h.Sum32()%100) < share
+}
+
+// routeSkip: the refusal a route's state gives its candidate for this work, if any. A down route is skipped unless its
+// next check is due (that run is the check, see routeNext); a share skip is lifted by the caller when it would leave
+// nothing to run. continuation work keeps its home on a share, never on a down route.
+func routeSkip(s routeState, work string, k routeKey, now time.Time, continuation bool) (RefusalCode, string, string) {
+	switch s.State {
+	case RouteDown:
+		if s.NextCheckAt != nil && !now.Before(*s.NextCheckAt) {
+			return "", "", ""
+		}
+		return RefusalRouteDown, fmt.Sprintf("%s is down for %s (%s)", k.host, k.kind, s.Cause), "route:" + k.host + ":down"
+	case RouteSuspect, RouteRecovering:
+		if !continuation && !routeShareTurn(s, work, k) {
+			return RefusalRouteShare, fmt.Sprintf("%s is %s for %s: it takes %d%% of work", k.host, s.State, k.kind, routeShare(s.State, s.Step)), "route:" + k.host + ":share"
+		}
+	}
+	return "", "", ""
 }
 
 func routeHealthList(q *Request, _ *contract.RouteHealthListRequest) (contract.RouteHealthListReply, error) {
@@ -220,3 +282,36 @@ func routeHealthList(q *Request, _ *contract.RouteHealthListRequest) (contract.R
 }
 
 func init() { op("route_health_list", routeHealthList) }
+
+// routeClaimTrial: the run placement chose for a down route whose check is due becomes the check. The claim moves the
+// next check ten minutes on, so no second run is admitted, and names the run, so only its outcome settles the route.
+// It reports false when the locked row shows a down route whose check is not due (another pass claimed it, or the
+// route went down since this pass ranked): the caller ranks again instead of sending a run to a down route.
+func routeClaimTrial(q *Request, host, agentKind, account, project, executionID string) (bool, error) {
+	key := normalizeOutcomeKey(host, agentKind, account, project)
+	row, err := q.db().RouteHealthLock(q.ctx(), db.RouteHealthLockParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if row.State != RouteDown {
+		return true, nil
+	}
+	now := time.Now()
+	if row.NextCheckAt == nil || now.Before(*row.NextCheckAt) {
+		return false, nil
+	}
+	next := now.Add(routeProbeEvery)
+	return true, q.db().RouteHealthPut(q.ctx(), db.RouteHealthPutParams{HostID: key.Host, AgentKind: key.AgentKind, AccountID: key.Account, ProjectID: key.Project,
+		State: row.State, Step: row.Step, LastCause: row.LastCause, Failures: row.Failures, LastSuccessAt: pgtype.Timestamptz{Time: timeOrZero(row.LastSuccessAt), Valid: row.LastSuccessAt != nil},
+		Since: pgtype.Timestamptz{Time: row.Since, Valid: true}, NextCheckAt: pgtype.Timestamptz{Time: next, Valid: true}, LastExecutionID: executionID})
+}
+
+func timeOrZero(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
+}

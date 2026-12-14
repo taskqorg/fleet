@@ -62,42 +62,6 @@ func (q *Queries) HostFaultMarkSeq(ctx context.Context, arg HostFaultMarkSeqPara
 	return err
 }
 
-const hostFaultMarks = `-- name: HostFaultMarks :many
-SELECT DISTINCT ON (a.host_id) a.host_id::text AS host, coalesce(a.data->>'hostFaultCause','')::text AS cause
-FROM execution me JOIN execution a ON a.kind='agent_run' AND a.data ? 'hostFaultOf' AND a.host_id IS NOT NULL AND a.tombstoned_at IS NULL
- AND ((me.task_id IS NOT NULL AND a.task_id=me.task_id) OR (me.task_id IS NULL AND a.session_id=me.session_id))
-WHERE me.id= $1::text AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND NOT (s.data ? 'hostFaultOf')
-  AND ((s.kind='agent_run' AND s.started_at IS NOT NULL AND EXISTS (SELECT 1 FROM command sc WHERE sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostFaultSeq')::bigint))
-   OR (s.kind='host_job' AND s.state='succeeded' AND s.ended_at > a.ended_at)))
-ORDER BY a.host_id, a.ended_at DESC
-`
-
-type HostFaultMarksRow struct {
-	Host  string
-	Cause string
-}
-
-// The hosts the work of a queued execution failed preparing on, with no run started on them since the attempt ended.
-func (q *Queries) HostFaultMarks(ctx context.Context, executionID string) ([]HostFaultMarksRow, error) {
-	rows, err := q.db.Query(ctx, hostFaultMarks, executionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []HostFaultMarksRow
-	for rows.Next() {
-		var i HostFaultMarksRow
-		if err := rows.Scan(&i.Host, &i.Cause); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const hostFaultMoveCommand = `-- name: HostFaultMoveCommand :exec
 UPDATE command SET execution_id= $1::text WHERE id= $2::text
 `

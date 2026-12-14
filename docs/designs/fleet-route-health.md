@@ -52,7 +52,7 @@ All inputs reach one function, `routeObserve(route, outcome)`, which runs in the
 
 ## Placement and share
 
-Placement keeps its rank steps. The route state adds one step: a route with share `s` takes a placement decision when its deterministic counter (`floor(n*s)` advances) allows, otherwise it is skipped with registered refusal `route_share`, cause `route:<id>`. Rules:
+Placement keeps its rank steps. The route state adds one step: a route with share `s` takes a placement decision when a fixed hash of the work and the route (0 to 99) is below `s`, otherwise it is skipped with registered refusal `route_share`, cause `route:<id>`. Rules:
 
 *   A `suspect` route is never at zero.
 *   When every eligible route is skipped by share alone, the best route runs anyway; share reduces load, it never blocks work.
@@ -124,7 +124,7 @@ Each slice is its own PR, in this order.
 
 1.  Lost-run signal: PR #2137 rebased onto the model's `run-lost` input; its tests kept. No separate rule is approved.
 2.  Model (built): `route_health` table, `routeObserve`, transitions, T-FLT-994 preparation failure as an input, `route_health_list`. Run outcomes feed it from `ingestRunOutcome`; nothing reads the state yet, so placement is unchanged until slice 3.
-3.  Placement share and `down` skips; the per-task `host_preparation` skip removed.
+3.  Placement share and `down` skips (built); the per-task `host_preparation` skip removed. The share is a stateless hash of the work and the route against the share percent. A `down` route whose check is due takes the one run placement chooses for it: the choice claims the check (next check ten minutes on, the run named), and only that run's outcome settles the route until slice 4: a success leaves `down`, any other outcome keeps it down. The share fallback lifts the first-ranked share skip across all candidate groups when nothing else can run; a continuation is exempt on its home only. The lost-run skip `host_lost` stays until the `run-lost` input is wired.
 4.  Probe run and `recovering` steps.
 5.  Work does not stop: requeue with handoff, all-down wait, 30-minute Problem.
 6.  Diagnosis and the safe-fix list; owner Problem for keys, money and access.

@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -123,7 +124,7 @@ func (f *hostFaultFixture) attempts(run string) int {
 
 const gitFetchFault = "preparation failed: git fetch failed for origin/main"
 
-func TestHostFaultMovesRunToAnotherHost(t *testing.T) {
+func TestHostFaultRequeuesRunAndMakesTheRouteSuspect(t *testing.T) {
 	f := newHostFaultFixture(t, "windows", "owner-mac")
 	task, run := f.taskRun("fault-move")
 	f.dispatch()
@@ -131,7 +132,6 @@ func TestHostFaultMovesRunToAnotherHost(t *testing.T) {
 	if first == "" {
 		t.Fatal("the run was not placed")
 	}
-	other := map[string]string{"windows": "owner-mac", "owner-mac": "windows"}[first]
 	f.mustReceipt(first, run, "failed", gitFetchFault)
 	if got := f.state(run); got != "preparing" {
 		t.Fatalf("a preparation fault must not fail the run: state %s", got)
@@ -139,21 +139,62 @@ func TestHostFaultMovesRunToAnotherHost(t *testing.T) {
 	if f.attempts(run) != 1 {
 		t.Fatalf("the failed start must stay as one attempt, got %d", f.attempts(run))
 	}
-	f.dispatch()
-	if got := f.hostOf(run); got != other {
-		t.Fatalf("the run must start on %s, the host that did not fail: %q", other, got)
+	if rows := routeRows(t, f); len(rows) != 1 || rows[0].Host != first || rows[0].State != RouteSuspect {
+		t.Fatalf("the failed route must be suspect: %+v", rows)
 	}
-	f.mustReceipt(other, run, "started", "")
+	f.dispatch()
+	second := f.hostOf(run) // a suspect route takes half the work: either host may take the run, and one does
+	if second == "" {
+		t.Fatal("the requeued run was not placed again")
+	}
+	f.mustReceipt(second, run, "started", "")
 	if got := f.state(run); got != "running" {
-		t.Fatalf("state after the start on the second host = %s", got)
+		t.Fatalf("state after the start = %s", got)
 	}
 	var counted int // the task's runs as its attempt count reads them: the failed start is skipped
 	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*) FROM execution WHERE task_id=$1 AND kind='agent_run' AND task_primary_attempt(execution)`, task.Id).Scan(&counted); err != nil || counted != 1 {
 		t.Fatalf("counted attempts = %d %v, want 1", counted, err)
 	}
-	// The failed host stays marked until a start succeeds on it.
-	if marks, err := hostFaultMarksFor(f, run); err != nil || len(marks) != 1 || marks[0].Host != first {
+	// The preparation failure is no per-task mark any more.
+	if marks, err := hostFaultMarksFor(f, run); err != nil || len(marks) != 0 {
 		t.Fatalf("marks = %+v, %v", marks, err)
+	}
+}
+
+// With one host a suspect route still runs the work (a share never blocks); two failures with one cause make it down,
+// the first check is the one trial run, and a failed trial leaves the work waiting on the route.
+func TestHostFaultOnlyHostRetriesThenWaitsOnDownRoute(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	run := f.run("fault-wait")
+	f.dispatch()
+	f.mustReceipt("windows", run, "failed", gitFetchFault)
+	f.dispatch()
+	if got := f.hostOf(run); got != "windows" {
+		t.Fatalf("a suspect route takes the only run: %q", got)
+	}
+	f.mustReceipt("windows", run, "failed", gitFetchFault)
+	if rows := routeRows(t, f); len(rows) != 1 || rows[0].State != RouteDown {
+		t.Fatalf("two failures with one cause: %+v", rows)
+	}
+	f.dispatch() // the first check is due at once: the run is the trial
+	if got := f.hostOf(run); got != "windows" {
+		t.Fatalf("the trial run was not placed: %q", got)
+	}
+	if rows := routeRows(t, f); rows[0].State != RouteDown || rows[0].NextCheckAt == nil || !routeTime(*rows[0].NextCheckAt).After(time.Now().Add(routeProbeEvery/2)) {
+		t.Fatalf("the claim moves the next check on: %+v", rows)
+	}
+	f.mustReceipt("windows", run, "failed", gitFetchFault)
+	f.dispatch()
+	if got := f.hostOf(run); got != "" {
+		t.Fatalf("the failed trial postpones the next check: the run must wait, got %q", got)
+	}
+	var kind, detail string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(wait_reason,''), coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, run).Scan(&kind, &detail); err != nil ||
+		kind != "placement" || !strings.Contains(detail, "windows is down") {
+		t.Fatalf("wait = %q %q %v", kind, detail, err)
+	}
+	if f.attempts(run) != 3 {
+		t.Fatalf("attempts = %d, want 3", f.attempts(run))
 	}
 }
 
@@ -163,50 +204,6 @@ func hostFaultMarksFor(f *hostFaultFixture, run string) (marks []hostFaultMark, 
 		return err
 	})
 	return
-}
-
-func TestHostFaultOnlyHostWaitsThenStartsAfterAPreparationSucceeds(t *testing.T) {
-	f := newHostFaultFixture(t, "windows")
-	run := f.run("fault-wait")
-	f.dispatch()
-	if f.hostOf(run) != "windows" {
-		t.Fatal("the run was not placed on windows")
-	}
-	f.mustReceipt("windows", run, "failed", gitFetchFault)
-	f.dispatch()
-	if got := f.hostOf(run); got != "" {
-		t.Fatalf("the only host failed preparing: the run must wait, not bounce back to %q", got)
-	}
-	if got := f.state(run); got != "preparing" {
-		t.Fatalf("waiting run state = %s", got)
-	}
-	var kind, detail string
-	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(wait_reason,''), coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, run).Scan(&kind, &detail); err != nil ||
-		kind != "placement" || !strings.Contains(detail, "windows failed preparing") {
-		t.Fatalf("wait = %q %q %v", kind, detail, err)
-	}
-	f.dispatch() // a second pass changes nothing: no bounce
-	if f.hostOf(run) != "" || f.attempts(run) != 1 {
-		t.Fatal("a second pass must leave the wait as it was")
-	}
-
-	// A replayed failed receipt (an outbox retry) is refused or ignored and leaves the mark in place.
-	f.e.callJSON(t, "POST", "/api/hosts/receipts", contract.Receipt{HostId: "windows", CommandId: "no-such-command", ExecutionId: run, Status: contract.ReceiptStatusStarted}, f.headers["windows"])
-	if marks, err := hostFaultMarksFor(f, run); err != nil || len(marks) != 1 {
-		t.Fatalf("a stale receipt cleared the mark: %+v %v", marks, err)
-	}
-
-	// Other work that starts on the host proves its preparation works again: the waiting run follows.
-	other := f.run("fault-other")
-	f.dispatch()
-	if f.hostOf(other) != "windows" {
-		t.Fatal("other work is not marked and takes the host")
-	}
-	f.mustReceipt("windows", other, "started", "")
-	f.dispatch()
-	if got := f.hostOf(run); got != "windows" {
-		t.Fatalf("after a start succeeded on windows the waiting run must be placed there, got %q", got)
-	}
 }
 
 func TestHostFaultLeavesOtherFailuresAlone(t *testing.T) {
@@ -257,32 +254,6 @@ func (f *hostFaultFixture) task(id string) contract.TaskDetail {
 	return d
 }
 
-// Two failing hosts: the task waits on both without bouncing and does not fail.
-func TestHostFaultTwoFailingHostsWaitWithoutBouncing(t *testing.T) {
-	f := newHostFaultFixture(t, "windows", "owner-mac")
-	task, run := f.taskRun("fault-two")
-	f.dispatch()
-	f.mustReceipt(f.hostOf(run), run, "failed", gitFetchFault)
-	f.dispatch()
-	second := f.hostOf(run)
-	if second == "" {
-		t.Fatal("the second host must take the run")
-	}
-	f.mustReceipt(second, run, "failed", "preparation failed: workspace: no space left")
-	for i := 0; i < 3; i++ {
-		f.dispatch()
-		if got := f.hostOf(run); got != "" {
-			t.Fatalf("both hosts failed: the run must wait, not go back to %q", got)
-		}
-	}
-	if f.attempts(run) != 2 {
-		t.Fatalf("attempts = %d, want 2", f.attempts(run))
-	}
-	if d := f.task(task.Id); d.State != "in_progress" {
-		t.Fatalf("the task must stay open: state %s", d.State)
-	}
-}
-
 // A delayed started receipt of a run placed before the fault, a replay of the failed receipt, and the order of the
 // attempt: the mark stays, the replay is accepted, and the run stays the latest execution.
 func TestHostFaultStaleReceiptsAndOrder(t *testing.T) {
@@ -296,9 +267,6 @@ func TestHostFaultStaleReceiptsAndOrder(t *testing.T) {
 	f.mustReceipt("windows", victim, "failed", gitFetchFault)
 	// The older run's started receipt reaches the coordinator after the fault.
 	f.mustReceipt("windows", older, "started", "")
-	if marks, err := hostFaultMarksFor(f, victim); err != nil || len(marks) != 1 {
-		t.Fatalf("a delayed started receipt of an older run cleared the mark: %+v %v", marks, err)
-	}
 	b := contract.Receipt{HostId: "windows", CommandId: command, ExecutionId: victim, Status: contract.ReceiptStatusFailed, Error: ptr(gitFetchFault)}
 	if code, body := f.e.callJSON(t, "POST", "/api/hosts/receipts", b, f.headers["windows"]); code != 200 {
 		t.Fatalf("a replay of the failed receipt: %d %v", code, body)
@@ -309,36 +277,6 @@ func TestHostFaultStaleReceiptsAndOrder(t *testing.T) {
 	var attemptSeq, runSeq int64
 	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT (SELECT seq FROM execution WHERE data->>'hostFaultOf'=$1), (SELECT seq FROM execution WHERE id=$1)`, victim).Scan(&attemptSeq, &runSeq); err != nil || attemptSeq >= runSeq {
 		t.Fatalf("the run must stay newer than its attempt: %d %d %v", attemptSeq, runSeq, err)
-	}
-}
-
-// A run queued after the victim that started before the fault, with its receipt delayed past it, does not clear the
-// mark; a host job that succeeds on the host after the fault does.
-func TestHostFaultRecoveryNeedsALaterStart(t *testing.T) {
-	f := newHostFaultFixture(t, "windows")
-	victim, late := f.run("fault-victim-first"), f.run("fault-late")
-	f.dispatch()
-	if f.hostOf(victim) != "windows" || f.hostOf(late) != "windows" {
-		t.Fatal("both runs are placed on windows")
-	}
-	f.mustReceipt("windows", victim, "failed", gitFetchFault)
-	f.mustReceipt("windows", late, "started", "") // started before the fault, reported after it
-	f.dispatch()
-	if got := f.hostOf(victim); got != "" {
-		t.Fatalf("a delayed receipt of an earlier start sent the victim back to %q", got)
-	}
-	// A successful host job after the fault (a readiness or repair check) proves the preparation works again.
-	// The job was queued before the fault and completes after it.
-	job := newID()
-	lifecycleSQL(t, f.e, `INSERT INTO execution(id,kind,state,host_id,data) VALUES ($1,'host_job','running','windows','{}')`, job)
-	f.dispatch()
-	if f.hostOf(victim) != "" {
-		t.Fatal("a running host job is no recovery")
-	}
-	lifecycleSQL(t, f.e, `UPDATE execution SET state='succeeded',ended_at=now()+interval '1 second' WHERE id=$1`, job)
-	f.dispatch()
-	if got := f.hostOf(victim); got != "windows" {
-		t.Fatalf("after a successful host job the run must be placed again, got %q", got)
 	}
 }
 
@@ -543,29 +481,7 @@ func TestHostLossClearSurvivesDeletedProject(t *testing.T) {
 	}
 }
 
-// A preparation mark keeps ordinary visibility: a start in a deleted project does not clear it.
-func TestHostFaultPreparationMarkIgnoresDeletedProjectRuns(t *testing.T) {
-	f := newHostFaultFixture(t, "windows")
-	run := f.run("fault-del")
-	f.dispatch()
-	f.mustReceipt("windows", run, "failed", gitFetchFault)
-	other := f.run("fault-del-other")
-	f.dispatch()
-	f.mustReceipt("windows", other, "started", "")
-	tx, err := f.e.ownerStore.pool.Begin(f.e.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, sql := range []string{`SELECT set_config('fleet.deleted','on',true)`, `SELECT set_config('fleet.project_ids','*',true)`,
-		"UPDATE execution SET tombstoned_at=now() WHERE id='" + other + "'", "UPDATE command SET tombstoned_at=now() WHERE execution_id='" + other + "'"} {
-		if _, err := tx.Exec(f.e.ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tx.Commit(f.e.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if marks, err := hostFaultMarksFor(f, run); err != nil || len(marks) != 1 || marks[0].Lost {
-		t.Fatalf("a deleted run's start cleared a preparation mark: %+v, %v", marks, err)
-	}
+func routeTime(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, s)
+	return t
 }

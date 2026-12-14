@@ -1231,6 +1231,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	for _, m := range faultMarks {
 		faulty[m.Host] = m
 	}
+	routes, err := routeStates(q)
+	if err != nil {
+		return nil, err
+	}
 	var subs []*dispatchAccountRec
 	var requested *dispatchAccountRec
 	if account := deref(x.Account); account != "" {
@@ -1822,6 +1826,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
+	a.applyRouteHealth(e, out, routes, harness, deref(projectID), deref(x.Last), deref(x.LastAccount), time.UnixMilli(limitNow))
 	movePausedHome, err := pausedHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
 		return nil, err
@@ -2353,6 +2358,16 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			if best.sharesUntil != 0 && nowMs() >= best.sharesUntil { // after the row lock: waiting for it can cross the end time
 				wakeDispatchAfter(q) // the zero share ended while this pass ranked: rank again with the earlier shares
+				return nil
+			}
+			account := ""
+			if best.binding != nil {
+				account = best.binding.AccountID
+			}
+			if ok, err := routeClaimTrial(q, best.Host, best.Harness, account, deref(e.projectID()), e.ID); err != nil {
+				return err
+			} else if !ok {
+				wakeDispatchAfter(q) // another pass took the down route's check since this one ranked: rank again
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
@@ -3537,10 +3552,16 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 			return c, nil, nil
 		}
 	}
+	for _, c := range cs { // a share never blocks work: with nothing else to run, the first-ranked route that lost its turn runs
+		if routeShareLiftable(c) {
+			c.Skipped, c.Cause = "", ""
+			return c, nil, nil
+		}
+	}
 	if len(cs) > 0 {
 		wait = cs[0]
-		for _, c := range cs { // a failed, losing or avoided host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
-			if causeHost.MatchString(c.Cause) && (strings.HasSuffix(c.Cause, ":preparation") || strings.HasSuffix(c.Cause, ":lost") || strings.HasSuffix(c.Cause, ":avoided")) {
+		for _, c := range cs { // a losing or avoided host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
+			if causeHost.MatchString(c.Cause) && (strings.HasSuffix(c.Cause, ":lost") || strings.HasSuffix(c.Cause, ":avoided")) {
 				wait = c
 				break
 			}
@@ -3552,9 +3573,41 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	return nil, wait, nil
 }
 
+func routeShareSkipped(c *candidate) bool {
+	return strings.HasPrefix(c.Cause, "route:") && strings.HasSuffix(c.Cause, ":share")
+}
+
+// routeShareLiftable: a route-share skip the fallback may lift. A kind with no owner share is never started by it
+// (only the zero share override does that), nor is a route whose stop budget is reached.
+func routeShareLiftable(c *candidate) bool {
+	return routeShareSkipped(c) && c.stopBudget == nil && !c.Stop && (!c.noShare && !c.zeroShare || c.shareOverride)
+}
+
 func stopped(cs []*candidate) bool {
 	return slices.ContainsFunc(cs, func(c *candidate) bool { return c.Stop })
 }
 
 // budgetStop: a reached stop budget noted on a candidate whose skip it did not replace.
 type budgetStop struct{ id, reason string }
+
+// applyRouteHealth gives each live candidate the refusal its route's state calls for (routehealth.go). Share skips never
+// block work: dispatchChoice lifts the first-ranked share skip when nothing else can run, across every candidate group;
+// a continuation is exempt on its home route only (host and account).
+func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes map[routeKey]routeState, harness, project, home, homeAccount string, now time.Time) {
+	for _, c := range out {
+		if c.Skipped != "" {
+			continue
+		}
+		k := routeKey{host: c.Host, kind: harness, project: project}
+		if c.binding != nil {
+			k.account = c.binding.AccountID
+		}
+		s, ok := routes[k]
+		if !ok {
+			continue
+		}
+		if code, reason, cause := routeSkip(s, e.ID, k, now, home != "" && c.Host == home && balanceCandidateAccount(c) == homeAccount); code != "" {
+			skipCandidate(c, code, cause, reason)
+		}
+	}
+}
