@@ -55,13 +55,19 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 	grant("fx-expired", project, "fx-db", "read", "ready", `{`+scope+`, "connection": "fx-conn-old"}`)
 	lifecycleSQL(t, e, `UPDATE access_grant SET expires_at = now() - interval '1 hour' WHERE id = 'fx-expired'`)
 	grant("fx-files", project, "fx-db", "read", "ready", `{"scope": {"paths": ["/srv/invented"]}}`, "files")
+	// A legacy grant that shares fx-conn but does not serve it, and a ready grant whose connection is paused: neither is usable.
+	grant("fx-shadow", project, "fx-other", "read", "ready", `{`+scope+`, "connection": "fx-conn"}`)
+	lifecycleSQL(t, e, `UPDATE access_grant SET updated_at = now() - interval '1 day' WHERE id = 'fx-shadow'`)
+	lifecycleSQL(t, e, `INSERT INTO api_connection (id, name, provider, holder, payload) VALUES ('connection:fx-conn-paused', 'fx-conn-paused', 'project-postgres', 'owner@trial.test',
+		$1)`, `{"access":{"projects":["`+project+`"]},"intake":"paused","tools":["sql_schema","sql_query"]}`)
+	grant("fx-paused", project, "fx-db", "read", "ready", `{`+scope+`, "connection": "fx-conn-paused"}`)
 	grant("fx-other", other, "fx-other", "read", "ready", `{`+scope+`}`)
 
 	as := func(email string) map[string]string {
 		return map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": email}
 	}
 	secrets := []string{"192.0.2.", "198.51.100.", "2201", "AAAAinvented", fingerprint, "fx-jump", "fleet-grant-fixture", "fleet_grant", "OS user", "CREATE", "GRANT SELECT",
-		probeStep, probeError, grantError, "invented server step", "otherdb", "invented reason", colleague, "fx-write", "fx-revoked", "fx-other", "fx-expired"}
+		probeStep, probeError, grantError, "invented server step", "otherdb", "invented reason", colleague, "fx-write", "fx-revoked", "fx-other", "fx-expired", "fx-shadow", "fx-paused"}
 	redacted := func(who, raw string, files bool) {
 		t.Helper()
 		for _, s := range secrets {
@@ -117,7 +123,7 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 		deref(servers["fx-other"].Address) != otherAddress {
 		t.Fatalf("owner's servers: %+v", full.Servers)
 	}
-	for _, id := range []string{"fx-read", "fx-write", "fx-revoked", "fx-other"} {
+	for _, id := range []string{"fx-read", "fx-write", "fx-revoked", "fx-other", "fx-shadow", "fx-paused"} {
 		if _, ok := grants[id]; !ok {
 			t.Fatalf("owner does not read grant %s: %+v", id, full.Grants)
 		}

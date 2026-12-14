@@ -237,20 +237,37 @@ func accessOwnerRead(q *Request) bool {
 }
 
 // accessGrantListed: whether a caller without accessOwnerRead may read g: not revoked, not expired, the caller's own
-// audience, and usable on the caller's transport: an outside agent only through a connection the hub offers (no files
-// tools, no write grant of a person it does not name), a Fleet run without database write grants (as accessExpand).
-func accessGrantListed(g accessGrant, q *Request, offered map[string][]string) bool {
+// audience, the grant that serves its connection (a legacy shared name serves one grant only) and usable on the
+// caller's transport: an outside agent only through a connection the hub offers (no files tools, no write grant of a
+// person it does not name), a Fleet run only through an open connection and without database write grants (as accessExpand).
+func accessGrantListed(g accessGrant, q *Request, offered map[string][]string) (bool, error) {
 	if g.State == "revoked" || g.ExpiresAt != nil && g.ExpiresAt.UnixMilli() <= nowMs() {
-		return false
+		return false, nil
 	}
 	source := grantAccessSource(g, q.person)
 	if !source.Project && !hasNamedSource(source) {
-		return false
+		return false, nil
+	}
+	name := deref(g.connection())
+	if offered != nil {
+		if !slices.Contains(offered[g.ProjectID], name) {
+			return false, nil
+		}
+	} else if q.agent != "" && g.Level == "write" && g.Kind != "files" {
+		return false, nil
+	}
+	if g.State != "ready" || name == "" {
+		return true, nil // serves no connection: listed with its state, no shared name or intake to check
+	}
+	serving, err := unscoped(q, func() (*accessGrant, error) { return accessGrantServing(q, name) })
+	if err != nil || serving == nil || serving.ID != g.ID {
+		return false, err
 	}
 	if offered != nil {
-		return slices.Contains(offered[g.ProjectID], deref(g.connection()))
+		return true, nil
 	}
-	return !(q.agent != "" && g.Level == "write" && g.Kind != "files")
+	c, err := unscoped(q, func() (*apiConnection, error) { return apiConnectionMaybe(q, "connection:"+name) })
+	return err == nil && c != nil && c.Intake == "all", err
 }
 
 // reread: v as another contract type of the same JSON shape (the full view as access_grants' wider reply type).
@@ -537,7 +554,11 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
 		if !owner {
-			if !accessGrantListed(g, q, offered) {
+			listed, err := accessGrantListed(g, q, offered)
+			if err != nil {
+				return out, err
+			}
+			if !listed {
 				continue
 			}
 		}
