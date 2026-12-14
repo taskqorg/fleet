@@ -1093,6 +1093,34 @@ func lease(ctx context.Context, a *App, artifactID, storeID string, clearUpload,
 	})
 }
 
+// renewUploadLease extends the lease of an active multipart upload reservation without the GLOBAL lane.
+// The guarded row update serializes on artifact_copy(artifact_id, store_id) with commit, retries, expiry and cleanup.
+func renewUploadLease(ctx context.Context, a *App, artifactID, storeID, uploadID, stagingKey string) error {
+	run := func(tx pgx.Tx) error {
+		n, err := db.New(tx).ArtCopyRenewUploadLease(ctx, db.ArtCopyRenewUploadLeaseParams{
+			ArtifactID: artifactID,
+			StoreID:    storeID,
+			UploadID:   uploadID,
+			StagingKey: stagingKey,
+			LeaseMs:    leaseMS,
+		})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fail(409, "No upload in progress for this artifact")
+		}
+		return nil
+	}
+	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
+		if !txWrites(tx) {
+			return errors.New("renewUploadLease inside a read transaction")
+		}
+		return run(tx)
+	}
+	return a.store.Write(ctx, nil, nil, func(q *Request) error { return run(q.tx) })
+}
+
 func artifactParts(q *Request, b *contract.ArtifactPartsRequest) (any, error) {
 	a, ctx := q.app, q.ctx()
 	x, err := artifactRow(ctx, a, b.ArtifactId)
@@ -1103,6 +1131,9 @@ func artifactParts(q *Request, b *contract.ArtifactPartsRequest) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.UploadID == nil || c.StagingKey == nil {
+		return nil, fail(409, "No upload in progress for this artifact")
+	}
 	s, err := storeGet(ctx, a, c.StoreID)
 	if err != nil {
 		return nil, err
@@ -1110,7 +1141,7 @@ func artifactParts(q *Request, b *contract.ArtifactPartsRequest) (any, error) {
 	if err := allowedHost(ctx, a, x, s, b.HostId); err != nil {
 		return nil, err
 	}
-	if err := lease(ctx, a, x.ID, s.ID, false, false); err != nil {
+	if err := renewUploadLease(ctx, a, x.ID, s.ID, *c.UploadID, *c.StagingKey); err != nil {
 		return nil, err
 	}
 	parts := []contract.ArtifactPartUrl{}

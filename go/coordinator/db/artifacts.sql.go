@@ -227,6 +227,40 @@ func (q *Queries) ArtCopyReject(ctx context.Context, arg ArtCopyRejectParams) er
 	return err
 }
 
+const artCopyRenewUploadLease = `-- name: ArtCopyRenewUploadLease :execrows
+UPDATE artifact_copy
+SET lease_expires_at = now() + $1::bigint * interval '1 millisecond'
+WHERE artifact_id = $2
+  AND store_id = $3
+  AND state IN ('pending', 'copying')
+  AND upload_id = $4::text
+  AND staging_key = $5::text
+  AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = artifact_copy.artifact_id AND a.tombstoned_at IS NULL)
+`
+
+type ArtCopyRenewUploadLeaseParams struct {
+	LeaseMs    int64
+	ArtifactID string
+	StoreID    string
+	UploadID   string
+	StagingKey string
+}
+
+// Extend the lease of an active multipart upload reservation only while the artifact is live and the exact reservation still matches.
+func (q *Queries) ArtCopyRenewUploadLease(ctx context.Context, arg ArtCopyRenewUploadLeaseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, artCopyRenewUploadLease,
+		arg.LeaseMs,
+		arg.ArtifactID,
+		arg.StoreID,
+		arg.UploadID,
+		arg.StagingKey,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const artCopySetState = `-- name: ArtCopySetState :exec
 UPDATE artifact_copy SET state= $1 WHERE artifact_id= $2 AND store_id= $3
 `
