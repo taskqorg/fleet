@@ -989,3 +989,15 @@ func TestACPInjectedMCPPermission(t *testing.T) {
 		})
 	}
 }
+
+// Requirement: Claude launch text names the case-sensitive Bash tool only when Bash is granted.
+func TestClaudeLaunchInstructionsBashSpelling(t *testing.T) {
+	with := claudeLaunchInstructions(&exec.Cmd{Args: []string{"claude", "--tools", "Read,Bash"}}, "/i", "/o")
+	if !strings.Contains(with, "`Bash`, never `bash`") || strings.Contains(with, "unavailable") {
+		t.Fatalf("with Bash: %q", with)
+	}
+	without := claudeLaunchInstructions(&exec.Cmd{Args: []string{"claude", "--tools", "Read"}}, "/i", "/o")
+	if strings.Contains(without, "never `bash`") || !strings.Contains(without, "Native Bash is unavailable") {
+		t.Fatalf("without Bash: %q", without)
+	}
+}
