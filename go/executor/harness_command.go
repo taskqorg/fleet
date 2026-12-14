@@ -580,6 +580,8 @@ func claudeLaunchInstructions(cmd *exec.Cmd, inputDir, outputDir string) string 
 		text += "\nEffective native Claude tools: " + tools + ". Use only these native tools, within the task's instructions. MCP grants are separate."
 		if !slices.Contains(strings.Split(tools, ","), "Bash") {
 			text += " Native Bash is unavailable in this launch. Use granted tools or report shell-dependent checks as unverified."
+		} else {
+			text += " Tool names are case-sensitive: call the shell as `Bash`, never `bash`."
 		}
 	}
 	return text
