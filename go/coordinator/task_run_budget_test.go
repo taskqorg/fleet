@@ -878,4 +878,16 @@ func TestTaskRunBudgetStopShowsOnRowAndDetail(t *testing.T) {
 	if d.WaitReason != nil && *d.WaitReason != "" {
 		t.Fatalf("active run must not show the stop: %v", *d.WaitReason)
 	}
+	var c3 struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", doc{"requestId": "bs-task-3", "projectId": pid, "title": "Reviewing", "expectedOutcome": "x"}, e.ownerHeaders(), &c3)
+	lifecycleSQL(t, e, `UPDATE task SET state='in_progress' WHERE id=$1`, c3.ID)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,data) VALUES ('bs-run-5','agent_run','succeeded',$1,$2,'{}')`, pid, c3.ID)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,review_task_id,data) VALUES ('bs-run-6','agent_run','running',$1,$2,'{}')`, pid, c3.ID)
+	d.WaitReason = nil
+	e.opInto(t, "task_get", doc{"taskId": c3.ID}, e.ownerHeaders(), &d)
+	if d.WaitReason != nil && *d.WaitReason != "" {
+		t.Fatalf("a running reviewer run must not show the stop: %v", *d.WaitReason)
+	}
 }

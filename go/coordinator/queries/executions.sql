@@ -334,3 +334,11 @@ SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'execution
 UPDATE execution
 SET data = data || '{"nativeLaunchRejected":true}'::jsonb
 WHERE id = @id::text;
+
+-- name: TaskAgentRunActive :one
+-- A preparing or running agent_run of the task, by task_id or review_task_id (the run budget counts both).
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
+  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running')
+)::boolean;

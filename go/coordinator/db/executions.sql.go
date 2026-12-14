@@ -807,6 +807,22 @@ func (q *Queries) StoppedRequestBefore(ctx context.Context, executionID string) 
 	return text, err
 }
 
+const taskAgentRunActive = `-- name: TaskAgentRunActive :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
+  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running')
+)::boolean
+`
+
+// A preparing or running agent_run of the task, by task_id or review_task_id (the run budget counts both).
+func (q *Queries) TaskAgentRunActive(ctx context.Context, taskID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskAgentRunActive, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskAgentRunCount = `-- name: TaskAgentRunCount :one
 SELECT count(*)::bigint
 FROM execution e

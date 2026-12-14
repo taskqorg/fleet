@@ -418,6 +418,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   const showPausedWork = () => !!pausedWork() || !!t()?.pausedRunStop;
   const outcomeReason = () => {
     const task = t()!;
+    if (task.state === 'in_progress' && task.waitReason?.startsWith('run budget reached')) return task.waitReason;
     const reason = task.outcome?.reason ?? undefined;
     if (task.deliveredResult && task.outcome?.state !== 'delivered') return;
     if (showPausedWork() && (reason === 'Paused' || reason === 'Held')) return;

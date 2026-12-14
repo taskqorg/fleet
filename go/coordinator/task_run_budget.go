@@ -299,8 +299,8 @@ func pricedSpend(k db.TaskAgentRunKindsRow) *float64 {
 
 // taskRunBudgetStopReason is the reason a task stopped by its run budget shows ("run budget reached (N runs)"):
 // an in_progress task with no active run whose agent_run count has reached the project budget. "" otherwise.
-func taskRunBudgetStopReason(q *Request, taskID string, projectID *string, state string, active bool) string {
-	if state != "in_progress" || active {
+func taskRunBudgetStopReason(q *Request, taskID string, projectID *string, state string) string {
+	if state != "in_progress" {
 		return ""
 	}
 	budget := projectTaskRunBudget(q, deref(projectID))
@@ -309,6 +309,10 @@ func taskRunBudgetStopReason(q *Request, taskID string, projectID *string, state
 	}
 	count, err := taskRunBudgetEffectiveCount(q, taskID)
 	if err != nil || count < budget {
+		return ""
+	}
+	// A run linked by task_id or review_task_id that is still preparing or running has not stopped the task yet.
+	if active, err := q.db().TaskAgentRunActive(q.ctx(), taskID); err != nil || active {
 		return ""
 	}
 	return taskRunBudgetMessage(count)
