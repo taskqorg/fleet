@@ -425,6 +425,9 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
+	if replay, err := hostFaultReplay(q, b); err != nil || replay {
+		return contract.ReceiptReply{Ok: true}, "", err
+	}
 	if err := ownedBody(q, b.HostId, b.ExecutionId); err != nil {
 		return nil, "", err
 	}
@@ -547,6 +550,16 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		}
 		if err := prepareLateStartReceipt(q, &e, &c); err != nil {
 			return nil, "", err
+		}
+	}
+	if !wasFinal && !restore && kind == "start" && status == "failed" {
+		// A host or environment fault before the agent started moves the run to another host (hostfault.go).
+		moved, err := a.requeueHostFault(q, &e, &c, deref(b.Error))
+		if err != nil {
+			return nil, "", err
+		}
+		if moved {
+			return contract.ReceiptReply{Ok: true}, "", nil
 		}
 	}
 	lost := false
