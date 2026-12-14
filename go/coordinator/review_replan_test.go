@@ -1226,3 +1226,14 @@ func TestReplanPreservesCandidate(t *testing.T) {
 		}
 	}
 }
+
+func TestReplanMovedChecklistIsNotADroppedOutcome(t *testing.T) {
+	const old = "Adopt PR #7.\n\nChecklist:\n- Write tests.\n\nAcceptance:\n- Tests pass."
+	const next = "Checklist:\n- Write tests.\n\nAdopt PR #7.\n\nAcceptance:\n- Tests pass."
+	if !droppedReviewOutcome(old, next) {
+		t.Skip("reviewOutcomeLines no longer reads a moved Checklist as a drop")
+	}
+	if !replanPreservesCandidate(old, next) {
+		t.Fatal("a moved Checklist must bypass the dropped-outcome escalation")
+	}
+}

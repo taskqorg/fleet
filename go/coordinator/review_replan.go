@@ -187,7 +187,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan ended without a task_update.")
 	case r.Proposal.OwnerDecision != nil:
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal identifies an owner decision: "+string(*r.Proposal.OwnerDecision)+".")
-	case r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText):
+	case r.ProposedText != nil && !replanPreservesCandidate(r.OldText, *r.ProposedText) && droppedReviewOutcome(r.OldText, *r.ProposedText):
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal drops an expected-outcome line.")
 	default:
 		return reviewReplanApplied(now, &r, reviewReplanApply(q, t, p, &r, ""))
@@ -278,14 +278,16 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 		// amendment against the current scope without scheduling a replanner.
 		r.Proposal, r.ProposedText, r.ProposedLiveCheck = nil, nil, nil
 		r.ProposalTextHash = ""
-		shrinking, err := reviewFindingsShrinking(q, t.ID)
+		check, _ := taskLiveCheck(t)
+		shrinking, err := reviewFindingsShrinking(q, t.ID, r.AppliedAt)
 		if err != nil {
 			return "", time.Time{}, err
 		}
 		if shrinking {
 			// No decision is stated and each round left fewer findings: the
 			// same candidate continues without asking the owner.
-			r.KeepByRule = true
+			r.KeepByRule, r.AppliedAt = true, nil
+			r.OldText, r.OldLiveCheck = deref(t.ExpectedOutcome), check
 			id, err := problemRaiseID(q, reviewReplanSource, Problem{
 				Cause: p.Cause, ProjectID: deref(t.ProjectID), Text: "Review continues on the same candidate for " + firstString(deref(t.Code), t.ID),
 				Data: r, RefreshText: true, Unowned: true,
@@ -624,6 +626,9 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 	if err := replanOwnerDecisionStated(proposal); err != nil {
 		return err
 	}
+	if proposal.OwnerDecision != nil && *proposal.OwnerDecision == "expected-outcome" && (r.ExpectedOutcome == nil || *r.ExpectedOutcome == planning.OldText) {
+		return fail(400, "ownerDecision expected-outcome needs proposed text that drops or changes an expected-outcome line")
+	}
 	for _, value := range []*string{proposal.Level, proposal.Theme} {
 		if value != nil && (strings.ContainsAny(*value, "\r\n") || utf8.RuneCountInString(*value) > 200) {
 			return fail(400, "The level and theme each allow one line of up to 200 Unicode code points")
@@ -878,7 +883,13 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		if changedDuringReplan && r.Proposal != nil {
 			r.Proposal.KeepHead = nil
 		}
-		r.KeepByRule = !changedDuringReplan && r.ProposedText != nil && replanPreservesCandidate(r.OldText, *r.ProposedText)
+		if r.ProposedText != nil {
+			// A changed live check is no longer the same slice.
+			r.KeepByRule = !changedDuringReplan && replanPreservesCandidate(r.OldText, *r.ProposedText) &&
+				(r.ProposedLiveCheck == nil || strings.TrimSpace(*r.ProposedLiveCheck) == r.OldLiveCheck)
+		} else if changedDuringReplan {
+			r.KeepByRule = false
+		}
 		if next.LiveCheck != nil {
 			next.LiveCheck = ptr(strings.TrimSpace(*next.LiveCheck))
 			// Repeating the stored check changes nothing, registered or not.
@@ -911,6 +922,8 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 			change = "Preserved newer task edits and restarted review from the resulting scope"
 		} else if r.Proposal != nil {
 			change = r.Proposal.Summary
+		} else if r.KeepByRule && r.ProposedText == nil {
+			change = "Findings shrank on the second trip; the same candidate continues"
 		} else if r.ProposedText != nil {
 			change = "The owner put design-first at the top of the checklist"
 		}
@@ -1175,7 +1188,7 @@ func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConverge
 		if err := sessionPut(q, &s); err != nil {
 			return err
 		}
-		request := "review-replan:continue:" + p.ID
+		request := "review-replan:continue:" + p.ID + ":" + rc.PRHead
 		submitted, err := agentSubmit(q, &contract.MessageSendRequest{
 			SessionId: &s.ID, RequestId: &request, Text: &text,
 		}, "wake")
@@ -1596,13 +1609,17 @@ func replanPreservesCandidate(old, next string) bool {
 var replanFindingLine = regexp.MustCompile(`(?m)^F[0-9]+ \[`)
 
 // Findings shrink when the Fail rounds' counts never grow and end below the first.
-func reviewFindingsShrinking(q *Request, taskID string) (bool, error) {
+func reviewFindingsShrinking(q *Request, taskID string, since *time.Time) (bool, error) {
 	rounds, err := q.db().TaskReviewRounds(q.ctx(), taskID)
 	if err != nil {
 		return false, err
 	}
 	var counts []int
 	for _, round := range rounds {
+		// Only rounds on the current candidate count: those after the applied replan.
+		if since != nil && !round.FinishedAt.After(*since) {
+			continue
+		}
 		report, err := reviewRoundText(q, round, true)
 		if err != nil {
 			return false, err
