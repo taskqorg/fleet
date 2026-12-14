@@ -99,7 +99,7 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		err = a.store.Read(withDBPoolOperation(q.ctx(), operation), &sub, run)
 	} else {
 		if name == "session_start" && reviewStartBody(b) {
-			sub.reviewProbe = a.probeReviewStart(&sub, name, reg.h)
+			sub.reviewQuota = a.readReviewQuota(&sub, name)
 		}
 		lock := GLOBAL
 		if l := opLocks[name]; l != nil {
@@ -360,7 +360,11 @@ func body(q *Request) any {
 	return b
 }
 
-// reviewStartBody: a session_start that may place a Fleet Review (the handler decides; others end the probe early).
+// reviewStartBody: a session_start that may run Fleet Review preflight. Non-review starts skip the quota pre-read;
+// custom review presets fall back to reading quota inside preflightReviewSession.
 func reviewStartBody(b json.RawMessage) bool {
-	return jsonPathString(b, "reviewer") != "" || jsonPathString(b, "role") == "reviewer" || jsonPathString(b, "preset") != "" || jsonPathString(b, "profileId") != ""
+	return jsonPathString(b, "reviewer") != "" ||
+		jsonPathString(b, "role") == "reviewer" ||
+		jsonPathString(b, "preset") == "review" ||
+		standardReviewChoice(jsonPathString(b, "profileId")) != ""
 }

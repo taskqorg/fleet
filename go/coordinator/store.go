@@ -482,9 +482,6 @@ func acquireNewObjectLock(q *Request, key string) error {
 }
 
 func acquireTxLock(q *Request, keys ...string) error {
-	if q.reviewProbe.reading() {
-		return nil // the probe's read transaction takes no lock; the write transaction takes it again
-	}
 	return acquireTxLocks(q.ctx(), q.tx, keys...)
 }
 

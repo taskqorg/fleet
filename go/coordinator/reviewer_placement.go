@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 const (
@@ -248,9 +248,6 @@ func raiseReviewerProblem(q *Request, project, runID, taskID, reason string) err
 }
 
 func preflightReviewSession(q *Request, s *agentSession, attachments []string, callerID string) error {
-	if q.reviewProbe.trusted() {
-		return nil // the probe found a route that can start; dispatch places the review under its own lock
-	}
 	payload := struct {
 		Attachments  []string `json:"attachments"`
 		ReviewBundle bool     `json:"reviewBundle"`
@@ -264,7 +261,7 @@ func preflightReviewSession(q *Request, s *agentSession, attachments []string, c
 	// session director's project, host and account authority to every route.
 	cs, err := unscoped(q, func() ([]*candidate, error) {
 		var err error
-		k, err = loadDispatchContext(q, q.ctx())
+		k, err = loadDispatchContextWithQuota(q, q.ctx(), q.reviewQuota)
 		if err != nil {
 			return nil, err
 		}
@@ -272,10 +269,6 @@ func preflightReviewSession(q *Request, s *agentSession, attachments []string, c
 	})
 	if err != nil {
 		return err
-	}
-	if q.reviewProbe.reading() {
-		q.reviewProbe.record(cs)
-		return errReviewProbeDone
 	}
 	reason, err := reviewSessionRefusal(q, &e, callerID, k, cs)
 	if err != nil {
@@ -739,36 +732,58 @@ func (a *App) startCandidate(q *Request, e *dispatchExecution, selected *candida
 	return a.startCommand(q, e, selected.Host, selected.binding)
 }
 
-// reviewStartProbe: the ranking of a Fleet Review start (dispatch context, quota readings and candidates) is the slow
-// part of session_start and only reads. runOp runs it once in a read transaction before the write transaction takes
-// GLOBAL. A route that can start is all the write transaction needs from it: reviewSessionRefusal returns no refusal
-// as soon as one candidate is not skipped, whatever the slots. Without such a route (or any error) the write
-// transaction ranks and checks slots as before, so two simultaneous starts still see each other's queued reviews.
-// Placement itself is unchanged: dispatch ranks again under its own lock when the review is claimed.
-type reviewStartProbe struct {
-	read bool // the read pass; false in the write transaction
-	ok   bool // a candidate that is not skipped was seen
+// reviewQuotaSnapshot holds quota links and latest limit readings loaded in a read transaction before
+// session_start acquires GLOBAL, so preflightReviewSession does not hold GLOBAL during quota reads.
+// Mutable eligibility (hosts, observations, running counts, accounts, candidate ranking and slot cycles)
+// is still evaluated under GLOBAL; dispatch still loads fresh quota under its own lock.
+type reviewQuotaSnapshot struct {
+	aliases       map[string]string
+	members       map[string]string
+	readings      map[string][]Reading
+	localReadings map[string][]Reading
 }
 
-var errReviewProbeDone = errors.New("review start probe done")
-
-func (p *reviewStartProbe) reading() bool { return p != nil && p.read }
-func (p *reviewStartProbe) trusted() bool { return p != nil && !p.read && p.ok }
-func (p *reviewStartProbe) record(cs []*candidate) {
-	p.ok = slices.ContainsFunc(cs, func(c *candidate) bool { return c.Skipped == "" })
-}
-
-// probeReviewStart runs the typed handler once on a read transaction and returns the probe for the write.
-func (a *App) probeReviewStart(q *Request, name string, h handler) *reviewStartProbe {
-	p := &reviewStartProbe{read: true}
+func (a *App) readReviewQuota(q *Request, name string) *reviewQuotaSnapshot {
+	var snap *reviewQuotaSnapshot
 	pq := *q
-	pq.tx, pq.accessTx, pq.reviewProbe = nil, nil, p
+	pq.tx, pq.accessTx, pq.reviewQuota = nil, nil, nil
 	_ = a.store.Read(withDBPoolOperation(q.ctx(), name), &pq, func(sub *Request) error {
 		if err := authorizeOp(sub, name); err != nil {
 			return err
 		}
-		_, err := h(sub)
-		return err
+		var phaseCtx context.Context
+		var phase *obs.Span
+		if obs.From(sub.ctx()) != nil {
+			phaseCtx, phase = obs.Start(sub.ctx(), "session_start.preflight.quota-readings", obs.KindInternal)
+		}
+		s, err := unscoped(sub, func() (*reviewQuotaSnapshot, error) {
+			var linksCtx context.Context
+			var linkRead *obs.Span
+			if phaseCtx != nil {
+				linksCtx, linkRead = obs.Start(phaseCtx, "dispatch.context.quota-links", obs.KindInternal)
+			}
+			links, err := activeQuotaLinksWithTrace(sub, linksCtx)
+			linkRead.End(err)
+			if err != nil {
+				return nil, err
+			}
+			readings, localReadings, err := latestReadingsWithTrace(withTx(sub), a, links, phaseCtx)
+			if err != nil {
+				return nil, err
+			}
+			return &reviewQuotaSnapshot{
+				aliases:       links.aliases,
+				members:       links.members,
+				readings:      readings,
+				localReadings: localReadings,
+			}, nil
+		})
+		phase.End(err)
+		if err != nil {
+			return err
+		}
+		snap = s
+		return nil
 	})
-	return &reviewStartProbe{ok: p.ok}
+	return snap
 }
