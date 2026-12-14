@@ -347,3 +347,88 @@ func TestPMBotWithdrawsFleetIssuedQuestion(t *testing.T) {
 		t.Fatalf("withdrawal = %q %q %q %v", state, by, why, err)
 	}
 }
+
+func TestFleetIssuedWithdrawalAuthority(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.opInto(t, "project_create", doc{"requestId": "withdraw-authority", "id": "withdraw-map", "content": doc{
+		"settings":     doc{"id": "withdraw-map", "name": "Map", "roles": doc{"pm": "claude-worker"}, "contextFiles": []string{"rules.md"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented fixture."}},
+	}}, e.ownerHeaders(), &projectWriteResult{})
+	const project = "withdraw-map"
+	task, _, run, _ := taskBlockerFixture(t, e, project, "x", testOwnerEmail, time.Now())
+	bot := func(id, profile, duty string) {
+		lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ($1,$2,$3,1)`, id, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,profile_id,purpose,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+			VALUES ($1,1,'B',$2,'','','','','UTC',false,$3::jsonb)`, id, profile, duty)
+	}
+	use := func(id string) {
+		lifecycleSQL(t, e, `UPDATE execution SET bot_id=$2 WHERE id=$1`, run, id)
+	}
+	ask := func(by, data, options string) string {
+		id := newID()
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,asked_by,asked_at,text,data,options)
+			VALUES ($1,'operator_decision',$2,$3,$4,now(),'Invented card',$5::jsonb,$6::jsonb)`, id, project, task, by, data, options)
+		return id
+	}
+	code := func(id string) int {
+		err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+			q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+run
+			_, err := e.app.runOp(q, "questions_withdraw", jsonBytes(doc{"ids": []string{id}, "reason": "condition gone"}), nil)
+			return err
+		})
+		var h *HTTPError
+		if errors.As(err, &h) {
+			return h.Code
+		}
+		return 0
+	}
+	// A profile mapped to the pm role is accepted; the default "pm" name is not.
+	bot("mapped", "claude-worker", `{}`)
+	bot("plain-pm", "pm", `{}`)
+	use("plain-pm")
+	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 403 {
+		t.Fatalf("unmapped pm profile = %d, want 403", c)
+	}
+	use("mapped")
+	for _, by := range []string{"fleet", "fleet:stall", "system:x"} {
+		if c := code(ask(by, `{}`, `{}`)); c != 0 {
+			t.Fatalf("mapped PM on %s card = %d, want 200", by, c)
+		}
+	}
+	if c := code(ask("execution:other", `{}`, `{}`)); c != 403 {
+		t.Fatalf("agent-asked card = %d, want 403", c)
+	}
+	for _, m := range []struct{ name, data, options string }{
+		{"ownerAction", `{}`, `{"ownerAction":{"kind":"promote_visual_impact"}}`},
+		{"designOffer", `{"designOffer":{"x":1}}`, `{}`},
+		{"siteAccessKeys", `{"siteAccessKeys":["k"]}`, `{}`},
+		{"budget", `{"budget":{"x":1}}`, `{}`},
+		{"approval", `{"approval":{"x":1}}`, `{}`},
+		{"humanOnly", `{"humanOnly":true}`, `{}`},
+		{"reviewConvergence", `{"reviewConvergence":{"x":1}}`, `{}`},
+		{"escalation", `{"escalation":"only-you"}`, `{}`},
+	} {
+		if c := code(ask("fleet:x", m.data, m.options)); c != 403 {
+			t.Fatalf("owner-only %s = %d, want 403", m.name, c)
+		}
+	}
+	// Duty bots: project duty, paused, and system duty only without an explicit project duty.
+	bot("duty", "coding-worker", `{"problems":{"projects":["`+project+`"]}}`)
+	use("duty")
+	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 0 {
+		t.Fatalf("project duty bot = %d, want 200", c)
+	}
+	lifecycleSQL(t, e, `UPDATE bot SET paused=true WHERE id='duty'`)
+	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 403 {
+		t.Fatalf("paused duty bot = %d, want 403", c)
+	}
+	bot("sys", "coding-worker", `{"problems":{"system":true}}`)
+	use("sys")
+	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 403 {
+		t.Fatalf("system duty with explicit duty = %d, want 403", c)
+	}
+	lifecycleSQL(t, e, `UPDATE bot_revision SET duty='{}' WHERE bot_id='duty'`)
+	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 0 {
+		t.Fatalf("system duty without explicit duty = %d, want 200", c)
+	}
+}
