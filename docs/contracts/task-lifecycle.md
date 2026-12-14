@@ -85,6 +85,21 @@ Tasks and Home derive the outcome of delivery work from retained evidence and th
 - An observation is **eligible** when its project, task, head, installation and check identity match the delivery it verifies and it meets that check's existing requirements. Evidence for a replacement head belongs to the task that delivered the replacement. Choose the latest eligible evidence by its recorded observation order. A delayed observation has the same effect as if it had arrived on time. The same evidence produces the same outcome regardless of arrival order.
 - **Proof clears a gap** when an eligible affirmative check on the exact delivered head follows the gap in recorded observation order. Evidence reconciliation closes that verification-gap Problem even when a subsequent failed check is already recorded. The proof state and unproven mark still follow the latest eligible evidence, and any subsequent failure Problem remains visible. The task view and Home only read the result. A **historical gap** is a retained task verification gap from an earlier delivery disposition. Preserve its recorded reason and audit even when later evidence resolves it.
 
+### External live-check proof
+
+`task_live_check_attach` lets an actor with current project write access (excluding viewers) attach a live check made outside Fleet to a task that has an installed delivery. It records an **attestation**: who attached it (`recordedBy`, from the authenticated actor), `checkedAt` (RFC 3339 instant of the check), `observed` (what was seen), `installedVersion`, `outcome` (`affirmative`, `partial`, or `failed`), and `complete`. Fleet stores the row as raw evidence and never edits it; an unparseable `checkedAt` is stored as `NULL` and never counted.
+
+**Eligibility predicate (the only definition).** One function (`liveCheckAttestationCounts`) computes at read time whether a stored attestation counts for the task's currently selected delivery. It counts when all hold:
+
+1. `outcome` is `affirmative`.
+2. `complete` is true and the required evidence fields are non-blank: who (`recordedBy`), when (`checkedAt`), `observed`, and `installedVersion`.
+3. `checkedAt` is a valid instant that is not in the future at evaluation time.
+4. `checkedAt` is at or after the installation time of the currently selected delivery.
+
+Every consumer calls that one predicate: the read-time `counted` flag on task detail, `outcome.proof`, and offer and acceptance (`task_request_acceptance`, `task_accept`, `problem_recover`, and delivery reconciliation). Attached checks, their actor, and their counted state appear on the task detail and in task history. External live-check proof never bypasses visual evidence, required originals, or human acceptance.
+
+Not yet built in this slice: window-end waiting without a Problem, verification-gap closure, verified-at milestone, retained-key matching, and registered-fixture recheck interaction.
+
 Use the first applicable outcome. Addressed decisions and open Problems remain visible through their existing paths for every outcome.
 
 | Outcome | What determines it |

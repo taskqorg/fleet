@@ -532,6 +532,13 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             </Show>
           </DetailSection>
         }</Show>
+        <Show when={task().liveCheckAttestations?.length}>
+          <DetailSection title="Live checks made outside Fleet">
+            <For each={task().liveCheckAttestations}>{a =>
+              <p>{`${actor(a.recordedBy) || a.recordedBy}: ${a.outcome}${a.complete ? '' : ' (incomplete)'}, ${a.counted ? 'counted as proof' : 'not counted'}. Checked ${a.checkedAt ?? 'at an unknown time'} on ${a.installedVersion}: ${a.observed}`}</p>
+            }</For>
+          </DetailSection>
+        </Show>
         <Show when={task().acceptanceEvidence}>{record =>
           <DetailSection title="Acceptance">
             <p>{record().automaticBy
