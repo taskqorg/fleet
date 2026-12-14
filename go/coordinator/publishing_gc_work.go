@@ -57,13 +57,14 @@ func publishingGCDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 	rows, err := q.db().PublishingGCDue(q.ctx(), db.PublishingGCDueParams{DueAt: now, Lim: int32(limit)})
 	claims := make([]*kitClaim, 0, len(rows))
 	for _, row := range rows {
-		claims = append(claims, &kitClaim{Key: row.ID, Attempts: int(row.Attempts), Guard: []any{row.CreatedAt, row.Attempts}})
+		claims = append(claims, &kitClaim{Key: row.ID, Attempts: int(row.Attempts), Guard: []any{row.CreatedAt, row.Attempts},
+			DueAt: row.NextAttemptAt, WaitLock: kitOverdueWait(now, row.NextAttemptAt)})
 	}
 	return claims, err
 }
 
 func publishingGCStep(q *Request, now time.Time, claim *kitClaim) error {
-	if err := kitLock(q, GLOBAL); err != nil {
+	if err := kitLockClaim(q, claim, GLOBAL); err != nil {
 		return err
 	}
 	row, err := q.db().PublishingGCGet(q.ctx(), claim.Key)
