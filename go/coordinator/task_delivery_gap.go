@@ -226,6 +226,11 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 }
 
 func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadinessCache) (deliveredGap, error) {
+	if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil {
+		return deliveredGap{}, err
+	} else if wait.Reason != "" {
+		return deliveredGap{}, fail(409, wait.Reason)
+	}
 	if t.State == db.TaskStateFailed {
 		return planHistoricalDeliveryGap(q, t, cache)
 	}

@@ -532,6 +532,11 @@ func retainedDelivery(row db.TaskDeliveryResult) (deliveryMergedPR, error) {
 
 func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (bool, error) {
 	if requirement == "" && registeredLiveCheck(t) == nil {
+		if pr.Delivered && taskDeliveryInstalled(pr) {
+			// A pending scheduled observation of this installation is not yet evidence.
+			wait, err := scheduledStallObservation(q, t, time.Now())
+			return wait.Reason == "", err
+		}
 		return pr.Delivered, nil
 	}
 	at, err := taskDeliveryMilestone(q, t, requirement, pr)
