@@ -203,17 +203,31 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 // act. The Problem stays visible to duty; only a typed owner-only reason or a
 // duty problem_escalate reaches Needs you.
 func technicalRecoveryStall(q *Request, e workStallEvidence) (bool, error) {
-	if e.Kind != recoveryExhaustedStall || e.OwnerOnlyReason != ownerOnlyNone || e.TaskID == "" {
+	if e.Kind != recoveryExhaustedStall || e.OwnerOnlyReason != ownerOnlyNone || e.TaskID == "" || e.ExecutionID == "" {
 		return false, nil
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &e.TaskID})
+	// The execution the lease recorded, never a later detached review.
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &e.TaskID, ExecutionID: &e.ExecutionID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return latest.State == db.ExecutionStateSucceeded && latest.Outcome != "failed", nil
+	return run.Kind == db.ExecutionKindAgentRun && run.State == db.ExecutionStateSucceeded && run.Outcome != "failed", nil
+}
+
+const technicalRecoveryWithdrawal = "technical_recovery"
+
+// withdrawTechnicalRecoveryCard retires an older generated card for a technical stall.
+func withdrawTechnicalRecoveryCard(q *Request, p db.Problem, row db.Question) error {
+	const reason = "The stall is a technical delivery wait. Problems duty keeps it; only a typed owner-only blocker reaches Needs you."
+	if row.State == db.QuestionStateOpen {
+		if err := withdrawLifecycleDecisionWithKind(q, row.ID, p.ProjectID, reason, technicalRecoveryWithdrawal); err != nil {
+			return err
+		}
+	}
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true})
 }
 
 // checkedRecoveryControls is shared by recovery card construction and projection.

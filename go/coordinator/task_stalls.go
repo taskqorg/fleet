@@ -607,6 +607,15 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 			}
 			return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true})
 		}
+		var evidence workStallEvidence
+		if err := lenientDecode(p.Data, &evidence); err != nil {
+			return err
+		}
+		if quiet, err := technicalRecoveryStall(q, evidence); err != nil {
+			return err
+		} else if quiet {
+			return withdrawTechnicalRecoveryCard(q, p, row)
+		}
 		var staleFailedCopy bool
 		if d.Key.Kind == recoveryExhaustedStall && d.Key.TaskID != "" {
 			if t, err := taskLoad(q, d.Key.TaskID); err == nil {
