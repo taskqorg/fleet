@@ -347,7 +347,7 @@ func acquireTxLocksWait(ctx context.Context, tx pgx.Tx, noWait bool, timeout tim
 				timing.writeLock += time.Since(start)
 			}
 			if err != nil {
-				if timeout > 0 && (pgCode(err) == "55P03" || pgCode(err) == "57014" && strings.Contains(err.Error(), "statement timeout")) { // lock or statement timeout: contention, not a failure; an explicit cancel ("user request") stays an error
+				if timeout > 0 && (pgCode(err) == "55P03" || pgCode(err) == "57014" && time.Since(start) >= dbTimeout("FLEET_DB_STATEMENT_TIMEOUT_MS", 120000)-50*time.Millisecond) { // lock or statement timeout: contention, not a failure; 57014 after the full statement timeout (locale-independent); an earlier explicit cancel stays an error
 					return advisoryBusyError(k)
 				}
 				return err
