@@ -254,7 +254,7 @@ func TestCodexProtocolDrainsQuotaAfterTurn(t *testing.T) {
 		stdin: open("stdin"), log: open("outbound")}
 	out := make(chan string, 4)
 	var eof bool
-	readStdout(stdout, open("raw"), w, false, out, &eof)
+	readStdout(stdout, open("raw"), w, false, out, &eof, nil)
 	var events []M
 	for line := range out {
 		events = append(events, j(line))
@@ -282,7 +282,7 @@ func TestReadStdoutRequiresJournaledFinalLine(t *testing.T) {
 	}
 	out := make(chan string, 1)
 	var eof bool
-	readStdout(stdout, raw, nil, false, out, &eof)
+	readStdout(stdout, raw, nil, false, out, &eof, nil)
 	if _, ok := <-out; eof || ok {
 		t.Fatal("a final line lost before journaling must not confirm the output drain")
 	}
@@ -999,5 +999,39 @@ func TestClaudeLaunchInstructionsBashSpelling(t *testing.T) {
 	without := claudeLaunchInstructions(&exec.Cmd{Args: []string{"claude", "--tools", "Read"}}, "/i", "/o")
 	if strings.Contains(without, "never `bash`") || !strings.Contains(without, "Native Bash is unavailable") {
 		t.Fatalf("without Bash: %q", without)
+	}
+}
+
+// A stop the coordinator requested closes the ACP stream before a terminal outcome by design; an unrequested EOF
+// and any non-EOF read error are still failures.
+func TestACPEOFWithRequestedStop(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		stopped, broken bool
+		want            int
+	}{{"stop+eof", true, false, 0}, {"eof", false, false, 1}, {"stop+read error", true, true, 1}} {
+		stdout, err := os.Open(os.DevNull) // clean EOF
+		if c.broken {
+			if err == nil {
+				_ = stdout.Close() // reading a closed file fails with a non-EOF error
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.Create(filepath.Join(t.TempDir(), "raw"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make(chan string, 4)
+		var eof bool
+		readStdout(stdout, raw, nil, true, out, &eof, func() bool { return c.stopped })
+		n := 0
+		for range out {
+			n++
+		}
+		if n != c.want {
+			t.Fatalf("%s: %d events, want %d", c.name, n, c.want)
+		}
 	}
 }

@@ -94,7 +94,7 @@ func preTurnRejected(event M) bool {
 }
 
 // readStdout journals every stdout line (raw log, fsync per line), then either passes it on or feeds the protocol.
-func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan<- string, eof *bool) {
+func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan<- string, eof *bool, stopped func() bool) {
 	defer close(out)
 	defer r.Close()
 	defer rawLog.Close()
@@ -209,7 +209,8 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 			break
 		}
 	}
-	if acpProtocol && !acpComplete {
+	// A stop the coordinator requested (e.g. a refused review start) closes the stream by design: a clean EOF then is not a protocol failure. Read errors and journal failures still are.
+	if acpProtocol && !acpComplete && !(*eof && stopped != nil && stopped()) {
 		out <- protocolFailed("ACP EOF before terminal outcome; no replay", "", nil)
 	}
 }
