@@ -171,8 +171,8 @@ func TestTaskRetryNonPMAgentRefused(t *testing.T) {
 		_, err := taskRetry(q, &contract.TaskRetryRequest{TaskId: task, Reason: "again"})
 		return err
 	})
-	if err == nil || !strings.Contains(err.Error(), "PM bot") {
-		t.Fatalf("worker agent retry = %v, want PM-bot refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "may retry") {
+		t.Fatalf("worker agent retry = %v, want refusal", err)
 	}
 	var state string
 	_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM task WHERE id=$1`, task).Scan(&state)
@@ -262,5 +262,50 @@ func TestTaskRetryWithdrawsFailureTriage(t *testing.T) {
 	}
 	if open, withdrawn := triage("open"), triage("withdrawn"); open != 1 || withdrawn != 1 {
 		t.Fatalf("after second failure open=%d withdrawn=%d, want 1 and 1", open, withdrawn)
+	}
+}
+
+// T-FLT-1074: the owner, the PM bot, a duty bot and operator agents (site-agents) retry; a project worker and an
+// agent of another project are refused with 403, and nothing changes.
+func TestTaskRetryOperatorAuthority(t *testing.T) {
+	e := retryFixture(t)
+	const dutyJSON = `{"problems":{"projects":["desiign"]}}`
+	lifecycleSQL(t, e, `INSERT INTO bot(id,project_id,director,revision) VALUES('retry-duty','fleet',$1,1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+		VALUES('retry-duty',1,'Duty','Recovery','pm','','','','UTC',false,$1)`, dutyJSON)
+	agentRun := func(label, project, bot string) string {
+		sid, run := "s-"+label, "run-"+label
+		var b any
+		if bot != "" {
+			b = bot
+		}
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id, bot_id) VALUES ($1,$2,$3)`, sid, project, b)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, session_id, project_id, bot_id, data, config_ref)
+			VALUES ($1,'agent_run','running',$2,$3,$4,'{}','{}')`, run, sid, project, b)
+		return "execution:" + run
+	}
+	siteAgents := &Person{Email: "site-agents", Grants: []personGrant{{Kind: "*"}}}
+	owner := e.app.peopleSnapshot().person(testOwnerEmail)
+	for _, tc := range []struct {
+		name   string
+		person *Person
+		agent  string
+		want   bool
+	}{
+		{"coordinator service token", siteAgents, "", true},
+		{"coordinator session", siteAgents, agentRun("coord", "desiign", ""), true},
+		{"duty bot", owner, agentRun("duty", "fleet", "retry-duty"), true},
+		{"worker agent of the project", owner, agentRun("worker", "desiign", ""), false},
+		{"agent of another project", siteAgents, agentRun("other", "specq", ""), false},
+	} {
+		_, _ = seedFailedRetryTask(t, e)
+		q := &Request{app: e.app, person: tc.person, agent: tc.agent}
+		err := e.appStore.Write(e.ctx, q, nil, func(q *Request) error { return taskRetryAuthority(q, "desiign") })
+		if tc.want && err != nil {
+			t.Errorf("%s: refused: %v", tc.name, err)
+		}
+		if !tc.want && (err == nil || !strings.Contains(err.Error(), "may retry")) {
+			t.Errorf("%s: err = %v, want 403 refusal", tc.name, err)
+		}
 	}
 }
