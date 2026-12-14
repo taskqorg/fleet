@@ -151,6 +151,8 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error
 // youtrackAskMissing: everything the grant's approval would wait on, found before the owner is asked. The connection's
 // tools come first (a missing tool makes the live reads below impossible); then, for a comment or write grant whose
 // app is not ready, the connection user's rights to install it. An unreadable live state is unknown, never a refusal.
+var youtrackTokenWarm = func(project string) bool { return readTokenWarm(youtrackConnection, project, youtrackActor) }
+
 func youtrackAskMissing(q *Request, project, remote string, c *apiConnection, level string) []string {
 	if c == nil {
 		return []string{"the YouTrack connection is unavailable to this Fleet project (connections_set_tools, access.projects)"}
@@ -176,8 +178,11 @@ func youtrackAskMissing(q *Request, project, remote string, c *apiConnection, le
 	if remote == "" {
 		return missing
 	}
-	// The token mint writes under the GLOBAL lock this request holds: a cold token cache stalls until the deadline,
-	// which reads as unknown, never as a refusal. ponytail: warm caches only; a long op would lift the limit.
+	// A cold token mint writes under the GLOBAL lock this request holds, so the live reads run only on a warm token
+	// (readTokenWarm); otherwise the live state is unknown, never a refusal.
+	if !youtrackTokenWarm(project) {
+		return missing
+	}
 	ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
 	defer cancel()
 	call, release, err := youtrackOpen(ctx, q.app, project)
@@ -185,11 +190,10 @@ func youtrackAskMissing(q *Request, project, remote string, c *apiConnection, le
 		return missing
 	}
 	defer release()
-	line := call(ctx, "outside_comment_ready", map[string]string{"boundProject": remote})
-	if line.Status != 404 { // ready, or not readable now
+	if line := call(ctx, "outside_comment_ready", map[string]string{"boundProject": remote}); line.Status != 404 { // ready, or not readable now
 		return missing
 	}
-	if line = call(ctx, "handoff_project_update", map[string]string{"project": remote}); line.Status == 403 {
+	if line := call(ctx, "handoff_project_update", map[string]string{"project": remote}); line.Status == 403 {
 		missing = append(missing, "the connection user needs Update Project and Update App Content in the bound YouTrack project (fix: YouTrack role of the connection user)")
 	}
 	return missing

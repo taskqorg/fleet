@@ -83,6 +83,7 @@ func bindYoutrackAccessGrant(q *Request, project, server, level string, payload 
 		return err
 	}
 	var binding *db.YoutrackBinding
+	ambiguous := false
 	for _, row := range rows {
 		b := row.YoutrackBinding
 		if (key != nil && !strings.EqualFold(b.RemoteProjectKey, *key)) || b.Instance != youtrackInstance ||
@@ -90,13 +91,17 @@ func bindYoutrackAccessGrant(q *Request, project, server, level string, payload 
 			continue
 		}
 		if binding != nil && binding.RemoteProjectID != b.RemoteProjectID {
-			return fail(409, "Specify scope.youtrackProject to select a bound YouTrack project")
+			ambiguous = true
+			continue
 		}
 		if binding == nil {
 			binding = &b
 		}
 	}
-	if binding == nil {
+	if ambiguous {
+		binding = nil
+		missing = append(missing, "several YouTrack projects are bound (fix: set scope.youtrackProject to the bound project key)")
+	} else if binding == nil {
 		missing = append(missing, "no active YouTrack binding matches this project and scope (fix: youtrack_project_connect)")
 	}
 	c, err := hubYoutrackConnection(q, project)

@@ -423,6 +423,14 @@ func gatewayReadCaller(ctx context.Context, system string) string {
 
 type gatewayMintCallerKey struct{}
 
+// readTokenWarm: a live read token for the key exists, so readTokenForActor mints nothing.
+func readTokenWarm(connection, project, system string) bool {
+	readTokMu.Lock()
+	defer readTokMu.Unlock()
+	t := readToks[connection+" "+project+" "+system]
+	return t != nil && time.Now().Before(t.until)
+}
+
 func readTokenForActor(ctx context.Context, a *App, connection, project, system string) (string, func(), error) {
 	if !connName.MatchString(connection) {
 		return "", nil, fmt.Errorf("%s: connection-unavailable", connection)

@@ -40,8 +40,9 @@ func TestYoutrackGrantWaitsInsteadOfFailing(t *testing.T) {
 	updateRefused, appReady := true, false
 	issue := ytTestIssue(ytTestFirst, ytTestProject, ytTestReviewer, time.Now().Add(-time.Minute).UnixMilli())
 	provider := &ytTestProvider{issues: map[string]youtrackIssue{ytTestFirst: issue}}
-	oldOpen := youtrackOpen
-	t.Cleanup(func() { youtrackOpen = oldOpen })
+	oldOpen, oldWarm := youtrackOpen, youtrackTokenWarm
+	t.Cleanup(func() { youtrackOpen, youtrackTokenWarm = oldOpen, oldWarm })
+	youtrackTokenWarm = func(string) bool { return true }
 	youtrackOpen = func(context.Context, *App, string) (youtrackCall, func(), error) {
 		return func(ctx context.Context, tool string, args any) contract.CallLine {
 			ok := contract.CallLine{Outcome: contract.CallOutcomeOk, Status: 200}
