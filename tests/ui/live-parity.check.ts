@@ -6,16 +6,17 @@
 //
 // Run against the deployed app as site-agents (AGENTS.md "Opening the deployed web app"; the Access token comes from
 // CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET, sourced from ~/.config/ufobe-agents/site-access.env, and is never printed):
-//   node tests/ui/live-parity.check.ts [origin] [--db FILE | --db-url URL] [--shot FILE] [--min-wait S] [--print-sql]
-// The database side: --db-url (or FLEET_PARITY_DATABASE_URL) runs the queries with psql over a read-only role;
-// --db FILE reads their results as JSON {"Agent runs today": n, ...}, for an agent that runs DB_SQL through its
-// fleet-postgres tools (AGENTS.md "Reading the production database"); --print-sql prints those queries.
+//   FLEET_PARITY_DATABASE_URL=postgres://… node tests/ui/live-parity.check.ts [origin] [--shot FILE] [--min-wait S]
+//   node tests/ui/live-parity.check.ts [origin] --db FILE        node tests/ui/live-parity.check.ts --print-sql
+// The database side is required: FLEET_PARITY_DATABASE_URL runs the queries with psql over a read-only role, the
+// connection passed in libpq's environment only (never a command-line argument, never printed); --db FILE reads their
+// results as JSON {"Agent runs today": n, ...}, for an agent that runs DB_SQL through its fleet-postgres tools
+// (AGENTS.md "Reading the production database"). Without it the check prints INCOMPLETE and exits 2, never PASS.
 // The browser runs in UTC so the page's local day and the sources' UTC day are the same day.
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { guardOutput, prodContext, redact, token } from '../../scripts/prod-browser.ts';
-import { parityFailures, readFigures, type Reading } from './live-parity.ts';
+import { dbNumbers, parityFailures, readFigures, scrubSecrets, type Reading } from './live-parity.ts';
 
 /** The DB side of each figure: one SELECT answering one number (NULL when the source has nothing to say). */
 export const DB_SQL: Record<string, string> = {
@@ -24,6 +25,7 @@ export const DB_SQL: Record<string, string> = {
   'Spend today': `SELECT round(sum(cost_value)::numeric, 2) FROM execution_spend WHERE started_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AND kind NOT IN ('pipeline_run','pipeline_step') AND cost_currency = 'USD' AND coalesce(cost_basis,'') <> 'unavailable'`,
   'Failed starts 6h': `SELECT count(*) FROM execution WHERE state = 'failed' AND host_id IS NOT NULL AND kind NOT IN ('pipeline_run','pipeline_step','tool_run') AND coalesce(started_at, ended_at) > now() - interval '6 hours'`,
   'Tasks done today': `SELECT count(*) FROM task WHERE state = 'completed' AND tombstoned_at IS NULL AND state_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`,
+  'Agents working': `SELECT count(*) FROM execution WHERE state IN ('preparing','running') AND host_id IS NOT NULL AND (kind <> 'host_job' OR state = 'running')`,
 };
 
 type Source = Record<string, number | null>;
@@ -44,6 +46,7 @@ async function opsSource(origin: string, headers: Record<string, string>): Promi
   const unpriced = spend.rows.some(r => r.cost.some(c => c.basis === 'unavailable'));
   const runners = await op('executions_runners', {}) as { spend: { kind: string; period: string; runs: number }[] };
   const agentRuns = runners.spend.filter(s => s.period === 'today' && (s.kind === 'agent_run' || s.kind === 'child_agent')).reduce((s, x) => s + x.runs, 0);
+  const hosts = await op('hosts_list', {}) as { hosts: { running?: number }[] };
   let done = 0, after: unknown[] | undefined;
   for (let page = 0; page < 50; page++) {
     const r = await op('task_page', { filter: { state: ['completed'] }, sort: '-changed', limit: 200, ...(after ? { after } : {}) }) as { tasks: { stateAt?: string; updatedAt?: string }[]; nextAfter?: unknown[] | null };
@@ -52,6 +55,7 @@ async function opsSource(origin: string, headers: Record<string, string>): Promi
     after = r.nextAfter;
   }
   return {
+    'Agents working': hosts.hosts.reduce((s, h) => s + (h.running ?? 0), 0),
     'Agent runs today': agentRuns,
     'Tokens today': spend.rows.reduce((s, r) => s + (r.tokens ?? 0), 0),
     // Nothing priced while runs lack a price: the page must say so, not show $0.
@@ -60,16 +64,15 @@ async function opsSource(origin: string, headers: Record<string, string>): Promi
   };
 }
 
+const dbUrl = () => process.env.FLEET_PARITY_DATABASE_URL;
 function dbSource(): Source | null {
   const file = flag('--db');
   if (file) return JSON.parse(readFileSync(file, 'utf8')) as Source;
-  const url = flag('--db-url') ?? process.env.FLEET_PARITY_DATABASE_URL;
-  if (!url) return null;
-  return Object.fromEntries(Object.entries(DB_SQL).map(([label, sql]) => {
-    const out = execFileSync('psql', [url, '-XAtq', '-v', 'ON_ERROR_STOP=1', '-c', `SET default_transaction_read_only = on; ${sql}`], { encoding: 'utf8' }).trim();
-    return [label, out === '' ? null : Number(out)];
-  }));
+  const url = dbUrl();
+  return url ? dbNumbers(url, DB_SQL) : null;
 }
+/** Busy slots move between the page read and the source read: one run either way is not a difference. */
+const SLACK = { 'Agents working': 1 };
 
 async function main() {
   if (args.includes('--print-sql')) { for (const [label, sql] of Object.entries(DB_SQL)) console.log(`-- ${label}\n${sql};`); return; }
@@ -105,18 +108,19 @@ async function main() {
     for (const n of names) console.log(`  page  ${n}`);
     const failures: string[] = [];
     const report = (name: string, src: Source) => {
-      const readings: Reading[] = readFigures(names, src);
+      const readings: Reading[] = readFigures(names, src, SLACK);
       for (const r of readings) console.log(`  ${name.padEnd(4)}  ${r.label}: ${r.expected ?? 'unavailable'} (page ${r.shown ?? `unknown, ${r.reason ?? 'no reason'}`})`);
       failures.push(...parityFailures(readings).map(f => `${name}: ${f}`));
     };
     report('ops', ops);
-    if (db) report('db', db); else console.log('  db    skipped: pass --db FILE or --db-url URL (see --print-sql)');
+    if (db) report('db', db);
     for (const n of names) if (/, stale$/.test(n)) console.log(`  note  stale: ${n}`);
     if (failures.length) { console.log(`FAIL (${failures.length})`); for (const f of failures) console.log(`  ${f}`); process.exitCode = 1; }
-    else console.log('PASS: every compared figure within 1% of its sources');
+    else if (!db) { console.log('INCOMPLETE: no database source (set FLEET_PARITY_DATABASE_URL or pass --db FILE; see --print-sql)'); process.exitCode = 2; }
+    else console.log('PASS: every compared figure within 1% of the operations and the database');
   } finally {
     await browser.close();
   }
 }
 
-main().catch(e => { console.error(`stopped: ${redact(e)}`); process.exit(1); });
+main().catch(e => { console.error(`stopped: ${scrubSecrets(redact(e), [dbUrl() ?? ''])}`); process.exit(1); });

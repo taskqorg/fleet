@@ -45,3 +45,33 @@ test('a lower bound passes up to the source and a stale mark does not hide the n
   assert.deepEqual(parityFailures(readFigures(['Agent runs today: 718, UTC day, stale'], { 'Agent runs today': 718 })), []);
   assert.equal(parityFailures(readFigures(['Agent runs today: 0, UTC day, stale'], { 'Agent runs today': 718 })).length, 1);
 });
+
+test('a lower bound far under the source, or 0 against a positive source, fails', () => {
+  assert.equal(parityFailures([{ label: 'failed', shown: 0, expected: 31, atLeast: true }]).length, 1);
+  assert.equal(parityFailures([{ label: 'failed', shown: 10, expected: 31, atLeast: true }]).length, 1);
+  assert.deepEqual(parityFailures([{ label: 'failed', shown: 18, expected: 31, atLeast: true }]), []);
+});
+test('busy slots may move by the slack between the page and the source read', () => {
+  assert.deepEqual(parityFailures([{ label: 'working', shown: 3, expected: 2, slack: 1 }]), []);
+  assert.equal(parityFailures([{ label: 'working', shown: 4, expected: 2, slack: 1 }]).length, 1);
+  assert.equal(parityFailures([{ label: 'working', shown: 1, expected: 0 }]).length, 1);
+});
+
+test('a failing psql never prints the password, the user or the URL', async () => {
+  const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { dbNumbers, pgEnv, scrubSecrets } = await import('./live-parity.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'parity-psql-'));
+  // A stand-in psql that fails and echoes everything it was given, the way a careless tool might.
+  const fake = join(dir, 'psql');
+  writeFileSync(fake, '#!/bin/sh\necho "FATAL: password authentication failed for user $PGUSER password $PGPASSWORD host $PGHOST args $*" >&2\nexit 2\n');
+  chmodSync(fake, 0o755);
+  const url = 'postgres://reader:Sup3rS3cret%21@db.internal:5432/fleet?sslmode=require';
+  assert.deepEqual(pgEnv(url), { PGHOST: 'db.internal', PGPORT: '5432', PGUSER: 'reader', PGPASSWORD: 'Sup3rS3cret!', PGDATABASE: 'fleet', PGSSLMODE: 'require' });
+  let message = '';
+  try { dbNumbers(url, { 'Agent runs today': 'SELECT 1' }, fake); } catch (e) { message = String((e as Error).message); }
+  assert.match(message, /psql failed/);
+  for (const secret of ['Sup3rS3cret', 'reader', 'postgres://']) assert.ok(!message.includes(secret), `${secret} leaked: ${message}`);
+  assert.equal(scrubSecrets('Command failed: psql postgres://u:p@h/db'), 'Command failed: psql postgres://[redacted]@h/db');
+});

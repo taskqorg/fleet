@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -50,6 +51,7 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	nowAt := nowMs()
 	groups := [2]*balanceGroupCount{newBalanceGroup("task"), newBalanceGroup("qualification")}
 	var quota *dispatchQuotaWait
+	var needs []balanceNeed
 	for _, row := range work {
 		g := groups[0]
 		if row.Qualification {
@@ -67,6 +69,13 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 			continue
 		}
 		g.queued++
+		if !row.Qualification {
+			need := balanceNeed{project: deref(run.projectID())}
+			if run.Dispatch != nil {
+				need.harness = run.Dispatch.Harness
+			}
+			needs = append(needs, need)
+		}
 		g.waits[balanceWaitReason(q, &run, nowAt)]++
 		if wait := run.QuotaWait; !row.Qualification && wait != nil && wait.Detail == deref(run.WaitDetail) && balanceRunPause(q, &run) == "" &&
 			(quota == nil || wait.ResetAt < quota.ResetAt) {
@@ -104,28 +113,47 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		Now:        now,
 		Running:    running,
 		Out:        outHosts,
-		NeedsOwner: balanceMissingReadings(q, out.Queued),
+		NeedsOwner: balanceMissingReadings(q, needs),
 	}
 	return out, nil
 }
 
+// balanceNeed: the agent kind and project of one queued run, what an account must serve to take it.
+type balanceNeed struct{ harness, project string }
+
 // balanceMissingReadings names each subscription whose quota data is missing and what it needs, so the Live line says
 // which account lacks data instead of "Balance unknown": no reading, only stale ones (older than 6 minutes), or only
-// readings from before their reset. It speaks only while work is queued: an idle account's readings age by design (a
-// reading arrives with a run), so naming them then would be a standing false alarm.
-func balanceMissingReadings(q *Request, queued int64) []string {
+// readings from before their reset. It speaks only for accounts that could take the queued work (balanceAccountCanTake):
+// an idle or paused account's readings age by design (a reading arrives with a run), so naming them would be a
+// standing false alarm.
+func balanceMissingReadings(q *Request, needs []balanceNeed) []string {
 	out := []string{}
-	if queued == 0 {
+	if len(needs) == 0 {
 		return out
 	}
-	k, err := loadDispatchContext(q, context.Background())
+	k, err := loadDispatchContext(q, q.ctx())
 	if err != nil {
+		slog.Warn("balance: account data for missing quota readings", "err", err)
 		return append(out, "Account data could not be read: reload to retry")
 	}
-	_, ordered := balanceAccountGroups(k.accounts, k.quotaAliases, q.hubProject)
-	now := nowMs()
+	return balanceReadingGaps(k, q.hubProject, needs, nowMs())
+}
+
+func balanceReadingGaps(k *dispatchContext, hubProject string, needs []balanceNeed, now int64) []string {
+	out := []string{}
+	_, ordered := balanceAccountGroups(k.accounts, k.quotaAliases, hubProject)
+	// A kind whose accounts never reported a quota reading has nothing to refresh: naming it would never clear.
+	reports := map[string]bool{}
+	for _, group := range ordered {
+		if len(balanceAccountReadings(k, group[0])) > 0 {
+			reports[deref(group[0].Harness)] = true
+		}
+	}
 	for _, group := range ordered {
 		account := group[0]
+		if !reports[deref(account.Harness)] || !balanceAccountCanTake(account, needs) {
+			continue
+		}
 		if why := balanceReadingGap(balanceAccountReadings(k, account), now); why != "" {
 			name := deref(account.Name)
 			if name == "" {
@@ -135,6 +163,22 @@ func balanceMissingReadings(q *Request, queued int64) []string {
 		}
 	}
 	return out
+}
+
+// balanceAccountCanTake: the account takes new work (not paused) of a queued run's kind and project.
+func balanceAccountCanTake(a dispatchAccountRec, needs []balanceNeed) bool {
+	if deref(a.Intake) == "paused" {
+		return false
+	}
+	for _, n := range needs {
+		if n.harness != "" && deref(a.Harness) != n.harness {
+			continue
+		}
+		if n.project == "" || a.ProjectID == nil || *a.ProjectID == n.project || inList(a.takeProjects, n.project) {
+			return true
+		}
+	}
+	return false
 }
 
 // balanceReadingGap: why an account's quota readings cannot place work, with what is needed; empty when one is usable.

@@ -316,9 +316,12 @@ export function Live(props: { wall: boolean }) {
     const t = trouble();
     if (t.length) return { state: 'problem' as const, text: t[0].text, more: t.length - 1, host: t[0].host };
     // Green only when the current stalls were read and none is stalled; unread or failed is never green.
-    if (stalls.error) return { state: 'problem' as const, text: 'Stalled tasks could not be confirmed', more: 0, host: null };
-    if (!stalls.data || stalls.restored) return { state: 'connecting' as const };
+    // A failed stall read, or one kept while offline, is not confirmed: amber, with the last count when there is one. (The
+    // store's `stale` is set for the moment between a change touching the read and its reread; it is not used here, so the
+    // pill does not blink amber on every change.)
     const n = stallByTask().size;
+    if (stalls.error || (stalls.data && (stalls.state === 'offline' || stalls.state === 'signed-out'))) return { state: 'stalled' as const, text: n ? `${n} ${n === 1 ? 'task' : 'tasks'} stalled, not confirmed` : 'Stalled tasks not confirmed' };
+    if (!stalls.data || stalls.restored) return { state: 'connecting' as const };
     return n ? { state: 'stalled' as const, text: `${n} ${n === 1 ? 'task' : 'tasks'} stalled` } : { state: 'working' as const };
   });
   // The stalled pill opens the list: In work leads with the stalled rows.
@@ -350,6 +353,8 @@ export function Live(props: { wall: boolean }) {
   const unpriced = createMemo(() => sum(today().flatMap(s => (s.cost ?? []).filter(c => c.basis === 'unavailable').map(c => c.usages ?? 0))));
   // A value kept after a failed refresh, or restored from the stored copy before the first fresh read, is shown stale.
   const kept = (r: { data: unknown; error: string | null; restored: boolean }) => !!r.data && (!!r.error || r.restored);
+  // A cost figure's `usages` counts priced uses (a run's model usage, a tool call), not runs.
+  const unpricedText = () => `${unpriced()} ${unpriced() === 1 ? 'use' : 'uses'}`;
   const figures = createMemo(() => {
     const t = now(), b = bands();
     const busy = sum(b.map(x => x.busy)), slots = sum(b.map(x => x.slots));
@@ -365,7 +370,7 @@ export function Live(props: { wall: boolean }) {
       { key: 'runs', stale: kept(runnersOp), label: 'Agent runs today', value: runsGone() ? m(null, { reason: runsGone() }) : m(kindRuns('agent_run') + kindRuns('child_agent')), sub: [hostJobs ? `+${hostJobs} host jobs` : '', toolCalls ? `${toolCalls} tool calls` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(agentRuns(), r => r.startedAt, t), trendLabel: 'agent runs started, last 24 hours' },
       { key: 'done', stale: kept(doneTasks), label: 'Tasks done today', value: doneTasks.data ? m(done().length, doneCapped() ? { partial: 'at least' } : {}) : m(null, { reason: doneTasks.error ? 'Done tasks could not be read.' : 'Loading done tasks…' }), sub: [doneCapped() ? 'at least, newest 200 read' : '', lead != null ? `lead time P50 ${duration(lead / 1000).text}` : '', 'local day'].filter(Boolean).join(' · '), trend: buckets(doneTasks.data?.tasks ?? [], x => ms(x.stateAt), t), trendLabel: 'tasks done, last 24 hours' },
       { key: 'tokens', stale: kept(runnersOp), label: 'Tokens today', value: runsGone() ? m(null, { reason: runsGone() }) : tokToday != null && !(tokToday === 0 && kindRuns('agent_run') + kindRuns('child_agent') > 0) ? m(tokToday) : m(null, { reason: 'No token counts reported yet' }), sub: [tokMonth ? `month ${count(tokMonth).text}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(runs(), r => r.startedAt, t, 12, 2 * HOUR, r => r.tokens ?? 0), trendLabel: 'tokens, last 24 hours' },
-      { key: 'spend', stale: kept(runnersOp), label: 'Spend today', value: runsGone() ? m(null, { reason: runsGone() }) : usdToday === 0 && unpriced() > 0 ? m(null, { reason: `No price for ${unpriced()} ${unpriced() === 1 ? 'run' : 'runs'}` }) : m(usdToday, { currency: 'USD' }), kind: 'money' as const, sub: [`month ${money(usdMonth).text}`, unpriced() > 0 && usdToday > 0 ? `${unpriced()} ${unpriced() === 1 ? 'run' : 'runs'} unpriced` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(runs(), r => r.startedAt, t, 12, 2 * HOUR, r => usdOf(r.cost)), trendLabel: 'spend at list price, last 24 hours' },
+      { key: 'spend', stale: kept(runnersOp), label: 'Spend today', value: runsGone() ? m(null, { reason: runsGone() }) : usdToday === 0 && unpriced() > 0 ? m(null, { reason: `No price for ${unpricedText()}` }) : m(usdToday, unpriced() > 0 ? { currency: 'USD', partial: 'at least' } : { currency: 'USD' }), kind: 'money' as const, sub: [`month ${money(usdMonth).text}`, unpriced() > 0 && usdToday > 0 ? `no price for ${unpricedText()}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(runs(), r => r.startedAt, t, 12, 2 * HOUR, r => usdOf(r.cost)), trendLabel: 'spend at list price, last 24 hours' },
       { key: 'failed', stale: kept(runnersOp), label: 'Failed starts 6h', value: runsGone() ? m(null, { reason: runsGone() }) : m(fs.length, failedCapped() ? { partial: 'at least' } : {}), alert: !!cause, sub: cause?.text, trend: buckets(fs, r => r.startedAt ?? r.endedAt, t, 12, 30 * MIN), trendLabel: 'failed starts, last 6 hours' },
     ];
   });
@@ -424,7 +429,7 @@ export function Live(props: { wall: boolean }) {
   // Route health (T-FLT-1029, fleet-route-health.md): one line per route that is not healthy, then the healthy count.
   const routesOp = useOp('route_health_list', {}, { every: 60_000 });
   // Account names only when a route needs its line (account_list is about 1 MB): healthy routes are one count line.
-  const accountsOp = useOp('account_list', () => (routesOp.data?.routes ?? []).some(r => r.state !== 'healthy') ? {} : null);
+  const accountsOp = useOp('account_list', () => (routesOp.data?.routes ?? []).some(r => r.state !== 'healthy') ? {} : null, { quiet: 5 * 60_000 });
   const routes = createMemo(() => {
     const names = new Map((accountsOp.data?.accounts ?? []).map(a => [a.id, a.name]));
     return routeLines(routesOp.data?.routes ?? [], now(),

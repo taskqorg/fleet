@@ -26,3 +26,38 @@ func TestBalanceReadingGap(t *testing.T) {
 		}
 	}
 }
+
+// Only accounts that could take the queued work are named: a paused account, another kind's account and a kind that
+// never reports quota stay silent (T-FLT-1039 item 5, review of #2207).
+func TestBalanceReadingGapsOnlyAccountsThatCanTake(t *testing.T) {
+	now := int64(10_000_000_000)
+	acct := func(id, harness, intake string, project *string) dispatchAccountRec {
+		a := dispatchAccountRec{ID: id, Name: ptr(id), Harness: ptr(harness), ProjectID: project}
+		if intake != "" {
+			a.Intake = ptr(intake)
+		}
+		return a
+	}
+	k := &dispatchContext{
+		accounts: []dispatchAccountRec{
+			acct("claude-fresh", "claude", "", nil),
+			acct("claude-silent", "claude", "", nil),
+			acct("claude-other-project", "claude", "", ptr("cs")),
+			acct("ag-paused", "antigravity", "paused", nil),
+			acct("ag-live", "antigravity", "", nil),
+			acct("codex-never", "codex", "", nil),
+		},
+		readings: map[string][]Reading{
+			"claude-fresh": {{At: now - 60_000}},
+			"ag-live":      {{At: now - 60_000}},
+		},
+		quotaAliases: map[string]string{},
+	}
+	got := balanceReadingGaps(k, "", []balanceNeed{{harness: "claude", project: "fleet"}, {harness: "antigravity", project: "fleet"}, {harness: "codex", project: "fleet"}}, now)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "claude-silent: no quota reading") {
+		t.Fatalf("named %q, want only claude-silent", got)
+	}
+	if got := balanceReadingGaps(k, "", nil, now); len(got) != 0 {
+		t.Fatalf("nothing queued named %q", got)
+	}
+}

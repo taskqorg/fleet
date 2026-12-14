@@ -12,7 +12,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
 
 1. **Status bar.**
    * The product mark and the fleet status pill. The first problem appears in the danger tone with a count when there are more ([OR-56](../owner-rules.md)). On normal Live, hide the healthy pill when the latest or inspected Flow is 5% or less.
-   * The pill is green "All systems working" only after a confirmed read of zero stalled tasks; with stalled tasks and no host problem it is amber "N tasks stalled" and opens the stalled list (In work); an unread or failed stall read never shows green.
+   * The pill is green "All systems working" only after a confirmed read of zero stalled tasks; with stalled tasks and no host problem it is amber "N tasks stalled" and opens the stalled list (In work); an unread or failed stall read never shows green (a failed or offline one is amber "not confirmed").
    * When stalls are present beside a host problem, the count of stalled tasks in focus.
    * The focus (OR-34) and the clock.
 2. **Hourly charts.** [Flow, Lead Time and Cost & Waste](#hourly-charts) lead the left column. Flow includes task-bound agent work over the latest three hours, using the same observation as the flow-idle digest. Lead Time shows how many tasks closed in the selected hour, independent of the milestone breakdown and the Releases only filter.
@@ -24,7 +24,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
    * Spend today (list price, with the month)
    * Failed starts in the last 6 hours (with the cause)
 
-   Figures follow [formats](../formats.md) and OR-59: rounded value in the tile, qualifiers in the tooltip. One rule (T-FLT-1039): a confirmed zero shows 0; an unavailable figure shows a dash and a short reason in place of its sub-line ("Loading run data…", "Run data could not be read. Retrying.", "No price for N runs", "No token counts reported yet"), never 0 or "?"; an incomplete count shows "at least N"; a value kept after a failed refresh, or restored from the stored copy before a fresh read, is shown stale. The hourly charts never vanish: after a failure, or more than 10 s of loading, the card says what happened with Retry. `tests/ui/live-parity.check.ts` compares the figures with the operations and the database (1% tolerance).
+   Figures follow [formats](../formats.md) and OR-59: rounded value in the tile, qualifiers in the tooltip. One rule (T-FLT-1039): a confirmed zero shows 0; an unavailable figure shows a dash and a short reason in place of its sub-line ("Loading run data…", "Run data could not be read. Retrying.", "No price for N uses", "No token counts reported yet"), never 0 or "?"; an incomplete count shows "at least N" (spend with unpriced uses is "at least $X"); a value kept after a failed refresh, or restored from the stored copy before a fresh read, is shown stale. The hourly charts never vanish: after a failure, or more than 10 s of loading, the card says what happened with Retry. `tests/ui/live-parity.check.ts` compares the figures with the operations and the database (1% tolerance; a lower bound must be at least half its source; without the database source it reports INCOMPLETE, never PASS).
 4. **Hosts** (main column), one band per host, in this order: hosts with a problem, then by busy slots. Each band:
    * Head: state dot, name, platform and free disk.
    * Gauges for CPU, memory and disk.
