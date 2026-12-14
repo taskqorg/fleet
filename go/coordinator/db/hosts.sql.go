@@ -663,9 +663,11 @@ func (q *Queries) HostRemovedSecretCount(ctx context.Context, removedSecretHash 
 }
 
 const hostRuns = `-- name: HostRuns :many
-SELECT host_id::text AS host_id, id, state::text AS state, started_at FROM execution
- WHERE state IN ('preparing','running') AND host_id IS NOT NULL AND (kind <> 'host_job' OR state = 'running')
- ORDER BY host_id, started_at NULLS LAST, seq
+SELECT e.host_id::text AS host_id, e.id, e.state::text AS state, e.started_at, e.task_id, e.session_id,
+ coalesce(t.code, s.code) AS code, coalesce(nullif(t.title,''), s.title) AS title
+ FROM execution e LEFT JOIN task t ON t.id = e.task_id LEFT JOIN session s ON s.id = e.session_id
+ WHERE e.state IN ('preparing','running') AND e.host_id IS NOT NULL AND (e.kind <> 'host_job' OR e.state = 'running')
+ ORDER BY e.host_id, e.started_at NULLS LAST, e.seq
 `
 
 type HostRunsRow struct {
@@ -673,6 +675,10 @@ type HostRunsRow struct {
 	ID        string
 	State     string
 	StartedAt *time.Time
+	TaskID    *string
+	SessionID *string
+	Code      *string
+	Title     *string
 }
 
 // The runs on hosts the caller may see (row-level security), per host oldest start first: the order slot tiles fill.
@@ -691,6 +697,10 @@ func (q *Queries) HostRuns(ctx context.Context) ([]HostRunsRow, error) {
 			&i.ID,
 			&i.State,
 			&i.StartedAt,
+			&i.TaskID,
+			&i.SessionID,
+			&i.Code,
+			&i.Title,
 		); err != nil {
 			return nil, err
 		}

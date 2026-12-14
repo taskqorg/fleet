@@ -2073,8 +2073,12 @@ func (v *HostRow) Validate() error {
 // HostRun: One run on a host, in the order slot tiles are filled (go/coordinator/hosts.go hostRuns).
 type HostRun struct {
 	Id        string  `json:"id"`
+	SessionId *string `json:"sessionId,omitempty"`
 	StartedAt *string `json:"startedAt"`
 	State     string  `json:"state"`
+	TaskCode  *string `json:"taskCode,omitempty"`
+	TaskId    *string `json:"taskId,omitempty"`
+	Title     *string `json:"title,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
