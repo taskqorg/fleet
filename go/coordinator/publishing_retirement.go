@@ -210,7 +210,8 @@ func applyRetirementCheckpoint(q *Request, b *contract.PublishingRetirementReque
 	if !retirementMatches(row, p, operator) {
 		return none, fail(409, "Publishing retirement request ID is bound to a different target or operator")
 	}
-	if legacySupersededDelete(row.RequestID, deref(row.ClosingComment), isTrue(p.KeepBranch)) && retirementKeepsRef(row) {
+	if (b.Checkpoint == "lookup" || b.Checkpoint == "preclose" || b.Checkpoint == "confirm") &&
+		legacySupersededDelete(row.RequestID, deref(row.ClosingComment), isTrue(p.KeepBranch)) && retirementKeepsRef(row) {
 		return none, fail(409, "Superseded retirement must keep the source ref")
 	}
 	if b.Checkpoint == "lookup" {
