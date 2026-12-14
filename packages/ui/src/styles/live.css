@@ -8,7 +8,7 @@
   @keyframes live-pulse { 50% { opacity: .3; } }
 
   .spill { display: inline-flex; max-width: 100%; height: var(--size-chip); border-radius: var(--radius-pill); background: var(--tone-bg); color: var(--tone-fg); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); transition: background-color var(--motion-fast), color var(--motion-fast); }
-  .spill[data-state=problem] { box-shadow: inset 0 0 0 1px var(--tone-fg); }
+  .spill[data-state=problem], .spill[data-state=stalled] { box-shadow: inset 0 0 0 1px var(--tone-fg); }
   .spill[data-state=stale] .dot { background: none; box-shadow: inset 0 0 0 1px var(--tone-fg); }
   .sp-in { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; padding: 0 var(--space-4); border-radius: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 

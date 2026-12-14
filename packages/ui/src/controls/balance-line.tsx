@@ -11,12 +11,14 @@ export type BalanceLineData = {
 export function BalanceLine(props: {
   data?: BalanceLineData;
   loading?: boolean;
+  /** Why there is no line (read failed or out of date); shown in place of "Balance unknown". */
+  reason?: string;
   passive?: boolean;
   onOpen?: (event: MouseEvent) => void;
 }) {
   const facts = () => <>
     <span class="balance-line-label"><Icon name="sliders-horizontal" />Balancing</span>
-    <span class="balance-line-now">{props.data?.now ?? (props.loading ? 'Loading balance…' : 'Balance unknown')}</span>
+    <span class="balance-line-now">{props.data?.now ?? (props.loading ? 'Loading balance…' : props.reason ?? 'Balance unknown')}</span>
     <Show when={props.data}>
       {data => <>
         <span class="balance-line-group" role="group" aria-label="Runs now">

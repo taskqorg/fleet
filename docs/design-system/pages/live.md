@@ -12,7 +12,8 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
 
 1. **Status bar.**
    * The product mark and the fleet status pill. The first problem appears in the danger tone with a count when there are more ([OR-56](../owner-rules.md)). On normal Live, hide the healthy pill when the latest or inspected Flow is 5% or less.
-   * When stalls are present, the count of stalled tasks in focus.
+   * The pill is green "All systems working" only after a confirmed read of zero stalled tasks; with stalled tasks and no host problem it is amber "N tasks stalled" and opens the stalled list (In work); an unread or failed stall read never shows green (a failed or offline one is amber "not confirmed").
+   * When stalls are present beside a host problem, the count of stalled tasks in focus.
    * The focus (OR-34) and the clock.
 2. **Hourly charts.** [Flow, Lead Time and Cost & Waste](#hourly-charts) lead the left column. Flow includes task-bound agent work over the latest three hours, using the same observation as the flow-idle digest. Lead Time shows how many tasks closed in the selected hour, independent of the milestone breakdown and the Releases only filter.
 3. **Figures.** Six tiles, each with a sparkline of the same figure's recent trend:
@@ -23,7 +24,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
    * Spend today (list price, with the month)
    * Failed starts in the last 6 hours (with the cause)
 
-   Figures follow [formats](../formats.md) and OR-59: rounded value in the tile, qualifiers in the tooltip.
+   Figures follow [formats](../formats.md) and OR-59: rounded value in the tile, qualifiers in the tooltip. One rule (T-FLT-1039): a confirmed zero shows 0; an unavailable figure shows a dash and a short reason in place of its sub-line ("Loading run data…", "Run data could not be read. Retrying.", "No price for N uses", "No token counts reported yet"), never 0 or "?"; an incomplete count shows "at least N" (spend with unpriced uses is "at least $X"); a value kept after a failed refresh, or restored from the stored copy before a fresh read, is shown stale. The hourly charts never vanish: after a failure, or more than 10 s of loading, the card says what happened with Retry. `tests/ui/live-parity.check.ts` compares the figures with the operations and the database (1% tolerance; a lower bound must be at least half its source; without the database source it reports INCOMPLETE, never PASS).
 4. **Hosts** (main column), one band per host, in this order: hosts with a problem, then by busy slots. Each band:
    * Head: state dot, name, platform and free disk.
    * Gauges for CPU, memory and disk.
@@ -40,6 +41,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall 
    * In work: open tasks (working, then waiting, then queued, longest in work first) with their work facts: agent turns, the agent and the time in work, last; the latest attempt and the time in its state on hover. A task stuck in retries shows here between attempts. An idle task awaiting its result stays in Tasks and leaves In work unless delivery is in flight.
    * Preparing stalls appear between Balancing and the hourly charts on Live and Wall. Each row shows its reason and age. Other stalled tasks lead In work in onset order. Each shows its reason and elapsed stall time. Normal Live opens the task and restores focus and scroll on return. If the task leaves the preview, focus the In work link when available and preserve scroll as far as the link stays visible. An operator's new interaction cancels pending restoration. Wall mode keeps the facts visible and passive. The [book scene](../../../packages/ui/book/scenes/pages/live/stalled-work/scene.json) covers both variants and the clear state. Normal Live uses the same [task recovery pattern](../patterns/stall-recovery.md) as Home for decisions actionable by the addressed owner. The [bulk recovery scene](../../../packages/ui/book/scenes/pages/live/bulk-recovery/scene.json) shows mixed outcomes and a passive stall.
    * Delivery: pull requests moving through checks, merge, release and install, each with its time since opened (time in the stage on hover) and its stage chip.
+   * Routes ([route health](../../designs/fleet-route-health.md)): one line per route that is not healthy, `host · kind · account · project`, then `state · last cause · next check 4m` (down in danger, suspect and recovering in attention, recovering with its share), and one count line "N routes healthy". Shown once Fleet has observed a route; a failed read says so with Retry.
    * CI runners: jobs running and minutes today; self-hosted runner state.
    * Just now: the newest work entries of [History](history.md) in the focus (`history_view` section work, 5 rows; a host's upkeep jobs, settings and Lab stay on their own pages), each with its state, what happened, the actor and the age; repeats come folded with `×N` (OR-58). The heading opens History.
    * Each side list shows its latest five; its heading, with the count, opens the full list (Projects, Tasks, Delivery), and in wall mode it is plain text (OR-30, OR-65).
@@ -82,6 +84,7 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 | Everything that executes work, per host, with time and resources | Slot tiles and the 24-hour run strip |
 | Spend today and this month | Spend figure tile |
 | Delivery stages in flight | Delivery list in the side column |
+| Route health | Routes list in the side column |
 | CI jobs and runners | CI runners list in the side column |
 | Problems that need a look | Status pill, host danger tone, failing slot, failed-starts figure |
 | Balance now, take out and put back, preferences, unused quota (target) | Balance block |
@@ -101,6 +104,7 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 | Projects now | `task_page` grouped by project with state counts; done today from the completed tasks |
 | Stalled tasks | `work_stalls_view`: confirmed count from the scoped list, reason, onset and typed recovery choices for current addressed decisions |
 | Delivery | `delivery_status`: `stage`, `since` (time in the stage), `opened` |
+| Routes | `route_health_list` (stored state, last cause, next check); account names from `account_list`, read only while a route is not healthy |
 | CI | `executions_ci` |
 | Events | the runs of `executions_runners` (started, finished, failed), grouped by task, else session, and state; named by `taskTitle`, else `sessionTitle` |
 | Live updates | `changes_since` and timers: `hosts_list` every 5 s, `executions_runners` every 15 s |
@@ -123,7 +127,7 @@ Settled on 25 Nov ([FLT-47](https://youtrack.ufobe.com/issue/FLT-47)): CPU load 
 * [Gauge](../controls/fill-bar.md#gauge): CPU, memory and disk in a band head.
 * [Worker slot](../controls/worker-slot.md): one tile per slot in a band.
 * [Run strip](../controls/time-strip.md#run-strip): the 24-hour strip of a band.
-* [Live row](../controls/live-row.md): projects, tasks in work, delivery, CI runners and events in the side column.
+* [Live row](../controls/live-row.md): projects, tasks in work, delivery, routes, CI runners and events in the side column.
 * [Work facts](../controls/work-facts.md): attempts, latest attempt, time in work and in state, agent, in slots and work rows.
 * [State dot and word](../controls/state-badge.md#dot-and-word): states in slots and rows.
 

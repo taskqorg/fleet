@@ -9,7 +9,7 @@ import { useLocation } from '../router.ts';
 import type { WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, openStates,
   timeOf, usdOf,
@@ -33,6 +33,7 @@ const RECENT = HOUR;
 const FEED = 5;
 /** Free slots drawn one tile each up to this many; more are one tile with their count. */
 const IDLE_TILES = 3;
+const PHASE: Record<string, string> = { preparing: 'Preparing', running: 'Running', finishing: 'Finishing' };
 const TONES: DataTone[] = ['d1', 'd2', 'd3', 'd4'];
 const ACTIVE = new Set<string>(statesOf('execution', ['working', 'waiting']));
 const OPEN_TASK = openStates('task');
@@ -241,12 +242,18 @@ export function Live(props: { wall: boolean }) {
       // Slot tile i shows runs[i] (start order); a failure takes the first free tile, outlined (worker-slot.md).
       const slots: WorkerSlotProps[] = (h.runs ?? []).map((hr, i): WorkerSlotProps => {
         const r = runById().get(hr.id), task = r?.taskId ? taskById().get(r.taskId) : undefined;
-        const started = r?.startedAt ?? (hr.startedAt ? ms(hr.startedAt) : undefined);
-        const target = r?.taskId ? `/tasks/${r.taskId}` : r?.sessionId ? `/conversations/${r.sessionId}` : null;
+        // The real phase and the time in it (hosts_list phase, phaseAt): preparing since the handoff to the host, running since
+        // the start, finishing since the agent's process closed. A phase without a recorded time shows no time, never a guess.
+        const phase = hr.phase ?? hr.state, preparing = phase === 'preparing';
+        const runStarted = r?.startedAt ?? (hr.startedAt ? ms(hr.startedAt) : undefined);
+        const started = hr.phaseAt ? ms(hr.phaseAt) : preparing ? undefined : runStarted;
+        const taskId = r?.taskId ?? hr.taskId, sessionId = r?.sessionId ?? hr.sessionId;
+        const target = taskId ? `/tasks/${taskId}` : sessionId ? `/conversations/${sessionId}` : null;
         // The tile's own time is this attempt; the facts add the attempts and the time in work since the first one.
-        const work = task ? timeAt(task.startedAt) - offset() : NaN, runStart = started != null ? started - offset() : NaN;
+        const work = task ? timeAt(task.startedAt) - offset() : NaN, runStart = runStarted != null ? runStarted - offset() : NaN;
         return {
-          slot: i + 1, state: 'busy', title: task?.title ?? r?.taskTitle ?? r?.sessionTitle ?? (updating && hr.state === 'preparing' ? 'Waits for the update' : 'Starting…'), code: task?.code ?? undefined,
+          slot: i + 1, state: 'busy', title: task?.title ?? r?.taskTitle ?? r?.sessionTitle ?? hr.title ?? (updating && preparing ? 'Waits for the update' : PHASE[phase] ?? phase),
+          code: task?.code ?? r?.taskCode ?? r?.sessionCode ?? hr.taskCode ?? undefined, phase: PHASE[phase] ?? phase,
           project: task?.projectId ? projectName().get(task.projectId) ?? task.projectId : undefined,
           color: projectTone(task?.projectId), tokens: r?.tokens != null ? m(r.tokens) : undefined,
           work: { attempts: task?.executions, attemptsFence: attemptsFence(), agent: r?.harness ?? task?.agent,
@@ -307,8 +314,23 @@ export function Live(props: { wall: boolean }) {
     if (!hostsOp.data) return { state: 'connecting' as const };
     if (stale()) return { state: 'stale' as const, at: hostsOp.data.serverNow - offset() };
     const t = trouble();
-    return t.length ? { state: 'problem' as const, text: t[0].text, more: t.length - 1, host: t[0].host } : { state: 'working' as const };
+    if (t.length) return { state: 'problem' as const, text: t[0].text, more: t.length - 1, host: t[0].host };
+    // Green only when the current stalls were read and none is stalled; unread or failed is never green.
+    // A failed stall read, or one kept while offline, is not confirmed: amber, with the last count when there is one. (The
+    // store's `stale` is set for the moment between a change touching the read and its reread; it is not used here, so the
+    // pill does not blink amber on every change.)
+    const n = stallByTask().size;
+    if (stalls.error || (stalls.data && (stalls.state === 'offline' || stalls.state === 'signed-out'))) return { state: 'stalled' as const, text: n ? `${n} ${n === 1 ? 'task' : 'tasks'} stalled, not confirmed` : 'Stalled tasks not confirmed' };
+    if (!stalls.data || stalls.restored) return { state: 'connecting' as const };
+    return n ? { state: 'stalled' as const, text: `${n} ${n === 1 ? 'task' : 'tasks'} stalled` } : { state: 'working' as const };
   });
+  // The stalled pill opens the list: In work leads with the stalled rows.
+  const openStalls = () => {
+    const inWork = view.querySelector<HTMLElement>('section[aria-label="In work"]');
+    const section = inWork && work().some(row => row.stall) ? inWork : view.querySelector<HTMLElement>('section[aria-label="Start stalls"]') ?? inWork;
+    section?.scrollIntoView({ block: 'start' });
+    section?.querySelector<HTMLElement>('a, button')?.focus({ preventScroll: true });
+  };
 
   // Figures (pages/live.md, Layout 2).
   const today = createMemo(() => (runnersOp.data?.spend ?? []).filter(s => s.period === 'today'));
@@ -316,9 +338,23 @@ export function Live(props: { wall: boolean }) {
   const kindRuns = (k: string) => sum(today().filter(s => s.kind === k).map(s => s.runs));
   const tokensOf = (rows: typeof today extends () => infer R ? R : never) => rows.some(s => s.tokens != null) ? sum(rows.map(s => s.tokens ?? 0)) : null;
   const agentRuns = createMemo(() => runs().filter(r => r.kind === 'agent_run' || r.kind === 'child_agent'));
+  // The page is sorted by last change: more pages exist and the last row read changed today, so a later page can still hold today's completions: the count is a lower bound.
+  const doneCapped = () => { const d = doneTasks.data; return !!d && d.nextAfter != null && ms(d.tasks.at(-1)?.updatedAt) >= startOfDay(now() - offset()); };
   const done = createMemo(() => { const from = startOfDay(now() - offset()); return (doneTasks.data?.tasks ?? []).filter(x => ms(x.stateAt) >= from); });
   // Starts on hosts (agent runs and host jobs), not tool calls: a provider refusing a call is not a failed start.
   const failedStarts = createMemo(() => runs().filter(r => r.state === 'failed' && !!r.hostId && (r.startedAt ?? r.endedAt ?? 0) > now() - 6 * HOUR));
+  // A figure that cannot be known says why, never 0 or "?": the run read failed or is loading, or a price is missing.
+  const runsGone = () => runnersOp.data ? undefined : runnersOp.error ? 'Run data could not be read. Retrying.' : 'Loading run data…';
+  // executions_runners sends the newest 500 runs (tool calls apart): the 6 h count is whole only when they reach back past 6 h.
+  const failedCapped = createMemo(() => {
+    const own = runs().filter(r => r.kind !== 'tool_run');
+    return own.length >= 500 && !own.some(r => (r.startedAt ?? r.endedAt ?? Infinity) <= now() - 6 * HOUR);
+  });
+  const unpriced = createMemo(() => sum(today().flatMap(s => (s.cost ?? []).filter(c => c.basis === 'unavailable').map(c => c.usages ?? 0))));
+  // A value kept after a failed refresh, or restored from the stored copy before the first fresh read, is shown stale.
+  const kept = (r: { data: unknown; error: string | null; restored: boolean }) => !!r.data && (!!r.error || r.restored);
+  // A cost figure's `usages` counts priced uses (a run's model usage, a tool call), not runs.
+  const unpricedText = () => `${unpriced()} ${unpriced() === 1 ? 'use' : 'uses'}`;
   const figures = createMemo(() => {
     const t = now(), b = bands();
     const busy = sum(b.map(x => x.busy)), slots = sum(b.map(x => x.slots));
@@ -330,12 +366,12 @@ export function Live(props: { wall: boolean }) {
     // Concurrency per bucket: runs active at the bucket's end.
     const working = Array.from({ length: 12 }, (_, i) => { const at = t - (11 - i) * 2 * HOUR; return agentRuns().filter(r => r.startedAt != null && r.startedAt <= at && (ACTIVE.has(r.state) || (r.endedAt ?? 0) >= at)).length; });
     return [
-      { key: 'working', label: 'Agents working', value: m(busy), of: slots || undefined, sub: `of ${slots} slots`, trend: working, trendLabel: 'agents working, last 24 hours' },
-      { key: 'runs', label: 'Agent runs today', value: m(kindRuns('agent_run') + kindRuns('child_agent')), sub: [hostJobs ? `+${hostJobs} host jobs` : '', toolCalls ? `${toolCalls} tool calls` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(agentRuns(), r => r.startedAt, t), trendLabel: 'agent runs started, last 24 hours' },
-      { key: 'done', label: 'Tasks done today', value: m(done().length), sub: lead != null ? `lead time P50 ${duration(lead / 1000).text} · local day` : 'local day', trend: buckets(doneTasks.data?.tasks ?? [], x => ms(x.stateAt), t), trendLabel: 'tasks done, last 24 hours' },
-      { key: 'tokens', label: 'Tokens today', value: m(tokToday), sub: [tokMonth != null ? `month ${count(tokMonth).text}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(runs(), r => r.startedAt, t, 12, 2 * HOUR, r => r.tokens ?? 0), trendLabel: 'tokens, last 24 hours' },
-      { key: 'spend', label: 'Spend today', value: m(usdToday, { currency: 'USD' }), kind: 'money' as const, sub: `month ${money(usdMonth).text} · UTC day`, trend: buckets(runs(), r => r.startedAt, t, 12, 2 * HOUR, r => usdOf(r.cost)), trendLabel: 'spend at list price, last 24 hours' },
-      { key: 'failed', label: 'Failed starts 6h', value: m(fs.length), alert: !!cause, sub: cause?.text, trend: buckets(fs, r => r.startedAt ?? r.endedAt, t, 12, 30 * MIN), trendLabel: 'failed starts, last 6 hours' },
+      { key: 'working', stale: kept(hostsOp), label: 'Agents working', value: hostsOp.data ? m(busy) : m(null, { reason: hostsOp.error ? 'Hosts could not be read. Retrying.' : 'Loading hosts…' }), of: hostsOp.data ? slots || undefined : undefined, sub: `of ${slots} slots`, trend: working, trendLabel: 'agents working, last 24 hours' },
+      { key: 'runs', stale: kept(runnersOp), label: 'Agent runs today', value: runsGone() ? m(null, { reason: runsGone() }) : m(kindRuns('agent_run') + kindRuns('child_agent')), sub: [hostJobs ? `+${hostJobs} host jobs` : '', toolCalls ? `${toolCalls} tool calls` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(agentRuns(), r => r.startedAt, t), trendLabel: 'agent runs started, last 24 hours' },
+      { key: 'done', stale: kept(doneTasks), label: 'Tasks done today', value: doneTasks.data ? m(done().length, doneCapped() ? { partial: 'at least' } : {}) : m(null, { reason: doneTasks.error ? 'Done tasks could not be read.' : 'Loading done tasks…' }), sub: [doneCapped() ? 'at least, newest 200 read' : '', lead != null ? `lead time P50 ${duration(lead / 1000).text}` : '', 'local day'].filter(Boolean).join(' · '), trend: buckets(doneTasks.data?.tasks ?? [], x => ms(x.stateAt), t), trendLabel: 'tasks done, last 24 hours' },
+      { key: 'tokens', stale: kept(runnersOp), label: 'Tokens today', value: runsGone() ? m(null, { reason: runsGone() }) : tokToday != null && !(tokToday === 0 && kindRuns('agent_run') + kindRuns('child_agent') > 0) ? m(tokToday) : m(null, { reason: 'No token counts reported yet' }), sub: [tokMonth ? `month ${count(tokMonth).text}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(runs(), r => r.startedAt, t, 12, 2 * HOUR, r => r.tokens ?? 0), trendLabel: 'tokens, last 24 hours' },
+      { key: 'spend', stale: kept(runnersOp), label: 'Spend today', value: runsGone() ? m(null, { reason: runsGone() }) : usdToday === 0 && unpriced() > 0 ? m(null, { reason: `No price for ${unpricedText()}` }) : m(usdToday, unpriced() > 0 ? { currency: 'USD', partial: 'at least' } : { currency: 'USD' }), kind: 'money' as const, sub: [`month ${money(usdMonth).text}`, unpriced() > 0 && usdToday > 0 ? `no price for ${unpricedText()}` : '', 'UTC day'].filter(Boolean).join(' · '), trend: buckets(runs(), r => r.startedAt, t, 12, 2 * HOUR, r => usdOf(r.cost)), trendLabel: 'spend at list price, last 24 hours' },
+      { key: 'failed', stale: kept(runnersOp), label: 'Failed starts 6h', value: runsGone() ? m(null, { reason: runsGone() }) : m(fs.length, failedCapped() ? { partial: 'at least' } : {}), alert: !!cause, sub: cause?.text, trend: buckets(fs, r => r.startedAt ?? r.endedAt, t, 12, 30 * MIN), trendLabel: 'failed starts, last 6 hours' },
     ];
   });
 
@@ -389,6 +425,15 @@ export function Live(props: { wall: boolean }) {
     });
     for (const r of d.runners ?? []) rows.push({ key: 's:' + r.name, name: `self-hosted ${r.name}`, fact: r.status === 'online' ? (r.busy ? 'online · busy' : 'online') : r.status, trouble: r.status !== 'online' });
     return rows;
+  });
+  // Route health (T-FLT-1029, fleet-route-health.md): one line per route that is not healthy, then the healthy count.
+  const routesOp = useOp('route_health_list', {}, { every: 60_000 });
+  // Account names only when a route needs its line (account_list is about 1 MB): healthy routes are one count line.
+  const accountsOp = useOp('account_list', () => (routesOp.data?.routes ?? []).some(r => r.state !== 'healthy') ? {} : null, { quiet: 5 * 60_000 });
+  const routes = createMemo(() => {
+    const names = new Map((accountsOp.data?.accounts ?? []).map(a => [a.id, a.name]));
+    return routeLines(routesOp.data?.routes ?? [], now(),
+      { account: id => names.get(id) || undefined, project: id => projectName().get(id) });
   });
   const recent = useOp('history_view', () => { const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', limit: FEED, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; });
   const events = createMemo(() => recent.data?.entries ?? []);
@@ -469,7 +514,7 @@ export function Live(props: { wall: boolean }) {
   const figuresBlock = () => (
     <section class="live-figures" aria-label="Figures">
       <For each={figures()}>{f => (
-        <FigureTile label={f.label} value={f.value} kind={f.kind ?? 'count'} of={f.of} sub={f.sub} trend={f.trend} trendLabel={f.trendLabel} alert={f.alert} stale={stale() || !runnersOp.data} />
+        <FigureTile label={f.label} value={f.value} kind={f.kind ?? 'count'} of={f.of} sub={f.sub} trend={f.trend} trendLabel={f.trendLabel} alert={f.alert} stale={stale() || f.stale} />
       )}</For>
     </section>
   );
@@ -479,9 +524,10 @@ export function Live(props: { wall: boolean }) {
       onFocusIn={rememberFocus} onFocusOut={cancelRestore} onPointerDown={cancelRestore} onKeyDown={cancelRestore} onWheel={cancelRestore}>
       <header class="live-bar">
         <Show when={props.wall}><b class="brand">Fleet live</b></Show>
-        <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at} onOpen={pill().host ? open('/system') : undefined} />
-        <Show when={!stalls.error && !stale()}><LiveStallCount count={stallByTask().size} /></Show>
+        <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at}
+          onOpen={pill().state === 'stalled' ? (props.wall ? undefined : openStalls) : pill().host ? open('/system') : undefined} />
         <span class="grow" />
+        <Show when={pill().state !== 'stalled' && stalls.data && !stalls.restored}><LiveStallCount count={stallByTask().size} /></Show>
         <Show when={props.wall}>
           <span class="live-focus muted">focus: {focus()}</span>
           <time class="live-clock mono">{wallClock()}</time>
@@ -558,6 +604,16 @@ export function Live(props: { wall: boolean }) {
                 <For each={feed(delivery())} keyed={d => `${d.repo}#${d.number}`}>{dd => { const d = dd(); return <LiveRow kind="delivery" tone={(states.delivery[d.stage]?.tone ?? 'neutral') as Tone} code={`#${d.number}`} title={d.title} stage={STAGE[d.stage] ?? 'pr_open'} trouble={d.stage.endsWith('failed')} stale={stale()} onOpen={open(`/delivery/${encodeURIComponent(`${d.repo.replace('/', '~')}~${d.number}`)}`)}
                   facts={<WorkFacts workAt={timeAt(d.opened) - offset()} state={{ label: states.delivery[d.stage]?.label ?? d.stage, at: timeAt(d.since) - offset() }} />} />; }}</For>
               </ul>
+            </section>
+          </Show>
+          <Show when={routes().length || routesOp.error}>
+            <section aria-label="Routes">
+              <h2 class="live-h">Routes <span class="mono">{routesOp.data?.routes.length ?? ''}</span></h2>
+              <Show when={!routesOp.error || routesOp.data} fallback={<ErrorBanner text="Route health could not be read." onRetry={props.wall ? undefined : () => routesOp.reload()} />}>
+                <ul class="live-list">
+                  <For each={routes()} keyed={r => r.key}>{rr => { const r = rr(); return <LiveRow kind="route" tone={r.tone} name={r.name} fact={r.fact} trouble={r.trouble} stale={stale() || !!routesOp.error} />; }}</For>
+                </ul>
+              </Show>
             </section>
           </Show>
           <Show when={ci().length}>
