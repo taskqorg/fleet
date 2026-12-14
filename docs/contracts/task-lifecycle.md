@@ -357,6 +357,17 @@ Owner decision (2026-12-14, brainstorm round 1 item 5, "implement"). Not built; 
 - **Route health.** A failed run's route (host, agent kind, account, project) is already an input of the route-health model in [Readiness and placement](execution-and-dispatch.md#readiness-and-placement) (T-FLT-1029). `avoidHost` adds no separate host mark and no timer; a retry that succeeds or fails records its outcome on the route like any run.
 - **Surfaces.** The operation is an agent tool and an operator action on the failed task, and the failed-task triage Problem offers it. Telegram and the Fleet app show the actor, reason and avoided host in the task history.
 
+### Run budget
+
+Owner decision (2026-12-14, "implement"; default 15 approved in Q-FLT-1714; backend slice staged in P-3069).
+
+Each task has a per-task run budget configured by the project setting `taskRunBudget` (default `15`; `0` disables the budget; accepts whole numbers in any JSON form such as `2.0` or `2e0`).
+
+- **Count.** Count each non-tombstoned `agent_run` execution belonging to the task once (matched by `task_id` or `review_task_id`), covering writer, reviewer, replan and recovery runs whether priced or unpriced, with no money threshold. Exclude host-fault attempt copies (`hostFaultOf`) and rejected native launches (`resumeReplacedBy` or `resumeReplacing`), marking a rejected native launch excluded before its replacement is admitted so a replacement at the budget is not blocked.
+- **Enforcement.** Before admitting a new task-bound `agent_run` (excluding bot turns and pipeline steps), acquire the task row lock (`TaskLifecycleLock`, `SELECT ... FOR UPDATE`). When the count is already at or above the budget, refuse admission (`409 run budget reached (N runs)`).
+- **Reaching the budget.** When an admitted run brings the task's count to the budget (`N`), in the same transaction record `"run budget reached (N runs)"` in task audit and open one Problem (`source: "task-run-budget"`, `cause: "task-run-budget:<taskId>"`) carrying the task, execution, `count` and `budget`.
+- **Not built yet.** Reconciler and pipeline step enforcement (T-FLT-1060), PM proposal handling (T-FLT-1061), and `/live` label (T-FLT-1062).
+
 Pause and cancellation prevent new steps. Show running operations and whether they can be stopped; cancellation requests their stop. Neither action proves immediate execution termination.
 
 A host command issued before cancellation may already be in flight. Withhold further delivery of work for that execution, request stop on its owning host, and keep its last known state until execution evidence arrives.

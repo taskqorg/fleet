@@ -172,7 +172,12 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	extra := agentView[struct {
 		DeliveryID string `json:"deliveryId"`
 	}](execution)
-	if err := taskAllowsSessionTurn(q, s, firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)); err != nil {
+	turnTaskID := firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
+	runBudget, err := taskRunBudgetCheck(q, s, turnTaskID)
+	if err != nil {
+		return none, err
+	}
+	if err := taskAllowsSessionTurn(q, s, turnTaskID); err != nil {
 		return none, err
 	}
 	if s.ProjectID == "" && s.DirectorAccessRevokedAt != nil {
@@ -420,7 +425,13 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		m.TriggerID = prov.TriggerID
 		m.BotWake = prov.BotWake
 	}
-	return e, messagePut(q, &m)
+	if err := messagePut(q, &m); err != nil {
+		return none, err
+	}
+	if err := recordTaskRunBudgetReached(q, runBudget, e.ID); err != nil {
+		return none, err
+	}
+	return e, nil
 }
 
 // queueView: a queued message as message_send and queue_list show it: its record, queued and its place in the queue.

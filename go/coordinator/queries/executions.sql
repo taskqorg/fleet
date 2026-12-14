@@ -279,3 +279,21 @@ ORDER BY e.id, c.seq DESC;
 SELECT EXISTS (
  SELECT 1 FROM event WHERE execution_id = @execution_id AND type = 'process.closed' AND NOT delta AND tombstoned_at IS NULL
 )::boolean;
+
+-- name: TaskAgentRunCount :one
+-- Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery),
+-- excluding host-fault attempt copies and rejected native launches (including in-flight replacements).
+SELECT count(*)::bigint
+FROM execution e
+WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
+  AND e.kind = 'agent_run'
+  AND e.tombstoned_at IS NULL
+  AND NOT (e.data ? 'hostFaultOf')
+  AND NOT (e.data ? 'resumeReplacedBy')
+  AND NOT (e.data ? 'resumeReplacing');
+
+-- name: ExecutionMarkResumeReplacing :exec
+-- Mark a rejected native launch excluded before admitting its replacement inside the savepoint.
+UPDATE execution
+SET data = data || '{"resumeReplacing":true}'::jsonb
+WHERE id = @id::text;
