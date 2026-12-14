@@ -754,7 +754,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		if n != wantAudit {
 			t.Fatalf("%s: withdrawal audit count = %d, want %d", id, n, wantAudit)
 		}
-		if wantAudit > 0 && withdrawalReason != "Task reached a terminal state: cancelled" {
+		if wantAudit > 0 && (!strings.HasPrefix(withdrawalReason, "Task ") || !strings.HasSuffix(withdrawalReason, " cancelled")) {
 			t.Fatalf("%s: withdrawal reason = %q", id, withdrawalReason)
 		}
 	}

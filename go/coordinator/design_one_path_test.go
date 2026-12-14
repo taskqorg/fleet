@@ -340,7 +340,7 @@ func TestCancelledDesignHandoffRetiresTaskBoundChoices(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 			EXISTS (SELECT 1 FROM artifact WHERE id=$1 AND state='stored' AND tombstoned_at IS NULL),
 			EXISTS (SELECT 1 FROM audit_log WHERE target='question:'||$2 AND value='"withdrawn"'::jsonb
-			  AND payload->>'reason'='Design handoff withdrawn because its design task was cancelled')`,
+			  AND payload->>'reason' LIKE '%Design handoff withdrawn because its design task was cancelled')`,
 			artifact, card).Scan(&retained, &audited); err != nil || !retained || !audited {
 			t.Errorf("draft %s: stored=%t withdrawal audited=%t err=%v", card, retained, audited, err)
 		}

@@ -404,6 +404,11 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		}
 	case "accepted", "delivered_with_gap", "operator_fail", "recovery_fail", "cancel":
 		// A closed task has no continuation left to unblock.
+		if rule.to == "completed" || rule.to == "cancelled" {
+			if err := closeTerminalTaskLinks(q, t, rule.to); err != nil {
+				return "", err
+			}
+		}
 		if t.DuplicateAnchor != nil {
 			if err := refreshTaskDuplicateProblem(q, *t.DuplicateAnchor); err != nil {
 				return "", err
