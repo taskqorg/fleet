@@ -1264,7 +1264,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			all := []*dispatchAccountRec{}
 			for i := range accounts {
 				// A subscription the project's lists exclude is neither the director's ready one nor lendable.
-				if len(list) > 0 && position(&accounts[i]) == len(list) || !placementSubscriptionAllowed(only, &accounts[i], k.quotaAliases) {
+				if len(list) > 0 && position(&accounts[i]) == len(list) || !placementSubscriptionAllowed(only, &accounts[i], k.quotaAliases) ||
+					!slices.ContainsFunc(accounts[i].parsedBindings, func(b accountBinding) bool { return placementHostAllowed(only, deref(b.HostID)) }) {
 					continue
 				}
 				all = append(all, &accounts[i])
@@ -1297,13 +1298,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		if harness == "codex" && defaultAccountBinding() != "" {
 			def = find(accounts, named(defaultAccountBinding()))
 		}
-		useDef := def != nil && (mine(def) || borrowed[def.ID] != "")
+		useDef := def != nil && mine(def)
 		if useDef && (requested == nil || def.ID != requested.ID) {
 			subs = append(subs, def)
 			ranks[def] = subscriptionRank{tier: 0}
 		}
 		for _, s := range ranked {
-			if (def == nil || s.ID != def.ID) && (requested == nil || s.ID != requested.ID) {
+			if (!useDef || s.ID != def.ID) && (requested == nil || s.ID != requested.ID) {
 				subs = append(subs, s)
 				tier := 1
 				if _, lent := borrowed[s.ID]; lent && !sameText(s.Holder, &owner) {
