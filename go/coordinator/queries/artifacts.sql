@@ -122,6 +122,13 @@ VALUES(@artifact_id,@store_id,sqlc.narg(project_id),'pending',@upload_id,@stagin
 SELECT store_id,state,upload_id,staging_key FROM artifact_copy
 WHERE artifact_id= @artifact_id AND (store_id=sqlc.narg(store_id)::text OR sqlc.narg(store_id)::text IS NULL AND state IN ('pending','copying')) LIMIT 1;
 
+-- name: ArtCopyLockLeaseExpired :one
+-- Locks the copy row; whether its lease has run out (lease expiry re-checks it under this lock).
+SELECT coalesce(lease_expires_at < now(), false)::boolean FROM artifact_copy WHERE artifact_id= @artifact_id AND store_id= @store_id FOR UPDATE;
+
+-- name: ArtCopyLock :exec
+SELECT 1 FROM artifact_copy WHERE artifact_id= @artifact_id AND store_id= @store_id FOR UPDATE;
+
 -- name: ArtCopyLease :exec
 -- A lease renewal; clear_upload ends the multipart upload, keep_later never shortens a lease.
 UPDATE artifact_copy SET upload_id=CASE WHEN sqlc.arg(clear_upload)::boolean THEN NULL ELSE upload_id END,

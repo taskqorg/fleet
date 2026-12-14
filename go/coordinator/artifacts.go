@@ -1032,6 +1032,7 @@ func (q *Request) hostID() string { return q.host.HostID }
 type copyRow struct {
 	StoreID, State       string
 	UploadID, StagingKey *string
+	expiredLease         bool // set by expireLeases: reject re-checks the lease under the row lock
 }
 
 func (c *copyRow) sameReservation(other *copyRow) bool {
@@ -1239,7 +1240,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	err = txCtx(ctx, a, func(tx pgx.Tx) error {
+	commit := func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		fresh, err := copyOf(tctx, a, x.ID, s.ID)
 		if err != nil {
@@ -1256,7 +1257,33 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 			return err
 		}
 		return queueCommand(tctx, a, s.HostID, "artifact-verify", x.ID, verify)
-	})
+	}
+	if _, inTx := ctx.Value(txKey{}).(pgx.Tx); inTx || b.HostId != s.HostID {
+		// A remote commit also queues the verifier's command (an execution and a command record): that keeps the GLOBAL transaction.
+		err = txCtx(ctx, a, commit)
+	} else {
+		// The colocated uploader's commit writes only this copy's lease: the locks of the verified report on the same
+		// reservation (execution, object, store host), so the two serialize on the copy without the GLOBAL lane (P-3017).
+		err = a.store.Write(ctx, nil, nil, func(wq *Request) error {
+			if x.ExecutionID != nil {
+				if err := acquireTxLocks(ctx, wq.tx, "execution:"+*x.ExecutionID); err != nil {
+					return err
+				}
+			}
+			if err := objectLock(ctx, wq.tx, s.ID, keyOf(x)); err != nil {
+				return err
+			}
+			if err := acquireTxLocks(ctx, wq.tx, "host:"+s.HostID); err != nil {
+				return err
+			}
+			// Lease expiry rejects under GLOBAL alone: lock the copy row so it finishes before the re-read below (read
+			// committed) or waits for this commit, as the shared GLOBAL lock did.
+			if err := db.New(wq.tx).ArtCopyLock(ctx, db.ArtCopyLockParams{ArtifactID: x.ID, StoreID: s.ID}); err != nil {
+				return err
+			}
+			return commit(wq.tx)
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1487,6 +1514,7 @@ func settleCopy(ctx context.Context, a *App, x *Artifact) error {
 // reject: the staging object goes, the copy fails with a retry backoff (1 minute doubling, up to the retry window), the
 // artifact fails when it has no verified copy.
 func reject(ctx context.Context, a *App, x *Artifact, s *StoreRow, key, why string, reservation *copyRow) error {
+	renewed := false
 	err := txCtx(ctx, a, func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		if reservation != nil {
@@ -1497,10 +1525,22 @@ func reject(ctx context.Context, a *App, x *Artifact, s *StoreRow, key, why stri
 			if !reservation.sameReservation(fresh) {
 				return fail(503, "Artifact reservation changed")
 			}
+			if reservation.expiredLease {
+				// A commit that renewed the lease holds this row lock without GLOBAL: reject only a lease still expired
+				// once the row is locked.
+				expired, err := db.New(tx).ArtCopyLockLeaseExpired(ctx, db.ArtCopyLockLeaseExpiredParams{ArtifactID: x.ID, StoreID: s.ID})
+				if err != nil {
+					return err
+				}
+				if !expired {
+					renewed = true
+					return nil
+				}
+			}
 		}
 		return rejectCopy(tctx, db.New(tx), x.ID, s.ID, why)
 	})
-	if err != nil {
+	if err != nil || renewed {
 		return err
 	}
 	deleteRejectedStaging(s, key)
@@ -2147,7 +2187,7 @@ func expireLeases(ctx context.Context, a *App) error {
 		if err != nil {
 			continue
 		}
-		c := &copyRow{StoreID: copy.StoreID, State: copy.State, StagingKey: copy.StagingKey, UploadID: copy.UploadID}
+		c := &copyRow{StoreID: copy.StoreID, State: copy.State, StagingKey: copy.StagingKey, UploadID: copy.UploadID, expiredLease: true}
 		if s.Bucket != "" {
 			if up := deref(c.UploadID); up != "" {
 				if s.State != "unreachable" {
