@@ -2309,15 +2309,15 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			// Lock the row and read it again before the claim: a stop (or any writer) committed since the read above
 			// wins, and none commits between here and this claim. Only before a write, never per candidate: a row lock
 			// gives the pass a transaction id, which holds back the change stream until it ends (stream.go visible).
-			if best.sharesUntil != 0 && nowMs() >= best.sharesUntil {
-				wakeDispatchAfter(q) // the zero share ended while this pass ranked: rank again with the earlier shares
-				return nil
-			}
 			claimed, err := claimRow(q, id)
 			if err != nil {
 				return err
 			}
 			if claimed == nil {
+				return nil
+			}
+			if best.sharesUntil != 0 && nowMs() >= best.sharesUntil { // after the row lock: waiting for it can cross the end time
+				wakeDispatchAfter(q) // the zero share ended while this pass ranked: rank again with the earlier shares
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil

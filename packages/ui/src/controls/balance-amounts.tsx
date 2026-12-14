@@ -81,7 +81,7 @@ function restore(anchor: Anchor) {
 
 export function ConversationShares(p: {
   weights: Weights | null; initialWeights: Weights; picks: Pick[] | null; actions: AmountActions; editable: boolean;
-  active?: ActiveShares | null; now?: () => number;
+  active?: ActiveShares | null; now?: () => number | Promise<number>;
 }) {
   const [draft, setDraft] = createSignal<AgentKind[] | null>();
   const [anchor, setAnchor] = createSignal<Anchor>();
@@ -96,9 +96,12 @@ export function ConversationShares(p: {
   const hasZero = () => !!draft() && counts().includes(0);
   const minutesValid = () => Number.isInteger(Number(minutes())) && Number(minutes()) >= 1 && Number(minutes()) <= maxZeroShareMinutes;
   const change = (): AmountChange => ({ field: 'weights', value: draft() ? counts() : null, until: hasZero() ? until() : undefined });
-  const startReview = () => {
+  const startReview = async () => {
     // One timestamp for Preview and Apply: the end time shown before Apply is the one sent.
-    if (hasZero()) setUntil((p.now ?? Date.now)() + Number(minutes()) * 60_000);
+    if (hasZero()) {
+      try { setUntil((await (p.now ?? Date.now)()) + Number(minutes()) * 60_000); }
+      catch (err) { setError(err instanceof Error ? err.message : 'The time could not be read.'); return; }
+    }
     setReview(true);
   };
   let firstToken: HTMLButtonElement | undefined;

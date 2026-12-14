@@ -23,7 +23,7 @@ export function BalancingStageOne(p: {
   setWindow: (window: Window) => void;
   clock: number;
   /** The server's current time; the scene's fixed clock when absent. */
-  now?: () => number;
+  now?: () => number | Promise<number>;
   preview: (change: Change) => Promise<string>;
   apply: (change: Change) => Promise<string | void>;
   undo: () => Promise<void>;
