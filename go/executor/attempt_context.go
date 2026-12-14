@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -237,6 +239,10 @@ func assembledInstructions(instructions string, skills any, projectInstructions 
 	return text
 }
 
+// stageContextFile publishes a pinned source file atomically: the bytes are written to a private
+// temporary name and hard-linked to the final name, so an interrupted attempt never leaves a partial
+// file that a same-session recovery would read as a conflicting input. An existing regular file with
+// the same digest is reused; anything else is a genuine collision and is never overwritten.
 func stageContextFile(input, rel string, data []byte) error {
 	root, err := os.OpenRoot(input)
 	if err != nil {
@@ -246,32 +252,43 @@ func stageContextFile(input, rel string, data []byte) error {
 	if err = root.MkdirAll(filepath.Dir(rel), 0700); err != nil {
 		return err
 	}
-	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if errors.Is(err, os.ErrExist) {
-		st, e := root.Lstat(rel)
-		if e != nil || !st.Mode().IsRegular() {
-			return errors.New("instruction-source-input-conflict")
-		}
-		old, e := root.Open(rel)
-		if e != nil {
-			return e
-		}
-		defer old.Close()
-		b, e := io.ReadAll(old)
-		if e != nil || sha(b) != sha(data) {
-			return errors.New("instruction-source-input-conflict")
-		}
+	tmp := rel + "." + strconv.Itoa(os.Getpid()) + "." + strconv.FormatInt(time.Now().UnixNano(), 36) + ".tmp"
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmp)
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	err = root.Link(tmp, rel)
+	if err == nil {
 		return nil
 	}
-	if err != nil {
+	st, e := root.Lstat(rel)
+	if e != nil {
 		return err
 	}
-	_, err = f.Write(data)
-	closeErr := f.Close()
-	if err != nil {
-		return err
+	if !st.Mode().IsRegular() {
+		return errors.New("instruction-source-input-conflict")
 	}
-	return closeErr
+	old, e := root.Open(rel)
+	if e != nil {
+		return e
+	}
+	defer old.Close()
+	b, e := io.ReadAll(old)
+	if e != nil || sha(b) != sha(data) {
+		return errors.New("instruction-source-input-conflict")
+	}
+	return nil
 }
 
 func prepareInstructions(harness string, p M, projectInstructions string, context attemptContext, evidence M) (M, M) {
