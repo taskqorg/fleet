@@ -470,3 +470,75 @@ func TestHostLossOnlyHostWaitsForALaterSuccess(t *testing.T) {
 		t.Fatalf("after a later run succeeded on windows the waiting continuation must be placed there, got %q", got)
 	}
 }
+
+// A late terminal receipt of the lost run does not clear its mark: its start command predates the loss.
+func TestHostLossLateReceiptKeepsTheMark(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	_, run := f.taskRun("loss-late")
+	f.dispatch()
+	f.mustReceipt("windows", run, "started", "")
+	f.abandon(run)
+	f.mustReceipt("windows", run, "completed", "")
+	session := f.sessionOf(run)
+	f.e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "loss-late-continue", "text": "Invented continuation after a lost run."}, f.e.ownerHeaders(), &doc{})
+	next := f.latestRun(session)
+	f.dispatch()
+	if got := f.hostOf(next); got != "" {
+		t.Fatalf("a late receipt of the lost run cleared the mark: placed on %q", got)
+	}
+	if marks, err := hostFaultMarksFor(f, next); err != nil || len(marks) != 1 || !marks[0].Lost {
+		t.Fatalf("marks = %+v, %v", marks, err)
+	}
+}
+
+// A preparation mark and a loss mark on the same host: placement keeps the loss refusal.
+func TestHostLossWinsOverPreparationMark(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	_, run := f.taskRun("loss-both")
+	f.dispatch()
+	f.mustReceipt("windows", run, "started", "")
+	f.abandon(run)
+	lifecycleSQL(t, f.e, `INSERT INTO execution(id,kind,state,observation,last_seen_at,project_id,task_id,session_id,account_id,host_id,harness,harness_version,model,config_ref,problem,ended_at,updated_at,data,directed_by,definitions,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,system_actor,bot_id,app_id,review_task_id,spend_bot_id,seq)
+ SELECT id||'-prep',kind,'failed','confirmed',last_seen_at,project_id,task_id,session_id,account_id,host_id,harness,harness_version,model,config_ref,'host_fault',now(),now(),
+ jsonb_build_object('hostFaultOf',id,'hostFaultCause','git'),directed_by,definitions,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,system_actor,bot_id,app_id,review_task_id,spend_bot_id,seq FROM execution WHERE id=$1`, run)
+	session := f.sessionOf(run)
+	f.e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "loss-both-continue", "text": "Invented continuation after a lost run."}, f.e.ownerHeaders(), &doc{})
+	next := f.latestRun(session)
+	marks, err := hostFaultMarksFor(f, next)
+	if err != nil || len(marks) != 1 || !marks[0].Lost {
+		t.Fatalf("the loss mark must win on a host with both marks: %+v, %v", marks, err)
+	}
+}
+
+// Deleting the project of the run that cleared a loss does not bring the skip back.
+func TestHostLossClearSurvivesDeletedProject(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	_, run := f.taskRun("loss-del")
+	f.dispatch()
+	f.mustReceipt("windows", run, "started", "")
+	f.abandon(run)
+	session := f.sessionOf(run)
+	f.e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "loss-del-continue", "text": "Invented continuation after a lost run."}, f.e.ownerHeaders(), &doc{})
+	next := f.latestRun(session)
+	later := f.run("loss-del-later")
+	f.dispatch()
+	f.mustReceipt("windows", later, "started", "")
+	f.succeed(later)
+	tx, err := f.e.ownerStore.pool.Begin(f.e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{`SELECT set_config('fleet.deleted','on',true)`, `SELECT set_config('fleet.project_ids','*',true)`,
+		"UPDATE execution SET tombstoned_at=now() WHERE id='" + later + "'", "UPDATE command SET tombstoned_at=now() WHERE execution_id='" + later + "'"} {
+		if _, err := tx.Exec(f.e.ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(f.e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	marks, err := hostFaultMarksFor(f, next)
+	if err != nil || len(marks) != 0 {
+		t.Fatalf("a deleted clearing run brought the skip back: %+v, %v", marks, err)
+	}
+}
