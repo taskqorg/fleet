@@ -9,7 +9,7 @@ import { useLocation } from '../router.ts';
 import type { WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  Button, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, WorkFacts, bytes, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type GaugeProps, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, openStates,
   timeOf, usdOf,
@@ -421,6 +421,15 @@ export function Live(props: { wall: boolean }) {
     for (const r of d.runners ?? []) rows.push({ key: 's:' + r.name, name: `self-hosted ${r.name}`, fact: r.status === 'online' ? (r.busy ? 'online · busy' : 'online') : r.status, trouble: r.status !== 'online' });
     return rows;
   });
+  // Route health (T-FLT-1029, fleet-route-health.md): one line per route that is not healthy, then the healthy count.
+  const routesOp = useOp('route_health_list', {}, { every: 60_000 });
+  // Account names only when a route needs its line (account_list is about 1 MB): healthy routes are one count line.
+  const accountsOp = useOp('account_list', () => (routesOp.data?.routes ?? []).some(r => r.state !== 'healthy') ? {} : null);
+  const routes = createMemo(() => {
+    const names = new Map((accountsOp.data?.accounts ?? []).map(a => [a.id, a.name]));
+    return routeLines(routesOp.data?.routes ?? [], now(),
+      { account: id => names.get(id) || undefined, project: id => projectName().get(id) });
+  });
   const recent = useOp('history_view', () => { const { projectIds, excludeProjectIds } = scopeIds(); return { section: 'work', limit: FEED, ...(projectIds?.length ? { projectIds } : {}), ...(excludeProjectIds?.length ? { excludeProjectIds } : {}) }; });
   const events = createMemo(() => recent.data?.entries ?? []);
   // Feeds are previews of their latest FEED rows, no toggle (OR-30, OR-65): the heading opens the full list where one exists.
@@ -590,6 +599,16 @@ export function Live(props: { wall: boolean }) {
                 <For each={feed(delivery())} keyed={d => `${d.repo}#${d.number}`}>{dd => { const d = dd(); return <LiveRow kind="delivery" tone={(states.delivery[d.stage]?.tone ?? 'neutral') as Tone} code={`#${d.number}`} title={d.title} stage={STAGE[d.stage] ?? 'pr_open'} trouble={d.stage.endsWith('failed')} stale={stale()} onOpen={open(`/delivery/${encodeURIComponent(`${d.repo.replace('/', '~')}~${d.number}`)}`)}
                   facts={<WorkFacts workAt={timeAt(d.opened) - offset()} state={{ label: states.delivery[d.stage]?.label ?? d.stage, at: timeAt(d.since) - offset() }} />} />; }}</For>
               </ul>
+            </section>
+          </Show>
+          <Show when={routes().length || routesOp.error}>
+            <section aria-label="Routes">
+              <h2 class="live-h">Routes <span class="mono">{routesOp.data?.routes.length ?? ''}</span></h2>
+              <Show when={!routesOp.error || routesOp.data} fallback={<ErrorBanner text="Route health could not be read." onRetry={props.wall ? undefined : () => routesOp.reload()} />}>
+                <ul class="live-list">
+                  <For each={routes()} keyed={r => r.key}>{rr => { const r = rr(); return <LiveRow kind="route" tone={r.tone} name={r.name} fact={r.fact} trouble={r.trouble} stale={stale() || !!routesOp.error} />; }}</For>
+                </ul>
+              </Show>
             </section>
           </Show>
           <Show when={ci().length}>

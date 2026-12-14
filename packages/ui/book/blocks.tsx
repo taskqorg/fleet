@@ -114,6 +114,9 @@ function LiveRowDemo() {
     <LiveRow kind="event" at={NOW - min} state="done" text={`T-FLT-43 merged · #${828} rolling out`} onOpen={() => {}} />
     <LiveRow kind="event" at={NOW - 2 * min} state="done" text="Nightly digest finished" onOpen={() => {}} facts={<WorkFacts attempts={207} agent="codex" />} />
     <LiveRow kind="runner" name="self-hosted pds18" fact="offline 12m" trouble onOpen={() => {}} />
+    <LiveRow kind="route" tone="danger" name="windows · claude · Claude Max · fleet" fact="down · host-remote · next check 4m" trouble />
+    <LiveRow kind="route" tone="attention" name="pds18-native · antigravity · Ultra · cs" fact="recovering 25% · run-lost" />
+    <LiveRow kind="route" tone="success" name="9 routes healthy" fact="all work" />
     <LiveRow kind="event" at={NOW - 9 * min} state="done" text="Stale row: last read 9m ago" stale />
   </ul>;
 }

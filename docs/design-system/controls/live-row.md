@@ -2,7 +2,7 @@
 
 **Code.** `LiveRow` in `packages/ui` (`src/controls/live-row.tsx`), a list item; the caller gives the `<ul>`. Demo: [book](../book/index.html#live-row). Board: [blocks.bl](../board/blocks.bl), master `Live row`.
 
-**Purpose.** One compact row of the side column on [Live](../pages/live.md): a project now, a task in work, a pull request in delivery, a CI runner, or a recent event.
+**Purpose.** One compact row of the side column on [Live](../pages/live.md): a project now, a task in work, a pull request in delivery, a CI runner, a route's health, or a recent event.
 
 **Anatomy.** A row on `surface` with a `line-soft` separator, height `size-row`, state first ([OR-22](data-list.md#rules-kept-here)). One variant per kind:
 
@@ -12,6 +12,7 @@
 | Task | the shared [state dot](state-badge.md#dot-and-word) of the task's state (OR-55), task [entity code](entity-card.md) and title | [work facts](work-facts.md): `×N`, agent, time in work last; latest attempt and time in state on hover |
 | Delivery | state dot, pull request [entity code](entity-card.md) and title | the [stage chip](stage-chip.md), then the [work facts](work-facts.md) (time since opened, last; time in the stage on hover) |
 | Runner | state dot, runner name | jobs running and minutes today, in mono |
+| Route | dot in the route state's tone (danger down, attention suspect or recovering, success healthy), `host · kind · account · project` | state, last cause and next check, in mono; it opens nothing |
 | Event | the shared [state dot](state-badge.md#dot-and-word) of the event's state (OR-55; the word for screen readers only), the event in words: the task's code and title, else the conversation's title | [work facts](work-facts.md): `×N` repeats and the agent, then the age in mono, last ([OR-2](number.md#rules-kept-here), [OR-64](work-facts.md#rules-kept-here)) |
 
 **States.** *Normal*; *trouble* (the dot and the right-hand fact in `danger-fg`, [OR-56](../owner-rules.md)); *stale* (dimmed with the [offline marker](offline-marker.md)).

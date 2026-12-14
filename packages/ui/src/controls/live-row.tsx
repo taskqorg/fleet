@@ -1,4 +1,4 @@
-// Live row: one compact row of the Live side column, a project, a task in work, a pull request, a CI runner or an event
+// Live row: one compact row of the Live side column, a project, a task in work, a pull request, a CI runner, a route or an event
 // (controls/live-row.md). Work rows carry the shared work facts (controls/work-facts.md) on the right.
 import { Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
@@ -13,6 +13,8 @@ export type LiveRowProps = (
   | { kind: 'task'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: string }
   | { kind: 'delivery'; tone: Tone; code: string; title: string; stage: Stage }
   | { kind: 'runner'; name: string; fact: string }
+  /** A route's health (fleet-route-health.md): `host · kind · account · project`, then state, last cause and next check. */
+  | { kind: 'route'; tone: Tone; name: string; fact: string }
   /** An event's state in the one vocabulary (OR-55): Done, Failed, Working. */
   | { kind: 'event'; at: number; state: Life; text: string }
 ) & {
@@ -57,6 +59,7 @@ export function LiveRow(p: LiveRowProps) {
       </>
     );
     if (r.kind === 'delivery') return <><i class="dot" aria-hidden="true" /><span class="lr-main"><span class="mono lr-code">{r.code}</span> <span class="lr-text">{r.title}</span></span><StageChip stage={r.stage} />{r.facts}</>;
+    if (r.kind === 'route') return <><i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span><span class="lr-fact mono">{r.fact}</span></>;
     if (r.kind === 'runner') return <><i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span><span class="lr-fact mono">{r.fact}</span></>;
     return <><StateDot state={r.trouble ? 'failed' : r.state} bare /><span class="lr-main lr-text">{r.text}</span>{r.facts}<span class="lr-age"><Ago t={r.at} /></span></>;
   };
