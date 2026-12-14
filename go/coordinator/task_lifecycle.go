@@ -1315,6 +1315,12 @@ func admitTaskContinuation(q *Request, t db.Task, e *agentExecution, requestID, 
 }
 
 func taskContinuationSession(q *Request, t db.Task, e *agentExecution) (*agentSession, error) {
+	return taskContinuationSessionFor(q, t, e, false)
+}
+
+// lostWriter admits a continuation after an unknown:abandoned run. Only delivery recovery passes it, after it
+// has read the published change back from the forge.
+func taskContinuationSessionFor(q *Request, t db.Task, e *agentExecution, lostWriter bool) (*agentSession, error) {
 	if e != nil {
 		if refused, err := taskRetryRefused(q, t.ID, e.ID); err != nil {
 			return nil, err
@@ -1322,7 +1328,7 @@ func taskContinuationSession(q *Request, t db.Task, e *agentExecution) (*agentSe
 			return nil, fail(409, "The retained retry refusal requires a task operator's review.")
 		}
 	}
-	return checkTaskContinuationSession(q, t, e, true, false)
+	return checkTaskContinuationSession(q, t, e, true, lostWriter)
 }
 
 func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock, abandonedRetry bool) (*agentSession, error) {
