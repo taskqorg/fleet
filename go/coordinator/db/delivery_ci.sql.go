@@ -242,6 +242,76 @@ func (q *Queries) DeliveryClosedWithdrawn(ctx context.Context, arg DeliveryClose
 	return column_1, err
 }
 
+const deliveryClosureSupersededBy = `-- name: DeliveryClosureSupersededBy :one
+SELECT coalesce((
+ SELECT l.id FROM task l
+ WHERE l.project_id = $1::text AND l.id <> $2::text
+  AND l.state IN ('queued', 'in_progress', 'waiting', 'paused')
+  AND EXISTS (
+   SELECT 1 FROM forge_retirement r
+   WHERE r.project_id = $1::text AND r.forge_host = $3::text
+    AND r.provider = $4::text
+    AND (r.repo = $5::text OR (r.provider = 'github' AND lower(r.repo) = lower($5::text)))
+    AND r.request_number = $6::bigint AND r.source_ref = $7::text
+    AND r.expected_head_sha = $8::text
+    AND r.closed_at IS NOT NULL AND r.deleted_at IS NULL
+    AND r.closed_at::timestamptz = $9::timestamptz)
+  AND EXISTS (
+   SELECT 1 FROM task_dependency d
+   WHERE (d.task_id = $2::text AND d.depends_on_task_id = l.id)
+    OR (d.task_id = l.id AND d.depends_on_task_id = $2::text))
+  AND EXISTS (
+   SELECT 1 FROM (
+    SELECT DISTINCT ON (a.target, a.value->>'provider', a.value->>'host', a.value->>'number')
+     a.target, a.value->>'provider' AS provider, a.value->>'host' AS host, a.value->>'number' AS number,
+     lower(a.value->>'state') AS state
+    FROM execution e JOIN audit_log a ON a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
+    WHERE e.task_id = l.id AND e.project_id = $1::text
+     AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND a.target LIKE 'publishing:%'
+     AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+     AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
+    ORDER BY a.target, a.value->>'provider', a.value->>'host', a.value->>'number', a.seq DESC
+   ) latest
+   WHERE latest.state IN ('open', 'opened')
+    AND NOT (latest.target = 'publishing:' || $5::text AND latest.provider = $4::text
+     AND latest.host = $3::text AND latest.number = $6::bigint::text))
+ ORDER BY l.id LIMIT 1
+), '')::text
+`
+
+type DeliveryClosureSupersededByParams struct {
+	ProjectID string
+	TaskID    string
+	Host      string
+	Provider  string
+	Repo      string
+	Number    int64
+	Branch    string
+	Head      string
+	ClosedAt  time.Time
+}
+
+// The live task, explicitly linked to this one, that supersedes a closed request: a Fleet closure record
+// equal to the closure in request, branch, head and closure time, and another request of the linked task
+// whose latest state over all its attempts is open. Empty when not proven.
+func (q *Queries) DeliveryClosureSupersededBy(ctx context.Context, arg DeliveryClosureSupersededByParams) (string, error) {
+	row := q.db.QueryRow(ctx, deliveryClosureSupersededBy,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.Host,
+		arg.Provider,
+		arg.Repo,
+		arg.Number,
+		arg.Branch,
+		arg.Head,
+		arg.ClosedAt,
+	)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deliveryCompletionReceipt = `-- name: DeliveryCompletionReceipt :one
 WITH receipts AS (
  SELECT a.seq, a.at, a.value FROM audit_log a

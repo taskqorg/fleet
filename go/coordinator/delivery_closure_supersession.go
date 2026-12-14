@@ -1,0 +1,62 @@
+package main
+
+import (
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"fleet/coordinator/db"
+)
+
+// deliveryClosure is one forge closure of a managed request: the request, its branch, the forge head and the
+// forge closure time. Every part must be present (docs/contracts/task-lifecycle.md, superseded by a linked task).
+type deliveryClosure struct {
+	provider, host, repo string
+	number               int64
+	branch, head         string
+	closedAt             time.Time
+}
+
+func (c deliveryClosure) named() bool {
+	return c.provider != "" && c.host != "" && c.repo != "" && c.number > 0 && c.branch != "" && c.head != ""
+}
+
+func (c deliveryClosure) complete() bool { return c.named() && !c.closedAt.IsZero() }
+
+// closureSupersededBy is the one predicate behind the poll, the answer guard and the lifecycle audit. It answers the
+// linked live task that took the closed request's slice, or "" when the closure is not proven to be superseded.
+func closureSupersededBy(q *Request, project, taskID string, c deliveryClosure) (string, error) {
+	if project == "" || taskID == "" || !c.complete() {
+		return "", nil
+	}
+	return q.db().DeliveryClosureSupersededBy(q.ctx(), db.DeliveryClosureSupersededByParams{
+		ProjectID: project, TaskID: taskID, Host: c.host, Provider: c.provider, Repo: c.repo,
+		Number: c.number, Branch: c.branch, Head: c.head, ClosedAt: c.closedAt,
+	})
+}
+
+// A closed-change card names the closure it asked about. A card raised before it recorded the closure time takes the
+// time from the retained delivery record of the very same request, branch and head.
+func cardClosure(q *Request, row db.Question, cc *closedChangeDecision) (deliveryClosure, error) {
+	c := deliveryClosure{
+		provider: cc.Provider, host: cc.Host, repo: cc.Repo, number: workerNumber(cc.Number),
+		branch: cc.Branch, head: cc.Head,
+	}
+	c.closedAt, _ = time.Parse(time.RFC3339Nano, cc.ClosedAt)
+	if !c.closedAt.IsZero() || !c.named() {
+		return c, nil
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), deref(row.TaskID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return c, nil
+	}
+	if err != nil {
+		return c, err
+	}
+	pr, err := retainedDelivery(proof)
+	if err == nil && pr.Stage == "closed" && pr.Repo == c.repo && pr.Number == c.number && pr.Branch == c.branch && pr.HeadSHA == c.head {
+		c.closedAt, _ = time.Parse(time.RFC3339Nano, pr.ClosedAt)
+	}
+	return c, nil
+}

@@ -371,6 +371,7 @@ type closedChangeDecision struct {
 	Branch     string   `json:"branch"`
 	BaseBranch string   `json:"baseBranch"`
 	Head       string   `json:"head"`
+	ClosedAt   string   `json:"closedAt,omitempty"`
 	URL        string   `json:"url,omitempty"`
 	SessionID  string   `json:"sessionId,omitempty"`
 	Actions    []string `json:"actions"`
@@ -430,6 +431,7 @@ func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o 
 			Branch:     w.Branch,
 			BaseBranch: base,
 			Head:       head,
+			ClosedAt:   o.closedAtText(),
 			URL:        o.url,
 			SessionID:  deref(w.SessionID),
 			Actions:    actions,

@@ -328,3 +328,43 @@ WHERE q.state = 'open'
   AND p.data->>'code' = 'delivery-observation-unavailable'
   AND p.data->>'change' = sqlc.arg(change)::text
 ORDER BY q.seq;
+
+-- name: DeliveryClosureSupersededBy :one
+-- The live task, explicitly linked to this one, that supersedes a closed request: a Fleet closure record
+-- equal to the closure in request, branch, head and closure time, and another request of the linked task
+-- whose latest state over all its attempts is open. Empty when not proven.
+SELECT coalesce((
+ SELECT l.id FROM task l
+ WHERE l.project_id = sqlc.arg(project_id)::text AND l.id <> sqlc.arg(task_id)::text
+  AND l.state IN ('queued', 'in_progress', 'waiting', 'paused')
+  AND EXISTS (
+   SELECT 1 FROM forge_retirement r
+   WHERE r.project_id = sqlc.arg(project_id)::text AND r.forge_host = sqlc.arg(host)::text
+    AND r.provider = sqlc.arg(provider)::text
+    AND (r.repo = sqlc.arg(repo)::text OR (r.provider = 'github' AND lower(r.repo) = lower(sqlc.arg(repo)::text)))
+    AND r.request_number = sqlc.arg(number)::bigint AND r.source_ref = sqlc.arg(branch)::text
+    AND r.expected_head_sha = sqlc.arg(head)::text
+    AND r.closed_at IS NOT NULL AND r.deleted_at IS NULL
+    AND r.closed_at::timestamptz = sqlc.arg(closed_at)::timestamptz)
+  AND EXISTS (
+   SELECT 1 FROM task_dependency d
+   WHERE (d.task_id = sqlc.arg(task_id)::text AND d.depends_on_task_id = l.id)
+    OR (d.task_id = l.id AND d.depends_on_task_id = sqlc.arg(task_id)::text))
+  AND EXISTS (
+   SELECT 1 FROM (
+    SELECT DISTINCT ON (a.target, a.value->>'provider', a.value->>'host', a.value->>'number')
+     a.target, a.value->>'provider' AS provider, a.value->>'host' AS host, a.value->>'number' AS number,
+     lower(a.value->>'state') AS state
+    FROM execution e JOIN audit_log a ON a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
+    WHERE e.task_id = l.id AND e.project_id = sqlc.arg(project_id)::text
+     AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND a.target LIKE 'publishing:%'
+     AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+     AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
+    ORDER BY a.target, a.value->>'provider', a.value->>'host', a.value->>'number', a.seq DESC
+   ) latest
+   WHERE latest.state IN ('open', 'opened')
+    AND NOT (latest.target = 'publishing:' || sqlc.arg(repo)::text AND latest.provider = sqlc.arg(provider)::text
+     AND latest.host = sqlc.arg(host)::text AND latest.number = sqlc.arg(number)::bigint::text))
+ ORDER BY l.id LIMIT 1
+), '')::text;

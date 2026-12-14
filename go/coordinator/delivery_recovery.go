@@ -288,6 +288,20 @@ func workerNumber(s string) int64 {
 	return n
 }
 
+func (target deliveryRecoveryTarget) closure(o deliveryRecoveryObservation) deliveryClosure {
+	return deliveryClosure{
+		provider: target.ref.Provider, host: target.ref.Host, repo: target.ref.Slug, number: workerNumber(target.worker.Number),
+		branch: target.worker.Branch, head: o.head, closedAt: o.closedAt,
+	}
+}
+
+func (o deliveryRecoveryObservation) closedAtText() string {
+	if o.closedAt.IsZero() {
+		return ""
+	}
+	return o.closedAt.Format(time.RFC3339Nano)
+}
+
 func auditDeliveryRecoverySkip(q *Request, target deliveryRecoveryTarget, head, reason string) error {
 	task := "task:" + deref(target.worker.TaskID)
 	project := target.worker.ProjectID
@@ -556,6 +570,14 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		if withdrawn {
 			return skip("closed-change-card-withdrawn")
+		}
+		if by, err := closureSupersededBy(q, deref(t.ProjectID), id, target.closure(o)); err != nil {
+			return err
+		} else if by != "" {
+			if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
+				return err
+			}
+			return skip("change-superseded-by-linked-task")
 		}
 		return problem(deliveryClosed, "The forge closed this published change without a merge")
 	}

@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	supersededClosedQuestion   = "A newer published change has superseded this closed change"
-	supersededDeliveryQuestion = "A newer published change has superseded this delivery decision"
-	mergedDeliveryQuestion     = "The published change has merged"
-	changedDeliveryHead        = "The published head has changed since this delivery decision"
+	supersededClosedQuestion       = "A newer published change has superseded this closed change"
+	supersededDeliveryQuestion     = "A newer published change has superseded this delivery decision"
+	supersededByLinkedTaskQuestion = "A linked task has taken over this closed change"
+	mergedDeliveryQuestion         = "The published change has merged"
+	changedDeliveryHead            = "The published head has changed since this delivery decision"
 )
 
 type deliveryQuestionPremise struct {
@@ -115,6 +116,11 @@ func staleObservedRecoveryDecision(q *Request, target deliveryRecoveryTarget, ob
 		return card, mergedDeliveryQuestion, nil
 	case decision.ClosedChange != nil && !observation.closed:
 		return card, "The published change is no longer closed", nil
+	case decision.ClosedChange != nil:
+		by, err := closureSupersededBy(q, deref(card.ProjectID), deref(card.TaskID), target.closure(observation))
+		if err != nil || by != "" {
+			return card, supersededByLinkedTaskQuestion, err
+		}
 	case observation.head != "" && premise.Head != "" && observation.head != premise.Head:
 		return card, changedDeliveryHead, nil
 	}
@@ -193,6 +199,16 @@ func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
 		}
 		if reason, err := premise.recordedInvalidation(q, row, closed); err != nil || reason != "" {
 			return reason, err
+		}
+	}
+	if cc := decision.ClosedChange; cc != nil {
+		c, err := cardClosure(q, row, cc)
+		if err != nil {
+			return "", err
+		}
+		by, err := closureSupersededBy(q, deref(row.ProjectID), deref(row.TaskID), c)
+		if err != nil || by != "" {
+			return supersededByLinkedTaskQuestion, err
 		}
 	}
 	if closed && premise.Change != "" {
