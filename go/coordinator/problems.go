@@ -942,7 +942,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			if *r.Phase == contract.ProblemSetPhaseWatching && p.Source == "task-recovery" {
 				return contract.ProblemUpdateReply{}, fail(409, "Task recovery Problems cannot use watching. Follow problem_recover or problem_escalate.")
 			}
-			if p.WatchNoisyAt != nil && p.Phase != "watching" && p.Phase != "snoozed" {
+			if p.WatchNoisyAt != nil && p.Phase != "watching" {
 				work := p.Work
 				if r.Work != nil {
 					work = *r.Work
