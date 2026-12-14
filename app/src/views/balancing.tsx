@@ -29,7 +29,7 @@ export function Balancing() {
         const kind = kinds.find(kind => kind === start.harness);
         if (!kind) return [];
         const drawn = kinds.find(kind => kind === start.drawn);
-        if (start.override) return [{ kind, reason: `0% share overridden · ${harnesses[kind].label} started: ${start.reason ?? 'no kind with a share could take the task'}.` }];
+        if (start.override) return [{ kind, reason: `0% share overridden${drawn ? ` · Drawn ${harnesses[drawn].label}` : ''} · ${harnesses[kind].label} started: ${start.reason ?? 'no kind with a share could take the task'}.` }];
         return [{ kind, reason: drawn ? `Drawn ${harnesses[drawn].label} · ${start.reason ?? 'No eligible route'} · went to ${harnesses[kind].label}.` : undefined }];
       }),
       split: { now: raw.split.now, '24h': raw.split.h24, '7d': raw.split.d7 },

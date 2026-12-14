@@ -1826,8 +1826,6 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 	if a.updateDrain.Draining() {
 		return nil
 	}
-	// An ended zero share or preference applies at its end time, not at the next minute sweep.
-	_ = expireBalanceSettings(ctx, a, nowMs())
 	var ids, placed []string
 	var k *dispatchContext
 	balanceEpoch := a.balanceEpoch.Load()
@@ -1903,6 +1901,9 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		}
 		executionError := err != nil
 		if err == nil {
+			// An ended zero share or preference applies at its end time, not at the next minute sweep, and a
+			// restoration bumps the balance epoch so the snapshot below is read again.
+			_ = expireBalanceSettings(ectx, a, nowMs())
 			err = a.store.Write(ectx, nil, locks, func(q *Request) error {
 				executionError = false
 				pending, current := a.balancePending.Load(), a.balanceEpoch.Load()
