@@ -284,6 +284,12 @@ func TestTaskRetryOperatorAuthority(t *testing.T) {
 			VALUES ($1,'agent_run','running',$2,$3,$4,'{}','{}')`, run, sid, project, b)
 		return "execution:" + run
 	}
+	lifecycleSQL(t, e, `INSERT INTO task(id, project_id, title, state) VALUES ('bound-task','desiign','Bound','in_progress')`)
+	agentRun("sworker", "desiign", "")
+	lifecycleSQL(t, e, `UPDATE session SET task_id='bound-task' WHERE id='s-sworker'`)
+	lifecycleSQL(t, e, `INSERT INTO bot(id,project_id,director,revision) VALUES('retry-sys','fleet',$1,1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+		VALUES('retry-sys',1,'Sys','Recovery','pm','','','','UTC',false,'{"problems":{"system":true}}')`)
 	siteAgents := &Person{Email: "site-agents", Grants: []personGrant{{Kind: "*"}}}
 	owner := e.app.peopleSnapshot().person(testOwnerEmail)
 	for _, tc := range []struct {
@@ -296,6 +302,8 @@ func TestTaskRetryOperatorAuthority(t *testing.T) {
 		{"coordinator session", siteAgents, agentRun("coord", "desiign", ""), true},
 		{"duty bot", owner, agentRun("duty", "fleet", "retry-duty"), true},
 		{"worker agent of the project", owner, agentRun("worker", "desiign", ""), false},
+		{"site-agents worker with a task", siteAgents, "execution:run-sworker", false},
+		{"system duty bot of a project with its own duty bot", owner, agentRun("sys", "fleet", "retry-sys"), false},
 		{"agent of another project", siteAgents, agentRun("other", "specq", ""), false},
 	} {
 		_, _ = seedFailedRetryTask(t, e)

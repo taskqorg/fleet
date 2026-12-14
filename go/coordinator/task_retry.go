@@ -154,7 +154,7 @@ func taskRetryAuthority(q *Request, project string) error {
 		return err
 	}
 	if s.BotID == "" {
-		if operator && s.ProjectID == project {
+		if operator && s.ProjectID == project && s.TaskID == "" && s.Role != "worker" && s.Role != "reviewer" {
 			return nil
 		}
 		return fail(403, refused)
@@ -171,7 +171,8 @@ func taskRetryAuthority(q *Request, project string) error {
 		return err
 	}
 	if slices.ContainsFunc(duties, func(d problemDuty) bool {
-		return d.bot == s.BotID && !d.paused && (d.system || slices.Contains(d.projects, project))
+		// system duty covers only projects no duty bot names
+		return d.bot == s.BotID && !d.paused && (slices.Contains(d.projects, project) || d.system && projectProblemDuty(duties, project) == "")
 	}) {
 		return nil
 	}
