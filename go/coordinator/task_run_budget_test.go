@@ -846,16 +846,3 @@ func TestTaskRunBudgetExcludesRejectedNativeLaunchModes(t *testing.T) {
 		})
 	}
 }
-
-func TestTaskRunBudgetEmptyBaselineIsArray(t *testing.T) {
-	ids := []string(nil)
-	if ids == nil {
-		ids = []string{}
-	}
-	b, _ := json.Marshal(struct {
-		IDs []string `json:"executionIds"`
-	}{ids})
-	if string(b) != `{"executionIds":[]}` {
-		t.Fatalf("empty baseline = %s", b)
-	}
-}
