@@ -1586,6 +1586,38 @@ func (q *Queries) TaskOpenAcceptances(ctx context.Context, taskID *string) ([]Ta
 	return items, nil
 }
 
+const taskOpenFailureTriage = `-- name: TaskOpenFailureTriage :many
+SELECT id,project_id FROM question
+WHERE task_id=$1 AND state='open' AND tombstoned_at IS NULL AND data ? 'taskFailureTriage'
+ORDER BY seq
+`
+
+type TaskOpenFailureTriageRow struct {
+	ID        string
+	ProjectID *string
+}
+
+// The open failure-triage cards of a task: a retry answers them by reopening the task.
+func (q *Queries) TaskOpenFailureTriage(ctx context.Context, taskID *string) ([]TaskOpenFailureTriageRow, error) {
+	rows, err := q.db.Query(ctx, taskOpenFailureTriage, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskOpenFailureTriageRow
+	for rows.Next() {
+		var i TaskOpenFailureTriageRow
+		if err := rows.Scan(&i.ID, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskOpenHeldByTitle = `-- name: TaskOpenHeldByTitle :one
 SELECT id, coalesce(code, id)::text AS code FROM task
 WHERE project_id = $1::text AND tombstoned_at IS NULL

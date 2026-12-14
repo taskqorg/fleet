@@ -1,0 +1,168 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// taskRetry reopens a failed task in place and admits one new run through the normal queue
+// (docs/contracts/task-lifecycle.md, Task retry). a new session always; avoidHost rides on that run's start request only.
+func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, error) {
+	var none contract.TaskDetail
+	id := r.TaskId
+	if !idOK(id) {
+		return none, fail(400, "Expected taskId")
+	}
+	reason := strings.TrimSpace(r.Reason)
+	if reason == "" {
+		return none, fail(400, "Expected reason")
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+		return none, err
+	}
+	t, err := taskLoad(q, id)
+	if err != nil {
+		return none, err
+	}
+	if err := taskRetryAuthority(q, deref(t.ProjectID)); err != nil {
+		return none, err
+	}
+	if rid := deref(r.RequestId); rid != "" {
+		first, err := q.db().TaskRetryReply(q.ctx(), db.TaskRetryReplyParams{Target: "task:" + id, RequestID: rid})
+		if err == nil && first != "" {
+			var reply contract.TaskDetail
+			return reply, json.Unmarshal([]byte(first), &reply) // a replay returns the first result
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+	}
+	// Every check runs before the first write.
+	if t.State != db.TaskStateFailed {
+		return none, fail(409, fmt.Sprintf("Task is %s: only a failed task can be retried", t.State))
+	}
+	if _, _, installed, err := retainedTaskInstallation(q, t, nil); err != nil {
+		return none, err
+	} else if installed {
+		return none, fail(409, "The task has a retained installation: use the installed-delivery recovery control")
+	}
+	host := strings.TrimSpace(deref(r.AvoidHost))
+	if bodyKeys(q)["avoidHost"] { // present, even as null or empty: it must name a registered host
+		if host == "" {
+			return none, fail(400, "avoidHost must name a registered host")
+		}
+		if ok, err := unscoped(q, func() (bool, error) {
+			return q.db().HostRegisteredInProject(q.ctx(), db.HostRegisteredInProjectParams{HostID: host, ProjectID: deref(t.ProjectID)})
+		}); err != nil {
+			return none, err
+		} else if !ok {
+			return none, fail(400, "Host "+host+" is not registered in the project")
+		}
+	}
+	if !profileForRole(projectSettingsOf(q, deref(t.ProjectID)), "worker") {
+		return none, fail(409, "The project maps no profile to the worker role")
+	}
+	director, err := resolvePersonLive(q, firstString(deref(t.DirectedBy), ownerEmailOf(q.app)))
+	if err != nil {
+		return none, err
+	}
+	if !mayWriteProject(director) || !mayAccessProjectID(director, deref(t.ProjectID)) {
+		return none, fail(409, "The task's director has no current write access to the project")
+	}
+	rid := firstString(deref(r.RequestId), newID())
+	key := "task-retry:" + id + ":" + rid
+	if old, err := sessionsByStartRequest(q, deref(t.ProjectID)+":"+key); err != nil { // checked before the first write
+		return none, err
+	} else if len(old) > 0 {
+		return none, fail(409, "requestId already started a run: use a new requestId")
+	}
+	if _, err := taskTransition(q, id, "retry", ""); err != nil {
+		return none, err
+	}
+	// The retry always starts a new session (no reuse, no unarchive). avoidHost rides on that run's start only.
+	text := fmt.Sprintf("Task %s: %s\n\nFleet retries this failed task. Read its history and the earlier runs' errors first, then do the task under the project rules.\n\nRetry reason:\n%s",
+		firstString(deref(t.Code), id), t.Title, reason)
+	req := contract.SessionStartRequest{ProjectId: t.ProjectID, TaskId: &id, Role: ptr("worker"), RequestId: &key, Text: &text}
+	person, body := q.person, q.body
+	q.person, q.body, q.avoidHost = director, jsonBytes(req), host
+	out, err := sessionStart(q, &req)
+	q.person, q.body, q.avoidHost = person, body, ""
+	if err != nil {
+		return none, err
+	}
+	if out.NextAction != nil {
+		return none, fail(409, *out.NextAction)
+	}
+	if isTrue(out.Existing) {
+		return none, fail(409, "requestId already started a run: use a new requestId")
+	}
+	// The retry answers the failure: its open triage card is withdrawn with the retry's actor and reason,
+	// so a later failure opens exactly one new card.
+	triage, err := q.db().TaskOpenFailureTriage(q.ctx(), &id)
+	if err != nil {
+		return none, err
+	}
+	for _, card := range triage {
+		if err := withdrawLifecycleDecision(q, card.ID, card.ProjectID, "Task retried: "+reason); err != nil {
+			return none, err
+		}
+	}
+	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
+		return none, err
+	}
+	reply, err := taskDetail(q, id)
+	if err != nil {
+		return none, err
+	}
+	var fallback json.RawMessage
+	if rid := deref(r.RequestId); rid != "" {
+		fallback = jsonBytes(retryReceipt{RequestID: rid, Reply: reply})
+	}
+	return reply, audit(q, "task:"+id, "retry", "failed", "queued", auditExtra{ProjectID: t.ProjectID, Reason: reason, Note: host, Fallback: fallback})
+}
+
+// taskRetryAuthority: the project's PM bot or the owner, each with current write access on the project.
+func taskRetryAuthority(q *Request, project string) error {
+	denied := fail(403, "Retry needs write access on the task project")
+	if q.person == nil || !mayWriteProject(q.person) || !mayAccessProjectID(q.person, project) {
+		return denied
+	}
+	if q.agent == "" {
+		if !q.person.Owner {
+			return fail(403, "Only the owner or the project's PM bot may retry a task")
+		}
+		return nil
+	}
+	e, err := getExecution(q, strings.TrimPrefix(q.agent, "execution:"))
+	if err != nil {
+		return err
+	}
+	s, err := sessionByID(q, e.SessionID)
+	if err != nil {
+		return err
+	}
+	if s.BotID == "" {
+		return fail(403, "Only the project's PM bot may retry a task as an agent")
+	}
+	bot, err := readBotFull(q, s.BotID)
+	if err != nil {
+		return err
+	}
+	if checkTechnicalBlockerBot(q, &bot, project) != nil {
+		return fail(403, "Only the project's PM bot may retry a task as an agent")
+	}
+	return nil
+}
+
+// retryReceipt rides on the retry audit row so a replay with the same requestId returns the first reply.
+type retryReceipt struct {
+	RequestID string              `json:"requestId"`
+	Reply     contract.TaskDetail `json:"reply"`
+}

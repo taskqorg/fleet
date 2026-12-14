@@ -320,6 +320,7 @@ type agentDispatch struct {
 	Access           *string                `json:"access"`
 	Branch           *bool                  `json:"branch"`
 	Host             *string                `json:"host"`
+	AvoidHost        *string                `json:"avoidHost,omitempty"`
 	Last             *string                `json:"last"`
 	LastAccount      *string                `json:"lastAccount,omitempty"`
 	LastBinding      *string                `json:"lastBinding,omitempty"`

@@ -416,3 +416,22 @@ func (q *Queries) PeopleCloudflareAudit(ctx context.Context) ([]PeopleCloudflare
 	}
 	return items, nil
 }
+
+const taskRetryReply = `-- name: TaskRetryReply :one
+SELECT (payload->'fallback'->'reply')::text AS reply FROM audit_log
+WHERE target = $1::text AND field = 'retry' AND payload->'fallback'->>'requestId' = $2::text
+ORDER BY seq LIMIT 1
+`
+
+type TaskRetryReplyParams struct {
+	Target    string
+	RequestID string
+}
+
+// The reply of the first task_retry that carried this requestId, for an exact replay.
+func (q *Queries) TaskRetryReply(ctx context.Context, arg TaskRetryReplyParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskRetryReply, arg.Target, arg.RequestID)
+	var reply string
+	err := row.Scan(&reply)
+	return reply, err
+}
