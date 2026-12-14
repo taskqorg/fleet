@@ -876,6 +876,7 @@ type dispatchSpec struct {
 	ProjectID        *string                `json:"projectId,omitempty"`
 	Harness          string                 `json:"harness,omitempty"`
 	Host             *string                `json:"host,omitempty"`
+	AvoidHost        *string                `json:"avoidHost,omitempty"`
 	Last             *string                `json:"last,omitempty"`
 	LastAccount      *string                `json:"lastAccount,omitempty"`
 	LastBinding      *string                `json:"lastBinding,omitempty"`
@@ -1375,6 +1376,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if len(list) > 0 && (s == nil || position(s) == len(list)) || !placementSubscriptionAllowed(only, s, k.quotaAliases) {
 				skip(RefusalPlacementOnlySubscription, "Project placement excludes this subscription", "placement:only:subscription")
+				continue
+			}
+			if id == deref(x.AvoidHost) {
+				skip(RefusalHostAvoided, "This retry avoids "+id, "host:"+id+":avoided")
 				continue
 			}
 			if !ok {
