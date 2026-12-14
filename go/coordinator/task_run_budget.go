@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -25,9 +24,10 @@ func taskRunBudgetOf(q *Request, projectID string) int {
 	if err != nil {
 		return defaultTaskRunBudget
 	}
-	var n int
-	if raw, ok := st["taskRunBudget"]; ok && json.Unmarshal(raw, &n) == nil && n >= 0 {
-		return n
+	if raw, ok := st["taskRunBudget"]; ok {
+		if f, ok := jsonNumber(raw); ok && f >= 0 && f == float64(int(f)) {
+			return int(f)
+		}
 	}
 	return defaultTaskRunBudget
 }

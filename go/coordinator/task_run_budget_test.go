@@ -19,3 +19,11 @@ func TestTaskRunBudgetSetting(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestTaskRunBudgetNumberForms(t *testing.T) {
+	for raw, want := range map[string]float64{"2.0": 2, "2e0": 2, "0e0": 0, "15": 15} {
+		if f, ok := jsonNumber([]byte(raw)); !ok || f != want || f != float64(int(f)) {
+			t.Errorf("%s: %v %v", raw, f, ok)
+		}
+	}
+}

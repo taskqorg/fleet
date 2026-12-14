@@ -24,6 +24,16 @@ func (q *Queries) TaskRunBudgetCount(ctx context.Context, taskID string) (int32,
 	return column_1, err
 }
 
+const taskRunBudgetSkip = `-- name: TaskRunBudgetSkip :exec
+UPDATE execution SET data = data || jsonb_build_object('resumeReplacedBy', id) WHERE id = $1::text AND NOT (data ? 'resumeReplacedBy')
+`
+
+// A rejected native launch is replaced by a new run: it stops counting before the replacement is admitted.
+func (q *Queries) TaskRunBudgetSkip(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, taskRunBudgetSkip, id)
+	return err
+}
+
 const taskRunBudgetStop = `-- name: TaskRunBudgetStop :exec
 UPDATE task SET wait_reason = $1::text, updated_at=now()
 WHERE id = $2::text AND state IN ('queued','in_progress','waiting') AND wait_reason IS DISTINCT FROM $1::text
