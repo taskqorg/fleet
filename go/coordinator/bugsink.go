@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -571,24 +570,21 @@ func bugsinkPendingPass(ctx context.Context, a *App) error {
 		}
 		is, ok := bugsinkPassRead(ctx, a, fleetProject, bugsinkCause+p.Issue, &failed)
 		open := ok && !is.closed() && is.perDay(time.Now()) >= bugsinkOpenPerDay
-		if open { // events before a close of this issue's problem do not open a fresh one: the reopen rule needs a later event
-			var closedAt pgtype.Timestamptz
-			if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-				closedAt, err = q.db().BugsinkLastClosedAt(q.ctx(), bugsinkCause+p.Issue)
-				return err
-			}); err != nil {
-				failed = errors.Join(failed, err)
-				continue
-			}
-			open = is.LastSeen != nil && is.LastSeen.After(closedAt.Time)
-		}
 		if !open && !(ok && is.closed()) {
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			if open {
-				if _, err := bugsinkProblem(q, p.Issue, p.BugsinkProject, "NEW", is.Title); err != nil {
+				// Events before a close of this issue's problem do not open a fresh one (the reopen rule needs a later
+				// event); read in this transaction so a close since the Bugsink read counts.
+				closedAt, err := q.db().BugsinkLastClosedAt(q.ctx(), bugsinkCause+p.Issue)
+				if err != nil {
 					return err
+				}
+				if !closedAt.Valid || closedAt.Time.Unix() <= 0 || (is.LastSeen != nil && is.LastSeen.After(closedAt.Time)) {
+					if _, err := bugsinkProblem(q, p.Issue, p.BugsinkProject, "NEW", is.Title); err != nil {
+						return err
+					}
 				}
 			}
 			return q.db().BugsinkPendingDelete(q.ctx(), p.Issue)
