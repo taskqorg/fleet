@@ -136,6 +136,26 @@ func (v *BalanceCodingPreference) Validate() error {
 	return nil
 }
 
+type BalanceGroup struct {
+	Kind    string        `json:"kind"`
+	Queued  int64         `json:"queued"`
+	Running int64         `json:"running"`
+	Waits   []BalanceWait `json:"waits"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceGroup) Validate() error {
+	if v.Waits == nil {
+		return Missing("waits")
+	}
+	for i := range v.Waits {
+		if err := Check(&v.Waits[i], "waits"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type BalanceHost struct {
 	CanEdit        *bool           `json:"canEdit,omitempty"`
 	Cap            *int64          `json:"cap"`
@@ -925,14 +945,23 @@ func (v *BalanceSuggestion) Validate() error {
 }
 
 type BalanceSummaryReply struct {
-	HostsOut int64       `json:"hostsOut"`
-	Line     BalanceLine `json:"line"`
-	Queued   int64       `json:"queued"`
-	Running  int64       `json:"running"`
+	Groups   []BalanceGroup `json:"groups"`
+	HostsOut int64          `json:"hostsOut"`
+	Line     BalanceLine    `json:"line"`
+	Queued   int64          `json:"queued"`
+	Running  int64          `json:"running"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BalanceSummaryReply) Validate() error {
+	if v.Groups == nil {
+		return Missing("groups")
+	}
+	for i := range v.Groups {
+		if err := Check(&v.Groups[i], "groups"); err != nil {
+			return err
+		}
+	}
 	if err := Check(&v.Line, "line"); err != nil {
 		return err
 	}
@@ -1124,6 +1153,16 @@ func (v *BalanceViewRequest) Validate() error {
 
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*BalanceViewRequest) Closed() bool { return true }
+
+type BalanceWait struct {
+	Count  int64  `json:"count"`
+	Reason string `json:"reason"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceWait) Validate() error {
+	return nil
+}
 
 type BalanceWeights = []int64
 

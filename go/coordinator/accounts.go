@@ -17,6 +17,7 @@ import (
 	"fleet/coordinator/db"
 	"fleet/obs"
 	"strings"
+	"time"
 )
 
 var accountName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,79}$`)
@@ -1750,6 +1751,50 @@ type resolvedAccount struct {
 	Taken               bool            `json:"taken"`
 	paused              bool
 	verifyQuotaIdentity bool
+}
+
+// pausedSubscription: the pause on a subscription, by id or name (or one aliased to a paused root), read without the
+// reader's visibility so a scoped reader still gets the resume time. "" when it is not paused.
+// Reporting only: it reads, and changes no pause.
+func pausedSubscription(q *Request, pin string) string {
+	if pin == "" {
+		return ""
+	}
+	out, _ := unscoped(q, func() (string, error) {
+		as, err := accountRecs(q)
+		if err != nil {
+			return "", nil
+		}
+		links, err := activeQuotaLinksWithTrace(q, nil)
+		if err != nil {
+			return "", nil
+		}
+		for _, a := range as {
+			if a.ID != pin && a.Name != pin {
+				continue
+			}
+			// The pinned record's own pause wins over its quota root's.
+			pausedID := ""
+			root := quotaAccountID(a.ID, links.aliases)
+			for _, r := range as {
+				if r.Intake == "paused" && (r.ID == a.ID || r.ID == root && pausedID == "") {
+					pausedID = r.ID
+				}
+			}
+			if pausedID == "" {
+				return "", nil
+			}
+			change, err := q.db().BalanceLatestChange(q.ctx(), db.BalanceLatestChangeParams{Target: "account:" + pausedID, Field: "intake"})
+			if err == nil {
+				if expiry, _ := jsonAs[balanceExpiry](change.Payload); expiry.Until != nil && *expiry.Until > nowMs() {
+					return "Subscription " + a.Name + " is Paused until " + time.UnixMilli(*expiry.Until).UTC().Format("Jan 2, 15:04 UTC"), nil
+				}
+			}
+			return "Subscription " + a.Name + " is Paused", nil
+		}
+		return "", nil
+	})
+	return out
 }
 
 // mayTakeAccount reports whether the take settings or full-access exception cover this work.

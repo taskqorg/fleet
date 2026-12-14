@@ -102,3 +102,12 @@ WHERE d.winner IS NOT NULL
       AND prior.winner IS NOT NULL AND (prior.at, prior.id) < (d.at, d.id)
   )
 ORDER BY e.started_at DESC, d.id DESC LIMIT 10;
+
+-- name: BalanceSummaryWork :many
+-- Agent runs that run or wait. A qualification run has an experiment and no task; every other agent run is project work.
+-- Host jobs and pipeline steps are not listed.
+SELECT e.id, e.state, e.host_id, (e.task_id IS NULL AND e.experiment_id IS NOT NULL)::boolean AS qualification
+FROM execution e
+WHERE e.tombstoned_at IS NULL AND e.kind = 'agent_run' AND e.state IN ('preparing', 'running')
+ AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id))
+ORDER BY e.seq;

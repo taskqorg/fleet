@@ -139,7 +139,7 @@ Fleet exposes all four balancing tools (`balance_view`, `balance_set`, `balance_
 | Operation | Does | Authority |
 |---|---|---|
 | `balance_view {project?, window?}` | Every item with its effective state: hosts (intake, cap, running of slots), accounts (intake, preference, reading, `expectedUnused`, who may use it, and each login with its host and state), configured model preferences (own or inherited, visible without model class access), model classes (effective candidate order for the caller), agent kind preferences with installation values and each effective preference marked own or inherited, installation preference previews (first ordinary coding candidate and whether the setting changes that tier’s current order), projects with `only` lists; each with `until`, set by, reason and `queuedAffected`. Plus visible queued runs and their wait reasons, the open suggestions, the placement order in plain words, and the latest picks and moves with their reasons. | Person; rows filtered by existing visibility |
-| `balance_summary {}` | Counts of occupied slots, queued agent runs and out-of-intake hosts, with the same visibility and counting rules as `balance_view`. | Person; rows filtered by existing visibility |
+| `balance_summary {}` | Counts of occupied slots, queued task runs and out-of-intake hosts, with the same visibility and counting rules as `balance_view`. See [Balance summary](#balance-summary). | Person; rows filtered by existing visibility |
 | `balance_set {item, field, value, preferenceScope?, until?, reason?, dryRun?}` | Writes one field above, with its audit row and wakes dispatch. With `dryRun`, writes nothing and returns what would change: queued runs that would move or wait, running work left as is. Without it, returns the same report and the change id. For a harness or model, the default scope is `installation`. Pass `preferenceScope: "director"` to narrow the caller’s own work. | As in [Balance state](#balance-state) |
 | `balance_undo {change}` | Restores the previous value and wakes dispatch. If that field has changed again, returns a conflict. | Same as the change |
 | `hosts_update {id, intake?, maxConcurrent?, harnesses?, autoUpdate?}` | Updates host settings, including intake, cap and harness placement. | Host holder or owner |
@@ -149,6 +149,21 @@ Fleet exposes all four balancing tools (`balance_view`, `balance_set`, `balance_
 Host cap and resource intake use the existing host and subscription settings. Project restrictions are saved as a project revision. An expiry restores the standing setting and adds an audit row. Newer edits take precedence.
 
 **HAL0.** HAL0 maps a request to `balance_set`, runs it with `dryRun` first, then applies it and answers in one line what moved: "Mac out until 09:00: 5 queued runs move to pds, 2 running finish on the Mac." "Antigravity wherever possible" is `balance_set {item: harness antigravity, field: preference, value: prefer, until: <timestamp>}`. "Put it back" is `balance_undo` of its last change. These are ordinary settings, not radical actions, so no confirmation card is needed (OR-61). HAL0's daily brief names open suggestions.
+
+## Balance summary
+
+`balance_summary` reports, for the requested project, the agent runs of project work, tasks and conversations: `running` and `queued` count each once. Model and harness qualification runs (an experiment, no task) are never part of that count or the project queue: they form the separate `qualification` entry of `groups`. Each group lists its waits as `{reason, count}`, and each wait carries its own recorded cause with its own time: a quota wait with its reset time, a paused subscription with its resume time. One reason never stands for all, and a quota observation never hides a pause: the pause of the subscription a run is pinned to is read from the subscription when the summary is built, also for a scoped caller, who gets the time without the name. Scoped callers get the category and time, not names outside their scope. Reporting only: the summary changes no run state, admission, dispatch or pause.
+
+Example reply (invented), two task runs on Codex and eight qualification runs waiting:
+
+```json
+{"running": 2, "queued": 0, "hostsOut": 0,
+ "groups": [
+  {"kind": "task", "running": 2, "queued": 0, "waits": []},
+  {"kind": "qualification", "running": 0, "queued": 8, "waits": [
+   {"reason": "Waiting for Antigravity quota, resets Dec 14, 21:00 UTC", "count": 6},
+   {"reason": "Subscription fleet-primary is Paused until Dec 15, 15:10 UTC", "count": 2}]}]}
+```
 
 ## Interface
 
