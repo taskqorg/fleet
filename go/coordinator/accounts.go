@@ -1749,6 +1749,7 @@ type resolvedAccount struct {
 	ObservedAt          json.RawMessage `json:"observedAt"`
 	Holder              string          `json:"holder"`
 	Taken               bool            `json:"taken"`
+	Loan                string          `json:"loan,omitempty"` // why this work borrowed the subscription without a take rule
 	paused              bool
 	verifyQuotaIdentity bool
 }

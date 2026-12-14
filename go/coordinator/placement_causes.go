@@ -533,12 +533,16 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 	var harnesses, paused []string
 	refused := false
 	for _, c := range cs {
+		if c.noShare { // a kind the installation gives no share is not a route to wait for
+			continue
+		}
 		if c.Skipped == "" {
 			return "", "", ""
 		}
 		code, _ := ClassifyCauseString(c.Cause)
 		switch {
-		case eligibilityRefusal(code):
+		case eligibilityRefusal(code), code == RefusalPlacementOnlySubscription && c.Subscription == nil:
+			// The project's own subscription list leaves the director no subscription at all.
 			refused = true
 		case code == RefusalSubscriptionPaused && c.Subscription != nil:
 			if name := firstString(deref(c.Subscription.Name), c.Subscription.ID); !slices.Contains(paused, name) {

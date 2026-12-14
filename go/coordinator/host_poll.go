@@ -1073,7 +1073,7 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 		return false, err
 	}
 	return account.Intake != "paused" && account.Holder == binding.Holder &&
-		(account.Holder == director.Email || fullAccess(director) || project != "" && inList(takeProjectsOf(account.Take), project)), nil
+		(binding.Loan != "" || account.Holder == director.Email || fullAccess(director) || project != "" && inList(takeProjectsOf(account.Take), project)), nil
 }
 
 // pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
