@@ -99,7 +99,7 @@ SELECT host_id::text AS host_id, coalesce(harness,'')::text AS harness, count(*)
 -- The runs on hosts the caller may see (row-level security), per host oldest start first: the order slot tiles fill.
 -- A host job shows once it runs (work-allocation B7), as dispatch counts it.
 SELECT e.host_id::text AS host_id, e.id, e.state::text AS state, e.started_at, e.task_id, e.session_id,
- coalesce(t.code, s.code) AS code, coalesce(nullif(t.title,''), s.title) AS title
+ coalesce(t.code, s.code) AS code, coalesce(nullif(t.title,''), s.title, replace(e.kind::text, '_', ' ')) AS title
  FROM execution e LEFT JOIN task t ON t.id = e.task_id LEFT JOIN session s ON s.id = e.session_id
  WHERE e.state IN ('preparing','running') AND e.host_id IS NOT NULL AND (e.kind <> 'host_job' OR e.state = 'running')
  ORDER BY e.host_id, e.started_at NULLS LAST, e.seq;

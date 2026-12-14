@@ -24,7 +24,7 @@ export function BalanceSummary(props: { passive?: boolean }) {
   });
   // Without a reading the line says why, not "Balance unknown".
   const reason = () => read.error ? `Balance could not be read: ${String(read.error)}` : read.data && (read.stale || read.state !== 'current') ? 'Balance reading is out of date, waiting for a fresh one' : undefined;
-  return <BalanceLine data={data()} reason={reason()} passive={props.passive} loading={read.state === 'updating' && !read.data && !read.error} onOpen={event => {
+  return <BalanceLine data={data()} reason={reason()} passive={props.passive} loading={!read.data && !read.error} onOpen={event => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     event.preventDefault();
     go('/system/balancing', { retainSource: true, opener: event.currentTarget as HTMLElement });
