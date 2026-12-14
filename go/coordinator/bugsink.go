@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -575,11 +576,11 @@ func bugsinkPendingPass(ctx context.Context, a *App) error {
 		// One decision per row in a GLOBAL transaction (the table in fleet-error-tracking.md, first match wins); every
 		// state it reads is read here, so a close, an alert or a replacement since the Bugsink read counts.
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			if live, err := q.db().BugsinkPendingHas(q.ctx(), db.BugsinkPendingHasParams{Issue: p.Issue, AlertedAt: p.AlertedAt}); err != nil || !live {
+			if live, err := q.db().BugsinkPendingHas(q.ctx(), db.BugsinkPendingHasParams{Issue: p.Issue, AlertedAt: pgtype.Timestamptz{Time: p.AlertedAt, Valid: true}}); err != nil || !live {
 				return err // a regression, an unmute or a replacement took this row; this observation is not about it
 			}
 			drop := func() error {
-				return q.db().BugsinkPendingDeleteRow(q.ctx(), db.BugsinkPendingDeleteRowParams{Issue: p.Issue, AlertedAt: p.AlertedAt})
+				return q.db().BugsinkPendingDeleteRow(q.ctx(), db.BugsinkPendingDeleteRowParams{Issue: p.Issue, AlertedAt: pgtype.Timestamptz{Time: p.AlertedAt, Valid: true}})
 			}
 			if now, err := bugsinkFleetProject(q, p.BugsinkProject); err != nil || now != fleetProject {
 				return err // the mapping moved since the read: it was read under another project's grant and rules
