@@ -952,7 +952,6 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 						}
 					}
 					return
-					return
 				}
 				if tc.failedCheck {
 					if task.State == "completed" {
