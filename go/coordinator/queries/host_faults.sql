@@ -34,7 +34,7 @@ FROM execution me JOIN execution a ON a.kind='agent_run' AND a.data ? 'hostFault
  AND ((me.task_id IS NOT NULL AND a.task_id=me.task_id) OR (me.task_id IS NULL AND a.session_id=me.session_id))
 WHERE me.id= @execution_id::text AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND NOT (s.data ? 'hostFaultOf')
   AND ((s.kind='agent_run' AND s.started_at IS NOT NULL AND EXISTS (SELECT 1 FROM command sc WHERE sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostFaultSeq')::bigint))
-   OR (s.kind='host_job' AND s.state='succeeded' AND s.seq > (a.data->>'hostFaultSeq')::bigint)))
+   OR (s.kind='host_job' AND s.state='succeeded' AND s.ended_at > a.ended_at)))
 ORDER BY a.host_id, a.ended_at DESC;
 
 -- name: HostFaultWaiters :many
@@ -48,7 +48,7 @@ FROM execution w WHERE w.kind='agent_run' AND w.state='preparing' AND w.host_id 
   AND ((w.task_id IS NOT NULL AND a.task_id=w.task_id) OR (w.task_id IS NULL AND a.session_id=w.session_id))
   AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND NOT (s.data ? 'hostFaultOf')
   AND ((s.kind='agent_run' AND s.started_at IS NOT NULL AND EXISTS (SELECT 1 FROM command sc WHERE sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostFaultSeq')::bigint))
-   OR (s.kind='host_job' AND s.state='succeeded' AND s.seq > (a.data->>'hostFaultSeq')::bigint))))
+   OR (s.kind='host_job' AND s.state='succeeded' AND s.ended_at > a.ended_at))))
 ORDER BY 1;
 
 -- name: HostFaultHosts :many
@@ -61,7 +61,7 @@ WHERE w.kind='agent_run' AND w.state='preparing' AND w.host_id IS NULL AND w.tom
  AND (w.task_id IS NULL OR EXISTS (SELECT 1 FROM task t WHERE t.id=w.task_id AND t.state IN ('queued','in_progress','waiting')))
  AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND NOT (s.data ? 'hostFaultOf')
   AND ((s.kind='agent_run' AND s.started_at IS NOT NULL AND EXISTS (SELECT 1 FROM command sc WHERE sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostFaultSeq')::bigint))
-   OR (s.kind='host_job' AND s.state='succeeded' AND s.seq > (a.data->>'hostFaultSeq')::bigint)))
+   OR (s.kind='host_job' AND s.state='succeeded' AND s.ended_at > a.ended_at)))
 ORDER BY 1;
 
 -- name: HostFaultReplay :one

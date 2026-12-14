@@ -408,7 +408,14 @@ func TestHostFaultRecoveryNeedsALaterStart(t *testing.T) {
 		t.Fatalf("a delayed receipt of an earlier start sent the victim back to %q", got)
 	}
 	// A successful host job after the fault (a readiness or repair check) proves the preparation works again.
-	lifecycleSQL(t, f.e, `INSERT INTO execution(id,kind,state,host_id,data) VALUES ($1,'host_job','succeeded','windows','{}')`, newID())
+	// The job was queued before the fault and completes after it.
+	job := newID()
+	lifecycleSQL(t, f.e, `INSERT INTO execution(id,kind,state,host_id,data) VALUES ($1,'host_job','running','windows','{}')`, job)
+	f.dispatch()
+	if f.hostOf(victim) != "" {
+		t.Fatal("a running host job is no recovery")
+	}
+	lifecycleSQL(t, f.e, `UPDATE execution SET state='succeeded',ended_at=now()+interval '1 second' WHERE id=$1`, job)
 	f.dispatch()
 	if got := f.hostOf(victim); got != "windows" {
 		t.Fatalf("after a successful host job the run must be placed again, got %q", got)
