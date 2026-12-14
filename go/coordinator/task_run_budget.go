@@ -75,7 +75,7 @@ func taskRunBudgetReached(q *Request, projectID, taskID string) error {
 	}
 	return problemRaise(q, "task-run-budget", Problem{
 		Cause: "task-run-budget:" + taskID, ProjectID: projectID, Rule: "task-run-budget", Severity: "normal",
-		Text: fmt.Sprintf("Task %s: %s. Propose one of two moves: narrow the task with the replan text, or ask the owner one question. To admit more runs, raise the project's taskRunBudget.", taskID, reason),
+		Text: fmt.Sprintf("Task %s: %s. To admit more runs, raise the project's taskRunBudget.", taskID, reason),
 		Data: runBudgetEvidence{TaskID: taskID, Runs: int(n), Budget: budget},
 	})
 }
