@@ -581,10 +581,11 @@ func bugsinkPendingPass(ctx context.Context, a *App) error {
 				if err != nil {
 					return err
 				}
-				if !closedAt.Valid || closedAt.Time.Unix() <= 0 || (is.LastSeen != nil && is.LastSeen.After(closedAt.Time)) {
-					if _, err := bugsinkProblem(q, p.Issue, p.BugsinkProject, "NEW", is.Title); err != nil {
-						return err
-					}
+				if closedAt.Valid && closedAt.Time.Unix() > 0 && (is.LastSeen == nil || !is.LastSeen.After(closedAt.Time)) {
+					return nil // held: a later event opens it
+				}
+				if _, err := bugsinkProblem(q, p.Issue, p.BugsinkProject, "NEW", is.Title); err != nil {
+					return err
 				}
 			}
 			return q.db().BugsinkPendingDelete(q.ctx(), p.Issue)
