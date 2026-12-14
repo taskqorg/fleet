@@ -540,7 +540,7 @@ func ciCheckSource(q *Request, row db.PublishingCiRecovery, p ciRecoveryPayload)
 		if err != nil {
 			return err
 		}
-		veto, err := q.db().AuditFleetRepublishVeto(q.ctx(), db.AuditFleetRepublishVetoParams{Number: strconv.FormatInt(row.Number, 10), Branch: deref(p.Target.Branch)})
+		veto, err := publishingVetoed(q, "fleet", projectpublisher.Repo, strconv.FormatInt(row.Number, 10), deref(p.Target.Branch))
 		if err != nil {
 			return err
 		}

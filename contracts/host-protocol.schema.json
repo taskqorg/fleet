@@ -3474,6 +3474,7 @@
         "expectedHeadSha": {"type": "string"},
         "mergeMethod": {"type": "string"},
         "autoMerge": {"type": "boolean"},
+        "operatorVetoSeq": {"type": "integer", "description": "Veto sequence this operator's exact-head request may pass. Other requests still observe the veto."},
         "sourceExecutionId": {"type": "string"},
         "title": {"type": "string"},
         "body": {"type": "string"},
@@ -3494,7 +3495,8 @@
       "properties": {
         "ok": {"type": "boolean"},
         "problemCode": {"type": "string"},
-        "mergeScopeChecked": {"type": "boolean"}
+        "mergeScopeChecked": {"type": "boolean"},
+        "mergeQueuePolicy": {"type": "string", "description": "Explicit queue policy admitted for this exact merge request. Absent when provider discovery is required."}
       }
     },
     "PublishingHostRecord": {

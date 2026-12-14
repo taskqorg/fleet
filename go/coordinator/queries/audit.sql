@@ -68,12 +68,12 @@ SELECT EXISTS (
    AND a.value->>'head' = @head::text AND a.value->>'lease' = @lease::text
 );
 
--- name: AuditFleetRepublishVeto :one
+-- name: AuditForgeMergeVeto :one
 -- Apply intent order. A receipt without intent can represent a legacy veto only
 -- when it came from a coordinator cancellation command, not a worker turn.
 WITH history AS (
  SELECT seq, field, value FROM audit_log
- WHERE target = 'publishing:taskqorg/fleet' AND project_id = 'fleet'
+ WHERE target = @target::text AND project_id = @project_id::text
    AND field IN ('publish_draft', 'republish_draft', 'status', 'merge_veto', 'merge_veto_legacy', 'merge_resume', 'cancel_merge_request')
    AND value->>'error' IS NULL
 ), binding AS (
@@ -111,12 +111,12 @@ WITH history AS (
     ))
 )
 SELECT coalesce((
- SELECT d.field <> 'merge_resume' FROM decisions d CROSS JOIN scope s
+ SELECT CASE WHEN d.field <> 'merge_resume' THEN d.seq ELSE 0 END FROM decisions d CROSS JOIN scope s
  WHERE (s.number = d.number OR s.branch = d.branch)
    AND (s.number IS NULL OR d.number IS NULL OR d.number = s.number)
    AND (s.branch IS NULL OR d.branch IS NULL OR d.branch = s.branch)
  ORDER BY d.seq DESC LIMIT 1
-), false)::boolean AS vetoed;
+), 0)::bigint AS veto_seq;
 
 -- name: AuditMergeAdmission :one
 SELECT field, at, value FROM audit_log

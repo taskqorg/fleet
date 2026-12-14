@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,6 +118,7 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 		!validForgeBranch(b.Branch) || !validForgeBranch(deref(b.BaseBranch)) {
 		return "", fail(403, "Merge permission receipt is outside the command scope")
 	}
+	var operatorVetoSeq int64
 	switch contract.CommandKind(c.Kind) {
 	case contract.CommandKindPublishing:
 		var p contract.PublishingCommandPayload
@@ -127,6 +129,9 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 			!strings.EqualFold(p.Repo, b.Repo) || p.BaseBranch != deref(b.BaseBranch) || (p.Branch != nil && *p.Branch != b.Branch) ||
 			(p.Number != nil && *p.Number != b.Number) || (p.ExpectedHeadSha != nil && *p.ExpectedHeadSha != b.HeadSha) {
 			return "", fail(403, "Merge permission receipt does not match the dispatched operation")
+		}
+		if deref(p.ExpectedHeadSha) == b.HeadSha && (p.Number != nil || p.Branch != nil) {
+			operatorVetoSeq = valueOr(p.OperatorVetoSeq)
 		}
 	case contract.CommandKindStart, contract.CommandKindInput:
 		e, err := getExecution(q, source)
@@ -171,6 +176,32 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 		if code != "" {
 			return code, associateMergePermission(q, source, code)
 		}
+		var admission any
+		if contract.DeclaresNoMergeQueue(project, ref, deref(b.BaseBranch)) {
+			var facts struct {
+				MergeQueuePolicy string `json:"mergeQueuePolicy"`
+				OperatorVetoSeq  int64  `json:"operatorVetoSeq,omitempty"`
+			}
+			if json.Unmarshal(b.Result, &facts) != nil || facts.MergeQueuePolicy != "none" {
+				return "", fail(409, "Publisher does not support the project's declared no-queue merge policy")
+			}
+			reviewed, err := recordedPublishingReview(q, project, ref, b.Branch, b.HeadSha, true)
+			if err != nil {
+				return "", err
+			}
+			if !reviewed {
+				return "", fail(409, "Declared no-queue delivery requires a recorded independent review of the exact head")
+			}
+			vetoSeq, err := publishingVetoSequence(q, project, ref.Slug, strconv.FormatInt(b.Number, 10), b.Branch)
+			if err != nil {
+				return "", err
+			}
+			if vetoSeq != 0 && vetoSeq != operatorVetoSeq {
+				return "", fail(409, "Delivery is on hold after a merge veto; ask the orchestrator to resume delivery")
+			}
+			facts.OperatorVetoSeq = vetoSeq
+			admission = facts
+		}
 		_, err = q.db().AuditMergeAdmission(q.ctx(), db.AuditMergeAdmissionParams{Target: binding, ProjectID: project})
 		if !errors.Is(err, pgx.ErrNoRows) {
 			if err == nil {
@@ -178,7 +209,7 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 			}
 			return "", err
 		}
-		return "", audit(q, binding, "merge_admitted", nil, nil, auditExtra{ProjectID: &project})
+		return "", audit(q, binding, "merge_admitted", nil, admission, auditExtra{ProjectID: &project})
 	}
 	admitted, err := q.db().AuditMergeAdmission(q.ctx(), db.AuditMergeAdmissionParams{Target: binding, ProjectID: project})
 	if errors.Is(err, pgx.ErrNoRows) {

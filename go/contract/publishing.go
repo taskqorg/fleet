@@ -19,6 +19,14 @@ type RepoRef struct {
 	Slug     string // repository path without leading/trailing slash or .git (e.g. "taskqorg/fleet", "gradus/cyprusbz")
 }
 
+const LeadAssistantCIJob = "check"
+
+// DeclaresNoMergeQueue records Q-LA-4 for the one authorized publishing target.
+func DeclaresNoMergeQueue(project string, ref RepoRef, base string) bool {
+	return project == "lead-assistant" && ref.Provider == "github" && ref.Host == "github.com" &&
+		strings.EqualFold(ref.Slug, "taskqorg/lead-assistant") && base == "main"
+}
+
 // PublishingHostCapability returns the capability string for a publishing grant on a host.
 func PublishingHostCapability(provider, host, slug string) string {
 	return "publishing:" + provider + ":" + strings.ToLower(host) + ":" + slug

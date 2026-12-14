@@ -998,7 +998,7 @@ func checkAppPublishingVeto(q *Request, op *projectpublisher.Operation) error {
 	if op.Number > 0 {
 		number = strconv.FormatInt(op.Number, 10)
 	}
-	vetoed, err := q.db().AuditFleetRepublishVeto(q.ctx(), db.AuditFleetRepublishVetoParams{Number: number, Branch: op.Branch})
+	vetoed, err := publishingVetoed(q, "fleet", projectpublisher.Repo, number, op.Branch)
 	if err != nil {
 		return err
 	}

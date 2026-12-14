@@ -112,7 +112,7 @@ func reserveCancelledCIRerun(q *Request, t db.Task, target deliveryRecoveryTarge
 	if err != nil || !reviewed {
 		return false, err
 	}
-	veto, err := q.db().AuditFleetRepublishVeto(q.ctx(), db.AuditFleetRepublishVetoParams{Number: w.Number, Branch: w.Branch})
+	veto, err := publishingVetoed(q, "fleet", target.ref.Slug, w.Number, w.Branch)
 	if err != nil || veto {
 		return veto, err
 	}

@@ -562,7 +562,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if o.head == "" {
 		return problem(deliveryUnread, "Fleet could not establish the current published head")
 	}
-	reviewed, err := deliveryRecoveryReviewed(q, deref(t.ProjectID), target.ref, w.Branch, o.head)
+	project := deref(t.ProjectID)
+	declared := contract.DeclaresNoMergeQueue(project, target.ref, w.BaseBranch)
+	reviewed, err := recordedPublishingReview(q, project, target.ref, w.Branch, o.head, declared)
 	if err != nil {
 		return err
 	}
@@ -579,8 +581,12 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if work.code == "" {
 		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
 	}
-	if target.ref.Provider == "github" && target.ref.Slug == githubPublicRepo {
-		veto, err := q.db().AuditFleetRepublishVeto(q.ctx(), db.AuditFleetRepublishVetoParams{Number: w.Number, Branch: w.Branch})
+	if declared || target.ref.Provider == "github" && target.ref.Slug == githubPublicRepo {
+		vetoProject := "fleet"
+		if declared {
+			vetoProject = project
+		}
+		veto, err := publishingVetoed(q, vetoProject, target.ref.Slug, w.Number, w.Branch)
 		if err != nil {
 			return err
 		}
@@ -789,8 +795,23 @@ func deliveryRecoveryBinding(q *Request, target deliveryRecoveryTarget, s *agent
 }
 
 func deliveryRecoveryReviewed(q *Request, project string, ref contract.RepoRef, branch, head string) (bool, error) {
+	return recordedPublishingReview(q, project, ref, branch, head, false)
+}
+
+func recordedPublishingReview(q *Request, project string, ref contract.RepoRef, branch, head string, independentOnly bool) (bool, error) {
 	return q.db().DeliveryRecoveryReviewed(q.ctx(), db.DeliveryRecoveryReviewedParams{
-		ForgeTarget: "forge:" + ref.Slug + ":" + head, ProjectID: project, Branch: branch, Head: head, Host: ref.Host, Provider: ref.Provider,
+		ForgeTarget: "forge:" + ref.Slug + ":" + head, ProjectID: project, Branch: branch, Head: head, Host: ref.Host, Provider: ref.Provider, IndependentOnly: independentOnly,
+	})
+}
+
+func publishingVetoed(q *Request, project, repo, number, branch string) (bool, error) {
+	seq, err := publishingVetoSequence(q, project, repo, number, branch)
+	return seq != 0, err
+}
+
+func publishingVetoSequence(q *Request, project, repo, number, branch string) (int64, error) {
+	return q.db().AuditForgeMergeVeto(q.ctx(), db.AuditForgeMergeVetoParams{
+		Target: "publishing:" + repo, ProjectID: project, Number: number, Branch: branch,
 	})
 }
 

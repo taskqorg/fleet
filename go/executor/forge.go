@@ -475,6 +475,9 @@ type pubView struct {
 	MergeStateStatus string
 	ChecksState      string
 	ReviewState      string
+	GitHub           forgePRView
+	QueueEnabled     *bool
+	NoQueueAdmitted  bool
 	Raw              any
 }
 
@@ -484,18 +487,28 @@ type forgePR struct {
 }
 
 type forgePRView struct {
-	ID               string `json:"id"`
-	Number           int64  `json:"number"`
-	URL              string `json:"url"`
-	Title            string `json:"title"`
-	IsDraft          bool   `json:"isDraft"`
-	State            string `json:"state"`
-	BaseRefName      string `json:"baseRefName"`
-	HeadRefOid       string `json:"headRefOid"`
-	HeadRefName      string `json:"headRefName"`
-	Mergeable        string `json:"mergeable"`
-	MergeStateStatus string `json:"mergeStateStatus"`
-	AutoMergeRequest any    `json:"autoMergeRequest"`
+	ID                string `json:"id"`
+	Number            int64  `json:"number"`
+	URL               string `json:"url"`
+	Title             string `json:"title"`
+	IsDraft           bool   `json:"isDraft"`
+	State             string `json:"state"`
+	BaseRefName       string `json:"baseRefName"`
+	HeadRefOid        string `json:"headRefOid"`
+	HeadRefName       string `json:"headRefName"`
+	Mergeable         string `json:"mergeable"`
+	MergeStateStatus  string `json:"mergeStateStatus"`
+	AutoMergeRequest  any    `json:"autoMergeRequest"`
+	IsCrossRepository *bool  `json:"isCrossRepository"`
+	StatusCheckRollup []struct {
+		Type         string `json:"__typename"`
+		Name         string `json:"name"`
+		Context      string `json:"context"`
+		WorkflowName string `json:"workflowName"`
+		Status       string `json:"status"`
+		Conclusion   string `json:"conclusion"`
+		State        string `json:"state"`
+	} `json:"statusCheckRollup"`
 }
 
 type gitlabMRView struct {
@@ -529,8 +542,11 @@ type forgeGraphQLQueueReply struct {
 	Data struct {
 		Repository struct {
 			PullRequest struct {
-				ID               string `json:"id"`
-				AutoMergeRequest *struct {
+				ID                  string `json:"id"`
+				HeadRefOid          string `json:"headRefOid"`
+				BaseRefName         string `json:"baseRefName"`
+				IsMergeQueueEnabled *bool  `json:"isMergeQueueEnabled"`
+				AutoMergeRequest    *struct {
 					EnabledAt string `json:"enabledAt"`
 				} `json:"autoMergeRequest"`
 				MergeQueueEntry *struct {
@@ -899,7 +915,11 @@ func (a githubAdapter) viewSelector(ctx forgeContext) string {
 }
 
 func (a githubAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubView, M, error) {
-	b, stderr, err := forgeRun(forgeCommand(ctx, "gh", "pr", "view", a.viewSelector(ctx), "--repo", a.repoArg(ctx), "--json", "id,number,url,isDraft,state,baseRefName,headRefOid,headRefName,mergeable,statusCheckRollup,mergeStateStatus,autoMergeRequest"))
+	fields := "id,number,url,isDraft,state,baseRefName,headRefOid,headRefName,mergeable,statusCheckRollup,mergeStateStatus,autoMergeRequest"
+	if a.declaresNoMergeQueue(ctx, ctx.Base) {
+		fields += ",isCrossRepository"
+	}
+	b, stderr, err := forgeRun(forgeCommand(ctx, "gh", "pr", "view", a.viewSelector(ctx), "--repo", a.repoArg(ctx), "--json", fields))
 	if err != nil {
 		var exit *exec.ExitError
 		// Keep gh's branch selection and check rollup. Confirm its no-PR diagnostic with a provider list.
@@ -930,16 +950,27 @@ func (a githubAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubV
 		NodeID: pr.ID, Number: pr.Number, URL: pr.URL, Title: pr.Title, IsDraft: pr.IsDraft, State: pr.State,
 		BaseRefName: pr.BaseRefName, HeadRefOid: pr.HeadRefOid, HeadRefName: pr.HeadRefName,
 		Kind: "pull_request", AutoMergeEnabled: pr.AutoMergeRequest != nil,
-		Mergeable: pr.Mergeable, MergeStateStatus: pr.MergeStateStatus,
+		Mergeable: pr.Mergeable, MergeStateStatus: pr.MergeStateStatus, GitHub: pr,
 	}
 	m, _ := v.(M)
 	if m == nil {
 		m = M{}
 	}
 	if pr.State == "OPEN" && pr.Number > 0 && !pr.IsDraft {
-		if mq := a.mergeQueueEntry(ctx, pr.Number); mq != nil {
-			m["mergeQueueEntry"] = mq
-			view.AutoMergeEnabled = true
+		if info, err := a.mergeQueueInfo(ctx, pr.Number); err == nil {
+			observed := info.Data.Repository.PullRequest
+			if mq := observed.MergeQueueEntry; mq != nil {
+				entry := M{"state": mq.State}
+				if mq.Position != nil {
+					entry["position"] = *mq.Position
+				}
+				m["mergeQueueEntry"] = entry
+				view.AutoMergeEnabled = true
+			}
+			if a.declaresNoMergeQueue(ctx, pr.BaseRefName) && observed.ID == pr.ID &&
+				observed.HeadRefOid == pr.HeadRefOid && observed.BaseRefName == pr.BaseRefName {
+				view.QueueEnabled = observed.IsMergeQueueEnabled
+			}
 		}
 	}
 	m["provider"] = "github"
@@ -955,25 +986,16 @@ func (a githubAdapter) mergeQueueInfo(ctx forgeContext, number int64) (forgeGrap
 	if len(parts) != 2 || number <= 0 {
 		return r, errors.New("invalid pull request number")
 	}
-	q := `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){id autoMergeRequest{enabledAt} mergeQueueEntry{id state position}}}}`
+	fields := "id autoMergeRequest{enabledAt} mergeQueueEntry{id state position}"
+	if a.declaresNoMergeQueue(ctx, ctx.Base) {
+		fields += " headRefOid baseRefName isMergeQueueEnabled"
+	}
+	q := `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){` + fields + `}}}`
 	b, stderr, err := forgeRun(forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "graphql", "-f", "query="+q, "-f", "owner="+parts[0], "-f", "name="+parts[1], "-F", "n="+strconv.FormatInt(number, 10)))
 	if err != nil {
 		return r, forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
 	}
 	return typedRaw[forgeGraphQLQueueReply](b), nil
-}
-
-func (a githubAdapter) mergeQueueEntry(ctx forgeContext, number int64) any {
-	r, err := a.mergeQueueInfo(ctx, number)
-	if err != nil || r.Data.Repository.PullRequest.MergeQueueEntry == nil {
-		return nil
-	}
-	mq := r.Data.Repository.PullRequest.MergeQueueEntry
-	out := M{"state": mq.State}
-	if mq.Position != nil {
-		out["position"] = *mq.Position
-	}
-	return out
 }
 
 func (a githubAdapter) baseHasMergeQueue(ctx forgeContext, base string) (bool, error) {
@@ -987,6 +1009,35 @@ func (a githubAdapter) baseHasMergeQueue(ctx forgeContext, base string) (bool, e
 		}
 	}
 	return false, nil
+}
+
+func (a githubAdapter) declaresNoMergeQueue(ctx forgeContext, base string) bool {
+	return contract.DeclaresNoMergeQueue(ctx.ProjectId, contract.RepoRef{Provider: "github", Host: a.ghHost(), Slug: ctx.Repo}, base)
+}
+
+func declaredNoQueueChecks(pr pubView) error {
+	var ci, review bool
+	for _, check := range pr.GitHub.StatusCheckRollup {
+		switch {
+		case check.Type == "CheckRun" && check.WorkflowName == "CI" && check.Name == contract.LeadAssistantCIJob:
+			if check.Status != "COMPLETED" || check.Conclusion != "SUCCESS" {
+				return errors.New("required CI / check did not pass on the expected head")
+			}
+			ci = true
+		case check.Type == "StatusContext" && check.Context == "code-review":
+			if check.State != "SUCCESS" {
+				return errors.New("code-review did not pass on the expected head")
+			}
+			review = true
+		}
+	}
+	if !ci {
+		return errors.New("required CI / check is missing on the expected head")
+	}
+	if !review {
+		return errors.New("code-review is missing on the expected head")
+	}
+	return nil
 }
 
 func (a githubAdapter) postCodeReview(ctx forgeContext, sha, desc, targetURL string) error {
@@ -1037,9 +1088,13 @@ func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 	if pr.NodeID == "" || !validForgeHex40(pr.HeadRefOid) {
 		return errors.New("project pull request merge identity unavailable")
 	}
-	queue, err := a.baseHasMergeQueue(ctx, base)
-	if err != nil {
-		return err
+	var queue bool
+	if !pr.NoQueueAdmitted {
+		var err error
+		queue, err = a.baseHasMergeQueue(ctx, base)
+		if err != nil {
+			return err
+		}
 	}
 	query, vars := projectpublisher.GitHubMergeMutation(pr.NodeID, pr.HeadRefOid, method, pr.MergeStateStatus, queue)
 	args := []string{"api", "--hostname", a.ghHost(), "--include", "graphql", "-f", "query=" + query}
@@ -1080,6 +1135,22 @@ func (a githubAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 		if value == nil {
 			return errors.New("project-delivery-unconfirmed: GitHub merge mutation did not return a result")
 		}
+	}
+	if pr.NoQueueAdmitted {
+		raw := result.Data["mergePullRequest"]
+		if raw == nil {
+			return errors.New("project-delivery-unconfirmed: GitHub did not return an exact-head merge")
+		}
+		merged := typedRaw[struct {
+			PullRequest struct {
+				State      string `json:"state"`
+				HeadRefOid string `json:"headRefOid"`
+			} `json:"pullRequest"`
+		}](*raw).PullRequest
+		if merged.State != "MERGED" || merged.HeadRefOid != pr.HeadRefOid {
+			return errors.New("project-delivery-unconfirmed: GitHub did not confirm the expected head merged")
+		}
+		pr.State = merged.State
 	}
 	return nil
 }
@@ -2038,6 +2109,12 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			rawMap["expectedHeadSha"] = expectedSha
 			rawMap["headMatchesExpected"] = view.HeadRefOid == expectedSha
 		}
+		if contract.DeclaresNoMergeQueue(ctx.ProjectId, ref, ctx.Base) && view.BaseRefName == ctx.Base {
+			rawMap["mergeQueuePolicy"] = "none"
+			if view.QueueEnabled != nil {
+				rawMap["isMergeQueueEnabled"] = *view.QueueEnabled
+			}
+		}
 		if strings.EqualFold(view.State, "OPEN") || strings.EqualFold(view.State, "OPENED") {
 			hasConflicts, _ := rawMap["has_conflicts"].(bool)
 			obs := contract.ForgeBaseState(ref.Provider, view.Mergeable, view.MergeStateStatus, hasConflicts, view.HeadRefOid, time.Now().UTC())
@@ -2178,17 +2255,45 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		if pr.BaseRefName == "" || pr.BaseRefName != ctx.Base {
 			return nil, errors.New("pull/merge request target branch differs from the project publishing base")
 		}
+		declared := contract.DeclaresNoMergeQueue(ctx.ProjectId, ref, pr.BaseRefName)
+		if declared {
+			if !strings.EqualFold(ctx.Repo, ref.Slug) || expectedSha == "" || pr.HeadRefName == "" ||
+				pr.GitHub.IsCrossRepository == nil || *pr.GitHub.IsCrossRepository ||
+				(ctx.Number != 0 && ctx.Number != pr.Number) {
+				return nil, errors.New("declared no-queue delivery requires a bound same-repository PR and exact expectedHeadSha")
+			}
+			if err := declaredNoQueueChecks(pr); err != nil {
+				return nil, err
+			}
+			if pr.Mergeable != "MERGEABLE" || pr.MergeStateStatus != "CLEAN" {
+				return nil, errors.New("GitHub has not confirmed a clean, mergeable pull request")
+			}
+			if pr.QueueEnabled == nil || *pr.QueueEnabled {
+				return nil, errors.New("GitHub has not confirmed the declared no-queue policy on the expected head")
+			}
+			if _, err := adapter.verifyActorAndPush(ctx); err != nil {
+				return nil, err
+			}
+		}
 		if ctx.ReportPublishing || ctx.CommandId != "" && ctx.HostId != "" {
 			if reqID == "" {
 				reqID = newID()
 			}
-			reply := journalPublishingRecord(ctx, ref, adapter, contract.ForgeMergeScopeCheck, pr, reqID, nil, nil)
+			var preflight M
+			if declared {
+				preflight = M{"mergeQueuePolicy": "none"}
+			}
+			reply := journalPublishingRecord(ctx, ref, adapter, contract.ForgeMergeScopeCheck, pr, reqID, preflight, nil)
 			if !reply.Ok || (reply.MergeScopeChecked == nil || !*reply.MergeScopeChecked) {
 				return nil, errors.New("project-delivery-unconfirmed: Fleet merge permission preflight unavailable")
 			}
 			if code := str0(reply.ProblemCode); code != "" {
 				return nil, errors.New(contract.ForgePermissionDenied + ": merge is waiting for " + code)
 			}
+			pr.NoQueueAdmitted = declared && str0(reply.MergeQueuePolicy) == "none"
+		}
+		if declared && !pr.NoQueueAdmitted {
+			return nil, errors.New("project-delivery-unconfirmed: Fleet no-queue admission unavailable")
 		}
 		if err := adapter.requestMerge(ctx, &pr, method); err != nil {
 			if contract.IsMergePermissionError(err.Error()) {
@@ -2198,13 +2303,19 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			}
 			return nil, err
 		}
-		pr.AutoMergeEnabled = true
+		pr.AutoMergeEnabled = pr.State != "MERGED"
 		out := M{
 			"action": "request_merge", "provider": ref.Provider, "host": ref.Host, "repo": ref.Slug,
 			"branch": firstStr(pr.HeadRefName, ctx.Branch), "kind": adapter.kind(),
-			"requested": true, "autoMergeEnabled": true, "mergeMethod": method,
+			"requested": true, "autoMergeEnabled": pr.AutoMergeEnabled, "mergeMethod": method,
 			"prNumber": pr.Number, "number": pr.Number, "prUrl": pr.URL, "url": pr.URL,
 			"headSha": pr.HeadRefOid, "note": "Read status to establish the resulting state; required checks and independent review still apply.",
+		}
+		if declared {
+			out["state"], out["mergeQueuePolicy"] = pr.State, "none"
+			if pr.State == "MERGED" {
+				out["note"] = "GitHub confirmed the expected head merged. Read status to verify the resulting state."
+			}
 		}
 		if pr.MergeQueued {
 			out["mergeQueued"] = true

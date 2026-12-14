@@ -450,16 +450,18 @@ SELECT EXISTS (
  AND project_id = $2::text AND value->>'headSha' = $3::text
  AND value->>'branch' = $4::text
  AND value->>'host' = $5::text AND value->>'provider' = $6::text
+ AND (NOT $7::boolean OR value->>'independent' = 'true')
 )::boolean
 `
 
 type DeliveryRecoveryReviewedParams struct {
-	ForgeTarget string
-	ProjectID   string
-	Head        string
-	Branch      string
-	Host        string
-	Provider    string
+	ForgeTarget     string
+	ProjectID       string
+	Head            string
+	Branch          string
+	Host            string
+	Provider        string
+	IndependentOnly bool
 }
 
 func (q *Queries) DeliveryRecoveryReviewed(ctx context.Context, arg DeliveryRecoveryReviewedParams) (bool, error) {
@@ -470,6 +472,7 @@ func (q *Queries) DeliveryRecoveryReviewed(ctx context.Context, arg DeliveryReco
 		arg.Branch,
 		arg.Host,
 		arg.Provider,
+		arg.IndependentOnly,
 	)
 	var column_1 bool
 	err := row.Scan(&column_1)
