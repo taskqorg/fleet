@@ -972,17 +972,17 @@ func discardFrozenReviewWakes(q *Request, taskID string) error {
 		return err
 	}
 	for _, round := range rounds {
-		queued, err := queuedMessages(q, db.QueuedMessagesParams{
-			RequestID: ptr("wake:" + round.ExecutionID), State: ptr("queued"),
-		})
-		if err != nil {
-			return err
-		}
-		for _, message := range queued {
-			if message.Source == "wake" {
-				message.State, message.Error = "cancelled", "review findings superseded by replan"
-				if err := queuedMessagePut(q, &message); err != nil {
-					return err
+		for _, id := range []string{"wake:" + round.ExecutionID, reviewResultWake + round.ExecutionID} {
+			queued, err := queuedMessages(q, db.QueuedMessagesParams{RequestID: ptr(id), State: ptr("queued")})
+			if err != nil {
+				return err
+			}
+			for _, message := range queued {
+				if message.Source == "wake" {
+					message.State, message.Error = "cancelled", "review findings superseded by replan"
+					if err := queuedMessagePut(q, &message); err != nil {
+						return err
+					}
 				}
 			}
 		}

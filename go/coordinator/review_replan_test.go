@@ -109,6 +109,8 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		VALUES ($1, $2, $3, 'fleet', 'queued', 'An earlier queued request.')`, newID(), writer, taskID)
 	lifecycleSQL(t, e, `INSERT INTO queued_message(id, session_id, task_id, project_id, state, text, request_id, source)
 		VALUES ($1, $2, $3, 'fleet', 'queued', 'A frozen review result.', $4, 'wake')`, newID(), writer, taskID, "wake:"+oldReview)
+	lifecycleSQL(t, e, `INSERT INTO queued_message(id, session_id, task_id, project_id, state, text, request_id, source)
+		VALUES ($1, $2, $3, 'fleet', 'queued', 'A frozen fallback review result.', $4, 'wake')`, newID(), writer, taskID, reviewResultWake+oldReview)
 	pendingRetry := newID()
 	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data)
 		VALUES ($1,$2,$3,'fleet','An expired review report.',$4)`,
@@ -178,6 +180,10 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	FROM task WHERE id=$1`, taskID).Scan(&stored, &check, &state, &wait); err != nil || stored != next || check != newCheck ||
 		state != "in_progress" || wait != "" {
 		t.Fatalf("stored task = %q, liveCheck=%q, state=%q, wait=%q (err %v)", stored, check, state, wait, err)
+	}
+	var fallbackState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM queued_message WHERE session_id=$1 AND text='A frozen fallback review result.'`, writer).Scan(&fallbackState); err != nil || fallbackState != "cancelled" {
+		t.Fatalf("fallback wake after replan: %q (%v)", fallbackState, err)
 	}
 	var frozenState, ordinaryState string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
