@@ -252,7 +252,7 @@ func stageContextFile(input, rel string, data []byte) error {
 	if err = root.MkdirAll(filepath.Dir(rel), 0700); err != nil {
 		return err
 	}
-	tmp := rel + "." + strconv.Itoa(os.Getpid()) + "." + strconv.FormatInt(time.Now().UnixNano(), 36) + ".tmp"
+	tmp := filepath.Join(filepath.Dir(rel), ".stage-"+strconv.Itoa(os.Getpid())+"."+strconv.FormatInt(time.Now().UnixNano(), 36))
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err

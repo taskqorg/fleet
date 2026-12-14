@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -27,6 +28,11 @@ func TestStageContextFileRecoveryAndCollision(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, rel)); string(b) != string(data) {
 		t.Fatal("mismatched input overwritten")
+	}
+	// a maximum-length basename still stages
+	long := "context-sources/specq/abc/" + strings.Repeat("x", 255)
+	if err := stageContextFile(dir, long, data); err != nil {
+		t.Fatalf("long name: %v", err)
 	}
 	// non-regular input is refused
 	rel2 := "context-sources/specq/abc/b.md"
