@@ -12,6 +12,7 @@ import (
 
 const (
 	lateStartReceiptReason = "The abandoned run's terminal start receipt arrived"
+	reviewResultWake       = "wake:review-result:"
 	lateStartReceiptWake   = "wake:receipt-restored:"
 )
 

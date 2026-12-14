@@ -467,6 +467,31 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 		})
 	}
 
+	t.Run("earlier wake text keeps its id and the result is delivered once", func(t *testing.T) {
+		run := "conflicting-wake"
+		seedReview(run, "read")
+		lifecycleSQL(t, e, `UPDATE execution SET state='failed' WHERE id=$1`, run)
+		lifecycleSQL(t, e, `INSERT INTO review_result_work (execution_id,status) VALUES ($1,'failed')`, run)
+		lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,request_id,text,state,source)
+			VALUES ('conflicting-earlier','requester','hello-world',$1,'earlier wake text','queued','wake')`, "wake:"+run)
+		for range 2 {
+			if err := runResult(run, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var delivered bool
+		var wakes int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT delivered_at IS NOT NULL FROM review_result_work WHERE execution_id=$1),
+			(SELECT count(*) FROM queued_message WHERE session_id='requester' AND request_id=$2)`,
+			run, reviewResultWake+run).Scan(&delivered, &wakes); err != nil {
+			t.Fatal(err)
+		}
+		if !delivered || wakes != 1 {
+			t.Fatalf("conflicting wake: delivered=%t result wakes=%d", delivered, wakes)
+		}
+	})
+
 }
 
 func TestReviewResultDueSkipsRestoredArtifactWaits(t *testing.T) {
@@ -486,4 +511,5 @@ func TestReviewResultDueSkipsRestoredArtifactWaits(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+
 }

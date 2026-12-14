@@ -1399,7 +1399,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 // and a board wake, which carries a whole post, keep their own turns.
 func foldable(m agentQueued) bool {
 	return m.Source == "wake" && strings.HasPrefix(m.RequestID, "wake:") &&
-		!strings.HasPrefix(m.RequestID, lateStartReceiptWake) && len(m.AttachmentRequest) == 0
+		!strings.HasPrefix(m.RequestID, lateStartReceiptWake) && !strings.HasPrefix(m.RequestID, reviewResultWake) && len(m.AttachmentRequest) == 0
 }
 
 // foldedText: the text of one turn for several waiting child wakes, oldest first. The finished turns of one child
@@ -1593,8 +1593,21 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 		prefix = "Fleet: a late terminal receipt corrected the outcome of your session"
 		result += " Use the retained result and check current task state before acting."
 	}
-	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID,
-		Text: ptr(fmt.Sprintf(`%s %s%s`+wakeResultOpen+`%s: %s.%s%s`+wakeResultClose+`{sessionId:"%s"}.`, prefix, s.ID, role, e.ID, status, report, result, s.ID))}, "wake")
+	text := fmt.Sprintf(`%s %s%s`+wakeResultOpen+`%s: %s.%s%s`+wakeResultClose+`{sessionId:"%s"}.`, prefix, s.ID, role, e.ID, status, report, result, s.ID)
+	if reviewDelivery {
+		// An earlier wake for this execution kept the id with other text (for example before its result
+		// was stored). Retrying that id would conflict forever; the stored result gets its own stable id.
+		if sent, err := messagesBySession(q, parentSid, &requestID); err != nil {
+			return err
+		} else if len(sent) > 0 && sent[0].Text != text {
+			requestID = reviewResultWake + e.ID
+		} else if queued, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &parentSid, RequestID: &requestID}); err != nil {
+			return err
+		} else if len(queued) > 0 && queued[0].Text != text {
+			requestID = reviewResultWake + e.ID
+		}
+	}
+	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID, Text: &text}, "wake")
 	if !reviewDelivery && pgCode(err) == "" {
 		return nil
 	}
