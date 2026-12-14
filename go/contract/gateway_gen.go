@@ -45,6 +45,7 @@ type CallLine struct {
 	Phase              *CallPhase       `json:"phase,omitempty"`
 	ProviderAttemptAt  *int64           `json:"providerAttemptAt,omitempty"`
 	RetriedAfterStatus *int64           `json:"retriedAfterStatus,omitempty"`
+	SqlState           *string          `json:"sqlState,omitempty"`
 	StartedAt          int64            `json:"startedAt"`
 	Status             int64            `json:"status"`
 	TokenSha256        *string          `json:"tokenSha256,omitempty"`

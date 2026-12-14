@@ -187,7 +187,22 @@ func TestAccessPostgresReadGrant(t *testing.T) {
 	if stamp := g.line(q, a).CallFailureClasses; stamp == nil || *stamp != contract.CallFailureClassesVersion {
 		t.Fatalf("split query refusal lacks its capability stamp: %v", stamp)
 	}
-	if a := call("sql_query", "INSERT INTO schema_migration VALUES ('x')"); a.err != "bad-query" {
+	if a.sqlState != "42501" || g.line(q, a).SqlState == nil || *g.line(q, a).SqlState != "42501" {
+		t.Fatalf("privilege refusal state %q", a.sqlState)
+	}
+	for sql, want := range map[string]string{
+		"SELECT id FROM schema_migrations": "42P01", // missing object
+		"SELECT id FROM":                   "42601", // syntax
+		"SELECT 1/0":                       "22012", // data
+	} {
+		if a := call("sql_query", sql); a.err != "query-refused" || a.sqlState != want || strings.Contains(string(g.line(q, a).Output), want) {
+			t.Fatalf("%s: err %q state %q, want %s", sql, a.err, a.sqlState, want)
+		}
+	}
+	if a := call("sql_query", "SELECT id FROM schema_migration LIMIT 1"); a.sqlState != "" || g.line(q, a).SqlState != nil {
+		t.Fatalf("success carries a state: %q", a.sqlState)
+	}
+	if a := call("sql_query", "INSERT INTO schema_migration VALUES ('x')"); a.err != "bad-query" || a.sqlState != "" {
 		t.Fatalf("write statement: %+v", a)
 	}
 	// A write hidden in a read statement reaches the server and is refused there (read-only transaction, no privilege).
