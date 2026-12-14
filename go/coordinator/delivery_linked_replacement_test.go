@@ -30,17 +30,18 @@ func TestDeliveryClosedLinkedReplacement(t *testing.T) {
 		{name: "replacement published nothing", retired: true, linked: true, live: true, wantCard: true},
 		{name: "replacement finished", retired: true, linked: true, publish: true, wantCard: true},
 		{name: "retirement predates the forge closure", retired: true, linked: true, publish: true, live: true, retiredBeforeClose: 3 * time.Hour, wantCard: true},
+		{name: "retirement after the forge closure", retired: true, linked: true, publish: true, live: true, retiredBeforeClose: -time.Second, wantCard: true},
 		{name: "retirement of another head", retired: true, linked: true, publish: true, live: true, retiredHead: strings.Repeat("c", 40), wantCard: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			closedAt := time.Now().UTC().Add(-time.Minute)
+			closedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 			project, repo, taskID, _, _, head, branch, _, ref, read := setupClosedChangeFixture(t, e, "linked-"+strings.ReplaceAll(c.name, " ", "-"), "main", true)
 			if c.retired {
 				lifecycleSQL(t, e, `INSERT INTO forge_retirement(id, project_id, request_id, provider, forge_host, repo, repo_id, provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, keep_branch, state, closed_at, closed_by)
 				VALUES ($1, $2, $1, 'github', 'github.com', $3, $2, $8::bigint, 42, $4, 'main', 'fleet/', $5, $6, true, 'closed', $7, 'invented-bot')`,
 					newID(), project, repo, branch, firstString(c.retiredHead, head),
-					testOwnerEmail, closedAt.Add(30*time.Second-c.retiredBeforeClose).Format(time.RFC3339), time.Now().UnixNano())
+					testOwnerEmail, closedAt.Add(-c.retiredBeforeClose).Format(time.RFC3339Nano), time.Now().UnixNano())
 			}
 			repTask, repSid, repRun := newID(), newID(), newID()
 			lifecycleTask(t, e, repTask, repSid, repRun, "succeeded")
@@ -98,7 +99,7 @@ func TestDeliveryClosedLinkedReplacement(t *testing.T) {
 			if c.name == "ordinary closure" {
 				lifecycleSQL(t, e, `INSERT INTO forge_retirement(id, project_id, request_id, provider, forge_host, repo, repo_id, provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, keep_branch, state, closed_at, closed_by)
 				VALUES ($1, $2, $1, 'github', 'github.com', $3, $2, $7::bigint, 42, $4, 'main', 'fleet/', $5, $6, true, 'closed', $8, 'invented-bot')`,
-					newID(), project, repo, branch, head, testOwnerEmail, time.Now().UnixNano(), closedAt.Add(time.Second).Format(time.RFC3339))
+					newID(), project, repo, branch, head, testOwnerEmail, time.Now().UnixNano(), closedAt.Format(time.RFC3339Nano))
 				lifecycleSQL(t, e, "UPDATE task SET state='in_progress' WHERE id=$1", repTask)
 				lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES($1,$2,'blocks',$3)", repTask, taskID, project)
 				publish()
@@ -106,20 +107,26 @@ func TestDeliveryClosedLinkedReplacement(t *testing.T) {
 				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
 					t.Fatal(err)
 				}
-				err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-					row, err := resolveQuestionForAnswer(q, qid)
-					if err != nil {
+				check := func() {
+					err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						row, err := resolveQuestionForAnswer(q, qid)
+						if err != nil {
+							return err
+						}
+						reason, err := staleDeliveryQuestionReason(q, row)
+						if reason != supersededClosedQuestion {
+							t.Fatalf("stale reason = %q, err %v", reason, err)
+						}
 						return err
+					})
+					if err != nil {
+						t.Fatal(err)
 					}
-					reason, err := staleDeliveryQuestionReason(q, row)
-					if reason != supersededClosedQuestion {
-						t.Fatalf("stale reason = %q, err %v", reason, err)
-					}
-					return err
-				})
-				if err != nil {
-					t.Fatal(err)
 				}
+				check()
+				// A card open before closure times were recorded is guarded by the retirement recorded before it was asked.
+				lifecycleSQL(t, e, `UPDATE question SET data = jsonb_set(data, '{closedChange}', (data->'closedChange') - 'closedAt') WHERE id=$1`, qid)
+				check()
 			}
 		})
 	}

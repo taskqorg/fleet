@@ -1140,15 +1140,18 @@ func reopenClosedChangeTurn(q *Request, t db.Task, questionID, sid string, cc *c
 	return nil
 }
 
-// linkedReplacementOfClosed: Fleet recorded this closure (matched by forge-reported head and closure time) and a linked live
-// task publishes its own change. A zero closure time proves nothing.
-func linkedReplacementOfClosed(q *Request, taskID, project string, ref contract.RepoRef, number int64, branch, head string, closedAt time.Time) (bool, error) {
-	if closedAt.IsZero() {
+// linkedReplacementOfClosed: Fleet recorded this closure (the retirement carries the forge's exact closure time) and a linked
+// live task publishes its own change. Without a closure time only a card raised before closure times were recorded
+// (askedBefore set) can match, by a retirement recorded before it was asked. Neither proves nothing.
+func linkedReplacementOfClosed(q *Request, taskID, project string, ref contract.RepoRef, number int64, branch, head string, closedAt, askedBefore time.Time) (bool, error) {
+	if closedAt.IsZero() && askedBefore.IsZero() {
 		return false, nil
 	}
 	return q.db().DeliveryLinkedReplacement(q.ctx(), db.DeliveryLinkedReplacementParams{
 		TaskID: taskID, ProjectID: project, Host: ref.Host, Repo: ref.Slug, Provider: ref.Provider,
-		Number: number, SourceRef: branch, HeadSha: head, ClosedAt: pgtype.Timestamptz{Time: closedAt, Valid: true},
+		Number: number, SourceRef: branch, HeadSha: head,
+		ClosedAt:    pgtype.Timestamptz{Time: closedAt, Valid: !closedAt.IsZero()},
+		AskedBefore: pgtype.Timestamptz{Time: askedBefore, Valid: closedAt.IsZero()},
 	})
 }
 
