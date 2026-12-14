@@ -191,7 +191,7 @@ ORDER BY seq DESC LIMIT 1;
 -- name: WorkStallStage :exec
 UPDATE problem SET stall_since= @since::timestamptz, stall_stage= @stage::text,
   stall_deadline=sqlc.narg(deadline)::timestamptz, stall_pass_id=NULL,
-  owner_bot_id=sqlc.narg(owner_bot_id)::text,
+  owner_bot_id=coalesce(sqlc.narg(owner_bot_id)::text, owner_bot_id),
   wake_reason=CASE WHEN sqlc.narg(owner_bot_id)::text IS NULL OR @stage::text IN ('diagnosis','owner') THEN NULL ELSE 'changed' END,
   quiet_wakes=0, question_id=NULL
 WHERE id= @id AND state='open';

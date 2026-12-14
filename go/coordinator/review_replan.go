@@ -278,7 +278,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 		r.ProposalTextHash = ""
 		id, err := problemRaiseID(q, reviewReplanSource, Problem{
 			Cause: p.Cause, ProjectID: deref(t.ProjectID), Text: "Review did not converge after replan on " + firstString(deref(t.Code), t.ID),
-			Data: r, RefreshText: true, Unowned: true,
+			Data: r, RefreshText: true,
 		})
 		if err != nil {
 			return "", time.Time{}, err
@@ -324,7 +324,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 		forge = seen
 	}
 	p := Problem{Cause: reviewReplanCause(t.ID), ProjectID: deref(t.ProjectID),
-		Text: "Review did not converge on " + firstString(deref(t.Code), t.ID), Data: r, Unowned: true, RefreshText: true}
+		Text: "Review did not converge on " + firstString(deref(t.Code), t.ID), Data: r, RefreshText: true}
 	id, err := problemRaiseID(q, reviewReplanSource, p)
 	if err != nil {
 		return "", time.Time{}, err

@@ -819,7 +819,7 @@ func (q *Queries) WorkStallRetrySeen(ctx context.Context, arg WorkStallRetrySeen
 const workStallStage = `-- name: WorkStallStage :exec
 UPDATE problem SET stall_since= $1::timestamptz, stall_stage= $2::text,
   stall_deadline=$3::timestamptz, stall_pass_id=NULL,
-  owner_bot_id=$4::text,
+  owner_bot_id=coalesce($4::text, owner_bot_id),
   wake_reason=CASE WHEN $4::text IS NULL OR $2::text IN ('diagnosis','owner') THEN NULL ELSE 'changed' END,
   quiet_wakes=0, question_id=NULL
 WHERE id= $5 AND state='open'
