@@ -1198,6 +1198,12 @@ func TestReviewReplanOwnerQuestionStatesTheDecision(t *testing.T) {
 			t.Fatalf("decision %q was accepted", bad)
 		}
 	}
+	if err := replanOwnerDecisionStated(&contract.TaskReviewReplanProposal{Decision: ptr("")}); err == nil {
+		t.Fatal("an empty decision without ownerDecision was accepted")
+	}
+	if err := replanOwnerDecisionStated(&contract.TaskReviewReplanProposal{OwnerDecision: ptr("other"), Decision: ptr(decision)}); err == nil {
+		t.Fatal("an unknown ownerDecision kind was accepted")
+	}
 	prompt := reviewReplanPrompt("invented")
 	for _, want := range []string{"reviewReplan.decision", "already made", "sets no ownerDecision", "adopts an existing pull request"} {
 		if !strings.Contains(prompt, want) {

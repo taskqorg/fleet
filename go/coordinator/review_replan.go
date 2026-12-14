@@ -628,10 +628,12 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 func replanOwnerDecisionStated(proposal *contract.TaskReviewReplanProposal) error {
 	decision := strings.TrimSpace(deref(proposal.Decision))
 	switch {
-	case proposal.OwnerDecision == nil && decision == "":
+	case proposal.OwnerDecision == nil && proposal.Decision == nil:
 		return nil
 	case proposal.OwnerDecision == nil:
-		return fail(400, "reviewReplan.decision needs reviewReplan.ownerDecision")
+		return fail(400, "reviewReplan.decision needs reviewReplan.ownerDecision: set it to expected-outcome, answered-decision or false-premise, or omit decision when the proposal keeps the expected outcome and the recorded owner decisions")
+	case !slices.Contains([]string{"expected-outcome", "answered-decision", "false-premise"}, string(*proposal.OwnerDecision)):
+		return fail(400, "reviewReplan.ownerDecision must be expected-outcome, answered-decision or false-premise")
 	case decision == "" || strings.ContainsAny(decision, "\r\n") || utf8.RuneCountInString(decision) > 500:
 		return fail(400, "reviewReplan.ownerDecision needs reviewReplan.decision: one line of up to 500 Unicode code points stating the decision the owner must make that no record answers yet. "+
 			"Omit ownerDecision when the proposed text keeps the expected outcome and the recorded owner decisions: Fleet applies that proposal itself")
@@ -716,6 +718,9 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 		if decision := strings.TrimSpace(deref(r.Proposal.Decision)); r.Proposal.OwnerDecision != nil && decision != "" {
 			text += "\nDecision for the owner: " + decision + "\n"
 		}
+	}
+	if r.Proposal != nil && r.Proposal.OwnerDecision == nil && r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText) {
+		text += "\nDecision for the owner: accept the proposed text, which drops an expected-outcome line?\n"
 	}
 	if r.ProposedText != nil {
 		text += "\nProposed task text:\n" + *r.ProposedText
