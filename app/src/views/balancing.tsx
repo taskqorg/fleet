@@ -42,7 +42,7 @@ export function Balancing() {
     };
   };
   // The end time of a zero share is the server's clock plus the duration: read it fresh, a cached snapshot may be old.
-  const serverNow = async () => (await op('balance_view', request())).serverNow;
+  const serverNow = async () => (await read.refresh()).serverNow;
   let receipt: string | undefined;
   const mutate = (change: Change, dryRun: boolean) => op('balance_set', {
     item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },
