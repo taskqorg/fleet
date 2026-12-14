@@ -289,6 +289,10 @@ BEGIN
   -- at insert (problems.go sets the column after).
   IF coalesce(r.cause, r.data->>'cause') IS NOT NULL THEN
    sec := 'system';
+   -- A withdrawn card raised without a task of its own (a work stall) belongs to its problem's task history.
+   IF tid IS NULL AND r.state = 'withdrawn' THEN
+    SELECT p.data->>'taskId' INTO tid FROM problem p WHERE p.cause = coalesce(r.cause, r.data->>'cause') AND p.data ? 'taskId' LIMIT 1;
+   END IF;
    gk := 'cause:' || coalesce(r.data->>'rule', regexp_replace(coalesce(r.cause, r.data->>'cause'), ':[^:]*[0-9][^:]*', ':*', 'g'));
   ELSE sec := 'work'; END IF;
   IF TG_OP = 'INSERT' THEN v := 'asked'; o := 'waiting'; act := r.asked_by;

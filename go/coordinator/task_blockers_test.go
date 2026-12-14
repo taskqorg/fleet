@@ -507,3 +507,18 @@ func TestFleetIssuedWithdrawalAuthority(t *testing.T) {
 		t.Fatalf("system duty without explicit duty = %d, want 200", c)
 	}
 }
+
+func TestWithdrawnStallCardReachesTaskHistory(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, _, run, _ := taskBlockerFixture(t, e, blockerProject, "x", testOwnerEmail, time.Now())
+	lifecycleSQL(t, e, `INSERT INTO problem (id, cause, source, rule, project_id, text, data) VALUES ('stall-p','stall-cause','work-stall','',$1,'Stall',$2::jsonb)`,
+		blockerProject, `{"taskId":"`+task+`"}`)
+	id := newID()
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,asked_by,asked_at,text,cause,data) VALUES ($1,'operator_decision',$2,'fleet',now(),'Invented stall','stall-cause','{}')`, id, blockerProject)
+	lifecycleSQL(t, e, `UPDATE question SET state='withdrawn', data='{"withdrawal":{"reason":"cleared"}}' WHERE id=$1`, id)
+	var n int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM activity WHERE task_id=$1 AND subject='question:'||$2 AND detail->>'reason'='cleared'`, task, id).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("task history rows = %d, %v", n, err)
+	}
+	_ = run
+}
