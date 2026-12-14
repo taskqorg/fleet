@@ -569,26 +569,48 @@ func bugsinkPendingPass(ctx context.Context, a *App) error {
 			continue
 		}
 		is, ok := bugsinkPassRead(ctx, a, fleetProject, bugsinkCause+p.Issue, &failed)
-		open := ok && !is.closed() && is.perDay(time.Now()) >= bugsinkOpenPerDay
-		if !open && !(ok && is.closed()) {
-			continue
+		if !ok {
+			continue // read error or outage: kept
 		}
+		// One decision per row in a GLOBAL transaction (the table in fleet-error-tracking.md, first match wins); every
+		// state it reads is read here, so a close, an alert or a replacement since the Bugsink read counts.
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			if open {
-				// Events before a close of this issue's problem do not open a fresh one (the reopen rule needs a later
-				// event); read in this transaction so a close since the Bugsink read counts.
-				closedAt, err := q.db().BugsinkLastClosedAt(q.ctx(), bugsinkCause+p.Issue)
-				if err != nil {
-					return err
-				}
-				if closedAt.Valid && closedAt.Time.Unix() > 0 && (is.LastSeen == nil || !is.LastSeen.After(closedAt.Time)) {
-					return nil // held: a later event opens it
-				}
-				if _, err := bugsinkProblem(q, p.Issue, p.BugsinkProject, "NEW", is.Title); err != nil {
-					return err
-				}
+			if live, err := q.db().BugsinkPendingHas(q.ctx(), db.BugsinkPendingHasParams{Issue: p.Issue, AlertedAt: p.AlertedAt}); err != nil || !live {
+				return err // a regression, an unmute or a replacement took this row; this observation is not about it
 			}
-			return q.db().BugsinkPendingDelete(q.ctx(), p.Issue)
+			drop := func() error {
+				return q.db().BugsinkPendingDeleteRow(q.ctx(), db.BugsinkPendingDeleteRowParams{Issue: p.Issue, AlertedAt: p.AlertedAt})
+			}
+			if is.closed() {
+				return drop()
+			}
+			cause := bugsinkCause + p.Issue
+			if open, err := q.db().ProblemIsOpen(q.ctx(), cause); err != nil || open {
+				if err == nil {
+					err = drop()
+				}
+				return err
+			}
+			if ignored, err := bugsinkIgnored(q, fleetProject, is.Title); err != nil || ignored {
+				if err == nil {
+					err = drop()
+				}
+				return err
+			}
+			if is.perDay(time.Now()) < bugsinkOpenPerDay {
+				return nil
+			}
+			closedAt, err := q.db().BugsinkLastClosedAt(q.ctx(), cause)
+			if err != nil {
+				return err
+			}
+			if closedAt.Valid && closedAt.Time.Unix() > 0 && (is.LastSeen == nil || !is.LastSeen.After(closedAt.Time)) {
+				return nil // held: a later event opens it
+			}
+			if _, err := bugsinkProblem(q, p.Issue, p.BugsinkProject, "NEW", is.Title); err != nil {
+				return err
+			}
+			return drop()
 		}); err != nil {
 			failed = errors.Join(failed, err)
 		}

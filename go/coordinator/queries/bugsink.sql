@@ -58,3 +58,10 @@ DELETE FROM bugsink_pending WHERE issue = @issue::text;
 -- name: BugsinkLastClosedAt :one
 -- When the newest closed row of the cause closed (zero time for none): a held issue opens only on a later event.
 SELECT coalesce(max(closed_at), 'epoch'::timestamptz)::timestamptz AS closed_at FROM problem WHERE cause = @cause::text AND state = 'closed';
+
+-- name: BugsinkPendingHas :one
+-- Whether this very row (its alert time) is still held: a regression or a replayed NEW may have replaced it.
+SELECT EXISTS (SELECT 1 FROM bugsink_pending WHERE issue = @issue::text AND alerted_at = @alerted_at::timestamptz) AS held;
+
+-- name: BugsinkPendingDeleteRow :exec
+DELETE FROM bugsink_pending WHERE issue = @issue::text AND alerted_at = @alerted_at::timestamptz;

@@ -396,12 +396,16 @@ func TestBugsinkOpenThreshold(t *testing.T) {
 	}}, e.ownerHeaders(), &created)
 	answers := map[string]bugsinkIssue{}
 	errs := map[string]bool{}
+	during := map[string]func(){}
 	keyed, read := bugsinkKeyed, bugsinkIssueRead
 	t.Cleanup(func() { bugsinkKeyed, bugsinkIssueRead = keyed, read })
 	bugsinkKeyed = func(context.Context, *App) (bool, error) { return true, nil }
 	bugsinkIssueRead = func(_ context.Context, _ *App, _, issue string) (bugsinkIssue, error) {
 		if errs[issue] {
 			return bugsinkIssue{}, errors.New("bugsink outage")
+		}
+		if during != nil && during[issue] != nil {
+			during[issue]()
 		}
 		is, ok := answers[issue]
 		if !ok {
@@ -523,6 +527,58 @@ func TestBugsinkOpenThreshold(t *testing.T) {
 	if got := state(burst); got != "open/none" {
 		t.Fatalf("closed cause, later event: %s", got)
 	}
+	// Terminal outcomes the pass must reach whatever the rate: muted, Bugsink's own 404, an ignored title below the
+	// threshold, a cause that is already open below the threshold.
+	const muted, gone, ignoredLow, openLow, unmuted, newIgnored, newOpen = "0f1e2d3c-4b5a-4968-8776-000000000010",
+		"0f1e2d3c-4b5a-4968-8776-000000000011", "0f1e2d3c-4b5a-4968-8776-000000000012", "0f1e2d3c-4b5a-4968-8776-000000000013",
+		"0f1e2d3c-4b5a-4968-8776-000000000014", "0f1e2d3c-4b5a-4968-8776-000000000015", "0f1e2d3c-4b5a-4968-8776-000000000016"
+	for _, issue := range []string{muted, gone, ignoredLow, openLow, unmuted} {
+		alert(issue, "NEW")
+	}
+	answers[muted] = bugsinkIssue{Muted: true}
+	answers[gone] = bugsinkIssue{Missing: true}
+	answers[ignoredLow] = bugsinkIssue{Events: 1, FirstSeen: at(-time.Hour), LastSeen: at(-time.Minute), Title: "ignored-thing"}
+	answers[openLow] = bugsinkIssue{Events: 1, FirstSeen: at(-time.Hour), LastSeen: at(-time.Minute)}
+	answers[unmuted] = bugsinkIssue{Events: 1, FirstSeen: at(-time.Hour), LastSeen: at(-time.Minute)}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return bugsinkPendTestRaise(q, openLow)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	for issue, want := range map[string]string{muted: "none/none", gone: "none/none", ignoredLow: "none/none", openLow: "open/none", unmuted: "none/pending"} {
+		if got := state(issue); got != want {
+			t.Errorf("terminal %s: %s, want %s", issue, got, want)
+		}
+	}
+	alert(unmuted, "UNMUTED")
+	if got := state(unmuted); got != "open/none" {
+		t.Fatalf("unmute: %s", got)
+	}
+	// NEW for an ignored title or an open cause holds nothing.
+	if status, _ := e.callJSON(t, "POST", "/api/bugsink/alert/invented-secret",
+		doc{"id": newIgnored, "project_name": "threshold-coordinator", "alert_reason": "NEW", "title": "an ignored-thing"}, nil); status != 200 {
+		t.Fatal("ignored alert")
+	}
+	alert(unmuted, "NEW")
+	if a, b := state(newIgnored), state(unmuted); a != "none/none" || b != "open/none" {
+		t.Fatalf("NEW ignored/open: %s %s", a, b)
+	}
+	// An observation of an earlier row never deletes its replacement: a regression took the row and a replayed NEW
+	// queued a new one while issue_get was in flight.
+	const raced = "0f1e2d3c-4b5a-4968-8776-000000000017"
+	alert(raced, "NEW")
+	answers[raced] = bugsinkIssue{Resolved: true}
+	during[raced] = func() {
+		delete(during, raced)
+		if _, err := e.ownerStore.pool.Exec(e.ctx, `UPDATE bugsink_pending SET alerted_at = alerted_at + interval '1 second' WHERE issue=$1`, raced); err != nil {
+			t.Error(err)
+		}
+	}
+	pass()
+	if got := state(raced); got != "none/pending" {
+		t.Fatalf("replaced row: %s", got)
+	}
 	// A title that matches errors.ignore by the time the pass reads it is dropped, not opened.
 	alert(ignored, "NEW")
 	answers[ignored] = bugsinkIssue{Events: 100, FirstSeen: at(-time.Hour), LastSeen: at(-time.Minute), Title: "an ignored-thing"}
@@ -535,6 +591,13 @@ func TestBugsinkOpenThreshold(t *testing.T) {
 // Requirement: fleet-error-tracking.md, Alerts become problems: the shared decoder never rejects an answer because
 // first_seen or digested_event_count is malformed; the last_seen observation survives and no rate is read.
 func TestBugsinkIssueStateMalformedThreshold(t *testing.T) {
+	// An invalid last_seen on an issue neither resolved nor muted is an error (the row stays); a resolved one is closed.
+	if _, err := issueState(contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"is_resolved":false,"last_seen":"x"}`)}, "x"); err == nil {
+		t.Error("invalid last_seen accepted")
+	}
+	if is, err := issueState(contract.CallLine{Outcome: contract.CallOutcomeOk, Output: json.RawMessage(`{"is_resolved":true,"last_seen":"x"}`)}, "x"); err != nil || !is.closed() {
+		t.Errorf("resolved: %+v %v", is, err)
+	}
 	for _, body := range []string{
 		`{"is_resolved":false,"last_seen":"2026-12-10T00:00:00Z","first_seen":5,"digested_event_count":"many"}`,
 		`{"is_resolved":false,"last_seen":"2026-12-10T00:00:00Z","first_seen":"not a time","digested_event_count":9}`,
@@ -548,4 +611,10 @@ func TestBugsinkIssueStateMalformedThreshold(t *testing.T) {
 			t.Errorf("%s: a rate from malformed fields", body)
 		}
 	}
+}
+
+// bugsinkPendTestRaise opens the cause's problem as a pass elsewhere (the reopen step) would.
+func bugsinkPendTestRaise(q *Request, issue string) error {
+	_, err := bugsinkProblem(q, issue, "threshold-coordinator", "UNMUTED", "x")
+	return err
 }

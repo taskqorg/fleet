@@ -238,3 +238,34 @@ func (q *Queries) BugsinkProblemSeen(ctx context.Context, arg BugsinkProblemSeen
 	_, err := q.db.Exec(ctx, bugsinkProblemSeen, arg.Seen, arg.ReadAt, arg.ID)
 	return err
 }
+
+const bugsinkPendingDeleteRow = `-- name: BugsinkPendingDeleteRow :exec
+DELETE FROM bugsink_pending WHERE issue = $1::text AND alerted_at = $2::timestamptz
+`
+
+type BugsinkPendingDeleteRowParams struct {
+	Issue     string
+	AlertedAt time.Time
+}
+
+func (q *Queries) BugsinkPendingDeleteRow(ctx context.Context, arg BugsinkPendingDeleteRowParams) error {
+	_, err := q.db.Exec(ctx, bugsinkPendingDeleteRow, arg.Issue, arg.AlertedAt)
+	return err
+}
+
+const bugsinkPendingHas = `-- name: BugsinkPendingHas :one
+SELECT EXISTS (SELECT 1 FROM bugsink_pending WHERE issue = $1::text AND alerted_at = $2::timestamptz) AS held
+`
+
+type BugsinkPendingHasParams struct {
+	Issue     string
+	AlertedAt time.Time
+}
+
+// Whether this very row (its alert time) is still held: a regression or a replayed NEW may have replaced it.
+func (q *Queries) BugsinkPendingHas(ctx context.Context, arg BugsinkPendingHasParams) (bool, error) {
+	row := q.db.QueryRow(ctx, bugsinkPendingHas, arg.Issue, arg.AlertedAt)
+	var held bool
+	err := row.Scan(&held)
+	return held, err
+}
