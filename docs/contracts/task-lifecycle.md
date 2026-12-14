@@ -83,6 +83,19 @@ Tasks and Home derive the outcome of delivery work from retained evidence and th
 - An observation is **eligible** when its project, task, head, installation and check identity match the delivery it verifies and it meets that check's existing requirements. Evidence for a replacement head belongs to the task that delivered the replacement. Choose the latest eligible evidence by its recorded observation order. A delayed observation has the same effect as if it had arrived on time. The same evidence produces the same outcome regardless of arrival order.
 - **Proof clears a gap** when an eligible affirmative check on the exact delivered head follows the gap in recorded observation order. Evidence reconciliation closes that verification-gap Problem even when a subsequent failed check is already recorded. The proof state and unproven mark still follow the latest eligible evidence, and any subsequent failure Problem remains visible. The task view and Home only read the result. A **historical gap** is a retained task verification gap from an earlier delivery disposition. Preserve its recorded reason and audit even when later evidence resolves it.
 
+**Scheduled observation wait.** One predicate, `scheduledStallObservation`, answers whether a scheduled observation of this task's installed change (same repository, same change number) is pending. A follow-up is **pending** when an enabled trigger names this task and the installed change, its next slot is still ahead and its evidence is not recorded. It is **mature** once it has run and recorded eligible evidence for the installed head; that ends the wait and normal proof and settlement apply. A stale, disabled, missing, other-change or other-repository follow-up never holds the task. The wait applies whether or not the task has a typed live check, and survives expiry of a recovery lease or an old incomplete-worker report.
+
+While the predicate holds, the task stays waiting: no **Proven** proof, no delivery-gap Problem, no offer, and ordinary acceptance, acceptance of an existing not-checked Delivered offer and `complete_with_gap` are refused with 409. Every path that settles or proves a task calls the predicate and no path has its own matcher:
+
+| Path | Guard |
+| --- | --- |
+| Reducer (`decideDeliveredTask`) | Predicate before installation counts as verification |
+| Proof projection (`taskOutcomeVerification`) | Predicate returns pending, never `proven` |
+| `taskDeliveryVerified` (ordinary acceptance and the other verification callers) | Predicate for installed tasks with no check requirement |
+| Offered-result acceptance (`eligibleOfferedTaskResult`, `installedDeliveryFailedCheckResult`) | Predicate refuses 409 |
+| Gap planner (`planRecoveryDeliveredGapFor`, used by `complete_with_gap`) | Predicate refuses 409 |
+| Recovery lease expiry (stall prerequisite) | Predicate keeps the task waiting |
+
 Use the first applicable outcome. Addressed decisions and open Problems remain visible through their existing paths for every outcome.
 
 | Outcome | What determines it |
