@@ -931,7 +931,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	if r.Close != nil && p.StallStage != nil {
 		return contract.ProblemUpdateReply{}, fail(409, "Resolve the task blocker. Fleet clears the stall when it observes recovery.")
 	}
-	if r.Close != nil && isReviewReplanProblem(p) && jsonPathString(p.Data, "restartState") != "" {
+	if r.Close != nil && isReviewReplanProblem(p) {
 		t, err := taskLoad(q, jsonPathString(p.Data, "taskId"))
 		if err != nil && !errors.Is(err, errNotFound) {
 			return contract.ProblemUpdateReply{}, err

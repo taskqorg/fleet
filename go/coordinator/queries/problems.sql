@@ -514,10 +514,14 @@ SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
    -- A Problem waiting on a person's answer is not waiting on the bot.
    AND p.stall_stage IS DISTINCT FROM 'owner'
    AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
+   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
    AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
+   AND p.stall_stage IS DISTINCT FROM 'owner'
+   AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
+   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::int AS waiting
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id;
@@ -621,7 +625,7 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
  AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
  -- The replan reducer works alone until it offers a restart: the owner bot is not woken for it.
  AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available')
- AND NOT (stall_stage = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
+ AND NOT (coalesce(stall_stage, '') = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || @bot::text AND gate.state = 'open'
  )));
@@ -636,7 +640,7 @@ WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND own
  AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
  -- The replan reducer works alone until it offers a restart: the owner bot is not woken for it.
  AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available')
- AND NOT (stall_stage = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
+ AND NOT (coalesce(stall_stage, '') = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || @bot::text AND gate.state = 'open'
  ))

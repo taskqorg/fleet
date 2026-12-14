@@ -456,7 +456,7 @@ func (q *Queries) RulesOwnerQuestions(ctx context.Context, arg RulesOwnerQuestio
 const rulesProblemsOwnerless = `-- name: RulesProblemsOwnerless :many
 SELECT seq FROM problem
 WHERE state='open' AND tombstoned_at IS NULL AND owner_bot_id IS NULL
-  AND source NOT IN ('reader-watch','watchdog','breaker') AND cause<>$1::text
+  AND source NOT IN ('reader-watch','watchdog','breaker','connection-health') AND cause<>$1::text
   AND phase_at<=now()-make_interval(secs => $2::float8)
 ORDER BY phase_at, seq
 `
@@ -467,7 +467,7 @@ type RulesProblemsOwnerlessParams struct {
 }
 
 // Open Problems with no owner bot whose phase last changed over secs ago (problem-ownerless), oldest first, whatever
-// route they wait on. Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4), and the
+// route they wait on. Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4), a connection-health Problem keeps its holder route, and the
 // finding's own Problem is not counted.
 func (q *Queries) RulesProblemsOwnerless(ctx context.Context, arg RulesProblemsOwnerlessParams) ([]int64, error) {
 	rows, err := q.db.Query(ctx, rulesProblemsOwnerless, arg.OwnCause, arg.Secs)
