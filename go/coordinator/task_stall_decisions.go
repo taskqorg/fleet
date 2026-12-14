@@ -203,18 +203,11 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 // act. The Problem stays visible to duty; only a typed owner-only reason or a
 // duty problem_escalate reaches Needs you.
 func technicalRecoveryStall(q *Request, e workStallEvidence) (bool, error) {
-	if e.Kind != recoveryExhaustedStall || e.OwnerOnlyReason != ownerOnlyNone || e.TaskID == "" || e.ExecutionID == "" {
+	if e.Kind != recoveryExhaustedStall || e.OwnerOnlyReason != ownerOnlyNone || e.TaskID == "" {
 		return false, nil
 	}
-	// The execution the lease recorded, never a later detached review.
-	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &e.TaskID, ExecutionID: &e.ExecutionID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return run.Kind == db.ExecutionKindAgentRun && run.State == db.ExecutionStateSucceeded && run.Outcome != "failed", nil
+	// The latest worker run, never a detached review (same exclusion as the stall signals).
+	return q.db().TaskLatestWorkerSucceeded(q.ctx(), e.TaskID)
 }
 
 const technicalRecoveryWithdrawal = "technical_recovery"

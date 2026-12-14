@@ -977,3 +977,25 @@ func (q *Queries) WorkStallsView(ctx context.Context, arg WorkStallsViewParams) 
 	}
 	return items, nil
 }
+
+const taskLatestWorkerSucceeded = `-- name: TaskLatestWorkerSucceeded :one
+SELECT coalesce((SELECT ex.state='succeeded' AND coalesce(ex.data->'report'->>'outcome','') <> 'failed'
+  FROM execution ex
+  WHERE ex.task_id=$1::text AND ex.kind='agent_run' AND ex.tombstoned_at IS NULL
+    AND task_primary_attempt(ex)
+    AND NOT EXISTS (
+      SELECT 1 FROM session s WHERE s.id=ex.session_id
+        AND s.payload @> '{"access":"read","branch":false}'
+        AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review'
+          OR coalesce(s.payload->>'reviewChoice','')<>'')
+    )
+  ORDER BY ex.seq DESC LIMIT 1), false)::boolean AS succeeded
+`
+
+// The latest primary worker run, detached reviews excluded as in TaskStallSignals.
+func (q *Queries) TaskLatestWorkerSucceeded(ctx context.Context, taskID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskLatestWorkerSucceeded, taskID)
+	var succeeded bool
+	err := row.Scan(&succeeded)
+	return succeeded, err
+}

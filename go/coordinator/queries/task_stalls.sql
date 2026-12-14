@@ -345,3 +345,17 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 ORDER BY p.stall_since,t.id;
+
+-- name: TaskLatestWorkerSucceeded :one
+-- The latest primary worker run, detached reviews excluded as in TaskStallSignals.
+SELECT coalesce((SELECT ex.state='succeeded' AND coalesce(ex.data->'report'->>'outcome','') <> 'failed'
+  FROM execution ex
+  WHERE ex.task_id=@task_id::text AND ex.kind='agent_run' AND ex.tombstoned_at IS NULL
+    AND task_primary_attempt(ex)
+    AND NOT EXISTS (
+      SELECT 1 FROM session s WHERE s.id=ex.session_id
+        AND s.payload @> '{"access":"read","branch":false}'
+        AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review'
+          OR coalesce(s.payload->>'reviewChoice','')<>'')
+    )
+  ORDER BY ex.seq DESC LIMIT 1), false)::boolean AS succeeded;
