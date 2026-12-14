@@ -198,7 +198,7 @@ func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext,
 	if tool == "issues_search" {
 		d := "query: " + youtrackAuditText(asked.Query)
 		out.detail = &d
-	} else if ref := strings.TrimSpace(asked.Issue); youtrackIssueKey.MatchString(ref) || youtrackEntityID.MatchString(ref) {
+	} else if ref := youtrackAuditText(asked.Issue); ref != "" {
 		out.detail = &ref
 	}
 	decoder := json.NewDecoder(bytes.NewReader(rawArgs))
@@ -249,10 +249,10 @@ type hubYoutrackProviderArgs struct {
 	Description  *string `json:"description,omitempty"`
 }
 
-// youtrackAuditText is caller text made safe for the jsonb audit record: PostgreSQL
-// refuses NUL; everything else is kept so History shows the search that ran.
+// youtrackAuditText is the recorded text of the spec: the caller's string exactly as
+// received, only NUL removed (PostgreSQL jsonb refuses it). Never trim or cap it.
 func youtrackAuditText(s string) string {
-	return strings.ReplaceAll(strings.TrimSpace(s), "\x00", "")
+	return strings.ReplaceAll(s, "\x00", "")
 }
 
 // hubYoutrackAttribution is the line every outside-agent comment ends with: the

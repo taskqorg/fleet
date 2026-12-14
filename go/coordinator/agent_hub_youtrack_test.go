@@ -190,7 +190,8 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	call := func(tool string, args doc, succeeds bool) string {
 		t.Helper()
 		args["projectId"] = project
-		result, rpcErr := e.app.agentHubToolCall(e.ctx, nil, auth, "mcp-yt-test", "youtrack_"+tool, jsonBytes(args))
+		raw, _ := json.Marshal(args) // not jsonBytes: the wire keeps \u0000 as sent by a caller
+		result, rpcErr := e.app.agentHubToolCall(e.ctx, nil, auth, "mcp-yt-test", "youtrack_"+tool, raw)
 		if rpcErr != nil || result.IsError == succeeds {
 			t.Fatalf("%s: %+v, %v", tool, result, rpcErr)
 		}
@@ -204,7 +205,6 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	if reply := call("issues_search", doc{"query": "issue id: " + issueKey}, true); strings.Contains(reply, "OTHER-1") || !strings.Contains(reply, issueKey) {
 		t.Fatalf("Text search: %s", reply)
 	}
-	call("issues_search", doc{"query": "a\x00b \ufffd"}, true)
 	call("issue_get", doc{"issue": issueKey}, true)
 	call("comment_add", doc{"issue": ytTestRemoteOther, "text": "Refuse by immutable ID"}, false)
 	call("comment_add", doc{"issue": "OTHER-1", "text": "Refuse by readable key"}, false)
@@ -241,11 +241,51 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 		t.Fatalf("Effective access: %+v", own)
 	}
 
+	// The recorded query is exactly as received, NUL removed, on every path.
+	recorded := func(detail string) int {
+		t.Helper()
+		var n int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution
+			WHERE kind = 'tool_run' AND directed_by = $1 AND data->>'detail' = $2`, email, detail).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	long := strings.Repeat("long query ", 30) + "end"
+	for _, c := range []struct {
+		name, query, want string
+		extra             doc
+		succeeds          bool
+	}{
+		{"whitespace kept", "  status: Open  ", "query:   status: Open  ", nil, true},
+		{"replacement char", "a\ufffd b", "query: a\ufffd b", nil, true},
+		{"long", long, "query: " + long, nil, true},
+		{"NUL removed", "a\x00b", "query: ab", nil, true},
+		{"unknown argument", " unknown arg ", "query:  unknown arg ", doc{"bogus": 1}, false},
+	} {
+		args := doc{"query": c.query}
+		for k, v := range c.extra {
+			args[k] = v
+		}
+		call("issues_search", args, c.succeeds)
+		if recorded(c.want) != 1 {
+			t.Errorf("%s: recorded %d times, want %q once", c.name, recorded(c.want), c.want)
+		}
+	}
+	call("issue_get", doc{"issue": " ref as received\x00 "}, false)
+	if recorded(" ref as received ") != 1 {
+		t.Error("issue reference not recorded as received")
+	}
+
 	revoke(comment)
 	if got := tools(person); len(got) != 0 {
 		t.Fatalf("Revoked tool list: %v", got)
 	}
 	call("comment_add", doc{"issue": issueKey, "text": "Revoked"}, false)
+	call("issues_search", doc{"query": " after revoke "}, false)
+	if recorded("query:  after revoke ") != 1 {
+		t.Error("refused search after revoke did not record the query")
+	}
 
 	withoutUpdate := slices.DeleteFunc(slices.Clone(allTools), func(name string) bool { return name == "issue_update" })
 	setTools(withoutUpdate)
