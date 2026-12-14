@@ -126,10 +126,10 @@ Before escalating, confirm the Problem's `ownerBotId`, inspect open questions on
 
     | Case | Clock | Action | Operator wording |
     |---|---|---|---|
-    | Quiet at term end | `phase_at` + term; no event since the term began | Close with `close_reason` `quiet-watch`. A Bugsink Problem needs a read of its issue from the last hour: an unknown or stale observation closes nothing. | Note: "Closed as quiet-watch: no event in the watch term of 168h0m0s. Last event <UTC time>." |
+    | Quiet at term end | `phase_at` + term; no event since entry (`seen_at` not after `phase_at`) | Close with `close_reason` `quiet-watch`. A Bugsink Problem needs a read of its issue that names `last_seen`, taken after the term ended and within the last hour: an unknown or stale observation closes nothing. | Note: "Closed as quiet-watch: no event in the watch term of 168h0m0s. Last event <UTC time>." |
     | Event inside the term | `seen_at` moves; the term keeps running | Nothing; a Problem with an event in the last term is never auto-closed. | none |
-    | Noisy at term end | `phase_at` + term; an event inside the term | Move to `working`, set `watch_noisy_at`, wake the owner bot once. `problem_update` refuses `watching` (409) until `work` names an open task; entering `watching` or `escalated` clears the mark. | Wake: "problem watch expired with new events"; 409: "The last watch ended with new events. Link an open fix task in work, or use problem_escalate." |
-    | Event after a quiet-watch close, within 7 days | `closed_at` + 7 days | The same row reopens (`reopened + 1`) with its owner, work and conversation: a raise of the cause, or for Bugsink the `bugsink-reopen` pass. | The Problem is open again as `new`. |
+    | Noisy at term end | `phase_at` + term; an event since entry, however late the pass runs | Move to `working`, set `watch_noisy_at`, wake the owner bot once. `problem_update` refuses `watching` (409) until `work` names an open task; entering `watching` or `escalated` clears the mark. | Wake: "problem watch expired with new events"; 409: "The last watch ended with new events. Link an open fix task in work, or use problem_escalate." |
+    | Event after a quiet-watch close, within 7 days | `closed_at` + 7 days | The same row reopens (`reopened + 1`) in phase `new` with its owner, work and conversation: a raise of the cause, or for Bugsink the `bugsink-reopen` pass. | The Problem is open again as `new`. |
     | Event later than 7 days | after `closed_at` + 7 days | A new occurrence: a new row opens. | A new Problem code. |
 
     The Problem keeps its linked work and evidence. Task recovery Problems cannot enter `watching`.

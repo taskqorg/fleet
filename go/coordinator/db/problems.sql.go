@@ -1252,6 +1252,7 @@ UPDATE problem SET
            AND t.tombstoned_at IS NULL
        )
      )
+     OR close_reason = 'quiet-watch'
      THEN 'new'
    WHEN phase IN ('working', 'review', 'watching', 'snoozed') THEN phase
    WHEN source = 'task-recovery' THEN 'working'
@@ -1848,11 +1849,12 @@ func (q *Queries) ProblemsExpireSnoozed(ctx context.Context) (int64, error) {
 
 const problemsExpireWatching = `-- name: ProblemsExpireWatching :execrows
 UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired', watch_noisy_at = now()
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz AND seen_at > $1::timestamptz
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz AND seen_at > phase_at
 `
 
 // A watch term that ended with an event inside it: back to working with a wake, marked until an open fix task is
-// linked or the Problem is escalated (watch_noisy_at).
+// linked or the Problem is escalated (watch_noisy_at). An event inside the term is one after entry (phase_at), however
+// late the pass runs.
 func (q *Queries) ProblemsExpireWatching(ctx context.Context, watchBefore pgtype.Timestamptz) (int64, error) {
 	result, err := q.db.Exec(ctx, problemsExpireWatching, watchBefore)
 	if err != nil {
@@ -2172,14 +2174,16 @@ func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDuePara
 
 const problemsQuietWatch = `-- name: ProblemsQuietWatch :many
 SELECT id, seen_at FROM problem
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz AND seen_at <= $1::timestamptz
- AND (cause NOT LIKE 'problem:bugsink:%' OR watch_observed_at > $2::timestamptz)
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= $1::timestamptz AND seen_at <= phase_at
+ AND (cause NOT LIKE 'problem:bugsink:%'
+  OR (watch_observed_at > $2::timestamptz AND watch_observed_at > phase_at + make_interval(secs => $3::float8)))
 ORDER BY seq FOR UPDATE
 `
 
 type ProblemsQuietWatchParams struct {
 	WatchBefore   pgtype.Timestamptz
 	ObservedAfter pgtype.Timestamptz
+	TermSeconds   float64
 }
 
 type ProblemsQuietWatchRow struct {
@@ -2188,9 +2192,10 @@ type ProblemsQuietWatchRow struct {
 }
 
 // Watches whose term ended with no event inside it: they close as quiet-watch. A Bugsink watch needs a read of its
-// issue not older than @observed_after: an unknown or stale observation cannot prove quietness.
+// issue taken after the term ended and not older than observed_after: an unknown or stale observation cannot prove
+// quietness.
 func (q *Queries) ProblemsQuietWatch(ctx context.Context, arg ProblemsQuietWatchParams) ([]ProblemsQuietWatchRow, error) {
-	rows, err := q.db.Query(ctx, problemsQuietWatch, arg.WatchBefore, arg.ObservedAfter)
+	rows, err := q.db.Query(ctx, problemsQuietWatch, arg.WatchBefore, arg.ObservedAfter, arg.TermSeconds)
 	if err != nil {
 		return nil, err
 	}

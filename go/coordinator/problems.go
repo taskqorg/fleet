@@ -1827,7 +1827,7 @@ func problemsWatch(q *Request) error {
 		ttl = problemWatchTTL
 	}
 	before := tstz(now.Add(-ttl))
-	quiet, err := q.db().ProblemsQuietWatch(q.ctx(), db.ProblemsQuietWatchParams{WatchBefore: before, ObservedAfter: tstz(now.Add(-bugsinkObservationFresh))})
+	quiet, err := q.db().ProblemsQuietWatch(q.ctx(), db.ProblemsQuietWatchParams{WatchBefore: before, ObservedAfter: tstz(now.Add(-bugsinkObservationFresh)), TermSeconds: ttl.Seconds()})
 	if err != nil {
 		return err
 	}

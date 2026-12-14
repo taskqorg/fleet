@@ -157,7 +157,7 @@ func TestBugsinkProblemWatchTerm(t *testing.T) {
 
 	// Watching and quiet for the term: closed as quiet-watch by the term, not as cleared by dormancy.
 	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '8 days', seen_at=now()-interval '8 days', watch_noisy_at=NULL WHERE id=$1`, id)
-	answer = bugsinkIssue{LastSeen: at(-8 * day)}
+	answer = bugsinkIssue{LastSeen: at(-9 * day)}
 	passes()
 	if state, _, reason, _, reopened := row(); state != "closed" || reason != "quiet-watch" || reopened != 0 {
 		t.Fatalf("quiet watch: %s %s reopened=%d", state, reason, reopened)
@@ -232,6 +232,14 @@ func TestProblemWatchTermRolloutTermAndReopen(t *testing.T) {
 		}
 	}
 
+	// A delayed pass: an event soon after entry still makes the term noisy, however late the pass runs.
+	late := raise("problem:test:late-pass")
+	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '20 days', seen_at=now()-interval '19 days' WHERE id=$1`, late)
+	watchPass()
+	if s, p := state(late); s != "open" || p != "working" {
+		t.Fatalf("event soon after entry, late pass: %s %s", s, p)
+	}
+
 	// A shorter configured term: one hour.
 	t.Setenv("FLEET_PROBLEMS_WATCH_TTL_MS", "3600000")
 	shortQuiet, shortNoisy, shortYoung := raise("problem:test:short-quiet"), raise("problem:test:short-noisy"), raise("problem:test:short-young")
@@ -259,6 +267,12 @@ func TestProblemWatchTermRolloutTermAndReopen(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE problem SET state='closed', close_reason='quiet-watch', closed_at=now()-interval '6 days' WHERE id=$1`, shortQuiet)
 	if got := raise("problem:test:short-quiet"); got != shortQuiet {
 		t.Fatalf("recurrence at 6 days opened %s, want %s", got, shortQuiet)
+	}
+	// A reopened quiet-watch row with linked work returns to new, not to watching.
+	lifecycleSQL(t, e, `UPDATE problem SET state='closed', close_reason='quiet-watch', closed_at=now()-interval '2 days', phase='watching', work='T-X-1' WHERE id=$1`, shortQuiet)
+	raise("problem:test:short-quiet")
+	if _, p := state(shortQuiet); p != "new" {
+		t.Fatalf("reopened quiet-watch row with work: phase %s", p)
 	}
 	lifecycleSQL(t, e, `UPDATE problem SET state='closed', close_reason='quiet-watch', closed_at=now()-interval '8 days' WHERE id=$1`, shortQuiet)
 	if got := raise("problem:test:short-quiet"); got == shortQuiet {
@@ -330,7 +344,7 @@ func TestBugsinkProblemWatchTermPassOrder(t *testing.T) {
 
 	// Quiet issue, term pass first: no observation, so it is not closed; after the read it closes as quiet-watch.
 	quiet := open("0f1e2d3c-4b5a-4968-8776-cccccccccc02")
-	answer = bugsinkIssue{LastSeen: last(-8 * 24 * time.Hour)}
+	answer = bugsinkIssue{LastSeen: last(-9 * 24 * time.Hour)}
 	termPass()
 	if s, p, _ := row(quiet); s != "open" || p != "watching" {
 		t.Fatalf("quiet, term pass before read: %s %s", s, p)
@@ -339,6 +353,15 @@ func TestBugsinkProblemWatchTermPassOrder(t *testing.T) {
 	termPass()
 	if s, _, r := row(quiet); s != "closed" || r != "quiet-watch" {
 		t.Fatalf("quiet, term pass after read: %s %s", s, r)
+	}
+
+	// A read without last_seen is no observation: the watch is not closed on it.
+	unknown := open("0f1e2d3c-4b5a-4968-8776-cccccccccc04")
+	answer = bugsinkIssue{}
+	readPass()
+	termPass()
+	if s, p, _ := row(unknown); s != "open" || p != "watching" {
+		t.Fatalf("quiet on a read without last_seen: %s %s", s, p)
 	}
 
 	// A stale observation (older than an hour) does not prove quietness.

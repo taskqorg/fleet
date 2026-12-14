@@ -50,6 +50,7 @@ UPDATE problem SET
            AND t.tombstoned_at IS NULL
        )
      )
+     OR close_reason = 'quiet-watch'
      THEN 'new'
    WHEN phase IN ('working', 'review', 'watching', 'snoozed') THEN phase
    WHEN source = 'task-recovery' THEN 'working'
@@ -311,16 +312,19 @@ WHERE state = 'open' AND (
 
 -- name: ProblemsExpireWatching :execrows
 -- A watch term that ended with an event inside it: back to working with a wake, marked until an open fix task is
--- linked or the Problem is escalated (watch_noisy_at).
+-- linked or the Problem is escalated (watch_noisy_at). An event inside the term is one after entry (phase_at), however
+-- late the pass runs.
 UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired', watch_noisy_at = now()
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at > @watch_before::timestamptz;
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at > phase_at;
 
 -- name: ProblemsQuietWatch :many
 -- Watches whose term ended with no event inside it: they close as quiet-watch. A Bugsink watch needs a read of its
--- issue not older than @observed_after: an unknown or stale observation cannot prove quietness.
+-- issue taken after the term ended and not older than observed_after: an unknown or stale observation cannot prove
+-- quietness.
 SELECT id, seen_at FROM problem
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at <= @watch_before::timestamptz
- AND (cause NOT LIKE 'problem:bugsink:%' OR watch_observed_at > @observed_after::timestamptz)
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at <= phase_at
+ AND (cause NOT LIKE 'problem:bugsink:%'
+  OR (watch_observed_at > @observed_after::timestamptz AND watch_observed_at > phase_at + make_interval(secs => @term_seconds::float8)))
 ORDER BY seq FOR UPDATE;
 
 -- name: ProblemWorkOpenTask :one

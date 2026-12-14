@@ -583,11 +583,10 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			continue
 		}
 		if !is.closed() || (is.dormantOnly() && (h.Phase == "new" || h.Phase == "watching")) {
-			p := db.BugsinkProblemSeenParams{ID: h.ID}
+			// Only a read that names the last event is an observation; a null last_seen proves nothing.
 			if is.LastSeen != nil {
-				p.Seen = tstz(*is.LastSeen)
+				seen = append(seen, db.BugsinkProblemSeenParams{ID: h.ID, Seen: tstz(*is.LastSeen)})
 			}
-			seen = append(seen, p)
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -598,6 +597,10 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			}
 			if err != nil || current.ID != h.ID || current.Reopened != h.Reopened {
 				return err
+			}
+			// The phase may have changed during issue_get: dormancy closes nothing in new or watching.
+			if is.dormantOnly() && (current.Phase == "new" || current.Phase == "watching") {
+				return nil
 			}
 			return problemsCloseIDs(q, []string{current.ID}, "cleared")
 		}); err != nil {
@@ -627,7 +630,7 @@ func bugsinkReopenPass(ctx context.Context, a *App) error {
 	var closed []db.BugsinkClosedProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		closed, err = q.db().BugsinkClosedProblems(q.ctx(), db.BugsinkClosedProblemsParams{
-			Prefix: bugsinkCause, Since: tsOf(new(time.Now().Add(-bugsinkQuiet)))})
+			Prefix: bugsinkCause, Since: tsOf(new(time.Now().Add(-bugsinkQuiet - bugsinkObservationFresh)))})
 		return err
 	}); err != nil || len(closed) == 0 {
 		return err
