@@ -138,20 +138,26 @@ type retryReceipt struct {
 }
 
 func retryReplay(q *Request, id, requestID string) (contract.TaskDetail, bool, error) {
-	rows, err := q.db().AuditRecords(q.ctx(), db.AuditRecordsParams{Target: "task:" + id, Lim: 500})
-	if err != nil {
-		return contract.TaskDetail{}, false, err
-	}
-	for _, row := range rows {
-		var rec struct {
-			Field    string       `json:"field"`
-			Fallback retryReceipt `json:"fallback"`
+	var before *int64
+	for { // every page, newest first: a receipt stays found however many audit rows follow it
+		rows, err := q.db().AuditRecords(q.ctx(), db.AuditRecordsParams{Target: "task:" + id, Before: before, Lim: 500})
+		if err != nil {
+			return contract.TaskDetail{}, false, err
 		}
-		if json.Unmarshal(row.Data, &rec) == nil && rec.Field == "retry" && rec.Fallback.RequestID == requestID {
-			return rec.Fallback.Reply, true, nil
+		for _, row := range rows {
+			var rec struct {
+				Field    string       `json:"field"`
+				Fallback retryReceipt `json:"fallback"`
+			}
+			if json.Unmarshal(row.Data, &rec) == nil && rec.Field == "retry" && rec.Fallback.RequestID == requestID {
+				return rec.Fallback.Reply, true, nil
+			}
 		}
+		if len(rows) < 500 {
+			return contract.TaskDetail{}, false, nil
+		}
+		before = &rows[len(rows)-1].Seq
 	}
-	return contract.TaskDetail{}, false, nil
 }
 
 // retryLatestRun: the task's newest run in any of its conversations, whatever its state (a superseded or deadline
@@ -170,12 +176,20 @@ func retryLatestRun(q *Request, id string) (*agentExecution, error) {
 	}
 	var latest *agentExecution
 	for _, sid := range sids {
+		if s, err := sessionMaybe(q, sid); err != nil {
+			return nil, err
+		} else if s == nil || s.TaskID != id { // a conversation that merely names the task did no work for it
+			continue
+		}
 		runs, err := agentExecutions(q, sid)
 		if err != nil {
 			return nil, err
 		}
-		if n := len(runs); n > 0 && (latest == nil || runs[n-1].CreatedAt > latest.CreatedAt) {
-			latest = &runs[n-1]
+		if n := len(runs); n > 0 {
+			r := &runs[n-1]
+			if latest == nil || r.CreatedAt > latest.CreatedAt || (r.CreatedAt == latest.CreatedAt && r.ID > latest.ID) {
+				latest = r
+			}
 		}
 	}
 	return latest, nil
@@ -261,6 +275,27 @@ func retrySession(q *Request, t db.Task, latest *agentExecution) (*agentSession,
 		return nil, err
 	} else if pending {
 		return nil, fail(409, "The latest run's session has an earlier reply pending")
+	}
+	// The refusals admission would raise after the writes, raised here before them.
+	if releasing, err := q.db().SessionReleasePending(q.ctx(), &sid); err != nil {
+		return nil, err
+	} else if releasing {
+		return nil, fail(409, "The latest run's session is still releasing its host workspace")
+	}
+	if budget := projectTaskRunBudget(q, deref(t.ProjectID)); budget > 0 {
+		if count, err := q.db().TaskAgentRunCount(q.ctx(), t.ID); err != nil {
+			return nil, err
+		} else if count >= budget {
+			return nil, fail(409, taskRunBudgetMessage(count))
+		}
+	}
+	probe := *s // read-only: the profile the run would start with
+	if _, err := resolveCurrentProfile(q, &probe); err != nil {
+		var he *HTTPError
+		if asHTTP(err, &he) && he.Code < 500 {
+			return nil, fail(409, "The latest run's session profile cannot be used: "+he.Msg)
+		}
+		return nil, err
 	}
 	return s, nil
 }
