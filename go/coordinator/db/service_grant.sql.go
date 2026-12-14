@@ -245,7 +245,7 @@ func (q *Queries) ServiceGrantDropPerson(ctx context.Context, email string) erro
 }
 
 const serviceGrantDue = `-- name: ServiceGrantDue :many
-SELECT name, attempts, check_sequence FROM service_grant
+SELECT name, attempts, check_sequence, next_attempt_at FROM service_grant
 WHERE approved_at IS NOT NULL AND cleaned_at IS NULL AND next_attempt_at<=$1::timestamptz
   AND (token_id IS NOT NULL OR project_ids IS NOT NULL)
 ORDER BY next_attempt_at LIMIT $2::int
@@ -260,6 +260,7 @@ type ServiceGrantDueRow struct {
 	Name          string
 	Attempts      int32
 	CheckSequence int64
+	NextAttemptAt time.Time
 }
 
 func (q *Queries) ServiceGrantDue(ctx context.Context, arg ServiceGrantDueParams) ([]ServiceGrantDueRow, error) {
@@ -271,7 +272,7 @@ func (q *Queries) ServiceGrantDue(ctx context.Context, arg ServiceGrantDueParams
 	var items []ServiceGrantDueRow
 	for rows.Next() {
 		var i ServiceGrantDueRow
-		if err := rows.Scan(&i.Name, &i.Attempts, &i.CheckSequence); err != nil {
+		if err := rows.Scan(&i.Name, &i.Attempts, &i.CheckSequence, &i.NextAttemptAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

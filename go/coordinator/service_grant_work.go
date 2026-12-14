@@ -23,13 +23,13 @@ func serviceGrantDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 	rows, err := q.db().ServiceGrantDue(q.ctx(), db.ServiceGrantDueParams{Due: tstz(now), Lim: int32(limit)})
 	out := make([]*kitClaim, 0, len(rows))
 	for _, g := range rows {
-		out = append(out, &kitClaim{Key: g.Name, Attempts: int(g.Attempts), Guard: []any{g.CheckSequence}})
+		out = append(out, &kitClaim{Key: g.Name, Attempts: int(g.Attempts), Guard: []any{g.CheckSequence}, DueAt: g.NextAttemptAt, WaitLock: kitOverdueWait(now, g.NextAttemptAt)})
 	}
 	return out, err
 }
 
 func serviceGrantStep(q *Request, _ time.Time, c *kitClaim) error {
-	if err := kitLock(q, GLOBAL); err != nil {
+	if err := kitLockClaim(q, c, GLOBAL); err != nil {
 		return err
 	}
 	g, err := q.db().ServiceGrantLock(q.ctx(), c.Key)

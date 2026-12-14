@@ -5,7 +5,7 @@ SELECT * FROM service_grant WHERE name=$1 AND project_id=$2;
 SELECT * FROM service_grant WHERE name=$1 FOR UPDATE;
 
 -- name: ServiceGrantDue :many
-SELECT name, attempts, check_sequence FROM service_grant
+SELECT name, attempts, check_sequence, next_attempt_at FROM service_grant
 WHERE approved_at IS NOT NULL AND cleaned_at IS NULL AND next_attempt_at<=sqlc.arg(due)::timestamptz
   AND (token_id IS NOT NULL OR project_ids IS NOT NULL)
 ORDER BY next_attempt_at LIMIT sqlc.arg(lim)::int;

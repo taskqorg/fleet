@@ -111,6 +111,23 @@ func kitLock(q *Request, keys ...string) error {
 	return err
 }
 
+// kitOverdueWait: the lock wait of an item whose due time is more than taskWakeOverdueAfter past, so a queue that
+// try-locks and skips under shared write contention still progresses; items not overdue keep the immediate skip.
+func kitOverdueWait(now, due time.Time) time.Duration {
+	if now.Sub(due) > taskWakeOverdueAfter {
+		return taskWakeLockTimeout
+	}
+	return 0
+}
+
+// kitLockClaim takes the locks of a step: waiting up to the claim's WaitLock when set, else try-locking (kitLock).
+func kitLockClaim(q *Request, c *kitClaim, keys ...string) error {
+	if c.WaitLock > 0 {
+		return kitLockWait(q, c.WaitLock, keys...)
+	}
+	return kitLock(q, keys...)
+}
+
 // kitLockWait takes the advisory locks of a step by waiting up to timeout (SET LOCAL lock_timeout, reset once held).
 // When multiple locks are requested (such as GLOBAL and DISPATCH), it waits on one lock at a time while holding none
 // and try-locks the remaining keys so it never holds GLOBAL while waiting for DISPATCH.
