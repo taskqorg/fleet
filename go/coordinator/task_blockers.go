@@ -33,8 +33,6 @@ func mayWithdrawQuestion(q *Request, row db.Question) (bool, error) {
 		if ok, err := dutyMayWithdrawSystemQuestion(q, row, eid); err != nil || ok {
 			return ok, err
 		}
-	}
-	if bound {
 		if row.TaskID != nil && row.SessionID != nil && row.ExecutionID != nil && deref(row.AskedBy) == "execution:"+*row.ExecutionID {
 			link, err := q.db().TaskExecutionLink(q.ctx(), eid)
 			if err != nil {
@@ -467,21 +465,64 @@ func fleetIssuedQuestion(row db.Question) bool {
 	return row.Kind == db.QuestionKindOperatorDecision && (by == "fleet" || strings.HasPrefix(by, "fleet:") || strings.HasPrefix(by, "system:"))
 }
 
+// withdrawableStallKinds are the stall kinds whose Fleet-issued work-stall card is purely technical.
+// "question" stalls are excluded: the source question carries the decision.
+var withdrawableStallKinds = []string{"idle", "blocked", handoffStall, silentStall, recoveryExhaustedStall}
+
+// ownerAuthorityCardKeys mark a card that carries an owner or person decision even when Fleet raised it.
+var ownerAuthorityCardKeys = []string{"deliveryAuthority", "closedChange", "deliveryPremise", "productChoice",
+	"taskFailureTriage", "access", "budget", "budgetAsk", "designOffer", "approval", "siteAccessKeys", "humanOnly", "reviewConvergence"}
+
+// withdrawableFleetCard is the allowlist of Fleet-issued cards a PM or duty bot may withdraw. Only the
+// technical work-stall recovery card qualifies (retry, diagnose or cancel; for example the
+// recovery_exhausted "diagnose or cancel" card): escalation "work-stall", a stall of kind idle, blocked,
+// handoff, silent or recovery_exhausted, and a stall Problem of the same project that records no
+// owner-only reason. Everything else (authority, product and only-you escalations, delivery authority and
+// the delivery cancel decision, product choices, task failure triage, access, budgets, design approvals,
+// owner actions) stays with the owner or the asker.
+func withdrawableFleetCard(q *Request, row db.Question) (bool, error) {
+	if ownerActionOf(row.Options) != nil {
+		return false, nil
+	}
+	data := recOf(json.RawMessage(row.Data))
+	for _, k := range ownerAuthorityCardKeys {
+		if jsonGiven(data[k]) {
+			return false, nil
+		}
+	}
+	var d workStallDecision
+	if lenientDecode(row.Data, &d) != nil || !d.StallEscalation || d.Escalation != "work-stall" || d.Key == nil ||
+		d.ProblemID == "" || !slices.Contains(withdrawableStallKinds, d.Key.Kind) || isDeliveryCancelDecision(row, d) {
+		return false, nil
+	}
+	p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var e workStallEvidence
+	if lenientDecode(p.Data, &e) != nil || e.OwnerOnlyReason != ownerOnlyNone || deref(p.ProjectID) != deref(row.ProjectID) {
+		return false, nil
+	}
+	return true, nil
+}
+
 // dutyMayWithdrawSystemQuestion: the project PM bot or a Problems-duty bot of the question's project may withdraw a
-// Fleet-issued card whose condition no longer holds. Owner-only cards (design approvals, keys, money, access grants,
-// owner actions) stay with the owner and the asker.
+// Fleet-issued card on the withdrawableFleetCard allowlist whose condition no longer holds.
 func dutyMayWithdrawSystemQuestion(q *Request, row db.Question, eid string) (bool, error) {
 	project := deref(row.ProjectID)
 	if !fleetIssuedQuestion(row) || project == "" {
 		return false, nil
 	}
-	data := recOf(json.RawMessage(row.Data))
-	if ownerActionOf(row.Options) != nil || jsonGiven(data["designOffer"]) || jsonGiven(data["siteAccessKeys"]) ||
-		jsonGiven(data["budget"]) || jsonGiven(data["approval"]) || jsonGiven(data["humanOnly"]) ||
-		jsonGiven(data["reviewConvergence"]) || strings.Contains(string(data["escalation"]), "only-you") {
-		return false, nil
+	if ok, err := withdrawableFleetCard(q, row); err != nil || !ok {
+		return false, err
 	}
 	bot, err := q.db().ExecutionBotID(q.ctx(), eid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil // an unknown execution falls through to the other grants
+	}
 	if err != nil || bot == "" {
 		return false, err
 	}

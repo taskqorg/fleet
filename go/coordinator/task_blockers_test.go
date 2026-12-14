@@ -286,6 +286,22 @@ func legacyTechnicalRoute(t *testing.T, e *testCoordEnv, sql string, args ...any
 	}
 }
 
+// inventedStallCard records a Fleet-issued work-stall card backed by its stall Problem.
+func inventedStallCard(t *testing.T, e *testCoordEnv, project, task, run, by, kind, escalation string, ownerOnly OwnerOnlyReason) string {
+	t.Helper()
+	problem, card := newID(), newID()
+	key := workStallKey{TaskID: task, ExecutionID: run, Kind: kind, State: "waiting", WaitReason: "question"}
+	evidence := workStallEvidence{TaskID: task, ExecutionID: run, Kind: kind, Reason: "Invented stall", Key: &key, OwnerOnlyReason: ownerOnly}
+	d := workStallDecision{ProblemID: problem, StallEscalation: true, Key: &key, Escalation: escalation, Actions: []string{"diagnose", "cancel"}}
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,stall_since,stall_stage)
+		VALUES($1,$2,'task-recovery',$3,'Invented stall',$4,now(),'owner')`, problem, "invented:"+problem, project, jsonBytes(evidence))
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,asked_by,asked_at,text,data,options)
+		VALUES ($1,'operator_decision',$2,$3,$4,now(),'Invented diagnose or cancel',$5,'["Diagnose","Cancel"]'::jsonb)`,
+		card, project, task, by, jsonBytes(d))
+	lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, problem, card)
+	return card
+}
+
 func TestPMBotWithdrawsFleetIssuedQuestion(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	task, _, run, _ := taskBlockerFixture(t, e, blockerProject, "x", testOwnerEmail, time.Now())
@@ -308,8 +324,7 @@ func TestPMBotWithdrawsFleetIssuedQuestion(t *testing.T) {
 	try := func(run, id, reason string) error {
 		return e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 			q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+run
-			out, err := e.app.runOp(q, "questions_withdraw", jsonBytes(doc{"ids": []string{id}, "reason": reason}), nil)
-			_ = out
+			_, err := e.app.runOp(q, "questions_withdraw", jsonBytes(doc{"ids": []string{id}, "reason": reason}), nil)
 			return err
 		})
 	}
@@ -320,15 +335,18 @@ func TestPMBotWithdrawsFleetIssuedQuestion(t *testing.T) {
 		}
 		return 0
 	}
-	system, design := ask(`{}`), ask(`{"designOffer":{"x":1}}`)
+	system := inventedStallCard(t, e, blockerProject, task, run, "fleet", recoveryExhaustedStall, "work-stall", ownerOnlyNone)
 	if c := code(try(other, system, "false positive")); c != 403 {
 		t.Fatalf("other project bot = %d, want 403", c)
 	}
-	if c := code(try(run, design, "no")); c != 403 {
-		t.Fatalf("design card = %d, want 403", c)
+	if c := code(try(newID(), system, "false positive")); c != 403 {
+		t.Fatalf("unknown execution = %d, want 403", c)
 	}
-	if c := code(try(run, ask(`{"escalation":"only-you"}`), "no")); c != 403 {
-		t.Fatalf("only-you card = %d, want 403", c)
+	if c := code(try(run, ask(`{}`), "no")); c != 403 {
+		t.Fatalf("unlisted Fleet card = %d, want 403", c)
+	}
+	if c := code(try(run, ask(`{"designOffer":{"x":1}}`), "no")); c != 403 {
+		t.Fatalf("design card = %d, want 403", c)
 	}
 	if c := code(try(run, system, " ")); c != 400 {
 		t.Fatalf("empty reason = %d, want 400", c)
@@ -370,6 +388,9 @@ func TestFleetIssuedWithdrawalAuthority(t *testing.T) {
 			VALUES ($1,'operator_decision',$2,$3,$4,now(),'Invented card',$5::jsonb,$6::jsonb)`, id, project, task, by, data, options)
 		return id
 	}
+	stall := func(by, kind string) string {
+		return inventedStallCard(t, e, project, task, run, by, kind, "work-stall", ownerOnlyNone)
+	}
 	code := func(id string) int {
 		err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 			q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+run
@@ -386,55 +407,103 @@ func TestFleetIssuedWithdrawalAuthority(t *testing.T) {
 	bot("mapped", "claude-worker", `{}`)
 	bot("plain-pm", "pm", `{}`)
 	use("plain-pm")
-	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 403 {
+	if c := code(stall("fleet", recoveryExhaustedStall)); c != 403 {
 		t.Fatalf("unmapped pm profile = %d, want 403", c)
 	}
 	use("mapped")
-	for _, by := range []string{"fleet", "fleet:stall", "system:x"} {
-		if c := code(ask(by, `{}`, `{}`)); c != 0 {
-			t.Fatalf("mapped PM on %s card = %d, want 200", by, c)
+	// Allowlist: technical work-stall cards only.
+	for _, kind := range withdrawableStallKinds {
+		for _, by := range []string{"fleet", "fleet:stall", "system:x"} {
+			if c := code(stall(by, kind)); c != 0 {
+				t.Fatalf("mapped PM on %s %s card = %d, want 200", by, kind, c)
+			}
 		}
 	}
-	if c := code(ask("execution:other", `{}`, `{}`)); c != 403 {
+	if c := code(stall("execution:other", recoveryExhaustedStall)); c != 403 {
 		t.Fatalf("agent-asked card = %d, want 403", c)
 	}
+	if c := code(stall("fleet", "question")); c != 403 {
+		t.Fatalf("question stall card = %d, want 403", c)
+	}
+	if c := code(inventedStallCard(t, e, project, task, run, "fleet", "blocked", "work-stall", ownerOnlyBilling)); c != 403 {
+		t.Fatalf("owner-only blocked stall = %d, want 403", c)
+	}
+	if c := code(inventedStallCard(t, e, project, task, run, "fleet", recoveryExhaustedStall, "only-you", ownerOnlyNone)); c != 403 {
+		t.Fatalf("only-you stall card = %d, want 403", c)
+	}
+	stallData := func(escalation string, extra doc) string {
+		// Backed by a clean stall Problem, so only the card's own terms refuse it.
+		problem := newID()
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,stall_since,stall_stage)
+			VALUES($1,$2,'task-recovery',$3,'Invented stall','{"stallKind":"recovery_exhausted"}',now(),'owner')`, problem, "invented:"+problem, project)
+		d := doc{"problemId": problem, "stallEscalation": true, "escalation": escalation,
+			"stallKey": doc{"Kind": recoveryExhaustedStall}, "stallActions": []string{"cancel"}}
+		for k, v := range extra {
+			d[k] = v
+		}
+		return string(jsonBytes(d))
+	}
 	for _, m := range []struct{ name, data, options string }{
+		{"unlisted", `{}`, `{}`},
+		{"authority escalation", `{"escalation":"authority"}`, `{}`},
+		{"product escalation", `{"escalation":"product"}`, `{}`},
+		{"only-you escalation", `{"escalation":"only-you"}`, `{}`},
+		{"delivery cancel decision", stallData("authority", nil), `{}`},
+		{"deliveryAuthority", stallData("work-stall", doc{"deliveryAuthority": doc{"authority": "merge"}}), `{}`},
+		{"closedChange", stallData("work-stall", doc{"closedChange": doc{"actions": []string{"cancel"}}}), `{}`},
+		{"productChoice", stallData("work-stall", doc{"productChoice": doc{"x": 1}}), `{}`},
+		{"access", stallData("work-stall", doc{"access": doc{"x": 1}}), `{}`},
+		{"budgetAsk", stallData("work-stall", doc{"budgetAsk": doc{"x": 1}}), `{}`},
 		{"ownerAction", `{}`, `{"ownerAction":{"kind":"promote_visual_impact"}}`},
 		{"designOffer", `{"designOffer":{"x":1}}`, `{}`},
 		{"siteAccessKeys", `{"siteAccessKeys":["k"]}`, `{}`},
-		{"budget", `{"budget":{"x":1}}`, `{}`},
 		{"approval", `{"approval":{"x":1}}`, `{}`},
 		{"humanOnly", `{"humanOnly":true}`, `{}`},
 		{"reviewConvergence", `{"reviewConvergence":{"x":1}}`, `{}`},
-		{"escalation", `{"escalation":"only-you"}`, `{}`},
 	} {
-		if c := code(ask("fleet:x", m.data, m.options)); c != 403 {
+		if c := code(ask("fleet", m.data, m.options)); c != 403 {
 			t.Fatalf("owner-only %s = %d, want 403", m.name, c)
 		}
+	}
+	// A task failure triage card is never withdrawn by this route: it is skipped and stays open.
+	triage := ask("fleet", stallData("work-stall", doc{"taskFailureTriage": doc{"x": 1}}), `{}`)
+	if c := code(triage); c != 0 {
+		t.Fatalf("taskFailureTriage = %d, want skipped", c)
+	}
+	var triageState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id=$1`, triage).Scan(&triageState); err != nil || triageState != "open" {
+		t.Fatalf("taskFailureTriage state = %q %v, want open", triageState, err)
+	}
+	// A clean backed card with the same shape is withdrawn, so the refusals above come from the card's terms.
+	if c := code(ask("fleet", stallData("work-stall", nil), `{}`)); c != 0 {
+		t.Fatalf("clean backed stall card = %d, want 200", c)
 	}
 	// Duty bots: project duty, paused, and system duty only without an explicit project duty.
 	bot("duty", "coding-worker", `{"problems":{"projects":["`+project+`"]}}`)
 	use("duty")
-	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 0 {
+	if c := code(stall("fleet", recoveryExhaustedStall)); c != 0 {
 		t.Fatalf("project duty bot = %d, want 200", c)
 	}
+	if c := code(ask("fleet", `{"escalation":"authority"}`, `{}`)); c != 403 {
+		t.Fatalf("duty bot on authority card = %d, want 403", c)
+	}
 	lifecycleSQL(t, e, `UPDATE bot SET paused=true WHERE id='duty'`)
-	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 403 {
+	if c := code(stall("fleet", recoveryExhaustedStall)); c != 403 {
 		t.Fatalf("paused duty bot = %d, want 403", c)
 	}
 	bot("duty2", "coding-worker", `{"problems":{"projects":["`+project+`"]}}`)
 	use("duty2")
-	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 0 {
+	if c := code(stall("fleet", recoveryExhaustedStall)); c != 0 {
 		t.Fatalf("second duty bot behind a paused one = %d, want 200", c)
 	}
 	lifecycleSQL(t, e, `UPDATE bot_revision SET duty='{}' WHERE bot_id='duty2'`)
 	bot("sys", "coding-worker", `{"problems":{"system":true}}`)
 	use("sys")
-	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 403 {
+	if c := code(stall("fleet", recoveryExhaustedStall)); c != 403 {
 		t.Fatalf("system duty with explicit duty = %d, want 403", c)
 	}
 	lifecycleSQL(t, e, `UPDATE bot_revision SET duty='{}' WHERE bot_id='duty'`)
-	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 0 {
+	if c := code(stall("fleet", recoveryExhaustedStall)); c != 0 {
 		t.Fatalf("system duty without explicit duty = %d, want 200", c)
 	}
 }
