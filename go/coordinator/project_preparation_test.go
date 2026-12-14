@@ -494,3 +494,176 @@ func TestProjectPreparationReviewDefectClasses(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectPreparationUnknownChecksStayReady(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		extraCheck     *contract.ReadinessCheck
+		emitReadiness  bool
+		readinessOk    bool
+		wantState      contract.ProjectSetupCheckState
+		wantMissing    int
+		wantOwnerAsk   bool
+	}{
+		{
+			name:          "unknown forge-merge with all other checks ok reads ready",
+			extraCheck:    &contract.ReadinessCheck{Check: "forge-merge", Target: "taskqorg/u@main", Status: contract.CheckStatusUnknown, Reason: ptr("unknown: observe the App publisher on its configured host")},
+			emitReadiness: true,
+			readinessOk:   false,
+			wantState:     contract.ProjectSetupCheckStateReady,
+			wantMissing:   0,
+			wantOwnerAsk:  false,
+		},
+		{
+			name:          "unknown forge-pipeline with all other checks ok reads ready",
+			extraCheck:    &contract.ReadinessCheck{Check: "forge-pipeline", Target: "gitlab.example/g/u@main", Status: contract.CheckStatusUnknown, Reason: ptr("GitLab pipeline merge policy unavailable")},
+			emitReadiness: true,
+			readinessOk:   false,
+			wantState:     contract.ProjectSetupCheckStateReady,
+			wantMissing:   0,
+			wantOwnerAsk:  false,
+		},
+		{
+			name:          "failed forge-merge blocks and raises owner_action",
+			extraCheck:    &contract.ReadinessCheck{Check: "forge-merge", Target: "taskqorg/u@main", Status: contract.CheckStatusFailed, Reason: ptr("forge-permission-denied: actor lacks merge permission")},
+			emitReadiness: true,
+			readinessOk:   false,
+			wantState:     contract.ProjectSetupCheckStateMissing,
+			wantMissing:   1,
+			wantOwnerAsk:  true,
+		},
+		{
+			name:          "failed tool check blocks without ready",
+			extraCheck:    &contract.ReadinessCheck{Check: "tool:node", Target: "codex-1", Status: contract.CheckStatusFailed, Reason: ptr("coding-tool-unready")},
+			emitReadiness: true,
+			readinessOk:   false,
+			wantState:     contract.ProjectSetupCheckStateBlocked,
+			wantMissing:   1,
+			wantOwnerAsk:  false,
+		},
+		{
+			name:          "failed readiness receipt without readiness event stays blocked",
+			extraCheck:    nil,
+			emitReadiness: false,
+			readinessOk:   false,
+			wantState:     contract.ProjectSetupCheckStateBlocked,
+			wantMissing:   0,
+			wantOwnerAsk:  false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			owner := e.ownerHeaders()
+			hdr := map[string]string{"Authorization": "Bearer " + e.registerHost(t, "h1")}
+			poll := func() []contract.Command {
+				t.Helper()
+				var out struct {
+					Commands []contract.Command `json:"commands"`
+				}
+				code, body := e.callJSON(t, "POST", "/api/hosts/poll", doc{
+					"hostId":       "h1",
+					"capabilities": []string{string(contract.CapabilityPrepareCheckoutV1)},
+				}, hdr)
+				if code != http.StatusOK {
+					t.Fatalf("poll: %d %s", code, body)
+				}
+				if err := json.Unmarshal(jsonBytes(body), &out); err != nil {
+					t.Fatal(err)
+				}
+				return out.Commands
+			}
+			poll()
+
+			const pid = "prep-unknown"
+			e.opInto(t, "project_create", doc{
+				"id":        pid,
+				"requestId": "prep-unknown-create",
+				"content": doc{
+					"settings": doc{
+						"id":           pid,
+						"name":         "Prep Unknown",
+						"contextFiles": []string{},
+						"repos":        []doc{{"id": "main", "remote": "https://github.com/taskqorg/prep-unknown.git", "forge": "github"}},
+						"execution":    doc{"forge": true},
+					},
+					"contextFiles": []doc{},
+				},
+			}, owner, &struct{}{})
+
+			prep := poll()
+			if len(prep) != 1 {
+				t.Fatalf("expected 1 prepare-checkout, got %d", len(prep))
+			}
+			if code, resp := e.callJSON(t, "POST", "/api/hosts/receipts", doc{
+				"hostId":           "h1",
+				"commandId":        prep[0].Id(),
+				"executionId":      prep[0].ExecutionId(),
+				"status":           "completed",
+				"preparedCheckout": "/home/fleet-agent/projects/" + pid,
+			}, hdr); code != http.StatusOK {
+				t.Fatalf("prep receipt: %d %s", code, resp)
+			}
+
+			ready := poll()
+			if len(ready) != 1 || ready[0].Kind() != "readiness" {
+				t.Fatalf("expected 1 readiness command, got %+v", ready)
+			}
+			if tc.emitReadiness {
+				checks := []contract.ReadinessCheck{
+					{Check: "checkout", Target: "/home/fleet-agent/projects/" + pid, Status: contract.CheckStatusOk},
+					{Check: "remote", Target: "main", Status: contract.CheckStatusOk},
+					{Check: "forge-repo", Target: "taskqorg/" + pid, Status: contract.CheckStatusOk},
+					{Check: "forge", Target: "h1", Status: contract.CheckStatusOk},
+				}
+				if tc.extraCheck != nil {
+					checks = append(checks, *tc.extraCheck)
+				}
+				if code, resp := e.callJSON(t, "POST", "/api/hosts/events", doc{
+					"hostId":      "h1",
+					"executionId": ready[0].ExecutionId(),
+					"events": []doc{{
+						"id":        ready[0].Id() + "-0",
+						"seq":       0,
+						"type":      string(contract.FleetEventTypeReadiness),
+						"timestamp": nowMs(),
+						"data":      contract.Readiness{HostId: "h1", Ok: tc.readinessOk, Checks: checks},
+					}},
+				}, hdr); code != http.StatusOK {
+					t.Fatalf("readiness event: %d %s", code, resp)
+				}
+			}
+			st := "completed"
+			if !tc.readinessOk {
+				st = "failed"
+			}
+			if code, resp := e.callJSON(t, "POST", "/api/hosts/receipts", doc{
+				"hostId":      "h1",
+				"commandId":   ready[0].Id(),
+				"executionId": ready[0].ExecutionId(),
+				"status":      st,
+			}, hdr); code != http.StatusOK {
+				t.Fatalf("readiness receipt: %d %s", code, resp)
+			}
+
+			var status contract.ProjectReadinessReply
+			e.opInto(t, "project_readiness", doc{"projectId": pid, "mode": "status"}, owner, &status)
+			if len(status.Setup.Hosts) != 1 {
+				t.Fatalf("expected 1 host, got %+v", status.Setup.Hosts)
+			}
+			got := status.Setup.Hosts[0]
+			if got.State != tc.wantState || len(got.Missing) != tc.wantMissing {
+				t.Fatalf("got state=%s missing=%v, want state=%s missing=%d", got.State, got.Missing, tc.wantState, tc.wantMissing)
+			}
+
+			var qHist struct {
+				Questions []struct {
+					ID string `json:"id"`
+				} `json:"questions"`
+			}
+			e.opInto(t, "question_history", doc{"projectId": pid}, owner, &qHist)
+			if (len(qHist.Questions) > 0) != tc.wantOwnerAsk {
+				t.Fatalf("owner question count=%d, wantOwnerAsk=%v", len(qHist.Questions), tc.wantOwnerAsk)
+			}
+		})
+	}
+}

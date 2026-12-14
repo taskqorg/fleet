@@ -579,8 +579,10 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 			}
 		}
 
-		// Summarize host state. A failed readiness execution or check never reports Ready.
-		readinessFailed := (hasReadiness && !rdata.Ok) || (hj != nil && hj.ready != nil && hj.ready.ExecutionState == db.ExecutionStateFailed)
+		// Summarize host state. When structured readiness checks are present, derive failures strictly
+		// from Status == Failed so Unknown observations (e.g. forge-merge on a non-publisher host or
+		// unavailable forge-pipeline) do not block an otherwise ready host.
+		readinessFailed := !hasReadiness && hj != nil && hj.ready != nil && hj.ready.ExecutionState == db.ExecutionStateFailed
 		switch {
 		case row.Checkout == contract.ProjectSetupCheckStateMissing || row.ForgeRepo == contract.ProjectSetupCheckStateMissing || row.Access == contract.ProjectSetupCheckStateMissing:
 			row.State = contract.ProjectSetupCheckStateMissing
