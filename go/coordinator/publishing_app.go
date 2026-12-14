@@ -607,9 +607,12 @@ func appBranchExecution(q *Request, prefix, branch string) (agentExecution, erro
 	return none, nil
 }
 
+// publishingAppHostReady: the repository App publisher on PDS18 can serve a publishing call. A drain or update of
+// PDS18 does not change it: an update blocks only new placement there (RefusalHostUpdating), never the publishing
+// calls of tasks already running, which keep publishing through the drain.
 func publishingAppHostReady(q *Request, online []publishingHostView) bool {
 	return slices.ContainsFunc(online, func(h publishingHostView) bool {
-		return h.id == projectpublisher.Executor && h.updating == "" && hostHolderAllowsProject(q, h.holder, "fleet") &&
+		return h.id == projectpublisher.Executor && hostHolderAllowsProject(q, h.holder, "fleet") &&
 			publishingAppExecutorReady(h.caps) && publishingAppLoginAvailable(h.forgeLogins)
 	})
 }

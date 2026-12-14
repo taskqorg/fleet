@@ -60,16 +60,48 @@ func TestPublishingRouteReadinessRowStaysWithoutCapabilities(t *testing.T) {
 	}
 }
 
-// The publish call's gate agrees with placement and the row: an updating or draining publisher is not a route.
-func TestPublishingAppHostReadyRefusesUpdatingPublisher(t *testing.T) {
+// An update or drain of PDS18 never refuses the publishing calls of tasks already running: the App route stays ready.
+func TestPublishingAppHostReadyWhilePublisherUpdating(t *testing.T) {
 	caps := []string{projectpublisher.Capability, projectpublisher.SourceCapability}
 	ok := &[]contract.ForgeLogin{{Provider: projectpublisher.Mode, Host: projectpublisher.Host, Ok: true}}
-	h := publishingHostView{id: projectpublisher.Executor, caps: caps, forgeLogins: ok}
+	h := publishingHostView{id: projectpublisher.Executor, caps: caps, forgeLogins: ok, updating: "9.9.9"}
 	if !publishingAppHostReady(nil, []publishingHostView{h}) {
-		t.Fatal("ready publisher refused")
+		t.Fatal("publishing call refused while the publisher is updating")
 	}
-	h.updating = "9.9.9"
-	if publishingAppHostReady(nil, []publishingHostView{h}) {
-		t.Fatal("updating publisher admitted")
+}
+
+// New placement on PDS18 is still refused while it is updating, even though its App route serves publishing calls.
+func TestPublishingPlacementOnUpdatingPublisherRefused(t *testing.T) {
+	v, target := "1.261214.0", "1.261215.0"
+	if got := hostUpdatingTarget(&v, &contract.DrainReport{Fenced: true, Target: target}, mergedUpdate{}); got != target {
+		t.Fatalf("drain target = %q, want %q", got, target)
 	}
+	e := openTestCoordinator(t, false)
+	publisher := projectpublisher.Executor
+	run := &dispatchExecution{
+		DirectedBy: ptr(testOwnerEmail),
+		Dispatch:   &dispatchSpec{ProjectID: ptr("fleet"), Harness: "codex", Host: ptr(publisher)},
+		ProjectSnapshot: jsonBytes(doc{"settings": doc{
+			"execution": doc{"forge": true},
+			"repos":     []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
+		}}),
+	}
+	k := &dispatchContext{
+		hosts: map[string]dispatchHost{publisher: {ID: publisher, Holder: ptr(testOwnerEmail)}},
+		caps: map[string][]string{publisher: {projectpublisher.Capability, projectpublisher.SourceCapability,
+			string(contract.CapabilityArtifactStore)}},
+		forgeLogins:   map[string]*[]contract.ForgeLogin{publisher: {{Provider: projectpublisher.Mode, Host: projectpublisher.Host, Ok: true}}},
+		persistedSeen: map[string]float64{publisher: float64(nowMs())},
+		updating:      map[string]string{publisher: target},
+		loads:         map[string]*hostLoadObservation{publisher: hostLoadFromContract(testPlacementLoad(), nowMs())},
+	}
+	placementDefectPass(t, e, true, func(q *Request) {
+		cs, err := e.app.rankFixedCandidates(q, run, k)
+		if err != nil || len(cs) != 1 {
+			t.Fatalf("rank: %d candidates, error %v", len(cs), err)
+		}
+		if code, _ := ClassifyCauseString(cs[0].Cause); code != RefusalHostUpdating {
+			t.Fatalf("placement on updating PDS18 = %q (%s), want %q", cs[0].Cause, cs[0].Skipped, RefusalHostUpdating)
+		}
+	})
 }
