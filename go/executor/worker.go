@@ -1140,7 +1140,8 @@ func runWorker(args []string) error {
 	_ = l.observe()
 	// An EOF already read before grace expired still confirms the drain.
 	// A known pre-turn refusal can return from the reader without EOF.
-	stdoutClosed := spec.Kind != "harness" || stdoutEOF
+	// After a failed teardown the loop left without draining stdout: the reader may still run, so its flag is not read.
+	stdoutClosed := spec.Kind != "harness" || !teardownFailed && stdoutEOF
 	if !stdoutClosed && (l.completed || resultSeen || stdoutForcedClosed) {
 		markCleanupUnknown(cleanupStdoutUnconfirmed)
 	}
