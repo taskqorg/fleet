@@ -1750,35 +1750,13 @@ type resolvedAccount struct {
 	Holder              string          `json:"holder"`
 	Taken               bool            `json:"taken"`
 	paused              bool
-	resumeAt            int64 // when the recorded pause ends, ms; 0 when it has no end
 	verifyQuotaIdentity bool
 }
 
-// accountPauseResume: when the pause on the subscription ends (ms), 0 when it records no end.
-func accountPauseResume(q *Request, id string) int64 {
-	change, err := balanceLatestChange(q, "account:"+id, "intake")
-	if err != nil {
-		return 0
-	}
-	expiry, _ := jsonAs[balanceExpiry](change.Payload)
-	if expiry.Until == nil || *expiry.Until <= nowMs() {
-		return 0
-	}
-	return *expiry.Until
-}
-
-// pausedWhy names a paused subscription with its resume time.
-func pausedWhy(name string, resumeAt int64) string {
-	if resumeAt <= 0 {
-		return "Subscription " + name + " is Paused"
-	}
-	return "Subscription " + name + " is Paused until " + time.UnixMilli(resumeAt).UTC().Format("Jan 2, 15:04 UTC")
-}
-
-// pinnedAccountPause: the pause on the subscription an experiment run pins, "" when it is not paused or not found.
-func pinnedAccountPause(q *Request, pin string) string {
+// pausedWithResume: "Subscription X is Paused until T" for a paused subscription (or one aliased to a paused root) that records an end; "" otherwise.
+func pausedWithResume(q *Request, name string) string {
 	as, err := accountRecs(q)
-	if err != nil || pin == "" {
+	if err != nil {
 		return ""
 	}
 	links, err := activeQuotaLinksWithTrace(q, nil)
@@ -1786,23 +1764,22 @@ func pinnedAccountPause(q *Request, pin string) string {
 		return ""
 	}
 	for _, a := range as {
-		if a.ID != pin && a.Name != pin {
+		if a.Name != name {
 			continue
 		}
-		pausedID := ""
-		if a.Intake == "paused" {
-			pausedID = a.ID
-		} else if root := quotaAccountID(a.ID, links.aliases); root != a.ID {
-			for _, r := range as {
-				if r.ID == root && r.Intake == "paused" {
-					pausedID = r.ID
-				}
-			}
+		pausedID := a.ID
+		if a.Intake != "paused" {
+			pausedID = quotaAccountID(a.ID, links.aliases)
 		}
-		if pausedID == "" {
+		change, err := balanceLatestChange(q, "account:"+pausedID, "intake")
+		if err != nil {
 			return ""
 		}
-		return pausedWhy(a.Name, accountPauseResume(q, pausedID))
+		expiry, _ := jsonAs[balanceExpiry](change.Payload)
+		if expiry.Until == nil || *expiry.Until <= nowMs() {
+			return ""
+		}
+		return "Subscription " + name + " is Paused until " + time.UnixMilli(*expiry.Until).UTC().Format("Jan 2, 15:04 UTC")
 	}
 	return ""
 }
@@ -1850,15 +1827,7 @@ func resolveAccount(q *Request, accountID, harness, host, director string, k *di
 	paused := intake(*a) == "paused" || root != "" && slices.ContainsFunc(as, func(account accountRec) bool {
 		return account.ID == root && intake(account) == "paused"
 	})
-	var resumeAt int64
-	if paused {
-		pausedID := a.ID
-		if intake(*a) != "paused" {
-			pausedID = root
-		}
-		resumeAt = accountPauseResume(q, pausedID)
-	}
-	return &resolvedAccount{AccountID: a.ID, AccountName: a.Name, Binding: b.Binding, HostID: host, ObservedAt: orNull(b.ObservedAt), Holder: a.Holder, Taken: taken, paused: paused, resumeAt: resumeAt}, nil
+	return &resolvedAccount{AccountID: a.ID, AccountName: a.Name, Binding: b.Binding, HostID: host, ObservedAt: orNull(b.ObservedAt), Holder: a.Holder, Taken: taken, paused: paused}, nil
 }
 
 func (p *Person) mayAccess(projectID string) bool {

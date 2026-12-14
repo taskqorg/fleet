@@ -1516,7 +1516,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 				if b.paused {
-					skip(RefusalSubscriptionPaused, pausedWhy(b.AccountName, b.resumeAt), "subscription:"+s.ID+":paused")
+					skip(RefusalSubscriptionPaused, "Subscription "+b.AccountName+" is Paused", "subscription:"+s.ID+":paused")
 					continue
 				}
 				if x.Reviewer != "" && deref(hv.Intake) == "paused" {
@@ -2535,17 +2535,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		// A qualification run waits out its subscription's pause: the pause is no fault, so no stall or Problem counts it.
-		qualificationPause := e.ExperimentID != nil && code == RefusalSubscriptionPaused
 		if !eligibility {
-			counted := blocked
-			if e.ExperimentID != nil {
-				// A qualification waits out a paused pin even when another route is refused for another cause.
-				counted = slices.DeleteFunc(slices.Clone(blocked), func(c *candidate) bool { return subscriptionCause(c) == "paused" })
-			}
-			afterCommit(q, func() { st.addSubscriptions(counted, cur.CreatedAt) })
+			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
 		}
-		if (eligibility || subscriptionCause(first) == "") && !qualificationPause && cause != contract.ForgePermissionDenied &&
+		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) {
 			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
 			if first != nil && first.unprobedModel {

@@ -398,31 +398,22 @@ func (q *Queries) BalanceSettingChanges(ctx context.Context, targets []string) (
 }
 
 const balanceSummaryWork = `-- name: BalanceSummaryWork :many
-SELECT e.id, e.kind, e.state, e.host_id, (e.experiment_id IS NOT NULL)::boolean AS qualification,
- coalesce(e.data->>'placementWait', '')::text AS step_wait
+SELECT e.id, e.state, e.host_id, (e.task_id IS NULL AND e.experiment_id IS NOT NULL)::boolean AS qualification
 FROM execution e
-WHERE e.tombstoned_at IS NULL
+WHERE e.tombstoned_at IS NULL AND e.kind = 'agent_run' AND e.state IN ('preparing', 'running')
  AND ($1::text IS NULL OR e.project_id = $1)
- AND ((e.state IN ('preparing', 'running') AND e.kind IN ('agent_run', 'host_job'))
-   OR (e.kind = 'pipeline_step' AND e.state = 'preparing' AND e.data ? 'placementWait'))
- AND (e.kind = 'agent_run' OR e.experiment_id IS NOT NULL OR e.task_id IS NOT NULL
-   OR EXISTS (SELECT 1 FROM execution p WHERE p.id = coalesce(e.data->>'pipelineRunId', e.parent_execution_id) AND p.task_id IS NOT NULL))
 ORDER BY e.seq
 `
 
 type BalanceSummaryWorkRow struct {
 	ID            string
-	Kind          ExecutionKind
 	State         ExecutionState
 	HostID        *string
 	Qualification bool
-	StepWait      string
 }
 
-// Task work and qualification trials that run or wait. A trial carries its experiment; task work has a task, or a
-// pipeline run (script host job or deferred step) whose own task it belongs to. An agent run is always a direct run.
-// Host jobs without either (readiness probes) are neither. Pipeline runs and started steps are not listed: their agent run or host job is
-// the work; a step that waits to start (placementWait) is listed itself.
+// Agent runs that run or wait. A qualification run has an experiment and no task; every other agent run is project work.
+// Host jobs and pipeline steps are not listed.
 func (q *Queries) BalanceSummaryWork(ctx context.Context, projectID *string) ([]BalanceSummaryWorkRow, error) {
 	rows, err := q.db.Query(ctx, balanceSummaryWork, projectID)
 	if err != nil {
@@ -434,11 +425,9 @@ func (q *Queries) BalanceSummaryWork(ctx context.Context, projectID *string) ([]
 		var i BalanceSummaryWorkRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.Kind,
 			&i.State,
 			&i.HostID,
 			&i.Qualification,
-			&i.StepWait,
 		); err != nil {
 			return nil, err
 		}
