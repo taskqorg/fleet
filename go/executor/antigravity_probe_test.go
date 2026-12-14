@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -478,26 +477,27 @@ func TestAntigravitySandboxPromptChecksQuotaAtWrite(t *testing.T) {
 	}
 }
 
-func TestAntigravityProbeOutputExcerptChildHome(t *testing.T) {
-	cmd := &exec.Cmd{Env: []string{"HOME=/srv/agy", `USERPROFILE=C:\Users\Example`}}
-	got := antigravityProbeOutputExcerpt([]any{"/srv/agy/.git/worktrees/x/index.lock C:/Users/Example/r"}, antigravityProbeScrubRoots(cmd, "/srv/agy/s/worktree")...)
-	if strings.Contains(got, "/srv/agy") || strings.Contains(got, "Users/Example") {
-		t.Fatalf("child home kept: %s", got)
-	}
-}
-
 func TestAntigravityProbeOutputExcerpt(t *testing.T) {
 	const label = "\nTool output: "
 	got := antigravityProbeOutputExcerpt([]any{strings.Repeat("x", 3*antigravityProbeExcerptMax)})
 	if !strings.HasPrefix(got, label) || len(got)-len(label) > antigravityProbeExcerptMax {
 		t.Fatalf("excerpt not bounded: %d bytes", len(got))
 	}
-	home, _ := os.UserHomeDir()
-	for _, h := range []string{home, `C:\Users\Example`} {
-		t.Setenv("HOME", h)
-		t.Setenv("USERPROFILE", h)
-		if got := antigravityProbeOutputExcerpt([]any{h + `\repo\.git\index.lock`}, h); strings.Contains(got, strings.ReplaceAll(h, `\`, `\\`)) || strings.Contains(got, h) {
-			t.Fatalf("home path kept for %q: %s", h, got)
+	for _, in := range []string{
+		`error: /srv/agy/.git/worktrees/x/index.lock: Permission denied`,
+		`error: C:/Users/Example/r/.git/index.lock: Permission denied`,
+		`error: C:\Users\Example\r\.git\index.lock: Permission denied`,
+		`error: C:\\Users\\Example\\r\\.git\\index.lock: Permission denied`,
+		`fatal: /mnt/fleet/sessions/.p/worktree/.git/index.lock: Read-only file system`,
+	} {
+		got := antigravityProbeOutputExcerpt([]any{map[string]any{"stderr": in}})
+		for _, leak := range []string{"agy", "Users", "Example", "mnt", "fleet/sessions"} {
+			if strings.Contains(got, leak) {
+				t.Fatalf("%q kept in %q", leak, got)
+			}
+		}
+		if !strings.Contains(got, "index.lock") {
+			t.Fatalf("lost the diagnostic: %q", got)
 		}
 	}
 }

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -666,7 +668,7 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 		}
 		if status, update := antigravityToolResult(event); status == "failed" || status == "completed" {
 			if denial := antigravityProbeCommandDenial([]any{update.RawOutput, update.Content.V}, session.root); denial != "" {
-				return nil, false, antigravityProbeDenial(denial + antigravityProbeOutputExcerpt([]any{update.RawOutput, update.Content.V}, antigravityProbeScrubRoots(cmd, session.root)...))
+				return nil, false, antigravityProbeDenial(denial + antigravityProbeOutputExcerpt([]any{update.RawOutput, update.Content.V}))
 			}
 			if status == "failed" {
 				return nil, false, antigravityProbeUnavailable(antigravityToolFailure)
@@ -758,37 +760,37 @@ const antigravityProbeExcerptMax = 4000
 
 // antigravityProbeOutputExcerpt keeps the denied command's output after the fixed diagnostic so the cause can be read
 // from the host's probe Detail (T-FLT-1068). It is bounded and the home directory is scrubbed.
-func antigravityProbeOutputExcerpt(output any, roots ...string) string {
-	text := enc(output)
-	for _, root := range roots {
-		if root == "" {
-			continue
-		}
-		// The output is JSON-encoded, so scrub the escaped and slash spellings too (native Windows paths).
-		for _, form := range []string{root, strings.ReplaceAll(root, `\`, "/")} {
-			text = strings.ReplaceAll(strings.ReplaceAll(text, enc(form)[1:len(enc(form))-1], "~"), form, "~")
-		}
-	}
-	const ellipsis = "…"
-	if len(text) > antigravityProbeExcerptMax {
-		text = strings.ToValidUTF8(text[:antigravityProbeExcerptMax-len(ellipsis)], "") + ellipsis
-	}
-	return "\nTool output: " + text
-}
-
-// antigravityProbeScrubRoots lists the home directories of the executor and of the probe child, plus the probe workspace.
-func antigravityProbeScrubRoots(cmd *exec.Cmd, work string) []string {
-	home, _ := os.UserHomeDir()
-	roots := []string{home, work, filepath.Dir(work)}
-	for _, kv := range cmd.Env {
-		for _, name := range []string{"HOME=", "USERPROFILE="} {
-			if v, ok := strings.CutPrefix(kv, name); ok && len(v) > 1 {
-				roots = append(roots, v)
+func antigravityProbeOutputExcerpt(output any) string {
+	var text strings.Builder
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			text.WriteString(x + "\n")
+		case []any:
+			for _, i := range x {
+				walk(i)
+			}
+		case map[string]any:
+			for _, k := range slices.Sorted(maps.Keys(x)) {
+				walk(x[k])
 			}
 		}
 	}
-	return roots
+	walk(output)
+	// Whatever the home, sessions root or symlink spelling, an absolute path keeps only its last two components.
+	out := antigravityProbePath.ReplaceAllStringFunc(strings.TrimSpace(text.String()), func(path string) string {
+		parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+		return ".../" + strings.Join(parts[max(0, len(parts)-2):], "/")
+	})
+	const ellipsis = "…"
+	if len(out) > antigravityProbeExcerptMax {
+		out = strings.ToValidUTF8(out[:antigravityProbeExcerptMax-len(ellipsis)], "") + ellipsis
+	}
+	return "\nTool output: " + out
 }
+
+var antigravityProbePath = regexp.MustCompile(`(?:[A-Za-z]:)?(?:[\\/]+[^\s"'<>|:*?\\/]+){3,}`)
 
 func antigravityToolResult(event M) (status string, update acpUpdate) {
 	ev := typed[harnessEvent](event)
