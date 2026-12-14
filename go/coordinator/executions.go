@@ -1914,6 +1914,11 @@ func abandonExecution(q *Request, id, reason string, hostLoss *db.DispLostCandid
 	if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id, WaitReason: nil}); err != nil {
 		return "", err
 	}
+	if row.Kind == "agent_run" {
+		if err := markHostLoss(q, &e); err != nil { // the next placement of this work avoids the host (hostfault.go)
+			return "", err
+		}
+	}
 	now := nowMs()
 	e.State, e.StopRequested, e.StopDetail, e.Error, e.UpdatedAt, e.FinishedAt = "failed", ptr(true), "abandoned", "abandoned: "+reason, now, jsonBytes(now)
 	// A host-loss continuation needs the final observation and handoff state before it can take custody.

@@ -11,6 +11,11 @@ package main
 // no run started on that host after the attempt ended ("a genuinely later successful preparation"). A mark skips the
 // host in placement until a start or a succeeded host job there comes later. A replayed or stale receipt starts
 // nothing, so it cannot clear a mark.
+//
+// Lost runs (T-FLT-1003): a run abandoned on its host (unknown:abandoned: the host lost track of it, stopped reporting
+// it or went away) marks that host for the same work too, from data.hostLostSeq written at abandonment. The agent may
+// have started there, so a start proves nothing: the mark clears only when a run whose start command was created after
+// the loss succeeds on that host. Abandonment does not change; only the next placement of the work is affected.
 
 import (
 	"fmt"
@@ -44,6 +49,25 @@ func hostFaultKind(problem string) string {
 }
 
 func hostFaultPlacementCause(host string) string { return "host:" + host + ":preparation" }
+
+func hostLostPlacementCause(host string) string { return "host:" + host + ":lost" }
+
+// markHostLoss: e, an agent run being abandoned on its host, takes its place in the sequence so placement can tell
+// a later start on that host from an earlier one.
+func markHostLoss(q *Request, e *agentExecution) error {
+	if deref(e.HostID) == "" {
+		return nil
+	}
+	seq, err := q.db().HostLostSeq(q.ctx())
+	if err != nil {
+		return err
+	}
+	if e.rest == nil {
+		e.rest = recordRest{}
+	}
+	e.rest["hostLostSeq"] = jsonBytes(seq)
+	return nil
+}
 
 // requeueHostFault: the failed start of e (command c) becomes an attempt and e goes back to the queue. It reports
 // whether it did; false leaves the receipt to its ordinary failure handling.
@@ -102,10 +126,21 @@ func (a *App) requeueHostFault(q *Request, e *agentExecution, c *agentCommand, r
 	return true, nil
 }
 
-type hostFaultMark struct{ Host, Cause string }
+type hostFaultMark struct {
+	Host, Cause string
+	Lost        bool // the host lost a run of this work; otherwise it failed preparing it
+}
 
-// hostFaultMarks: the hosts a queued execution's work failed preparing on and that no run started on since. Marks
-// skip the host in placement.
+// placementSkip: the refusal, reason and cause the mark gives its host in placement.
+func (m hostFaultMark) placementSkip() (RefusalCode, string, string) {
+	if m.Lost {
+		return RefusalHostLost, m.Host + " lost the last run of this work", hostLostPlacementCause(m.Host)
+	}
+	return RefusalHostPreparation, fmt.Sprintf("%s failed preparing this work (%s)", m.Host, m.Cause), hostFaultPlacementCause(m.Host)
+}
+
+// hostFaultMarks: the hosts a queued execution's work failed preparing on and that no run started on since, and
+// the hosts that lost a run of it and on which no later run succeeded. Marks skip the host in placement.
 func hostFaultMarks(q *Request, executionID string) ([]hostFaultMark, error) {
 	rows, err := q.db().HostFaultMarks(q.ctx(), executionID)
 	if err != nil {
@@ -113,7 +148,7 @@ func hostFaultMarks(q *Request, executionID string) ([]hostFaultMark, error) {
 	}
 	out := make([]hostFaultMark, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, hostFaultMark{Host: r.Host, Cause: r.Cause})
+		out = append(out, hostFaultMark{Host: r.Host, Cause: r.Cause, Lost: r.Lost})
 	}
 	return out, nil
 }
