@@ -827,6 +827,67 @@ func (q *Queries) TaskAgentRunCount(ctx context.Context, taskID string) (int64, 
 	return column_1, err
 }
 
+const taskAgentRunKinds = `-- name: TaskAgentRunKinds :many
+SELECT CASE WHEN e.review_task_id = $1::text THEN 'reviewer' ELSE 'writer' END::text AS kind,
+       count(DISTINCT e.id)::bigint AS runs,
+       coalesce(s.cost_currency, '')::text AS currency,
+       coalesce(sum(s.cost_value), 0)::float8 AS spend,
+       count(DISTINCT e.id) FILTER (WHERE s.cost_value IS NULL)::bigint AS unpriced
+FROM execution e
+LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.tombstoned_at IS NULL AND s.cost_value IS NOT NULL
+WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
+  AND e.kind = 'agent_run'
+  AND e.tombstoned_at IS NULL
+  AND NOT (e.data ? 'hostFaultOf')
+  AND NOT (e.data ? 'resumeReplacedBy')
+  AND NOT (e.data ? 'nativeLaunchRejected')
+GROUP BY 1, 3
+ORDER BY 1, 3
+`
+
+type TaskAgentRunKindsRow struct {
+	Kind     string
+	Runs     int64
+	Currency string
+	Spend    float64
+	Unpriced int64
+}
+
+// The counted agent_run executions of a task by kind (reviewer when attributed by review_task_id, else
+// writer) with observed priced spend per currency and the runs without a priced spend row.
+func (q *Queries) TaskAgentRunKinds(ctx context.Context, taskID string) ([]TaskAgentRunKindsRow, error) {
+	rows, err := q.db.Query(ctx, taskAgentRunKinds, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskAgentRunKindsRow
+	for rows.Next() {
+		var i TaskAgentRunKindsRow
+		if err := rows.Scan(&i.Kind, &i.Runs, &i.Currency, &i.Spend, &i.Unpriced); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskRunBudgetBaseline = `-- name: TaskRunBudgetBaseline :one
+SELECT coalesce((SELECT (value->>'count')::bigint FROM audit_log
+  WHERE target = 'task:' || $1::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), 0)::bigint
+`
+
+// The run count recorded when the latest budget outcome was applied (0 when none).
+func (q *Queries) TaskRunBudgetBaseline(ctx context.Context, taskID string) (int64, error) {
+	row := q.db.QueryRow(ctx, taskRunBudgetBaseline, taskID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const totalsConfirmedUsage = `-- name: TotalsConfirmedUsage :exec
 INSERT INTO execution_totals(execution_id,project_id,directed_by,billing_basis,computed_at)
  SELECT id,project_id,directed_by,CASE

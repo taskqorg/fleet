@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/big"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -85,11 +86,111 @@ type taskRunBudgetAudit struct {
 }
 
 type taskRunBudgetProblemData struct {
-	TaskID      string `json:"taskId"`
-	TaskCode    string `json:"taskCode,omitempty"`
-	ExecutionID string `json:"executionId"`
-	Count       int64  `json:"count"`
-	Budget      int64  `json:"budget"`
+	TaskID      string                 `json:"taskId"`
+	TaskCode    string                 `json:"taskCode,omitempty"`
+	ExecutionID string                 `json:"executionId"`
+	Count       int64                  `json:"count"`
+	Budget      int64                  `json:"budget"`
+	Kinds       []taskRunBudgetKind    `json:"kinds,omitempty"`
+	Proposal    *taskRunBudgetProposal `json:"proposal,omitempty"`
+}
+
+// taskRunBudgetKind: runs of one kind with the priced spend observed in one currency. Runs without a
+// priced spend row are counted as unpriced, never as zero spend.
+type taskRunBudgetKind struct {
+	Kind     string  `json:"kind"`
+	Runs     int64   `json:"runs"`
+	Currency string  `json:"currency,omitempty"`
+	Spend    float64 `json:"spend"`
+	Unpriced int64   `json:"unpriced"`
+}
+
+// taskRunBudgetProposal: the ready next step. Kind "replan" carries narrowing task text no longer than the
+// current text; kind "question" carries one owner question.
+type taskRunBudgetProposal struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+const taskRunBudgetReplanLead = "Finish only the unmet acceptance of the original task from the retained work. No new scope. Original: "
+
+// taskRunBudgetProposalFor builds the proposal for a task stopped at count runs. A replan text is offered
+// only when it is strictly shorter than the task text; a task text too short to narrow gets one owner question.
+func taskRunBudgetProposalFor(t db.Task, count, budget int64) *taskRunBudgetProposal {
+	text := deref(t.ExpectedOutcome)
+	if room := utf8.RuneCountInString(text) - utf8.RuneCountInString(taskRunBudgetReplanLead) - 1; room >= 40 {
+		runes := []rune(text)
+		return &taskRunBudgetProposal{Kind: "replan", Text: taskRunBudgetReplanLead + string(runes[:room]) + "…"}
+	}
+	return &taskRunBudgetProposal{Kind: "question", Text: fmt.Sprintf(
+		"%s stopped at %d runs (budget %d) and its text is too short to narrow. Continue with a fresh budget, or stop? 1. Continue: plus: finishes the task; minus: more spend. 2. Stop: plus: no more spend; minus: task stays unfinished. Recommended: stop unless the last run was close to done.",
+		taskReference(t.ID, t.Code), count, budget)}
+}
+
+// taskRunBudgetEffectiveCount: runs counted since the last applied budget outcome.
+func taskRunBudgetEffectiveCount(q *Request, taskID string) (int64, error) {
+	count, err := q.db().TaskAgentRunCount(q.ctx(), taskID)
+	if err != nil {
+		return 0, err
+	}
+	base, err := q.db().TaskRunBudgetBaseline(q.ctx(), taskID)
+	if err != nil {
+		return 0, err
+	}
+	return max(count-base, 0), nil
+}
+
+// applyTaskRunBudgetOutcome applies the outcome of an open budget Problem: the PM narrowed the task or the
+// owner answered its question. It records the current run count as the new baseline so the same count does
+// not refuse the task again, and closes the Problem.
+func applyTaskRunBudgetOutcome(q *Request, t db.Task, outcome string) error {
+	if _, err := q.db().ProblemOpenGet(q.ctx(), taskRunBudgetCause(t.ID)); errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	count, err := q.db().TaskAgentRunCount(q.ctx(), t.ID)
+	if err != nil {
+		return err
+	}
+	if err := audit(q, "task:"+t.ID, "run-budget-applied", nil, struct {
+		Count   int64  `json:"count"`
+		Outcome string `json:"outcome"`
+	}{count, outcome}, auditExtra{ProjectID: t.ProjectID, Reason: "run budget outcome applied: " + outcome}); err != nil {
+		return err
+	}
+	return problemClose(q, taskRunBudgetCause(t.ID))
+}
+
+// applyTaskRunBudgetAnswer applies the outcome when the answered question is the one the open budget
+// Problem links.
+func applyTaskRunBudgetAnswer(q *Request, row db.Question) error {
+	if row.TaskID == nil {
+		return nil
+	}
+	p, err := q.db().ProblemOpenGet(q.ctx(), taskRunBudgetCause(*row.TaskID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if p.QuestionID == nil || *p.QuestionID != row.ID {
+		return nil
+	}
+	t, err := q.db().TaskGet(q.ctx(), *row.TaskID)
+	if err != nil {
+		return err
+	}
+	return applyTaskRunBudgetOutcome(q, t, "owner-answer")
+}
+
+// applyTaskRunBudgetNarrowing applies the outcome when a task edit leaves the task text no longer than it was.
+func applyTaskRunBudgetNarrowing(q *Request, t db.Task, newText *string) error {
+	if newText == nil || *newText == deref(t.ExpectedOutcome) ||
+		utf8.RuneCountInString(*newText) > utf8.RuneCountInString(deref(t.ExpectedOutcome)) {
+		return nil
+	}
+	return applyTaskRunBudgetOutcome(q, t, "narrowed")
 }
 
 // taskRunBudgetCheck enforces the per-task agent_run budget under the task row lock before a new
@@ -123,7 +224,7 @@ func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBud
 	if budget <= 0 {
 		return nil, nil
 	}
-	count, err := q.db().TaskAgentRunCount(q.ctx(), t.ID)
+	count, err := taskRunBudgetEffectiveCount(q, t.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -152,18 +253,23 @@ func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, execu
 	}, auditExtra{ProjectID: t.ProjectID, Reason: msg}); err != nil {
 		return err
 	}
-	_, err := problemRaiseID(q, taskRunBudgetSource, Problem{
+	kinds, err := q.db().TaskAgentRunKinds(q.ctx(), t.ID)
+	if err != nil {
+		return err
+	}
+	data := taskRunBudgetProblemData{
+		TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: executionID, Count: newCount, Budget: pending.budget,
+		Proposal: taskRunBudgetProposalFor(t, newCount, pending.budget),
+	}
+	for _, k := range kinds {
+		data.Kinds = append(data.Kinds, taskRunBudgetKind{Kind: k.Kind, Runs: k.Runs, Currency: k.Currency, Spend: k.Spend, Unpriced: k.Unpriced})
+	}
+	_, err = problemRaiseID(q, taskRunBudgetSource, Problem{
 		Cause:       taskRunBudgetCause(t.ID),
 		ProjectID:   deref(t.ProjectID),
 		Text:        fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, pending.budget),
 		RefreshText: true,
-		Data: taskRunBudgetProblemData{
-			TaskID:      t.ID,
-			TaskCode:    deref(t.Code),
-			ExecutionID: executionID,
-			Count:       newCount,
-			Budget:      pending.budget,
-		},
+		Data:        data,
 	})
 	return err
 }

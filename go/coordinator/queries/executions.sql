@@ -292,6 +292,30 @@ WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.data ? 'nativeLaunchRejected');
 
+-- name: TaskAgentRunKinds :many
+-- The counted agent_run executions of a task by kind (reviewer when attributed by review_task_id, else
+-- writer) with observed priced spend per currency and the runs without a priced spend row.
+SELECT CASE WHEN e.review_task_id = @task_id::text THEN 'reviewer' ELSE 'writer' END::text AS kind,
+       count(DISTINCT e.id)::bigint AS runs,
+       coalesce(s.cost_currency, '')::text AS currency,
+       coalesce(sum(s.cost_value), 0)::float8 AS spend,
+       count(DISTINCT e.id) FILTER (WHERE s.cost_value IS NULL)::bigint AS unpriced
+FROM execution e
+LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.tombstoned_at IS NULL AND s.cost_value IS NOT NULL
+WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
+  AND e.kind = 'agent_run'
+  AND e.tombstoned_at IS NULL
+  AND NOT (e.data ? 'hostFaultOf')
+  AND NOT (e.data ? 'resumeReplacedBy')
+  AND NOT (e.data ? 'nativeLaunchRejected')
+GROUP BY 1, 3
+ORDER BY 1, 3;
+
+-- name: TaskRunBudgetBaseline :one
+-- The run count recorded when the latest budget outcome was applied (0 when none).
+SELECT coalesce((SELECT (value->>'count')::bigint FROM audit_log
+  WHERE target = 'task:' || @task_id::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), 0)::bigint;
+
 -- name: ExecutionMarkNativeLaunchRejected :exec
 -- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
 UPDATE execution
