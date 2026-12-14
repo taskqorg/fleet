@@ -801,12 +801,6 @@ type Budget struct {
 	SetAt   time.Time
 }
 
-type BugsinkPending struct {
-	Issue          string
-	BugsinkProject string
-	AlertedAt      time.Time
-}
-
 type Change struct {
 	Seq                  int64
 	Xid                  pgtype.Uint64
@@ -1652,39 +1646,40 @@ type PriceEntry struct {
 }
 
 type Problem struct {
-	ID            string
-	Seq           int64
-	Cause         string
-	Source        string
-	Rule          string
-	ProjectID     *string
-	Text          string
-	Data          []byte
-	State         string
-	Phase         string
-	OwnerBotID    *string
-	Note          string
-	Work          string
-	QuestionID    *string
-	Count         int32
-	Misses        int32
-	QuietWakes    int32
-	Reopened      int32
-	OpenedAt      time.Time
-	SeenAt        time.Time
-	PhaseAt       time.Time
-	ClosedAt      *time.Time
-	CloseReason   *string
-	TombstonedAt  *time.Time
-	WokenAt       *time.Time
-	WakeReason    *string
-	StallSince    *time.Time
-	StallStage    *string
-	StallDeadline *time.Time
-	StallPassID   *string
-	Severity      string
-	SnoozedUntil  *time.Time
-	WatchNoisyAt  *time.Time
+	ID              string
+	Seq             int64
+	Cause           string
+	Source          string
+	Rule            string
+	ProjectID       *string
+	Text            string
+	Data            []byte
+	State           string
+	Phase           string
+	OwnerBotID      *string
+	Note            string
+	Work            string
+	QuestionID      *string
+	Count           int32
+	Misses          int32
+	QuietWakes      int32
+	Reopened        int32
+	OpenedAt        time.Time
+	SeenAt          time.Time
+	PhaseAt         time.Time
+	ClosedAt        *time.Time
+	CloseReason     *string
+	TombstonedAt    *time.Time
+	WokenAt         *time.Time
+	WakeReason      *string
+	StallSince      *time.Time
+	StallStage      *string
+	StallDeadline   *time.Time
+	StallPassID     *string
+	Severity        string
+	SnoozedUntil    *time.Time
+	WatchNoisyAt    *time.Time
+	WatchObservedAt *time.Time
 }
 
 type ProblemDismissal struct {

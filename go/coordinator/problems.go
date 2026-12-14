@@ -113,7 +113,7 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	since := tsOf(new(time.Now().Add(-problemReopenHours * time.Hour)))
 	matchProject := source == "placement-defect" && strings.HasSuffix(p.Cause, ":"+string(RefusalHostForge))
 	id, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{
-		Cause: p.Cause, Since: since, MatchProject: matchProject, ProjectID: optStr(p.ProjectID),
+		Cause: p.Cause, Since: since, QuietSince: tsOf(new(time.Now().Add(-problemQuietReopen))), MatchProject: matchProject, ProjectID: optStr(p.ProjectID),
 	})
 	if err == nil {
 		if p.KeepClosed {
@@ -1791,6 +1791,9 @@ const (
 // problemCloseQuietWatch: the close reason of a watch whose term ended with no event in it.
 const problemCloseQuietWatch = "quiet-watch"
 
+// problemQuietReopen: an event within this long of a quiet-watch close reopens the same row; a later one is a new occurrence.
+const problemQuietReopen = 7 * 24 * time.Hour
+
 // quietWatchNote: the note of a quiet-watch close, with the term and the last event.
 func quietWatchNote(term time.Duration, seen time.Time) string {
 	return fmt.Sprintf("Closed as quiet-watch: no event in the watch term of %s. Last event %s.",
@@ -1824,7 +1827,7 @@ func problemsWatch(q *Request) error {
 		ttl = problemWatchTTL
 	}
 	before := tstz(now.Add(-ttl))
-	quiet, err := q.db().ProblemsQuietWatch(q.ctx(), before)
+	quiet, err := q.db().ProblemsQuietWatch(q.ctx(), db.ProblemsQuietWatchParams{WatchBefore: before, ObservedAfter: tstz(now.Add(-bugsinkObservationFresh))})
 	if err != nil {
 		return err
 	}

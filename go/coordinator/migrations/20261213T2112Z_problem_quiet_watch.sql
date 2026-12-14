@@ -4,11 +4,6 @@ ALTER TABLE problem DROP CONSTRAINT IF EXISTS problem_close_reason_check;
 ALTER TABLE problem ADD CONSTRAINT problem_close_reason_check
   CHECK (close_reason IN ('cleared', 'fixed', 'duplicate', 'tracked', 'quiet-watch'));
 ALTER TABLE problem ADD COLUMN IF NOT EXISTS watch_noisy_at timestamptz;
-
--- Bugsink issues below the events-per-day threshold (fleet-error-tracking.md, Alerts become problems): a NEW alert
--- waits here until the issue passes the threshold, is resolved, muted, gone or quiet.
-CREATE TABLE bugsink_pending (
-    issue text PRIMARY KEY,
-    bugsink_project text NOT NULL DEFAULT '',
-    alerted_at timestamptz NOT NULL DEFAULT now()
-);
+ALTER TABLE problem ADD COLUMN IF NOT EXISTS watch_observed_at timestamptz;
+-- The term of an existing watch starts at install: none ends, and none closes, before the term has passed.
+UPDATE problem SET phase_at = now() WHERE state = 'open' AND phase = 'watching';

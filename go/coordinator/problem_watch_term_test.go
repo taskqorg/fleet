@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -185,88 +184,168 @@ func TestBugsinkProblemWatchTerm(t *testing.T) {
 	}
 }
 
-// Requirement: fleet-error-tracking.md, Alerts become problems: with the bugsink connection, a NEW alert opens no
-// problem until the issue averages bugsinkOpenPerDay events a day; a resolved, muted, missing or quiet issue is
-// dropped; a regression opens at once. Risk: every one-event issue becomes an open Problem (55 of 207 unresolved
-// fleet-* issues had at most three events on 2026-12-13).
-func TestBugsinkOpenThreshold(t *testing.T) {
+// Requirement: fleet-system-management.md, Watching (table): the term is configurable; at install the term of an
+// existing watch starts, so none closes at install; an event within 7 days of a quiet-watch close reopens the same
+// row and a later one opens a new row. Risk: the rollout closes every old watch at once; a recurrence is lost.
+func TestProblemWatchTermRolloutTermAndReopen(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	e.appStore.app = e.app
-	secret := filepath.Join(t.TempDir(), "alert-secret")
-	if err := os.WriteFile(secret, []byte("invented-secret\n"), 0o600); err != nil {
+	raise := func(cause string) string {
+		t.Helper()
+		var id string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) (err error) {
+			id, err = problemRaiseID(q, "direct", Problem{Cause: cause, Text: "Invented"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	watchPass := func() {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func(id string) (s, phase string) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, phase FROM problem WHERE id=$1`, id).Scan(&s, &phase); err != nil {
+			t.Fatal(err)
+		}
+		return s, phase
+	}
+
+	// Rollout: existing watches, long quiet, run through the install statement; the pass then closes none.
+	old, oldNoisy := raise("problem:test:rollout-old"), raise("problem:test:rollout-noisy")
+	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '30 days', seen_at=now()-interval '30 days' WHERE id=$1`, old)
+	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '30 days', seen_at=now()-interval '1 day' WHERE id=$1`, oldNoisy)
+	migration, err := os.ReadFile("migrations/20261213T2112Z_problem_quiet_watch.sql")
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLEET_BUGSINK_ALERT_SECRET_FILE", secret)
-	var created projectWriteResult
-	e.opInto(t, "project_create", doc{"id": "threshold-errors", "requestId": "threshold-errors", "content": doc{
-		"settings": doc{"id": "threshold-errors", "name": "threshold-errors", "contextFiles": []string{"rules.md"},
-			"errors": doc{"bugsink": []string{"threshold-coordinator"}}},
-		"contextFiles": []doc{{"path": "rules.md", "text": "Bugsink threshold fixture."}},
-	}}, e.ownerHeaders(), &created)
-	answers := map[string]bugsinkIssue{}
+	install := string(migration[strings.Index(string(migration), "UPDATE problem SET phase_at"):])
+	lifecycleSQL(t, e, install[:strings.Index(install, ";")])
+	watchPass()
+	for _, id := range []string{old, oldNoisy} {
+		if s, p := state(id); s != "open" || p != "watching" {
+			t.Fatalf("existing watch at install: %s %s", s, p)
+		}
+	}
+
+	// A shorter configured term: one hour.
+	t.Setenv("FLEET_PROBLEMS_WATCH_TTL_MS", "3600000")
+	shortQuiet, shortNoisy, shortYoung := raise("problem:test:short-quiet"), raise("problem:test:short-noisy"), raise("problem:test:short-young")
+	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '2 hours', seen_at=now()-interval '3 hours' WHERE id=$1`, shortQuiet)
+	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '2 hours', seen_at=now()-interval '10 minutes' WHERE id=$1`, shortNoisy)
+	lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '10 minutes', seen_at=now()-interval '3 hours' WHERE id=$1`, shortYoung)
+	watchPass()
+	if s, _ := state(shortQuiet); s != "closed" {
+		t.Fatalf("quiet at a one hour term: %s", s)
+	}
+	if s, p := state(shortNoisy); s != "open" || p != "working" {
+		t.Fatalf("noisy at a one hour term: %s %s", s, p)
+	}
+	if s, p := state(shortYoung); s != "open" || p != "watching" {
+		t.Fatalf("inside a one hour term: %s %s", s, p)
+	}
+
+	// Recurrence: within 7 days of the quiet-watch close the same row reopens; later a new row opens.
+	if got := raise("problem:test:short-quiet"); got != shortQuiet {
+		t.Fatalf("recurrence inside 7 days opened %s, want the same row %s", got, shortQuiet)
+	}
+	if s, _ := state(shortQuiet); s != "open" {
+		t.Fatalf("reopened row: %s", s)
+	}
+	lifecycleSQL(t, e, `UPDATE problem SET state='closed', close_reason='quiet-watch', closed_at=now()-interval '6 days' WHERE id=$1`, shortQuiet)
+	if got := raise("problem:test:short-quiet"); got != shortQuiet {
+		t.Fatalf("recurrence at 6 days opened %s, want %s", got, shortQuiet)
+	}
+	lifecycleSQL(t, e, `UPDATE problem SET state='closed', close_reason='quiet-watch', closed_at=now()-interval '8 days' WHERE id=$1`, shortQuiet)
+	if got := raise("problem:test:short-quiet"); got == shortQuiet {
+		t.Fatalf("recurrence after 8 days reopened the old row")
+	}
+}
+
+// Requirement: fleet-system-management.md, Watching (table), fleet-error-tracking.md: for a Bugsink watch the event
+// time is the issue's last_seen written into seen_at, and an unknown or stale observation cannot prove quietness,
+// whichever of the term pass and the Bugsink read runs first. Risk: a failing issue closes as quiet (P-925).
+func TestBugsinkProblemWatchTermPassOrder(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
 	keyed, read := bugsinkKeyed, bugsinkIssueRead
 	t.Cleanup(func() { bugsinkKeyed, bugsinkIssueRead = keyed, read })
 	bugsinkKeyed = func(context.Context, *App) (bool, error) { return true, nil }
-	bugsinkIssueRead = func(_ context.Context, _ *App, _, issue string) (bugsinkIssue, error) {
-		is, ok := answers[issue]
-		if !ok {
-			t.Fatalf("read issue %s", issue)
-		}
-		return is, nil
-	}
-	alert := func(issue, reason string) {
+	var answer bugsinkIssue
+	bugsinkIssueRead = func(context.Context, *App, string, string) (bugsinkIssue, error) { return answer, nil }
+	open := func(issue string) string {
 		t.Helper()
-		if status, body := e.callJSON(t, "POST", "/api/bugsink/alert/invented-secret",
-			doc{"id": issue, "project_name": "threshold-coordinator", "alert_reason": reason, "title": "Invented error"}, nil); status != 200 {
-			t.Fatalf("alert %s: status=%d (%v)", reason, status, body)
-		}
-	}
-	state := func(issue string) string {
-		t.Helper()
-		var open, pending int
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM problem WHERE cause=$1 AND state='open'),
-			(SELECT count(*) FROM bugsink_pending WHERE issue=$2)`, bugsinkCause+issue, issue).Scan(&open, &pending); err != nil {
+		var id string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if _, err := bugsinkProblem(q, issue, "fleet-coordinator", "NEW", "Invented error"); err != nil {
+				return err
+			}
+			p, err := q.db().ProblemOpenGet(q.ctx(), bugsinkCause+issue)
+			id = p.ID
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
-		return map[bool]string{true: "open", false: "none"}[open > 0] + "/" + map[bool]string{true: "pending", false: "none"}[pending > 0]
+		lifecycleSQL(t, e, `UPDATE problem SET phase='watching', phase_at=now()-interval '8 days', seen_at=now()-interval '9 days' WHERE id=$1`, id)
+		return id
 	}
-	pass := func() {
+	termPass := func() {
 		t.Helper()
-		if err := bugsinkPendingPass(e.ctx, e.app); err != nil {
+		if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
 			t.Fatal(err)
 		}
 	}
-	at := func(d time.Duration) *time.Time { return new(time.Now().Add(d)) }
-	day := 24 * time.Hour
-	const rare, burst, slow, resolved, quiet, back = "0f1e2d3c-4b5a-4968-8776-000000000001", "0f1e2d3c-4b5a-4968-8776-000000000002",
-		"0f1e2d3c-4b5a-4968-8776-000000000003", "0f1e2d3c-4b5a-4968-8776-000000000004", "0f1e2d3c-4b5a-4968-8776-000000000005",
-		"0f1e2d3c-4b5a-4968-8776-000000000006"
-	for _, issue := range []string{rare, burst, slow, resolved, quiet} {
-		alert(issue, "NEW")
-		if got := state(issue); got != "none/pending" {
-			t.Fatalf("new alert %s: %s", issue, got)
+	readPass := func() {
+		t.Helper()
+		if err := bugsinkResolvedPass(e.ctx, e.app); err != nil {
+			t.Fatal(err)
 		}
 	}
-	answers[rare] = bugsinkIssue{Events: bugsinkOpenPerDay - 1, FirstSeen: at(-time.Hour), LastSeen: at(-time.Minute)}
-	answers[burst] = bugsinkIssue{Events: bugsinkOpenPerDay, FirstSeen: at(-time.Hour), LastSeen: at(-time.Minute)}
-	answers[slow] = bugsinkIssue{Events: 4*bugsinkOpenPerDay - 1, FirstSeen: at(-4 * day), LastSeen: at(-time.Minute)}
-	answers[resolved] = bugsinkIssue{Resolved: true, Events: 100}
-	answers[quiet] = bugsinkIssue{Events: 100, FirstSeen: at(-9 * day), LastSeen: at(-8 * day)}
-	pass()
-	for issue, want := range map[string]string{rare: "none/pending", burst: "open/none", slow: "none/pending", resolved: "none/none", quiet: "none/none"} {
-		if got := state(issue); got != want {
-			t.Errorf("after the pass %s: %s, want %s", issue, got, want)
+	row := func(id string) (state, phase, reason string) {
+		t.Helper()
+		var r *string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, phase, close_reason FROM problem WHERE id=$1`, id).Scan(&state, &phase, &r); err != nil {
+			t.Fatal(err)
 		}
+		return state, phase, deref(r)
 	}
-	// The slow issue passes the threshold later; a regression never waits.
-	answers[slow] = bugsinkIssue{Events: 4 * bugsinkOpenPerDay, FirstSeen: at(-4*day + time.Hour), LastSeen: at(-time.Minute)}
-	pass()
-	if got := state(slow); got != "open/none" {
-		t.Fatalf("slow issue at the threshold: %s", got)
+	last := func(d time.Duration) *time.Time { return new(time.Now().Add(d).Truncate(time.Microsecond)) }
+
+	// Noisy issue, term pass first: the unread seen_at is stale, nothing is decided; the read then makes it noisy.
+	noisy := open("0f1e2d3c-4b5a-4968-8776-cccccccccc01")
+	answer = bugsinkIssue{LastSeen: last(-time.Hour)}
+	termPass()
+	if s, p, _ := row(noisy); s != "open" || p != "watching" {
+		t.Fatalf("noisy, term pass before read: %s %s", s, p)
 	}
-	alert(rare, "REGRESSED")
-	alert(back, "REGRESSED")
-	if a, b := state(rare), state(back); a != "open/none" || b != "open/none" {
-		t.Fatalf("regressions: %s %s", a, b)
+	readPass()
+	termPass()
+	if s, p, _ := row(noisy); s != "open" || p != "working" {
+		t.Fatalf("noisy, term pass after read: %s %s", s, p)
+	}
+
+	// Quiet issue, term pass first: no observation, so it is not closed; after the read it closes as quiet-watch.
+	quiet := open("0f1e2d3c-4b5a-4968-8776-cccccccccc02")
+	answer = bugsinkIssue{LastSeen: last(-8 * 24 * time.Hour)}
+	termPass()
+	if s, p, _ := row(quiet); s != "open" || p != "watching" {
+		t.Fatalf("quiet, term pass before read: %s %s", s, p)
+	}
+	readPass()
+	termPass()
+	if s, _, r := row(quiet); s != "closed" || r != "quiet-watch" {
+		t.Fatalf("quiet, term pass after read: %s %s", s, r)
+	}
+
+	// A stale observation (older than an hour) does not prove quietness.
+	stale := open("0f1e2d3c-4b5a-4968-8776-cccccccccc03")
+	lifecycleSQL(t, e, `UPDATE problem SET watch_observed_at=now()-interval '2 hours' WHERE id=$1`, stale)
+	termPass()
+	if s, p, _ := row(stale); s != "open" || p != "watching" {
+		t.Fatalf("quiet with a stale observation: %s %s", s, p)
 	}
 }

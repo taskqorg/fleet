@@ -37,7 +37,7 @@ func (q *Queries) BugsinkClosedProblemLock(ctx context.Context, arg BugsinkClose
 const bugsinkClosedProblems = `-- name: BugsinkClosedProblems :many
 SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, closed_at::timestamptz AS closed_at,
  close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
- FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at FROM problem WHERE cause LIKE $1::text || '%' AND state = 'closed'
+ FROM (SELECT DISTINCT ON (cause) id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, watch_observed_at FROM problem WHERE cause LIKE $1::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
  WHERE p.close_reason IN ('fixed','duplicate','quiet-watch') AND p.closed_at > $2::timestamptz
  AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
@@ -161,56 +161,9 @@ func (q *Queries) BugsinkIgnore(ctx context.Context, projectID string) ([]byte, 
 	return ignore, err
 }
 
-const bugsinkPendingAdd = `-- name: BugsinkPendingAdd :exec
-INSERT INTO bugsink_pending (issue, bugsink_project) VALUES ($1::text, $2::text) ON CONFLICT (issue) DO NOTHING
-`
-
-type BugsinkPendingAddParams struct {
-	Issue          string
-	BugsinkProject string
-}
-
-// A NEW alert below the events-per-day threshold waits here.
-func (q *Queries) BugsinkPendingAdd(ctx context.Context, arg BugsinkPendingAddParams) error {
-	_, err := q.db.Exec(ctx, bugsinkPendingAdd, arg.Issue, arg.BugsinkProject)
-	return err
-}
-
-const bugsinkPendingDelete = `-- name: BugsinkPendingDelete :exec
-DELETE FROM bugsink_pending WHERE issue = $1::text
-`
-
-func (q *Queries) BugsinkPendingDelete(ctx context.Context, issue string) error {
-	_, err := q.db.Exec(ctx, bugsinkPendingDelete, issue)
-	return err
-}
-
-const bugsinkPendingList = `-- name: BugsinkPendingList :many
-SELECT issue, bugsink_project, alerted_at FROM bugsink_pending ORDER BY alerted_at
-`
-
-func (q *Queries) BugsinkPendingList(ctx context.Context) ([]BugsinkPending, error) {
-	rows, err := q.db.Query(ctx, bugsinkPendingList)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BugsinkPending
-	for rows.Next() {
-		var i BugsinkPending
-		if err := rows.Scan(&i.Issue, &i.BugsinkProject, &i.AlertedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const bugsinkProblemSeen = `-- name: BugsinkProblemSeen :exec
-UPDATE problem SET seen_at = $1::timestamptz WHERE id = $2 AND state = 'open' AND seen_at < $1::timestamptz
+UPDATE problem SET seen_at = greatest(seen_at, coalesce($1::timestamptz, seen_at)), watch_observed_at = now()
+WHERE id = $2 AND state = 'open'
 `
 
 type BugsinkProblemSeenParams struct {
@@ -218,7 +171,8 @@ type BugsinkProblemSeenParams struct {
 	ID   string
 }
 
-// The issue's last event as the open problem's seen_at, so the watch term sees Bugsink events. Never moves it back.
+// A successful read of the issue: its last event becomes the open problem's seen_at (never moves it back), so the watch
+// term sees Bugsink events, and the read time is stamped (watch_observed_at): a quiet close needs a fresh one.
 func (q *Queries) BugsinkProblemSeen(ctx context.Context, arg BugsinkProblemSeenParams) error {
 	_, err := q.db.Exec(ctx, bugsinkProblemSeen, arg.Seen, arg.ID)
 	return err

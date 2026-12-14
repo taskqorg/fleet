@@ -18,18 +18,10 @@ SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS proj
  FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'open' ORDER BY seq;
 
 -- name: BugsinkProblemSeen :exec
--- The issue's last event as the open problem's seen_at, so the watch term sees Bugsink events. Never moves it back.
-UPDATE problem SET seen_at = @seen::timestamptz WHERE id = @id AND state = 'open' AND seen_at < @seen::timestamptz;
-
--- name: BugsinkPendingAdd :exec
--- A NEW alert below the events-per-day threshold waits here.
-INSERT INTO bugsink_pending (issue, bugsink_project) VALUES (@issue::text, @bugsink_project::text) ON CONFLICT (issue) DO NOTHING;
-
--- name: BugsinkPendingList :many
-SELECT issue, bugsink_project, alerted_at FROM bugsink_pending ORDER BY alerted_at;
-
--- name: BugsinkPendingDelete :exec
-DELETE FROM bugsink_pending WHERE issue = @issue::text;
+-- A successful read of the issue: its last event becomes the open problem's seen_at (never moves it back), so the watch
+-- term sees Bugsink events, and the read time is stamped (watch_observed_at): a quiet close needs a fresh one.
+UPDATE problem SET seen_at = greatest(seen_at, coalesce(sqlc.narg(seen)::timestamptz, seen_at)), watch_observed_at = now()
+WHERE id = @id AND state = 'open';
 
 -- name: BugsinkClosedProblems :many
 -- The newest closed row of each Bugsink cause without an open row, closed as fixed, duplicate or quiet-watch after since: the

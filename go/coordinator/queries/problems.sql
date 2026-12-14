@@ -5,8 +5,9 @@
 SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE;
 
 -- name: ProblemRecentClosed :one
--- The newest closed row of cause closed after since: a returning cause reopens it.
-SELECT id FROM problem WHERE cause = @cause AND state = 'closed' AND closed_at > @since::timestamptz
+-- The newest closed row of cause closed after since (a quiet-watch close: after quiet_since): a returning cause reopens it.
+SELECT id FROM problem WHERE cause = @cause AND state = 'closed'
+ AND (closed_at > @since::timestamptz OR (close_reason = 'quiet-watch' AND closed_at > @quiet_since::timestamptz))
  AND (NOT @match_project::bool OR project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text)
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE;
 
@@ -315,9 +316,11 @@ UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_re
 WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at > @watch_before::timestamptz;
 
 -- name: ProblemsQuietWatch :many
--- Watches whose term ended with no event inside it: they close as quiet-watch.
+-- Watches whose term ended with no event inside it: they close as quiet-watch. A Bugsink watch needs a read of its
+-- issue not older than @observed_after: an unknown or stale observation cannot prove quietness.
 SELECT id, seen_at FROM problem
 WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at <= @watch_before::timestamptz
+ AND (cause NOT LIKE 'problem:bugsink:%' OR watch_observed_at > @observed_after::timestamptz)
 ORDER BY seq FOR UPDATE;
 
 -- name: ProblemWorkOpenTask :one
