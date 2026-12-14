@@ -56,6 +56,11 @@ func TestTaskUpdateTextLimits(t *testing.T) {
 			if !strings.Contains(tool.Description, "4,000 Unicode code points") {
 				t.Errorf("missing task_update limit in description: %q", tool.Description)
 			}
+			for _, want := range []string{"must not be longer than the original task text", "object-valued or legacy array", "cannot be lowered"} {
+				if !strings.Contains(tool.Description+string(tool.InputSchema), want) {
+					t.Errorf("task_update discovery lacks %q", want)
+				}
+			}
 			if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
 				t.Fatal(err)
 			}
