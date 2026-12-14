@@ -405,7 +405,7 @@ WHERE e.tombstoned_at IS NULL
  AND ($1::text IS NULL OR e.project_id = $1)
  AND ((e.state IN ('preparing', 'running') AND e.kind IN ('agent_run', 'host_job'))
    OR (e.kind = 'pipeline_step' AND e.state = 'preparing' AND e.data ? 'placementWait'))
- AND (e.experiment_id IS NOT NULL OR e.task_id IS NOT NULL
+ AND (e.kind = 'agent_run' OR e.experiment_id IS NOT NULL OR e.task_id IS NOT NULL
    OR EXISTS (SELECT 1 FROM execution p WHERE p.id = coalesce(e.data->>'pipelineRunId', e.parent_execution_id) AND p.task_id IS NOT NULL))
 ORDER BY e.seq
 `
@@ -420,8 +420,8 @@ type BalanceSummaryWorkRow struct {
 }
 
 // Task work and qualification trials that run or wait. A trial carries its experiment; task work has a task, or a
-// pipeline run (agent run, script host job or deferred step) whose own task it belongs to. Other runs (readiness
-// probes, untasked sessions) are neither. Pipeline runs and started steps are not listed: their agent run or host job is
+// pipeline run (script host job or deferred step) whose own task it belongs to. An agent run is always a direct run.
+// Host jobs without either (readiness probes) are neither. Pipeline runs and started steps are not listed: their agent run or host job is
 // the work; a step that waits to start (placementWait) is listed itself.
 func (q *Queries) BalanceSummaryWork(ctx context.Context, projectID *string) ([]BalanceSummaryWorkRow, error) {
 	rows, err := q.db.Query(ctx, balanceSummaryWork, projectID)

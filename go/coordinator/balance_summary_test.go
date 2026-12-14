@@ -15,7 +15,7 @@ func TestBalanceSummarySeparatesQualification(t *testing.T) {
 	quota := `{"harness":"antigravity","resetAt":4102444800000,"detail":"Gemini quota"}`
 	pause := `"Subscription fleet-primary is Paused until Dec 15, 15:10 UTC"`
 	rows := []struct{ id, kind, state, host, experiment, data string }{
-		{"probe", "agent_run", "running", "windows", "", `{}`}, // no task: a readiness probe is neither group
+		{"probe", "host_job", "running", "windows", "", `{}`}, // no task: a readiness probe is neither group
 		{"q-step", "pipeline_step", "preparing", "", "exp", `{"placementWait":` + pause + `}`},
 		{"t-running", "agent_run", "running", "windows", "", `{}`},
 		{"t-queued", "agent_run", "preparing", "", "", `{"dispatch":{},"waitDetail":"Gemini quota","dispatchQuotaWait":` + quota + `}`},
