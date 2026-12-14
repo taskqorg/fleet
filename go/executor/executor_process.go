@@ -209,8 +209,8 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 			break
 		}
 	}
-	// A stop the coordinator requested (e.g. a refused review start) closes the stream by design: not a protocol failure.
-	if acpProtocol && !acpComplete && !(stopped != nil && stopped()) {
+	// A stop the coordinator requested (e.g. a refused review start) closes the stream by design: a clean EOF then is not a protocol failure. Read errors and journal failures still are.
+	if acpProtocol && !acpComplete && !(*eof && stopped != nil && stopped()) {
 		out <- protocolFailed("ACP EOF before terminal outcome; no replay", "", nil)
 	}
 }

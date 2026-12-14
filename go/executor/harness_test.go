@@ -1009,6 +1009,8 @@ func TestACPEOFWithRequestedStop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		_ = stdout.Close() // reads fail: a non-EOF error is never a requested-stop EOF
+		stdout, _ = os.Open(os.DevNull)
 		raw, err := os.Create(filepath.Join(t.TempDir(), "raw"))
 		if err != nil {
 			t.Fatal(err)
