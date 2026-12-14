@@ -7,10 +7,8 @@ package main
 // carries data.hostFaultOf. It is marked replaced (data.resumeReplacedBy) and task_primary_attempt skips it, so it does
 // not count against the task. The execution itself returns to the dispatch queue with no host.
 //
-// The marks are derived, not stored: a host is skipped for a task while the task has an attempt that failed on it and
-// no run started on that host after the attempt ended ("a genuinely later successful preparation"). A mark skips the
-// host in placement until a start or a succeeded host job there comes later. A replayed or stale receipt starts
-// nothing, so it cannot clear a mark.
+// The failed start is an input of route health (routehealth.go), not a mark of its own: one failure makes the route
+// suspect (half its share of work), two with one cause in a row make it down.
 //
 // Lost runs (T-FLT-1003): a run abandoned on its host (unknown:abandoned: the host lost track of it, stopped reporting
 // it or went away) marks that host for the same work too, from data.hostLostSeq written at abandonment. The agent may
@@ -19,7 +17,6 @@ package main
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"fleet/contract"
@@ -48,8 +45,6 @@ func hostFaultKind(problem string) string {
 	}
 	return ""
 }
-
-func hostFaultPlacementCause(host string) string { return "host:" + host + ":preparation" }
 
 func hostLostPlacementCause(host string) string { return "host:" + host + ":lost" }
 
@@ -137,28 +132,19 @@ func (m hostFaultMark) placementSkip() (RefusalCode, string, string) {
 	if m.Lost {
 		return RefusalHostLost, m.Host + " lost the last run of this work", hostLostPlacementCause(m.Host)
 	}
-	return RefusalHostPreparation, fmt.Sprintf("%s failed preparing this work (%s)", m.Host, m.Cause), hostFaultPlacementCause(m.Host)
+	return RefusalHostPreparation, fmt.Sprintf("%s failed preparing this work (%s)", m.Host, m.Cause), "host:" + m.Host + ":preparation"
 }
 
-// hostFaultMarks: the hosts a queued execution's work failed preparing on and that no run started on since, and
-// the hosts that lost a run of it and on which no later run succeeded. Marks skip the host in placement.
+// hostFaultMarks: the hosts that lost a run of a queued execution's work and on which no later run succeeded; the mark
+// skips the host in placement. A pre-agent preparation failure is no mark: it is an input of route health (routehealth.go).
 func hostFaultMarks(q *Request, executionID string) ([]hostFaultMark, error) {
-	rows, err := q.db().HostFaultMarks(q.ctx(), executionID)
-	if err != nil {
-		return nil, err
-	}
 	lost, err := hostLostMarks(q, executionID)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]hostFaultMark, 0, len(rows)+len(lost))
-	for _, h := range lost { // a loss mark wins over a preparation mark on the same host
+	out := make([]hostFaultMark, 0, len(lost))
+	for _, h := range lost {
 		out = append(out, hostFaultMark{Host: h, Cause: "lost", Lost: true})
-	}
-	for _, r := range rows {
-		if !slices.Contains(lost, r.Host) {
-			out = append(out, hostFaultMark{Host: r.Host, Cause: r.Cause})
-		}
 	}
 	return out, nil
 }

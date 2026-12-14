@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -33,8 +34,9 @@ func TestRouteNextTransitions(t *testing.T) {
 		{"a success clears suspect", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, ok, RouteHealthy, 0, "", 100},
 		{"a run that ran the agent clears suspect", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, ranOther, RouteHealthy, 0, "", 100},
 		{"an unknown event changes nothing", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, routeEvent{}, RouteSuspect, 0, "host-remote", 50},
-		{"a real success does not leave down", down, ok, RouteDown, 0, "host-remote", 0},
-		{"a failed real run keeps down unchanged", down, fail("host-files"), RouteDown, 0, "host-remote", 0},
+		{"a real success before the next check is due does not leave down", routeState{State: RouteDown, Cause: "host-remote", Failures: 2, NextCheckAt: &next}, ok, RouteDown, 0, "host-remote", 0},
+		{"the trial run that placement lets in when the check is due is the probe", routeState{State: RouteDown, Cause: "host-remote", Failures: 2, NextCheckAt: &now}, ok, RouteRecovering, 1, "", 25},
+		{"a failed trial run keeps down with its cause", down, fail("host-files"), RouteDown, 0, "host-files", 0},
 		{"a failed probe keeps down with its cause", down, probeFail("host-files"), RouteDown, 0, "host-files", 0},
 		{"a probe pass is recovering at 25%", down, probeOK, RouteRecovering, 1, "", 25},
 		{"recovering steps to 50%", routeState{State: RouteRecovering, Step: 1}, ok, RouteRecovering, 2, "", 50},
@@ -208,5 +210,82 @@ func TestRouteIgnoresNonHostPreparationFailures(t *testing.T) {
 	}
 	if rows := routeRows(t, f); len(rows) != 0 && rows[0].State != RouteHealthy {
 		t.Fatalf("non-host failures moved the route: %+v", rows)
+	}
+}
+
+// Placement reads the state: a down route is skipped until its check is due, a suspect or recovering one takes its share,
+// and a share skip never leaves work with nothing to run.
+func TestRouteSkipByState(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	later, due := now.Add(5*time.Minute), now.Add(-time.Minute)
+	k := routeKey{"windows", "claude", "acct", "fleet"}
+	for _, c := range []struct {
+		name         string
+		s            routeState
+		continuation bool
+		want         RefusalCode
+	}{
+		{"healthy takes work", routeState{State: RouteHealthy}, false, ""},
+		{"down before its check is skipped", routeState{State: RouteDown, NextCheckAt: &later}, false, RefusalRouteDown},
+		{"down continuation before its check is skipped", routeState{State: RouteDown, NextCheckAt: &later}, true, RefusalRouteDown},
+		{"down with the check due admits the trial", routeState{State: RouteDown, NextCheckAt: &due}, false, ""},
+		{"a continuation keeps its home on a share", routeState{State: RouteRecovering, Step: 1}, true, ""},
+	} {
+		if code, _, _ := routeSkip(c.s, "run", k, now, c.continuation); code != c.want {
+			t.Errorf("%s: %q, want %q", c.name, code, c.want)
+		}
+	}
+	for _, s := range []routeState{{State: RouteSuspect}, {State: RouteRecovering, Step: 1}, {State: RouteRecovering, Step: 2}} {
+		taken := 0
+		for i := 0; i < 1000; i++ {
+			if routeShareTurn(s, fmt.Sprintf("run-%d", i), k) {
+				taken++
+			}
+		}
+		share := routeShare(s.State, s.Step)
+		if taken < share*10-60 || taken > share*10+60 {
+			t.Errorf("%s step %d: %d of 1000 turns, want about %d%%", s.State, s.Step, taken, share)
+		}
+		if routeShareTurn(s, "run-7", k) != routeShareTurn(s, "run-7", k) {
+			t.Errorf("%s: the turn is not deterministic", s.State)
+		}
+	}
+	if routeShareTurn(routeState{State: RouteDown}, "run", k) {
+		t.Error("a down route takes no turn")
+	}
+}
+
+func TestApplyRouteHealthNeverBlocksOnShareAlone(t *testing.T) {
+	now := time.Now()
+	e := &dispatchExecution{}
+	e.ID = "run-x"
+	a := &App{}
+	mk := func(host string) *candidate { return &candidate{Host: host} }
+	// A suspect route that loses its turn is skipped while a healthy one is live...
+	var shareHost string
+	for i := 0; shareHost == ""; i++ {
+		e.ID = fmt.Sprintf("run-%d", i)
+		if !routeShareTurn(routeState{State: RouteSuspect}, e.ID, routeKey{"windows", "claude", "", "fleet"}) {
+			shareHost = "windows"
+		}
+	}
+	routes := map[routeKey]routeState{{"windows", "claude", "", "fleet"}: {State: RouteSuspect}}
+	out := []*candidate{mk("windows"), mk("mac")}
+	a.applyRouteHealth(e, out, routes, "claude", "fleet", false, now)
+	if out[0].Skipped == "" || out[0].Cause != "route:windows:share" || out[1].Skipped != "" {
+		t.Fatalf("share skip with a healthy route live: %+v %+v", out[0], out[1])
+	}
+	// ...and lifted when it would leave nothing to run.
+	out = []*candidate{mk("windows")}
+	a.applyRouteHealth(e, out, routes, "claude", "fleet", false, now)
+	if out[0].Skipped != "" {
+		t.Fatalf("share skip left the work with nothing to run: %+v", out[0])
+	}
+	// A down route is never lifted.
+	routes[routeKey{"windows", "claude", "", "fleet"}] = routeState{State: RouteDown, NextCheckAt: ptr(now.Add(time.Minute))}
+	out = []*candidate{mk("windows")}
+	a.applyRouteHealth(e, out, routes, "claude", "fleet", false, now)
+	if out[0].Cause != "route:windows:down" {
+		t.Fatalf("down route: %+v", out[0])
 	}
 }

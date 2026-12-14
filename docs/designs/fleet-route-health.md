@@ -124,7 +124,7 @@ Each slice is its own PR, in this order.
 
 1.  Lost-run signal: PR #2137 rebased onto the model's `run-lost` input; its tests kept. No separate rule is approved.
 2.  Model (built): `route_health` table, `routeObserve`, transitions, T-FLT-994 preparation failure as an input, `route_health_list`. Run outcomes feed it from `ingestRunOutcome`; nothing reads the state yet, so placement is unchanged until slice 3.
-3.  Placement share and `down` skips; the per-task `host_preparation` skip removed.
+3.  Placement share and `down` skips (built); the per-task `host_preparation` skip removed. The share is a stateless hash of the work and the route against the share percent. A `down` route admits one real run when its next check is due, which stands in for the probe until slice 4: a success leaves `down`, a failure moves the next check ten minutes on. The lost-run skip `host_lost` stays until the `run-lost` input is wired.
 4.  Probe run and `recovering` steps.
 5.  Work does not stop: requeue with handoff, all-down wait, 30-minute Problem.
 6.  Diagnosis and the safe-fix list; owner Problem for keys, money and access.
