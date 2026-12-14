@@ -57,6 +57,60 @@ jobs:
           ' <<< "$jobs" > /dev/null; then
             echo "evidence=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$source (tree $tree)" >> "$GITHUB_OUTPUT"
           fi
+  # Main pushes run go on PDS18, which never writes the hosted build cache that merge groups restore. This job
+  # refreshes it on a hosted runner (public repository: no minutes cost). It is not a required check and runs the
+  # same go gate (Go checks and live UI stability) and saves only after it passes.
+  go-cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FLEET_CI_PDS18 == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - uses: actions/cache/restore@v4
+        id: go-build-cache
+        timeout-minutes: 4
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-check-${{ hashFiles('go/**') }}
+          restore-keys: go-check-
+      - name: Clear Go caches on a miss
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-matched-key == ''
+        working-directory: go
+        run: go clean -cache -modcache
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run scripts/check.sh go
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        run: scripts/check.sh go
+      # The save follows the whole go gate, as in the go job: only a fully passing gate may write the cache.
+      - uses: pnpm/action-setup@v4
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+      - name: Install UI check dependencies
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Verify live UI control stability
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        run: |
+          pnpm exec playwright install chromium
+          pnpm run app:bundle
+          node tests/ui/app.check.ts --stability-only
+          node tests/ui/rework-note.check.ts
+      - uses: actions/cache/save@v4
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
   # Generated code unchanged, vet, the four binaries, go test (design rules and pure logic), the smoke on the real
   # coordinator against the runner's PostgreSQL (tests/trial/run.ts).
   go:
