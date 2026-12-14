@@ -245,6 +245,18 @@ func TestTaskRunBudgetCountsAndEnforces(t *testing.T) {
 		t.Fatalf("over-budget reviewer enqueue = %v, want run budget reached (4 runs)", err)
 	}
 
+	// Reconciling after the admitting run adds neither a second audit entry nor a second Problem; the stop is shown.
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, taskRunBudgetReconcile); err != nil {
+		t.Fatal(err)
+	}
+	var audits int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='run-budget'`, "task:"+taskID).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("run-budget audits = %d err=%v, want 1", audits, err)
+	}
+	if wait, open := budgetState(t, e, taskID); wait != "run budget reached (4 runs)" || open != 1 {
+		t.Fatalf("wait=%q problems=%d", wait, open)
+	}
+
 	// Count remains 4 and Problem count remains 1.
 	var totalRuns int64
 	if err := e.ownerStore.pool.QueryRow(e.ctx,

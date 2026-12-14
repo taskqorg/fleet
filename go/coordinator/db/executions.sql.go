@@ -832,6 +832,7 @@ func (q *Queries) TaskAgentRunCount(ctx context.Context, taskID string) (int64, 
 
 const taskRunBudgetCandidates = `-- name: TaskRunBudgetCandidates :many
 SELECT t.id, t.project_id::text AS project_id, coalesce(t.wait_reason, '')::text AS wait_reason,
+  EXISTS (SELECT 1 FROM problem p WHERE p.cause = 'task-run-budget:' || t.id AND p.state = 'open') AS has_problem,
   (SELECT count(*) FROM execution e
    WHERE (e.task_id = t.id OR e.review_task_id = t.id
       OR e.data->>'pipelineRunId' IN (
@@ -848,6 +849,7 @@ type TaskRunBudgetCandidatesRow struct {
 	ID         string
 	ProjectID  string
 	WaitReason string
+	HasProblem bool
 	Runs       int64
 }
 
@@ -865,6 +867,7 @@ func (q *Queries) TaskRunBudgetCandidates(ctx context.Context) ([]TaskRunBudgetC
 			&i.ID,
 			&i.ProjectID,
 			&i.WaitReason,
+			&i.HasProblem,
 			&i.Runs,
 		); err != nil {
 			return nil, err

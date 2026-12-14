@@ -677,6 +677,10 @@ func settleTask(q *Request, id, target string) (string, error) {
 		}
 	}
 	if reason != "" || target == "waiting" {
+		// The run-budget stop outlasts the settlement of the run that reached it, except a blocking question or dependency.
+		if stop := deref(t.WaitReason); isTaskRunBudgetWait(stop) && reason != "question" && reason != "dependency" {
+			reason = stop
+		}
 		if state == "queued" && reason == "dependency" {
 			return state, nil
 		}

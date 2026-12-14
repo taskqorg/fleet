@@ -153,6 +153,9 @@ func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, execu
 	}
 	t := pending.task
 	msg := taskRunBudgetMessage(newCount)
+	if _, err := q.db().TaskRunBudgetSetWait(q.ctx(), db.TaskRunBudgetSetWaitParams{ID: t.ID, WaitReason: msg}); err != nil {
+		return err
+	}
 	if err := audit(q, "task:"+t.ID, "run-budget", nil, taskRunBudgetAudit{
 		ExecutionID: executionID,
 		Count:       newCount,
@@ -197,15 +200,14 @@ func taskRunBudgetDue(q *Request) ([]string, error) {
 		}
 		over := budget > 0 && r.Runs >= budget
 		stopped := isTaskRunBudgetWait(r.WaitReason)
-		if !over && !stopped && r.Runs == 0 {
-			continue
+		var needed bool
+		if over {
+			canShow := stopped || r.WaitReason == "" || r.WaitReason == workerStartRefused
+			needed = !r.HasProblem || (canShow && r.WaitReason != taskRunBudgetMessage(r.Runs))
+		} else {
+			needed = stopped || r.HasProblem
 		}
-		_, err := q.db().ProblemOpenByCause(q.ctx(), taskRunBudgetCause(r.ID))
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		hasProblem := err == nil
-		if (over && (!stopped || !hasProblem)) || (!over && (stopped || hasProblem)) {
+		if needed {
 			due = append(due, r.ID)
 		}
 	}
@@ -269,16 +271,21 @@ func taskRunBudgetReconcileTask(q *Request, taskID string) error {
 			return err
 		}
 	}
-	if _, err := q.db().ProblemOpenByCause(q.ctx(), taskRunBudgetCause(t.ID)); err == nil {
-		return nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	open := true
+	if _, err := q.db().ProblemOpenByCause(q.ctx(), taskRunBudgetCause(t.ID)); errors.Is(err, pgx.ErrNoRows) {
+		open = false
+	} else if err != nil {
 		return err
 	}
+	if open && changed == 0 {
+		return nil
+	}
 	_, err = problemRaiseID(q, taskRunBudgetSource, Problem{
-		Cause:     taskRunBudgetCause(t.ID),
-		ProjectID: deref(t.ProjectID),
-		Text:      fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, budget),
-		Data:      taskRunBudgetProblemData{TaskID: t.ID, TaskCode: deref(t.Code), Count: count, Budget: budget},
+		Cause:       taskRunBudgetCause(t.ID),
+		ProjectID:   deref(t.ProjectID),
+		Text:        fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, budget),
+		RefreshText: true,
+		Data:        taskRunBudgetProblemData{TaskID: t.ID, TaskCode: deref(t.Code), Count: count, Budget: budget},
 	})
 	return err
 }

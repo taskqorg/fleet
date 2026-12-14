@@ -163,3 +163,70 @@ func TestTaskRunBudgetCountsAndGatesPipelineSteps(t *testing.T) {
 	}
 	var _ = json.RawMessage(nil)
 }
+
+func TestTaskRunBudgetDueIsReadOnlyAndTracksCount(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pid = "budget-due"
+	taskID, rev := budgetReconcileFixture(t, e, pid, 3, 5)
+	due := func() []string {
+		var ids []string
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { ids, err = taskRunBudgetDue(q); return }); err != nil {
+			t.Fatalf("due in a read-only transaction: %v", err)
+		}
+		return ids
+	}
+	if ids := due(); len(ids) != 1 || ids[0] != taskID {
+		t.Fatalf("due = %v, want the over-budget task", ids)
+	}
+	reconcileBudget(t, e)
+	if ids := due(); len(ids) != 0 {
+		t.Fatalf("due after reconcile = %v, want none", ids)
+	}
+	// The count drops but stays over budget: stop and Problem follow it.
+	lifecycleSQL(t, e, `UPDATE execution SET data = data || '{"nativeLaunchRejected":true}' WHERE id=$1`, pid+"-run-0")
+	if ids := due(); len(ids) != 1 {
+		t.Fatalf("due after count change = %v", ids)
+	}
+	reconcileBudget(t, e)
+	wait, open := budgetState(t, e, taskID)
+	var text string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE cause=$1 AND state='open'`, taskRunBudgetCause(taskID)).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	if wait != "run budget reached (4 runs)" || open != 1 || !strings.Contains(text, "(4 runs)") {
+		t.Fatalf("wait=%q problems=%d text=%q, want 4 runs everywhere", wait, open, text)
+	}
+	// The count drops to zero with the Problem open: it closes once the budget is lifted.
+	lifecycleSQL(t, e, `UPDATE execution SET data = data || '{"nativeLaunchRejected":true}' WHERE project_id=$1`, pid)
+	lifecycleSQL(t, e, `UPDATE task SET wait_reason=NULL WHERE id=$1`, taskID)
+	setBudget(t, e, pid, rev, 0, pid+"-off")
+	if ids := due(); len(ids) != 1 {
+		t.Fatalf("due with zero runs and an open Problem = %v", ids)
+	}
+	reconcileBudget(t, e)
+	if wait, open := budgetState(t, e, taskID); wait != "" || open != 0 {
+		t.Fatalf("wait=%q problems=%d, want none", wait, open)
+	}
+}
+
+func TestTaskRunBudgetSettlementKeepsStopAndOneAudit(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pid = "budget-settle"
+	taskID, _ := budgetReconcileFixture(t, e, pid, 2, 2)
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed', observation='confirmed' WHERE project_id=$1 AND id=$2`, pid, pid+"-run-1")
+	lifecycleSQL(t, e, `UPDATE task SET state='in_progress' WHERE id=$1`, taskID)
+	reconcileBudget(t, e)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		_, err := settleTask(q, taskID, "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if wait, open := budgetState(t, e, taskID); wait != "run budget reached (2 runs)" || open != 1 {
+		t.Fatalf("after settlement wait=%q problems=%d, want the stop kept", wait, open)
+	}
+	var audits int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='run-budget'`, "task:"+taskID).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("run-budget audits = %d err=%v, want 1", audits, err)
+	}
+}
