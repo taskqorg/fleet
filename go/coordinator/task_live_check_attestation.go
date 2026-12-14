@@ -45,6 +45,10 @@ func liveCheckSubjectFor(q *Request, t db.Task, requirement string, pr deliveryM
 	if retained.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
 		return liveCheckSubject{}, false, nil
 	}
+	// The outcome must still recognize the retained row as the task's selected, installed delivery.
+	if state, _, _, err := taskOutcomeInstallation(q, t, retained); err != nil || state != "installed" {
+		return liveCheckSubject{}, false, err
+	}
 	return liveCheckSubject{installedAt: installed, key: retained.VerificationKey,
 		registered: registeredLiveCheck(t) != nil, now: time.Now()}, true, nil
 }
@@ -161,13 +165,21 @@ func init() {
 		if err := q.db().TaskLiveCheckAttestationInsert(q.ctx(), row); err != nil {
 			return none, err
 		}
-		if err := audit(q, "task:"+t.ID, "live_check_attached", nil, row, auditExtra{ProjectID: t.ProjectID}); err != nil {
+		counted, err := taskLiveCheckCounted(q, t, row.ID)
+		if err != nil {
 			return none, err
 		}
-		if counted, err := taskLiveCheckCounted(q, t, row.ID); err != nil {
+		summary := map[string]any{"outcome": row.Outcome, "complete": row.Complete, "observed": row.Observed, "installedVersion": row.InstalledVersion,
+			"checkedAt": row.CheckedAt, "recordedBy": row.RecordedBy, "counted": counted}
+		if err := audit(q, "task:"+t.ID, "live_check_attached", nil, summary, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return none, err
-		} else if counted {
-			if err := problemClose(q, "delivery-verification-gap:"+t.ID); err != nil {
+		}
+		if counted {
+			ids, err := q.db().ProblemOpenIDsByCauseLiveCheck(q.ctx(), db.ProblemOpenIDsByCauseLiveCheckParams{Cause: "delivery-verification-gap:" + t.ID, Column2: row.VerificationKey})
+			if err != nil {
+				return none, err
+			}
+			if err := problemsCloseIDs(q, ids, "cleared"); err != nil {
 				return none, err
 			}
 		}
@@ -181,7 +193,7 @@ func init() {
 func taskLiveCheckCounted(q *Request, t db.Task, id string) (bool, error) {
 	requirement, err := taskLiveCheck(t)
 	if err != nil {
-		return false, err
+		return false, nil // A policy error leaves the raw evidence stored and uncounted.
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil {

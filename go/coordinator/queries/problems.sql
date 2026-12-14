@@ -881,3 +881,7 @@ WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
 SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
 ORDER BY b.id;
+
+-- name: ProblemOpenIDsByCauseLiveCheck :many
+-- Open problems of cause that record this live-check key (a counted attestation clears only the same key).
+SELECT id FROM problem WHERE cause = $1 AND state = 'open' AND data->>'liveCheck' = $2::text;

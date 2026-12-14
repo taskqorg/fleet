@@ -1989,7 +1989,12 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	}
 	if exhausted && installed {
 		// The window ended without proof: wait for an attestation, a later admitted check or an operator retry.
-		if deref(t.WaitReason) != awaitingLiveCheckProof && (t.State == db.TaskStateWaiting || t.State == db.TaskStateInProgress || t.State == db.TaskStateQueued) {
+		// settleTask may have rewritten the wait reason since t was loaded.
+		current, err := taskLoad(q, t.ID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if deref(current.WaitReason) != awaitingLiveCheckProof && (current.State == db.TaskStateWaiting || current.State == db.TaskStateInProgress || current.State == db.TaskStateQueued) {
 			if _, err := taskTransition(q, t.ID, "blocked", awaitingLiveCheckProof); err != nil {
 				return "", time.Time{}, err
 			}

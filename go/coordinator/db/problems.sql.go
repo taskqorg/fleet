@@ -977,6 +977,36 @@ func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, er
 	return i, err
 }
 
+const problemOpenIDsByCauseLiveCheck = `-- name: ProblemOpenIDsByCauseLiveCheck :many
+SELECT id FROM problem WHERE cause = $1 AND state = 'open' AND data->>'liveCheck' = $2::text
+`
+
+type ProblemOpenIDsByCauseLiveCheckParams struct {
+	Cause   string
+	Column2 string
+}
+
+// Open problems of cause that record this live-check key (a counted attestation clears only the same key).
+func (q *Queries) ProblemOpenIDsByCauseLiveCheck(ctx context.Context, arg ProblemOpenIDsByCauseLiveCheckParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, problemOpenIDsByCauseLiveCheck, arg.Cause, arg.Column2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemOpenQuestions = `-- name: ProblemOpenQuestions :many
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE state = 'open' AND tombstoned_at IS NULL

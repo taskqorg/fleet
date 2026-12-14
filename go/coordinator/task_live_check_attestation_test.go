@@ -194,4 +194,20 @@ func TestLiveCheckAttestationSupersessionAndKey(t *testing.T) {
 			t.Fatal("verified against a stale retained key")
 		}
 	})
+
+	t.Run("a gap of another key stays open and a policy error keeps the raw row", func(t *testing.T) {
+		id, _, key, merged := setup()
+		lifecycleSQL(t, e, `INSERT INTO problem(id,project_id,source,cause,state,text,data,opened_at) VALUES($1,$2,'delivery-verification-gap',$3,'open','gap',$4,$5)`,
+			newID(), project, "delivery-verification-gap:"+id, jsonBytes(doc{"taskId": id, "liveCheck": "other-key", "reason": "no fixture"}), merged.Add(10*time.Minute))
+		attach(id, key, merged.Add(5*time.Minute))
+		var open int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, "delivery-verification-gap:"+id).Scan(&open); err != nil || open != 1 {
+			t.Fatalf("a counted attestation closed another key's gap: %d %v", open, err)
+		}
+		lifecycleSQL(t, e, `UPDATE task SET completion_requirements=$2 WHERE id=$1`, id, jsonBytes(doc{"liveCheck": 7}))
+		d := attach(id, key, merged.Add(6*time.Minute))
+		if len(d.LiveCheckAttestations) != 2 {
+			t.Fatalf("raw evidence lost after a policy error: %+v", d.LiveCheckAttestations)
+		}
+	})
 }
