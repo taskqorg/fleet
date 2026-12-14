@@ -27,16 +27,6 @@ WHERE execution_id= @execution_id::text;
 -- The run takes a new sequence: the attempt keeps the old one, so the run stays the latest of its task and conversation.
 UPDATE execution SET problem=NULL,ended_at=NULL,wait_reason=NULL,seq=DEFAULT WHERE id=$1;
 
--- name: HostFaultMarks :many
--- The hosts the work of a queued execution failed preparing on, with no run started on them since the attempt ended.
-SELECT DISTINCT ON (a.host_id) a.host_id::text AS host, coalesce(a.data->>'hostFaultCause','')::text AS cause
-FROM execution me JOIN execution a ON a.kind='agent_run' AND a.data ? 'hostFaultOf' AND a.host_id IS NOT NULL AND a.tombstoned_at IS NULL
- AND ((me.task_id IS NOT NULL AND a.task_id=me.task_id) OR (me.task_id IS NULL AND a.session_id=me.session_id))
-WHERE me.id= @execution_id::text AND NOT EXISTS (SELECT 1 FROM execution s WHERE s.host_id=a.host_id AND NOT (s.data ? 'hostFaultOf')
-  AND ((s.kind='agent_run' AND s.started_at IS NOT NULL AND EXISTS (SELECT 1 FROM command sc WHERE sc.execution_id=s.id AND sc.kind='start' AND sc.host_id=a.host_id AND sc.seq > (a.data->>'hostFaultSeq')::bigint))
-   OR (s.kind='host_job' AND s.state='succeeded' AND s.ended_at > a.ended_at)))
-ORDER BY a.host_id, a.ended_at DESC;
-
 -- name: HostLostMarks :many
 -- The hosts that lost a run of that work (hostLostSeq), with no run started there after the loss that succeeded. A late
 -- receipt of the lost run keeps its mark. The caller shows deleted rows for this query only: a clearing run in a deleted

@@ -6,6 +6,7 @@ package main
 
 import (
 	"fmt"
+	"hash/fnv"
 	"time"
 
 	"fleet/contract"
@@ -100,23 +101,23 @@ func routeNext(s routeState, ev routeEvent, now time.Time) routeState {
 		case RouteRecovering: // the cause is already confirmed: no second chance
 			s.Cause, s.Failures = ev.Cause, s.Failures+1
 			return moved(RouteDown, 0)
-		default: // down: a failed probe keeps it down with the cause it hit; a failed real run changes nothing
-			if ev.Probe {
-				if s.Cause == ev.Cause {
-					s.Failures++
-				} else {
-					s.Cause, s.Failures = ev.Cause, 1
-				}
-				next := now.Add(routeProbeEvery)
-				s.NextCheckAt = &next
+		default: // down: a failed probe, or a failed trial run (below), keeps it down with the cause it hit, a probe cycle later
+			if s.Cause == ev.Cause {
+				s.Failures++
+			} else {
+				s.Cause, s.Failures = ev.Cause, 1
 			}
+			next := now.Add(routeProbeEvery)
+			s.NextCheckAt = &next
 			return s
 		}
 	case ev.Success:
 		switch s.State {
 		case RouteDown:
-			if !ev.Probe {
-				return s // only a probe leaves down
+			// Only a probe leaves down. Until the probe run exists (slice 4), the one real run that placement lets in
+			// when the next check is due is the probe (routePlace); a run that finishes before that changes nothing.
+			if !ev.Probe && (s.NextCheckAt == nil || now.Before(*s.NextCheckAt)) {
+				return s
 			}
 			s.LastSuccessAt, s.Cause, s.Failures = &now, "", 0
 			return moved(RouteRecovering, 1)
@@ -199,6 +200,51 @@ func routeObserve(q *Request, host, agentKind, account, project, executionID str
 			auditExtra{ProjectID: strPtr(key.Project), Reason: next.Cause})
 	}
 	return nil
+}
+
+// routeKey names a route in placement: the same four parts the outcomes are classified by.
+type routeKey struct{ host, kind, account, project string }
+
+// routeStates reads every stored route; a route with no row is healthy.
+func routeStates(q *Request) (map[routeKey]routeState, error) {
+	rows, err := q.db().RouteHealthList(q.ctx())
+	out := make(map[routeKey]routeState, len(rows))
+	for _, r := range rows {
+		out[routeKey{r.HostID, r.AgentKind, r.AccountID, r.ProjectID}] = routeState{State: r.State, Step: int(r.Step), Cause: r.LastCause,
+			Failures: int(r.Failures), LastSuccessAt: r.LastSuccessAt, Since: r.Since, NextCheckAt: r.NextCheckAt}
+	}
+	return out, err
+}
+
+// routeShareTurn: whether this work takes the route's turn at its share. The turn is a fixed function of the work and
+// the route (a 0..99 hash against the share percent), so a pass repeated with nothing changed decides the same and the
+// long-run fraction of work is the share. ponytail: stateless hash; a per-route counter if the spread proves uneven.
+func routeShareTurn(s routeState, work string, k routeKey) bool {
+	share := routeShare(s.State, s.Step)
+	if share >= 100 {
+		return true
+	}
+	h := fnv.New32a()
+	fmt.Fprintf(h, "%s|%s|%s|%s|%s", work, k.host, k.kind, k.account, k.project)
+	return int(h.Sum32()%100) < share
+}
+
+// routeSkip: the refusal a route's state gives its candidate for this work, if any. A down route is skipped unless its
+// next check is due (that run is the check, see routeNext); a share skip is lifted by the caller when it would leave
+// nothing to run. continuation work keeps its home on a share, never on a down route.
+func routeSkip(s routeState, work string, k routeKey, now time.Time, continuation bool) (RefusalCode, string, string) {
+	switch s.State {
+	case RouteDown:
+		if s.NextCheckAt != nil && !now.Before(*s.NextCheckAt) {
+			return "", "", ""
+		}
+		return RefusalRouteDown, fmt.Sprintf("%s is down for %s (%s)", k.host, k.kind, s.Cause), "route:" + k.host + ":down"
+	case RouteSuspect, RouteRecovering:
+		if !continuation && !routeShareTurn(s, work, k) {
+			return RefusalRouteShare, fmt.Sprintf("%s is %s for %s: it takes %d%% of work", k.host, s.State, k.kind, routeShare(s.State, s.Step)), "route:" + k.host + ":share"
+		}
+	}
+	return "", "", ""
 }
 
 func routeHealthList(q *Request, _ *contract.RouteHealthListRequest) (contract.RouteHealthListReply, error) {

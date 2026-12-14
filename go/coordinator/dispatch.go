@@ -1231,6 +1231,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	for _, m := range faultMarks {
 		faulty[m.Host] = m
 	}
+	routes, err := routeStates(q)
+	if err != nil {
+		return nil, err
+	}
 	var subs []*dispatchAccountRec
 	var requested *dispatchAccountRec
 	if account := deref(x.Account); account != "" {
@@ -1822,6 +1826,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
+	a.applyRouteHealth(e, out, routes, harness, deref(projectID), deref(x.Last) != "", time.UnixMilli(limitNow))
 	movePausedHome, err := pausedHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
 		return nil, err
@@ -3539,8 +3544,8 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	}
 	if len(cs) > 0 {
 		wait = cs[0]
-		for _, c := range cs { // a failed, losing or avoided host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
-			if causeHost.MatchString(c.Cause) && (strings.HasSuffix(c.Cause, ":preparation") || strings.HasSuffix(c.Cause, ":lost") || strings.HasSuffix(c.Cause, ":avoided")) {
+		for _, c := range cs { // a losing or avoided host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
+			if causeHost.MatchString(c.Cause) && (strings.HasSuffix(c.Cause, ":lost") || strings.HasSuffix(c.Cause, ":avoided")) {
 				wait = c
 				break
 			}
@@ -3558,3 +3563,38 @@ func stopped(cs []*candidate) bool {
 
 // budgetStop: a reached stop budget noted on a candidate whose skip it did not replace.
 type budgetStop struct{ id, reason string }
+
+// applyRouteHealth gives each live candidate the refusal its route's state calls for (routehealth.go). Share skips never
+// block work: when every live candidate would be skipped by share alone, the one the ranking already prefers runs.
+func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes map[routeKey]routeState, harness, project string, continuation bool, now time.Time) {
+	var shared []*candidate
+	live := 0
+	for _, c := range out {
+		if c.Skipped != "" {
+			continue
+		}
+		k := routeKey{host: c.Host, kind: harness, project: project}
+		if c.binding != nil {
+			k.account = c.binding.AccountID
+		}
+		s, ok := routes[k]
+		if !ok {
+			live++
+			continue
+		}
+		code, reason, cause := routeSkip(s, e.ID, k, now, continuation)
+		switch code {
+		case "":
+			live++
+		case RefusalRouteShare:
+			skipCandidate(c, code, cause, reason)
+			shared = append(shared, c)
+		default:
+			skipCandidate(c, code, cause, reason)
+		}
+	}
+	if live == 0 && len(shared) > 0 { // lift the share skip of the first-ranked: rank order is the order of out
+		c := shared[0]
+		c.Skipped, c.Cause = "", ""
+	}
+}
