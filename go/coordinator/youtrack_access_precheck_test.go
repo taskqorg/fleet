@@ -17,6 +17,7 @@ type ytPrecheckEnv struct {
 	email       string
 	rights      []string // permission names the connection user holds
 	ready       bool
+	ready503    int  // readiness answers 503 this many times first
 	readyNull   bool // the readiness answer has no ready field
 	permsFail   bool
 	readyRefuse bool // the readiness endpoint answers 403
@@ -61,6 +62,10 @@ func ytPrecheck(t *testing.T, project string, bind bool) *ytPrecheckEnv {
 			}
 			switch tool {
 			case "outside_comment_ready":
+				if env.ready503 > 0 {
+					env.ready503--
+					return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 503}
+				}
 				if env.readyRefuse {
 					return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 403, ErrorCode: new("http-403")}
 				}
@@ -470,5 +475,17 @@ func TestYoutrackRefusalListsConnectionProblemsTogether(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("lacks %s: %s", want, msg)
 		}
+	}
+}
+
+// The readiness answer that triggers setup decides which rights are verified: an unreadable first answer cannot be
+// followed by a setup on a second one while the permissions are unavailable.
+func TestYoutrackActivationUsesOneReadinessAnswer(t *testing.T) {
+	env := ytPrecheck(t, "ytp-r3f5", true)
+	g := env.ask(t, "comment", "c1")
+	env.ready503, env.permsFail = 1, true
+	env.approve(t, g)
+	if got := env.grant(t, g.Id); got.State != "provisioning" || env.ready {
+		t.Fatalf("%+v ready %v", got, env.ready)
 	}
 }

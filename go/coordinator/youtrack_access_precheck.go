@@ -174,26 +174,45 @@ func youtrackLiveItems(ctx context.Context, a *App, project, level, remote, key 
 		return nil
 	}
 	defer release()
-	return youtrackRightsMissing(ctx, call, level, remote, key, tools)
+	app := youtrackAppUnknown
+	if slices.Contains(tools, "comment_add") {
+		app = youtrackAppStateOf(call(ctx, "outside_comment_ready", map[string]string{"boundProject": remote}))
+	}
+	return youtrackRightsMissing(ctx, call, level, remote, key, app)
 }
 
-// youtrackRightsMissing: the rights the level still needs. The app's rights count only when the app is known absent (a
-// 404 or a not-ready answer); the issue rights of a write grant always count. An unreadable answer is unknown.
-func youtrackRightsMissing(ctx context.Context, call youtrackCall, level, remote, key string, tools []string) []string {
-	items, _ := youtrackRightsChecked(ctx, call, level, remote, key, tools)
+// youtrackAppState: what one readiness answer shows of the Fleet Outside Access app in the bound project.
+type youtrackAppState int
+
+const (
+	youtrackAppUnknown youtrackAppState = iota
+	youtrackAppReady
+	youtrackAppAbsent // an explicit ready:false or a 404
+)
+
+func youtrackAppStateOf(line contract.CallLine) youtrackAppState {
+	body, ok := jsonAs[struct{ Ready *bool }](line.Output)
+	switch {
+	case line.Outcome == contract.CallOutcomeOk && ok && body.Ready != nil && *body.Ready:
+		return youtrackAppReady
+	case line.Outcome == contract.CallOutcomeOk && ok && body.Ready != nil, line.Status == 404:
+		return youtrackAppAbsent
+	}
+	return youtrackAppUnknown
+}
+
+// youtrackRightsMissing: the rights the level still needs, for the app state the caller read. The app's rights count
+// only when the app is known absent; the issue rights of a write grant always count. An unreadable answer is unknown.
+func youtrackRightsMissing(ctx context.Context, call youtrackCall, level, remote, key string, app youtrackAppState) []string {
+	items, _ := youtrackRightsChecked(ctx, call, level, remote, key, app)
 	return items
 }
 
 // youtrackRightsChecked: the missing items and whether the needed rights could be verified (true when none is needed).
-func youtrackRightsChecked(ctx context.Context, call youtrackCall, level, remote, key string, tools []string) ([]string, bool) {
+func youtrackRightsChecked(ctx context.Context, call youtrackCall, level, remote, key string, app youtrackAppState) ([]string, bool) {
 	var need []youtrackRight
-	if slices.Contains(tools, "comment_add") {
-		line := call(ctx, "outside_comment_ready", map[string]string{"boundProject": remote})
-		body, ok := jsonAs[struct{ Ready *bool }](line.Output)
-		switch {
-		case line.Outcome == contract.CallOutcomeOk && ok && body.Ready != nil && !*body.Ready, line.Status == 404:
-			need = append(need, youtrackRightUpdateProject, youtrackRightUpdateApp)
-		}
+	if app == youtrackAppAbsent {
+		need = append(need, youtrackRightUpdateProject, youtrackRightUpdateApp)
 	}
 	if level == "write" {
 		need = append(need, youtrackRightCreateIssue, youtrackRightUpdateIssue)

@@ -24,7 +24,7 @@ func youtrackAccessSetup(a *App, g accessGrant, tools []string, work string) fun
 			}
 			return accessOutcome{Op: work, Steps: []string{"The bound YouTrack project can be searched"}}
 		}
-		if err := prepareYoutrackCommentApp(ctx, a, g, tools); err != nil {
+		if err := prepareYoutrackCommentApp(ctx, a, g); err != nil {
 			return accessOutcome{Op: work, Error: err.Error()}
 		}
 		return accessOutcome{Op: work, Steps: []string{"The project-scoped YouTrack comment endpoint is ready"}}
@@ -61,21 +61,13 @@ func checkYoutrackRead(ctx context.Context, a *App, g accessGrant) error {
 	return nil
 }
 
-func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant, tools []string) error {
+func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error {
 	call, release, err := youtrackOpen(ctx, a, g.ProjectID)
 	if err != nil {
 		return err
 	}
 	defer release()
 
-	// A right that disappeared since the ask keeps the grant waiting; the app is not installed on a hope.
-	items, known := youtrackRightsChecked(ctx, call, g.Level, g.YoutrackProjectID, deref(g.Scope.YoutrackProject), tools)
-	if len(items) > 0 {
-		return errors.New(strings.Join(items, "; "))
-	}
-	if !known {
-		return errors.New("the connection user's YouTrack rights cannot be read yet, so the grant stays waiting")
-	}
 	target := map[string]string{"boundProject": g.YoutrackProjectID}
 	check := func() contract.CallLine {
 		return call(ctx, "outside_comment_ready", target)
@@ -88,6 +80,15 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant, tools
 		return youtrackAppError(step, line, "Check the grant again to verify app setup before retrying")
 	}
 	line := check()
+	// A right that disappeared since the ask keeps the grant waiting; the readiness that decides whether to set up
+	// also decides which rights are verified, and nothing is changed before they are.
+	items, known := youtrackRightsChecked(ctx, call, g.Level, g.YoutrackProjectID, deref(g.Scope.YoutrackProject), youtrackAppStateOf(line))
+	if len(items) > 0 {
+		return errors.New(strings.Join(items, "; "))
+	}
+	if !known {
+		return errors.New("the connection user's YouTrack rights cannot be read yet, so the grant stays waiting")
+	}
 	if ready(line) {
 		return nil
 	}
