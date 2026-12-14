@@ -133,12 +133,12 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	if err != nil {
 		return taskProofObservation{verdict: pending.verdict}, nil
 	}
+	// A pending scheduled observation of the installed change precedes every affirmative proof.
+	if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil || wait.Reason != "" {
+		return taskProofObservation{verdict: pending.verdict, reason: "Waiting for the scheduled observation"}, err
+	}
 	registration := registeredLiveCheck(t)
 	if requirement == "" && registration == nil {
-		wait, err := scheduledStallObservation(q, t, time.Now())
-		if err != nil || wait.Reason != "" {
-			return taskProofObservation{verdict: pending.verdict, reason: "Waiting for the scheduled observation"}, err
-		}
 		return taskProofObservation{verdict: "proven"}, nil
 	}
 	if retained.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {

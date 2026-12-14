@@ -531,12 +531,13 @@ func retainedDelivery(row db.TaskDeliveryResult) (deliveryMergedPR, error) {
 }
 
 func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (bool, error) {
-	if requirement == "" && registeredLiveCheck(t) == nil {
-		if pr.Delivered && taskDeliveryInstalled(pr) {
-			// A pending scheduled observation of this installation is not yet evidence.
-			wait, err := scheduledStallObservation(q, t, time.Now())
-			return wait.Reason == "", err
+	if pr.Delivered && taskDeliveryInstalled(pr) {
+		// A pending scheduled observation of this installation is not yet evidence.
+		if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil || wait.Reason != "" {
+			return false, err
 		}
+	}
+	if requirement == "" && registeredLiveCheck(t) == nil {
 		return pr.Delivered, nil
 	}
 	at, err := taskDeliveryMilestone(q, t, requirement, pr)
@@ -1247,6 +1248,12 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	if !openTask[string(t.State)] || t.State == db.TaskStatePaused {
 		return none, false, fail(409, "Task does not allow acceptance in its current state")
 	}
+	if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil || wait.Reason != "" {
+		if err == nil {
+			err = fail(409, wait.Reason)
+		}
+		return none, false, err
+	}
 	if pending {
 		return none, false, fail(409, "Task work or a queued continuation is still pending")
 	}
@@ -1738,12 +1745,6 @@ func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data question
 		if latest.ID != data.FailedCheckExecutionID {
 			return taskAcceptanceResult{}, fail(409, "The offer no longer matches the eligible result")
 		}
-		if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil || wait.Reason != "" {
-			if err == nil {
-				err = fail(409, wait.Reason)
-			}
-			return taskAcceptanceResult{}, err
-		}
 		selected, ok, err := installedDeliveryFailedCheckResult(q, t, latest, pending, data.Delivery)
 		if err != nil {
 			return taskAcceptanceResult{}, err
@@ -1825,11 +1826,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	if needsDesignSelection(t) && proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
 		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
 	}
-	if requirement == "" && registeredLiveCheck(t) == nil {
-		// Installation counts as verification only while no scheduled observation of it is pending.
-		if wait, err := scheduledStallObservation(q, t, now); err != nil || wait.Reason != "" {
-			return wait.Reason, wait.ScheduledAt, err
-		}
+	// Installation or a check counts as verification only while no scheduled observation of it is pending.
+	if wait, err := scheduledStallObservation(q, t, now); err != nil || wait.Reason != "" {
+		return wait.Reason, wait.ScheduledAt, err
 	}
 	verified, err := taskDeliveryVerified(q, t, requirement, pr)
 	if err != nil {

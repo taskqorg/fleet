@@ -57,14 +57,22 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 
 var qualifiedChangeReference = regexp.MustCompile(`(?i)([[:alnum:]_.-]+/[[:alnum:]_.-]+)(?:/(?:pull|-/merge_requests)/|#|!)([0-9]+)\b`)
 
-// A schedule that qualifies the change number with another repository observes that other change.
-func namesOtherRepository(text, repo, number string) bool {
-	for _, m := range qualifiedChangeReference.FindAllStringSubmatch(text, -1) {
-		if m[2] == number && !strings.EqualFold(m[1], repo) {
-			return true
-		}
+// firstObservedChange returns the repository (empty when unqualified) and number of the first change
+// reference. The first reference binds the observation; a later mention cannot change it.
+func firstObservedChange(text string, gitlab bool) (repo, number string, ok bool) {
+	group := 1
+	if gitlab {
+		group = 2
 	}
-	return false
+	bare := observationChangeReference.FindStringSubmatchIndex(text)
+	qual := qualifiedChangeReference.FindStringSubmatchIndex(text)
+	if qual != nil && (bare == nil || qual[0] < bare[0]) {
+		return text[qual[2]:qual[3]], text[qual[4]:qual[5]], true
+	}
+	if bare == nil || bare[2*group] < 0 {
+		return "", "", false
+	}
+	return "", text[bare[2*group]:bare[2*group+1]], true
 }
 
 func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallWait, error) {
@@ -95,15 +103,18 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	var next *time.Time
 	var selected db.Trigger
 	number := strconv.FormatInt(installed.Number, 10)
+	installedAt, _ := time.Parse(time.RFC3339, installed.DeliveredAt)
 	for _, schedule := range schedules {
-		// The first change reference binds the observation. A later mention
-		// of another change cannot change what the schedule is observing.
-		ref := observationChangeReference.FindStringSubmatch(schedule.Text)
-		if ref == nil || ref[changeGroup] != number || namesOtherRepository(schedule.Text, installed.Repo, number) {
+		repo, ref, ok := firstObservedChange(schedule.Text, changeGroup == 2)
+		if !ok || ref != number || (repo != "" && !strings.EqualFold(repo, installed.Repo)) {
+			continue
+		}
+		// A follow-up that already ran after installation recorded its evidence: it is mature and ends the wait.
+		if schedule.LastFireAt != nil && !schedule.LastFireAt.Before(installedAt) {
 			continue
 		}
 		at := triggerNext(schedule, now)
-		if at != nil && (next == nil || at.Before(*next)) {
+		if at != nil && at.After(now) && (next == nil || at.Before(*next)) {
 			next, selected = at, schedule
 		}
 	}

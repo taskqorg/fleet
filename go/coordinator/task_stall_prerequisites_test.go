@@ -270,15 +270,20 @@ func TestScheduledObservationWaitControls(t *testing.T) {
 		enabled    bool
 		want       bool
 		noCheck    bool
+		fired      bool
 	}{
-		{"enabled read-only", "Read-only %s follow-up. PR #2079 was installed.", true, true, false},
-		{"disabled", "Read-only %s follow-up. PR #2079 was installed.", false, false, false},
-		{"other change", "Read-only %s follow-up. PR #2080 was installed.", true, false, false},
-		{"same number in another repository", "Read-only %s follow-up. PR #2079 (example/other#2079) was installed.", true, false, false},
-		{"not the task", "Read-only follow-up of another task. PR #2079 was installed for %s.", true, false, false},
-		{"enabled without typed live check", "Read-only %s follow-up. PR #2079 was installed.", true, true, true},
-		{"disabled without typed live check", "Read-only %s follow-up. PR #2079 was installed.", false, false, true},
-		{"missing follow-up without typed live check", "Read-only follow-up of another task. PR #2079 was installed for %s.", true, false, true},
+		{"enabled read-only", "Read-only %s follow-up. PR #2079 was installed.", true, true, false, false},
+		{"disabled", "Read-only %s follow-up. PR #2079 was installed.", false, false, false, false},
+		{"other change", "Read-only %s follow-up. PR #2080 was installed.", true, false, false, false},
+		{"same number in another repository", "Read-only %s follow-up. example/other#2079 was installed.", true, false, false, false},
+		{"not the task", "Read-only follow-up of another task. PR #2079 was installed for %s.", true, false, false, false},
+		{"enabled without typed live check", "Read-only %s follow-up. PR #2079 was installed.", true, true, true, false},
+		{"disabled without typed live check", "Read-only %s follow-up. PR #2079 was installed.", false, false, true, false},
+		{"missing follow-up without typed live check", "Read-only follow-up of another task. PR #2079 was installed for %s.", true, false, true, false},
+		{"mature: ran after installation", "Read-only %s follow-up. PR #2079 was installed.", true, false, true, true},
+		{"mature with typed live check", "Read-only %s follow-up. PR #2079 was installed.", true, false, false, true},
+		{"exact qualified reference", "Read-only %s follow-up. taskqorg/fleet#2079 was installed.", true, true, true, false},
+		{"valid first reference, later other repository", "Read-only %s follow-up. PR #2079 was installed; compare example/other#2079.", true, true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -293,13 +298,18 @@ func TestScheduledObservationWaitControls(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id=$1`, id).Scan(&code); err != nil {
 				t.Fatal(err)
 			}
+			var fired *time.Time
+			if tc.fired {
+				at := now.Add(-time.Hour)
+				fired = &at
+			}
 			scheduleSession := newID()
 			lifecycleSQL(t, e, `INSERT INTO session(id,project_id,bot_id,subject,directed_by) VALUES($1,$2,$3,'problems',$4)`,
 				scheduleSession, project, bot, testOwnerEmail)
 			lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,project_id,revision,name,preset_id,text,when_kind,
-				enabled,daily_time,daily_zone,effective_since,last_slot,fires)
-				VALUES($1,$2,$3,1,'Scheduled proof','',$4::text,'daily',$5,'06:30','UTC',$6,'2026-12-13',1)`,
-				newID(), scheduleSession, project, fmt.Sprintf(tc.text, code), tc.enabled, now.Add(-24*time.Hour))
+				enabled,daily_time,daily_zone,effective_since,last_slot,fires,last_fire_at)
+				VALUES($1,$2,$3,1,'Scheduled proof','',$4::text,'daily',$5,'06:30','UTC',$6,'2026-12-13',1,$7)`,
+				newID(), scheduleSession, project, fmt.Sprintf(tc.text, code), tc.enabled, now.Add(-24*time.Hour), fired)
 			pr := installedRecoveryTestPR(sid, now.Add(-4*time.Hour))
 			pr.Number, pr.URL = 2079, "https://github.com/taskqorg/fleet/pull/2079"
 			var wait taskStallWait
