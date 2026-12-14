@@ -630,15 +630,23 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	// A lost writer keeps the route to its own conversation (task-lifecycle.md, lost writer with a pending delivery).
 	lostWriter := execution != nil && abandonedAgentRun(latest.Kind, latest.State, latest.Observation, latest.Problem) &&
-		strings.HasPrefix(execution.Error, "abandoned: reconciled (process_closed_")
+		strings.HasPrefix(execution.Error, "abandoned: reconciled (")
 	lostHostOffline := false
+	if lostWriter {
+		// Only a retained process close shows the old process ended; the reconcile cause alone does not.
+		closed, err := q.db().ExecutionProcessClosed(q.ctx(), &latest.ID)
+		if err != nil {
+			return err
+		}
+		lostWriter = closed
+	}
 	if lostWriter {
 		unconfirmed, err := q.db().LostRunPublishingUnconfirmed(q.ctx(), latest.ID)
 		if err != nil {
 			return err
 		}
 		if unconfirmed {
-			return problem(deliveryCustody, "The lost run's last publishing action has no confirmed forge result")
+			return problem(deliveryCustody, "A publishing action of the lost run has no confirmed forge result")
 		}
 		online, err := reviewReplanHostOnline(q, deref(execution.HostID))
 		if err != nil {
@@ -710,7 +718,8 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		rung = deliverySameSession
 		input += "\nFleet lost the previous run of this conversation on its host before it reported an outcome. " +
 			"Processes it started may still run in the worktree. Before editing, compare the worktree with the published head: " +
-			"commits that are not on the published branch were never published. Keep them and publish them through the managed route."
+			"commits that are not on the published branch were never published. Keep them and publish them through the managed route. " +
+			"If this worktree was newly prepared and lacks the lost run's commits, they stayed on the lost host: continue from the published head and say so in the report."
 		if lostHostOffline {
 			// Its retained worktree cannot be reached: the conversation goes on from what the forge holds.
 			rung = max(rung, deliveryOtherHost)

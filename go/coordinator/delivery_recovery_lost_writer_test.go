@@ -23,7 +23,8 @@ func TestDeliveryRecoveryContinuesLostWriter(t *testing.T) {
 		runError       string
 		hostPolling    bool
 		pendingPublish bool
-		want           int // admitted turns
+		closeEvent     bool // a retained process.closed event; the process_closed_ errors imply it
+		want           int  // admitted turns
 		rung           deliveryRecoveryRung
 		problem        deliveryRecoveryCode
 		reason         string // part of the Problem text
@@ -32,8 +33,11 @@ func TestDeliveryRecoveryContinuesLostWriter(t *testing.T) {
 			want: 1, rung: deliverySameSession},
 		{name: "host not polling: the ladder starts at the other-host rung", slug: "offline", runError: closed,
 			problem: deliveryRoute, reason: "no remaining eligible recovery route"},
+		{name: "failed terminal receipt with a recorded close continues", slug: "outbox", hostPolling: true, closeEvent: true,
+			runError: "abandoned: reconciled (outbox_failed_receipt): host terminal receipt failed delivery",
+			want:     1, rung: deliverySameSession},
 		{name: "unconfirmed publishing action keeps custody with duty", slug: "publishing", runError: closed, hostPolling: true,
-			pendingPublish: true, problem: deliveryCustody, reason: "publishing action has no confirmed forge result"},
+			pendingPublish: true, problem: deliveryCustody, reason: "publishing action of the lost run has no confirmed forge result"},
 		{name: "no recorded process close keeps custody", slug: "open-process", hostPolling: true,
 			runError: "abandoned: reconciled (unconfirmed_expired): unconfirmed for too long",
 			problem:  deliveryCustody, reason: "could not continue the conversation"},
@@ -53,6 +57,9 @@ func TestDeliveryRecoveryContinuesLostWriter(t *testing.T) {
 			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,host_id=$3,state='failed',observation='unconfirmed',problem='unknown:abandoned',
 				ended_at=now()-interval '1 minute',data=jsonb_build_object('error',$4::text,'stopDetail','abandoned') WHERE id=$1`,
 				run, project, host, tc.runError)
+			if tc.closeEvent || strings.Contains(tc.runError, "process_closed_") {
+				lifecycleSQL(t, e, `INSERT INTO event (id,execution_id,event_seq,type,payload) VALUES('event:'||$1::text||':close-1',$1,1,'process.closed','{}')`, run)
+			}
 			if tc.hostPolling {
 				lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES($1,now(),'{"capabilities":["steer"]}')`, host)
 			}

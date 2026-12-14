@@ -182,7 +182,7 @@ The delivery poll owns continuation for managed open GitHub pull requests and Gi
 
 | Lost run | Its host | Next turn | Recorded |
 |---|---|---|---|
-| Process close recorded, every publishing action has a confirmed forge result | polling | The same conversation, first rung, through ordinary dispatch to its home host and retained worktree. The turn is told the run was lost, to read the forge and the worktree first, and to publish commits that are not on the published branch | Admission with `lostWriter` naming the lost run; the host-loss Problem closes |
+| Process close recorded (a retained `process.closed` event), every publishing action has a confirmed forge result | polling | The same conversation, first rung, through ordinary dispatch to its home host and retained worktree. The turn is told the run was lost, to read the forge and the worktree first, and to publish commits that are not on the published branch | Admission with `lostWriter` naming the lost run; the host-loss Problem closes |
 | Same | not polling | The other-host rung: the same conversation continues from the published head in a newly prepared worktree. The turn is told that unpublished commits stayed on the lost host | Admission with `lostWriter` and `lostHostOffline`; the host-loss Problem closes |
 | A publishing action has no confirmed forge result | any | None. The custody Problem names the unconfirmed action for duty | The Problem |
 | No recorded process close | any | None. The custody Problem stays, because the old process may still run | The Problem |
