@@ -638,11 +638,19 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", time.Time{}, err
 	}
 	if t.State == db.TaskStateFailed {
-		if _, _, installed, err := retainedTaskInstallation(q, t, nil); err != nil || !installed {
+		cache := &recoveryReadinessCache{}
+		if _, _, installed, err := retainedTaskInstallation(q, t, cache); err != nil || !installed {
 			return "task closed", time.Time{}, err
 		}
-		return "historical installed delivery needs recovery", time.Time{}, taskRecoveryProblem(q, t, "", "",
-			"Fleet recorded a failure despite a retained installation. Review the remaining evidence and complete with a gap.", "delivery")
+		detail := "Fleet recorded a failure despite a retained installation. Review the remaining evidence and complete with a gap."
+		if _, err := planHistoricalDeliveryGap(q, t, cache); err != nil {
+			var refusal *HTTPError
+			if !errors.As(err, &refusal) || refusal.Code >= 500 {
+				return "", time.Time{}, err
+			}
+			detail = "Fleet recorded a failure with a retained installation; delivery-gap completion is not eligible: " + refusal.Msg + "."
+		}
+		return "historical installed delivery needs recovery", time.Time{}, taskRecoveryProblem(q, t, "", "", detail, "delivery")
 	}
 	if !openTask[string(t.State)] {
 		return "task closed", time.Time{}, nil

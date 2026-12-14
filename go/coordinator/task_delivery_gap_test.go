@@ -631,3 +631,240 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		})
 	}
 }
+
+// Verify historical failed tasks with retained installations distinguish measured regressions
+// from structured evidence gaps and no-admission cases across guidance, preview, and locked apply.
+func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	const check = "Verify /system/spend desktop 30-day first content <= 4 s on production"
+	const dutyReason = "Confirmed retained installation and remaining live-check gap."
+	const bot, dutyRun = "historical-gap-duty", "historical-gap-duty-run"
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+		VALUES ($1,1,'Duty','Recovery','pm','','','','UTC',true,'{"problems":{"system":true}}')`, bot)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,bot_id,directed_by)
+		VALUES ($1,'agent_run','running','confirmed',$2,$3)`, dutyRun, bot, testOwnerEmail)
+
+	for _, tc := range []struct {
+		name           string
+		mode           string
+		wantBlocked    string
+		wantGapKind    string
+		wantDetail     string
+		activeWork     bool
+		held           bool
+		useDutyCaller  bool
+	}{
+		{
+			name:        "measured regression P-2167 case",
+			mode:        "regression",
+			wantBlocked: "An admitted check has a failure or unknown outcome without a recorded evidence gap",
+		},
+		{
+			name:          "missing_fixture P-2282 case",
+			mode:          "missing_fixture",
+			wantGapKind:   "missing_fixture",
+			wantDetail:    "No qualifying owner-directed start or authorized fixture existed after install.",
+			useDutyCaller: true,
+		},
+		{
+			name:        "unavailable_evidence P-2168 case",
+			mode:        "unavailable_evidence",
+			wantGapKind: "unavailable_evidence",
+			wantDetail:  "Subsequent traffic superseded the rejected-call line before observation.",
+		},
+		{
+			name:        "no check admitted",
+			mode:        "no_admission",
+			wantGapKind: gapHistoricalFailure,
+			wantDetail:  "No live check was admitted. " + dutyReason,
+		},
+		{
+			name:        "post-merge incomplete implementation report",
+			mode:        "post_merge_incomplete",
+			wantBlocked: "The worker reported incomplete work at or after merge",
+		},
+		{
+			name:        "active work blocks historical gap",
+			mode:        "missing_fixture",
+			activeWork:  true,
+			wantBlocked: "Task work or an answer continuation is pending",
+		},
+		{
+			name:        "held task blocks historical gap",
+			mode:        "missing_fixture",
+			held:        true,
+			wantBlocked: "The Problem no longer matches an open, unpaused task",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, publisher := newID(), newID(), newID()
+			now := time.Now().UTC().Truncate(time.Second)
+			merged := now.Add(-2 * time.Hour)
+			pr := installedRecoveryTestPR(session, merged)
+			key := deliveryCheckKey(task, check, pr)
+			req := doc{"liveCheck": check, "visualImpact": "minor-ui"}
+			sql := func(query string, args ...any) { lifecycleSQL(t, e, query, args...) }
+			sql(`INSERT INTO task (id,title,project_id,state,directed_by,result_destination,completion_requirements)
+				VALUES ($1,'Historical installed delivery',$2,'failed',$3,$4,$5)`,
+				task, project, testOwnerEmail, pr.URL, jsonBytes(req))
+			sql(`INSERT INTO session (id,task_id,project_id,directed_by) VALUES ($1,$2,$3,$4)`, session, task, project, testOwnerEmail)
+			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{"report":{"outcome":"succeeded"}}')`,
+				publisher, task, session, project, testOwnerEmail, merged.Add(-5*time.Minute), merged.Add(-time.Minute))
+
+			var verifierRun string
+			switch tc.mode {
+			case "regression":
+				verifierRun = newID()
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+					verifierRun, task, session, project, testOwnerEmail, merged.Add(20*time.Minute), merged.Add(23*time.Minute),
+					jsonBytes(doc{"report": doc{
+						"outcome": "failed",
+						"summary": "Production timing failed on v1.261211.32 (PR #1903): desktop 30-day first content measured 6.411 s and 4.834 s vs 4 s required.",
+					}}))
+				sql(`INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
+					VALUES ($1,$2,$3,$4,$5,1)`, key, task, project, verifierRun, merged.Add(deliveryCheckWindow))
+			case "missing_fixture", "unavailable_evidence":
+				verifierRun = newID()
+				summary := tc.wantDetail
+				if summary == "" {
+					summary = "Missing fixture on installed release."
+				}
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+					verifierRun, task, session, project, testOwnerEmail, merged.Add(20*time.Minute), merged.Add(23*time.Minute),
+					jsonBytes(doc{"report": doc{
+						"outcome":      "failed",
+						"liveCheck":    key,
+						"liveCheckGap": tc.mode,
+						"summary":      summary,
+					}}))
+				sql(`INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
+					VALUES ($1,$2,$3,$4,$5,1)`, key, task, project, verifierRun, merged.Add(deliveryCheckWindow))
+			case "post_merge_incomplete":
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{"report":{"outcome":"failed","summary":"Post-merge work remained incomplete."}}')`,
+					newID(), task, session, project, testOwnerEmail, merged.Add(5*time.Minute), merged.Add(6*time.Minute))
+			}
+
+			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				if err := retainTaskDelivery(q, row, pr); err != nil {
+					return err
+				}
+				return wakeTask(q, task)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(time.Second))
+
+			problem := assertTaskRecoveryProblem(t, e, task, "delivery", "")
+			var problemText string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE id=$1`, problem).Scan(&problemText); err != nil {
+				t.Fatal(err)
+			}
+			if tc.mode == "regression" || tc.mode == "post_merge_incomplete" {
+				if strings.Contains(problemText, "complete with a gap") || !strings.Contains(problemText, tc.wantBlocked) || !strings.Contains(problemText, "Eligible controls: none") {
+					t.Fatalf("unexpected problem guidance for %s: %q", tc.mode, problemText)
+				}
+			} else if !tc.activeWork && !tc.held {
+				if !strings.Contains(problemText, "Eligible controls: complete_with_gap.") {
+					t.Fatalf("expected complete_with_gap eligible in problem text for %s: %q", tc.mode, problemText)
+				}
+			}
+
+			if tc.activeWork {
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'running','confirmed',$5,$6,'{}')`,
+					newID(), task, session, project, testOwnerEmail, now)
+			}
+			if tc.held {
+				sql(`UPDATE task SET held_by='owner',held_by_name='Owner' WHERE id=$1`, task)
+			}
+
+			var preview contract.ProblemGetReply
+			e.opInto(t, "problem_get", doc{"id": problem}, e.ownerHeaders(), &preview)
+			if preview.Recovery == nil {
+				t.Fatal("missing recovery eligibility")
+			}
+
+			input := doc{"id": problem, "action": "complete_with_gap", "reason": dutyReason}
+			if tc.held {
+				if preview.Recovery.State != "stale" || !strings.Contains(deref(preview.Recovery.Reason), tc.wantBlocked) {
+					t.Fatalf("held task preview = %+v, want stale %q", preview.Recovery, tc.wantBlocked)
+				}
+				status, body := e.callJSON(t, "POST", "/api/ops/problem_recover", input, e.ownerHeaders())
+				if status != 409 || body["message"] != deref(preview.Recovery.Reason) {
+					t.Fatalf("held task apply = %d %v, want 409 %q", status, body, deref(preview.Recovery.Reason))
+				}
+				return
+			}
+
+			i := slices.IndexFunc(preview.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool {
+				return a.Action == "complete_with_gap"
+			})
+			if i < 0 {
+				t.Fatal("missing complete_with_gap action in preview")
+			}
+			action := preview.Recovery.Actions[i]
+
+			if tc.wantBlocked != "" {
+				if action.Status == "eligible" || !strings.Contains(deref(action.Reason), tc.wantBlocked) {
+					t.Fatalf("preview = %+v, want blocked containing %q", action, tc.wantBlocked)
+				}
+				status, body := e.callJSON(t, "POST", "/api/ops/problem_recover", input, e.ownerHeaders())
+				if status != 409 || body["message"] != deref(action.Reason) {
+					t.Fatalf("apply = %d %v, want 409 %q", status, body, deref(action.Reason))
+				}
+				var state string
+				var gapProblems int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,(SELECT count(*) FROM problem WHERE cause=$2) FROM task WHERE id=$1`,
+					task, deliveryGapCause(task)).Scan(&state, &gapProblems); err != nil {
+					t.Fatal(err)
+				}
+				if state != "failed" || gapProblems != 0 {
+					t.Fatalf("blocked case mutated task: state=%s gapProblems=%d", state, gapProblems)
+				}
+				return
+			}
+
+			if action.Status != "eligible" {
+				t.Fatalf("preview = %+v, want eligible", action)
+			}
+			if tc.useDutyCaller {
+				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					q.person = &Person{Email: testOwnerEmail, Owner: true}
+					q.agent = "execution:" + dutyRun
+					_, err := e.app.runOp(q, "problem_recover", jsonBytes(input), nil)
+					return err
+				}); err != nil {
+					t.Fatalf("duty problem_recover failed: %v", err)
+				}
+			} else {
+				status, body := e.callJSON(t, "POST", "/api/ops/problem_recover", input, e.ownerHeaders())
+				if status != 200 {
+					t.Fatalf("operator problem_recover failed: %d %v", status, body)
+				}
+			}
+
+			var state, gapState, gapKind, detail, oldState, executionID string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,p.state,coalesce(p.data->>'gapKind',''),
+				coalesce(p.data->>'reason',''),old.state,coalesce(p.data->>'executionId','')
+				FROM task t JOIN problem p ON p.cause=$2 JOIN problem old ON old.cause=$3 WHERE t.id=$1`,
+				task, deliveryGapCause(task), taskRecoveryCause(task, "delivery")).
+				Scan(&state, &gapState, &gapKind, &detail, &oldState, &executionID); err != nil {
+				t.Fatal(err)
+			}
+			if state != "completed" || gapState != "open" || oldState != "closed" || gapKind != tc.wantGapKind || detail != tc.wantDetail || executionID != verifierRun {
+				t.Fatalf("state=%s gapState=%s oldState=%s gapKind=%q (want %q) detail=%q (want %q) executionID=%q (want %q)",
+					state, gapState, oldState, gapKind, tc.wantGapKind, detail, tc.wantDetail, executionID, verifierRun)
+			}
+		})
+	}
+}

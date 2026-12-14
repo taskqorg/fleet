@@ -45,32 +45,27 @@ func retainedTaskInstallation(q *Request, t db.Task, cache *recoveryReadinessCac
 	return proof, pr, err == nil && taskDeliveryInstalled(pr), err
 }
 
-func checkMissingFixture(q *Request, t db.Task, key string, attempts []db.TaskDeliveryVerification) (*agentExecution, error) {
-	var gap *agentExecution
+func evaluateDeliveryGapAttempts(q *Request, t db.Task, key string, attempts []db.TaskDeliveryVerification) (runID string, gap contract.LiveCheckGap, detail string, ids []string, err error) {
+	ids = make([]string, 0, len(attempts))
 	for _, attempt := range attempts {
 		run, err := executionMaybe(q, attempt.ExecutionID)
 		if err != nil {
-			return nil, err
+			return "", "", "", nil, err
 		}
 		if run == nil || run.TaskID != t.ID || run.ProjectID != deref(t.ProjectID) || !run.terminal() {
-			return nil, nil
+			return "", "", "", nil, fail(409, "An admitted live-check outcome is unresolved")
 		}
+		ids = append(ids, run.ID)
 		if run.Observation == "confirmed" && run.Report == nil && run.AutomaticStop == "deadline" {
+			// A deadline may accompany a reported gap, but does not establish one on its own.
 			continue
 		}
-		err = checkDeliveryGapReport(q, t, run, key)
-		if err != nil {
-			var refusal *HTTPError
-			if errors.As(err, &refusal) && refusal.Code == 409 {
-				return nil, nil
-			}
-			return nil, err
+		if err := checkDeliveryGapReport(q, t, run, key); err != nil {
+			return "", "", "", nil, err
 		}
-		if *run.Report.LiveCheckGap == contract.LiveCheckGapMissingFixture {
-			gap = run
-		}
+		runID, gap, detail = run.ID, *run.Report.LiveCheckGap, *run.Report.Summary
 	}
-	return gap, nil
+	return runID, gap, detail, ids, nil
 }
 
 func installedDispositionReady(q *Request, t db.Task) error {
@@ -103,6 +98,9 @@ func planHistoricalDeliveryGap(q *Request, t db.Task, cache *recoveryReadinessCa
 	if err := installedDispositionReady(q, t); err != nil {
 		return deliveredGap{}, err
 	}
+	if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
+		return deliveredGap{}, err
+	}
 	plan := deliveredGap{delivery: pr, kind: gapHistoricalFailure}
 	check, err := taskLiveCheck(t)
 	if err != nil && !errors.Is(err, errUnconfiguredObservation) {
@@ -119,22 +117,21 @@ func planHistoricalDeliveryGap(q *Request, t db.Task, cache *recoveryReadinessCa
 	if err != nil {
 		return plan, err
 	}
-	run, err := checkMissingFixture(q, t, proof.VerificationKey, attempts)
-	if err != nil {
-		return plan, err
-	}
-	if run != nil {
-		return missingFixtureDisposition(pr, check, proof.VerificationKey, run), nil
-	}
 	if len(attempts) == 0 {
 		plan.check, plan.key = check, proof.VerificationKey
+		return plan, nil
 	}
-	return plan, nil
-}
-
-func missingFixtureDisposition(pr deliveryMergedPR, check, key string, run *agentExecution) deliveredGap {
-	return deliveredGap{delivery: pr, check: check, key: key, runID: run.ID, gap: contract.LiveCheckGapMissingFixture,
-		kind: string(contract.LiveCheckGapMissingFixture), detail: deref(run.Report.Summary)}
+	runID, gap, detail, _, err := evaluateDeliveryGapAttempts(q, t, proof.VerificationKey, attempts)
+	if err != nil {
+		return deliveredGap{}, err
+	}
+	if gap == "" {
+		return deliveredGap{}, fail(409, "No eligible evidence gap was recorded for the installed delivery")
+	}
+	return deliveredGap{
+		delivery: pr, check: check, key: proof.VerificationKey,
+		runID: runID, gap: gap, kind: string(gap), detail: detail,
+	}, nil
 }
 
 func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
@@ -356,25 +353,12 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	}
 
 	plan := deliveredGap{delivery: pr, check: check, key: key, autoAccept: autoAccept}
-	ids := make([]string, 0, len(attempts))
-	for _, attempt := range attempts {
-		run, err := executionMaybe(q, attempt.ExecutionID)
-		if err != nil {
-			return none, err
-		}
-		if run == nil || run.TaskID != t.ID || run.ProjectID != deref(t.ProjectID) || !run.terminal() {
-			return none, fail(409, "An admitted live-check outcome is unresolved")
-		}
-		ids = append(ids, run.ID)
-		if run.Observation == "confirmed" && run.Report == nil && run.AutomaticStop == "deadline" {
-			// A deadline may accompany a reported gap, but does not establish one on its own.
-			continue
-		}
-		if err := checkDeliveryGapReport(q, t, run, key); err != nil {
-			return none, err
-		}
-		plan.runID, plan.gap, plan.detail = run.ID, *run.Report.LiveCheckGap, *run.Report.Summary
-		plan.kind = string(plan.gap)
+	runID, gap, detail, ids, err := evaluateDeliveryGapAttempts(q, t, key, attempts)
+	if err != nil {
+		return none, err
+	}
+	if gap != "" {
+		plan.runID, plan.gap, plan.detail, plan.kind = runID, gap, detail, string(gap)
 	}
 	if plan.gap == "" && !(allowUnadmitted && len(attempts) == 0) {
 		return none, fail(409, "No eligible evidence gap was recorded for the installed delivery")
