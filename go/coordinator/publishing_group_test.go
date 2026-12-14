@@ -237,7 +237,9 @@ func TestFleetAppPublishingPlacement(t *testing.T) {
 		{name: "local legacy login", host: projectpublisher.Executor, caps: legacy, want: RefusalHostForge},
 		{name: "online publisher lacks App route", host: "owner-mac", caps: remote, want: RefusalHostForge},
 		{name: "remote candidate lacks source capabilities", host: "owner-mac", caps: app, appReady: true, want: RefusalHostForge},
-		{name: "local App route ready", host: projectpublisher.Executor, caps: app},
+		{name: "local App route ready", host: projectpublisher.Executor, caps: app, appReady: true},
+		// T-FLT-1066: caps alone are not a route; a failed App login or unreadable holder makes publishing fail with 409.
+		{name: "local App login failed", host: projectpublisher.Executor, caps: app, want: RefusalHostForge},
 		{name: "remote App route ready", host: "owner-mac", caps: remote, appReady: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

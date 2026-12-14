@@ -194,7 +194,9 @@ func hostProjectPublishingRefusal(caps []string, settings runSettings, hostID st
 			return publisherWait, "GitHub App publishing host " + projectpublisher.Executor + " is updating", false
 		}
 	}
-	if publishingHostHasRoute(caps, ref, hostID, appReady) {
+	// The publishing call also needs the executor's App login; appReady carries it, so a host never runs a
+	// publishing task into the 409 "no verified repository App route".
+	if publishingHostHasRoute(caps, ref, hostID, appReady) && (!app || appReady) {
 		return "", "", app && appReady
 	}
 	if app {

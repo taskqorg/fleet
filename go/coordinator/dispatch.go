@@ -383,6 +383,7 @@ type dispatchContext struct {
 	hosts                  map[string]dispatchHost // registered execution hosts (roles empty)
 	persistedSeen          map[string]float64      // database fallback for live liveness checks
 	caps                   map[string][]string
+	forgeLogins            map[string]*[]contract.ForgeLogin
 	sandboxRefused         map[string]bool  // hosts whose last poll carried a failed Antigravity sandbox write probe
 	sandboxMeasuring       map[string]int64 // hosts whose last poll reported Antigravity sandbox write not-measured (since ms)
 	readiness              map[string][]contract.HostReadinessEntry
@@ -454,6 +455,7 @@ type dispatchHost struct {
 type hostSeen struct {
 	Platform        string                    `json:"platform"`
 	Capabilities    []string                  `json:"capabilities"`
+	ForgeLogins     *[]contract.ForgeLogin    `json:"forgeLogins"`
 	HarnessVersions []contract.HarnessVersion `json:"harnessVersions"`
 	GitConnections  *[]string                 `json:"gitConnections"`
 	ProjectRoots    *[]string                 `json:"projectRoots"`
@@ -541,6 +543,10 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			return nil, err
 		}
 		k.caps[r.ID] = nonNilStrings(o.Capabilities)
+		if k.forgeLogins == nil {
+			k.forgeLogins = map[string]*[]contract.ForgeLogin{}
+		}
+		k.forgeLogins[r.ID] = o.ForgeLogins
 		k.reviewHarnesses[r.ID] = o.reviewerHarnesses()
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
 		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Failed() {
@@ -1351,6 +1357,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	}
 	appReady := deref(projectID) == "fleet" && publisherWait == "" &&
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
+		publishingAppLoginAvailable(k.forgeLogins[projectpublisher.Executor]) &&
 		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
 	trusted := map[string]bool{}
 	for _, s := range subs {

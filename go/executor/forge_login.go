@@ -38,6 +38,28 @@ const forgeLoginRecheck = 10 * time.Minute
 // forgeLoginRetryRecheck: how soon a failed forge login check is retried so transient errors recover quickly.
 const forgeLoginRetryRecheck = 30 * time.Second
 
+// appLoginGrace: how long the repository App route keeps its last passing answer through probes that stay unknown
+// (a timeout or a busy host). Dropping the publishing capabilities on one slow probe made every publishing call on
+// every host fail with "no verified repository App route" until the next probe passed (T-FLT-1066). A definite
+// failed answer is never held.
+const appLoginGrace = 5 * time.Minute
+
+var appLoginPassedAt = map[string]time.Time{}
+
+// forgeLoginHold maps a probe answer to the state kept: the App route holds Passed for appLoginGrace after its
+// last pass while the probe is merely unknown. Call with forgeLogins locked.
+func forgeLoginHold(key, provider string, st contract.ReadinessProbeState, now time.Time) contract.ReadinessProbeState {
+	if provider != projectpublisher.Mode {
+		return st
+	}
+	if st == contract.ReadinessProbeStatePassed {
+		appLoginPassedAt[key] = now
+	} else if at, ok := appLoginPassedAt[key]; st == contract.ReadinessProbeStateUnknown && ok && now.Sub(at) < appLoginGrace {
+		return contract.ReadinessProbeStatePassed
+	}
+	return st
+}
+
 // forgeLoginVerified: the last answer for provider and host; a missing or stale one starts a background check.
 func forgeLoginVerified(provider, host string) bool {
 	state, _, _ := forgeLoginObserve(provider, host)
@@ -64,6 +86,7 @@ func forgeLoginObserve(provider, host string) (contract.ReadinessProbeState, int
 		errtrack.Go("forge-login", func() {
 			st := forgeLoginCheckState(provider, host)
 			forgeLogins.Lock()
+			st = forgeLoginHold(key, provider, st, time.Now())
 			forgeLogins.state[key] = st
 			forgeLogins.ok[key], forgeLogins.at[key], forgeLogins.busy[key] = st == contract.ReadinessProbeStatePassed, time.Now(), false
 			delete(forgeLogins.since, key)
