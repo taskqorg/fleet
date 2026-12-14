@@ -200,3 +200,36 @@ func TestPublishingGCStaleDraftActivity(t *testing.T) {
 		})
 	}
 }
+
+// Replacement proof must be a distinct, unambiguous merge in the same provider repository.
+func TestPublishingGCSupersededProof(t *testing.T) {
+	const req = "https://github.com/o/r/pull/10"
+	task := func(m deliveryMergedPR) publishingGCTask {
+		return publishingGCTask{id: "t", state: string(db.TaskStateCompleted), merged: m}
+	}
+	merged := deliveryMergedPR{Number: 11, URL: "https://github.com/o/r/pull/11", MergedAt: "2026-01-01T00:00:00Z"}
+	if got := task(merged).reason(req); got != gcSuperseded {
+		t.Fatalf("matching merge: %q", got)
+	}
+	for name, m := range map[string]deliveryMergedPR{
+		"same request": {Number: 10, URL: req, MergedAt: merged.MergedAt},
+		"other repo":   {Number: 11, URL: "https://github.com/x/y/pull/11", MergedAt: merged.MergedAt},
+		"ambiguous":    {Number: 11, URL: merged.URL, MergedAt: merged.MergedAt, Stage: "ambiguous"},
+		"not merged":   {Number: 11, URL: merged.URL},
+	} {
+		if got := task(m).reason(req); got != "" {
+			t.Errorf("%s: reason %q", name, got)
+		}
+	}
+	row := db.ForgeRetirement{RequestID: publishingGCRequestPrefix + "x", ClosingComment: ptr("Closed automatically by Fleet: " + gcSuperseded + " (T-1)")}
+	if !retirementKeepsRef(row) {
+		t.Error("superseded GC retirement must keep its ref, including one recorded before the change")
+	}
+	row.ClosingComment = ptr("Closed automatically by Fleet: " + gcCancelled)
+	if retirementKeepsRef(row) {
+		t.Error("unrelated GC reasons keep their existing deletion")
+	}
+	if retirementKeepsRef(db.ForgeRetirement{RequestID: "operator", ClosingComment: row.ClosingComment}) {
+		t.Error("explicit operator close keeps its existing behavior")
+	}
+}

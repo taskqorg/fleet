@@ -39,7 +39,14 @@ func retirementMatches(row db.ForgeRetirement, payload contract.PublishingComman
 		row.RepoID == deref(payload.RepoId) && row.RequestNumber == valueOr(payload.Number) &&
 		row.SourceRef == deref(payload.Branch) && row.BaseRef == payload.BaseBranch && row.BranchPrefix == deref(payload.Prefix) &&
 		row.ExpectedHeadSha == deref(payload.ExpectedHeadSha) && deref(row.ClosingComment) == deref(payload.Body) &&
-		row.KeepBranch == isTrue(payload.KeepBranch)
+		retirementKeepsRef(row) == isTrue(payload.KeepBranch)
+}
+
+// retirementKeepsRef is true for an explicit keep and for every automatic supersession closure,
+// including one recorded before keep-branch was set for it.
+func retirementKeepsRef(row db.ForgeRetirement) bool {
+	return row.KeepBranch || strings.HasPrefix(row.RequestID, publishingGCRequestPrefix) &&
+		strings.HasPrefix(deref(row.ClosingComment), "Closed automatically by Fleet: "+gcSuperseded)
 }
 
 func retirementRef(p contract.PublishingCommandPayload) contract.RepoRef {
@@ -202,6 +209,12 @@ func applyRetirementCheckpoint(q *Request, b *contract.PublishingRetirementReque
 	}
 	switch b.Checkpoint {
 	case "confirm":
+		// An older process reaches here after its provider close and deletes only once this succeeds.
+		if strings.HasPrefix(p.RequestId, publishingGCRequestPrefix) && row.State == "closing" {
+			if err := verifyPublishingGCBegin(q, p); err != nil {
+				return none, err
+			}
+		}
 		at, err := time.Parse(time.RFC3339Nano, deref(b.ClosedAt))
 		if err != nil || at.IsZero() || deref(b.ClosedBy) == "" {
 			return none, fail(400, "Publishing retirement requires attributable closure evidence")
@@ -211,7 +224,7 @@ func applyRetirementCheckpoint(q *Request, b *contract.PublishingRetirementReque
 	case "finish":
 		var reason *string
 		if strings.TrimSpace(deref(row.ClosingComment)) != "" {
-			if row.KeepBranch {
+			if retirementKeepsRef(row) {
 				reason = ptr("close_pr closed the request; the requested closing comment is unconfirmed")
 			} else {
 				reason = ptr("close_pr removed the branch; the requested closing comment is unconfirmed")
@@ -405,7 +418,7 @@ func reconcilePublishingRetirement(q *Request, _ time.Time, claim *kitClaim) err
 	_, host, _, err := resolvePublishingTarget(&request, publishingMutationParams{
 		action: projectpublisher.ClosePR, requestID: row.RequestID, projectID: &row.ProjectID,
 		repoID: &row.RepoID, repo: &row.Repo, branch: &row.SourceRef, number: &row.RequestNumber,
-		expectedHeadSha: &row.ExpectedHeadSha, body: row.ClosingComment, keepBranch: row.KeepBranch,
+		expectedHeadSha: &row.ExpectedHeadSha, body: row.ClosingComment, keepBranch: retirementKeepsRef(row),
 	})
 	if err != nil {
 		return fmt.Errorf("dispatch confirmed retirement: %w", err)
