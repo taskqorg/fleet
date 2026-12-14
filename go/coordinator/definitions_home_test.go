@@ -75,6 +75,7 @@ func TestDecidedExperimentRetiresItsVariants(t *testing.T) {
 		var p map[string]any
 		json.Unmarshal(raw, &p)
 		p["id"] = id
+		delete(p, "connections") // the fixture DB has none of the profile's connections
 		var out map[string]any
 		e.opInto(t, "definition_create", map[string]any{"kind": "agent", "id": id, "content": map[string]any{"agent": p}, "message": "variant"}, e.ownerHeaders(), &out)
 	}
