@@ -133,6 +133,11 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	if err != nil {
 		return taskProofObservation{verdict: pending.verdict}, nil
 	}
+	if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil {
+		return pending, err
+	} else if wait.Reason != "" {
+		return taskProofObservation{verdict: "not_yet_proven", reason: wait.Reason}, nil
+	}
 	registration := registeredLiveCheck(t)
 	if requirement == "" && registration == nil {
 		return taskProofObservation{verdict: "proven"}, nil

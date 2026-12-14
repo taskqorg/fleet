@@ -24,7 +24,72 @@ type taskStallWait struct {
 
 const stallPrerequisiteWithdrawal = "recovery_prerequisite"
 
-var observationChangeReference = regexp.MustCompile(`(?i)\b(?:PR|pull request)[ \t]+#([0-9]+)\b|\b(?:MR|merge request)[ \t]+!([0-9]+)\b`)
+var observationChangeReference = regexp.MustCompile(
+	`(?i)` +
+		`https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)\b` +
+		`|https?://[^/\s]+/([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)/-/merge_requests/([0-9]+)\b` +
+		`|\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)\b` +
+		`|\b([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)!([0-9]+)\b` +
+		`|\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)[ \t]+(?:PR|pull request)[ \t]+#([0-9]+)\b` +
+		`|\b([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)[ \t]+(?:MR|merge request)[ \t]+!([0-9]+)\b` +
+		`|\b(?:PR|pull request)[ \t]+#([0-9]+)\b(?:[ \t]*(?:\(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\)|(?:in|on|for|of)[ \t]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b))?` +
+		`|\b(?:MR|merge request)[ \t]+!([0-9]+)\b(?:[ \t]*(?:\(([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)\)|(?:in|on|for|of)[ \t]+([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)\b))?`,
+)
+
+func firstObservationChangeRef(text string) (kind, repo string, number int64, ok bool) {
+	ref := observationChangeReference.FindStringSubmatch(text)
+	if ref == nil {
+		return "", "", 0, false
+	}
+	var raw string
+	switch {
+	case ref[2] != "":
+		kind, repo, raw = "pr", ref[1], ref[2]
+	case ref[4] != "":
+		kind, repo, raw = "mr", ref[3], ref[4]
+	case ref[6] != "":
+		kind, repo, raw = "pr", ref[5], ref[6]
+	case ref[8] != "":
+		kind, repo, raw = "mr", ref[7], ref[8]
+	case ref[10] != "":
+		kind, repo, raw = "pr", ref[9], ref[10]
+	case ref[12] != "":
+		kind, repo, raw = "mr", ref[11], ref[12]
+	case ref[13] != "":
+		kind, repo, raw = "pr", firstString(ref[14], ref[15]), ref[13]
+	case ref[16] != "":
+		kind, repo, raw = "mr", firstString(ref[17], ref[18]), ref[16]
+	default:
+		return "", "", 0, false
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		return "", "", 0, false
+	}
+	return kind, repo, n, true
+}
+
+func observationMatchesInstalledChange(schedule db.Trigger, installed deliveryMergedPR) bool {
+	if watchURL := strings.TrimSpace(jsonPathString(schedule.DeliveryWatch, "pullRequestUrl")); watchURL != "" {
+		if !strings.EqualFold(watchURL, strings.TrimSpace(installed.URL)) {
+			return false
+		}
+	}
+	// The first change reference binds the observation. A later mention
+	// of another change cannot change what the schedule is observing.
+	kind, repo, number, ok := firstObservationChangeRef(schedule.Text)
+	wantKind := "pr"
+	if isGitLabDelivery(installed) {
+		wantKind = "mr"
+	}
+	if !ok || kind != wantKind || number != installed.Number {
+		return false
+	}
+	if repo != "" && !strings.EqualFold(repo, installed.Repo) {
+		return false
+	}
+	return true
+}
 
 func prerequisiteWorkStall(kind string) bool {
 	return kind == "idle" || kind == "blocked" || kind == recoveryExhaustedStall
@@ -57,37 +122,58 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 
 func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallWait, error) {
 	var none taskStallWait
-	if t.ProjectID == nil {
+	if t.ProjectID == nil || deref(t.Code) == "" {
 		return none, nil
 	}
-	if check, err := taskLiveCheck(t); err != nil || check == "" {
+	check, err := taskLiveCheck(t)
+	if err != nil {
 		return none, nil // Invalid policy goes through its existing recovery path.
 	}
 	_, installed, ok, err := retainedTaskInstallation(q, t, nil)
-	if err != nil || !ok || installed.Number <= 0 || installed.URL == "" || deref(t.Code) == "" {
+	if err != nil || !ok || installed.Number <= 0 || installed.URL == "" {
 		return none, err
 	}
-	const after = `($|[^[:alnum:]_-])`
-	changeGroup := 1
-	if gitLabMerge(installed) {
-		changeGroup = 2
+	if check != "" || registeredLiveCheck(t) != nil {
+		verifiedAt, err := taskDeliveryMilestone(q, t, check, installed)
+		if err != nil || verifiedAt != nil {
+			return none, err
+		}
 	}
+	const after = `($|[^[:alnum:]_-])`
 	schedules, err := q.db().TaskStallObservationSchedules(q.ctx(), db.TaskStallObservationSchedulesParams{
 		TaskID: t.ID, ProjectID: *t.ProjectID,
 		ObservationPattern: `^[[:space:]]*(Fleet:[[:space:]]*)?(observe|read-only)[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after,
 	})
-	if err != nil {
+	if err != nil || len(schedules) == 0 {
 		return none, err
+	}
+	var evidenceAt *time.Time
+	var deliveredAt time.Time
+	if check == "" && registeredLiveCheck(t) == nil {
+		deliveredAt, _ = time.Parse(time.RFC3339Nano, installed.DeliveredAt)
+		run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Earlier: true})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		if err == nil && run.Kind == db.ExecutionKindAgentRun && deref(run.ProjectID) == *t.ProjectID &&
+			run.Outcome == "succeeded" && run.EndedAt != nil {
+			evidenceAt = run.EndedAt
+		}
 	}
 	var next *time.Time
 	var selected db.Trigger
-	number := strconv.FormatInt(installed.Number, 10)
 	for _, schedule := range schedules {
-		// The first change reference binds the observation. A later mention
-		// of another change cannot change what the schedule is observing.
-		ref := observationChangeReference.FindStringSubmatch(schedule.Text)
-		if ref == nil || ref[changeGroup] != number {
+		if !observationMatchesInstalledChange(schedule, installed) {
 			continue
+		}
+		if check == "" && registeredLiveCheck(t) == nil && evidenceAt != nil {
+			since := deliveredAt
+			if schedule.EffectiveSince.After(since) {
+				since = schedule.EffectiveSince
+			}
+			if !since.IsZero() && !evidenceAt.Before(since) {
+				continue
+			}
 		}
 		at := triggerNext(schedule, now)
 		if at != nil && (next == nil || at.Before(*next)) {

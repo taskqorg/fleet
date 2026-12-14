@@ -77,6 +77,11 @@ func installedDispositionReady(q *Request, t db.Task) error {
 	if t.State == db.TaskStatePaused || t.HeldBy != nil {
 		return fail(409, "The task is paused or Held")
 	}
+	if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil {
+		return err
+	} else if wait.Reason != "" {
+		return fail(409, wait.Reason)
+	}
 	offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 	if err != nil {
 		return err
@@ -226,6 +231,11 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 }
 
 func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadinessCache) (deliveredGap, error) {
+	if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil {
+		return deliveredGap{}, err
+	} else if wait.Reason != "" {
+		return deliveredGap{}, fail(409, wait.Reason)
+	}
 	if t.State == db.TaskStateFailed {
 		return planHistoricalDeliveryGap(q, t, cache)
 	}
@@ -323,6 +333,11 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	landed, landErr := time.Parse(time.RFC3339, pr.DeliveredAt)
 	if mergeErr != nil || landErr != nil || landed.Before(merged) {
 		return none, errAcceptanceDeliveryProof
+	}
+	if wait, err := scheduledStallObservation(q, t, time.Now()); err != nil {
+		return none, err
+	} else if wait.Reason != "" {
+		return none, fail(409, wait.Reason)
 	}
 	verified, err := taskDeliveryVerified(q, t, check, pr)
 	if err != nil {

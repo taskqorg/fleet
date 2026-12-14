@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // A stale generic card must neither block a known prerequisite nor replace an
@@ -312,4 +313,340 @@ func TestScheduledObservationWaitControls(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestObservationMatchesInstalledChange(t *testing.T) {
+	gh := deliveryMergedPR{Repo: "taskqorg/fleet", Number: 2079, URL: "https://github.com/taskqorg/fleet/pull/2079", MergedAt: "2026-12-13T22:30:00Z"}
+	gl := deliveryMergedPR{Repo: "gradus/dam", Number: 42, URL: "https://gitlab.example.com/gradus/dam/-/merge_requests/42", MergedAt: "2026-12-13T22:30:00Z"}
+	for _, tc := range []struct {
+		name  string
+		text  string
+		watch string
+		pr    deliveryMergedPR
+		want  bool
+	}{
+		{"bare PR matches installed repo", "Read-only T-FLT-1000 / P-2882 follow-up. Fleet delivery_history PR #2079 recorded uiOnSite.", "", gh, true},
+		{"same repo URL", "Read-only T-FLT-1000 follow-up. https://github.com/taskqorg/fleet/pull/2079 installed.", "", gh, true},
+		{"other repo URL", "Read-only T-FLT-1000 follow-up. https://github.com/other/repo/pull/2079 installed.", "", gh, false},
+		{"same repo short ref", "Read-only T-FLT-1000 follow-up. taskqorg/fleet#2079 installed.", "", gh, true},
+		{"other repo short ref", "Read-only T-FLT-1000 follow-up. other/repo#2079 installed.", "", gh, false},
+		{"same repo prefixed prose", "Read-only T-FLT-1000 follow-up. taskqorg/fleet PR #2079 installed.", "", gh, true},
+		{"other repo prefixed prose", "Read-only T-FLT-1000 follow-up. other/repo PR #2079 installed.", "", gh, false},
+		{"other repo paren prose", "Read-only T-FLT-1000 follow-up. PR #2079 (other/repo) installed.", "", gh, false},
+		{"other repo in prose", "Read-only T-FLT-1000 follow-up. PR #2079 in other/repo installed.", "", gh, false},
+		{"other number", "Read-only T-FLT-1000 follow-up. PR #2080 installed.", "", gh, false},
+		{"watch URL mismatch", "Read-only T-FLT-1000 follow-up. PR #2079 installed.", `{"pullRequestUrl":"https://github.com/other/repo/pull/2079"}`, gh, false},
+		{"watch URL match", "Read-only T-FLT-1000 follow-up. PR #2079 installed.", `{"pullRequestUrl":"https://github.com/taskqorg/fleet/pull/2079"}`, gh, true},
+		{"gitlab same repo URL", "Observe T-DAM-1 https://gitlab.example.com/gradus/dam/-/merge_requests/42 installed.", "", gl, true},
+		{"gitlab other repo URL", "Observe T-DAM-1 https://gitlab.example.com/other/dam/-/merge_requests/42 installed.", "", gl, false},
+		{"gitlab other repo short", "Observe T-DAM-1 other/dam!42 installed.", "", gl, false},
+		{"gitlab PR kind mismatch", "Observe T-DAM-1 PR #42 installed.", "", gl, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := db.Trigger{Text: tc.text}
+			if tc.watch != "" {
+				tr.DeliveryWatch = []byte(tc.watch)
+			}
+			if got := observationMatchesInstalledChange(tr, tc.pr); got != tc.want {
+				t.Fatalf("observationMatchesInstalledChange = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScheduledObservationGatesAllSettlementPaths(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	now := time.Now().UTC().Truncate(time.Second)
+	installedAt := now.Add(-4 * time.Hour)
+	futureSlot := now.Add(2 * time.Hour).UTC().Format("15:04")
+
+	seedInstalled := func(t *testing.T, liveCheck, workerOutcome string, workerEndedAt time.Time, prNum int64) (string, string, string, string, deliveryMergedPR) {
+		t.Helper()
+		id, sid, run := newID(), newID(), newID()
+		lifecycleTask(t, e, id, sid, run, workerOutcome)
+		reqs := `{"visualImpact":"nonvisual"}`
+		if liveCheck != "" {
+			reqs = fmt.Sprintf(`{"visualImpact":"nonvisual","liveCheck":%q}`, liveCheck)
+		}
+		lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3,
+			completion_requirements=$4::jsonb,created_at=$5,state_at=$6 WHERE id=$1`,
+			id, project, awaitingRecovery, reqs, taskOutcomeSince.Add(time.Minute), installedAt)
+		lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,started_at=$3,ended_at=$4 WHERE id=$1`,
+			run, project, workerEndedAt.Add(-time.Minute), workerEndedAt)
+		var code string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id=$1`, id).Scan(&code); err != nil {
+			t.Fatal(err)
+		}
+		pr := installedRecoveryTestPR(sid, installedAt.Add(-10*time.Minute))
+		pr.Number = prNum
+		pr.URL = fmt.Sprintf("https://github.com/taskqorg/fleet/pull/%d", prNum)
+		pr.DeliveredAt = installedAt.Format(time.RFC3339)
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,project_id,actor,value)
+			VALUES($1,'publishing:fixture','publish_draft',$2,'fleet',$3)`,
+			newID(), project, jsonBytes(doc{
+				"provider": "github", "host": "github.com", "repo": githubPublicRepo,
+				"number": pr.Number, "branch": pr.Branch, "headSha": pr.HeadSHA,
+				"sourceExecutionId": run, "url": pr.URL, "state": "OPEN",
+			}))
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			task, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			return retainTaskDelivery(q, task, pr)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id, sid, run, code, pr
+	}
+
+	addFollowup := func(t *testing.T, sid, text string, enabled bool, effectiveSince time.Time) string {
+		t.Helper()
+		tid := newID()
+		lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,project_id,revision,name,preset_id,text,when_kind,
+			enabled,daily_time,daily_zone,effective_since,last_slot,fires)
+			VALUES($1,$2,$3,1,'Scheduled Bugsink observation','',$4::text,'daily',$5,$6,'UTC',$7,'',0)`,
+			tid, sid, project, text, enabled, futureSlot, effectiveSince)
+		return tid
+	}
+
+	// Acceptance (1) & (5): enabled future follow-up of installed change (no typed liveCheck),
+	// with old incomplete-worker report and expired recovery lease.
+	t.Run("pending_followup_blocks_all_settlement_and_lease_expiry", func(t *testing.T) {
+		// Publisher finished before install, then an interim post-install turn ended failed.
+		id, sid, pubRun, code, pr := seedInstalled(t, "", "succeeded", installedAt.Add(-20*time.Minute), 2079)
+		failedRun := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,task_id,session_id,project_id,kind,state,observation,started_at,ended_at,data)
+			VALUES($1,$2,$3,$4,'agent_run','succeeded','confirmed',$5,$6,'{"report":{"outcome":"failed","summary":"interim report before 24h window"}}'::jsonb)`,
+			failedRun, id, sid, project, installedAt.Add(time.Minute), installedAt.Add(2*time.Minute))
+		// Expired recovery lease (>90m ago).
+		lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,execution_id,deadline) VALUES($1,$2,$3)`,
+			id, failedRun, installedAt.Add(90*time.Minute))
+		addFollowup(t, sid, fmt.Sprintf("Read-only %s / P-2882 follow-up. Fleet delivery_history PR #2079 recorded installation.", code), true, installedAt.Add(4*time.Minute))
+
+		// Reducer across expired lease: stays waiting, no gap Problem, no offer.
+		var disposition string
+		var due time.Time
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			var err error
+			disposition, due, err = decideTaskAction(q, now, db.TaskWake{SourceID: id})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if due.IsZero() || !strings.Contains(disposition, "Scheduled Bugsink observation") {
+			t.Fatalf("expected scheduled wait from reducer, got disposition=%q due=%v", disposition, due)
+		}
+		var detail contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
+		if detail.State != "waiting" {
+			t.Fatalf("expected task waiting, got %q", detail.State)
+		}
+		if detail.DeliveredResult != nil {
+			t.Fatalf("expected no delivered offer, got %+v", detail.DeliveredResult)
+		}
+		if detail.Outcome == nil || detail.Outcome.Delivery != "installed" || deref(detail.Outcome.Proof) != "not_yet_proven" {
+			t.Fatalf("expected installed + not_yet_proven, got %+v", detail.Outcome)
+		}
+		var gapCount int
+		if err := e.ownerStore.pool.QueryRow(e.ctx,
+			`SELECT count(*) FROM problem WHERE source='delivery-verification-gap' AND data->>'taskId'=$1`, id).Scan(&gapCount); err != nil || gapCount != 0 {
+			t.Fatalf("expected no gap Problem, got count=%d err=%v", gapCount, err)
+		}
+
+		// taskDeliveryVerified must be false.
+		var verified bool
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			task, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			verified, err = taskDeliveryVerified(q, task, "", pr)
+			return err
+		}); err != nil || verified {
+			t.Fatalf("taskDeliveryVerified = %t (%v), want false", verified, err)
+		}
+
+		// Ordinary acceptance request refused with 409.
+		if code, body := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": id}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("task_request_acceptance = %d %v, want 409", code, body)
+		}
+
+		// Seed a recovery Problem and verify problem_recover offer & complete_with_gap both refuse with 409.
+		problem := newID()
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data)
+			VALUES($1,$2,'task-recovery',$3,'Delivery recovery fixture',$4)`,
+			problem, taskRecoveryCause(id, "delivery"), project, jsonBytes(doc{"taskId": id, "executionId": failedRun, "kind": "delivery"}))
+		if code, body := e.callJSON(t, "POST", "/api/ops/problem_recover",
+			doc{"id": problem, "action": "offer", "reason": "Try operator offer while scheduled wait is pending"}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("problem_recover offer = %d %v, want 409", code, body)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/problem_recover",
+			doc{"id": problem, "action": "complete_with_gap", "reason": "Try gap settlement while scheduled wait is pending"}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("problem_recover complete_with_gap = %d %v, want 409", code, body)
+		}
+
+		// Existing "not checked" Delivered offer: task_accept refused with 409.
+		notCheckedOffer := deliveredTaskResult{
+			questionData: questionData{
+				EarlierResult: true, Delivery: &pr,
+				FailedCheckExecutionID: failedRun, FailedCheckSummary: "interim report before 24h window",
+			},
+			ResultID: newID(), ExecutionID: pubRun, OfferedBy: testOwnerEmail, Summary: "not checked: interim", At: now,
+		}
+		lifecycleSQL(t, e, `UPDATE task SET wait_reason=$2,delivered_result=$3 WHERE id=$1`,
+			id, deliveredResult, jsonBytes(notCheckedOffer))
+		if code, body := e.callJSON(t, "POST", "/api/ops/task_accept",
+			doc{"taskId": id, "resultId": notCheckedOffer.ResultID}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("task_accept on not-checked Delivered offer = %d %v, want 409", code, body)
+		}
+
+		// Existing ordinary Delivered offer: task_accept refused with 409.
+		ordinaryOffer := deliveredTaskResult{
+			questionData: questionData{Delivery: &pr},
+			ResultID:     newID(), ExecutionID: pubRun, OfferedBy: deliveryActor, Summary: "PR #2079 delivered", At: now,
+		}
+		lifecycleSQL(t, e, `UPDATE task SET wait_reason=$2,delivered_result=$3 WHERE id=$1`,
+			id, deliveredResult, jsonBytes(ordinaryOffer))
+		if code, body := e.callJSON(t, "POST", "/api/ops/task_accept",
+			doc{"taskId": id, "resultId": ordinaryOffer.ResultID}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("task_accept on ordinary Delivered offer = %d %v, want 409", code, body)
+		}
+	})
+
+	// Acceptance (2): mature follow-up with recorded evidence ends the wait and settles normally.
+	t.Run("mature_followup_ends_wait_and_settles", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			liveCheck string
+			prNum     int64
+		}{
+			{"without_typed_live_check", "", 2081},
+			{"with_typed_live_check", "Observe 24h Bugsink window", 2082},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				id, sid, _, code, pr := seedInstalled(t, tc.liveCheck, "succeeded", installedAt.Add(-20*time.Minute), tc.prNum)
+				addFollowup(t, sid, fmt.Sprintf("Read-only %s follow-up. PR #%d recorded installation.", code, tc.prNum), true, installedAt.Add(5*time.Minute))
+
+				// Record mature evidence after installation and trigger effective_since.
+				var key string
+				if tc.liveCheck != "" {
+					if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+						task, err := taskLoad(q, id)
+						if err != nil {
+							return err
+						}
+						key = taskDeliveryCheckKey(task, tc.liveCheck, pr)
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				report := doc{"outcome": "succeeded", "summary": "Mature 24h observation verified clean"}
+				if key != "" {
+					report["liveCheck"] = key
+				}
+				matureRun := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,task_id,session_id,project_id,kind,state,observation,started_at,ended_at,data)
+					VALUES($1,$2,$3,$4,'agent_run','succeeded','confirmed',$5,$6,$7::jsonb)`,
+					matureRun, id, sid, project, now.Add(-2*time.Minute), now.Add(-time.Minute), jsonBytes(doc{"report": report}))
+
+				var detail contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
+				if detail.Outcome == nil || deref(detail.Outcome.Proof) != "proven" {
+					t.Fatalf("expected proof=proven after mature evidence, got %+v", detail.Outcome)
+				}
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					_, _, err := decideTaskAction(q, now, db.TaskWake{SourceID: id})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
+				if detail.State != "completed" {
+					t.Fatalf("expected completed after mature follow-up, got state=%q wait=%q", detail.State, deref(detail.WaitReason))
+				}
+			})
+		}
+	})
+
+	// Acceptance (3): disabled, missing, other-number, and same-number-other-repository follow-ups settle as before.
+	t.Run("non_matching_followups_do_not_hold", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			text    string
+			enabled bool
+			add     bool
+			prNum   int64
+		}{
+			{"disabled", "Read-only %s follow-up. PR #2091 installed.", false, true, 2091},
+			{"missing", "", false, false, 2092},
+			{"other_number", "Read-only %s follow-up. PR #9999 installed.", true, true, 2093},
+			{"same_number_other_repo", "Read-only %s follow-up. other/repo#2094 installed.", true, true, 2094},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				id, sid, _, code, _ := seedInstalled(t, "", "succeeded", installedAt.Add(-20*time.Minute), tc.prNum)
+				if tc.add {
+					addFollowup(t, sid, fmt.Sprintf(tc.text, code), tc.enabled, installedAt.Add(5*time.Minute))
+				}
+				var detail contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
+				if detail.Outcome == nil || deref(detail.Outcome.Proof) != "proven" {
+					t.Fatalf("expected proof=proven for %s, got %+v", tc.name, detail.Outcome)
+				}
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					_, _, err := decideTaskAction(q, now, db.TaskWake{SourceID: id})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
+				if detail.State != "completed" {
+					t.Fatalf("expected completed for %s, got state=%q", tc.name, detail.State)
+				}
+			})
+		}
+	})
+
+	// Acceptance (4): installed task with no scheduled observation (with and without typed live check) unchanged.
+	t.Run("no_scheduled_observation_unchanged", func(t *testing.T) {
+		// Without typed liveCheck: proven and settles.
+		id1, _, _, _, _ := seedInstalled(t, "", "succeeded", installedAt.Add(-20*time.Minute), 2095)
+		var d1 contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": id1}, e.ownerHeaders(), &d1)
+		if d1.Outcome == nil || deref(d1.Outcome.Proof) != "proven" {
+			t.Fatalf("no-check task proof = %+v, want proven", d1.Outcome)
+		}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			_, _, err := decideTaskAction(q, now, db.TaskWake{SourceID: id1})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		e.opInto(t, "task_get", doc{"taskId": id1}, e.ownerHeaders(), &d1)
+		if d1.State != "completed" {
+			t.Fatalf("no-check task state = %q, want completed", d1.State)
+		}
+
+		// With typed liveCheck (unverified): stays not_yet_proven and does not settle.
+		id2, _, _, _, pr2 := seedInstalled(t, "Check live health", "succeeded", installedAt.Add(-20*time.Minute), 2096)
+		var d2 contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": id2}, e.ownerHeaders(), &d2)
+		if d2.Outcome == nil || deref(d2.Outcome.Proof) != "not_yet_proven" {
+			t.Fatalf("unverified live-check task proof = %+v, want not_yet_proven", d2.Outcome)
+		}
+		var verified bool
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			task, err := taskLoad(q, id2)
+			if err != nil {
+				return err
+			}
+			verified, err = taskDeliveryVerified(q, task, "Check live health", pr2)
+			return err
+		}); err != nil || verified {
+			t.Fatalf("unverified live-check taskDeliveryVerified = %t (%v), want false", verified, err)
+		}
+	})
 }
