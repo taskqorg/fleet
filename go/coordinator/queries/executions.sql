@@ -273,3 +273,9 @@ FROM execution e JOIN command c ON c.execution_id=e.id AND c.host_id=e.host_id
 WHERE e.id=ANY(sqlc.arg(execution_ids)::text[]) AND c.kind='start'
  AND c.handed_out=false AND c.status IN ('pending','stopped')
 ORDER BY e.id, c.seq DESC;
+
+-- name: ExecutionProcessClosed :one
+-- A retained process.closed event means the run's process ended.
+SELECT EXISTS (
+ SELECT 1 FROM event WHERE execution_id = @execution_id AND type = 'process.closed' AND NOT delta AND tombstoned_at IS NULL
+)::boolean;

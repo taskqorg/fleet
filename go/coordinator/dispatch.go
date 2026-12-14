@@ -335,6 +335,10 @@ type candidate struct {
 	modelProfile     json.RawMessage
 	modelClassRef    *contract.DefinitionRef
 	drawnKind        string
+	reviewWriter     string
+	reviewRank       int
+	zeroShare        bool // its kind has no share: it waits on the share whatever else holds it
+	stopBudget       *budgetStop
 	Subscription     *candidateSubscription `json:"subscription"`
 	Host             string                 `json:"host"`
 	Skipped          string                 `json:"skipped,omitempty"`
@@ -1175,6 +1179,16 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	out := []*candidate{}
+	// Hosts this work failed preparing on and that nothing started on since (hostfault.go): one rank step, like the
+	// subscription skips, so a paused, exhausted or ended subscription and a failed host follow one placement rule.
+	faultMarks, err := hostFaultMarks(q, e.ID)
+	if err != nil {
+		return nil, err
+	}
+	faulty := map[string]hostFaultMark{}
+	for _, m := range faultMarks {
+		faulty[m.Host] = m
+	}
 	var subs []*dispatchAccountRec
 	var requested *dispatchAccountRec
 	if account := deref(x.Account); account != "" {
@@ -1308,6 +1322,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if !ok {
 				skip(RefusalHostOffline, id+" is offline", "host:"+id+":offline")
+				continue
+			}
+			if m, bad := faulty[id]; bad {
+				skip(RefusalHostPreparation, fmt.Sprintf("%s failed preparing this work (%s)", id, m.Cause), hostFaultPlacementCause(id))
 				continue
 			}
 			if design && hv.Platform != string(contract.PlatformLinux) {
@@ -1706,6 +1724,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			} else if c.Skipped == "" {
 				skipCandidate(c, RefusalBudgetReached, "budget:"+b.id+":reached", b.reason)
 				c.Stop = b.action == "stop"
+			} else if b.action == "stop" && isBackpressureCause(c.Cause) && c.stopBudget == nil {
+				c.stopBudget = &budgetStop{b.id, b.reason} // a zero share keeps the stop (excludeShare)
 			}
 		}
 	}
@@ -1759,7 +1779,8 @@ func recordDecision(q *Request, e *dispatchExecution, polling string, cs []*cand
 			Reason       string                 `json:"reason,omitempty"`
 			TraceID      string                 `json:"traceId,omitempty"`
 			Draw         *balanceDraw           `json:"draw,omitempty"`
-		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move, reason, traceID, describeBalanceDraw(cs, winner)})
+			Review       *reviewIndependence    `json:"review,omitempty"`
+		}{winner.Subscription, winner.Host, winner.Harness, winner.Model, winner.Effort, winner.move, reason, traceID, describeBalanceDraw(cs, winner), describeReviewIndependence(cs, winner)})
 	}
 	err := q.db().DispRouteDecision(q.ctx(), db.DispRouteDecisionParams{ExecutionID: e.ID, ProjectID: e.projectID(), HostID: strPtr(polling), Candidates: jsonBytes(cs), Winner: w})
 	span.End(err)
@@ -2253,6 +2274,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					claimed.rest = recordRest{}
 				}
 				claimed.rest["reviewNote"] = jsonBytes(autoCodexReviewNote(cs))
+			}
+			if review := describeReviewIndependence(cs, best); review != nil && review.SameHarness {
+				if claimed.rest == nil {
+					claimed.rest = recordRest{}
+				}
+				claimed.rest["reviewNote"] = jsonBytes("Review runs on the writer's agent kind in its own conversation and profile. " + review.Reason)
 			}
 			if _, err := a.startCandidate(q, claimed, best); err != nil {
 				var pending *designBuildWait
@@ -3406,6 +3433,15 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	}
 	if len(cs) > 0 {
 		wait = cs[0]
+		for _, c := range cs { // a failed host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
+			if causeHost.MatchString(c.Cause) && strings.HasSuffix(c.Cause, ":preparation") {
+				wait = c
+				break
+			}
+		}
 	}
 	return nil, wait, nil
 }
+
+// budgetStop: a reached stop budget noted on a candidate whose skip it did not replace.
+type budgetStop struct{ id, reason string }

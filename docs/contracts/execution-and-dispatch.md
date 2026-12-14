@@ -10,7 +10,19 @@ The Antigravity sandbox write probe checks native usage and the coordinator’s 
 
 Owner decision (2026-12-09): every run outcome is classified by `(host, agent kind, account, project)` and a registered cause from `vocabulary.json` (`host-checkout`, `host-remote`, `host-not-ready`, `host-files`, `host-login`, `preparation`, `agent-crashed`, `provider-limit`, `other`), and tracked per combination.
 
-Planned (not yet wired): two consecutive deterministic failures with the same cause on one `(host, agent kind, account, project)` combination, with no success or non-deterministic outcome between, open one Problem naming the cause and mark the combination not ready, which placement reads as a registered refusal; a failed preparation check returns the task's run to the queue for another candidate instead of failing the task, bounded so it cannot loop; a combination clears its not-ready mark on the next successful real run, or on one small canary run started by Fleet after the fix is claimed (checkout, write, commit, push, delete on a scratch branch, required for Antigravity over ACP), counted apart from real work.
+Host faults (owner intake 2026-12-13, uses the placement and recovery loops of decision D1; code `go/coordinator/hostfault.go`). A start that fails before the agent starts, for a host or environment cause (`host-checkout`, `host-remote`, `host-not-ready`, `host-files`, an executor error before the harness started, a workspace error, a missing working directory), does not fail the run or count against the task. The failed start becomes an attempt: a failed copy of the execution that keeps the start command and its events and is marked `hostFaultOf`; counts and the task's primary-attempt reads skip it. The execution returns to the dispatch queue with no host. Invalid input, a busy session, a forge permission, a subscription login mismatch and any failure after the agent started keep their handling.
+
+A host is skipped for the task, by the same rank step as the subscription skips (paused, exhausted or ended; T-FLT-981), with registered refusal `host_preparation` (passing class) and cause `host:<id>:preparation`, while the task has an attempt that failed on it and no run whose start command was created after that attempt has started on that host and no host job has succeeded on it since. Nothing stores the mark: placement derives it from the attempts, so a delayed or replayed receipt of an older run, which started nothing new, leaves it in place, and a replay of the failed receipt is accepted without effect. A continuation whose home host failed preparing moves to another host. With no other eligible host the run waits with the cause (the ordinary dispatch stall Problem for that cause); it never goes back to a host that failed it and starts when any run starts there or a host job succeeds there. There is no timed probe and no repair-task signal. Not built: a Retry control for an already failed task and one Problem per host naming its waiting tasks (follow-up).
+
+| Situation | Result |
+|---|---|
+| First host fails before the agent starts for a host cause; another host is eligible | The failed start is an attempt (not counted); the run is placed on the other host. |
+| First host fails; no other host is eligible | The run waits with `host:<id>:preparation`; the task stays open. |
+| Two hosts fail | The run waits on both; it does not bounce between them. |
+| A run starts on a marked host later, or a host job succeeds there | The mark clears; the waiting run is placed. |
+| The agent had started when the run failed, the cause is not a host cause, or the run is a pipeline step (its dispatch entry is single-use; follow-up) | Existing handling: the run fails, the attempt counts. |
+
+Planned (not yet wired): two consecutive deterministic failures with the same cause on one `(host, agent kind, account, project)` combination, with no success or non-deterministic outcome between, open one Problem naming the cause and mark the combination not ready, which placement reads as a registered refusal; a combination clears its not-ready mark on the next successful real run, or on one small canary run started by Fleet after the fix is claimed (checkout, write, commit, push, delete on a scratch branch, required for Antigravity over ACP), counted apart from real work.
 
 For sandboxed Antigravity in accept-edits mode, the executor advertises `antigravity-sandbox-write-v1` after a local ACP turn has written a file, run Git status and committed the file in an isolated linked worktree. Fleet checks the result on disk. The executor uses the normal launch flags, a ready local binding and the CLI's default model. The capability stays absent while evidence is missing or invalidated.
 
@@ -58,7 +70,15 @@ Host moves start fresh with the retained handoff. Check native identity against 
 
 [Manual fresh-session boundaries](../execution-continuity.md#fresh-session-example) retain routing decisions, handoff packets and execution lineage.
 
-The executor drains native turn output and closes owned processes before reporting the outcome. If a rejected host event leaves an ended turn active past shutdown grace, Fleet asks the owning host to clean up without cancelling queued turns. Host receipts and reconciliation determine the outcome.
+The executor drains native turn output and closes owned processes before reporting the outcome. A final native result on a plain-stdout harness (Claude) states the harness outcome and starts the shutdown grace. A leader that exits by itself keeps its own exit status. A leader still alive when the grace ends is ended by the executor with its owned processes, and the run then reports the outcome its result stated: completed after a success result, failed after an error result. The outcome is unknown only when that teardown or the stream drain is unconfirmed.
+
+| Leader after the final result | Teardown | Reported outcome |
+|---|---|---|
+| Exits by itself | none | its own exit status |
+| Alive at grace end, worker kills it (SIGKILL) | owned cleanup succeeds | success result: completed; error result: failed |
+| Alive at grace end | owned cleanup fails, or stream drain unconfirmed | unknown |
+
+If a rejected host event leaves an ended turn active past shutdown grace, Fleet asks the owning host to clean up without cancelling queued turns. Host receipts and reconciliation determine the outcome.
 
 A terminal host receipt for an agent run outside a pipeline or experiment locks the execution, its session and the session that created it when present. The receipt rechecks eligibility and the lock set inside the write transaction. A changed scope asks the host to retry before the receipt can settle. The bundled process close, execution transition, creator wake and workspace release settle in the same transaction. Dispatch skips busy sessions and can advance other work while the receipt settles.
 

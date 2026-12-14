@@ -676,6 +676,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 		)
 	}
+	tools = append(tools, listHubYoutrackTools(projects)...)
 	return append(tools, hubFleetTools(p, allIDs)...), nil
 }
 
@@ -742,8 +743,8 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		}
 	}
 	auditCtx := ctx
-	if tool == "sql_execute" {
-		// The database may have committed even when the client disconnects.
+	if tool == "sql_execute" || strings.HasPrefix(tool, "youtrack_") {
+		// Keep history even if the caller disconnects after dispatch.
 		auditCtx = context.WithoutCancel(ctx)
 	}
 	// Successful Fleet writes already recorded their attribution with the mutation.
@@ -918,6 +919,9 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 
 	case "bugsink_issues", "bugsink_issue_get", "bugsink_issue_events", "bugsink_event_get", "bugsink_event_stacktrace":
 		return a.dispatchHubBugsinkTool(ctx, auth, tool, rawArgs)
+
+	case "youtrack_issues_search", "youtrack_issue_get", "youtrack_issue_comments", "youtrack_comment_add", "youtrack_issue_create", "youtrack_issue_update":
+		return a.dispatchHubYoutrackTool(ctx, auth, strings.TrimPrefix(tool, "youtrack_"), rawArgs)
 
 	default:
 		for _, read := range hubSummaryReads {

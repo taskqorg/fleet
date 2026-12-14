@@ -785,6 +785,11 @@ func TestYouTrackCatalogue(t *testing.T) {
 			return
 		}
 		got <- seen{r.Method, r.URL.Path, r.URL.Query().Get("query"), r.URL.Query().Get("$skip"), r.Header.Get("Authorization"), string(b)}
+		if strings.Contains(string(b), "invented-uncertain-write") {
+			w.WriteHeader(500)
+			io.WriteString(w, `{"error":"server_error"}`)
+			return
+		}
 		if strings.Contains(string(b), "State Done") || r.URL.Path == "/api/issues/TGT-403" {
 			w.WriteHeader(403)
 			io.WriteString(w, `{"error":"forbidden"}`)
@@ -900,8 +905,41 @@ func TestYouTrackCatalogue(t *testing.T) {
 		t.Fatalf("issue_get after refused project creation: %d", status)
 	}
 	<-got
-	// Restore the default policy before exercising the existing issue-tool 403 rules.
+	// Coordinator-only hub writes use their scoped endpoints and never fail over
+	// after a provider 5xx whose write status cannot be known.
 	grant := snap["connections"].(map[string]any)["youtrack"].(map[string]any)
+	secondKey := "invented-second-youtrack-key"
+	if err := os.WriteFile(filepath.Join(gw.dir, "keys/youtrack", fp(secondKey)), []byte(secondKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grant["keys"] = []map[string]any{
+		{"id": fp("invented-youtrack-key"), "state": "active"},
+		{"id": fp(secondKey), "state": "active"},
+	}
+	tokens := snap["tokens"].([]map[string]any)
+	tokens[0]["systemActor"] = "youtrack-handoff"
+	gw.write(snap)
+	gw.adopt(func(h map[string]any) bool { return field(h, "snapshot", "revision") == gw.revision })
+	for _, tc := range []struct{ tool, body, path string }{
+		{"outside_comment_add", `{"boundProject":"0-1","issue":"TGT-12","text":"invented-uncertain-write"}`, "/api/admin/projects/0-1/extensionEndpoints/fleet-outside-access/comments/add"},
+		{"outside_issue_create", `{"boundProject":"0-1","summary":"invented-uncertain-write"}`, "/api/admin/projects/0-1/issues"},
+		{"outside_issue_update", `{"boundProject":"0-1","issue":"2-12","summary":"invented-uncertain-write"}`, "/api/admin/projects/0-1/issues/2-12"},
+	} {
+		status, headers, _ := gw.raw("POST", "/v1/call/youtrack/"+tc.tool, "Bearer "+testToken, tc.body)
+		expect(t, []any{status, headers.Get("X-Fleet-Outcome")}, []any{500, "unknown"}, tc.tool)
+		if len(got) != 1 {
+			t.Fatalf("%s reached the provider %d times", tc.tool, len(got))
+		}
+		expect(t, (<-got).path, tc.path, tc.tool)
+	}
+	if status, _, _ := gw.raw("POST", "/v1/call/youtrack/outside_issue_comments", "Bearer "+testToken, `{"issue":"2-12","skip":0}`); status != 200 {
+		t.Fatalf("Scoped comment read: %d", status)
+	}
+	expect(t, (<-got).path, "/api/issues/2-12/comments", "documented comment collection")
+	delete(tokens[0], "systemActor")
+	grant["keys"] = []map[string]any{{"id": fp("invented-youtrack-key"), "state": "active"}}
+
+	// Restore the default policy before exercising the existing issue-tool 403 rules.
 	delete(grant, "keyPolicy")
 	grant["tools"] = slices.DeleteFunc(slices.Clone(tools), func(name string) bool { return name == "project_create" })
 	gw.write(snap)

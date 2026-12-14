@@ -57,6 +57,12 @@ func executionInsert(q *Request, row db.ExecutionInsertParams) (bool, error) {
 	return err == nil, err
 }
 
+// executionHostFaultAttempt: the failed start of a run that a host fault sent back to the queue, as a failed execution of
+// its own (hostfault.go). It is born failed and never moves.
+func executionHostFaultAttempt(q *Request, row db.ExecutionHostFaultAttemptParams) error {
+	return q.db().ExecutionHostFaultAttempt(q.ctx(), row)
+}
+
 // executionEvent: one move of an execution. From, when set, names the states the move applies to; from any other
 // state the execution stays as it is. Problem, when set, is recorded with the move (a success clears it). An end keeps
 // a known ended_at, else now; KeepEnd leaves ended_at as its writer set it. Correct lets a tool run's recorder replace

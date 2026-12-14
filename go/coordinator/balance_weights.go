@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"fleet/contract"
@@ -66,6 +67,11 @@ func loadBalanceWeights(q *Request, lock bool) (balanceResource, error) {
 	return r, nil
 }
 
+const (
+	balanceSharesCause  = "placement:balance-shares"
+	balanceSharesReason = "Agent kind has no share for new conversations"
+)
+
 type balanceDraw struct {
 	Kind   string `json:"kind"`
 	Reason string `json:"reason,omitempty"`
@@ -98,10 +104,11 @@ func orderBalanceDraw(id string, weights []int64, candidates []*candidate) []*ca
 	slices.SortStableFunc(candidates, func(a, b *candidate) int { return int(order(b) - order(a)) })
 	for _, c := range candidates {
 		c.drawnKind = drawn
-		if weight[c.Harness] == 0 && c.Skipped == "" {
-			c.Skipped = "Agent kind has no share for new conversations"
-			c.Cause = "placement:balance-shares"
-			c.limitAccount = nil
+		if weight[c.Harness] == 0 {
+			c.zeroShare = c.Skipped == "" || passingCause(c.Cause)
+			if shareExcludable(c) {
+				excludeShare(c)
+			}
 		}
 	}
 	return candidates
@@ -124,11 +131,67 @@ func describeBalanceDraw(candidates []*candidate, winner *candidate) *balanceDra
 	return draw
 }
 
-func shouldDrawBalance(e *dispatchExecution, installation contract.PersonSettings) bool {
+func shouldDrawBalance(e *dispatchExecution, installation contract.PersonSettings, marked bool) bool {
+	return !marked && newConversationStart(e) && e.SessionID != "" && e.ParentExecutionID == nil &&
+		installation.Weights != nil && validBalanceWeights(*installation.Weights)
+}
+
+// newConversationStart: a start with no native conversation to continue, fork, resume or hand off.
+func newConversationStart(e *dispatchExecution) bool {
 	d := e.Dispatch
-	return d != nil && e.SessionID != "" && e.ParentExecutionID == nil && d.Last == nil &&
-		len(d.Homes) == 0 && e.NativeResumeOf == "" && e.ForkOfNativeSessionID == "" &&
-		e.HandoffID == "" && installation.Weights != nil && validBalanceWeights(*installation.Weights)
+	return d != nil && d.Last == nil && len(d.Homes) == 0 && e.NativeResumeOf == "" &&
+		e.ForkOfNativeSessionID == "" && e.HandoffID == ""
+}
+
+// shareExcludable: a route that could start, or one that is only saturated, waits on the share. A binding
+// refusal, a reached stop budget and any other skip keep their own disposition and reason.
+func shareExcludable(c *candidate) bool {
+	return c.Skipped == "" || isBackpressureCause(c.Cause)
+}
+
+// excludeShare marks a route whose kind has no share. A saturated route that also reached a stop budget keeps
+// that stop and its reason: the budget loop leaves a saturated skip in place and notes the stop here.
+func excludeShare(c *candidate) {
+	if c.stopBudget != nil {
+		skipCandidate(c, RefusalBudgetReached, "budget:"+c.stopBudget.id+":reached", c.stopBudget.reason)
+		c.Stop = true
+	} else {
+		skipCandidate(c, RefusalPlacementBalanceShares, balanceSharesCause, balanceSharesReason)
+	}
+	c.limitAccount = nil
+}
+
+// sessionMarkedStart: the session already holds a native fork or a pending handoff for this start, which only
+// the dispatch command carries onto the execution (agentDecorateStart), so the execution alone looks new.
+func sessionMarkedStart(q *Request, e *dispatchExecution) (bool, error) {
+	if e.SessionID == "" {
+		return false, nil
+	}
+	s, err := dispatchSessionByID(q, e.SessionID)
+	if errors.Is(err, errNotFound) {
+		return false, nil
+	}
+	return err == nil && (s.ForkNativeSessionID != "" && deref(s.NativeSessionID) == "" || s.PendingHandoffID != ""), err
+}
+
+// excludeZeroShare applies a zero share to a new conversation whose profile fixes one agent kind
+// (work-allocation.md, Owner-set shares). The run waits with the reason; it is never moved or failed here.
+// A child keeps its parent's kind, except a review, which is a conversation of its own.
+func excludeZeroShare(e *dispatchExecution, installation contract.PersonSettings, marked bool, candidates []*candidate) {
+	if marked || !newConversationStart(e) || e.ParentExecutionID != nil && e.Dispatch.Reviewer == "" ||
+		installation.Weights == nil || !validBalanceWeights(*installation.Weights) {
+		return
+	}
+	fixed := firstString(e.Dispatch.Harness, harnessOfProfile(e.AgentConfig))
+	for _, c := range candidates {
+		i := slices.Index(balanceWeightKinds[:], firstString(c.Harness, fixed))
+		if i >= 0 && (*installation.Weights)[i] == 0 {
+			c.zeroShare = c.Skipped == "" || passingCause(c.Cause)
+			if shareExcludable(c) {
+				excludeShare(c)
+			}
+		}
+	}
 }
 
 func balanceNewStarts(q *Request, project *string) ([]contract.BalanceStart, error) {

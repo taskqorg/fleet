@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,7 +27,9 @@ import (
 
 const (
 	problemReopenHours = 24 // problems.reopenHours
-	problemStuckWakes  = 3  // problems.stuckWakes
+	// problemQuietReopen: a cause returning this soon after a quiet-watch close reopens its row.
+	problemQuietReopen = 7 * 24 * time.Hour
+	problemStuckWakes  = 3 // problems.stuckWakes
 	problemCriticalSLA = 15 * time.Minute
 )
 
@@ -110,9 +113,10 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		}
 	}
 	since := tsOf(new(time.Now().Add(-problemReopenHours * time.Hour)))
+	quietSince := tsOf(new(time.Now().Add(-problemQuietReopen)))
 	matchProject := source == "placement-defect" && strings.HasSuffix(p.Cause, ":"+string(RefusalHostForge))
 	id, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{
-		Cause: p.Cause, Since: since, MatchProject: matchProject, ProjectID: optStr(p.ProjectID),
+		Cause: p.Cause, Since: since, QuietSince: quietSince, MatchProject: matchProject, ProjectID: optStr(p.ProjectID),
 	})
 	if err == nil {
 		if p.KeepClosed {
@@ -967,6 +971,17 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			if p.Source == "task-recovery" {
 				return contract.ProblemUpdateReply{}, fail(409, "Task recovery Problems cannot use watching. Follow problem_recover or problem_escalate.")
 			}
+			if p.WatchNoisyAt != nil && p.Phase != "watching" {
+				work := p.Work
+				if r.Work != nil {
+					work = *r.Work
+				}
+				if open, err := problemWorkOpenTask(q, work); err != nil {
+					return contract.ProblemUpdateReply{}, err
+				} else if !open {
+					return contract.ProblemUpdateReply{}, fail(409, "The last watch ended with new events. Link an open fix task in work, or use problem_escalate.")
+				}
+			}
 		}
 	}
 	var deadline *time.Time
@@ -1569,7 +1584,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 	}
 	ids := make([]string, 0, len(rows))
 	lines := make([]string, 0, len(rows)+2)
-	hasDigest, hasCoverage := false, false
+	hasDigest, hasCoverage, hasNoisyWatch := false, false, false
 	for _, p := range rows {
 		what := "problem " + p.Phase
 		switch p.Reason {
@@ -1578,7 +1593,8 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 		case "back":
 			what = "problem back"
 		case "watch-expired":
-			what = "problem watch expired"
+			what = "problem watch expired with new events"
+			hasNoisyWatch = true
 		case "snooze-expired":
 			what = "problem snooze expired"
 		case "severity-regressed":
@@ -1595,6 +1611,9 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 		}
 	}
 	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For a work stall, act in this pass. If only the Fleet owner can act, use problem_escalate with the evidence and recommendation. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
+	if hasNoisyWatch {
+		lines = append(lines, "A watch that expired with new events does not return to watching as it is: create or link an open fix task (problem_update work), or use problem_escalate.")
+	}
 	if hasDigest {
 		lines = append(lines, "For problem:digest:* causes: link an existing task or create a held task in the Fleet project, then set watching or snooze with a reason.")
 	}
@@ -1772,6 +1791,27 @@ const (
 	dutyCause      = "duty:%s:down"
 )
 
+// problemCloseQuietWatch: the close reason of a watch whose term ended with no event in it.
+const problemCloseQuietWatch = "quiet-watch"
+
+// quietWatchNote: the note of a quiet-watch close, with the term and the last event.
+func quietWatchNote(term time.Duration, seen time.Time) string {
+	return fmt.Sprintf("Closed as quiet-watch: no event in the watch term of %s. Last event %s.",
+		term, seen.UTC().Format(time.RFC3339))
+}
+
+// problemTaskCode: a task code inside a Problem's work.
+var problemTaskCode = regexp.MustCompile(`(?i)\bT-[A-Z0-9]+-[0-9]+\b`)
+
+// problemWorkOpenTask: whether work names an open task.
+func problemWorkOpenTask(q *Request, work string) (bool, error) {
+	codes := problemTaskCode.FindAllString(strings.ToUpper(work), -1)
+	if len(codes) == 0 {
+		return false, nil
+	}
+	return q.db().ProblemWorkOpenTask(q.ctx(), codes)
+}
+
 // problemsWatch advances expired phases, records duty outages and escalates critical Problems that are due.
 // A down duty bot has one unowned critical Problem that closes when it runs again.
 func problemsWatch(q *Request) error {
@@ -1786,7 +1826,17 @@ func problemsWatch(q *Request) error {
 	if ttl <= 0 {
 		ttl = problemWatchTTL
 	}
-	expired, err := q.db().ProblemsExpireWatching(q.ctx(), tstz(now.Add(-ttl)))
+	before := tstz(now.Add(-ttl))
+	quiet, err := q.db().ProblemsQuietWatch(q.ctx(), db.ProblemsQuietWatchParams{WatchBefore: before, TermSecs: ttl.Seconds()})
+	if err != nil {
+		return err
+	}
+	for _, w := range quiet {
+		if err := problemsCloseIDsWithNote(q, []string{w.ID}, problemCloseQuietWatch, quietWatchNote(ttl, w.SeenAt)); err != nil {
+			return err
+		}
+	}
+	expired, err := q.db().ProblemsExpireWatching(q.ctx(), db.ProblemsExpireWatchingParams{WatchBefore: before, TermSecs: ttl.Seconds()})
 	if err != nil {
 		return err
 	}

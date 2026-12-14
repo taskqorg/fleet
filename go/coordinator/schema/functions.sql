@@ -2127,6 +2127,7 @@ AS $function$
  SELECT (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id
  )))
+ AND NOT (x.data ? 'hostFaultOf') -- a start that failed on a host fault is an attempt of the run that went on (hostfault.go)
  AND NOT (x.state='cancelled' AND (
   coalesce(x.data->>'automaticStop','')='superseded'
   OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (

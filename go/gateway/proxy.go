@@ -790,7 +790,8 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	c := q.c
 	projectCreate := q.tool == "project_create" && (c.Provider == "youtrack" || c.Provider == "youtrack-legacy-attachments")
 	handoffResolve := c.Provider == "youtrack" && q.tool == "handoff_resolve"
-	singleWrite := projectCreate || handoffResolve || c.Provider == "youtrack" && q.tool == "handoff_post_comment"
+	outsideWrite := c.Provider == "youtrack" && (q.tool == "outside_comment_add" || q.tool == "outside_issue_create" || q.tool == "outside_issue_update")
+	singleWrite := projectCreate || handoffResolve || outsideWrite || c.Provider == "youtrack" && q.tool == "handoff_post_comment"
 	if singleWrite && c.KeyPolicy != nil {
 		// The coordinator reads back these writes before deciding whether to retry.
 		policy := *c.KeyPolicy

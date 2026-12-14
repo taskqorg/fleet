@@ -46,12 +46,14 @@ var (
 
 // accessGrantPayload: access_grant.payload.
 type accessGrantPayload struct {
-	Scope  contract.AccessScope        `json:"scope"`
-	Reason string                      `json:"reason"`
-	People []string                    `json:"people,omitempty"`
-	Groups []string                    `json:"groups,omitempty"`
-	Probe  *contract.AccessCheckResult `json:"probe,omitempty"`
-	Error  string                      `json:"error,omitempty"`
+	Scope             contract.AccessScope        `json:"scope"`
+	Reason            string                      `json:"reason"`
+	People            []string                    `json:"people,omitempty"`
+	Groups            []string                    `json:"groups,omitempty"`
+	Probe             *contract.AccessCheckResult `json:"probe,omitempty"`
+	Error             string                      `json:"error,omitempty"`
+	YoutrackBinding   string                      `json:"youtrackBinding,omitempty"`
+	YoutrackProjectID string                      `json:"youtrackProjectId,omitempty"`
 }
 
 // accessServerPayload: access_server.payload.
@@ -161,6 +163,16 @@ func accessPGRules(s contract.AccessScope) []string {
 
 // accessRecipe: what the provisioner runs for g, as the card and access_grants show it.
 func accessRecipe(g accessGrant, via string) []string {
+	if g.Kind == "youtrack" {
+		steps := []string{"YouTrack project " + deref(g.Scope.YoutrackProject)}
+		if g.Level != "read" {
+			steps = append(steps, "Fleet verifies the project-scoped comment app and attaches it if needed")
+		}
+		if len(g.People) > 0 {
+			steps = append(steps, "People: "+strings.Join(g.People, ", "))
+		}
+		return steps
+	}
 	user := accessOSUser(g.ProjectID)
 	var out []string
 	if via != "" {
@@ -241,7 +253,14 @@ func accessGrantView(g accessGrant, via string) contract.AccessGrantView {
 	if g.Error != "" {
 		v.Error = new(g.Error)
 	}
-	v.Connection = g.connection()
+	if g.Kind == "youtrack" {
+		v.User = ""
+		if g.State == "ready" {
+			v.Connection = new(youtrackConnection)
+		}
+	} else {
+		v.Connection = g.connection()
+	}
 	return v
 }
 
@@ -478,8 +497,14 @@ func accessGrantUsable(q *Request, g accessGrant) bool {
 // whether the last probe passed.
 func accessGrantShort(g accessGrant, source contract.GrantAccessSource) contract.AccessGrantRead {
 	v := contract.AccessGrantRead{Id: g.ID, ProjectId: g.ProjectID, Server: g.ServerID, Kind: contract.AccessKind(g.Kind), Level: contract.AccessLevel(g.Level),
-		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, Scope: g.Scope, CreatedAt: g.CreatedAt.UnixMilli(), Connection: g.connection(),
-		Source: &source, Redacted: new(true)}
+		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, Scope: g.Scope, CreatedAt: g.CreatedAt.UnixMilli(), Source: &source, Redacted: new(true)}
+	if g.Kind == "youtrack" {
+		if g.State == "ready" {
+			v.Connection = new(youtrackConnection)
+		}
+	} else {
+		v.Connection = g.connection()
+	}
 	if g.ExpiresAt != nil {
 		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
 	}
@@ -721,11 +746,25 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if _, err := projectContext(q, r.ProjectId); err != nil {
 		return no, err
 	}
-	if err := accessScopeCheck(string(r.Kind), &r.Scope); err != nil {
-		return no, err
+	serverID := deref(r.Server)
+	payload := accessGrantPayload{Reason: reason}
+	if r.Scope != nil {
+		payload.Scope = *r.Scope
 	}
-	if err := accessLevelCheck(string(r.Level), r.Scope); err != nil {
-		return no, err
+	if r.Kind == "youtrack" {
+		if err := bindYoutrackAccessGrant(q, r.ProjectId, serverID, string(r.Level), &payload); err != nil {
+			return no, err
+		}
+	} else {
+		if r.Scope == nil || serverID == "" || r.Level == "comment" || payload.Scope.YoutrackProject != nil {
+			return no, fail(400, "Expected a server, resource scope and read or write level")
+		}
+		if err := accessScopeCheck(string(r.Kind), &payload.Scope); err != nil {
+			return no, err
+		}
+		if err := accessLevelCheck(string(r.Level), payload.Scope); err != nil {
+			return no, err
+		}
 	}
 	people, err := accessPeopleCheck(q, r.ProjectId, r.People)
 	if err != nil {
@@ -735,22 +774,28 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err != nil {
 		return no, err
 	}
-	_, server, err := accessHops(q, r.Server)
-	if err != nil {
-		return no, err
+	if r.Kind == "youtrack" && len(people)+len(groups) == 0 {
+		return no, fail(400, "Name people or groups for the YouTrack grant")
 	}
-	via := deref(server.Via)
+	payload.People, payload.Groups = people, groups
+	via := ""
+	if serverID != "" {
+		_, server, err := accessHops(q, serverID)
+		if err != nil {
+			return no, err
+		}
+		via = deref(server.Via)
+	}
 	prev, err := q.db().AccessGrantByRequest(q.ctx(), db.AccessGrantByRequestParams{ProjectID: r.ProjectId, RequestID: r.RequestId})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return no, err
 	}
-	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups}
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
-		if g.ServerID == r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
+		if g.ServerID == serverID && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, payload.Scope) && g.YoutrackBinding == payload.YoutrackBinding && g.YoutrackProjectID == payload.YoutrackProjectID {
 			return accessGrantView(g, via), nil
 		}
-		if g.State != "asked" || g.ServerID != r.Server || g.Kind != string(r.Kind) || g.Level != string(r.Level) {
+		if g.State != "asked" || g.ServerID != serverID || g.Kind != string(r.Kind) || g.Level != string(r.Level) {
 			return no, fail(409, "Request "+r.RequestId+" already names grant "+g.ID+" ("+g.State+"): use a new requestId")
 		}
 		// A changed scope withdraws the old card and asks again: an approval covers exactly what it named.
@@ -771,7 +816,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		g.QuestionID = &qid
 		return accessGrantView(g, via), nil
 	}
-	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: r.Server, Kind: string(r.Kind), Level: string(r.Level),
+	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: serverID, Kind: string(r.Kind), Level: string(r.Level),
 		State: "asked", RequestID: r.RequestId, AskedBy: actor(q, "operator"), CreatedAt: time.Now()}, accessGrantPayload: payload}
 	if err := accessGrantInsert(q, db.AccessGrantInsertParams{ID: g.ID, ProjectID: g.ProjectID, ServerID: g.ServerID, Kind: g.Kind, Level: g.Level,
 		RequestID: g.RequestID, AskedBy: g.AskedBy, Payload: jsonBytes(payload)}); err != nil {
@@ -810,7 +855,12 @@ func accessAskCard(q *Request, g accessGrant, via string) (string, error) {
 		}
 	}
 	what := fmt.Sprintf("%s access to %s on %s for project %s (%s data): %s", g.Level, g.Kind, g.ServerID, g.ProjectID, data, g.Reason)
-	scope := approvalScope{RequestID: g.ID, Action: "access", Risk: "radical", What: what, Where: g.ServerID}
+	where := g.ServerID
+	if g.Kind == "youtrack" {
+		where = deref(g.Scope.YoutrackProject)
+		what = fmt.Sprintf("%s YouTrack access to %s for project %s (%s data): %s", g.Level, where, g.ProjectID, data, g.Reason)
+	}
+	scope := approvalScope{RequestID: g.ID, Action: "access", Risk: "radical", What: what, Where: where}
 	text := approvalText(scope, approverNames(approvers(q, g.ProjectID, "access"))) + "\n\n" + strings.Join(accessRecipe(g, via), "\n")
 	if len(g.Groups) != 0 {
 		groups, err := groupSummaries(q, g.Groups)
@@ -864,6 +914,18 @@ func accessQuestionEnded(q *Request, questionID string, ev questionEvent) error 
 	}
 	switch {
 	case ev.To == "answered" && deref(ev.Answer) == approvalYes:
+		if grant.Kind == "youtrack" {
+			g, _, err := accessGrantGet(q, id)
+			if err != nil {
+				return err
+			}
+			if err := verifyYoutrackGrantBinding(q, g); err != nil {
+				return err
+			}
+			if g.Level == "read" {
+				return accessGrantTransition(q, id, "ready")
+			}
+		}
 		return accessQueue(q, id, "provisioning", "provision")
 	case ev.To == "answered":
 		return accessGrantTransition(q, id, "declined")
@@ -899,6 +961,9 @@ func accessGrantGet(q *Request, id string) (accessGrant, string, error) {
 		return accessGrant{}, "", err
 	}
 	g := accessGrantOf(r)
+	if g.Kind == "youtrack" {
+		return g, "", nil
+	}
 	s, err := accessServerGet(q, g.ServerID)
 	if err != nil || s == nil {
 		return g, "", err
@@ -911,6 +976,9 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	g, via, err := accessGrantGet(q, r.Grant)
 	if err != nil {
 		return contract.AccessGrantCheckReply{}, err
+	}
+	if g.Kind == "youtrack" && g.State == "ready" {
+		return accessGrantView(g, via), verifyYoutrackGrantBinding(q, g)
 	}
 	switch g.State {
 	case "ready":
@@ -935,6 +1003,17 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 	g, via, err := accessGrantGet(q, r.Grant)
 	if err != nil {
 		return contract.AccessGrantRevokeReply{}, err
+	}
+	if g.Kind == "youtrack" && (g.State == "provisioning" || g.State == "ready" || g.State == "failed") {
+		if err := accessGrantTransition(q, g.ID, "revoking"); err != nil {
+			return accessGrantView(g, via), err
+		}
+		if err := accessGrantTransition(q, g.ID, "revoked"); err != nil {
+			return accessGrantView(g, via), err
+		}
+		g.State = "revoked"
+		err = q.db().AccessWorkDelete(q.ctx(), db.AccessWorkDeleteParams{GrantID: g.ID, Op: "provision"})
+		return accessGrantView(g, via), err
 	}
 	switch g.State {
 	case "asked":
@@ -990,7 +1069,7 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 	if len(people) > 50 {
 		return view, fail(400, "At most 50 people on a grant")
 	}
-	if len(people)+len(groups) == 0 && len(g.People)+len(g.Groups) != 0 && (g.Level == "read" || g.Kind == "files") {
+	if len(people)+len(groups) == 0 && len(g.People)+len(g.Groups) != 0 && grantUsesProjectAudience(g) {
 		return view, fail(409, "Removing the last assignment would open the grant to the whole project roster; revoke the grant instead")
 	}
 	for _, change := range []struct {

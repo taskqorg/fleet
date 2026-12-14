@@ -349,6 +349,20 @@ func (q *Queries) ExecutionPipelineRef(ctx context.Context, id string) (Executio
 	return i, err
 }
 
+const executionProcessClosed = `-- name: ExecutionProcessClosed :one
+SELECT EXISTS (
+ SELECT 1 FROM event WHERE execution_id = $1 AND type = 'process.closed' AND NOT delta AND tombstoned_at IS NULL
+)::boolean
+`
+
+// A retained process.closed event means the run's process ended.
+func (q *Queries) ExecutionProcessClosed(ctx context.Context, executionID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, executionProcessClosed, executionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const executionRetainTaskStopReceipt = `-- name: ExecutionRetainTaskStopReceipt :exec
 UPDATE execution
 SET data = data || jsonb_build_object('taskStopReceipt', jsonb_build_object(

@@ -5,8 +5,9 @@
 SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE;
 
 -- name: ProblemRecentClosed :one
--- The newest closed row of cause closed after since: a returning cause reopens it.
-SELECT id FROM problem WHERE cause = @cause AND state = 'closed' AND closed_at > @since::timestamptz
+-- The newest closed row of cause closed after since (after quiet_since for a quiet-watch close): a returning cause reopens it.
+SELECT id FROM problem WHERE cause = @cause AND state = 'closed'
+ AND (closed_at > @since::timestamptz OR (close_reason = 'quiet-watch' AND closed_at > @quiet_since::timestamptz))
  AND (NOT @match_project::bool OR project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text)
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE;
 
@@ -153,6 +154,7 @@ WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text OR data <
 
 -- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text,
+ watch_noisy_at = NULL,
  note = CASE WHEN @close_note::text = '' THEN note ELSE concat_ws(E'\n', nullif(note, ''), @close_note::text) END,
  data = CASE
    WHEN cause = 'problem:digest:owner-question-routing' AND data ? 'questionIds' THEN
@@ -224,6 +226,7 @@ UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
   (coalesce(sqlc.narg(note)::text, note) <> note OR coalesce(sqlc.narg(work)::text, work) <> work))
   THEN now() ELSE phase_at END,
  note = coalesce(sqlc.narg(note)::text, note), work = coalesce(sqlc.narg(work)::text, work),
+ watch_noisy_at = CASE WHEN sqlc.narg(phase)::text IN ('watching', 'escalated') THEN NULL ELSE watch_noisy_at END,
  quiet_wakes = CASE WHEN sqlc.narg(phase)::text IS NOT NULL OR sqlc.narg(note)::text IS NOT NULL OR sqlc.narg(work)::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
  question_id = CASE WHEN @clear_question::bool THEN NULL ELSE coalesce(sqlc.narg(question_id)::text, question_id) END,
  wake_reason = CASE WHEN coalesce(sqlc.narg(phase)::text, phase) = 'snoozed' THEN NULL
@@ -307,8 +310,28 @@ WHERE state = 'open' AND (
 );
 
 -- name: ProblemsExpireWatching :execrows
-UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired'
-WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz;
+-- A watch term that ended with an event inside it (seen_at after the watch began): back to working with a wake,
+-- marked until an open fix task is linked or the Problem is escalated (watch_noisy_at). A Bugsink Problem needs a read
+-- of its issue made after the term ended, as for a quiet one.
+UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired', watch_noisy_at = now()
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at > phase_at
+ AND (cause NOT LIKE 'problem:bugsink:%' OR seen_read_at >= phase_at + make_interval(secs => @term_secs::float8));
+
+-- name: ProblemsQuietWatch :many
+-- Watches whose term ended with no event after the watch began: they close as quiet-watch. A Bugsink Problem needs a
+-- read of its issue made after the term ended: a stale or missing read proves nothing.
+SELECT id, seen_at FROM problem
+WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz AND seen_at <= phase_at
+ AND (cause NOT LIKE 'problem:bugsink:%' OR seen_read_at >= phase_at + make_interval(secs => @term_secs::float8))
+ORDER BY seq FOR UPDATE;
+
+-- name: ProblemWorkOpenTask :one
+-- Whether one of the task codes names an open task.
+SELECT EXISTS (
+ SELECT 1 FROM task t LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+ WHERE (upper(t.code) = ANY(@codes::text[]) OR upper(c.code) = ANY(@codes::text[]))
+   AND t.state NOT IN ('completed', 'failed', 'cancelled') AND t.tombstoned_at IS NULL
+)::bool AS open;
 
 -- name: ProblemsExpireSnoozed :execrows
 UPDATE problem SET phase = 'new', phase_at = now(), snoozed_until = NULL, quiet_wakes = 0, wake_reason = 'snooze-expired'
