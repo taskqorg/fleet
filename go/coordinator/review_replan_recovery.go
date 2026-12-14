@@ -25,8 +25,9 @@ func reviewReplanCanRestart(t db.Task, p db.Problem, r reviewReplan, e *agentExe
 		r.TaskID == t.ID && t.ProjectID != nil && deref(p.ProjectID) == *t.ProjectID &&
 		!r.Finished && !r.Escalated && r.RestartState != replanRestartPending && r.AppliedAt == nil && r.Proposal == nil &&
 		r.EscalationReason == "" && !r.Change.ClosePending && r.Change.CloseError == "" && r.Change.ClosedAt == "" &&
-		e != nil && e.ID == r.ExecutionID && e.SessionID == r.SessionID && e.TaskID == t.ID &&
-		e.ProjectID == *t.ProjectID && e.ReviewReplan && e.terminal() && e.Observation == "confirmed"
+		(e == nil && r.ExecutionID == "" && r.StartBlocker != "" ||
+			e != nil && e.ID == r.ExecutionID && e.SessionID == r.SessionID && e.TaskID == t.ID &&
+				e.ProjectID == *t.ProjectID && e.ReviewReplan && e.terminal() && e.Observation == "confirmed")
 }
 
 func reviewReplanIdle(q *Request, t db.Task) error {
@@ -60,7 +61,7 @@ func offerReviewReplanRestart(q *Request, t db.Task, p db.Problem, r reviewRepla
 	return q.db().ReviewReplanRecoveryCard(q.ctx(), db.ReviewReplanRecoveryCardParams{
 		ID: p.ID, OwnerBotID: owner, Phase: "new", Wake: true,
 		Text: "Review replan ended without a proposal on " + firstString(deref(t.Code), t.ID),
-		Note: "Restart replan with problem_recover action restart_replan. See problem_get for current eligibility.",
+		Note: firstString(r.StartBlocker, "") + " Restart replan with problem_recover action restart_replan. See problem_get for current eligibility.",
 	})
 }
 

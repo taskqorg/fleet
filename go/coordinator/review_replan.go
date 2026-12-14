@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -34,6 +35,8 @@ type reviewReplan struct {
 	StartedAt           time.Time                          `json:"startedAt"`
 	RestartKey          string                             `json:"restartKey,omitempty"`
 	RestartState        string                             `json:"restartState,omitempty"`
+	StartBlocker        string                             `json:"startBlocker,omitempty"`
+	StartAttempts       int                                `json:"startAttempts,omitempty"`
 	SessionID           string                             `json:"sessionId,omitempty"`
 	ExecutionID         string                             `json:"executionId,omitempty"`
 	OldText             string                             `json:"oldText"`
@@ -107,6 +110,10 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if r.EscalationReason != "" {
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, r.EscalationReason)
 	}
+	if r.ExecutionID == "" && r.StartBlocker != "" {
+		// A technical start blocker keeps the replan with project duty; no scope question.
+		return "review replan awaits restart", time.Time{}, nil
+	}
 	if r.Change.ClosePending {
 		return "review replan awaits PR retirement", time.Time{}, nil
 	}
@@ -149,9 +156,24 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 			}
 		}
 		if e.State == "preparing" {
+			// Read before the stop clears the placement wait.
+			blocker, err := reviewReplanPlacementBlocker(q, e.ID)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if blocker != "" {
+				r.StartBlocker = blocker
+			}
 			if err := cancelUnhandedStart(q, e.ID, reviewReplanDeadlineStop); err != nil {
 				return "", time.Time{}, err
 			}
+		}
+		if r.StartBlocker != "" && e.State == "preparing" {
+			// A known placement blocker is technical: duty restarts the cancelled start.
+			if err := reviewReplanSave(q, p, r); err != nil {
+				return "", time.Time{}, err
+			}
+			return "review replan awaits restart", time.Time{}, wakeTask(q, t.ID)
 		}
 		if e.State != "preparing" && now.Before(deadline.Add(reviewReplanStopGrace)) {
 			return "review replan timed out, awaiting completion", deadline.Add(reviewReplanStopGrace), nil
@@ -293,6 +315,10 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check}
 	if restart != nil {
 		r.RestartKey = restart.ExecutionID
+		if r.RestartKey == "" {
+			r.RestartKey = "start-" + strconv.Itoa(restart.StartAttempts)
+		}
+		r.StartAttempts = restart.StartAttempts
 	}
 	materials, err := reviewReplanReadInputs(q, t, &r)
 	if err != nil {
@@ -346,9 +372,35 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 	}
 	if err := withSavepoint(q, func(q *Request) error { return reviewReplanStart(q, t, row, &r, inputs) }); err != nil {
 		r.ExecutionID, r.SessionID = "", ""
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code != 403 && refusal.Code < 500 {
+			// Placement or admission refused the start: technical, not a scope decision.
+			r.StartBlocker = "Fleet could not admit the replan execution: " + refusal.Msg
+			r.StartAttempts++
+			if err := reviewReplanSave(q, row, r); err != nil {
+				return "", time.Time{}, err
+			}
+			return "review replan awaits restart", time.Time{}, offerReviewReplanRestart(q, t, row, r)
+		}
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, row, &r, "Fleet could not admit the replan execution ("+obs.Classify(err)+").")
 	}
 	return "", now.Add(recoveryWindow), nil
+}
+
+// A recorded placement refusal on a replan start that never ran.
+func reviewReplanPlacementBlocker(q *Request, id string) (string, error) {
+	raw, err := executionRawGet(q, id)
+	if err != nil {
+		return "", err
+	}
+	var wait *placementWait
+	if v, ok := raw["dispatchPlacementWait"]; ok {
+		wait, _ = asT[*placementWait](v)
+	}
+	if wait == nil {
+		return "", nil
+	}
+	return "Placement could not start the replan: " + firstString(wait.Detail, string(wait.Code)), nil
 }
 
 func replanChange(t db.Task, ref reviewConvergenceRefusal) reviewConvergenceData {

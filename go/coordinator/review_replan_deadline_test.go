@@ -240,3 +240,28 @@ func TestReviewReplanRunningGoesToOwnerAfterGrace(t *testing.T) {
 		t.Fatalf("replan state = %q stop requested = %v (%v)", state, stop, err)
 	}
 }
+
+// A known placement refusal on a replan that never started is technical: the
+// owner gets no scope question and duty gets the restart route.
+func TestReviewReplanPlacementRefusalKeepsTechnicalRoute(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, plan := startReplanForDeadline(t, e)
+	lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"dispatchPlacementWait":{"code":"host-offline","detail":"No host matches the antigravity parent"}}'::jsonb WHERE id=$1`, plan.ExecutionID)
+	limit := plan.StartedAt.Add(recoveryWindow)
+	if got := replanDeadlineStep(t, e, taskID, limit.Add(time.Minute)); got != "review replan awaits restart" {
+		t.Fatalf("at the limit = %q", got)
+	}
+	if n := replanOwnerCards(t, e, taskID); n != 0 {
+		t.Fatalf("owner cards for a placement blocker = %d, want 0", n)
+	}
+	if got := replanDeadlinePlan(t, e, taskID); !strings.Contains(got.StartBlocker, "No host matches") {
+		t.Fatalf("blocker not retained: %+v", got)
+	}
+	replanDeadlineStep(t, e, taskID, limit.Add(2*time.Minute))
+	if got := replanDeadlinePlan(t, e, taskID); got.RestartState != replanRestartAvailable || got.Escalated {
+		t.Fatalf("restart route not offered: %+v", got)
+	}
+	if n := replanOwnerCards(t, e, taskID); n != 0 {
+		t.Fatalf("owner cards after restart offer = %d, want 0", n)
+	}
+}
