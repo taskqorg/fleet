@@ -677,6 +677,9 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			if missing && !cv.firstStart() {
 				continue
 			}
+			if cv.Kind == string(contract.CommandKindPrepareCheckout) && !contract.HasCapability(caps, string(contract.CapabilityPrepareCheckoutV1)) {
+				continue
+			}
 			if cv.Kind == string(contract.CommandKindAccountInspect) {
 				cmd, err := commandGet(wq, cv.ID)
 				if err != nil {

@@ -409,6 +409,10 @@ func definitionPath(kind, id string) string {
 
 // appendRevision: the next revision of a definition whose row is locked; moves the head and drops the saver's draft.
 func appendRevision(q *Request, kind, id string, head int64, text, repoBase *string, source, message string) (contract.Revision, error) {
+	return appendRevisionWithDraft(q, kind, id, head, text, repoBase, source, message, source == "lab")
+}
+
+func appendRevisionWithDraft(q *Request, kind, id string, head int64, text, repoBase *string, source, message string, preserveDraft bool) (contract.Revision, error) {
 	actorKind, byEmail, byExec := "person", ptr(director(q)), (*string)(nil)
 	if q.person == nil && q.agent == "" {
 		actorKind, byEmail = "system", nil
@@ -437,9 +441,10 @@ func appendRevision(q *Request, kind, id string, head int64, text, repoBase *str
 	if err := q.db().DefMoveHead(q.ctx(), db.DefMoveHeadParams{Kind: kind, ID: id, Head: int32(n)}); err != nil {
 		return contract.Revision{}, err
 	}
-	if source == "lab" { // a Lab promote is not the saver's draft: leave their draft as it is
-	} else if _, err := q.db().DefDraftDelete(q.ctx(), db.DefDraftDeleteParams{Kind: kind, ID: id, Person: optStr(draftOwner(q))}); err != nil {
-		return contract.Revision{}, err
+	if !preserveDraft {
+		if _, err := q.db().DefDraftDelete(q.ctx(), db.DefDraftDeleteParams{Kind: kind, ID: id, Person: optStr(draftOwner(q))}); err != nil {
+			return contract.Revision{}, err
+		}
 	}
 	change := definitionChange{Target: "definition:" + kind + "/" + id, Field: "revision", Previous: head, Value: n}
 	if kind == "project" {

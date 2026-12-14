@@ -787,10 +787,11 @@ const (
 	CapabilityWorktreeObservationV1         Capability = "worktree-observation-v1"
 	CapabilityReviewBundleCheckoutV1        Capability = "review-bundle-checkout-v1"
 	CapabilityCodexHomeProvisionV1          Capability = "codex-home-provision-v1"
+	CapabilityPrepareCheckoutV1             Capability = "prepare-checkout-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1, CapabilityPrepareCheckoutV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -915,6 +916,7 @@ type Command struct {
 	Stop             *StopCommand
 	Script           *ScriptCommand
 	Readiness        *ReadinessCommand
+	PrepareCheckout  *PrepareCheckoutCommand
 	BaseUpdated      *BaseUpdatedCommand
 	Teardown         *TeardownCommand
 	ArtifactCopy     *ArtifactCopyCommand
@@ -942,6 +944,8 @@ func (v Command) MarshalJSON() ([]byte, error) {
 		return json.Marshal(v.Script)
 	case v.Readiness != nil:
 		return json.Marshal(v.Readiness)
+	case v.PrepareCheckout != nil:
+		return json.Marshal(v.PrepareCheckout)
 	case v.BaseUpdated != nil:
 		return json.Marshal(v.BaseUpdated)
 	case v.Teardown != nil:
@@ -987,6 +991,9 @@ func (v *Command) UnmarshalJSON(b []byte) error {
 	case "input":
 		v.Input = new(InputCommand)
 		return json.Unmarshal(b, v.Input)
+	case "prepare-checkout":
+		v.PrepareCheckout = new(PrepareCheckoutCommand)
+		return json.Unmarshal(b, v.PrepareCheckout)
 	case "publishing":
 		v.Publishing = new(PublishingCommand)
 		return json.Unmarshal(b, v.Publishing)
@@ -1027,6 +1034,8 @@ func (v *Command) Value() interface{ Validate() error } {
 		return v.Script
 	case v.Readiness != nil:
 		return v.Readiness
+	case v.PrepareCheckout != nil:
+		return v.PrepareCheckout
 	case v.BaseUpdated != nil:
 		return v.BaseUpdated
 	case v.Teardown != nil:
@@ -1071,6 +1080,8 @@ func (v Command) ExecutionId() (out string) {
 		return v.Script.ExecutionId
 	case v.Readiness != nil:
 		return v.Readiness.ExecutionId
+	case v.PrepareCheckout != nil:
+		return v.PrepareCheckout.ExecutionId
 	case v.BaseUpdated != nil:
 		return v.BaseUpdated.ExecutionId
 	case v.Teardown != nil:
@@ -1104,6 +1115,8 @@ func (v Command) HostId() (out *string) {
 		return v.Script.HostId
 	case v.Readiness != nil:
 		return v.Readiness.HostId
+	case v.PrepareCheckout != nil:
+		return v.PrepareCheckout.HostId
 	case v.BaseUpdated != nil:
 		return v.BaseUpdated.HostId
 	case v.Teardown != nil:
@@ -1137,6 +1150,8 @@ func (v Command) Id() (out string) {
 		return v.Script.Id
 	case v.Readiness != nil:
 		return v.Readiness.Id
+	case v.PrepareCheckout != nil:
+		return v.PrepareCheckout.Id
 	case v.BaseUpdated != nil:
 		return v.BaseUpdated.Id
 	case v.Teardown != nil:
@@ -1170,6 +1185,8 @@ func (v Command) Kind() (out string) {
 		return v.Script.Kind
 	case v.Readiness != nil:
 		return v.Readiness.Kind
+	case v.PrepareCheckout != nil:
+		return v.PrepareCheckout.Kind
 	case v.BaseUpdated != nil:
 		return v.BaseUpdated.Kind
 	case v.Teardown != nil:
@@ -1203,6 +1220,8 @@ func (v Command) Run() (out *CommandRun) {
 		return v.Script.Run
 	case v.Readiness != nil:
 		return v.Readiness.Run
+	case v.PrepareCheckout != nil:
+		return v.PrepareCheckout.Run
 	case v.BaseUpdated != nil:
 		return v.BaseUpdated.Run
 	case v.Teardown != nil:
@@ -1236,6 +1255,8 @@ func (v Command) SessionId() (out *string) {
 		return v.Script.SessionId
 	case v.Readiness != nil:
 		return v.Readiness.SessionId
+	case v.PrepareCheckout != nil:
+		return v.PrepareCheckout.SessionId
 	case v.BaseUpdated != nil:
 		return v.BaseUpdated.SessionId
 	case v.Teardown != nil:
@@ -1269,6 +1290,8 @@ func (v Command) Traceparent() (out *string) {
 		return v.Script.Traceparent
 	case v.Readiness != nil:
 		return v.Readiness.Traceparent
+	case v.PrepareCheckout != nil:
+		return v.PrepareCheckout.Traceparent
 	case v.BaseUpdated != nil:
 		return v.BaseUpdated.Traceparent
 	case v.Teardown != nil:
@@ -1297,6 +1320,7 @@ const (
 	CommandKindScript           CommandKind = "script"
 	CommandKindReadiness        CommandKind = "readiness"
 	CommandKindBaseUpdated      CommandKind = "base-updated"
+	CommandKindPrepareCheckout  CommandKind = "prepare-checkout"
 	CommandKindTeardown         CommandKind = "teardown"
 	CommandKindArtifactCopy     CommandKind = "artifact-copy"
 	CommandKindArtifactVerify   CommandKind = "artifact-verify"
@@ -1306,7 +1330,7 @@ const (
 )
 
 // CommandKindValues lists every CommandKind in schema order.
-var CommandKindValues = []CommandKind{CommandKindStart, CommandKindInput, CommandKindSteer, CommandKindStop, CommandKindScript, CommandKindReadiness, CommandKindBaseUpdated, CommandKindTeardown, CommandKindArtifactCopy, CommandKindArtifactVerify, CommandKindAccountInspect, CommandKindConnectionRemove, CommandKindPublishing}
+var CommandKindValues = []CommandKind{CommandKindStart, CommandKindInput, CommandKindSteer, CommandKindStop, CommandKindScript, CommandKindReadiness, CommandKindBaseUpdated, CommandKindPrepareCheckout, CommandKindTeardown, CommandKindArtifactCopy, CommandKindArtifactVerify, CommandKindAccountInspect, CommandKindConnectionRemove, CommandKindPublishing}
 
 // Valid: v is one of the schema's values.
 func (v CommandKind) Valid() bool {
@@ -2999,6 +3023,62 @@ func (v *PreparationFailed) Validate() error {
 	return nil
 }
 
+// PrepareCheckoutCommand: Prepare the primary checkout on its own host
+type PrepareCheckoutCommand struct {
+	ExecutionId string                 `json:"executionId"`
+	HostId      *string                `json:"hostId,omitempty"`
+	Id          string                 `json:"id"`
+	Kind        string                 `json:"kind"`
+	Payload     PrepareCheckoutPayload `json:"payload"`
+	Run         *CommandRun            `json:"run,omitempty"`
+	SessionId   *string                `json:"sessionId,omitempty"`
+	Traceparent *string                `json:"traceparent,omitempty"`
+	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
+	Rest map[string]json.RawMessage `json:"-"`
+}
+
+func (v PrepareCheckoutCommand) MarshalJSON() ([]byte, error) {
+	type plain PrepareCheckoutCommand
+	return marshalRest(plain(v), v.Rest)
+}
+
+func (v *PrepareCheckoutCommand) UnmarshalJSON(b []byte) error {
+	type plain PrepareCheckoutCommand
+	var rest map[string]json.RawMessage
+	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
+		return err
+	}
+	v.Rest = rest
+	return nil
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PrepareCheckoutCommand) Validate() error {
+	if err := Check(&v.Payload, "payload"); err != nil {
+		return err
+	}
+	if v.Run != nil {
+		if err := Check(v.Run, "run"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type PrepareCheckoutPayload struct {
+	CheckoutPath *string     `json:"checkoutPath,omitempty"`
+	ProjectId    string      `json:"projectId"`
+	Repo         ProjectRepo `json:"repo"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PrepareCheckoutPayload) Validate() error {
+	if err := Check(&v.Repo, "repo"); err != nil {
+		return err
+	}
+	return nil
+}
+
 type ProblemKind string
 
 const (
@@ -3965,15 +4045,16 @@ func (v ReadinessProbeState) Valid() bool {
 
 // Receipt: Execution status receipt; delegation and account envelopes have their own generated types.
 type Receipt struct {
-	Artifacts       []string             `json:"artifacts,omitempty"`
-	CommandId       string               `json:"commandId"`
-	Error           *string              `json:"error,omitempty"`
-	ExecutionId     string               `json:"executionId"`
-	HostId          string               `json:"hostId"`
-	NativeSessionId *string              `json:"nativeSessionId,omitempty"`
-	NativeSpawn     *NativeSpawnEvidence `json:"nativeSpawn,omitempty"`
-	ProcessClosed   *HostEvent           `json:"processClosed,omitempty"`
-	Status          ReceiptStatus        `json:"status"`
+	Artifacts        []string             `json:"artifacts,omitempty"`
+	CommandId        string               `json:"commandId"`
+	Error            *string              `json:"error,omitempty"`
+	ExecutionId      string               `json:"executionId"`
+	HostId           string               `json:"hostId"`
+	NativeSessionId  *string              `json:"nativeSessionId,omitempty"`
+	NativeSpawn      *NativeSpawnEvidence `json:"nativeSpawn,omitempty"`
+	PreparedCheckout *string              `json:"preparedCheckout,omitempty"`
+	ProcessClosed    *HostEvent           `json:"processClosed,omitempty"`
+	Status           ReceiptStatus        `json:"status"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

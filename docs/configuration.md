@@ -105,11 +105,19 @@ Needs seen in the owner's repositories with no setting yet: submodules (pilotq);
 1. Write `config/projects/<id>/project.json` and `rules.md`: goal, context files, roles, repos, environments, identity, integration.
 2. Bind each repo to a connection; ask an architect for a missing one (missing access is a question).
    A GitHub connection needs these read tools: for the Delivery page `pulls_open`, `pulls_closed`, `runs_in_progress`, `runs_queued`, `runs_completed_pr`, `runs_completed_mq` and `releases`; for delivery history (fleet repository) also `pulls_closed_page`, `releases_page`, `workflow_runs_day`, `workflow_runs_sha` and `run_jobs`; for CI runners `org_runners` and `runs_recent`. To find a repository, a GitHub connection has `repos_search` and a GitLab connection `projects_search`. A new connection gets every provider tool. An existing connection does not get a tool that a later release adds to the provider: grant it with `connections_set_tools`. For example, without `runs_completed_pr` Delivery never shows a failed pull request, and without `runs_completed_mq` never one removed from the merge queue.
-3. Prepare each environment in its own terminal: clone the repo to `checkoutPath`, install toolchains, place the connection credential. Fleet never accepts the secret.
+3. Call `project_prepare_checkout` for each desired executor or all online executors. Install any separately required toolchains and provision repository access through the existing host credential path.
 4. Bind harness accounts per role on the chosen hosts (`account_*` operations; a missing binding is a login handoff).
 5. Create the project's Bugsink projects (team `fleet`), put their DSNs in the project's runtime config, map them in `project.json` `errors.bugsink`, and grant the `bugsink` connection to the project ([error tracking](designs/fleet-error-tracking.md#7-onboarding-a-project)).
 6. Run `project_readiness {projectId}`; read results with `execution_status`.
 7. Run a smoke task: edit, commit with the project identity, push the branch, deliver.
+
+### Prepare a project checkout
+
+`project_prepare_checkout {projectId, requestId, hostId?}` uses the same project edit and host binding authority as `project_update`. Omit `hostId` to target all online executor hosts in scope. Each target returns an execution ID or a reason it could not start. Repeat the same request ID to retrieve the original dispatch. After a failure, use a fresh request ID to check again.
+
+The executor prepares the primary repository under its home directory in `Projects/<projectId>` on macOS and `projects/<projectId>` on Linux, including Windows through WSL. It uses the declared repository remote and existing host credentials. An existing binding is checked in place. An existing checkout must match the repository and is preserved, including local work. An unoccupied standard path receives a staged clone. Git, access, path and disk errors are reported through `execution_status` without raw credential-bearing output.
+
+Fleet records who requested each job and appends the environment after the executor confirms the checkout. Concurrent changes to the repository or target binding require a fresh request. A successful result links the queued readiness execution in `execution_status.readinessExecutionId`. Read that execution for the actual checks, or run `project_readiness` to request fresh observations.
 
 ### Repository access
 

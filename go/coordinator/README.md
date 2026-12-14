@@ -32,6 +32,8 @@ Architecture standard: [docs/designs/fleet-standard.md](../../docs/designs/fleet
 
 [`execution_status` and `execution_stop`](../../docs/contracts/execution-and-dispatch.md#handoff-and-turn-recovery) show and settle starts awaiting their first host hand-out.
 
+`project_prepare_checkout` dispatches durable host jobs under project edit authority, records the initiating actor, and applies a successful checkout receipt to the current project revision before queuing readiness.
+
 `design_renderer_readiness` reads the PDS18 updater's typed, point-in-time renderer qualification receipt for project `fleet`. Agent reads are fenced to executions assigned to PDS18. The read starts no renderer work.
 
 `design_review_get` confirms absence only after resolving a visible task and finding no sealed offer row. Missing and hidden tasks return the same opaque 404. See the [visual delivery contract](../../docs/contracts/operator-interface.md#visual-delivery).

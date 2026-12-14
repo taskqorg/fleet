@@ -2160,20 +2160,23 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 		observation = "unconfirmed"
 		text := firstString(e.Error, e.Problem, "Execution outcome is unconfirmed; the host has not established its current state")
 		reason = &text
+	} else if e.State == "failed" && e.CheckoutPreparation {
+		reason = optStr(firstString(e.Error, e.Problem, "Checkout preparation failed"))
 	} else if e.State == "failed" && e.Dispatch != nil && e.Dispatch.Reviewer != "" {
 		reason = optStr(e.StopDetail)
 	}
 	rep = contract.ExecutionStatusReply{
-		ExecutionId:    eid,
-		SessionId:      agentOpt(e.SessionID),
-		State:          e.State,
-		Observation:    observation,
-		Reason:         reason,
-		Report:         jsonBytes(e.Report),
-		Next:           next,
-		RecheckAfter:   recheckAfter,
-		StalledProblem: stalledProblem,
-		Activity:       &activity,
+		ExecutionId:          eid,
+		SessionId:            agentOpt(e.SessionID),
+		State:                e.State,
+		Observation:          observation,
+		Reason:               reason,
+		Report:               jsonBytes(e.Report),
+		Next:                 next,
+		RecheckAfter:         recheckAfter,
+		StalledProblem:       stalledProblem,
+		ReadinessExecutionId: optStr(e.ReadinessExecutionID),
+		Activity:             &activity,
 	}
 	if isTrue(e.StopRequested) {
 		stop, err := agentStopOutcome(q, &e)

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fleet/contract"
@@ -51,7 +52,11 @@ func hardenedGit(args ...string) *exec.Cmd {
 
 // cleanCmd: child environment from an allowlist only, never executor secrets.
 func cleanCmd(name string, args ...string) *exec.Cmd {
-	c := exec.Command(name, args...)
+	return cleanCmdContext(context.Background(), name, args...)
+}
+
+func cleanCmdContext(ctx context.Context, name string, args ...string) *exec.Cmd {
+	c := exec.CommandContext(ctx, name, args...)
 	c.Env = []string{}
 	keys := []string{"PATH", "HOME", "SSH_AUTH_SOCK", "LANG"}
 	for _, k := range keys {

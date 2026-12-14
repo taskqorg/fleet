@@ -384,6 +384,8 @@ type agentExecution struct {
 	FreshReviewContext   bool            `json:"freshReviewContext,omitempty"`
 	ResumeReplacedBy     string          `json:"resumeReplacedBy,omitempty"`
 	// ReadinessOfSessionID: a readiness host job's caller session, which may read its result (execution_status).
+	ReadinessExecutionID  string                 `json:"readinessExecutionId,omitempty"`
+	CheckoutPreparation   bool                   `json:"checkoutPreparation,omitempty"`
 	ReadinessOfSessionID  string                 `json:"readinessOfSessionId,omitempty"`
 	ForkOfNativeSessionID string                 `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string                 `json:"handoffId,omitempty"`
