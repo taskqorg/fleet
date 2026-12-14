@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	"fleet/contract"
@@ -152,42 +154,70 @@ func hostRegisteredFor(q *Request, host, project string) (bool, error) {
 	})
 }
 
-// retrySession picks the conversation that takes the retried run: the latest run's own, else another idle,
-// authorized session of the task. Failing the task released its sessions; the retry reopens the chosen one and
-// the host prepares its worktree again.
+// retrySession picks the conversation that takes the retried run: the first idle, authorized session of the task,
+// in ascending id order (the lock order). Failing the task released its sessions; only the chosen one is reopened
+// and the host prepares its worktree again. An unconfirmed latest run is refused until reconciled.
 func retrySession(q *Request, t db.Task, latest *agentExecution, reason string) (*agentSession, error) {
-	try := func(e *agentExecution) (*agentSession, error) {
-		if e == nil || e.SessionID == "" {
-			return nil, fail(409, "The task has no previous session")
-		}
-		if prior, err := sessionMaybe(q, e.SessionID); err != nil {
-			return nil, err
-		} else if prior != nil && prior.ArchivedAt != nil && taskContinuationScope(t, e, prior) {
-			if _, err := unarchiveSession(q, *prior, "task_retry: "+reason); err != nil {
-				return nil, err
-			}
-		}
-		return checkTaskContinuationSession(q, t, e, true, false) // an unconfirmed last run needs reconciliation first
-	}
-	s, firstErr := try(latest)
-	if firstErr == nil {
-		return s, nil
+	if latest != nil && latest.unconfirmed() {
+		return nil, fail(409, "The latest run's outcome is unconfirmed: reconcile it before retrying")
 	}
 	sids, err := q.db().TaskSessionIDs(q.ctx(), &t.ID)
 	if err != nil {
 		return nil, err
 	}
+	if latest != nil && latest.SessionID != "" && !slices.Contains(sids, latest.SessionID) {
+		sids = append(sids, latest.SessionID)
+	}
+	sort.Strings(sids)
+	var firstErr error
 	for _, sid := range sids {
-		if latest != nil && sid == latest.SessionID {
-			continue
-		}
-		runs, err := agentExecutions(q, sid)
-		if err != nil || len(runs) == 0 {
-			continue
-		}
-		if s, err := try(&runs[len(runs)-1]); err == nil {
+		s, err := retryCandidate(q, t, sid)
+		if err == nil && s != nil {
+			if s.ArchivedAt != nil {
+				if _, err := unarchiveSession(q, *s, "task_retry: "+reason); err != nil {
+					return nil, err
+				}
+				s.ArchivedAt = nil
+			}
 			return s, nil
 		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr == nil {
+		firstErr = fail(409, "The task has no idle, authorized conversation to take the retry")
 	}
 	return nil, firstErr
+}
+
+// retryCandidate: the session when it can take the retried turn now, else nil and the reason. It changes nothing.
+func retryCandidate(q *Request, t db.Task, sid string) (*agentSession, error) {
+	if err := kitLock(q, "session:"+sid); err != nil {
+		return nil, err
+	}
+	runs, err := agentExecutions(q, sid)
+	if err != nil || len(runs) == 0 {
+		return nil, err
+	}
+	e := &runs[len(runs)-1]
+	if !e.terminal() || e.unconfirmed() {
+		return nil, fail(409, "The session's last run is not settled")
+	}
+	s, err := sessionMaybe(q, sid)
+	if err != nil || s == nil || !taskContinuationScope(t, e, s) {
+		return nil, err
+	}
+	open := *s // the archive mark is only the failure teardown; the retry clears it on the chosen session
+	open.ArchivedAt = nil
+	if ok, err := taskSessionAuthorized(q, &open); err != nil || !ok {
+		return nil, err
+	}
+	if busy, err := taskSessionBusy(q, sid); err != nil || busy {
+		return nil, err
+	}
+	if pending, err := sessionEarlierReply(q, sid, firstString(s.DeliveryID, s.TaskID), nil, nil); err != nil || pending {
+		return nil, err
+	}
+	return s, nil
 }
