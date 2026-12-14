@@ -137,10 +137,24 @@ func (g *balanceGroupCount) view() contract.BalanceGroup {
 
 // balanceScopedReason: a recorded wait detail, withheld from a scoped reader.
 func balanceScopedReason(q *Request, detail, fallback string) string {
-	if scopeOf(q.person) != nil || detail == "" {
+	if detail == "" {
 		return fallback
 	}
-	return detail
+	if scopeOf(q.person) == nil {
+		return detail
+	}
+	if strings.Contains(detail, " is Paused") {
+		return balancePausedWithout(detail)
+	}
+	return fallback
+}
+
+// balancePausedWithout: "Subscription X is Paused until T" without the name. The category and resume time stay.
+func balancePausedWithout(detail string) string {
+	if _, until, ok := strings.Cut(detail, " is Paused until "); ok {
+		return "Subscription paused until " + until
+	}
+	return "Subscription paused"
 }
 
 // balanceWaitReason: the run's own recorded cause. A pause names its resume time and is never hidden by a quota observation.
@@ -150,6 +164,14 @@ func balanceWaitReason(q *Request, run *dispatchExecution, now int64) string {
 		// Details can name subscriptions, hosts and paths outside a scoped reader's visibility.
 		if wait := run.QuotaWait; wait != nil && wait.Detail == detail {
 			return wait.message(now)
+		}
+		if run.PlacementWait != nil && run.PlacementWait.Code == RefusalSubscriptionPaused {
+			return balancePausedWithout(detail)
+		}
+		if run.PlacementWait != nil {
+			if label := placementStallLabel(run.PlacementWait.Code); label != "" {
+				return label
+			}
 		}
 		return firstString(deref(run.WaitReason), "Waiting for placement")
 	}
