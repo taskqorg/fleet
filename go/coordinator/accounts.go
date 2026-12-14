@@ -1749,6 +1749,9 @@ type resolvedAccount struct {
 	ObservedAt          json.RawMessage `json:"observedAt"`
 	Holder              string          `json:"holder"`
 	Taken               bool            `json:"taken"`
+	Borrowed            bool            `json:"borrowed,omitempty"`
+	BorrowedFor         string          `json:"borrowedFor,omitempty"`
+	BorrowedReason      string          `json:"borrowedReason,omitempty"`
 	paused              bool
 	verifyQuotaIdentity bool
 }

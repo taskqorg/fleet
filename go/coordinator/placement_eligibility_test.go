@@ -28,8 +28,10 @@ func TestDispatchEligibilityWaitNamesCause(t *testing.T) {
 	// no take rule for the project, so it is never a candidate.
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
 	 VALUES ('fleet-secondary','fleet-secondary','codex',$1,'paused',$2)`, testOwnerEmail, binding)
+	// Not ready, so nothing can be lent: the ask row of the people-access §6 state table.
+	unready := jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": "invented-login", "readiness": "unavailable"}}})
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
-	 VALUES ('fleet-primary','fleet-primary','codex','member@trial.test','all',$1)`, binding)
+	 VALUES ('fleet-primary','fleet-primary','codex','member@trial.test','all',$1)`, unready)
 	asDirector := e.ownerHeaders()
 	asDirector["X-Fleet-Person"] = director
 	var started contract.SessionStartReply
@@ -226,5 +228,52 @@ func TestSessionStartReusesWaitingReviewer(t *testing.T) {
 	other("a wake after placement", review("wake-3", first, "h1"), waiting)
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE session_id=$1`, waiting.SessionId).Scan(&runs); err != nil || runs != 1 {
 		t.Fatalf("reviewer runs after the retry = %d (%v), want 1", runs, err)
+	}
+}
+
+// Requirement (T-FLT-1017): a director with no ready subscription of the kind gets another ready one, without a
+// question, and the route decision records whose it is, for whom and why.
+func TestDispatchBorrowsSubscriptionWithoutQuestion(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+	const director, project, host = "agents@trial.test", "desiign", "borrow-host"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+		HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), ProjectRoots: []string{project},
+		Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+	}, headers); code != 200 {
+		t.Fatalf("poll: %d %v", code, reply)
+	}
+	binding := jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": "invented-login", "readiness": "ready"}}})
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+	 VALUES ('lent','lent','codex','member@trial.test','all',$1)`, binding)
+	asDirector := e.ownerHeaders()
+	asDirector["X-Fleet-Person"] = director
+	var started contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": project, "profileId": "codex-researcher",
+		"requestId": "borrow", "text": "Invented borrow fixture."}, asDirector, &started)
+	run, _ := jsonText(started.ExecutionId)
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var placed, winner string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(host_id,''),coalesce(data->>'waitReason','') FROM execution WHERE id=$1`, run).Scan(&placed, &winner); err != nil {
+		t.Fatal(err)
+	}
+	if placed != host || winner != "" {
+		t.Fatalf("run placed on %q wait %q, want %q", placed, winner, host)
+	}
+	var open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause LIKE 'director:%'`).Scan(&open); err != nil || open != 0 {
+		t.Fatalf("director Problems open = %d (%v), want 0", open, err)
+	}
+	var decision string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT winner::text FROM route_decision WHERE execution_id=$1 ORDER BY at DESC LIMIT 1`, run).Scan(&decision); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"borrowedFor"`, director, "member@trial.test"} {
+		if !strings.Contains(decision, want) {
+			t.Fatalf("route decision %s lacks %s", decision, want)
+		}
 	}
 }

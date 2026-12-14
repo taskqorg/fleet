@@ -324,6 +324,10 @@ type candidateSubscription struct {
 	ID     string  `json:"id"`
 	Name   *string `json:"name"`
 	Holder *string `json:"holder"`
+	// Set when the director has no ready subscription of the kind and this one, held by another person, was borrowed
+	// without a take rule (people-access §6 "Borrowed subscription"). Holder is whose it is.
+	BorrowedFor    string `json:"borrowedFor,omitempty"`
+	BorrowedReason string `json:"borrowedReason,omitempty"`
 }
 
 type candidate struct {
@@ -1193,6 +1197,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	// An experiment measures the named subscription; falling back would change its trial cell.
 	trialPin := deref(x.Account) != "" && deref(e.ExperimentID) != ""
 	ranks := map[*dispatchAccountRec]subscriptionRank{}
+	borrowed := map[*dispatchAccountRec]string{}
 	var ranked []*dispatchAccountRec
 	if requested != nil && accountHarness(*requested) == harness {
 		subs = append(subs, requested)
@@ -1237,7 +1242,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 		weight := func(s *dispatchAccountRec) int {
 			w := position(s)
-			if !sameText(s.Holder, e.DirectedBy) {
+			if _, lent := borrowed[s]; lent {
+				w += 1000000 // the project owner's subscriptions before the installation's others
+				if !sameText(s.Holder, &owner) {
+					w += 1000000
+				}
+			} else if !sameText(s.Holder, e.DirectedBy) {
 				w += 1000000
 			}
 			return w
@@ -1246,6 +1256,25 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		for i := range accounts {
 			if mine(&accounts[i]) {
 				ranked = append(ranked, &accounts[i])
+			}
+		}
+		if dir != "" {
+			own := []*dispatchAccountRec{}
+			all := []*dispatchAccountRec{}
+			for i := range accounts {
+				all = append(all, &accounts[i])
+				if mine(&accounts[i]) {
+					own = append(own, &accounts[i])
+				}
+			}
+			state, lent := borrowPlan(own, all, owner, k.accountIntakeOverrides)
+			if state == borrowState {
+				for _, s := range lent {
+					if !slices.Contains(ranked, s) {
+						ranked = append(ranked, s)
+						borrowed[s] = fmt.Sprintf("%s has no ready %s subscription; %s's %s was borrowed without a take rule", dir, harness, deref(s.Holder), deref(s.Name))
+					}
+				}
 			}
 		}
 		sort.SliceStable(ranked, func(i, j int) bool { return weight(ranked[i]) < weight(ranked[j]) })
@@ -1305,6 +1334,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Subscription: subOf(s), Host: id, Warnings: []string{}}
 			c.subscriptionRank = ranks[s]
+			if why, lent := borrowed[s]; lent {
+				c.Subscription.BorrowedFor, c.Subscription.BorrowedReason = dir, why
+			}
 			c.subscriptionRank.spare = k.spare(id)
 			out = append(out, c)
 			skip := func(code RefusalCode, reason, cause string) { skipCandidate(c, code, cause, reason) }
@@ -1503,7 +1535,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if s != nil {
 				name := deref(s.Name)
-				if dir != "" && !sameText(s.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, deref(projectID), s.takeProjects) {
+				if _, lent := borrowed[s]; dir != "" && !lent && !sameText(s.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, deref(projectID), s.takeProjects) {
 					skip(RefusalSubscriptionNotTaken, "Subscription "+name+" does not take this project", "subscription:"+s.ID+":not-taken")
 					continue
 				}
@@ -1518,6 +1550,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 				b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
+				if why, lent := borrowed[s]; lent {
+					b.Borrowed, b.BorrowedFor, b.BorrowedReason = true, dir, why
+				}
 				c.binding = b
 				onHost := bindingOn(s, id)
 				why := onHost.modelRefusal(e.Model)

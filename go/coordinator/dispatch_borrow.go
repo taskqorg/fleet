@@ -1,0 +1,46 @@
+package main
+
+import "sort"
+
+const (
+	ownState    = "own"    // the director has a ready subscription of the kind
+	borrowState = "borrow" // none of the director's is ready and another is: lend it without a question
+	askState    = "ask"    // no ready subscription of the kind exists: the existing wait and one Problem per cause
+)
+
+// subscriptionReady: not paused and some binding is signed in and ready. Intake overrides are the balance preview's.
+func subscriptionReady(s *dispatchAccountRec, overrides map[string]string) bool {
+	if firstString(overrides[s.ID], deref(s.Intake)) == "paused" {
+		return false
+	}
+	for _, b := range s.parsedBindings {
+		if b.AuthFailedAt == 0 && deref(b.Readiness) == "ready" {
+			return true
+		}
+	}
+	return false
+}
+
+// borrowPlan: the people-access §6 state table. own holds the director's usable subscriptions of the kind, all every
+// subscription of the kind. In the borrow state the ready, unpaused ones come back with the owner's first; a pause is
+// never lifted, so a paused subscription is never lent.
+func borrowPlan(own, all []*dispatchAccountRec, owner string, overrides map[string]string) (string, []*dispatchAccountRec) {
+	for _, s := range own {
+		if subscriptionReady(s, overrides) {
+			return ownState, nil
+		}
+	}
+	lent := []*dispatchAccountRec{}
+	for _, s := range all {
+		if subscriptionReady(s, overrides) {
+			lent = append(lent, s)
+		}
+	}
+	if len(lent) == 0 {
+		return askState, nil
+	}
+	sort.SliceStable(lent, func(i, j int) bool {
+		return sameText(lent[i].Holder, &owner) && !sameText(lent[j].Holder, &owner)
+	})
+	return borrowState, lent
+}
