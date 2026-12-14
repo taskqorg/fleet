@@ -265,7 +265,7 @@ function HomePage() {
         : `waiting on you: ${pausedOwners.map(o => o.name).join(', ')} paused`;
       pills.push({ text: label, tone: 'attention', href: '/system/problems' });
     }
-    if (p.stuck > 0) pills.push({ text: `${p.stuck} stuck${p.firstStuck ? `: ${headline(p.firstStuck.text)}` : ''}`, tone: 'attention', href: p.firstStuck ? `/system/problems/${p.firstStuck.code}` : '/system/problems' });
+    if (p.stuck > 0) pills.push({ text: `${p.stuck} stuck ${p.stuck === 1 ? 'blocker' : 'blockers'}${p.firstStuck ? `: ${headline(p.firstStuck.text)}` : ''}`, tone: 'attention', href: p.firstStuck ? `/system/problems/${p.firstStuck.code}` : '/system/problems' });
     // Every open problem, then the phases that have any (OR-29) with their oldest one's age, then the blockers.
     // A reply kept from before the fields existed has neither: the blockers stand in until the next read.
     const phases = (p.phases as typeof p.phases | undefined ?? []).filter(x => x.n > 0).map(x => ({ word: PHASE_WORD[x.phase], n: x.n, oldest: x.oldestOpenedAt ?? undefined }));

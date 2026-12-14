@@ -422,7 +422,7 @@ func homeProblemsList(q *Request, scope db.HomeProblemsSummaryParams) ([]db.Prob
 	})
 }
 
-// homeProblemPhaseOrder: the order of home_view.problems.phases (owner decision 2026-12-14).
+// homeProblemPhaseOrder: the order of home_view.problems.phases.
 var homeProblemPhaseOrder = []contract.ProblemPhase{
 	contract.ProblemPhaseNew, contract.ProblemPhaseWatching, contract.ProblemPhaseWorking, contract.ProblemPhaseStuck,
 	contract.ProblemPhaseSnoozed, contract.ProblemPhaseReview, contract.ProblemPhaseEscalated,
