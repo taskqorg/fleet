@@ -36,6 +36,10 @@ function untitled(e: Entry): string {
 /** The row's sentence: the subject's title and what happened to it. */
 export function historyText(e: Entry): string {
   const what = e.title || untitled(e);
+  if (e.kind === 'task' && e.detail?.field === 'live_check_attached') {
+    const v = (e.detail.value ?? {}) as Record<string, unknown>;
+    return `${what}: live check made outside Fleet ${String(v.outcome ?? '')}, ${v.counted ? 'counted as proof' : 'not counted'}: ${String(v.observed ?? '')}`;
+  }
   if (e.kind === 'task' && e.verb !== 'created') return `${what} ${TASK_WORDS[e.verb] ?? e.verb}`;
   if (e.kind === 'question') return `Question ${e.verb}: ${what}`;
   if (e.kind === 'lab') return `${what} ${e.verb === 'decided' ? 'decided' : e.verb}`;

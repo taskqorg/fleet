@@ -201,10 +201,16 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	if err != nil {
 		return pending, err
 	}
-	if len(checks) == 0 && len(gaps) == 0 {
+	var external []db.TaskLiveCheckAttestation
+	if registration == nil {
+		if external, err = externalLiveChecks(q, t); err != nil {
+			return pending, err
+		}
+	}
+	if len(checks) == 0 && len(gaps) == 0 && len(external) == 0 {
 		return pending, nil
 	}
-	observations := make([]taskProofObservation, 0, len(checks)+len(gaps))
+	observations := make([]taskProofObservation, 0, len(checks)+len(gaps)+len(external))
 	for _, check := range checks {
 		observation := taskProofObservation{id: check.ID, at: *check.ObservedAt, verdict: check.Verdict}
 		switch check.Verdict {
@@ -214,6 +220,9 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 			observation.reason = "The required live check failed."
 		}
 		observations = append(observations, observation)
+	}
+	for _, a := range external {
+		observations = append(observations, taskProofObservation{id: a.ID, at: *a.CheckedAt, verdict: "proven"})
 	}
 	for _, gap := range gaps {
 		observations = append(observations, taskProofObservation{id: gap.ID, at: gap.ObservedAt.Time, verdict: "cannot_be_proven", reason: gap.Reason})

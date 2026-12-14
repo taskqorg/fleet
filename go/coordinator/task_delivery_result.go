@@ -540,7 +540,14 @@ func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr delivery
 		return pr.Delivered, nil
 	}
 	at, err := taskDeliveryMilestone(q, t, requirement, pr)
-	return at != nil, err
+	if err != nil || at != nil {
+		return at != nil, err
+	}
+	if requirement == "" || registeredLiveCheck(t) != nil {
+		return false, nil
+	}
+	external, err := externalLiveChecks(q, t)
+	return len(external) > 0, err
 }
 
 // taskDeliveryMilestone returns the required delivery or live verification time.

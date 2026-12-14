@@ -1264,3 +1264,10 @@ SELECT EXISTS (
 SELECT * FROM question WHERE task_id=$1 AND state='answered' AND answer= @rework
  AND (data ? 'designOffer' OR data->'productChoice' ? 'unsealedArtifacts')
 ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskLiveCheckAttestationInsert :exec
+INSERT INTO task_live_check_attestation (id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by)
+VALUES (@id, @task_id, sqlc.narg(project_id), @outcome, @complete, @observed, @installed_version, sqlc.narg(checked_at), @recorded_by);
+
+-- name: TaskLiveCheckAttestations :many
+SELECT * FROM task_live_check_attestation WHERE task_id=$1 ORDER BY recorded_at, id;

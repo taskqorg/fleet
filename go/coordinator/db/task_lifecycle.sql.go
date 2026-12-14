@@ -1564,6 +1564,73 @@ func (q *Queries) TaskLinkedGitLabMRs(ctx context.Context, arg TaskLinkedGitLabM
 	return items, nil
 }
 
+const taskLiveCheckAttestationInsert = `-- name: TaskLiveCheckAttestationInsert :exec
+INSERT INTO task_live_check_attestation (id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+`
+
+type TaskLiveCheckAttestationInsertParams struct {
+	ID               string
+	TaskID           string
+	ProjectID        *string
+	Outcome          string
+	Complete         bool
+	Observed         string
+	InstalledVersion string
+	CheckedAt        *time.Time
+	RecordedBy       string
+}
+
+func (q *Queries) TaskLiveCheckAttestationInsert(ctx context.Context, arg TaskLiveCheckAttestationInsertParams) error {
+	_, err := q.db.Exec(ctx, taskLiveCheckAttestationInsert,
+		arg.ID,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Outcome,
+		arg.Complete,
+		arg.Observed,
+		arg.InstalledVersion,
+		arg.CheckedAt,
+		arg.RecordedBy,
+	)
+	return err
+}
+
+const taskLiveCheckAttestations = `-- name: TaskLiveCheckAttestations :many
+SELECT id, task_id, project_id, outcome, complete, observed, installed_version, checked_at, recorded_by, recorded_at FROM task_live_check_attestation WHERE task_id=$1 ORDER BY recorded_at, id
+`
+
+func (q *Queries) TaskLiveCheckAttestations(ctx context.Context, taskID string) ([]TaskLiveCheckAttestation, error) {
+	rows, err := q.db.Query(ctx, taskLiveCheckAttestations, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskLiveCheckAttestation
+	for rows.Next() {
+		var i TaskLiveCheckAttestation
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskID,
+			&i.ProjectID,
+			&i.Outcome,
+			&i.Complete,
+			&i.Observed,
+			&i.InstalledVersion,
+			&i.CheckedAt,
+			&i.RecordedBy,
+			&i.RecordedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskLivenessDue = `-- name: TaskLivenessDue :many
 SELECT t.id FROM task t
 WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL AND t.held_by IS NULL
