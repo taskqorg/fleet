@@ -666,7 +666,7 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 		}
 		if status, update := antigravityToolResult(event); status == "failed" || status == "completed" {
 			if denial := antigravityProbeCommandDenial([]any{update.RawOutput, update.Content.V}, session.root); denial != "" {
-				return nil, false, antigravityProbeDenial(denial)
+				return nil, false, antigravityProbeDenial(denial + antigravityProbeOutputExcerpt([]any{update.RawOutput, update.Content.V}))
 			}
 			if status == "failed" {
 				return nil, false, antigravityProbeUnavailable(antigravityToolFailure)
@@ -761,10 +761,12 @@ const antigravityProbeExcerptMax = 4000
 func antigravityProbeOutputExcerpt(output any) string {
 	text := enc(output)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		text = strings.ReplaceAll(text, home, "~")
+		// The output is JSON-encoded, so also scrub the escaped form (native Windows paths double their backslashes).
+		text = strings.ReplaceAll(strings.ReplaceAll(text, enc(home)[1:len(enc(home))-1], "~"), home, "~")
 	}
+	const ellipsis = "…"
 	if len(text) > antigravityProbeExcerptMax {
-		text = strings.ToValidUTF8(text[:antigravityProbeExcerptMax], "") + "…"
+		text = strings.ToValidUTF8(text[:antigravityProbeExcerptMax-len(ellipsis)], "") + ellipsis
 	}
 	return "\nTool output: " + text
 }

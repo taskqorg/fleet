@@ -477,9 +477,18 @@ func TestAntigravitySandboxPromptChecksQuotaAtWrite(t *testing.T) {
 	}
 }
 
-func TestAntigravityProbeOutputExcerptBounded(t *testing.T) {
+func TestAntigravityProbeOutputExcerpt(t *testing.T) {
+	const label = "\nTool output: "
 	got := antigravityProbeOutputExcerpt([]any{strings.Repeat("x", 3*antigravityProbeExcerptMax)})
-	if !strings.HasPrefix(got, "\nTool output: ") || len(got) > antigravityProbeExcerptMax+64 {
+	if !strings.HasPrefix(got, label) || len(got)-len(label) > antigravityProbeExcerptMax {
 		t.Fatalf("excerpt not bounded: %d bytes", len(got))
+	}
+	home, _ := os.UserHomeDir()
+	for _, h := range []string{home, `C:\Users\Example`} {
+		t.Setenv("HOME", h)
+		t.Setenv("USERPROFILE", h)
+		if got := antigravityProbeOutputExcerpt([]any{h + `\repo\.git\index.lock`}); strings.Contains(got, strings.ReplaceAll(h, `\`, `\\`)) || strings.Contains(got, h) {
+			t.Fatalf("home path kept for %q: %s", h, got)
+		}
 	}
 }
