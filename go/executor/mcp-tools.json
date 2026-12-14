@@ -568,7 +568,7 @@
   },
   {
     "name": "artifact_list",
-    "description": "List artifact metadata, newest first, up to 50 per call. With no scope or ID filters, list this execution's artifacts. Use scope=\"execution\" for this execution or scope=\"project\" for the current project, and omit execution_id and task_id when using scope. For a targeted list within the current project, pass execution_id or task_id and omit scope. Without a project, results stay within this execution. To read the next page, repeat the same filters with cursor set to the reply's nextCursor.",
+    "description": "List artifact metadata, newest first, up to 50 per call. Pick ONE call shape; scope never goes with execution_id or task_id (the call is refused). (1) No arguments: this execution's artifacts. (2) scope=\"execution\" or scope=\"project\" alone, no ID filters. (3) {\"task_id\":\"T-...\"} and/or {\"execution_id\":\"...\"}: a targeted list within the current project, with no scope key at all. media_type and cursor combine with any shape. To read the next page, repeat the same filters with cursor set to the reply's nextCursor.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -579,16 +579,19 @@
       "type": "object",
       "properties": {
         "execution_id": {
-          "type": "string"
+          "type": "string",
+          "description": "Targeted list by execution. Never combine with scope."
         },
         "task_id": {
-          "type": "string"
+          "type": "string",
+          "description": "Targeted list by task. Never combine with scope."
         },
         "media_type": {
           "type": "string"
         },
         "scope": {
           "type": "string",
+          "description": "Scope-only list: omit execution_id and task_id. For an ID-filtered list omit scope.",
           "enum": [
             "execution",
             "project"
