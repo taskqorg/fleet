@@ -33,6 +33,12 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 		head == recovery.ExpectedRemoteHeadSha || !forgeArtifactPattern.MatchString(recovery.BundleArtifactId) {
 		return nil, fail(400, "Review recovery requires the candidate head, previous head, PR number and stored Git bundle")
 	}
+	if task == "" && callerID != "" && q.agent == "execution:"+callerID {
+		// A task-bound writer need not name its own task: bind it from the authenticated execution.
+		if e, _ := executionMaybe(q, callerID); e != nil && e.ProjectID == project {
+			task = e.TaskID
+		}
+	}
 	if project != "fleet" || task == "" || q.agentRunProject != project || callerID == "" || q.agent != "execution:"+callerID {
 		return nil, fail(403, "Review recovery requires the authenticated writer of the named Fleet task")
 	}

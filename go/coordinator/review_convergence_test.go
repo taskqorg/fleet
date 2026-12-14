@@ -1121,3 +1121,28 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		}
 	})
 }
+
+// A task-bound writer starting a reviewed rebase need not name its own task: the task is bound from the execution.
+func TestReviewRecoveryBindsWriterTask(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	_, _, writerExecID := seedWriterTask(t, e, "Recovery bind", "Bind task from writer execution.")
+	req := &contract.SessionStartRequest{
+		CallerExecutionId: ptr(writerExecID), ReviewBranch: ptr("fleet/x"),
+		ReviewRecovery: &contract.ReviewRecoveryRequest{Number: 1, ExpectedRemoteHeadSha: strings.Repeat("a", 40), BundleArtifactId: "11111111-1111-4111-8111-111111111111"},
+	}
+	const needsWriter = "Review recovery requires the authenticated writer of the named Fleet task"
+	for name, agent := range map[string]string{"writer": "execution:" + writerExecID, "other": "execution:other"} {
+		var got error
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			q.agent, q.agentRunProject = agent, "fleet"
+			_, got = bindReviewRecovery(q, req, "fleet", "", strings.Repeat("b", 40))
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		refused := got != nil && strings.Contains(got.Error(), needsWriter)
+		if name == "writer" && refused || name == "other" && !refused {
+			t.Fatalf("%s: err=%v, refusedAsNonWriter=%v", name, got, refused)
+		}
+	}
+}
