@@ -33,12 +33,6 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 		head == recovery.ExpectedRemoteHeadSha || !forgeArtifactPattern.MatchString(recovery.BundleArtifactId) {
 		return nil, fail(400, "Review recovery requires the candidate head, previous head, PR number and stored Git bundle")
 	}
-	if task == "" && callerID != "" && q.agent == "execution:"+callerID {
-		// A task-bound writer need not name its own task: bind it from the authenticated execution.
-		if e, _ := executionMaybe(q, callerID); e != nil && e.ProjectID == project {
-			task = e.TaskID
-		}
-	}
 	if project != "fleet" || task == "" || q.agentRunProject != project || callerID == "" || q.agent != "execution:"+callerID {
 		return nil, fail(403, "Review recovery requires the authenticated writer of the named Fleet task")
 	}
@@ -124,4 +118,17 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 		Number: op.Number, Lease: op.Head, Branch: op.Branch,
 		Bundle: contract.ReviewBundleCheckout{ArtifactId: artifact.ID, Sha256: artifact.ContentHash, Size: artifact.Size},
 	}, nil
+}
+
+// reviewRecoveryTask binds the task of a reviewed rebase from the authenticated writer execution
+// when the caller names none, so the review limits apply to the writer's own task.
+func reviewRecoveryTask(q *Request, r *contract.SessionStartRequest, project, task string) string {
+	callerID := deref(r.CallerExecutionId)
+	if r.ReviewRecovery == nil || task != "" || callerID == "" || q.agent != "execution:"+callerID {
+		return task
+	}
+	if e, _ := executionMaybe(q, callerID); e != nil && e.ProjectID == project {
+		return e.TaskID
+	}
+	return task
 }
