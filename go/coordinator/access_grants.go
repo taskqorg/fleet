@@ -165,6 +165,9 @@ func accessPGRules(s contract.AccessScope) []string {
 func accessRecipe(g accessGrant, via string) []string {
 	if g.Kind == "youtrack" {
 		steps := []string{"YouTrack project " + deref(g.Scope.YoutrackProject)}
+		if g.Level != "read" {
+			steps = append(steps, "Fleet verifies the project-scoped comment app and attaches it if needed")
+		}
 		if len(g.People) > 0 {
 			steps = append(steps, "People: "+strings.Join(g.People, ", "))
 		}
@@ -674,7 +677,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		payload.Scope = *r.Scope
 	}
 	if r.Kind == "youtrack" {
-		if err := bindYoutrackAccessGrant(q, r.ProjectId, serverID, &payload); err != nil {
+		if err := bindYoutrackAccessGrant(q, r.ProjectId, serverID, string(r.Level), &payload); err != nil {
 			return no, err
 		}
 	} else {
@@ -837,7 +840,16 @@ func accessQuestionEnded(q *Request, questionID string, ev questionEvent) error 
 	switch {
 	case ev.To == "answered" && deref(ev.Answer) == approvalYes:
 		if grant.Kind == "youtrack" {
-			return accessGrantTransition(q, id, "ready")
+			g, _, err := accessGrantGet(q, id)
+			if err != nil {
+				return err
+			}
+			if err := verifyYoutrackGrantBinding(q, g); err != nil {
+				return err
+			}
+			if g.Level == "read" {
+				return accessGrantTransition(q, id, "ready")
+			}
 		}
 		return accessQueue(q, id, "provisioning", "provision")
 	case ev.To == "answered":
@@ -890,8 +902,8 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	if err != nil {
 		return contract.AccessGrantCheckReply{}, err
 	}
-	if g.Kind == "youtrack" {
-		return accessGrantView(g, via), fail(409, "YouTrack access uses the project connection and has no server probe")
+	if g.Kind == "youtrack" && g.State == "ready" {
+		return accessGrantView(g, via), verifyYoutrackGrantBinding(q, g)
 	}
 	switch g.State {
 	case "ready":
@@ -917,9 +929,15 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 	if err != nil {
 		return contract.AccessGrantRevokeReply{}, err
 	}
-	if g.Kind == "youtrack" && g.State == "ready" {
-		err = accessGrantTransition(q, g.ID, "revoked")
+	if g.Kind == "youtrack" && (g.State == "provisioning" || g.State == "ready" || g.State == "failed") {
+		if err := accessGrantTransition(q, g.ID, "revoking"); err != nil {
+			return accessGrantView(g, via), err
+		}
+		if err := accessGrantTransition(q, g.ID, "revoked"); err != nil {
+			return accessGrantView(g, via), err
+		}
 		g.State = "revoked"
+		err = q.db().AccessWorkDelete(q.ctx(), db.AccessWorkDeleteParams{GrantID: g.ID, Op: "provision"})
 		return accessGrantView(g, via), err
 	}
 	switch g.State {

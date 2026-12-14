@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json.schemastore.org/youtrack-app.json",
+  "name": "fleet-outside-access",
+  "title": "Fleet outside access",
+  "description": "Adds comments through an endpoint scoped to the YouTrack project.",
+  "version": "1.0.0",
+  "minYouTrackVersion": "2026.2.0",
+  "vendor": {"name": "Fleet"}
+}

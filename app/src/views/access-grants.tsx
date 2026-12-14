@@ -188,7 +188,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
     return g().kind !== 'files' ? `${s.database ?? '—'}: ${(s.tables ?? []).join(', ')}${except}` : (s.paths ?? []).join(', ');
   });
   // Check probes a ready grant again; on a failed one the server provisions it again (access_grant_check).
-  const canCheck = () => !youtrack() && (g().state === 'ready' || g().state === 'failed');
+  const canCheck = () => g().state === 'failed' || (!youtrack() && g().state === 'ready');
   const checkLabel = () => (g().state === 'failed' ? 'Provision again' : 'Check');
   // Revoke is the owner's (access_grant_revoke); a revoke that failed runs again.
   const canRevoke = () => !!me.data?.owner && !ENDED.has(g().state) && (g().state !== 'revoking' || !!g().error);

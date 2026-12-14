@@ -52,7 +52,19 @@ func hubYoutrackConnection(q *Request, project string) (*apiConnection, error) {
 	return c, nil
 }
 
-func bindYoutrackAccessGrant(q *Request, project, server string, payload *accessGrantPayload) error {
+func requireHubYoutrackLevel(c *apiConnection, level string) error {
+	if c == nil {
+		return fail(403, "YouTrack connection is unavailable to this Fleet project")
+	}
+	for _, tool := range hubYoutrackTools {
+		if youtrackLevelAllows(level, tool.level) && !slices.Contains(c.Tools, tool.name) {
+			return fail(403, "YouTrack connection needs "+tool.name+" for "+level+" access")
+		}
+	}
+	return nil
+}
+
+func bindYoutrackAccessGrant(q *Request, project, server, level string, payload *accessGrantPayload) error {
 	key := payload.Scope.YoutrackProject
 	if server != "" || !sameScope(payload.Scope, contract.AccessScope{YoutrackProject: key}) {
 		return fail(400, "YouTrack grants use scope.youtrackProject and no access server")
@@ -85,8 +97,8 @@ func bindYoutrackAccessGrant(q *Request, project, server string, payload *access
 	if err != nil {
 		return err
 	}
-	if c == nil {
-		return fail(403, "YouTrack connection is unavailable to this Fleet project")
+	if err := requireHubYoutrackLevel(c, level); err != nil {
+		return err
 	}
 	payload.YoutrackBinding = binding.ID
 	payload.YoutrackProjectID = binding.RemoteProjectID
@@ -115,14 +127,13 @@ func hubYoutrackGrants(q *Request, p *Person, project string, grants []accessGra
 			return b.ID == g.YoutrackBinding && b.RemoteProjectID == g.YoutrackProjectID &&
 				b.Instance == youtrackInstance && youtrackProjectKey.MatchString(b.RemoteProjectKey)
 		})
-		if idx < 0 || !grantAudienceAllows(g, p) {
+		if idx < 0 || !grantAudienceAllows(g, p) || requireHubYoutrackLevel(c, g.Level) != nil {
 			continue
 		}
 		b := rows[idx].YoutrackBinding
 		grant := hubYoutrackGrant{ID: g.ID, RemoteID: b.RemoteProjectID, Project: b.RemoteProjectKey, Level: g.Level}
 		for _, tool := range hubYoutrackTools {
-			if youtrackLevelAllows(g.Level, tool.level) && slices.Contains(c.Tools, tool.name) &&
-				(slices.Contains(c.Tools, "issue_get") || !slices.Contains(tool.required, "issue")) {
+			if youtrackLevelAllows(g.Level, tool.level) {
 				grant.Tools = append(grant.Tools, tool.name)
 			}
 		}
@@ -254,6 +265,8 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 			if strings.TrimSpace(args.Text) == "" {
 				return contract.CallLine{}, fail(400, "text is required")
 			}
+			// The transactional project handler resolves the current readable ID.
+			params["issue"] = issue.Key
 			params["text"] = args.Text
 		}
 		if tool == "issue_update" && args.Summary == nil && args.Description == nil {
@@ -272,9 +285,9 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 		return contract.CallLine{}, fail(400, "skip must be nonnegative")
 	}
 
-	// The provider path includes the immutable project ID, so a move after
-	// the metadata lookup cannot redirect the final request to another project.
-	if tool == "issues_search" {
+	// The mutation routes enforce the immutable project ID. Collection reads
+	// include the current project on each result and check it before returning.
+	if tool == "issues_search" || tool == "issue_comments" {
 		delete(params, "boundProject")
 	}
 	line := call(ctx, "outside_"+tool, params)
@@ -288,15 +301,27 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 		}
 		return line, fail(status, "YouTrack refused or could not complete the request")
 	}
-	if tool == "issues_search" {
+	if tool == "issues_search" || tool == "issue_comments" {
 		var rows []json.RawMessage
 		if json.Unmarshal(line.Output, &rows) != nil || rows == nil {
-			return line, fail(503, "Invalid YouTrack search response")
+			return line, fail(503, "Invalid YouTrack response")
 		}
 		kept := rows[:0]
 		for _, row := range rows {
-			match, ok := jsonAs[struct{ Project youtrackRef }](row)
-			if ok && match.Project.ID == grant.RemoteID {
+			match, ok := jsonAs[struct {
+				Project youtrackRef `json:"project"`
+				Issue   struct {
+					Project youtrackRef `json:"project"`
+				} `json:"issue"`
+			}](row)
+			if !ok {
+				continue
+			}
+			project := match.Project.ID
+			if tool == "issue_comments" {
+				project = match.Issue.Project.ID
+			}
+			if project == grant.RemoteID {
 				kept = append(kept, row)
 			}
 		}

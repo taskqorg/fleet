@@ -24,12 +24,17 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	e.opInto(t, "project_create", doc{"requestId": project, "id": project,
 		"content": doc{"settings": doc{"id": project, "name": "YouTrack fixture", "contextFiles": []string{}}, "contextFiles": []doc{}}}, owner, &doc{})
 	e.opInto(t, "people_update", doc{"email": email, "baseVersion": "", "name": "Fixture agent owner", "roles": []string{"operator"}, "projects": []string{project}}, owner, &doc{})
-	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: youtrackConnection, Provider: youtrackConnection, Intake: "all",
-			Tools: toolNames(youtrackConnection), Access: connAccess{Projects: []string{project}}})
-	}); err != nil {
-		t.Fatal(err)
+	setTools := func(tools []string) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: youtrackConnection, Provider: youtrackConnection, Intake: "all",
+				Tools: tools, Access: connAccess{Projects: []string{project}}})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	allTools := toolNames(youtrackConnection)
+	setTools(allTools)
 
 	issue := ytTestIssue(ytTestFirst, ytTestProject, ytTestReviewer, time.Now().Add(-time.Minute).UnixMilli())
 	issue.Key = issueKey
@@ -40,6 +45,7 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	oldOpen := youtrackOpen
 	t.Cleanup(func() { youtrackOpen = oldOpen })
 	var posts int
+	commentAppEnabled := false
 	youtrackOpen = func(_ context.Context, _ *App, pid string) (youtrackCall, func(), error) {
 		if pid != project {
 			t.Fatalf("Opened YouTrack for %s", pid)
@@ -49,20 +55,40 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 			switch tool {
 			case "outside_issues_search":
 				output = []youtrackIssue{provider.issues[ytTestFirst], provider.issues[ytTestRemoteOther]}
-			case "outside_issue_get", "outside_issue_comments", "outside_comment_add", "outside_issue_create", "outside_issue_update":
+			case "outside_comment_ready":
+				if !commentAppEnabled {
+					return contract.CallLine{Outcome: contract.CallOutcomeError, Status: 404, ErrorCode: new("http-404")}
+				}
+				output = doc{"ready": true}
+			case "outside_app":
+				output = doc{"id": "9-1", "version": "1.0.0"}
+			case "handoff_project_apps":
+				output = []doc{{"id": "9-2", "app": doc{"id": "9-1"}}}
+			case "handoff_app_settings":
+				spec := args.(youtrackSettingsArgs)
+				if spec.Project != ytTestProject || spec.Configuration != "9-2" || !spec.Enabled {
+					t.Fatalf("Wrong comment app activation: %+v", spec)
+				}
+				commentAppEnabled = true
+				output = doc{"isActive": true}
+			case "outside_issue_comments":
+				output = []doc{
+					{"id": "4-12", "text": "verification", "issue": doc{"project": doc{"id": ytTestProject}}},
+					{"id": "4-13", "text": "outside project", "issue": doc{"project": doc{"id": "0-99"}}},
+				}
+			case "outside_comment_add":
+				params := args.(map[string]any)
+				if params["boundProject"] != ytTestProject || params["issue"] != issueKey {
+					t.Fatalf("Wrong comment target: %v", params)
+				}
+				posts++
+				output = doc{"id": "4-12", "text": params["text"]}
+			case "outside_issue_get", "outside_issue_create", "outside_issue_update":
 				params := args.(map[string]any)
 				if params["boundProject"] != ytTestProject || tool != "outside_issue_create" && params["issue"] != ytTestFirst {
 					t.Fatalf("Wrong provider target: %s %v", tool, params)
 				}
-				switch tool {
-				case "outside_issue_comments":
-					output = []doc{{"id": "4-12", "text": "verification"}}
-				case "outside_comment_add":
-					posts++
-					output = doc{"id": "4-12", "text": params["text"]}
-				default:
-					output = provider.issues[ytTestFirst]
-				}
+				output = provider.issues[ytTestFirst]
 			default:
 				return provider.call(ctx, tool, args)
 			}
@@ -107,6 +133,14 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 			t.Fatalf("No approval for %+v", g)
 		}
 		e.opInto(t, "question_answer", doc{"questionId": *g.QuestionId, "answer": approvalYes}, owner, &doc{})
+		if g.Level != "read" {
+			if got := tools(person); len(got) != 0 {
+				t.Fatalf("Tools before comment app provisioning: %v", got)
+			}
+			if err := kitOf(e.app).passQueue(e.ctx, kitQueueNamed("access-work")); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	revoke := func(g contract.AccessGrantView) {
 		t.Helper()
@@ -165,7 +199,9 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	call("comment_add", doc{"issue": ytTestRemoteOther, "text": "Refuse by immutable ID"}, false)
 	call("comment_add", doc{"issue": "OTHER-1", "text": "Refuse by readable key"}, false)
 	call("comment_add", doc{"issue": issueKey, "text": "verification"}, true)
-	call("issue_comments", doc{"issue": issueKey}, true)
+	if reply := call("issue_comments", doc{"issue": issueKey}, true); strings.Contains(reply, "outside project") || !strings.Contains(reply, "verification") {
+		t.Fatalf("Comment scope: %s", reply)
+	}
 	if posts != 1 {
 		t.Fatalf("Provider accepted %d comments", posts)
 	}
@@ -190,6 +226,14 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	}
 	call("comment_add", doc{"issue": issueKey, "text": "Revoked"}, false)
 
+	withoutUpdate := slices.DeleteFunc(slices.Clone(allTools), func(name string) bool { return name == "issue_update" })
+	setTools(withoutUpdate)
+	status, _ := e.callJSON(t, "POST", "/api/ops/access_grant_ask", doc{"projectId": project, "requestId": "write-unavailable", "kind": "youtrack",
+		"level": "write", "people": []string{email}, "reason": "Missing update capability"}, owner)
+	if status != 403 {
+		t.Fatalf("Write grant accepted without issue_update: %d", status)
+	}
+	setTools(allTools)
 	write := ask("write")
 	approve(write)
 	if got := tools(person); len(got) != 6 {
@@ -198,6 +242,11 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	call("issue_create", doc{"summary": "Fixture", "project": doc{"id": "0-99"}}, false)
 	call("issue_create", doc{"summary": "Fixture"}, true)
 	call("issue_update", doc{"issue": issueKey, "description": ""}, true)
+	setTools(withoutUpdate)
+	if got := tools(person); len(got) != 0 {
+		t.Fatalf("Incomplete write grant advertised %v", got)
+	}
+	setTools(allTools)
 	lifecycleSQL(t, e, `UPDATE youtrack_binding SET remote_project_id = '0-99' WHERE project_id = 'yt-outside'`)
 	if got := tools(person); len(got) != 0 {
 		t.Fatalf("A rebound grant advertised %v", got)

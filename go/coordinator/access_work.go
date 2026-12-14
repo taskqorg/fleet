@@ -60,6 +60,13 @@ func accessWorkStep(q *Request, now time.Time, c *kitClaim) error {
 		}
 		return accessWorkRecord(q, now, g, out.Op, out)
 	}
+	if g.Kind == "youtrack" {
+		if err := verifyYoutrackGrantBinding(q, g); err != nil {
+			return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: err.Error()})
+		}
+		c.Call = youtrackAccessSetup(q.app, g)
+		return nil
+	}
 	p, err := accessPlanOf(q, g, w.Op)
 	if err != nil {
 		return accessWorkRecord(q, now, g, w.Op, accessOutcome{Error: err.Error()})
@@ -96,6 +103,11 @@ func accessPlanOf(q *Request, g accessGrant, op string) (accessPlan, error) {
 // accessWorkRecord: the outcome of one run. A provision or probe sets the probe and moves the grant to ready or failed;
 // a revoke that worked revokes it, one that failed keeps it revoking with its error (access_grant_revoke runs it again).
 func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out accessOutcome) error {
+	if g.Kind == "youtrack" && out.Error == "" {
+		if err := verifyYoutrackGrantBinding(q, g); err != nil {
+			out.Error = err.Error()
+		}
+	}
 	res := contract.AccessCheckResult{At: now.UnixMilli(), Ok: out.Error == "", Steps: out.Steps}
 	if out.Error != "" {
 		res.Error = &out.Error
@@ -124,7 +136,7 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 		if err = note("probe", res); err == nil {
 			err = accessGrantTransition(q, g.ID, "ready")
 		}
-		if err == nil {
+		if err == nil && g.Kind != "youtrack" {
 			err = accessConnectionUp(q, g, false)
 		}
 	default:
