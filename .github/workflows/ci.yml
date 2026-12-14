@@ -57,6 +57,47 @@ jobs:
           ' <<< "$jobs" > /dev/null; then
             echo "evidence=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$source (tree $tree)" >> "$GITHUB_OUTPUT"
           fi
+  # Main pushes run go on PDS18, which never writes the hosted build cache that merge groups restore. This job
+  # refreshes it on a hosted runner (public repository: no minutes cost). It is not a required check and runs the
+  # same gate, so the saved cache holds what go compiles.
+  go-cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FLEET_CI_PDS18 == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - uses: actions/cache/restore@v4
+        id: go-build-cache
+        timeout-minutes: 4
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-check-${{ hashFiles('go/**') }}
+          restore-keys: go-check-
+      - name: Clear Go caches on a miss
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-matched-key == ''
+        working-directory: go
+        run: go clean -cache -modcache
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run scripts/check.sh go
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        run: scripts/check.sh go
+      - uses: actions/cache/save@v4
+        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
   # Generated code unchanged, vet, the four binaries, go test (design rules and pure logic), the smoke on the real
   # coordinator against the runner's PostgreSQL (tests/trial/run.ts).
   go:
