@@ -275,22 +275,37 @@ func overlaps(p string, forbidden []string) bool {
 }
 
 func gitFetch(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool) bool {
+	_, ok := gitFetchBase(top, project, boundRepo, explicit, "")
+	return ok
+}
+
+// gitFetchBase fetches origin and answers the ref to base a new branch on. A plain fetch fails whole when any local ref
+// has a missing object ("bad object", "did not send all necessary objects"): its negotiation and connectivity check
+// read every local ref. With def set, fetchIsolated then brings the default branch in through a scratch repository and
+// answers its commit hash. Nothing local is deleted, rewritten or force-updated.
+func gitFetchBase(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, def string) (string, bool) {
 	fetchRepo := boundRepo
 	if fetchRepo == nil {
 		if explicit && len(project.Repos) > 0 {
 			// An explicit checkout that did not bind to any configured repository must never fetch
 			// using the primary repository's credentials.
-			return false
+			return "", false
 		}
 		fetchRepo = gitRepo(project, nil)
 	}
 	access, err := gitEnv(project, fetchRepo, connectionsDir())
 	if err != nil {
-		return false
+		return "", false
 	}
-	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "origin")
+	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-prune", "origin") // a failing fetch must never prune refs
 	gitApply(c, access)
-	return c.Run() == nil
+	if c.Run() == nil {
+		return "origin/" + def, true
+	}
+	if def == "" {
+		return "", false
+	}
+	return fetchIsolated(top, access, def)
 }
 
 // fetchOriginBranch verifies the checkout's origin matches the primary repo (when configured)
@@ -363,6 +378,81 @@ func fetchCommit(top string, project contract.ProjectContext, boundRepo *contrac
 		return errors.New("review-head-unreachable: commit " + sha + " is not on origin; push it before requesting the review")
 	}
 	return nil
+}
+
+// fetchIsolated: fetch <def> into a scratch bare repository that never reads top's refs, so a broken local branch cannot stop it. New objects are copied into top's pack directory
+// (additive), then the commit hash is answered.
+func fetchIsolated(top string, access []string, def string) (string, bool) {
+	git := func(dir string, args ...string) (string, bool) {
+		c := cleanCmd("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=user"}, args...)...)
+		c.Dir = dir
+		gitApply(c, access)
+		o, err := c.Output()
+		return strings.TrimSuffix(string(o), "\n"), err == nil // verbatim: a url may carry spaces
+	}
+	url, ok := git(top, "remote", "get-url", "origin")
+	if !ok || url == "" {
+		return "", false
+	}
+	gd, ok := git(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if !ok {
+		return "", false
+	}
+	tmp, err := os.MkdirTemp("", "fleet-fetch-")
+	if err != nil {
+		return "", false
+	}
+	defer os.RemoveAll(tmp)
+	if _, ok := git(tmp, "init", "--quiet", "--bare", "."); !ok {
+		return "", false
+	}
+	// Run in the checkout against the scratch git dir: Git resolves the origin url (relative, local with a colon,
+	// scp-style, https) exactly as a normal fetch does. No alternates: Git would read the checkout's broken refs; a full pack is larger but correct.
+	if _, ok := git(top, "--git-dir="+tmp, "fetch", "--quiet", "--no-prune", "--", url, "+refs/heads/"+def+":refs/heads/fetched"); !ok {
+		return "", false
+	}
+	sha, ok := git(tmp, "rev-parse", "--verify", "refs/heads/fetched^{commit}")
+	if !ok {
+		return "", false
+	}
+	if _, ok := git(tmp, "repack", "--quiet", "-a", "-d"); !ok {
+		return "", false
+	}
+	packs, _ := filepath.Glob(filepath.Join(tmp, "objects", "pack", "*.pack"))
+	for _, p := range packs {
+		for _, ext := range []string{".pack", ".idx"} { // pack first: an index without its pack is never visible
+			src := strings.TrimSuffix(p, ".pack") + ext
+			dst := filepath.Join(gd, "objects", "pack", filepath.Base(src))
+			if !exists(dst) && !copyAtomic(src, dst) {
+				return "", false
+			}
+		}
+	}
+	if _, ok := git(top, "cat-file", "-e", sha+"^{commit}"); !ok {
+		return "", false
+	}
+	return sha, true
+}
+
+// copyAtomic copies src to dst through a temporary name in dst's directory, so dst is never partial or replaced.
+func copyAtomic(src, dst string) bool {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return false
+	}
+	f, err := os.CreateTemp(filepath.Dir(dst), "tmp_fetch_")
+	if err != nil {
+		return false
+	}
+	_, werr := f.Write(b)
+	if cerr := f.Close(); werr != nil || cerr != nil || os.Chmod(f.Name(), 0o444) != nil {
+		os.Remove(f.Name())
+		return false
+	}
+	// Link never replaces: an existing dst (same content-addressed name) stays untouched.
+	lerr := os.Link(f.Name(), dst)
+	os.Remove(f.Name())
+	return lerr == nil || exists(dst)
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -540,14 +630,16 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 				baseRef = "refs/remotes/origin/" + branch
 			}
 			base = baseRef
-		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin && gitFetch(top, project, boundRepo, explicit) {
+		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin {
 			def := "main"
 			if boundRepo != nil && boundRepo.DefaultBranch != nil {
 				def = *boundRepo.DefaultBranch
 			} else if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {
 				def = *repos[0].DefaultBranch
 			}
-			base = "origin/" + def
+			if b, ok := gitFetchBase(top, project, boundRepo, explicit, def); ok {
+				base = b
+			}
 		}
 		args = append(args, base)
 	}
