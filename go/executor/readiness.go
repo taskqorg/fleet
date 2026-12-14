@@ -139,15 +139,46 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 		denied = forbidden[0]
 	}
 	if _, err := resolveAttemptContext(project, host, projectRootsFor(project, host), denied, ""); err != nil {
-		return contract.Readiness{HostId: host, Ok: false, Checks: []contract.ReadinessCheck{check("instruction-sources", host, err.Error())}}
-	}
-	if project.ContextSources != nil {
+		checks = append(checks, check("instruction-sources", host, err.Error()))
+	} else if project.ContextSources != nil {
 		checks = append(checks, check("instruction-sources", host, ""))
 	}
+	checkRemote := func(r *contract.ProjectRepo) contract.ReadinessCheck {
+		remote := str0(r.Remote)
+		access, aerr := gitEnv(project, r, connectionsDir())
+		failed := ""
+		switch {
+		case !validRemote(remote):
+			failed = "invalid-remote"
+		case aerr != nil:
+			failed = aerr.Error()
+		default:
+			g := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always", "ls-remote", "--exit-code", "--", remote, "HEAD")
+			gitApply(g, access)
+			var se strings.Builder
+			g.Stderr = &se
+			if err := g.Run(); err != nil {
+				var ee *exec.ExitError
+				if errors.As(err, &ee) {
+					failed = lsRemoteReason(ee.ExitCode(), se.String())
+				} else {
+					failed = "git-unavailable"
+				}
+			}
+		}
+		target := remote
+		if r.Id != nil {
+			target = *r.Id
+		}
+		return check("remote", target, failed)
+	}
+	boundHere := false
+	checkedRepos := map[int]bool{}
 	for _, env := range project.Environments {
 		if str0(env.HostId) != host {
 			continue
 		}
+		boundHere = true
 		path := str0(env.CheckoutPath)
 		f := ""
 		if !exists(filepath.Join(path, ".git")) {
@@ -159,33 +190,8 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 			if env.Repo != nil && (r.Id == nil || *r.Id != *env.Repo) {
 				continue
 			}
-			remote := str0(r.Remote)
-			access, aerr := gitEnv(project, r, connectionsDir())
-			failed := ""
-			switch {
-			case !validRemote(remote):
-				failed = "invalid-remote"
-			case aerr != nil:
-				failed = aerr.Error()
-			default:
-				g := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always", "ls-remote", "--exit-code", "--", remote, "HEAD")
-				gitApply(g, access)
-				var se strings.Builder
-				g.Stderr = &se
-				if err := g.Run(); err != nil {
-					var ee *exec.ExitError
-					if errors.As(err, &ee) {
-						failed = lsRemoteReason(ee.ExitCode(), se.String())
-					} else {
-						failed = "git-unavailable"
-					}
-				}
-			}
-			target := remote
-			if r.Id != nil {
-				target = *r.Id
-			}
-			checks = append(checks, check("remote", target, failed))
+			checkedRepos[i] = true
+			checks = append(checks, checkRemote(r))
 		}
 		if project.Scripts != nil && project.Scripts.Setup != nil {
 			first := ""
@@ -198,6 +204,30 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 			}
 			checks = append(checks, check("setup", first, f))
 		}
+	}
+	if !boundHere && len(project.Repos) > 0 {
+		checks = append(checks, check("checkout", host, "checkout-missing"))
+	}
+	for i := range project.Repos {
+		if !checkedRepos[i] {
+			checks = append(checks, checkRemote(&project.Repos[i]))
+		}
+	}
+	for i := range project.Repos {
+		r := &project.Repos[i]
+		ref, ok := contract.ParseRepoRemote(str0(r.Remote), str0(r.Forge), str0(r.Host))
+		if !ok {
+			continue
+		}
+		target := ref.Slug
+		if ref.Provider == "gitlab" {
+			target = ref.Host + "/" + ref.Slug
+		}
+		f := ""
+		if !forgeRepoGrantedRef(ref) {
+			f = "forge-repository-not-granted"
+		}
+		checks = append(checks, check("forge-repo", target, f))
 	}
 	var harnesses []string
 	for _, v := range project.Roles {

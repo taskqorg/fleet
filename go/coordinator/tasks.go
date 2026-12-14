@@ -2228,6 +2228,12 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
+	projectPrep := isProjectPreparationQuestion(cur.Data)
+	if projectPrep {
+		if err := recheckProjectPreparation(q, deref(cur.ProjectID)); err != nil {
+			return nil, err
+		}
+	}
 	if autoStall {
 		if err := applyWorkStallAnswer(q, cur, stall, answer); err != nil {
 			return nil, err
@@ -2256,7 +2262,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if err != nil {
 			return nil, err
 		}
-	} else if (ownerAction == nil || answer == declineOwnerAction) && !managedRecovery && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
+	} else if (ownerAction == nil || answer == declineOwnerAction) && !projectPrep && !managedRecovery && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
 		if err := wakeQuestionReply(q, cur); err != nil {
 			return nil, err
 		}

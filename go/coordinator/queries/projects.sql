@@ -65,3 +65,55 @@ SELECT project_id, method_id, (extract(epoch FROM selected_at) * 1000)::bigint A
 FROM project_recommendation
 WHERE tombstoned_at IS NULL AND selected_at > now() - make_interval(days => @days::integer)
 ORDER BY selected_at DESC, project_id;
+
+-- name: ProjectHostPreparationLatest :many
+-- Latest prepare_checkout and readiness host jobs per host for a project, with the readiness event payload when present.
+SELECT DISTINCT ON (c.host_id, c.kind)
+  c.host_id,
+  c.kind,
+  c.execution_id,
+  c.status AS command_status,
+  c.payload AS command_payload,
+  e.state AS execution_state,
+  coalesce(e.problem, '') AS execution_error,
+  (extract(epoch FROM coalesce(e.ended_at, e.updated_at)) * 1000)::bigint AS observed_at_ms,
+  (extract(epoch FROM coalesce(e.started_at, e.updated_at)) * 1000)::bigint AS created_at_ms,
+  (
+    SELECT ev.payload->'data'
+    FROM event ev
+    WHERE NOT ev.delta AND ev.execution_id = c.execution_id AND ev.type = 'readiness'
+    ORDER BY ev.event_seq DESC, ev.seq DESC
+    LIMIT 1
+  )::jsonb AS readiness_data
+FROM command c
+JOIN execution e ON e.id = c.execution_id
+WHERE c.project_id = @project_id::text
+  AND c.kind IN ('prepare-checkout', 'readiness')
+  AND c.host_id IS NOT NULL
+  AND c.tombstoned_at IS NULL
+  AND e.tombstoned_at IS NULL
+ORDER BY c.host_id, c.kind, c.seq DESC;
+
+-- name: ProjectPreparationOpenQuestion :many
+-- Open owner_action preparation questions for a project (at most one by invariant).
+SELECT * FROM question
+WHERE project_id = @project_id::text
+  AND state = 'open'
+  AND tombstoned_at IS NULL
+  AND data->>'ownerActionReason' = 'project_preparation'
+ORDER BY seq DESC
+FOR UPDATE;
+
+-- name: ProjectPreparationQuestionUpdate :exec
+UPDATE question SET text = @text::text, data = @data::jsonb WHERE id = @id::text AND state = 'open';
+
+-- name: ProjectPreparationPendingProjects :many
+-- Projects with a recent prepare_checkout or readiness command whose preparation wave may need grace reconciliation.
+SELECT DISTINCT c.project_id
+FROM command c
+JOIN execution e ON e.id = c.execution_id
+WHERE c.kind IN ('prepare-checkout', 'readiness')
+  AND c.project_id IS NOT NULL
+  AND c.tombstoned_at IS NULL
+  AND e.tombstoned_at IS NULL
+  AND e.updated_at >= now() - interval '15 minutes';

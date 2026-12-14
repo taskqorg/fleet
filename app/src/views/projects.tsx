@@ -506,6 +506,13 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                 <For each={doc.data?.setup?.checks.filter(c => c.state !== 'not_applicable')}>{c =>
                   <KvRow label={setupCheckLabel[c.kind]} value={setupStateLabel[c.state]} meta={c.nextAction ?? undefined} />
                 }</For>
+                <For each={doc.data?.setup?.hosts ?? []}>{h =>
+                  <KvRow
+                    label={`Host ${h.hostId}`}
+                    value={h.reasonCode === 'host_offline' ? 'Offline' : setupStateLabel[h.state]}
+                    meta={h.missing.length ? h.missing.join(' · ') : h.checkoutPath ?? undefined}
+                  />
+                }</For>
               </DetailSection>
               <DetailSection title="Placement">
                 <Button label="Balancing" icon="sliders-horizontal" kind="quiet" returnKey="setup-balancing"

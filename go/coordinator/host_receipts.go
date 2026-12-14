@@ -522,6 +522,10 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		if err != nil {
 			return nil, "", err
 		}
+	} else if !wasFinal && kind == string(contract.CommandKindPrepareCheckout) && status == "failed" {
+		if err := settleProjectCheckoutFailed(q, &e, c); err != nil {
+			return nil, "", err
+		}
 	}
 	if !wasFinal && b.NativeSpawn != nil {
 		observeNativeSpawn(q, &e, &c, b)
@@ -736,6 +740,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		afterCommit(q, func() {
 			a.wakeDispatch()
 		})
+	}
+	if !wasFinal && kind == "readiness" && (status == "completed" || status == "failed") && e.ProjectID != "" {
+		if err := reconcileProjectPreparationQuestion(q, e.ProjectID); err != nil {
+			return nil, "", err
+		}
 	}
 	if kind == string(contract.CommandKindPublishing) && (status == "completed" || status == "failed" || status == "stopped") {
 		cid, st, errMsg := c.ID, status, e.Error

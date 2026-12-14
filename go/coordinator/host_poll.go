@@ -1764,13 +1764,18 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					Update         json.RawMessage                     `json:"update"`
 					PollError      json.RawMessage                     `json:"pollError"`
 					BrowserTargets []contract.BrowserTargetObservation `json:"browserTargets"`
+					OnlineSince    int64                               `json:"onlineSince"`
 
 					UpdateDrainBlocker      *string                           `json:"updateDrainBlocker"`
 					AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
 				}
 				var prev *previousPoll
+				var prevSeenMs int64
 				if r, err := wq.db().HostObservationOf(wq.ctx(), host); err == nil {
-					if r.LastSeenAt != nil && r.LastSeenAt.UnixMilli() > now {
+					if r.LastSeenAt != nil {
+						prevSeenMs = r.LastSeenAt.UnixMilli()
+					}
+					if prevSeenMs > now {
 						if flushStores {
 							afterCommit(wq, func() { settlement = "superseded" })
 						}
@@ -1794,6 +1799,11 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				}
 				var prevUpdate any
 				row := obs
+				if prev == nil || prev.OnlineSince == 0 || (prevSeenMs > 0 && now-prevSeenMs >= hostStaleMs) {
+					row.OnlineSince = now
+				} else {
+					row.OnlineSince = prev.OnlineSince
+				}
 				var priorProbe *contract.AntigravitySandboxProbe
 				if prev != nil {
 					priorProbe = prev.AntigravitySandboxProbe
@@ -2164,6 +2174,7 @@ type hostPollObservationPayload struct {
 	Update           any                                 `json:"update,omitempty"`
 	Stores           any                                 `json:"stores"`
 	Load             *hostLoadObservation                `json:"load,omitempty"`
+	OnlineSince      int64                               `json:"onlineSince,omitempty"`
 	Drain            *contract.DrainReport               `json:"drain,omitempty"`
 	Pacing           *contract.HostUpdatePacing          `json:"pacing,omitempty"`
 	PollError        json.RawMessage                     `json:"pollError,omitempty"`

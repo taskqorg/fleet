@@ -1658,6 +1658,7 @@ func (v ProjectRetentionState) Valid() bool {
 
 type ProjectSetup struct {
 	Checks []ProjectSetupCheck `json:"checks"`
+	Hosts  []ProjectSetupHost  `json:"hosts,omitempty"`
 	State  ProjectSetupState   `json:"state"`
 }
 
@@ -1668,6 +1669,11 @@ func (v *ProjectSetup) Validate() error {
 	}
 	for i := range v.Checks {
 		if err := Check(&v.Checks[i], "checks"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Hosts {
+		if err := Check(&v.Hosts[i], "hosts"); err != nil {
 			return err
 		}
 	}
@@ -1741,6 +1747,39 @@ func (v ProjectSetupCheckState) Valid() bool {
 		}
 	}
 	return false
+}
+
+type ProjectSetupHost struct {
+	Access       ProjectSetupCheckState `json:"access"`
+	Checkout     ProjectSetupCheckState `json:"checkout"`
+	CheckoutPath *string                `json:"checkoutPath,omitempty"`
+	ExecutionId  *string                `json:"executionId"`
+	ForgeRepo    ProjectSetupCheckState `json:"forgeRepo"`
+	HostId       string                 `json:"hostId"`
+	Missing      []string               `json:"missing"`
+	ObservedAt   *int64                 `json:"observedAt"`
+	ReasonCode   string                 `json:"reasonCode"`
+	State        ProjectSetupCheckState `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ProjectSetupHost) Validate() error {
+	if err := Check(&v.Access, "access"); err != nil {
+		return err
+	}
+	if err := Check(&v.Checkout, "checkout"); err != nil {
+		return err
+	}
+	if err := Check(&v.ForgeRepo, "forgeRepo"); err != nil {
+		return err
+	}
+	if v.Missing == nil {
+		return Missing("missing")
+	}
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
 }
 
 type ProjectSetupState string

@@ -69,3 +69,83 @@ func TestReadinessHarnessNotOffered(t *testing.T) {
 		t.Fatalf("misplaced Claude passes: %s", enc(r))
 	}
 }
+
+func TestReadinessPreparationDefectClasses(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name      string
+		forgeList string
+		project   M
+		wantCheck string
+		wantStat  string
+		wantReas  string
+	}{
+		{
+			name:      "F1 secondary repo remote checked despite primary binding",
+			forgeList: "taskqorg/a,taskqorg/b",
+			project: M{
+				"environments": []any{M{"hostId": "h1", "checkoutPath": dir, "repo": "a"}},
+				"repos": []any{
+					M{"id": "a", "remote": "https://github.com/taskqorg/a.git", "forge": "github", "connection": "missing-a"},
+					M{"id": "b", "remote": "https://github.com/taskqorg/b.git", "forge": "github", "connection": "missing-b"},
+				},
+			},
+			wantCheck: "remote:b",
+			wantStat:  "failed",
+			wantReas:  "connections-unconfigured",
+		},
+		{
+			name:      "F2 default execution.forge false still checks FLEET_FORGE_REPOSITORIES missing",
+			forgeList: "",
+			project: M{
+				"repos": []any{M{"id": "main", "remote": "https://github.com/taskqorg/demo.git", "forge": "github"}},
+			},
+			wantCheck: "forge-repo:taskqorg/demo",
+			wantStat:  "failed",
+			wantReas:  "forge-repository-not-granted",
+		},
+		{
+			name:      "F2 default execution.forge false passes forge-repo when granted",
+			forgeList: "taskqorg/demo",
+			project: M{
+				"repos": []any{M{"id": "main", "remote": "https://github.com/taskqorg/demo.git", "forge": "github"}},
+			},
+			wantCheck: "forge-repo:taskqorg/demo",
+			wantStat:  "ok",
+			wantReas:  "",
+		},
+		{
+			name:      "F3 failed instruction-sources does not skip forge-repo and remote",
+			forgeList: "",
+			project: M{
+				"repos": []any{M{"id": "main", "remote": "https://github.com/taskqorg/private.git", "forge": "github", "connection": "priv"}},
+				"contextSources": []any{M{
+					"repo": "main", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					"core": []any{M{"path": "README.md", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+				}},
+			},
+			wantCheck: "forge-repo:taskqorg/private",
+			wantStat:  "failed",
+			wantReas:  "forge-repository-not-granted",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FLEET_FORGE_REPOSITORIES", tc.forgeList)
+			t.Setenv("FLEET_CONNECTIONS_DIR", "")
+			e := &executor{host: "h1"}
+			r := e.readiness(M{"projectId": "fixture", "project": tc.project}, "")
+			found := false
+			for _, c := range r.Checks {
+				if c.Check+":"+c.Target == tc.wantCheck {
+					found = true
+					if string(c.Status) != tc.wantStat || str0(c.Reason) != tc.wantReas {
+						t.Fatalf("check %s got status=%s reason=%q, want %s/%q", tc.wantCheck, c.Status, str0(c.Reason), tc.wantStat, tc.wantReas)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("missing check %s in %s", tc.wantCheck, enc(r))
+			}
+		})
+	}
+}
