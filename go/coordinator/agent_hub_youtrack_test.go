@@ -77,15 +77,15 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 					{"id": "4-13", "text": "outside project", "issue": doc{"project": doc{"id": "0-99"}}},
 				}
 			case "outside_comment_add":
-				params := args.(map[string]any)
-				if params["boundProject"] != ytTestProject || params["issue"] != issueKey {
+				params := args.(hubYoutrackProviderArgs)
+				if params.BoundProject != ytTestProject || params.Issue != issueKey {
 					t.Fatalf("Wrong comment target: %v", params)
 				}
 				posts++
-				output = doc{"id": "4-12", "text": params["text"]}
+				output = doc{"id": "4-12", "text": params.Text}
 			case "outside_issue_get", "outside_issue_create", "outside_issue_update":
-				params := args.(map[string]any)
-				if params["boundProject"] != ytTestProject || tool != "outside_issue_create" && params["issue"] != ytTestFirst {
+				params := args.(hubYoutrackProviderArgs)
+				if params.BoundProject != ytTestProject || tool != "outside_issue_create" && params.Issue != ytTestFirst {
 					t.Fatalf("Wrong provider target: %s %v", tool, params)
 				}
 				output = provider.issues[ytTestFirst]

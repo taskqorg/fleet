@@ -23,6 +23,7 @@ func TestArgumentsFitObjects(t *testing.T) {
 	for name, change := range map[string]func(M){
 		"scope as a string": func(m M) { m["scope"] = "revilio_db" },
 		"scope missing":     func(m M) { delete(m, "scope") },
+		"server missing":    func(m M) { delete(m, "server") },
 		"reason blank":      func(m M) { m["reason"] = " " },
 		"unknown field":     func(m M) { m["projectX"] = "x" },
 	} {
@@ -34,6 +35,9 @@ func TestArgumentsFitObjects(t *testing.T) {
 		if err := argumentsFit("access_grant_ask", m); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	if err := argumentsFit("access_grant_ask", M{"requestId": "yt", "kind": "youtrack", "level": "comment", "reason": "issue review"}); err != nil {
+		t.Fatalf("YouTrack grant without a server or explicit scope refused: %v", err)
 	}
 	if err := argumentsFit("connections_key_request", M{"requestId": "r", "connection": "tavily"}); err != nil {
 		t.Errorf("string tool refused: %v", err)

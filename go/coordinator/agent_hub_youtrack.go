@@ -32,7 +32,7 @@ var hubYoutrackTools = []hubYoutrackTool{
 	{"issue_comments", "read", "Read issue comments in the bound YouTrack project.", []string{"issue"}, []string{"skip"}},
 	{"comment_add", "comment", "Add a comment to an issue in the bound YouTrack project.", []string{"issue", "text"}, nil},
 	{"issue_create", "write", "Create an issue in the bound YouTrack project.", []string{"summary"}, []string{"description"}},
-	{"issue_update", "write", "Update an issue's summary or description in the bound YouTrack project.", []string{"issue"}, []string{"summary", "description"}},
+	{"issue_update", "write", "Edit an issue's summary or description in the bound YouTrack project.", []string{"issue"}, []string{"summary", "description"}},
 }
 
 func youtrackLevelAllows(level, required string) bool {
@@ -232,15 +232,25 @@ func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext,
 	return out, err
 }
 
+type hubYoutrackProviderArgs struct {
+	BoundProject string  `json:"boundProject,omitempty"`
+	Issue        string  `json:"issue,omitempty"`
+	Query        string  `json:"query,omitempty"`
+	Skip         *int    `json:"skip,omitempty"`
+	Text         string  `json:"text,omitempty"`
+	Summary      *string `json:"summary,omitempty"`
+	Description  *string `json:"description,omitempty"`
+}
+
 func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, grant hubYoutrackGrant, args hubYoutrackArgs) (contract.CallLine, error) {
-	params := map[string]any{"boundProject": grant.RemoteID}
+	params := hubYoutrackProviderArgs{BoundProject: grant.RemoteID}
 	switch tool {
 	case "issues_search":
-		params["query"] = "project: " + grant.Project
+		params.Query = "project: " + grant.Project
 		if query := strings.TrimSpace(args.Query); query != "" {
-			params["query"] = "project: " + grant.Project + " (" + query + ")"
+			params.Query = "project: " + grant.Project + " (" + query + ")"
 		}
-		params["skip"] = args.Skip
+		params.Skip = &args.Skip
 	case "issue_create":
 		if args.Summary == nil || strings.TrimSpace(*args.Summary) == "" {
 			return contract.CallLine{}, fail(400, "summary is required")
@@ -257,29 +267,24 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 		if err != nil {
 			return contract.CallLine{}, err
 		}
-		params["issue"] = issue.ID
+		params.Issue = issue.ID
 		if tool == "issue_comments" {
-			params["skip"] = args.Skip
+			params.Skip = &args.Skip
 		}
 		if tool == "comment_add" {
 			if strings.TrimSpace(args.Text) == "" {
 				return contract.CallLine{}, fail(400, "text is required")
 			}
 			// The transactional project handler resolves the current readable ID.
-			params["issue"] = issue.Key
-			params["text"] = args.Text
+			params.Issue = issue.Key
+			params.Text = args.Text
 		}
 		if tool == "issue_update" && args.Summary == nil && args.Description == nil {
 			return contract.CallLine{}, fail(400, "summary or description is required")
 		}
 	}
 	if tool == "issue_create" || tool == "issue_update" {
-		if args.Summary != nil {
-			params["summary"] = *args.Summary
-		}
-		if args.Description != nil {
-			params["description"] = *args.Description
-		}
+		params.Summary, params.Description = args.Summary, args.Description
 	}
 	if args.Skip < 0 {
 		return contract.CallLine{}, fail(400, "skip must be nonnegative")
@@ -288,7 +293,7 @@ func runHubYoutrackTool(ctx context.Context, call youtrackCall, tool string, gra
 	// The mutation routes enforce the immutable project ID. Collection reads
 	// include the current project on each result and check it before returning.
 	if tool == "issues_search" || tool == "issue_comments" {
-		delete(params, "boundProject")
+		params.BoundProject = ""
 	}
 	line := call(ctx, "outside_"+tool, params)
 	if line.Outcome != contract.CallOutcomeOk {
