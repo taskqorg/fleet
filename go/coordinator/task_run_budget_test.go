@@ -35,6 +35,11 @@ func TestTaskRunBudgetProjectSetting(t *testing.T) {
 		{`2E+0`, "2"},
 		{`1.5e1`, "15"},
 		{`100`, "100"},
+		{`2147483648`, "2147483648"},
+		{`2147483648.0`, "2147483648"},
+		{`2147483648e0`, "2147483648"},
+		{`1e12`, "1000000000000"},
+		{`9007199254740991`, "9007199254740991"},
 	}
 	for _, tc := range validCases {
 		in := json.RawMessage(`{"taskRunBudget":` + tc.raw + `}`)
@@ -49,7 +54,7 @@ func TestTaskRunBudgetProjectSetting(t *testing.T) {
 
 	// Invalid values fail with 400 Invalid project setting taskRunBudget.
 	invalidCases := []string{
-		`-1`, `-2.0`, `2.5`, `0.1`, `1e-1`, `null`, `"15"`, `true`, `false`, `[]`, `{}`, `1e309`, `99999999999999999999`,
+		`-1`, `-2.0`, `2.5`, `0.1`, `1e-1`, `null`, `"15"`, `true`, `false`, `[]`, `{}`, `1e309`, `9007199254740992`, `99999999999999999999`,
 	}
 	for _, raw := range invalidCases {
 		in := json.RawMessage(`{"taskRunBudget":` + raw + `}`)
@@ -587,5 +592,204 @@ func TestTaskRunBudgetConcurrentAdmissionLock(t *testing.T) {
 		`SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
 		taskRunBudgetCause(taskID)).Scan(&openProblems); err != nil || openProblems != 1 {
 		t.Fatalf("openProblems=%d err=%v, want 1", openProblems, err)
+	}
+}
+
+func TestTaskRunBudgetExcludesRejectedNativeLaunchModes(t *testing.T) {
+	cases := []struct {
+		name               string
+		receiptBeforeEvent bool
+		pauseDuringReject  bool
+		detachedReviewer   bool
+		bindingMismatch    bool
+	}{
+		{name: "late_event_after_receipt", receiptBeforeEvent: true},
+		{name: "deferred_replacement_paused", pauseDuringReject: true},
+		{name: "detached_reviewer_rejected", detachedReviewer: true},
+		{name: "binding_mismatch_preparation", bindingMismatch: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			const pid = "native-mode-proj"
+			const host = "codex-mode-host"
+			hostToken := e.registerHost(t, host)
+			headers := map[string]string{"Authorization": "Bearer " + hostToken}
+			var proj projectWriteResult
+			e.opInto(t, "project_create", doc{
+				"requestId": "native-mode-proj-" + tc.name,
+				"id":        pid,
+				"content": doc{
+					"settings": doc{
+						"id":            pid,
+						"name":          "Native Mode Budget",
+						"contextFiles":  []string{"rules.md"},
+						"roles":         doc{"worker": "coding-worker", "reviewer": "claude-reviewer"},
+						"taskRunBudget": 2,
+					},
+					"contextFiles": []doc{{"path": "rules.md", "text": "Invented."}},
+				},
+			}, e.ownerHeaders(), &proj)
+
+			taskID := "task-" + tc.name
+			writerSID := "writer-" + tc.name
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,expected_outcome,state,directed_by)
+				VALUES ($1,$2,'Rejected launch mode','Excluded from budget','in_progress',$3)`,
+				taskID, pid, testOwnerEmail)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				s := agentSession{
+					ID:              writerSID,
+					CreatedAt:       nowMs(),
+					ProjectID:       pid,
+					TaskID:          taskID,
+					HostID:          host,
+					DirectedBy:      testOwnerEmail,
+					AgentConfig:     jsonBytes(doc{"id": "coding-worker", "harness": "codex"}),
+					NativeSessionID: "rejected-thread",
+					NativeSessions:  map[string]agentNative{"codex": {NativeSessionID: "rejected-thread"}},
+				}
+				return sessionPut(q, &s)
+			}); err != nil {
+				t.Fatalf("create writer session: %v", err)
+			}
+			// Run 1 (succeeded).
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,host_id,harness,directed_by,data)
+				VALUES ('mode-run-1','agent_run','succeeded','confirmed',$1,$2,$3,$4,'codex',$5,$6)`,
+				pid, taskID, writerSID, host, testOwnerEmail,
+				jsonBytes(doc{"id": "mode-run-1", "sessionId": writerSID, "projectId": pid, "taskId": taskID}))
+			lifecycleSQL(t, e, `INSERT INTO message(id,session_id,execution_id,text,payload)
+				VALUES ('mode-msg-1',$1,'mode-run-1','Prior turn.','{}')`, writerSID)
+
+			targetSID := writerSID
+			if tc.detachedReviewer {
+				targetSID = "reviewer-" + tc.name
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					rs := agentSession{
+						ID:              targetSID,
+						CreatedAt:       nowMs(),
+						ProjectID:       pid,
+						ReviewTaskID:    taskID,
+						Access:          "read",
+						Branch:          ptr(false),
+						Role:            "reviewer",
+						HostID:          host,
+						DirectedBy:      testOwnerEmail,
+						AgentConfig:     jsonBytes(doc{"id": "claude-reviewer", "harness": "codex"}),
+						NativeSessionID: "rejected-thread",
+						NativeSessions:  map[string]agentNative{"codex": {NativeSessionID: "rejected-thread"}},
+					}
+					return sessionPut(q, &rs)
+				}); err != nil {
+					t.Fatalf("create reviewer session: %v", err)
+				}
+			}
+
+			// Admit Run 2 (reaches budget = 2).
+			var cmd dispatchStartCommand
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + targetSID}, func(q *Request) error {
+				s, err := sessionByID(q, targetSID)
+				if err != nil {
+					return err
+				}
+				run, err := agentEnqueue(q, &s, "Second turn.", "mode-run-2", nil, nil, host, nil)
+				if err != nil {
+					return err
+				}
+				d, err := executionGetAs[dispatchExecution](q, run.ID)
+				if err != nil {
+					return err
+				}
+				cmd, err = e.app.startCommand(q, &d, host, nil)
+				return err
+			}); err != nil {
+				t.Fatalf("admit run 2: %v", err)
+			}
+			replayLaunchReceipt(t, e, headers, host, cmd.ID, cmd.ExecutionID, contract.ReceiptStatusStarted, "")
+
+			if tc.pauseDuringReject {
+				lifecycleSQL(t, e, `UPDATE task SET state='paused' WHERE id=$1`, taskID)
+			}
+
+			var ev contract.HostEvent
+			if tc.bindingMismatch {
+				ev = contract.HostEvent{
+					Id: cmd.ID + "-1", Seq: 1, Type: "preparation.failed", Timestamp: nowMs(),
+					Data: json.RawMessage(`{"type":"preparation.failed","reason":"native account/session binding mismatch"}`),
+				}
+			} else {
+				ev = contract.HostEvent{
+					Id: cmd.ID + "-1", Seq: 1, Type: "protocol.failed", Timestamp: nowMs(),
+					Data: json.RawMessage(`{"type":"protocol.failed","error":"native resume failed before the turn started","reason":"thread/resume rejected by Codex (RPC -32603)","resumeRejected":true,"detail":"rollout store busy"}`),
+				}
+			}
+			closeEv := contract.HostEvent{
+				Id: cmd.ID + "-2", Seq: 2, Type: "process.closed", Timestamp: nowMs(),
+				Data: json.RawMessage(`{"exitCode":0,"stdoutClosed":false,"turnCompleted":false,"cleanupUnknown":false,"observedOwnedProcessesRemaining":false}`),
+			}
+			rcpt := contract.Receipt{
+				HostId: host, CommandId: cmd.ID, ExecutionId: cmd.ExecutionID,
+				Status: contract.ReceiptStatusFailed, Error: ptr("native resume failed before the turn started"),
+				Artifacts: []string{}, ProcessClosed: &closeEv,
+			}
+
+			sendEvent := func() {
+				if code, body := e.callJSON(t, "POST", "/api/hosts/events", contract.HostEvents{
+					HostId: host, ExecutionId: cmd.ExecutionID, Events: []contract.HostEvent{ev},
+				}, headers); code != http.StatusOK {
+					t.Fatalf("rejection event: %d %v", code, body)
+				}
+			}
+			sendReceipt := func() {
+				if code, body := e.callJSON(t, "POST", "/api/hosts/receipts", rcpt, headers); code != http.StatusOK {
+					t.Fatalf("failed receipt: %d %v", code, body)
+				}
+			}
+
+			if tc.receiptBeforeEvent {
+				sendReceipt()
+				sendEvent()
+			} else {
+				sendEvent()
+				sendReceipt()
+			}
+
+			if tc.pauseDuringReject {
+				lifecycleSQL(t, e, `UPDATE task SET state='in_progress' WHERE id=$1`, taskID)
+			}
+
+			// Because run 2 was a rejected native launch, it is excluded from the budget so a fresh turn is admitted.
+			var freshID string
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + targetSID}, func(q *Request) error {
+				s, err := sessionLocked(q, targetSID)
+				if err != nil {
+					return err
+				}
+				run, err := agentEnqueue(q, &s, "Fresh replacement turn.", "mode-run-fresh", nil, nil, host, nil)
+				if err != nil {
+					return err
+				}
+				freshID = run.ID
+				return nil
+			}); err != nil {
+				t.Fatalf("fresh turn after rejected native launch failed: %v", err)
+			}
+			if freshID == "" {
+				t.Fatal("expected fresh execution id")
+			}
+
+			// Now count is 2 (run 1 + fresh turn); a 3rd run must be refused.
+			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, freshID)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + targetSID}, func(q *Request) error {
+				s, err := sessionLocked(q, targetSID)
+				if err != nil {
+					return err
+				}
+				_, err = agentEnqueue(q, &s, "Over budget turn.", "mode-run-over", nil, nil, host, nil)
+				return err
+			}); err == nil || !strings.Contains(err.Error(), "run budget reached (2 runs)") {
+				t.Fatalf("over-budget turn = %v, want run budget reached (2 runs)", err)
+			}
+		})
 	}
 }

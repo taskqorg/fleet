@@ -282,7 +282,7 @@ SELECT EXISTS (
 
 -- name: TaskAgentRunCount :one
 -- Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery),
--- excluding host-fault attempt copies and rejected native launches (including in-flight replacements).
+-- excluding host-fault attempt copies and rejected native launches.
 SELECT count(*)::bigint
 FROM execution e
 WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
@@ -290,10 +290,10 @@ WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.data ? 'resumeReplacing');
+  AND NOT (e.data ? 'nativeLaunchRejected');
 
--- name: ExecutionMarkResumeReplacing :exec
--- Mark a rejected native launch excluded before admitting its replacement inside the savepoint.
+-- name: ExecutionMarkNativeLaunchRejected :exec
+-- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
 UPDATE execution
-SET data = data || '{"resumeReplacing":true}'::jsonb
+SET data = data || '{"nativeLaunchRejected":true}'::jsonb
 WHERE id = @id::text;

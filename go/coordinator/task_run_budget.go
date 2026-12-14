@@ -15,6 +15,7 @@ import (
 
 const (
 	defaultTaskRunBudget = 15
+	maxTaskRunBudget     = int64(1<<53 - 1) // exact IEEE-754 / JSON safe integer bound preserved by openObject
 	taskRunBudgetSource  = "task-run-budget"
 )
 
@@ -28,7 +29,7 @@ func taskRunBudgetMessage(count int64) string {
 
 // parseTaskRunBudget parses taskRunBudget as a non-negative whole number in any valid JSON number form
 // (including 2.0, 2e0, 1.5e1). 0 disables the budget.
-func parseTaskRunBudget(raw json.RawMessage) (int, bool) {
+func parseTaskRunBudget(raw json.RawMessage) (int64, bool) {
 	if jsType(raw) != "number" {
 		return 0, false
 	}
@@ -46,13 +47,13 @@ func parseTaskRunBudget(raw json.RawMessage) (int, bool) {
 		return 0, false
 	}
 	v := n.Int64()
-	if v > math.MaxInt32 {
+	if v > maxTaskRunBudget {
 		return 0, false
 	}
-	return int(v), true
+	return v, true
 }
 
-func projectTaskRunBudget(q *Request, projectID string) int {
+func projectTaskRunBudget(q *Request, projectID string) int64 {
 	if projectID == "" {
 		return defaultTaskRunBudget
 	}
@@ -118,7 +119,7 @@ func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBud
 	if err != nil {
 		return nil, err
 	}
-	budget := int64(projectTaskRunBudget(q, firstString(deref(t.ProjectID), s.ProjectID)))
+	budget := projectTaskRunBudget(q, firstString(deref(t.ProjectID), s.ProjectID))
 	if budget <= 0 {
 		return nil, nil
 	}

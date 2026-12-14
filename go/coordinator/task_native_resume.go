@@ -70,7 +70,7 @@ func replaceRejectedTaskResume(q *Request, e *agentExecution, c *agentCommand, c
 	if err := forgetRejectedNative(q, e.ID, true); err != nil {
 		return false, err
 	}
-	if err := q.db().ExecutionMarkResumeReplacing(q.ctx(), e.ID); err != nil {
+	if err := q.db().ExecutionMarkNativeLaunchRejected(q.ctx(), e.ID); err != nil {
 		return false, err
 	}
 	s, err := sessionLocked(q, e.SessionID)

@@ -298,15 +298,15 @@ func (q *Queries) ExecutionLockState(ctx context.Context, id string) (ExecutionL
 	return i, err
 }
 
-const executionMarkResumeReplacing = `-- name: ExecutionMarkResumeReplacing :exec
+const executionMarkNativeLaunchRejected = `-- name: ExecutionMarkNativeLaunchRejected :exec
 UPDATE execution
-SET data = data || '{"resumeReplacing":true}'::jsonb
+SET data = data || '{"nativeLaunchRejected":true}'::jsonb
 WHERE id = $1::text
 `
 
-// Mark a rejected native launch excluded before admitting its replacement inside the savepoint.
-func (q *Queries) ExecutionMarkResumeReplacing(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, executionMarkResumeReplacing, id)
+// Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
+func (q *Queries) ExecutionMarkNativeLaunchRejected(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, executionMarkNativeLaunchRejected, id)
 	return err
 }
 
@@ -815,11 +815,11 @@ WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.data ? 'resumeReplacing')
+  AND NOT (e.data ? 'nativeLaunchRejected')
 `
 
 // Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery),
-// excluding host-fault attempt copies and rejected native launches (including in-flight replacements).
+// excluding host-fault attempt copies and rejected native launches.
 func (q *Queries) TaskAgentRunCount(ctx context.Context, taskID string) (int64, error) {
 	row := q.db.QueryRow(ctx, taskAgentRunCount, taskID)
 	var column_1 int64

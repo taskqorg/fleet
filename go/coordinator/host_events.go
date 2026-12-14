@@ -500,6 +500,11 @@ func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.Hos
 					return none, err
 				}
 			}
+			if rejected, _ := jsonBool(d["resumeRejected"]); typ == string(contract.FleetEventTypeProtocolFailed) && rejected || problem == nativeBindingPreparationFailure {
+				if err := q.db().ExecutionMarkNativeLaunchRejected(q.ctx(), xid); err != nil {
+					return none, err
+				}
+			}
 		}
 	}
 	if hasLiveEvent && !(executionEnds(string(execution.State)) && deref(execution.Problem) == "unknown:abandoned") {

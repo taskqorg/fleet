@@ -71,7 +71,7 @@ Every setting is per project; absent key means the default below. The coordinato
 | `data` | `"internal"` | The project's data class, `public`, `internal` or `personal` (else 400 `Invalid project setting data`); the access approval card states it ([project access](designs/fleet-project-access.md#personal-data)). |
 | `risks` | `{}` | Risk per action for approval cards, `{action: free\|reversible\|radical}` (else 400); unnamed actions keep the defaults ([approvals](designs/fleet-telegram.md#approvals-approvalsgo)). |
 | `approvals` | `{}` | Approvers per action, `{action: [person e-mail]}` (else 400); unnamed actions keep the default approvers ([approvals](designs/fleet-telegram.md#approvals-approvalsgo)). |
-| `taskRunBudget` | `15` | Per-task `agent_run` budget; `0` disables the limit. Accepts whole numbers in any JSON form (`2`, `2.0`, `2e0`), else 400 `Invalid project setting taskRunBudget` ([run budget](contracts/task-lifecycle.md#run-budget)). |
+| `taskRunBudget` | `15` | Per-task `agent_run` budget; `0` disables the limit. Accepts whole numbers (`0`–`9007199254740991`) in any JSON form (`2`, `2.0`, `2e0`), else 400 `Invalid project setting taskRunBudget` ([run budget](contracts/task-lifecycle.md#run-budget)). |
 | `artifact_locations`, `artifact_rules` | `null`, `[]` | Hosts that must hold the project's artifacts and retention rules ([data foundation](designs/fleet-data-foundation.md)). |
 
 Not built: `integration.mode: direct` for agent sessions (publication tools always open a PR or MR; `direct` applies to artifact delivery only); a merge method read from the repository default.
