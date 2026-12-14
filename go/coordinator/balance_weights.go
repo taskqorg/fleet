@@ -103,7 +103,7 @@ func orderBalanceDraw(id string, weights []int64, candidates []*candidate) []*ca
 	slices.SortStableFunc(candidates, func(a, b *candidate) int { return int(order(b) - order(a)) })
 	for _, c := range candidates {
 		c.drawnKind = drawn
-		if weight[c.Harness] == 0 && c.Skipped == "" {
+		if weight[c.Harness] == 0 && shareExcludable(c) {
 			skipCandidate(c, RefusalPlacementBalanceShares, balanceSharesCause, balanceSharesReason)
 			c.limitAccount = nil
 		}
@@ -140,6 +140,12 @@ func newConversationStart(e *dispatchExecution) bool {
 		e.ForkOfNativeSessionID == "" && e.HandoffID == ""
 }
 
+// shareExcludable: a route that could start, or one that is only saturated, waits on the share. A binding
+// refusal, a reached stop budget and any other skip keep their own disposition and reason.
+func shareExcludable(c *candidate) bool {
+	return c.Skipped == "" || isBackpressureCause(c.Cause)
+}
+
 // excludeZeroShare applies a zero share to a new conversation whose profile fixes one agent kind
 // (work-allocation.md, Owner-set shares). The run waits with the reason; it is never moved or failed here.
 // A child keeps its parent's kind, except a review, which is a conversation of its own.
@@ -151,7 +157,7 @@ func excludeZeroShare(e *dispatchExecution, installation contract.PersonSettings
 	fixed := firstString(e.Dispatch.Harness, harnessOfProfile(e.AgentConfig))
 	for _, c := range candidates {
 		i := slices.Index(balanceWeightKinds[:], firstString(c.Harness, fixed))
-		if i >= 0 && (*installation.Weights)[i] == 0 && c.Skipped == "" {
+		if i >= 0 && (*installation.Weights)[i] == 0 && shareExcludable(c) {
 			skipCandidate(c, RefusalPlacementBalanceShares, balanceSharesCause, balanceSharesReason)
 			c.limitAccount = nil
 		}

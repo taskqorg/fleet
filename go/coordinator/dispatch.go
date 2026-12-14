@@ -336,6 +336,7 @@ type candidate struct {
 	modelClassRef    *contract.DefinitionRef
 	drawnKind        string
 	reviewWriter     string
+	reviewRank       int
 	Subscription     *candidateSubscription `json:"subscription"`
 	Host             string                 `json:"host"`
 	Skipped          string                 `json:"skipped,omitempty"`
