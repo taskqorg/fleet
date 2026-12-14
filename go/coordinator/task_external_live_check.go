@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func init() {
@@ -30,7 +32,7 @@ func taskAttachLiveCheckOp(q *Request, r *contract.TaskAttachLiveCheckRequest) (
 	checkedAt, timeErr := time.Parse(time.RFC3339, deref(r.CheckedAt))
 	complete := by != "" && observed != "" && version != "" && timeErr == nil && !checkedAt.After(time.Now().Add(time.Minute))
 	if timeErr != nil || checkedAt.After(time.Now().Add(time.Minute)) {
-		checkedAt = time.Now()
+		checkedAt = time.Time{} // Kept as unknown: it never stands in for the check time.
 	}
 	affirmative := r.Affirmative != nil && *r.Affirmative
 	if err := q.db().TaskLifecycleLock(q.ctx(), r.TaskId); err != nil {
@@ -59,23 +61,35 @@ func taskAttachLiveCheckOp(q *Request, r *contract.TaskAttachLiveCheckRequest) (
 		return none, fail(409, "The task has no installed delivery")
 	}
 	key := taskDeliveryCheckKey(t, requirement, pr)
-	matches := complete && affirmative && checkedAt.Before(time.Now().Add(time.Minute)) && (version == key || version == pr.Release || len(version) >= 7 && strings.HasPrefix(pr.MergeSHA, version))
+	deliveredAt, deliveredErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	// Only an eligible observation counts: current retained key, no registered check, after installation.
+	eligible := proof.VerificationKey == key && registeredLiveCheck(t) == nil && deliveredErr == nil && !checkedAt.Before(deliveredAt) &&
+		deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr)
+	matches := eligible && complete && affirmative && (version == key || version == pr.Release || len(version) >= 7 && strings.HasPrefix(pr.MergeSHA, version))
 	id := newID()
 	if err := q.db().TaskExternalLiveCheckInsert(q.ctx(), db.TaskExternalLiveCheckInsertParams{
 		ID: id, TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: key,
-		Matches: matches, Affirmative: affirmative, CheckedBy: by, CheckedAt: checkedAt,
+		Matches: matches, Affirmative: affirmative, CheckedBy: by, CheckedAt: timePtr(checkedAt),
 		Observed: observed, InstalledVersion: version, RecordedBy: actor(q, "operator"),
 	}); err != nil {
 		return none, err
 	}
 	if err := audit(q, "task:"+t.ID, "external_live_check", nil, id, auditExtra{ProjectID: t.ProjectID,
-		Note: "checked by " + by + " at " + checkedAt.UTC().Format(time.RFC3339) + " on " + version + ": " + observed}); err != nil {
+		Note: "checked by " + by + " at " + formatCheckedAt(checkedAt) + " on " + version + ": " + observed}); err != nil {
 		return none, err
 	}
 	if matches {
-		// Proof observed after a verification gap clears that gap.
-		if err := problemClose(q, deliveryGapCause(t.ID)); err != nil {
+		// Proof observed after the latest matching gap clears that gap.
+		gaps, err := q.db().TaskOutcomeGaps(q.ctx(), db.TaskOutcomeGapsParams{
+			TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: key, InstalledAt: pgtype.Timestamptz{Time: deliveredAt, Valid: true},
+		})
+		if err != nil {
 			return none, err
+		}
+		if !slices.ContainsFunc(gaps, func(g db.TaskOutcomeGapsRow) bool { return g.ObservedAt.Time.After(checkedAt) }) {
+			if err := problemClose(q, deliveryGapCause(t.ID)); err != nil {
+				return none, err
+			}
 		}
 		if err := wakeTask(q, t.ID); err != nil {
 			return none, err
@@ -103,11 +117,32 @@ func externalLiveChecks(q *Request, t db.Task) ([]contract.TaskExternalLiveCheck
 	var out []contract.TaskExternalLiveCheck
 	for _, x := range rows {
 		out = append(out, contract.TaskExternalLiveCheck{
-			Id: x.ID, CheckedBy: x.CheckedBy, CheckedAt: x.CheckedAt.UTC().Format(time.RFC3339), Observed: x.Observed,
+			Id: x.ID, CheckedBy: x.CheckedBy, CheckedAt: formatCheckedAt(derefTime(x.CheckedAt)), Observed: x.Observed,
 			InstalledVersion: x.InstalledVersion, Affirmative: x.Affirmative,
-			Counted:    x.Matches && key != "" && x.VerificationKey == key && !x.CheckedAt.Before(installed),
+			Counted:    x.Matches && key != "" && x.VerificationKey == key && x.CheckedAt != nil && !x.CheckedAt.Before(installed),
 			RecordedBy: x.RecordedBy, RecordedAt: x.RecordedAt.UTC().Format(time.RFC3339),
 		})
 	}
 	return out, nil
+}
+
+func formatCheckedAt(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+func derefTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
 }

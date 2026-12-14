@@ -543,7 +543,7 @@ SELECT u.verified_at FROM (SELECT e.ended_at AS verified_at FROM execution e JOI
     AND v.verification_key=sqlc.arg(verification_key)::text AND e.ended_at<=v.deadline)
  ))
  UNION ALL
- SELECT x.checked_at FROM task_external_live_check x
+ SELECT x.checked_at AS verified_at FROM task_external_live_check x
  WHERE x.task_id=sqlc.arg(task_id) AND sqlc.narg(admitted_execution)::text IS NULL
  AND x.matches AND x.affirmative AND x.verification_key=sqlc.arg(verification_key)::text
  AND x.checked_at>=sqlc.arg(delivered_at)::timestamptz
@@ -1278,4 +1278,5 @@ VALUES (@id,@task_id,@project_id,@verification_key,@matches,@affirmative,@checke
 SELECT * FROM task_external_live_check WHERE task_id=$1 ORDER BY checked_at, id;
 
 -- name: TaskExternalProofExists :one
-SELECT EXISTS (SELECT 1 FROM task_external_live_check WHERE task_id=$1 AND verification_key=$2 AND matches AND affirmative)::boolean;
+SELECT EXISTS (SELECT 1 FROM task_external_live_check WHERE task_id=sqlc.arg(task_id) AND verification_key=sqlc.arg(verification_key)::text
+ AND matches AND affirmative AND checked_at>=sqlc.arg(delivered_at)::timestamptz)::boolean;

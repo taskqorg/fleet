@@ -2312,6 +2312,7 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	if latest.Kind != db.ExecutionKindAgentRun || designStageExecution(latest) {
 		return result, false, resultErr
 	}
+	attachedProof := false
 	if latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome != "" {
 		// An unsuccessful verifier yields to an attached live check that proved this delivery.
 		checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID)
@@ -2326,10 +2327,16 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		if err != nil || !attached {
 			return result, false, resultErr
 		}
+		deliveredAt, timeErr := time.Parse(time.RFC3339, pr.DeliveredAt)
 		var ran bool
-		if ran, err = q.db().TaskExternalProofExists(q.ctx(), db.TaskExternalProofExistsParams{TaskID: t.ID, VerificationKey: taskDeliveryCheckKey(t, requirement, pr)}); err != nil || !ran {
+		if timeErr == nil {
+			ran, err = q.db().TaskExternalProofExists(q.ctx(), db.TaskExternalProofExistsParams{TaskID: t.ID,
+				VerificationKey: taskDeliveryCheckKey(t, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: deliveredAt, Valid: true}})
+		}
+		if err != nil || !ran {
 			return result, false, resultErr
 		}
+		attachedProof = true
 	}
 	earlier, err := eligibleTaskResult(q, t.ID, true, pending, true, &pr)
 	if err != nil {
@@ -2343,7 +2350,7 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		return taskAcceptanceResult{}, false, err
 	}
 	mergedAt, err := time.Parse(time.RFC3339, pr.MergedAt)
-	if err != nil || run.EndedAt == nil || run.EndedAt.Before(mergedAt) || run.TombstonedAt != nil ||
+	if err != nil || run.EndedAt == nil || !attachedProof && run.EndedAt.Before(mergedAt) || run.TombstonedAt != nil ||
 		run.Kind != db.ExecutionKindAgentRun || deref(run.ProjectID) != deref(t.ProjectID) || deref(run.TaskID) != t.ID {
 		return result, false, resultErr
 	}

@@ -1806,7 +1806,7 @@ CREATE TABLE task_external_live_check (
   "matches" boolean NOT NULL,
   "affirmative" boolean NOT NULL,
   "checked_by" text NOT NULL,
-  "checked_at" timestamp with time zone NOT NULL,
+  "checked_at" timestamp with time zone,
   "observed" text NOT NULL,
   "installed_version" text NOT NULL,
   "recorded_by" text NOT NULL,

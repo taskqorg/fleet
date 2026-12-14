@@ -1048,7 +1048,7 @@ SELECT u.verified_at FROM (SELECT e.ended_at AS verified_at FROM execution e JOI
     AND v.verification_key=$2::text AND e.ended_at<=v.deadline)
  ))
  UNION ALL
- SELECT x.checked_at FROM task_external_live_check x
+ SELECT x.checked_at AS verified_at FROM task_external_live_check x
  WHERE x.task_id=$1 AND $4::text IS NULL
  AND x.matches AND x.affirmative AND x.verification_key=$2::text
  AND x.checked_at>=$3::timestamptz
@@ -1160,7 +1160,7 @@ type TaskExternalLiveCheckInsertParams struct {
 	Matches          bool
 	Affirmative      bool
 	CheckedBy        string
-	CheckedAt        time.Time
+	CheckedAt        *time.Time
 	Observed         string
 	InstalledVersion string
 	RecordedBy       string
@@ -1221,16 +1221,18 @@ func (q *Queries) TaskExternalLiveChecks(ctx context.Context, taskID string) ([]
 }
 
 const taskExternalProofExists = `-- name: TaskExternalProofExists :one
-SELECT EXISTS (SELECT 1 FROM task_external_live_check WHERE task_id=$1 AND verification_key=$2 AND matches AND affirmative)::boolean
+SELECT EXISTS (SELECT 1 FROM task_external_live_check WHERE task_id=$1 AND verification_key=$2::text
+ AND matches AND affirmative AND checked_at>=$3::timestamptz)::boolean
 `
 
 type TaskExternalProofExistsParams struct {
 	TaskID          string
 	VerificationKey string
+	DeliveredAt     pgtype.Timestamptz
 }
 
 func (q *Queries) TaskExternalProofExists(ctx context.Context, arg TaskExternalProofExistsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskExternalProofExists, arg.TaskID, arg.VerificationKey)
+	row := q.db.QueryRow(ctx, taskExternalProofExists, arg.TaskID, arg.VerificationKey, arg.DeliveredAt)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

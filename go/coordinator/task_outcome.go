@@ -207,7 +207,7 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 			return pending, err
 		} else {
 			for _, x := range rows {
-				if x.Matches && x.Affirmative && x.VerificationKey == retained.VerificationKey && !x.CheckedAt.Before(installed) {
+				if x.Matches && x.Affirmative && x.VerificationKey == retained.VerificationKey && x.CheckedAt != nil && !x.CheckedAt.Before(installed) {
 					external = append(external, x)
 				}
 			}
@@ -231,7 +231,7 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 		observations = append(observations, taskProofObservation{id: gap.ID, at: gap.ObservedAt.Time, verdict: "cannot_be_proven", reason: gap.Reason})
 	}
 	for _, x := range external {
-		observations = append(observations, taskProofObservation{id: x.ID, at: x.CheckedAt, verdict: "proven"})
+		observations = append(observations, taskProofObservation{id: x.ID, at: *x.CheckedAt, verdict: "proven"})
 	}
 	return latestTaskProof(observations), nil
 }

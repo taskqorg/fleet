@@ -2326,7 +2326,7 @@ type TaskExternalLiveCheck struct {
 	Matches          bool
 	Affirmative      bool
 	CheckedBy        string
-	CheckedAt        time.Time
+	CheckedAt        *time.Time
 	Observed         string
 	InstalledVersion string
 	RecordedBy       string
