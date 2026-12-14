@@ -272,14 +272,15 @@ type singleRunApproval struct {
 	Budget       int64  `json:"budget"`
 }
 
-var singleRunHeadToken = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+// The one head a decision approves is written "at <hex>" (a draft "at 71bf09e8"); other mentions never bind.
+var singleRunHeadToken = regexp.MustCompile(`\bat\s+[\x60']?([0-9a-f]{7,40})\b`)
 
 // findSingleRunApproval: the oldest answered, unconsumed authority decision of this task that approves exactly
 // this admission: one writer turn for a non-review run, or one review of the exact head a detached reviewer
 // starts at (the decision text names that head or a prefix of it). The answerer must have full access and the
 // decision must be addressed to the owner. The budget baseline is untouched; the admitted run is counted.
 func findSingleRunApproval(q *Request, s *agentSession, t db.Task) (*singleRunApproval, error) {
-	review := s.ReviewTaskID != "" || s.ReviewHead != "" || s.Role == "reviewer"
+	review := s.ReviewTaskID != "" || s.ReviewHead != "" || s.Role == "reviewer" || s.ReviewChoice != ""
 	want := singleRunWriterAnswer
 	if review {
 		want = singleRunReviewAnswer
@@ -303,13 +304,11 @@ func findSingleRunApproval(q *Request, s *agentSession, t db.Task) (*singleRunAp
 			continue
 		}
 		if review {
-			// The text must name exactly one head (a hex token with a digit); a text that also mentions a
-			// superseded or excluded head is ambiguous and approves nothing.
 			head := strings.ToLower(s.ReviewHead)
 			var toks []string
-			for _, tok := range singleRunHeadToken.FindAllString(strings.ToLower(row.Text), -1) {
-				if strings.ContainsAny(tok, "0123456789") && !slices.Contains(toks, tok) {
-					toks = append(toks, tok)
+			for _, m := range singleRunHeadToken.FindAllStringSubmatch(strings.ToLower(row.Text), -1) {
+				if strings.ContainsAny(m[1], "0123456789") && !slices.Contains(toks, m[1]) {
+					toks = append(toks, m[1])
 				}
 			}
 			named := head != "" && len(toks) == 1 && strings.HasPrefix(head, toks[0])

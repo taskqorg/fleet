@@ -900,7 +900,7 @@ func TestTaskRunBudgetSingleRunApproval(t *testing.T) {
 			id, text, pid, taskID, addressed, `["Allow one writer turn","Allow one exact-head review","Keep the task paused"]`, answer, testOwnerEmail)
 	}
 	ask("sr-paused", "Keep the task paused", testOwnerEmail, "MR is draft at 71bf09e8.")
-	ask("sr-review-for-writer", singleRunReviewAnswer, testOwnerEmail, "MR is draft at 71bf09e8.")
+	ask("sr-review-for-writer", singleRunReviewAnswer, testOwnerEmail, "Review decision without a named head.")
 	ask("sr-stranger", singleRunWriterAnswer, "someone@example.test", "MR is draft.")
 	if code, body := send("single-run-w3"); code != http.StatusConflict || !strings.Contains(astr(body["message"]), "run budget reached (2 runs)") {
 		t.Fatalf("declined, mismatched or misaddressed decisions admitted work: %d %+v", code, body)
@@ -956,7 +956,7 @@ func TestTaskRunBudgetSingleRunApproval(t *testing.T) {
 			return err
 		})
 	}
-	ask("sr-ambiguous", singleRunReviewAnswer, testOwnerEmail, "Review 71bf09e8, which supersedes 6b1a93c2.")
+	ask("sr-ambiguous", singleRunReviewAnswer, testOwnerEmail, "Review the candidate at 71bf09e8; the previous head 6b1a93c2 is excluded, build 20261215.")
 	if err := reviewer("sr-rev-superseded", "6b1a93c2"+strings.Repeat("0", 32)); err == nil || !strings.Contains(err.Error(), "run budget reached") {
 		t.Fatalf("review of a superseded head = %v, want refusal", err)
 	}
