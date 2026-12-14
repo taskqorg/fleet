@@ -834,7 +834,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					if task.State == "completed" {
 						t.Fatal("a fixture gap cannot replace a successful work result")
 					}
-					assertTaskRecoveryProblem(t, e, id, "delivery", "without an affirmative live check")
+					deliveryProblem := assertTaskRecoveryProblem(t, e, id, "delivery", "without an affirmative live check")
 					const idleReason = "Invented idle alert for the exhausted live check"
 					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 						row, err := taskLoad(q, id)
@@ -897,6 +897,62 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 						(SELECT count(*) FROM task_delivery_verification WHERE task_id=$1 AND verification_key=$2)`,
 						id, key).Scan(&runs, &attempts); err != nil || runs != 3 || attempts != attemptCount {
 						t.Fatalf("refused retry changed admitted work: runs=%d, attempts=%d, err=%v", runs, attempts, err)
+					}
+					if !tc.displacedCheck {
+						var delivery contract.ProblemGetReply
+						e.opInto(t, "problem_get", doc{"id": deliveryProblem}, headers, &delivery)
+						// The exhausted budget blocks ordinary retry, not an explicit operator check of the exact delivery.
+						var retry contract.ProblemRecoveryAction
+						for _, action := range delivery.Recovery.Actions {
+							if action.Action == "retry" {
+								retry = action
+							}
+						}
+						if retry.Status != "eligible" {
+							t.Fatalf("operator retry from the delivery Problem: %+v", retry)
+						}
+						var reply contract.ProblemRecoverReply
+						e.opInto(t, "problem_recover", doc{"id": deliveryProblem, "action": "retry", "reason": "Late scheduled proof"}, headers, &reply)
+						if reply.ExecutionId == nil {
+							t.Fatalf("operator retry admitted no execution: %+v", reply)
+						}
+						var carried bool
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS(SELECT 1 FROM message WHERE execution_id=$1 AND position($2 IN text)>0)`,
+							*reply.ExecutionId, key).Scan(&carried); err != nil || !carried {
+							t.Fatalf("operator retry did not carry the exact check key: %v (%v)", carried, err)
+						}
+						// A late affirmative report for the exact key verifies the delivery after the retry window.
+						exec(t, `UPDATE execution SET state='running',observation='confirmed',started_at=$2 WHERE id=$1`,
+							*reply.ExecutionId, landedAt.Add(3*deliveryCheckWindow-time.Second))
+						accepted := reportAsFixtureWorker(t, e, *reply.ExecutionId, doc{"outcome": "succeeded", "liveCheck": key, "summary": "Invented late scheduled proof"})
+						if accepted.Action != "accepted" {
+							t.Fatalf("worker_done rejected the late keyed report: %+v", accepted)
+						}
+						exec(t, `UPDATE execution SET state='succeeded',ended_at=$2 WHERE id=$1`,
+							*reply.ExecutionId, landedAt.Add(3*deliveryCheckWindow))
+						var verified bool
+						if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+							task, err := taskLoad(q, id)
+							if err != nil {
+								return err
+							}
+							proof, err := q.db().TaskDeliveryProof(q.ctx(), id)
+							if err != nil {
+								return err
+							}
+							pr, err := scopedRetainedDelivery(q, proof)
+							if err != nil {
+								return err
+							}
+							requirement, err := taskLiveCheck(task)
+							if err != nil {
+								return err
+							}
+							verified, err = taskDeliveryVerified(q, task, requirement, pr)
+							return err
+						}); err != nil || !verified {
+							t.Fatalf("late affirmative report did not verify the delivery: %v (%v)", verified, err)
+						}
 					}
 					return
 				}
