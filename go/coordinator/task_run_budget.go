@@ -138,7 +138,7 @@ func taskRunBudgetEffectiveCount(q *Request, taskID string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return q.db().TaskAgentRunCount(q.ctx(), taskID, base)
+	return q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: taskID, Exclude: base})
 }
 
 // applyTaskRunBudgetOutcome applies the outcome of an open budget Problem: the PM narrowed the task or the
@@ -262,7 +262,7 @@ func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, execu
 	if err != nil {
 		return err
 	}
-	kinds, err := q.db().TaskAgentRunKinds(q.ctx(), t.ID, base)
+	kinds, err := q.db().TaskAgentRunKinds(q.ctx(), db.TaskAgentRunKindsParams{TaskID: t.ID, Exclude: base})
 	if err != nil {
 		return err
 	}
