@@ -80,6 +80,7 @@ export function ConversationShares(p: {
   weights: Weights | null; initialWeights: Weights; picks: Pick[] | null; actions: AmountActions; editable: boolean; ends?: ShareEnd | null;
 }) {
   const [minutes, setMinutes] = createSignal('');
+  const [endAt, setEndAt] = createSignal<number>();
   const minutesId = createUniqueId();
   const [draft, setDraft] = createSignal<AgentKind[] | null>();
   const [anchor, setAnchor] = createSignal<Anchor>();
@@ -90,7 +91,8 @@ export function ConversationShares(p: {
   const counts = createMemo(() => summarize(values()));
   const hasZero = () => !!draft() && counts().includes(0);
   const validMinutes = () => !hasZero() || (Number.isInteger(Number(minutes())) && Number(minutes()) >= 1 && Number(minutes()) <= 10080);
-  const change = (): AmountChange => ({ field: 'weights', value: draft() ? counts() : null, until: hasZero() ? Date.now() + Number(minutes()) * 60000 : undefined });
+  const change = (): AmountChange => ({ field: 'weights', value: draft() ? counts() : null, until: hasZero() ? endAt() : undefined });
+  const toReview = (clear = false) => { setEndAt(hasZero() && !clear ? Date.now() + Number(minutes()) * 60000 : undefined); setReview(true); };
   let firstToken: HTMLButtonElement | undefined;
   const begin = (opener: HTMLElement) => {
     setAnchor(anchorFor(opener));
@@ -103,6 +105,7 @@ export function ConversationShares(p: {
     setDraft(undefined);
     setReview(false);
     setMinutes('');
+    setEndAt(undefined);
     if (next) setReceipt(next);
     if (source) restore(source);
   }
@@ -171,10 +174,11 @@ export function ConversationShares(p: {
       </div>
     </div>
     <Show when={anchor()}><Show when={review()} fallback={<div class="amount-actions">
-      <Button label="Review shares" kind="primary" disabledReason={validMinutes() ? undefined : 'Enter minutes from 1 to 10080 for a zero share'} onClick={() => setReview(true)} />
-      <Show when={p.weights}><Button label="Use preference order" kind="quiet" onClick={() => { setDraft(null); setReview(true); }} /></Show>
+      <Button label="Review shares" kind="primary" disabledReason={validMinutes() ? undefined : 'Enter minutes from 1 to 10080 for a zero share'} onClick={() => toReview()} />
+      <Show when={p.weights}><Button label="Use preference order" kind="quiet" onClick={() => { setDraft(null); toReview(true); }} /></Show>
       <Button label="Cancel" kind="quiet" onClick={() => close()} />
     </div>}>
+      <Show when={endAt()}>{at => <p>Zero shares end after {minutes()} minutes, at {utc(at())}. The earlier shares return then.</p>}</Show>
       <Show when={!draft()}><p>Return to Prefer, Normal and Avoid for new conversations.</p></Show>
       <AmountReview actions={p.actions} change={change()} cancel={() => close()} applied={close} />
     </Show></Show>

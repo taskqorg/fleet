@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"fleet/contract"
 )
@@ -233,6 +234,9 @@ func balanceNewStarts(q *Request, project *string) ([]contract.BalanceStart, err
 		start := contract.BalanceStart{Harness: winner.Harness}
 		if winner.Draw != nil && winner.Draw.Kind != winner.Harness {
 			start.Drawn = strPtr(winner.Draw.Kind)
+			if winner.Draw.Override {
+				start.Override = ptr(true)
+			}
 			if fullAccess(q.person) {
 				start.Reason = strPtr(winner.Draw.Reason)
 			} else {
@@ -261,7 +265,7 @@ func applyShareOverride(cs []*candidate) {
 				ready = c
 			}
 		case c.zeroShare || c.Harness == "":
-		case isBackpressureCause(c.Cause):
+		case strings.HasSuffix(c.Cause, ":overloaded") || strings.HasSuffix(c.Cause, ":concurrency"):
 			return
 		case why == "" && c.drawnKind == c.Harness:
 			why = c.Skipped

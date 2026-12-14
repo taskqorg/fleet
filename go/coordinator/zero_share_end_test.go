@@ -80,9 +80,24 @@ func TestZeroShareOverrideRows(t *testing.T) {
 	})
 	t.Run("a saturated kind with a share keeps the wait", func(t *testing.T) {
 		cs := orderBalanceDraw("conversation-1", weights, routes("Host is busy", ""))
-		cs[len(cs)-1].Cause = "host:h:concurrency"
+		for _, c := range cs {
+			if c.Harness == "claude" {
+				c.Cause = "host:h:concurrency"
+			}
+		}
 		if best, _, _ := dispatchChoice(cs); best != nil && best.Harness == "codex" {
 			t.Fatalf("a saturated kind with a share was overridden: %+v", best)
+		}
+	})
+	t.Run("a kind with a share that is updating does not hold the task", func(t *testing.T) {
+		cs := orderBalanceDraw("conversation-1", weights, routes("Host is updating", ""))
+		for _, c := range cs {
+			if c.Harness == "claude" {
+				c.Cause = "host:h:updating"
+			}
+		}
+		if best, _, _ := dispatchChoice(cs); best == nil || best.Harness != "codex" {
+			t.Fatalf("best = %+v, want codex", best)
 		}
 	})
 	t.Run("a kind with a share that can start wins", func(t *testing.T) {

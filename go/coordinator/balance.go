@@ -235,7 +235,6 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		subscriptionIDs = append(subscriptionIDs, account.ID)
 		targets = append(targets, "account:"+account.ID)
 	}
-	targets = append(targets, installationBalanceTarget)
 	for _, id := range projects {
 		if project == "" || id == project {
 			targets = append(targets, "project:"+id)
@@ -243,6 +242,14 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	}
 	changes, err := q.db().BalanceSettingChanges(q.ctx(), targets)
 	if err != nil {
+		return out, err
+	}
+	// The installation shares are visible to every reader, so their provenance is too.
+	if installationChanges, err := unscoped(q, func() ([]db.BalanceSettingChangesRow, error) {
+		return q.db().BalanceSettingChanges(q.ctx(), []string{installationBalanceTarget})
+	}); err == nil {
+		changes = append(changes, installationChanges...)
+	} else {
 		return out, err
 	}
 	audit := map[string]map[string]db.BalanceSettingChangesRow{}

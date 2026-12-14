@@ -1826,6 +1826,8 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 	if a.updateDrain.Draining() {
 		return nil
 	}
+	// An ended zero share or preference applies at its end time, not at the next minute sweep.
+	_ = expireBalanceSettings(ctx, a, nowMs())
 	var ids, placed []string
 	var k *dispatchContext
 	balanceEpoch := a.balanceEpoch.Load()
