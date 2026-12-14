@@ -708,12 +708,18 @@ func init() {
 func problemCode(seq int64) string { return "P-" + strconv.FormatInt(seq, 10) }
 
 // problemFind: a problem by id, code (P-12) or open cause.
+// errNoOpenCause: a cause selector with no open Problem. Same 404 as errNotFound; the message lets run-gap rules tell it from an ID miss.
+var errNoOpenCause = fail(404, "No open problem for this cause")
+
 func problemFind(q *Request, id, cause string) (db.Problem, error) {
 	var p db.Problem
 	var err error
 	switch {
 	case cause != "":
 		p, err = q.db().ProblemOpenGet(q.ctx(), cause)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return p, errNoOpenCause // an expected miss: the selector is a guess, not a fault
+		}
 	case strings.HasPrefix(strings.ToUpper(id), "P-"):
 		n, perr := strconv.ParseInt(id[2:], 10, 64)
 		if perr != nil {
