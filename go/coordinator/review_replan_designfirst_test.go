@@ -6,6 +6,8 @@ import (
 	"fleet/contract"
 )
 
+func ptrTo(s string) *string { return &s }
+
 func TestDesignFirstOnlyReplanAppliesWithoutOwner(t *testing.T) {
 	old := "Adopt, review and land PR #2090: a zero share excludes an agent kind.\n\nOwner priority 2026-12-13: this goes first."
 	mk := func(text, d string) reviewReplan {
@@ -38,4 +40,11 @@ func TestDesignFirstOnlyReplanAppliesWithoutOwner(t *testing.T) {
 		t.Fatal("an unchanged live check does not block")
 	}
 	_ = same
+	rewritten := "## Acceptance\n- Design first. A.\n" + old
+	r = reviewReplan{OldText: rewritten, Proposal: &contract.TaskReviewReplanProposal{OwnerDecision: ptrTo("answered-decision")}}
+	next := "## Acceptance\n- Design first. B.\n- Design first. C.\n" + old
+	r.ProposedText = &next
+	if designFirstOnlyReplan(r) {
+		t.Fatal("an edited existing design-first line goes to the owner")
+	}
 }

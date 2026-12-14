@@ -587,6 +587,9 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 	if planning.Proposal != nil {
 		return fail(409, "The replan already recorded a proposal")
 	}
+	if r.LiveCheck != nil && strings.TrimSpace(*r.LiveCheck) == planning.OldLiveCheck {
+		r.LiveCheck = nil // repeating the stored check proposes no change
+	}
 	if r.LiveCheck != nil && registeredLiveCheck(t) != nil {
 		return fail(409, "The live check is bound to a registered installation.")
 	}
@@ -628,13 +631,14 @@ func designFirstOnlyReplan(r reviewReplan) bool {
 		r.ProposedLiveCheck != nil && strings.TrimSpace(*r.ProposedLiveCheck) != r.OldLiveCheck {
 		return false
 	}
-	// Old and new text must differ only by added design-first lines, in order.
-	split := func(text string) (rest []string, design int) {
+	// Old and new text must differ only by added design-first lines: the
+	// other lines and the old design-first lines stay, in order.
+	split := func(text string) (rest, design []string) {
 		for _, row := range strings.Split(text, "\n") {
 			switch {
 			case strings.TrimSpace(row) == "":
 			case replanDesignFirstItem.MatchString(row) || replanDesignFirstLead.MatchString(row):
-				design++
+				design = append(design, row)
 			default:
 				rest = append(rest, row)
 			}
@@ -643,7 +647,16 @@ func designFirstOnlyReplan(r reviewReplan) bool {
 	}
 	oldRest, oldDesign := split(r.OldText)
 	newRest, newDesign := split(*r.ProposedText)
-	return newDesign > oldDesign && slices.Equal(oldRest, newRest)
+	if len(newDesign) <= len(oldDesign) || !slices.Equal(oldRest, newRest) {
+		return false
+	}
+	at := 0
+	for _, row := range newDesign {
+		if at < len(oldDesign) && row == oldDesign[at] {
+			at++
+		}
+	}
+	return at == len(oldDesign)
 }
 
 var replanDesignFirstLead = regexp.MustCompile(`(?i)^\s*[*_]*design[*_]*(?:-|\s+)[*_]*first\b`)
