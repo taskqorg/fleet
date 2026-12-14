@@ -13,6 +13,11 @@ FROM audit_log
 WHERE target = ANY(@targets::text[]) AND field IN ('intake', 'maxConcurrent', 'only', 'take')
 ORDER BY target, field, seq DESC;
 
+-- name: BalanceWeightsChange :one
+-- The installation's latest shares change: who set it, when, until when and what it restores.
+SELECT value, coalesce(on_behalf_of, actor)::text AS set_by, at, payload
+FROM audit_log WHERE target = 'installation:balancing' AND field = 'weights' ORDER BY seq DESC LIMIT 1;
+
 -- name: BalanceRecentPicks :many
 -- Walk the time index newest first. The lateral lookup applies execution visibility
 -- before the 50-row limit, without joining and sorting the full decision history.
@@ -62,7 +67,7 @@ ORDER BY seq DESC LIMIT 1;
 -- name: BalanceExpiredChanges :many
 SELECT a.id FROM audit_log a
 WHERE (
- (a.field IN ('intake', 'maxConcurrent', 'only', 'take') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= @now_ms::bigint)
+ (a.field IN ('intake', 'maxConcurrent', 'only', 'take', 'weights', 'switchPct') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= @now_ms::bigint)
  OR ((a.field = 'preference' OR a.field LIKE 'harnessPreferences.%' OR a.field LIKE 'modelPreferences.%')
      AND a.value ? 'until' AND (a.value->>'until')::bigint <= @now_ms::bigint)
 )

@@ -24,10 +24,15 @@ export function Balancing() {
     return {
       ...raw,
       weights,
+      sharesActive: weights && raw.weightsChange?.setBy ? {
+        setBy: raw.weightsChange.setBy, until: raw.weightsChange.until,
+        restores: raw.weightsRestores?.length === 3 ? raw.weightsRestores as Weights : null,
+      } : null,
       picks: (raw.starts ?? []).flatMap(start => {
         const kind = kinds.find(kind => kind === start.harness);
         if (!kind) return [];
         const drawn = kinds.find(kind => kind === start.drawn);
+        if (drawn && start.override) return [{ kind, reason: `0% share overridden · ${harnesses[kind].label} started because the task had no eligible ${harnesses[drawn].label} subscription.` }];
         return [{ kind, reason: drawn ? `Drawn ${harnesses[drawn].label} · ${start.reason ?? 'No eligible route'} · went to ${harnesses[kind].label}.` : undefined }];
       }),
       split: { now: raw.split.now, '24h': raw.split.h24, '7d': raw.split.d7 },

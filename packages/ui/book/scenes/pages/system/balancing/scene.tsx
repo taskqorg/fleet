@@ -1,6 +1,6 @@
 import { createMemo, createSignal, createStore, createUniqueId, For, onSettled, Show } from 'solid-js';
 import { Button, Choice, DetailSection, Disclosure, ErrorBanner, AccountQuota, ConversationShares, Icon, ShareBar, duration, zonedTime, type AmountActions, type Weights } from '../../../../../src/index.ts';
-import { clock, hour, initial, options, type Change, type Overview, type RowKind, type Window } from './fixture.ts';
+import { clock, hour, initial, options, zeroShare, type Change, type Overview, type RowKind, type Window } from './fixture.ts';
 
 const periods = [{ id: 'now', label: 'Now' }, { id: '24h', label: '24h' }, { id: '7d', label: '7d' }];
 const presets = [
@@ -182,7 +182,7 @@ export function BalancingStageOne(p: {
         }</For>
       </div>
     </section>
-    <Show when={p.amounts}><ConversationShares weights={p.data.weights ?? null} initialWeights={initialWeights()} picks={p.data.picks ?? null}
+    <Show when={p.amounts}><ConversationShares weights={p.data.weights ?? null} initialWeights={initialWeights()} picks={p.data.picks ?? null} active={p.data.sharesActive} now={() => p.clock}
       actions={p.amounts!} editable={p.data.installationEditable !== false} /></Show>
     <DetailSection title="Actual split" action={<Choice label="Split window" options={periods} value={p.window} onChange={id => p.setWindow(id as Window)} />}>
       <ShareBar label="Actual split by subscription-equivalent value" parts={split()} value={String} percentOnly
@@ -239,7 +239,7 @@ export function BalancingStageOne(p: {
 
 export default function Scene(props: { path: string }) {
   const [window, setWindow] = createSignal<Window>('24h');
-  const [data, setData] = createStore<Overview>(structuredClone(initial));
+  const [data, setData] = createStore<Overview>(structuredClone(props.path.endsWith('-shares') ? zeroShare : initial));
   let previous: Change | undefined;
   let undoAmount: (() => void) | undefined;
   const amounts: AmountActions = {
@@ -249,9 +249,12 @@ export default function Scene(props: { path: string }) {
       : 'Stop assigning new conversations to this account at ' + change.value + '%. Running work stays assigned.',
     apply: async change => {
       if (change.field === 'weights') {
-        const original = data.weights;
-        undoAmount = () => setData(state => { state.weights = original; });
-        setData(state => { state.weights = change.value; });
+        const original = data.weights, active = data.sharesActive;
+        undoAmount = () => setData(state => { state.weights = original; state.sharesActive = active; });
+        setData(state => {
+          state.weights = change.value;
+          state.sharesActive = change.until ? { setBy: 'Alex Morgan', until: change.until, restores: original ? [...original] as Weights : null } : null;
+        });
       } else {
         const original = data.accounts.find(account => account.id === change.id)?.switchPct;
         const update = (value: number | null | undefined) => setData(state => { const account = state.accounts.find(a => a.id === change.id); if (account) account.switchPct = value; });

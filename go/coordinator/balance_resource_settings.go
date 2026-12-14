@@ -113,6 +113,11 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 	if err != nil {
 		return out, err
 	}
+	if field == "weights" && zeroShare(value) {
+		if err := checkZeroShareUntil(r.Until, resource.extra.Until, nowMs()); err != nil {
+			return out, err
+		}
+	}
 	out.Value = &r.Value
 	if field == "take" {
 		out.Value = &value
@@ -141,6 +146,27 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 		out.ChangeId = &id
 	}
 	return out, err
+}
+
+// maxZeroShare: how far ahead a zero share may end.
+const maxZeroShare = 7 * 24 * time.Hour
+
+// zeroShare: the shares give at least one agent kind none.
+func zeroShare(value json.RawMessage) bool {
+	weights, _ := jsonAs[[]int64](value)
+	return slices.Contains(weights, 0)
+}
+
+// checkZeroShareUntil: a zero share excludes a kind from new work, so it needs an end time (a timestamp, never
+// "reset") at most seven days ahead. The earlier shares return then.
+func checkZeroShareUntil(raw *contract.BalanceUntil, until *int64, now int64) error {
+	if raw == nil || until == nil || string(*raw) == `"reset"` {
+		return fail(400, "A zero share requires until: a Unix timestamp in milliseconds, at most 7 days ahead")
+	}
+	if *until > now+maxZeroShare.Milliseconds() {
+		return fail(400, "until is more than 7 days ahead; a zero share ends within 7 days")
+	}
+	return nil
 }
 
 func loadBalanceResource(q *Request, kind, id, field string, lock bool) (balanceResource, error) {

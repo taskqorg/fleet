@@ -147,7 +147,7 @@ func (q *Queries) BalanceAuditChange(ctx context.Context, id string) (BalanceAud
 const balanceExpiredChanges = `-- name: BalanceExpiredChanges :many
 SELECT a.id FROM audit_log a
 WHERE (
- (a.field IN ('intake', 'maxConcurrent', 'only', 'take') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= $1::bigint)
+ (a.field IN ('intake', 'maxConcurrent', 'only', 'take', 'weights', 'switchPct') AND a.payload ? 'until' AND (a.payload->>'until')::bigint <= $1::bigint)
  OR ((a.field = 'preference' OR a.field LIKE 'harnessPreferences.%' OR a.field LIKE 'modelPreferences.%')
      AND a.value ? 'until' AND (a.value->>'until')::bigint <= $1::bigint)
 )
@@ -467,4 +467,29 @@ func (q *Queries) BalanceTaskCodes(ctx context.Context, ids []string) ([]Balance
 		return nil, err
 	}
 	return items, nil
+}
+
+const balanceWeightsChange = `-- name: BalanceWeightsChange :one
+SELECT value, coalesce(on_behalf_of, actor)::text AS set_by, at, payload
+FROM audit_log WHERE target = 'installation:balancing' AND field = 'weights' ORDER BY seq DESC LIMIT 1
+`
+
+type BalanceWeightsChangeRow struct {
+	Value   []byte
+	SetBy   string
+	At      time.Time
+	Payload []byte
+}
+
+// The installation's latest shares change: who set it, when, until when and what it restores.
+func (q *Queries) BalanceWeightsChange(ctx context.Context) (BalanceWeightsChangeRow, error) {
+	row := q.db.QueryRow(ctx, balanceWeightsChange)
+	var i BalanceWeightsChangeRow
+	err := row.Scan(
+		&i.Value,
+		&i.SetBy,
+		&i.At,
+		&i.Payload,
+	)
+	return i, err
 }

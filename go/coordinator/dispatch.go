@@ -347,6 +347,7 @@ type candidate struct {
 	zeroShare        bool // its kind has no share: it waits on the share whatever else holds it
 	stopBudget       *budgetStop
 	noShare          bool                   // the installation's shares give this agent kind zero
+	shareOverride    bool                   // a zero-share route that takes the start because every kind with a share is unusable
 	Subscription     *candidateSubscription `json:"subscription"`
 	Host             string                 `json:"host"`
 	Skipped          string                 `json:"skipped,omitempty"`
@@ -397,6 +398,7 @@ type dispatchContext struct {
 	quotaAliases           map[string]string
 	quotaMembers           map[string]string
 	settings               map[string]contract.PersonSettings // directors’ placement settings, read once per pass
+	shares                 *sharesExpiry                      // the installation shares' end time, read once per pass
 }
 
 // spare: the host takes work only when no other host can (intake spare, fleet-people-access.md §7).
