@@ -611,11 +611,19 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             <Show when={t()!.canControl === true && !tDoc.restored && !tDoc.error}><Show
               when={t()!.state === 'paused'}
               fallback={
-                <Show when={!isFinished('task', t()!.state)}>
-                  <SplitButton
-                    main={{ label: 'Pause', icon: 'pause', onClick: () => !off() && act('pause') }}
-                    alternatives={[{ label: 'Cancel task', icon: 'circle-slash', onClick: () => setConfirming(true) }]}
-                  />
+                <Show
+                  when={t()!.canRetry === true}
+                  fallback={
+                    <Show when={!isFinished('task', t()!.state)}>
+                      <SplitButton
+                        main={{ label: 'Pause', icon: 'pause', onClick: () => !off() && act('pause') }}
+                        alternatives={[{ label: 'Cancel task', icon: 'circle-slash', onClick: () => setConfirming(true) }]}
+                      />
+                    </Show>
+                  }
+                >
+                  {/* canRetry: the coordinator's own eligibility (hostfault.go): the latest run failed before the agent started, on a host fault. */}
+                  <Button label="Retry" icon="rotate-cw" busy={busy() === 'retry'} disabledReason={busy() ? 'Task action in progress' : disabled()} onClick={() => act('retry')} />
                 </Show>
               }
             >

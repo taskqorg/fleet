@@ -549,6 +549,16 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
+	if !wasFinal && !restore && kind == "start" && status == "failed" {
+		// A host or environment fault before the agent started moves the run to another host (hostfault.go).
+		moved, err := a.requeueHostFault(q, &e, &c, deref(b.Error))
+		if err != nil {
+			return nil, "", err
+		}
+		if moved {
+			return contract.ReceiptReply{Ok: true}, "", nil
+		}
+	}
 	lost := false
 	confirmed := false
 	if (!wasFinal || restore) && kind != "steer" && (kind != "stop" || status == "stopped") {

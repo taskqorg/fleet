@@ -62,7 +62,7 @@ var taskTransitions = map[string][]string{
 	"waiting":     {"queued", "in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
 	"paused":      {"queued", "in_progress", "waiting", "cancelled"},
 	"completed":   nil,
-	"failed":      {"completed"},
+	"failed":      {"completed", "in_progress"}, // in_progress: retry after a host fault (hostfault.go)
 	"cancelled":   nil,
 }
 
@@ -75,6 +75,7 @@ var taskRules = map[string]taskRule{
 	"accepted":            {[]string{"queued", "in_progress", "waiting"}, "completed"},
 	"recovery_fail":       {[]string{"queued", "in_progress", "waiting"}, "failed"},
 	"operator_fail":       {[]string{"in_progress", "waiting"}, "failed"},
+	"retry":               {[]string{"failed"}, "in_progress"},
 	"pause":               {[]string{"queued", "in_progress", "waiting"}, "paused"},
 	"hold":                {[]string{"queued"}, "paused"},
 	"release":             {[]string{"paused"}, "previous"},
@@ -2938,6 +2939,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName,
 		CanControl: ptr(q.person != nil && !isViewer(q.person)),
+		CanRetry:   canRetryTask(q, id),
 		Progress:   it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
 	outcomes, err := taskOutcomes(q, []string{id})
 	if err != nil {
@@ -3314,11 +3316,15 @@ func init() {
 		}
 
 		if r.Action != nil {
-			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail"}[*r.Action]
+			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail", "retry": "retry"}[*r.Action]
 			if trig == "" {
 				return none, fail(400, "Unknown task action")
 			}
-			if trig == "cancel" {
+			if trig == "retry" {
+				if err := retryHostFaultTask(q, id); err != nil {
+					return none, err
+				}
+			} else if trig == "cancel" {
 				if err := cancelTaskExpected(q, id, r.ExpectedPausedRuns); err != nil {
 					return none, err
 				}

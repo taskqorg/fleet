@@ -1175,6 +1175,18 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	out := []*candidate{}
+	// Hosts this work failed preparing on and that nothing started on since (hostfault.go): one rank step, like the
+	// subscription skips, so a paused, exhausted or ended subscription and a failed host follow one placement rule.
+	faultMarks, err := hostFaultMarks(q, e.ID)
+	if err != nil {
+		return nil, err
+	}
+	faulty := map[string]hostFaultMark{}
+	for _, m := range faultMarks {
+		if m.Blocking {
+			faulty[m.Host] = m
+		}
+	}
 	var subs []*dispatchAccountRec
 	var requested *dispatchAccountRec
 	if account := deref(x.Account); account != "" {
@@ -1308,6 +1320,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if !ok {
 				skip(RefusalHostOffline, id+" is offline", "host:"+id+":offline")
+				continue
+			}
+			if m, bad := faulty[id]; bad {
+				skip(RefusalHostPreparation, fmt.Sprintf("%s failed preparing this work (%s)", id, m.Cause), hostFaultPlacementCause(id))
 				continue
 			}
 			if design && hv.Platform != string(contract.PlatformLinux) {
@@ -2578,7 +2594,15 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 		case c.ask != "" && c.ask != c.director:
 			tail = fmt.Sprintf(" Ask %v, or change the setting.", c.ask)
 		}
-		stalls = append(stalls, Problem{Cause: cause, Text: fmt.Sprintf("Work is waiting: %v.%s", c.reason, tail), ProjectID: c.projectID})
+		p := Problem{Cause: cause, Text: fmt.Sprintf("Work is waiting: %v.%s", c.reason, tail), ProjectID: c.projectID}
+		if m := hostFaultCause.FindStringSubmatch(cause); m != nil { // one Problem per host and cause, naming its waiting work
+			text, err := hostFaultProblemText(q, m[1], c.reason)
+			if err != nil {
+				return err
+			}
+			p.Text, p.RefreshText = text, true
+		}
+		stalls = append(stalls, p)
 	}
 	if st.skipped {
 		// A placement skipped for a busy session raised no cause: closing the causes this pass did not raise would close
@@ -3406,6 +3430,12 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	}
 	if len(cs) > 0 {
 		wait = cs[0]
+		for _, c := range cs { // a failed host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
+			if causeHost.MatchString(c.Cause) && strings.HasSuffix(c.Cause, ":preparation") {
+				wait = c
+				break
+			}
+		}
 	}
 	return nil, wait, nil
 }
