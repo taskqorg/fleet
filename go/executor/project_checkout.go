@@ -17,7 +17,7 @@ import (
 var checkoutProjectID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,79}$`)
 
 func (e *executor) runProjectCheckout(cmd contract.Command) error {
-	checkout, reason := prepareCheckout(e.baseCtx(), cmd.PrepareCheckout.Payload, e.forbidden())
+	checkout, reason := prepareCheckout(e.baseCtx(), cmd.PrepareCheckout.Payload, cmd.Id(), e.forbidden())
 	status := contract.ReceiptStatusCompleted
 	receipt := contract.Receipt{HostId: e.host, CommandId: cmd.Id(), ExecutionId: cmd.ExecutionId(), Status: status}
 	if reason == "" {
@@ -34,22 +34,27 @@ func (e *executor) runProjectCheckout(cmd contract.Command) error {
 	})
 }
 
-func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayload, forbidden []string) (string, string) {
+func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayload, commandID string, forbidden []string) (string, string) {
 	if !checkoutProjectID.MatchString(payload.ProjectId) || !contract.ValidCheckoutRemote(payload.Repo) {
 		return "", "checkout-invalid-project-or-remote"
 	}
-	if target := str0(payload.CheckoutPath); target != "" {
-		if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
-			return target, existingCheckout(target, payload.Repo, forbidden)
-		}
-		// Existing bindings may be repaired in the standard location only.
+	if _, err := checkedID(commandID); err != nil {
+		return "", "checkout-invalid-command"
 	}
+	bound := str0(payload.CheckoutPath)
+
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
+		if bound != "" {
+			return bound, existingCheckout(bound, payload.Repo, forbidden)
+		}
 		return "", "checkout-home-unavailable"
 	}
 	home, err = canon(home)
 	if err != nil {
+		if bound != "" {
+			return bound, existingCheckout(bound, payload.Repo, forbidden)
+		}
 		return "", checkoutFileReason("checkout-home-unavailable", err)
 	}
 	dir := "projects"
@@ -58,8 +63,9 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 	}
 	root := filepath.Join(home, dir)
 	target := filepath.Join(root, payload.ProjectId)
-	if bound := str0(payload.CheckoutPath); bound != "" && target != bound {
-		return "", "bound-checkout-missing"
+	if bound != "" && target != bound {
+		// Existing bindings may be repaired in the standard location only.
+		return bound, existingCheckout(bound, payload.Repo, forbidden)
 	}
 	if overlaps(root, forbidden) {
 		return "", "checkout-root-forbidden"
@@ -69,6 +75,17 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 	}
 	if real, err := canon(root); err != nil || real != root {
 		return "", "checkout-root-invalid"
+	}
+	rootDir, err := os.OpenRoot(root)
+	if err != nil {
+		return "", checkoutFileReason("checkout-root-unavailable", err)
+	}
+	defer rootDir.Close()
+	stageName := ".fleet-checkout-" + commandID
+	// The durable command owns this stage name, so startup replay can remove its
+	// interrupted clone before checking or creating the final checkout.
+	if err := rootDir.RemoveAll(stageName); err != nil {
+		return "", checkoutFileReason("checkout-stage-cleanup-failed", err)
 	}
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 		return target, existingCheckout(target, payload.Repo, forbidden)
@@ -81,11 +98,14 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 	if payload.Repo.Connection == nil {
 		access = append(access, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
 	}
-	stage, err := os.MkdirTemp(root, ".fleet-checkout-")
+	if err := rootDir.Mkdir(stageName, 0700); err != nil {
+		return "", checkoutFileReason("checkout-stage-failed", err)
+	}
+	defer rootDir.RemoveAll(stageName)
+	stage, err := os.MkdirTemp(filepath.Join(root, stageName), "attempt-")
 	if err != nil {
 		return "", checkoutFileReason("checkout-stage-failed", err)
 	}
-	defer os.RemoveAll(stage) // only this command's private stage
 	checkout := filepath.Join(stage, "checkout")
 	git := cleanCmdContext(ctx, "git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
 		"clone", "--", *payload.Repo.Remote, checkout)
@@ -120,6 +140,9 @@ func existingCheckout(target string, repo contract.ProjectRepo, forbidden []stri
 		return "checkout-path-invalid"
 	}
 	info, err := os.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return "checkout-missing"
+	}
 	if err != nil {
 		return checkoutFileReason("checkout-path-unavailable", err)
 	}

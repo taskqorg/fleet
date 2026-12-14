@@ -1098,7 +1098,7 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 			out.Hosts = append(out.Hosts, contract.ProjectReadinessHost{HostId: hid, Problem: ptr("unregistered host " + hid)})
 			continue
 		}
-		id, err := queueProjectReadiness(q, pid, hid, deref(r.CallerSessionId), project)
+		id, err := queueProjectReadiness(q, pid, hid, deref(r.CallerSessionId), project, "")
 		if err != nil {
 			return none, err
 		}
@@ -1108,10 +1108,11 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 }
 
 // A host job has no conversation. The caller's session can read its result.
-func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, project rawObject) (string, error) {
+func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, project rawObject, checkoutDirector string) (string, error) {
 	id := newID()
 	e := agentExecution{ID: id, ExecutionID: id, HostID: &hostID, State: "preparing", CreatedAt: nowMs(),
-		Actor: "program-worker", ProjectID: projectID, ReadinessOfSessionID: sessionID}
+		Actor: "program-worker", ProjectID: projectID, ReadinessOfSessionID: sessionID, DirectedBy: checkoutDirector,
+		CheckoutPreparation: checkoutDirector != ""}
 	if err := executionPut(q, &e); err != nil {
 		return "", err
 	}
@@ -1132,6 +1133,9 @@ func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, proj
 	pr["roles"] = jsonBytes(roles)
 	c := agentCommand{ID: newID(), ExecutionID: id, HostID: hostID, ProjectID: projectID, Kind: "readiness",
 		Status: "pending", Payload: jsonBytes(rawObject{"projectId": jsonBytes(projectID), "project": jsonBytes(pr)})}
+	if e.CheckoutPreparation {
+		c.HandedOut = ptr(false)
+	}
 	return id, commandPut(q, &c)
 }
 

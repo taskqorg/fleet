@@ -962,12 +962,13 @@ func (p *preparedCommands) keep(host string, entries map[string]pollPreparedEntr
 
 // pollExecutionView: the fields of a command's execution the poll reads.
 type pollExecutionView struct {
-	AutomaticStop     string          `json:"automaticStop"`
-	ReviewReplan      bool            `json:"reviewReplan"`
-	StopRequested     *bool           `json:"stopRequested"`
-	TaskStopRequested *bool           `json:"taskStopRequested"`
-	ProjectID         json.RawMessage `json:"projectId"`
-	DirectedBy        json.RawMessage `json:"directedBy"`
+	CheckoutPreparation bool            `json:"checkoutPreparation"`
+	AutomaticStop       string          `json:"automaticStop"`
+	ReviewReplan        bool            `json:"reviewReplan"`
+	StopRequested       *bool           `json:"stopRequested"`
+	TaskStopRequested   *bool           `json:"taskStopRequested"`
+	ProjectID           json.RawMessage `json:"projectId"`
+	DirectedBy          json.RawMessage `json:"directedBy"`
 }
 
 const handoutPermissionWait = "Waiting for current project and message authority to hand out the command."
@@ -1158,7 +1159,8 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		return nil, nil
 	}
 	// Held-host trust: work that carries project content goes only to a host whose holder may see the project.
-	if k := cv.Kind; k == "start" || k == "script" || k == "delivery-step" || k == string(contract.CommandKindPublishing) {
+	checkoutWork := ev.CheckoutPreparation
+	if k := cv.Kind; k == "start" || k == "script" || k == "delivery-step" || k == string(contract.CommandKindPublishing) || checkoutWork {
 		project, _ := nonNil(rawAny(ev.ProjectID), rawAny(cv.ProjectID)).(string)
 		director, _ := rawAny(ev.DirectedBy).(string)
 		allowed, err := holderMayRun(wq, hostDoc.holder(), project, director)
@@ -1166,6 +1168,19 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, err
 		}
 		if !allowed {
+			if checkoutWork {
+				// If already handed out, keep accepting its receipt and
+				// never send the repository data again.
+				if isTrue(cv.HandedOut) {
+					return nil, nil
+				}
+				const reason = "The host holder lacks access to the project."
+				if err := stopPipelineCommand(wq, cv.gate(), reason); err != nil {
+					return nil, err
+				}
+				_, err := executionTransition(wq, cv.ExecutionID, executionEvent{To: "failed", Problem: ptr(reason)})
+				return nil, err
+			}
 			return nil, setStartHandoutWait(wq, cv, handoffStall, "The host holder lacks access to the project.")
 		}
 	}

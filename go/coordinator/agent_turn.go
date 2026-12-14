@@ -2105,7 +2105,14 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 	if eid == "" {
 		return rep, fail(400, "Expected executionId. Use the execution ID of the run or host job.")
 	}
-	e, err := getExecution(q, eid)
+	row, err := q.db().ExecutionByID(q.ctx(), eid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return rep, errNotFound
+	}
+	if err != nil {
+		return rep, err
+	}
+	e, err := executionAs[agentExecution](row)
 	if err != nil {
 		return rep, err
 	}
@@ -2161,7 +2168,7 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 		text := firstString(e.Error, e.Problem, "Execution outcome is unconfirmed; the host has not established its current state")
 		reason = &text
 	} else if e.State == "failed" && e.CheckoutPreparation {
-		reason = optStr(firstString(e.Error, e.Problem, "Checkout preparation failed"))
+		reason = optStr(firstString(e.Error, deref(row.Problem), "Checkout preparation or readiness failed"))
 	} else if e.State == "failed" && e.Dispatch != nil && e.Dispatch.Reviewer != "" {
 		reason = optStr(e.StopDetail)
 	}

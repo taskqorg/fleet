@@ -77,7 +77,11 @@ func projectPrepareCheckout(q *Request, r *contract.ProjectPrepareCheckoutReques
 	if head.state() == contract.DefinitionStateRepositoryChanged {
 		return out, fail(409, "Project source changed; reload and review before preparing a checkout")
 	}
-	settings := agentView[checkoutSettings](recOf(json.RawMessage(head.Content))["settings"])
+	normalized, _, err := projectSettings(recOf(json.RawMessage(head.Content))["settings"])
+	if err != nil {
+		return out, err
+	}
+	settings := agentView[checkoutSettings](normalized)
 	if len(settings.Repos) == 0 || !contract.ValidCheckoutRemote(settings.Repos[0]) {
 		return out, fail(409, "Project needs a valid primary Git repository remote")
 	}
@@ -120,8 +124,14 @@ func projectPrepareCheckout(q *Request, r *contract.ProjectPrepareCheckoutReques
 		if r.HostId == nil && (!online || !host.executes()) {
 			continue
 		}
+		trusted, err := holderMayRun(q, host.holder(), r.ProjectId, q.person.Email)
+		if err != nil {
+			return out, err
+		}
 		target := contract.ProjectReadinessHost{HostId: host.ID}
 		switch {
+		case !trusted:
+			target.Problem = ptr("Host holder lacks access to the project")
 		case !host.executes():
 			target.Problem = ptr("Host does not run project executors")
 		case !online:
@@ -163,7 +173,7 @@ func queueProjectCheckout(q *Request, project, host, callerSession string, setti
 		payload.CheckoutPath = &binding.CheckoutPath
 	}
 	c := agentCommand{ID: newID(), ExecutionID: id, HostID: host, ProjectID: project,
-		Kind: string(contract.CommandKindPrepareCheckout), Status: "pending", Payload: jsonBytes(payload)}
+		Kind: string(contract.CommandKindPrepareCheckout), Status: "pending", HandedOut: ptr(false), Payload: jsonBytes(payload)}
 	// Originating agent is coordinator metadata. Hooks on a host cannot supply or alter it.
 	c.rest = recordRest{"requestedBy": jsonBytes(q.agent)}
 	if err := commandPut(q, &c); err != nil {
@@ -199,6 +209,13 @@ func settleProjectCheckout(q *Request, e *agentExecution, c agentCommand, checko
 	if host == nil || !mayEditProject(&sub) || !mayAccessProjectID(person, pid) || !checkoutHostGranted(person, *host) {
 		return "Project or host binding authority changed", nil
 	}
+	trusted, err := holderMayRun(q, host.holder(), pid, person.Email)
+	if err != nil {
+		return "", err
+	}
+	if !trusted {
+		return "Host holder lacks access to the project", nil
+	}
 	head, err := headOf(q, "project", pid, true)
 	if err != nil {
 		return "", err
@@ -208,7 +225,11 @@ func settleProjectCheckout(q *Request, e *agentExecution, c agentCommand, checko
 	}
 	bundle := recOf(json.RawMessage(head.Content))
 	settings := rawObject(recOf(bundle["settings"]))
-	cfg := agentView[checkoutSettings](settings)
+	normalized, _, err := projectSettings(settings)
+	if err != nil {
+		return "", err
+	}
+	cfg := agentView[checkoutSettings](normalized)
 	if len(cfg.Repos) == 0 || !sameJSON(jsonBytes(cfg.Repos[0]), jsonBytes(payload.Repo)) {
 		return "Primary repository changed after dispatch", nil
 	}
@@ -229,6 +250,7 @@ func settleProjectCheckout(q *Request, e *agentExecution, c agentCommand, checko
 		}
 		env := contract.ProjectEnvironment{HostId: &c.HostID, CheckoutPath: &checkout, Repo: payload.Repo.Id}
 		settings["environments"] = jsonBytes(append(envs, jsonBytes(env)))
+		normalized["environments"] = settings["environments"]
 		bundle["settings"] = jsonBytes(settings)
 		text, err := canonicalText(bundle)
 		if err != nil {
@@ -238,6 +260,6 @@ func settleProjectCheckout(q *Request, e *agentExecution, c agentCommand, checko
 			return "", err
 		}
 	}
-	e.ReadinessExecutionID, err = queueProjectReadiness(q, pid, c.HostID, e.ReadinessOfSessionID, settings)
+	e.ReadinessExecutionID, err = queueProjectReadiness(q, pid, c.HostID, e.ReadinessOfSessionID, normalized, e.DirectedBy)
 	return "", err
 }
