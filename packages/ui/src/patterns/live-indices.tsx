@@ -350,6 +350,14 @@ export function LiveIndices(p: {
     w()?.releaseCoverageReason || (!w() ? 'Release data unavailable' : ''),
   ].filter(Boolean).join(' · ');
   const dataFailed = () => p.error || p.stale;
+  // Loading for more than 10 s says what is happening instead of waiting silently (T-FLT-1039).
+  const [slow, setSlow] = createSignal(false);
+  createEffect(() => !p.data && !dataFailed(), waiting => {
+    setSlow(false);
+    if (!waiting) return;
+    const timer = setTimeout(() => setSlow(true), 10_000);
+    return () => clearTimeout(timer);
+  });
   const retryAction = () => p.retry && !p.wall ? retry : undefined;
 
   return <section class="li" aria-label="Live charts" data-wall={p.wall ? '' : undefined}
@@ -357,8 +365,8 @@ export function LiveIndices(p: {
     onKeyDown={e => { if (!p.wall && e.key === 'Escape' && !e.defaultPrevented) reset(); }}>
     <Show when={hours().length} fallback={<div class="li-card">
       <h2 ref={flowHeading} tabindex="-1">Hourly charts</h2>
-      <Show when={dataFailed()} fallback={<p class="li-muted">{p.data ? 'No completed hours in this window.' : 'Loading hourly data…'}</p>}>
-        <ErrorBanner text="Hourly chart data are unavailable." onRetry={retryAction()} />
+      <Show when={dataFailed() || (!p.data && slow())} fallback={<p class="li-muted">{p.data ? 'No completed hours in this window.' : 'Loading hourly data…'}</p>}>
+        <ErrorBanner text={dataFailed() ? 'Hourly data request failed.' : 'Hourly data is taking longer than 10 seconds; the request is still running.'} onRetry={retryAction()} />
       </Show>
     </div>}>
       <Show when={dataFailed()}>

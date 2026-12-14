@@ -23,6 +23,8 @@ export type WorkerSlotProps = {
    *  harness name. Data, not an element, so a caller that rebuilds its props every tick keeps the same nodes (OR-6).
    *  A failing slot puts its cause first on that line. */
   work?: WorkFactsProps;
+  /** Busy: the run's real state in words (Preparing, Running); with `started` it shows the time in that state. */
+  phase?: string;
   /** Busy: when the run started (the elapsed time ticks). */
   started?: number;
   /** Failing: when it retries, and the cause in words. */
@@ -39,7 +41,7 @@ export function WorkerSlot(p: WorkerSlotProps) {
   const retry = createMemo(() => p.retryAt === undefined ? null : countdown(p.retryAt, now()));
   const name = createMemo(() => p.state === 'idle' ? ((p.free ?? 1) > 1 ? `${p.free} slots idle` : `Slot ${p.slot}, idle`)
     : p.state === 'failing' ? `Slot ${p.slot}: ${p.title}${p.cause ? `, ${p.cause}` : ''}${retry() ? `, retry in ${retry()!.long}` : ''}`
-    : `Slot ${p.slot}: ${p.title}${p.code ? `, ${p.code}` : ''}${elapsed() ? `, running ${elapsed()!.long}` : ''}`);
+    : `Slot ${p.slot}: ${p.title}${p.code ? `, ${p.code}` : ''}${p.phase ? `, ${p.phase.toLowerCase()}` : ''}${elapsed() ? ` ${elapsed()!.long}` : ''}`);
   const meta = () => [p.code, p.project, p.harness].filter(Boolean).join(' · ');
   const body = () => (
     <Show when={p.state !== 'idle'} fallback={<span class="ws-idle">{(p.free ?? 1) > 1 ? `${p.free} idle` : 'idle'}</span>}>
@@ -47,7 +49,7 @@ export function WorkerSlot(p: WorkerSlotProps) {
         <StateDot state={p.state === 'busy' ? 'working' : 'failed'} bare />
         <span class="ws-title">{p.title}</span>
         <Show when={p.state === 'busy'} fallback={<Show when={retry()} keyed>{r => <span class="ws-r mono">retry {r.text}</span>}</Show>}>
-          <Show when={elapsed()} keyed>{e => <span class="ws-r mono">{e.text}</span>}</Show>
+          <Show when={elapsed() || p.phase} keyed>{() => <span class="ws-r mono">{p.phase}{p.phase && elapsed() ? ' ' : ''}{elapsed()?.text}</span>}</Show>
         </Show>
       </span>
       <span class="ws-l2">

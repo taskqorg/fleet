@@ -11,6 +11,7 @@
 | State | Tone | Text |
 |---|---|---|
 | Working | success | "All systems working" |
+| Stalled | attention | "N tasks stalled"; shown only when no host or failure problem leads; a click opens the stalled list (In work). "All systems working" needs a confirmed zero stalled tasks |
 | Problem | danger | the first problem in words, then "· N more" when there are more ([OR-56](../owner-rules.md), [OR-58](../owner-rules.md)) |
 | Connecting | neutral | "Connecting…" while the first read loads |
 | Stale | neutral | "Last update 2m ago" ([offline marker](offline-marker.md)) |

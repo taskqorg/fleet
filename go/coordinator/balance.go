@@ -103,9 +103,32 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		Now:        now,
 		Running:    running,
 		Out:        outHosts,
-		NeedsOwner: []string{},
+		NeedsOwner: balanceMissingReadings(q),
 	}
 	return out, nil
+}
+
+// balanceMissingReadings names each subscription that has no quota reading and what it needs, so the Live line says
+// which account lacks data instead of "Balance unknown". Empty when every account has a reading or none is known.
+func balanceMissingReadings(q *Request) []string {
+	out := []string{}
+	k, err := loadDispatchContext(q, context.Background())
+	if err != nil {
+		return append(out, "Account data could not be read: reload to retry")
+	}
+	_, ordered := balanceAccountGroups(k.accounts, k.quotaAliases, q.hubProject)
+	for _, group := range ordered {
+		account := group[0]
+		if len(balanceAccountReadings(k, account)) > 0 {
+			continue
+		}
+		name := deref(account.Name)
+		if name == "" {
+			name = account.ID
+		}
+		out = append(out, name+": no quota reading, refresh it on System › Balancing")
+	}
+	return out
 }
 
 type balanceGroupCount struct {
