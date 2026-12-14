@@ -257,7 +257,7 @@ BEGIN
    det := jsonb_strip_nulls(jsonb_build_object(
     'executionKind', r.kind, 'tool', r.data->>'tool', 'connection', r.data->>'connection',
     'agentConnectionId', r.data->>'agentConnectionId', 'mcpSessionId', r.data->>'mcpSessionId',
-    'clientClaim', r.data->>'clientClaim', 'startedAt', r.started_at, 'problem', r.problem));
+    'clientClaim', r.data->>'clientClaim', 'detail', r.data->>'detail', 'startedAt', r.started_at, 'problem', r.problem));
   ELSIF r.kind NOT IN ('agent_run', 'pipeline_run', 'host_job') OR r.started_at IS NULL OR r.ended_at IS NULL
      OR r.state NOT IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL;
   ELSE

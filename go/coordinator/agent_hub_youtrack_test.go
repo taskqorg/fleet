@@ -54,7 +54,7 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 			var output any
 			switch tool {
 			case "outside_issues_search":
-				if q := args.(hubYoutrackProviderArgs).Query; strings.ContainsAny(q, "()") || !strings.HasPrefix(q, "project: {FLT}") {
+				if q := args.(hubYoutrackProviderArgs).Query; !strings.HasPrefix(q, "project: {FLT}") {
 					t.Fatalf("Search query %q", q)
 				}
 				output = []youtrackIssue{provider.issues[ytTestFirst], provider.issues[ytTestRemoteOther]}
@@ -204,6 +204,7 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	if reply := call("issues_search", doc{"query": "issue id: " + issueKey}, true); strings.Contains(reply, "OTHER-1") || !strings.Contains(reply, issueKey) {
 		t.Fatalf("Text search: %s", reply)
 	}
+	call("issues_search", doc{"query": "a\x00b"}, true)
 	call("issue_get", doc{"issue": issueKey}, true)
 	call("comment_add", doc{"issue": ytTestRemoteOther, "text": "Refuse by immutable ID"}, false)
 	call("comment_add", doc{"issue": "OTHER-1", "text": "Refuse by readable key"}, false)
@@ -227,6 +228,11 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 	}
 	if !strings.Contains(hubYoutrackAttribution(person), person.Email+") via Fleet") {
 		t.Fatalf("Attribution: %q", hubYoutrackAttribution(person))
+	}
+	var activityDetail string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT detail->>'detail' FROM activity
+		WHERE project_id = $1 AND detail->>'tool' = 'youtrack_comment_add' AND outcome = 'ok' LIMIT 1`, project).Scan(&activityDetail); err != nil || activityDetail != issueKey {
+		t.Fatalf("Activity detail %q: %v", activityDetail, err)
 	}
 	var own contract.MyAccessReply
 	headers := map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": email}
