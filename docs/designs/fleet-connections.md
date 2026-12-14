@@ -279,6 +279,8 @@ One read shows every subscription login, model API key and service key Fleet has
 
 The gateway and coordinator install together through the normal release. Before each connection health read or Check, the coordinator asks the configured gateway it serves calls through for `/healthz`. Only a fresh HTTP 200 with healthy status and the expected `callFailureClasses` version enables the new health rules and project grant probes. A missing, different, unhealthy or unreachable reply keeps the previous health behavior. The latest call determines health and a ready grant with no call stays ready. A failed refresh drops confirmation. The coordinator exposes the observed capability and gateway version through `system_versions`.
 
+A SQL call that fails with a database driver error also records its five-character SQLSTATE as `sqlState` on the spool line and the call's data (the gateway also sends it to its client in the `X-Fleet-Call-Sql-State` header, so outside agent hub records carry it), never the driver message. It separates syntax (`42601`), missing objects (`42P01`), insufficient privilege (`42501`), data errors (`22…`) and timeouts (`57014`) behind the unchanged `query-refused` code, and tool-argument rejection (`bad-query`) carries none. Records before this field carry no state and stay unknown.
+
 The gateway stamps new split `query-refused` records with the failure class version. Health treats that code as caller evidence only on records carrying the matching stamp. A current gateway capability cannot reclassify an unstamped historical `query-refused` as a caller rejection. `file-refused` remains failure evidence at either version. An older coordinator treats the new refusal codes as failures.
 
 #### Connection health Problems

@@ -56,6 +56,8 @@ type answer struct {
 	problemStatus int
 	// What a project access call read (the SQL text, the file path): its spool line's detail.
 	detail string
+	// The SQLSTATE of a database driver error: a structured, non-sensitive cause beside the generic error code.
+	sqlState string
 }
 
 func refusal(status int, outcome, code, reason string) *answer {
@@ -858,6 +860,9 @@ func (g *gateway) line(q *request, a *answer) contract.CallLine {
 	if a.detail != "" {
 		line.Detail = &a.detail
 	}
+	if a.sqlState != "" {
+		line.SqlState = &a.sqlState
+	}
 	if a.tokens != nil {
 		line.Tokens, line.Model = a.tokens, &a.model
 	}
@@ -911,6 +916,9 @@ func replyCall(w http.ResponseWriter, q *request, a *answer) {
 		if stamp := failureClassesStamp(q.p.Transport, a.err); stamp != nil {
 			w.Header().Set(contract.CallFailureClassesHeader, strconv.FormatInt(*stamp, 10))
 		}
+	}
+	if a.sqlState != "" {
+		w.Header().Set(contract.CallSQLStateHeader, a.sqlState)
 	}
 	if a.retryAfter != "" {
 		w.Header().Set("Retry-After", a.retryAfter)

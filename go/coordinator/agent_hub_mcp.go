@@ -685,6 +685,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 type hubToolOutcome struct {
 	callID         string
 	failureClasses *int64
+	sqlState       *string
 	tokenRef       string
 	connection     string
 	projectID      *string
@@ -699,7 +700,7 @@ type hubToolOutcome struct {
 
 func hubGatewayOutcome(line contract.CallLine, token string, project *string) hubToolOutcome {
 	return hubToolOutcome{
-		callID: line.CallId, failureClasses: line.CallFailureClasses, tokenRef: callTokenRef("run-token:" + secretHash(token)),
+		callID: line.CallId, failureClasses: line.CallFailureClasses, sqlState: line.SqlState, tokenRef: callTokenRef("run-token:" + secretHash(token)),
 		connection: line.Connection, projectID: project, status: line.Status, outcome: line.Outcome,
 		errorCode: line.ErrorCode, result: line.Output,
 	}
@@ -796,6 +797,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		Outcome:            out.outcome,
 		ErrorCode:          out.errorCode,
 		CallFailureClasses: out.failureClasses,
+		SQLState:           out.sqlState,
 		TokenRef:           out.tokenRef,
 		Status:             out.status,
 		DirectedBy:         &auth.person.Email,

@@ -21,6 +21,8 @@ import (
 
 // Gateway error codes that leave the provider-side outcome open when the gateway names no outcome of its own.
 var gatewayUnknown = map[string]bool{"provider-body": true, "provider-timeout": true, "client-timeout": true, "invalid-response": true}
+var sqlStateShape = regexp.MustCompile(`^[0-9A-Z]{5}$`)
+
 var providerCode = regexp.MustCompile(`^provider-\d+$`)
 
 // GatewayAdmissionHeader carries the gateway's Unix millisecond timestamp for an admitted Telegram poll.
@@ -263,6 +265,9 @@ func send(ctx context.Context, t GatewayTarget, connection, tool string, open fu
 	x.line.CallId, x.line.Status = res.Header.Get("x-fleet-call-id"), int64(res.StatusCode)
 	if stamp, err := strconv.ParseInt(res.Header.Get(CallFailureClassesHeader), 10, 64); err == nil && x.line.CallId != "" {
 		x.line.CallFailureClasses = &stamp
+	}
+	if state := res.Header.Get(CallSQLStateHeader); sqlStateShape.MatchString(state) && x.line.CallId != "" {
+		x.line.SqlState = &state
 	}
 	if connection == "telegram" && x.line.CallId != "" {
 		if key := res.Header.Get(GatewayTelegramKeyHeader); key != "" {

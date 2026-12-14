@@ -401,6 +401,25 @@ func accessQueryError(err error) string {
 	}
 }
 
+var sqlStatePattern = regexp.MustCompile(`^[0-9A-Z]{5}$`)
+
+// accessSQLState is the driver error's SQLSTATE, or "" when it has none or is not five characters of [0-9A-Z].
+func accessSQLState(err error) string {
+	var pe *pgconn.PgError
+	var my *mysql.MySQLError
+	state := ""
+	switch {
+	case errors.As(err, &pe):
+		state = pe.Code
+	case errors.As(err, &my):
+		state = string(my.SQLState[:])
+	}
+	if !sqlStatePattern.MatchString(state) {
+		return ""
+	}
+	return state
+}
+
 // serveAccess answers a call of a transport connection; nil means a download streamed.
 func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *request, args map[string]json.RawMessage, accept string) *answer {
 	a := q.c.Access
@@ -420,6 +439,7 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 		}
 		a := refusal(status, "error", code, err.Error())
 		a.detail = detail
+		a.sqlState = accessSQLState(err)
 		return a
 	}
 	l, err := g.link(ctx, q.connection, a)

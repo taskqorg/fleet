@@ -212,6 +212,20 @@ func TestAccessDriverErrorClasses(t *testing.T) {
 			t.Errorf("%v: %s, want %s", tc.err, got, tc.want)
 		}
 	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&pgconn.PgError{Code: "42501", Message: "secret text"}, "42501"},
+		{&pgconn.PgError{Code: "57014"}, "57014"},
+		{&pgconn.PgError{Code: "bad state"}, ""},
+		{&mysql.MySQLError{Number: 1064, SQLState: [5]byte{'4', '2', '0', '0', '0'}}, "42000"},
+		{io.ErrUnexpectedEOF, ""},
+	} {
+		if got := accessSQLState(tc.err); got != tc.want {
+			t.Errorf("%v: state %q, want %q", tc.err, got, tc.want)
+		}
+	}
 	if got := accessFileError(os.ErrNotExist); got != "file-not-found" {
 		t.Errorf("missing file: %s", got)
 	}
