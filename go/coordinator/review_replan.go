@@ -184,7 +184,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan failed or timed out.")
 	case r.Proposal == nil:
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan ended without a task_update.")
-	case r.Proposal.OwnerDecision != nil:
+	case r.Proposal.OwnerDecision != nil && !designFirstOnlyReplan(r):
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal identifies an owner decision: "+string(*r.Proposal.OwnerDecision)+".")
 	case r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText):
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal drops an expected-outcome line.")
@@ -617,6 +617,29 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 	planning.Proposal, planning.ProposedText, planning.ProposedLiveCheck = proposal, r.ExpectedOutcome, r.LiveCheck
 	return reviewReplanSave(q, p, planning)
 }
+
+// designFirstOnlyReplan reports a proposal that only adds design-first work: it
+// names answered-decision, keeps every line of the old text and adds a
+// design-first line. Such a proposal changes no scope, outcome or owner
+// decision, so Fleet applies it and the audit records the reason.
+func designFirstOnlyReplan(r reviewReplan) bool {
+	if r.Proposal == nil || r.Proposal.OwnerDecision == nil || *r.Proposal.OwnerDecision != "answered-decision" ||
+		r.ProposedText == nil || r.ProposedLiveCheck != nil || droppedReviewOutcome(r.OldText, *r.ProposedText) {
+		return false
+	}
+	next := strings.Split(*r.ProposedText, "\n")
+	hasDesign := slices.ContainsFunc(next, func(row string) bool {
+		return replanDesignFirstItem.MatchString(row) || replanDesignFirstLead.MatchString(row)
+	})
+	for _, row := range strings.Split(r.OldText, "\n") {
+		if strings.TrimSpace(row) != "" && !slices.ContainsFunc(next, func(n string) bool { return strings.TrimSpace(n) == strings.TrimSpace(row) }) {
+			return false
+		}
+	}
+	return hasDesign
+}
+
+var replanDesignFirstLead = regexp.MustCompile(`(?i)^\s*[*_]*design[*_]*(?:-|\s+)[*_]*first\b`)
 
 func droppedReviewOutcome(old, next string) bool {
 	protected := strings.Join(reviewOutcomeLines(next), "\n")
