@@ -46,6 +46,11 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		a.ensureRuntime()
 		everyWake(ctx, "task-lifecycle-audit", taskLifecycleAuditPeriod, a.taskStallWake, true, func(ctx context.Context, _ bool) error {
+			// The one-time terminal-link backlog runs before every other pass, so none of them can change its
+			// recorded baseline or reasons. A failed backlog holds the whole tick back until the next one.
+			if err := terminalTaskLinksBacklog(ctx, a, terminalLinksBacklogTask); err != nil {
+				return fmt.Errorf("terminal task links backlog: %w", err)
+			}
 			return errors.Join(auditTaskBlockers(ctx, a), auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a), auditClosedConversations(ctx, a), auditDesignPictures(ctx, a, time.Now()))
 		})
 	})
@@ -200,11 +205,6 @@ func settleReviewDecisionReplies(q *Request, wakeIDs []string) error {
 }
 
 func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
-	// The one-time terminal-link backlog runs first, so this audit cannot change its recorded baseline or reasons.
-	// A failed backlog holds the audit back until the next tick.
-	if err := terminalTaskLinksBacklog(ctx, a, terminalLinksBacklogTask); err != nil {
-		return fmt.Errorf("terminal task links backlog: %w", err)
-	}
 	err := runPassItems(ctx, a, "stale-lifecycle-decisions", &a.staleDecisionCursor, taskWakeCohort, []string{GLOBAL},
 		func(q *Request, page *passCursor) ([]db.StaleLifecycleDecisionsRow, error) {
 			if page.after == 0 {
