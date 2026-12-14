@@ -359,6 +359,27 @@ func syncReadinessProblems(q *Request, now int64) error {
 		current = append(current, p)
 	}
 
+	// 0. A stored profile names a connection that does not exist: one Problem per profile and connection.
+	profiles, err := headTexts(q, "agent")
+	if err != nil {
+		return err
+	}
+	for _, h := range profiles {
+		missing, err := missingProfileConnections(q, h.text)
+		if err != nil {
+			return err
+		}
+		for _, name := range missing {
+			add(Problem{
+				Cause:       "profile-connection-missing:" + h.id + ":" + name,
+				Rule:        "profile-connection-missing",
+				Severity:    contract.ProblemSeverityNormal,
+				RefreshText: true,
+				Text:        fmt.Sprintf("Agent profile %s names connection %s, which does not exist: runs of it that need it are refused. Rename it in the profile or restore the connection.", h.id, name),
+			})
+		}
+	}
+
 	// 1. Overdue unfinished sign-in (> 15m, waiting or failed timeout) & 3. Account has never produced a quota reading.
 	for _, a := range accounts {
 		if deref(a.Intake) == "paused" {

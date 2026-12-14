@@ -209,6 +209,12 @@ func definitionTakeRepository(q *Request, r *contract.DefinitionTakeRepositoryRe
 			})
 			continue
 		}
+		if err := refuseMissingConnections(q, string(k.Kind), repoText); err != nil {
+			out.Items = append(out.Items, contract.DefinitionBulkResult{
+				Kind: k.Kind, Id: k.Id, Status: contract.BulkOpStatusError, Reason: ptr(err.Error()),
+			})
+			continue
+		}
 		if r.Preview {
 			out.Items = append(out.Items, contract.DefinitionBulkResult{
 				Kind: k.Kind, Id: k.Id, Status: contract.BulkOpStatusWouldApply,
@@ -302,6 +308,12 @@ func definitionAddSkill(q *Request, r *contract.DefinitionAddSkillRequest) (cont
 			out.Items = append(out.Items, contract.DefinitionBulkResult{
 				Kind: contract.DefinitionKindAgent, Id: id, Status: contract.BulkOpStatusError,
 				Reason: ptr(ps[0].Message),
+			})
+			continue
+		}
+		if err := refuseMissingConnections(q, "agent", text); err != nil {
+			out.Items = append(out.Items, contract.DefinitionBulkResult{
+				Kind: contract.DefinitionKindAgent, Id: id, Status: contract.BulkOpStatusError, Reason: ptr(err.Error()),
 			})
 			continue
 		}

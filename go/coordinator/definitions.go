@@ -729,3 +729,40 @@ func init() {
 		}
 	})
 }
+
+// missingProfileConnections: the connections an agent profile names that do not exist. project-access and the
+// gitlab alias are the names that are not connections: it expands to the project's access connections at run start.
+func missingProfileConnections(q *Request, raw []byte) ([]string, error) {
+	var p struct {
+		Connections []string `json:"connections"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, nil
+	}
+	var missing []string
+	for _, name := range p.Connections {
+		if name == accessGrantAll || name == "gitlab" { // "gitlab": the provider alias, expanded per run (accessExpand)
+			continue
+		}
+		c, err := apiConnectionMaybe(q, "connection:"+name)
+		if err != nil {
+			return nil, err
+		}
+		if c == nil {
+			missing = append(missing, name)
+		}
+	}
+	return missing, nil
+}
+
+// refuseMissingConnections: a save or create of an agent profile that names a missing connection is refused.
+func refuseMissingConnections(q *Request, kind, text string) error {
+	if kind != "agent" {
+		return nil
+	}
+	missing, err := missingProfileConnections(q, []byte(text))
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	return fail(409, "Unknown connection: "+strings.Join(missing, ", "))
+}
