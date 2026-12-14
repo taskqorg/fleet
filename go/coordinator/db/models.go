@@ -2219,6 +2219,8 @@ type Session struct {
 	TombstonedAt            *time.Time
 	BotID                   *string
 	Subject                 *string
+	StartRequest            *string
+	HasStartAliases         *bool
 }
 
 type SessionFork struct {

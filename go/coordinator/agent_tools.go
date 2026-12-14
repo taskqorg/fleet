@@ -878,7 +878,7 @@ func focusSet(q *Request, r *contract.FocusSetRequest) (contract.FocusSetReply, 
 	if sid == "" {
 		return none, fail(400, "Expected sessionId")
 	}
-	s, err := sessionByID(q, sid)
+	s, err := sessionLocked(q, sid)
 	if err != nil {
 		return none, err
 	}
@@ -906,8 +906,10 @@ func focusSet(q *Request, r *contract.FocusSetRequest) (contract.FocusSetReply, 
 			return none, fail(403, "Choose projects within your grants for this conversation’s focus")
 		}
 	}
-	s.Focus = &agentFocus{ProjectIDs: v}
-	if err := sessionPut(q, &s); err != nil {
+	if err := q.db().SessionSetFocus(q.ctx(), db.SessionSetFocusParams{
+		ID:    sid,
+		Focus: jsonBytes(agentFocus{ProjectIDs: v}),
+	}); err != nil {
 		return none, err
 	}
 	return contract.FocusSetReply{SessionId: sid, Focus: contract.Focus{ProjectIds: v}}, nil

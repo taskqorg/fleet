@@ -1,12 +1,17 @@
 -- Partial indexes for measured coordinator hot-path scans (T-FLT-1067):
 -- 1. SessionsByStartRequest (410 ms seq scan under GLOBAL in session_start).
-CREATE INDEX IF NOT EXISTS session_start_request
-  ON session ((payload->>'startRequest'))
-  WHERE payload->>'startRequest' IS NOT NULL;
+-- Stored generated columns allow leakproof (= / bool) index scans under FORCE ROW LEVEL SECURITY.
+ALTER TABLE session
+  ADD COLUMN IF NOT EXISTS start_request text GENERATED ALWAYS AS (payload->>'startRequest') STORED,
+  ADD COLUMN IF NOT EXISTS has_start_aliases boolean GENERATED ALWAYS AS (payload ? 'startAliases') STORED;
 
-CREATE INDEX IF NOT EXISTS session_start_aliases
-  ON session USING gin ((payload->'startAliases') jsonb_path_ops)
-  WHERE payload ? 'startAliases';
+CREATE INDEX IF NOT EXISTS session_start_request
+  ON session (start_request)
+  WHERE start_request IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS session_has_start_aliases
+  ON session (seq)
+  WHERE has_start_aliases;
 
 -- 2. AuditBranchHeadPublished (41 ms seq scan under GLOBAL in reviewer session_start).
 CREATE INDEX IF NOT EXISTS audit_log_publishing_branch_head
