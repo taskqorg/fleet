@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"fleet/contract"
@@ -128,15 +129,19 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	return reply, audit(q, "task:"+id, "retry", "failed", "queued", auditExtra{ProjectID: t.ProjectID, Reason: reason, Note: host, Fallback: fallback})
 }
 
-// taskRetryAuthority: the project's PM bot or the owner, each with current write access on the project.
+// taskRetryAuthority: the owner, the project's PM bot, a duty bot of the project, or an operator (site-agents and its
+// coordinator sessions), each with current write access on the project.
 func taskRetryAuthority(q *Request, project string) error {
 	denied := fail(403, "Retry needs write access on the task project")
 	if q.person == nil || !mayWriteProject(q.person) || !mayAccessProjectID(q.person, project) {
 		return denied
 	}
+	const refused = "Only the owner, the project's PM or duty bot, or an operator may retry a task"
+	// An operator is a full-access person other than the owner (site-agents); its coordinator sessions act with it.
+	operator := !q.person.Owner && fullAccess(q.person)
 	if q.agent == "" {
-		if !q.person.Owner {
-			return fail(403, "Only the owner or the project's PM bot may retry a task")
+		if !q.person.Owner && !operator {
+			return fail(403, refused)
 		}
 		return nil
 	}
@@ -149,20 +154,42 @@ func taskRetryAuthority(q *Request, project string) error {
 		return err
 	}
 	if s.BotID == "" {
-		return fail(403, "Only the project's PM bot may retry a task as an agent")
+		if operator && s.ProjectID == project && s.TaskID == "" && (s.Role == "" || s.Role == "pm") && sessionProfileID(s) == firstString(presetSettingsOf(projectSettingsOf(q, project)).Roles["pm"], "pm") {
+			return nil
+		}
+		return fail(403, refused)
 	}
 	bot, err := readBotFull(q, s.BotID)
 	if err != nil {
 		return err
 	}
-	if checkTechnicalBlockerBot(q, &bot, project) != nil {
-		return fail(403, "Only the project's PM bot may retry a task as an agent")
+	if checkTechnicalBlockerBot(q, &bot, project) == nil {
+		return nil
 	}
-	return nil
+	duties, err := problemDuties(q)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(duties, func(d problemDuty) bool {
+		// system duty covers only projects no duty bot names
+		return d.bot == s.BotID && !d.paused && (slices.Contains(d.projects, project) || d.system && projectProblemDuty(duties, project) == "")
+	}) {
+		return nil
+	}
+	return fail(403, refused)
 }
 
 // retryReceipt rides on the retry audit row so a replay with the same requestId returns the first reply.
 type retryReceipt struct {
 	RequestID string              `json:"requestId"`
 	Reply     contract.TaskDetail `json:"reply"`
+}
+
+// sessionProfileID: the profile a session runs under (its agentConfig id), empty when unknown.
+func sessionProfileID(s agentSession) string {
+	var c struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(s.AgentConfig, &c)
+	return c.ID
 }
