@@ -337,6 +337,8 @@ type candidate struct {
 	drawnKind        string
 	reviewWriter     string
 	reviewRank       int
+	zeroShare        bool // its kind has no share: it waits on the share whatever else holds it
+	stopBudget       *budgetStop
 	Subscription     *candidateSubscription `json:"subscription"`
 	Host             string                 `json:"host"`
 	Skipped          string                 `json:"skipped,omitempty"`
@@ -1722,6 +1724,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			} else if c.Skipped == "" {
 				skipCandidate(c, RefusalBudgetReached, "budget:"+b.id+":reached", b.reason)
 				c.Stop = b.action == "stop"
+			} else if b.action == "stop" && isBackpressureCause(c.Cause) && c.stopBudget == nil {
+				c.stopBudget = &budgetStop{b.id, b.reason} // a zero share keeps the stop (excludeShare)
 			}
 		}
 	}
@@ -3438,3 +3442,6 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	}
 	return nil, wait, nil
 }
+
+// budgetStop: a reached stop budget noted on a candidate whose skip it did not replace.
+type budgetStop struct{ id, reason string }

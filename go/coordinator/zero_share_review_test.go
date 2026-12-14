@@ -36,7 +36,27 @@ func TestZeroShareBackpressureAndBudget(t *testing.T) {
 	if shareExcludable(&candidate{Skipped: "budget", Cause: "budget:reached"}) {
 		t.Error("a reached stop budget keeps its reason")
 	}
-	if !reviewWaitsOnShares([]*candidate{{Cause: balanceSharesCause}}) || reviewWaitsOnShares([]*candidate{{Cause: "host:x:concurrency"}}) {
+	if !reviewWaitsOnShares([]*candidate{{zeroShare: true}}) || reviewWaitsOnShares([]*candidate{{Cause: "host:x:concurrency"}}) {
 		t.Error("share wait detection")
+	}
+}
+
+func TestZeroShareKeepsStopBudgetAndMarksLimitRoute(t *testing.T) {
+	c := &candidate{Skipped: "busy", Cause: "host:x:concurrency", stopBudget: &budgetStop{"b1", "Budget reached"}}
+	excludeShare(c)
+	if !c.Stop || !strings.HasPrefix(c.Cause, "budget:") || c.Skipped != "Budget reached" {
+		t.Errorf("stop budget lost: %+v", c)
+	}
+	c = &candidate{Skipped: "limit", Cause: "subscription:s:limit"}
+	if shareExcludable(c) {
+		t.Error("a limit wait keeps its own cause")
+	}
+}
+
+func TestReviewIndependenceRequestedAccountOnStandby(t *testing.T) {
+	win := &candidate{Reviewer: reviewCodex, reviewWriter: reviewCodex, reviewRank: -1}
+	got := describeReviewIndependence([]*candidate{win, {Reviewer: reviewClaude, reviewRank: 1}}, win)
+	if got == nil || !strings.Contains(got.Reason, "requested account ordering") {
+		t.Errorf("%+v", got)
 	}
 }

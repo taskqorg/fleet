@@ -181,6 +181,32 @@ func TestZeroShareRoutesNewWorkToPermittedKind(t *testing.T) {
 		}
 	})
 
+	t.Run("zero share: a session-marked fork or handoff on the excluded kind still starts", func(t *testing.T) {
+		for _, mark := range []string{"fork", "handoff"} {
+			var session contract.SessionStartReply
+			e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "profileId": "codex-researcher", "requestId": "marked-" + mark, "text": "Continue the invented work."}, h, &session)
+			if err := e.app.store.Write(e.ctx, q, []string{GLOBAL}, func(q *Request) error {
+				s, err := dispatchSessionByID(q, session.SessionId)
+				if err != nil {
+					return err
+				}
+				if mark == "fork" {
+					s.ForkNativeSessionID = "native-parent"
+				} else {
+					s.PendingHandoffID = "handoff-1"
+				}
+				return dispatchSessionPut(q, &s)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			dispatch()
+			if p := placement(session.SessionId); p.Wait == balanceSharesReason || p.Host == "" && p.State == "preparing" {
+				t.Fatalf("%s marked on the session = %+v, want a start on its own kind", mark, p)
+			}
+			finish()
+		}
+	})
+
 	t.Run("zero share: the reviewed coding pipeline writes and reviews on the permitted kind", func(t *testing.T) {
 		var sessions [2]string
 		step := func(runID string, index int) string {

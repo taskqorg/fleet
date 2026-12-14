@@ -127,7 +127,11 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		if err != nil {
 			return nil, err
 		}
-		excludeZeroShare(e, installation, out)
+		marked, err := sessionMarkedStart(q, e)
+		if err != nil {
+			return nil, err
+		}
+		excludeZeroShare(e, installation, marked, out)
 		return out, nil
 	}
 	cfg, err := contract.ParseProfile(e.AgentConfig)
@@ -185,7 +189,11 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	if len(out) == 0 {
 		return []*candidate{{Skipped: "No model belongs to the selected tier", Cause: "placement:model-class:" + class.Id}}, nil
 	}
-	if shouldDrawBalance(e, installation) {
+	marked, err := sessionMarkedStart(q, e)
+	if err != nil {
+		return nil, err
+	}
+	if shouldDrawBalance(e, installation, marked) {
 		return orderBalanceDraw(e.SessionID, *installation.Weights, out), nil
 	}
 	return out, nil

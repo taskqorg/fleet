@@ -319,14 +319,14 @@ func reviewSessionRefusal(q *Request, e *dispatchExecution, callerID string, k *
 }
 
 func reviewWaitsOnShares(cs []*candidate) bool {
-	return slices.ContainsFunc(cs, func(c *candidate) bool { return c.Cause == balanceSharesCause })
+	return slices.ContainsFunc(cs, func(c *candidate) bool { return c.zeroShare })
 }
 
 func reviewRouteHosts(a *App, k *dispatchContext, candidates []*candidate, now int64) []string {
 	var hosts []string
 	for _, c := range candidates {
 		// A zero-share route waits on the share, so a freed slot cannot start it.
-		if c.Cause == balanceSharesCause {
+		if c.zeroShare {
 			continue
 		}
 		if c.Skipped == "" || passingCause(c.Cause) && k.hostOnline(a, c.Host, now) {
@@ -617,7 +617,7 @@ func describeReviewIndependence(cs []*candidate, winner *candidate) *reviewIndep
 		}
 		if c.Skipped == "" {
 			// Another kind was ready but ranked below the winner: the host tier or the requested account decided.
-			if c.reviewRank == 1 {
+			if winner.reviewRank != -1 && c.reviewRank == 1 {
 				review.Reason = reviewLabel(c.Reviewer) + ": ready only on a standby host; active hosts take work first."
 			} else {
 				review.Reason = reviewLabel(c.Reviewer) + ": ready, but the requested account ordering placed the " + reviewLabel(winner.Reviewer) + " route first."
