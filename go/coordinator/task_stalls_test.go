@@ -947,6 +947,37 @@ func TestWorkStallUsesCurrentWorkerOutcome(t *testing.T) {
 		}
 	})
 
+	t.Run("technical stall follows the latest worker run, never a detached review", func(t *testing.T) {
+		quiet := func(task string) bool {
+			t.Helper()
+			var got bool
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+				got, err = technicalRecoveryStall(q, workStallEvidence{Kind: recoveryExhaustedStall, TaskID: task, OwnerOnlyReason: ownerOnlyNone})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		seed := func(workerState, reviewState string) string {
+			task, session, workerExec := newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, workerExec, workerState)
+			lifecycleSQL(t, e, `UPDATE task SET project_id='specq' WHERE id=$1`, task)
+			lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, session)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq',started_at=now()-interval '5 minutes',ended_at=now()-interval '4 minutes' WHERE id=$1`, workerExec)
+			reviewSession := newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by,payload) VALUES($1,$2,$3,'{"access":"read","branch":false,"role":"reviewer"}'::jsonb)`, reviewSession, task, testOwnerEmail)
+			insertExec(task, reviewSession, newID(), reviewState, true, "")
+			return task
+		}
+		if !quiet(seed("succeeded", "failed")) {
+			t.Fatal("worker succeeded then review failed must stay technical (no owner card)")
+		}
+		if quiet(seed("failed", "succeeded")) {
+			t.Fatal("worker failed then review succeeded must not be technical")
+		}
+	})
+
 	t.Run("failed placement attempt after succeeded execution is non-authoritative", func(t *testing.T) {
 		task, session, succeededExec := newID(), newID(), newID()
 		attemptExec := succeededExec + ":attempt:" + newID()

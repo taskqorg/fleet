@@ -350,7 +350,7 @@ ORDER BY p.stall_since,t.id;
 -- The latest primary worker run, detached reviews excluded as in TaskStallSignals.
 SELECT coalesce((SELECT ex.state='succeeded' AND coalesce(ex.data->'report'->>'outcome','') <> 'failed'
   FROM execution ex
-  WHERE ex.task_id=@task_id::text AND ex.kind='agent_run' AND ex.tombstoned_at IS NULL
+  WHERE ex.task_id=sqlc.arg(task_id)::text AND ex.kind='agent_run' AND ex.tombstoned_at IS NULL
     AND task_primary_attempt(ex)
     AND NOT EXISTS (
       SELECT 1 FROM session s WHERE s.id=ex.session_id
