@@ -1032,6 +1032,7 @@ func (q *Request) hostID() string { return q.host.HostID }
 type copyRow struct {
 	StoreID, State       string
 	UploadID, StagingKey *string
+	expiredLease         bool // set by expireLeases: reject re-checks the lease under the row lock
 }
 
 func (c *copyRow) sameReservation(other *copyRow) bool {
@@ -1482,6 +1483,7 @@ func settleCopy(ctx context.Context, a *App, x *Artifact) error {
 // reject: the staging object goes, the copy fails with a retry backoff (1 minute doubling, up to the retry window), the
 // artifact fails when it has no verified copy.
 func reject(ctx context.Context, a *App, x *Artifact, s *StoreRow, key, why string, reservation *copyRow) error {
+	renewed := false
 	err := txCtx(ctx, a, func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		if reservation != nil {
@@ -1492,10 +1494,22 @@ func reject(ctx context.Context, a *App, x *Artifact, s *StoreRow, key, why stri
 			if !reservation.sameReservation(fresh) {
 				return fail(503, "Artifact reservation changed")
 			}
+			if reservation.expiredLease {
+				// A commit that renewed the lease holds this row lock without GLOBAL: reject only a lease still expired
+				// once the row is locked.
+				var expired bool
+				if err := tx.QueryRow(ctx, `SELECT lease_expires_at < now() FROM artifact_copy WHERE artifact_id=$1 AND store_id=$2 FOR UPDATE`, x.ID, s.ID).Scan(&expired); err != nil {
+					return err
+				}
+				if !expired {
+					renewed = true
+					return nil
+				}
+			}
 		}
 		return rejectCopy(tctx, db.New(tx), x.ID, s.ID, why)
 	})
-	if err != nil {
+	if err != nil || renewed {
 		return err
 	}
 	deleteRejectedStaging(s, key)
@@ -2142,7 +2156,7 @@ func expireLeases(ctx context.Context, a *App) error {
 		if err != nil {
 			continue
 		}
-		c := &copyRow{StoreID: copy.StoreID, State: copy.State, StagingKey: copy.StagingKey, UploadID: copy.UploadID}
+		c := &copyRow{StoreID: copy.StoreID, State: copy.State, StagingKey: copy.StagingKey, UploadID: copy.UploadID, expiredLease: true}
 		if s.Bucket != "" {
 			if up := deref(c.UploadID); up != "" {
 				if s.State != "unreachable" {
