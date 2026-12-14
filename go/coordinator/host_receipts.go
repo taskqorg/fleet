@@ -688,6 +688,16 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
+	if confirmed && e.terminal() && (!wasFinal || restore) {
+		// The route's health reads the confirmed outcome in the receipt's transaction (routehealth.go).
+		row, err := q.db().ExecutionByID(q.ctx(), e.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := routeObserveRun(q, row); err != nil {
+			return nil, "", err
+		}
+	}
 	if restore {
 		if err := restoreLateStartSession(q, &e, status, captureNative); err != nil {
 			return nil, "", err

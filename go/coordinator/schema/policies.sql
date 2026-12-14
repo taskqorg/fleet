@@ -619,6 +619,11 @@ ALTER TABLE route_health ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON route_health;
 CREATE POLICY project_scope ON route_health FOR ALL TO public USING (fleet_visible(project_id));
 
+-- route_health_seen
+ALTER TABLE route_health_seen ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON route_health_seen;
+CREATE POLICY project_scope ON route_health_seen FOR ALL TO public USING (fleet_visible(project_id));
+
 -- run_token
 ALTER TABLE run_token ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON run_token;
