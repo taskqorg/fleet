@@ -735,7 +735,7 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 		// A failed replan may leave no proposal. Give the owner a usable
 		// recovery choice without launching another replanner.
 		next := designFirstReplanText(deref(t.ExpectedOutcome))
-		if next != deref(t.ExpectedOutcome) && utf8.RuneCountInString(next) <= 4000 {
+		if next != deref(t.ExpectedOutcome) && utf8.RuneCountInString(next) <= utf8.RuneCountInString(deref(t.ExpectedOutcome)) {
 			r.ProposedText = &next
 			r.ProposalTextHash = sha256hex([]byte(deref(t.ExpectedOutcome)))
 			text += "\nNarrow starts with design-first while keeping the expected outcome.\n" + next
