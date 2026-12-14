@@ -272,8 +272,9 @@ type singleRunApproval struct {
 	Budget       int64  `json:"budget"`
 }
 
-// The one head a decision approves is written "at <hex>" (a draft "at 71bf09e8"); other mentions never bind.
-var singleRunHeadToken = regexp.MustCompile(`\bat\s+[\x60']?([0-9a-f]{7,40})\b`)
+// The one head a decision approves is the candidate the card states as current: "is draft at <hex>" (as in
+// "MR !216 is draft at 71bf09e8"). No other phrase binds a head, so superseded, excluded or counter values never do.
+var singleRunHeadToken = regexp.MustCompile(`\bis (?:a )?draft at\s+[\x60']?([0-9a-f]{7,40})\b`)
 
 // findSingleRunApproval: the oldest answered, unconsumed authority decision of this task that approves exactly
 // this admission: one writer turn for a non-review run, or one review of the exact head a detached reviewer
@@ -307,7 +308,7 @@ func findSingleRunApproval(q *Request, s *agentSession, t db.Task) (*singleRunAp
 			head := strings.ToLower(s.ReviewHead)
 			var toks []string
 			for _, m := range singleRunHeadToken.FindAllStringSubmatch(strings.ToLower(row.Text), -1) {
-				if strings.ContainsAny(m[1], "0123456789") && !slices.Contains(toks, m[1]) {
+				if !slices.Contains(toks, m[1]) {
 					toks = append(toks, m[1])
 				}
 			}

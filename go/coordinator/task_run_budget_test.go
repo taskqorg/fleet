@@ -956,7 +956,7 @@ func TestTaskRunBudgetSingleRunApproval(t *testing.T) {
 			return err
 		})
 	}
-	ask("sr-ambiguous", singleRunReviewAnswer, testOwnerEmail, "Review the candidate at 71bf09e8; the previous head 6b1a93c2 is excluded, build 20261215.")
+	ask("sr-ambiguous", singleRunReviewAnswer, testOwnerEmail, "MR is draft at 71bf09e8. The superseded draft was at 6b1a93c2 and is excluded. The build counter is at 20261215.")
 	if err := reviewer("sr-rev-superseded", "6b1a93c2"+strings.Repeat("0", 32)); err == nil || !strings.Contains(err.Error(), "run budget reached") {
 		t.Fatalf("review of a superseded head = %v, want refusal", err)
 	}
@@ -964,7 +964,7 @@ func TestTaskRunBudgetSingleRunApproval(t *testing.T) {
 	ask("sr-writer-2", singleRunWriterAnswer, testOwnerEmail, "Allow one writer turn.")
 	err = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		rs := agentSession{ID: "sr-rev-nohead", CreatedAt: nowMs(), ProjectID: pid, TaskID: taskID, Access: "read", Branch: ptr(false),
-			Role: "reviewer", DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "claude-reviewer", "harness": "claude"})}
+			ReviewChoice: "claude", DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "claude-reviewer", "harness": "claude"})}
 		if err := sessionPut(q, &rs); err != nil {
 			return err
 		}
@@ -973,6 +973,10 @@ func TestTaskRunBudgetSingleRunApproval(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "run budget reached") || auditCount(singleRunAuditField) != 1 {
 		t.Fatalf("headless reviewer = %v consumed=%d, want refusal and 1", err, auditCount(singleRunAuditField))
+	}
+	ask("sr-excluded-only", singleRunReviewAnswer, testOwnerEmail, "The superseded draft was at 99aa88bb. That head is excluded.")
+	if err := reviewer("sr-rev-excluded", "99aa88bb"+strings.Repeat("0", 32)); err == nil || !strings.Contains(err.Error(), "run budget reached") {
+		t.Fatalf("review of an excluded head = %v, want refusal", err)
 	}
 	if err := reviewer("sr-rev-other", "ffffffffffffffffffffffffffffffffffffffff"); err == nil || !strings.Contains(err.Error(), "run budget reached") {
 		t.Fatalf("review of another head = %v, want refusal", err)
