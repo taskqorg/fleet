@@ -3161,7 +3161,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		} else if toolPerson != nil && balancingAgent(q, profile.ID, deref(liveSession.Role), e.BotContext) {
 			opsDirector = toolPerson
 			for _, operation := range fleetOperationsFor(toolPerson, false) {
-				if slices.Contains(balancingOperations, operation.Name) {
+				if slices.Contains(balancingOperations, operation.Name) || operation.Name == "questions_withdraw" {
 					opsList = append(opsList, operation)
 				}
 			}

@@ -496,11 +496,16 @@ func dutyMayWithdrawSystemQuestion(q *Request, row db.Question, eid string) (boo
 	if err != nil {
 		return false, err
 	}
-	if owner := projectProblemDuty(duties, project); owner != "" {
-		if owner == bot {
-			return true, nil
+	explicit := false
+	for _, d := range duties {
+		if slices.Contains(d.projects, project) {
+			explicit = true
+			if d.bot == bot {
+				return true, nil // not paused: checked above
+			}
 		}
-	} else if slices.ContainsFunc(duties, func(d problemDuty) bool { return d.bot == bot && d.system }) {
+	}
+	if !explicit && slices.ContainsFunc(duties, func(d problemDuty) bool { return d.bot == bot && d.system }) {
 		return true, nil
 	}
 	if b.ProjectId != project {

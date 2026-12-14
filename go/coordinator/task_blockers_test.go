@@ -422,6 +422,12 @@ func TestFleetIssuedWithdrawalAuthority(t *testing.T) {
 	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 403 {
 		t.Fatalf("paused duty bot = %d, want 403", c)
 	}
+	bot("duty2", "coding-worker", `{"problems":{"projects":["`+project+`"]}}`)
+	use("duty2")
+	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 0 {
+		t.Fatalf("second duty bot behind a paused one = %d, want 200", c)
+	}
+	lifecycleSQL(t, e, `UPDATE bot_revision SET duty='{}' WHERE bot_id='duty2'`)
 	bot("sys", "coding-worker", `{"problems":{"system":true}}`)
 	use("sys")
 	if c := code(ask("fleet:stall", `{}`, `{}`)); c != 403 {
