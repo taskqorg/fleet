@@ -128,6 +128,17 @@ UPDATE artifact_copy SET upload_id=CASE WHEN sqlc.arg(clear_upload)::boolean THE
  lease_expires_at=CASE WHEN sqlc.arg(keep_later)::boolean THEN greatest(lease_expires_at,now()+ sqlc.arg(lease_ms)::bigint * interval '1 millisecond') ELSE now()+ sqlc.arg(lease_ms)::bigint * interval '1 millisecond' END
 WHERE artifact_id= @artifact_id AND store_id= @store_id;
 
+-- name: ArtCopyRenewUploadLease :execrows
+-- Extend the lease of an active multipart upload reservation only while the artifact is live and the exact reservation still matches.
+UPDATE artifact_copy
+SET lease_expires_at = now() + sqlc.arg(lease_ms)::bigint * interval '1 millisecond'
+WHERE artifact_id = @artifact_id
+  AND store_id = @store_id
+  AND state IN ('pending', 'copying')
+  AND upload_id = sqlc.arg(upload_id)::text
+  AND staging_key = sqlc.arg(staging_key)::text
+  AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = artifact_copy.artifact_id AND a.tombstoned_at IS NULL);
+
 -- name: ArtVerifyFailures :one
 -- Count failures of the current staging object within the lease window, including pre-key verifier commands.
 SELECT count(*)::int FROM command
