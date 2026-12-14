@@ -1081,4 +1081,44 @@ func TestWorkStallUsesCurrentWorkerOutcome(t *testing.T) {
 			t.Fatalf("owner-only stall cards = %d err=%v, want 1", cards, err)
 		}
 	})
+
+	t.Run("recovery_exhausted after failed worker and succeeded detached review still reaches the owner", func(t *testing.T) {
+		task, session, failedExec := newID(), newID(), newID()
+		lifecycleTask(t, e, task, session, failedExec, "failed")
+		lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting delivery proof (project delivery observer)',directed_by=$2 WHERE id=$1`, task, testOwnerEmail)
+		lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, session)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id='specq',started_at=now()-interval '5 minutes',ended_at=now()-interval '4 minutes' WHERE id=$1`, failedExec)
+		reviewSession, reviewExec := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by,payload) VALUES($1,$2,$3,'{"access":"read","branch":false,"role":"reviewer"}'::jsonb)`, reviewSession, task, testOwnerEmail)
+		insertExec(task, reviewSession, reviewExec, "succeeded", true, "")
+		deadline := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
+		lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline) VALUES($1,'specq',$2)`, task, deadline)
+		pid := newID()
+		lifecycleSQL(t, e, `INSERT INTO problem(id,project_id,cause,source,text,data,stall_since,stall_stage,owner_bot_id)
+			VALUES($1,'specq',$2,'task-recovery','Recovery lease expired',
+				jsonb_build_object('taskId',$3::text,'executionId',$4::text,'stallKind','recovery_exhausted','reason','The 90-minute recovery lease expired without an eligible result.'),
+				$5,'owner',$6)`,
+			pid, taskRecoveryCause(task, recoveryExhaustedStall), task, reviewExec, deadline, dutyBot)
+		var ok bool
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+			ok, err = q.db().TaskLatestWorkerSucceeded(q.ctx(), task)
+			return err
+		}); err != nil || ok {
+			t.Fatalf("latest worker succeeded = %v err=%v, want false (detached review must not count)", ok, err)
+		}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			cur, err := q.db().ProblemGet(q.ctx(), pid)
+			if err != nil {
+				return err
+			}
+			_, err = askWorkStallDecision(q, cur, "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var cards int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE data->>'problemId'=$1 AND state='open'`, pid).Scan(&cards); err != nil || cards != 1 {
+			t.Fatalf("owner cards = %d err=%v, want 1", cards, err)
+		}
+	})
 }
