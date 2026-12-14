@@ -1704,6 +1704,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, err
 		}
 	}
+	if q.reviewProbe.reading() {
+		return none, errReviewProbeDone // a probe without a reviewer start reads nothing more
+	}
 	presetID := ""
 	if pre != nil {
 		presetID, s.Preset = pre.ID, pre.ID

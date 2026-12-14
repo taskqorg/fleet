@@ -104,6 +104,8 @@ Conversation status is the state of its latest visible agent run by execution se
 
 A task-bound `session_start` with nonblank text or attachments retains its first turn for ordinary dispatch. An empty start creates an idle session and returns `nextAction` with guidance for sending the brief. Replaying a start request returns the same session without admitting another first turn.
 
+A Fleet Review `session_start` ranks routes (dispatch context, quota readings, candidates) once in a read transaction before it takes the coordinator lock. When that read finds a route that can start, the write transaction skips its own ranking, since a start with such a route is never refused; dispatch ranks again under its own lock when it places the review. When the read finds none, or fails, the write transaction ranks and checks review slots as before, so simultaneous starts still see each other's queued reviews and every refusal stays decided under the lock.
+
 Host-agent reads of queued messages and context handoffs default to the calling session. An explicit target must be that session or one it created. A bot may also target its own bot sessions and sessions attached to tasks it created or manages. A visible session outside that scope returns `403 Session belongs to another agent`. A missing or hidden target returns `404`.
 
 Fleet omits `session_handoffs` from direct MCP and Code Mode discovery when the effective agent-tools identity has a machine grant that denies it. The execution's original requester supplies that identity after a subscription take. The coordinator still checks the current grant on every call. Fleet designer previews exclude this tool under their existing grant.

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -247,6 +248,9 @@ func raiseReviewerProblem(q *Request, project, runID, taskID, reason string) err
 }
 
 func preflightReviewSession(q *Request, s *agentSession, attachments []string, callerID string) error {
+	if q.reviewProbe.trusted() {
+		return nil // the probe found a route that can start; dispatch places the review under its own lock
+	}
 	payload := struct {
 		Attachments  []string `json:"attachments"`
 		ReviewBundle bool     `json:"reviewBundle"`
@@ -268,6 +272,10 @@ func preflightReviewSession(q *Request, s *agentSession, attachments []string, c
 	})
 	if err != nil {
 		return err
+	}
+	if q.reviewProbe.reading() {
+		q.reviewProbe.record(cs)
+		return errReviewProbeDone
 	}
 	reason, err := reviewSessionRefusal(q, &e, callerID, k, cs)
 	if err != nil {
@@ -729,4 +737,38 @@ func (a *App) startCandidate(q *Request, e *dispatchExecution, selected *candida
 		return none, err
 	}
 	return a.startCommand(q, e, selected.Host, selected.binding)
+}
+
+// reviewStartProbe: the ranking of a Fleet Review start (dispatch context, quota readings and candidates) is the slow
+// part of session_start and only reads. runOp runs it once in a read transaction before the write transaction takes
+// GLOBAL. A route that can start is all the write transaction needs from it: reviewSessionRefusal returns no refusal
+// as soon as one candidate is not skipped, whatever the slots. Without such a route (or any error) the write
+// transaction ranks and checks slots as before, so two simultaneous starts still see each other's queued reviews.
+// Placement itself is unchanged: dispatch ranks again under its own lock when the review is claimed.
+type reviewStartProbe struct {
+	read bool // the read pass; false in the write transaction
+	ok   bool // a candidate that is not skipped was seen
+}
+
+var errReviewProbeDone = errors.New("review start probe done")
+
+func (p *reviewStartProbe) reading() bool { return p != nil && p.read }
+func (p *reviewStartProbe) trusted() bool { return p != nil && !p.read && p.ok }
+func (p *reviewStartProbe) record(cs []*candidate) {
+	p.ok = slices.ContainsFunc(cs, func(c *candidate) bool { return c.Skipped == "" })
+}
+
+// probeReviewStart runs the typed handler once on a read transaction and returns the probe for the write.
+func (a *App) probeReviewStart(q *Request, name string, h handler) *reviewStartProbe {
+	p := &reviewStartProbe{read: true}
+	pq := *q
+	pq.tx, pq.accessTx, pq.reviewProbe = nil, nil, p
+	_ = a.store.Read(withDBPoolOperation(q.ctx(), name), &pq, func(sub *Request) error {
+		if err := authorizeOp(sub, name); err != nil {
+			return err
+		}
+		_, err := h(sub)
+		return err
+	})
+	return &reviewStartProbe{ok: p.ok}
 }

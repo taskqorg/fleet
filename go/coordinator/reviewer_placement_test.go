@@ -861,3 +861,26 @@ func TestFleetReviewPipelineRole(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewStartProbe(t *testing.T) {
+	var none *reviewStartProbe
+	if none.reading() || none.trusted() {
+		t.Fatal("no probe must neither read nor be trusted")
+	}
+	p := &reviewStartProbe{read: true}
+	p.record([]*candidate{{Skipped: "No compatible host"}})
+	if !p.reading() || p.ok {
+		t.Fatalf("all candidates skipped: probe = %+v, want reading and not ok", p)
+	}
+	p.record([]*candidate{{Skipped: "busy"}, {}})
+	if !p.ok {
+		t.Fatal("a candidate that is not skipped must be recorded")
+	}
+	// The write transaction trusts only a positive reading; a negative one ranks and checks slots under the lock.
+	if w := (&reviewStartProbe{ok: p.ok}); !w.trusted() || w.reading() {
+		t.Fatalf("write probe = %+v, want trusted", w)
+	}
+	if w := (&reviewStartProbe{}); w.trusted() {
+		t.Fatal("a probe without a startable route must not skip the write transaction's check")
+	}
+}

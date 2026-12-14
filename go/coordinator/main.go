@@ -566,6 +566,7 @@ type Request struct {
 	body         json.RawMessage
 	accessSplit  bool              // live gateway confirmation sampled before the Access read transaction
 	taskYoutrack *taskYoutrackLink // verified before the task_create write transaction
+	reviewProbe  *reviewStartProbe // reviewer placement read before the session_start write transaction (reviewer_placement.go)
 	tx           pgx.Tx
 	streams      map[string]streamResult // read-only memo of streamText, set by thread_blocks only
 	accessTx     pgx.Tx                  // tx on which refreshRequestAccess already ran
