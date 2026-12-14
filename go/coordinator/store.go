@@ -920,7 +920,7 @@ func migrateLocked(ctx context.Context, conn *pgx.Conn, isolation pgx.TxIsoLevel
 // and filters in code (people-access §2).
 func unscoped[T any](q *Request, fn func() (T, error)) (T, error) {
 	var zero T
-	if q.tx == nil || q.person == nil || q.person.Owner {
+	if q.tx == nil || q.person == nil || requestDatabaseScope(q) == nil {
 		return fn()
 	}
 	was, err := q.db().TxScope(q.ctx())
