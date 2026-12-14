@@ -74,7 +74,7 @@ func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallW
 	}
 	schedules, err := q.db().TaskStallObservationSchedules(q.ctx(), db.TaskStallObservationSchedulesParams{
 		TaskID: t.ID, ProjectID: *t.ProjectID,
-		ObservationPattern: `^[[:space:]]*(Fleet:[[:space:]]*)?observe[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after,
+		ObservationPattern: `^[[:space:]]*(Fleet:[[:space:]]*)?(observe|read-only)[[:space:]]+` + regexp.QuoteMeta(*t.Code) + after,
 	})
 	if err != nil {
 		return none, err

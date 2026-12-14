@@ -30,6 +30,7 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 		number                             int64
 	}{
 		{"scheduled installation observation", awaitingRecovery, "idle", "2026-12-14 06:30 UTC", "work-stall", 2036},
+		{"scheduled read-only installation observation", awaitingRecovery, "idle", "2026-12-14 06:30 UTC", "work-stall", 2079},
 		{"approved maintainer closure", awaitingDeliveryProof, recoveryExhaustedStall, "Close the MR in GitLab and preserve its source branch.", "work-stall", 202},
 		{"missing typed review replan", awaitingRecovery, recoveryExhaustedStall, "missing typed review replan", "only-you", 2005},
 	} {
@@ -70,18 +71,22 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 				Number: tc.number, Branch: "fleet/" + sid, Head: strings.Repeat("a", 40), Task: id, Session: sid, Execution: run}
 			var approved, schedule, activeRun string
 			switch tc.number {
-			case 2036:
+			case 2036, 2079:
 				schedule = newID()
 				scheduleSession := newID()
 				pr := installedRecoveryTestPR(sid, now.Add(-4*time.Hour))
-				pr.Number, pr.URL = tc.number, "https://github.com/taskqorg/fleet/pull/2036"
+				pr.Number, pr.URL = tc.number, fmt.Sprintf("https://github.com/taskqorg/fleet/pull/%d", tc.number)
+				text := fmt.Sprintf("Observe %s after PR #2036 installation.", code)
+				if tc.number == 2079 {
+					text = fmt.Sprintf("Read-only %s / P-2882 follow-up. Fleet delivery_history PR #2079 recorded the installation. At maturity read the observation.", code)
+				}
 				lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"liveCheck":"Observe matching scheduled proof"}' WHERE id=$1`, id)
 				lifecycleSQL(t, e, `INSERT INTO session(id,project_id,bot_id,subject,directed_by) VALUES($1,$2,$3,'problems',$4)`,
 					scheduleSession, project, bot, testOwnerEmail)
 				lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,project_id,revision,name,preset_id,text,when_kind,
 					enabled,daily_time,daily_zone,effective_since,last_slot,fires)
-					VALUES($1,$2,$3,1,'Scheduled fixture proof','','Observe '||$4::text||' after PR #2036 installation.','daily',true,'06:30','UTC',$5,'2026-12-13',1)`,
-					schedule, scheduleSession, project, code, now.Add(-24*time.Hour))
+					VALUES($1,$2,$3,1,'Scheduled fixture proof','',$4::text,'daily',true,'06:30','UTC',$5,'2026-12-13',1)`,
+					schedule, scheduleSession, project, text, now.Add(-24*time.Hour))
 				lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,project_id,revision,name,preset_id,text,when_kind,
 					enabled,daily_time,daily_zone,effective_since,last_slot,fires)
 					VALUES($1,$2,$3,1,'Unrelated reminder','','Remind the team about '||$4::text||' and PR #2036.','daily',true,'05:30','UTC',$5,'2026-12-13',1)`,
@@ -246,4 +251,65 @@ func seedStallPublication(t *testing.T, e *testCoordEnv, project string, target 
 		newID(), project, jsonBytes(doc{"provider": target.Provider, "host": target.Host, "repo": target.Repo,
 			"number": target.Number, "branch": target.Branch, "headSha": target.Head, "sourceExecutionId": target.Execution,
 			"url": url, "state": "OPEN"}))
+}
+
+// A read-only observation schedule owns the wait only while it is enabled,
+// names the task and binds the installed change. Otherwise recovery stays visible.
+func TestScheduledObservationWaitControls(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	bot := newID()
+	e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": project, "baseRevision": 0, "settings": doc{
+		"name": "Fixture Problems duty", "purpose": "fixture", "profileId": "pm", "instructions": "fixture", "soul": "fixture",
+		"duty": doc{"problems": doc{"projects": []string{project}}},
+	}}, e.ownerHeaders(), &doc{})
+	now := time.Date(2026, 12, 13, 23, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, text string
+		enabled    bool
+		want       bool
+	}{
+		{"enabled read-only", "Read-only %s follow-up. PR #2079 was installed.", true, true},
+		{"disabled", "Read-only %s follow-up. PR #2079 was installed.", false, false},
+		{"other change", "Read-only %s follow-up. PR #2080 was installed.", true, false},
+		{"not the task", "Read-only follow-up of another task. PR #2079 was installed for %s.", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "failed")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3,
+				completion_requirements='{"liveCheck":"Observe matching scheduled proof"}' WHERE id=$1`, id, project, awaitingRecovery)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			var code string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id=$1`, id).Scan(&code); err != nil {
+				t.Fatal(err)
+			}
+			scheduleSession := newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,project_id,bot_id,subject,directed_by) VALUES($1,$2,$3,'problems',$4)`,
+				scheduleSession, project, bot, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO trigger(id,session_id,project_id,revision,name,preset_id,text,when_kind,
+				enabled,daily_time,daily_zone,effective_since,last_slot,fires)
+				VALUES($1,$2,$3,1,'Scheduled proof','',$4::text,'daily',$5,'06:30','UTC',$6,'2026-12-13',1)`,
+				newID(), scheduleSession, project, fmt.Sprintf(tc.text, code), tc.enabled, now.Add(-24*time.Hour))
+			pr := installedRecoveryTestPR(sid, now.Add(-4*time.Hour))
+			pr.Number, pr.URL = 2079, "https://github.com/taskqorg/fleet/pull/2079"
+			var wait taskStallWait
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				if err := retainTaskDelivery(q, task, pr); err != nil {
+					return err
+				}
+				wait, err = scheduledStallObservation(q, task, now)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := wait.Reason != ""; got != tc.want {
+				t.Fatalf("scheduled wait = %t (%q), want %t", got, wait.Reason, tc.want)
+			}
+		})
+	}
 }
