@@ -102,3 +102,12 @@ WHERE d.winner IS NOT NULL
       AND prior.winner IS NOT NULL AND (prior.at, prior.id) < (d.at, d.id)
   )
 ORDER BY e.started_at DESC, d.id DESC LIMIT 10;
+
+-- name: BalanceSummaryWork :many
+-- Agent runs and host jobs that run or wait. A qualification trial carries its experiment; a task run or a
+-- pipeline script of a task does not. Pipeline runs and steps are not listed: their agent run or host job is the work.
+SELECT id, kind, state, host_id, (experiment_id IS NOT NULL)::boolean AS qualification
+FROM execution
+WHERE state IN ('preparing', 'running') AND kind IN ('agent_run', 'host_job') AND tombstoned_at IS NULL
+ AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id))
+ORDER BY seq;

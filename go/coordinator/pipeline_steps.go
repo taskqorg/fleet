@@ -1152,6 +1152,12 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 		}
 	}
 	overrides := &run.Overrides
+	if run.ExperimentID != "" {
+		// A qualification pinned to a paused subscription starts no run: the step waits, with the resume time, until the pause ends.
+		if why := pinnedAccountPause(q, overrides.Account); why != "" {
+			return "", scriptPlacementWait(why)
+		}
+	}
 	var profile rawObject
 	choice := pipelineReviewerChoice(run, step)
 	if choice == "" {

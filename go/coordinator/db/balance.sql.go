@@ -397,6 +397,50 @@ func (q *Queries) BalanceSettingChanges(ctx context.Context, targets []string) (
 	return items, nil
 }
 
+const balanceSummaryWork = `-- name: BalanceSummaryWork :many
+SELECT id, kind, state, host_id, (experiment_id IS NOT NULL)::boolean AS qualification
+FROM execution
+WHERE state IN ('preparing', 'running') AND kind IN ('agent_run', 'host_job') AND tombstoned_at IS NULL
+ AND ($1::text IS NULL OR project_id = $1)
+ORDER BY seq
+`
+
+type BalanceSummaryWorkRow struct {
+	ID            string
+	Kind          ExecutionKind
+	State         ExecutionState
+	HostID        *string
+	Qualification bool
+}
+
+// Agent runs and host jobs that run or wait. A qualification trial carries its experiment; a task run or a
+// pipeline script of a task does not. Pipeline runs and steps are not listed: their agent run or host job is the work.
+func (q *Queries) BalanceSummaryWork(ctx context.Context, projectID *string) ([]BalanceSummaryWorkRow, error) {
+	rows, err := q.db.Query(ctx, balanceSummaryWork, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BalanceSummaryWorkRow
+	for rows.Next() {
+		var i BalanceSummaryWorkRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.State,
+			&i.HostID,
+			&i.Qualification,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const balanceTaskCodes = `-- name: BalanceTaskCodes :many
 SELECT id, project_id, code FROM task WHERE id = ANY($1::text[])
 `
