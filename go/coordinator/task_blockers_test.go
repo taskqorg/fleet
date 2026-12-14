@@ -327,6 +327,9 @@ func TestPMBotWithdrawsFleetIssuedQuestion(t *testing.T) {
 	if c := code(try(run, design, "no")); c != 403 {
 		t.Fatalf("design card = %d, want 403", c)
 	}
+	if c := code(try(run, ask(`{"escalation":"only-you"}`), "no")); c != 403 {
+		t.Fatalf("only-you card = %d, want 403", c)
+	}
 	if c := code(try(run, system, " ")); c != 400 {
 		t.Fatalf("empty reason = %d, want 400", c)
 	}

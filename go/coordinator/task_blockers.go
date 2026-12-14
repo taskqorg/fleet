@@ -477,22 +477,32 @@ func dutyMayWithdrawSystemQuestion(q *Request, row db.Question, eid string) (boo
 	}
 	data := recOf(json.RawMessage(row.Data))
 	if ownerActionOf(row.Options) != nil || jsonGiven(data["designOffer"]) || jsonGiven(data["siteAccessKeys"]) ||
-		jsonGiven(data["budget"]) || jsonGiven(data["approval"]) || jsonGiven(data["humanOnly"]) {
+		jsonGiven(data["budget"]) || jsonGiven(data["approval"]) || jsonGiven(data["humanOnly"]) ||
+		jsonGiven(data["reviewConvergence"]) || strings.Contains(string(data["escalation"]), "only-you") {
 		return false, nil
 	}
 	bot, err := q.db().ExecutionBotID(q.ctx(), eid)
 	if err != nil || bot == "" {
 		return false, err
 	}
-	pms, err := q.db().ProjectPMBots(q.ctx(), project)
+	duties, err := problemDuties(q)
 	if err != nil {
 		return false, err
 	}
-	if slices.Contains(pms, bot) {
+	if owner := projectProblemDuty(duties, project); owner != "" {
+		if owner == bot {
+			return true, nil
+		}
+	} else if slices.ContainsFunc(duties, func(d problemDuty) bool { return d.bot == bot && d.system }) {
 		return true, nil
 	}
-	duties, err := problemDuties(q)
-	return slices.ContainsFunc(duties, func(d problemDuty) bool {
-		return d.bot == bot && (d.system || slices.Contains(d.projects, project))
-	}), err
+	b, err := readBotFull(q, bot)
+	if errors.Is(err, errNotFound) || err == nil && b.ProjectId != project {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	settings := projectSettingsOf(q, project)
+	return settings != nil && b.Settings.ProfileId == firstString(presetSettingsOf(settings).Roles["pm"], "pm"), nil
 }
