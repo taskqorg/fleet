@@ -204,7 +204,7 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	}
 	if shouldDrawBalance(e, installation, marked) {
 		out = orderBalanceDraw(e.SessionID, *installation.Weights, out)
-		if k.shares != nil && k.shares.Until != 0 && slices.Contains(*installation.Weights, 0) {
+		if k.shares != nil && k.shares.Until > nowMs() && slices.Contains(*installation.Weights, 0) {
 			for _, c := range out {
 				c.sharesUntil = k.shares.Until // the claim rechecks it
 			}

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Show } from 'solid-js';
+import { createSignal, Show } from 'solid-js';
 import { ErrorBanner, Skeleton, type AmountChange, harnesses, kinds, type Weights } from '../../../packages/ui/src/index.ts';
 import { BalancingStageOne } from '../../../packages/ui/book/scenes/pages/system/balancing/scene.tsx';
 import { clock, type Change, type Overview, type Window } from '../../../packages/ui/book/scenes/pages/system/balancing/fixture.ts';
@@ -41,10 +41,8 @@ export function Balancing() {
       split: { now: raw.split.now, '24h': raw.split.h24, '7d': raw.split.d7 },
     };
   };
-  // The end time of a zero share is the server's clock plus the duration, not the age of the last read plus it.
-  let skew = 0;
-  createEffect(() => read.data?.serverNow, at => { if (at != null) skew = at - Date.now(); });
-  const serverNow = () => Date.now() + skew;
+  // The end time of a zero share is the server's clock plus the duration: read it fresh, a cached snapshot may be old.
+  const serverNow = async () => { await read.reload(); return read.data?.serverNow ?? Date.now(); };
   let receipt: string | undefined;
   const mutate = (change: Change, dryRun: boolean) => op('balance_set', {
     item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },
