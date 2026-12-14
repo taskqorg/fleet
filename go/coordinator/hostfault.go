@@ -142,6 +142,17 @@ func (m hostFaultMark) placementSkip() (RefusalCode, string, string) {
 // hostFaultMarks: the hosts a queued execution's work failed preparing on and that no run started on since, and
 // the hosts that lost a run of it and on which no later run succeeded. Marks skip the host in placement.
 func hostFaultMarks(q *Request, executionID string) ([]hostFaultMark, error) {
+	// A run that succeeded clears a loss whether or not its project was deleted since: read it with deleted rows shown.
+	vis, err := q.db().TxVisibility(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	if vis.Deleted != "on" {
+		if err := q.db().TxShowDeleted(q.ctx(), "on"); err != nil {
+			return nil, err
+		}
+		defer func() { _ = q.db().TxShowDeleted(q.ctx(), vis.Deleted) }()
+	}
 	rows, err := q.db().HostFaultMarks(q.ctx(), executionID)
 	if err != nil {
 		return nil, err
