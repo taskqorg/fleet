@@ -40,9 +40,8 @@ func TestYoutrackGrantWaitsInsteadOfFailing(t *testing.T) {
 	updateRefused, appReady := true, false
 	issue := ytTestIssue(ytTestFirst, ytTestProject, ytTestReviewer, time.Now().Add(-time.Minute).UnixMilli())
 	provider := &ytTestProvider{issues: map[string]youtrackIssue{ytTestFirst: issue}}
-	oldOpen, oldWarm := youtrackOpen, youtrackTokenWarm
-	t.Cleanup(func() { youtrackOpen, youtrackTokenWarm = oldOpen, oldWarm })
-	youtrackTokenWarm = func(string) bool { return true }
+	oldOpen, oldAsk := youtrackOpen, youtrackAskOpen
+	t.Cleanup(func() { youtrackOpen, youtrackAskOpen = oldOpen, oldAsk })
 	youtrackOpen = func(context.Context, *App, string) (youtrackCall, func(), error) {
 		return func(ctx context.Context, tool string, args any) contract.CallLine {
 			ok := contract.CallLine{Outcome: contract.CallOutcomeOk, Status: 200}
@@ -70,6 +69,7 @@ func TestYoutrackGrantWaitsInsteadOfFailing(t *testing.T) {
 			return ok
 		}, func() {}, nil
 	}
+	youtrackAskOpen = youtrackOpen
 	e.opInto(t, "youtrack_project_connect", contract.YoutrackProjectConnectRequest{BindingId: newID(),
 		ProjectId: project, YoutrackProjectId: ytTestProject, IssueIds: []string{ytTestFirst},
 		ReviewerUserId: new(ytTestReviewer), ReviewerPerson: testOwnerEmail, WebhookTokenSha256: sha256hex([]byte(ytTestSecret)), ZeroPii: true},

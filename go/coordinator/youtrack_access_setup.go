@@ -151,7 +151,19 @@ func prepareYoutrackCommentApp(ctx context.Context, a *App, g accessGrant) error
 // youtrackAskMissing: everything the grant's approval would wait on, found before the owner is asked. The connection's
 // tools come first (a missing tool makes the live reads below impossible); then, for a comment or write grant whose
 // app is not ready, the connection user's rights to install it. An unreadable live state is unknown, never a refusal.
-var youtrackTokenWarm = func(project string) bool { return readTokenWarm(youtrackConnection, project, youtrackActor) }
+// youtrackAskOpen: youtrackOpen on a cached token only (errors when none is live), for a request holding GLOBAL.
+var youtrackAskOpen = func(_ context.Context, _ *App, project string) (youtrackCall, func(), error) {
+	if gatewayURL() == "" {
+		return nil, nil, fail(503, "YouTrack gateway is unavailable")
+	}
+	token, release, ok := readTokenCached(youtrackConnection, project, youtrackActor)
+	if !ok {
+		return nil, nil, fail(503, "No warm YouTrack token")
+	}
+	return func(ctx context.Context, tool string, args any) contract.CallLine {
+		return gatewayCall(ctx, token, youtrackConnection, tool, args, gatewayProviders[youtrackConnection].Tools[tool].Idempotent)
+	}, release, nil
+}
 
 func youtrackAskMissing(q *Request, project, remote string, c *apiConnection, level string) []string {
 	if c == nil {
@@ -178,14 +190,11 @@ func youtrackAskMissing(q *Request, project, remote string, c *apiConnection, le
 	if remote == "" {
 		return missing
 	}
-	// A cold token mint writes under the GLOBAL lock this request holds, so the live reads run only on a warm token
-	// (readTokenWarm); otherwise the live state is unknown, never a refusal.
-	if !youtrackTokenWarm(project) {
-		return missing
-	}
+	// A cold token mint writes under the GLOBAL lock this request holds, so the live reads use a cached token only;
+	// without one the live state is unknown, never a refusal.
 	ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
 	defer cancel()
-	call, release, err := youtrackOpen(ctx, q.app, project)
+	call, release, err := youtrackAskOpen(ctx, q.app, project)
 	if err != nil {
 		return missing
 	}

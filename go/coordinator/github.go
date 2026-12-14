@@ -423,12 +423,17 @@ func gatewayReadCaller(ctx context.Context, system string) string {
 
 type gatewayMintCallerKey struct{}
 
-// readTokenWarm: a live read token for the key exists, so readTokenForActor mints nothing.
-func readTokenWarm(connection, project, system string) bool {
+// readTokenCached takes a live cached read token for the key, or reports none: it never mints and never waits on the
+// per-key mint lock, so it is safe where the caller holds locks a mint needs.
+func readTokenCached(connection, project, system string) (string, func(), bool) {
 	readTokMu.Lock()
 	defer readTokMu.Unlock()
 	t := readToks[connection+" "+project+" "+system]
-	return t != nil && time.Now().Before(t.until)
+	if t == nil || !time.Now().Before(t.until) {
+		return "", nil, false
+	}
+	t.users++
+	return t.token, readTokRelease(t), true
 }
 
 func readTokenForActor(ctx context.Context, a *App, connection, project, system string) (string, func(), error) {
