@@ -1013,7 +1013,7 @@ func TestWorkStallUsesCurrentWorkerOutcome(t *testing.T) {
 			VALUES($1,'operator_decision','specq',$2,'["Диагностировать и починить причину","Отменить задачу"]','fleet',$3,
 				jsonb_build_object('problemId',$4::text,'stallEscalation',true,'escalation','work-stall',
 					'stallActions',jsonb_build_array('diagnose','cancel'),
-					'stallKey',jsonb_build_object('TaskID',$5::text,'ExecutionID',$6::text,'Kind','recovery_exhausted','Blocker','','State','waiting','WaitReason','awaiting delivery proof (project delivery observer)','IdleSince',$7::bigint)))`,
+					'stallKey',jsonb_build_object('TaskID',$5::text,'ExecutionID',$6::text,'Kind','recovery_exhausted','Blocker','','QuestionID','','SystemIncident','','SystemEpisode',0,'State','waiting','WaitReason','awaiting delivery proof (project delivery observer)','IdleSince',$7::bigint)))`,
 			falseCard, falseText, testOwnerEmail, pid, task, succeededExec, deadline.UnixMicro())
 		lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, pid, falseCard)
 
