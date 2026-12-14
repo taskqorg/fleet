@@ -998,6 +998,7 @@ func runWorker(args []string) error {
 	exitCleaned := false
 	// The worker killed a leader that was still alive when the grace after its final native result ended.
 	resultTeardown := false // protected by mu
+	teardownFailed := false // protected by mu; the worker's own kill failed, so no exit will be awaited
 	settleCompleted := func() {
 		mu.Lock()
 		done := resultSeen
@@ -1023,7 +1024,10 @@ func runWorker(args []string) error {
 		}
 	}
 	for {
-		if exitedSent && l.eof && processesSettled {
+		mu.Lock()
+		failed := teardownFailed
+		mu.Unlock()
+		if failed || exitedSent && l.eof && processesSettled {
 			break
 		}
 		var lc <-chan string
@@ -1083,7 +1087,10 @@ func runWorker(args []string) error {
 				default:
 					markCleanupUnknown(cleanupHarnessExit)
 				}
-				if err := killOwned(); err != nil && resultTeardown {
+				if err := killOwned(); err != nil {
+					// The leader may stay alive: report unknown instead of waiting for an exit that may not come.
+					resultTeardown = false
+					teardownFailed = true
 					markCleanupUnknown(cleanupOwnedFailed)
 				}
 			}
@@ -1134,7 +1141,7 @@ func runWorker(args []string) error {
 	// An EOF already read before grace expired still confirms the drain.
 	// A known pre-turn refusal can return from the reader without EOF.
 	stdoutClosed := spec.Kind != "harness" || stdoutEOF
-	if !stdoutClosed && (l.completed || stdoutForcedClosed) {
+	if !stdoutClosed && (l.completed || resultSeen || stdoutForcedClosed) {
 		markCleanupUnknown(cleanupStdoutUnconfirmed)
 	}
 	res := buildExecutionResourceSummary(l)
