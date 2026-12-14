@@ -1042,7 +1042,9 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 	if payload.Branch == nil && s.Branch != nil && !*s.Branch { // a session started without a branch (presets.go): its worktree was detached
 		payload.Branch = s.Branch
 	}
-	if f.priorKeep.Reason == "worktree-branch-mismatch" {
+	// A refused ownership proof (for example an unreadable worktree .git link) is the same host-local fact: a retry
+	// waits for a newer host scan that reads the session branch from this workspace again (P-2721).
+	if f.priorKeep.Reason == "worktree-branch-mismatch" || f.priorKeep.Reason == "worktree-ownership-unknown" {
 		kept := teardownSkipped{SessionID: sid, Cleanup: "kept", Reason: f.priorKeep.Reason}
 		if f.branchScan == nil || f.priorKeep.At == nil || f.branchScan.StartedAt <= f.priorKeep.At.UnixMilli() {
 			return kept, nil

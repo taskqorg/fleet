@@ -463,7 +463,7 @@ func TestInventoryRetriesBranchTeardownWithFreshEvidence(t *testing.T) {
 	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "darwin", "capabilities": []string{string(contract.CapabilityWorkspaceReleaseV1)}}, headers); code != 200 {
 		t.Fatalf("fixture poll returned %d", code)
 	}
-	for _, reason := range []string{"worktree-branch-mismatch", "worktree-branch-probe-failed", "worktree-branch-unknown"} {
+	for _, reason := range []string{"worktree-branch-mismatch", "worktree-ownership-unknown", "worktree-branch-probe-failed", "worktree-branch-unknown"} {
 		t.Run(reason, func(t *testing.T) {
 			task, sid, run := newID(), newID(), newID()
 			lifecycleTask(t, e, task, sid, run, "failed")
@@ -483,7 +483,7 @@ func TestInventoryRetriesBranchTeardownWithFreshEvidence(t *testing.T) {
 					t.Fatalf("inventory = %d %v, want teardown queued = %t", code, reply, want)
 				}
 			}
-			if reason != "worktree-branch-mismatch" {
+			if reason != "worktree-branch-mismatch" && reason != "worktree-ownership-unknown" {
 				inventory(nil, true)
 				return
 			}
