@@ -54,8 +54,11 @@ type reviewReplan struct {
 	EscalationTextHash  string                             `json:"escalationTextHash,omitempty"`
 	EscalationCheckHash string                             `json:"escalationCheckHash,omitempty"`
 	TimedOut            bool                               `json:"timedOut,omitempty"`
-	Escalated           bool                               `json:"escalated,omitempty"`
-	Finished            bool                               `json:"finished,omitempty"`
+	// StartBlocker: the recorded reason a never-handed-out replan start was cancelled at the limit. A technical
+	// blocker, not a scope decision: project duty restarts the replan with the same inputs and scope.
+	StartBlocker string `json:"startBlocker,omitempty"`
+	Escalated    bool   `json:"escalated,omitempty"`
+	Finished     bool   `json:"finished,omitempty"`
 	// Retryable refusals of the fresh writer start since the replan was applied.
 	FreshStartRefusals int `json:"freshStartRefusals,omitempty"`
 	// Set in memory when this pass's fresh writer start was refused: the wake retries then.
@@ -168,8 +171,23 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 			}
 		}
 		if e.State == "preparing" {
+			blocker, err := reviewReplanStartBlocker(q, e.ID)
+			if err != nil {
+				return "", time.Time{}, err
+			}
 			if err := cancelUnhandedStart(q, e.ID, reviewReplanDeadlineStop); err != nil {
 				return "", time.Time{}, err
+			}
+			if blocker != "" {
+				if run, err := getExecution(q, e.ID); err != nil {
+					return "", time.Time{}, err
+				} else if run.State == "cancelled" && run.AutomaticStop == reviewReplanDeadlineStop {
+					r.StartBlocker = blocker
+					if err := reviewReplanSave(q, p, r); err != nil {
+						return "", time.Time{}, err
+					}
+					return "review replan awaits restart", now.Add(time.Minute), nil
+				}
 			}
 		}
 		if e.State != "preparing" && now.Before(deadline.Add(reviewReplanStopGrace)) {
@@ -225,6 +243,43 @@ func reviewReplanApplied(now time.Time, r *reviewReplan, err error) (string, tim
 
 // The deadline path holds the stop/hand-out lock. Reread any wait the poll
 // committed while cancellation was waiting, or check a pending start it never saw.
+// reviewReplanStartBlocker: the recorded Fleet-side reason a replan start waits (placement wait, wait detail or
+// account lock), or "" when none is recorded or the run waits for a person (permission, checked first: an
+// authority refusal goes to the owner even beside an older placement wait).
+func reviewReplanStartBlocker(q *Request, id string) (string, error) {
+	raw, err := executionRawGet(q, id)
+	if err != nil {
+		return "", err
+	}
+	var reason string
+	_ = json.Unmarshal(raw["waitReason"], &reason)
+	if reason == "permission" {
+		return "", nil
+	}
+	run, err := getExecution(q, id)
+	if err != nil {
+		return "", err
+	}
+	if run.WaitDetail != "" {
+		return run.WaitDetail, nil
+	}
+	var binding resolvedAccount
+	if run.HostID != nil && json.Unmarshal(run.EffectiveAccount, &binding) == nil && binding.AccountID != "" {
+		_, err := accountForStartHandout(q, binding.AccountID)
+		var busy *handoutAccountLock
+		if errors.As(err, &busy) {
+			return busy.Error(), nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+	}
+	if reason == "placement" {
+		return "The replan start waits for placement.", nil
+	}
+	return "", nil
+}
+
 func reviewReplanStartWait(q *Request, id string) (string, error) {
 	run, err := getExecution(q, id)
 	if err != nil {

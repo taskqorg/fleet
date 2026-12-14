@@ -59,7 +59,7 @@ func offerReviewReplanRestart(q *Request, t db.Task, p db.Problem, r reviewRepla
 	}
 	return q.db().ReviewReplanRecoveryCard(q.ctx(), db.ReviewReplanRecoveryCardParams{
 		ID: p.ID, OwnerBotID: owner, Phase: "new", Wake: true,
-		Text: "Review replan ended without a proposal on " + firstString(deref(t.Code), t.ID),
+		Text: "Review replan ended without a proposal on " + firstString(deref(t.Code), t.ID) + replanBlockerSuffix(r),
 		Note: "Restart replan with problem_recover action restart_replan. See problem_get for current eligibility.",
 	})
 }
@@ -162,4 +162,12 @@ func restartReviewReplanOp(q *Request, p db.Problem, reason string) (contract.Pr
 		out.Problem = problemOut(q, p)
 	}
 	return out, err
+}
+
+// A start refused by placement is a technical blocker for project duty, not a scope question.
+func replanBlockerSuffix(r reviewReplan) string {
+	if r.StartBlocker == "" {
+		return ""
+	}
+	return ". Technical blocker: the replan start was never handed out. " + r.StartBlocker
 }
