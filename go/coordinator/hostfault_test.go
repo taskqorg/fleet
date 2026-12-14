@@ -355,3 +355,118 @@ func TestHostFaultKindClassification(t *testing.T) {
 		}
 	}
 }
+
+// T-FLT-1003: a run lost on its host (unknown:abandoned) sends the next run of the same work to another host.
+func (f *hostFaultFixture) abandon(run string) {
+	f.t.Helper()
+	var sid string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(session_id,'') FROM execution WHERE id=$1`, run).Scan(&sid); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.e.app.store.Write(f.e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + sid}, func(q *Request) error {
+		_, err := executionAbandon(q, run, "reconciled (missing_from_host_active_executions): live host no longer reports execution active")
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *hostFaultFixture) sessionOf(run string) string {
+	f.t.Helper()
+	var sid string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(session_id,'') FROM execution WHERE id=$1`, run).Scan(&sid); err != nil || sid == "" {
+		f.t.Fatalf("no session for %s: %v", run, err)
+	}
+	return sid
+}
+
+// latestRun: the newest agent run of a session.
+func (f *hostFaultFixture) latestRun(session string) string {
+	f.t.Helper()
+	var id string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT id FROM execution WHERE session_id=$1 AND kind='agent_run' ORDER BY seq DESC LIMIT 1`, session).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func (f *hostFaultFixture) succeed(run string) {
+	f.t.Helper()
+	lifecycleSQL(f.t, f.e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now() WHERE id=$1`, run)
+}
+
+func TestHostLossMovesTheContinuationToAnotherHost(t *testing.T) {
+	f := newHostFaultFixture(t, "windows", "owner-mac")
+	_, run := f.taskRun("loss-move")
+	f.dispatch()
+	first := f.hostOf(run)
+	if first == "" {
+		t.Fatal("the run was not placed")
+	}
+	other := map[string]string{"windows": "owner-mac", "owner-mac": "windows"}[first]
+	f.mustReceipt(first, run, "started", "")
+	f.abandon(run)
+	if got := f.state(run); got != "failed" {
+		t.Fatalf("the lost run must stay abandoned: state %s", got)
+	}
+	session := f.sessionOf(run)
+	f.e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "loss-continue", "text": "Invented continuation after a lost run."}, f.e.ownerHeaders(), &doc{})
+	next := f.latestRun(session)
+	if next == run {
+		t.Fatal("no continuation was queued")
+	}
+	f.dispatch()
+	if got := f.hostOf(next); got != other {
+		t.Fatalf("the continuation must leave %s, which lost the last run, for %s: got %q", first, other, got)
+	}
+	if marks, err := hostFaultMarksFor(f, next); err != nil || len(marks) != 1 || marks[0].Host != first || !marks[0].Lost {
+		t.Fatalf("marks = %+v, %v", marks, err)
+	}
+}
+
+// With no other host the work waits with host:<id>:lost. A run that started before the loss and succeeds later
+// does not clear the mark; a run started after the loss that succeeds there does.
+func TestHostLossOnlyHostWaitsForALaterSuccess(t *testing.T) {
+	f := newHostFaultFixture(t, "windows")
+	_, run := f.taskRun("loss-wait")
+	before := f.run("loss-before")
+	f.dispatch()
+	if f.hostOf(run) != "windows" || f.hostOf(before) != "windows" {
+		t.Fatal("both runs are placed on windows")
+	}
+	f.mustReceipt("windows", run, "started", "")
+	f.mustReceipt("windows", before, "started", "")
+	f.abandon(run)
+	session := f.sessionOf(run)
+	f.e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "loss-wait-continue", "text": "Invented continuation after a lost run."}, f.e.ownerHeaders(), &doc{})
+	next := f.latestRun(session)
+	f.dispatch()
+	if got := f.hostOf(next); got != "" {
+		t.Fatalf("the only host lost the last run: the continuation must wait, not go back to %q", got)
+	}
+	var kind, detail string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(wait_reason,''), coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, next).Scan(&kind, &detail); err != nil ||
+		kind != "placement" || !strings.Contains(detail, "windows lost the last run") {
+		t.Fatalf("wait = %q %q %v", kind, detail, err)
+	}
+	f.succeed(before) // started before the loss: proves nothing about the host after it
+	f.dispatch()
+	if got := f.hostOf(next); got != "" {
+		t.Fatalf("a run started before the loss cleared the mark: placed on %q", got)
+	}
+	later := f.run("loss-later")
+	f.dispatch()
+	if f.hostOf(later) != "windows" {
+		t.Fatal("other work is not marked and takes the host")
+	}
+	f.mustReceipt("windows", later, "started", "")
+	f.dispatch()
+	if got := f.hostOf(next); got != "" {
+		t.Fatalf("a start alone cleared a loss mark: placed on %q", got)
+	}
+	f.succeed(later)
+	f.dispatch()
+	if got := f.hostOf(next); got != "windows" {
+		t.Fatalf("after a later run succeeded on windows the waiting continuation must be placed there, got %q", got)
+	}
+}
