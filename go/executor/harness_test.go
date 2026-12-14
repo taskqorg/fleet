@@ -1012,7 +1012,9 @@ func TestACPEOFWithRequestedStop(t *testing.T) {
 	}{{"stop+eof", true, false, 0}, {"eof", false, false, 1}, {"stop+read error", true, true, 1}} {
 		stdout, err := os.Open(os.DevNull) // clean EOF
 		if c.broken {
-			stdout, err = os.Create(filepath.Join(t.TempDir(), "w")) // write-only: reads fail with a non-EOF error
+			if err == nil {
+				_ = stdout.Close() // reading a closed file fails with a non-EOF error
+			}
 		}
 		if err != nil {
 			t.Fatal(err)
