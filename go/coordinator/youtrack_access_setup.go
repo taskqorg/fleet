@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"slices"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -45,7 +46,17 @@ func youtrackConnectionReady(q *Request, g accessGrant) error {
 	if err != nil {
 		return err
 	}
-	return requireHubYoutrackLevel(c, g.Level)
+	if err := requireHubYoutrackLevel(c, g.Level); err != nil {
+		return err
+	}
+	if g.Level != "read" {
+		for _, tool := range []string{"project_apps", "project_app_attach"} {
+			if !slices.Contains(c.Tools, tool) {
+				return fail(403, "YouTrack connection needs "+tool+" for "+g.Level+" access")
+			}
+		}
+	}
+	return nil
 }
 
 func youtrackAccessSetup(a *App, g accessGrant) func(context.Context) any {
@@ -162,16 +173,23 @@ func youtrackAskMissing(q *Request, project, remote string, c *apiConnection, le
 	if len(missing) > 0 {
 		return missing
 	}
-	call, release, err := youtrackOpen(q.ctx(), q.app, project)
+	if remote == "" {
+		return missing
+	}
+	// The token mint writes under the GLOBAL lock this request holds: a cold token cache stalls until the deadline,
+	// which reads as unknown, never as a refusal. ponytail: warm caches only; a long op would lift the limit.
+	ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
+	defer cancel()
+	call, release, err := youtrackOpen(ctx, q.app, project)
 	if err != nil {
-		return nil
+		return missing
 	}
 	defer release()
-	line := call(q.ctx(), "outside_comment_ready", map[string]string{"boundProject": remote})
+	line := call(ctx, "outside_comment_ready", map[string]string{"boundProject": remote})
 	if line.Status != 404 { // ready, or not readable now
-		return nil
+		return missing
 	}
-	if line = call(q.ctx(), "handoff_project_update", map[string]string{"project": remote}); line.Status == 403 {
+	if line = call(ctx, "handoff_project_update", map[string]string{"project": remote}); line.Status == 403 {
 		missing = append(missing, "the connection user needs Update Project and Update App Content in the bound YouTrack project (fix: YouTrack role of the connection user)")
 	}
 	return missing

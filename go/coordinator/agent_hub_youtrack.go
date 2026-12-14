@@ -73,8 +73,10 @@ func bindYoutrackAccessGrant(q *Request, project, server, level string, payload 
 	if server != "" || !sameScope(payload.Scope, contract.AccessScope{YoutrackProject: key}) {
 		return fail(400, "YouTrack grants use scope.youtrackProject and no access server")
 	}
+	// Every missing precondition is collected, so one refusal names them all.
+	var missing []string
 	if !outsideAgentsAllowed(projectSettingsOf(q, project)) {
-		return fail(403, "The project must allow outside agents")
+		missing = append(missing, "the project must allow outside agents (fix: project settings)")
 	}
 	rows, err := q.db().YoutrackBindingsActive(q.ctx(), &project)
 	if err != nil {
@@ -95,13 +97,18 @@ func bindYoutrackAccessGrant(q *Request, project, server, level string, payload 
 		}
 	}
 	if binding == nil {
-		return fail(409, "No active YouTrack binding matches this project and scope")
+		missing = append(missing, "no active YouTrack binding matches this project and scope (fix: youtrack_project_connect)")
 	}
 	c, err := hubYoutrackConnection(q, project)
 	if err != nil {
 		return err
 	}
-	if missing := youtrackAskMissing(q, project, binding.RemoteProjectID, c, level); len(missing) > 0 {
+	remote := ""
+	if binding != nil {
+		remote = binding.RemoteProjectID
+	}
+	missing = append(missing, youtrackAskMissing(q, project, remote, c, level)...)
+	if len(missing) > 0 {
 		return fail(400, "Cannot ask for this YouTrack grant yet. Missing: "+strings.Join(missing, "; "))
 	}
 	payload.YoutrackBinding = binding.ID

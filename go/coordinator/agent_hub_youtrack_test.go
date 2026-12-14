@@ -33,7 +33,7 @@ func TestAgentHubYoutrackGrant(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	allTools := toolNames(youtrackConnection)
+	allTools := append(toolNames(youtrackConnection), "project_apps", "project_app_attach")
 	setTools(allTools)
 
 	issue := ytTestIssue(ytTestFirst, ytTestProject, ytTestReviewer, time.Now().Add(-time.Minute).UnixMilli())

@@ -844,11 +844,9 @@ func accessQuestionEnded(q *Request, questionID string, ev questionEvent) error 
 			if err != nil {
 				return err
 			}
-			if err := verifyYoutrackBinding(q, g); err != nil {
-				return err
-			}
-			// A connection that lost a tool since the ask does not drop the approval: the grant waits (access_work).
-			if g.Level == "read" && youtrackConnectionReady(q, g) == nil {
+			// The approval is never rolled back by what can change meanwhile: a broken binding fails the grant and a
+			// missing tool makes it wait, both in access_work.
+			if g.Level == "read" && verifyYoutrackGrantBinding(q, g) == nil {
 				return accessGrantTransition(q, id, "ready")
 			}
 		}

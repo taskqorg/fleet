@@ -151,7 +151,7 @@ func accessWorkRecord(q *Request, now time.Time, g accessGrant, op string, out a
 		// Approved and waiting: the approval stays, the error names what is missing, and the work is tried again
 		// later (access_grant_check tries it at once) with no second approval.
 		if err = note("probe", res); err == nil {
-			err = exec(q, `UPDATE access_work SET attempts=0,last_error=NULL,next_attempt_at=$2 WHERE grant_id=$1`, g.ID, now.Add(accessWaitRetry))
+			err = kitSchedule(q, "access-work", g.ID, now.Add(accessWaitRetry))
 		}
 		return err
 	default:
