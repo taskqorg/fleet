@@ -393,6 +393,15 @@ CREATE TABLE budget (
   "set_by" text NOT NULL,
   "set_at" timestamp with time zone NOT NULL
 );
+CREATE TABLE bugsink_waiting_alert (
+  "issue_id" text NOT NULL,
+  "bugsink_project" text NOT NULL,
+  "project_id" text,
+  "first_alert_at" timestamp with time zone NOT NULL,
+  "last_alert_at" timestamp with time zone NOT NULL,
+  "last_checked_at" timestamp with time zone,
+  "last_error" text
+);
 CREATE TABLE change (
   "seq" bigint NOT NULL,
   "xid" xid8 NOT NULL,

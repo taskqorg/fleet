@@ -311,6 +311,8 @@ var referenceMap = []objectRef{
 	{table: "transport_conflict", column: "original_event_id", mode: refNone},
 	{table: "transport_conflict", column: "collision_event_id", mode: refNone},
 	{table: "problem_dismissal", column: "project_id", kind: "project", mode: refOwn},
+	{table: "bugsink_waiting_alert", column: "issue_id", mode: refNone},
+	{table: "bugsink_waiting_alert", column: "project_id", kind: "project", mode: refOwn},
 	{table: "agent_gap", column: "project_id", kind: "project", mode: refOwn},
 	{table: "project_recommendation", column: "id", mode: refNone},
 	{table: "project_recommendation", column: "project_id", kind: "project", mode: refOwn},
@@ -399,7 +401,7 @@ var keptRows = map[string]string{}
 
 // purgeOrder: the tables system_purge deletes from, referencing rows before the rows they reference (foreign keys).
 var purgeOrder = append([]string{"bot_task", "trigger_log", "trigger", "bot", "board_message", "work_plan", "score", "experiment_note", "artifact_copy", "artifact", "question", "tool_call_telemetry", "tool_call_receipt", "execution_spend", "execution_totals", "route_decision",
-	"agent_tool_receipt", "closed_delta_identity", "resource_valuation", "resource_contribution", "problem_dismissal", "agent_gap",
+	"agent_tool_receipt", "closed_delta_identity", "resource_valuation", "resource_contribution", "problem_dismissal", "bugsink_waiting_alert", "agent_gap",
 	"transport_conflict", "upload", "project_recommendation", "watch", "run_token", "account_inspection", "account_check", "account_catalogue",
 	"connection_key", "api_connection", "managed_account", "host_observation", "host", "person_setting", "message", "event",
 	"queued_message", "command", "handoff", "session_fork", "session_transition", "worker_done", "telegram_turn", "telegram_work", "session", "execution",

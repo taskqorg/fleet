@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,9 +34,11 @@ import (
 const (
 	// bugsinkBodyMax bounds a tunnelled envelope and an alert body, like every other request body (readBody).
 	bugsinkBodyMax = 1 << 20
-	bugsinkCause   = "problem:bugsink:"
-	bugsinkConn    = "bugsink"
-	bugsinkQuiet   = 7 * 24 * time.Hour
+	bugsinkCause         = "problem:bugsink:"
+	bugsinkConn          = "bugsink"
+	bugsinkQuiet         = 7 * 24 * time.Hour
+	bugsinkOpenThreshold = 5
+	bugsinkOpenWindow    = 24 * time.Hour
 	// bugsinkUnresolved: the data alertReason of a problem the pass reopened (not a Bugsink alert reason).
 	bugsinkUnresolved = "UNRESOLVED"
 )
@@ -45,12 +48,23 @@ var (
 	bugsinkProjectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	bugsinkIssueID     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	bugsinkClient      = &http.Client{Timeout: 15 * time.Second}
+	bugsinkWaitWake    = make(chan struct{}, 1)
 )
+
+func wakeBugsinkWaiting() {
+	select {
+	case bugsinkWaitWake <- struct{}{}:
+	default:
+	}
+}
 
 func init() {
 	rawRoute("POST /api/errors", (*App).bugsinkTunnel)
 	rawRoute("POST /api/bugsink/alert/{secret}", (*App).bugsinkAlert)
 	onStart(func(ctx context.Context, a *App) {
+		everyWake(ctx, "bugsink-waiting", envMs("FLEET_BUGSINK_WAIT_TICK_MS", 300_000), bugsinkWaitWake, false, func(ctx context.Context, _ bool) error {
+			return bugsinkWaitingPass(ctx, a)
+		})
 		every(ctx, "bugsink-resolved", envMs("FLEET_BUGSINK_RESOLVE_TICK_MS", 300_000), func(ctx context.Context) error {
 			return bugsinkResolvedPass(ctx, a)
 		})
@@ -455,13 +469,54 @@ func (a *App) bugsinkAlert(w http.ResponseWriter, r *http.Request) {
 	}
 	var asked bool
 	if err := a.store.Write(r.Context(), nil, []string{GLOBAL}, func(q *Request) (err error) {
-		asked, err = bugsinkProblem(q, p.ID, name, p.AlertReason, p.Title+"\n"+p.CalculatedType+": "+p.CalculatedValue)
+		asked, err = bugsinkAlertHandle(q, p.ID, name, p.AlertReason, p.Title+"\n"+p.CalculatedType+": "+p.CalculatedValue)
 		return err
 	}); err != nil {
 		writeError(w, err)
 		return
 	}
 	reply(bugsinkAlertReply{OK: true, Asked: &asked})
+}
+
+// bugsinkAlertHandle routes an incoming Bugsink alert: REGRESSED and UNMUTED open a Problem at once (clearing any
+// waiting NEW alert); NEW waits in bugsink_waiting_alert until the issue has at least 5 events in a day when a
+// readable Bugsink route exists, or opens at once as fallback when no readable Bugsink route exists.
+func bugsinkAlertHandle(q *Request, issue, project, reason, title string) (bool, error) {
+	if reason != "NEW" {
+		if _, err := q.db().BugsinkWaitingDelete(q.ctx(), issue); err != nil {
+			return false, err
+		}
+		return bugsinkProblem(q, issue, project, reason, title)
+	}
+	if open, err := q.db().ProblemIsOpen(q.ctx(), bugsinkCause+issue); err != nil || open {
+		if err == nil {
+			_, err = q.db().BugsinkWaitingDelete(q.ctx(), issue)
+		}
+		return false, err
+	}
+	fleetProject, err := bugsinkFleetProject(q, project)
+	if err != nil {
+		return false, err
+	}
+	if ignored, err := bugsinkIgnored(q, fleetProject, title); err != nil || ignored {
+		return false, err
+	}
+	readable, err := bugsinkReadable(q, fleetProject)
+	if err != nil {
+		return false, err
+	}
+	if !readable {
+		return bugsinkProblem(q, issue, project, reason, title)
+	}
+	if err := q.db().BugsinkWaitingUpsert(q.ctx(), db.BugsinkWaitingUpsertParams{
+		IssueID:        issue,
+		BugsinkProject: project,
+		ProjectID:      fleetProject,
+	}); err != nil {
+		return false, err
+	}
+	afterCommit(q, wakeBugsinkWaiting)
+	return false, nil
 }
 
 // bugsinkAlertReply: {ok, test} for a test alert, else {asked, ok}.
@@ -703,11 +758,109 @@ func bugsinkReopenText(issue, project, closeReason string) string {
 		" and had new events after the close (issue " + issue[:min(8, len(issue))] + ")."
 }
 
+// bugsinkWaitingPass checks waiting NEW alerts against Bugsink and opens a Problem once the issue had at least
+// bugsinkOpenThreshold events within bugsinkOpenWindow. Read errors, outages and missing fields keep the alert waiting
+// without dropping or opening it; resolved, muted or missing issues are removed from the waiting list.
+func bugsinkWaitingPass(ctx context.Context, a *App) error {
+	var waiting []db.BugsinkWaitingListRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		waiting, err = q.db().BugsinkWaitingList(q.ctx())
+		return err
+	}); err != nil || len(waiting) == 0 {
+		return err
+	}
+	if ok, err := bugsinkKeyed(ctx, a); err != nil || !ok {
+		return err
+	}
+	recordCheck := func(issueID string, checkedAt time.Time, checkErr error) error {
+		msg := ""
+		if checkErr != nil {
+			msg = clip(checkErr.Error(), 300)
+		}
+		return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return q.db().BugsinkWaitingChecked(q.ctx(), db.BugsinkWaitingCheckedParams{
+				CheckedAt: tstz(checkedAt),
+				LastError: msg,
+				IssueID:   issueID,
+			})
+		})
+	}
+	var failed error
+	for _, w := range waiting {
+		checkedAt := time.Now()
+		is, err := bugsinkIssueRead(ctx, a, w.Project, w.IssueID)
+		if err != nil {
+			if cerr := recordCheck(w.IssueID, checkedAt, err); cerr != nil {
+				failed = errors.Join(failed, cerr)
+			}
+			if !strings.Contains(err.Error(), "connection-unavailable") {
+				failed = errors.Join(failed, err)
+			}
+			continue
+		}
+		if is.Missing || is.Resolved || is.Muted {
+			if derr := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				_, err := q.db().BugsinkWaitingDelete(q.ctx(), w.IssueID)
+				return err
+			}); derr != nil {
+				failed = errors.Join(failed, derr)
+			}
+			continue
+		}
+		if is.EventCount == nil || *is.EventCount < 0 {
+			missingErr := errors.New("bugsink issue_get " + w.IssueID + ": missing digested_event_count")
+			if cerr := recordCheck(w.IssueID, checkedAt, missingErr); cerr != nil {
+				failed = errors.Join(failed, cerr)
+			}
+			failed = errors.Join(failed, missingErr)
+			continue
+		}
+		if *is.EventCount < bugsinkOpenThreshold {
+			if cerr := recordCheck(w.IssueID, checkedAt, nil); cerr != nil {
+				failed = errors.Join(failed, cerr)
+			}
+			continue
+		}
+		events, err := bugsinkEventsRead(ctx, a, w.Project, w.IssueID)
+		if err != nil {
+			if cerr := recordCheck(w.IssueID, checkedAt, err); cerr != nil {
+				failed = errors.Join(failed, cerr)
+			}
+			if !strings.Contains(err.Error(), "connection-unavailable") {
+				failed = errors.Join(failed, err)
+			}
+			continue
+		}
+		if !bugsinkThresholdMet(events, bugsinkOpenThreshold, bugsinkOpenWindow) {
+			if cerr := recordCheck(w.IssueID, checkedAt, nil); cerr != nil {
+				failed = errors.Join(failed, cerr)
+			}
+			continue
+		}
+		project := w.BugsinkProject
+		if !bugsinkProjectName.MatchString(project) {
+			project = ""
+		}
+		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			n, err := q.db().BugsinkWaitingDelete(q.ctx(), w.IssueID)
+			if err != nil || n == 0 {
+				return err
+			}
+			_, err = bugsinkProblem(q, w.IssueID, project, "NEW", is.Title)
+			return err
+		}); err != nil {
+			failed = errors.Join(failed, err)
+		}
+	}
+	return failed
+}
+
 // bugsinkIssue: what the pass needs of issue_get. Title joins the reported title, type and value as the alert does;
 // it is untrusted and only matched against errors.ignore.
 type bugsinkIssue struct {
 	Missing, Resolved, Muted bool
 	LastSeen                 *time.Time
+	EventCount               *int
 	Title                    string
 }
 
@@ -755,12 +908,13 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": " + deref(line.ErrorCode))
 	}
 	var raw struct {
-		IsResolved      *bool  `json:"is_resolved"`
-		IsMuted         bool   `json:"is_muted"`
-		LastSeen        string `json:"last_seen"`
-		Title           string `json:"title"`
-		CalculatedType  string `json:"calculated_type"`
-		CalculatedValue string `json:"calculated_value"`
+		IsResolved         *bool  `json:"is_resolved"`
+		IsMuted            bool   `json:"is_muted"`
+		LastSeen           string `json:"last_seen"`
+		DigestedEventCount *int   `json:"digested_event_count"`
+		Title              string `json:"title"`
+		CalculatedType     string `json:"calculated_type"`
+		CalculatedValue    string `json:"calculated_value"`
 	}
 	if err := json.Unmarshal(line.Output, &raw); err != nil {
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": invalid response")
@@ -768,7 +922,7 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 	if raw.IsResolved == nil {
 		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": no is_resolved")
 	}
-	is := bugsinkIssue{Resolved: *raw.IsResolved, Muted: raw.IsMuted, Title: raw.Title + "\n" + raw.CalculatedType + ": " + raw.CalculatedValue}
+	is := bugsinkIssue{Resolved: *raw.IsResolved, Muted: raw.IsMuted, EventCount: raw.DigestedEventCount, Title: raw.Title + "\n" + raw.CalculatedType + ": " + raw.CalculatedValue}
 	if is.Resolved || is.Muted || raw.LastSeen == "" {
 		return is, nil
 	}
@@ -778,6 +932,99 @@ func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 	}
 	is.LastSeen = &lastSeen
 	return is, nil
+}
+
+// bugsinkEventsRead reads issue_events as the project. A variable so tests answer without a gateway.
+var bugsinkEventsRead = func(ctx context.Context, a *App, project, issue string) ([]time.Time, error) {
+	token, release, err := readTokenFor(ctx, a, bugsinkConn, project)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return issueEventsState(gatewayCall(ctx, token, bugsinkConn, "issue_events", map[string]string{"issue": issue}, gatewayProviders[bugsinkConn].Tools["issue_events"].Idempotent), issue)
+}
+
+// issueEventsState parses an issue_events reply into event ingestion timestamps. Missing results or missing/invalid
+// ingested_at is an error so incomplete data keeps a waiting alert waiting.
+func issueEventsState(line contract.CallLine, issue string) ([]time.Time, error) {
+	if line.Outcome != contract.CallOutcomeOk {
+		return nil, errors.New("bugsink issue_events " + issue + ": " + deref(line.ErrorCode))
+	}
+	var raw struct {
+		Results []struct {
+			IngestedAt string `json:"ingested_at"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(line.Output, &raw); err != nil {
+		return nil, errors.New("bugsink issue_events " + issue + ": invalid response")
+	}
+	if raw.Results == nil {
+		return nil, errors.New("bugsink issue_events " + issue + ": no results")
+	}
+	times := make([]time.Time, 0, len(raw.Results))
+	for _, ev := range raw.Results {
+		if ev.IngestedAt == "" {
+			return nil, errors.New("bugsink issue_events " + issue + ": missing ingested_at")
+		}
+		t, err := time.Parse(time.RFC3339Nano, ev.IngestedAt)
+		if err != nil {
+			return nil, errors.New("bugsink issue_events " + issue + ": invalid ingested_at")
+		}
+		times = append(times, t)
+	}
+	return times, nil
+}
+
+// bugsinkThresholdMet reports whether times contain at least threshold events within any window span.
+func bugsinkThresholdMet(times []time.Time, threshold int, window time.Duration) bool {
+	if threshold <= 0 {
+		return true
+	}
+	if len(times) < threshold {
+		return false
+	}
+	sorted := slices.Clone(times)
+	slices.SortFunc(sorted, time.Time.Compare)
+	for i := 0; i+threshold-1 < len(sorted); i++ {
+		if sorted[i+threshold-1].Sub(sorted[i]) <= window {
+			return true
+		}
+	}
+	return false
+}
+
+// bugsinkReadable: whether the coordinator has a readable Bugsink route for fleetProject (gateway configured, bugsink
+// connection takes calls with an active key, and the connection is granted to fleetProject). A variable so tests answer
+// without a gateway.
+var bugsinkReadable = func(q *Request, fleetProject string) (bool, error) {
+	if gatewayURL() == "" {
+		return false, nil
+	}
+	ok, err := q.db().ConnTakesCalls(q.ctx(), bugsinkConn)
+	if err != nil || !ok {
+		return false, err
+	}
+	sys := "coordinator"
+	g, err := mintSpecs(q, mintRun{ProjectID: &fleetProject, Step: true, SystemActor: &sys}, []string{bugsinkConn})
+	if err != nil {
+		return false, err
+	}
+	for _, spec := range g.Connections {
+		if spec.Name != bugsinkConn {
+			continue
+		}
+		var hasIssue, hasEvents bool
+		for _, t := range spec.Tools {
+			switch t.Name {
+			case "issue_get":
+				hasIssue = true
+			case "issue_events":
+				hasEvents = true
+			}
+		}
+		return hasIssue && hasEvents, nil
+	}
+	return false, nil
 }
 
 // bugsinkKeyed: the gateway is configured and the bugsink connection takes calls with an active key. A variable so
