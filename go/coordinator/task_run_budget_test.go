@@ -956,6 +956,24 @@ func TestTaskRunBudgetSingleRunApproval(t *testing.T) {
 			return err
 		})
 	}
+	ask("sr-ambiguous", singleRunReviewAnswer, testOwnerEmail, "Review 71bf09e8, which supersedes 6b1a93c2.")
+	if err := reviewer("sr-rev-superseded", "6b1a93c2"+strings.Repeat("0", 32)); err == nil || !strings.Contains(err.Error(), "run budget reached") {
+		t.Fatalf("review of a superseded head = %v, want refusal", err)
+	}
+	// A reviewer session without a pinned head or review task never spends the writer decision.
+	ask("sr-writer-2", singleRunWriterAnswer, testOwnerEmail, "Allow one writer turn.")
+	err = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		rs := agentSession{ID: "sr-rev-nohead", CreatedAt: nowMs(), ProjectID: pid, TaskID: taskID, Access: "read", Branch: ptr(false),
+			Role: "reviewer", DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "claude-reviewer", "harness": "claude"})}
+		if err := sessionPut(q, &rs); err != nil {
+			return err
+		}
+		_, err := agentEnqueue(q, &rs, "Review.", "sr-rev-nohead-req", nil, nil, "", nil)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "run budget reached") || auditCount(singleRunAuditField) != 1 {
+		t.Fatalf("headless reviewer = %v consumed=%d, want refusal and 1", err, auditCount(singleRunAuditField))
+	}
 	if err := reviewer("sr-rev-other", "ffffffffffffffffffffffffffffffffffffffff"); err == nil || !strings.Contains(err.Error(), "run budget reached") {
 		t.Fatalf("review of another head = %v, want refusal", err)
 	}

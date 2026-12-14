@@ -279,7 +279,7 @@ var singleRunHeadToken = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
 // starts at (the decision text names that head or a prefix of it). The answerer must have full access and the
 // decision must be addressed to the owner. The budget baseline is untouched; the admitted run is counted.
 func findSingleRunApproval(q *Request, s *agentSession, t db.Task) (*singleRunApproval, error) {
-	review := s.ReviewTaskID != "" || s.ReviewHead != ""
+	review := s.ReviewTaskID != "" || s.ReviewHead != "" || s.Role == "reviewer"
 	want := singleRunWriterAnswer
 	if review {
 		want = singleRunReviewAnswer
@@ -303,11 +303,16 @@ func findSingleRunApproval(q *Request, s *agentSession, t db.Task) (*singleRunAp
 			continue
 		}
 		if review {
+			// The text must name exactly one head (a hex token with a digit); a text that also mentions a
+			// superseded or excluded head is ambiguous and approves nothing.
 			head := strings.ToLower(s.ReviewHead)
-			named := false
+			var toks []string
 			for _, tok := range singleRunHeadToken.FindAllString(strings.ToLower(row.Text), -1) {
-				named = named || (head != "" && strings.HasPrefix(head, tok))
+				if strings.ContainsAny(tok, "0123456789") && !slices.Contains(toks, tok) {
+					toks = append(toks, tok)
+				}
 			}
+			named := head != "" && len(toks) == 1 && strings.HasPrefix(head, toks[0])
 			if !named {
 				continue
 			}
