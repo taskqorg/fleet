@@ -404,12 +404,15 @@ func (o publishingGCObservation) sameRequest(live publishingGCObservation) bool 
 // sameRequestRepo reports whether two request URLs name the same provider repository.
 func sameRequestRepo(a, b string) bool {
 	repo := func(u string) string {
+		// The marker nearest the end is the request; a repository path can itself contain "/pull/".
+		cut := -1
 		for _, sep := range []string{"/pull/", "/-/merge_requests/"} {
-			if i := strings.LastIndex(u, sep); i > 0 {
-				return strings.ToLower(u[:i])
-			}
+			cut = max(cut, strings.LastIndex(u, sep))
 		}
-		return ""
+		if cut <= 0 {
+			return ""
+		}
+		return strings.ToLower(u[:cut])
 	}
 	return repo(a) != "" && repo(a) == repo(b)
 }

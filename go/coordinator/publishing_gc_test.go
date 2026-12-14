@@ -221,6 +221,17 @@ func TestPublishingGCSupersededProof(t *testing.T) {
 			t.Errorf("%s: reason %q", name, got)
 		}
 	}
+	gl := task(deliveryMergedPR{Number: 5, URL: "https://gitlab.com/acme/pull/two/-/merge_requests/5", MergedAt: merged.MergedAt})
+	if got := gl.reason("https://gitlab.com/acme/pull/one/-/merge_requests/5"); got != "" {
+		t.Errorf("GitLab repositories containing /pull/ must not collide: %q", got)
+	}
+	comment := "Closed automatically by Fleet: " + gcSuperseded + " (T-1)"
+	if !legacySupersededDelete(publishingGCRequestPrefix+"x", comment, false) ||
+		legacySupersededDelete(publishingGCRequestPrefix+"x", comment, true) ||
+		legacySupersededDelete(publishingGCRequestPrefix+"x", "Closed automatically by Fleet: "+gcCancelled, false) ||
+		legacySupersededDelete("operator", comment, false) {
+		t.Error("only a non-keep superseded GC command is fenced")
+	}
 	row := db.ForgeRetirement{RequestID: publishingGCRequestPrefix + "x", ClosingComment: ptr("Closed automatically by Fleet: " + gcSuperseded + " (T-1)")}
 	if !retirementKeepsRef(row) {
 		t.Error("superseded GC retirement must keep its ref, including one recorded before the change")
