@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 func init() {
@@ -25,12 +26,17 @@ func boot(q *Request, _ *contract.BootRequest) (contract.BootReply, error) {
 		return contract.BootReply{Person: contract.BootPersonUnknown, Me: me}, nil
 	}
 	out := contract.BootReply{Person: contract.BootPersonKnown, Me: meReply(q)}
+	// Each stage is its own child span so a slow boot names its stage (P-2383); no identity or value is recorded.
+	_, span := obs.Start(q.ctx(), "boot.settings", obs.KindInternal)
 	settings, err := personSettings(q, q.person.Email)
+	span.End(err)
 	if err != nil {
 		return out, err
 	}
 	out.Settings = &settings
+	_, span = obs.Start(q.ctx(), "boot.cursor", obs.KindInternal)
 	cursor, err := head(q.ctx(), q.tx)
+	span.End(err)
 	if err != nil {
 		return out, err
 	}
