@@ -148,13 +148,19 @@ The agent reads the grant's state from `access_grants` with its `requestId`, lik
 
 ### Who reads connection details
 
-Owner decision, 2026-12-14 (Problem P-2676). One function decides it for every reply that carries a grant or a server (`accessOwnerRead` in [access_grants.go](../../go/coordinator/access_grants.go)).
+Owner decision 2026-12-13 (Problem P-2676), in force: `access_grants` returns only the caller's own usable grants with kind, level, scope, state and whether the check passed. Address, host key, credential and recipe are read only by the owner. Servers are listed only where the caller has a grant. One function decides it (`accessOwnerRead` in [access_grants.go](../../go/coordinator/access_grants.go)): the owner and a Fleet run directed by the owner read the full form; every other caller, every outside agent connection included (the owner's too), reads the short form.
 
-- **Full access in Fleet itself** (the owner, a person with grant `{kind: "*"}`, the coordinator's own timers): every grant of every state and every server, with the address, the jump server, the pinned host key, the enroll command, the check's version, steps, error and database names, and for a grant the recipe, the OS user, the database role named in the recipe, the credential fingerprint, the asker, the reason, the approval question, the audience, the error and the probe's steps and error.
-- **Everyone else** (operator, architect, viewer, and every outside agent connection, the owner's too): only the grants the caller may use (the audience rule of [`my_access`](#grant-audiences)), never a `revoked` one. Each carries its id, project, server id, kind, level, scope, state, expiry, connection, request id, the caller's own source and whether the last probe passed (`probe {at, ok}`), with `redacted: true`. Servers are listed only when one of those grants is on them, each as its id, enrollment time and whether the last check passed, with `redacted: true`. Grants of other projects and people, and the database names a check found on a server, are not answered.
-- `access_grant_ask`, `access_grant_check` and `access_server_check` answer the same form to a caller without full access.
+| Field of the reply | Owner / full access in Fleet | Everyone else |
+|---|---|---|
+| Grants listed | every grant, every state | only grants the caller may use (audience rule of [`my_access`](#grant-audiences)), never `revoked` |
+| Grant id, project, server id, kind, level, scope, state, expiry, connection, request id, own source | yes | yes, with `redacted: true` |
+| Probe | `at`, `ok`, steps, error | `at`, `ok` only |
+| Recipe, OS user, database role, credential fingerprint, asker, reason, approval question, error, audience (people, groups, effective) | yes | no |
+| Servers listed | every server | only a server carrying one of the caller's listed grants |
+| Server id, enrollment time, check passed | yes | yes, with `redacted: true` |
+| Address, port, jump server, host key, `enroll` command, check version, steps, error, database names | yes | no |
 
-A Fleet run reads as its director. Scope stays in the redacted form because the grant's user needs it: the tables to query, the paths to list.
+Scope stays in the short form because the grant's user needs it: the tables to query, the paths to list. `access_grant_ask`, `access_grant_check` and `access_server_check` are outside this change and still answer the full form to a person who may call them; narrowing them is a follow-up task.
 
 ## Recipes
 

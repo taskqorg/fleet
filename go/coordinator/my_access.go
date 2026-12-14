@@ -23,11 +23,11 @@ func grantAccessSource(g accessGrant, p *Person) contract.GrantAccessSource {
 	return source
 }
 
-func accessGrantAudience(q *Request, g accessGrant, via string) (contract.AccessGrantView, error) {
-	view := accessGrantView(q, g, via)
+func accessGrantAudience(q *Request, g accessGrant, via string, full bool) (contract.AccessGrantView, error) {
+	view := accessGrantView(full, g, via)
 	source := grantAccessSource(g, q.person)
 	view.Source = &source
-	if !accessOwnerRead(q) { // the audience names other people and groups
+	if !full { // the audience names other people and groups
 		return view, nil
 	}
 	var err error

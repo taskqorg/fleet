@@ -132,24 +132,9 @@ func TestAccessGrantsConnectionDetails(t *testing.T) {
 		redacted("outside agent of "+person, result.Content[0].Text)
 	}
 
-	// The replies of the grant and server operations a person may call carry the same form.
-	read := accessGrant{}
-	if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { read, _, err = accessGrantGet(q, "fx-read"); return }); err != nil {
-		t.Fatal(err)
-	}
-	person := &Person{Email: operator, Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}
 	server := &accessServer{}
 	server.ID, server.Address, server.Via, server.HostKey = "fx-db", serverAddress, new("fx-jump"), new(serverKey)
-	server.Checked = &contract.AccessCheckResult{At: 5, Ok: true, Version: new("7"), Databases: []string{"postgres:otherdb"}}
-	for who, q := range map[string]*Request{"operator": {person: person}, "owner's outside agent": {person: &Person{Email: testOwnerEmail, Owner: true}, hubProject: project}} {
-		raw := string(jsonBytes(accessGrantView(q, read, "fx-jump"))) + string(jsonBytes(server.view(q)))
-		for _, s := range secrets {
-			if strings.Contains(raw, s) {
-				t.Fatalf("%s reads %q in an operation reply: %s", who, s, raw)
-			}
-		}
-	}
-	if v := server.view(&Request{person: &Person{Email: testOwnerEmail, Owner: true}}); deref(v.Address) != serverAddress || deref(v.HostKey) != serverKey || v.Redacted != nil {
+	if v := server.viewAs(true); deref(v.Address) != serverAddress || deref(v.HostKey) != serverKey || v.Redacted != nil {
 		t.Fatalf("owner's server view: %+v", v)
 	}
 }

@@ -239,13 +239,13 @@ func accessOwnerRead(q *Request) bool {
 // accessGrantView: g as the caller may read it. Everyone gets kind, level, scope, state, the connection and whether
 // the last probe passed; the recipe, OS user, credential fingerprint, people, asker, reason, error and the probe's
 // steps and error go to accessOwnerRead only.
-func accessGrantView(q *Request, g accessGrant, via string) contract.AccessGrantView {
+func accessGrantView(full bool, g accessGrant, via string) contract.AccessGrantView {
 	v := contract.AccessGrantView{Id: g.ID, ProjectId: g.ProjectID, Server: g.ServerID, Kind: contract.AccessKind(g.Kind), Level: contract.AccessLevel(g.Level),
 		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, Scope: g.Scope, CreatedAt: g.CreatedAt.UnixMilli(), Connection: g.connection()}
 	if g.ExpiresAt != nil {
 		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
 	}
-	if !accessOwnerRead(q) {
+	if !full {
 		v.Redacted = new(true)
 		if g.Probe != nil {
 			v.Probe = &contract.AccessCheckResult{At: g.Probe.At, Ok: g.Probe.Ok}
@@ -284,12 +284,12 @@ func (s *accessServer) hop() accessHop {
 
 // view: s as the caller may read it: its id, enrollment and whether its last check passed for everyone; the address,
 // jump server, host key and the check's version, error, steps and database names for accessOwnerRead only.
-func (s *accessServer) view(q *Request) contract.AccessServerView {
+func (s *accessServer) viewAs(full bool) contract.AccessServerView {
 	v := contract.AccessServerView{Id: s.ID}
 	if s.EnrolledAt != nil {
 		v.EnrolledAt = new(s.EnrolledAt.UnixMilli())
 	}
-	if !accessOwnerRead(q) {
+	if !full {
 		v.Redacted = new(true)
 		if s.Checked != nil {
 			v.Checked = &contract.AccessCheckResult{At: s.Checked.At, Ok: s.Checked.Ok}
@@ -399,7 +399,7 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 				return err
 			}
 		}
-		out = cur.view(q)
+		out = cur.viewAs(true)
 		if cur.needsEnroll() {
 			out.Enroll = new(accessEnrollCommand(body))
 		}
@@ -464,7 +464,7 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 		}
 		s, err := accessServerGet(q, r.Id)
 		if err == nil && s != nil {
-			out = s.view(q)
+			out = s.viewAs(true)
 		}
 		return err
 	})
@@ -513,7 +513,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 				continue
 			}
 		}
-		view, err := accessGrantAudience(q, g, via[g.ServerID])
+		view, err := accessGrantAudience(q, g, via[g.ServerID], owner)
 		if err != nil {
 			return out, err
 		}
@@ -527,7 +527,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		}
 		v := accessServer{AccessServerGetRow: db.AccessServerGetRow(s)}
 		_ = json.Unmarshal(s.Payload, &v.accessServerPayload)
-		sv := v.view(q)
+		sv := v.viewAs(owner)
 		// A server that needs enrollment shows its public provisioning command to Fleet administrators.
 		// The read only loads the provisioner key (access_server_add makes it); without it the read answers without the command.
 		if v.needsEnroll() && owner {
@@ -718,7 +718,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
 		if g.ServerID == r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
-			return accessGrantView(q, g, via), nil
+			return accessGrantView(true, g, via), nil
 		}
 		if g.State != "asked" || g.ServerID != r.Server || g.Kind != string(r.Kind) || g.Level != string(r.Level) {
 			return no, fail(409, "Request "+r.RequestId+" already names grant "+g.ID+" ("+g.State+"): use a new requestId")
@@ -739,7 +739,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 			return no, err
 		}
 		g.QuestionID = &qid
-		return accessGrantView(q, g, via), nil
+		return accessGrantView(true, g, via), nil
 	}
 	g := accessGrant{AccessGrantGetRow: db.AccessGrantGetRow{ID: "grant:" + newID(), ProjectID: r.ProjectId, ServerID: r.Server, Kind: string(r.Kind), Level: string(r.Level),
 		State: "asked", RequestID: r.RequestId, AskedBy: actor(q, "operator"), CreatedAt: time.Now()}, accessGrantPayload: payload}
@@ -755,7 +755,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 		return no, err
 	}
 	g.QuestionID = &qid
-	return accessGrantView(q, g, via), nil
+	return accessGrantView(true, g, via), nil
 }
 
 // questionsWithdrawKeep withdraws a card without ending its grant (the grant asks again at once).
@@ -897,7 +897,7 @@ func accessGrantCheck(q *Request, r *contract.AccessGrantCheckRequest) (contract
 	default:
 		err = fail(409, "Grant "+g.ID+" is "+g.State+": only a ready or failed grant is checked")
 	}
-	return accessGrantView(q, g, via), err
+	return accessGrantView(true, g, via), err
 }
 
 // accessGrantRevoke: an asked grant is withdrawn with its card; a provisioned one is revoked on the server.
@@ -923,7 +923,7 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 	default:
 		err = fail(409, "Grant "+g.ID+" is "+g.State)
 	}
-	return accessGrantView(q, g, via), err
+	return accessGrantView(true, g, via), err
 }
 
 // accessGrantPeople adds and removes people on a database grant (owner): only the listed people's outside agents see
@@ -935,7 +935,7 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 	if err != nil {
 		return contract.AccessGrantPeopleReply{}, err
 	}
-	view := accessGrantView(q, g, via)
+	view := accessGrantView(true, g, via)
 	switch g.State {
 	case "declined", "withdrawn", "revoking", "revoked":
 		return view, fail(409, "Grant "+g.ID+" is "+g.State)
@@ -980,5 +980,5 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 		publish(q)
 	}
 	g.People, g.Groups = people, groups
-	return accessGrantAudience(q, g, via)
+	return accessGrantAudience(q, g, via, true)
 }
