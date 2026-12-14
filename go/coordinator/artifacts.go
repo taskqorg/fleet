@@ -1244,6 +1244,11 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 			if err := acquireTxLocks(ctx, wq.tx, "host:"+s.HostID); err != nil {
 				return err
 			}
+			// Lease expiry rejects under GLOBAL alone: lock the copy row so it finishes before the re-read below (read
+			// committed) or waits for this commit, as the shared GLOBAL lock did.
+			if _, err := wq.tx.Exec(ctx, `SELECT 1 FROM artifact_copy WHERE artifact_id=$1 AND store_id=$2 FOR UPDATE`, x.ID, s.ID); err != nil {
+				return err
+			}
 			return commit(wq.tx)
 		})
 	}
