@@ -154,6 +154,9 @@ func applyTaskRunBudgetOutcome(q *Request, t db.Task, outcome string) error {
 	if err != nil {
 		return err
 	}
+	if ids == nil {
+		ids = []string{} // an empty baseline is a JSON array, never null
+	}
 	if err := audit(q, "task:"+t.ID, "run-budget-applied", nil, struct {
 		Count        int      `json:"count"`
 		Outcome      string   `json:"outcome"`
@@ -182,6 +185,9 @@ func applyTaskRunBudgetAnswer(q *Request, row db.Question, answer string) error 
 	t, err := q.db().TaskGet(q.ctx(), *row.TaskID)
 	if err != nil {
 		return err
+	}
+	if q.person == nil || !q.person.Owner {
+		return nil // only the Fleet owner grants a fresh budget
 	}
 	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(answer)), taskRunBudgetContinue) {
 		return nil // Stop (or any other answer) keeps the budget refusal in force.
