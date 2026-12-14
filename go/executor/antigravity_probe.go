@@ -666,7 +666,7 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 		}
 		if status, update := antigravityToolResult(event); status == "failed" || status == "completed" {
 			if denial := antigravityProbeCommandDenial([]any{update.RawOutput, update.Content.V}, session.root); denial != "" {
-				return nil, false, antigravityProbeDenial(denial + antigravityProbeOutputExcerpt([]any{update.RawOutput, update.Content.V}))
+				return nil, false, antigravityProbeDenial(denial + antigravityProbeOutputExcerpt([]any{update.RawOutput, update.Content.V}, antigravityProbeScrubRoots(cmd, session.root)...))
 			}
 			if status == "failed" {
 				return nil, false, antigravityProbeUnavailable(antigravityToolFailure)
@@ -758,17 +758,36 @@ const antigravityProbeExcerptMax = 4000
 
 // antigravityProbeOutputExcerpt keeps the denied command's output after the fixed diagnostic so the cause can be read
 // from the host's probe Detail (T-FLT-1068). It is bounded and the home directory is scrubbed.
-func antigravityProbeOutputExcerpt(output any) string {
+func antigravityProbeOutputExcerpt(output any, roots ...string) string {
 	text := enc(output)
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		// The output is JSON-encoded, so also scrub the escaped form (native Windows paths double their backslashes).
-		text = strings.ReplaceAll(strings.ReplaceAll(text, enc(home)[1:len(enc(home))-1], "~"), home, "~")
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		// The output is JSON-encoded, so scrub the escaped and slash spellings too (native Windows paths).
+		for _, form := range []string{root, filepath.ToSlash(root)} {
+			text = strings.ReplaceAll(strings.ReplaceAll(text, enc(form)[1:len(enc(form))-1], "~"), form, "~")
+		}
 	}
 	const ellipsis = "…"
 	if len(text) > antigravityProbeExcerptMax {
 		text = strings.ToValidUTF8(text[:antigravityProbeExcerptMax-len(ellipsis)], "") + ellipsis
 	}
 	return "\nTool output: " + text
+}
+
+// antigravityProbeScrubRoots lists the home directories of the executor and of the probe child, plus the probe workspace.
+func antigravityProbeScrubRoots(cmd *exec.Cmd, work string) []string {
+	home, _ := os.UserHomeDir()
+	roots := []string{home, work, filepath.Dir(work)}
+	for _, kv := range cmd.Env {
+		for _, name := range []string{"HOME=", "USERPROFILE="} {
+			if v, ok := strings.CutPrefix(kv, name); ok && len(v) > 1 {
+				roots = append(roots, v)
+			}
+		}
+	}
+	return roots
 }
 
 func antigravityToolResult(event M) (status string, update acpUpdate) {
