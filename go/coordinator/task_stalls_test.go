@@ -1016,6 +1016,11 @@ func TestWorkStallUsesCurrentWorkerOutcome(t *testing.T) {
 					'stallKey',jsonb_build_object('TaskID',$5::text,'ExecutionID',$6::text,'Kind','recovery_exhausted','Blocker','','QuestionID','','SystemIncident','','SystemEpisode',0,'State','waiting','WaitReason','awaiting delivery proof (project delivery observer)','IdleSince',$7::bigint)))`,
 			falseCard, falseText, testOwnerEmail, pid, task, succeededExec, deadline.UnixMicro())
 		lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, pid, falseCard)
+		// A newer failed detached review (recorded as the lease's execution) is not the worker's outcome.
+		reviewSession, reviewExec := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by,payload) VALUES($1,$2,$3,'{"access":"read","branch":false,"role":"reviewer"}'::jsonb)`, reviewSession, task, testOwnerEmail)
+		insertExec(task, reviewSession, reviewExec, "failed", true, "")
+		lifecycleSQL(t, e, `UPDATE problem SET data=data||jsonb_build_object('executionId',$2::text) WHERE id=$1`, pid, reviewExec)
 
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			cur, err := q.db().ProblemGet(q.ctx(), pid)
