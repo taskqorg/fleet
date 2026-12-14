@@ -1169,16 +1169,20 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 		if !allowed {
 			if checkoutWork {
-				// If already handed out, keep accepting its receipt and
-				// never send the repository data again.
-				if isTrue(cv.HandedOut) {
-					return nil, nil
-				}
-				const reason = "The host holder lacks access to the project."
-				if err := stopPipelineCommand(wq, cv.gate(), reason); err != nil {
+				// A delivered response and a lost response both leave the
+				// command pending until a receipt arrives.
+				locked, err := wq.db().HostPollLockExecution(wq.ctx(), cv.ExecutionID)
+				if err != nil || !locked {
 					return nil, err
 				}
-				_, err := executionTransition(wq, cv.ExecutionID, executionEvent{To: "failed", Problem: ptr(reason)})
+				status, err := commandStatus(wq, cv.ID)
+				if err != nil || status != "pending" {
+					return nil, err
+				}
+				if err := stopPipelineCommand(wq, cv.gate(), checkoutHolderRevoked); err != nil {
+					return nil, err
+				}
+				_, err = executionTransition(wq, cv.ExecutionID, executionEvent{To: "failed", Problem: ptr(checkoutHolderRevoked)})
 				return nil, err
 			}
 			return nil, setStartHandoutWait(wq, cv, handoffStall, "The host holder lacks access to the project.")

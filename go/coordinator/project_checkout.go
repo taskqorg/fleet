@@ -12,7 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const prepareProjectCheckoutOp = "project_prepare_checkout"
+const (
+	prepareProjectCheckoutOp = "project_prepare_checkout"
+	checkoutHolderRevoked    = "The host holder lacks access to the project."
+)
 
 func init() { op(prepareProjectCheckoutOp, projectPrepareCheckout) }
 

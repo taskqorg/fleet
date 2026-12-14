@@ -74,6 +74,11 @@ func prepareCheckout(ctx context.Context, payload contract.PrepareCheckoutPayloa
 		return "", checkoutFileReason("checkout-root-create-failed", err)
 	}
 	if real, err := canon(root); err != nil || real != root {
+		// A configured checkout can live on another volume. Only new
+		// staging requires the unsymlinked standard root.
+		if bound != "" {
+			return bound, existingCheckout(bound, payload.Repo, forbidden)
+		}
 		return "", "checkout-root-invalid"
 	}
 	rootDir, err := os.OpenRoot(root)

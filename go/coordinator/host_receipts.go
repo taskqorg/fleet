@@ -459,6 +459,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if c.ExecutionID != b.ExecutionId || c.HostID != b.HostId {
 		return nil, "", fail(403, "Command rejected")
 	}
+	if c.Status == "stopped" && c.StopDetail == checkoutHolderRevoked {
+		// An already delivered command can report after revocation. Retain
+		// the access refusal and avoid applying or retrying the stale receipt.
+		return contract.ReceiptReply{Ok: true}, "", nil
+	}
 	cur := receiptRank[c.Status]
 	restore := lateStartReceiptCandidate(c, status) &&
 		abandonedAgentRun(locked.Kind, locked.State, locked.Observation, locked.Problem)
