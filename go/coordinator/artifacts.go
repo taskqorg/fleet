@@ -1208,7 +1208,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	err = txCtx(ctx, a, func(tx pgx.Tx) error {
+	commit := func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		fresh, err := copyOf(tctx, a, x.ID, s.ID)
 		if err != nil {
@@ -1225,7 +1225,28 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 			return err
 		}
 		return queueCommand(tctx, a, s.HostID, "artifact-verify", x.ID, verify)
-	})
+	}
+	if _, inTx := ctx.Value(txKey{}).(pgx.Tx); inTx || b.HostId != s.HostID {
+		// A remote commit also queues the verifier's command (an execution and a command record): that keeps the GLOBAL transaction.
+		err = txCtx(ctx, a, commit)
+	} else {
+		// The colocated uploader's commit writes only this copy's lease: the locks of the verified report on the same
+		// reservation (execution, object, store host), so the two serialize on the copy without the GLOBAL lane (P-3017).
+		err = a.store.Write(ctx, nil, nil, func(wq *Request) error {
+			if x.ExecutionID != nil {
+				if err := acquireTxLocks(ctx, wq.tx, "execution:"+*x.ExecutionID); err != nil {
+					return err
+				}
+			}
+			if err := objectLock(ctx, wq.tx, s.ID, keyOf(x)); err != nil {
+				return err
+			}
+			if err := acquireTxLocks(ctx, wq.tx, "host:"+s.HostID); err != nil {
+				return err
+			}
+			return commit(wq.tx)
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
