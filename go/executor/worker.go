@@ -871,6 +871,7 @@ func runWorker(args []string) error {
 		}
 	}
 
+	resultSeen := false // protected by mu
 	handleLine := func(line string) bool {
 		v, derr := dec(line)
 		event, isObj := v.(M)
@@ -921,7 +922,16 @@ func runWorker(args []string) error {
 		if kind == "turn.completed" || kind == "turn.failed" || kind == "result" || ev.event() == "result" {
 			emitWorktree(observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "turn"))
 		}
-		return protocol && (kind == "turn.completed" || kind == "turn.failed" || kind == string(contract.FleetEventTypeProtocolFailed))
+		// A final native result on a plain-stdout harness (Claude) starts the same grace: the result records the
+		// harness outcome only, so the leader and every owned descendant must still be seen to settle.
+		// An error result is final too: it settles the run the same way, and the leader's status decides the outcome.
+		finalResult := !protocol && spec.Kind == "harness" && (kind == "result" || ev.event() == "result")
+		if finalResult {
+			mu.Lock()
+			resultSeen = true
+			mu.Unlock()
+		}
+		return finalResult || protocol && (kind == "turn.completed" || kind == "turn.failed" || kind == string(contract.FleetEventTypeProtocolFailed))
 	}
 
 	cleanup := func() bool {
@@ -982,6 +992,21 @@ func runWorker(args []string) error {
 	stdoutForcedClosed := false
 	processesSettled, processesUnresolved := false, false
 	var settlementCause workerCleanupCause
+	// A plain-stdout harness gets its owned-tree teardown once the leader has exited after a final result, whichever
+	// was seen last. Other exits keep the single teardown after the loop.
+	exitCleaned := false
+	settleCompleted := func() {
+		mu.Lock()
+		done := resultSeen
+		mu.Unlock()
+		if protocol || !exitedSent || exitCleaned || !done {
+			return
+		}
+		exitCleaned = true
+		// Descendants can keep stdout open after the leader exits; the leader's own exit status stays its own.
+		processesUnresolved = !cleanup()
+		shutdownC = time.After(shutdownGrace)
+	}
 	checkProcesses := func() {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1015,6 +1040,11 @@ func runWorker(args []string) error {
 			if handleLine(line) && !exitedSent && shutdownC == nil {
 				shutdownC = time.After(shutdownGrace)
 			}
+			if exitedSent {
+				// The result can be read after the leader exited; owned descendants that were never sampled
+				// (the run marker still finds them) are settled by the same teardown.
+				settleCompleted()
+			}
 		case <-ex:
 			exitedSent = true
 			shutdownC = nil
@@ -1023,6 +1053,7 @@ func runWorker(args []string) error {
 				processesUnresolved = !cleanup()
 				shutdownC = time.After(shutdownGrace)
 			}
+			settleCompleted()
 			checkProcesses()
 		case <-shutdownC:
 			shutdownC = nil
@@ -1039,7 +1070,10 @@ func runWorker(args []string) error {
 				processesSettled = true
 				l.cleanupUnknown = l.cleanupUnknown || processesUnresolved
 			} else if !l.exitedNow() {
-				markCleanupUnknown(cleanupHarnessExit)
+				// An accepted stop already signalled the leader; its exit is the stop's, not an unconfirmed one.
+				if !l.stopped {
+					markCleanupUnknown(cleanupHarnessExit)
+				}
 				_ = killOwned()
 			}
 			mu.Unlock()
@@ -1072,7 +1106,7 @@ func runWorker(args []string) error {
 		}
 		l.wire.mu.Unlock()
 	}
-	if !protocol {
+	if !protocol && !exitCleaned {
 		processesUnresolved = !cleanup()
 	}
 	if processesUnresolved {
