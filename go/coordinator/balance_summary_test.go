@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -97,5 +98,29 @@ func TestBalanceSummaryReadsPinnedPause(t *testing.T) {
 	want := "Subscription fleet-primary is Paused until " + time.UnixMilli(until).UTC().Format("Jan 2, 15:04 UTC")
 	if w := out.Groups[1].Waits; len(w) != 1 || w[0].Reason != want {
 		t.Errorf("waits %+v, want %q", w, want)
+	}
+}
+
+// Requirement: T-FLT-979. A project run pinned to a paused subscription: the line never shows the quota reset instead
+// of the pause; a pinned pause wins over its quota root's; a recorded pause without a time gains the subscription's.
+func TestBalanceSummaryPauseBeatsQuotaOnLine(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES ('pin-a','fleet-primary','codex',$1,'all','{}')`, testOwnerEmail)
+	until := time.Now().Add(48 * time.Hour).UnixMilli()
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "subscription", "id": "pin-a"}, "field": "intake", "value": "out", "until": until, "reason": "Invented pause fixture"}, e.ownerHeaders(), &contract.BalanceSetReply{})
+	pause := `{"code":"subscription_paused","detail":"Subscription fleet-primary is Paused"}`
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id) VALUES ('task-1','t','hello-world')`)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,data) VALUES ('pinned','agent_run','preparing','hello-world','task-1',$1::jsonb)`,
+		`{"dispatch":{"account":"pin-a"},"waitDetail":"Gemini quota","dispatchQuotaWait":{"harness":"antigravity","resetAt":4102444800000,"detail":"Gemini quota"}}`)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,data) VALUES ('recorded','agent_run','preparing','hello-world','task-1',$1::jsonb)`,
+		`{"dispatch":{},"waitDetail":"Subscription fleet-primary is Paused","dispatchPlacementWait":`+pause+`}`)
+	var out contract.BalanceSummaryReply
+	e.opInto(t, "balance_summary", doc{}, e.ownerHeaders(), &out)
+	want := "Subscription fleet-primary is Paused until " + time.UnixMilli(until).UTC().Format("Jan 2, 15:04 UTC")
+	if w := out.Groups[0].Waits; len(w) != 1 || w[0].Reason != want || w[0].Count != 2 {
+		t.Errorf("waits %+v, want 2 x %q", w, want)
+	}
+	if strings.Contains(out.Line.Now, "quota") {
+		t.Errorf("line hides the pause behind quota: %q", out.Line.Now)
 	}
 }

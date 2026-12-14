@@ -67,7 +67,7 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		}
 		g.queued++
 		g.waits[balanceWaitReason(q, &run, nowAt)]++
-		if wait := run.QuotaWait; !row.Qualification && wait != nil && wait.Detail == deref(run.WaitDetail) && (run.PlacementWait == nil || run.PlacementWait.Code != RefusalSubscriptionPaused) &&
+		if wait := run.QuotaWait; !row.Qualification && wait != nil && wait.Detail == deref(run.WaitDetail) && balanceRunPause(q, &run) == "" &&
 			(quota == nil || wait.ResetAt < quota.ResetAt) {
 			quota = wait
 		}
@@ -134,18 +134,33 @@ func balancePausedWithout(detail string) string {
 	return "Subscription paused"
 }
 
+// balanceRunPause: the live pause of the subscription a run waits on, with its resume time; "" when none. The run's
+// pinned subscription is read now, so a quota observation on another route never hides it. Without a pin, the recorded
+// pause counts only while it still is the run's wait detail, and gains the resume time of its subscription.
+func balanceRunPause(q *Request, run *dispatchExecution) string {
+	if run.Dispatch != nil {
+		if p := pausedSubscription(q, deref(run.Dispatch.Account)); p != "" {
+			return p
+		}
+	}
+	w := run.PlacementWait
+	if w == nil || w.Code != RefusalSubscriptionPaused || w.Detail != deref(run.WaitDetail) {
+		return ""
+	}
+	if name, ok := strings.CutPrefix(w.Detail, "Subscription "); ok {
+		if name, ok := strings.CutSuffix(name, " is Paused"); ok {
+			if p := pausedSubscription(q, name); p != "" {
+				return p
+			}
+		}
+	}
+	return w.Detail
+}
+
 // balanceWaitReason: the run's own recorded cause. A pause names its resume time and is never hidden by a quota observation.
 func balanceWaitReason(q *Request, run *dispatchExecution, now int64) string {
 	detail := deref(run.WaitDetail)
-	// The pause of the subscription the run is pinned to is read now, so a quota observation on another route never hides it.
-	paused := ""
-	if run.Dispatch != nil {
-		paused = pausedSubscription(q, deref(run.Dispatch.Account))
-	}
-	if paused == "" && run.PlacementWait != nil && run.PlacementWait.Code == RefusalSubscriptionPaused && run.PlacementWait.Detail == detail {
-		paused = detail
-	}
-	if paused != "" {
+	if paused := balanceRunPause(q, run); paused != "" {
 		if scopeOf(q.person) != nil {
 			return balancePausedWithout(paused)
 		}

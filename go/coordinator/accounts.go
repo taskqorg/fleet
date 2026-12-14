@@ -1773,9 +1773,11 @@ func pausedSubscription(q *Request, pin string) string {
 			if a.ID != pin && a.Name != pin {
 				continue
 			}
+			// The pinned record's own pause wins over its quota root's.
 			pausedID := ""
+			root := quotaAccountID(a.ID, links.aliases)
 			for _, r := range as {
-				if r.Intake == "paused" && (r.ID == a.ID || r.ID == quotaAccountID(a.ID, links.aliases)) {
+				if r.Intake == "paused" && (r.ID == a.ID || r.ID == root && pausedID == "") {
 					pausedID = r.ID
 				}
 			}
