@@ -535,6 +535,11 @@ func RunRetirement(
 		if _, err := checkpoint(contract.PublishingRetirementRequest{Checkpoint: "begin", ProviderRepositoryId: &op.ProviderRepositoryID}); err != nil {
 			return nil, err
 		}
+		if op.KeepBranch { // keep-branch closes recheck desired state right before the provider close
+			if _, err := checkpoint(contract.PublishingRetirementRequest{Checkpoint: "preclose"}); err != nil {
+				return nil, err
+			}
+		}
 		op.RetirementStep = RetireClose
 		receipt, err := provider(op)
 		if err != nil {

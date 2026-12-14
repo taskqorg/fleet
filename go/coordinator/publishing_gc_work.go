@@ -164,10 +164,11 @@ func callPublishingGC(ctx context.Context, a *App, operator *Person, row db.Publ
 	if !expected.sameRequest(live) || row.Reason == gcStaleDraft && !live.staleDraft(time.Now()) {
 		return nil // Confirmed drift. The next Delivery pass can enqueue the latest eligible head.
 	}
-	_, err = runPublishingClosePR(scopedRequest(ctx, a, operator), &contract.PublishingClosePrRequest{
+	// A superseded request keeps its source ref: the replacement's merge proof can be lost or disputed later.
+	_, err = runPublishingClosePRKeep(scopedRequest(ctx, a, operator), &contract.PublishingClosePrRequest{
 		RequestId: publishingGCRequestID(row), ProjectId: row.ProjectID, RepoId: &repo.ID,
 		Repo: &row.Repo, Branch: row.Branch, ExpectedHeadSha: row.HeadSha, Number: row.Number, Comment: &comment,
-	})
+	}, row.Reason == gcSuperseded)
 	return err
 }
 

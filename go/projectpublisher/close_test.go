@@ -89,6 +89,10 @@ func TestCloseManagedPR(t *testing.T) {
 							if tc.vanishBeforeClose {
 								absent = true
 							}
+						case "preclose":
+							if !tc.keepBranch || retirement.State != "closing" {
+								t.Fatalf("unexpected preclose: %+v", req)
+							}
 						case "confirm":
 							if retirement.State != "closing" || req.ClosedAt == nil || *req.ClosedAt != closedAt || req.ClosedBy == nil || *req.ClosedBy != actor {
 								t.Fatalf("invalid closure confirmation: %+v", req)

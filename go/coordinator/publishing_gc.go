@@ -111,7 +111,7 @@ func (t publishingGCTask) reason(requestURL string) string {
 	case t.state == string(db.TaskStateCancelled):
 		return gcCancelled
 	case t.state == string(db.TaskStateCompleted) && t.merged.Number > 0 && t.merged.URL != "" &&
-		!strings.EqualFold(t.merged.URL, requestURL) && !publishingGCTime(t.merged.MergedAt).IsZero() &&
+		!strings.EqualFold(t.merged.URL, requestURL) && sameRequestRepo(t.merged.URL, requestURL) && !publishingGCTime(t.merged.MergedAt).IsZero() &&
 		t.merged.Stage != "ambiguous":
 		return gcSuperseded
 	default:
@@ -399,4 +399,20 @@ func publishingGCCommitProof(ctx context.Context, a *App, c publishingGCCandidat
 func (o publishingGCObservation) sameRequest(live publishingGCObservation) bool {
 	return live.open && live.sameRepo && o.number == live.number && o.head == live.head &&
 		o.branch == live.branch && o.base == live.base && o.url == live.url
+}
+
+// sameRequestRepo reports whether two request URLs name the same provider repository.
+func sameRequestRepo(a, b string) bool {
+	repo := func(u string) string {
+		// The marker nearest the end is the request; a repository path can itself contain "/pull/".
+		cut := -1
+		for _, sep := range []string{"/pull/", "/-/merge_requests/"} {
+			cut = max(cut, strings.LastIndex(u, sep))
+		}
+		if cut <= 0 {
+			return ""
+		}
+		return strings.ToLower(u[:cut])
+	}
+	return repo(a) != "" && repo(a) == repo(b)
 }
