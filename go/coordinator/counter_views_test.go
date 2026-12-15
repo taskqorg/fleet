@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -179,4 +182,81 @@ func tasksViewStates(t *testing.T, name string) []string {
 		}
 	}
 	return nil
+}
+
+// A saved view's triage term counts in the navigation as it filters its list: the counter is the rows the view opens.
+func TestNavCounterKeepsSavedViewTriage(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	lifecycleSQL(t, e, `INSERT INTO task(id,code,project_id,title,state) VALUES
+		('tr-1','T-TR-1','desiign','one','failed'),('tr-2','T-TR-2','desiign','two','failed'),('tr-3','T-TR-3','desiign','three','failed')`)
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,state,text,project_id,task_id,data)
+		VALUES ('tr-q1','operator_decision','open','Triage?','desiign','tr-1','{"taskFailureTriage":true}'::jsonb)`)
+	view := doc{"view": "tasks", "state": []string{"failed"}, "triage": "unacknowledged"}
+	var settings contract.PersonSettings
+	e.opInto(t, "person_settings_set", doc{"views": []doc{{"list": "tasks", "name": "Untriaged", "view": view}}}, owner, &settings)
+	e.opInto(t, "person_settings_set", doc{"navCounters": doc{"tasks": "Untriaged"}}, owner, &settings)
+	var nav contract.NavCountsReply
+	e.opInto(t, "nav_counts", doc{}, owner, &nav)
+	var page contract.TaskPageReply
+	e.opInto(t, "task_page", doc{"filter": doc{"state": []string{"failed"}, "untriaged": true}, "limit": 100}, owner, &page)
+	got := nav.Sections["tasks"]
+	if got.View != "Untriaged" || len(page.Tasks) != 1 || got.InFocus+got.Outside != int64(len(page.Tasks)) {
+		t.Fatalf("saved view Untriaged: counter %q %d+%d, its list holds %d rows", got.View, got.InFocus, got.Outside, len(page.Tasks))
+	}
+}
+
+// The MCP tasks_list reads the same named views and state sets as the Tasks page: view and states give the rows of
+// task_page for those states, view replaces state, and an unknown view is refused.
+func TestHubTasksListViewAndStates(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	lifecycleSQL(t, e, `INSERT INTO task(id,code,project_id,title,state,pause_reason) VALUES
+		('hv-1','T-HV-1','desiign','one','paused','held'),('hv-2','T-HV-2','desiign','two','queued',NULL),
+		('hv-3','T-HV-3','desiign','three','failed',NULL),('hv-4','T-HV-4','desiign','four','completed',NULL),
+		('hv-5','T-HV-5','hello-world','five','queued',NULL)`)
+	person, err := e.app.resolveAccess(e.ctx, testOwnerEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := func(args doc) (contract.TaskPageReply, error) {
+		t.Helper()
+		var page contract.TaskPageReply
+		out, err := e.app.dispatchHubTool(e.ctx, httptest.NewRequest(http.MethodPost, "/mcp", nil), &hubAuthContext{person: person}, "tasks_list", jsonBytes(args))
+		if err == nil {
+			if err := json.Unmarshal(jsonBytes(out.result), &page); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return page, err
+	}
+	ids := func(p contract.TaskPageReply) []string {
+		out := []string{}
+		for _, r := range p.Tasks {
+			out = append(out, r.Id)
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, v := range navSystemViews["tasks"] {
+		var want contract.TaskPageReply
+		e.opInto(t, "task_page", doc{"filter": doc{"state": v.states, "projectId": []string{"desiign"}}, "limit": 100}, owner, &want)
+		got, err := hub(doc{"projectId": "desiign", "view": v.name, "state": "completed"})
+		if err != nil {
+			t.Fatalf("view %s: %v", v.name, err)
+		}
+		if !slices.Equal(ids(got), ids(want)) {
+			t.Fatalf("tasks_list view %s: rows %v, the Tasks view holds %v", v.name, ids(got), ids(want))
+		}
+	}
+	got, err := hub(doc{"projectId": "desiign", "states": []string{"held", "failed"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids(got), []string{"hv-1", "hv-3"}) {
+		t.Fatalf("tasks_list states held,failed: rows %v", ids(got))
+	}
+	if _, err := hub(doc{"projectId": "desiign", "view": "Nope"}); err == nil {
+		t.Fatal("tasks_list view Nope: accepted")
+	}
 }
