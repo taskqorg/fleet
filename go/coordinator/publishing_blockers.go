@@ -555,6 +555,9 @@ func deliveryAuthorityCopy(title string, d contract.DeliveryAuthorityDecision) (
 		if !deliveryDecisionLine(c.Label, 30) || !deliveryDecisionLine(c.Consequence, 200) || slices.Contains(labels, c.Label) {
 			return "", nil, "", fail(400, "Supply distinct choice labels and one consequence per choice, using entity codes")
 		}
+		if choiceGrants(c) && d.Authority != "project_grant" && d.Authority != "project_policy" {
+			return "", nil, "", fail(400, "Only a project grant or policy decision can mark a granting choice")
+		}
 		labels = append(labels, c.Label)
 		lines = append(lines, c.Label+" — "+c.Consequence)
 	}
@@ -716,3 +719,6 @@ func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAutho
 	wakeDispatchAfter(q)
 	return q.db().ProblemsWoken(q.ctx(), []string{p.ID})
 }
+
+// choiceGrants: the owner-marked choice that grants the exact-head review.
+func choiceGrants(c contract.DeliveryAuthorityChoice) bool { return c.Grants != nil && *c.Grants }

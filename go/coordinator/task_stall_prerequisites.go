@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -214,8 +213,8 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 			return none, nil // The newer decision carries its own authority.
 		}
 		if granted {
-			if !approvingChoice(deref(row.Answer)) {
-				return none, nil
+			if !slices.ContainsFunc(d.Decision.Choices, func(c contract.DeliveryAuthorityChoice) bool { return choiceGrants(c) && c.Label == deref(row.Answer) }) {
+				return none, nil // only the marked grant holds; labels never decide
 			}
 			ref := contract.RepoRef{Provider: change.Provider, Host: change.Host, Slug: change.Repo}
 			if reviewed, err := deliveryRecoveryReviewed(q, *t.ProjectID, ref, change.Branch, change.HeadSha); err != nil || reviewed {
@@ -235,24 +234,6 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 		return none, nil
 	}
 	return none, nil
-}
-
-// approvingChoice: the owner granted the review rather than keeping the limit or declining. Choice labels
-// are free text, so the label is split into words and approves only when it starts with a granting verb,
-// names one review, and holds no negation or zero quantity.
-// ponytail: label heuristic; a structured approval flag on the authority choice replaces it.
-func approvingChoice(label string) bool {
-	words := strings.FieldsFunc(strings.ToLower(label), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	if len(words) == 0 || !slices.Contains([]string{"allow", "approve", "authorize", "authorise", "grant", "permit"}, words[0]) {
-		return false
-	}
-	for _, w := range words {
-		switch w {
-		case "no", "not", "none", "zero", "0", "without", "never", "keep", "decline", "declined", "deny", "denied", "reject", "refuse", "cancel", "dont", "nothing", "nobody":
-			return false
-		}
-	}
-	return slices.Contains(words, "one") || slices.Contains(words, "1") || slices.Contains(words, "single")
 }
 
 func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow, open bool) (taskStallWait, error) {

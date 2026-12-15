@@ -13,6 +13,8 @@ import (
 // A stale generic card must neither block a known prerequisite nor replace an
 // authorized decision. Exercise the question operation and the work-stall audit
 // against synthetic retained records, without running a trigger or forge call.
+var granted = true
+
 func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	project := installedRecoveryTestProject(t, e)
@@ -124,7 +126,7 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 			case 2220:
 				approved = newID()
 				lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, problem, manager)
-				choice := contract.DeliveryAuthorityChoice{Label: "Allow one exact-head review", Consequence: "Authorize one additional review."}
+				choice := contract.DeliveryAuthorityChoice{Label: "Allow one exact-head review", Consequence: "Authorize one additional review.", Grants: &granted}
 				ref.Operation = "record_code_review"
 				approval := deliveryAuthorityQuestion{ProblemID: newID(), Policy: "invented-policy", Target: ref,
 					Decision: contract.DeliveryAuthorityDecision{Authority: "project_policy", Recommendation: choice.Label, Choices: []contract.DeliveryAuthorityChoice{choice}}}
@@ -669,20 +671,20 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	project := installedRecoveryTestProject(t, e)
 	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
-	allow := contract.DeliveryAuthorityChoice{Label: "Allow one exact-head review", Consequence: "Authorize one review."}
+	allow := contract.DeliveryAuthorityChoice{Label: "Allow one exact-head review", Consequence: "Authorize one review.", Grants: &granted}
 	keep := contract.DeliveryAuthorityChoice{Label: "Keep the current run limit", Consequence: "Wait."}
 	for _, tc := range []struct {
 		name, state, answer, op string
-		held                    bool
+		held, spent             bool
 	}{
-		{"approved", "answered", allow.Label, "record_code_review", true},
-		{"declined", "answered", keep.Label, "record_code_review", false},
-		{"unanswered", "open", "", "record_code_review", false},
-		{"other operation", "answered", allow.Label, "publish_draft", false},
-		{"allow no review", "answered", "Allow no additional review", "record_code_review", false},
-		{"allow nbsp no review", "answered", "Allow no\u00a0additional review", "record_code_review", false},
-		{"allow zero reviews", "answered", "Allow zero extra reviews", "record_code_review", false},
-		{"grant one review", "answered", "Grant one exact-head review", "record_code_review", true},
+		{"approved", "answered", allow.Label, "record_code_review", true, false},
+		{"declined", "answered", keep.Label, "record_code_review", false, false},
+		{"unanswered", "open", "", "record_code_review", false, false},
+		{"other operation", "answered", allow.Label, "publish_draft", false, false},
+		{"spent by a recorded review", "answered", allow.Label, "record_code_review", false, true},
+		{"unmarked allow label", "answered", "Allow no additional review", "record_code_review", false, false},
+		{"unmarked grant label", "answered", "Grant one exact-head review", "record_code_review", false, false},
+		{"answer matching no choice", "answered", "Allow one exact-head review.", "record_code_review", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -702,6 +704,10 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 				VALUES($1,$2,$3,'operator_decision',$4,'Invented review capacity decision',$5,$6,$7)`,
 				newID(), project, id, tc.state, testOwnerEmail, answer, jsonBytes(approval))
 			seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/2220")
+			if tc.spent {
+				lifecycleSQL(t, e, `INSERT INTO audit_log (id, project_id, target, field, actor, value) VALUES ($1,$2,$3,'code-review','test',$4)`,
+					newID(), project, "forge:"+githubPublicRepo+":"+ref.Head, jsonBytes(map[string]any{"headSha": ref.Head, "branch": ref.Branch, "host": ref.Host, "provider": ref.Provider}))
+			}
 			var wait taskStallWait
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				task, err := taskLoad(q, id)
@@ -717,5 +723,17 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 				t.Errorf("held=%v duty=%v, want held=%v", wait.Reason != "", wait.Duty, tc.held)
 			}
 		})
+	}
+}
+
+func TestGrantMarkerOnlyOnGrantAuthority(t *testing.T) {
+	for _, authority := range []contract.DeliveryAuthorityKind{"external_authority", "product_decision", "project_grant", "project_policy"} {
+		d := contract.DeliveryAuthorityDecision{Authority: authority, Check: "c", Diagnosis: "d", Attempts: "a", Uncertainty: "u", Waiting: "w", Recommendation: "Allow",
+			Choices: []contract.DeliveryAuthorityChoice{{Label: "Allow", Consequence: "x", Grants: &granted}, {Label: "Keep", Consequence: "y"}}}
+		_, _, _, err := deliveryAuthorityCopy("title", d)
+		grant := authority == "project_grant" || authority == "project_policy"
+		if (err == nil) != grant {
+			t.Errorf("%s: err=%v, want accepted=%v", authority, err, grant)
+		}
 	}
 }
