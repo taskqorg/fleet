@@ -287,10 +287,13 @@ func telegramAcceptanceOutcome(text string) string {
 
 var telegramSentenceEnd = regexp.MustCompile(`[.!?][”»"]?\s+\p{Lu}`)
 
-func telegramCardSubstance(text string) string {
+func telegramCardSubstance(text string) string { return telegramCardSentences(text, 2) }
+
+// telegramCardSentences keeps the first n sentences (a stall card keeps 3: task, state, cause).
+func telegramCardSentences(text string, n int) string {
 	text = strings.Join(strings.Fields(text), " ")
-	if ends := telegramSentenceEnd.FindAllStringIndex(text, 2); len(ends) == 2 {
-		end := ends[1]
+	if ends := telegramSentenceEnd.FindAllStringIndex(text, n); len(ends) == n {
+		end := ends[n-1]
 		for _, r := range text[end[0]:end[1]] {
 			if unicode.IsSpace(r) {
 				break

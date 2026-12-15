@@ -69,9 +69,6 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		return nil, err
 	}
 	taskID, projectID := deref(link.TaskID), deref(link.ProjectID)
-	if strings.TrimSpace(question) == "" {
-		return nil, refuseEmptyQuestion(q, "agent", taskID, projectID, "execution:"+eid)
-	}
 	explicit := r.TaskId != nil || bodyKeys(q)["taskId"]
 	if explicit {
 		tid := deref(r.TaskId)
@@ -113,6 +110,9 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 	}
 	if projectID == "" {
 		projectID = s.ProjectID
+	}
+	if strings.TrimSpace(question) == "" {
+		return nil, refuseEmptyQuestion(q, "agent", taskID, projectID, "execution:"+eid)
 	}
 	options, err := questionOptions(r.Options)
 	if err != nil {

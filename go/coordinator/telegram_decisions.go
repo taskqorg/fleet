@@ -395,7 +395,7 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 			wait = strings.TrimSpace(silence + "\n" + wait)
 		}
 	case kind == "act":
-		question, details = telegramCardSubstance(telegramCardText(row.Text, lang)), ""
+		question, details = telegramCardSentences(telegramCardText(row.Text, lang), stallCardSentences(data)), ""
 		if row.Kind == "secret" {
 			question = telegramKeyRequestCopy(row.Options, lang)
 		}
@@ -439,7 +439,7 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 	spec.Details = telegramCardText(details, lang)
 	if data.Approval == nil {
 		if kind != "acceptance" && (!open || len(choices) > 0) {
-			spec.Summary = telegramCardSubstance(spec.Summary)
+			spec.Summary = telegramCardSentences(spec.Summary, stallCardSentences(data))
 		}
 		if data.StallEscalation && len(data.StallCardEvidence) > 0 {
 			// Excerpt each source so long worker prose cannot hide the duty note.
@@ -1004,4 +1004,12 @@ func init() {
 	} {
 		telegramWords["en"][key], telegramWords["ru"][key] = words[0], words[1]
 	}
+}
+
+// A work-stall card names the task, the state and the cause; other cards keep two sentences.
+func stallCardSentences(data telegramDecisionData) int {
+	if data.StallEscalation {
+		return 3
+	}
+	return 2
 }

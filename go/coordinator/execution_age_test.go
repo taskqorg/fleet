@@ -461,7 +461,7 @@ func TestStallCardTextNothingDeliveredAwaitingRecovery(t *testing.T) {
 func TestStallCardTextAlwaysNamesWaitReason(t *testing.T) {
 	task := db.Task{Title: "Invented task", WaitReason: ptr(awaitingRecovery)}
 	for _, e := range []workStallEvidence{
-		{Kind: "idle"}, {Kind: "question"}, {Kind: handoffStall, Reason: "host wait detail"}, {Kind: silentStall},
+		{Kind: "idle"}, {Kind: "question"}, {Kind: recoveryExhaustedStall}, {Kind: deliveryProofStall}, {Kind: handoffStall, Reason: "host wait detail"}, {Kind: silentStall},
 		{Kind: "blocked", Blocker: "failed"}, {Kind: "blocked", Blocker: "unknown_blocker"},
 	} {
 		if text := workStallCardText(e, task, "en"); !strings.Contains(text, awaitingRecovery) {
@@ -470,16 +470,44 @@ func TestStallCardTextAlwaysNamesWaitReason(t *testing.T) {
 	}
 }
 
-func TestEmptyQuestionRefusalGivesOneProblemPerProject(t *testing.T) {
+func TestEmptyAskGivesOneProblemPerProject(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	recordEmptyQuestionRefusal(e.app, "agent", "", "hello-world")
-	recordEmptyQuestionRefusal(e.app, "agent", "", "specq")
-	recordEmptyQuestionRefusal(e.app, "agent", "", "")
-	var n int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(DISTINCT coalesce(project_id,'')) FROM problem WHERE data->>'cause' LIKE 'problem:empty-question:%'`).Scan(&n); err != nil {
+	const host = "windows"
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, `INSERT INTO session (id,project_id) VALUES ('ask-a','hello-world'), ('ask-b','specq'), ('ask-none',NULL)`)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,session_id,project_id,host_id,directed_by)
+		SELECT id,'agent_run','running',id,project_id,$1,$2 FROM session WHERE id LIKE 'ask-%'`, host, testOwnerEmail)
+	for _, run := range []string{"ask-a", "ask-b", "ask-none"} {
+		q := &Request{app: e.app, person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:" + run}
+		_, err := e.app.runOp(q, "ask", jsonBytes(doc{"executionId": run, "question": "  ", "requestId": "empty-" + run}), nil)
+		if err == nil {
+			t.Fatalf("%s: empty ask was accepted", run)
+		}
+	}
+	rows, err := e.ownerStore.pool.Query(e.ctx, `SELECT coalesce(project_id,'') FROM problem WHERE data->>'cause' LIKE 'problem:empty-question:%' ORDER BY 1`)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 {
-		t.Fatalf("empty-question Problems by project = %d, want 3", n)
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, p)
+	}
+	if want := []string{"", "hello-world", "specq"}; !slices.Equal(got, want) {
+		t.Fatalf("empty-ask Problems by project = %q, want %q", got, want)
+	}
+}
+
+func TestTelegramStallSummaryKeepsCause(t *testing.T) {
+	task := db.Task{Code: ptr("T-INV-1"), Title: "Verify the workspace", WaitReason: ptr(awaitingRecovery)}
+	for _, lang := range []string{"en", "ru"} {
+		text := workStallCardText(workStallEvidence{Kind: "blocked", Blocker: nothingDelivered}, task, lang)
+		if got := telegramCardSentences(text, stallCardSentences(telegramDecisionData{StallEscalation: true})); !strings.Contains(got, awaitingRecovery) {
+			t.Errorf("%s summary = %q", lang, got)
+		}
 	}
 }
