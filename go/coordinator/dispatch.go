@@ -924,6 +924,7 @@ type dispatchSpec struct {
 	Input            *string                `json:"input,omitempty"`
 	Payload          json.RawMessage        `json:"payload,omitempty"`
 	rest             recordRest
+	nativeFork       bool // derived from the session for placement only
 }
 
 func (d *dispatchSpec) UnmarshalJSON(b []byte) error {
@@ -978,6 +979,7 @@ type dispatchExecution struct {
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
+	TaskID                *string              `json:"taskId,omitempty"`
 	SessionID             string               `json:"sessionId,omitempty"`
 	ParentExecutionID     *string              `json:"parentExecutionId,omitempty"`
 	HostID                *string              `json:"hostId,omitempty"`
@@ -1019,6 +1021,7 @@ type dispatchExecution struct {
 	// requireProbedModels marks a ranking trial of one standard coding tier candidate (rankModelTier), where an unprobed
 	// Antigravity login is skipped (classModelRefusal); never stored.
 	requireProbedModels bool
+	environmentBlockers []db.TaskEnvironmentBlockersRow // task-scoped placement evidence, never stored on the queued run
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -1145,20 +1148,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	harness := x.Harness
 	x.selectHarness(harness)
 	prof, _ := profileOf(e.AgentConfig)
-	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
-		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
-		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
-	effort, _ := jsonText(e.Effort)
-	order := []string{}
-	if deref(x.Host) != "" {
-		order = []string{*x.Host}
-	} else {
-		for _, id := range append([]string{a.hostID}, k.hostIDs...) {
-			if _, ok := k.hosts[id]; ok && !inList(order, id) {
-				order = append(order, id)
-			}
-		}
-	}
 	named := func(v string) func(*dispatchAccountRec) bool {
 		return func(s *dispatchAccountRec) bool {
 			if s.ID == v || (s.Name != nil && *s.Name == v) {
@@ -1193,9 +1182,32 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
 	}
 	startRepo := ""
+	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
 			startRepo = liveSess.StartRepo
+			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
+			// An older continuation can carry its home in Host as well as Last.
+			// The session's explicit host and step or trial overrides remain pins.
+			if !x.nativeFork && e.TaskID != nil && e.PipelineRunID == nil && e.ExperimentID == nil &&
+				x.Reviewer == "" && deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == "" &&
+				deref(x.Host) != "" && sameText(x.Host, x.Last) && liveSess.row.HostID == nil {
+				x.Host = nil
+			}
+		}
+	}
+	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
+		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
+		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
+	effort, _ := jsonText(e.Effort)
+	order := []string{}
+	if deref(x.Host) != "" {
+		order = []string{*x.Host}
+	} else {
+		for _, id := range append([]string{a.hostID}, k.hostIDs...) {
+			if _, ok := k.hosts[id]; ok && !inList(order, id) {
+				order = append(order, id)
+			}
 		}
 	}
 	if startRepo != "" {
@@ -1454,6 +1466,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if m, bad := faulty[id]; bad {
 				skip(m.placementSkip())
+				continue
+			}
+			if code, reason, cause := environmentHostRefusal(e.environmentBlockers, id, hv.Platform); code != "" {
+				skip(code, reason, cause)
 				continue
 			}
 			if design && hv.Platform != string(contract.PlatformLinux) {
@@ -2650,6 +2666,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				code = hostWait
 			}
 		}
+		if e.Dispatch != nil && (deref(e.Dispatch.Last) != "" || len(e.Dispatch.Homes) != 0) {
+			reason += hostRefusalDetail(cs)
+			if quota != nil {
+				quota.Detail = reason
+			}
+		}
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
@@ -3347,6 +3369,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if d.NativeStale || accountChange || worktreeGone || nativeReset || e.FreshReviewContext {
 		p.NativeSessionId = nil
 	}
+	hostMoved := deref(d.Last) != "" && deref(d.Last) != host
 	moved := deref(liveSession.NativeSessionID) != "" && deref(p.NativeSessionId) == ""
 	if e.BotContext != nil {
 		applyBotContext(p, e.BotContext)
@@ -3397,7 +3420,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	// A session transition's pending delta holds only the turns since the native session it resumed; this start drops
 	// that session, so the fresh one gets the whole handoff below instead.
-	if hid := sess.PendingHandoffID; (moved || nativeReset) && hid != "" {
+	if hid := sess.PendingHandoffID; (hostMoved || moved || nativeReset) && hid != "" {
 		h, err := handoffGet(q, hid)
 		if err != nil {
 			return none, err
@@ -3418,7 +3441,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// queued request, keeping the earlier request as history.
 	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == ""
 	rolloverRecovery := liveSession.PMRolloverSeq > 0 && deref(liveSession.NativeSessionID) == ""
-	if !e.FreshReviewContext && (moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
+	if !e.FreshReviewContext && (hostMoved || moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
 		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, e.ID, e.NativeResumeOf)
 		if err != nil {
 			return none, err

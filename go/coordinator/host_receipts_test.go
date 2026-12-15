@@ -23,17 +23,19 @@ func TestNativeQuestionAsk(t *testing.T) {
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	lifecycleSQL(t, e, `INSERT INTO task (id,project_id,title,state) VALUES
 		('blocker-task','hello-world','Blocker fixture','in_progress'),
+		('sandbox-task','hello-world','Sandbox fixture','in_progress'),
 		('choice-task','hello-world','Choice fixture','in_progress');
 		UPDATE task SET directed_by='outsider@trial.test' WHERE id='choice-task';
 		INSERT INTO session (id,project_id,task_id) VALUES
-		('blocker','hello-world','blocker-task'), ('choice','hello-world','choice-task'),
+		('blocker','hello-world','blocker-task'), ('sandbox','hello-world','sandbox-task'), ('choice','hello-world','choice-task'),
 		('unbound','hello-world',NULL), ('denied','hello-world',NULL);`)
-	lifecycleSQL(t, e, `UPDATE session SET directed_by=$1 WHERE id IN ('blocker','choice','unbound')`, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE session SET directed_by=$1 WHERE id IN ('blocker','sandbox','choice','unbound')`, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE session SET payload='{"role":"worker"}' WHERE id IN ('blocker','sandbox')`)
 	lifecycleSQL(t, e, `UPDATE session SET directed_by='outsider@trial.test' WHERE id='denied'`)
 	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,session_id,project_id,task_id,host_id,directed_by)
-		SELECT id,'agent_run','running',id,project_id,task_id,$1,directed_by FROM session WHERE id IN ('blocker','choice','unbound','denied')`, host)
+		SELECT id,'agent_run','running',id,project_id,task_id,$1,directed_by FROM session WHERE id IN ('blocker','sandbox','choice','unbound','denied')`, host)
 	lifecycleSQL(t, e, `INSERT INTO command (id,execution_id,session_id,host_id,kind,status)
-		SELECT id||'-cmd',id,id,host_id,'start','started' FROM execution WHERE id IN ('blocker','choice','unbound','denied')`)
+		SELECT id||'-cmd',id,id,host_id,'start','started' FROM execution WHERE id IN ('blocker','sandbox','choice','unbound','denied')`)
 	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ('fixture-pm',$1,$2,1)`, project, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you)
 		VALUES ('fixture-pm',1,'PM','Routing','pm','','','','UTC',false)`)
@@ -79,7 +81,8 @@ func TestNativeQuestionAsk(t *testing.T) {
 		run, task, holder string
 		args              doc
 	}{
-		{"blocker", "blocker-task", "bot:fixture-pm", doc{"blocker": "technical"}},
+		{"blocker", "blocker-task", "bot:fixture-pm", doc{"blocker": "technical", "resumePlacement": "linux"}},
+		{"sandbox", "sandbox-task", "bot:fixture-pm", doc{"blocker": "technical", "resumePlacement": "avoid_current_host"}},
 		{"choice", "choice-task", testOwnerEmail, doc{"choice": choice, "addressedTo": testOwnerEmail}},
 	} {
 		status, reply := ask(tc.run, newID(), project, tc.args)
@@ -92,9 +95,34 @@ func TestNativeQuestionAsk(t *testing.T) {
 			t.Fatalf("stored binding = (%q, %q), %v, want (%q, %q)", task, run, err, tc.task, tc.run)
 		}
 	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		reports, err := q.db().TaskEnvironmentBlockers(q.ctx(), ptr("blocker-task"))
+		if err != nil {
+			return err
+		}
+		if code, _, _ := environmentHostRefusal(reports, host, string(contract.PlatformDarwin)); code != RefusalHostRequiredPlatform {
+			t.Fatalf("worker Linux report did not exclude the Mac: %v", reports)
+		}
+		if code, _, _ := environmentHostRefusal(reports, "other-host", string(contract.PlatformLinux)); code != "" {
+			t.Fatalf("worker Linux report excluded Linux: %v", reports)
+		}
+		reports, err = q.db().TaskEnvironmentBlockers(q.ctx(), ptr("sandbox-task"))
+		if err != nil {
+			return err
+		}
+		if code, _, _ := environmentHostRefusal(reports, host, string(contract.PlatformLinux)); code != RefusalHostAvoided {
+			t.Fatalf("sandbox report did not exclude its reporting host: %v", reports)
+		}
+		if code, _, _ := environmentHostRefusal(reports, "other-host", string(contract.PlatformDarwin)); code != "" {
+			t.Fatalf("sandbox report excluded another host: %v", reports)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	var count int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE text='What should the fixture do?'`).Scan(&count); err != nil || count != 2 {
-		t.Fatalf("stored %d fixture questions, want the two valid requests only: %v", count, err)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE text='What should the fixture do?'`).Scan(&count); err != nil || count != 3 {
+		t.Fatalf("stored %d fixture questions, want the three valid requests only: %v", count, err)
 	}
 }
 

@@ -289,11 +289,18 @@ func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedSt
 		return row.HostID + " · Preparing"
 	}
 	detail := row.WaitDetail
+	_, refusals, hasRefusals := strings.Cut(detail, hostRefusalSeparator)
 	if len(row.QuotaWait) > 0 {
 		var quota dispatchQuotaWait
 		if json.Unmarshal(row.QuotaWait, &quota) == nil && quota.Harness != "" && detail == quota.Detail {
+			if showDetail && hasRefusals {
+				return quota.message(now) + hostRefusalSeparator + refusals
+			}
 			return quota.message(now)
 		}
+	}
+	if showDetail && hasRefusals {
+		return "No host assigned · " + detail
 	}
 	if label := placementStallLabel(RefusalCode(row.PlacementCode)); label != "" {
 		return "No host assigned · " + label

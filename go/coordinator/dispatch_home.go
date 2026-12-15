@@ -177,6 +177,8 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 			forced = true // the home lost its last run: another host takes it
 		case home.Cause == "route:"+host+":down":
 			forced = true // the home route is down: another route takes the work
+		case hardHomeRefusal(home.Cause):
+			forced = deref(x.Host) == "" && deref(x.WorkingDirectory) == "" && deref(x.WorkspaceKey) == "" && !x.nativeFork
 		case home.Cause == "placement:home-login" || strings.HasPrefix(home.Cause, "placement:only:"):
 			forced = true
 		case home.Cause == antigravitySandboxWriteCause(host) || home.Cause == antigravitySandboxMeasuringCause(host):
@@ -209,4 +211,39 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 		}
 	}
 	return cs
+}
+
+// A known host incompatibility can release home affinity. Transient refusals
+// keep their existing holds, including an Antigravity probe without a result.
+func hardHomeRefusal(cause string) bool {
+	code, _ := ClassifyCauseString(cause)
+	switch code {
+	case RefusalHostPathMissing, RefusalHostTool, RefusalHostCapabilityVersion,
+		RefusalHostStartAccess, RefusalHostWorkspaceVersion, RefusalHostWorktreeReadOnly,
+		RefusalHostRoots, RefusalHostReviewCheckout, RefusalHostRequiredPlatform, RefusalHostAvoided:
+		return true
+	default:
+		return false
+	}
+}
+
+const hostRefusalSeparator = " · Host refusals: "
+
+func hostRefusalDetail(cs []*candidate) string {
+	byHost := map[string][]string{}
+	for _, c := range cs {
+		if c.Host != "" && c.Skipped != "" && !slices.Contains(byHost[c.Host], c.Skipped) {
+			byHost[c.Host] = append(byHost[c.Host], c.Skipped)
+		}
+	}
+	if len(byHost) < 2 {
+		return ""
+	}
+	var reasons []string
+	for host, refused := range byHost {
+		slices.Sort(refused)
+		reasons = append(reasons, host+": "+strings.Join(refused, ", "))
+	}
+	slices.Sort(reasons)
+	return hostRefusalSeparator + strings.Join(reasons, " · ")
 }
