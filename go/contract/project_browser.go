@@ -21,6 +21,7 @@ const (
 	SiteAccessEvidenceAge    = SiteAccessRefresh + time.Minute
 	CyprusBrowserProject     = "cs"
 	CyprusCaptureOrigin      = "https://dev-next.cyprus.bz"
+	CyprusCaptureTargetID    = "dev-next"
 	SiteScreenshotMediaType  = "image/png; fleet-personal-data=possible"
 )
 

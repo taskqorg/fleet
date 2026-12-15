@@ -102,7 +102,7 @@ func TestAgentSiteAccessRoleAndScope(t *testing.T) {
 	}{
 		{"read", "", "", "worker", "coding-worker", "production", ""},
 		{"read", "operations", "", "worker", "coding-worker", "production", ""},
-		{"read", "", "operations", "worker", "coding-worker", "", "role_or_scope_not_eligible"},
+		{"read", "", "operations", "worker", "coding-worker", "", "scope_not_eligible"},
 		{"write", "", "", "worker", "coding-worker", "", "target_selection_required"},
 		{"write", "operations", "", "worker", "coding-worker", "operations", ""},
 		{"write", "operations", "production", "worker", "coding-worker", "production", ""},
@@ -528,20 +528,27 @@ func TestAgentSiteAccessIgnoresLateEvidence(t *testing.T) {
 }
 
 func TestAgentSiteAccessCaptureTargetIsReadEligible(t *testing.T) {
-	roles := rawObject{"worker": jsonBytes("coding-worker")}
-	dev, prod := siteTestTarget(), siteTestTarget()
+	roles := rawObject{"worker": jsonBytes("coding-worker"), "pm": jsonBytes("pm")}
+	dev, admin, prod, verify := siteTestTarget(), siteTestTarget(), siteTestTarget(), siteTestTarget()
 	dev["id"], dev["scope"], dev["origin"] = "dev-next", "operator", contract.CyprusCaptureOrigin
+	admin["id"], admin["scope"], admin["origin"] = "dev-admin", "operator", contract.CyprusCaptureOrigin
 	prod["id"], prod["scope"], prod["origin"] = "production", "operator", "https://cyprus.bz"
-	config, err := parseAgentSiteAccess(jsonBytes(doc{"mode": "web", "targets": []doc{dev, prod}}), roles)
+	verify["id"], verify["roles"] = "verify", []string{"pm"}
+	config, err := parseAgentSiteAccess(jsonBytes(doc{"mode": "web", "targets": []doc{dev, admin, prod, verify}}), roles)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ project, requested, wantID, wantReason string }{
-		{"cs", "dev-next", "dev-next", ""},
-		{"cs", "production", "", "role_or_scope_not_eligible"},
-		{"other", "dev-next", "", "role_or_scope_not_eligible"},
+	for _, tc := range []struct{ project, role, profile, requested, wantID, wantReason string }{
+		{"cs", "worker", "coding-worker", "dev-next", "dev-next", ""},
+		{"cs", "worker", "coding-worker", "dev-admin", "", "scope_not_eligible"},
+		{"cs", "worker", "coding-worker", "production", "", "scope_not_eligible"},
+		{"cs", "worker", "coding-worker", "dev-nex", "", "target_not_declared"},
+		{"cs", "worker", "coding-worker", "verify", "", "role_not_bound_to_target"},
+		{"cs", "pm", "pm", "dev-next", "", "role_not_bound_to_target"},
+		{"cs", "worker", "coding-worker", "", "", "role_or_scope_not_eligible"},
+		{"other", "worker", "coding-worker", "dev-next", "", "scope_not_eligible"},
 	} {
-		target, reason := selectSiteTarget(config, roles, tc.project, "worker", "coding-worker", "read", tc.requested)
+		target, reason := selectSiteTarget(config, roles, tc.project, tc.role, tc.profile, "read", tc.requested)
 		got := ""
 		if target != nil {
 			got = target.Id
@@ -550,7 +557,12 @@ func TestAgentSiteAccessCaptureTargetIsReadEligible(t *testing.T) {
 			t.Errorf("%+v: got %q, %q", tc, got, reason)
 		}
 	}
-	if !strings.Contains(siteTargetReasonText("role_or_scope_not_eligible"), "verify_read_only") {
-		t.Error("refusal reason lacks an explanation")
+	for reason, want := range map[string]string{
+		"target_not_declared": "no site target with this id", "role_not_bound_to_target": "does not list the session role",
+		"scope_not_eligible": "verify_read_only", "role_or_scope_not_eligible": "no target lists the session role",
+	} {
+		if text := siteTargetReasonText(reason); !strings.Contains(text, want) {
+			t.Errorf("%s explained as %q", reason, text)
+		}
 	}
 }
