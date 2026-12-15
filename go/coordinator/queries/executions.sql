@@ -283,7 +283,8 @@ SELECT EXISTS (
 -- name: TaskAgentRunCount :one
 -- Non-tombstoned agent_run executions counted once per task over its lifetime (writer, reviewer, replan, recovery
 -- and agent steps of pipeline runs bound to the task); no narrowing, answer or replan resets it. Not counted:
--- host-fault attempt copies and rejected native launches. With with_pending_rejected a rejected native launch whose
+-- host-fault attempt copies, rejected native launches, runs cancelled because review is not converging, and runs
+-- that failed in preparation before the agent started. With with_pending_rejected a rejected native launch whose
 -- replacement (nativeResumeOf) is not admitted yet still counts. Each branch of runs uses its own index (task_id,
 -- review_task_id, pipelineRunId; execution_data).
 WITH runs AS (
@@ -299,6 +300,8 @@ WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
+  AND NOT (e.state = 'cancelled' AND e.data->>'automaticStop' = 'review-not-converging')
+  AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
   AND (NOT (e.data ? 'nativeLaunchRejected') OR (@with_pending_rejected::boolean
     AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)));
 
@@ -325,6 +328,8 @@ WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
+  AND NOT (e.state = 'cancelled' AND e.data->>'automaticStop' = 'review-not-converging')
+  AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
   AND NOT (e.data ? 'nativeLaunchRejected')
 GROUP BY 1, 3
 ORDER BY 1, 3;

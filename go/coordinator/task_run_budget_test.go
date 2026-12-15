@@ -1491,3 +1491,80 @@ func TestTaskRunBudgetSingleRunSessionStartKeepsPublishRule(t *testing.T) {
 		t.Fatalf("session_start replay = %d %+v, want 409 run budget reached", code, body)
 	}
 }
+
+// A run cancelled because review is not converging and a run that failed in host preparation before the agent
+// started do not count toward the run budget; a run that finished despite the not-converging stop, and a run
+// cancelled for another reason, still count (docs/contracts/task-lifecycle.md#run-budget).
+func TestTaskRunBudgetSkipsNotConvergingCancelsAndPreparationFailures(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pid = "budget-skip-proj"
+	var proj projectWriteResult
+	e.opInto(t, "project_create", json.RawMessage(`{
+		"requestId":"budget-skip-proj-create",
+		"id":"budget-skip-proj",
+		"content":{
+			"settings":{
+				"id":"budget-skip-proj",
+				"name":"Budget Skip Project",
+				"contextFiles":["rules.md"],
+				"roles":{"worker":"coding-worker","reviewer":"claude-reviewer","pm":"pm"},
+				"taskRunBudget":4
+			},
+			"contextFiles":[{"path":"rules.md","text":"Invented budget fixture."}]
+		}
+	}`), e.ownerHeaders(), &proj)
+	var created struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", doc{
+		"requestId":       "budget-skip-task",
+		"projectId":       pid,
+		"title":           "Budget skip task",
+		"expectedOutcome": "Uncounted cancels and preparation failures.",
+	}, e.ownerHeaders(), &created)
+	taskID := created.ID
+
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,started_at,problem,data) VALUES
+		('skip-not-converging','agent_run','cancelled',$1,$2,now(),NULL,'{"automaticStop":"review-not-converging"}'),
+		('skip-not-converging-2','agent_run','cancelled',$1,$2,now(),NULL,'{"automaticStop":"review-not-converging"}'),
+		('skip-prep-git','agent_run','failed',$1,$2,NULL,'preparation failed: git fetch failed for origin/main','{}'),
+		('skip-prep-auth','agent_run','failed',$1,$2,NULL,'preparation failed: forge-actor-auth-unready','{}'),
+		('count-finished-not-converging','agent_run','succeeded',$1,$2,now(),NULL,'{"automaticStop":"review-not-converging"}'),
+		('count-deadline-cancel','agent_run','cancelled',$1,$2,now(),NULL,'{"automaticStop":"deadline"}'),
+		('count-failed-unstarted-no-problem','agent_run','failed',$1,$2,NULL,NULL,'{}')`, pid, taskID)
+
+	var count int64
+	var kinds []db.TaskAgentRunKindsRow
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		var err error
+		if count, err = taskRunBudgetCount(q, taskID); err != nil {
+			return err
+		}
+		kinds, err = q.db().TaskAgentRunKinds(q.ctx(), taskID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var kindRuns int64
+	for _, k := range kinds {
+		kindRuns += k.Runs
+	}
+	if count != 3 || kindRuns != 3 {
+		t.Fatalf("counted runs = %d, by kind %d; want 3 (not-converging cancels and preparation failures skipped)", count, kindRuns)
+	}
+
+	// 3 < 4: one more writer run is admitted; the next one reaches the budget and is refused.
+	var s contract.SessionStartReply
+	e.opInto(t, "session_start", doc{
+		"projectId": pid, "taskId": taskID, "requestId": "budget-skip-writer-1",
+		"profileId": "coding-worker", "text": "Writer turn under the budget.",
+	}, e.ownerHeaders(), &s)
+	run, _ := jsonText(s.ExecutionId)
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, run)
+	code, body := e.callJSON(t, "POST", "/api/ops/message_send", doc{
+		"sessionId": s.SessionId, "requestId": "budget-skip-writer-2", "text": "Writer turn at the budget.",
+	}, e.ownerHeaders())
+	if code != 409 || !strings.Contains(string(jsonBytes(body)), "run budget reached (4 runs)") {
+		t.Fatalf("run at the budget = %d %s, want 409 run budget reached (4 runs)", code, body)
+	}
+}
