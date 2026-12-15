@@ -6,6 +6,8 @@ function markUnavailable(service, error, reason) {
   service.visualParity = 'unavailable';
   service.visualParityReason = reason;
   service.visualParitySince ??= new Date().toISOString();
+  // An abort or a late invalidation without an error keeps the cause already recorded.
+  if (error === undefined && service.visualParityCause) return;
   const chain = [];
   for (let e = error; chain.length < 4 && e !== undefined; e = e?.cause) chain.push(`${e?.constructor?.name ?? 'Error'}: ${String(e?.message ?? e)}`);
   service.visualParityCause = chain.join(' <- ')

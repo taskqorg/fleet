@@ -19,15 +19,21 @@ const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 
 // `expired` is saved by `confirm()` only after GitHub accepted the conclusion, so a refused write never
 // restarts the clock. A stored record that is unusable concludes at once with the clock diagnostic.
 const withSuffix = (text, suffix) => publicReason(text + suffix);
-const validRecord = r => r && typeof r === 'object' && typeof r.key === 'string' && Number.isFinite(r.run ?? r.since);
+const validRecord = (r, now) => r && typeof r === 'object' && typeof r.key === 'string' && Number.isFinite(r.run ?? r.since) &&
+  (r.run ?? r.since) <= now && (!r.expired || (typeof r.reason === 'string' && r.reason !== ''));
 
 export async function settlePending(receipts, head, key, reason, now = Date.now()) {
   const noop = async () => {};
   try {
     let record = await receipts.readPending(head);
-    if (record !== null && !validRecord(record)) throw new Error('unusable pending record');
+    if (record !== null && !validRecord(record, now)) throw new Error('unusable pending record');
     if (record) record.run ??= record.since; // an older record names its start `since`
-    if (!record || (record.expired && record.key !== key)) record = { run: now, key, reason };
+    if (record?.expired && record.key !== key) {
+      // The new cause's clock is saved only once its run is published, so a refused write
+      // leaves the confirmed conclusion of the old cause in place.
+      return { conclusion: null, reason, confirm: () => receipts.writePending(head, { run: now, key, reason }) };
+    }
+    if (!record) record = { run: now, key, reason };
     record.key = key;
     if (record.expired) return { conclusion: 'action_required', reason: record.reason, confirm: noop };
     if (now - record.run >= PENDING_LIMIT_MS) {

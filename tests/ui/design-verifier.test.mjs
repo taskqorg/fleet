@@ -538,6 +538,13 @@ test('lost mint response emits uncertainty without claiming token revocation', a
   } finally { console.error = original; }
 });
 
+test('plain errors from different sites are different causes', async () => {
+  const { causeKey } = await import('../../deploy/design-verifier/provider.mjs');
+  const a = () => new Error('HTTP 503'), b = () => new Error('HTTP 503');
+  assert.notEqual(causeKey(a()), causeKey(b()));
+  assert.equal(causeKey(Object.assign(new Error('x'), { key: 'named' })), 'named');
+});
+
 test('the pending rule keys causes by equality, keeps one run clock, and never outlives its record', async t => {
   const path = mkdtempSync(join(tmpdir(), 'fleet-pending-'));
   t.after(() => rmSync(path, { recursive: true, force: true }));
@@ -565,7 +572,8 @@ test('the pending rule keys causes by equality, keeps one run clock, and never o
   const old = 'c'.repeat(40);
   write(join(path, 'pending', old + '.json'), JSON.stringify({ key: 'k', since: t0, reason: 'r' }));
   assert.equal((await settlePending(receipts, old, 'k', 'wait', t0 + M)).conclusion, 'action_required');
-  for (const body of ['null', '{"key":"k","run":"x"}', '{broken']) {
+  for (const body of ['null', '{"key":"k","run":"x"}', '{broken', JSON.stringify({ key: 'k', run: t0 + 10 * M }),
+    JSON.stringify({ key: 'k', run: t0, expired: true })]) {
     write(join(path, 'pending', old + '.json'), body);
     assert.match((await settlePending(receipts, old, 'k', 'wait', t0)).reason, /pending clock is unavailable/);
   }

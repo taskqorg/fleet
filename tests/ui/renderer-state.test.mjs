@@ -93,3 +93,14 @@ test('the status keeps the underlying diagnostic of a wrapped probe error', asyn
   await refreshRenderer(state, () => ({ probe: async () => { throw wrapped; } }));
   assert.match(state.visualParityCause, /identity could not be confirmed.*<- Error: connect ENOENT/);
 });
+
+test('an abort without an error keeps the recorded probe cause', async () => {
+  const { rendererController } = await import('../../deploy/design-verifier/renderer-state.mjs');
+  const state = {};
+  let failed;
+  const manager = rendererController(state, onUnavailable => { failed = onUnavailable; return { probe: async () => ({}), measure: async () => {} }; });
+  manager.start(); await manager.wait();
+  failed(new Error('watchdog expired: chromium crashed'));
+  failed();
+  assert.match(state.visualParityCause, /watchdog expired: chromium crashed/);
+});
