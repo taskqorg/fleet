@@ -235,9 +235,14 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	case r.Proposal.OwnerDecision != nil:
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal identifies an owner decision: "+string(*r.Proposal.OwnerDecision)+".")
 	case r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText):
-		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal drops an expected-outcome line.")
+		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal drops this expected-outcome line: "+droppedReviewOutcomeLine(r.OldText, *r.ProposedText))
 	default:
-		return reviewReplanApplied(now, &r, reviewReplanApply(q, t, p, &r, ""))
+		err := reviewReplanApply(q, t, p, &r, "")
+		if err == nil {
+			// One feed line for the owner; the task stays cancellable from the task page.
+			err = reviewReplanNote(q, p, "Narrowed automatically, review non-convergence on "+firstString(deref(t.Code), t.ID)+": "+r.Proposal.Summary)
+		}
+		return reviewReplanApplied(now, &r, err)
 	}
 }
 
@@ -732,11 +737,18 @@ func replanOwnerDecisionStated(proposal *contract.TaskReviewReplanProposal) erro
 	return nil
 }
 
-func droppedReviewOutcome(old, next string) bool {
+func droppedReviewOutcome(old, next string) bool { return droppedReviewOutcomeLine(old, next) != "" }
+
+// droppedReviewOutcomeLine is the first owner-written expected-outcome line the proposed
+// text no longer carries, or "" when the narrowing keeps every one.
+func droppedReviewOutcomeLine(old, next string) string {
 	protected := strings.Join(reviewOutcomeLines(next), "\n")
-	return slices.ContainsFunc(reviewOutcomeLines(old), func(line string) bool {
-		return !briefHasLiveCriterion(protected, line)
-	})
+	for _, line := range reviewOutcomeLines(old) {
+		if !briefHasLiveCriterion(protected, line) {
+			return line
+		}
+	}
+	return ""
 }
 
 func reviewOutcomeLines(text string) []string {
@@ -811,7 +823,7 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 		}
 	}
 	if r.Proposal != nil && r.Proposal.OwnerDecision == nil && r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText) {
-		text += "\nDecision for the owner: accept the proposed text, which drops an expected-outcome line?\n"
+		text += "\nDecision for the owner: accept the proposed text, which drops this expected-outcome line: " + droppedReviewOutcomeLine(r.OldText, *r.ProposedText) + "\n"
 	}
 	if r.ProposedText != nil {
 		text += "\nProposed task text:\n" + *r.ProposedText

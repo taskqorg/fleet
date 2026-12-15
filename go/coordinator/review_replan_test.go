@@ -1641,3 +1641,15 @@ func TestPauseKeepsReviewReplanWait(t *testing.T) {
 		t.Fatal("hold applied to a task waiting in review replan")
 	}
 }
+
+// A narrowing that keeps every owner-written line names none (applied without a question);
+// one that drops a line names exactly that line for the single owner question.
+func TestReplanDroppedOutcomeLineIsNamed(t *testing.T) {
+	old := "Expected outcome:\nCheck the route.\nKeep the receipt.\n\nAcceptance:\n- Extra test\n"
+	if got := droppedReviewOutcomeLine(old, "Expected outcome:\nCheck the route.\nKeep the receipt.\n"); got != "" {
+		t.Fatalf("narrowing that keeps all owner lines names %q", got)
+	}
+	if got := droppedReviewOutcomeLine(old, "Expected outcome:\nCheck the route.\n"); got != "Keep the receipt." {
+		t.Fatalf("dropped line = %q, want %q", got, "Keep the receipt.")
+	}
+}
