@@ -168,6 +168,8 @@ export function ProjectEditor(props: {
       const text = draft?.read();
       if (!text) return null;
       const saved = JSON.parse(text);
+      // Projects are not compared with the repository: a draft saved before that carries a stale repoSha.
+      if (isRec(saved?.base)) saved.base.repoSha = null;
       return validBundle(saved.bundle) && validBundle(saved.base?.content) && Number.isSafeInteger(saved.base.revision) && typeof saved.base.contentSha === 'string' && typeof saved.requestId === 'string' && (!saved.pendingSave || (['project_create', 'project_update'].includes(saved.pendingSave.name) && typeof saved.pendingSave.body?.requestId === 'string' && validBundle(saved.pendingSave.body.content)))
         ? (saved as { bundle: Bundle; base: EditBase; requestId: string; pendingSave?: PendingSave | null; earlierReceipt?: typeof earlierReceipt })
         : null;
