@@ -1705,3 +1705,20 @@ func TestReplanDroppedOutcomeLineMarkdownEdges(t *testing.T) {
 		}
 	}
 }
+
+// Requirements that resemble section labels stay owner lines; section transitions follow any title style.
+func TestReplanDroppedOutcomeLineSectionLookalikes(t *testing.T) {
+	for _, old := range []string{"#Scope\nKeep it.", "#Keep\nKeep it.", "Tests: retain these receipts:\nKeep it."} {
+		if got := droppedReviewOutcomeLine(old, "Keep it."); got == "" {
+			t.Fatalf("dropped requirement in %q went unnamed", old)
+		}
+	}
+	// A restyled amendable section title still hides its disposable items.
+	if got := droppedReviewOutcomeLine("Keep it.\n## Acceptance\n- extra", "Keep it.\n__Acceptance__\n"); got != "" {
+		t.Fatalf("amendable item named %q", got)
+	}
+	// A bold protected title reopens the protected text after an amendable section.
+	if got := droppedReviewOutcomeLine("## Acceptance\n- extra\n**Expected outcome**\nKeep the receipt.", "## Acceptance\n"); got != "Keep the receipt." {
+		t.Fatalf("dropped line = %q", got)
+	}
+}

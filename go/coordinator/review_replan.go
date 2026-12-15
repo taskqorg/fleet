@@ -233,11 +233,13 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan failed or timed out.")
 	case r.Proposal == nil:
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan ended without a task_update.")
-	case r.Proposal.OwnerDecision != nil && (r.ProposedText == nil && r.ProposedLiveCheck == nil || r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText)):
-		// A decision the proposal names matters to the owner only when the narrowing drops an owner line.
-		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal identifies an owner decision: "+string(*r.Proposal.OwnerDecision)+".")
-	case r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText):
-		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal drops this expected-outcome line: "+droppedReviewOutcomeLine(r.OldText, *r.ProposedText))
+	case replanDroppedLine(t, &r) != "":
+		// Only a dropped owner line asks, with or without a named ownerDecision.
+		reason := "The proposal drops this expected-outcome line: " + replanDroppedLine(t, &r)
+		if r.Proposal.OwnerDecision != nil {
+			reason = "The proposal identifies an owner decision: " + string(*r.Proposal.OwnerDecision) + ". " + reason
+		}
+		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, reason)
 	default:
 		// The "review-replan" audit line is the owner's feed entry; it states what was applied.
 		return reviewReplanApplied(now, &r, reviewReplanApply(q, t, p, &r, ""))
@@ -735,6 +737,16 @@ func replanOwnerDecisionStated(proposal *contract.TaskReviewReplanProposal) erro
 	return nil
 }
 
+// replanDroppedLine: the owner line the proposal would drop from the text Fleet would actually write
+// (a text the owner edited during the replan is kept, so it drops nothing), or "".
+func replanDroppedLine(t db.Task, r *reviewReplan) string {
+	next, _ := reviewReplanFields(t, r)
+	if next.ExpectedOutcome == nil {
+		return ""
+	}
+	return droppedReviewOutcomeLine(deref(t.ExpectedOutcome), *next.ExpectedOutcome)
+}
+
 func droppedReviewOutcome(old, next string) bool { return droppedReviewOutcomeLine(old, next) != "" }
 
 // droppedReviewOutcomeLine is the first owner-written expected-outcome line the proposed
@@ -748,7 +760,7 @@ func droppedReviewOutcomeLine(old, next string) string {
 	}
 	for _, l := range reviewOutcomeLines(old) {
 		// A title in any heading style carries no requirement; a statement turned into a heading is gone.
-		if l.heading || outcomeSectionTitle(l.text) {
+		if l.heading {
 			continue
 		}
 		if !kept[l.text] {
@@ -778,34 +790,43 @@ func reviewOutcomeLines(text string) []outcomeLine {
 		if rest := line[depth:]; depth > 0 && (rest == "" || !unicode.IsSpace(rune(rest[0]))) {
 			depth = 0 // "#123" and "#Tests" are statements, not headings
 		}
-		if depth == 0 && i+1 < len(rows) {
+		hashHeading := depth > 0
+		setext := false
+		if depth == 0 && i+1 < len(rows) && !strings.HasPrefix(line, "- ") {
 			underline := strings.TrimSpace(rows[i+1])
 			switch {
 			case underline != "" && strings.Trim(underline, "=") == "":
-				depth = 1
+				depth, setext = 1, true
 			case underline != "" && strings.Trim(underline, "-") == "":
-				depth = 2
+				depth, setext = 2, true
 			}
 		}
-		title := strings.TrimSpace(strings.Trim(line, "#*_"))
-		title, _, colon := strings.Cut(title, ":")
-		title = strings.ToLower(strings.Trim(strings.TrimSpace(title), "*_"))
-		heading := depth != 0 || colon && !strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "**")
-		// A subheading or field inside an excluded section remains in that section.
-		if heading && !(amendable && sectionDepth != 0 && (depth == 0 || depth > sectionDepth)) {
-			switch title {
-			case "core slice", "out list", "out of scope", "exclusions", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "landing", "live check":
+		// A title in any style: hash, setext, one bold pair, or a bare `Title:` (one colon, at the end).
+		bold := func(m string) bool {
+			return len(line) > 4 && strings.HasPrefix(line, m) && strings.HasSuffix(strings.TrimSuffix(line, ":"), m) && strings.Count(line, m) == 2
+		}
+		boldTitle := bold("**") || bold("__")
+		trimmed := strings.TrimSpace(strings.Trim(line, "#*_"))
+		colonOnly := strings.HasSuffix(trimmed, ":") && strings.Count(trimmed, ":") == 1 && !strings.HasPrefix(line, "- ")
+		head, _, hasColon := strings.Cut(trimmed, ":")
+		title := strings.ToLower(strings.Trim(strings.TrimSpace(head), "*_"))
+		// `Out list: text` opens its section; a line that ends ':' after more text is a requirement.
+		colonField := hasColon && !strings.HasPrefix(line, "- ") && (!strings.HasSuffix(trimmed, ":") || colonOnly)
+		heading := hashHeading || setext || boldTitle || colonField
+		kind := outcomeSectionKind(title)
+		// A subheading or field inside an excluded section remains in that section, but a protected title reopens.
+		nested := amendable && sectionDepth != 0 && (depth == 0 || depth > sectionDepth)
+		if heading && (!nested || kind == "protected") {
+			switch kind {
+			case "amendable":
 				amendable, sectionDepth = true, depth
-			case "expected outcome", "expected outcome (new)", "purpose", "scope", "limits", "keep", "approvals":
+			case "protected":
 				amendable, sectionDepth = false, 0
 			}
 		}
 		if !amendable {
-			hashHeading := strings.HasPrefix(line, "#") && depth != 0
-			underlined := depth != 0 && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "- ")
-			boldTitle := len(line) > 4 && (strings.HasPrefix(line, "**") && strings.HasSuffix(strings.TrimSuffix(line, ":"), "**") && strings.Count(line, "**") == 2 || strings.HasPrefix(line, "__") && strings.HasSuffix(strings.TrimSuffix(line, ":"), "__") && strings.Count(line, "__") == 2)
 			ruler := len(line) >= 2 && (strings.Trim(line, "=") == "" || strings.Trim(line, "-") == "")
-			lines = append(lines, outcomeLine{line, hashHeading || underlined || boldTitle || ruler})
+			lines = append(lines, outcomeLine{line, hashHeading || setext || boldTitle || ruler || colonOnly && kind != ""})
 		}
 	}
 	return lines
@@ -1007,9 +1028,8 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 			r.Proposal.KeepHead = nil
 		}
 		// A field set to the value it already holds changes nothing and is no feed line.
-		check, _ := taskLiveCheck(t)
 		textApplied := next.ExpectedOutcome != nil && *next.ExpectedOutcome != deref(t.ExpectedOutcome)
-		changesField := textApplied || next.LiveCheck != nil && strings.TrimSpace(*next.LiveCheck) != check
+		changesField := textApplied || next.LiveCheck != nil && strings.TrimSpace(*next.LiveCheck) != storedLiveCheck(t)
 		if next.LiveCheck != nil && registeredLiveCheck(t) != nil {
 			return fail(409, "The live check is bound to a registered installation.")
 		}
@@ -1981,17 +2001,15 @@ func replanPreForgeCloseRefusal(reason string) (string, bool) {
 	return fmt.Sprintf("%s (refusal %d)", reply.Message, code), true
 }
 
-// outcomeSectionTitle: a bare section title or setext underline, in any heading style
-// (`Expected outcome:`, `**Expected outcome**`, `## Expected outcome`). It carries no requirement.
-func outcomeSectionTitle(line string) bool {
-	if strings.Trim(line, "=-") == "" {
-		return true
-	}
-	switch strings.ToLower(strings.Trim(line, "#*_: \t")) {
+// outcomeSectionKind: whether a title opens an amendable section (a check list or out list) or a protected one.
+func outcomeSectionKind(title string) string {
+	switch title {
+	case "core slice", "out list", "out of scope", "exclusions", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "landing", "live check":
+		return "amendable"
 	case "expected outcome", "expected outcome (new)", "purpose", "scope", "limits", "keep", "approvals":
-		return true
+		return "protected"
 	}
-	return false
+	return ""
 }
 
 // droppedReviewLines: the non-blank lines of the old text the new text does not carry (the first 6, 160 bytes
@@ -2006,9 +2024,21 @@ func droppedReviewLines(old, next string) ([]string, int) {
 	for _, l := range strings.Split(old, "\n") {
 		if l = strings.TrimSpace(l); l != "" && !have[l] {
 			if total++; total <= 6 {
-				out = append(out, truncateRunes(l, 160))
+				out = append(out, l)
 			}
 		}
 	}
 	return out, total
+}
+
+// storedLiveCheck: the liveCheck text the task row holds (what TaskUpdateFields writes), "" when none.
+func storedLiveCheck(t db.Task) string {
+	var policy struct {
+		LiveCheck any `json:"liveCheck"`
+	}
+	if json.Unmarshal(t.CompletionRequirements, &policy) != nil {
+		return ""
+	}
+	v, _ := policy.LiveCheck.(string)
+	return strings.TrimSpace(v)
 }

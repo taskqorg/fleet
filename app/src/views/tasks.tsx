@@ -626,7 +626,11 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                 </Show>
               }
             >
-              <Button label={t()!.pauseReason === 'held' ? 'Release' : 'Continue'} icon="rotate-cw" busy={busy() === 'resume'} disabledReason={busy() ? 'Task action in progress' : disabled()} onClick={() => act('resume')} />
+              <SplitButton
+                main={{ label: t()!.pauseReason === 'held' ? 'Release' : 'Continue', icon: 'rotate-cw', onClick: () => !busy() && !off() && act('resume') }}
+                alternatives={[{ label: 'Cancel task', icon: 'circle-slash', onClick: () => setConfirming(true) }]}
+                disabledReason={busy() ? 'Task action in progress' : disabled()}
+              />
             </Show></Show>
           </header>
           <Show when={confirming()}>

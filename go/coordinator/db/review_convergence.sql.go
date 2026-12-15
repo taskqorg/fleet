@@ -722,7 +722,7 @@ func (q *Queries) TaskReviewReplanChanges(ctx context.Context, arg TaskReviewRep
 
 const taskReviewReplanFollowUps = `-- name: TaskReviewReplanFollowUps :many
 SELECT coalesce(code, id)::text FROM task
-WHERE created_by_execution_id = $1::text ORDER BY created_at, id LIMIT 8
+WHERE created_by_execution_id = $1::text ORDER BY created_at, id
 `
 
 // Held follow-ups the replan run created, as the codes History names.
