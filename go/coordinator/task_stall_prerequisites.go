@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -236,21 +238,21 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 }
 
 // approvingChoice: the owner granted the review rather than keeping the limit or declining. Choice labels
-// are free text, so a negation anywhere in the label wins over a granting verb at its start.
+// are free text, so the label is split into words and approves only when it starts with a granting verb,
+// names one review, and holds no negation or zero quantity.
 // ponytail: label heuristic; a structured approval flag on the authority choice replaces it.
 func approvingChoice(label string) bool {
-	l := " " + strings.ToLower(strings.TrimSpace(label)) + " "
-	for _, no := range []string{" no ", " not ", " don't ", " keep ", " decline", " deny", " denied ", " reject", " refuse", " without ", " never ", " cancel"} {
-		if strings.Contains(l, no) {
+	words := strings.FieldsFunc(strings.ToLower(label), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	if len(words) == 0 || !slices.Contains([]string{"allow", "approve", "authorize", "authorise", "grant", "permit"}, words[0]) {
+		return false
+	}
+	for _, w := range words {
+		switch w {
+		case "no", "not", "none", "zero", "0", "without", "never", "keep", "decline", "declined", "deny", "denied", "reject", "refuse", "cancel", "dont", "nothing", "nobody":
 			return false
 		}
 	}
-	for _, yes := range []string{" allow", " approve", " authorize", " authorise", " grant", " permit"} {
-		if strings.HasPrefix(l, yes) {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(words, "one") || slices.Contains(words, "1") || slices.Contains(words, "single")
 }
 
 func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow, open bool) (taskStallWait, error) {
