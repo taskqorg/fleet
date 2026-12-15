@@ -938,6 +938,34 @@ func (q *Queries) TaskRunBudgetBaseline(ctx context.Context, taskID string) ([]s
 	return column_1, err
 }
 
+const taskRunBudgetRuns = `-- name: TaskRunBudgetRuns :many
+SELECT (pb.data->>'count')::bigint AS runs FROM problem pb
+WHERE pb.cause = 'task-run-budget:' || $1::text AND pb.state = 'open'
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = $1::text AND e.kind <> 'tool_run' AND e.state IN ('preparing', 'running'))
+LIMIT 1
+`
+
+// The run count of the open run-budget Problem of a task while no non-tool run is preparing or running (sqlRunBudgetRuns).
+func (q *Queries) TaskRunBudgetRuns(ctx context.Context, taskID string) ([]int64, error) {
+	rows, err := q.db.Query(ctx, taskRunBudgetRuns, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var runs int64
+		if err := rows.Scan(&runs); err != nil {
+			return nil, err
+		}
+		items = append(items, runs)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const totalsConfirmedUsage = `-- name: TotalsConfirmedUsage :exec
 INSERT INTO execution_totals(execution_id,project_id,directed_by,billing_basis,computed_at)
  SELECT id,project_id,directed_by,CASE

@@ -2977,14 +2977,12 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		}
 	}
 	if openTask[string(t.State)] {
-		rows, err := typedRows[struct {
-			N *int64 `db:"run_budget_runs"`
-		}](q, "SELECT "+sqlRunBudgetRuns+" FROM task t WHERE t.id=$1", []any{id})
+		runs, err := q.db().TaskRunBudgetRuns(q.ctx(), id)
 		if err != nil {
 			return none, err
 		}
-		if len(rows) == 1 {
-			d.RunBudgetRuns = rows[0].N
+		if len(runs) == 1 {
+			d.RunBudgetRuns = &runs[0]
 		}
 	}
 	missingReport, err := taskCompletionReportMissing(q, t)

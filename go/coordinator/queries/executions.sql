@@ -329,6 +329,13 @@ ORDER BY 1, 3;
 SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'executionIds')) FROM audit_log
   WHERE target = 'task:' || @task_id::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), '{}'::text[])::text[];
 
+-- name: TaskRunBudgetRuns :many
+-- The run count of the open run-budget Problem of a task while no non-tool run is preparing or running (sqlRunBudgetRuns).
+SELECT (pb.data->>'count')::bigint AS runs FROM problem pb
+WHERE pb.cause = 'task-run-budget:' || @task_id::text AND pb.state = 'open'
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = @task_id::text AND e.kind <> 'tool_run' AND e.state IN ('preparing', 'running'))
+LIMIT 1;
+
 -- name: ExecutionMarkNativeLaunchRejected :exec
 -- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
 UPDATE execution
