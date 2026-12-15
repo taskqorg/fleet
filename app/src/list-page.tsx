@@ -247,7 +247,8 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
   const clearFilters = () => { const scope = o.scope?.(); setQuery(''); url.set({ state: [], q: undefined, triage: undefined, project: scope ? [scope] : [], preset: undefined }); };
   const shown = createMemo(() => {
     if (localMemo) return localMemo().rows.length;
-    const st = states();
+    // The counts belong to the shown view, which lags the chosen one while a new view loads.
+    const st = ((list.shownView as View | undefined)?.state ?? states());
     return st.length ? st.reduce((n, s) => n + (list.counts[s] ?? 0), 0) : list.total;
   });
   return {
@@ -404,7 +405,7 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
       extra={<Presets system={g.views.list.filter(v => v.system).map(v => v.name)} systemTips={p.systemTips} presets={g.views.list.filter(v => !v.system).map(v => v.name)} active={g.activePreset} onPick={g.pick}
         onSave={g.save} onUnpin={g.views.remove} counted={navCounted(g.view.view, g.views.list.map(v => v.name))} onCount={g.view.view in NAV_COUNTER_DEFAULTS ? n => setNavCounter(g.view.view, n) : undefined} />}
       counters={<StateCounters family={p.family} label={p.countersLabel ?? `${p.noun} by state`} pending={g.list.pending} unknown={!g.isLocal && !g.list.at} counts={(p.countsUnknown ? Object.fromEntries(Object.keys(g.list.counts).map(k => [k, null])) : g.list.counts) as Partial<Record<StateOf<F>, number | null>>} active={g.states as StateOf<F>[]} within={p.countsWithinView ? (g.list.shownView.state ?? []) as StateOf<F>[] : undefined} onAll={() => g.set({ state: [], preset: undefined })}
-        onToggle={(x: StateOf<F>) => { const s = String(x); g.set({ state: g.states.includes(s) ? g.states.filter(y => y !== s) : [...g.states, s], preset: undefined }); }} />}
+        onToggle={(x: StateOf<F>) => { const s = String(x); g.set({ state: p.countsWithinView ? [s] : g.states.includes(s) ? g.states.filter(y => y !== s) : [...g.states, s], preset: undefined }); }} />}
       tools={<>
         <SelectToggle on={g.selecting} onClick={() => g.selecting ? g.leave() : g.setSelectOn(true)} />
         <GroupControl value={g.group as G} options={p.groups} onChange={x => g.set({ group: x, preset: undefined })} />

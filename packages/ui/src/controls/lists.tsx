@@ -84,16 +84,27 @@ export function StateCounters<F extends Family>(p: {
     <div class={['counters', { pending: !!p.pending }]} data-ui="state-counters" role="group" aria-label={p.label} aria-busy={p.pending ? 'true' : undefined}>
       <Show when={p.onAll}>
         {onAll => (
-          <button
-            type="button"
-            class={['counter t-neutral sigma', { on: p.active.length === 0 }]}
-            aria-pressed={p.active.length === 0 ? 'true' : 'false'}
-            aria-label={`All: ${total() === null ? 'unknown' : total()}`}
-            onClick={() => onAll()()}
+          <Show
+            when={!p.within}
+            fallback={
+              // Counting the view on screen, Σ is a number and no control: clearing the filter would open more rows than it shows.
+              <span class="counter t-neutral sigma on" role="img" aria-label={`All: ${total() === null ? 'unknown' : total()}`}>
+                <span class="sig" aria-hidden="true">Σ</span>
+                <span class="num">{(total() === null ? '?' : total()!.toLocaleString('en')).padStart(5, '\u00a0')}</span>
+              </span>
+            }
           >
-            <span class="sig" aria-hidden="true">Σ</span>
-            <span class="num">{(total() === null ? '?' : total()!.toLocaleString('en')).padStart(5, '\u00a0')}</span>
-          </button>
+            <button
+              type="button"
+              class={['counter t-neutral sigma', { on: p.active.length === 0 }]}
+              aria-pressed={p.active.length === 0 ? 'true' : 'false'}
+              aria-label={`All: ${total() === null ? 'unknown' : total()}`}
+              onClick={() => onAll()()}
+            >
+              <span class="sig" aria-hidden="true">Σ</span>
+              <span class="num">{(total() === null ? '?' : total()!.toLocaleString('en')).padStart(5, '\u00a0')}</span>
+            </button>
+          </Show>
         )}
       </Show>
       {/* OR-29: a chip with 0 shows only its icon; its accessible name still says 0. */}

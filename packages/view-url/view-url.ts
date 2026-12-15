@@ -214,9 +214,10 @@ export function listKey(v: View): string {
 
 export function toPageParams(v: View): PageParams {
   const filter: PageParams['filter'] = {};
-  // An unchanged Tasks system preset travels by name: the coordinator resolves its states (counts-are-views).
-  const named = v.view === 'tasks' && v.preset ? (vocabulary.systemViews.tasks as { name: string; state?: string[] }[]).find(p => p.name === v.preset) : undefined;
-  if (named?.state && v.state && sorted(v.state).join() === sorted(named.state).join()) filter.view = named.name;
+  // A state set equal to a Tasks system view travels by name: the coordinator resolves its states (counts-are-views). The
+  // request follows the states alone, which the list key holds, so one key always sends one request.
+  const named = v.view === 'tasks' && v.state?.length ? (vocabulary.systemViews.tasks as { name: string; state?: string[] }[]).find(p => p.state && sorted(p.state).join() === sorted(v.state!).join()) : undefined;
+  if (named) filter.view = named.name;
   else if (v.state?.length) filter.state = sorted(v.state);
   if (v.view === 'tasks' && v.triage) filter.untriaged = true;
   if (v.q) filter.search = v.q;

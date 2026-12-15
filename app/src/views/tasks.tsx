@@ -186,6 +186,10 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
   );
 }
 
+const RUNNING = [...(SYSTEM_VIEWS.tasks.find(v => v.name === 'Running')?.view.state ?? [])].sort().join();
+/** Whether the rows on screen are the Running view (the shown filter, not the chosen one, which lags while a view loads). */
+const isRunning = (state?: string[]) => !!state && [...state].sort().join() === RUNNING;
+
 function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focused: boolean }) {
   const counts = () => props.page.list.counts as Partial<Record<StateOf<'task'>, number>>;
   // The strip counts the view the list shows (design-system/README.md#counts-are-views): the states of the active filter,
@@ -213,7 +217,7 @@ function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focus
   return (
     <article class="detail" aria-label="Tasks summary">
       <OpsSummary>
-        <Show when={props.page.activePreset === 'Running'}>
+        <Show when={isRunning(props.page.list.shownView.state)}>
           <p class="muted">Unresolved tasks: queued, in progress, waiting, held, and paused.</p>
         </Show>
         <Show when={!(props.page.list.pending && !props.page.list.total)} fallback={<Skeleton rows={3} />}>
