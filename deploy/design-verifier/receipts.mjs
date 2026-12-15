@@ -36,15 +36,13 @@ export async function receiptStore(state, revision, checks) {
       await durableJSON(dir, id + '.json', record);
       return id;
     },
-    // The verifier's own record of when a head first waited on this cause; a new cause starts a new record.
-    async pending(head, key, reason, now) {
-      try {
-        const record = JSON.parse(await readFile(join(pendingDir, head + '.json'), 'utf8'));
-        if (record.key === key) return record;
-      } catch (err) { if (err.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err; }
-      const record = { key, since: now, reason };
+    // The verifier's own record of a head's open pending run (see settlePending). Null when absent.
+    async readPending(head) {
+      try { return JSON.parse(await readFile(join(pendingDir, head + '.json'), 'utf8')); }
+      catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+    },
+    async writePending(head, record) {
       await durableJSON(pendingDir, head + '.json', record);
-      return record;
     },
     async clearPending(head) {
       await rm(join(pendingDir, head + '.json'), { force: true });

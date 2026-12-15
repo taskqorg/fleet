@@ -6,8 +6,10 @@ function markUnavailable(service, error, reason) {
   service.visualParity = 'unavailable';
   service.visualParityReason = reason;
   service.visualParitySince ??= new Date().toISOString();
-  service.visualParityCause = `${error?.constructor?.name ?? 'Error'}: ${String(error?.message ?? error)}`
-    .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 300);
+  const chain = [];
+  for (let e = error; chain.length < 4 && e !== undefined; e = e?.cause) chain.push(`${e?.constructor?.name ?? 'Error'}: ${String(e?.message ?? e)}`);
+  service.visualParityCause = chain.join(' <- ')
+    .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 600);
   console.error(JSON.stringify({ visualParity: 'unavailable', since: service.visualParitySince, cause: service.visualParityCause }));
 }
 

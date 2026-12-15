@@ -12,15 +12,46 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const PENDING_LIMIT_MS = 15 * 60_000;
 const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400);
 
-// One owner of the expiry rule (fleet-delivery-pipeline.md#design-approval): a head that waits on the
-// same cause key for PENDING_LIMIT_MS concludes action_required. The clock is the verifier's own record.
+// One owner of the expiry rule (fleet-delivery-pipeline.md#design-approval). The record per head is
+// { run, key, reason, expired }: `run` is when the head's open in_progress run began, `key` the current cause.
+// A run open for PENDING_LIMIT_MS concludes action_required. The conclusion covers its cause key; a different
+// cause after the conclusion opens a new run with a new clock. A cause change inside an open run keeps `run`.
+// Storage that cannot be read or written concludes at once, so a pending run never outlives the limit unseen.
 export async function settlePending(receipts, head, key, reason, now = Date.now()) {
-  let record;
-  try { record = await receipts.pending(head, key, reason, now); }
-  catch { return { conclusion: null, reason }; } // an unreadable record keeps the check pending; the next poll retries
-  if (now - record.since < PENDING_LIMIT_MS) return { conclusion: null, reason };
-  return { conclusion: 'action_required',
-    reason: publicReason(`${record.reason} (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`) };
+  const expiredReason = text => publicReason(`${text} (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`);
+  try {
+    let record = await receipts.readPending(head);
+    if (!record || (record.expired && record.key !== key)) record = { run: now, key, reason };
+    record.key = key;
+    if (record.expired) return { conclusion: 'action_required', reason: record.reason };
+    if (now - record.run >= PENDING_LIMIT_MS) {
+      record = { ...record, reason: expiredReason(reason), expired: true };
+      await receipts.writePending(head, record);
+      return { conclusion: 'action_required', reason: record.reason };
+    }
+    await receipts.writePending(head, record);
+    return { conclusion: null, reason };
+  } catch {
+    return { conclusion: 'action_required', reason: publicReason(`${reason} (the pending clock is unavailable)`) };
+  }
+}
+
+// A SHA with several active provider identities has no single owner to verify; it waits, then concludes.
+export async function evaluateShared(head, candidates, { provider, receipts, checks, signal, now = Date.now }) {
+  const ensureRunning = () => { if (signal?.aborted) throw new Error('Verifier stopped'); };
+  ensureRunning();
+  const pending = 'The SHA has multiple active provider identities';
+  const { conclusion, reason } = await settlePending(receipts, head, 'multiple-identities', pending, now());
+  // The candidate list leaves the retained evidence once concluded, so a changing list opens no new run.
+  const evidence = { head, classification: 'pending', reason, ...(conclusion === null && { candidates }) };
+  const id = await receipts.retain(evidence, conclusion);
+  ensureRunning();
+  const check = await checks.publish(head, id, conclusion, reason, async () => {
+    for (const current of candidates) await provider.assertCurrent(current);
+    ensureRunning();
+  });
+  await receipts.recordReadback(id, check);
+  return { ...check, kind: candidates[0].kind, classification: 'pending', reason };
 }
 
 export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, signal, now = Date.now }) {
@@ -76,7 +107,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       readCandidate: async () => candidate,
       readPRReceipt: async member => {
         const receipt = await receipts.readPR(member);
-        if (!receipt) throw new VerificationWait('Waiting for a protected check on an original PR head');
+        if (!receipt) throw new VerificationWait('Waiting for a protected check on an original PR head', 'original-receipt-wait:' + member.number);
         memberReceipts.push({ number: member.number, head: member.head, receipt: receipt.externalId,
           classification: receipt.classification, decisions: receipt.visual?.decisions ?? [] });
         return receipt;
@@ -120,7 +151,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
   }
 
   async function settle() {
-    if (conclusion !== null) { await receipts.clearPending(event.head).catch(() => {}); return; }
+    if (conclusion !== null) return;
     ({ conclusion, reason: evidence.reason } = await settlePending(receipts, event.head, pendingKey, evidence.reason, now()));
   }
   await settle();
@@ -151,7 +182,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
             if (candidate.members) {
               const receipt = await receipts.readPR(member);
               if (receipt?.externalId !== memberReceipts.find(r => r.number === member.number).receipt)
-                throw new VerificationWait('The protected original-head receipt changed during the check');
+                throw new VerificationWait('The protected original-head receipt changed during the check', 'original-receipt-changed:' + member.number);
             }
           }
           if (!runner.policyIsCurrent(visual.policy)) throw new DesignBlocked('The protected route policy changed during the check');
@@ -163,6 +194,8 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       ensureRunning();
     });
     await receipts.recordReadback(id, check);
+    // A final conclusion ends the head's pending record; a provisional success that retries keeps it.
+    if (conclusion !== null && conclusion !== 'action_required') await receipts.clearPending(event.head).catch(() => {});
     return { ...check, kind: event.kind, number: event.number, ref: event.ref, classification: evidence.classification,
       evidenceState, reason: evidence.reason };
   };

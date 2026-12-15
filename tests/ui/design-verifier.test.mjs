@@ -11,7 +11,7 @@ import { appId, DesignBlocked, githubCandidates, repo, repositoryId } from '../.
 import { openRepository } from '../../deploy/design-verifier/git.mjs';
 import { openAsyncRepository, runGitProcess } from '../../deploy/design-verifier/git-isolated.mjs';
 import { receiptStore } from '../../deploy/design-verifier/receipts.mjs';
-import { evaluate, PENDING_LIMIT_MS, settlePending } from '../../deploy/design-verifier/verifier.mjs';
+import { evaluate, evaluateShared, PENDING_LIMIT_MS, settlePending } from '../../deploy/design-verifier/verifier.mjs';
 import { openSite } from '../../deploy/design-verifier/worker/site.mjs';
 import { registerImageOpenSelector } from '../../deploy/design-verifier/worker/image-journey.mjs';
 import { loadPolicy, measureImpact } from '../../deploy/design-verifier/parity.mjs';
@@ -341,7 +341,7 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const pendingRenderer = await evaluate(unknown, { ...deps, rendererPending: true });
   assert.equal(pendingRenderer.conclusion, null);
   assert.match(pendingRenderer.reason, /temporarily unavailable/);
-  // The 15-minute clock is the verifier's own record per head and cause key, not GitHub's started_at.
+  // The 15-minute clock is the verifier's own record per head (the mock runs carry no started_at).
   const later = Date.now() + 16 * 60_000;
   const expired = await evaluate(unknown, { ...deps, rendererPending: true, now: () => later });
   assert.equal(expired.conclusion, 'action_required');
@@ -349,17 +349,11 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const kept = await evaluate(unknown, { ...deps, rendererPending: true, now: () => later + 1000 });
   assert.equal(kept.checkRunId, expired.checkRunId);
   assert.equal(kept.conclusion, 'action_required');
-  // A different cause key starts a new clock and a new pending run; it is not the expired conclusion.
+  // A different cause after the conclusion opens a new pending run with a new clock.
   const changed = await evaluate(unknown, { ...deps, now: () => later + 2000 });
   assert.equal(changed.conclusion, null);
   assert.match(changed.reason, /unconfigured/);
-  // Keys are compared by equality: foo.ts and foo.tsx are different causes, a prefix is not the same cause.
-  const key = (head, k, now) => settlePending(deps.receipts, head, k, 'reason ' + k, now);
-  const t0 = 1_000_000;
-  assert.equal((await key('a'.repeat(40), 'impact-unmapped:app/src/foo.tsx', t0)).conclusion, null);
-  assert.equal((await key('a'.repeat(40), 'impact-unmapped:app/src/foo.ts', t0 + PENDING_LIMIT_MS)).conclusion, null);
-  assert.equal((await key('a'.repeat(40), 'impact-unmapped:app/src/foo.ts', t0 + 2 * PENDING_LIMIT_MS)).conclusion, 'action_required');
-  assert.equal((await key('a'.repeat(40), 'impact-unmapped:app/src/foo.tsx', t0 + 2 * PENDING_LIMIT_MS)).conclusion, null);
+  assert.notEqual(changed.checkRunId, expired.checkRunId);
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };
@@ -542,4 +536,41 @@ test('lost mint response emits uncertainty without claiming token revocation', a
     await assert.rejects(mintDesignToken(async () => { throw Object.assign(Error('server failed'), { status:503 }); }, '/fixture', 'redacted', {}));
     assert.match(lines[0], /issuance outcome unconfirmed/);
   } finally { console.error = original; }
+});
+
+test('the pending rule keys causes by equality, keeps one run clock, and never outlives its record', async t => {
+  const path = mkdtempSync(join(tmpdir(), 'fleet-pending-'));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const receipts = await receiptStore(path, 'e'.repeat(40), {});
+  const head = 'a'.repeat(40), M = PENDING_LIMIT_MS, t0 = 1_000_000;
+  const settle = (key, now) => settlePending(receipts, head, key, 'wait ' + key, now);
+  // foo.ts and foo.tsx are different causes: after foo.tsx concluded, foo.ts opens a new run.
+  assert.equal((await settle('impact-unmapped:app/src/foo.tsx', t0)).conclusion, null);
+  assert.equal((await settle('impact-unmapped:app/src/foo.tsx', t0 + M)).conclusion, 'action_required');
+  assert.equal((await settle('impact-unmapped:app/src/foo.tsx', t0 + M + 1)).conclusion, 'action_required');
+  assert.equal((await settle('impact-unmapped:app/src/foo.ts', t0 + M + 2)).conclusion, null);
+  // A cause change inside an open run keeps its clock, so the run still ends within the limit.
+  assert.equal((await settle('b', t0 + M + 2 + M / 2)).conclusion, null);
+  const last = await settle('c', t0 + M + 2 + M);
+  assert.equal(last.conclusion, 'action_required');
+  assert.match(last.reason, /wait c.*no conclusion after 15 min/);
+  // Storage that cannot be read concludes at once.
+  const broken = { readPending: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } };
+  assert.equal((await settlePending(broken, head, 'k', 'wait k', t0)).conclusion, 'action_required');
+  // A changing candidate list leaves the concluded shared-head check on one run.
+  const published = [];
+  const checks = { publish: async (h, id, conclusion, summary) => { published.push({ id, conclusion, summary });
+    return { checkRunId: 1, externalId: id, head: h, conclusion }; } };
+  const provider = { assertCurrent: async () => {} };
+  const sharedHead = 'f'.repeat(40);
+  const three = ['1', '2', '3'].map(number => ({ kind: 'pull_request', number, head: sharedHead }));
+  let now = t0;
+  const shared = candidates => evaluateShared(sharedHead, candidates, { provider, receipts, checks, now: () => now });
+  assert.equal((await shared(three)).conclusion, null);
+  now = t0 + M;
+  assert.equal((await shared(three)).conclusion, 'action_required');
+  await shared(three.slice(1));
+  assert.equal(published.at(-1).conclusion, 'action_required');
+  assert.equal(published.at(-1).id, published.at(-2).id);
+  assert.match(published.at(-1).summary, /multiple active provider identities.*no conclusion after 15 min/);
 });

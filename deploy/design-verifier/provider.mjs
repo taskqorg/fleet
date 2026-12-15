@@ -12,8 +12,16 @@ const positive = value => Number.isSafeInteger(value) && value > 0;
 
 // A pending cause is a stable key compared by equality, never message text.
 // The default key is the class name; a site whose cause has a subject names it, for example `impact-unmapped:<path>`.
+// The default key names the throw site (file:line), so two different waits never share a cause.
+const throwSite = () => {
+  const frame = new Error().stack.split('\n').slice(1).find(line => !/at (new \w+|VerificationWait|requireFact|throwSite)\b/.test(line)) ?? '';
+  return /([^/\s(]+:\d+):\d+\)?$/.exec(frame)?.[1] ?? 'unknown';
+};
 export class VerificationWait extends Error {
-  constructor(message, key) { super(message); this.key = key ?? new.target.name; }
+  constructor(message, key, cause) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.key = key ?? `${new.target.name}@${throwSite()}`;
+  }
 }
 export const causeKey = error => error?.key ?? error?.constructor?.name ?? 'unverified';
 export class RendererBusy extends VerificationWait {

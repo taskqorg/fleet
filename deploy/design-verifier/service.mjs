@@ -6,7 +6,7 @@ import { appId, installationId, repositoryId, githubCandidates, repo, sha } from
 import { fleetVerifierClient } from './fleet.mjs';
 import { openAsyncRepository } from './git-isolated.mjs';
 import { receiptStore } from './receipts.mjs';
-import { evaluate, settlePending } from './verifier.mjs';
+import { evaluate, evaluateShared } from './verifier.mjs';
 import { parityRunner } from './parity.mjs';
 import { rendererController, rendererPoll, pollComplete } from './renderer-state.mjs';
 
@@ -48,24 +48,25 @@ let providerReportedAt = 0;
 async function report(observation, results) {
   if (!fleet) return fleetAccess;
   try {
-    await fleet.probe();
-    const providerReport = { kind: 'provider', state: observation.provider, revision: release.commit,
-      ...(observation.provider === 'ready' ? observation.authentication : {}) };
-    const signature = JSON.stringify(providerReport);
-    if (signature !== reportedProvider || Date.now() - providerReportedAt >= 60_000) {
-      await fleet.observe(providerReport);
-      reportedProvider = signature;
-      providerReportedAt = Date.now();
-    }
+    // Each observation is independent: a refusal marks the poll unknown and never skips the others.
     let failed = false;
+    const send = async step => { try { await step(); } catch { failed = true; } };
+    await send(() => fleet.probe());
+    await send(async () => {
+      const providerReport = { kind: 'provider', state: observation.provider, revision: release.commit,
+        ...(observation.provider === 'ready' ? observation.authentication : {}) };
+      const signature = JSON.stringify(providerReport);
+      if (signature !== reportedProvider || Date.now() - providerReportedAt >= 60_000) {
+        await fleet.observe(providerReport);
+        reportedProvider = signature;
+        providerReportedAt = Date.now();
+      }
+    });
     for (const check of results) {
       const { kind, head, externalId, checkRunId, conclusion } = check;
       if (!checkRunId) continue;
-      // One refused observation never blocks the others.
-      try {
-        await receipts.reportReadback(check, () => fleet.observe({ kind, head, externalId, checkRunId,
-          revision: release.commit, state: observedState(conclusion) }));
-      } catch { failed = true; }
+      await send(() => receipts.reportReadback(check, () => fleet.observe({ kind, head, externalId, checkRunId,
+        revision: release.commit, state: observedState(conclusion) })));
     }
     return failed ? 'unknown' : 'ready';
   } catch {
@@ -87,21 +88,7 @@ async function poll() {
       const [event] = candidates;
       try {
         if (candidates.length === 1) results.push(await evaluate(event, { provider, git, receipts, checks, fleet, runner: renderer.current, rendererPending: !renderer.current, signal: stop.signal }));
-        else {
-          ensureRunning();
-          const reason = 'The SHA has multiple active provider identities';
-          const evidence = { head, classification: 'pending', reason, candidates };
-          const { conclusion, reason: published } = await settlePending(receipts, head, 'multiple-identities', reason);
-          evidence.reason = published;
-          const id = await receipts.retain(evidence, conclusion);
-          ensureRunning();
-          const check = await checks.publish(head, id, conclusion, evidence.reason, async () => {
-            for (const current of candidates) await provider.assertCurrent(current);
-            ensureRunning();
-          });
-          await receipts.recordReadback(id, check);
-          results.push({ ...check, kind: event.kind, classification: 'pending', reason: published });
-        }
+        else results.push(await evaluateShared(head, candidates, { provider, receipts, checks, signal: stop.signal }));
       } catch {
         results.push({ kind: event.kind, head, ref: event.ref, number: event.number, state: 'unknown',
           reason: 'Could not publish or confirm the exact-head result' });

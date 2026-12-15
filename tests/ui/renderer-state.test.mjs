@@ -84,3 +84,12 @@ test('every probe error class records its real cause and the first failure time'
   assert.equal(state.visualParitySince, undefined);
   assert.equal(state.visualParityCause, undefined);
 });
+
+test('the status keeps the underlying diagnostic of a wrapped probe error', async () => {
+  const { VerificationWait } = await import('../../deploy/design-verifier/provider.mjs');
+  const state = {};
+  const wrapped = new VerificationWait('Protected VM execution or identity could not be confirmed', undefined,
+    Object.assign(new Error('connect ENOENT /run/fleet-design-vm/broker.sock'), { code: 'ENOENT' }));
+  await refreshRenderer(state, () => ({ probe: async () => { throw wrapped; } }));
+  assert.match(state.visualParityCause, /identity could not be confirmed.*<- Error: connect ENOENT/);
+});

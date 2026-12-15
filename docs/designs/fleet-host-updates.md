@@ -229,7 +229,7 @@ Retain the branch and SHA, pipeline ID, required job names and IDs, and optional
 
 ### Self-update timing
 
-Observed on PDS18 (release 1.261215.40, 2026-12-15 UTC): the self-update took 47 minutes (20:44-21:31). The pre-deploy dump restore check (`go/update/predeploy_backup.go`) runs `pg_dump` and the restore under `nice -n 19` and `ionice -c 3` (idle), so a busy host starves it, and it runs before the install. Proposal, not built: the restore check should take under 10 minutes. Either run it at normal I/O priority (`ionice -c 2 -n 7`), or keep the dump on the critical path and verify its restore after the install, with the previous release kept until the check reports. The owner decides which.
+Observed on PDS18 (release 1.261215.40, 2026-12-15 UTC): the self-update took 47 minutes (20:44-21:31). The restore check alone took about 30 minutes. The pre-deploy dump restore check (`go/update/predeploy_backup.go`) runs `pg_dump` and the restore under `nice -n 19` and `ionice -c 3` (idle), so a busy host starves it, and it runs before the install. Proposal, not built: the restore check should take under 10 minutes. Either run it at normal I/O priority (`ionice -c 2 -n 7`), or keep the dump on the critical path and verify its restore after the install, with the previous release kept until the check reports. The owner decides which.
 
 ### Compatibility
 

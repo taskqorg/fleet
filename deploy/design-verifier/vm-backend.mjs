@@ -93,7 +93,7 @@ export function validateVMConfig(config, build, release) {
 
 export function validateVMProbe(bytes, expected, manifest) {
   let probe;
-  try { probe = JSON.parse(bytes); } catch { throw new VerificationWait('Protected VM probe is not valid JSON'); }
+  try { probe = JSON.parse(bytes); } catch (error) { throw new VerificationWait('Protected VM probe is not valid JSON', undefined, error); }
   if (!exact(probe, ['node', 'chromium', 'runtime', 'guest']) || !exact(probe.runtime, runtimeKeys) ||
       !exact(probe.guest, ['releaseCommit', 'workerSha256', 'runtimeSha256']) ||
       probe.node !== expected.node || probe.chromium !== expected.chromium ||
@@ -161,7 +161,7 @@ export function vmBackend(expected, { connect = () => createConnection(VM_SOCKET
           return result;
         } catch (error) {
           if (error instanceof DesignBlocked || error instanceof RendererBusy) throw error;
-          throw new VerificationWait('Protected VM execution or identity could not be confirmed');
+          throw new VerificationWait('Protected VM execution or identity could not be confirmed', undefined, error);
         } finally {
           clearTimeout(timer);
           socket?.destroy();
