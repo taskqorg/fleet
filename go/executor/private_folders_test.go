@@ -80,3 +80,12 @@ func TestWorkerRulesForbidHomeWideSearchForEveryHarness(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateShellScriptWrapsBashAndSkipsOwnMCP(t *testing.T) {
+	got := privateShellScript("/d/it's.sb", "/bin/fleet-exec")
+	for _, want := range []string{`*/bin/fleet-exec mcp *) exec /bin/bash -c "$*"`, `exec /usr/bin/sandbox-exec -f '/d/it'\''s.sb' /bin/bash -c "$*"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("script lacks %s:\n%s", want, got)
+		}
+	}
+}

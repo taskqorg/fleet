@@ -46,12 +46,18 @@ func pathBase(p string) string {
 	return path.Base(strings.ReplaceAll(p, `\`, "/"))
 }
 
-// hostPathSkip names the first task path the host's platform lacks. A path whose base name matches an attachment is
-// shipped in FLEET_INPUT_DIR and waived; any other attachment waives nothing.
+// hostPathSkip names the first task path the host's platform lacks. An attachment whose file name is the path's last
+// component ships that path's data in FLEET_INPUT_DIR and waives it; each attachment waives one path, and any other
+// attachment waives nothing.
 func hostPathSkip(paths []string, attachmentNames []string, platform string) (string, bool) {
+	left := slices.Clone(attachmentNames)
 	for _, p := range paths {
 		want, _ := hostOnlyPlatform(p)
-		if string(want) == platform || slices.Contains(attachmentNames, pathBase(p)) {
+		if string(want) == platform {
+			continue
+		}
+		if i := slices.Index(left, pathBase(p)); i >= 0 {
+			left = slices.Delete(left, i, i+1)
 			continue
 		}
 		return p, true

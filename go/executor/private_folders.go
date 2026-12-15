@@ -86,3 +86,12 @@ func codexPrivateConfig(folders []string) []string {
 	}
 	return out
 }
+
+// privateShellScript is the Claude shell prefix. Claude passes the command line as one argument, so the script runs it
+// through bash under the profile. A command that starts Fleet's own MCP server (Code Mode) runs as it is: that server
+// starts its own sandboxes, and a sandbox cannot nest in another.
+func privateShellScript(profile, executor string) string {
+	q := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
+	return "#!/bin/sh\ncase \"$*\" in\n  *" + executor + " mcp *) exec /bin/bash -c \"$*\" ;;\nesac\n" +
+		"exec /usr/bin/sandbox-exec -f " + q(profile) + " /bin/bash -c \"$*\"\n"
+}

@@ -6,7 +6,7 @@ import (
 )
 
 func TestTaskNamedPathsSeparators(t *testing.T) {
-	for _, sep := range []string{" ", "\t", "\n", "\r\n", "\v", "\f", "\u0085", "\u00a0", "\u2003", "\u2028", "\u2029", "\u3000"} {
+	for _, sep := range []string{" ", "\t", "\n", "\r\n", "\r", "\v", "\f", "\u1680", "\u202f", "\u205f", "\u0085", "\u00a0", "\u2003", "\u2028", "\u2029", "\u3000"} {
 		got := taskNamedPaths("see /home/a/b" + sep + "and" + sep + "/Users/x/y." + sep + `C:\data\f.csv,` + sep + "D:/z;")
 		want := []string{"/home/a/b", "/Users/x/y", `C:\data\f.csv`, "D:/z"}
 		if !slices.Equal(got, want) {
@@ -51,5 +51,15 @@ func TestHostPathSkipAttachments(t *testing.T) {
 	}
 	if _, bad := hostPathSkip(paths, nil, ""); !bad {
 		t.Error("an unknown platform was placed")
+	}
+}
+
+func TestHostPathSkipOneAttachmentWaivesOnePath(t *testing.T) {
+	paths := taskNamedPaths("/home/a/r.csv /home/b/r.csv")
+	if _, bad := hostPathSkip(paths, []string{"r.csv"}, "darwin"); !bad {
+		t.Error("one attachment waived two paths")
+	}
+	if _, bad := hostPathSkip(paths, []string{"r.csv", "r.csv"}, "darwin"); bad {
+		t.Error("two attachments did not waive two paths")
 	}
 }

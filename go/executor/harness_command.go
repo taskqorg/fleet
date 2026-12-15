@@ -464,7 +464,11 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 			if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(folders)), 0o600); err != nil {
 				return nil, nil, err
 			}
-			setEnv(c, "CLAUDE_CODE_SHELL_PREFIX", "/usr/bin/sandbox-exec -f "+profile)
+			wrapper := filepath.Join(dir, "private-shell.sh")
+			if err := os.WriteFile(wrapper, []byte(privateShellScript(profile, selfPath)), 0o700); err != nil {
+				return nil, nil, err
+			}
+			setEnv(c, "CLAUDE_CODE_SHELL_PREFIX", wrapper)
 		}
 		tools, err := claudeNativeTools(p)
 		if err != nil {
