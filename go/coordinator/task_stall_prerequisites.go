@@ -235,10 +235,22 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 	return none, nil
 }
 
-// approvingChoice: the owner granted the review rather than keeping the limit or declining.
+// approvingChoice: the owner granted the review rather than keeping the limit or declining. Choice labels
+// are free text, so a negation anywhere in the label wins over a granting verb at its start.
+// ponytail: label heuristic; a structured approval flag on the authority choice replaces it.
 func approvingChoice(label string) bool {
-	l := strings.ToLower(strings.TrimSpace(label))
-	return strings.HasPrefix(l, "allow") || strings.HasPrefix(l, "approve") || strings.HasPrefix(l, "authorize")
+	l := " " + strings.ToLower(strings.TrimSpace(label)) + " "
+	for _, no := range []string{" no ", " not ", " don't ", " keep ", " decline", " deny", " denied ", " reject", " refuse", " without ", " never ", " cancel"} {
+		if strings.Contains(l, no) {
+			return false
+		}
+	}
+	for _, yes := range []string{" allow", " approve", " authorize", " authorise", " grant", " permit"} {
+		if strings.HasPrefix(l, yes) {
+			return true
+		}
+	}
+	return false
 }
 
 func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow, open bool) (taskStallWait, error) {
