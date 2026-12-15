@@ -904,6 +904,13 @@ func codexLaunchProfile(cmd *exec.Cmd, root, project string, p M, gitRoots []any
 	setEnv(cmd, "GOCACHE", filepath.Join(cache, "build"))
 	setEnv(cmd, "GOMODCACHE", filepath.Join(cache, "modules"))
 	setEnv(cmd, "GOPATH", filepath.Join(cache, "path")) // go install and tools that read GOPATH, not $HOME/go
+	for _, r := range jStrings(gitRoots) {
+		for _, ip := range installPaths() {
+			if under(r, ip) || under(ip, r) {
+				return nil, errors.New("a writable Git root lies in or over the trusted install paths")
+			}
+		}
+	}
 	profile := maps.Clone(p)
 	profile["writableRoots"] = append([]any{cache}, gitRoots...)
 	return profile, nil

@@ -39,6 +39,9 @@ var designExecutorOwned = map[string]map[string]string{
 	"harness_command.go": {
 		"E-PROC": "constructing the per-execution harness exec.Cmd launched through supervise.Spawn",
 	},
+	"install_paths.go": {
+		"E-PROC": "one bounded bwrap probe that decides whether Linux can guard the install paths",
+	},
 	"host_readings_darwin.go": {
 		"E-PROC": "sampling macOS memory pressure via /usr/bin/vm_stat",
 	},

@@ -276,6 +276,7 @@ func darwinShellProfileDeny(roots, protected, hidden, visible []string, network 
 			` (global-name "com.apple.trustd.agent") (global-name "com.apple.SecurityServer") (global-name "com.apple.ocspd"))`)
 	}
 	b.WriteString(privateDenyProfile(private))
+	b.WriteString(installWriteDeny())
 	return b.String()
 }
 
@@ -292,10 +293,23 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 	if policy == nil {
 		return run, nil
 	}
+	if err := requireInstallSet(); err != nil {
+		return nil, err
+	}
 	if !policy.Sandbox {
 		// Claude's sh has no shell sandbox; on macOS the private folders are still refused, by this one sandbox-exec.
 		if folders := privateFolders(); len(folders) > 0 {
-			return append([]string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + privateDenyProfile(folders) + exceptionWriteDeny(selfPath, codeSpecPath)}, run...), nil
+			return append([]string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + privateDenyProfile(folders) + exceptionWriteDeny(selfPath, codeSpecPath) + installWriteDeny()}, run...), nil
+		}
+		if runtime.GOOS == "linux" { // the install paths read-only; without bwrap the shell is refused, never unguarded
+			if !bwrapGuardOK() {
+				return nil, errors.New("sh refused: bwrap cannot start, so the trusted install paths cannot be guarded")
+			}
+			guard, err := bwrapGuardArgs(selfPath, codeSpecPath)
+			if err != nil {
+				return nil, err
+			}
+			return append(append([]string{"bwrap"}, guard...), run...), nil
 		}
 		return run, nil
 	}
@@ -393,6 +407,16 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 		for _, g := range protected {
 			argv = append(argv, "--ro-bind", g, g)
 		}
+		guarded, err := verifiedInstallPaths()
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range guarded { // after the write roots: a root in or over an install path stays read-only there
+			if slices.ContainsFunc(hide, func(h string) bool { return under(p, h) }) {
+				continue // hidden with its data directory: binding it would show its files
+			}
+			argv = append(argv, "--ro-bind", p, p)
+		}
 		if readOnly {
 			argv = append(argv, "--remount-ro", "/tmp")
 		}
@@ -474,6 +498,11 @@ func codeFile(dir, tool string, arguments any) (any, *codeCallError) {
 	}
 	if err != nil {
 		return nil, callError("error", "outside-worktree", err.Error())
+	}
+	for _, p := range installPaths() { // a trusted install folder whose canonical place lies inside the worktree
+		if reachesInstall(filepath.Join(real, rel), p) {
+			return nil, callError("error", "trusted-path", "the trusted install paths are not writable from code mode")
+		}
 	}
 	old := args.Old
 	if tool == "edit" && old == "" {

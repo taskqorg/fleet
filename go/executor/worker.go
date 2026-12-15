@@ -52,6 +52,7 @@ type workerSpec struct {
 	Servers      M               `json:"servers,omitempty"`
 	Extra        []string        `json:"extra,omitempty"`
 	GitRoots     []any           `json:"gitRoots,omitempty"`
+	Guard        *installSet     `json:"guard,omitempty"` // the executor's installPaths: this worker has no home to derive them
 	GatewayConns map[string]bool `json:"gatewayConns,omitempty"`
 	UseMCP       bool            `json:"useMcp"`
 	TimeoutMs    *int64          `json:"timeoutMs,omitempty"`
@@ -414,13 +415,8 @@ func runWorker(args []string) error {
 		}
 	}
 
-	specBytes, err := os.ReadFile(filepath.Join(workerDir, "spec.json"))
+	spec, err := loadWorkerSpec(workerDir)
 	if err != nil {
-		sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
-		return err
-	}
-	var spec workerSpec
-	if err := json.Unmarshal(specBytes, &spec); err != nil {
 		sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 		return err
 	}
@@ -1254,7 +1250,7 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 	if err := os.MkdirAll(wdir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(wdir, "spec.json"), []byte(enc(spec)), 0o600); err != nil {
+	if err := writeWorkerSpec(wdir, spec); err != nil {
 		return nil, err
 	}
 	pr, pw, err := os.Pipe()
@@ -1846,4 +1842,28 @@ func selfExecTargetFrom(resolvedSelf string) string {
 		return ""
 	}
 	return resolvedCur
+}
+
+// writeWorkerSpec writes the worker's spec with the executor's install set: the detached worker has an empty
+// environment and no home to derive it from.
+func writeWorkerSpec(wdir string, spec workerSpec) error {
+	if err := requireInstallSet(); err != nil {
+		return err
+	}
+	set := installSetNow()
+	spec.Guard = &set
+	return os.WriteFile(filepath.Join(wdir, "spec.json"), []byte(enc(spec)), 0o600)
+}
+
+// loadWorkerSpec reads the spec and takes the install set from it.
+func loadWorkerSpec(workerDir string) (workerSpec, error) {
+	var spec workerSpec
+	b, err := os.ReadFile(filepath.Join(workerDir, "spec.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &spec)
+	}
+	if gerr := takeInstallSet(spec.Guard); err == nil {
+		err = gerr
+	}
+	return spec, err
 }

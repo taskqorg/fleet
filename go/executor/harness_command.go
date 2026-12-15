@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -456,11 +457,18 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 		setEnv(c, "CLAUDE_CONFIG_DIR", nh)
 		c.Args = append(c.Args, "-p", "--output-format", "stream-json", "--verbose", "--model", model, "--permission-mode", "dontAsk",
 			"--strict-mcp-config", "--setting-sources", "")
-		if folders := privateFolders(); len(folders) > 0 {
-			// Native Read, Grep, Glob, Edit and Write: permission deny rules. Native Bash is unsandboxed, so each command runs
-			// under one sandbox-exec that denies the same folders (EPERM, no TCC dialog).
-			c.Args = append(c.Args, "--settings", claudePrivateSettings(folders, ""))
-			wrapper, err := writePrivateShell(dir, selfPath, "", folders) // claudeMCP binds the Code Mode spec
+		// Native Read, Grep, Glob, Edit and Write: permission deny rules (the private folders, the trusted install paths).
+		// Native Bash is unsandboxed, so each command runs under one sandbox (sandbox-exec on macOS, bwrap on Linux)
+		// that refuses the same folders and writes to the install paths (EPERM on macOS, EROFS on Linux).
+		if err := requireInstallSet(); err != nil {
+			return nil, nil, err
+		}
+		folders := privateFolders()
+		c.Args = append(c.Args, "--settings", claudePrivateSettings(folders, ""))
+		if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+			// The prefix and its profile live in the install paths (shell-guard), where no guarded shell can rewrite them.
+			guard := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", filepath.Base(dir))
+			wrapper, err := writePrivateShell(guard, selfPath, "", folders) // claudeMCP binds the Code Mode spec
 			if err != nil {
 				return nil, nil, err
 			}

@@ -55,6 +55,7 @@ type codeSpec struct {
 	GitEnv       *[]string          `json:"gitEnv"`
 	Journal      string             `json:"journal"` // the executor journal, "" without Fleet tools
 	Context      jsonValue          `json:"context"` // the fleet server context
+	Guard        *installSet        `json:"guard"`   // the trusted install paths (installPaths in the executor)
 }
 
 type codeInstructions struct {
@@ -423,6 +424,9 @@ type codeRuntime struct {
 
 func codeMCP(file any, in io.Reader, w io.Writer) error {
 	spec := typed[codeSpec](file)
+	if err := takeInstallSet(spec.Guard); err != nil {
+		return err
+	}
 	s := &codeServer{spec: spec, jobs: map[string]*codeJob{}, fleet: map[string]bool{}, conns: map[string]codeConn{}, procs: map[*supervise.Proc]bool{}}
 	// A bridged upload reads only what the sandbox may read; without read roots it reads nothing.
 	uploadRoots = pinUploadRoots(append([]string{}, spec.Read...))
@@ -1286,7 +1290,13 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 	if err != nil {
 		return err
 	}
-	spec := M{"dir": dir, "read": anyStrings(auth.read), "write": auth.write, "edit": auth.edit, "runFile": runFile, "connections": conns, "node": node, "sandbox": sandbox, "instructions": []any{}}
+	if err := requireInstallSet(); err != nil {
+		return err
+	}
+	spec := M{"dir": dir, "read": anyStrings(auth.read), "write": auth.write, "edit": auth.edit, "runFile": runFile, "connections": conns, "node": node, "sandbox": sandbox, "instructions": []any{}, "guard": installSetNow()}
+	if err := ensureInstallPaths(); err != nil {
+		return err
+	}
 	if auth.shell != nil {
 		spec["shell"], spec["env"] = auth.shell, auth.env
 		if auth.gitEnv != nil {
