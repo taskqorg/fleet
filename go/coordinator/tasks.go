@@ -305,6 +305,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		}
 	}
 	if withGap {
+		if err := experimentAcceptanceRefusal(q, id); err != nil {
+			return "", err
+		}
 		_, _, installed, err := retainedTaskInstallation(q, t, nil)
 		if err != nil {
 			return "", err

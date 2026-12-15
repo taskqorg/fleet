@@ -7,6 +7,8 @@ import (
 	"fleet/coordinator/db"
 )
 
+var contentWord = regexp.MustCompile(`[\p{L}\p{N}]+`)
+
 // experimentVerdictMissing: the parts an experiment task's hand-in lacks (specq engineering/task-planning.md#experiment-tasks).
 // The one owner of this decision; worker_done calls it for a task whose completionRequirements.experiment is true.
 func experimentVerdictMissing(summary string) []string {
@@ -18,23 +20,29 @@ func experimentVerdictMissing(summary string) []string {
 		}
 		return strings.TrimSpace(m[1]), true
 	}
-	line := func(label string) string { v, _ := field(label); return v }
+	// Only letters and digits count as content: punctuation and Markdown around a value are not evidence.
+	words := func(label string) []string {
+		v, _ := field(label)
+		return contentWord.FindAllString(strings.ToLower(v), -1)
+	}
 	var missing []string
-	verdict := strings.ToLower(line("Verdict"))
-	word, _, _ := strings.Cut(verdict, " ")
-	word = strings.Trim(word, ".,;:—-*_`")
-	switch word {
+	verdict := words("Verdict")
+	status := ""
+	if len(verdict) > 0 {
+		status = verdict[0]
+	}
+	switch status {
 	case "confirmed", "refuted", "inconclusive":
-		if strings.Trim(strings.TrimPrefix(verdict, word), " \t.,;:—-*_`") == "" {
+		if len(verdict) < 2 {
 			missing = append(missing, "evidence against the decision rule on the Verdict line")
 		}
-		if word == "inconclusive" && line("Missing evidence") == "" {
+		if status == "inconclusive" && len(words("Missing evidence")) == 0 {
 			missing = append(missing, "Missing evidence: line (what is missing and how to get it)")
 		}
 	default:
 		missing = append(missing, "Verdict: confirmed, refuted or inconclusive, with evidence against the decision rule")
 	}
-	if line("Recommendation") == "" {
+	if len(words("Recommendation")) == 0 {
 		missing = append(missing, "Recommendation: line")
 	}
 	if _, ok := field("Next tasks"); !ok { // present and empty is an empty list
@@ -53,7 +61,8 @@ func experimentAcceptanceRefusal(q *Request, taskID string) error {
 		return nil
 	}
 	var summary string
-	if latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID}); err == nil {
+	// The latest confirmed success, as earlier-result acceptance selects it: a later reportless or failed turn does not hide it.
+	if latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Earlier: true}); err == nil {
 		if e, err := getExecution(q, latest.ID); err == nil && e.Report != nil && e.Report.Outcome == "succeeded" {
 			summary = deref(e.Report.Summary)
 		}

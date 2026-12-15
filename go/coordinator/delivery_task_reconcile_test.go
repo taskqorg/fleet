@@ -1721,6 +1721,10 @@ func TestWorkerDoneExperimentNeedsVerdict(t *testing.T) {
 		{"inconclusive", "Verdict: inconclusive, only 2 runs\nMissing evidence: 10 more runs\nRecommendation: retry\nNext tasks: none", true},
 		{"blank evidence and recommendation", "Verdict: confirmed,\nRecommendation:\nNext tasks: none", false},
 		{"blank missing evidence", "Verdict: inconclusive, only 2 runs\nMissing evidence:\nRecommendation: retry\nNext tasks: none", false},
+		{"punctuation evidence", "Verdict: confirmed !\nRecommendation: adopt\nNext tasks: none", false},
+		{"ellipsis evidence", "Verdict: refuted …\nRecommendation: drop\nNext tasks: none", false},
+		{"backtick status", "Verdict: `inconclusive`\nMissing evidence: more runs\nRecommendation: retry\nNext tasks: none", false},
+		{"backtick status with evidence", "Verdict: `confirmed`, 12/12 runs\nRecommendation: adopt\nNext tasks: none", true},
 		{"empty next tasks", "Verdict: confirmed, 12/12 runs passed the rule\nRecommendation: adopt\nNext tasks:", true},
 		{"confirmed", "**Verdict:** confirmed, 12/12 runs passed the rule\nRecommendation: adopt\nNext tasks: none", true},
 	} {
@@ -1738,13 +1742,45 @@ func TestWorkerDoneExperimentNeedsVerdict(t *testing.T) {
 
 func TestAcceptTaskResultRefusesExperimentWithoutVerdict(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	id, sid, run := newID(), newID(), newID()
-	lifecycleTask(t, e, id, sid, run, "running")
-	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"experiment":true}' WHERE id=$1`, id)
-	err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return experimentAcceptanceRefusal(q, id)
-	})
-	if err == nil || !strings.Contains(err.Error(), "no verdict, no close") {
-		t.Fatalf("acceptance refusal = %v, want no verdict, no close", err)
+	const verdict = `{"report":{"outcome":"succeeded","summary":"Verdict: confirmed, 12/12 runs\nRecommendation: adopt\nNext tasks: none"}}`
+	// later: a confirmed turn after the first succeeded run; "" is none.
+	for _, tc := range []struct {
+		name, first, later string
+		ok                 bool
+	}{
+		{"no report", `{}`, "", false},
+		{"report without verdict", `{"report":{"outcome":"succeeded","summary":"done"}}`, "", false},
+		{"verdict", verdict, "", true},
+		{"verdict then reportless turn", verdict, `{}`, true},
+		{"verdict then failed report", verdict, `{"report":{"outcome":"failed","summary":"x"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "succeeded")
+			lifecycleSQL(t, e, `UPDATE task SET state='failed', completion_requirements='{"experiment":true}' WHERE id=$1`, id)
+			lifecycleSQL(t, e, `UPDATE execution SET data=$2::jsonb WHERE id=$1`, run, tc.first)
+			if tc.later != "" {
+				later := newID()
+				lifecycleTask(t, e, newID(), newID(), later, "succeeded")
+				lifecycleSQL(t, e, `UPDATE execution SET task_id=$2, session_id=$3, data=$4::jsonb WHERE id=$1`, later, id, sid, tc.later)
+			}
+			err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				return experimentAcceptanceRefusal(q, id)
+			})
+			if (err == nil) != tc.ok {
+				t.Fatalf("acceptance refusal = %v, ok want %v", err, tc.ok)
+			}
+			if tc.ok {
+				return
+			}
+			// The direct delivered_with_gap transition refuses too, before any installation check.
+			err = e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				_, err := taskTransition(q, id, "delivered_with_gap", "")
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), "no verdict, no close") {
+				t.Fatalf("delivered_with_gap = %v, want no verdict, no close", err)
+			}
+		})
 	}
 }
