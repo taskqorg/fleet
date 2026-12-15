@@ -936,3 +936,527 @@ func TestTaskRunBudgetExcludesRejectedNativeLaunchModes(t *testing.T) {
 		})
 	}
 }
+
+// A recorded single-run decision admits exactly one matching run past the budget without touching the budget.
+func TestTaskRunBudgetSingleRunApproval(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pid = "single-run-proj"
+	var proj projectWriteResult
+	e.opInto(t, "project_create", json.RawMessage(`{
+		"requestId":"single-run-proj-create","id":"single-run-proj",
+		"content":{"settings":{"id":"single-run-proj","name":"Single Run","contextFiles":["rules.md"],
+			"roles":{"worker":"coding-worker","reviewer":"pm","pm":"pm"},"taskRunBudget":2},
+			"contextFiles":[{"path":"rules.md","text":"Invented fixture."}]}}`), e.ownerHeaders(), &proj)
+	var created struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", doc{"requestId": "single-run-task", "projectId": pid, "title": "Single run",
+		"expectedOutcome": "Verify single-run approvals."}, e.ownerHeaders(), &created)
+	taskID := created.ID
+	var ws contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": pid, "taskId": taskID, "requestId": "single-run-w1",
+		"profileId": "coding-worker", "text": "First."}, e.ownerHeaders(), &ws)
+	first, _ := jsonText(ws.ExecutionId)
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, first)
+	send := func(id string) (int, map[string]any) {
+		return e.callJSON(t, "POST", "/api/ops/message_send", doc{"sessionId": ws.SessionId, "requestId": id, "text": "turn"}, e.ownerHeaders())
+	}
+	if code, body := send("single-run-w2"); code >= 400 {
+		t.Fatalf("second run = %d %+v", code, body)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE task_id=$1`, taskID)
+	count := func() int64 {
+		var n int64
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE (task_id=$1 OR review_task_id=$1)
+			AND kind='agent_run' AND tombstoned_at IS NULL
+			AND NOT (data ? 'hostFaultOf') AND NOT (data ? 'resumeReplacedBy') AND NOT (data ? 'nativeLaunchRejected')`, taskID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	auditCount := func(field string) (n int) {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field=$2`,
+			"task:"+taskID, field).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if count() != 2 || auditCount("run-budget") != 1 {
+		t.Fatalf("setup: runs=%d budget audits=%d, want 2 and 1", count(), auditCount("run-budget"))
+	}
+	const (
+		oldHead = "f86909b126f17856f3a4e18df123734c44c05a9c"
+		head    = "71bf09e8a1b2c3d4e5f60718293a4b5c6d7e8f90"
+		laHead  = "12678ef649712d97c8328a1ab2c6d1945f1a1788"
+	)
+	askAs := func(id, answer, addressed, answeredBy, text string) {
+		lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, project_id, task_id, addressed_to, options, answer, answered_by, answered_at, data)
+			VALUES ($1,'operator_decision','answered',$2,$3,$4,$5,$6::jsonb,$7,$8,now(),'{"escalation":"authority"}')`,
+			id, text, pid, taskID, addressed, `["Allow one writer turn","Allow one exact-head review","Keep the task paused"]`, answer, answeredBy)
+		if answeredBy == testOwnerEmail && !strings.HasPrefix(id, "sr-unmarked") { // the owner answered personally
+			lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
+				VALUES ($1, now(), $2, $3, $4, $5::jsonb, $6)`, "owner-answer-"+id, answeredBy, "question:"+id,
+				singleRunOwnerAnswerField, jsonBytes(doc{"answer": answer, "taskId": taskID}), pid)
+		}
+	}
+	ask := func(id, answer, addressed, text string) {
+		askAs(id, answer, addressed, testOwnerEmail, text)
+	}
+	// Declined, mismatched role, wrong addressee, and non-full-access answerer admit nothing.
+	ask("sr-paused", "Keep the task paused", testOwnerEmail, "MR is draft at 71bf09e8.")
+	ask("sr-review-for-writer", singleRunReviewAnswer, testOwnerEmail, "Review decision without a named head.")
+	ask("sr-stranger", singleRunWriterAnswer, "someone@example.test", "MR is draft.")
+	askAs("sr-nonowner-answerer", singleRunWriterAnswer, testOwnerEmail, "viewer@example.test", "Allow one writer turn.")
+	// The owner's email as answerer without the owner's own answer record (an agent or outside agent answering for
+	// the owner) admits nothing.
+	ask("sr-unmarked", singleRunWriterAnswer, testOwnerEmail, "Allow one writer turn.")
+	if code, body := send("single-run-w3"); code != http.StatusConflict || !strings.Contains(astr(body["message"]), "run budget reached (2 runs)") {
+		t.Fatalf("declined, mismatched or misaddressed decisions admitted work: %d %+v", code, body)
+	}
+	if count() != 2 || auditCount(singleRunAuditField) != 0 {
+		t.Fatalf("refusals changed state: runs=%d consumed=%d", count(), auditCount(singleRunAuditField))
+	}
+
+	// Failed placement (rolled-back tx) keeps the approval unconsumed.
+	ask("sr-writer", singleRunWriterAnswer, testOwnerEmail, "Allow one writer turn to apply findings.")
+	failed := errors.New("placement failed")
+	err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + ws.SessionId}, func(q *Request) error {
+		s, err := sessionLocked(q, ws.SessionId)
+		if err != nil {
+			return err
+		}
+		if _, err := agentEnqueue(q, &s, "Rework.", "single-run-fail", nil, nil, "", nil); err != nil {
+			return err
+		}
+		return failed
+	})
+	if !errors.Is(err, failed) || count() != 2 || auditCount(singleRunAuditField) != 0 {
+		t.Fatalf("failed placement: err=%v runs=%d consumed=%d, want rollback", err, count(), auditCount(singleRunAuditField))
+	}
+
+	// The admission spends the decision. Nothing after the commit makes it unspent again: a rejected native launch,
+	// a terminal placement failure or a restart (resumeReplacedBy) of the admitted run never lets the
+	// same answer admit a second run (grants do not chain).
+	if code, body := send("single-run-w3"); code >= 400 {
+		t.Fatalf("approved writer turn = %d %+v", code, body)
+	} else {
+		lifecycleSQL(t, e, `UPDATE execution SET state='failed', data = data || '{"nativeLaunchRejected":true}'::jsonb WHERE id=$1`,
+			astr(body["executionId"]))
+	}
+	if auditCount(singleRunAuditField) != 1 {
+		t.Fatalf("admission did not spend the decision: consumed=%d", auditCount(singleRunAuditField))
+	}
+	if code, body := send("single-run-w3-rej"); code != http.StatusConflict || count() != 2 {
+		t.Fatalf("rejected native launch refreshed the spent decision: %d %+v runs=%d", code, body, count())
+	}
+	ask("sr-writer-disp", singleRunWriterAnswer, testOwnerEmail, "Allow one writer turn.")
+	if code, body := send("single-run-w3-dispfail"); code >= 400 {
+		t.Fatalf("approved writer turn before dispatch failure = %d %+v", code, body)
+	} else if err := e.app.store.Write(e.ctx, nil, []string{DISPATCH}, func(q *Request) error {
+		return failDispatchExecution(q, astr(body["executionId"]), "command insert invariant failed")
+	}); err != nil {
+		t.Fatalf("failDispatchExecution: %v", err)
+	}
+	if code, _ := send("single-run-w3-after-dispfail"); code != http.StatusConflict {
+		t.Fatalf("terminal placement failure refreshed the spent decision: %d", code)
+	}
+	ask("sr-writer-restart", singleRunWriterAnswer, testOwnerEmail, "Allow one writer turn.")
+	if code, body := send("single-run-w3-restart"); code >= 400 {
+		t.Fatalf("approved writer turn before restart = %d %+v", code, body)
+	} else {
+		lifecycleSQL(t, e, `UPDATE execution SET state='failed', host_id='host-1',
+			data = data || '{"resumeReplacedBy":"invented-replacement"}'::jsonb WHERE id=$1`, astr(body["executionId"]))
+	}
+	if code, _ := send("single-run-w4"); code != http.StatusConflict {
+		t.Fatalf("restart refreshed the spent decision: %d", code)
+	}
+	if auditCount(singleRunAuditField) != 3 || auditCount("run-budget-applied") != 0 || auditCount("run-budget") != 1 {
+		t.Fatalf("after approvals: consumed=%d applied=%d reached=%d", auditCount(singleRunAuditField),
+			auditCount("run-budget-applied"), auditCount("run-budget"))
+	}
+	var problems int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
+		taskRunBudgetCause(taskID)).Scan(&problems); err != nil || problems != 1 {
+		t.Fatalf("budget problems=%d err=%v, want the one raised at the budget", problems, err)
+	}
+	base := count()
+
+	// Every review-role predicate path must be classified as review and never consume a writer approval.
+	ask("sr-writer-2", singleRunWriterAnswer, testOwnerEmail, "Allow one writer turn.")
+	reviewRoleCases := []struct {
+		name string
+		s    agentSession
+	}{
+		{"role-reviewer", agentSession{ID: "sr-role-rev", ProjectID: pid, TaskID: taskID, Access: "read", Branch: ptr(false), Role: "reviewer", DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "coding-worker", "harness": "codex"})}},
+		{"review-task", agentSession{ID: "sr-role-task", ProjectID: pid, ReviewTaskID: taskID, Access: "read", Branch: ptr(false), DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "coding-worker", "harness": "codex"})}},
+		{"review-head", agentSession{ID: "sr-role-head", ProjectID: pid, TaskID: taskID, ReviewHead: head, Access: "read", Branch: ptr(false), DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "coding-worker", "harness": "codex"})}},
+		{"review-choice", agentSession{ID: "sr-role-choice", ProjectID: pid, TaskID: taskID, ReviewChoice: "claude", Access: "read", Branch: ptr(false), DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "coding-worker", "harness": "codex"})}},
+		{"std-reviewer-profile", agentSession{ID: "sr-role-stdprof", ProjectID: pid, TaskID: taskID, Access: "read", Branch: ptr(false), DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "claude-reviewer", "harness": "claude"})}},
+		{"mapped-reviewer-profile", agentSession{ID: "sr-role-mapprof", ProjectID: pid, TaskID: taskID, Access: "read", Branch: ptr(false), DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "pm", "harness": "claude"})}},
+	}
+	for _, tc := range reviewRoleCases {
+		tc.s.CreatedAt = nowMs()
+		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			s := tc.s
+			if err := sessionPut(q, &s); err != nil {
+				return err
+			}
+			_, err := agentEnqueue(q, &s, "Review.", tc.s.ID+"-req", nil, nil, "", nil)
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "run budget reached") {
+			t.Fatalf("review-role path %s consumed writer approval: err=%v", tc.name, err)
+		}
+	}
+
+	reviewer := func(id, reviewHead string) error {
+		return e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			rs := agentSession{ID: id, CreatedAt: nowMs(), ProjectID: pid, ReviewTaskID: taskID, ReviewHead: reviewHead, Access: "read",
+				Branch: ptr(false), Role: "reviewer", DirectedBy: testOwnerEmail,
+				AgentConfig: jsonBytes(doc{"id": "claude-reviewer", "harness": "claude"})}
+			if err := sessionPut(q, &rs); err != nil {
+				return err
+			}
+			_, err := agentEnqueue(q, &rs, "Review.", id+"-req", nil, nil, "", nil)
+			return err
+		})
+	}
+
+	// Without a linked open PR, a review approval naming the head still admits nothing.
+	ask("sr-cbz482", singleRunReviewAnswer, testOwnerEmail,
+		"MR !216 is draft at 71bf09e8. The superseded draft was at 6b1a93c2 and is excluded. The build counter is at 20261215.")
+	if err := reviewer("sr-rev-nolink", head); err == nil || !strings.Contains(err.Error(), "run budget reached") {
+		t.Fatalf("review without linked PR = %v, want refusal", err)
+	}
+
+	// Link PR #216 published at oldHead, then observed via status at head (as on T-CBZ-166 MR !216).
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
+		VALUES ('sr-aud-1', now() - interval '2 minutes', 'system', 'publishing:gradus/cyprusbz-next', 'publish_draft', $1::jsonb, $2)`,
+		jsonBytes(doc{"provider": "gitlab", "host": "gitlab.ufobe.com", "repo": "gradus/cyprusbz-next", "number": 216,
+			"branch": "fleet/" + ws.SessionId, "baseBranch": "main", "headSha": oldHead, "state": "OPEN",
+			"outcome": "completed", "sourceExecutionId": first}), pid)
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
+		VALUES ('sr-aud-2', now() - interval '1 minute', 'system', 'publishing:gradus/cyprusbz-next', 'status', $1::jsonb, $2)`,
+		jsonBytes(doc{"provider": "gitlab", "host": "gitlab.ufobe.com", "repo": "gradus/cyprusbz-next", "number": 216,
+			"branch": "fleet/" + ws.SessionId, "baseBranch": "main", "headSha": head, "state": "OPEN",
+			"outcome": "completed"}), pid)
+
+	// Superseded, build-number, old, and unrelated heads must all be refused.
+	for _, tc := range []struct{ id, sha string }{
+		{"sr-rev-old", oldHead},
+		{"sr-rev-superseded", "6b1a93c2" + strings.Repeat("0", 32)},
+		{"sr-rev-buildnum", "20261215" + strings.Repeat("0", 32)},
+		{"sr-rev-other", strings.Repeat("f", 40)},
+	} {
+		if err := reviewer(tc.id, tc.sha); err == nil || !strings.Contains(err.Error(), "run budget reached") {
+			t.Fatalf("review %s (%s) = %v, want refusal", tc.id, tc.sha, err)
+		}
+	}
+	// Current linked PR head named in the decision text is admitted exactly once; replay is refused.
+	if err := reviewer("sr-rev-ok", head); err != nil {
+		t.Fatalf("review of the approved linked PR head: %v", err)
+	}
+	if err := reviewer("sr-rev-replay", head); err == nil || count() != base+1 {
+		t.Fatalf("review replay = %v runs=%d, want refusal and %d", err, count(), base+1)
+	}
+
+	// Excluded-only text never matches the current linked PR head or the excluded head.
+	ask("sr-excluded-only", singleRunReviewAnswer, testOwnerEmail, "The superseded draft was at 99aa88bb. That head is excluded.")
+	if err := reviewer("sr-rev-excluded-cur", head); err == nil || !strings.Contains(err.Error(), "run budget reached") {
+		t.Fatalf("excluded-only text admitted current head: %v", err)
+	}
+	if err := reviewer("sr-rev-excluded-sha", "99aa88bb"+strings.Repeat("0", 32)); err == nil || !strings.Contains(err.Error(), "run budget reached") {
+		t.Fatalf("excluded-only text admitted excluded head: %v", err)
+	}
+
+	// Q-LA-7 style phrasing ("published draft PR #8 at 12678ef") admits when PR #8 is the current open linked PR.
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
+		VALUES ('sr-aud-3', now(), 'system', 'publishing:taskqorg/la', 'publish_draft', $1::jsonb, $2)`,
+		jsonBytes(doc{"provider": "github", "host": "github.com", "repo": "taskqorg/la", "number": 8,
+			"branch": "fleet/" + ws.SessionId, "baseBranch": "main", "headSha": laHead, "state": "OPEN",
+			"outcome": "completed", "sourceExecutionId": first}), pid)
+	ask("sr-qla7", singleRunReviewAnswer, testOwnerEmail,
+		"T-LA-2 resumed your approved narrowing and published draft PR #8 at 12678ef. Recommend authorizing one exact-head review.")
+	if err := reviewer("sr-rev-qla7", laHead); err != nil {
+		t.Fatalf("Q-LA-7 style review approval failed: %v", err)
+	}
+	if count() != base+2 {
+		t.Fatalf("runs after Q-LA-7 admission = %d, want %d", count(), base+2)
+	}
+
+	// A closed linked PR cannot be admitted even with a fresh approval naming its head.
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
+		VALUES ('sr-aud-4', now() + interval '1 second', 'system', 'publishing:taskqorg/la', 'status', $1::jsonb, $2)`,
+		jsonBytes(doc{"provider": "github", "host": "github.com", "repo": "taskqorg/la", "number": 8,
+			"branch": "fleet/" + ws.SessionId, "baseBranch": "main", "headSha": laHead, "state": "CLOSED",
+			"outcome": "completed"}), pid)
+	ask("sr-closed-pr", singleRunReviewAnswer, testOwnerEmail, "PR #8 at 12678ef.")
+	if err := reviewer("sr-rev-closed", laHead); err == nil || !strings.Contains(err.Error(), "run budget reached") {
+		t.Fatalf("closed PR admitted review: %v", err)
+	}
+
+	// Pending session transition into a standard or mapped reviewer profile must not consume a writer approval.
+	for _, tc := range []struct {
+		name    string
+		profile string
+	}{
+		{"transition-to-std-reviewer", "claude-reviewer"},
+		{"transition-to-mapped-reviewer", "pm"},
+	} {
+		sid := "sr-" + tc.name
+		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			ts := agentSession{
+				ID: sid, CreatedAt: nowMs(), ProjectID: pid, TaskID: taskID, Access: "read", Branch: ptr(false),
+				DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(doc{"id": "coding-worker", "harness": "codex"}),
+				PendingTransition: &agentTransitionArgs{SessionID: sid, ProfileID: tc.profile},
+			}
+			if err := sessionPut(q, &ts); err != nil {
+				return err
+			}
+			_, err := agentEnqueue(q, &ts, "Turn after transition.", sid+"-req", nil, nil, "", nil)
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "run budget reached") {
+			t.Fatalf("%s consumed writer approval: err=%v", tc.name, err)
+		}
+	}
+}
+
+// Requirement: owner decision 2026-12-15 — the run budget is a hard stop for every automated actor; one run past it
+// is admitted only for a single-run card the Fleet owner answered personally, and one answer admits one run.
+// Risk: site-agents, a coordinator or bot session acting for the owner, an outside agent on the owner's hub
+// connection gets runs past the budget, or one answer admits more than one.
+func TestTaskRunBudgetSingleRunOwnerOwnAnswerOnly(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pid = "single-run-owner"
+	var proj projectWriteResult
+	e.opInto(t, "project_create", json.RawMessage(`{
+		"requestId":"single-run-owner-create","id":"single-run-owner",
+		"content":{"settings":{"id":"single-run-owner","name":"Single Run Owner","contextFiles":["rules.md"],
+			"roles":{"worker":"coding-worker","pm":"pm"},"taskRunBudget":1},
+			"contextFiles":[{"path":"rules.md","text":"Invented fixture."}]}}`), e.ownerHeaders(), &proj)
+	var created struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", doc{"requestId": "single-run-owner-task", "projectId": pid, "title": "Owner only",
+		"expectedOutcome": "Verify owner-only single-run approvals."}, e.ownerHeaders(), &created)
+	taskID := created.ID
+	var ws contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": pid, "taskId": taskID, "requestId": "single-run-owner-w1",
+		"profileId": "coding-worker", "text": "First."}, e.ownerHeaders(), &ws)
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE task_id=$1`, taskID)
+	enqueue := func(id string) error {
+		return e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + ws.SessionId}, func(q *Request) error {
+			s, err := sessionLocked(q, ws.SessionId)
+			if err != nil {
+				return err
+			}
+			_, err = agentEnqueue(q, &s, "Turn.", id, nil, nil, "", nil)
+			return err
+		})
+	}
+	refused := func(what, id string) {
+		t.Helper()
+		if err := enqueue(id); err == nil || !strings.Contains(err.Error(), "run budget reached") {
+			t.Fatalf("%s admitted a run past the budget: %v", what, err)
+		}
+	}
+	card := func(id string) {
+		lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, project_id, task_id, addressed_to, options, data)
+			VALUES ($1,'operator_decision','open','Allow one writer turn to apply findings?',$2,$3,$4,$5::jsonb,'{"escalation":"authority"}')`,
+			id, pid, taskID, testOwnerEmail, `["Allow one writer turn","Keep the task paused"]`)
+	}
+	marked := func(id string) (n int) {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field=$2`,
+			"question:"+id, singleRunOwnerAnswerField).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	refused("the plain budget", "owner-w2")
+
+	// site-agents (the operator approver) answers the card: no run.
+	card("so-site")
+	e.opInto(t, "questions_answer", doc{"questionId": "so-site", "answer": singleRunWriterAnswer}, siteAgentsTestHeaders(t, e), &doc{})
+	if marked("so-site") != 0 {
+		t.Fatal("site-agents answer recorded as the owner's own answer")
+	}
+	refused("a site-agents answer", "owner-w-site")
+
+	// A coordinator or bot execution acting for the owner, and an outside agent on the owner's hub connection,
+	// answer with the owner's identity: no run.
+	owner := e.app.peopleSnapshot().person(testOwnerEmail)
+	for _, tc := range []struct {
+		id  string
+		set func(q *Request)
+	}{
+		{"so-agent", func(q *Request) { q.agent = "execution:invented-coordinator-run" }},
+		{"so-hub", func(q *Request) { q.hubFleet, q.hubProject = &hubFleetCall{}, pid }},
+	} {
+		card(tc.id)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			q.person = owner
+			tc.set(q)
+			row, err := q.db().TaskQuestionForAnswer(q.ctx(), tc.id)
+			if err != nil {
+				return err
+			}
+			_, err = recordQuestionAnswer(q, row, singleRunWriterAnswer, actor(q, "operator"))
+			return err
+		}); err != nil {
+			t.Fatalf("%s answer: %v", tc.id, err)
+		}
+		if marked(tc.id) != 0 {
+			t.Fatalf("%s recorded as the owner's own answer", tc.id)
+		}
+		refused(tc.id, "owner-w-"+tc.id)
+	}
+
+	// The owner answers personally: exactly one run, then the answer is spent.
+	card("so-owner")
+	e.opInto(t, "questions_answer", doc{"questionId": "so-owner", "answer": singleRunWriterAnswer}, e.ownerHeaders(), &doc{})
+	if marked("so-owner") != 1 {
+		t.Fatal("the owner's own answer was not recorded")
+	}
+	if err := enqueue("owner-w-owner"); err != nil {
+		t.Fatalf("the owner's own answer admitted nothing: %v", err)
+	}
+	refused("a second run on one owner answer", "owner-w-owner-2")
+}
+
+func TestSingleRunTextNamesHead(t *testing.T) {
+	const (
+		cbzHead   = "71bf09e8a1b2c3d4e5f60718293a4b5c6d7e8f90"
+		laHead    = "12678ef649712d97c8328a1ab2c6d1945f1a1788"
+		digitHead = "20261215a1b2c3d4e5f60718293a4b5c6d7e8f90"
+		allDigits = "2026121500000000000000000000000000000000"
+	)
+	cases := []struct {
+		name string
+		text string
+		head string
+		want bool
+	}{
+		{"cbz482-draft", "MR !216 is draft at 71bf09e8. The superseded draft was at 6b1a93c2 and is excluded. Build counter 20261215.", cbzHead, true},
+		{"qla7-draft", "T-LA-2 resumed your approved narrowing and published draft PR #8 at 12678ef.", laHead, true},
+		{"build-counter-prefix-of-head", "Build counter 20261215.", digitHead, false},
+		{"full-40-all-digits", "Review exact head 2026121500000000000000000000000000000000.", allDigits, true},
+		{"superseded-clause-names-current-head", "The superseded draft was at 71bf09e8.", cbzHead, false},
+		{"excluded-clause-names-current-head", "71bf09e8 is excluded from review.", cbzHead, false},
+		{"short-6-char-prefix", "Draft at 71bf09.", cbzHead, false},
+		{"divergent-longer-hex", "Draft at 71bf09e8deadbeef.", cbzHead, false},
+		{"embedded-alphanumeric", "Token foo71bf09e8bar.", cbzHead, false},
+	}
+	for _, tc := range cases {
+		if got := singleRunTextNamesHead(tc.text, tc.head); got != tc.want {
+			t.Errorf("%s: singleRunTextNamesHead(%q, %q) = %v, want %v", tc.name, tc.text, tc.head, got, tc.want)
+		}
+	}
+}
+
+// Ordinary session_start admits an owner-approved exact-head review only through the unchanged publish_draft rule:
+// a head only observed via status stays refused, and unobserved and wrong-branch guards stay intact.
+func TestTaskRunBudgetSingleRunSessionStartKeepsPublishRule(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const (
+		host    = "sr-start-host"
+		pid     = fleetReviewProject
+		oldHead = "f86909b126f17856f3a4e18df123734c44c05a9c"
+		newHead = "71bf09e8b05617070bae44d7b65214e171814150"
+	)
+	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	var proj projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "sr-start-proj-create", "id": pid, "content": doc{
+		"settings": doc{
+			"id":            pid,
+			"name":          "Fleet",
+			"contextFiles":  []string{"rules.md"},
+			"execution":     doc{"forge": true, "profiles": []string{"coding-worker"}},
+			"roles":         doc{"worker": "coding-worker", "reviewer": codexReviewProfile, "pm": "pm"},
+			"environments":  []doc{{"hostId": host, "checkoutPath": "/tmp/invented"}},
+			"repos":         []doc{{"id": "main", "forge": "gitlab", "remote": "https://gitlab.ufobe.com/gradus/cyprusbz-next.git", "defaultBranch": "main"}},
+			"taskRunBudget": 1,
+		},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented fixture."}},
+	}}, e.ownerHeaders(), &proj)
+	if code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
+		Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex", "git"},
+	}, hostHeaders); code != 200 {
+		t.Fatalf("host observation: %d %v", code, body)
+	}
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		VALUES ('sr-start-account','sr-start-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{
+		"bindings": []doc{{"hostId": host, "binding": "sr-start-login", "readiness": "ready", "models": []string{"gpt-6.2-sol"}}},
+		"take":     doc{"projects": []string{pid}},
+	}))
+	reading := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data) VALUES ($1,'agent_run','succeeded','sr-start-account',$2,'{}')`, reading, host)
+	lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload) VALUES ($1,$2,false,'limit_reading',1,now(),$3)`,
+		newID(), reading, jsonBytes(doc{"data": doc{"readings": []doc{{"period": "weekly", "pct": 10, "resetsAt": nowMs() + 3600000}}}}))
+	var created struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", doc{"requestId": "sr-start-task", "projectId": pid, "title": "Status observed review",
+		"expectedOutcome": "Verify session_start on status-observed head.",
+		"completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &created)
+	taskID := created.ID
+	var ws contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": pid, "taskId": taskID, "requestId": "sr-start-w1",
+		"profileId": "coding-worker", "text": "Write."}, e.ownerHeaders(), &ws)
+	writerExec, _ := jsonText(ws.ExecutionId)
+	lifecycleSQL(t, e, `UPDATE execution SET state='running' WHERE id=$1`, writerExec)
+	branch := "fleet/" + ws.SessionId
+
+	// Older publish_draft at oldHead, then newer status observation at newHead.
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
+		VALUES ('sr-ss-1', now() - interval '2 minutes', 'system', 'publishing:gradus/cyprusbz-next', 'publish_draft', $1::jsonb, $2)`,
+		jsonBytes(doc{"provider": "gitlab", "host": "gitlab.ufobe.com", "repo": "gradus/cyprusbz-next", "number": 216,
+			"branch": branch, "baseBranch": "main", "headSha": oldHead, "state": "OPEN",
+			"outcome": "completed", "sourceExecutionId": writerExec}), pid)
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
+		VALUES ('sr-ss-2', now() - interval '1 minute', 'system', 'publishing:gradus/cyprusbz-next', 'status', $1::jsonb, $2)`,
+		jsonBytes(doc{"provider": "gitlab", "host": "gitlab.ufobe.com", "repo": "gradus/cyprusbz-next", "number": 216,
+			"branch": branch, "baseBranch": "main", "headSha": newHead, "state": "OPEN",
+			"outcome": "completed"}), pid)
+	lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, project_id, task_id, addressed_to, options, answer, answered_by, answered_at, data)
+		VALUES ('sr-ss-q1','operator_decision','answered',$1,$2,$3,$4,$5::jsonb,$6,$7,now(),'{"escalation":"authority"}')`,
+		"MR !216 is draft at 71bf09e8 with all CI jobs passed.", pid, taskID, testOwnerEmail,
+		`["Allow one exact-head review","Keep the task paused"]`, singleRunReviewAnswer, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
+		VALUES ('sr-ss-owner', now(), $1, 'question:sr-ss-q1', $2, $3::jsonb, $4)`, testOwnerEmail, singleRunOwnerAnswerField,
+		jsonBytes(doc{"answer": singleRunReviewAnswer, "taskId": taskID}), pid)
+
+	startReview := func(reqID, reqBranch, reqHead string) (int, map[string]any) {
+		return e.callJSON(t, "POST", "/api/ops/session_start", doc{
+			"projectId": pid, "requestId": reqID, "role": "reviewer", "access": "read", "branch": false,
+			"reviewBranch": reqBranch, "reviewHeadSha": reqHead,
+			"callerSessionId": ws.SessionId, "callerExecutionId": writerExec, "text": "Review exact head.",
+		}, e.ownerHeaders())
+	}
+	// Wrong branch still hits 403; unobserved head still hits 409.
+	if code, _ := startReview("sr-ss-badbranch", "fleet/other", newHead); code != http.StatusForbidden {
+		t.Fatalf("wrong branch = %d, want 403", code)
+	}
+	if code, body := startReview("sr-ss-unobserved", branch, strings.Repeat("a", 40)); code != http.StatusConflict || !strings.Contains(astr(body["message"]), "was not pushed") {
+		t.Fatalf("unobserved head = %d %+v, want 409 was not pushed", code, body)
+	}
+	// The approval never loosens the publish_draft rule: a head only observed via status is refused until it is pushed.
+	if code, body := startReview("sr-ss-status-only", branch, newHead); code != http.StatusConflict || !strings.Contains(astr(body["message"]), "was not pushed") {
+		t.Fatalf("status-observed head = %d %+v, want 409 was not pushed", code, body)
+	}
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
+		VALUES ('sr-ss-3', now(), 'system', 'publishing:gradus/cyprusbz-next', 'publish_draft', $1::jsonb, $2)`,
+		jsonBytes(doc{"provider": "gitlab", "host": "gitlab.ufobe.com", "repo": "gradus/cyprusbz-next", "number": 216,
+			"branch": branch, "baseBranch": "main", "headSha": newHead, "state": "OPEN",
+			"outcome": "completed", "sourceExecutionId": writerExec}), pid)
+	// The pushed current open head succeeds through ordinary session_start once; after it finishes, a second start is refused at budget.
+	code, body := startReview("sr-ss-ok", branch, newHead)
+	if code >= 400 {
+		t.Fatalf("session_start on the pushed head = %d %+v", code, body)
+	}
+	revExec := astr(body["executionId"])
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, revExec)
+	if code, body := startReview("sr-ss-replay", branch, newHead); code != http.StatusConflict || !strings.Contains(astr(body["message"]), "run budget reached") {
+		t.Fatalf("session_start replay = %d %+v, want 409 run budget reached", code, body)
+	}
+}

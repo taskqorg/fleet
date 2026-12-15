@@ -173,10 +173,6 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		DeliveryID string `json:"deliveryId"`
 	}](execution)
 	turnTaskID := firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
-	runBudget, err := taskRunBudgetCheck(q, s, turnTaskID)
-	if err != nil {
-		return none, err
-	}
 	if err := taskAllowsSessionTurn(q, s, turnTaskID); err != nil {
 		return none, err
 	}
@@ -219,6 +215,11 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			return none, err
 		}
 		*s = fresh
+		turnTaskID = firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
+	}
+	runBudget, err := taskRunBudgetCheck(q, s, turnTaskID)
+	if err != nil {
+		return none, err
 	}
 	if s.DirectedBy == "" {
 		d := ""
