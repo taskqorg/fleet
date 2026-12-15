@@ -6,9 +6,13 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 // privateHomeDirs are the home subfolders TCC guards or the owner keeps personal: documents, media, photo libraries and
@@ -53,51 +57,172 @@ func privateDenyProfile(folders []string) string {
 	return b.String()
 }
 
+// codeSpecPath is the spec file this process's Code Mode server read ("" elsewhere).
+var codeSpecPath string
+
+// specWriteDeny refuses writes to Code Mode's spec file and to every folder above it (rename, unlink, replacement by a
+// link), so the one command the Claude shell prefix runs unsandboxed always reads the spec Fleet wrote. Empty without a
+// spec. Both the given and the resolved path are named.
+func specWriteDeny(spec string) string {
+	if spec == "" {
+		return ""
+	}
+	var paths []string
+	for _, p := range []string{spec, resolvedPath(spec)} {
+		for q := filepath.Clean(p); ; q = filepath.Dir(q) {
+			if !slices.Contains(paths, q) {
+				paths = append(paths, q)
+			}
+			if q == filepath.Dir(q) {
+				break
+			}
+		}
+	}
+	var b strings.Builder
+	for _, p := range paths {
+		b.WriteString(`(deny file-write* (literal "` + sbplQuote(p) + `"))`)
+	}
+	return b.String()
+}
+
+// resolvedPath is p with its folders' links resolved (the spec file itself may not exist yet).
+func resolvedPath(p string) string {
+	if d, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+		return filepath.Join(d, filepath.Base(p))
+	}
+	return p
+}
+
 // gitignoreEscape escapes the characters a gitignore pattern reads specially, so a home path with one of them names
 // that folder only: \ [ ] * ? ! # and a leading or trailing space.
 func gitignoreEscape(p string) string {
 	var b strings.Builder
 	for i, r := range p {
-		if strings.ContainsRune(`\[]*?!#`, r) || r == ' ' && (i == 0 || i == len(p)-1) {
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
+		b.WriteString(gitignoreRune(r, i == 0 || i == len(p)-1))
 	}
 	return b.String()
 }
 
-// claudePrivateSettings is the --settings JSON for Claude's native tools: deny rules for Read (which Claude applies to
-// Grep and Glob) and Edit (Write too) on each folder. `//` anchors the pattern at the file system root.
-func claudePrivateSettings(folders []string) string {
+func gitignoreRune(r rune, edge bool) string {
+	if strings.ContainsRune(`\[]*?!#`, r) || r == ' ' && edge {
+		return `\` + string(r)
+	}
+	return string(r)
+}
+
+// gitignoreAnyCase is gitignoreEscape with each cased letter as a class ([Dd]), so the rule matches the folder in any
+// case, as the macOS file system does.
+func gitignoreAnyCase(p string) string {
+	var b strings.Builder
+	for i, r := range p {
+		lo, up := unicode.ToLower(r), unicode.ToUpper(r)
+		if lo != up {
+			b.WriteString("[" + string(lo) + string(up) + "]")
+			continue
+		}
+		b.WriteString(gitignoreRune(r, i == 0 || i == len(p)-1))
+	}
+	return b.String()
+}
+
+// claudePrivateRules are the permission deny rules for Claude's native tools: Read (which Claude applies to Grep and
+// Glob) and Edit (Write too) on each folder and everything in it, in its own case and in any case, at its path and at
+// its /System/Volumes/Data firmlink path. `//` anchors a pattern at the file system root. With a Code Mode spec, Edit
+// is refused on it too.
+func claudePrivateRules(folders []string, spec string) []string {
 	var deny []string
 	for _, f := range folders {
-		rule := "//" + gitignoreEscape(strings.TrimPrefix(f, "/")) + "/**"
-		deny = append(deny, "Read("+rule+")", "Edit("+rule+")")
+		rel := strings.TrimPrefix(f, "/")
+		forms := []string{rel}
+		if !strings.HasPrefix(f, "/Volumes") {
+			forms = append(forms, "System/Volumes/Data/"+rel)
+		}
+		for _, form := range forms {
+			for _, pat := range []string{gitignoreEscape(form), gitignoreAnyCase(form)} {
+				for _, rule := range []string{"//" + pat, "//" + pat + "/**"} {
+					if !slices.Contains(deny, "Read("+rule+")") {
+						deny = append(deny, "Read("+rule+")", "Edit("+rule+")")
+					}
+				}
+			}
+		}
 	}
-	return enc(M{"permissions": M{"deny": deny}})
+	if spec != "" {
+		deny = append(deny, "Edit(//"+gitignoreEscape(strings.TrimPrefix(spec, "/"))+")")
+	}
+	return deny
+}
+
+// claudePrivateSettings is the --settings JSON carrying claudePrivateRules.
+func claudePrivateSettings(folders []string, spec string) string {
+	return enc(M{"permissions": M{"deny": claudePrivateRules(folders, spec)}})
+}
+
+// shellWords are the ways a shell quoting library may write one word: bare, single-quoted, double-quoted and with
+// backslash escapes.
+func shellWords(v string) []string {
+	bs := regexp.MustCompile(`([^A-Za-z0-9_\-./:=@%+,])`).ReplaceAllString(v, `\$1`)
+	dq := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(v)
+	out := []string{v, "'" + strings.ReplaceAll(v, "'", `'\''`) + "'", `"` + dq + `"`, bs}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // privateShellScript is the Claude shell prefix. Claude passes the command line as one argument, so the script runs it
-// through bash under the profile. Only Code Mode's server launch runs as it is, since that server starts its own
-// sandboxes and a sandbox cannot nest in another: Fleet's executable (bare, single- or double-quoted), then "mcp code",
-// then one spec path made of letters, digits, / . _ + - space and quotes. Any shell metacharacter after the prefix
-// (; & | $ ` ( ) < > * ? ~ # newline and others) sends the whole line through the sandbox, so a chained command cannot
-// ride on the exception.
-func privateShellScript(profile, executor, sandbox string) string {
+// through bash under the profile. One line runs as it is: Code Mode's server launch for this run, Fleet's executable,
+// "mcp code" and the spec path Fleet wrote (spec), each word bare or quoted, and nothing else. That server starts its
+// own sandboxes, and a sandbox cannot nest in another. The profile keeps the spec unwritable (specWriteDeny), so the
+// exception never runs another spec. Without a spec there is no exception.
+func privateShellScript(profile, executor, spec, sandbox string) string {
 	sq := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
-	return "#!/bin/sh\n" +
-		"cmd=$*\n" +
-		"exe=" + sq(executor) + "\n" +
-		"for q in '' \"'\" '\"'; do\n" +
-		"  rest=${cmd#\"$q$exe$q mcp code \"}\n" +
-		"  if [ \"$rest\" != \"$cmd\" ]; then\n" +
-		"    case $rest in\n" +
-		"      ''|*[!-[:alnum:]/._+\\ \\'\\\"]*) ;;\n" +
-		"      *) exec /bin/bash -c \"$cmd\" ;;\n" +
-		"    esac\n" +
-		"  fi\n" +
-		"done\n" +
-		"exec " + sq(sandbox) + " -f " + sq(profile) + " /bin/bash -c \"$cmd\"\n"
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\ncmd=$*\n")
+	if spec != "" {
+		for _, e := range shellWords(executor) {
+			for _, s := range shellWords(spec) {
+				b.WriteString("[ \"$cmd\" = " + sq(e+" mcp code "+s) + " ] && exec /bin/bash -c \"$cmd\"\n")
+			}
+		}
+	}
+	b.WriteString("exec " + sq(sandbox) + " -f " + sq(profile) + " /bin/bash -c \"$cmd\"\n")
+	return b.String()
+}
+
+// writePrivateShell writes Claude's shell prefix and its profile (everything allowed but the folders, and writes to
+// the spec) into dir and returns the prefix's path.
+func writePrivateShell(dir, executor, spec string, folders []string) (string, error) {
+	profile := filepath.Join(dir, "private-folders.sb")
+	if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(folders)+specWriteDeny(spec)), 0o600); err != nil {
+		return "", err
+	}
+	wrapper := filepath.Join(dir, "private-shell.sh")
+	return wrapper, os.WriteFile(wrapper, []byte(privateShellScript(profile, executor, spec, "/usr/bin/sandbox-exec")), 0o700)
+}
+
+// claudePrivateCodeSpec binds Claude's private-folder guards to the run's Code Mode spec once the MCP servers are known:
+// the shell prefix lets that one launch through, and the profile and the Edit rules keep the spec unwritable.
+func claudePrivateCodeSpec(c *exec.Cmd, servers M) error {
+	args, _ := jAt(servers, "code", "args").([]any)
+	if len(args) != 3 {
+		return nil
+	}
+	spec, _ := args[2].(string)
+	wrapper := ""
+	for _, kv := range c.Env {
+		if v, ok := strings.CutPrefix(kv, "CLAUDE_CODE_SHELL_PREFIX="); ok {
+			wrapper = v
+		}
+	}
+	folders := privateFolders()
+	if spec == "" || wrapper == "" || len(folders) == 0 {
+		return nil
+	}
+	if i := slices.Index(c.Args, "--settings"); i >= 0 && i+1 < len(c.Args) {
+		c.Args[i+1] = claudePrivateSettings(folders, spec)
+	}
+	_ = os.Chmod(spec, 0o400)
+	_, err := writePrivateShell(filepath.Dir(wrapper), selfPath, spec, folders)
+	return err
 }
 
 // codexPrivate is the folder list for Codex launches; a test replaces it.

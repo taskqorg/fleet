@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -12,19 +13,107 @@ import (
 // Host-only paths in task text (docs/work-allocation.md#placement-and-selection): a task that names an absolute path
 // of one platform's layout runs only on a host of that platform, unless the data ships in FLEET_INPUT_DIR.
 
-// taskNamedPaths is the one tokenizer: the text splits on every Unicode whitespace character, each token loses the
-// quoting and brackets around it and the punctuation after it, and every token that starts a host-only path is returned
-// once, in order.
+// pathPairs are the openers a named path may sit in and their closers: ASCII and typographic quotes, guillemets, CJK
+// corner brackets and brackets (a Markdown link target included).
+var pathPairs = map[rune]rune{'"': '"', '\'': '\'', '`': '`', '“': '”', '„': '“', '”': '”', '‘': '’', '‚': '’', '’': '’',
+	'«': '»', '»': '«', '‹': '›', '「': '」', '『': '』', '(': ')', '[': ']', '{': '}', '<': '>'}
+
+// pathSep is a character that ends an unquoted path: Unicode white space, line and paragraph separators and invisible
+// format characters (zero-width space and joiners, word joiner, byte order mark).
+func pathSep(r rune) bool {
+	return unicode.IsSpace(r) || unicode.In(r, unicode.Zs, unicode.Zl, unicode.Zp, unicode.Cf)
+}
+
+// cjkStops end an unquoted path too: CJK text puts no space after its full stop, commas and other marks.
+const cjkStops = "。、，；：！？…"
+
+// pathBoundary: a path may start at rs[i] only after the text's start, a separator, an opener, or = , ; : (path=/home/x).
+func pathBoundary(rs []rune, i int) bool {
+	if i == 0 {
+		return true
+	}
+	r := rs[i-1]
+	_, opener := pathPairs[r]
+	return pathSep(r) || opener || strings.ContainsRune("=,;:", r)
+}
+
+// trimPathEnd drops the punctuation after a path: closers and sentence marks in any script (. , ; : ! ? … 。 、 ) ] » ”),
+// never / \ _ - * # % @ ~, which end real names.
+func trimPathEnd(p string) string {
+	return strings.TrimRightFunc(p, func(r rune) bool {
+		return !strings.ContainsRune(`/\_-*#%@~`, r) && (unicode.IsPunct(r) || strings.ContainsRune("<>|", r))
+	})
+}
+
+func hasPrefixFold(rs []rune, prefix string) bool {
+	return len(rs) >= len(prefix) && strings.EqualFold(string(rs[:len(prefix)]), prefix)
+}
+
+// taskNamedPaths is the one tokenizer. A path starts at a host-only prefix (/home/, /root, /Users/, X:\ or X:/, also
+// inside a file:// URI) at a boundary (pathBoundary). Inside an opener it runs to the matching closer on the same line,
+// spaces included; otherwise to the next separator (pathSep) or CJK mark (cjkStops). Trailing punctuation is dropped (trimPathEnd), a file URI
+// is percent-decoded, and each path is returned once, in order.
 func taskNamedPaths(text string) []string {
+	rs := []rune(text)
 	var out []string
-	for _, tok := range strings.FieldsFunc(text, unicode.IsSpace) {
-		tok = strings.TrimLeft(tok, "\"'`([{<")
-		tok = strings.TrimRight(tok, "\"'`)]}>.,;:!?")
-		if p, ok := hostOnlyPlatform(tok); ok && p != "" && !slices.Contains(out, tok) {
-			out = append(out, tok)
+	for i := 0; i < len(rs); i++ {
+		if !pathBoundary(rs, i) {
+			continue
 		}
+		start, uri := i, false
+		if hasPrefixFold(rs[i:], "file://") {
+			start, uri = i+len("file://"), true
+			if hasPrefixFold(rs[start:], "localhost") {
+				start += len("localhost")
+			}
+			if start+3 < len(rs) && rs[start] == '/' && rs[start+2] == ':' {
+				start++ // file:///C:/x
+			}
+		}
+		if !hostPathStart(rs[start:]) {
+			continue
+		}
+		end := -1
+		if i > 0 && !uri {
+			if closer, ok := pathPairs[rs[i-1]]; ok {
+				for k := start; k < len(rs) && rs[k] != '\n' && rs[k] != '\r'; k++ {
+					if rs[k] == closer {
+						end = k
+						break
+					}
+				}
+			}
+		}
+		if end < 0 {
+			for end = start; end < len(rs) && !pathSep(rs[end]) && !strings.ContainsRune(cjkStops, rs[end]); end++ {
+			}
+		}
+		p := string(rs[start:end])
+		if uri {
+			if q, _, _ := strings.Cut(p, "?"); q != "" {
+				p = q
+			}
+			if d, err := url.PathUnescape(p); err == nil {
+				p = d
+			}
+		}
+		p = trimPathEnd(p)
+		if _, ok := hostOnlyPlatform(p); ok && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+		i = end
 	}
 	return out
+}
+
+// hostPathStart: rs starts a host-only path.
+func hostPathStart(rs []rune) bool {
+	head := string(rs[:min(len(rs), 8)])
+	if strings.HasPrefix(head, "/home/") || strings.HasPrefix(head, "/Users/") || strings.HasPrefix(head, "/root") &&
+		(len(rs) == 5 || !unicode.IsLetter(rs[5]) && !unicode.IsDigit(rs[5]) && rs[5] != '_' && rs[5] != '-' && rs[5] != '.') {
+		return true
+	}
+	return len(rs) >= 3 && rs[1] == ':' && (rs[2] == '\\' || rs[2] == '/') && (rs[0] >= 'a' && rs[0] <= 'z' || rs[0] >= 'A' && rs[0] <= 'Z')
 }
 
 // hostOnlyPlatform is the platform a path exists on: /home/ and /root are Linux layout, /Users/ is macOS, X:\ and X:/

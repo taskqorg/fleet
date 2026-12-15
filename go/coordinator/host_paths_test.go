@@ -6,7 +6,8 @@ import (
 )
 
 func TestTaskNamedPathsSeparators(t *testing.T) {
-	for _, sep := range []string{" ", "\t", "\n", "\r\n", "\r", "\v", "\f", "\u1680", "\u202f", "\u205f", "\u0085", "\u00a0", "\u2003", "\u2028", "\u2029", "\u3000"} {
+	for _, sep := range []string{" ", "\t", "\n", "\r\n", "\r", "\v", "\f", "\u1680", "\u202f", "\u205f", "\u0085", "\u00a0", "\u2003", "\u2028", "\u2029", "\u3000",
+		"\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u180e", "\u2009"} {
 		got := taskNamedPaths("see /home/a/b" + sep + "and" + sep + "/Users/x/y." + sep + `C:\data\f.csv,` + sep + "D:/z;")
 		want := []string{"/home/a/b", "/Users/x/y", `C:\data\f.csv`, "D:/z"}
 		if !slices.Equal(got, want) {
@@ -94,5 +95,47 @@ func TestHostPathSkipObservedPaths(t *testing.T) {
 	}
 	if _, bad := hostPathSkip(taskNamedPaths("/root/a/b"), nil, "linux", []string{"/root", "/root/a"}); bad {
 		t.Error("/root/a is present")
+	}
+}
+
+// Requirement: the tokenizer finds a named path in every form a task text writes it (T-FLT-1088, security review).
+func TestTaskNamedPathsForms(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"see “/Users/o/a b/report.csv” now", "/Users/o/a b/report.csv"},
+		{"see „/home/u/x“", "/home/u/x"},
+		{"see ‘/home/u/x’", "/home/u/x"},
+		{"voir «/Users/o/Mes docs/f.txt»", "/Users/o/Mes docs/f.txt"},
+		{"voir « /Users/o/f.txt »", "/Users/o/f.txt"},
+		{"見て「/Users/o/写真/a.png」", "/Users/o/写真/a.png"},
+		{"[report](/Users/o/r.md)", "/Users/o/r.md"},
+		{"[/Users/o/r.md](https://example.test/r)", "/Users/o/r.md"},
+		{"path=/home/u/data.csv", "/home/u/data.csv"},
+		{"--input=/root/in.json,", "/root/in.json"},
+		{"open file:///Users/o/a%20b/c.txt.", "/Users/o/a b/c.txt"},
+		{"open FILE://localhost/home/u/x?raw=1", "/home/u/x"},
+		{"open file:///C:/data/x.csv", "C:/data/x.csv"},
+		{"after\u200b/home/u/zw", "/home/u/zw"},
+		{"after\u00a0/home/u/nbsp", "/home/u/nbsp"},
+		{"ends /home/u/x…", "/home/u/x"},
+		{"ends /Users/o/y。", "/Users/o/y"},
+		{"ends /Users/o/y、next", "/Users/o/y"},
+		{"\"/Users/o/With Space/f\"", "/Users/o/With Space/f"},
+		{"'/home/u/it is'", "/home/u/it is"},
+		{"`C:\\Program Files\\x`", `C:\Program Files\x`},
+		{"(/root)", "/root"},
+		{"keeps /home/u/a_b-c/~#%@", "/home/u/a_b-c/~#%@"},
+	} {
+		if got := taskNamedPaths(tc.text); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("%q: got %q, want %q", tc.text, got, tc.want)
+		}
+	}
+	for _, text := range []string{"/rooted /homework /Users", "relative/home/a", "https://example.test/home/u", "x/Users/o", "notfile:///home/u"} {
+		if got := taskNamedPaths(text); len(got) != 0 {
+			t.Errorf("%q: got %q, want none", text, got)
+		}
+	}
+	// An unclosed quote falls back to the separator.
+	if got := taskNamedPaths("“/home/u/a b"); !slices.Equal(got, []string{"/home/u/a"}) {
+		t.Errorf("unclosed quote: %q", got)
 	}
 }

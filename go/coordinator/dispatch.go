@@ -389,7 +389,7 @@ type dispatchContext struct {
 	readiness              map[string][]contract.HostReadinessEntry
 	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
-	hostPaths              map[string][]string // the named-path observation per host; absent: unknown
+	hostPaths              map[string][]string             // the named-path observation per host; absent: unknown
 	conns                  map[string][]string             // git connection names each host reported; absent: unknown
 	loads                  map[string]*hostLoadObservation // latest reported load/CPU/memory per host
 	memory                 placementMemory

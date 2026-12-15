@@ -459,13 +459,9 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 		if folders := privateFolders(); len(folders) > 0 {
 			// Native Read, Grep, Glob, Edit and Write: permission deny rules. Native Bash is unsandboxed, so each command runs
 			// under one sandbox-exec that denies the same folders (EPERM, no TCC dialog).
-			c.Args = append(c.Args, "--settings", claudePrivateSettings(folders))
-			profile := filepath.Join(dir, "private-folders.sb")
-			if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(folders)), 0o600); err != nil {
-				return nil, nil, err
-			}
-			wrapper := filepath.Join(dir, "private-shell.sh")
-			if err := os.WriteFile(wrapper, []byte(privateShellScript(profile, selfPath, "/usr/bin/sandbox-exec")), 0o700); err != nil {
+			c.Args = append(c.Args, "--settings", claudePrivateSettings(folders, ""))
+			wrapper, err := writePrivateShell(dir, selfPath, "", folders) // claudeMCP binds the Code Mode spec
+			if err != nil {
 				return nil, nil, err
 			}
 			setEnv(c, "CLAUDE_CODE_SHELL_PREFIX", wrapper)

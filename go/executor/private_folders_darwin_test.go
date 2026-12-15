@@ -58,12 +58,8 @@ func runDenied(t *testing.T, surface string, argv []string, dir string) {
 func TestPrivateShellPrefixDeniesFoldersOnMac(t *testing.T) {
 	_, secret, work := privateFixture(t)
 	dir := t.TempDir()
-	profile := filepath.Join(dir, "private-folders.sb")
-	if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(privateFolders())), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	script := filepath.Join(dir, "private-shell.sh")
-	if err := os.WriteFile(script, []byte(privateShellScript(profile, "/nonexistent/fleet-executor", "/usr/bin/sandbox-exec")), 0o700); err != nil {
+	script, err := writePrivateShell(dir, "/nonexistent/fleet-executor", "", privateFolders())
+	if err != nil {
 		t.Fatal(err)
 	}
 	runDenied(t, "claude Bash", []string{script, "cat '" + secret + "'; ls '" + filepath.Dir(secret) + "'; touch x && echo work-ok"}, work)
@@ -154,4 +150,51 @@ func TestCodeRuntimeProfileDeniesFoldersOnMac(t *testing.T) {
 	_, secret, work := privateFixture(t)
 	js := `const fs=require("fs");for(const p of [process.argv[1],require("path").dirname(process.argv[1])]){try{fs.statSync(p).isDirectory()?fs.readdirSync(p):fs.readFileSync(p);console.log("secret")}catch(e){console.log(e.code==="EPERM"?"Operation not permitted":e.code)}}console.log("work-ok")`
 	runDenied(t, "code runtime", []string{"/usr/bin/sandbox-exec", "-p", codeProfile(node), node, "-e", js, secret}, work)
+}
+
+// Requirement: with Code Mode, the shell prefix lets only this run's spec through, and no command can rewrite, move or
+// replace that spec, so the exception never starts a server the agent configured.
+func TestPrivateShellPrefixBindsCodeSpecOnMac(t *testing.T) {
+	_, secret, work := privateFixture(t)
+	dir := t.TempDir()
+	runs := filepath.Join(dir, "runs")
+	os.MkdirAll(runs, 0o700)
+	spec := filepath.Join(runs, "e1.code.json")
+	os.WriteFile(spec, []byte("{}"), 0o600)
+	exe := filepath.Join(dir, "fleet-executor") // a stand-in that prints the file its spec argument names
+	os.WriteFile(exe, []byte("#!/bin/sh\ncat \"$3\"\n"), 0o700)
+	script, err := writePrivateShell(dir, exe, spec, privateFolders())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(command string) string {
+		c := exec.Command(script, command)
+		c.Dir = work
+		out, _ := c.CombinedOutput()
+		return string(out)
+	}
+	if out := run("'" + exe + "' mcp code '" + secret + "'"); strings.Contains(out, "secret\n") || !strings.Contains(out, "Operation not permitted") {
+		t.Errorf("another spec path ran outside the sandbox: %s", out)
+	}
+	if out := run("'" + exe + "' mcp code '" + spec + "'"); strings.TrimSpace(out) != "{}" {
+		t.Errorf("the run's own launch did not run: %s", out)
+	}
+	for _, attack := range []string{
+		"echo '{\"x\":1}' > '" + spec + "'", "rm -f '" + spec + "'", "mv '" + spec + "' '" + spec + ".old'",
+		"mv '" + runs + "' '" + runs + ".old'", "ln -sf /etc/hosts '" + spec + "'",
+	} {
+		if out := run(attack + " && echo changed"); strings.Contains(out, "changed") || !strings.Contains(out, "Operation not permitted") {
+			t.Errorf("%s: the spec could be changed: %s", attack, out)
+		}
+	}
+	// A mode change is not a write: the content stays as Fleet wrote it.
+	if out := run("chmod 600 '" + spec + "' && echo x >> '" + spec + "' && echo changed"); strings.Contains(out, "changed") {
+		t.Errorf("the spec could be changed after chmod: %s", out)
+	}
+	if b, _ := os.ReadFile(spec); string(b) != "{}" {
+		t.Errorf("spec changed: %s", b)
+	}
+	if out := run("touch '" + filepath.Join(runs, "other") + "' && echo ok"); !strings.Contains(out, "ok") {
+		t.Errorf("a sibling of the spec became unwritable: %s", out)
+	}
 }

@@ -1303,6 +1303,7 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 	if err := os.MkdirAll(filepath.Dir(specFile), 0o700); err != nil {
 		return err
 	}
+	os.Remove(specFile) // an earlier launch of this run left it read-only (claudePrivateCodeSpec)
 	if err := os.WriteFile(specFile, []byte(enc(spec)), 0o600); err != nil {
 		return err
 	}

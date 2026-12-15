@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -36,13 +37,26 @@ func TestClaudePrivateSettingsDenyReadAndEdit(t *testing.T) {
 	var s struct {
 		Permissions struct{ Deny []string } `json:"permissions"`
 	}
-	if err := json.Unmarshal([]byte(claudePrivateSettings(privateFoldersFor("/Users/o[1]#"))), &s); err != nil {
+	if err := json.Unmarshal([]byte(claudePrivateSettings(privateFoldersFor("/Users/o[1]#"), "/x/runs/e 1.code.json")), &s); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`Read(//Users/o\[1\]\#/Documents/**)`, `Edit(//Users/o\[1\]\#/Desktop/**)`, `Read(//Volumes/**)`} {
+	for _, want := range []string{
+		`Read(//Users/o\[1\]\#/Documents/**)`, `Edit(//Users/o\[1\]\#/Desktop/**)`, `Read(//Volumes/**)`,
+		`Read(//Users/o\[1\]\#/Documents)`,                                                 // the folder itself, not only what is in it
+		`Read(//[uU][sS][eE][rR][sS]/[oO]\[1\]\#/[dD][oO][cC][uU][mM][eE][nN][tT][sS]/**)`, // any case
+		`Read(//System/Volumes/Data/Users/o\[1\]\#/Documents/**)`,                          // the firmlink path
+		`Edit(//[sS][yY][sS][tT][eE][mM]/[vV][oO][lL][uU][mM][eE][sS]/[dD][aA][tT][aA]/[uU][sS][eE][rR][sS]/[oO]\[1\]\#/[mM][oO][vV][iI][eE][sS])`,
+		`Edit(//x/runs/e 1.code.json)`, // the Code Mode spec stays unwritable
+	} {
 		if !slices.Contains(s.Permissions.Deny, want) {
-			t.Errorf("missing %s in %q", want, s.Permissions.Deny)
+			t.Errorf("missing %s", want)
 		}
+	}
+	if slices.Contains(s.Permissions.Deny, "Read(//System/Volumes/Data/Volumes/**)") {
+		t.Error("/Volumes has no firmlink form")
+	}
+	if got := gitignoreAnyCase(" a1#"); got != `\ [aA]1\#` {
+		t.Errorf("gitignoreAnyCase = %q", got)
 	}
 }
 
@@ -73,27 +87,33 @@ func TestWorkerRulesForbidHomeWideSearchForEveryHarness(t *testing.T) {
 	}
 }
 
+// Requirement: the Claude shell prefix parses, and only this run's Code Mode launch (its exact spec) runs outside the
+// sandbox; any other spec path, chained command or other server runs inside it.
 func TestPrivateShellScriptParsesAndRoutesCommands(t *testing.T) {
 	dir := t.TempDir()
 	profile := filepath.Join(dir, "it's.sb")
+	spec := filepath.Join(dir, "runs dir", "e1.code.json")
 	for _, executor := range []string{"/bin/fleet-exec", "/Users/o/Fleet Agent/bin/fleet exec", `/odd/$x"y`} {
-		script := filepath.Join(dir, "shell.sh")
-		text := privateShellScript(profile, executor, "/usr/bin/sandbox-exec")
-		if err := os.WriteFile(script, []byte(text), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		for _, sh := range [][]string{{"/bin/sh", "-n"}, {"/bin/bash", "--posix", "-n"}} {
-			if out, err := exec.Command(sh[0], append(sh[1:], script)...).CombinedOutput(); err != nil {
-				t.Errorf("%v rejects the script for %q: %v %s\n%s", sh, executor, err, out, text)
+		for _, sp := range []string{spec, "", `/a/it's "x".json`} {
+			script := filepath.Join(dir, "shell.sh")
+			text := privateShellScript(profile, executor, sp, "/usr/bin/sandbox-exec")
+			if err := os.WriteFile(script, []byte(text), 0o700); err != nil {
+				t.Fatal(err)
 			}
-		}
-		for _, want := range []string{"-f '" + filepath.Join(dir, `it'\''s.sb`) + "'"} {
-			if !strings.Contains(text, want) {
-				t.Errorf("script lacks %s:\n%s", want, text)
+			for _, sh := range [][]string{{"/bin/sh", "-n"}, {"/bin/bash", "--posix", "-n"}} {
+				if out, err := exec.Command(sh[0], append(sh[1:], script)...).CombinedOutput(); err != nil {
+					t.Errorf("%v rejects the script for %q %q: %v %s\n%s", sh, executor, sp, err, out, text)
+				}
+			}
+			if !strings.Contains(text, "-f '"+filepath.Join(dir, `it'\''s.sb`)+"'") {
+				t.Errorf("script lacks the profile:\n%s", text)
+			}
+			if sp == "" && strings.Contains(text, "mcp code") {
+				t.Errorf("no spec, still an exception:\n%s", text)
 			}
 		}
 	}
-	// Run the real script with a sandbox-exec stand-in that prints a marker before running the command.
+	// Run the real script with a sandbox-exec stand-in that prints a marker instead of running the command.
 	fake := filepath.Join(dir, "sandbox-exec")
 	os.WriteFile(fake, []byte("#!/bin/sh\necho wrapped\n"), 0o700)
 	bin := filepath.Join(dir, "Fleet Agent")
@@ -101,39 +121,45 @@ func TestPrivateShellScriptParsesAndRoutesCommands(t *testing.T) {
 	mcp := filepath.Join(bin, "fleet exec")
 	os.WriteFile(mcp, []byte("#!/bin/sh\necho unwrapped\n"), 0o700)
 	script := filepath.Join(dir, "route.sh")
-	os.WriteFile(script, []byte(privateShellScript(profile, mcp, fake)), 0o700)
-	spec := filepath.Join(dir, "code-spec.json")
+	os.WriteFile(script, []byte(privateShellScript(profile, mcp, spec, fake)), 0o700)
+	other := filepath.Join(dir, "home", "Documents", "s.txt")
+	esc := func(v string) string { return strings.ReplaceAll(v, " ", `\ `) }
 	for command, want := range map[string]string{
-		"\"" + mcp + "\" mcp code " + spec:                    "unwrapped",
-		"'" + mcp + "' mcp code '" + spec + "'":               "unwrapped",
-		"'" + mcp + "' mcp code \"" + spec + "\"":             "unwrapped",
-		"'" + mcp + "' mcp code " + spec + "; cat x":          "wrapped", // a chained command never rides on the exception
-		"'" + mcp + "' mcp code " + spec + " && cat x":        "wrapped",
-		"'" + mcp + "' mcp code " + spec + " | cat":           "wrapped",
-		"'" + mcp + "' mcp code $(cat x)":                     "wrapped",
-		"'" + mcp + "' mcp code `cat x`":                      "wrapped",
-		"'" + mcp + "' mcp code " + spec + " > ~/x":           "wrapped",
-		"'" + mcp + "' mcp code " + spec + "\ncat x":          "wrapped",
-		"'" + mcp + "' mcp code ":                             "wrapped",
-		"'" + mcp + "' mcp connection github":                 "wrapped", // other Fleet servers start no sandbox: they stay inside
-		"'" + mcp + "' mcp code " + spec + " " + mcp + " mcp": "unwrapped",
-		"echo hi '" + mcp + "' mcp code " + spec:              "wrapped",
-		"ls":                                                  "wrapped",
+		"'" + mcp + "' mcp code '" + spec + "'":         "unwrapped",
+		"\"" + mcp + "\" mcp code \"" + spec + "\"":     "unwrapped",
+		esc(mcp) + " mcp code " + esc(spec):             "unwrapped",
+		"'" + mcp + "' mcp code '" + other + "'":        "wrapped", // any other spec runs sandboxed
+		"'" + mcp + "' mcp code " + other:               "wrapped",
+		"'" + mcp + "' mcp code '" + spec + "x'":        "wrapped",
+		"'" + mcp + "' mcp code '" + spec + "' extra":   "wrapped",
+		"'" + mcp + "' mcp code '" + spec + "'; cat x":  "wrapped",
+		"'" + mcp + "' mcp code '" + spec + "'\ncat x":  "wrapped",
+		"'" + mcp + "' mcp code $(cat x)":               "wrapped",
+		"'" + mcp + "' mcp connection github":           "wrapped",
+		"echo hi '" + mcp + "' mcp code '" + spec + "'": "wrapped",
+		" '" + mcp + "' mcp code '" + spec + "'":        "wrapped",
+		"ls":                                            "wrapped",
 	} {
 		out, _ := exec.Command(script, command).Output()
 		if strings.TrimSpace(string(out)) != want {
 			t.Errorf("%q routed %q, want %q", command, out, want)
 		}
 	}
-	// A bare executable path (no spaces) needs no quotes.
-	bare := filepath.Join(dir, "fleet-executor")
-	os.WriteFile(bare, []byte("#!/bin/sh\necho unwrapped\n"), 0o700)
-	os.WriteFile(script, []byte(privateShellScript(profile, bare, fake)), 0o700)
-	for command, want := range map[string]string{bare + " mcp code " + spec: "unwrapped", bare + " mcp code " + spec + ";id": "wrapped"} {
-		out, _ := exec.Command(script, command).Output()
-		if strings.TrimSpace(string(out)) != want {
-			t.Errorf("%q routed %q, want %q", command, out, want)
+	os.WriteFile(script, []byte(privateShellScript(profile, mcp, "", fake)), 0o700)
+	if out, _ := exec.Command(script, "'"+mcp+"' mcp code '"+spec+"'").Output(); strings.TrimSpace(string(out)) != "wrapped" {
+		t.Errorf("without a spec the launch ran outside: %q", out)
+	}
+}
+
+func TestSpecWriteDenyNamesSpecAndEveryParent(t *testing.T) {
+	got := specWriteDeny("/nonexistent-fleet/runs/e.code.json")
+	for _, p := range []string{"/nonexistent-fleet/runs/e.code.json", "/nonexistent-fleet/runs", "/nonexistent-fleet", "/"} {
+		if !strings.Contains(got, `(deny file-write* (literal "`+p+`"))`) {
+			t.Errorf("missing %s in %s", p, got)
 		}
+	}
+	if specWriteDeny("") != "" {
+		t.Error("a deny without a spec")
 	}
 }
 
@@ -228,4 +254,38 @@ func legacyCodexSelectors(t *testing.T) {
 	old := codexPrivate
 	codexPrivate = func() []string { return nil }
 	t.Cleanup(func() { codexPrivate = old })
+}
+
+// Requirement: Claude's launch binds the prefix to the run's spec, makes the spec read-only, and a later launch of the
+// same run can still rewrite it.
+func TestClaudePrivateCodeSpecBindsLaunch(t *testing.T) {
+	dir := t.TempDir()
+	spec := filepath.Join(dir, "runs", "e1.code.json")
+	servers := M{}
+	if err := addCodeServer(servers, "code", &codeFleet{}, nil, filepath.Join(dir, "run.json"), spec, dir, codeAuthority{}); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	t.Setenv("FLEET_USER_HOME", filepath.Join(dir, "home"))
+	wrapper, err := writePrivateShell(dir, selfPath, "", privateFolders())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command("claude", "--settings", claudePrivateSettings(privateFolders(), ""))
+	c.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + wrapper}
+	if err := claudePrivateCodeSpec(c, servers); err != nil {
+		t.Fatal(err)
+	}
+	text, _ := os.ReadFile(wrapper)
+	if !strings.Contains(string(text), spec) || !strings.Contains(c.Args[2], "e1.code.json") {
+		t.Errorf("launch not bound to the spec: %s %q", text, c.Args)
+	}
+	if st, err := os.Stat(spec); err != nil || st.Mode().Perm() != 0o400 {
+		t.Errorf("spec mode %v %v", st.Mode(), err)
+	}
+	if err := addCodeServer(M{}, "code", &codeFleet{}, nil, filepath.Join(dir, "run.json"), spec, dir, codeAuthority{}); err != nil {
+		t.Errorf("a later launch could not rewrite the read-only spec: %v", err)
+	}
 }

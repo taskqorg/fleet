@@ -865,6 +865,7 @@ func mcpRun(args []string) error {
 		if err != nil {
 			return err
 		}
+		codeSpecPath = path // Claude's sh keeps it unwritable (shellArgv)
 		b, err := os.ReadFile(path)
 		if err != nil {
 			return err

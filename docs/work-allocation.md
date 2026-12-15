@@ -127,7 +127,7 @@ Antigravity applies the Gemini group to `gemini-*` models and the Claude and GPT
 
 A task whose text names an absolute path that exists on one platform only is placed on a host of that platform, or its data ships in `FLEET_INPUT_DIR`.
 
-- One tokenizer collects the named paths: the text splits on every Unicode whitespace character, each token loses the quotes and opening brackets before it and the punctuation after it (`. , ; : ! ? ) ] } > " ' `` ` ``), and a token that starts a host-only path counts once.
+- One tokenizer collects the named paths (`taskNamedPaths`). A path starts at a host-only prefix at the text's start, after a separator, after an opener, or after `= , ; :` (`path=/home/...`); a `file://` URI (with `localhost` or a drive letter) counts, percent-decoded, without its query. After an opener (ASCII, typographic and CJK quotes, guillemets, brackets, a Markdown link target) the path runs to the matching closer on the same line, spaces included. Otherwise it ends at the next separator: any Unicode white space, line or paragraph separator, or invisible format character (zero-width space and joiners, word joiner, byte order mark), or a CJK mark (`。、，；：！？…`). Trailing punctuation in any script is dropped, never `/ \ _ - * # % @ ~`. Each path counts once.
 - `/home/` and `/root` exist on Linux hosts, `/Users/` on macOS (`darwin`), and `X:\` or `X:/` on Windows (`win32`). A task naming paths of two platforms fits no host, in either order, unless an attachment ships one of them.
 - An attachment waives a path only when its file name is the path's last component, and one attachment waives one path. Any other attachment waives nothing.
 - The task text scanned is the turn message plus the linked task's title and expected outcome.

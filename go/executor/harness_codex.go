@@ -197,6 +197,8 @@ func claudeMCP(c *exec.Cmd, profile any, servers M, extra []string) {
 		}
 	}
 	c.Args = append(c.Args, "--mcp-config", enc(M{"mcpServers": config}), "--allowedTools", strings.Join(allowed, ","))
+	// On failure the prefix keeps no exception: Code Mode cannot start, and nothing runs outside the sandbox.
+	_ = claudePrivateCodeSpec(c, servers)
 }
 
 func (h harness) Protocol(cmd *exec.Cmd, root, native string, p map[string]any, servers map[string]any) (*exec.Cmd, Session) {
