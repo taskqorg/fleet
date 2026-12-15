@@ -557,11 +557,21 @@ func TestAgentSiteAccessCaptureTargetIsReadEligible(t *testing.T) {
 			t.Errorf("%+v: got %q, %q", tc, got, reason)
 		}
 	}
-	empty := &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb}
-	for requested, want := range map[string]string{"dev-next": "target_not_declared", "": "target_missing"} {
-		if target, reason := selectSiteTarget(empty, roles, "cs", "worker", "coding-worker", "read", requested); target != nil || reason != want {
-			t.Errorf("no targets, request %q: got %v, %q", requested, target, reason)
+	if target, reason := selectSiteTarget(config, roles, "cs", "worker", "pm", "read", "dev-next"); target != nil || reason != "role_not_bound_to_target" {
+		t.Errorf("role mapped to another profile: got %v, %q", target, reason)
+	}
+	if target, reason := selectSiteTarget(config, roles, "cs", "worker", "coding-worker", "write", "dev-admin"); target == nil || reason != "" || target.Id != "dev-admin" {
+		t.Errorf("write access to dev-admin: got %v, %q", target, reason)
+	}
+	for name, zero := range map[string]*contract.AgentSiteAccess{
+		"nil": nil, "web": {Mode: contract.AgentSiteAccessModeWeb}, "not_a_web_app": {Mode: contract.AgentSiteAccessModeNotAWebApp},
+	} {
+		if target, reason := selectSiteTarget(zero, roles, "cs", "worker", "coding-worker", "read", "dev-next"); target != nil || reason != "target_not_declared" {
+			t.Errorf("zero targets (%s), explicit id: got %v, %q", name, target, reason)
 		}
+	}
+	if target, reason := selectSiteTarget(&contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb}, roles, "cs", "worker", "coding-worker", "read", ""); target != nil || reason != "target_missing" {
+		t.Errorf("zero targets, omitted id: got %v, %q", target, reason)
 	}
 	for reason, want := range map[string]string{
 		"target_not_declared": "no site target with this id", "role_not_bound_to_target": "does not list the session role",

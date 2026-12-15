@@ -80,9 +80,16 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
 - An authorized project agent can start a task-linked verification session with `session_start`.
   Pass the task ID as `taskId`, the declared target ID as `siteTargetId`, a mapped `role` eligible for that
   target, `access: "read"`, `branch: false`, and a first-turn brief in `text`. Read-only sessions can select
-  targets with `verify_read_only` scope. They can also name the screenshot-opted `cs` target `dev-next` at
-  `https://dev-next.cyprus.bz` explicitly, whatever its scope; it is never chosen implicitly, and no other
-  target at that origin and no production `https://cyprus.bz` target qualifies. A refused `siteTargetId` answers 409
-  with the cause: `target_not_declared`, `role_not_bound_to_target` or `scope_not_eligible`, with an explanation. Fleet Review keeps its existing checkout and site-access restrictions.
+  targets with `verify_read_only` scope. Fleet Review keeps its existing checkout and site-access restrictions.
   The selection belongs to the new session and is revalidated on each run. Omit `siteTargetId` to use the
   existing default or sole eligible target. Selection requires the usual project, role, host, and site grant checks.
+- Read-only capture exception (decision 1B): a read-only session of project `cs` can select the target
+  `dev-next` whatever its scope, only when it passes `siteTargetId: "dev-next"`, the target's origin is
+  `https://dev-next.cyprus.bz` and the target lists the session role. An omitted `siteTargetId` never
+  selects it. Production `https://cyprus.bz` and every other target ID at that origin stay non-capturable
+  for read-only sessions.
+- A refused explicit `siteTargetId` answers 409 with the first failing cause and its explanation, checked in
+  this order: `target_not_declared` (no declared target has that ID, including a project with zero targets),
+  `role_not_bound_to_target` (the target does not list the session role, or the role is not mapped to the
+  session profile), `scope_not_eligible` (read-only access and neither `verify_read_only` scope nor the
+  exception above). A refusal with an omitted `siteTargetId` keeps its existing codes.

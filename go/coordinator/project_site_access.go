@@ -103,14 +103,14 @@ func validSiteProbe(t contract.AgentSiteTarget) bool {
 // Read-only execution access cannot select an operator principal, except an explicit request for the
 // screenshot-opted target (readCaptureTarget). A declared default applies only when eligible.
 func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, projectID, role, profile, access, targetID string) (*contract.AgentSiteTarget, string) {
+	if targetID != "" {
+		return selectRequestedSiteTarget(config, roles, projectID, role, profile, access, targetID)
+	}
 	if config == nil {
 		return nil, "applicability_unknown"
 	}
 	if config.Mode == contract.AgentSiteAccessModeNotAWebApp {
 		return nil, "not_a_web_app"
-	}
-	if len(config.Targets) == 0 && targetID != "" {
-		return nil, "target_not_declared"
 	}
 	if len(config.Targets) == 0 {
 		return nil, "target_missing"
@@ -122,18 +122,14 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, project
 	for i := range config.Targets {
 		target := &config.Targets[i]
 		if slices.Contains(target.Roles, role) &&
-			(target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly || access == "write" ||
-				readCaptureTarget(projectID, *target, targetID)) {
+			(target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly || access == "write") {
 			eligible = append(eligible, target)
 		}
 	}
 	for _, t := range eligible {
-		if t.Id == firstString(targetID, deref(config.DefaultTargetId)) {
+		if t.Id == deref(config.DefaultTargetId) {
 			return t, ""
 		}
-	}
-	if targetID != "" {
-		return nil, requestedTargetRefusal(config, role, targetID)
 	}
 	if len(eligible) == 0 {
 		return nil, "role_or_scope_not_eligible"
@@ -144,25 +140,32 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, project
 	return eligible[0], ""
 }
 
-// readCaptureTarget is the read-only exception of owner decision 1B (T-FLT-1110): only the exact
-// cs dev-next target at its opted-in origin, and only when the session names it.
-func readCaptureTarget(projectID string, target contract.AgentSiteTarget, requested string) bool {
-	return requested == contract.CyprusCaptureTargetID && target.Id == requested &&
-		contract.SiteCaptureTarget(projectID, target.Origin)
+// selectRequestedSiteTarget checks an explicit siteTargetId in the contract order: declared, role bound, scope.
+func selectRequestedSiteTarget(config *contract.AgentSiteAccess, roles rawObject, projectID, role, profile, access, targetID string) (*contract.AgentSiteTarget, string) {
+	var target *contract.AgentSiteTarget
+	if config != nil && config.Mode == contract.AgentSiteAccessModeWeb {
+		for i := range config.Targets {
+			if config.Targets[i].Id == targetID {
+				target = &config.Targets[i]
+			}
+		}
+	}
+	if target == nil {
+		return nil, "target_not_declared"
+	}
+	if role == "" || profile == "" || rawText(roles[role]) != profile || !slices.Contains(target.Roles, role) {
+		return nil, "role_not_bound_to_target"
+	}
+	if target.Scope != contract.AgentSiteAccessScopeVerifyReadOnly && access != "write" && !readCaptureTarget(projectID, *target) {
+		return nil, "scope_not_eligible"
+	}
+	return target, ""
 }
 
-// requestedTargetRefusal names the actual cause when an explicitly requested target is not selectable.
-func requestedTargetRefusal(config *contract.AgentSiteAccess, role, targetID string) string {
-	for _, t := range config.Targets {
-		if t.Id != targetID {
-			continue
-		}
-		if !slices.Contains(t.Roles, role) {
-			return "role_not_bound_to_target"
-		}
-		return "scope_not_eligible"
-	}
-	return "target_not_declared"
+// readCaptureTarget is the read-only exception of owner decision 1B (T-FLT-1110): only the exact
+// cs dev-next target at its opted-in origin. Only an explicit request reaches it.
+func readCaptureTarget(projectID string, target contract.AgentSiteTarget) bool {
+	return target.Id == contract.CyprusCaptureTargetID && contract.SiteCaptureTarget(projectID, target.Origin)
 }
 
 // siteTargetReasonText tells a worker why a site target was refused, not only the code.
@@ -171,7 +174,7 @@ func siteTargetReasonText(reason string) string {
 	case "target_not_declared":
 		return reason + " (the project declares no site target with this id)"
 	case "role_not_bound_to_target":
-		return reason + " (the target does not list the session role)"
+		return reason + " (the target does not list the session role, or the role is not mapped to the session profile)"
 	case "scope_not_eligible":
 		return reason + " (read-only sessions select only verify_read_only targets: start with write access or ask for a verify_read_only target)"
 	case "role_or_scope_not_eligible":
