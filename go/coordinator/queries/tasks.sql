@@ -448,7 +448,7 @@ LIMIT sqlc.narg(lim)::int;
 SELECT execution_count,executions_by_state,latest_result,open_questions FROM task_view WHERE task_id=$1;
 
 -- name: TaskDependencies :many
-SELECT d.depends_on_task_id AS id,d.kind,t.code,t.title,t.state::text AS state,t.wait_reason,task_result_ready(t.state,t.wait_reason)::boolean AS ready FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1;
+SELECT d.depends_on_task_id AS id,d.kind,t.code,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(t.state,t.wait_reason),false)::boolean AS ready FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1;
 
 -- name: TaskAcceptedResult :one
 -- A completed task's first accepted result in selection order ($2, a JSON array of ids), among the stored artifacts of
@@ -623,8 +623,10 @@ VALUES(@id,sqlc.narg(project_id),@title,sqlc.narg(expected_outcome),@completion_
  CASE WHEN @held::boolean THEN 'held' END,CASE WHEN @held::boolean THEN sqlc.narg(held_by)::text END,
  CASE WHEN @held::boolean THEN sqlc.narg(held_by_name)::text END,CASE WHEN @held::boolean THEN sqlc.narg(hold_reason)::text END,sqlc.narg(directed_by),sqlc.narg(directed_by),@priority);
 
--- name: TaskDependencyAdd :exec
-INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES(@task_id,@depends_on,'blocks',sqlc.narg(project_id)) ON CONFLICT DO NOTHING;
+-- name: TaskDependencyAdd :execrows
+-- Rows changed: 0 when the blocks link already exists; a revision_of link on the pair becomes blocks.
+INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES(@task_id,@depends_on,'blocks',sqlc.narg(project_id))
+ON CONFLICT (task_id,depends_on_task_id) DO UPDATE SET kind='blocks' WHERE task_dependency.kind<>'blocks';
 
 -- name: TaskExecutionSession :one
 SELECT session_id FROM execution WHERE id=$1;

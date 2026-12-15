@@ -23,7 +23,7 @@ export function TaskDependencies(props: { task: Task }) {
   const [code, setCode] = createSignal('');
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
-  const control = () => props.task.canControl === true && !['completed', 'failed', 'cancelled'].includes(props.task.state);
+  const control = () => props.task.canLinkTasks === true && !['completed', 'failed', 'cancelled'].includes(props.task.state);
   const blocks = () => props.task.dependencies.filter(d => d.kind === 'blocks');
   const suggestions = () => props.task.dependencySuggestions ?? [];
   const call = async (dependsOn: string, action: 'add' | 'remove') => {

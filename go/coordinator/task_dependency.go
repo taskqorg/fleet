@@ -7,14 +7,23 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
-
-	"github.com/jackc/pgx/v5"
 )
 
 var taskCodeRef = regexp.MustCompile(`^T-[A-Za-z][A-Za-z0-9]{1,4}-\d+$`)
 
 // dependencyHint finds a task code the text names as a predecessor: "after T-FLT-1", "depends on ...", "split from ...", "blocked by ...".
-var dependencyHint = regexp.MustCompile(`(?i)\b(?:after|depends on|split from|blocked by)\s+(T-[A-Z][A-Z0-9]{1,4}-\d+)`)
+// Quotes, backticks, emphasis and brackets may wrap the code; a longer token such as T-FLT-42suffix is no code.
+var dependencyHint = regexp.MustCompile("(?i)\\b(?:after|depends on|split from|blocked by)[\\s:]+[`*_\"'(\\[]*(T-[A-Z][A-Z0-9]{1,4}-[1-9][0-9]*)(?:[^A-Za-z0-9_-]|-[^0-9]|$)")
+
+// taskIDByCode resolves a current or superseded task code in the caller's scope; "" when unknown or hidden.
+func taskIDByCode(q *Request, code string) (string, error) {
+	code = strings.ToUpper(code)
+	found, err := resolveCodes(q, []string{code})
+	if c, ok := found[code]; ok && c.Type == "T" {
+		return c.Id, err
+	}
+	return "", err
+}
 
 // taskDependencySet adds or removes one blocks link on a live task: the single path behind the task card's control and the agent tool.
 func taskDependencySet(q *Request, r *contract.TaskDependencySetRequest) (contract.TaskDetail, error) {
@@ -27,12 +36,12 @@ func taskDependencySet(q *Request, r *contract.TaskDependencySetRequest) (contra
 	}
 	prerequisite := r.DependsOn
 	if taskCodeRef.MatchString(prerequisite) {
-		id, err := q.db().TaskIDByCode(q.ctx(), strings.ToUpper(prerequisite))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return none, errTaskPrerequisiteNotFound
-		}
+		id, err := taskIDByCode(q, prerequisite)
 		if err != nil {
 			return none, err
+		}
+		if id == "" {
+			return none, errTaskPrerequisiteNotFound
 		}
 		prerequisite = id
 	}
@@ -55,23 +64,19 @@ func dependencySuggestions(q *Request, t db.Task, linked []db.TaskDependenciesRo
 	if !openTask[string(t.State)] || deref(t.ProjectID) == "" {
 		return out, nil
 	}
-	seen := map[string]bool{strings.ToUpper(deref(t.Code)): true}
+	seen := map[string]bool{t.ID: true}
 	for _, l := range linked {
-		seen[strings.ToUpper(deref(l.Code))] = true
+		seen[l.ID] = true
 	}
 	for _, m := range dependencyHint.FindAllStringSubmatch(t.Title+"\n"+deref(t.ExpectedOutcome), -1) {
-		code := strings.ToUpper(m[1])
-		if seen[code] {
-			continue
-		}
-		seen[code] = true
-		id, err := q.db().TaskIDByCode(q.ctx(), code)
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
-		}
+		id, err := taskIDByCode(q, m[1])
 		if err != nil {
 			return nil, err
 		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
 		other, err := taskLoad(q, id)
 		if errors.Is(err, errNotFound) {
 			continue
@@ -82,7 +87,7 @@ func dependencySuggestions(q *Request, t db.Task, linked []db.TaskDependenciesRo
 		if deref(other.ProjectID) != deref(t.ProjectID) {
 			continue
 		}
-		out = append(out, contract.TaskDependencySuggestion{Id: id, Code: code, Title: other.Title, Phrase: strings.TrimSpace(m[0])})
+		out = append(out, contract.TaskDependencySuggestion{Id: id, Code: deref(other.Code), Title: other.Title, Phrase: strings.TrimSpace(m[0])})
 	}
 	return out, nil
 }

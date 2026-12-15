@@ -689,14 +689,14 @@ func (q *Queries) TaskDeliverySessions(ctx context.Context, taskIds []string) ([
 }
 
 const taskDependencies = `-- name: TaskDependencies :many
-SELECT d.depends_on_task_id AS id,d.kind,t.code,t.title,t.state::text AS state,t.wait_reason,task_result_ready(t.state,t.wait_reason)::boolean AS ready FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
+SELECT d.depends_on_task_id AS id,d.kind,t.code,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(t.state,t.wait_reason),false)::boolean AS ready FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
 `
 
 type TaskDependenciesRow struct {
 	ID         string
 	Kind       string
 	Code       *string
-	Title      *string
+	Title      string
 	State      string
 	WaitReason *string
 	Ready      bool
@@ -730,8 +730,9 @@ func (q *Queries) TaskDependencies(ctx context.Context, taskID string) ([]TaskDe
 	return items, nil
 }
 
-const taskDependencyAdd = `-- name: TaskDependencyAdd :exec
-INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES($1,$2,'blocks',$3) ON CONFLICT DO NOTHING
+const taskDependencyAdd = `-- name: TaskDependencyAdd :execrows
+INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES($1,$2,'blocks',$3)
+ON CONFLICT (task_id,depends_on_task_id) DO UPDATE SET kind='blocks' WHERE task_dependency.kind<>'blocks'
 `
 
 type TaskDependencyAddParams struct {
@@ -740,9 +741,13 @@ type TaskDependencyAddParams struct {
 	ProjectID *string
 }
 
-func (q *Queries) TaskDependencyAdd(ctx context.Context, arg TaskDependencyAddParams) error {
-	_, err := q.db.Exec(ctx, taskDependencyAdd, arg.TaskID, arg.DependsOn, arg.ProjectID)
-	return err
+// Rows changed: 0 when the blocks link already exists; a revision_of link on the pair becomes blocks.
+func (q *Queries) TaskDependencyAdd(ctx context.Context, arg TaskDependencyAddParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taskDependencyAdd, arg.TaskID, arg.DependsOn, arg.ProjectID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const taskDerivedDrift = `-- name: TaskDerivedDrift :one

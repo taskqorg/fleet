@@ -2599,9 +2599,6 @@ func insertTask(q *Request, v newTask) (string, error) {
 		if !openTask[string(dependent.State)] {
 			return "", fail(409, "The dependent task is closed")
 		}
-		if err := dependencyCycle(q, dependent.ID, v.DependsOn); err != nil {
-			return "", err
-		}
 	}
 	var heldBy, heldByName *string
 	if v.HoldReason != "" && (!v.Held || v.HoldReason != holdReasonFplan) {
@@ -2620,7 +2617,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 		return "", err
 	}
 	for _, d := range v.DependsOn {
-		if err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: id, DependsOn: d, ProjectID: v.ProjectID}); err != nil {
+		if _, err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: id, DependsOn: d, ProjectID: v.ProjectID}); err != nil {
 			return "", err
 		}
 	}
@@ -2628,7 +2625,11 @@ func insertTask(q *Request, v newTask) (string, error) {
 		if err := q.db().TaskLifecycleLock(q.ctx(), dependent.ID); err != nil {
 			return "", err
 		}
-		if err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: dependent.ID, DependsOn: id, ProjectID: dependent.ProjectID}); err != nil {
+		// The check runs with the new task and its prerequisites in place, so the path names the whole cycle.
+		if err := dependencyCycle(q, dependent.ID, []string{id}); err != nil {
+			return "", err
+		}
+		if _, err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: dependent.ID, DependsOn: id, ProjectID: dependent.ProjectID}); err != nil {
 			return "", err
 		}
 		if err := wakeTask(q, dependent.ID); err != nil {
@@ -2684,13 +2685,14 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 
 var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")
 
-func addTaskDependency(q *Request, params db.TaskDependencyAddParams) error {
-	err := q.db().TaskDependencyAdd(q.ctx(), params)
+// addTaskDependency reports whether it changed anything (false: the blocks link already existed).
+func addTaskDependency(q *Request, params db.TaskDependencyAddParams) (bool, error) {
+	n, err := q.db().TaskDependencyAdd(q.ctx(), params)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "task_dependency_depends_on_task_id_fkey" {
-		return errTaskPrerequisiteNotFound
+		return false, errTaskPrerequisiteNotFound
 	}
-	return err
+	return n > 0, err
 }
 
 // dependencyCycle refuses (409, naming the path by task codes) a blocks link from dependent to any of prerequisites that
@@ -2758,8 +2760,12 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 		}
 	}
 	if replacement != "" {
-		if err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: taskID, DependsOn: replacement, ProjectID: t.ProjectID}); err != nil {
+		changed, err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: taskID, DependsOn: replacement, ProjectID: t.ProjectID})
+		if err != nil {
 			return err
+		}
+		if !changed && blocker == "" {
+			return nil // the link already exists: no audit, wake or decision change
 		}
 	}
 	if err := audit(q, "task:"+taskID, "dependency", blocker, replacement, auditExtra{ProjectID: t.ProjectID}); err != nil {
@@ -2969,8 +2975,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		AcceptedBy: it.AcceptedBy, AcceptedAt: it.AcceptedAt, AcceptedArtifactIds: it.AcceptedArtifactIds, CreatedBy: it.CreatedBy, DirectedBy: it.DirectedBy,
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName, HoldReason: it.HoldReason,
-		CanControl: ptr(q.person != nil && !isViewer(q.person)),
-		Progress:   it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
+		CanControl:   ptr(q.person != nil && !isViewer(q.person)),
+		CanLinkTasks: ptr(mayEditProject(q) && it.ProjectId != nil && mayAccessProjectID(q.person, *it.ProjectId)),
+		Progress:     it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
 	outcomes, err := taskOutcomes(q, []string{id})
 	if err != nil {
 		return none, err
@@ -3066,8 +3073,8 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.Dependencies = make([]contract.TaskDependency, 0, len(deps))
 	for _, x := range deps {
-		d.Dependencies = append(d.Dependencies, contract.TaskDependency{Id: x.ID, Kind: x.Kind, Code: x.Code, Title: x.Title,
-			State: &x.State, WaitReason: x.WaitReason, Ready: &x.Ready})
+		d.Dependencies = append(d.Dependencies, contract.TaskDependency{Id: x.ID, Kind: x.Kind, Code: x.Code, Title: optStr(x.Title),
+			State: optStr(x.State), WaitReason: x.WaitReason, Ready: &x.Ready})
 	}
 	if d.DependencySuggestions, err = dependencySuggestions(q, t, deps); err != nil {
 		return none, err

@@ -77,15 +77,26 @@ func TestTaskDependencyCycle(t *testing.T) {
 			t.Fatalf("transitive message %q lacks the middle of the path", msg)
 		}
 	}
-	// A replacement is a link too.
-	code, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": "dep-cyc-a", "waiveDependencyId": "dep-none", "replaceDependencyId": "dep-cyc-c"}, e.ownerHeaders())
-	if code != 409 {
-		t.Fatalf("replace into a cycle = %d %v; want 409", code, body)
+	// A replacement is a link too: a real link is waived and replaced by one that closes a cycle; nothing changes.
+	d := depTask(t, e, "dep-cyc-d", "D", "")
+	if code, body := depSet(t, e, "dep-cyc-a", "dep-cyc-d", "add"); code != 200 {
+		t.Fatalf("a after d = %d %v", code, body)
 	}
-	// Create with an inverse link is refused the same way.
+	code, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": "dep-cyc-a", "waiveDependencyId": "dep-cyc-d", "replaceDependencyId": "dep-cyc-c"}, e.ownerHeaders())
+	want := "This link creates a cycle. " + a + " depends on " + c + ". " + c + " depends on " + b + ". " + b + " depends on " + a + "."
+	if msg, _ := body["message"].(string); code != 409 || msg != want {
+		t.Fatalf("replace into a cycle = %d %q; want 409 %q", code, msg, want)
+	}
+	var kept contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-cyc-a"}, e.ownerHeaders(), &kept)
+	if len(kept.Dependencies) != 1 || deref(kept.Dependencies[0].Code) != d {
+		t.Fatalf("a refused replace changed the links: %+v", kept.Dependencies)
+	}
+	// Create with an inverse link names the proposed task in the path: a -> new -> c -> b -> a.
 	code, body = e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": "desiign", "title": "New", "held": true, "blocksTaskId": "dep-cyc-a", "dependsOn": []string{"dep-cyc-c"}}, e.ownerHeaders())
-	if msg, _ := body["message"].(string); code != 409 || !strings.Contains(msg, "cycle") {
-		t.Fatalf("create into a cycle = %d %v; want 409", code, body)
+	msg, _ := body["message"].(string)
+	if code != 409 || !strings.Contains(msg, "cycle") || strings.Count(msg, " depends on ") != 4 {
+		t.Fatalf("create into a cycle = %d %q; want 409 with a four-step path through the new task", code, msg)
 	}
 }
 
@@ -132,5 +143,44 @@ func TestTaskDependencySuggestion(t *testing.T) {
 	e.opInto(t, "task_get", doc{"taskId": "dep-sug-b"}, e.ownerHeaders(), &linked)
 	if len(linked.DependencySuggestions) != 0 {
 		t.Fatalf("a linked task is still suggested: %+v", linked.DependencySuggestions)
+	}
+}
+
+// T-FLT-1106: a repeat add changes nothing; add over revision_of blocks.
+func TestTaskDependencyEdgeCases(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	depTask(t, e, "dep-edge-a", "A", "")
+	depTask(t, e, "dep-edge-b", "B", "")
+	lifecycleSQL(t, e, `INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES('dep-edge-b','dep-edge-a','revision_of','desiign')`)
+	if code, body := depSet(t, e, "dep-edge-b", "dep-edge-a", "add"); code != 200 {
+		t.Fatalf("add over revision_of = %d %v", code, body)
+	}
+	var kind string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT kind FROM task_dependency WHERE task_id='dep-edge-b'`).Scan(&kind); err != nil || kind != "blocks" {
+		t.Fatalf("kind = %q, %v; want blocks", kind, err)
+	}
+	// A repeat add leaves audit and decisions alone.
+	var before, after int
+	count := `SELECT count(*) FROM audit WHERE target='task:dep-edge-b' AND field='dependency'`
+	_ = e.ownerStore.pool.QueryRow(e.ctx, count).Scan(&before)
+	if code, body := depSet(t, e, "dep-edge-b", "dep-edge-a", "add"); code != 200 {
+		t.Fatalf("repeat add = %d %v", code, body)
+	}
+	_ = e.ownerStore.pool.QueryRow(e.ctx, count).Scan(&after)
+	if before != after {
+		t.Fatalf("a repeated add wrote %d audit rows", after-before)
+	}
+}
+
+func TestDependencyHintPattern(t *testing.T) {
+	for text, want := range map[string]string{
+		"after T-FLT-42 lands": "T-FLT-42", "Depends on `T-FLT-42`.": "T-FLT-42", "blocked by: **T-FLT-42**": "T-FLT-42",
+		"split from (T-FLT-42)": "T-FLT-42", "after T-FLT-42suffix": "", "after T-FLT-42": "T-FLT-42",
+	} {
+		m := dependencyHint.FindStringSubmatch(text)
+		if got := ""; (m == nil) != (want == "") || (m != nil && m[1] != want) {
+			_ = got
+			t.Errorf("%q: got %v, want %q", text, m, want)
+		}
 	}
 }

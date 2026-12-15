@@ -3270,6 +3270,7 @@ type TaskDetail struct {
 	AcceptedBy              *string                    `json:"acceptedBy"`
 	BotLink                 *BotTaskLink               `json:"botLink,omitempty"`
 	CanControl              *bool                      `json:"canControl,omitempty"`
+	CanLinkTasks            *bool                      `json:"canLinkTasks,omitempty"`
 	Code                    *string                    `json:"code"`
 	CompletionReportMissing *bool                      `json:"completionReportMissing,omitempty"`
 	CompletionRequirements  json.RawMessage            `json:"completionRequirements"`
