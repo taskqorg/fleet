@@ -4093,12 +4093,13 @@ func (v *WorkStallRecovery) Validate() error {
 }
 
 type WorkStallRow struct {
-	Code   *string `json:"code,omitempty"`
-	Kind   string  `json:"kind"`
-	Reason string  `json:"reason"`
-	Since  int64   `json:"since"`
-	TaskId string  `json:"taskId"`
-	Title  string  `json:"title"`
+	Code          *string `json:"code,omitempty"`
+	Kind          string  `json:"kind"`
+	Reason        string  `json:"reason"`
+	RunBudgetRuns *int64  `json:"runBudgetRuns,omitempty"`
+	Since         int64   `json:"since"`
+	TaskId        string  `json:"taskId"`
+	Title         string  `json:"title"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

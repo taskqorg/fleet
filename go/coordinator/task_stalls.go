@@ -225,6 +225,26 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
 		})
 	}
+	if len(out.Stalls) != 0 { // the budget text of a stalled task, whether or not the page lists the task (live.tsx)
+		ids := make([]string, len(out.Stalls))
+		for i, s := range out.Stalls {
+			ids[i] = s.TaskId
+		}
+		budget, err := typedRows[struct {
+			ID            string `db:"id"`
+			RunBudgetRuns *int64 `db:"run_budget_runs"`
+		}](q, "SELECT t.id,"+sqlRunBudgetRuns+" FROM task t WHERE t.id = ANY($1)", []any{ids})
+		if err != nil {
+			return out, err
+		}
+		runs := map[string]*int64{}
+		for _, b := range budget {
+			runs[b.ID] = b.RunBudgetRuns
+		}
+		for i := range out.Stalls {
+			out.Stalls[i].RunBudgetRuns = runs[out.Stalls[i].TaskId]
+		}
+	}
 	_, recovery := obs.Start(q.ctx(), "work_stalls_view.recovery", obs.KindInternal)
 	out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds)
 	recovery.End(err)

@@ -903,10 +903,40 @@ func TestTaskRunBudgetRunsOnRowAndDetail(t *testing.T) {
 		{"budget-row-writer", "task_id", "agent_run"},
 		{"budget-row-reviewer", "review_task_id", "agent_run"},
 		{"budget-row-pipeline", "task_id", "pipeline_step"},
+		{"budget-row-session", "session_id", "agent_run"},
 	} {
+		if c.col == "session_id" {
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id) VALUES ('budget-row-sess',$1)`, created.ID)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,session_id,data) VALUES ($1,$2,'running',$3,'budget-row-sess','{}')`, c.id, c.kind, pid)
+			want("active "+c.id, 0, false)
+			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, c.id)
+			want("after "+c.id, 7, true)
+			continue
+		}
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,`+c.col+`,data) VALUES ($1,$2,'running',$3,$4,'{}')`, c.id, c.kind, pid, created.ID)
 		want("active "+c.id, 0, false)
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, c.id)
 		want("after "+c.id, 7, true)
+	}
+	// work_stalls_view carries the count of a stalled task (the page may not list the task).
+	lifecycleSQL(t, e, `UPDATE task SET state='in_progress' WHERE id=$1`, created.ID)
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,stall_since) VALUES('budget-row-stall','stall:'||$1::text,'task-recovery',$2,'stalled',jsonb_build_object('taskId',$1::text,'stallKind','idle','reason','No recent activity'),now()-interval '2 hours')`, created.ID, pid)
+	var stalls contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &stalls)
+	if len(stalls.Stalls) != 1 || stalls.Stalls[0].RunBudgetRuns == nil || *stalls.Stalls[0].RunBudgetRuns != 7 {
+		t.Fatalf("work_stalls_view = %+v, want one stall with runBudgetRuns 7", stalls.Stalls)
+	}
+	// A reviewer run (review_task_id only) and the budget Problem carry the task in their changes, so an open task
+	// detail rereads when they change.
+	for _, q := range []string{
+		`SELECT task_id FROM change WHERE kind='execution' AND id='budget-row-reviewer' ORDER BY seq DESC LIMIT 1`,
+		`SELECT task_id FROM change WHERE kind='problem' AND id IN (SELECT id FROM problem WHERE source='task-run-budget') ORDER BY seq DESC LIMIT 1`,
+	} {
+		var got string
+		if err := e.app.store.Read(e.ctx, nil, func(r *Request) error {
+			return r.tx.QueryRow(e.ctx, q).Scan(&got)
+		}); err != nil || got != created.ID {
+			t.Fatalf("%s: task_id = %q (%v), want %q", q, got, err, created.ID)
+		}
 	}
 }

@@ -405,7 +405,7 @@ export function Live(props: { wall: boolean }) {
     .toSorted((a, b) => ms(b.since) - ms(a.since)));
   const work = createMemo(() => {
     const delivering = new Set(delivery().filter(i => IN_FLIGHT.has(i.stage)).map(i => i.taskId));
-    const ordinary = openList().filter(t => t.waitReason !== 'awaiting result' || isTaskActive(t)
+    const ordinary = openList().filter(t => t.waitReason !== 'awaiting result' || isTaskActive(t) || t.runBudgetRuns != null
       || delivering.has(t.id) || (t.stage && IN_FLIGHT.has(t.stage)))
       .toSorted((a, b) => Number(isTaskActive(b)) - Number(isTaskActive(a))
         || (WORK_ORDER[a.state] ?? 3) - (WORK_ORDER[b.state] ?? 3)
@@ -592,7 +592,7 @@ export function Live(props: { wall: boolean }) {
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
                       workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
                       state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined}
-                      before={<><Show when={task()?.runBudgetRuns != null && !isTaskActive(task()!)}><LiveStallReason reason={taskWorkLabel(task()!)} tone="attention" /></Show><Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show></>}
+                      before={<><Show when={task() && isTaskActive(task()!) ? undefined : (stall()?.runBudgetRuns ?? task()?.runBudgetRuns)} keyed>{runs => <LiveStallReason reason={runBudgetText(runs)} tone="attention" />}</Show><Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show></>}
                       time={stall() ? <LiveStallAge since={stall()!.since - offset()} /> : undefined} />} />;
                 }}</For>
               </ul>

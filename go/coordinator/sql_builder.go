@@ -1108,9 +1108,9 @@ var sqlActiveExec = `(SELECT e.state::text AS active_state,` + sqlJSONTime("e.st
 	`FROM execution e WHERE e.task_id=t.id AND e.kind<>'tool_run' AND e.state IN ('preparing','running') ORDER BY e.seq DESC LIMIT 1)`
 
 // sqlRunBudgetRuns: the runs counted by an open run-budget Problem of task t while no non-tool run (writer, reviewer,
-// pipeline step) of it is preparing or running; NULL otherwise (task_run_budget.go).
+// pipeline step, or one of its sessions) is preparing or running; NULL otherwise (task_run_budget.go).
 const sqlRunBudgetRuns = "(SELECT (pb.data->>'count')::bigint FROM problem pb WHERE pb.cause='task-run-budget:'||t.id AND pb.state='open' AND NOT EXISTS " +
-	"(SELECT 1 FROM execution x WHERE (x.task_id=t.id OR x.review_task_id=t.id) AND x.kind<>'tool_run' AND x.state IN ('preparing','running') AND x.tombstoned_at IS NULL) LIMIT 1) AS run_budget_runs"
+	"(SELECT 1 FROM execution x WHERE (x.task_id=t.id OR x.review_task_id=t.id OR EXISTS (SELECT 1 FROM session xs WHERE xs.id=x.session_id AND xs.task_id=t.id)) AND x.kind<>'tool_run' AND x.state IN ('preparing','running') AND x.tombstoned_at IS NULL) LIMIT 1) AS run_budget_runs"
 
 // sqlTaskListCols: the columns of taskListDBRow (tasks.go), then its group key g and sort key sk. last_started_at: the
 // latest agent turn's start (index execution_task_seq), so a row shows the time since the latest attempt.

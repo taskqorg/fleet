@@ -387,7 +387,7 @@ END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w 
    (NEW.state, NEW.pause_reason, NEW.wait_reason) IS DISTINCT FROM (OLD.state, OLD.pause_reason, OLD.wait_reason)) THEN
   task_signal := CASE WHEN NEW.pause_reason = 'held' THEN 'held' ELSE NEW.state::text END;
  END IF;
- ELSIF TG_TABLE_NAME IN ('task_derived', 'task_dependency') THEN k := 'task'; i := r.task_id; t := r.task_id; task_signal := ''; ELSIF TG_TABLE_NAME = 'execution' THEN IF r.kind = 'tool_run' THEN RETURN NULL; END IF; k := 'execution'; i := r.id; t := r.task_id; s := r.session_id; h := r.host_id;
+ ELSIF TG_TABLE_NAME IN ('task_derived', 'task_dependency') THEN k := 'task'; i := r.task_id; t := r.task_id; task_signal := ''; ELSIF TG_TABLE_NAME = 'execution' THEN IF r.kind = 'tool_run' THEN RETURN NULL; END IF; k := 'execution'; i := r.id; t := coalesce(r.task_id, r.review_task_id); s := r.session_id; h := r.host_id;
  IF TG_OP = 'DELETE' THEN
   signal := '';
  ELSE
@@ -405,7 +405,7 @@ END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w 
   AND NOT (NEW.rule = 'agent-run-gap' AND starts_with(NEW.cause, 'gap:run:')
    AND right(NEW.cause, length(':unobserved-edit')) = ':unobserved-edit'
    AND (OLD.data->>'class', OLD.data->>'url') IS DISTINCT FROM (NEW.data->>'class', NEW.data->>'url')) THEN RETURN NULL; END IF;
- k := 'problem'; i := r.id; ELSIF TG_TABLE_NAME IN ('work_plan', 'board_message') THEN k := 'board'; i := r.scope_kind || ':' || r.scope_id; IF r.scope_kind = 'task' THEN t := r.scope_id; ELSIF r.scope_kind = 'session' THEN s := r.scope_id; END IF; ELSE RETURN NULL; END IF; INSERT INTO change(kind, id, task_id, session_id, host_id, project_id, op, actor, holder, setting_target, execution_watch_signal, task_watch_state) VALUES (k, i, t, s, h, r.project_id, left(TG_OP, 1), nullif(current_setting('fleet.actor', true), ''), w, st, signal, task_signal); PERFORM fleet_enqueue_wake('fleet_change', ''); RETURN NULL; END $function$;
+ k := 'problem'; i := r.id; IF r.source = 'task-run-budget' THEN t := r.data->>'taskId'; END IF; ELSIF TG_TABLE_NAME IN ('work_plan', 'board_message') THEN k := 'board'; i := r.scope_kind || ':' || r.scope_id; IF r.scope_kind = 'task' THEN t := r.scope_id; ELSIF r.scope_kind = 'session' THEN s := r.scope_id; END IF; ELSE RETURN NULL; END IF; INSERT INTO change(kind, id, task_id, session_id, host_id, project_id, op, actor, holder, setting_target, execution_watch_signal, task_watch_state) VALUES (k, i, t, s, h, r.project_id, left(TG_OP, 1), nullif(current_setting('fleet.actor', true), ''), w, st, signal, task_signal); PERFORM fleet_enqueue_wake('fleet_change', ''); RETURN NULL; END $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_conn_meta_all()
  RETURNS TABLE(id text, provider text)
