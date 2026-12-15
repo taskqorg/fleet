@@ -682,18 +682,21 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 		name, state, answer, op string
 		held, spent, closed     bool
 		reopened, otherHost     bool
+		olderExternal           bool
 	}{
-		{"approved", "answered", allow.Label, "record_code_review", true, false, false, false, false},
-		{"declined", "answered", keep.Label, "record_code_review", false, false, false, false, false},
-		{"unanswered", "open", "", "record_code_review", false, false, false, false, false},
-		{"other operation", "answered", allow.Label, "publish_draft", false, false, false, false, false},
-		{"spent by a recorded review", "answered", allow.Label, "record_code_review", false, true, false, false, false},
-		{"blocker closed", "answered", allow.Label, "record_code_review", false, false, true, false, false},
-		{"blocker closed and reopened", "answered", allow.Label, "record_code_review", false, false, false, true, false},
-		{"approval on another host", "answered", allow.Label, "record_code_review", false, false, false, false, true},
-		{"unmarked allow label", "answered", "Allow no additional review", "record_code_review", false, false, false, false, false},
-		{"unmarked grant label", "answered", "Grant one exact-head review", "record_code_review", false, false, false, false, false},
-		{"answer matching no choice", "answered", "Allow one exact-head review.", "record_code_review", false, false, false, false, false},
+		{"approved", "answered", allow.Label, "record_code_review", true, false, false, false, false, false},
+		{"declined", "answered", keep.Label, "record_code_review", false, false, false, false, false, false},
+		{"unanswered", "open", "", "record_code_review", false, false, false, false, false, false},
+		{"other operation", "answered", allow.Label, "publish_draft", false, false, false, false, false, false},
+		{"spent by a recorded review", "answered", allow.Label, "record_code_review", false, true, false, false, false, false},
+		{"blocker closed", "answered", allow.Label, "record_code_review", false, false, true, false, false, false},
+		{"blocker closed and reopened", "answered", allow.Label, "record_code_review", false, false, false, true, false, false},
+		{"approval on another host", "answered", allow.Label, "record_code_review", false, false, false, false, true, false},
+		{"unmarked allow label", "answered", "Allow no additional review", "record_code_review", false, false, false, false, false, false},
+		{"unmarked grant label", "answered", "Grant one exact-head review", "record_code_review", false, false, false, false, false, false},
+		{"answer matching no choice", "answered", "Allow one exact-head review.", "record_code_review", false, false, false, false, false, false},
+		{"declined grant behind an older external decision", "answered", keep.Label, "record_code_review", false, false, false, false, false, true},
+		{"open grant behind an older external decision", "open", "", "record_code_review", false, false, false, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -712,6 +715,15 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 				blocker, "publishing:"+blocker, project, jsonBytes(publishingBlockerData{Delivery: ref}), blockerState)
 			if tc.reopened {
 				lifecycleSQL(t, e, `UPDATE problem SET reopened=reopened+1 WHERE id=$1`, blocker)
+			}
+			if tc.olderExternal {
+				// An older maintainer decision on the same head keeps its hold under any grant that holds nothing.
+				choice := contract.DeliveryAuthorityChoice{Label: "Close PR, keep branch", Consequence: "The maintainer closes it."}
+				external := deliveryAuthorityQuestion{ProblemID: newID(), Policy: "invented-policy", Target: ref,
+					Decision: contract.DeliveryAuthorityDecision{Authority: "external_authority", Choices: []contract.DeliveryAuthorityChoice{choice}}}
+				lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
+					VALUES($1,$2,$3,'operator_decision','answered','Invented maintainer decision',$4,$5,$6)`,
+					newID(), project, id, testOwnerEmail, choice.Label, jsonBytes(external))
 			}
 			approval := deliveryAuthorityQuestion{ProblemID: blocker, Policy: "invented-policy", Target: ref,
 				Decision: contract.DeliveryAuthorityDecision{Authority: "project_policy", Recommendation: allow.Label,
@@ -743,8 +755,8 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if (wait.Reason != "") != tc.held || wait.Duty != tc.held {
-				t.Errorf("held=%v duty=%v, want held=%v", wait.Reason != "", wait.Duty, tc.held)
+			if (wait.Reason != "") != (tc.held || tc.olderExternal) || wait.Duty != tc.held {
+				t.Errorf("held=%v duty=%v, want held=%v duty=%v", wait.Reason != "", wait.Duty, tc.held || tc.olderExternal, tc.held)
 			}
 			// Repeating the escalation for a held grant never reopens the owner decision.
 			var escalated error
@@ -775,6 +787,31 @@ func TestGrantMarkerOnlyOnGrantAuthority(t *testing.T) {
 		grant := authority == "project_grant" || authority == "project_policy"
 		if (err == nil) != grant {
 			t.Errorf("%s: err=%v, want accepted=%v", authority, err, grant)
+		}
+	}
+	allow := contract.DeliveryAuthorityChoice{Label: "Allow", Consequence: "x", Grants: &granted}
+	keep := contract.DeliveryAuthorityChoice{Label: "Keep", Consequence: "y"}
+	markedKeep := keep
+	markedKeep.Grants = &granted
+	for _, tc := range []struct {
+		name           string
+		recommendation string
+		choices        []contract.DeliveryAuthorityChoice
+		ok             bool
+	}{
+		{"one marked recommended choice", "Allow", []contract.DeliveryAuthorityChoice{allow, keep}, true},
+		{"marked decline", "Allow", []contract.DeliveryAuthorityChoice{{Label: "Allow", Consequence: "x"}, markedKeep}, false},
+		{"every choice marked", "Allow", []contract.DeliveryAuthorityChoice{allow, markedKeep}, false},
+		{"marked choice not recommended", "Keep", []contract.DeliveryAuthorityChoice{allow, keep}, false},
+	} {
+		d := contract.DeliveryAuthorityDecision{Authority: "project_grant", Check: "c", Diagnosis: "d", Attempts: "a", Uncertainty: "u", Waiting: "w",
+			Recommendation: tc.recommendation, Choices: tc.choices}
+		_, _, card, err := deliveryAuthorityCopy("title", d)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err=%v, want accepted=%v", tc.name, err, tc.ok)
+		}
+		if tc.ok && !strings.Contains(card, "Allow — x "+grantingChoiceNote) {
+			t.Errorf("%s: card %q does not show which answer approves", tc.name, card)
 		}
 	}
 }

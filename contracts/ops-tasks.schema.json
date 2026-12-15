@@ -313,7 +313,7 @@
       "properties": {
         "label": {"type": "string", "description": "A distinct choice label. One nonempty trimmed line of up to 30 Unicode code points."},
         "consequence": {"type": "string", "description": "What happens if the owner chooses this option. One nonempty trimmed line of up to 200 Unicode code points."},
-        "grants": {"type": "boolean", "description": "Set true on the choice that grants the one exact-head record_code_review the blocker needs. Only project_grant and project_policy decisions accept it. Fleet reads this marker, never the label text."}
+        "grants": {"type": "boolean", "description": "Set true on the one choice that grants the one exact-head record_code_review the blocker needs. Only project_grant and project_policy decisions accept it, on exactly one choice, which must be the recommendation. The owner card names the approving answer. Fleet reads this marker, never the label text."}
       }
     },
     "DeliveryAuthorityDecision": {

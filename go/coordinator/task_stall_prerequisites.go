@@ -201,21 +201,19 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 			!strings.EqualFold(target.Repo, change.Repo) || target.Number != change.Number || target.Branch != change.Branch || target.Head != change.HeadSha {
 			continue
 		}
-		// A project grant or policy decision is a recorded approval only for an approving answer
-		// on the exact-head review. Its admission blocker stays with technical Problems duty; a
-		// declined choice leaves recovery to its ordinary owner path, and another operation's
-		// decision never hides this review approval.
+		// A project grant or policy decision is a recorded approval only for a held, marked answer
+		// on the exact-head review. Its admission blocker stays with technical Problems duty. Any
+		// other grant or policy decision (open, declined, spent, another operation) holds nothing
+		// and never hides an older external-authority decision on the same head.
 		granted := d.Decision.Authority == "project_policy" || d.Decision.Authority == "project_grant"
-		if granted && target.Operation != "record_code_review" {
-			continue
-		}
-		if row.State != db.QuestionStateAnswered || row.AnsweredBy == nil {
-			return none, nil // The newer decision carries its own authority.
-		}
 		if granted {
-			if held, err := heldReviewGrant(q, *t.ProjectID, d, row); err != nil || !held {
+			if held, err := heldReviewGrant(q, *t.ProjectID, d, row); err != nil {
 				return none, err
+			} else if !held {
+				continue
 			}
+		} else if row.State != db.QuestionStateAnswered || row.AnsweredBy == nil {
+			return none, nil // The newer decision carries its own authority.
 		}
 		for _, choice := range d.Decision.Choices {
 			if choice.Label == deref(row.Answer) {

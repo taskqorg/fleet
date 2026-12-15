@@ -575,19 +575,31 @@ func deliveryAuthorityCopy(title string, d contract.DeliveryAuthorityDecision) (
 		return "", nil, "", fail(400, "Supply two to four choices and their consequences")
 	}
 	var lines []string
+	marked := ""
 	for _, c := range d.Choices {
 		if !deliveryDecisionLine(c.Label, 30) || !deliveryDecisionLine(c.Consequence, 200) || slices.Contains(labels, c.Label) {
 			return "", nil, "", fail(400, "Supply distinct choice labels and one consequence per choice, using entity codes")
 		}
-		if choiceGrants(c) && d.Authority != "project_grant" && d.Authority != "project_policy" {
-			return "", nil, "", fail(400, "Only a project grant or policy decision can mark a granting choice")
+		line := c.Label + " — " + c.Consequence
+		if choiceGrants(c) {
+			if d.Authority != "project_grant" && d.Authority != "project_policy" {
+				return "", nil, "", fail(400, "Only a project grant or policy decision can mark a granting choice")
+			}
+			if marked != "" {
+				return "", nil, "", fail(400, "Mark at most one granting choice")
+			}
+			marked = c.Label
+			line += " " + grantingChoiceNote
 		}
 		labels = append(labels, c.Label)
-		lines = append(lines, c.Label+" — "+c.Consequence)
+		lines = append(lines, line)
 	}
 	recommended := slices.Index(labels, d.Recommendation)
 	if recommended < 0 {
 		return "", nil, "", fail(400, "Recommend one of the listed choices")
+	}
+	if marked != "" && marked != d.Recommendation {
+		return "", nil, "", fail(400, "Mark only the recommended choice as the granting choice")
 	}
 	if recommended > 0 {
 		label, line := labels[recommended], lines[recommended]
@@ -744,5 +756,9 @@ func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAutho
 	return q.db().ProblemsWoken(q.ctx(), []string{p.ID})
 }
 
-// choiceGrants: the owner-marked choice that grants the exact-head review.
+// grantingChoiceNote tells the owner, on the card, which answer approves the review.
+const grantingChoiceNote = "(this answer approves the one exact-head review)"
+
+// choiceGrants: the choice the asking bot marked as granting the exact-head review. Fleet accepts at most one
+// such mark, only on the recommended choice, and shows it on the owner's card, so the owner sees which answer approves.
 func choiceGrants(c contract.DeliveryAuthorityChoice) bool { return c.Grants != nil && *c.Grants }
