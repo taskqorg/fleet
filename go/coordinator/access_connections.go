@@ -30,12 +30,17 @@ func isAccessProvider(p string) bool {
 // a long server name.
 const accessConnectionNameLimit = 63
 
-// accessConnName finds a name that is neither held by a live grant nor assigned to an existing connection.
-func accessConnName(q *Request, g accessGrant) (string, error) {
-	base := strings.TrimPrefix(accessOSUser(g.ProjectID), "fleet-")
+func accessConnBase(project string) string {
+	base := strings.TrimPrefix(accessOSUser(project), "fleet-")
 	if base == "" || base[0] < 'a' || base[0] > 'z' {
 		base = "p" + base
 	}
+	return base
+}
+
+// accessConnName finds a name that is neither held by a live grant nor assigned to an existing connection.
+func accessConnName(q *Request, g accessGrant) (string, error) {
+	base := accessConnBase(g.ProjectID)
 	server := strings.Trim(accessNameStrip.ReplaceAllString(strings.ToLower(g.ServerID), "-"), "-")
 	serverBase := base + "-" + server
 	kind := "-" + g.Kind

@@ -699,8 +699,8 @@ func init() {
 }
 
 // pendingGrantProvisions: a pending scoped grant of this task covers the missing connection only when
-// the provisioning naming function gives it exactly the reported name, and that name carries the grant's
-// server. A short name (no server) is free for any server, so it proves nothing and keeps the card.
+// the provisioning naming function gives it exactly the reported name, and that name is the
+// server-qualified form (<project>-<server>-<kind>...). A short name (no server) is free for any server, so it proves nothing and keeps the card.
 // A YouTrack grant binds an existing connection and provisions none.
 func pendingGrantProvisions(q *Request, taskID, name string) (bool, error) {
 	if name == "" {
@@ -721,7 +721,7 @@ func pendingGrantProvisions(q *Request, taskID, name string) (bool, error) {
 		server := strings.Trim(accessNameStrip.ReplaceAllString(strings.ToLower(g.ServerID), "-"), "-")
 		if got, err := accessConnName(q, g); err != nil {
 			return false, err
-		} else if got == name && server != "" && strings.Contains(got, "-"+server+"-"+g.Kind) {
+		} else if got == name && server != "" && strings.HasPrefix(got, accessConnBase(g.ProjectID)+"-"+server+"-"+g.Kind) {
 			return true, nil
 		}
 	}
