@@ -245,12 +245,10 @@ function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focus
                   label="Tasks by state"
                   counts={counts()}
                   active={(props.page.view.state ?? []) as StateOf<'task'>[]}
+                  within={(props.page.list.shownView.state ?? []) as StateOf<'task'>[]}
                   hideZero
                   onAll={() => props.page.set({ state: [] })}
-                  onToggle={s => {
-                    const cur = (props.page.view.state ?? []) as StateOf<'task'>[];
-                    props.page.set({ state: cur.includes(s) ? cur.filter(x => x !== s) : [...cur, s] });
-                  }}
+                  onToggle={s => props.page.set({ state: [s] })}
                 />
               </DetailSection>
             </Match>
