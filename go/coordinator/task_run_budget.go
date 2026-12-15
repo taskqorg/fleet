@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -74,9 +77,10 @@ func projectTaskRunBudget(q *Request, projectID string) int64 {
 }
 
 type taskRunBudgetPending struct {
-	task   db.Task
-	count  int64
-	budget int64
+	task     db.Task
+	count    int64
+	budget   int64
+	approval *singleRunApproval // set when a recorded single-run decision admits this run at the budget
 }
 
 type taskRunBudgetAudit struct {
@@ -240,9 +244,159 @@ func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBud
 		return nil, err
 	}
 	if count >= budget {
-		return nil, fail(409, taskRunBudgetMessage(count))
+		approval, err := findSingleRunApproval(q, s, t)
+		if err != nil {
+			return nil, err
+		}
+		if approval == nil {
+			return nil, fail(409, taskRunBudgetMessage(count))
+		}
+		return &taskRunBudgetPending{task: t, count: count, budget: budget, approval: approval}, nil
 	}
 	return &taskRunBudgetPending{task: t, count: count, budget: budget}, nil
+}
+
+const (
+	singleRunWriterAnswer = "Allow one writer turn"
+	singleRunReviewAnswer = "Allow one exact-head review"
+	singleRunAuditField   = "run-budget-single-run"
+)
+
+type singleRunApproval struct {
+	QuestionID   string `json:"questionId"`
+	QuestionCode string `json:"questionCode,omitempty"`
+	Answer       string `json:"answer"`
+	SessionID    string `json:"sessionId"`
+	Head         string `json:"head,omitempty"`
+	ExecutionID  string `json:"executionId,omitempty"`
+	Count        int64  `json:"count"`
+	Budget       int64  `json:"budget"`
+}
+
+var (
+	singleRunHexToken       = regexp.MustCompile(`(?i)\b([0-9a-f]{7,40})\b`)
+	singleRunExcludedClause = regexp.MustCompile(`(?i)\b(?:superseded|excluded)\b`)
+)
+
+// isSingleRunReviewSession is the single predicate classifying a session as a review run for single-run
+// approval matching: reviewer role, review task, review head, review choice, or a reviewer profile
+// (standard reviewer profile or the project's mapped roles.reviewer profile).
+func isSingleRunReviewSession(q *Request, s *agentSession, projectID string) bool {
+	if s.Role == "reviewer" || s.ReviewTaskID != "" || s.ReviewHead != "" || s.ReviewChoice != "" {
+		return true
+	}
+	if prof, ok := profileOf(s.AgentConfig); ok && prof.ID != "" {
+		if standardReviewChoice(prof.ID) != "" {
+			return true
+		}
+		if projectID != "" && presetSettingsOf(projectSettingsOf(q, projectID)).Roles["reviewer"] == prof.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// singleRunTextNamesHead reports whether text contains a standalone 7-40 character hex prefix of head
+// outside clauses marked superseded or excluded. Short prefixes (< 40 chars) must include at least one
+// hex letter (a-f) so pure-decimal build counters or dates never match.
+func singleRunTextNamesHead(text, head string) bool {
+	head = strings.ToLower(head)
+	if !contract.ValidPublishingSHA(head) {
+		return false
+	}
+	clauses := strings.FieldsFunc(text, func(r rune) bool { return r == '.' || r == ';' || r == '\n' })
+	for _, clause := range clauses {
+		if singleRunExcludedClause.MatchString(clause) {
+			continue
+		}
+		for _, m := range singleRunHexToken.FindAllStringSubmatch(strings.ToLower(clause), -1) {
+			tok := m[1]
+			if len(tok) < 40 && !strings.ContainsAny(tok, "abcdef") {
+				continue
+			}
+			if strings.HasPrefix(head, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// findSingleRunApproval finds the oldest answered, unconsumed authority decision of this task that approves
+// exactly this admission: one writer turn for a non-review run, or one review of the task's current open
+// linked PR/MR head when the decision text contains a 7-40 character hex prefix of that head as a token.
+// The decision must be addressed to the Fleet owner and answered by the owner personally (singleRunOwnerAnswer);
+// it is spent by the admission that uses it. The budget baseline is untouched; the admitted run is counted.
+func findSingleRunApproval(q *Request, s *agentSession, t db.Task) (*singleRunApproval, error) {
+	projectID := firstString(deref(t.ProjectID), s.ProjectID)
+	review := isSingleRunReviewSession(q, s, projectID)
+	want := singleRunWriterAnswer
+	head := ""
+	if review {
+		want = singleRunReviewAnswer
+		head = strings.ToLower(s.ReviewHead)
+		if !contract.ValidPublishingSHA(head) {
+			return nil, nil
+		}
+		pr, open, err := liveReviewConvergencePR(q, t.ID, projectID)
+		if err != nil {
+			return nil, err
+		}
+		if !open || !contract.ValidPublishingSHA(strings.ToLower(pr.HeadSha)) || strings.ToLower(pr.HeadSha) != head {
+			return nil, nil
+		}
+	}
+	rows, err := q.db().TaskSingleRunApprovals(q.ctx(), t.ID)
+	if err != nil {
+		return nil, err
+	}
+	owner := ownerEmail(q)
+	for _, row := range rows {
+		if deref(row.Answer) != want || row.AnsweredAt == nil || owner == "" || deref(row.AddressedTo) != owner ||
+			deref(row.ProjectID) != deref(t.ProjectID) {
+			continue
+		}
+		if approver := q.peopleSnapshot().person(deref(row.AnsweredBy)); approver == nil || !approver.Owner || approver.machine() ||
+			deref(row.AnsweredBy) != owner {
+			continue
+		}
+		var options []string
+		_ = json.Unmarshal(row.Options, &options)
+		if !slices.Contains(options, want) {
+			continue
+		}
+		if review && !singleRunTextNamesHead(row.Text, head) {
+			continue
+		}
+		return &singleRunApproval{QuestionID: row.ID, QuestionCode: deref(row.Code), Answer: want,
+			SessionID: s.ID, Head: head}, nil
+	}
+	return nil, nil
+}
+
+const singleRunOwnerAnswerField = "run-budget-owner-answer"
+
+// singleRunOwnerAnswer reports whether q is the Fleet owner answering personally: a signed-in human owner, not an
+// agent execution acting for the owner, an outside agent on the owner's hub connection, a project app, a host, a bot
+// or an operator such as site-agents. Only such an answer admits a run past the task run budget.
+func singleRunOwnerAnswer(q *Request) bool {
+	p := q.person
+	if p == nil || !p.Owner || p.machine() || q.agent != "" || q.hubFleet != nil || q.hubProject != "" || q.caller != nil || q.host != nil {
+		return false
+	}
+	entry := q.peopleSnapshot().person(p.Email)
+	return entry != nil && entry.Owner && !entry.machine()
+}
+
+// recordSingleRunOwnerAnswer marks, with the answer, a single-run decision the owner answered personally. Without
+// this entry the decision never admits a run (TaskSingleRunApprovals).
+func recordSingleRunOwnerAnswer(q *Request, row db.Question, answer string, project *string) error {
+	if row.Kind != db.QuestionKindOperatorDecision || row.TaskID == nil ||
+		(answer != singleRunWriterAnswer && answer != singleRunReviewAnswer) || !singleRunOwnerAnswer(q) {
+		return nil
+	}
+	return audit(q, "question:"+row.ID, singleRunOwnerAnswerField, nil, map[string]string{"answer": answer, "taskId": *row.TaskID},
+		auditExtra{ProjectID: project, Reason: "the Fleet owner answered personally: one run past the task run budget"})
 }
 
 // recordTaskRunBudgetReached records the task audit entry and opens one Problem when the newly
@@ -250,6 +404,13 @@ func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBud
 func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, executionID string) error {
 	if pending == nil {
 		return nil
+	}
+	if a := pending.approval; a != nil {
+		// Consume the decision in the admission's transaction: a refused or failed admission rolls it back and
+		// leaves it unconsumed, a replayed admission finds it consumed. The Problem stays as raised.
+		a.ExecutionID, a.Count, a.Budget = executionID, pending.count+1, pending.budget
+		return audit(q, "task:"+pending.task.ID, singleRunAuditField, nil, a, auditExtra{ProjectID: pending.task.ProjectID,
+			Reason: "single-run decision " + a.QuestionCode + " admitted one run past the budget (" + a.Answer + ")"})
 	}
 	newCount := pending.count + 1
 	if newCount < pending.budget {

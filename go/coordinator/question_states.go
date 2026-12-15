@@ -113,6 +113,9 @@ func recordQuestionAnswer(q *Request, row db.Question, answer, by string) (bool,
 		auditExtra{ProjectID: project, AskedBy: row.AskedBy, AnsweredBy: &by}); err != nil {
 		return true, err
 	}
+	if err := recordSingleRunOwnerAnswer(q, row, answer, project); err != nil {
+		return true, err
+	}
 	return true, applyTaskRunBudgetAnswer(q, row, answer)
 }
 

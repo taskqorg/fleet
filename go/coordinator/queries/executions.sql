@@ -340,6 +340,35 @@ WHERE pb.cause = 'task-run-budget:' || @task_id::text AND pb.state = 'open' AND 
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id = @task_id::text AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
 LIMIT 1;
 
+-- name: TaskSingleRunApprovals :many
+-- Answered, unspent single-run decisions of a task that the Fleet owner answered personally, oldest first
+-- (docs/contracts/task-lifecycle.md#run-budget). The owner's own answer is the "run-budget-owner-answer" question
+-- audit entry written with the answer; an agent, outside agent, bot or operator answer has none. A decision is spent
+-- by its "run-budget-single-run" task audit entry, written in the admitting transaction: a rolled-back admission
+-- leaves it unspent, and nothing after the commit (failure, tombstone, restart, replan) makes it unspent again.
+SELECT q.* FROM question q
+WHERE q.task_id = @task_id::text
+  AND q.kind = 'operator_decision'
+  AND q.state = 'answered'
+  AND q.tombstoned_at IS NULL
+  AND q.data->>'escalation' = 'authority'
+  AND q.answer IN ('Allow one writer turn', 'Allow one exact-head review')
+  AND EXISTS (
+    SELECT 1 FROM audit_log o
+    WHERE o.target = 'question:' || q.id
+      AND o.field = 'run-budget-owner-answer'
+      AND o.actor = q.answered_by
+      AND o.on_behalf_of IS NULL
+      AND o.value->>'answer' = q.answer
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM audit_log a
+    WHERE a.target = 'task:' || @task_id::text
+      AND a.field = 'run-budget-single-run'
+      AND a.value->>'questionId' = q.id
+  )
+ORDER BY q.answered_at, q.seq;
+
 -- name: ExecutionMarkNativeLaunchRejected :exec
 -- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
 UPDATE execution
