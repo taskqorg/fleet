@@ -161,12 +161,19 @@ func TestTaskDependencyEdgeCases(t *testing.T) {
 	}
 	// A repeat add leaves audit and decisions alone.
 	var before, after int
-	count := `SELECT count(*) FROM audit WHERE target='task:dep-edge-b' AND field='dependency'`
-	_ = e.ownerStore.pool.QueryRow(e.ctx, count).Scan(&before)
+	count := `SELECT count(*) FROM audit_log WHERE target='task:dep-edge-b' AND field='dependency'`
+	if err := e.ownerStore.pool.QueryRow(e.ctx, count).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if before == 0 {
+		t.Fatal("the first add wrote no audit row; the check below would prove nothing")
+	}
 	if code, body := depSet(t, e, "dep-edge-b", "dep-edge-a", "add"); code != 200 {
 		t.Fatalf("repeat add = %d %v", code, body)
 	}
-	_ = e.ownerStore.pool.QueryRow(e.ctx, count).Scan(&after)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, count).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
 	if before != after {
 		t.Fatalf("a repeated add wrote %d audit rows", after-before)
 	}
@@ -175,7 +182,8 @@ func TestTaskDependencyEdgeCases(t *testing.T) {
 func TestDependencyHintPattern(t *testing.T) {
 	for text, want := range map[string]string{
 		"after T-FLT-42 lands": "T-FLT-42", "Depends on `T-FLT-42`.": "T-FLT-42", "blocked by: **T-FLT-42**": "T-FLT-42",
-		"split from (T-FLT-42)": "T-FLT-42", "after T-FLT-42suffix": "", "after T-FLT-42": "T-FLT-42",
+		"split from (T-FLT-42)": "T-FLT-42", "after T-FLT-42suffix": "", "after T-FLT-42-suffix": "", "after T-FLT-42é": "",
+		"depends on _T-FLT-42_": "T-FLT-42", "blocked by __T-FLT-42__": "T-FLT-42", "after T-FLT-42": "T-FLT-42",
 	} {
 		m := dependencyHint.FindStringSubmatch(text)
 		if got := ""; (m == nil) != (want == "") || (m != nil && m[1] != want) {
