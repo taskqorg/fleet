@@ -23,6 +23,17 @@ SET data = data || jsonb_build_object('taskStopReceipt', jsonb_build_object(
 WHERE id = sqlc.arg(execution_id) AND data @> '{"taskStopRequested":true}'
   AND NOT (data ? 'taskStopReceipt');
 
+-- name: ExecutionRetainEnvironmentBlocker :exec
+UPDATE execution SET data = data || jsonb_build_object('environmentBlockers',
+ coalesce(data->'environmentBlockers','{}') || jsonb_build_object(sqlc.arg(blocker)::text,true))
+WHERE id=sqlc.arg(execution_id);
+
+-- name: TaskEnvironmentBlockers :many
+SELECT DISTINCT coalesce(host_id,'')::text AS host_id,
+ (data->'environmentBlockers' @> '{"linux":true}')::boolean AS linux,
+ (data->'environmentBlockers' @> '{"avoid_current_host":true}')::boolean AS avoid_host
+FROM execution WHERE task_id=$1 AND kind='agent_run' AND data ? 'environmentBlockers';
+
 -- name: ExecutionMove :exec
 -- One move: a success clears the problem; a failure without one records unknown:unreported (a later cause replaces it); an end keeps a known end time, else now; a reopened step loses its end.
 UPDATE execution SET state=sqlc.arg(state),

@@ -424,6 +424,13 @@ func reviewSlotsBlocked(q *Request, k *dispatchContext, callerID, callerHost str
 }
 
 func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
+	if e.TaskID != nil && e.Dispatch != nil && e.Dispatch.Reviewer == "" && e.ExperimentID == nil {
+		blockers, err := q.db().TaskEnvironmentBlockers(q.ctx(), e.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		e.environmentBlockers = blockers
+	}
 	if e.Dispatch == nil || e.Dispatch.Reviewer == "" {
 		return a.rankCandidates(q, e, k)
 	}

@@ -375,6 +375,22 @@ func (q *Queries) ExecutionProcessClosed(ctx context.Context, executionID *strin
 	return column_1, err
 }
 
+const executionRetainEnvironmentBlocker = `-- name: ExecutionRetainEnvironmentBlocker :exec
+UPDATE execution SET data = data || jsonb_build_object('environmentBlockers',
+ coalesce(data->'environmentBlockers','{}') || jsonb_build_object($1::text,true))
+WHERE id=$2
+`
+
+type ExecutionRetainEnvironmentBlockerParams struct {
+	Blocker     string
+	ExecutionID string
+}
+
+func (q *Queries) ExecutionRetainEnvironmentBlocker(ctx context.Context, arg ExecutionRetainEnvironmentBlockerParams) error {
+	_, err := q.db.Exec(ctx, executionRetainEnvironmentBlocker, arg.Blocker, arg.ExecutionID)
+	return err
+}
+
 const executionRetainTaskStopReceipt = `-- name: ExecutionRetainTaskStopReceipt :exec
 UPDATE execution
 SET data = data || jsonb_build_object('taskStopReceipt', jsonb_build_object(
@@ -899,6 +915,39 @@ func (q *Queries) TaskAgentRunKinds(ctx context.Context, taskID string) ([]TaskA
 			&i.Spend,
 			&i.Unpriced,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskEnvironmentBlockers = `-- name: TaskEnvironmentBlockers :many
+SELECT DISTINCT coalesce(host_id,'')::text AS host_id,
+ (data->'environmentBlockers' @> '{"linux":true}')::boolean AS linux,
+ (data->'environmentBlockers' @> '{"avoid_current_host":true}')::boolean AS avoid_host
+FROM execution WHERE task_id=$1 AND kind='agent_run' AND data ? 'environmentBlockers'
+`
+
+type TaskEnvironmentBlockersRow struct {
+	HostID    string
+	Linux     bool
+	AvoidHost bool
+}
+
+func (q *Queries) TaskEnvironmentBlockers(ctx context.Context, taskID *string) ([]TaskEnvironmentBlockersRow, error) {
+	rows, err := q.db.Query(ctx, taskEnvironmentBlockers, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskEnvironmentBlockersRow
+	for rows.Next() {
+		var i TaskEnvironmentBlockersRow
+		if err := rows.Scan(&i.HostID, &i.Linux, &i.AvoidHost); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

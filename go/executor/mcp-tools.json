@@ -261,6 +261,7 @@
           }
         },
         "blocker": {"type": "string", "enum": ["technical", "product", "authority", "access"], "description": "Route a blocking question on the task. Use without choice or addressedTo."},
+        "resumePlacement": {"type": "string", "enum": ["linux", "avoid_current_host"], "description": "With a technical blocker from the task worker, use linux when the task needs a Linux executor or avoid_current_host after a sandbox capability failure on the current executor."},
         "addressedTo": {"type": "string", "description": "Email of an authorized Fleet person with project access. Defaults to the task director if set, otherwise the Fleet owner. Unsealed design choices always require and default to the Fleet owner."},
         "options": {"type": "array", "items": {"type": "string"}, "description": "Ordered answer values for a plain choice. Omit when supplying choice.options."},
         "choice": {
