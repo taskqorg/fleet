@@ -675,3 +675,16 @@ func TestBrowserToolAdvisoryExcludesCaptureSession(t *testing.T) {
 		}
 	}
 }
+
+// The capture requirement holds even when execution.tools omits browser or execution.profiles
+// excludes the profile, so it cannot ride on the configured tool list.
+func TestCaptureSessionTargetIndependentOfSettings(t *testing.T) {
+	for _, tc := range []struct {
+		project, target string
+		want            bool
+	}{{"cs", "dev-next", true}, {"cs", "", false}, {"cs", "dev-admin", false}, {"dam", "dev-next", false}} {
+		if got := captureSessionTarget(tc.project, tc.target); got != tc.want {
+			t.Errorf("%s/%s = %v", tc.project, tc.target, got)
+		}
+	}
+}

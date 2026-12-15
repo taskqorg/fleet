@@ -1532,6 +1532,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					break
 				}
 			}
+			// A capture session needs the browser whatever execution.tools or execution.profiles say.
+			if missingTool == "" && captureSessionTarget(deref(projectID), siteTargetID) &&
+				!contract.HasCapability(k.caps[id], contract.ToolCapability("browser")) {
+				missingTool = "browser"
+			}
 			if missingTool != "" {
 				skip(RefusalHostTool, "coding tool unavailable: "+missingTool+" on "+id, "host:"+id+":tool:"+missingTool)
 				continue
@@ -3680,5 +3685,9 @@ func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes ma
 // A dev-next capture session names its target, so it is placed only where the browser tool exists:
 // a host whose browser cannot start (owner-mac) is skipped with "coding tool unavailable: browser".
 func browserToolAdvisory(design, siteAccess bool, projectID, siteTargetID string) bool {
-	return !design && siteAccess && !(projectID == contract.CyprusBrowserProject && siteTargetID == contract.CyprusCaptureTargetID)
+	return !design && siteAccess && !captureSessionTarget(projectID, siteTargetID)
+}
+
+func captureSessionTarget(projectID, siteTargetID string) bool {
+	return projectID == contract.CyprusBrowserProject && siteTargetID == contract.CyprusCaptureTargetID
 }
