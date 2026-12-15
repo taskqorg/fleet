@@ -360,40 +360,63 @@ func TestTaskRunBudgetCountsAndEnforces(t *testing.T) {
 	}
 	lifecycleSQL(t, e, `UPDATE task SET state=$2::task_state WHERE id=$1`, taskID, openState)
 
-	// The PM narrows the task text: the outcome is applied, the Problem closes and the same count no longer refuses.
-	e.opInto(t, "task_update", doc{"taskId": taskID, "expectedOutcome": "Verify budget."}, e.ownerHeaders(), &contract.TaskDetail{})
-	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, taskRunBudgetCause(taskID)).Scan(&problemCount); err != nil || problemCount != 0 {
-		t.Fatalf("after narrowing: open problems=%d err=%v, want 0", problemCount, err)
+	// The budget is a hard stop for the task's lifetime (owner decision 2026-12-15): a narrowing edit, an owner
+	// "Continue" answer on the Problem's question, a replan, restart_replan, or a baseline recorded by an earlier
+	// Fleet build reset nothing. The Problem stays open and the same count still refuses.
+	stillRefused := func(step, requestID string) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx,
+			`SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, taskRunBudgetCause(taskID)).Scan(&problemCount); err != nil || problemCount != 1 {
+			t.Fatalf("after %s: open problems=%d err=%v, want 1", step, problemCount, err)
+		}
+		// Admission itself is checked: a message_send may only queue behind an answer reply.
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			rs, err := sessionByID(q, "budget-review-session")
+			if err != nil {
+				return err
+			}
+			_, err = agentEnqueue(q, &rs, "Refused after "+step+".", requestID, nil, nil, "", nil)
+			return err
+		}); err == nil || !strings.Contains(err.Error(), "run budget reached (4 runs)") {
+			t.Fatalf("run admission after %s = %v, want run budget reached (4 runs)", step, err)
+		}
 	}
-	code, body = e.callJSON(t, "POST", "/api/ops/message_send", doc{
-		"sessionId": writerSession.SessionId,
-		"requestId": "budget-writer-after-narrow",
-		"text":      "Admitted after narrowing.",
-	}, e.ownerHeaders())
-	if code >= 400 {
-		t.Fatalf("message_send after narrowing = %d %+v, want admitted", code, body)
+	e.opInto(t, "task_update", doc{"taskId": taskID, "expectedOutcome": "Verify budget."}, e.ownerHeaders(), &contract.TaskDetail{})
+	stillRefused("narrowing", "budget-writer-after-narrow")
+
+	const continueQ = "budget-continue-question"
+	lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, project_id, task_id, addressed_to, options, data)
+		VALUES ($1,'operator_decision','open','Continue with a fresh budget, or stop?',$2,$3,$4,'["Continue","Stop"]'::jsonb,'{"escalation":"authority"}')`,
+		continueQ, pid, taskID, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE cause=$1 AND state='open'`, taskRunBudgetCause(taskID), continueQ)
+	e.opInto(t, "question_answer", doc{"questionId": continueQ, "answer": "Continue"}, e.ownerHeaders(), &doc{})
+	stillRefused("an owner Continue answer", "budget-writer-after-continue")
+
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
+		VALUES ('budget-legacy-applied', now(), $1, $2, 'run-budget-applied', $3::jsonb, $4)`, testOwnerEmail, "task:"+taskID,
+		jsonBytes(doc{"count": 4, "outcome": "narrowed", "executionIds": []string{writerExec1, reviewRunID, replanExec, recoveryExec}}), pid)
+	stillRefused("a legacy budget baseline", "budget-writer-after-legacy-baseline")
+
+	if n := func() (n int) {
+		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='run-budget-applied' AND id<>'budget-legacy-applied'`,
+			"task:"+taskID).Scan(&n)
+		return n
+	}(); n != 0 {
+		t.Fatalf("run-budget-applied audits written = %d, want 0", n)
 	}
 }
 
 func TestTaskRunBudgetProposal(t *testing.T) {
 	long := strings.Repeat("Deliver the whole feature end to end. ", 10)
 	code := "T-X-1"
-	tk := db.Task{ID: "t1", Code: &code, ExpectedOutcome: &long}
-	p := taskRunBudgetProposalFor(tk, 15, 15)
-	if p.Kind != "replan" || len([]rune(p.Text)) > len([]rune(long)) {
-		t.Fatalf("long text: kind=%s len=%d (task text %d), want replan not longer", p.Kind, len([]rune(p.Text)), len([]rune(long)))
-	}
-	tail := "verify the migration rollback"
-	longTail := long + tail
-	tk.ExpectedOutcome = &longTail
-	if p := taskRunBudgetProposalFor(tk, 15, 15); !strings.HasSuffix(p.Text, tail) {
-		t.Fatalf("replan dropped the closing acceptance item: %q", p.Text)
-	}
-	short := "Short."
-	tk.ExpectedOutcome = &short
-	if p := taskRunBudgetProposalFor(tk, 15, 15); p.Kind != "question" || !strings.Contains(p.Text, "T-X-1") {
-		t.Fatalf("short text: %+v, want owner question naming the task", p)
+	for _, text := range []string{long, "Short."} {
+		tk := db.Task{ID: "t1", Code: &code, ExpectedOutcome: &text}
+		p := taskRunBudgetProposalFor(tk, 15, 15)
+		// The budget is a hard stop: the proposal never offers a replan or a fresh budget.
+		if p.Kind != "question" || !strings.Contains(p.Text, "T-X-1") || !strings.Contains(p.Text, "hard stop") ||
+			strings.Contains(p.Text, "fresh budget") {
+			t.Fatalf("proposal for %q = %+v, want one owner question naming the task and the hard stop", text, p)
+		}
 	}
 }
 

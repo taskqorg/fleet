@@ -105,16 +105,26 @@ func TestReviewConvergenceTFLT775Replay(t *testing.T) {
 
 	_, art1 := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, head1, reviewFail,
 		"Known changes can still skip recovery silently.", t1, true)
+	// After 1 Fail a 2nd review start is admitted.
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		ref, err := reviewConvergenceCheck(q, taskID, "fleet", writerExecID, writerSessionID, head2, "session_start")
+		if err != nil || ref != nil {
+			t.Fatalf("after 1 Fail: ref=%+v err=%v; want admitted", ref, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_, art2 := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, head2, reviewFail,
 		"Recovery can still audit an older head.", t2, true)
 	unconfirmed, _ := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, head3, reviewFail,
 		"Provisional result from an unconfirmed reviewer.", t2.Add(time.Minute), false)
 	lifecycleSQL(t, e, `UPDATE execution SET observation='unconfirmed' WHERE id=$1`, unconfirmed)
-	// After 2 confirmed Fails, a 3rd review start is still admitted.
+	// After 2 confirmed Fails a 3rd review start is refused (owner decision 2026-12-15: two Fail rounds stop the series).
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, taskID, "fleet", writerExecID, writerSessionID, head3, "session_start")
-		if err != nil || ref != nil {
-			t.Fatalf("after 2 Fails: ref=%+v err=%v; want admitted", ref, err)
+		if err != nil || ref == nil || ref.FailCount != 2 {
+			t.Fatalf("after 2 Fails: ref=%+v err=%v; want refusal with FailCount=2", ref, err)
 		}
 		return nil
 	}); err != nil {
@@ -351,27 +361,26 @@ func TestReviewConvergenceUsedPassResetsCount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Add 2 more Fails after the used Pass => count is 2 (< 3), so next review is ADMITTED!
+	// Add 1 Fail after the used Pass => count is 1 (< 2), so next review is ADMITTED!
 	afterPass := time.Now().UTC().Add(1 * time.Second)
 	seedReviewRound(t, e, taskID, writerSessionID, writerExecID, strings.Repeat("5", 40), reviewFail, "Post-pass fail 1", afterPass, true)
-	seedReviewRound(t, e, taskID, writerSessionID, writerExecID, strings.Repeat("6", 40), reviewFail, "Post-pass fail 2", afterPass.Add(time.Minute), true)
 
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, taskID, "fleet", writerExecID, writerSessionID, "", "session_start")
 		if err != nil || ref != nil {
-			t.Fatalf("after used Pass + 2 Fails: ref=%+v err=%v; want admitted", ref, err)
+			t.Fatalf("after used Pass + 1 Fail: ref=%+v err=%v; want admitted", ref, err)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// 3rd Fail after the used Pass => refused again.
-	seedReviewRound(t, e, taskID, writerSessionID, writerExecID, strings.Repeat("7", 40), reviewFail, "Post-pass fail 3", afterPass.Add(2*time.Minute), true)
+	// 2nd Fail after the used Pass => refused again.
+	seedReviewRound(t, e, taskID, writerSessionID, writerExecID, strings.Repeat("6", 40), reviewFail, "Post-pass fail 2", afterPass.Add(time.Minute), true)
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, taskID, "fleet", writerExecID, writerSessionID, "", "session_start")
-		if err != nil || ref == nil || ref.FailCount != 3 {
-			t.Fatalf("after used Pass + 3 Fails: ref=%+v err=%v; want refusal FailCount=3", ref, err)
+		if err != nil || ref == nil || ref.FailCount != 2 {
+			t.Fatalf("after used Pass + 2 Fails: ref=%+v err=%v; want refusal FailCount=2", ref, err)
 		}
 		return nil
 	}); err != nil {
@@ -462,7 +471,7 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT options FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&options); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Contains(options, reviewConvergenceThreeMore) || !slices.Contains(options, reviewConvergenceNarrowScope) {
+		if !slices.Contains(options, reviewConvergenceMoreRounds) || !slices.Contains(options, reviewConvergenceNarrowScope) {
 			t.Fatalf("legacy options changed: %v", options)
 		}
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&qID); err != nil {
@@ -648,35 +657,39 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 		}
 	})
 
-	// 2. 3 more rounds: grants 3 more rounds; if those fail too, recommendation applies with NO second question.
-	t.Run("ThreeMoreRoundsThenAutoRecommendation", func(t *testing.T) {
+	// 2. 2 more rounds: grants 2 more rounds; if those fail too, recommendation applies with NO second question.
+	// The label of questions asked before the limit change ("3 more rounds") grants the same rounds.
+	t.Run("MoreRoundsThenAutoRecommendation", func(t *testing.T) {
 		taskID, writerSessionID, qID, _ := triggerQuestion(t, false)
-		e.opInto(t, "question_answer", doc{"questionId": qID, "answer": reviewConvergenceThreeMore}, h, &doc{})
+		e.opInto(t, "question_answer", doc{"questionId": qID, "answer": reviewConvergenceLegacyMoreRounds}, h, &doc{})
+		var recorded string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(answer, '') FROM question WHERE id=$1`, qID).Scan(&recorded); err != nil ||
+			recorded != reviewConvergenceMoreRounds {
+			t.Fatalf("legacy more-rounds answer recorded %q err=%v; want %q", recorded, err, reviewConvergenceMoreRounds)
+		}
 
-		// Verify 2 more Fails are admitted.
+		// Verify 1 more Fail is admitted.
 		afterAns := time.Now().UTC().Add(2 * time.Second)
 		extra1, _ := seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("d", 40), reviewFail, "Extra fail 1", afterAns, true)
-		extra2, _ := seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("e", 40), reviewFail, "Extra fail 2", afterAns.Add(time.Minute), true)
-		for _, execution := range []string{extra1, extra2} {
-			seedReviewText(t, e, execution, "## Verdict\nFail: defect\nF1 [brief-design] docs/contracts/task-lifecycle.md#delivery-and-proof-states: Repeated design concern.")
-		}
+		seedReviewText(t, e, extra1, "## Verdict\nFail: defect\nF1 [brief-design] docs/contracts/task-lifecycle.md#delivery-and-proof-states: Repeated design concern.")
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			ref, err := reviewConvergenceCheck(q, taskID, "fleet", "", writerSessionID, "", "session_start")
 			if err != nil || ref != nil {
-				t.Fatalf("after 3-more-rounds + 2 Fails: ref=%+v err=%v; want admitted", ref, err)
+				t.Fatalf("after 2-more-rounds + 1 Fail: ref=%+v err=%v; want admitted", ref, err)
 			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 
-		// 3rd extra Fail => next reviewer start is refused AND applies recommendation without a 2nd question.
-		seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("f", 40), reviewFail, "Extra fail 3", afterAns.Add(2*time.Minute), true)
+		// 2nd extra Fail => next reviewer start is refused AND applies recommendation without a 2nd question.
+		extra2, _ := seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat("e", 40), reviewFail, "Extra fail 2", afterAns.Add(time.Minute), true)
+		seedReviewText(t, e, extra2, "## Verdict\nFail: defect\nF1 [brief-design] docs/contracts/task-lifecycle.md#delivery-and-proof-states: Repeated design concern.")
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 		}, h)
 		if code != 409 {
-			t.Fatalf("expected 409 after 3 extra Fails, got %d", code)
+			t.Fatalf("expected 409 after 2 extra Fails, got %d", code)
 		}
 		var qCount int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&qCount); err != nil || qCount != 1 {
@@ -735,7 +748,7 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 		}
 
 		// Answering 3 more rounds while writer is still stopping must queue the continuation message durably.
-		e.opInto(t, "question_answer", doc{"questionId": qID, "answer": reviewConvergenceThreeMore}, h, &doc{})
+		e.opInto(t, "question_answer", doc{"questionId": qID, "answer": reviewConvergenceMoreRounds}, h, &doc{})
 		var msgCount int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM queued_message WHERE session_id=$1`, writerSessionID).Scan(&msgCount); err != nil || msgCount < 1 {
 			t.Fatalf("queued continuation message count=%d err=%v; want >=1", msgCount, err)
@@ -980,7 +993,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&qID); err != nil {
 			t.Fatal(err)
 		}
-		e.opInto(t, "question_answer", doc{"questionId": qID, "answer": reviewConvergenceThreeMore}, h, &doc{})
+		e.opInto(t, "question_answer", doc{"questionId": qID, "answer": reviewConvergenceMoreRounds}, h, &doc{})
 		var raw []byte
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, qID).Scan(&raw); err != nil {
 			t.Fatal(err)
@@ -1000,7 +1013,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 		}, h)
 		if code != 409 {
-			t.Fatalf("expected 409 after 3 extra Fails, got %d", code)
+			t.Fatalf("expected 409 after 2 extra Fails, got %d", code)
 		}
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, qID).Scan(&raw); err != nil {
 			t.Fatal(err)

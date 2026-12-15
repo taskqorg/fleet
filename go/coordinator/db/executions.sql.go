@@ -809,12 +809,12 @@ func (q *Queries) StoppedRequestBefore(ctx context.Context, executionID string) 
 
 const taskAgentRunCount = `-- name: TaskAgentRunCount :one
 WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = $3::text
+  SELECT x.id FROM execution x WHERE x.task_id = $2::text
   UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = $3::text
+  SELECT x.id FROM execution x WHERE x.review_task_id = $2::text
   UNION
   SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = $3::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
+    SELECT p.id FROM execution p WHERE p.task_id = $2::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
 SELECT count(*)::bigint
 FROM runs JOIN execution e ON e.id = runs.id
 WHERE e.kind = 'agent_run'
@@ -823,62 +823,23 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'resumeReplacedBy')
   AND (NOT (e.data ? 'nativeLaunchRejected') OR ($1::boolean
     AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)))
-  AND NOT (e.id = ANY($2::text[]))
 `
 
 type TaskAgentRunCountParams struct {
 	WithPendingRejected bool
-	Exclude             []string
 	TaskID              string
 }
 
-// Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery and agent
-// steps of pipeline runs bound to the task), excluding host-fault attempt copies and rejected native launches.
-// With with_pending_rejected a rejected native launch whose replacement (nativeResumeOf) is not admitted yet
-// still counts. Each branch of runs uses its own index (task_id, review_task_id, pipelineRunId; execution_data).
+// Non-tombstoned agent_run executions counted once per task over its lifetime (writer, reviewer, replan, recovery
+// and agent steps of pipeline runs bound to the task); no narrowing, answer or replan resets it. Not counted:
+// host-fault attempt copies and rejected native launches. With with_pending_rejected a rejected native launch whose
+// replacement (nativeResumeOf) is not admitted yet still counts. Each branch of runs uses its own index (task_id,
+// review_task_id, pipelineRunId; execution_data).
 func (q *Queries) TaskAgentRunCount(ctx context.Context, arg TaskAgentRunCountParams) (int64, error) {
-	row := q.db.QueryRow(ctx, taskAgentRunCount, arg.WithPendingRejected, arg.Exclude, arg.TaskID)
+	row := q.db.QueryRow(ctx, taskAgentRunCount, arg.WithPendingRejected, arg.TaskID)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
-}
-
-const taskAgentRunIDs = `-- name: TaskAgentRunIDs :many
-WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = $1::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = $1::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = $1::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
-SELECT e.id::text
-FROM runs JOIN execution e ON e.id = runs.id
-WHERE e.kind = 'agent_run'
-  AND e.tombstoned_at IS NULL
-  AND NOT (e.data ? 'hostFaultOf')
-  AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.data ? 'nativeLaunchRejected')
-`
-
-// The counted agent_run execution ids of a task (same rules as TaskAgentRunCount, nothing excluded).
-func (q *Queries) TaskAgentRunIDs(ctx context.Context, taskID string) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskAgentRunIDs, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var e_id string
-		if err := rows.Scan(&e_id); err != nil {
-			return nil, err
-		}
-		items = append(items, e_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const taskAgentRunKinds = `-- name: TaskAgentRunKinds :many
@@ -902,15 +863,9 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.data ? 'nativeLaunchRejected')
-  AND NOT (e.id = ANY($2::text[]))
 GROUP BY 1, 3
 ORDER BY 1, 3
 `
-
-type TaskAgentRunKindsParams struct {
-	TaskID  string
-	Exclude []string
-}
 
 type TaskAgentRunKindsRow struct {
 	Kind     string
@@ -920,10 +875,11 @@ type TaskAgentRunKindsRow struct {
 	Unpriced int64
 }
 
-// The counted agent_run executions of a task by kind (reviewer when attributed by review_task_id, step for a
-// pipeline agent step, else writer) with observed priced spend per currency and the runs without a priced spend row.
-func (q *Queries) TaskAgentRunKinds(ctx context.Context, arg TaskAgentRunKindsParams) ([]TaskAgentRunKindsRow, error) {
-	rows, err := q.db.Query(ctx, taskAgentRunKinds, arg.TaskID, arg.Exclude)
+// The counted agent_run executions of a task (same rules as TaskAgentRunCount) by kind (reviewer when attributed by
+// review_task_id, step for a pipeline agent step, else writer) with observed priced spend per currency and the runs
+// without a priced spend row.
+func (q *Queries) TaskAgentRunKinds(ctx context.Context, taskID string) ([]TaskAgentRunKindsRow, error) {
+	rows, err := q.db.Query(ctx, taskAgentRunKinds, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -951,28 +907,16 @@ func (q *Queries) TaskAgentRunKinds(ctx context.Context, arg TaskAgentRunKindsPa
 const taskRunBudgetAuditedCount = `-- name: TaskRunBudgetAuditedCount :one
 SELECT coalesce((SELECT (a.value->>'count')::bigint FROM audit_log a
   WHERE a.target = 'task:' || $1::text AND a.field IN ('run-budget', 'run-budget-single-run')
-   AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = a.target AND b.field IN ('run-budget-applied', 'run-budget-cleared')), 0)
+   AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = a.target AND b.field = 'run-budget-cleared'), 0)
   ORDER BY a.seq DESC LIMIT 1), -1)::bigint
 `
 
-// The count of the latest run-budget or run-budget-single-run audit when no outcome was applied and the stop was not
-// cleared after it, else -1. A run admitted by a single-run decision is recorded, so it never reopens the Problem.
+// The count of the latest run-budget or run-budget-single-run audit when the stop was not cleared after it, else -1.
+// A run admitted by a single-run decision is recorded, so it never reopens the Problem. run-budget-applied audits of
+// earlier builds are ignored: the budget is a lifetime hard stop.
 func (q *Queries) TaskRunBudgetAuditedCount(ctx context.Context, taskID string) (int64, error) {
 	row := q.db.QueryRow(ctx, taskRunBudgetAuditedCount, taskID)
 	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskRunBudgetBaseline = `-- name: TaskRunBudgetBaseline :one
-SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'executionIds')) FROM audit_log
-  WHERE target = 'task:' || $1::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), '{}'::text[])::text[]
-`
-
-// The run ids already counted when the latest budget outcome was applied (none when never applied).
-func (q *Queries) TaskRunBudgetBaseline(ctx context.Context, taskID string) ([]string, error) {
-	row := q.db.QueryRow(ctx, taskRunBudgetBaseline, taskID)
-	var column_1 []string
 	err := row.Scan(&column_1)
 	return column_1, err
 }

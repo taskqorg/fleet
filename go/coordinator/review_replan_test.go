@@ -233,9 +233,8 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	late, _ := seedReviewRound(t, e, taskID, writer, executionID, strings.Repeat("a", 40), reviewFail,
 		"Late receipt from before the replan", time.Now().Add(time.Second), false)
 	lifecycleSQL(t, e, `UPDATE session SET created_at=$2 WHERE id=(SELECT session_id FROM execution WHERE id=$1)`, late, now.Add(-time.Minute))
-	for i := range 2 {
-		seedReviewRound(t, e, taskID, writer2, exec2, strings.Repeat("e", 40), reviewFail, "New fail", time.Now().Add(time.Duration(i+1)*time.Second), false)
-	}
+	// One new Fail: with the late pre-replan Fail counted it would reach the two-Fail limit.
+	seedReviewRound(t, e, taskID, writer2, exec2, strings.Repeat("e", 40), reviewFail, "New fail", time.Now().Add(time.Second), false)
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, taskID, "fleet", exec2, writer2, "", "session_start")
 		if ref != nil {
@@ -245,7 +244,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	seedReviewRound(t, e, taskID, writer2, exec2, strings.Repeat("e", 40), reviewFail, "Third new fail", time.Now().Add(3*time.Second), false)
+	seedReviewRound(t, e, taskID, writer2, exec2, strings.Repeat("e", 40), reviewFail, "Second new fail", time.Now().Add(3*time.Second), false)
 	refuse(writer2, exec2)
 	stop(exec2, "cancelled")
 	if got := step(); got != "second review convergence trip" {
@@ -319,7 +318,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 			t.Fatalf("daily summary changes = %d; want the owner amendment and one replan", len(rows))
 		}
 		var amendment reviewReplanAudit
-		if err := json.Unmarshal(rows[0].Value, &amendment); err != nil || amendment.RoundCount != 3 ||
+		if err := json.Unmarshal(rows[0].Value, &amendment); err != nil || amendment.RoundCount != 2 ||
 			amendment.OldTextHash != sha256hex([]byte(next)) || amendment.NewTextHash != sha256hex([]byte(amended)) ||
 			amendment.Change != "The owner revised the task text and live check" {
 			t.Fatalf("latest daily summary change = %+v, %v", amendment, err)

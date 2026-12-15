@@ -281,10 +281,11 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: TaskAgentRunCount :one
--- Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery and agent
--- steps of pipeline runs bound to the task), excluding host-fault attempt copies and rejected native launches.
--- With with_pending_rejected a rejected native launch whose replacement (nativeResumeOf) is not admitted yet
--- still counts. Each branch of runs uses its own index (task_id, review_task_id, pipelineRunId; execution_data).
+-- Non-tombstoned agent_run executions counted once per task over its lifetime (writer, reviewer, replan, recovery
+-- and agent steps of pipeline runs bound to the task); no narrowing, answer or replan resets it. Not counted:
+-- host-fault attempt copies and rejected native launches. With with_pending_rejected a rejected native launch whose
+-- replacement (nativeResumeOf) is not admitted yet still counts. Each branch of runs uses its own index (task_id,
+-- review_task_id, pipelineRunId; execution_data).
 WITH runs AS (
   SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
   UNION
@@ -299,29 +300,12 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND (NOT (e.data ? 'nativeLaunchRejected') OR (@with_pending_rejected::boolean
-    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)))
-  AND NOT (e.id = ANY(@exclude::text[]));
-
--- name: TaskAgentRunIDs :many
--- The counted agent_run execution ids of a task (same rules as TaskAgentRunCount, nothing excluded).
-WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
-SELECT e.id::text
-FROM runs JOIN execution e ON e.id = runs.id
-WHERE e.kind = 'agent_run'
-  AND e.tombstoned_at IS NULL
-  AND NOT (e.data ? 'hostFaultOf')
-  AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.data ? 'nativeLaunchRejected');
+    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)));
 
 -- name: TaskAgentRunKinds :many
--- The counted agent_run executions of a task by kind (reviewer when attributed by review_task_id, step for a
--- pipeline agent step, else writer) with observed priced spend per currency and the runs without a priced spend row.
+-- The counted agent_run executions of a task (same rules as TaskAgentRunCount) by kind (reviewer when attributed by
+-- review_task_id, step for a pipeline agent step, else writer) with observed priced spend per currency and the runs
+-- without a priced spend row.
 WITH runs AS (
   SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
   UNION
@@ -342,14 +326,8 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.data ? 'nativeLaunchRejected')
-  AND NOT (e.id = ANY(@exclude::text[]))
 GROUP BY 1, 3
 ORDER BY 1, 3;
-
--- name: TaskRunBudgetBaseline :one
--- The run ids already counted when the latest budget outcome was applied (none when never applied).
-SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'executionIds')) FROM audit_log
-  WHERE target = 'task:' || @task_id::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), '{}'::text[])::text[];
 
 -- name: TaskRunBudgetRuns :many
 -- The run count of the open run-budget Problem of an open task while no live non-tool run of the task (a pipeline
@@ -392,11 +370,12 @@ WHERE q.task_id = @task_id::text
 ORDER BY q.answered_at, q.seq;
 
 -- name: TaskRunBudgetAuditedCount :one
--- The count of the latest run-budget or run-budget-single-run audit when no outcome was applied and the stop was not
--- cleared after it, else -1. A run admitted by a single-run decision is recorded, so it never reopens the Problem.
+-- The count of the latest run-budget or run-budget-single-run audit when the stop was not cleared after it, else -1.
+-- A run admitted by a single-run decision is recorded, so it never reopens the Problem. run-budget-applied audits of
+-- earlier builds are ignored: the budget is a lifetime hard stop.
 SELECT coalesce((SELECT (a.value->>'count')::bigint FROM audit_log a
   WHERE a.target = 'task:' || @task_id::text AND a.field IN ('run-budget', 'run-budget-single-run')
-   AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = a.target AND b.field IN ('run-budget-applied', 'run-budget-cleared')), 0)
+   AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = a.target AND b.field = 'run-budget-cleared'), 0)
   ORDER BY a.seq DESC LIMIT 1), -1)::bigint;
 
 -- name: TaskRunBudgetCandidates :many

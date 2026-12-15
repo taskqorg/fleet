@@ -20,13 +20,16 @@ import (
 )
 
 const (
-	reviewConvergenceFailLimit      = 3
-	reviewConvergenceNarrowScope    = "Narrow scope"
-	reviewConvergenceThreeMore      = "3 more rounds"
-	reviewConvergenceCancel         = "Cancel"
-	reviewConvergencePublishPrefix  = "Publish last passed head "
-	reviewConvergenceRefusalMessage = "review not converging"
-	reviewConvergenceClosePrefix    = "review-convergence:close:"
+	// Owner decision 2026-12-15: two Fail rounds stop the review series (was three).
+	reviewConvergenceFailLimit   = 2
+	reviewConvergenceNarrowScope = "Narrow scope"
+	reviewConvergenceMoreRounds  = "2 more rounds"
+	// The option label of questions asked before the 2026-12-15 limit change; answering it grants the same rounds.
+	reviewConvergenceLegacyMoreRounds = "3 more rounds"
+	reviewConvergenceCancel           = "Cancel"
+	reviewConvergencePublishPrefix    = "Publish last passed head "
+	reviewConvergenceRefusalMessage   = "review not converging"
+	reviewConvergenceClosePrefix      = "review-convergence:close:"
 )
 
 type reviewConvergenceReportSlot struct {
@@ -135,7 +138,7 @@ func reviewConvergencePublishOption(head string) string {
 }
 
 func reviewConvergenceOptions(rc reviewConvergenceData) []string {
-	opts := []string{reviewConvergenceNarrowScope, reviewConvergenceThreeMore}
+	opts := []string{reviewConvergenceNarrowScope, reviewConvergenceMoreRounds}
 	if rc.ReplanProblemID != "" {
 		opts = []string{reviewReplanNarrow}
 	}
@@ -584,7 +587,7 @@ func recordReviewConvergenceRefusal(ctx context.Context, a *App, ref *reviewConv
 			return err
 		}
 		// Re-check convergence under TaskLifecycleLock so a delayed refusal cannot
-		// consume a concurrent "3 more rounds" answer or a newly committed used Pass.
+		// consume a concurrent "2 more rounds" answer or a newly committed used Pass.
 		// Always audit the 409 refusal that already occurred.
 		currentRef, err := reviewConvergenceCheck(wq, ref.TaskID, deref(t.ProjectID), ref.WriterExecutionID, ref.WriterSessionID, ref.RequestedHead, ref.Path)
 		if err != nil {
@@ -722,10 +725,13 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 	if err := kitLock(q, DISPATCH); err != nil {
 		return nil, err
 	}
+	if answer == reviewConvergenceLegacyMoreRounds {
+		answer = reviewConvergenceMoreRounds
+	}
 	tid := deref(row.TaskID)
 	publishOpt := reviewConvergencePublishChoice(*rc)
 	var continueSid string
-	if answer == reviewConvergenceThreeMore || (publishOpt != "" && answer == publishOpt) {
+	if answer == reviewConvergenceMoreRounds || (publishOpt != "" && answer == publishOpt) {
 		continueSid = rc.WriterSessionID
 		if continueSid == "" {
 			if latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &tid}); err == nil {
@@ -781,10 +787,10 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 		if err := applyReviewConvergenceNarrowScope(q, t, row.ID, rc, ""); err != nil {
 			return nil, err
 		}
-	case reviewConvergenceThreeMore:
+	case reviewConvergenceMoreRounds:
 		rc.ExtraRoundsGranted = true
 		if err := continueReviewConvergenceWriter(q, t, row.ID, continueSid,
-			"The review convergence decision grants 3 more review rounds for this task. Fix only the named blocking findings within scope; if 3 more rounds fail, Fleet will close the PR and restart from "+firstString(rc.PRBaseBranch, "main")+"."); err != nil {
+			"The review convergence decision grants 2 more review rounds for this task. Fix only the named blocking findings within scope; if 2 more rounds fail, Fleet will close the PR and restart from "+firstString(rc.PRBaseBranch, "main")+"."); err != nil {
 			return nil, err
 		}
 	case publishOpt:
