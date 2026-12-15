@@ -69,8 +69,13 @@ export function StateCounters<F extends Family>(p: {
   unknown?: boolean;
   /** A counter block, not a quick filter (OR-29): zero chips are hidden, and the caller hides an all-zero block. */
   hideZero?: boolean;
+  /** Count the view the list shows: with a state filter only its states get a chip, and Σ is the sum of those. */
+  within?: boolean;
 }) {
-  const all = createMemo(() => Object.keys(states[p.family]) as StateOf<F>[]);
+  const all = createMemo(() => {
+    const every = Object.keys(states[p.family]) as StateOf<F>[];
+    return p.within && p.active.length > 0 ? every.filter(s => p.active.includes(s)) : every;
+  });
   const total = createMemo(() => {
     const values = all().map(s => p.counts[s]).filter(n => n !== undefined) as (number | null)[];
     return p.unknown || values.includes(null) ? null : (values as number[]).reduce((a, b) => a + b, 0);
