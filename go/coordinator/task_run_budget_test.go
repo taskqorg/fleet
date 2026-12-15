@@ -846,3 +846,67 @@ func TestTaskRunBudgetExcludesRejectedNativeLaunchModes(t *testing.T) {
 		})
 	}
 }
+
+// A task with an open run-budget Problem shows its run count on task_page rows and task_get only while no non-tool
+// run (writer, reviewer, pipeline step) of it is preparing or running (/live and the task page text).
+func TestTaskRunBudgetRunsOnRowAndDetail(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pid = "budget-row-proj"
+	var proj projectWriteResult
+	e.opInto(t, "project_create", json.RawMessage(`{
+		"requestId":"budget-row-proj-create","id":"budget-row-proj",
+		"content":{"settings":{"id":"budget-row-proj","name":"Budget Row","contextFiles":["rules.md"],
+			"roles":{"worker":"coding-worker","reviewer":"claude-reviewer","pm":"pm"}},
+			"contextFiles":[{"path":"rules.md","text":"Invented fixture."}]}
+	}`), e.ownerHeaders(), &proj)
+	var created struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", doc{"requestId": "budget-row-task", "projectId": pid, "title": "Row task", "expectedOutcome": "Show the budget."}, e.ownerHeaders(), &created)
+	runs := func() (row, detail *int64) {
+		var page contract.TaskPageReply
+		e.opInto(t, "task_page", doc{"filter": doc{"projectId": []string{pid}}, "limit": 10}, e.ownerHeaders(), &page)
+		for _, r := range page.Tasks {
+			if r.Id == created.ID {
+				row = r.RunBudgetRuns
+			}
+		}
+		var d contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": created.ID}, e.ownerHeaders(), &d)
+		return row, d.RunBudgetRuns
+	}
+	want := func(label string, n int64, present bool) {
+		t.Helper()
+		row, detail := runs()
+		for name, got := range map[string]*int64{"row": row, "detail": detail} {
+			if present && (got == nil || *got != n) || !present && got != nil {
+				t.Fatalf("%s: %s runBudgetRuns = %v, want present=%v %d", label, name, got, present, n)
+			}
+		}
+	}
+	want("no problem", 0, false)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := problemRaiseID(q, taskRunBudgetSource, Problem{Cause: taskRunBudgetCause(created.ID), ProjectID: pid, Text: "budget", Data: taskRunBudgetProblemData{TaskID: created.ID, Count: 7, Budget: 7}})
+		return err
+	}); err != nil {
+		t.Fatalf("raise problem: %v", err)
+	}
+	want("idle", 7, true)
+	for _, c := range []struct{ id, col, kind, state string }{
+		{"budget-row-tool", "task_id", "tool_run", "running"},
+		{"budget-row-ended", "task_id", "agent_run", "succeeded"},
+	} {
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,`+c.col+`,data) VALUES ($1,$2,$3,$4,$5,'{}')`, c.id, c.kind, c.state, pid, created.ID)
+	}
+	want("tool and ended runs do not count as active", 7, true)
+	for _, c := range []struct{ id, col, kind string }{
+		{"budget-row-writer", "task_id", "agent_run"},
+		{"budget-row-reviewer", "review_task_id", "agent_run"},
+		{"budget-row-pipeline", "task_id", "pipeline_step"},
+	} {
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,`+c.col+`,data) VALUES ($1,$2,'running',$3,$4,'{}')`, c.id, c.kind, pid, created.ID)
+		want("active "+c.id, 0, false)
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, c.id)
+		want("after "+c.id, 7, true)
+	}
+}

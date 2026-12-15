@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { peerFence } from '../../packages/ui/src/format.ts';
+import { runBudgetText } from '../../app/src/task-facts.ts';
 
 test('WF1 peerFence is ten times the peers\' median and needs three peers (requirement: work-facts.md outliers, OR-63; risk: ×2 among ×1 is marked, or 500 attempts look fine)', () => {
   const attempts = [1, 1, 2, 1, 3, 500];
@@ -13,4 +14,8 @@ test('WF1 peerFence is ten times the peers\' median and needs three peers (requi
   assert.equal(peerFence([1, 40]), undefined, 'two peers give no fence');
   assert.equal(peerFence([3600, 7200, 10800, 144000]), 10 * 9000, 'times: the median of an even count is the mean of the middle two');
   assert.equal(peerFence([0, 0, 0, NaN]), undefined, 'zeros and unknown values are not peers');
+});
+
+test('WF2 a spent run budget reads "run budget reached (N runs)" (requirement: task-lifecycle.md run budget display; risk: /live and the task show a spent budget as idle)', () => {
+  assert.equal(runBudgetText(15), 'run budget reached (15 runs)');
 });

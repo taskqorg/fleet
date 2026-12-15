@@ -14,7 +14,7 @@ import {
   statesOf, openStates,
   timeOf, usdOf,
 } from '../../../packages/ui/src/index.ts';
-import { runWorkText } from '../task-facts.ts';
+import { runWorkText, runBudgetText } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds, noProject } from '../prefs.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
@@ -60,7 +60,8 @@ const taskWorkLife = (t: { state: string; activeState?: string | null }): Life =
   if (t.state === 'in_progress') return 'waiting';
   return lifeOfTask(t.state);
 };
-const taskWorkLabel = (t: { state: string; activeState?: string | null }): string => {
+const taskWorkLabel = (t: { state: string; activeState?: string | null; runBudgetRuns?: number }): string => {
+  if (t.runBudgetRuns != null && !isTaskActive(t)) return runBudgetText(t.runBudgetRuns);
   if (t.state === 'in_progress' && !isTaskActive(t)) return 'In progress · idle';
   return states.task[t.state as keyof typeof states.task]?.label ?? t.state;
 };

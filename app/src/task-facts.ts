@@ -115,3 +115,6 @@ export function runWorkText(work: RunWork | null | undefined, now: number): stri
   const elapsed = duration(Math.max(0, until - work.since) / 1000).long;
   return work.nothingDelivered ? `Nothing delivered after ${elapsed}` : `Nothing landed since start, ${elapsed}`;
 }
+
+/** The coordinator's own text for a spent run budget (task_run_budget.go taskRunBudgetMessage). */
+export const runBudgetText = (runs: number) => `run budget reached (${runs} runs)`;

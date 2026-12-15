@@ -2959,6 +2959,13 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	if err := taskPausedRunFacts(q, t, &d); err != nil {
 		return none, err
 	}
+	if rs, err := typedRows[struct {
+		RunBudgetRuns *int64 `db:"run_budget_runs"`
+	}](q, "SELECT "+sqlRunBudgetRuns+" FROM task t WHERE t.id=$1", []any{id}); err != nil {
+		return none, err
+	} else if len(rs) == 1 {
+		d.RunBudgetRuns = rs[0].RunBudgetRuns
+	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
 	d.VisualStage, err = taskVisualStage(q, t)
@@ -3105,6 +3112,7 @@ type taskListDBRow struct {
 	ActiveObservation *string         `db:"active_observation"`
 	ActiveLastSeenAt  *string         `db:"active_last_seen_at"`
 	ActiveStalled     bool            `db:"active_stalled"`
+	RunBudgetRuns     *int64          `db:"run_budget_runs"`
 	RunWork           json.RawMessage `db:"run_work"`
 	G                 string          `db:"g"`
 	Sk                float64         `db:"sk"`
@@ -3118,7 +3126,7 @@ func (x taskListDBRow) row() contract.TaskRow {
 		HeldBy: x.HeldBy, HeldByName: x.HeldByName, WaitReason: x.WaitReason, Priority: x.Priority, Agent: x.Agent, Host: x.Host, StartedAt: x.StartedAt, CreatedAt: x.CreatedAt,
 		UpdatedAt: x.UpdatedAt, OpenQuestions: x.OpenQuestions, StateAt: x.StateAt, Executions: x.Executions, LastAgent: x.LastAgent, LastStartedAt: x.LastStartedAt,
 		ActiveState: x.ActiveState, ActiveStartedAt: x.ActiveStartedAt, ActiveObservation: x.ActiveObservation,
-		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunWork: runWork, SortKey: sortKey(x.G, x.Sk, x.ID)}
+		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunBudgetRuns: x.RunBudgetRuns, RunWork: runWork, SortKey: sortKey(x.G, x.Sk, x.ID)}
 }
 
 // taskFilter: a task list's filter as sent (rowFilterOf).

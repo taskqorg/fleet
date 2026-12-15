@@ -25,7 +25,7 @@ import { useListPage, ListPagePanel, type ListPage, type Frame } from '../list-p
 import { useItemId } from '../codes.ts';
 import { useOpPages } from '../op-pages.ts';
 import { SYSTEM_VIEWS } from '../system-views.ts';
-import { runWorkText, describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
+import { runWorkText, runBudgetText, describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
 import { RowSpend, useRowSpend, ScopedRollupBar, buildExecTree } from './resources.tsx';
 import { SwarmPanel, hasSwarmBoard, useSwarmBoard } from './swarm-panel.tsx';
 import { TaskQuestionContext, typedAnswer } from './task-question-context.tsx';
@@ -666,6 +666,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               <span>Stalled since <time datetime={new Date(stall.since).toISOString()}>{exact(stall.since)}</time></span>
             </p>
           }</Show>
+          <Show when={t()?.runBudgetRuns} keyed>{runs => <p class="state-line">{runBudgetText(runs)}</p>}</Show>
           <Show when={prs().length > 0}>
             <Show when={deliveryUnknown()}><p class="muted">Last observed pull requests. Current delivery is unknown.</p></Show>
             <ul class="live-list" aria-label="Pull requests">
