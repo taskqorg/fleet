@@ -209,11 +209,17 @@ func privateShellScriptExec(executor, spec, last string) string {
 // writePrivateShell writes Claude's shell prefix and its profile (everything allowed but the folders, and writes to
 // the spec) into dir and returns the prefix's path.
 func writePrivateShell(dir, executor, spec string, folders []string) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
 	profile := filepath.Join(dir, "private-folders.sb")
 	if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(folders)+exceptionWriteDeny(executor, spec)+installWriteDeny()), 0o600); err != nil {
 		return "", err
 	}
 	wrapper := filepath.Join(dir, "private-shell.sh")
+	if runtime.GOOS == "linux" && !bwrapGuardOK() { // fail closed: no shell runs unguarded
+		return wrapper, os.WriteFile(wrapper, []byte("#!/bin/sh\necho 'Bash refused: bwrap cannot start, so the trusted install paths cannot be guarded' >&2\nexit 126\n"), 0o700)
+	}
 	if runtime.GOOS == "linux" { // bwrap: read-only binds over the install paths, the executable and the spec
 		argv := append([]string{"bwrap"}, bwrapGuardArgs(executor, spec)...)
 		for i, a := range argv {

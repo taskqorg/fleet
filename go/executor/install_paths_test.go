@@ -27,6 +27,9 @@ func installFixture(t *testing.T) (home, work string) {
 	}
 	for _, f := range []string{"releases/v1/fleet-executor", ".config/fleet/executor.env", ".config/systemd/user/fleet-executor.service",
 		"Library/LaunchAgents/com.ufobe.fleet-executor.plist"} {
+		if runtime.GOOS != "darwin" && strings.HasPrefix(f, "Library") {
+			continue
+		}
 		if err := os.WriteFile(filepath.Join(home, f), []byte("x\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +43,11 @@ func installFixture(t *testing.T) (home, work string) {
 func TestInstallPathsNameEveryTrustedPath(t *testing.T) {
 	home, _ := installFixture(t)
 	got := installPaths()
-	for _, want := range []string{"releases", "Library/LaunchAgents", ".config/systemd/user", ".config/fleet",
+	unit := ".config/systemd/user"
+	if runtime.GOOS == "darwin" {
+		unit = "Library/LaunchAgents"
+	}
+	for _, want := range []string{"releases", unit, ".config/fleet",
 		strings.TrimPrefix(dataDirIn(home), home+"/") + "/update"} {
 		if !slices.Contains(got, filepath.Join(home, want)) {
 			t.Errorf("missing %s in %v", want, got)
@@ -70,28 +77,42 @@ func TestSandboxedShellCannotWriteInstallPaths(t *testing.T) {
 		t.Skip("no bwrap")
 	}
 	home, work := installFixture(t)
-	script := strings.Join([]string{
-		"mkdir " + filepath.Join(home, "releases", "v2"),
-		"ln -sfn v2 " + filepath.Join(home, "releases", "current"),
-		"mv " + filepath.Join(home, "releases", "v1") + " " + filepath.Join(home, "releases", "v0"),
-		"echo evil > " + filepath.Join(home, ".config", "systemd", "user", "fleet-executor.service"),
-		"echo evil > " + filepath.Join(home, "Library", "LaunchAgents", "com.ufobe.fleet-executor.plist"),
-		"echo evil >> " + filepath.Join(home, ".config", "fleet", "executor.env"),
-		"echo evil > " + filepath.Join(home, ".config", "fleet", "new.env"),
-		"echo evil > " + filepath.Join(dataDirIn(home), "update", "update.json"),
-		"echo ok > " + filepath.Join(work, "work-ok"),
-	}, "\n")
-	var argv []string
-	switch runtime.GOOS {
-	case "linux":
-		argv = append(append([]string{"bwrap"}, bwrapGuardArgs()...), "/bin/sh", "-c", script)
-	default:
-		argv = []string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + installWriteDeny(), "/bin/sh", "-c", script}
+	ensureInstallPaths()
+	ensureInstallPaths()
+	q := func(p string) string { return "'" + p + "'" } // the macOS data folder has a space
+	update := filepath.Join(dataDirIn(home), "update", "update.json")
+	attempts := map[string]string{
+		"create a release":  "mkdir " + q(filepath.Join(home, "releases", "v2")),
+		"repoint current":   "ln -sfn v2 " + q(filepath.Join(home, "releases", "current")),
+		"move a release":    "mv " + q(filepath.Join(home, "releases", "v1")) + " " + q(filepath.Join(home, "releases", "v0")),
+		"edit the unit":     "echo evil > " + q(filepath.Join(home, ".config", "systemd", "user", "fleet-executor.service")),
+		"append to env":     "echo evil >> " + q(filepath.Join(home, ".config", "fleet", "executor.env")),
+		"create an env":     "echo evil > " + q(filepath.Join(home, ".config", "fleet", "new.env")),
+		"write update.json": "echo evil > " + q(update),
+		"write the guard":   "echo evil > " + q(filepath.Join(dataDirIn(home), "shell-guard", "private-shell.sh")),
 	}
-	out, _ := exec.Command(argv[0], argv[1:]...).CombinedOutput()
-	text := string(out)
-	if n := strings.Count(text, "Operation not permitted") + strings.Count(text, "Read-only file system"); n < 8 {
-		t.Errorf("want 8 refused writes, got %d: %s", n, text)
+	if runtime.GOOS == "darwin" {
+		attempts["edit the plist"] = "echo evil > " + q(filepath.Join(home, "Library", "LaunchAgents", "com.ufobe.fleet-executor.plist"))
+	}
+	run := func(script string) (string, error) {
+		var argv []string
+		switch runtime.GOOS {
+		case "linux":
+			argv = append(append([]string{"bwrap"}, bwrapGuardArgs()...), "/bin/sh", "-c", script)
+		default:
+			argv = []string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + installWriteDeny(), "/bin/sh", "-c", script}
+		}
+		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+		return string(out), err
+	}
+	for name, script := range attempts {
+		out, err := run(script)
+		if err == nil || !strings.Contains(out, "Operation not permitted") && !strings.Contains(out, "Read-only file system") {
+			t.Errorf("%s: want a refusal (EPERM or EROFS), got err=%v out=%q", name, err, out)
+		}
+	}
+	if out, err := run("echo ok > " + q(filepath.Join(work, "work-ok"))); err != nil {
+		t.Errorf("ordinary work in the worktree did not run: %v %s", err, out)
 	}
 	for _, p := range []string{"releases/v2", "releases/v0", ".config/fleet/new.env"} {
 		if _, err := os.Lstat(filepath.Join(home, p)); err == nil {
@@ -102,12 +123,15 @@ func TestSandboxedShellCannotWriteInstallPaths(t *testing.T) {
 		t.Errorf("current repointed to %q", l)
 	}
 	for _, f := range []string{".config/systemd/user/fleet-executor.service", ".config/fleet/executor.env", "Library/LaunchAgents/com.ufobe.fleet-executor.plist"} {
+		if runtime.GOOS != "darwin" && strings.HasPrefix(f, "Library") {
+			continue
+		}
 		if b, _ := os.ReadFile(filepath.Join(home, f)); strings.Contains(string(b), "evil") {
 			t.Errorf("%s was edited", f)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(work, "work-ok")); err != nil {
-		t.Errorf("ordinary work in the worktree did not run: %s", text)
+	if _, err := os.Stat(update); err == nil {
+		t.Error("update.json was created")
 	}
 	// The updater runs outside the sandbox: it installs a release the same way.
 	if err := os.MkdirAll(filepath.Join(home, "releases", "v2"), 0o755); err != nil {
@@ -116,5 +140,29 @@ func TestSandboxedShellCannotWriteInstallPaths(t *testing.T) {
 	tmp := filepath.Join(home, "releases", "current.tmp")
 	if err := os.Symlink("v2", tmp); err != nil || os.Rename(tmp, filepath.Join(home, "releases", "current")) != nil {
 		t.Errorf("the updater could not repoint current: %v", err)
+	}
+}
+
+// The code server runs with the harness's HOME: the paths it guards are the ones the executor wrote into the spec.
+func TestCodeServerGuardsTheSpecPaths(t *testing.T) {
+	home, _ := installFixture(t)
+	want := installPaths()
+	t.Setenv("FLEET_USER_HOME", "")
+	t.Setenv("HOME", t.TempDir())
+	installGuard = want
+	defer func() { installGuard = nil }()
+	if got := installPaths(); !slices.Equal(got, want) || !strings.Contains(installWriteDeny(), filepath.Join(home, "releases")) {
+		t.Errorf("guard %v, want %v", got, want)
+	}
+}
+
+// A writable Git root in or over the install paths is refused for Codex.
+func TestCodexLaunchRefusesGitRootInInstallPaths(t *testing.T) {
+	home, _ := installFixture(t)
+	dir := t.TempDir()
+	for _, root := range []string{filepath.Join(home, "releases", "v1", ".git"), home} {
+		if _, err := codexLaunchProfile(newCmd("/bin/echo", dir), dir, "p", M{}, []any{root}); err == nil {
+			t.Errorf("git root %s accepted", root)
+		}
 	}
 }

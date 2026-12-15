@@ -298,7 +298,10 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 		if folders := privateFolders(); len(folders) > 0 {
 			return append([]string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + privateDenyProfile(folders) + exceptionWriteDeny(selfPath, codeSpecPath) + installWriteDeny()}, run...), nil
 		}
-		if bwrapGuardOK() { // Linux: the install paths read-only
+		if runtime.GOOS == "linux" { // the install paths read-only; without bwrap the shell is refused, never unguarded
+			if !bwrapGuardOK() {
+				return nil, errors.New("sh refused: bwrap cannot start, so the trusted install paths cannot be guarded")
+			}
 			return append(append([]string{"bwrap"}, bwrapGuardArgs(selfPath, codeSpecPath)...), run...), nil
 		}
 		return run, nil
@@ -396,6 +399,12 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 		}
 		for _, g := range protected {
 			argv = append(argv, "--ro-bind", g, g)
+		}
+		ensureInstallPaths()
+		for _, p := range installPaths() { // after the write roots: a root in or over an install path stays read-only there
+			if _, err := os.Lstat(p); err == nil {
+				argv = append(argv, "--ro-bind", p, p)
+			}
 		}
 		if readOnly {
 			argv = append(argv, "--remount-ro", "/tmp")

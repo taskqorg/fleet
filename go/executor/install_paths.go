@@ -22,6 +22,9 @@ import (
 // and <data dir>/update (update.json, update-state.json, the lock). Folders that do not exist yet are named too:
 // the sandbox profiles and Claude's rules match a path that appears later, while the Linux bind needs an existing one.
 func installPaths() []string {
+	if len(installGuard) > 0 {
+		return installGuard
+	}
 	home := os.Getenv("FLEET_USER_HOME")
 	if home == "" {
 		home, _ = os.UserHomeDir()
@@ -29,15 +32,17 @@ func installPaths() []string {
 	if home == "" {
 		return nil
 	}
-	list := []string{
-		filepath.Join(home, "releases"),
-		filepath.Join(home, "Library", "LaunchAgents"),
-		filepath.Join(home, ".config", "systemd", "user"),
-		filepath.Join(home, ".config", "fleet"),
-		filepath.Join(dataDirIn(home), "update"),
+	list := []string{filepath.Join(home, "releases"), filepath.Join(home, ".config", "fleet")}
+	if runtime.GOOS == "darwin" {
+		list = append(list, filepath.Join(home, "Library", "LaunchAgents"))
+	} else {
+		list = append(list, filepath.Join(home, ".config", "systemd", "user"))
 	}
-	if d := os.Getenv("FLEET_DATA_DIR"); d != "" {
-		list = append(list, filepath.Join(d, "update"))
+	data := envOr("FLEET_DATA_DIR", dataDirIn(home))
+	for _, d := range []string{dataDirIn(home), data} {
+		// update: the updater's state; shell-guard: the Claude shell prefix and its profile, which the shells they guard
+		// must not rewrite.
+		list = append(list, filepath.Join(d, "update"), filepath.Join(d, "shell-guard"))
 	}
 	if root := filepath.Dir(filepath.Dir(selfPath)); filepath.Base(root) == "releases" {
 		list = append(list, root)
@@ -92,6 +97,24 @@ func claudeInstallRules() []string {
 	return deny
 }
 
+// installGuard is the list the executor fixed in the Code Mode spec: the code server runs with the harness's HOME and
+// without the executor's environment, so it cannot derive the paths itself.
+var installGuard []string
+
+// ensureInstallPaths makes each install folder that is missing, so a bind or a profile covers it before a shell could
+// create it (the executor and the code server run outside the shells).
+func ensureInstallPaths() {
+	for _, p := range installPaths() {
+		if _, err := os.Lstat(p); err != nil {
+			mode := os.FileMode(0o755)
+			if b := filepath.Base(p); b == "update" || b == "shell-guard" || b == "fleet" {
+				mode = 0o700
+			}
+			_ = os.MkdirAll(p, mode)
+		}
+	}
+}
+
 // bwrapGuardOK is whether bwrap starts here (user namespaces allowed): Linux's only shell guard.
 var bwrapGuardOK = sync.OnceValue(func() bool {
 	if runtime.GOOS != "linux" {
@@ -106,6 +129,7 @@ var bwrapGuardOK = sync.OnceValue(func() bool {
 // mount point, so it cannot be renamed or replaced either; the folders above it stay writable (a gap documented in
 // fleet-code-mode.md), because the same user's other files live there.
 func bwrapGuardArgs(extra ...string) []string {
+	ensureInstallPaths()
 	args := []string{"--bind", "/", "/"}
 	var seen []string
 	for _, p := range append(installPaths(), extra...) {

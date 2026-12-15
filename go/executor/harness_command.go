@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -461,8 +462,10 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 		// that refuses the same folders and writes to the install paths (EPERM on macOS, EROFS on Linux).
 		folders := privateFolders()
 		c.Args = append(c.Args, "--settings", claudePrivateSettings(folders, ""))
-		if len(folders) > 0 || bwrapGuardOK() {
-			wrapper, err := writePrivateShell(dir, selfPath, "", folders) // claudeMCP binds the Code Mode spec
+		if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+			// The prefix and its profile live in the install paths (shell-guard), where no guarded shell can rewrite them.
+			guard := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", filepath.Base(dir))
+			wrapper, err := writePrivateShell(guard, selfPath, "", folders) // claudeMCP binds the Code Mode spec
 			if err != nil {
 				return nil, nil, err
 			}
