@@ -250,6 +250,8 @@ func TestPlacementDefectReviewHarnessAuto(t *testing.T) {
 		{"auto with a free route", []*candidate{skipped(), {Reviewer: reviewCodex}}, true, false},
 		{"explicit harness", []*candidate{skipped(), waiting}, false, true},
 		{"auto, every route defective", []*candidate{skipped()}, true, true},
+		{"auto, other route barred by a setting", []*candidate{skipped(), {Reviewer: reviewCodex, Skipped: "Placement allows only invented-mac", Cause: "placement:only:host"}}, true, true},
+		{"auto, other route barred by trust", []*candidate{skipped(), {Reviewer: reviewCodex, Skipped: "invented-mac is held by someone", Cause: "host:invented-mac:trust"}}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := openTestCoordinator(t, false)

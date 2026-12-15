@@ -1038,8 +1038,23 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 		return
 	}
 	// An Auto review is satisfied by any allowed route: a harness a host does not offer is not an install defect
-	// while another candidate can still place. An explicitly requested harness keeps the Problem.
-	autoSpare := len(autoReview) > 0 && autoReview[0] && !placementDefectWait(cs)
+	// while another candidate is free or waits only on time (a passing cause). A route barred by an intended
+	// setting (allowlist, trust, authority) cannot place, so it spares nothing. An explicit harness keeps the Problem.
+	autoSpare := false
+	if len(autoReview) > 0 && autoReview[0] {
+		for _, c := range cs {
+			if c.Skipped == "" {
+				autoSpare = true
+				break
+			}
+			if code, _ := ClassifyCauseString(c.Cause); code != "" {
+				if def, ok := LookupRefusalCause(code); ok && def.Class == ClassPassing {
+					autoSpare = true
+					break
+				}
+			}
+		}
+	}
 	for _, c := range cs {
 		if c.Skipped == "" {
 			continue
