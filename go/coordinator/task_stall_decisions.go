@@ -394,12 +394,13 @@ func addWorkStallCardEvidence(q *Request, p db.Problem, e workStallEvidence, d *
 }
 
 func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
+	cause := fmt.Sprintf(stallWord(lang, "stall_cause"), firstString(e.Blocker, e.Kind, "unknown"), firstString(deref(t.WaitReason), "none"))
 	message := firstString(e.Blocker, "failed")
 	switch e.Kind {
 	case "system":
 		return say(lang, "stall_system", "")
 	case "question", "idle":
-		return say(lang, "stall_"+e.Kind, stallTaskName(t))
+		return say(lang, "stall_"+e.Kind, stallTaskName(t)) + " " + cause
 	case handoffStall, silentStall, recoveryExhaustedStall, deliveryProofStall:
 		message = e.Kind
 	}
@@ -408,11 +409,11 @@ func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
 		// A blocker without its own sentence (for example nothing_delivered) still names the task and the cause.
 		text = say(lang, "stall_other", stallTaskName(t))
 	}
-	text += " " + fmt.Sprintf(stallWord(lang, "stall_cause"), firstString(e.Blocker, e.Kind, "unknown"), firstString(deref(t.WaitReason), "none"))
 	reason, refusal, hasRefusal := strings.Cut(" "+e.Reason, " Automatic retry refused: ")
 	if detail := strings.TrimSpace(reason); e.Kind == handoffStall && detail != "" {
 		text = stallTaskName(t) + "\n\n" + detail
 	}
+	text += " " + cause
 	if hasRefusal {
 		text += "\n\n" + say(lang, "stall_retry_refused", refusal)
 	}

@@ -457,3 +457,15 @@ func TestStallCardTextNothingDeliveredAwaitingRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestStallCardTextAlwaysNamesWaitReason(t *testing.T) {
+	task := db.Task{Title: "Invented task", WaitReason: ptr(awaitingRecovery)}
+	for _, e := range []workStallEvidence{
+		{Kind: "idle"}, {Kind: "question"}, {Kind: handoffStall, Reason: "host wait detail"}, {Kind: silentStall},
+		{Kind: "blocked", Blocker: "failed"}, {Kind: "blocked", Blocker: "unknown_blocker"},
+	} {
+		if text := workStallCardText(e, task, "en"); !strings.Contains(text, awaitingRecovery) {
+			t.Errorf("%s/%s card text = %q", e.Kind, e.Blocker, text)
+		}
+	}
+}

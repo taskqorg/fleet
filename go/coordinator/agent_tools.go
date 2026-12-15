@@ -63,8 +63,8 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		return nil, fail(400, "Expected requestId")
 	}
 	question := deref(r.Question)
-	if question == "" {
-		return nil, fail(400, "Expected question")
+	if strings.TrimSpace(question) == "" {
+		return nil, refuseEmptyQuestion(q, "agent", "", "", "execution:"+eid)
 	}
 	taskLaunch := isTrue(r.TaskLaunch)
 	link, err := q.db().AgentExecutionLink(q.ctx(), eid)
