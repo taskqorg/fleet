@@ -123,12 +123,24 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 	if context.Revision != saved.Revision || context.SourceState != nil || context.RepoSha != nil || context.RepositorySource != nil {
 		t.Fatalf("a project reads its store head with no repository state: %+v", context)
 	}
+	// An agent in the same situation (edited in Fleet) is ahead and exported; the project is not.
+	var head contract.DefinitionGetReply
+	e.opInto(t, "definition_get", doc{"kind": "pipeline", "id": "search-basic"}, owner, &head)
+	var edited doc
+	json.Unmarshal([]byte(head.Text), &edited)
+	edited["description"] = "Edited in Fleet."
+	e.opInto(t, "definition_save", doc{"kind": "pipeline", "id": "search-basic", "baseRevision": head.Revision, "content": doc{"pipeline": edited}, "message": "edit"}, owner, &doc{})
 	var exported contract.DefinitionExportReply
 	e.opInto(t, "definition_export", doc{}, owner, &exported)
+	agentExported := false
 	for _, f := range exported.Files {
 		if strings.HasPrefix(f.Path, "config/projects/") {
 			t.Fatalf("a project is never exported: %s", f.Path)
 		}
+		agentExported = agentExported || f.Path == head.Path
+	}
+	if !agentExported {
+		t.Fatalf("an ahead pipeline is still exported: %+v", exported.Files)
 	}
 	if rawText(context.Description) != "Stored draft rules" || !slices.Contains(context.UnknownKeys, "Content") ||
 		!slices.Contains(context.UnknownKeys, "Resources") || rawText(context.Content.Settings.Rest["AgentSiteAccess"]) != "authored note" {
