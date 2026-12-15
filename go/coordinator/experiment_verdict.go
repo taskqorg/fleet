@@ -5,17 +5,43 @@ import (
 	"regexp"
 	"strings"
 
-	"fleet/coordinator/db"
-
 	"github.com/jackc/pgx/v5"
 )
 
 // The grammar is docs/contracts/task-lifecycle.md (experiment tasks): a labelled line; non-empty means at least one
 // letter or digit; Verdict is a status and one more word, with Markdown link URLs dropped. Evidence quality is not judged.
 var (
-	contentWord     = regexp.MustCompile(`[\p{L}\p{N}]+`)
-	linkDestination = regexp.MustCompile(`\]\([^)]*\)`)
+	contentWord = regexp.MustCompile(`[\p{L}\p{N}]+`)
+	// Markdown that is not text: HTML comments, tags and autolinks, reference labels and bare URLs.
+	markdownNoise = regexp.MustCompile(`(?s)<!--.*?-->|<[^>\n]*>|\]\[[^\]]*\]|\bhttps?://\S*`)
+	// A label starts its line after Markdown markers: list bullets or numbers, quotes, headings, emphasis, code.
+	labelPrefix = "^[ \t]*(?:(?:[-*+>#_`]|\\d+[.)])[ \t]*)*"
 )
+
+// markdownText: a value without Markdown that is not text. A link keeps its text and drops its destination, whose
+// parentheses may nest.
+func markdownText(v string) string {
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		if strings.HasPrefix(v[i:], "](") {
+			depth, j := 0, i+1
+			for ; j < len(v); j++ {
+				if v[j] == '(' {
+					depth++
+				} else if v[j] == ')' {
+					if depth--; depth == 0 {
+						break
+					}
+				}
+			}
+			b.WriteByte(']')
+			i = j
+			continue
+		}
+		b.WriteByte(v[i])
+	}
+	return markdownNoise.ReplaceAllString(b.String(), " ")
+}
 
 const experimentVerdictCode = "experiment_verdict_missing"
 
@@ -23,7 +49,7 @@ const experimentVerdictCode = "experiment_verdict_missing"
 func experimentVerdictMissing(summary string) []string {
 	// A field's value stays on its own line: a blank field never takes the next line.
 	field := func(label string) (string, bool) {
-		m := regexp.MustCompile(`(?im)^[ \t*_>#-]*` + label + `[ \t*_]*:[ \t*_]*(.*)$`).FindStringSubmatch(summary)
+		m := regexp.MustCompile(`(?im)` + labelPrefix + label + "[ \t*_`]*:[ \t*_]*(.*)$").FindStringSubmatch(summary)
 		if m == nil {
 			return "", false
 		}
@@ -31,7 +57,7 @@ func experimentVerdictMissing(summary string) []string {
 	}
 	words := func(label string) []string {
 		v, _ := field(label)
-		return contentWord.FindAllString(strings.ToLower(linkDestination.ReplaceAllString(v, "]")), -1)
+		return contentWord.FindAllString(strings.ToLower(markdownText(v)), -1)
 	}
 	var missing []string
 	verdict := words("Verdict")
@@ -68,19 +94,11 @@ func experimentRefusal(q *Request, taskID string, incoming *string) error {
 	}
 	summary := incoming
 	if summary == nil {
-		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, ImplementationReport: true, Earlier: true})
+		stored, err := q.db().TaskLatestSucceededReportSummary(q.ctx(), &taskID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if err == nil {
-			e, err := getExecution(q, latest.ID)
-			if err != nil {
-				return err
-			}
-			if e.Report != nil && e.Report.Outcome == "succeeded" {
-				summary = e.Report.Summary
-			}
-		}
+		summary = &stored
 	}
 	if missing := experimentVerdictMissing(deref(summary)); len(missing) > 0 {
 		return fail(409, "This is an experiment task: no verdict, no close. The work report lacks: "+strings.Join(missing, "; ")+".")

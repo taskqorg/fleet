@@ -23,7 +23,16 @@ var experimentVerdictCases = []struct {
 	{"inconclusive without missing evidence", "Verdict: inconclusive, only 2 runs\nRecommendation: retry\nNext tasks: none", false},
 	{"inconclusive blank missing evidence", "Verdict: inconclusive, only 2 runs\nMissing evidence:\nRecommendation: retry\nNext tasks: none", false},
 	{"unknown status", "Verdict: maybe, 2 runs\nRecommendation: retry\nNext tasks: none", false},
+	{"nested link status", "Verdict: [confirmed](https://example.invalid/run(v1)/details)\nRecommendation: adopt\nNext tasks: none", false},
+	{"autolink evidence", "Verdict: confirmed <https://example.invalid/runs>\nRecommendation: adopt\nNext tasks: none", false},
+	{"bare URL evidence", "Verdict: confirmed https://example.invalid/runs\nRecommendation: adopt\nNext tasks: none", false},
+	{"reference label evidence", "Verdict: [confirmed][runs]\nRecommendation: adopt\nNext tasks: none", false},
+	{"comment recommendation", "Verdict: confirmed, 12/12 runs\nRecommendation: <!-- pending -->\nNext tasks: none", false},
+	{"comment missing evidence", "Verdict: inconclusive, only 2 runs\nMissing evidence: <!-- pending -->\nRecommendation: retry\nNext tasks: none", false},
 	{"confirmed", experimentValidVerdict, true},
+	{"ordered list", "1. Verdict: confirmed, 12 runs\n2. Recommendation: adopt\n3. Next tasks:", true},
+	{"plus bullets", "+ Verdict: confirmed, 12 runs\n+ Recommendation: adopt\n+ Next tasks: none", true},
+	{"inline-code labels", "`Verdict`: confirmed, 12 runs\n`Recommendation`: adopt\n`Next tasks`: none", true},
 	{"markdown labels", "**Verdict:** `confirmed`, 12/12 runs\n- Recommendation: adopt\nNext tasks: none", true},
 	{"linked evidence", "Verdict: confirmed, [12/12 runs](https://example.invalid)\nRecommendation: adopt\nNext tasks: none", true},
 	{"empty next tasks", "Verdict: confirmed, 12/12 runs\nRecommendation: adopt\nNext tasks:", true},
@@ -57,9 +66,17 @@ func TestExperimentVerdictRoutes(t *testing.T) {
 		"acceptance": func(q *Request, id string) error {
 			return acceptTaskResult(q, id, testOwnerEmail, nil, acceptanceBasis{policy: "test"})
 		},
-		"complete_with_gap": func(q *Request, id string) error {
+		"delivered_with_gap": func(q *Request, id string) error {
 			_, err := taskTransition(q, id, "delivered_with_gap", "")
 			return err
+		},
+		// The gap completion every complete_with_gap caller uses, including the branch that only records the gap.
+		"complete_with_gap": func(q *Request, id string) error {
+			task, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			return completeDeliveredWithGap(q, task, deliveredGap{detail: "test"})
 		},
 	}
 	for _, tc := range experimentVerdictCases {
@@ -83,15 +100,18 @@ func TestExperimentVerdictRoutes(t *testing.T) {
 		}
 	}
 	// The latest succeeded agent report counts: a later reportless turn, failed report or reportless pipeline run does
-	// not hide it, and a task with no succeeded report is refused.
+	// not hide it, an admitted verifier's report counts, and a task with no succeeded report is refused.
+	verifierVerdict := `{"report":{"outcome":"succeeded","summary":"Verdict: confirmed, 12/12 runs\nRecommendation: adopt\nNext tasks: none"}}`
 	for _, tc := range []struct {
-		name, later string
-		verdict, ok bool
+		name, later     string
+		verdict, ok     bool
+		verificationRun bool
 	}{
-		{"no report", "", false, false},
-		{"verdict then reportless turn", `{}`, true, true},
-		{"verdict then failed report", `{"report":{"outcome":"failed","summary":"x"}}`, true, true},
-		{"verdict then reportless pipeline", "pipeline", true, true},
+		{"no report", "", false, false, false},
+		{"verdict then reportless turn", `{}`, true, true, false},
+		{"verdict then failed report", `{"report":{"outcome":"failed","summary":"x"}}`, true, true, false},
+		{"verdict then reportless pipeline", "pipeline", true, true, false},
+		{"reportless publisher then verifier verdict", verifierVerdict, false, true, true},
 	} {
 		for route, call := range stored {
 			t.Run(route+"/"+tc.name, func(t *testing.T) {
@@ -110,6 +130,10 @@ func TestExperimentVerdictRoutes(t *testing.T) {
 					}
 					lifecycleSQL(t, e, `UPDATE execution e SET task_id=r.task_id, session_id=r.session_id, kind=$3::execution_kind, data=$4::jsonb
 						FROM execution r WHERE e.id=$1 AND r.id=$2`, later, run, kind, data)
+					if tc.verificationRun {
+						lifecycleSQL(t, e, `INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
+							VALUES (encode(sha256($1::text::bytea),'hex'),$1,'',$2,now()+interval '1 hour',1)`, id, later)
+					}
 				}
 				err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return call(q, id) })
 				if refusedForVerdict(err) == tc.ok {

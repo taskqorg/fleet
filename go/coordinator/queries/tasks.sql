@@ -215,6 +215,14 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
 ORDER BY seq DESC LIMIT 1;
 
+-- name: TaskLatestSucceededReportSummary :one
+-- The summary of the task's latest primary agent run with a confirmed succeeded work report, admitted verification
+-- runs included: the experiment verdict reads it (docs/contracts/task-lifecycle.md).
+SELECT coalesce(data->'report'->>'summary', '')::text FROM execution x
+WHERE x.task_id = @task_id AND x.kind = 'agent_run' AND x.tombstoned_at IS NULL AND task_primary_attempt(x)
+ AND x.state = 'succeeded' AND x.observation = 'confirmed' AND x.data->'report'->>'outcome' = 'succeeded'
+ORDER BY x.seq DESC LIMIT 1;
+
 -- name: TaskResultReportSummary :one
 SELECT coalesce(data->'report'->>'summary', '')::text FROM execution
 WHERE id = @execution_id AND task_id = @task_id AND tombstoned_at IS NULL;
