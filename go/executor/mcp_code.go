@@ -424,7 +424,9 @@ type codeRuntime struct {
 
 func codeMCP(file any, in io.Reader, w io.Writer) error {
 	spec := typed[codeSpec](file)
-	installGuard = spec.Guard
+	if err := takeInstallSet(spec.Guard); err != nil {
+		return err
+	}
 	s := &codeServer{spec: spec, jobs: map[string]*codeJob{}, fleet: map[string]bool{}, conns: map[string]codeConn{}, procs: map[*supervise.Proc]bool{}}
 	// A bridged upload reads only what the sandbox may read; without read roots it reads nothing.
 	uploadRoots = pinUploadRoots(append([]string{}, spec.Read...))
@@ -1286,6 +1288,9 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 	}
 	node, sandbox, err := codeHost()
 	if err != nil {
+		return err
+	}
+	if err := requireInstallSet(); err != nil {
 		return err
 	}
 	spec := M{"dir": dir, "read": anyStrings(auth.read), "write": auth.write, "edit": auth.edit, "runFile": runFile, "connections": conns, "node": node, "sandbox": sandbox, "instructions": []any{}, "guard": installSetNow()}

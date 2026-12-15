@@ -293,6 +293,9 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 	if policy == nil {
 		return run, nil
 	}
+	if err := requireInstallSet(); err != nil {
+		return nil, err
+	}
 	if !policy.Sandbox {
 		// Claude's sh has no shell sandbox; on macOS the private folders are still refused, by this one sandbox-exec.
 		if folders := privateFolders(); len(folders) > 0 {

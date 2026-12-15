@@ -1847,6 +1847,9 @@ func selfExecTargetFrom(resolvedSelf string) string {
 // writeWorkerSpec writes the worker's spec with the executor's install set: the detached worker has an empty
 // environment and no home to derive it from.
 func writeWorkerSpec(wdir string, spec workerSpec) error {
+	if err := requireInstallSet(); err != nil {
+		return err
+	}
 	set := installSetNow()
 	spec.Guard = &set
 	return os.WriteFile(filepath.Join(wdir, "spec.json"), []byte(enc(spec)), 0o600)
@@ -1859,6 +1862,8 @@ func loadWorkerSpec(workerDir string) (workerSpec, error) {
 	if err == nil {
 		err = json.Unmarshal(b, &spec)
 	}
-	installGuard = spec.Guard
+	if gerr := takeInstallSet(spec.Guard); err == nil {
+		err = gerr
+	}
 	return spec, err
 }

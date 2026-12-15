@@ -36,6 +36,9 @@ func newCodeClient(t *testing.T, spec M) *codeClient {
 		t.Skip(err.Error())
 	}
 	spec["node"], spec["sandbox"] = node, sandbox
+	if _, ok := spec["guard"]; !ok { // the executor's writer always carries the set; the server refuses a spec without one
+		spec["guard"] = installSetNow()
+	}
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	done := make(chan error, 1)

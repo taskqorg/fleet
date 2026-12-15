@@ -209,6 +209,9 @@ func privateShellScriptExec(executor, spec, last string) string {
 // writePrivateShell writes Claude's shell prefix and its profile (everything allowed but the folders, and writes to
 // the spec) into dir and returns the prefix's path.
 func writePrivateShell(dir, executor, spec string, folders []string) (string, error) {
+	if err := requireInstallSet(); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}

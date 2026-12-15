@@ -438,6 +438,9 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 		} else if has(p, "writableRoots") {
 			params["config"].(M)["sandbox_workspace_write.writable_roots"] = p["writableRoots"]
 		}
+		if err := requireInstallSet(); err != nil {
+			return nil, nil, false, err
+		}
 		if folders := codexPrivate(); len(folders) > 0 {
 			// The legacy selector outranks the named permission profile: send the mode as config and no selector, so the
 			// profile that denies the private folders stays in force.

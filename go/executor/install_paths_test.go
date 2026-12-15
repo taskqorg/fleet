@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -369,6 +370,77 @@ func TestLinuxNativePrefixChecksEveryCommand(t *testing.T) {
 	if out, code := runPrefix(wrapper); code != 126 || strings.Contains(out, "ran-ok") {
 		t.Errorf("a path that became a link did not refuse: %d %q", code, out)
 	}
+	os.Remove(filepath.Join(home, ".config"))
+	os.Rename(moved, filepath.Join(home, ".config"))
+	setFile := filepath.Join(dir, "install-set.json")
+	os.Remove(setFile)
+	os.WriteFile(setFile, []byte("{}"), 0o400) // an empty set binds nothing: refused, never `--bind / /` alone
+	if out, code := runPrefix(wrapper); code != 126 || strings.Contains(out, "ran-ok") {
+		t.Errorf("an empty install set did not refuse: %d %q", code, out)
+	}
+}
+
+// A sandboxed shell can make a link in the worktree that points into an install folder. Claude Code applies an Edit
+// deny rule when either the requested path or the file it resolves to matches, and refuses a write into a symlinked
+// directory (code.claude.com/docs/en/permissions#symlinks), so its Edit and Write through the link are refused if the
+// rules name the resolved target: each install path in its canonical form.
+func TestClaudeRulesNameTheTargetOfAWorktreeLink(t *testing.T) {
+	home, work := installFixture(t)
+	rules := claudeInstallRules()
+	for _, p := range []string{filepath.Join(home, "releases"), filepath.Join(home, ".config", "fleet"), filepath.Join(dataDirIn(home), "update")} {
+		link := filepath.Join(work, "alias-"+filepath.Base(p))
+		if err := os.Symlink(p, link); err != nil {
+			t.Fatal(err)
+		}
+		target, err := filepath.EvalSymlinks(filepath.Join(link, "x"))
+		if err != nil {
+			target, _ = filepath.EvalSymlinks(link)
+			target = filepath.Join(target, "x")
+		}
+		want := "Edit(//" + gitignoreEscape(strings.TrimPrefix(filepath.Dir(target), "/")) + "/**)"
+		if !slices.Contains(rules, want) {
+			t.Errorf("no deny rule over the target %s of %s: want %s in %v", target, link, want, rules)
+		}
+	}
+}
+
+// An empty install set (a `{}` spec or set file, a home that cannot be resolved) guards nothing, so every surface that
+// consumes it refuses the launch.
+func TestEmptyInstallSetRefusesEverySurface(t *testing.T) {
+	_, work := installFixture(t)
+	t.Setenv("FLEET_USER_HOME", "")
+	t.Setenv("HOME", "")
+	defer func() { installGuard = nil }()
+	installGuard = nil
+	if set := computeInstallSet(); len(set.Paths) != 0 {
+		t.Fatalf("no home still gave a set: %v", set.Paths)
+	}
+	refused := func(name string, err error) {
+		t.Helper()
+		if !errors.Is(err, errNoInstallSet) {
+			t.Errorf("%s: not refused for an empty set: %v", name, err)
+		}
+	}
+	for _, empty := range []*installSet{nil, {}} {
+		installGuard = nil
+		refused("spec set", takeInstallSet(empty))
+		_, err := verifiedInstallPaths()
+		refused("linux guard", err)
+		_, err = bwrapGuardArgs()
+		refused("bwrap", err)
+		_, err = writePrivateShell(t.TempDir(), "/x/fleet-executor", "", nil)
+		refused("claude shell prefix", err)
+		_, err = shellArgv(&codeShell{}, "", work, "", "true", nil)
+		refused("claude sh", err)
+		_, err = shellArgv(&codeShell{Sandbox: true, Write: []string{work}}, "bwrap", work, "", "true", nil)
+		refused("sandboxed sh", err)
+		refused("worker spec writer", writeWorkerSpec(t.TempDir(), workerSpec{}))
+	}
+	wdir := t.TempDir()
+	os.WriteFile(filepath.Join(wdir, "spec.json"), []byte(`{"guard":{}}`), 0o600)
+	_, err := loadWorkerSpec(wdir)
+	refused("worker spec reader", err)
+	refused("code server", codeMCP(M{"guard": M{}}, strings.NewReader(""), io.Discard))
 }
 
 // A folder is recognised by identity, not spelling: another letter case names the same folder on a case-insensitive

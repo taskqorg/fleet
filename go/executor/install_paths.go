@@ -83,6 +83,30 @@ func computeInstallSet() installSet {
 // installPaths are the canonical trusted paths.
 func installPaths() []string { return installSetNow().Paths }
 
+// errNoInstallSet refuses a launch whose install set is empty (an empty or absent spec set, a home that cannot be
+// resolved): every guard built from it would protect nothing.
+var errNoInstallSet = errors.New("the trusted install paths are unknown (empty set), so they cannot be guarded")
+
+// requireInstallSet is the check every surface that consumes the set runs before it launches anything: an empty set
+// refuses the launch rather than starting an unguarded one.
+func requireInstallSet() error {
+	if len(installSetNow().Paths) == 0 {
+		return errNoInstallSet
+	}
+	return nil
+}
+
+// takeInstallSet fixes the set a spec carries (worker, Code Mode server) as this process's set, refusing an absent or
+// empty one.
+func takeInstallSet(set *installSet) error {
+	if set == nil || len(set.Paths) == 0 {
+		installGuard = &installSet{}
+		return errNoInstallSet
+	}
+	installGuard = set
+	return nil
+}
+
 // canonPath is p with its symlinks resolved; the part that does not exist yet follows the folder that does.
 func canonPath(p string) string {
 	p = filepath.Clean(p)
@@ -168,6 +192,9 @@ var bwrapGuardOK = sync.OnceValue(func() bool {
 // set was taken), or when a path is absent. A shell is refused rather than started with a path unguarded.
 func verifiedInstallPaths() ([]string, error) {
 	set := installSetNow()
+	if len(set.Paths) == 0 {
+		return nil, errNoInstallSet
+	}
 	if set.Alias != "" {
 		return nil, errors.New("the trusted install path " + set.Alias + " is reached through a symlink, which a bind cannot guard")
 	}
@@ -238,7 +265,8 @@ func shellGuardCLI(args []string) error {
 		err = json.Unmarshal(b, &set)
 	}
 	if err != nil {
-		return err
+		fmt.Fprintln(os.Stderr, "Bash refused: the install set cannot be read:", err)
+		os.Exit(126)
 	}
 	installGuard = &set
 	guard, err := bwrapGuardArgs(args[1], args[2])

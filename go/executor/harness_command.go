@@ -460,6 +460,9 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 		// Native Read, Grep, Glob, Edit and Write: permission deny rules (the private folders, the trusted install paths).
 		// Native Bash is unsandboxed, so each command runs under one sandbox (sandbox-exec on macOS, bwrap on Linux)
 		// that refuses the same folders and writes to the install paths (EPERM on macOS, EROFS on Linux).
+		if err := requireInstallSet(); err != nil {
+			return nil, nil, err
+		}
 		folders := privateFolders()
 		c.Args = append(c.Args, "--settings", claudePrivateSettings(folders, ""))
 		if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
