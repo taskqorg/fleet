@@ -9,6 +9,7 @@ After=network-online.target
 
 [Service]
 User=fleet-agent
+WorkingDirectory=~
 Group=fleet-agent
 EnvironmentFile=-/etc/fleet/executor.env
 ExecStart=/opt/fleet-agent/releases/current/fleet-executor
