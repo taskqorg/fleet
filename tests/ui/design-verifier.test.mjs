@@ -540,7 +540,8 @@ test('lost mint response emits uncertainty without claiming token revocation', a
 
 test('plain errors from different sites are different causes', async () => {
   const { causeKey } = await import('../../deploy/design-verifier/provider.mjs');
-  const a = () => new Error('HTTP 503'), b = () => new Error('HTTP 503');
+  const a = () => new Error('HTTP 503');
+  const b = () => new Error('HTTP 503');
   assert.notEqual(causeKey(a()), causeKey(b()));
   assert.equal(causeKey(Object.assign(new Error('x'), { key: 'named' })), 'named');
 });
