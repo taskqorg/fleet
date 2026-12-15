@@ -77,7 +77,7 @@ export function TaskDependencies(props: { task: Task }) {
             </li>
           )}</For>
         </ul>
-        <Show when={adding()}>
+        <Show when={control() && adding()}>
           <div class="dep-add" onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); void submit(); } }}>
             <TextField label="Predecessor task code" value={code()} onChange={v => { setCode(v); setError(''); }} error={error()} focus />
             <div class="row">

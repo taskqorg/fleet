@@ -14,7 +14,7 @@ var taskCodeRef = regexp.MustCompile(`^T-[A-Za-z][A-Za-z0-9]{1,4}-\d+$`)
 // dependencyHint finds a task code the text names as a predecessor: "after T-FLT-1", "depends on ...", "split from ...", "blocked by ...".
 // The code starts after a space or one of ([`*_"' and ends before a space, one of )]`*_"'.,;: or the end of the text; attached letters,
 // digits, hyphens or accents (T-FLT-42suffix, T-FLT-42-suffix, T-FLT-42é) make it no code reference.
-var dependencyHint = regexp.MustCompile("(?i)\\b(?:after|depends on|split from|blocked by)[\\s:]+[`*_\"'(\\[]*(T-[A-Z][A-Z0-9]{1,4}-[1-9][0-9]*)(?:[\\s)\\]`*_\"'.,;:]|$)")
+var dependencyHint = regexp.MustCompile("(?i)\\b(?:after|depends on|split from|blocked by)(?::?\\s+[`*_\"'(\\[]*|[`*_\"'(\\[]+)(T-[A-Z][A-Z0-9]{1,4}-[1-9][0-9]*)(?:[\\s)\\]`*_\"'.,;:]|$)")
 
 // taskIDByCode resolves a current or superseded task code in the caller's scope; "" when unknown or hidden.
 func taskIDByCode(q *Request, code string) (string, error) {

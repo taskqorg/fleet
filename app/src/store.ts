@@ -698,6 +698,7 @@ export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
   if (c.kind === 'board' && typeof r.scopeKind === 'string' && typeof r.scopeId === 'string') {
     return c.id === `${r.scopeKind}:${r.scopeId}`;
   }
+  if (name === 'task_get' && c.kind === 'task' && Array.isArray(r.dependencyTasks) && r.dependencyTasks.includes(c.id)) return true;
   for (const { field, of } of SCOPE) { const want = r[field], got = of(c); if (typeof want === 'string' && got !== undefined && got !== want) return false; }
   if (Array.isArray(r.ids) && ![c.taskId, c.sessionId, c.id].some(x => !!x && (r.ids as unknown[]).includes(x))) return false;
   const me = identityKey(), t = c.settingTarget;
@@ -714,6 +715,10 @@ function decisionRequest(name: OpName, request: unknown, data: unknown): unknown
     return { ...(request as object), questionTasks: reply?.questions?.map(question => question.taskId),
       questionIds: reply?.questions?.map(question => question.id),
       questionSessions: [sessionId, reply?.composer?.sessionId] };
+  }
+  if (name === 'task_get') { // a predecessor's change (acceptance) refreshes the cards that depend on it
+    const reply = data as Ops['task_get']['reply'] | null;
+    return { ...(request as object), dependencyTasks: reply?.dependencies?.map(d => d.id) };
   }
   if (name === 'questions_list' && (request as Ops['questions_list']['request'])?.questionId) {
     const reply = data as Ops['questions_list']['reply'] | null;

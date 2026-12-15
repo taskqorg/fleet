@@ -1,7 +1,7 @@
 package main
 
 import (
-	"strings"
+	"regexp"
 	"testing"
 
 	"fleet/contract"
@@ -63,18 +63,14 @@ func TestTaskDependencyCycle(t *testing.T) {
 	if code, body := depSet(t, e, "dep-cyc-c", "dep-cyc-b", "add"); code != 200 {
 		t.Fatalf("c after b = %d %v", code, body)
 	}
-	for _, tc := range []struct{ name, task, on string }{
-		{"self", "dep-cyc-a", "dep-cyc-a"},
-		{"direct", "dep-cyc-a", "dep-cyc-b"},
-		{"transitive", "dep-cyc-a", "dep-cyc-c"},
+	for _, tc := range []struct{ name, task, on, want string }{
+		{"self", "dep-cyc-a", "dep-cyc-a", a + " depends on " + a + "."},
+		{"direct", "dep-cyc-a", "dep-cyc-b", a + " depends on " + b + ". " + b + " depends on " + a + "."},
+		{"transitive", "dep-cyc-a", "dep-cyc-c", a + " depends on " + c + ". " + c + " depends on " + b + ". " + b + " depends on " + a + "."},
 	} {
 		code, body := depSet(t, e, tc.task, tc.on, "add")
-		msg, _ := body["message"].(string)
-		if code != 409 || !strings.Contains(msg, "cycle") || !strings.Contains(msg, a) {
-			t.Fatalf("%s: %d %v; want 409 naming the cycle path", tc.name, code, body)
-		}
-		if tc.name == "transitive" && (!strings.Contains(msg, b) || !strings.Contains(msg, c)) {
-			t.Fatalf("transitive message %q lacks the middle of the path", msg)
+		if msg, _ := body["message"].(string); code != 409 || msg != "This link creates a cycle. "+tc.want {
+			t.Fatalf("%s: %d %q; want 409 %q", tc.name, code, msg, "This link creates a cycle. "+tc.want)
 		}
 	}
 	// A replacement is a link too: a real link is waived and replaced by one that closes a cycle; nothing changes.
@@ -95,8 +91,9 @@ func TestTaskDependencyCycle(t *testing.T) {
 	// Create with an inverse link names the proposed task in the path: a -> new -> c -> b -> a.
 	code, body = e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": "desiign", "title": "New", "held": true, "blocksTaskId": "dep-cyc-a", "dependsOn": []string{"dep-cyc-c"}}, e.ownerHeaders())
 	msg, _ := body["message"].(string)
-	if code != 409 || !strings.Contains(msg, "cycle") || strings.Count(msg, " depends on ") != 4 {
-		t.Fatalf("create into a cycle = %d %q; want 409 with a four-step path through the new task", code, msg)
+	pattern := regexp.MustCompile("^This link creates a cycle\\. " + a + " depends on (T-[A-Z0-9]+-[0-9]+)\\. (T-[A-Z0-9]+-[0-9]+) depends on " + c + "\\. " + c + " depends on " + b + "\\. " + b + " depends on " + a + "\\.$")
+	if m := pattern.FindStringSubmatch(msg); code != 409 || m == nil || m[1] != m[2] || m[1] == a || m[1] == b || m[1] == c {
+		t.Fatalf("create into a cycle = %d %q; want 409 with the path a -> new -> c -> b -> a", code, msg)
 	}
 }
 
@@ -111,7 +108,7 @@ func TestTaskDependencyReadyIsAccepted(t *testing.T) {
 	ready := func() bool {
 		var r bool
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT NOT EXISTS (SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id
-			WHERE d.task_id='dep-rdy-b' AND d.kind='blocks' AND NOT task_result_ready(b.state,b.wait_reason))`).Scan(&r); err != nil {
+			WHERE d.task_id='dep-rdy-b' AND d.kind='blocks' AND NOT task_result_ready(b.id))`).Scan(&r); err != nil {
 			t.Fatal(err)
 		}
 		return r
@@ -120,9 +117,26 @@ func TestTaskDependencyReadyIsAccepted(t *testing.T) {
 	if ready() {
 		t.Fatal("a delivered, unaccepted predecessor unblocked its dependent")
 	}
+	// Completed with a delivery proof but no acceptance (a delivery closed with a gap): still blocking.
+	lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES('dep-rdy-a','desiign','{"delivered":true}','k')`)
 	lifecycleSQL(t, e, `UPDATE task SET state='completed',wait_reason=NULL WHERE id='dep-rdy-a'`)
+	if ready() {
+		t.Fatal("a completed but never accepted delivery unblocked its dependent")
+	}
+	var d contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-rdy-b"}, e.ownerHeaders(), &d)
+	if len(d.Dependencies) != 1 || d.Dependencies[0].Ready == nil || *d.Dependencies[0].Ready {
+		t.Fatalf("dependencies = %+v; want the unaccepted delivery shown as not ready", d.Dependencies)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET accepted_at=now(),accepted_by='owner' WHERE id='dep-rdy-a'`)
 	if !ready() {
 		t.Fatal("an accepted predecessor did not unblock its dependent")
+	}
+	// Completed with nothing to accept (no delivery proof): ready, so report-only work still releases its dependents.
+	lifecycleSQL(t, e, `UPDATE task SET accepted_at=NULL,accepted_by=NULL WHERE id='dep-rdy-a'`)
+	lifecycleSQL(t, e, `DELETE FROM task_delivery_result WHERE task_id='dep-rdy-a'`)
+	if !ready() {
+		t.Fatal("a completed task with no delivery proof blocked its dependent")
 	}
 }
 
@@ -131,6 +145,15 @@ func TestTaskDependencySuggestion(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	a := depTask(t, e, "dep-sug-a", "Seed readers", "")
 	depTask(t, e, "dep-sug-b", "Remove seeds", "Do it after "+a+" lists the readers. Unrelated mention of T-ZZZ-9 after T-ZZZ-9.")
+	c := depTask(t, e, "dep-sug-c", "Other readers", "")
+	depTask(t, e, "dep-sug-d", "Emphasis", "Blocked by _"+c+"_ for now.")
+	depTask(t, e, "dep-sug-e", "Attached", "Blocked by "+c+"-suffix and after "+c+"é.")
+	var em, at contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-sug-d"}, e.ownerHeaders(), &em)
+	e.opInto(t, "task_get", doc{"taskId": "dep-sug-e"}, e.ownerHeaders(), &at)
+	if len(em.DependencySuggestions) != 1 || em.DependencySuggestions[0].Code != c || len(at.DependencySuggestions) != 0 {
+		t.Fatalf("emphasis suggestions = %+v, attached suggestions = %+v; want %s and none", em.DependencySuggestions, at.DependencySuggestions, c)
+	}
 	var d contract.TaskDetail
 	e.opInto(t, "task_get", doc{"taskId": "dep-sug-b"}, e.ownerHeaders(), &d)
 	if len(d.DependencySuggestions) != 1 || d.DependencySuggestions[0].Code != a || len(d.Dependencies) != 0 {
@@ -165,8 +188,8 @@ func TestTaskDependencyEdgeCases(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, count).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if before == 0 {
-		t.Fatal("the first add wrote no audit row; the check below would prove nothing")
+	if before != 1 {
+		t.Fatalf("the first add wrote %d audit rows; want exactly 1", before)
 	}
 	if code, body := depSet(t, e, "dep-edge-b", "dep-edge-a", "add"); code != 200 {
 		t.Fatalf("repeat add = %d %v", code, body)

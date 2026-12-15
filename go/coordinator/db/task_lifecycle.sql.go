@@ -421,7 +421,7 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
    AND qq.tombstoned_at IS NULL AND qq.kind IN ('agent_question','operator_decision','secret')
    AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
+   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
 ),false)::boolean AS allowed,a.deadline,a.explicit_retry,
  CASE WHEN $1::text IN (
        t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
@@ -1094,7 +1094,7 @@ func (q *Queries) TaskDependencyCyclePath(ctx context.Context, arg TaskDependenc
 
 const taskDependencyPending = `-- name: TaskDependencyPending :one
 SELECT d.depends_on_task_id FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason) ORDER BY d.depends_on_task_id LIMIT 1
+WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(b.id) ORDER BY d.depends_on_task_id LIMIT 1
 `
 
 func (q *Queries) TaskDependencyPending(ctx context.Context, taskID string) (string, error) {
@@ -1686,7 +1686,7 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
  AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id
    WHERE s.task_id=t.id AND tr.enabled AND tr.name<>'' AND tr.next_at > now())
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
+   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
    AND (coalesce(qq.addressed_to,'') NOT LIKE 'bot:%' OR qq.kind='secret'
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>$1::timestamptz))
