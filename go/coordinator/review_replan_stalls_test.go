@@ -181,6 +181,32 @@ func TestReplanFreshRetryClassifiesRefusals(t *testing.T) {
 	}
 }
 
+func TestReplanHostTransportCloseFailureShape(t *testing.T) {
+	const app = "no HTTP response from the coordinator's /api/hosts/publishing/app (host transport failure)"
+	for reason, want := range map[string]string{
+		`Post "http://127.0.0.1:9470/api/hosts/publishing/app": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`: app,
+		`Post "http://127.0.0.1:9470/api/hosts/publishing/app": dial tcp 127.0.0.1:9470: connect: connection refused` + "\n":                app,
+		`Post "https://fleet.example/base/api/hosts/publishing/app": read tcp 10.0.0.2:5555->10.0.0.1:443: read: connection reset by peer`:  app,
+		`Post "https://fleet.example/api/hosts/publishing/retirement": EOF`:                                                                 "no HTTP response from the coordinator's /api/hosts/publishing/retirement (host transport failure)",
+		// An HTTP answer, a forge call, another route, or a joined error is not this class.
+		`504 {"statusCode":504,"message":"Gateway Timeout"}`:                                                  "",
+		`Post "https://api.github.com/repos/taskqorg/fleet/pulls/2221": context deadline exceeded`:            "",
+		`Post "http://127.0.0.1:9470/api/hosts/publishing/record": context deadline exceeded`:                 "",
+		`Post "http://127.0.0.1:9470/api/hosts/publishing/app?x=1": context deadline exceeded`:                "",
+		`Post "http://127.0.0.1:9470/api/hosts/publishing/app": `:                                             "",
+		`Post "http://127.0.0.1:9470/api/hosts/publishing/app": timeout` + "\nGitHub closed the pull request": "",
+		`gh: Post "http://127.0.0.1:9470/api/hosts/publishing/app": context deadline exceeded`:                "",
+	} {
+		got, ok := replanHostTransportCloseFailure(reason)
+		if got != want || ok != (want != "") {
+			t.Errorf("%q: got %q %v, want %q", reason, got, ok, want)
+		}
+		if got, ok := replanRetryableCloseFailure(reason); got != want || ok != (want != "") {
+			t.Errorf("retryable %q: got %q %v, want %q", reason, got, ok, want)
+		}
+	}
+}
+
 func TestReplanPreForgeCloseRefusalShape(t *testing.T) {
 	for reason, want := range map[string]string{
 		`409 {"statusCode":409,"error":"Conflict","message":"Publisher command is inactive"}` + "\n":                  "Publisher command is inactive (refusal 409)",
@@ -204,21 +230,35 @@ func TestReplanPreForgeCloseRefusalShape(t *testing.T) {
 // on its next wake without a database edit. A host publisher gets the same
 // refusal from its retirement checkpoint (T-CBZ-169: MR !217 on owner-mac).
 func TestReviewReplanRetriesPreForgeCloseRefusal(t *testing.T) {
-	for _, tc := range []struct {
-		message string
-		legacy  bool
-	}{
-		{"Publisher command is inactive", false},
-		{"Publisher command is inactive", true},
-		{"Publishing retirement command is inactive", false},
-		{"Publishing retirement command is inactive", true},
-	} {
+	type failure struct{ name, stored, refusal string }
+	var failures []failure
+	for _, message := range []string{"Publisher command is inactive", "Publishing retirement command is inactive"} {
+		failures = append(failures, failure{message,
+			`409 {"statusCode":409,"error":"Conflict","message":"` + message + `"}` + "\n", message + " (refusal 409)"})
+	}
+	// T-FLT-1062: the App adapter's close_pr call to the coordinator got no HTTP
+	// response while the publishing route was saturated (PR #2221 stayed open).
+	failures = append(failures,
+		failure{"app route timeout",
+			`Post "http://127.0.0.1:9470/api/hosts/publishing/app": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`,
+			"no HTTP response from the coordinator's /api/hosts/publishing/app (host transport failure)"},
+		failure{"retirement route refused",
+			`Post "https://fleet.example/api/hosts/publishing/retirement": dial tcp 10.0.0.1:443: connect: connection refused`,
+			"no HTTP response from the coordinator's /api/hosts/publishing/retirement (host transport failure)"})
+	type retryCase struct {
+		failure
+		legacy bool
+	}
+	var cases []retryCase
+	for _, f := range failures {
+		cases = append(cases, retryCase{f, false}, retryCase{f, true})
+	}
+	for _, tc := range cases {
 		legacy := tc.legacy
-		stored := `409 {"statusCode":409,"error":"Conflict","message":"` + tc.message + `"}` + "\n"
-		refusal := tc.message + " (refusal 409)"
-		name := tc.message + "/receipt"
+		stored, refusal := tc.stored, tc.refusal
+		name := tc.name + "/receipt"
 		if legacy {
-			name = tc.message + "/stored terminal row"
+			name = tc.name + "/stored terminal row"
 		}
 		t.Run(name, func(t *testing.T) {
 			e := openTestCoordinator(t, false)
@@ -320,6 +360,20 @@ func TestReviewReplanRetriesPreForgeCloseRefusal(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command
 				WHERE kind='publishing' AND payload->'payload'->>'requestId'=$1`, requestID).Scan(&commands); err != nil || commands != 1 {
 				t.Fatalf("expected one retirement command for %s, got %d %v", requestID, commands, err)
+			}
+			if legacy && strings.HasPrefix(stored, "Post ") {
+				// The retried request finds the PR already closed (the first call went
+				// through after all, or someone closed it): it is recorded as closed.
+				const closedAt = "2026-12-15T05:10:00Z"
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					return completeReviewConvergenceAfterPRCloseByRequest(q, requestID, closedAt)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got := change(); got.ClosePending || got.CloseError != "" || got.ClosedAt != closedAt {
+					t.Fatalf("an already closed PR must be recorded as closed: %+v", got)
+				}
+				return
 			}
 			// The admitted command is refused again before the forge: the delay grows, it does not restart at 30 s.
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
