@@ -634,6 +634,23 @@ WITH ends AS (
 SELECT (EXISTS (SELECT 1 FROM ends) AND NOT EXISTS (SELECT 1 FROM intervening WHERE related IS NOT TRUE))::boolean AS continued,
  ARRAY(SELECT id FROM intervening)::text[] AS intervening_ids;
 
+-- name: TaskDeliveryVerifierBeforeTail :one
+-- The latest admitted check of the key that an earlier turn of the latest turn's
+-- conversation ran, when no turn from it through the latest reports a live check.
+SELECT v.execution_id::text AS execution_id
+FROM execution latest
+JOIN execution verifier ON verifier.task_id=latest.task_id AND verifier.project_id=latest.project_id
+ AND verifier.session_id=latest.session_id AND verifier.seq<latest.seq AND verifier.tombstoned_at IS NULL
+JOIN task_delivery_verification v ON v.execution_id=verifier.id AND v.task_id=verifier.task_id
+ AND v.project_id=verifier.project_id AND v.verification_key=sqlc.arg(verification_key)::text
+WHERE latest.id=sqlc.arg(latest_id) AND latest.kind='agent_run'
+ AND NOT EXISTS (
+  SELECT 1 FROM execution x
+  WHERE x.task_id=latest.task_id AND x.seq>verifier.seq AND x.seq<=latest.seq AND x.tombstoned_at IS NULL
+   AND task_primary_attempt(x) AND x.data->'report'->>'liveCheck' IS NOT NULL
+ )
+ORDER BY verifier.seq DESC LIMIT 1;
+
 -- name: TaskExecutionHasDeletedRequiredOriginal :one
 -- A deleted required original still identifies a result the execution owed.
 SELECT EXISTS (

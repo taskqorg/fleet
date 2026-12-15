@@ -20,6 +20,8 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 		"unrelated session", "unrelated intervening turn", "unrelated turn with verifier original", "unrelated original", "unadmitted check",
 		"wrong key", "late check", "missing original", "missing publisher with verifier original", "deleted original",
 		"unrelated turn with deleted publisher original", "duplicate publication after unrelated turn", "refused check artifact", "rejected publisher",
+		"closure wake", "closure wake with original", "closure wake in other session", "closure wake reporting check", "closure wake after unadmitted check",
+		"closure wake after different head",
 	} {
 		t.Run(name, func(t *testing.T) {
 			task, session, other, publisher, followup, verifier, artifact := newID(), newID(), newID(), newID(), newID(), newID(), newID()
@@ -125,6 +127,24 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 					VALUES($1,'acceptance',$2,$3,$4,'Reject this result','answered','rejected',$5)`,
 					newID(), project, task, publisher, merged)
 			}
+			if strings.HasPrefix(name, "closure wake") {
+				// A later status-only turn after the admitted check, as a Problem closure wake produces.
+				wakeSession, wakeData := session, doc{"report": doc{"outcome": "succeeded", "summary": "Acknowledged the closure."}}
+				if name == "closure wake in other session" {
+					wakeSession = other
+				}
+				if name == "closure wake reporting check" {
+					wakeData = doc{"report": doc{"outcome": "succeeded", "liveCheck": key}}
+				}
+				wake := newID()
+				addRun(wake, wakeSession, now.Add(time.Second), now.Add(2*time.Second), wakeData)
+				if name == "closure wake with original" {
+					saveArtifact(newID(), wake, "wake.txt", true)
+				}
+				if name == "closure wake after unadmitted check" {
+					sql("DELETE FROM task_delivery_verification WHERE execution_id=$1", verifier)
+				}
+			}
 			publishedHead := pr.HeadSHA
 			if name == "different head" {
 				publishedHead = strings.Repeat("c", 40)
@@ -133,6 +153,12 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			sql(`INSERT INTO audit_log(id,target,field,value,actor,project_id,at,payload)
 				VALUES($1,$2,'publish_draft',$3,'fleet',$4,$5,'{}')`,
 				newID(), "publishing:"+pr.Repo, jsonBytes(publication), project, published)
+			if name == "closure wake after different head" {
+				other := doc{"host": "github.com", "branch": pr.Branch, "headSha": strings.Repeat("d", 40), "number": pr.Number, "sourceExecutionId": verifier}
+				sql(`INSERT INTO audit_log(id,target,field,value,actor,project_id,at,payload)
+					VALUES($1,$2,'publish_draft',$3,'fleet',$4,$5,'{}')`,
+					newID(), "publishing:"+pr.Repo, jsonBytes(other), project, now.Add(500*time.Millisecond))
+			}
 			if name == "duplicate publication after unrelated turn" {
 				sql(`INSERT INTO audit_log(id,target,field,value,actor,project_id,at,payload)
 					VALUES($1,$2,'publish_draft',$3,'fleet',$4,$5,'{}')`,
@@ -177,7 +203,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch name {
-			case "automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original", "optional followup artifacts":
+			case "automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original", "optional followup artifacts", "closure wake":
 				expected := []string{artifact}
 				if verifierOriginal != "" {
 					expected = append(expected, verifierOriginal)

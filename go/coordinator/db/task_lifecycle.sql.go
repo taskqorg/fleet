@@ -1069,6 +1069,36 @@ func (q *Queries) TaskDeliveryVerifiedAt(ctx context.Context, arg TaskDeliveryVe
 	return verified_at, err
 }
 
+const taskDeliveryVerifierBeforeTail = `-- name: TaskDeliveryVerifierBeforeTail :one
+SELECT v.execution_id::text AS execution_id
+FROM execution latest
+JOIN execution verifier ON verifier.task_id=latest.task_id AND verifier.project_id=latest.project_id
+ AND verifier.session_id=latest.session_id AND verifier.seq<latest.seq AND verifier.tombstoned_at IS NULL
+JOIN task_delivery_verification v ON v.execution_id=verifier.id AND v.task_id=verifier.task_id
+ AND v.project_id=verifier.project_id AND v.verification_key=$1::text
+WHERE latest.id=$2 AND latest.kind='agent_run'
+ AND NOT EXISTS (
+  SELECT 1 FROM execution x
+  WHERE x.task_id=latest.task_id AND x.seq>verifier.seq AND x.seq<=latest.seq AND x.tombstoned_at IS NULL
+   AND task_primary_attempt(x) AND x.data->'report'->>'liveCheck' IS NOT NULL
+ )
+ORDER BY verifier.seq DESC LIMIT 1
+`
+
+type TaskDeliveryVerifierBeforeTailParams struct {
+	VerificationKey string
+	LatestID        string
+}
+
+// The latest admitted check of the key that an earlier turn of the latest turn's
+// conversation ran, when no turn from it through the latest reports a live check.
+func (q *Queries) TaskDeliveryVerifierBeforeTail(ctx context.Context, arg TaskDeliveryVerifierBeforeTailParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryVerifierBeforeTail, arg.VerificationKey, arg.LatestID)
+	var execution_id string
+	err := row.Scan(&execution_id)
+	return execution_id, err
+}
+
 const taskDependencyPending = `-- name: TaskDependencyPending :one
 SELECT d.depends_on_task_id FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
 WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason) ORDER BY d.depends_on_task_id LIMIT 1

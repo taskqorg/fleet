@@ -1021,6 +1021,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	if parseErr != nil || timeErr != nil || ref.Hostname() == "" || pr.Branch == "" {
 		return none, nil
 	}
+	var tail *db.TaskAcceptanceExecutionRow
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
@@ -1031,8 +1032,35 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	}
 	if !noCheck {
 		checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID)
-		if err != nil || !checkTurn {
+		if err != nil {
 			return none, err
+		}
+		if !checkTurn {
+			// A later successful turn of the same conversation (for example a closure wake)
+			// that reports no check cannot displace the admitted check it follows.
+			verifierID, err := q.db().TaskDeliveryVerifierBeforeTail(q.ctx(), db.TaskDeliveryVerifierBeforeTailParams{
+				LatestID: latest.ID, VerificationKey: deliveryCheckKey(t.ID, requirement, pr),
+			})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return none, nil
+			}
+			if err != nil {
+				return none, err
+			}
+			verifier, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &verifierID})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return none, nil
+			}
+			if err != nil || verifier.Kind != db.ExecutionKindAgentRun || verifier.State != db.ExecutionStateSucceeded ||
+				verifier.Observation != db.ObservationConfirmed || verifier.Outcome != "succeeded" || designStageExecution(verifier) ||
+				deref(verifier.SessionID) != deref(latest.SessionID) {
+				return none, err
+			}
+			if owns, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), verifier.ID); err != nil || !owns {
+				return none, err
+			}
+			displaced := latest
+			tail, latest = &displaced, verifier
 		}
 	}
 	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
@@ -1069,6 +1097,18 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 			return none, err
 		}
 		continuation = db.TaskInstalledCheckContinuesPublisherRow{Continued: same.Continued, InterveningIds: same.InterveningIds}
+	}
+	var tailIDs []string
+	if tail != nil {
+		// Only confirmed successful turns of the conversation follow the check, with no other head published.
+		same, err := q.db().TaskSessionContinuesPublisher(q.ctx(), db.TaskSessionContinuesPublisherParams{
+			PublisherID: latest.ID, LatestID: tail.ID, PublishedAt: publisher.PublishedAt,
+			Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+		})
+		if err != nil || !same.Continued {
+			return none, err
+		}
+		tailIDs = append(same.InterveningIds, tail.ID)
 	}
 	// An admitted verifier cannot supply an implementation original the exact
 	// publisher still owes, even if a later provenance check rules out the pair.
@@ -1115,6 +1155,15 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		}
 		if len(required) > 0 {
 			return none, fail(409, "Intervening work needs its own required result evidence")
+		}
+	}
+	for _, executionID := range tailIDs {
+		required, err := installedContinuationOriginals(q, t, executionID)
+		if err != nil {
+			return none, err
+		}
+		if len(required) > 0 {
+			return none, fail(409, "Work after the installed check needs its own required result evidence")
 		}
 	}
 	required, err := installedContinuationOriginals(q, t, latest.ID)
