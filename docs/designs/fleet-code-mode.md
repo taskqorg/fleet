@@ -256,3 +256,66 @@ go test ./executor -run CodeMode
 ```
 
 The tests start a real code server with a real Node runtime, a fake gateway and an empty journal. They check the reply parts and the last expression as the result; `sh` in the worktree, refused writes outside its write roots and no network without `gitNetwork`; `write` and `edit` inside and outside the worktree; no `sh`, `write` or `edit` for a Claude profile without `Bash`, `Write` or `Edit`; the hidden native tools for `only`; persistent `state`, parallel bridged calls, ungranted calls, detach and `poll`, a tool error as `FleetCallError`, reads inside a read root and refused reads outside it, blocked writes, commands, signals to another process and network (`fetch` and the internal `_http_client` reach no server), a timer throw that keeps `state`, a 70 MB value, `poll` reset of a spinning job, a result returned once, probes that send no call, a restarted runtime, a journal error as `unknown`, and the launch servers for `add` and `only`. The runtime tests skip when the host has no such Node or no sandbox that starts. CI's hosted unit job installs `bubblewrap`, lifts Ubuntu 24.04's user-namespace restriction and sets `FLEET_REQUIRE_CODE_MODE`, so there a missing sandbox fails the tests instead of skipping them.
+
+## Root-owned install paths
+
+The [sandbox deny on the trusted install paths](#trusted-install-paths) keeps the agent's sandboxed tools from rewriting the executor's release, unit and env file, but only while the sandbox holds. This section moves that protection to the OS: the agent user cannot write the install at all. Status: design approved (option: dedicated `fleet-agent` user on every host); only the PDS18 release root and the Linux system unit file exist.
+
+### Rule
+
+- The executor runs as an unprivileged service user (`fleet-agent` on every host). Everything that decides what the executor runs is owned by `root` and not writable by that user: the release root, its `current` and `previous` links, the unit (or plist) and the env file the unit reads.
+- The service user keeps only its own state: data directory, host secret, worktrees and `~/.config/fleet` secrets. These are its credentials and scratch, not code it executes.
+- The updater that installs a release runs as `root` (a system unit, a LaunchDaemon). It verifies checksum and provenance itself and takes nothing executable from the service user's directories. The executor's `update.json` and target hint are data: root reads the version it names and fetches the asset itself ([self-update](fleet-self-update.md#31-layout), PDS18 `/opt/fleet/update`).
+- The service user may ask for an update (it already does, by polling and writing the target) but cannot choose bytes, paths or the unit.
+
+### Layout per host
+
+| | `pds18-native` | `windows` (WSL distro) | `owner-mac` |
+|---|---|---|---|
+| Service user | `fleet-agent` (exists) | new `fleet-agent` in the distro, not the owner login | new standard user `fleet-agent` |
+| Release root, `current`, `previous` | `/opt/fleet-agent/releases`, `root:root` 0755 (built) | `/opt/fleet-agent/releases`, `root:root` | `/usr/local/fleet/releases`, `root:wheel` |
+| Unit | system unit `/etc/systemd/system/fleet-executor.service` with `User=fleet-agent`, plus the PDS18 drop-in folded in; the user unit is removed | same system unit (WSL needs `systemd=true`) | LaunchDaemon `/Library/LaunchDaemons/com.ufobe.fleet-executor.plist` with `UserName=fleet-agent` |
+| Env file | `/etc/fleet/executor.env`, `root:fleet-agent` 0640 (read by the unit as root, `EnvironmentFile=`) | same | `/usr/local/etc/fleet/executor.env`, `root:fleet-agent` 0640, read by root before `exec` as the user |
+| Updater | root `fleet-update` unit and timer (built for PDS18) | same root unit and timer in the distro | LaunchDaemon `com.ufobe.fleet-update`, root |
+| Host secret, data dir | stay under the user's home | same | same |
+
+- A user unit cannot be the protected unit: the user manager reads `~/.config/systemd/user` before `/etc/systemd/user`, and the user owns that tree, so it could shadow the unit or add a drop-in. A system unit with `User=` has no such path. The same holds for a LaunchAgent in the user's `Library`, hence a LaunchDaemon.
+- Worker scopes stay as built: the executor starts them with `systemd-run --user` in the service user's own manager (linger on), under `fleetwork.slice` ([worker scope](../../go/executor/worker_scope.go)). `fleetwork.slice` and its limits move to `/etc/systemd/user/` (root-owned). A user could still shadow the slice file; that changes resource limits, not what runs, and is left open.
+- The agent user must not hold `sudo`, membership of `docker`, or write access to the root-owned trees through a group. The owner's own login (`alexk` in WSL, the owner on the Mac) is not the service user, so owner sessions keep their rights.
+
+### Updater without a privileged agent path
+
+1. Root `fleet-update` runs from `/opt/fleet/update/fleet-update`, copied from a verified root-owned stage ([self-update](fleet-self-update.md#33-restarts)).
+2. It reads the target from the coordinator over the host secret, downloads, verifies, selftests, unpacks into the root-owned releases root, moves `current`, and restarts with `systemctl restart fleet-executor` (system manager) or `launchctl kickstart -k system/com.ufobe.fleet-executor`.
+3. The drain handshake with the executor uses its existing local listener; the service user's answer can delay an activation but not change what is installed. Health, rollback and refusal states are unchanged.
+4. Static units and the env file change only by an owner-run, root-run install step from a release's `deploy/` ([README](../../deploy/README.md)); the updater never rewrites them.
+
+### Migration, one host at a time
+
+Order: `pds18-native` (release root already root-owned), then `windows`, then `owner-mac`. Each step is owner-approved after this design.
+
+1. Create `fleet-agent` if missing; move the data dir and host secret to its home (hosts that run as the owner login today need `chown` and a project-root change, since the env's project roots and native accounts are named for that user).
+2. Install the root release root, system unit or LaunchDaemon, root `fleet-update` and env file. Stop the old executor first (it holds `executor.lock`). Link `previous` to the old release.
+3. Start the new unit; check the host reports `version` and `update.state: ok`.
+4. Remove the old user unit or LaunchAgent, user `fleet-update` timer and the user-owned release root.
+
+### Acceptance check, per host
+
+Run as the service user with no sandbox (`sudo -u fleet-agent -H sh -c '…'` or `su`), each must fail `EACCES`/`EPERM`:
+
+- create a directory in the release root, replace a file in a release, `ln -sfn x <root>/current`;
+- write or replace the unit file, add a drop-in, `systemctl --user` shadow unit named `fleet-executor.service` (the system unit still wins and runs; the shadow is inert);
+- write or replace the env file.
+
+Then: the root updater installs a newer release, the executor restarts on it and reports `running` = that version with `pollOk: true`, and the service user's own data files are untouched.
+
+### Rollback
+
+- Release rollback is unchanged: `previous` link, or `deploy/install-release.sh --rollback` run as root.
+- Layout rollback, per host: stop the system unit, `chown -R` the data dir back if it moved, restore the saved user unit or LaunchAgent and the user release root from the migration backup, `daemon-reload`, start. The migration keeps the old user unit and release root until step 4 and records their paths.
+
+### Open for the owner
+
+- WSL and Mac executors may run as the owner's login today. A dedicated `fleet-agent` user changes the project-root paths and the macOS private-folder deny keys on that user's home. If the owner prefers to keep the Mac executor under the owner login, root-owning the install still works but the agent can then act as the owner, so the protection is weaker; say so before choosing.
+- A LaunchDaemon has no GUI session. Anything the Mac executor does that needs a GUI login session (a managed browser, keychain items) must be checked on the new user before cutover.
+- Not built: the generic root `executor` mode of `fleet-update`, the system unit and daemon files under `deploy/`, and the per-host migration scripts. They follow approval.

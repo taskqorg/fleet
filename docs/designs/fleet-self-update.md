@@ -156,7 +156,7 @@ Releases root `R`: `~/releases` of the service user; on PDS18 `/home/fleet/relea
 
 *   `R/<ver>/`: unpacked tarball, directories 0755 and files read-only. Prune `chmod`s before removing.
 *   `R/current`, `R/previous`: relative symlinks (`current -> <ver>`), replaced atomically (`current.tmp-<pid>`, then rename). Units keep `ExecStart=…/releases/current/<binary>`.
-*   Agent sandboxes never write `R`, the unit files, `~/.config/fleet` or `<data dir>/update`; the updater does ([trusted install paths](fleet-code-mode.md#trusted-install-paths)).
+*   Agent sandboxes never write `R`, the unit files, `~/.config/fleet` or `<data dir>/update`; the updater does ([trusted install paths](fleet-code-mode.md#root-owned-install-paths)).
 *   `R/<ver>/starts`, `R/<ver>/healthy`: unhealthy start count, healthy marker (COREQ-R16).
 *   State directory `S`: executor hosts `<data dir>/update/`; PDS18 `/var/lib/fleet-update/` (root, 0755) with `stage/` (0700). `S/update-state.json` (PDS18: `S/pds18-state.json`, 0644, with keys `coordinator` and `executor`, one `last` each) holds `{refused: {"<ver>": "<reason>"}, last: {version, state, error, at}}`, written durably (COREQ-R22). `S/update.lock` is `flock`ed for the whole run.
 *   The running version is read from `R/current/release.json`, never from the link name.
