@@ -586,6 +586,14 @@ func runUpload(c *transferClient, db *sql.DB, id string, body *transferJob) (any
 			}
 		}
 		if body.ArtifactId == nil || *body.ArtifactId == "" {
+			sensitive, err := isSiteScreenshot(path)
+			if err != nil {
+				return nil, ioFailure(err)
+			}
+			media := body.MediaType
+			if sensitive {
+				media = contract.SiteScreenshotMediaType
+			}
 			var existingOnly *bool
 			if body.Role == contract.BlockedDiagnosticRole {
 				if body.Digest != "" {
@@ -599,7 +607,7 @@ func runUpload(c *transferClient, db *sql.DB, id string, body *transferJob) (any
 					existingOnly = new(true)
 				}
 			}
-			req := contract.ArtifactReserveRequest{HostId: c.host, ExecutionId: body.ExecutionId, CommandId: body.CommandID, ArtifactId: optStr(id), Name: body.Name, MediaType: body.MediaType,
+			req := contract.ArtifactReserveRequest{HostId: c.host, ExecutionId: body.ExecutionId, CommandId: body.CommandID, ArtifactId: optStr(id), Name: body.Name, MediaType: media,
 				Size: int64(size), Sha256: digest, Required: &required, DerivedFrom: optStr(body.DerivedFrom), Role: optStr(body.Role), ExistingOnly: existingOnly}
 			r, f := transferReply(c, contract.RouteArtifactsReserve, req)
 			if f != nil {
