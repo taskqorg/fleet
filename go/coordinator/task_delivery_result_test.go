@@ -23,6 +23,8 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 		"closure wake", "closure wake with original", "closure wake in other session", "closure wake reporting check", "closure wake after unadmitted check",
 		"closure wake after different head", "closure wake without report", "closure wake after failed report", "closure wake with verifier-only original",
 		"closure wake with purged verifier original",
+		"closure wake after failed report without originals", "closure wake with all verifier originals purged",
+		"reportless closure wake with purged verifier original",
 	} {
 		t.Run(name, func(t *testing.T) {
 			task, session, other, publisher, followup, verifier, artifact := newID(), newID(), newID(), newID(), newID(), newID(), newID()
@@ -38,6 +40,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			if name == "task artifact rule" || name == "optional followup artifacts" {
 				req["artifacts"] = []string{"proof.*"}
 			}
+			purgedVerifier := strings.Contains(name, "purged verifier original") || name == "closure wake with all verifier originals purged"
 			sql := func(query string, args ...any) { lifecycleSQL(t, e, query, args...) }
 			sql(`INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,result_destination,completion_requirements)
 				VALUES($1,'Invented split delivery',$2,'waiting',$3,$4,'Merged Fleet pull request and retained verification on the task',$5)`,
@@ -54,7 +57,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			deletedOriginal := name == "deleted original" || name == "unrelated turn with deleted publisher original"
 			if name == "unrelated original" {
 				originalOwner = followup
-			} else if !deletedOriginal && !strings.Contains(name, "verifier-only") && !strings.Contains(name, "without originals") && name != "closure wake with purged verifier original" {
+			} else if !deletedOriginal && !strings.Contains(name, "verifier-only") && !strings.Contains(name, "without originals") && !purgedVerifier {
 				work["requiredArtifacts"] = []string{"proof.txt"}
 			}
 			addRun(publisher, session, merged.Add(-time.Minute), merged, work)
@@ -95,7 +98,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 					VALUES($1,$2,$3,$4,$5,1)`, key, task, project, prior, merged.Add(3*time.Minute))
 				attempt = 2
 			}
-			if name != "missing original" && name != "missing publisher with verifier original" && !strings.Contains(name, "verifier-only") && !strings.Contains(name, "without originals") && name != "closure wake with purged verifier original" {
+			if name != "missing original" && name != "missing publisher with verifier original" && !strings.Contains(name, "verifier-only") && !strings.Contains(name, "without originals") && !purgedVerifier {
 				saveArtifact(artifact, originalOwner, "proof.txt", true)
 			}
 			if deletedOriginal {
@@ -112,13 +115,16 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			var verifierOriginal string
 			if name == "required verifier original" || name == "missing publisher with verifier original" ||
 				name == "unrelated turn with verifier original" || name == "unrelated turn with deleted publisher original" ||
-				name == "closure wake with verifier-only original" || name == "closure wake with purged verifier original" {
+				name == "closure wake with verifier-only original" || purgedVerifier {
 				verifierOriginal = newID()
 				saveArtifact(verifierOriginal, verifier, "check.txt", true)
-				if name == "closure wake with purged verifier original" {
-					purged := newID()
+				purged := newID()
+				if purgedVerifier {
 					saveArtifact(purged, verifier, "check2.txt", true)
 					sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", purged, merged)
+				}
+				if name == "closure wake with all verifier originals purged" {
+					sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", verifierOriginal, merged)
 				}
 			}
 			if name != "unadmitted check" {
@@ -143,7 +149,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				if name == "closure wake reporting check" {
 					wakeData = doc{"report": doc{"outcome": "succeeded", "liveCheck": key}}
 				}
-				if name == "closure wake without report" {
+				if name == "closure wake without report" || name == "reportless closure wake with purged verifier original" {
 					wakeData = doc{}
 				}
 				wake := newID()
@@ -236,6 +242,11 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id, content_hash, size FROM artifact WHERE id=$1", artifact).Scan(&owner, &digest, &size)
 				if err != nil || owner != publisher || digest != strings.Repeat("a", 64) || size != 12 {
 					t.Fatalf("publisher original owner=%s digest=%s size=%d (%v)", owner, digest, size, err)
+				}
+			case "closure wake after failed report without originals":
+				// Nothing is owed, so ordinary selection settles it exactly as without the check pair.
+				if row.State != "completed" || len(accepted) != 0 {
+					t.Fatalf("state=%s accepted=%v", row.State, accepted)
 				}
 			default:
 				if len(accepted) != 0 || row.DeliveredResult != nil || row.AcceptanceEvidence != nil {

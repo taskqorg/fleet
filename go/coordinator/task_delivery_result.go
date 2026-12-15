@@ -1106,6 +1106,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		continuation = db.TaskInstalledCheckContinuesPublisherRow{Continued: same.Continued, InterveningIds: same.InterveningIds}
 	}
 	var tailIDs []string
+	tailContradicts := false
 	if tail != nil {
 		// Only confirmed successful turns of the conversation follow the check, with no other head published.
 		same, err := q.db().TaskSessionContinuesPublisher(q.ctx(), db.TaskSessionContinuesPublisherParams{
@@ -1121,9 +1122,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 			if err != nil {
 				return none, err
 			}
-			if turn.Outcome != "" && turn.Outcome != "succeeded" {
-				return none, fail(409, "Work after the installed check reported a contradicting outcome")
-			}
+			tailContradicts = tailContradicts || (turn.Outcome != "" && turn.Outcome != "succeeded")
 		}
 	}
 	// An admitted verifier cannot supply an implementation original the exact
@@ -1144,6 +1143,15 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	// The publisher owed no original: the admitted check's own originals are the result.
 	verifierOnly := len(result.required) == 0
 	if verifierOnly {
+		deletedCheck, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+			ExecutionID: &latest.ID, TaskID: &t.ID, ProjectID: t.ProjectID,
+		})
+		if err != nil {
+			return none, err
+		}
+		if deletedCheck {
+			return none, fail(409, "A required original of the installed check is no longer available")
+		}
 		result, err = acceptanceExecutionArtifacts(q, t, latest, "")
 		if err != nil || len(result.required) == 0 {
 			return none, err
@@ -1152,6 +1160,10 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		if result, err = checkInstalledArtifactRefusals(q, t, &pr, result, nil); err != nil {
 			return none, err
 		}
+	}
+	// Contradicting later work blocks only a result that owes an original; otherwise ordinary selection applies.
+	if tailContradicts {
+		return none, fail(409, "Work after the installed check reported a contradicting outcome")
 	}
 	if !noCheck {
 		continuation, err = q.db().TaskInstalledCheckContinuesPublisher(q.ctx(), db.TaskInstalledCheckContinuesPublisherParams{
@@ -2375,6 +2387,18 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 // report for a verified delivery. Keep the earlier result tied to its execution.
 func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending bool) (taskAcceptanceResult, bool, error) {
 	result, resultErr := eligibleTaskResult(q, t.ID, false, pending, false, &pr)
+	if resultErr == nil && result.id != "" {
+		// A purged required original still identifies a result the selected turn owed.
+		deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+			ExecutionID: &result.id, TaskID: &t.ID, ProjectID: t.ProjectID,
+		})
+		if err != nil {
+			return taskAcceptanceResult{}, false, err
+		}
+		if deleted {
+			return taskAcceptanceResult{}, false, fail(409, "A required original of the selected result is no longer available")
+		}
+	}
 	if needsDesignSelection(t) || minorUITask(t) {
 		return result, false, resultErr
 	}
@@ -2396,6 +2420,15 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 			return result, false, resultErr
 		}
 		return taskAcceptanceResult{}, false, err
+	}
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+		ExecutionID: &earlier.id, TaskID: &t.ID, ProjectID: t.ProjectID,
+	})
+	if err != nil {
+		return taskAcceptanceResult{}, false, err
+	}
+	if deleted {
+		return result, false, resultErr
 	}
 	run, err := q.db().ExecutionByID(q.ctx(), earlier.id)
 	if err != nil {
