@@ -21,6 +21,7 @@ func TestHostPathPlacement(t *testing.T) {
 		{"adjacent windows then mac", "C:/data/ref /Users/example/project/file", "darwin", false, true},
 		{"adjacent root then mac", "/root /Users/example/project/file", "darwin", false, true},
 		{"adjacent mac then linux", "/Users/example /home/example/project/file", "linux", false, true},
+		{"form feed separator", "/root\f/Users/example", "darwin", false, true},
 		{"rootfs is no path", "see /rootfs/x", "darwin", false, false},
 		{"no path", "fix the bug in go/executor", "darwin", false, false},
 		{"url is no path", "https://example.com/home/x/y", "darwin", false, false},

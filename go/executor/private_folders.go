@@ -61,12 +61,15 @@ func harnessSandboxArgv(goos, harness string, path string, args []string) (strin
 	return tool, append([]string{tool, "-p", profile, path}, args[1:]...)
 }
 
+// gitignoreEscape keeps a home path literal in Claude's gitignore-style patterns.
+var gitignoreEscape = strings.NewReplacer(`\\`, `\\\\`, "[", `\[`, "]", `\]`, "*", `\*`, "?", `\?`)
+
 // claudeTCCDenies: Claude permission rules refusing its file tools in the folders ("//" marks an absolute path).
 func claudeTCCDenies(folders []string) []string {
 	var out []string
 	for _, f := range folders {
 		for _, t := range []string{"Read", "Edit"} {
-			out = append(out, t+"(/"+f+"/**)")
+			out = append(out, t+"(/"+gitignoreEscape.Replace(f)+"/**)")
 		}
 	}
 	return out

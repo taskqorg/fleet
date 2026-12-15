@@ -3,6 +3,7 @@ package main
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"fleet/contract"
 )
@@ -16,7 +17,7 @@ var hostPathRE = regexp.MustCompile("(?:^|[\\s\"'`(=:])(/home/[^/\\s\"'`)]+|/roo
 func hostPathPlatforms(text string) map[contract.Platform]bool {
 	out := map[contract.Platform]bool{}
 	for _, m := range hostPathRE.FindAllStringSubmatchIndex(text, -1) {
-		if e := m[3]; e < len(text) && !strings.ContainsRune("/\\ \t\r\n\"'`).,;", rune(text[e])) {
+		if e := m[3]; e < len(text) && !strings.ContainsRune("/\\\"'`).,;", rune(text[e])) && !unicode.IsSpace(rune(text[e])) {
 			continue // /rootfs, /home/x.d: not the path itself
 		}
 		switch p := text[m[2]:m[3]]; {

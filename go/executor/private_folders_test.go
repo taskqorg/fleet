@@ -43,6 +43,9 @@ func TestClaudeTCCDenies(t *testing.T) {
 			t.Errorf("missing %s in %s", w, got)
 		}
 	}
+	if g := claudeTCCDenies([]string{"/Users/alex[work]/Documents"})[0]; g != `Read(//Users/alex\[work\]/Documents/**)` {
+		t.Error(g)
+	}
 	if p := tccOnlyProfile(); !strings.HasPrefix(p, "(version 1)(allow default)(deny file-read*") {
 		t.Error(p)
 	}
