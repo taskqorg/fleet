@@ -722,6 +722,10 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		QuestionID:   s.QuestionID,
 		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240), Blocker: s.Blocker,
 	}
+	if s.StallKind == deliveryProofStall {
+		// Its own Problem cause: recovery cleanup of stalled/pre-install Problems must not close it while proof is missing.
+		evidence.RecoveryKind = deliveryProofStall
+	}
 	if s.QuestionKind == "acceptance" {
 		evidence.OwnerOnlyReason = ownerOnlyHumanAcceptance
 	}

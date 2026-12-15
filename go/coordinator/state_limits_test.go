@@ -174,6 +174,7 @@ func TestStateLimitsNumbers(t *testing.T) {
 		"stall stage":     {workStallPassWindow, 25 * time.Minute},
 		"recovery":        {recoveryWindow, 90 * time.Minute},
 		"question":        {questionStallLimit, 30 * time.Minute},
+		"delivery proof":  {deliveryProofStallLimit, 30 * time.Minute},
 		"problem owner":   {problemOwnerLimit, 30 * time.Minute},
 		"problem working": {problemStuckLimit, 48 * time.Hour},
 		"problem watch":   {problemWatchTTL, 7 * 24 * time.Hour},

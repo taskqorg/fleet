@@ -467,7 +467,7 @@ func fleetIssuedQuestion(row db.Question) bool {
 
 // withdrawableStallKinds are the stall kinds whose Fleet-issued work-stall card is purely technical.
 // "question" stalls are excluded: the source question carries the decision.
-var withdrawableStallKinds = []string{"idle", "blocked", handoffStall, silentStall, recoveryExhaustedStall}
+var withdrawableStallKinds = []string{"idle", "blocked", handoffStall, silentStall, recoveryExhaustedStall, deliveryProofStall}
 
 // ownerAuthorityCardKeys mark a card that carries an owner or person decision even when Fleet raised it.
 var ownerAuthorityCardKeys = []string{"deliveryAuthority", "closedChange", "deliveryPremise", "productChoice",

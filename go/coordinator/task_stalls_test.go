@@ -1195,3 +1195,73 @@ func TestReplanClosedChangeOwnershipRelease(t *testing.T) {
 		})
 	}
 }
+
+// A task waiting for delivery or live-check proof past 30 minutes shows the proof and the start of the wait.
+func TestDeliveryProofWaitStall(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now()
+	for _, tc := range []struct {
+		name, reason string
+		age          time.Duration
+		held         bool
+		want         string
+	}{
+		{"delivery proof past window", awaitingDeliveryProof, 31 * time.Minute, false, "Waiting for delivery proof since "},
+		{"live-check proof past window", awaitingLiveCheckProof, 2 * time.Hour, false, "Waiting for live-check proof since "},
+		{"within window", awaitingDeliveryProof, 29 * time.Minute, false, ""},
+		{"held task", awaitingDeliveryProof, 2 * time.Hour, true, ""},
+		{"other wait reason", "awaiting result", 2 * time.Hour, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,state,wait_reason,state_at) VALUES($1,$1,'waiting',$2,$3)`,
+				id, tc.reason, now.Add(-tc.age))
+			if tc.held {
+				lifecycleSQL(t, e, `UPDATE task SET held_by='owner' WHERE id=$1`, id)
+			}
+			var signals []db.TaskStallSignalsRow
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+				signals, err = q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &id))
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if len(signals) != 0 {
+					t.Fatalf("unexpected stall: %+v", signals)
+				}
+				return
+			}
+			if len(signals) != 1 || signals[0].StallKind != deliveryProofStall || !strings.HasPrefix(signals[0].Reason, tc.want) ||
+				signals[0].Since.Time.Before(now.Add(-tc.age-time.Second)) || signals[0].Since.Time.After(now.Add(-tc.age+time.Second)) {
+				t.Fatalf("want %q since %s ago, got %+v", tc.want, tc.age, signals)
+			}
+		})
+	}
+}
+
+// The delivery_proof stall has its own Problem cause, so stalled and pre-install recovery cleanup cannot close it.
+func TestDeliveryProofStallProblemCause(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,state,wait_reason,state_at) VALUES($1,$1,'waiting',$2,now()-interval '2 hours')`, id, awaitingLiveCheckProof)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return recordTaskStallSignal(q, id, time.Now(), false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1`,
+		taskRecoveryCause(id, deliveryProofStall)).Scan(&open); err != nil || open != 1 {
+		t.Fatalf("open delivery_proof Problems = %d, error %v", open, err)
+	}
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return closeTaskRecoveryKind(q, id, "stalled")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1`,
+		taskRecoveryCause(id, deliveryProofStall)).Scan(&open); err != nil || open != 1 {
+		t.Fatalf("stalled cleanup closed the delivery_proof Problem: %d, error %v", open, err)
+	}
+}
