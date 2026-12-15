@@ -844,6 +844,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		Servers:      servers,
 		Extra:        extra,
 		GitRoots:     gitRoots,
+		Guard:        installPaths(),
 		GatewayConns: gatewayConns,
 		UseMCP:       len(servers) > 0,
 		InitialSeq:   harnessLaunchSeq,

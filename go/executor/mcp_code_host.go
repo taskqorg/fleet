@@ -302,7 +302,11 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 			if !bwrapGuardOK() {
 				return nil, errors.New("sh refused: bwrap cannot start, so the trusted install paths cannot be guarded")
 			}
-			return append(append([]string{"bwrap"}, bwrapGuardArgs(selfPath, codeSpecPath)...), run...), nil
+			guard, err := bwrapGuardArgs(selfPath, codeSpecPath)
+			if err != nil {
+				return nil, err
+			}
+			return append(append([]string{"bwrap"}, guard...), run...), nil
 		}
 		return run, nil
 	}
@@ -400,11 +404,17 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 		for _, g := range protected {
 			argv = append(argv, "--ro-bind", g, g)
 		}
-		ensureInstallPaths()
+		if err := ensureInstallPaths(); err != nil {
+			return nil, err
+		}
 		for _, p := range installPaths() { // after the write roots: a root in or over an install path stays read-only there
-			if _, err := os.Lstat(p); err == nil {
-				argv = append(argv, "--ro-bind", p, p)
+			if slices.ContainsFunc(hide, func(h string) bool { return under(p, h) }) {
+				continue // hidden with its data directory: binding it would show its files
 			}
+			if _, err := os.Lstat(p); err != nil {
+				return nil, err
+			}
+			argv = append(argv, "--ro-bind", p, p)
 		}
 		if readOnly {
 			argv = append(argv, "--remount-ro", "/tmp")

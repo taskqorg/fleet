@@ -1289,7 +1289,9 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 		return err
 	}
 	spec := M{"dir": dir, "read": anyStrings(auth.read), "write": auth.write, "edit": auth.edit, "runFile": runFile, "connections": conns, "node": node, "sandbox": sandbox, "instructions": []any{}, "guard": installPaths()}
-	ensureInstallPaths()
+	if err := ensureInstallPaths(); err != nil {
+		return err
+	}
 	if auth.shell != nil {
 		spec["shell"], spec["env"] = auth.shell, auth.env
 		if auth.gitEnv != nil {

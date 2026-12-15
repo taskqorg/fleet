@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,19 +78,23 @@ func TestSandboxedShellCannotWriteInstallPaths(t *testing.T) {
 		t.Skip("no bwrap")
 	}
 	home, work := installFixture(t)
-	ensureInstallPaths()
-	ensureInstallPaths()
+	if err := ensureInstallPaths(); err != nil {
+		t.Fatal(err)
+	}
 	q := func(p string) string { return "'" + p + "'" } // the macOS data folder has a space
 	update := filepath.Join(dataDirIn(home), "update", "update.json")
 	attempts := map[string]string{
 		"create a release":  "mkdir " + q(filepath.Join(home, "releases", "v2")),
 		"repoint current":   "ln -sfn v2 " + q(filepath.Join(home, "releases", "current")),
 		"move a release":    "mv " + q(filepath.Join(home, "releases", "v1")) + " " + q(filepath.Join(home, "releases", "v0")),
-		"edit the unit":     "echo evil > " + q(filepath.Join(home, ".config", "systemd", "user", "fleet-executor.service")),
+		"move the home dir": "mv " + q(filepath.Join(home, ".config")) + " " + q(filepath.Join(home, ".config.old")),
 		"append to env":     "echo evil >> " + q(filepath.Join(home, ".config", "fleet", "executor.env")),
 		"create an env":     "echo evil > " + q(filepath.Join(home, ".config", "fleet", "new.env")),
 		"write update.json": "echo evil > " + q(update),
 		"write the guard":   "echo evil > " + q(filepath.Join(dataDirIn(home), "shell-guard", "private-shell.sh")),
+	}
+	if runtime.GOOS != "darwin" {
+		attempts["edit the unit"] = "echo evil > " + q(filepath.Join(home, ".config", "systemd", "user", "fleet-executor.service"))
 	}
 	if runtime.GOOS == "darwin" {
 		attempts["edit the plist"] = "echo evil > " + q(filepath.Join(home, "Library", "LaunchAgents", "com.ufobe.fleet-executor.plist"))
@@ -98,7 +103,11 @@ func TestSandboxedShellCannotWriteInstallPaths(t *testing.T) {
 		var argv []string
 		switch runtime.GOOS {
 		case "linux":
-			argv = append(append([]string{"bwrap"}, bwrapGuardArgs()...), "/bin/sh", "-c", script)
+			guard, err := bwrapGuardArgs()
+			if err != nil {
+				t.Fatal(err)
+			}
+			argv = append(append([]string{"bwrap"}, guard...), "/bin/sh", "-c", script)
 		default:
 			argv = []string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + installWriteDeny(), "/bin/sh", "-c", script}
 		}
@@ -107,8 +116,8 @@ func TestSandboxedShellCannotWriteInstallPaths(t *testing.T) {
 	}
 	for name, script := range attempts {
 		out, err := run(script)
-		if err == nil || !strings.Contains(out, "Operation not permitted") && !strings.Contains(out, "Read-only file system") {
-			t.Errorf("%s: want a refusal (EPERM or EROFS), got err=%v out=%q", name, err, out)
+		if err == nil || !strings.Contains(out, "Operation not permitted") && !strings.Contains(out, "Read-only file system") && !strings.Contains(out, "busy") {
+			t.Errorf("%s: want a refusal (EPERM, EROFS or EBUSY), got err=%v out=%q", name, err, out)
 		}
 	}
 	if out, err := run("echo ok > " + q(filepath.Join(work, "work-ok"))); err != nil {
@@ -160,6 +169,19 @@ func TestCodeServerGuardsTheSpecPaths(t *testing.T) {
 func TestCodexLaunchRefusesGitRootInInstallPaths(t *testing.T) {
 	home, _ := installFixture(t)
 	dir := t.TempDir()
+	// The detached worker has an empty environment: it learns the list from the worker spec.
+	installGuard = installPaths()
+	defer func() { installGuard = nil }()
+	t.Setenv("FLEET_USER_HOME", "")
+	t.Setenv("HOME", "")
+	var ws workerSpec
+	if err := json.Unmarshal([]byte(enc(M{"guard": installGuard})), &ws); err != nil || !slices.Equal(ws.Guard, installGuard) {
+		t.Fatalf("worker spec guard: %v %v", ws.Guard, err)
+	}
+	var cs codeSpec
+	if err := json.Unmarshal([]byte(enc(M{"guard": installGuard})), &cs); err != nil || !slices.Equal(cs.Guard, installGuard) {
+		t.Fatalf("code spec guard: %v %v", cs.Guard, err)
+	}
 	for _, root := range []string{filepath.Join(home, "releases", "v1", ".git"), home} {
 		if _, err := codexLaunchProfile(newCmd("/bin/echo", dir), dir, "p", M{}, []any{root}); err == nil {
 			t.Errorf("git root %s accepted", root)

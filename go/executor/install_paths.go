@@ -102,17 +102,21 @@ func claudeInstallRules() []string {
 var installGuard []string
 
 // ensureInstallPaths makes each install folder that is missing, so a bind or a profile covers it before a shell could
-// create it (the executor and the code server run outside the shells).
-func ensureInstallPaths() {
+// create it (the executor and the code server run outside the shells). A folder it cannot make is an error: no shell
+// starts with a trusted path unguarded.
+func ensureInstallPaths() error {
 	for _, p := range installPaths() {
 		if _, err := os.Lstat(p); err != nil {
 			mode := os.FileMode(0o755)
 			if b := filepath.Base(p); b == "update" || b == "shell-guard" || b == "fleet" {
 				mode = 0o700
 			}
-			_ = os.MkdirAll(p, mode)
+			if err := os.MkdirAll(p, mode); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 // bwrapGuardOK is whether bwrap starts here (user namespaces allowed): Linux's only shell guard.
@@ -125,23 +129,40 @@ var bwrapGuardOK = sync.OnceValue(func() bool {
 })
 
 // bwrapGuardArgs is bwrap's argument list for a shell that sees the whole host but cannot write the install paths and
-// the extra files (each as written and resolved): read-only binds over the paths that exist. A bind makes the path a
-// mount point, so it cannot be renamed or replaced either; the folders above it stay writable (a gap documented in
-// fleet-code-mode.md), because the same user's other files live there.
-func bwrapGuardArgs(extra ...string) []string {
-	ensureInstallPaths()
-	args := []string{"--bind", "/", "/"}
-	var seen []string
-	for _, p := range append(installPaths(), extra...) {
+// the extra files (each as written and resolved): read-only binds over them. A bind makes a path a mount point, so it
+// cannot be renamed or replaced. Each folder above one is bound over itself first (still writable), so it is a mount
+// point too: renaming `~/.config` fails with EBUSY, and nothing resolves a guarded path through a replaced folder.
+func bwrapGuardArgs(extra ...string) ([]string, error) {
+	if err := ensureInstallPaths(); err != nil {
+		return nil, err
+	}
+	var seen, above []string
+	for i, p := range append(installPaths(), extra...) {
 		for _, q := range []string{p, resolvedPath(p)} {
 			if q == "" || slices.Contains(seen, q) {
 				continue
 			}
-			if _, err := os.Lstat(q); err == nil {
-				seen = append(seen, q)
-				args = append(args, "--ro-bind", q, q)
+			if _, err := os.Lstat(q); err != nil {
+				if i < len(installPaths()) {
+					return nil, err // an install path that is not there: refuse, never run unguarded
+				}
+				continue
+			}
+			seen = append(seen, q)
+			for d := filepath.Dir(q); d != "/" && d != "." && !slices.Contains(above, d); d = filepath.Dir(d) {
+				above = append(above, d)
 			}
 		}
 	}
-	return append(args, "--die-with-parent")
+	slices.SortFunc(above, func(a, b string) int { return len(a) - len(b) })
+	args := []string{"--bind", "/", "/"}
+	for _, d := range above {
+		if !slices.Contains(seen, d) {
+			args = append(args, "--bind", d, d)
+		}
+	}
+	for _, q := range seen {
+		args = append(args, "--ro-bind", q, q)
+	}
+	return append(args, "--die-with-parent"), nil
 }
