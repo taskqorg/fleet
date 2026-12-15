@@ -2007,9 +2007,6 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		// Replay fences still prevent new turns. Settlement uses only retained
 		// installation and check reports.
 		completed, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
-		if refused, ok := experimentRefused(err); ok {
-			return recover(refused.Msg)
-		}
 		if err != nil || completed {
 			return "delivered with verification gap", time.Time{}, err
 		}

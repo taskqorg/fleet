@@ -926,11 +926,10 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				runLifecycleWake(t, e, "task:"+id, reconcileAt)
 				task := get()
 				if tc.noVerdict {
-					// Automatic gap completion shows the verdict refusal instead of a generic window message.
+					// Automatic gap completion does not complete an experiment without a verdict.
 					if task.State == "completed" || task.AcceptedAt != nil {
 						t.Fatalf("experiment without a verdict completed with a gap: %s", task.State)
 					}
-					assertTaskRecoveryProblem(t, e, id, "delivery", "no verdict, no close")
 					return
 				}
 				if tc.missingReport {
