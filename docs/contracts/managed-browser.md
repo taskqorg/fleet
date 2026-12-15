@@ -97,3 +97,6 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   [start a conversation](../designs/fleet-conversations.md#start-a-conversation)) keep their place ahead of the
   target check; only the generic profile error comes after it. A refusal with an omitted `siteTargetId` keeps
   its existing codes.
+- Placement of a capture session: a session that names `siteTargetId: "dev-next"` in project `cs` is placed only on
+  a host that advertises the `browser` tool. Other site-access sessions keep the advisory exemption. A host whose
+  browser cannot start (for example `owner-mac`) is skipped with `coding tool unavailable: browser on <host>`.
