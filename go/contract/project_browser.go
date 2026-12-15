@@ -21,8 +21,14 @@ const (
 	SiteAccessEvidenceAge    = SiteAccessRefresh + time.Minute
 	CyprusBrowserProject     = "cs"
 	CyprusCaptureOrigin      = "https://dev-next.cyprus.bz"
+	CyprusCaptureTargetID    = "dev-next"
 	SiteScreenshotMediaType  = "image/png; fleet-personal-data=possible"
 )
+
+// SiteCaptureTarget reports the owner opt-in of decision 1B (T-FLT-1110): screenshots on exactly this site target.
+func SiteCaptureTarget(projectID, targetID, origin string) bool {
+	return projectID == CyprusBrowserProject && targetID == CyprusCaptureTargetID && origin == CyprusCaptureOrigin
+}
 
 // BrowserBindingProduction is the file configuration. Header values are env
 // names here and are resolved only by the trusted process that owns the file.

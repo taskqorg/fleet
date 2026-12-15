@@ -1181,11 +1181,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	} else if projectID != nil {
 		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
 	}
-	startRepo := ""
+	startRepo, siteTargetID := "", ""
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
-			startRepo = liveSess.StartRepo
+			startRepo, siteTargetID = liveSess.StartRepo, liveSess.SiteTargetID
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
@@ -1524,14 +1524,18 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			missingTool := ""
 			for _, tool := range tools {
-				if tool == "browser" && !design && settings.AgentSiteAccess != nil {
-					// Agent site access is advisory. The executor checks it before granting the tool.
+				if tool == "browser" && browserToolAdvisory(design, settings.AgentSiteAccess != nil, deref(projectID), siteTargetID) {
 					continue
 				}
 				if !contract.HasCapability(k.caps[id], contract.ToolCapability(tool)) {
 					missingTool = tool
 					break
 				}
+			}
+			// A capture session needs the browser whatever execution.tools or execution.profiles say.
+			if missingTool == "" && captureSessionTarget(deref(projectID), siteTargetID) &&
+				!contract.HasCapability(k.caps[id], contract.ToolCapability("browser")) {
+				missingTool = "browser"
 			}
 			if missingTool != "" {
 				skip(RefusalHostTool, "coding tool unavailable: "+missingTool+" on "+id, "host:"+id+":tool:"+missingTool)
@@ -2942,6 +2946,7 @@ type dispatchSession struct {
 	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	StartRepo           string                     `json:"startRepo,omitempty"`
+	SiteTargetID        string                     `json:"siteTargetId,omitempty"`
 	BotID               *string                    `json:"-"`
 	row                 db.Session                 `json:"-"`
 	rest                recordRest
@@ -2967,6 +2972,7 @@ type dispatchSessionPayload struct {
 	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	StartRepo           string                     `json:"startRepo,omitempty"`
+	SiteTargetID        string                     `json:"siteTargetId,omitempty"`
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
@@ -3026,6 +3032,7 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		ReviewRecovery:      s.ReviewRecovery,
 		StartBaseBranch:     s.StartBaseBranch,
 		StartRepo:           s.StartRepo,
+		SiteTargetID:        s.SiteTargetID,
 	}
 	payload, err := restEncode(p, s.rest)
 	if err != nil {
@@ -3672,4 +3679,15 @@ func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes ma
 			skipCandidate(c, code, cause, reason)
 		}
 	}
+}
+
+// browserToolAdvisory: agent site access is advisory, the executor checks it before granting the tool.
+// A dev-next capture session names its target, so it is placed only where the browser tool exists:
+// a host whose browser cannot start (owner-mac) is skipped with "coding tool unavailable: browser".
+func browserToolAdvisory(design, siteAccess bool, projectID, siteTargetID string) bool {
+	return !design && siteAccess && !captureSessionTarget(projectID, siteTargetID)
+}
+
+func captureSessionTarget(projectID, siteTargetID string) bool {
+	return projectID == contract.CyprusBrowserProject && siteTargetID == contract.CyprusCaptureTargetID
 }

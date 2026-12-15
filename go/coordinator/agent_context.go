@@ -1488,7 +1488,8 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, err
 		}
 	}
-	if reviewer != reviewAuto && (profileID == "" || profile == nil) {
+	// A named site target defers this check so the target answers its ordered 409 cause first.
+	if reviewer != reviewAuto && (profileID == "" || profile == nil) && !given["siteTargetId"] {
 		return none, fail(400, "Expected profileId, a role mapped to a profile, or a preset")
 	}
 	caller := readOnlyCallerSession(q)
@@ -1648,9 +1649,12 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		if !idPattern.MatchString(deref(r.SiteTargetId)) {
 			return none, fail(400, "Expected site target id")
 		}
-		target, reason := selectSiteTarget(p.Config, p.Roles, role, profileID, access, deref(r.SiteTargetId))
+		target, reason := selectSiteTarget(p.Config, p.Roles, pid, role, profileID, access, deref(r.SiteTargetId))
 		if target == nil {
-			return none, fail(409, "Site target unavailable: "+reason)
+			return none, fail(409, "Site target unavailable: "+siteTargetReasonText(reason))
+		}
+		if reviewer != reviewAuto && (profileID == "" || profile == nil) {
+			return none, fail(400, "Expected profileId, a role mapped to a profile, or a preset")
 		}
 	}
 	startBase, startRepo := "", ""

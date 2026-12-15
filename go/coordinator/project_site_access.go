@@ -100,8 +100,12 @@ func validSiteProbe(t contract.AgentSiteTarget) bool {
 }
 
 // selectSiteTarget shares selection rules between the mediator and the current-run projection.
-// Read-only execution access cannot select an operator principal. A declared default applies only when eligible.
-func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, role, profile, access, targetID string) (*contract.AgentSiteTarget, string) {
+// Read-only execution access cannot select an operator principal, except an explicit request for the
+// screenshot-opted target (captureTarget). A declared default applies only when eligible.
+func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, projectID, role, profile, access, targetID string) (*contract.AgentSiteTarget, string) {
+	if targetID != "" {
+		return selectRequestedSiteTarget(config, roles, projectID, role, profile, access, targetID)
+	}
 	if config == nil {
 		return nil, "applicability_unknown"
 	}
@@ -117,21 +121,63 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, role, p
 	eligible := make([]*contract.AgentSiteTarget, 0, len(config.Targets))
 	for i := range config.Targets {
 		target := &config.Targets[i]
-		if slices.Contains(target.Roles, role) &&
+		// A session reaches the capture target only by naming it (decision 1B).
+		if slices.Contains(target.Roles, role) && !captureTarget(projectID, *target) &&
 			(target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly || access == "write") {
 			eligible = append(eligible, target)
 		}
 	}
 	for _, t := range eligible {
-		if t.Id == firstString(targetID, deref(config.DefaultTargetId)) {
+		if t.Id == deref(config.DefaultTargetId) {
 			return t, ""
 		}
 	}
-	if len(eligible) == 0 || targetID != "" {
+	if len(eligible) == 0 {
 		return nil, "role_or_scope_not_eligible"
 	}
 	if len(eligible) != 1 {
 		return nil, "target_selection_required"
 	}
 	return eligible[0], ""
+}
+
+// selectRequestedSiteTarget checks an explicit siteTargetId in the contract order: declared, role bound, scope.
+func selectRequestedSiteTarget(config *contract.AgentSiteAccess, roles rawObject, projectID, role, profile, access, targetID string) (*contract.AgentSiteTarget, string) {
+	var target *contract.AgentSiteTarget
+	if config != nil && config.Mode == contract.AgentSiteAccessModeWeb {
+		for i := range config.Targets {
+			if config.Targets[i].Id == targetID {
+				target = &config.Targets[i]
+			}
+		}
+	}
+	if target == nil {
+		return nil, "target_not_declared"
+	}
+	if role == "" || profile == "" || rawText(roles[role]) != profile || !slices.Contains(target.Roles, role) {
+		return nil, "role_not_bound_to_target"
+	}
+	if target.Scope != contract.AgentSiteAccessScopeVerifyReadOnly && access != "write" && !captureTarget(projectID, *target) {
+		return nil, "scope_not_eligible"
+	}
+	return target, ""
+}
+
+// captureTarget is the screenshot opt-in of owner decision 1B (T-FLT-1110): only the exact
+// cs dev-next target at its opted-in origin. Only an explicit request reaches it.
+func captureTarget(projectID string, target contract.AgentSiteTarget) bool {
+	return contract.SiteCaptureTarget(projectID, target.Id, target.Origin)
+}
+
+// siteTargetReasonText explains the refusal of an explicit siteTargetId, not only its code.
+func siteTargetReasonText(reason string) string {
+	switch reason {
+	case "target_not_declared":
+		return reason + " (the project declares no site target with this id)"
+	case "role_not_bound_to_target":
+		return reason + " (the target does not list the session role, or the role is not mapped to the session profile)"
+	case "scope_not_eligible":
+		return reason + " (read-only sessions select only verify_read_only targets: start with write access or ask for a verify_read_only target)"
+	}
+	return reason
 }
