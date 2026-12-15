@@ -235,7 +235,7 @@ func writePrivateShell(dir, executor, spec string, folders []string) (string, er
 		for i, a := range argv {
 			argv[i] = shQuote(a)
 		}
-		return wrapper, os.WriteFile(wrapper, []byte(privateShellScriptExec(executor, spec, "exec "+strings.Join(argv, " ")+" bash -c \"$cmd\"\n")), 0o700)
+		return wrapper, os.WriteFile(wrapper, []byte(privateShellScriptExec(executor, spec, "exec "+strings.Join(argv, " ")+" "+shQuote(shellPath())+" -c \"$cmd\"\n")), 0o700)
 	}
 	return wrapper, os.WriteFile(wrapper, []byte(privateShellScript(profile, executor, spec, "/usr/bin/sandbox-exec")), 0o700)
 }
@@ -309,4 +309,12 @@ func jStrings(v any) []string {
 		}
 	}
 	return out
+}
+
+// shellPath is the interpreter of a shell command, as an absolute path (never found through PATH).
+func shellPath() string {
+	if isFile("/bin/bash") {
+		return "/bin/bash"
+	}
+	return "/bin/sh"
 }

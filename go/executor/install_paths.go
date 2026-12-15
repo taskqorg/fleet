@@ -258,11 +258,20 @@ func shellGuardCLI(args []string) error {
 	return nil
 }
 
-// underInstall is whether p is root or lies under it; ignoreCase for a case-insensitive volume (macOS), where another
-// spelling names the same folder.
-func underInstall(p, root string, ignoreCase bool) bool {
-	if ignoreCase {
-		p, root = strings.ToLower(p), strings.ToLower(root)
+// reachesInstall is whether target is the install folder root or lies in it, by file identity: every existing folder on
+// the way to target is compared with root (os.SameFile), so no spelling (letter case, Unicode form, `..`) names root
+// without being seen.
+func reachesInstall(target, root string) bool {
+	want, err := os.Stat(root)
+	if err != nil {
+		return under(target, root) // absent: nothing can be reached through it
 	}
-	return under(p, root)
+	for q := filepath.Clean(target); ; q = filepath.Dir(q) {
+		if st, err := os.Stat(q); err == nil && os.SameFile(st, want) {
+			return true
+		}
+		if q == filepath.Dir(q) {
+			return false
+		}
+	}
 }

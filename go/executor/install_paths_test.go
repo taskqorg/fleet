@@ -371,10 +371,21 @@ func TestLinuxNativePrefixChecksEveryCommand(t *testing.T) {
 	}
 }
 
-// On a case-insensitive volume another spelling names the same folder.
-func TestUnderInstallIgnoresCaseOnMacOS(t *testing.T) {
-	if !underInstall("/Users/o/Work/Data/UPDATE/update.json", "/Users/o/work/data/update", true) || underInstall("/Users/o/Work/Data/UPDATE/update.json", "/Users/o/work/data/update", false) {
-		t.Error("case folding")
+// A folder is recognised by identity, not spelling: another letter case names the same folder on a case-insensitive
+// volume (macOS), and `..` and links name it on every volume.
+func TestReachesInstallByIdentity(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "Data", "update")
+	os.MkdirAll(root, 0o755)
+	if !reachesInstall(filepath.Join(root, "update.json"), root) || !reachesInstall(filepath.Join(root, "x", "..", "y", "z"), root) || !reachesInstall(root, root) {
+		t.Error("a path in the folder was not recognised")
+	}
+	if reachesInstall(filepath.Join(filepath.Dir(root), "other.json"), root) {
+		t.Error("a sibling was taken for the folder")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(root)), "DATA")); err == nil { // a case-insensitive volume
+		if !reachesInstall(filepath.Join(filepath.Dir(filepath.Dir(root)), "DATA", "UPDATE", "u.json"), root) {
+			t.Error("another letter case was not recognised")
+		}
 	}
 }
 
