@@ -744,7 +744,8 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 		{"other kind", "specq-mysql", false, "same", false, false, ""},
 		{"same kind other server", "specq-pds18-postgres", true, "same", false, false, ""},
 		{"existing name the grant would not take", "specq-postgres", true, "same", false, false, ""},
-		{"other task", "specq-postgres", false, "other", false, false, ""},
+		{"other task", "specq-pds20-postgres", true, "other", false, false, ""},
+		{"server id that normalizes like another", "specq-pds-20-postgres", true, "same", false, false, ""},
 		{"none", "specq-postgres", false, "", false, false, ""},
 		// The project stem ends in the server id: the short name only looks server-qualified.
 		{"short name whose stem ends in the server", "specq-pds20-postgres", false, "same", false, false, "specq-pds20"},
@@ -808,9 +809,15 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 					lifecycleTask(t, e, other, newID(), newID(), "cancelled")
 				}
 				lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('pds20','10.0.0.20','ssh-ed25519 AAAA',now()),('pds18','127.0.0.1','ssh-ed25519 AAAA',now())`)
+				pending := "pds20"
+				if c.name == "server id that normalizes like another" {
+					// pds-20 and pds.20 both name pds-20: the name cannot tell them apart.
+					pending = "pds-20"
+					lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('pds-20','10.0.0.21','ssh-ed25519 AAAA',now()),('pds.20','10.0.0.22','ssh-ed25519 AAAA',now())`)
+				}
 				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,addressed_to)
 					VALUES('grant-q','operator_decision',$2,$1,'Approve access','operator','owner')`, holder, c.project)
-				kind, server := "postgres", "'pds20'"
+				kind, server := "postgres", "'"+pending+"'"
 				if c.youtrack {
 					kind, server = "youtrack", "NULL"
 				}
@@ -841,6 +848,17 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 			}
 			if linked := getProblem().QuestionID != nil; linked == c.covered {
 				t.Errorf("%s: open card still linked = %t, want %t", c.name, linked, !c.covered)
+			}
+			var state string
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				row, err := q.db().TaskQuestion(q.ctx(), card)
+				state = string(row.State)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]string{true: "withdrawn", false: "open"}[c.covered]; state != want {
+				t.Errorf("%s: open card state = %s, want %s", c.name, state, want)
 			}
 			if c.covered && ask() != "" {
 				t.Errorf("%s: the advance pass asked the covered card again", c.name)

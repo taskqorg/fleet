@@ -38,10 +38,15 @@ func accessConnBase(project string) string {
 	return base
 }
 
+// accessServerSegment: the server's part of a connection name.
+func accessServerSegment(id string) string {
+	return strings.Trim(accessNameStrip.ReplaceAllString(strings.ToLower(id), "-"), "-")
+}
+
 // accessConnName finds a name that is neither held by a live grant nor assigned to an existing connection.
 func accessConnName(q *Request, g accessGrant) (string, error) {
 	base := accessConnBase(g.ProjectID)
-	server := strings.Trim(accessNameStrip.ReplaceAllString(strings.ToLower(g.ServerID), "-"), "-")
+	server := accessServerSegment(g.ServerID)
 	serverBase := base + "-" + server
 	kind := "-" + g.Kind
 	level := kind + "-" + g.Level
