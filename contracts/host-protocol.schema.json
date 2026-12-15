@@ -572,6 +572,11 @@
           "type": "array",
           "items": { "$ref": "#/$defs/HarnessVersion" }
         },
+        "hostPaths": {
+          "$comment": "named-path observation: the absolute paths that exist on this host under /home, /root and /Users, down to two levels below each home (never into the owner's private folders), bounded. Placement checks the task's named host-only paths against it (docs/work-allocation.md, host-only paths). Absent: unknown, placement checks the platform only",
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "toolVersions": {
           "$comment": "host tools (go/harnessrelease Tools: node, pnpm, gh, glab): with tool pins on, the pinned version and the release-managed executable's; off, the version on the executor's PATH with no expected one. Absent on older hosts",
           "type": "array",

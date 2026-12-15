@@ -130,7 +130,7 @@ A macOS host denies the owner's private folders to every harness launch surface,
 | Harness | Native tools | Code Mode runtime and `sh` |
 |---|---|---|
 | `claude` | `--settings` permission deny rules `Read(...)` and `Edit(...)` per folder, which cover Grep, Glob and Write. Native `Bash` runs through `CLAUDE_CODE_SHELL_PREFIX`, a script that runs the command with `bash -c` under `sandbox-exec -f <profile>` (a profile that allows everything but the folders), except a command that starts Fleet's own MCP server, which runs as it is and starts its own sandboxes. | The runtime profile and the `sh` wrapper each carry the same deny. |
-| `codex` | A Codex permission profile, `default_permissions="fleet-private"`, with each folder set to `none` through `-c` pairs; the pairs reach `codex exec` and `codex app-server`. | The runtime profile and the `sh` seatbelt profile end with the deny, so no later allow reopens a folder. |
+| `codex` | A Codex permission profile, `default_permissions="fleet-private"`, with each folder set to `none` through `-c` pairs for `codex exec`. For `codex app-server` the thread config carries `sandbox_mode`, `default_permissions` and the profile table, and the legacy `sandbox` and `sandboxPolicy` selectors are not sent, since they outrank the profile. | The runtime profile and the `sh` seatbelt profile end with the deny, so no later allow reopens a folder. |
 | `antigravity`, `acp` | Fleet denies client file and terminal operations; nothing reads a folder. | Unavailable. |
 
 - Each launch surface has exactly one `sandbox-exec`: the harness process is never wrapped, so the runtime and `sh` profiles never nest in another one.

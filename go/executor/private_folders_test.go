@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -87,5 +89,45 @@ func TestPrivateShellScriptWrapsBashAndSkipsOwnMCP(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("script lacks %s:\n%s", want, got)
 		}
+	}
+}
+
+func TestCodexPrivateFoldersReplaceLegacySelectors(t *testing.T) {
+	old := codexPrivate
+	codexPrivate = func() []string { return []string{"/Users/o/Documents"} }
+	defer func() { codexPrivate = old }()
+	for name, profile := range map[string]string{
+		"write":    `{"model":"m","text":"t"}`,
+		"roots":    `{"model":"m","writableRoots":["/c"],"text":"t"}`,
+		"readonly": `{"model":"m","readOnly":true,"text":"t"}`,
+		"full":     `{"model":"m","agentConfig":{"settings":{"sandbox":false}},"text":"t"}`,
+	} {
+		s := &codexSession{root: "/w", profile: j(profile), nextID: 100}
+		r, _, _, _ := s.Receive(j(`{"id":1,"result":{}}`))
+		if jAt(r[1], "params", "sandbox") != nil {
+			t.Errorf("%s: thread start still sends the sandbox selector", name)
+		}
+		if jAt(r[1], "params", "config", "sandbox_mode") == nil || jAt(r[1], "params", "config", "default_permissions") != "fleet-private" ||
+			jAt(r[1], "params", "config", "permissions", "fleet-private", "filesystem", "/Users/o/Documents") != "none" {
+			t.Errorf("%s: thread config lacks mode or profile: %v", name, r[1])
+		}
+		if jAt(s.turnRequest(), "params", "sandboxPolicy") != nil {
+			t.Errorf("%s: turn still sends sandboxPolicy", name)
+		}
+	}
+}
+
+func TestHostPathsUnderListsHomesAndVisibleChildren(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"home/u/proj", "home/u/.cache", "home/u/Documents", "home/v"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := filepath.Join(root, "home")
+	got := hostPathsUnder([]string{h, filepath.Join(root, "missing")}, []string{filepath.Join(h, "u", "Documents")})
+	want := []string{filepath.Join(h, "u"), filepath.Join(h, "u", "proj"), filepath.Join(h, "v")}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

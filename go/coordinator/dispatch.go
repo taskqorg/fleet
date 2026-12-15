@@ -389,6 +389,7 @@ type dispatchContext struct {
 	readiness              map[string][]contract.HostReadinessEntry
 	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
+	hostPaths              map[string][]string // the named-path observation per host; absent: unknown
 	conns                  map[string][]string             // git connection names each host reported; absent: unknown
 	loads                  map[string]*hostLoadObservation // latest reported load/CPU/memory per host
 	memory                 placementMemory
@@ -475,6 +476,7 @@ type hostSeen struct {
 	HarnessVersions []contract.HarnessVersion `json:"harnessVersions"`
 	GitConnections  *[]string                 `json:"gitConnections"`
 	ProjectRoots    *[]string                 `json:"projectRoots"`
+	HostPaths       *[]string                 `json:"hostPaths"`
 	Load            *hostLoadObservation      `json:"load"`
 	Version         *string                   `json:"version"`
 	Drain           *contract.DrainReport     `json:"drain"`
@@ -598,6 +600,12 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		}
 		if o.ProjectRoots != nil {
 			k.roots[r.ID] = nonNilStrings(*o.ProjectRoots)
+		}
+		if o.HostPaths != nil {
+			if k.hostPaths == nil {
+				k.hostPaths = map[string][]string{}
+			}
+			k.hostPaths[r.ID] = *o.HostPaths
 		}
 		if l := q.app.effectiveHostLoad(r.ID, o.Load); l != nil {
 			k.loads[r.ID] = l
@@ -1362,7 +1370,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		subs = append(subs, nil)
 	}
 	dp := x.payload()
-	taskPaths := taskNamedPaths(deref(x.Input))
+	taskPaths := taskNamedPaths(taskPathText(q, e, deref(x.Input)))
 	var shipped []string
 	for _, a := range dp.Attachments {
 		m, _ := asT[messageAttachment](a)
@@ -1431,7 +1439,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostDesignPlatform, "Fleet Design requires a Linux executor", "host:"+id+":design-platform")
 				continue
 			}
-			if p, bad := hostPathSkip(taskPaths, shipped, hv.Platform); bad {
+			if p, bad := hostPathSkip(taskPaths, shipped, hv.Platform, k.hostPaths[id]); bad {
 				skip(RefusalHostPathMissing, "The task names "+p+", which "+id+" does not have; run it where it exists or attach its data", "host:"+id+":path-missing")
 				continue
 			}

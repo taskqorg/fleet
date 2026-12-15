@@ -130,6 +130,8 @@ A task whose text names an absolute path that exists on one platform only is pla
 - One tokenizer collects the named paths: the text splits on every Unicode whitespace character, each token loses the quotes and opening brackets before it and the punctuation after it (`. , ; : ! ? ) ] } > " ' `` ` ``), and a token that starts a host-only path counts once.
 - `/home/` and `/root` exist on Linux hosts, `/Users/` on macOS (`darwin`), and `X:\` or `X:/` on Windows (`win32`). A task naming paths of two platforms fits no host, in either order, unless an attachment ships one of them.
 - An attachment waives a path only when its file name is the path's last component, and one attachment waives one path. Any other attachment waives nothing.
+- The task text scanned is the turn message plus the linked task's title and expected outcome.
+- A host reports `hostPaths`, a bounded list of the homes under `/home`, `/root` and `/Users` and their direct children (never the owner's private folders). A path on the host's platform is placed there only when its home and first child are listed; a host that sends no list is unknown and is checked by platform only. Deeper components are not observed.
 - A host of another or unknown platform is skipped with `host_path_missing` and the path in the reason; the task waits with that reason, never starting where the path is absent.
 - Worker rules forbid `find /`, `find ~` and other home-wide searches: a worker opens a path the task names directly and reports it missing when it is absent.
 

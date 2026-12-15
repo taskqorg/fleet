@@ -46,15 +46,32 @@ func pathBase(p string) string {
 	return path.Base(strings.ReplaceAll(p, `\`, "/"))
 }
 
-// hostPathSkip names the first task path the host's platform lacks. An attachment whose file name is the path's last
-// component ships that path's data in FLEET_INPUT_DIR and waives it; each attachment waives one path, and any other
-// attachment waives nothing.
-func hostPathSkip(paths []string, attachmentNames []string, platform string) (string, bool) {
+// pathKey is the part of a path the host observation lists: a home (/home/u, /Users/u) and its direct child, or /root
+// and its direct child. Deeper components are not observed.
+func pathKey(p string) (string, bool) {
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	switch {
+	case p == "/root" || strings.HasPrefix(p, "/root/"):
+		return "/" + strings.Join(parts[:min(len(parts), 2)], "/"), true
+	case strings.HasPrefix(p, "/home/") || strings.HasPrefix(p, "/Users/"):
+		return "/" + strings.Join(parts[:min(len(parts), 3)], "/"), true
+	}
+	return "", false
+}
+
+// hostPathSkip names the first task path the host lacks. A path of another platform is lacking. On the platform, a host
+// that observed its paths (present not nil) must list the path's key; one that did not is unknown and passes. An
+// attachment whose file name is the path's last component ships that path's data in FLEET_INPUT_DIR and waives it; each
+// attachment waives one path, and any other attachment waives nothing.
+func hostPathSkip(paths []string, attachmentNames []string, platform string, present []string) (string, bool) {
 	left := slices.Clone(attachmentNames)
 	for _, p := range paths {
 		want, _ := hostOnlyPlatform(p)
 		if string(want) == platform {
-			continue
+			key, observed := pathKey(p)
+			if !observed || present == nil || slices.Contains(present, key) {
+				continue
+			}
 		}
 		if i := slices.Index(left, pathBase(p)); i >= 0 {
 			left = slices.Delete(left, i, i+1)
@@ -63,4 +80,23 @@ func hostPathSkip(paths []string, attachmentNames []string, platform string) (st
 		return p, true
 	}
 	return "", false
+}
+
+// taskPathText is the text placement scans for named paths: the turn message and the linked task's title, expected
+// outcome and live check, so a worker launched with "run the linked task" is placed by the task's own paths.
+func taskPathText(q *Request, e *dispatchExecution, input string) string {
+	text := input
+	id := e.DeliveryID
+	if id == "" && e.SessionID != "" {
+		if s, err := dispatchSessionByID(q, e.SessionID); err == nil {
+			id = firstString(s.DeliveryID, s.TaskID)
+		}
+	}
+	if id == "" {
+		return text
+	}
+	if t, err := q.db().TaskGet(q.ctx(), id); err == nil {
+		text += "\n" + t.Title + "\n" + deref(t.ExpectedOutcome)
+	}
+	return text
 }

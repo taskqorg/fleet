@@ -95,3 +95,15 @@ func privateShellScript(profile, executor string) string {
 	return "#!/bin/sh\ncase \"$*\" in\n  *" + executor + " mcp *) exec /bin/bash -c \"$*\" ;;\nesac\n" +
 		"exec /usr/bin/sandbox-exec -f " + q(profile) + " /bin/bash -c \"$*\"\n"
 }
+
+// codexPrivate is the folder list for Codex launches; a test replaces it.
+var codexPrivate = privateFolders
+
+// codexPrivatePermissions is the permission profile table for a thread's config: each folder is none.
+func codexPrivatePermissions(folders []string) M {
+	fs := M{}
+	for _, f := range folders {
+		fs[f] = "none"
+	}
+	return M{"fleet-private": M{"filesystem": fs}}
+}
