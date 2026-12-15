@@ -797,6 +797,15 @@ func reportDeliveredBindingFailure(q *Request, t db.Task, run db.TaskAcceptanceE
 // shared installed-evidence guards (see guardInstalledSelection).
 func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {
 	result, err := selectTaskResult(q, taskID, earlier, pending, requireReport, delivery)
+	var refusal *HTTPError
+	if !earlier && errors.As(err, &refusal) && refusal.Code == 409 {
+		// A purge or contradiction on the turn that would have been selected still blocks the fallback.
+		if latest, lerr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID}); lerr == nil {
+			if gerr := guardInstalledSelection(q, taskID, latest.ID); errors.Is(gerr, errPurgedOriginal) || errors.Is(gerr, errContradictingTurn) {
+				return taskAcceptanceResult{}, gerr
+			}
+		}
+	}
 	if err != nil || result.id == "" {
 		return result, err
 	}
@@ -2441,7 +2450,7 @@ func guardInstalledSelection(q *Request, taskID, executionID string) error {
 	return nil
 }
 
-// A failed attempt of the installed check is superseded by a later verified
+// A failed (admitted, or failed-report) attempt of the installed check is superseded by a later verified
 // attempt; any other contradicting turn blocks.
 func contradictedAfterCheck(tail []db.TaskTurnsAfterRow) bool {
 	from := 0
@@ -2451,7 +2460,7 @@ func contradictedAfterCheck(tail []db.TaskTurnsAfterRow) bool {
 		}
 	}
 	for i, turn := range tail {
-		if contradictingTurn(turn) && (i >= from || !turn.CheckAttempt) {
+		if contradictingTurn(turn) && (i >= from || !turn.Exemptible) {
 			return true
 		}
 	}

@@ -19,7 +19,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 		"optional followup artifacts", "different head", "different review head", "later different head",
 		"unrelated session", "unrelated intervening turn", "unrelated turn with verifier original", "unrelated original", "unadmitted check",
 		"closure wake reportless", "closure wake with report", "failed report then wake", "failed report then wake with originals",
-		"wake with own original", "publisher owing none", "failure then unadmitted check claim", "wake with two originals one purged", "wake after purged verifier original", "wake after purged one of two verifier originals", "unrelated session wake",
+		"wake with own original", "publisher owing none", "failure then unadmitted check claim", "wake with two originals one purged", "wake with only original purged", "cancelled check then same key claim", "wake after purged verifier original", "wake after purged one of two verifier originals", "unrelated session wake",
 		"wrong key", "late check", "missing original", "missing publisher with verifier original", "deleted original",
 		"unrelated turn with deleted publisher original", "duplicate publication after unrelated turn", "refused check artifact", "rejected publisher",
 	} {
@@ -111,7 +111,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			var verifierOriginal string
 			if name == "required verifier original" || name == "missing publisher with verifier original" ||
 				name == "unrelated turn with verifier original" || name == "unrelated turn with deleted publisher original" ||
-				strings.HasPrefix(name, "closure wake") || name == "publisher owing none" || name == "failed report then wake with originals" || name == "wake with own original" ||
+				strings.HasPrefix(name, "closure wake") || name == "publisher owing none" || name == "wake with only original purged" || name == "cancelled check then same key claim" || name == "failed report then wake with originals" || name == "wake with own original" ||
 				strings.HasPrefix(name, "wake after purged") {
 				verifierOriginal = newID()
 				saveArtifact(verifierOriginal, verifier, "check.txt", true)
@@ -146,6 +146,15 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				failed := tail(doc{"report": doc{"outcome": "failed"}}, session)
 				sql("UPDATE execution SET state='failed' WHERE id=$1", failed)
 				tail(doc{"report": doc{"outcome": "succeeded", "liveCheck": strings.Repeat("d", 64)}}, session)
+			case "wake with only original purged":
+				wake := tail(doc{}, session)
+				only := newID()
+				saveArtifact(only, wake, "w1.txt", true)
+				sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", only, now)
+			case "cancelled check then same key claim":
+				cancelled := tail(doc{"report": doc{"outcome": "succeeded", "liveCheck": key}}, session)
+				sql("UPDATE execution SET state='cancelled' WHERE id=$1", cancelled)
+				tail(doc{"report": doc{"outcome": "succeeded", "liveCheck": key}}, session)
 			case "wake with two originals one purged":
 				wake := tail(doc{}, session)
 				saveArtifact(newID(), wake, "w1.txt", true)

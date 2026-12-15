@@ -2651,7 +2651,11 @@ SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS sta
   AND (a.state='stored' OR a.state='deleted' OR a.deleted_at IS NOT NULL))::boolean AS owes_original,
  ($1::text<>'' AND (EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id
    AND v.verification_key=$1::text)
-  OR coalesce(x.data->'report'->>'liveCheck','')=$1::text))::boolean AS check_attempt
+  OR coalesce(x.data->'report'->>'liveCheck','')=$1::text))::boolean AS check_attempt,
+ ($1::text<>'' AND (EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id
+   AND v.verification_key=$1::text)
+  OR (coalesce(x.data->'report'->>'liveCheck','')=$1::text
+   AND x.data->'report'->>'outcome'='failed')))::boolean AS exemptible
  FROM execution sel JOIN execution x ON x.task_id=sel.task_id AND x.seq>sel.seq
  WHERE sel.id=$2 AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run')
   AND task_primary_attempt(x)
@@ -2671,6 +2675,7 @@ type TaskTurnsAfterRow struct {
 	Outcome      string
 	OwesOriginal bool
 	CheckAttempt bool
+	Exemptible   bool
 }
 
 // Primary turns after an execution, with whether each owes a required original (stored or purged).
@@ -2691,6 +2696,7 @@ func (q *Queries) TaskTurnsAfter(ctx context.Context, arg TaskTurnsAfterParams) 
 			&i.Outcome,
 			&i.OwesOriginal,
 			&i.CheckAttempt,
+			&i.Exemptible,
 		); err != nil {
 			return nil, err
 		}
