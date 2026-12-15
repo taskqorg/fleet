@@ -141,6 +141,13 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 			return "", err
 		}
 	}
+	if e.TaskID != "" && e.OwnerOnlyReason == ownerOnlyConnectionGrant {
+		// The pending scoped grant request is the owner's decision for this missing
+		// connection; a second generic card would duplicate it.
+		if covered, err := pendingGrantProvisions(q, t.ID, e.BlockedConnection); err != nil || covered {
+			return "", err
+		}
+	}
 	owner := ownerEmail(q)
 	if owner == "" {
 		return "", errors.New("work stall: Fleet owner is unavailable")
@@ -689,4 +696,46 @@ func init() {
 	} {
 		telegramWords["en"][name], telegramWords["ru"][name] = words[0], words[1]
 	}
+}
+
+// pendingGrantProvisions: a pending scoped grant of this task covers the missing connection only when
+// the provisioning naming function gives it exactly the reported name, and that name is the
+// server-qualified form (<project>-<server>-<kind>...). A short name (no server) is free for any server, so it proves nothing and keeps the card.
+// A YouTrack grant binds an existing connection and provisions none. Two servers whose IDs normalize to
+// the same name segment make the name ambiguous, so it proves no server either.
+func pendingGrantProvisions(q *Request, taskID, name string) (bool, error) {
+	if name == "" {
+		return false, nil
+	}
+	ids, err := q.db().TaskStallPendingConnectionGrants(q.ctx(), &taskID)
+	if err != nil || len(ids) == 0 {
+		return false, err
+	}
+	servers, err := q.db().AccessServerList(q.ctx())
+	if err != nil {
+		return false, err
+	}
+	segments := map[string]int{}
+	for _, s := range servers {
+		segments[accessServerSegment(s.ID)]++
+	}
+	for _, id := range ids {
+		g, _, err := accessGrantGet(q, id)
+		if err != nil {
+			return false, err
+		}
+		if g.Kind == "youtrack" {
+			continue
+		}
+		server := accessServerSegment(g.ServerID)
+		if segments[server] != 1 {
+			continue
+		}
+		if got, err := accessConnName(q, g); err != nil {
+			return false, err
+		} else if got == name && server != "" && strings.HasPrefix(got, accessConnBase(g.ProjectID)+"-"+server+"-"+g.Kind) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

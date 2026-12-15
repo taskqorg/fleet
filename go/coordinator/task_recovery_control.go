@@ -1129,6 +1129,7 @@ func taskRecoveryDutyStatus(q *Request, projectID string) (string, error) {
 type recoveryConnectionBlock struct {
 	reason          string
 	profileOmission bool
+	missing         bool // the named connection does not exist yet
 }
 
 // Check only external connection access that the worker identified as necessary for remaining work.
@@ -1166,7 +1167,7 @@ func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s
 	}
 	switch {
 	case conn == nil:
-		return recoveryConnectionBlock{reason: scope + " The connection is missing."}, nil
+		return recoveryConnectionBlock{reason: scope + " The connection is missing.", missing: true}, nil
 	case !runConnectionAllowed(q, *conn, run):
 		return recoveryConnectionBlock{reason: scope + " The task session has no grant for this connection."}, nil
 	case conn.Intake != "all":

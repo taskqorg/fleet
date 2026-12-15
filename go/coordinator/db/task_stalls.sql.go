@@ -376,6 +376,34 @@ func (q *Queries) TaskStallPausedPrerequisite(ctx context.Context, taskID string
 	return column_1, err
 }
 
+const taskStallPendingConnectionGrants = `-- name: TaskStallPendingConnectionGrants :many
+SELECT g.id
+FROM question qn JOIN access_grant g ON g.question_id=qn.id
+WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
+  AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id
+`
+
+// Scoped access grants still asked for this task: the naming function says which connection each would provision.
+func (q *Queries) TaskStallPendingConnectionGrants(ctx context.Context, taskID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskStallPendingConnectionGrants, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskStallSignals = `-- name: TaskStallSignals :many
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,

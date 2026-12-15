@@ -40,19 +40,20 @@ const (
 )
 
 type workStallEvidence struct {
-	TaskID           string          `json:"taskId,omitempty"`
-	TaskCode         string          `json:"taskCode,omitempty"`
-	ExecutionID      string          `json:"executionId,omitempty"`
-	QuestionID       string          `json:"sourceQuestionId,omitempty"`
-	RecoveryKind     string          `json:"-"`
-	OwnerOnlyReason  OwnerOnlyReason `json:"ownerOnlyReason,omitempty"`
-	Kind             string          `json:"stallKind"`
-	Reason           string          `json:"reason"`
-	Blocker          string          `json:"blocker,omitempty"`
-	Key              *workStallKey   `json:"stallKey,omitempty"`
-	CardFault        string          `json:"cardFault,omitempty"`
-	BlockedTaskCodes []string        `json:"blockedTaskCodes,omitempty"`
-	RecoveryWait     *taskStallWait  `json:"recoveryWait,omitempty"`
+	TaskID            string          `json:"taskId,omitempty"`
+	TaskCode          string          `json:"taskCode,omitempty"`
+	ExecutionID       string          `json:"executionId,omitempty"`
+	QuestionID        string          `json:"sourceQuestionId,omitempty"`
+	RecoveryKind      string          `json:"-"`
+	OwnerOnlyReason   OwnerOnlyReason `json:"ownerOnlyReason,omitempty"`
+	Kind              string          `json:"stallKind"`
+	Reason            string          `json:"reason"`
+	Blocker           string          `json:"blocker,omitempty"`
+	Key               *workStallKey   `json:"stallKey,omitempty"`
+	CardFault         string          `json:"cardFault,omitempty"`
+	BlockedTaskCodes  []string        `json:"blockedTaskCodes,omitempty"`
+	RecoveryWait      *taskStallWait  `json:"recoveryWait,omitempty"`
+	BlockedConnection string          `json:"blockedConnection,omitempty"`
 
 	connectionProfileOmission bool
 }
@@ -420,7 +421,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return err
 			}
 			if open.Text != text || !open.StallSince.Equal(since) || !sameStallKey(old.Key, evidence.Key) ||
-				old.OwnerOnlyReason != evidence.OwnerOnlyReason || old.RecoveryWait != nil ||
+				old.OwnerOnlyReason != evidence.OwnerOnlyReason || old.BlockedConnection != evidence.BlockedConnection || old.RecoveryWait != nil ||
 				!slices.Equal(old.BlockedTaskCodes, evidence.BlockedTaskCodes) {
 				if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: open.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
 					return err
@@ -434,11 +435,24 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return nil
 			}
 			if reroute {
-				ok, err := withdrawConnectionProfileStallCard(q, open, evidence.Key)
+				ok, err := withdrawConnectionProfileStallCard(q, open, evidence.Key, "The existing connection grant allows the session. The profile prerequisite goes through technical task recovery.")
 				if err != nil || !ok {
 					return err
 				}
 				return workStallStage(q, open.ID, project, bot, stage, since, now)
+			}
+			if evidence.OwnerOnlyReason == ownerOnlyConnectionGrant && open.QuestionID != nil {
+				// A card asked before the pending grant existed duplicates its approval.
+				covered, err := pendingGrantProvisions(q, taskRow.ID, evidence.BlockedConnection)
+				if err != nil || covered {
+					if err != nil {
+						return err
+					}
+					if ok, err := withdrawConnectionProfileStallCard(q, open, evidence.Key, "A pending grant request for this task already asks the owner to approve this connection."); err != nil || !ok {
+						return err
+					}
+					return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: open.ID, ClearQuestion: true})
+				}
 			}
 			if open.QuestionID != nil {
 				return repairLegacyStallCard(q, open)
@@ -491,7 +505,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 	return workStallStage(q, id, project, bot, stage, since, now)
 }
 
-func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStallKey) (bool, error) {
+func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStallKey, reason string) (bool, error) {
 	if p.QuestionID == nil {
 		// A cleared link can mean an owner already admitted a diagnosis.
 		_, _, _, decisionID, err := stallDecisionContext(q, p, "", true)
@@ -508,11 +522,10 @@ func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStall
 	if err := lenientDecode(row.Data, &d); err != nil {
 		return false, err
 	}
-	if deref(row.AskedBy) != "fleet" || !d.StallEscalation || d.Escalation != "work-stall" ||
+	if deref(row.AskedBy) != "fleet" || !d.StallEscalation || (d.Escalation != "work-stall" && d.Escalation != "only-you") ||
 		d.ProblemID != p.ID || !sameStallKey(d.Key, key) {
 		return false, nil
 	}
-	const reason = "The existing connection grant allows the session. The profile prerequisite goes through technical task recovery."
 	moved, err := questionTransition(q, row.ID, questionEvent{
 		To: "withdrawn", Withdrawal: jsonBytes(map[string]string{"kind": "connection_profile_recovery", "reason": reason}),
 	})
@@ -772,6 +785,9 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		} else if block.reason != "" {
 			evidence.Reason = block.reason
 			evidence.connectionProfileOmission = block.profileOmission
+			if block.missing && run != nil && run.Report != nil && run.Report.BlockedConnection != nil {
+				evidence.BlockedConnection = run.Report.BlockedConnection.Connection
+			}
 			if !block.profileOmission {
 				evidence.OwnerOnlyReason = ownerOnlyConnectionGrant
 			}

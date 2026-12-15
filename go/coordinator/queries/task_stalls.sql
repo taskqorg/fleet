@@ -176,6 +176,13 @@ SELECT EXISTS (
     AND addressed_to LIKE 'bot:%' AND asked_by IS DISTINCT FROM 'fleet'
 )::boolean;
 
+-- name: TaskStallPendingConnectionGrants :many
+-- Scoped access grants still asked for this task: the naming function says which connection each would provision.
+SELECT g.id
+FROM question qn JOIN access_grant g ON g.question_id=qn.id
+WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
+  AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id;
+
 -- name: TaskStallObservationSchedules :many
 -- A scheduled observation names its task and installed change. These
 -- instructions can retain a wait and confer no work authority.
