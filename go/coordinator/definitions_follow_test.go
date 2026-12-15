@@ -120,7 +120,7 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 	var context contract.ProjectContextReply
 	e.opInto(t, "project_context", doc{"projectId": project}, owner, &context)
 	// One home per kind: a project's store head differing from its seed file is not compared and not exported.
-	if context.Revision != saved.Revision || context.SourceState != nil || context.RepositorySource != nil {
+	if context.Revision != saved.Revision || context.SourceState != nil || context.RepoSha != nil || context.RepositorySource != nil {
 		t.Fatalf("a project reads its store head with no repository state: %+v", context)
 	}
 	var exported contract.DefinitionExportReply

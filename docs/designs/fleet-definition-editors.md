@@ -200,7 +200,7 @@ Model classes follow the product definition operations over `config/model-classe
 
 ### Reconcile at start
 
-Kinds whose home is the store (projects, bots, system settings) are never compared with the repository: they have no state (no `ahead`, `repository-changed` or `synced`), no repository badge, and `definition_export` and Library › Changes never offer them. The rest of this section covers product definitions.
+Kinds whose home is the store (projects here; bots and system settings are not definition kinds) are never compared with the repository: no screen shows a repository state or badge for them (their `state` field is always `synced`), `definition_diff` refuses a repository side for them, `project_context` carries no `repoSha` or `sourceState`, and `definition_export` and Library › Changes never offer them. The rest of this section covers product definitions.
 
 Reconcile runs once at start, in an `onStart` hook registered before the work kit starts (which resumes pipeline runs and experiments), inside one `writeTxAs` under the `GLOBAL` lock. Terms: `repoSha` is the git blob SHA-1 of the file bytes (matches `git hash-object`); `repoContentSha` is the SHA-256 of the file's canonical content; the `definition` row keeps the last seen `repo_sha`, `repo_content` and `repo_content_sha`. A revision's `repo_base` is the `repo_sha` that was current when it was written.
 

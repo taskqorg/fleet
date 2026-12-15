@@ -210,7 +210,7 @@ func TestSpecqPinsAgree(t *testing.T) {
 // situation (store head differs from the seed) is still ahead. Risk: a false "Local changes ahead" on the Projects list.
 func TestStoreHomedKindsHaveNoRepositoryState(t *testing.T) {
 	sha, base := "c2", "b1"
-	for kind, want := range map[string]contract.DefinitionState{"project": "", "agent": contract.DefinitionStateAhead} {
+	for kind, want := range map[string]contract.DefinitionState{"project": contract.DefinitionStateSynced, "agent": contract.DefinitionStateAhead} {
 		r := definitionRow{Kind: kind, EverShipped: true, RepoSha: &base, RepoContentSha: &sha, ContentSha: "h", RepoBase: &base}
 		if got := r.state(); got != want {
 			t.Fatalf("%s: state %q, want %q", kind, got, want)
