@@ -332,6 +332,11 @@ FROM execution_spend WHERE execution_id = sqlc.arg(execution_id)::text AND tombs
  AND NOT stale;
 
 
+-- name: TaskReviewReplanFollowUps :many
+-- Held follow-ups the replan run created, as the codes History names.
+SELECT coalesce(code, id)::text FROM task
+WHERE created_by_execution_id = sqlc.arg(execution_id)::text ORDER BY created_at, id LIMIT 8;
+
 -- name: TaskReviewReplanActiveWork :one
 -- Queued messages stay attached to their conversations while existing executions stop.
 SELECT EXISTS (

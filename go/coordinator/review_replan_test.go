@@ -1263,12 +1263,17 @@ func TestReviewReplanRecordedDecisionIsNotAskedAgain(t *testing.T) {
 	if err := propose(doc{"summary": summary, "decision": "Confirm the rule."}); !errors.As(err, &refusal) || refusal.Code != 400 {
 		t.Fatalf("a decision without a kind = %v, want 400", err)
 	}
-	if err := propose(doc{"summary": summary}); err != nil {
+	// An explicit ownerDecision asks only when an owner line is dropped; this narrowing keeps every one.
+	if err := propose(doc{"summary": summary, "ownerDecision": "expected-outcome", "decision": "Accept design first before the audience rule?"}); err != nil {
 		t.Fatal(err)
 	}
 	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=now() WHERE id=$1`, plan.ExecutionID)
 	if got := step(); got != "review replan applied" {
 		t.Fatalf("apply replan step = %q", got)
+	}
+	var applied string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'Applied' FROM audit_log WHERE target='task:'||$1 AND field='review-replan'`, taskID).Scan(&applied); err != nil || applied != "true" {
+		t.Fatalf("applied flag = %q err=%v", applied, err)
 	}
 	var stored, actor, change string
 	var questions int
@@ -1672,5 +1677,18 @@ func TestReplanDroppedOutcomeLineKeepsColonAndHashRequirements(t *testing.T) {
 		if got := droppedReviewOutcomeLine(old, "## Expected outcome\nKeep it."); got != "" {
 			t.Fatalf("heading style change names %q", got)
 		}
+	}
+}
+
+// Any heading restyle keeps the body; a statement turned into a heading is dropped.
+func TestReplanDroppedOutcomeLineHeadingStyles(t *testing.T) {
+	if got := droppedReviewOutcomeLine("## Receipt handling\nKeep the receipt.", "**Receipt handling**\nKeep the receipt."); got != "" {
+		t.Fatalf("restyled heading names %q", got)
+	}
+	if got := droppedReviewOutcomeLine("Keep the receipt.", "Keep the receipt.\n=============="); got != "Keep the receipt." {
+		t.Fatalf("statement turned heading: dropped line = %q", got)
+	}
+	if got := droppedReviewOutcomeLine("Keep the receipt.", "# Keep the receipt."); got != "Keep the receipt." {
+		t.Fatalf("hash heading: dropped line = %q", got)
 	}
 }
