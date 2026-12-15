@@ -421,7 +421,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return err
 			}
 			if open.Text != text || !open.StallSince.Equal(since) || !sameStallKey(old.Key, evidence.Key) ||
-				old.OwnerOnlyReason != evidence.OwnerOnlyReason || old.RecoveryWait != nil ||
+				old.OwnerOnlyReason != evidence.OwnerOnlyReason || old.BlockedConnection != evidence.BlockedConnection || old.RecoveryWait != nil ||
 				!slices.Equal(old.BlockedTaskCodes, evidence.BlockedTaskCodes) {
 				if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: open.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
 					return err

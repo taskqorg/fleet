@@ -735,14 +735,16 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 		holder        bool // a live grant already holds specq-postgres, so the pending one is named by its server
 		grantOn       string
 		covered       bool
+		youtrack      bool
 	}{
-		{"exact", "specq-postgres", false, "same", true},
-		{"exact with server name", "specq-pds20-postgres", true, "same", true},
-		{"other kind", "specq-mysql", false, "same", false},
-		{"same kind other server", "specq-pds18-postgres", true, "same", false},
-		{"existing name the grant would not take", "specq-postgres", true, "same", false},
-		{"other task", "specq-postgres", false, "other", false},
-		{"none", "specq-postgres", false, "", false},
+		{"short name fits any server", "specq-postgres", false, "same", false, false},
+		{"youtrack grant provisions none", "specq-youtrack", false, "same", false, true},
+		{"exact with server name", "specq-pds20-postgres", true, "same", true, false},
+		{"other kind", "specq-mysql", false, "same", false, false},
+		{"same kind other server", "specq-pds18-postgres", true, "same", false, false},
+		{"existing name the grant would not take", "specq-postgres", true, "same", false, false},
+		{"other task", "specq-postgres", false, "other", false, false},
+		{"none", "specq-postgres", false, "", false, false},
 	}
 	for _, c := range cases {
 		for _, open := range []bool{false, true} {
@@ -762,7 +764,12 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 			if err := auditTaskLiveness(e.ctx, e.app, time.Now().Add(taskIdleInterval()+time.Hour)); err != nil {
 				t.Fatal(err)
 			}
-			lifecycleSQL(t, e, `UPDATE problem SET data=data||jsonb_build_object('ownerOnlyReason','connection_grant','blockedConnection',$2::text) WHERE cause=$1`, taskRecoveryCause(id, "stalled"), c.blocked)
+			// An already-open card predates the recorded connection name: the audit adds it later.
+			recorded := c.blocked
+			if open {
+				recorded = ""
+			}
+			lifecycleSQL(t, e, `UPDATE problem SET data=data||jsonb_build_object('ownerOnlyReason','connection_grant','blockedConnection',$2::text) WHERE cause=$1`, taskRecoveryCause(id, "stalled"), recorded)
 			getProblem := func() (p db.Problem) {
 				if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
 					p, err = q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "stalled"))
@@ -797,8 +804,12 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('pds20','10.0.0.20','ssh-ed25519 AAAA',now()),('pds18','127.0.0.1','ssh-ed25519 AAAA',now())`)
 				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,addressed_to)
 					VALUES('grant-q','operator_decision','specq',$1,'Approve access','operator','owner')`, holder)
+				kind, server := "postgres", "'pds20'"
+				if c.youtrack {
+					kind, server = "youtrack", "NULL"
+				}
 				lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, question_id, payload)
-					VALUES('grant:fixture','specq','pds20','postgres','read','fixture-req','operator','asked','grant-q','{}')`)
+					VALUES('grant:fixture','specq',`+server+`,'`+kind+`','read','fixture-req','operator','asked','grant-q','{}')`)
 				if c.holder {
 					lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload)
 						VALUES('grant:holder','specq','pds18','postgres','read','holder-req','operator','ready','{"connection":"specq-postgres"}')`)
@@ -816,6 +827,7 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			ev.Key = nil
+			ev.BlockedConnection = c.blocked
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 				return recordWorkStall(q, time.Now(), *p.StallSince, deref(p.ProjectID), "", ev)
 			}); err != nil {
@@ -823,6 +835,9 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 			}
 			if linked := getProblem().QuestionID != nil; linked == c.covered {
 				t.Errorf("%s: open card still linked = %t, want %t", c.name, linked, !c.covered)
+			}
+			if c.covered && ask() != "" {
+				t.Errorf("%s: the advance pass asked the covered card again", c.name)
 			}
 		}
 	}
