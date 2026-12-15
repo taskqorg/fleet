@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -77,10 +79,14 @@ func TestTaskHoldReasonFplan(t *testing.T) {
 	}
 
 	member := e.ownerHeaders()
-	member["X-Fleet-Person"] = "member@example.com"
+	member["X-Fleet-Person"] = "agents@trial.test"
 	status, body := e.callJSON(t, "POST", "/api/ops/task_release", doc{"taskId": created.Id}, member)
-	if status != 403 {
+	if status != 403 || !strings.Contains(fmt.Sprint(body), "agreement round") {
 		t.Fatalf("non-owner release: %d %v", status, body)
+	}
+	status, body = e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": created.Id, "action": "resume"}, member)
+	if status != 403 || !strings.Contains(fmt.Sprint(body), "agreement round") {
+		t.Fatalf("non-owner resume: %d %v", status, body)
 	}
 	var plainReleased contract.TaskDetail
 	e.opInto(t, "task_release", map[string]any{"taskId": plain.Id}, h, &plainReleased)

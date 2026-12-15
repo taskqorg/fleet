@@ -8,7 +8,7 @@ description: Agreement round (fplan, «Согласование») with the owne
 The rule is [Agreement round (fplan)](https://github.com/taskqorg/specq/blob/99b735d52fbd65d578859e8068a02de6775efc71/engineering/task-planning.md#agreement-round-fplan) in specq at the commit pinned in `AGENTS.md`; read it from `$FLEET_INPUT_DIR/context-sources/` when staged there. Follow it; this file adds only where the round lives in Fleet.
 
 - PM: hold the draft task through the round ([pm-tasks](../pm-tasks/SKILL.md)) with the hold reason `fplan`: `task_create {held: true, holdReason: "fplan"}`, or `task_hold {reason: "fplan"}`. Only the owner's rights release it; never use this reason for another wait (an agency's consent is an ordinary hold or a `Depends on` task).
-- Store the round on the task: save its points, options and the owner's answers as an artifact (`artifact_save`) or as a task `question_ask`, and put its id in `expectedOutcome`. A round that lives only in chat is not a round to link.
+- Store the round on the task: save its points, options and the owner's answers as an artifact (`artifact_save`) or as a task `question_ask` (`artifact_save` needs a task-bound execution; in a conversation without a task use `question_ask` with the task's `taskId`), and put its id in `expectedOutcome`. A round that lives only in chat is not a round to link.
 - After `реализуй` / `implement`, write the accepted proposals into `expectedOutcome` as numbered acceptance items with the link to that stored round, then release the task.
 - Worker: the acceptance items are the task's acceptance. A needed departure from one is a blocking `question_ask`, never a silent change.
 - Review: [code-review](../code-review/SKILL.md) checks the result against them.
