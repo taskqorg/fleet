@@ -727,6 +727,58 @@ func TestIdleStallReusesBotRoutedQuestion(t *testing.T) {
 	}
 }
 
+// A pending scoped grant request of the same task is the owner's decision for its
+// missing connection: no second generic card. Another task's request or none still gets one.
+func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
+	for _, mode := range []string{"same-task", "other-task", "none"} {
+		e := openTestCoordinator(t, false)
+		id, other, run := newID(), newID(), newID()
+		lifecycleTask(t, e, id, newID(), run, "cancelled")
+		lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			task, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			return taskRecoveryProblem(q, task, run, "", "needs a connection", recoveryRetryRefused)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := auditTaskLiveness(e.ctx, e.app, time.Now().Add(taskIdleInterval()+time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, `UPDATE problem SET data=jsonb_set(data,'{ownerOnlyReason}','"connection_grant"') WHERE cause=$1`, taskRecoveryCause(id, "stalled"))
+		if mode != "none" {
+			holder := id
+			if mode == "other-task" {
+				holder = other
+				lifecycleTask(t, e, other, newID(), newID(), "cancelled")
+			}
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,addressed_to)
+				VALUES('grant-q','operator_decision','specq',$1,'Approve access','operator','owner')`, holder)
+			lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, question_id, payload)
+				VALUES('grant:fixture','specq',NULL,'youtrack','read','fixture-req','operator','asked','grant-q','{}')`)
+		}
+		var p db.Problem
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+			p, err = q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "stalled"))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var card string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) (err error) {
+			card, err = askWorkStallDecision(q, p, "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if (mode == "same-task") == (card != "") {
+			t.Errorf("%s: unexpected owner card %q", mode, card)
+		}
+	}
+}
+
 // Reads and the answer guard share one premise check, so a card whose Problem
 // lost its stall (or whose system episode moved on) advertises no action.
 func TestStallPremiseCurrent(t *testing.T) {

@@ -376,6 +376,22 @@ func (q *Queries) TaskStallPausedPrerequisite(ctx context.Context, taskID string
 	return column_1, err
 }
 
+const taskStallPendingConnectionGrant = `-- name: TaskStallPendingConnectionGrant :one
+SELECT EXISTS (
+  SELECT 1 FROM question qn JOIN access_grant g ON g.question_id=qn.id
+  WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
+    AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id
+)::boolean
+`
+
+// A scoped access grant still asked for this task already carries the owner decision for its missing connection.
+func (q *Queries) TaskStallPendingConnectionGrant(ctx context.Context, taskID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskStallPendingConnectionGrant, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskStallSignals = `-- name: TaskStallSignals :many
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,

@@ -141,6 +141,14 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 			return "", err
 		}
 	}
+	if e.TaskID != "" && e.OwnerOnlyReason == ownerOnlyConnectionGrant {
+		// The pending scoped grant request is the owner's decision for this missing
+		// connection; a second generic card would duplicate it.
+		pending, err := q.db().TaskStallPendingConnectionGrant(q.ctx(), &t.ID)
+		if err != nil || pending {
+			return "", err
+		}
+	}
 	owner := ownerEmail(q)
 	if owner == "" {
 		return "", errors.New("work stall: Fleet owner is unavailable")
