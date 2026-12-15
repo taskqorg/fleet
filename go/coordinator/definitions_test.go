@@ -131,6 +131,40 @@ func TestPlanningProfilesResolveFplanSkill(t *testing.T) {
 	}
 }
 
+// Requirement: fleet-pm-agent.md §9 "Product skills": pm and coding-worker resolve the shipped fstart, fpropose, fmarket and flaunch skills.
+// Risk: a planning or coding profile loses a product skill, or flaunch loses the Apache-2.0 notice link or the access review.
+func TestProductProfilesResolveProductSkills(t *testing.T) {
+	root := filepath.Join("..", "..")
+	t.Setenv("FLEET_PROFILES_DIRECTORY", filepath.Join(root, "config", "agents"))
+	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", filepath.Join(root, "config"))
+	files, _ := shippedDefinitions()
+	want := map[string]string{
+		"fstart":   `fpropose.*fmarket.*flaunch`,
+		"fpropose": `task-planning\.md#experiment-tasks`,
+		"fmarket":  `(?s)Competitors.*Market segments.*Beachhead.*Value proposition.*Value curve`,
+		"flaunch":  `repository-security\.md#review`,
+	}
+	for _, id := range []string{"pm", "coding-worker"} {
+		got := map[string]string{}
+		for _, f := range files {
+			if f.kind == "agent" && f.id == id {
+				skills, err := profileSkills(json.RawMessage(f.raw))
+				if err != nil {
+					t.Fatalf("profileSkills(%s) failed: %v", id, err)
+				}
+				for _, sk := range skills {
+					got[sk.ID] = sk.Text
+				}
+			}
+		}
+		for skill, pattern := range want {
+			if !regexp.MustCompile(`(?s)` + pattern).MatchString(got[skill]) {
+				t.Errorf("profile %s did not resolve skill %s with %q", id, skill, pattern)
+			}
+		}
+	}
+}
+
 // Requirement: AGENTS.md "Shared rules are binding at specq commit <sha>": every specq pin in the repository names that one commit.
 // Risk: CI lints against one specq revision while agents and skills read another.
 func TestSpecqPinsAgree(t *testing.T) {
