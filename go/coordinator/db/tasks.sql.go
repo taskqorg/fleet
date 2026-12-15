@@ -1422,6 +1422,22 @@ func (q *Queries) TaskInsert(ctx context.Context, arg TaskInsertParams) error {
 	return err
 }
 
+const taskLatestSucceededReportSummary = `-- name: TaskLatestSucceededReportSummary :one
+SELECT coalesce(data->'report'->>'summary', '')::text FROM execution x
+WHERE x.task_id = $1 AND x.kind = 'agent_run' AND x.tombstoned_at IS NULL AND task_primary_attempt(x)
+ AND x.state = 'succeeded' AND x.observation = 'confirmed' AND x.data->'report'->>'outcome' = 'succeeded'
+ORDER BY x.seq DESC LIMIT 1
+`
+
+// The summary of the task's latest primary agent run with a confirmed succeeded work report, admitted verification
+// runs included: the experiment verdict reads it (docs/contracts/task-lifecycle.md).
+func (q *Queries) TaskLatestSucceededReportSummary(ctx context.Context, taskID *string) (string, error) {
+	row := q.db.QueryRow(ctx, taskLatestSucceededReportSummary, taskID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskList = `-- name: TaskList :many
 SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
 WHERE ($1::text IS NULL OR t.project_id = $1)

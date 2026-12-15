@@ -309,6 +309,21 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			return reject("invalid_live_check", "The registered live-check key is stale or belongs to another execution.")
 		}
 	}
+	if outcome == "succeeded" {
+		link, err := q.db().AgentExecutionLink(q.ctx(), eid)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		if taskID := deref(link.TaskID); taskID != "" {
+			incoming := deref(summary) // the report being submitted, never an earlier one
+			var refused *HTTPError
+			if err := experimentRefusal(q, taskID, &incoming); errors.As(err, &refused) && refused.Code == 409 {
+				return reject(experimentVerdictCode, refused.Msg+" Add them to the worker_done summary.")
+			} else if err != nil {
+				return none, err
+			}
+		}
+	}
 	var completionAdvice string
 	if outcome == "succeeded" && b.LiveCheck == nil && !lateReport {
 		blocker, err := workerDeliveryCompletion(q, eid)

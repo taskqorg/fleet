@@ -168,6 +168,9 @@ func checkInstalledAdmittedVerificationAttempts(q *Request, t db.Task, pr delive
 }
 
 func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
+	if err := experimentRefusal(q, t.ID, nil); err != nil {
+		return err
+	}
 	if plan.autoAccept {
 		// This is the existing automatic acceptance path. The ordinary result
 		// selection and acceptance policy have already qualified this result.
@@ -207,6 +210,9 @@ func tryInstalledDisposition(q *Request, t db.Task, plan deliveredGap) (bool, er
 			return false, err
 		}
 		ready = recoveryControlReady(q, current, latest, "delivery", "complete_with_gap", true, false)
+	}
+	if ready == nil {
+		ready = experimentRefusal(q, current.ID, nil) // an experiment without a verdict is not ready
 	}
 	if err := ready; err != nil {
 		var refusal *HTTPError
@@ -258,6 +264,12 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 		// Retain the unavailable check while ordinary reconciliation can still
 		// route a later verified result to its authorized acceptor.
 		return true, recordDeliveredGap(q, t, plan)
+	}
+	if err := experimentRefusal(q, t.ID, nil); err != nil {
+		if errors.As(err, &conflict) && conflict.Code == 409 {
+			return false, nil // an experiment without a verdict waits for one
+		}
+		return false, err
 	}
 	err = completeDeliveredWithGap(q, t, plan)
 	return err == nil, err

@@ -305,6 +305,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		}
 	}
 	if withGap {
+		if err := experimentRefusal(q, id, nil); err != nil {
+			return "", err
+		}
 		_, _, installed, err := retainedTaskInstallation(q, t, nil)
 		if err != nil {
 			return "", err
@@ -2335,6 +2338,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 }
 
 func acceptTaskResult(q *Request, id, by string, artifacts []string, basis acceptanceBasis) error {
+	if err := experimentRefusal(q, id, nil); err != nil {
+		return err
+	}
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
 		return err
 	}
@@ -3793,6 +3799,7 @@ type taskCompletionReq struct {
 	PrURL       string `json:"prUrl"`
 	Branch      string `json:"branch"`
 	LiveCheck   any    `json:"liveCheck"`
+	Experiment  bool   `json:"experiment"`
 	// Preserved legacy array entries require policy correction before acceptance.
 	LegacyRequirements json.RawMessage `json:"legacyRequirements,omitempty"`
 }
