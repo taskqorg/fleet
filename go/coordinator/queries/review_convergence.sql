@@ -340,3 +340,10 @@ SELECT EXISTS (
  AND e.state IN ('preparing','running','waiting') AND NOT (e.data ? 'receiptHistoryOnly')
  AND (e.task_id = sqlc.arg(task_id) OR s.task_id = sqlc.arg(task_id))
 )::boolean;
+
+-- name: ReviewReplanCloseCommand :one
+-- The newest close_pr command of a replan retirement request, and whether a poll reply carried it to a host.
+SELECT id, status::text AS status, coalesce(handed_out, false)::boolean AS handed_out FROM command
+WHERE kind = 'publishing' AND tombstoned_at IS NULL AND payload->'payload'->>'action' = 'close_pr'
+  AND payload->'payload'->>'requestId' = sqlc.arg(request_id)::text
+ORDER BY seq DESC LIMIT 1;

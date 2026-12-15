@@ -1071,12 +1071,17 @@ func TestWorkStallRetryPastReplanClosedChange(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const number = 2214
 	for _, tc := range []struct {
-		name  string
-		owned bool
-	}{{"replan owns the closed change", true}, {"closure without a replan", false}} {
+		name            string
+		owned, finished bool
+	}{{"replan owns the closed change", true, false}, {"closure without a replan", false, false},
+		{"restarted writer succeeded without delivery", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
 			lifecycleTask(t, e, id, sid, run, "failed")
+			if tc.finished {
+				// T-CBZ-173: the restarted writer reported success and published nothing.
+				lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, run)
+			}
 			lifecycleSQL(t, e, `UPDATE task SET project_id='specq',code=NULL WHERE id=$1`, id)
 			lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, sid)
 			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', started_at=NULL,ended_at=now(),
@@ -1103,6 +1108,22 @@ func TestWorkStallRetryPastReplanClosedChange(t *testing.T) {
 				taskRecoveryCause(id, "delivery")).Scan(&deliveryProblems); err != nil {
 				t.Fatal(err)
 			}
+			if tc.finished {
+				// The closed change's recovery returns to the closed-change decision.
+				if deliveryProblems != 1 {
+					t.Fatalf("a writer that ended without delivery left %d delivery Problems", deliveryProblems)
+				}
+				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					owned, err := reviewConvergenceOwnsClosedChange(q, id, fmt.Sprintf("github:github.com/taskqorg/fleet#%d", number))
+					if err == nil && owned {
+						err = fmt.Errorf("the ended replan still owns the closed change")
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			if tc.owned != (deliveryProblems == 0) {
 				t.Fatalf("open delivery Problems = %d for owned=%v", deliveryProblems, tc.owned)
 			}
@@ -1128,6 +1149,48 @@ func TestWorkStallRetryPastReplanClosedChange(t *testing.T) {
 				taskRecoveryCause(id, "worker_incomplete")).Scan(&text); err != nil ||
 				!strings.Contains(text, "Automatic retry refused: The task already has delivery evidence to reconcile") {
 				t.Fatalf("unowned closure stall = %q (%v)", text, err)
+			}
+		})
+	}
+}
+
+// The review replan keeps owning the closed change while its Problem is open or
+// a writer of the task still works; only an ended writer releases it.
+func TestReplanClosedChangeOwnershipRelease(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const number = 2215
+	key := fmt.Sprintf("github:github.com/taskqorg/fleet#%d", number)
+	for _, tc := range []struct {
+		name      string
+		problem   bool   // the replan Problem is still open
+		writer    string // the latest writer run's state
+		wantOwned bool
+	}{
+		{"open replan Problem", true, "succeeded", true},
+		{"writer still running", false, "running", true},
+		{"writer ended with success", false, "succeeded", false},
+		{"writer failed: work-stall recovery continues it", false, "failed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, tc.writer)
+			state := "closed"
+			if tc.problem {
+				state = "open"
+			}
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,state,data) VALUES($1,$2,'review-convergence','Review replan',$3,$4::jsonb)`,
+				newID(), reviewReplanCause(id), state, jsonBytes(doc{"change": reviewConvergenceData{
+					PRProvider: "github", PRHost: "github.com", PRRepo: "taskqorg/fleet", PRNumber: number,
+					CloseRequestID: reviewReplanClosePrefix + id, ClosedAt: time.Now().UTC().Format(time.RFC3339),
+				}}))
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				owned, err := reviewConvergenceOwnsClosedChange(q, id, key)
+				if err == nil && owned != tc.wantOwned {
+					err = fmt.Errorf("owned = %v, want %v", owned, tc.wantOwned)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

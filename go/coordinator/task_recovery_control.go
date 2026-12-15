@@ -52,6 +52,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if action == restartReviewReplan {
 		return restartReviewReplanOp(q, p, reason)
 	}
+	if action == adoptReplanBranch {
+		return adoptReplanBranchOp(q, p, reason)
+	}
 	if p.Source != "task-recovery" {
 		return out, otherProblemRecoverRefusal(q, p)
 	}

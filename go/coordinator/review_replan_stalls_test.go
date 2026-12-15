@@ -225,10 +225,10 @@ func TestReplanPreForgeCloseRefusalShape(t *testing.T) {
 }
 
 // T-FLT-1039: the reconciler abandoned the close_pr host job and the coordinator
-// refused the host's call before any forge request. That refusal is retried with
-// the same request after a backoff; a stored terminal row of that shape recovers
-// on its next wake without a database edit. A host publisher gets the same
-// refusal from its retirement checkpoint (T-CBZ-169: MR !217 on owner-mac).
+// refused the host's call before any forge request. The receipt waits for its
+// backoff; a stored terminal row of that shape recovers on its next wake without
+// a database edit. Since T-CBZ-173 a Narrow replan keeps the PR open, so the
+// recovered wake admits no retirement again and resumes the writer instead.
 func TestReviewReplanRetriesPreForgeCloseRefusal(t *testing.T) {
 	type failure struct{ name, stored, refusal string }
 	var failures []failure
@@ -352,43 +352,16 @@ func TestReviewReplanRetriesPreForgeCloseRefusal(t *testing.T) {
 				t.Fatalf("publisher poll returned %d: %v", code, reply)
 			}
 			runLifecycleWake(t, e, "task:"+taskID, now)
+			// A Narrow replan never closes an unmerged PR: the refused retirement
+			// is not admitted again, the PR stays open and the writer resumes.
 			got := change()
-			if !got.ClosePending || got.CloseError != "" || got.CloseAdmissionError != "" || got.CloseRequestID != requestID {
-				t.Fatalf("retirement was not admitted again with the same request: %+v", got)
+			if got.ClosePending || got.CloseError != "" || got.CloseAdmissionError != "" || !got.PRRetained {
+				t.Fatalf("the refused retirement must give way to a retained PR: %+v", got)
 			}
 			var commands int
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command
-				WHERE kind='publishing' AND payload->'payload'->>'requestId'=$1`, requestID).Scan(&commands); err != nil || commands != 1 {
-				t.Fatalf("expected one retirement command for %s, got %d %v", requestID, commands, err)
-			}
-			if legacy && strings.HasPrefix(stored, "Post ") {
-				// The retried request finds the PR already closed (the first call went
-				// through after all, or someone closed it): it is recorded as closed.
-				const closedAt = "2026-12-15T05:10:00Z"
-				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-					return completeReviewConvergenceAfterPRCloseByRequest(q, requestID, closedAt)
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if got := change(); got.ClosePending || got.CloseError != "" || got.ClosedAt != closedAt {
-					t.Fatalf("an already closed PR must be recorded as closed: %+v", got)
-				}
-				return
-			}
-			// The admitted command is refused again before the forge: the delay grows, it does not restart at 30 s.
-			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-				return failReviewConvergencePRCloseByRequest(q, requestID, stored)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			got = change()
-			const want = 2 // the receipt, or the converted stored row, was the first refusal
-			if got.CloseRefusals != want || got.CloseAdmissionAttempts != want || got.CloseError != "" ||
-				got.CloseRetryAt < time.Now().Add(replanAdmissionBackoff(want)-5*time.Second).UnixMilli() {
-				t.Fatalf("the retry delay must grow with each pre-forge refusal: %+v", got)
-			}
-			if replanAdmissionBackoff(want) <= replanAdmissionBackoff(1) {
-				t.Fatal("backoff fixture does not grow")
+				WHERE kind='publishing' AND payload->'payload'->>'requestId'=$1`, requestID).Scan(&commands); err != nil || commands != 0 {
+				t.Fatalf("no retirement command may be admitted for %s, got %d %v", requestID, commands, err)
 			}
 		})
 	}
