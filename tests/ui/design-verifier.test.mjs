@@ -11,7 +11,7 @@ import { appId, DesignBlocked, githubCandidates, repo, repositoryId } from '../.
 import { openRepository } from '../../deploy/design-verifier/git.mjs';
 import { openAsyncRepository, runGitProcess } from '../../deploy/design-verifier/git-isolated.mjs';
 import { receiptStore } from '../../deploy/design-verifier/receipts.mjs';
-import { evaluate, expiredPending } from '../../deploy/design-verifier/verifier.mjs';
+import { evaluate, PENDING_LIMIT_MS, settlePending } from '../../deploy/design-verifier/verifier.mjs';
 import { openSite } from '../../deploy/design-verifier/worker/site.mjs';
 import { registerImageOpenSelector } from '../../deploy/design-verifier/worker/image-journey.mjs';
 import { loadPolicy, measureImpact } from '../../deploy/design-verifier/parity.mjs';
@@ -285,6 +285,10 @@ test('the verifier gives each original head its own receipt and fences the cumul
 
   mutateQueuePage = (result, cursor) => cursor ? { ...result, errors: [{ type: 'FORBIDDEN' }] } : result;
   assert.match((await evaluate(group, deps)).reason, /did not confirm the live merge queue/);
+  // Queue-unconfirmed retry path: the same expiry rule concludes it.
+  const queueExpired = await evaluate(group, { ...deps, now: () => Date.now() + 16 * 60_000 });
+  assert.equal(queueExpired.conclusion, 'action_required');
+  assert.match(queueExpired.reason, /did not confirm the live merge queue.*no conclusion after 15 min/);
   mutateQueuePage = (result, cursor) => {
     if (cursor) result.data.repository.mergeQueue.entries.totalCount++;
     return result;
@@ -337,18 +341,25 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const pendingRenderer = await evaluate(unknown, { ...deps, rendererPending: true });
   assert.equal(pendingRenderer.conclusion, null);
   assert.match(pendingRenderer.reason, /temporarily unavailable/);
-  // A pending check concludes with its reason after 15 minutes and stays concluded while the cause persists.
-  const stuck = [...runs.values()].findLast(run => run.head_sha === unknown.head);
-  stuck.started_at = new Date(Date.now() - 16 * 60_000).toISOString();
-  const expired = await evaluate(unknown, { ...deps, rendererPending: true });
+  // The 15-minute clock is the verifier's own record per head and cause key, not GitHub's started_at.
+  const later = Date.now() + 16 * 60_000;
+  const expired = await evaluate(unknown, { ...deps, rendererPending: true, now: () => later });
   assert.equal(expired.conclusion, 'action_required');
   assert.match(expired.reason, /temporarily unavailable.*no conclusion after 15 min/);
-  const kept = await evaluate(unknown, { ...deps, rendererPending: true });
+  const kept = await evaluate(unknown, { ...deps, rendererPending: true, now: () => later + 1000 });
   assert.equal(kept.checkRunId, expired.checkRunId);
   assert.equal(kept.conclusion, 'action_required');
-  // A different pending cause does not inherit the expired summary.
-  assert.equal(await expiredPending(checks, unknown.head, 'Waiting for something else'), undefined);
-  assert.equal(await expiredPending(checks, unknown.head, expired.reason.split(' (no conclusion')[0].slice(0, -3)), undefined);
+  // A different cause key starts a new clock and a new pending run; it is not the expired conclusion.
+  const changed = await evaluate(unknown, { ...deps, now: () => later + 2000 });
+  assert.equal(changed.conclusion, null);
+  assert.match(changed.reason, /unconfigured/);
+  // Keys are compared by equality: foo.ts and foo.tsx are different causes, a prefix is not the same cause.
+  const key = (head, k, now) => settlePending(deps.receipts, head, k, 'reason ' + k, now);
+  const t0 = 1_000_000;
+  assert.equal((await key('a'.repeat(40), 'impact-unmapped:app/src/foo.tsx', t0)).conclusion, null);
+  assert.equal((await key('a'.repeat(40), 'impact-unmapped:app/src/foo.ts', t0 + PENDING_LIMIT_MS)).conclusion, null);
+  assert.equal((await key('a'.repeat(40), 'impact-unmapped:app/src/foo.ts', t0 + 2 * PENDING_LIMIT_MS)).conclusion, 'action_required');
+  assert.equal((await key('a'.repeat(40), 'impact-unmapped:app/src/foo.tsx', t0 + 2 * PENDING_LIMIT_MS)).conclusion, null);
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };

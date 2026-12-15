@@ -1,5 +1,16 @@
 import { DesignBlocked, RendererBusy } from './provider.mjs';
 
+// Every error class records its real cause and the first failure time in the service state (status.json).
+function markUnavailable(service, error, reason) {
+  delete service.renderer;
+  service.visualParity = 'unavailable';
+  service.visualParityReason = reason;
+  service.visualParitySince ??= new Date().toISOString();
+  service.visualParityCause = `${error?.constructor?.name ?? 'Error'}: ${String(error?.message ?? error)}`
+    .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 300);
+  console.error(JSON.stringify({ visualParity: 'unavailable', since: service.visualParitySince, cause: service.visualParityCause }));
+}
+
 // Retry an unavailable renderer on normal polls; never retain a failed runner.
 export async function refreshRenderer(service, createRunner) {
   try {
@@ -13,13 +24,7 @@ export async function refreshRenderer(service, createRunner) {
     delete service.visualParityCause;
     return runner;
   } catch (error) {
-    delete service.renderer;
-    service.visualParity = 'unavailable';
-    service.visualParityReason = error instanceof RendererBusy ? error.message : 'Isolated renderer runtime or Chromium probe failed';
-    // Keep the first failure time and the real cause, so a stall is visible in the journal and status.
-    service.visualParitySince ??= new Date().toISOString();
-    service.visualParityCause = String(error?.message ?? error).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 300);
-    console.error(JSON.stringify({ visualParity: 'unavailable', since: service.visualParitySince, cause: service.visualParityCause }));
+    markUnavailable(service, error, error instanceof RendererBusy ? error.message : 'Isolated renderer runtime or Chromium probe failed');
     return undefined;
   }
 }
@@ -29,9 +34,7 @@ export function rendererController(service, createRunner, signal) {
   let runner, probing;
   const unavailable = error => {
     runner = undefined;
-    delete service.renderer;
-    service.visualParity = 'unavailable';
-    service.visualParityReason = error instanceof RendererBusy ? error.message : 'Isolated renderer execution could not be confirmed';
+    markUnavailable(service, error, error instanceof RendererBusy ? error.message : 'Isolated renderer execution could not be confirmed');
   };
   return {
     get current() { return runner; },

@@ -1,5 +1,5 @@
 import { ProtectedImpactUnverified, ProtectedDesignRejection, verifyProtectedDesignCandidate } from '../../packages/ui/scripts/design-protected.mjs';
-import { DesignAbsent, DesignBlocked, QueueModeUnconfirmed, VerificationWait } from './provider.mjs';
+import { causeKey, DesignAbsent, DesignBlocked, QueueModeUnconfirmed, VerificationWait } from './provider.mjs';
 
 const decision = ({ found, review, selected }) => ({
   number: found.number, head: found.head, branch: found.branch, writer: found.writer,
@@ -12,22 +12,19 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const PENDING_LIMIT_MS = 15 * 60_000;
 const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400);
 
-// A pending result concludes action_required once its check run has been in progress for
-// PENDING_LIMIT_MS, and a concluded run is kept while the same cause stays pending.
-// Returns the concluding reason, or undefined while the check may stay pending.
-export async function expiredPending(checks, head, reason) {
-  if (!checks.find) return;
-  try {
-    const run = await checks.find(head);
-    if (!run) return;
-    const expired = publicReason(`${reason} (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`);
-    if (run.status === 'completed' && run.conclusion === 'action_required' && run.output?.summary === expired) return expired;
-    if (run.status === 'in_progress' && Date.now() - Date.parse(run.started_at) >= PENDING_LIMIT_MS) return expired;
-  } catch { /* a failed read keeps the check pending; the next poll retries */ }
+// One owner of the expiry rule (fleet-delivery-pipeline.md#design-approval): a head that waits on the
+// same cause key for PENDING_LIMIT_MS concludes action_required. The clock is the verifier's own record.
+export async function settlePending(receipts, head, key, reason, now = Date.now()) {
+  let record;
+  try { record = await receipts.pending(head, key, reason, now); }
+  catch { return { conclusion: null, reason }; } // an unreadable record keeps the check pending; the next poll retries
+  if (now - record.since < PENDING_LIMIT_MS) return { conclusion: null, reason };
+  return { conclusion: 'action_required',
+    reason: publicReason(`${record.reason} (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`) };
 }
 
-export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, signal }) {
-  let candidate, policy, evidence, conclusion, evidenceState;
+export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, signal, now = Date.now }) {
+  let candidate, policy, evidence, conclusion, evidenceState, pendingKey;
   const memberReceipts = [];
   const visual = {};
   const selections = new Map();
@@ -63,6 +60,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
   function failed(err) {
     const blocked = err instanceof DesignBlocked || err instanceof ProtectedDesignRejection;
     conclusion = blocked ? 'failure' : null;
+    pendingKey = causeKey(err);
     evidenceState = err instanceof DesignAbsent ? 'absent' : blocked ? 'blocked' : 'unknown';
     const reason = err instanceof VerificationWait || err instanceof ProtectedImpactUnverified || blocked ? err.message :
       'Protected verification could not confirm provider or local evidence';
@@ -87,8 +85,8 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       readSceneInventory: () => [],
       measureImpact: async (_event, paths) => {
         if (!runner) {
-          if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable');
-          throw new VerificationWait('Protected normal-route impact review is unconfigured for this change');
+          if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable', 'renderer-unavailable');
+          throw new VerificationWait('Protected normal-route impact review is unconfigured for this change', 'impact-unconfigured');
         }
         const measured = await runner.impact(event, paths, git, visual);
         policy = measured.policy;
@@ -121,12 +119,11 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     failed(err);
   }
 
-  async function expirePending() {
-    if (conclusion !== null) return;
-    const expired = await expiredPending(checks, event.head, evidence.reason);
-    if (expired) { conclusion = 'action_required'; evidence.reason = expired; }
+  async function settle() {
+    if (conclusion !== null) { await receipts.clearPending(event.head).catch(() => {}); return; }
+    ({ conclusion, reason: evidence.reason } = await settlePending(receipts, event.head, pendingKey, evidence.reason, now()));
   }
-  await expirePending();
+  await settle();
 
   const ensureRunning = () => { if (signal?.aborted) throw new Error('Verifier stopped'); };
   const publication = async (recheck = false) => {
@@ -178,7 +175,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     } else if (err instanceof FreshnessError) {
       failed(err.cause);
     } else throw err;
-    await expirePending();
+    await settle();
     return publication();
   }
 }

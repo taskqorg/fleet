@@ -26,6 +26,8 @@ async function durableJSON(dir, name, value) {
 export async function receiptStore(state, revision, checks) {
   const dir = join(state, 'receipts');
   await mkdir(dir, { mode: 0o700, recursive: true });
+  const pendingDir = join(state, 'pending');
+  await mkdir(pendingDir, { mode: 0o700, recursive: true });
   const issuer = { appId, installationId, repositoryId, revision };
   return {
     async retain(evidence, conclusion) {
@@ -33,6 +35,19 @@ export async function receiptStore(state, revision, checks) {
       const id = designCheckDigest(record);
       await durableJSON(dir, id + '.json', record);
       return id;
+    },
+    // The verifier's own record of when a head first waited on this cause; a new cause starts a new record.
+    async pending(head, key, reason, now) {
+      try {
+        const record = JSON.parse(await readFile(join(pendingDir, head + '.json'), 'utf8'));
+        if (record.key === key) return record;
+      } catch (err) { if (err.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err; }
+      const record = { key, since: now, reason };
+      await durableJSON(pendingDir, head + '.json', record);
+      return record;
+    },
+    async clearPending(head) {
+      await rm(join(pendingDir, head + '.json'), { force: true });
     },
     async recordReadback(id, check) {
       await durableJSON(dir, id + '.check.json', check);

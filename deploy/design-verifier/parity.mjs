@@ -235,8 +235,8 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
   let policy;
   try { policy = loadPolicy(read); }
   catch (err) {
-    if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent for ' + paths[0]);
-    throw new VerificationWait('The protected route policy could not be loaded');
+    if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent for ' + paths[0], 'impact-policy-absent:' + paths[0]);
+    throw new VerificationWait('The protected route policy could not be loaded', 'impact-policy-unreadable');
   }
   evidence.policy = policy.hash;
   const base = await git.diffBase(event);
@@ -254,7 +254,7 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
       pathsToCases[path] = row.cases;
     }
   }
-  if (unmapped.length) throw new VerificationWait('Protected impact has no matching content mapping for ' + unmapped[0]);
+  if (unmapped.length) throw new VerificationWait('Protected impact has no matching content mapping for ' + unmapped[0], 'impact-unmapped:' + unmapped[0]);
   return { ...event, paths: pathsToCases, policy };
 }
 

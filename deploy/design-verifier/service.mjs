@@ -6,7 +6,7 @@ import { appId, installationId, repositoryId, githubCandidates, repo, sha } from
 import { fleetVerifierClient } from './fleet.mjs';
 import { openAsyncRepository } from './git-isolated.mjs';
 import { receiptStore } from './receipts.mjs';
-import { evaluate, expiredPending } from './verifier.mjs';
+import { evaluate, settlePending } from './verifier.mjs';
 import { parityRunner } from './parity.mjs';
 import { rendererController, rendererPoll, pollComplete } from './renderer-state.mjs';
 
@@ -41,6 +41,8 @@ const ensureRunning = () => { if (stop.signal.aborted) throw new Error('Verifier
 const renderer = rendererController(service, onUnavailable => parityRunner({ signal: stop.signal, onUnavailable,
   onUnconfirmed: () => failCleanup('Local isolated worker cleanup unconfirmed') }), stop.signal);
 
+// The coordinator accepts success, failure and pending; action_required is a non-success conclusion.
+const observedState = conclusion => conclusion === null ? 'pending' : conclusion === 'action_required' ? 'failure' : conclusion;
 let reportedProvider;
 let providerReportedAt = 0;
 async function report(observation, results) {
@@ -55,13 +57,17 @@ async function report(observation, results) {
       reportedProvider = signature;
       providerReportedAt = Date.now();
     }
+    let failed = false;
     for (const check of results) {
       const { kind, head, externalId, checkRunId, conclusion } = check;
       if (!checkRunId) continue;
-      await receipts.reportReadback(check, () => fleet.observe({ kind, head, externalId, checkRunId,
-        revision: release.commit, state: conclusion === null ? 'pending' : conclusion === 'action_required' ? 'failure' : conclusion }));
+      // One refused observation never blocks the others.
+      try {
+        await receipts.reportReadback(check, () => fleet.observe({ kind, head, externalId, checkRunId,
+          revision: release.commit, state: observedState(conclusion) }));
+      } catch { failed = true; }
     }
-    return 'ready';
+    return failed ? 'unknown' : 'ready';
   } catch {
     return 'unknown';
   }
@@ -85,9 +91,8 @@ async function poll() {
           ensureRunning();
           const reason = 'The SHA has multiple active provider identities';
           const evidence = { head, classification: 'pending', reason, candidates };
-          const expired = await expiredPending(checks, head, reason);
-          const conclusion = expired ? 'action_required' : null;
-          if (expired) evidence.reason = expired;
+          const { conclusion, reason: published } = await settlePending(receipts, head, 'multiple-identities', reason);
+          evidence.reason = published;
           const id = await receipts.retain(evidence, conclusion);
           ensureRunning();
           const check = await checks.publish(head, id, conclusion, evidence.reason, async () => {
@@ -95,7 +100,7 @@ async function poll() {
             ensureRunning();
           });
           await receipts.recordReadback(id, check);
-          results.push({ ...check, kind: event.kind, classification: 'pending', reason: evidence.reason });
+          results.push({ ...check, kind: event.kind, classification: 'pending', reason: published });
         }
       } catch {
         results.push({ kind: event.kind, head, ref: event.ref, number: event.number, state: 'unknown',

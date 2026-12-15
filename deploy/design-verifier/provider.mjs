@@ -10,9 +10,14 @@ const target = 'main';
 export const sha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const positive = value => Number.isSafeInteger(value) && value > 0;
 
-export class VerificationWait extends Error {}
+// A pending cause is a stable key compared by equality, never message text.
+// The default key is the class name; a site whose cause has a subject names it, for example `impact-unmapped:<path>`.
+export class VerificationWait extends Error {
+  constructor(message, key) { super(message); this.key = key ?? new.target.name; }
+}
+export const causeKey = error => error?.key ?? error?.constructor?.name ?? 'unverified';
 export class RendererBusy extends VerificationWait {
-  constructor() { super('Protected VM is busy. The renderer will retry.'); }
+  constructor() { super('Protected VM is busy. The renderer will retry.', 'renderer-busy'); }
 }
 export class QueueModeUnconfirmed extends VerificationWait {}
 export class DesignBlocked extends Error {}
