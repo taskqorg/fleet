@@ -1027,7 +1027,11 @@ func (a githubAdapter) mergeQueueInfo(ctx forgeContext, number int64) (forgeGrap
 
 func (a githubAdapter) baseHasMergeQueue(ctx forgeContext, base string) (bool, error) {
 	var rules []forgeBranchRule
-	if err := forgeRead(ctx, "gh", a.ghHost(), "repos/"+ctx.Repo+"/rules/branches/"+url.PathEscape(base), &rules); err != nil || rules == nil {
+	err := forgeRead(ctx, "gh", a.ghHost(), "repos/"+ctx.Repo+"/rules/branches/"+url.PathEscape(base), &rules)
+	if errors.Is(err, errForgeRulesPlanUnavailable) {
+		return false, nil // the repository's plan enforces no rules, so no merge queue
+	}
+	if err != nil || rules == nil {
 		return false, errors.New("project merge queue policy unavailable")
 	}
 	for _, r := range rules {

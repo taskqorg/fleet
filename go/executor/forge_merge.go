@@ -63,11 +63,17 @@ func forgeResponse(raw []byte) (http.Header, []byte) {
 	return http.Header(headers), body
 }
 
+// errForgeRulesPlanUnavailable: GitHub's 403 for a rules read on a private repository whose plan has no rulesets.
+var errForgeRulesPlanUnavailable = errors.New("HTTP 403")
+
 func forgeRead(ctx forgeContext, cli, host, path string, out any, extra ...string) error {
 	args := append([]string{"api", "--hostname", host, path}, extra...)
 	raw, stderr, err := forgeRunFor(forgeCommand(ctx, cli, args...), ctx.forgeProbeWait())
 	if err != nil {
 		if status := forgeStatus(stderr); status != 0 {
+			if projectpublisher.GitHubRulesPlanUnavailable(status, stderr+" "+string(raw)) {
+				return errForgeRulesPlanUnavailable
+			}
 			return fmt.Errorf("HTTP %d", status)
 		}
 		return errors.New("API read failed")

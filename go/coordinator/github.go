@@ -22,6 +22,7 @@ import (
 	"fleet/contract"
 	"fleet/githubapp"
 	"fleet/obs"
+	"fleet/projectpublisher"
 )
 
 // githubPublicRepo: the one repository read without a key.
@@ -742,6 +743,9 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 			if provider == "github" && strings.HasPrefix(code, githubapp.Kind+"-") {
 				return nil, reply, fmt.Errorf("github %s: %w (%s, HTTP %d)", tool, errGitHubAppAuth, code, line.Status)
 			}
+			if githubRulesPlanUnavailable(provider, tool, line) {
+				return []byte("[]"), providerPollReply{status: int16(line.Status), skipReason: "rules-plan-unavailable"}, nil
+			}
 			if isTransientForgeGatewayFailure(code, int(line.Status)) {
 				return nil, reply, &forgeTransientError{provider: provider, tool: tool, code: code, status: int(line.Status)}
 			}
@@ -753,6 +757,14 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 		}
 		return line.Output, reply, nil
 	})
+}
+
+// githubRulesPlanUnavailable: a private repository on a plan without rulesets answers its branch rules read with
+// GitHub's "Upgrade to GitHub Pro" 403 passed through by the gateway. It enforces no rules, so the read settles the
+// poll (no backoff, no Problem) as an empty rule set. Any other 403, or a gateway refusal, stays an error.
+func githubRulesPlanUnavailable(provider, tool string, line contract.CallLine) bool {
+	return provider == "github" && tool == "delivery_required_checks" && line.CallId != "" &&
+		deref(line.ErrorCode) == "http-403" && projectpublisher.GitHubRulesPlanUnavailable(int(line.Status), string(line.Output))
 }
 
 // forgeGatewayBody is the call body. A GitHub GraphQL read sends its fields as the variables of the catalogue's fixed

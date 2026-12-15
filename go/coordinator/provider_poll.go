@@ -31,7 +31,7 @@ func (t providerPollTarget) cause() string {
 
 type providerPollReply struct {
 	status     int16
-	skipReason string // Telegram's accepted missing-chat/member replies
+	skipReason string // an accepted non-2xx reply: Telegram's missing chat or member, GitHub's plan without rulesets
 }
 
 type providerPollDeferred struct {

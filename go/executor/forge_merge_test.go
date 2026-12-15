@@ -27,11 +27,14 @@ func TestGitHubDeclaredNoQueueMerge(t *testing.T) {
 	const ci = `{"__typename":"CheckRun","name":"check","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS"}`
 	const review = `{"__typename":"StatusContext","context":"code-review","state":"SUCCESS"}`
 	for _, tc := range []struct {
-		name, project, checks, rules, merge, wantError               string
+		name, project, checks, rules, rulesFail, merge, wantError    string
 		oldCoordinator, denyWrite, stale, queueEnabled, queueUnknown bool
 	}{
 		{name: "declared", project: "lead-assistant", checks: ci + "," + review, merge: "mergePullRequest"},
 		{name: "unknown policy", project: "another-project", checks: ci + "," + review, wantError: "merge queue policy unavailable"},
+		{name: "ordinary 403 on branch rules", project: "another-project", checks: ci + "," + review, rulesFail: "Resource not accessible by integration", wantError: "merge queue policy unavailable"},
+		// A private repository on a plan without rulesets enforces no rules, so it has no merge queue.
+		{name: "plan without rulesets", project: "another-project", checks: ci + "," + review, rulesFail: "Upgrade to GitHub Pro or make this repository public to enable this feature.", merge: "mergePullRequest"},
 		{name: "queue", project: "another-project", checks: ci + "," + review, rules: `[{"type":"merge_queue"}]`, merge: "enqueuePullRequest"},
 		{name: "declaration contradicted by GitHub", project: "lead-assistant", checks: ci + "," + review, queueEnabled: true, wantError: "has not confirmed the declared no-queue policy"},
 		{name: "queue unreadable", project: "lead-assistant", checks: ci + "," + review, queueUnknown: true, wantError: "has not confirmed the declared no-queue policy"},
@@ -78,6 +81,9 @@ func TestGitHubDeclaredNoQueueMerge(t *testing.T) {
 			rules := "echo 'gh: HTTP 403' >&2; exit 1"
 			if tc.rules != "" {
 				rules = "echo '" + tc.rules + "'"
+			}
+			if tc.rulesFail != "" {
+				rules = `echo '{"message":"` + tc.rulesFail + `","status":"403"}'; echo 'gh: ` + tc.rulesFail + ` (HTTP 403)' >&2; exit 1`
 			}
 			mutated := filepath.Join(ctx.Journal, "mutation")
 			rulesRead := filepath.Join(ctx.Journal, "rules")
