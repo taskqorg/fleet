@@ -25,7 +25,7 @@ import { useListPage, ListPagePanel, type ListPage, type Frame } from '../list-p
 import { useItemId } from '../codes.ts';
 import { useOpPages } from '../op-pages.ts';
 import { SYSTEM_VIEWS } from '../system-views.ts';
-import { runWorkText, describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
+import { runBudgetText, runWorkText, describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
 import { RowSpend, useRowSpend, ScopedRollupBar, buildExecTree } from './resources.tsx';
 import { SwarmPanel, hasSwarmBoard, useSwarmBoard } from './swarm-panel.tsx';
 import { TaskQuestionContext, typedAnswer } from './task-question-context.tsx';
@@ -646,10 +646,10 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             <Show when={showPausedWork() && display()}>
               <StateBadge family="task" state={lifecycle()} />
             </Show>
-            <Show when={display()} fallback={<StateBadge family="task" state={lifecycle()} unconfirmed={unconfirmed()} reason={t()!.waitReason ?? undefined} />}>
+            <Show when={display()} fallback={<StateBadge family="task" state={lifecycle()} unconfirmed={unconfirmed()} reason={t()!.waitReason ?? undefined}
+              label={runBudgetText(t()!.runBudgetRuns)} />}>
               {state => <StateBadge family="life" state={state().indicator} label={state().label} unconfirmed={unconfirmed()} reason={outcomeReason()} />}
             </Show>
-            <Show when={t()!.runBudgetRuns != null}><span class="muted">run budget reached ({t()!.runBudgetRuns} runs)</span></Show>
             <Show when={t()!.pauseReason === 'held' && t()!.heldByName}>{who => <span class="muted">by {who()}</span>}</Show>
             <Show when={t()!.createdBy && !(t()!.pauseReason === 'held' && t()!.heldByName && t()!.heldBy === t()!.createdBy)}>
               <span class="muted">{t()!.pauseReason === 'held' ? 'created by' : 'by'} {actor(t()!.createdBy!)}</span>

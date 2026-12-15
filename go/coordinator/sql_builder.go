@@ -1107,11 +1107,13 @@ var sqlActiveExec = `(SELECT e.state::text AS active_state,` + sqlJSONTime("e.st
 	`EXISTS (SELECT 1 FROM problem pb WHERE pb.cause='problem:execution:'||e.id||':stuck' AND pb.state='open') AS active_stalled ` +
 	`FROM execution e WHERE e.task_id=t.id AND e.kind<>'tool_run' AND e.state IN ('preparing','running') ORDER BY e.seq DESC LIMIT 1)`
 
-// sqlRunBudgetRuns: the run count of the open run-budget Problem of task t while no non-tool run of the task, nor a
-// reviewer run attributed to it by review_task_id, is preparing or running (TaskRunBudgetRuns, queries/executions.sql).
-var sqlRunBudgetRuns = `(SELECT (pb.data->>'count')::bigint FROM problem pb WHERE pb.cause='task-run-budget:'||t.id AND pb.state='open' ` +
-	`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind<>'tool_run' AND e.state IN ('preparing','running')) ` +
-	`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id=t.id AND e.state IN ('preparing','running')) LIMIT 1) AS run_budget_runs`
+// sqlRunBudgetRuns: for an open task t (openTask), the run count of its open run-budget Problem while no live non-tool
+// run of the task (a pipeline run or step included), nor a live reviewer run attributed to it by review_task_id, is
+// preparing or running; NULL otherwise (TaskRunBudgetRuns, queries/executions.sql, is the task_get read).
+var sqlRunBudgetRuns = `(SELECT (pb.data->>'count')::bigint FROM problem pb WHERE t.state::text IN ('queued','in_progress','waiting','paused') ` +
+	`AND pb.cause='task-run-budget:'||t.id AND pb.state='open' AND pb.tombstoned_at IS NULL ` +
+	`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind<>'tool_run' AND e.state IN ('preparing','running') AND e.tombstoned_at IS NULL) ` +
+	`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id=t.id AND e.state IN ('preparing','running') AND e.tombstoned_at IS NULL) LIMIT 1) AS run_budget_runs`
 
 // sqlTaskListCols: the columns of taskListDBRow (tasks.go), then its group key g and sort key sk. last_started_at: the
 // latest agent turn's start (index execution_task_seq), so a row shows the time since the latest attempt.
