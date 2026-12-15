@@ -101,6 +101,13 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		if name == "session_start" && reviewStartBody(b) {
 			sub.reviewQuota = a.readReviewQuota(&sub, name)
 		}
+		// A committed key is answered from its receipt in a read transaction, never queued behind the write lock
+		// again: a retried delayed call gets its exact stored result (T-FLT-1090).
+		if rc != nil && rc.key != nil && *rc.key != "" {
+			if res, found := a.receiptBeforeLock(&sub, name, b, rc); found {
+				return res.reply, res.err
+			}
+		}
 		lock := GLOBAL
 		if l := opLocks[name]; l != nil {
 			if v := l(b); v != "" {
@@ -373,4 +380,36 @@ func reviewStartBody(b json.RawMessage) bool {
 		jsonPathString(b, "role") == "reviewer" ||
 		jsonPathString(b, "preset") == "review" ||
 		standardReviewChoice(jsonPathString(b, "profileId")) != ""
+}
+
+type receiptReply struct {
+	reply any
+	err   error
+}
+
+// receiptBeforeLock replays a stored receipt for a write without taking its lock. Any failure to settle it here
+// (no receipt, authority or execution checks failing) falls through to the locked path, which answers as before.
+func (a *App) receiptBeforeLock(sub *Request, name string, b json.RawMessage, rc *toolReceipt) (receiptReply, bool) {
+	probe := *sub
+	probe.tx, probe.accessTx = nil, nil
+	payload := rc.payload
+	if payload == nil {
+		payload = b
+	}
+	var res receiptReply
+	var found bool
+	err := a.store.Read(withDBPoolOperation(sub.ctx(), name), &probe, func(p *Request) error {
+		if err := authorizeOp(p, name); err != nil {
+			return nil
+		}
+		if _, err := getExecution(p, rc.execution); err != nil {
+			return nil
+		}
+		res.reply, found, res.err = agentReceiptReplay(p, *rc.key, rc.execution, name, frameHash(payload))
+		return nil
+	})
+	if err != nil || !found {
+		return receiptReply{}, false
+	}
+	return res, true
 }
