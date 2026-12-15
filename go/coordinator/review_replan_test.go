@@ -1653,3 +1653,11 @@ func TestReplanDroppedOutcomeLineIsNamed(t *testing.T) {
 		t.Fatalf("dropped line = %q, want %q", got, "Keep the receipt.")
 	}
 }
+
+// A reformatted or removed heading with its statements kept is not a dropped requirement.
+func TestReplanDroppedOutcomeLineIgnoresHeadings(t *testing.T) {
+	old := "Expected outcome:\nKeep the receipt.\n\nAcceptance:\nCheck both routes.\n"
+	if got := droppedReviewOutcomeLine(old, "## Expected outcome\nKeep the receipt."); got != "" {
+		t.Fatalf("heading reformat names %q", got)
+	}
+}

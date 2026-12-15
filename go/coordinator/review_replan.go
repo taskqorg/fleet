@@ -237,12 +237,8 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	case r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText):
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal drops this expected-outcome line: "+droppedReviewOutcomeLine(r.OldText, *r.ProposedText))
 	default:
-		err := reviewReplanApply(q, t, p, &r, "")
-		if err == nil {
-			// One feed line for the owner; the task stays cancellable from the task page.
-			err = reviewReplanNote(q, p, "Narrowed automatically, review non-convergence on "+firstString(deref(t.Code), t.ID)+": "+r.Proposal.Summary)
-		}
-		return reviewReplanApplied(now, &r, err)
+		// The "review-replan" audit line is the owner's feed entry; it states what was applied.
+		return reviewReplanApplied(now, &r, reviewReplanApply(q, t, p, &r, ""))
 	}
 }
 
@@ -744,6 +740,10 @@ func droppedReviewOutcome(old, next string) bool { return droppedReviewOutcomeLi
 func droppedReviewOutcomeLine(old, next string) string {
 	protected := strings.Join(reviewOutcomeLines(next), "\n")
 	for _, line := range reviewOutcomeLines(old) {
+		// A heading reformatted or removed with its body kept drops no statement.
+		if strings.HasPrefix(line, "#") || strings.HasSuffix(strings.Trim(line, "*_ "), ":") {
+			continue
+		}
 		if !briefHasLiveCriterion(protected, line) {
 			return line
 		}
@@ -820,6 +820,11 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 		text += "\nReplan: " + r.Proposal.Summary + "\n"
 		if decision := strings.TrimSpace(deref(r.Proposal.Decision)); r.Proposal.OwnerDecision != nil && decision != "" {
 			text += "\nDecision for the owner: " + decision + "\n"
+		}
+		if r.ProposedText != nil && r.Proposal.OwnerDecision != nil {
+			if line := droppedReviewOutcomeLine(r.OldText, *r.ProposedText); line != "" {
+				text += "\nDropped expected-outcome line: " + line + "\n"
+			}
 		}
 	}
 	if r.Proposal != nil && r.Proposal.OwnerDecision == nil && r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText) {

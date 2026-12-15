@@ -250,7 +250,7 @@ Owner decision of 2026-11-30. One analysis-and-fix session went from 6 root caus
   * `answered-decision`: the proposed text contradicts a decision the owner recorded in the task text or in an answered question.
   * `false-premise`: the expected outcome cannot be reached because a premise the task states is false.
 
-  A dropped expected-outcome line is named in the owner question. A proposal that keeps every owner line is applied at once, and Fleet writes one feed line on the replan Problem with the replan summary; Cancel stays available on the task.
+  A dropped expected-outcome line is named in the owner question. A proposal that keeps every owner line is applied at once, and the `review-replan` audit entry is the owner's feed line (what changed); Cancel stays available on the task.
 
   The replan states the decision it asks for in one line (`reviewReplan.decision`). Fleet refuses a kind without that line and shows the line in the owner question. A decision the task text records, with or without its date, is already made and is not asked again. A candidate that breaks a recorded decision or rests on a wrong assumption is a defect for the writer. A proposal that restores the recorded decision, reorders the work or puts design-first first keeps the expected outcome, names no owner decision and is applied by Fleet under the rule above, with the reason in the replan audit. When the task adopts an existing pull request, design-first means the design is written or checked against that candidate; the replan supplies `keepHead` when the complete diff is within the slice, so the candidate is not restarted from the base.
 
