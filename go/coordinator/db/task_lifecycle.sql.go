@@ -2649,13 +2649,19 @@ SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS sta
  EXISTS (SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.project_id IS NOT DISTINCT FROM x.project_id
   AND (a.task_id IS NULL OR a.task_id=x.task_id) AND a.role='original' AND a.required AND a.name NOT LIKE 'mcp-lifecycle-%'
   AND (a.state='stored' OR a.state='deleted' OR a.deleted_at IS NOT NULL))::boolean AS owes_original,
- (EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id)
-  OR coalesce(x.data->'report'->>'liveCheck','')<>'')::boolean AS check_attempt
+ ($1::text<>'' AND (EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id
+   AND v.verification_key=$1::text)
+  OR coalesce(x.data->'report'->>'liveCheck','')=$1::text))::boolean AS check_attempt
  FROM execution sel JOIN execution x ON x.task_id=sel.task_id AND x.seq>sel.seq
- WHERE sel.id=$1 AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run')
+ WHERE sel.id=$2 AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run')
   AND task_primary_attempt(x)
  ORDER BY x.seq
 `
+
+type TaskTurnsAfterParams struct {
+	VerificationKey string
+	ExecutionID     string
+}
 
 type TaskTurnsAfterRow struct {
 	ID           string
@@ -2668,8 +2674,8 @@ type TaskTurnsAfterRow struct {
 }
 
 // Primary turns after an execution, with whether each owes a required original (stored or purged).
-func (q *Queries) TaskTurnsAfter(ctx context.Context, executionID string) ([]TaskTurnsAfterRow, error) {
-	rows, err := q.db.Query(ctx, taskTurnsAfter, executionID)
+func (q *Queries) TaskTurnsAfter(ctx context.Context, arg TaskTurnsAfterParams) ([]TaskTurnsAfterRow, error) {
+	rows, err := q.db.Query(ctx, taskTurnsAfter, arg.VerificationKey, arg.ExecutionID)
 	if err != nil {
 		return nil, err
 	}

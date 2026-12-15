@@ -19,7 +19,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 		"optional followup artifacts", "different head", "different review head", "later different head",
 		"unrelated session", "unrelated intervening turn", "unrelated turn with verifier original", "unrelated original", "unadmitted check",
 		"closure wake reportless", "closure wake with report", "failed report then wake", "failed report then wake with originals",
-		"wake with own original", "wake after purged verifier original", "wake after purged one of two verifier originals", "unrelated session wake",
+		"wake with own original", "publisher owing none", "failure then unadmitted check claim", "wake with two originals one purged", "wake after purged verifier original", "wake after purged one of two verifier originals", "unrelated session wake",
 		"wrong key", "late check", "missing original", "missing publisher with verifier original", "deleted original",
 		"unrelated turn with deleted publisher original", "duplicate publication after unrelated turn", "refused check artifact", "rejected publisher",
 	} {
@@ -53,7 +53,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			deletedOriginal := name == "deleted original" || name == "unrelated turn with deleted publisher original"
 			if name == "unrelated original" {
 				originalOwner = followup
-			} else if !deletedOriginal {
+			} else if !deletedOriginal && name != "publisher owing none" {
 				work["requiredArtifacts"] = []string{"proof.txt"}
 			}
 			addRun(publisher, session, merged.Add(-time.Minute), merged, work)
@@ -94,7 +94,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 					VALUES($1,$2,$3,$4,$5,1)`, key, task, project, prior, merged.Add(3*time.Minute))
 				attempt = 2
 			}
-			if name != "missing original" && name != "missing publisher with verifier original" {
+			if name != "missing original" && name != "missing publisher with verifier original" && name != "publisher owing none" {
 				saveArtifact(artifact, originalOwner, "proof.txt", true)
 			}
 			if deletedOriginal {
@@ -111,7 +111,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			var verifierOriginal string
 			if name == "required verifier original" || name == "missing publisher with verifier original" ||
 				name == "unrelated turn with verifier original" || name == "unrelated turn with deleted publisher original" ||
-				strings.HasPrefix(name, "closure wake") || name == "failed report then wake with originals" || name == "wake with own original" ||
+				strings.HasPrefix(name, "closure wake") || name == "publisher owing none" || name == "failed report then wake with originals" || name == "wake with own original" ||
 				strings.HasPrefix(name, "wake after purged") {
 				verifierOriginal = newID()
 				saveArtifact(verifierOriginal, verifier, "check.txt", true)
@@ -131,7 +131,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				return id
 			}
 			switch name {
-			case "closure wake reportless", "wake after purged verifier original", "wake after purged one of two verifier originals":
+			case "closure wake reportless", "publisher owing none", "wake after purged verifier original", "wake after purged one of two verifier originals":
 				tail(doc{}, session)
 			case "closure wake with report":
 				tail(doc{"report": doc{"outcome": "succeeded", "summary": "Closed the earlier problem."}}, session)
@@ -142,6 +142,16 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			case "wake with own original":
 				wakeOriginal = newID()
 				saveArtifact(wakeOriginal, tail(doc{"report": doc{"outcome": "succeeded"}}, session), "wake.txt", true)
+			case "failure then unadmitted check claim":
+				failed := tail(doc{"report": doc{"outcome": "failed"}}, session)
+				sql("UPDATE execution SET state='failed' WHERE id=$1", failed)
+				tail(doc{"report": doc{"outcome": "succeeded", "liveCheck": strings.Repeat("d", 64)}}, session)
+			case "wake with two originals one purged":
+				wake := tail(doc{}, session)
+				saveArtifact(newID(), wake, "w1.txt", true)
+				purged := newID()
+				saveArtifact(purged, wake, "w2.txt", true)
+				sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", purged, now)
 			case "unrelated session wake":
 				tail(doc{}, other)
 			}
@@ -211,8 +221,11 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			}
 			switch name {
 			case "automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original", "optional followup artifacts",
-				"closure wake reportless", "closure wake with report":
+				"closure wake reportless", "closure wake with report", "publisher owing none":
 				expected := []string{artifact}
+				if name == "publisher owing none" {
+					expected = nil
+				}
 				if verifierOriginal != "" {
 					expected = append(expected, verifierOriginal)
 				}
@@ -223,7 +236,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				var owner, digest string
 				var size int
 				err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id, content_hash, size FROM artifact WHERE id=$1", artifact).Scan(&owner, &digest, &size)
-				if err != nil || owner != publisher || digest != strings.Repeat("a", 64) || size != 12 {
+				if name != "publisher owing none" && (err != nil || owner != publisher || digest != strings.Repeat("a", 64) || size != 12) {
 					t.Fatalf("publisher original owner=%s digest=%s size=%d (%v)", owner, digest, size, err)
 				}
 			case "wake with own original":

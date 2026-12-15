@@ -1095,7 +1095,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		return none, fail(409, "A required publisher original is no longer available")
 	}
 	result, err := installedPublisherArtifacts(q, t, run, pr)
-	if err != nil || len(result.required) == 0 {
+	if err != nil || (len(result.required) == 0 && noCheck) {
 		return none, err
 	}
 	if !noCheck {
@@ -1133,6 +1133,10 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	required, err := installedContinuationOriginals(q, t, latest.ID)
 	if err != nil {
 		return none, err
+	}
+	// A publisher that owes nothing leaves the admitted check's own originals as the evidence.
+	if len(result.required)+len(required) == 0 {
+		return none, nil
 	}
 	result.artifacts = append(result.artifacts, required...)
 	result.required = append(result.required, required...)
@@ -2312,7 +2316,8 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		return result, false, resultErr
 	}
 	var conflict *HTTPError
-	if !errors.As(resultErr, &conflict) || conflict.Code != 409 {
+	if !errors.As(resultErr, &conflict) || conflict.Code != 409 ||
+		errors.Is(resultErr, errPurgedOriginal) || errors.Is(resultErr, errContradictingTurn) {
 		return result, false, resultErr
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
@@ -2345,6 +2350,11 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 // Owed original: a required original of an execution, stored or purged
 // (deleted rows count). Contradicting turn: a later same-session turn that did
 // not succeed or whose report outcome is not succeeded.
+var (
+	errPurgedOriginal    = fail(409, "A required original of the selected result is no longer available")
+	errContradictingTurn = fail(409, "A later turn contradicts the selected result")
+)
+
 func contradictingTurn(r db.TaskTurnsAfterRow) bool {
 	return r.State != string(db.ExecutionStateSucceeded) || r.Observation != string(db.ObservationConfirmed) ||
 		(r.Outcome != "" && r.Outcome != "succeeded")
@@ -2371,7 +2381,7 @@ func installedCheckEvidenceOwner(q *Request, t db.Task, latest db.TaskAcceptance
 	if err != nil {
 		return latest, err
 	}
-	tail, err := q.db().TaskTurnsAfter(q.ctx(), owner.ID)
+	tail, err := q.db().TaskTurnsAfter(q.ctx(), db.TaskTurnsAfterParams{ExecutionID: owner.ID, VerificationKey: key})
 	if err != nil {
 		return latest, err
 	}
@@ -2409,13 +2419,13 @@ func guardInstalledSelection(q *Request, taskID, executionID string) error {
 		return err
 	}
 	if deleted {
-		return fail(409, "A required original of the selected result is no longer available")
+		return errPurgedOriginal
 	}
 	run, err := q.db().ExecutionByID(q.ctx(), executionID)
 	if err != nil || run.SessionID == nil {
 		return err
 	}
-	tail, err := q.db().TaskTurnsAfter(q.ctx(), executionID)
+	tail, err := q.db().TaskTurnsAfter(q.ctx(), db.TaskTurnsAfterParams{ExecutionID: executionID, VerificationKey: installedCheckKey(t, *retained)})
 	if err != nil {
 		return err
 	}
@@ -2426,7 +2436,7 @@ func guardInstalledSelection(q *Request, taskID, executionID string) error {
 		}
 	}
 	if contradictedAfterCheck(sameSession) {
-		return fail(409, "A later turn contradicts the selected result")
+		return errContradictingTurn
 	}
 	return nil
 }
@@ -2440,5 +2450,18 @@ func contradictedAfterCheck(tail []db.TaskTurnsAfterRow) bool {
 			from = i + 1
 		}
 	}
-	return slices.ContainsFunc(tail[from:], contradictingTurn)
+	for i, turn := range tail {
+		if contradictingTurn(turn) && (i >= from || !turn.CheckAttempt) {
+			return true
+		}
+	}
+	return false
+}
+
+func installedCheckKey(t db.Task, pr deliveryMergedPR) string {
+	requirement, err := taskLiveCheck(t)
+	if err != nil || requirement == "" {
+		return ""
+	}
+	return deliveryCheckKey(t.ID, requirement, pr)
 }
