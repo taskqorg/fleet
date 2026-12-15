@@ -144,17 +144,14 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if e.TaskID != "" && e.OwnerOnlyReason == ownerOnlyConnectionGrant {
 		// The pending scoped grant request is the owner's decision for this missing
 		// connection; a second generic card would duplicate it.
-		var kinds []string
-		for _, k := range []string{"mysql", "postgres", "files", "youtrack"} {
-			if e.BlockedConnection == k || strings.HasSuffix(e.BlockedConnection, "-"+k) {
-				kinds = append(kinds, k)
-			}
+		grants, err := q.db().TaskStallPendingConnectionGrants(q.ctx(), &t.ID)
+		if err != nil {
+			return "", err
 		}
-		if len(kinds) > 0 {
-			pending, err := q.db().TaskStallPendingConnectionGrant(q.ctx(), db.TaskStallPendingConnectionGrantParams{TaskID: &t.ID, Kinds: kinds})
-			if err != nil || pending {
-				return "", err
-			}
+		if slices.ContainsFunc(grants, func(g db.TaskStallPendingConnectionGrantsRow) bool {
+			return pendingGrantMayServe(g, e.BlockedConnection)
+		}) {
+			return "", nil
 		}
 	}
 	owner := ownerEmail(q)
@@ -705,4 +702,21 @@ func init() {
 	} {
 		telegramWords["en"][name], telegramWords["ru"][name] = words[0], words[1]
 	}
+}
+
+// pendingGrantMayServe: a pending grant has no connection yet, so it covers a missing connection only when
+// its provisioning could name it: the project's own kind name, or a name carrying the grant's server.
+func pendingGrantMayServe(g db.TaskStallPendingConnectionGrantsRow, name string) bool {
+	if name == "" {
+		return false
+	}
+	base := strings.TrimPrefix(accessOSUser(g.ProjectID), "fleet-")
+	if base == "" || base[0] < 'a' || base[0] > 'z' {
+		base = "p" + base
+	}
+	if name == base+"-"+g.Kind {
+		return true
+	}
+	server := strings.Trim(accessNameStrip.ReplaceAllString(strings.ToLower(g.ServerID), "-"), "-")
+	return server != "" && strings.Contains(name, "-"+server+"-"+g.Kind)
 }

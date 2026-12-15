@@ -376,25 +376,38 @@ func (q *Queries) TaskStallPausedPrerequisite(ctx context.Context, taskID string
 	return column_1, err
 }
 
-const taskStallPendingConnectionGrant = `-- name: TaskStallPendingConnectionGrant :one
-SELECT EXISTS (
-  SELECT 1 FROM question qn JOIN access_grant g ON g.question_id=qn.id
-  WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
-    AND g.kind = ANY($2::text[]) AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id
-)::boolean
+const taskStallPendingConnectionGrants = `-- name: TaskStallPendingConnectionGrants :many
+SELECT g.project_id, g.kind, coalesce(g.server_id, '')::text AS server_id
+FROM question qn JOIN access_grant g ON g.question_id=qn.id
+WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
+  AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id
 `
 
-type TaskStallPendingConnectionGrantParams struct {
-	TaskID *string
-	Kinds  []string
+type TaskStallPendingConnectionGrantsRow struct {
+	ProjectID string
+	Kind      string
+	ServerID  string
 }
 
-// A scoped access grant of a matching kind, still asked for this task, already carries the owner decision for its missing connection.
-func (q *Queries) TaskStallPendingConnectionGrant(ctx context.Context, arg TaskStallPendingConnectionGrantParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskStallPendingConnectionGrant, arg.TaskID, arg.Kinds)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
+// Scoped access grants still asked for this task: each may later serve the connection the worker reported missing.
+func (q *Queries) TaskStallPendingConnectionGrants(ctx context.Context, taskID *string) ([]TaskStallPendingConnectionGrantsRow, error) {
+	rows, err := q.db.Query(ctx, taskStallPendingConnectionGrants, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskStallPendingConnectionGrantsRow
+	for rows.Next() {
+		var i TaskStallPendingConnectionGrantsRow
+		if err := rows.Scan(&i.ProjectID, &i.Kind, &i.ServerID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskStallSignals = `-- name: TaskStallSignals :many

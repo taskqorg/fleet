@@ -773,7 +773,7 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		} else if block.reason != "" {
 			evidence.Reason = block.reason
 			evidence.connectionProfileOmission = block.profileOmission
-			if run != nil && run.Report != nil && run.Report.BlockedConnection != nil {
+			if block.missing && run != nil && run.Report != nil && run.Report.BlockedConnection != nil {
 				evidence.BlockedConnection = run.Report.BlockedConnection.Connection
 			}
 			if !block.profileOmission {
