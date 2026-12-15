@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -925,6 +926,34 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 		}
 		if wakeSkipped == 0 {
 			t.Fatalf("expected problem.recovery.wake_skipped_unchanged span on unchanged refresh, got 0")
+		}
+	})
+
+	// The retry read reports the task run budget hard stop that problem_recover would refuse (409 run budget reached).
+	t.Run("run-budget", func(t *testing.T) {
+		const fill = 14
+		retryListed := func(taskID string, runs int) bool {
+			cause := setupScenario(t, taskID, "awaiting-recovery")
+			var have int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE (task_id=$1 OR review_task_id=$1) AND kind='agent_run'`, taskID).Scan(&have); err != nil {
+				t.Fatal(err)
+			}
+			for i := have; i < runs; i++ {
+				lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,review_task_id,directed_by,started_at,ended_at)
+					VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '2 day',now()-interval '1 day')`, fmt.Sprintf("%s-fill-%d", taskID, i), project, taskID, testOwnerEmail)
+			}
+			var id string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE cause=$1 AND state='open'`, cause).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			listed := ownerBotEligible(t, e, id, dutyRun, nil)
+			return slices.Contains(listed, "retry")
+		}
+		if !retryListed("budget-under", fill) {
+			t.Fatal("retry under the run budget must stay eligible")
+		}
+		if retryListed("budget-exhausted", fill+1) {
+			t.Fatal("retry at the run budget must not be listed eligible")
 		}
 	})
 }

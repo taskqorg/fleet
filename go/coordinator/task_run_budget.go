@@ -252,6 +252,13 @@ func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBud
 	if err != nil {
 		return nil, err
 	}
+	return taskRunBudgetAdmission(q, s, t)
+}
+
+// taskRunBudgetAdmission is the read-only admission rule: the run is admitted under the budget, admitted at it by a
+// recorded single-run approval, or refused 409. The apply path (taskRunBudgetCheck, under the task row lock) and
+// the recovery eligibility preview share it.
+func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task) (*taskRunBudgetPending, error) {
 	budget := projectTaskRunBudget(q, firstString(deref(t.ProjectID), s.ProjectID))
 	if budget <= 0 {
 		return nil, nil
