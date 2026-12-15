@@ -204,7 +204,7 @@ func (e *executor) prepareExecutionBrowser(payload any, execution, home string, 
 }
 
 func (e *executor) siteBrowserPreview(payload any, home string) (M, *browserAuthority, error) {
-	config, err := browserConfig(payload, "")
+	config, err := browserConfig(payload, "", "")
 	if err != nil {
 		// Setup findings stay advisory when this project has declared its site access intent.
 		return nil, nil, nil

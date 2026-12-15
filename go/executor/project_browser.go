@@ -108,7 +108,7 @@ func browserRuntime() bool {
 	return isFile(os.Getenv("FLEET_PLAYWRIGHT_MODULE")) && isFile(os.Getenv("FLEET_BROWSER_EXECUTABLE"))
 }
 
-func browserConfig(payload any, origin string) (M, error) {
+func browserConfig(payload any, origin, targetID string) (M, error) {
 	projectID := browserProject(payload)
 	if projectID == "" || (origin == contract.ProductionBrowserOrigin && projectID != contract.ProductionBrowserProject) {
 		return nil, errors.New("browser-project-not-granted")
@@ -144,8 +144,8 @@ func browserConfig(payload any, origin string) (M, error) {
 	}
 	if origin != "" {
 		production := M{"origin": origin}
-		// Owner decision 1B (T-FLT-1110) applies to this exact existing site grant.
-		if contract.SiteCaptureTarget(projectID, origin) {
+		// Owner decision 1B (T-FLT-1110) applies to this exact site target and origin.
+		if contract.SiteCaptureTarget(projectID, targetID, origin) {
 			production["capture"] = true
 		}
 		config["production"] = production
@@ -412,7 +412,7 @@ func newBrowserAuthority(payload any, access contract.BrowserAccessReply) (*brow
 	if err != nil {
 		return nil, err
 	}
-	config, err := browserConfig(payload, origin)
+	config, err := browserConfig(payload, origin, deref(access.TargetId))
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +473,7 @@ func (e *executor) prepareBrowser(payload any, home string) (M, *browserAuthorit
 			return authority.Config, authority, nil
 		}
 	}
-	config, err := browserConfig(payload, "")
+	config, err := browserConfig(payload, "", "")
 	if err != nil {
 		if productionErr != nil {
 			return nil, nil, productionErr

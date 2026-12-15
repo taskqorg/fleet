@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -563,6 +564,19 @@ func TestAgentSiteAccessCaptureTargetIsReadEligible(t *testing.T) {
 	if target, reason := selectSiteTarget(config, roles, "cs", "worker", "coding-worker", "write", "dev-admin"); target == nil || reason != "" || target.Id != "dev-admin" {
 		t.Errorf("write access to dev-admin: got %v, %q", target, reason)
 	}
+	// An omitted id never selects dev-next for a read-only session, even as a verify_read_only default or sole target.
+	sole := siteTestTarget()
+	sole["id"], sole["origin"] = "dev-next", contract.CyprusCaptureOrigin
+	soleConfig, err := parseAgentSiteAccess(jsonBytes(doc{"mode": "web", "defaultTargetId": "dev-next", "targets": []doc{sole}}), roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target, reason := selectSiteTarget(soleConfig, roles, "cs", "worker", "coding-worker", "read", ""); target != nil || reason != "role_or_scope_not_eligible" {
+		t.Errorf("omitted id, read-only dev-next default: got %v, %q", target, reason)
+	}
+	if target, reason := selectSiteTarget(soleConfig, roles, "cs", "worker", "coding-worker", "read", "dev-next"); target == nil || reason != "" {
+		t.Errorf("explicit id, verify_read_only dev-next: got %v, %q", target, reason)
+	}
 	for name, zero := range map[string]*contract.AgentSiteAccess{
 		"nil": nil, "web": {Mode: contract.AgentSiteAccessModeWeb}, "not_a_web_app": {Mode: contract.AgentSiteAccessModeNotAWebApp},
 	} {
@@ -579,6 +593,50 @@ func TestAgentSiteAccessCaptureTargetIsReadEligible(t *testing.T) {
 	} {
 		if text := siteTargetReasonText(reason); !strings.Contains(text, want) {
 			t.Errorf("%s explained as %q", reason, text)
+		}
+	}
+}
+
+// session_start answers the ordered 409 cause with its explanation for an explicit siteTargetId.
+func TestSessionStartExplainsRefusedSiteTarget(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	dev, admin, prod, verify := siteTestTarget(), siteTestTarget(), siteTestTarget(), siteTestTarget()
+	dev["id"], dev["scope"], dev["origin"] = "dev-next", "operator", contract.CyprusCaptureOrigin
+	admin["id"], admin["scope"], admin["origin"] = "dev-admin", "operator", contract.CyprusCaptureOrigin
+	prod["id"], prod["scope"], prod["origin"] = "production", "operator", "https://cyprus.bz"
+	verify["id"], verify["roles"] = "verify", []string{"pm"}
+	cs := siteTestBundle(doc{"mode": "web", "targets": []doc{dev, admin, prod, verify}})
+	cs["settings"].(doc)["id"], cs["settings"].(doc)["roles"] = "cs", doc{"worker": "coding-worker", "pm": "pm"}
+	enabled := resourceReadsEnabled
+	resourceReadsEnabled = true
+	t.Cleanup(func() { resourceReadsEnabled = enabled })
+	var detail contract.ProjectDetailReply
+	e.opInto(t, "project_detail", doc{"projectId": "cs"}, owner, &detail)
+	e.opInto(t, "project_update", doc{"projectId": "cs", "requestId": "site-cs", "baseRevision": detail.Revision, "content": cs}, owner, &projectWriteResult{})
+	empty := siteTestBundle(nil)
+	empty["settings"].(doc)["id"] = "site-empty"
+	e.opInto(t, "project_create", doc{"id": "site-empty", "requestId": "site-empty", "content": empty}, owner, &projectWriteResult{})
+	for _, tc := range []struct {
+		project, role, target string
+		status                int
+		cause, text           string
+	}{
+		{"cs", "worker", "dev-next", http.StatusOK, "", ""},
+		{"cs", "worker", "dev-admin", http.StatusConflict, "scope_not_eligible", "read-only sessions select only verify_read_only targets"},
+		{"cs", "worker", "production", http.StatusConflict, "scope_not_eligible", "read-only sessions select only verify_read_only targets"},
+		{"cs", "worker", "dev-nex", http.StatusConflict, "target_not_declared", "no site target with this id"},
+		{"cs", "worker", "verify", http.StatusConflict, "role_not_bound_to_target", "does not list the session role"},
+		{"cs", "unmapped", "dev-next", http.StatusConflict, "role_not_bound_to_target", "does not list the session role"},
+		{"cs", "unmapped", "dev-nex", http.StatusConflict, "target_not_declared", "no site target with this id"},
+		{"site-empty", "worker", "dev-next", http.StatusConflict, "target_not_declared", "no site target with this id"},
+	} {
+		status, body := e.callJSON(t, "POST", "/api/ops/session_start", doc{"projectId": tc.project, "role": tc.role,
+			"siteTargetId": tc.target, "access": "read", "branch": false, "requestId": "site-" + tc.project + "-" + tc.role + "-" + tc.target,
+			"text": "Capture the invented page."}, owner)
+		text := fmt.Sprint(body)
+		if status != tc.status || !strings.Contains(text, tc.cause) || !strings.Contains(text, tc.text) {
+			t.Errorf("%+v: got %d %s", tc, status, text)
 		}
 	}
 }

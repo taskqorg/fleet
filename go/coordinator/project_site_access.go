@@ -121,8 +121,9 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, project
 	eligible := make([]*contract.AgentSiteTarget, 0, len(config.Targets))
 	for i := range config.Targets {
 		target := &config.Targets[i]
-		if slices.Contains(target.Roles, role) &&
-			(target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly || access == "write") {
+		// A read-only session reaches the capture target only by naming it (decision 1B).
+		if slices.Contains(target.Roles, role) && (access == "write" ||
+			target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly && !readCaptureTarget(projectID, *target)) {
 			eligible = append(eligible, target)
 		}
 	}
@@ -165,7 +166,7 @@ func selectRequestedSiteTarget(config *contract.AgentSiteAccess, roles rawObject
 // readCaptureTarget is the read-only exception of owner decision 1B (T-FLT-1110): only the exact
 // cs dev-next target at its opted-in origin. Only an explicit request reaches it.
 func readCaptureTarget(projectID string, target contract.AgentSiteTarget) bool {
-	return target.Id == contract.CyprusCaptureTargetID && contract.SiteCaptureTarget(projectID, target.Origin)
+	return contract.SiteCaptureTarget(projectID, target.Id, target.Origin)
 }
 
 // siteTargetReasonText tells a worker why a site target was refused, not only the code.

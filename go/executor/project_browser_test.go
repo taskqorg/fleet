@@ -37,19 +37,19 @@ module.exports={chromium:{}};
 	t.Setenv("FLEET_BROWSER_EXECUTABLE", module)
 	// Normal signed StartPayload carries identity separately; normalized settings have no id.
 	payload := M{"projectId": "project", "project": M{"execution": M{"tools": []any{"browser"}}}}
-	cfg, err := browserConfig(payload, "")
+	cfg, err := browserConfig(payload, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg["marker"] = marker
-	if _, err := browserConfig(M{"projectId": "other", "project": M{"id": "project"}}, ""); err == nil {
+	if _, err := browserConfig(M{"projectId": "other", "project": M{"id": "project"}}, "", ""); err == nil {
 		t.Fatal("foreign authoritative identity accepted")
 	}
-	if _, err := browserConfig(M{"project": M{"id": "project"}}, ""); err == nil {
+	if _, err := browserConfig(M{"project": M{"id": "project"}}, "", ""); err == nil {
 		t.Fatal("settings identity granted browser without authoritative projectId")
 	}
 	for _, id := range []any{nil, "", false, 42, []any{"project"}, M{"id": "project"}} {
-		if _, err := browserConfig(M{"projectId": id, "project": M{"id": "project"}}, ""); err == nil {
+		if _, err := browserConfig(M{"projectId": id, "project": M{"id": "project"}}, "", ""); err == nil {
 			t.Fatalf("invalid authoritative identity accepted: %T", id)
 		}
 	}
@@ -70,11 +70,11 @@ module.exports={chromium:{}};
 		t.Fatalf("denied call attempted browser launch: %v", err)
 	}
 	os.WriteFile(binding, []byte(`{"project":{"previewOrigins":["http://127.0.0.1:4173/admin"]}}`), 0600)
-	if _, err := browserConfig(payload, ""); err == nil {
+	if _, err := browserConfig(payload, "", ""); err == nil {
 		t.Fatal("path accepted as origin")
 	}
 	os.WriteFile(binding, []byte(`{"project":{"production":{"origin":"https://other.invalid","accessFile":"/invented"}}}`), 0600)
-	if _, err := browserConfig(payload, ""); err == nil {
+	if _, err := browserConfig(payload, "", ""); err == nil {
 		t.Fatal("unauthorized production accepted")
 	}
 }
@@ -536,11 +536,11 @@ module.exports={chromium:{}};
 	t.Setenv("FLEET_BROWSER_BINDINGS", "")
 	t.Setenv("FLEET_PLAYWRIGHT_MODULE", module)
 	t.Setenv("FLEET_BROWSER_EXECUTABLE", module)
-	cfg, err := browserConfig(M{"projectId": "fleet"}, "https://fleet.ufobe.com")
+	cfg, err := browserConfig(M{"projectId": "fleet"}, "https://fleet.ufobe.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := browserConfig(M{"projectId": "another"}, "https://fleet.ufobe.com"); err == nil {
+	if _, err := browserConfig(M{"projectId": "another"}, "https://fleet.ufobe.com", ""); err == nil {
 		t.Fatal("managed production granted to another project")
 	}
 	pipe, err := browserPipe(M{"clientId": "invented-id", "clientSecret": "invented-production-secret"})
