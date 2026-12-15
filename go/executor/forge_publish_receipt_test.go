@@ -214,7 +214,8 @@ printf '[{"iid":232,"web_url":"https://gitlab.ufobe.com/gradus/cyprusbz-next/-/m
 			if err := json.Unmarshal([]byte(body), &rec); err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.TrimSpace(string(pushed)); got != readSHA || rec.HeadSha != got {
+			// The push source is the pinned commit resolved as an object ("<sha>^{commit}").
+			if got := strings.TrimSuffix(strings.TrimSpace(string(pushed)), "^{commit}"); got != readSHA || rec.HeadSha != got {
 				t.Fatalf("%s receipt and push differ: pushed=%s receipt=%s (read %s, branch moved to %s)",
 					server, got, rec.HeadSha, readSHA, movedSHA)
 			}
