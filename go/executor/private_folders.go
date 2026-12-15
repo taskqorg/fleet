@@ -166,7 +166,7 @@ func claudePrivateRules(folders []string, protect ...string) []string {
 
 // claudePrivateSettings is the --settings JSON carrying claudePrivateRules.
 func claudePrivateSettings(folders []string, protect ...string) string {
-	return enc(M{"permissions": M{"deny": claudePrivateRules(folders, protect...)}})
+	return enc(M{"permissions": M{"deny": append(claudePrivateRules(folders, protect...), claudeInstallRules()...)}})
 }
 
 // shellWords are the ways a shell quoting library may write one word: bare, single-quoted, double-quoted and with
@@ -185,7 +185,14 @@ func shellWords(v string) []string {
 // own sandboxes, and a sandbox cannot nest in another. The profile keeps the executable and the spec unwritable (exceptionWriteDeny), so the
 // exception never runs another spec. Without a spec there is no exception.
 func privateShellScript(profile, executor, spec, sandbox string) string {
-	sq := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
+	return privateShellScriptExec(executor, spec, "exec "+shQuote(sandbox)+" -f "+shQuote(profile)+" /bin/bash -c \"$cmd\"\n")
+}
+
+func shQuote(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
+
+// privateShellScriptExec is the prefix script with its final line (what runs every other command).
+func privateShellScriptExec(executor, spec, last string) string {
+	sq := shQuote
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\ncmd=$*\n")
 	if spec != "" {
@@ -195,7 +202,7 @@ func privateShellScript(profile, executor, spec, sandbox string) string {
 			}
 		}
 	}
-	b.WriteString("exec " + sq(sandbox) + " -f " + sq(profile) + " /bin/bash -c \"$cmd\"\n")
+	b.WriteString(last)
 	return b.String()
 }
 
@@ -203,10 +210,17 @@ func privateShellScript(profile, executor, spec, sandbox string) string {
 // the spec) into dir and returns the prefix's path.
 func writePrivateShell(dir, executor, spec string, folders []string) (string, error) {
 	profile := filepath.Join(dir, "private-folders.sb")
-	if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(folders)+exceptionWriteDeny(executor, spec)), 0o600); err != nil {
+	if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(folders)+exceptionWriteDeny(executor, spec)+installWriteDeny()), 0o600); err != nil {
 		return "", err
 	}
 	wrapper := filepath.Join(dir, "private-shell.sh")
+	if runtime.GOOS == "linux" { // bwrap: read-only binds over the install paths, the executable and the spec
+		argv := append([]string{"bwrap"}, bwrapGuardArgs(executor, spec)...)
+		for i, a := range argv {
+			argv[i] = shQuote(a)
+		}
+		return wrapper, os.WriteFile(wrapper, []byte(privateShellScriptExec(executor, spec, "exec "+strings.Join(argv, " ")+" /bin/bash -c \"$cmd\"\n")), 0o700)
+	}
 	return wrapper, os.WriteFile(wrapper, []byte(privateShellScript(profile, executor, spec, "/usr/bin/sandbox-exec")), 0o700)
 }
 
@@ -230,7 +244,7 @@ func claudeBindCodeSpec(c *exec.Cmd, servers M, folders []string) error {
 			wrapper = v
 		}
 	}
-	if spec == "" || wrapper == "" || len(folders) == 0 {
+	if spec == "" || wrapper == "" {
 		return nil
 	}
 	if i := slices.Index(c.Args, "--settings"); i >= 0 && i+1 < len(c.Args) {
@@ -259,6 +273,9 @@ func codexPrivatePermissions(folders []string, mode, root string, writable []str
 				fs[w] = "write"
 			}
 		}
+	}
+	for _, p := range installPaths() { // read-only, even for full access: the trusted install paths
+		fs[p] = "read"
 	}
 	for _, f := range folders {
 		fs[f] = "none"

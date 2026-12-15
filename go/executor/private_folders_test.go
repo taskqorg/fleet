@@ -66,7 +66,7 @@ func TestPrivateDenyReachesEverySandboxProfile(t *testing.T) {
 		t.Errorf("deny profile %q", deny)
 	}
 	sh := darwinShellProfileDeny([]string{"/w"}, nil, nil, nil, true, folders)
-	if !strings.HasSuffix(sh, deny) { // last rule wins: nothing allows the folders after the deny
+	if !strings.HasSuffix(sh, deny+installWriteDeny()) { // last rule wins: nothing allows the folders or install paths after the deny
 		t.Errorf("shell profile does not end with the deny: %q", sh)
 	}
 	if got := darwinShellProfileDeny(nil, nil, nil, nil, false, nil); strings.Contains(got, "deny file-read* file-write*") {
@@ -312,9 +312,8 @@ func TestClaudePrivateCodeSpecBindsLaunch(t *testing.T) {
 	if err := writeCodeSpec(spec, "{}"); err != nil {
 		t.Errorf("a later launch could not rewrite the read-only spec: %v", err)
 	}
-	// No folders (Linux, Windows): nothing is bound.
+	// No shell prefix (a host with no shell guard): nothing is bound.
 	c = exec.Command("claude")
-	c.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + wrapper}
 	if err := claudeBindCodeSpec(c, servers, nil); err != nil || len(c.Args) != 1 {
 		t.Errorf("bound without folders: %v %q", err, c.Args)
 	}

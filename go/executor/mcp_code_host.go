@@ -276,6 +276,7 @@ func darwinShellProfileDeny(roots, protected, hidden, visible []string, network 
 			` (global-name "com.apple.trustd.agent") (global-name "com.apple.SecurityServer") (global-name "com.apple.ocspd"))`)
 	}
 	b.WriteString(privateDenyProfile(private))
+	b.WriteString(installWriteDeny())
 	return b.String()
 }
 
@@ -295,7 +296,10 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 	if !policy.Sandbox {
 		// Claude's sh has no shell sandbox; on macOS the private folders are still refused, by this one sandbox-exec.
 		if folders := privateFolders(); len(folders) > 0 {
-			return append([]string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + privateDenyProfile(folders) + exceptionWriteDeny(selfPath, codeSpecPath)}, run...), nil
+			return append([]string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + privateDenyProfile(folders) + exceptionWriteDeny(selfPath, codeSpecPath) + installWriteDeny()}, run...), nil
+		}
+		if bwrapGuardOK() { // Linux: the install paths read-only
+			return append(append([]string{"bwrap"}, bwrapGuardArgs(selfPath, codeSpecPath)...), run...), nil
 		}
 		return run, nil
 	}

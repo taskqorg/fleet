@@ -123,6 +123,28 @@ The host functions mirror what the harness's own tools may do in this execution:
 | `claude` | With `Read`, `Grep`, `Glob` or `Bash` in `tools`. | `write` with `Write`, `edit` with `Edit`. | With `Bash`, without a sandbox, because Fleet runs Claude's own `Bash` without one (`--permission-mode dontAsk`). |
 | `antigravity`, `acp` | Read roots. | Unavailable. | Unavailable. |
 
+#### Trusted install paths
+
+What runs as the executor user outside every agent sandbox must not be writable from one: a sandboxed shell that created a release folder and repointed `current` (or edited the unit) would run its own binary unsandboxed at the next restart or update. `installPaths` (`go/executor/install_paths.go`) names these paths, each as written and resolved, and every launch surface that can write refuses them:
+
+| Host | Trusted paths (all under the executor user's home unless noted) |
+|---|---|
+| owner-mac | `~/releases` (release folders, `current`, `previous`, the updater, payload caches), the releases folder the running binary came from, `~/Library/LaunchAgents` (`com.ufobe.fleet-executor` and `fleet-update` plists), `~/.config/fleet` (`executor.env`, host secret), `<data dir>/update` (`update.json`, `update-state.json`, lock) |
+| Linux, WSL | `~/releases`, `~/.config/systemd/user` (units, drop-ins, `fleet-update.path`), `~/.config/fleet`, `<data dir>/update` |
+| pds18 | The same for `fleet`. The executor's `/opt/fleet-agent/releases` and the updater's `/opt/fleet/update` are root-owned, so `fleet-agent` cannot write them at all. |
+
+| Surface | Denial |
+|---|---|
+| Code Mode `sh` sandbox and the Claude `sh` profile, macOS | `(deny file-write* (subpath <path>))` after every allow, and a literal deny on each folder above (renaming `~/.config` moves the unit folder away). `EPERM`. |
+| Claude native `Bash` | The same profile through `CLAUDE_CODE_SHELL_PREFIX`. On Linux the prefix runs `bwrap --bind / / --ro-bind <path> <path>` over each existing path (`EROFS`), when `bwrap` starts; otherwise the Bash stays unguarded, a known gap. |
+| Claude `Edit` and `Write` | `Edit(//<path>)` and `Edit(//<path>/**)` deny rules, in any case on macOS. |
+| Codex | On macOS the permission profile sets each path to `read`, also for full access. On Linux workspace-write already writes only the worktree and its writable roots. With `settings.sandbox: false` on Linux the owner chose no sandbox. |
+| Antigravity | The agent's own tools are not wrapped, as for the private folders: a known gap. Fleet's ACP file and terminal operations are denied. |
+
+- The updater is not an agent surface: it runs from its own unit outside every sandbox, so it still installs releases, repoints `current` and writes the state.
+- Known gaps: on Linux a bind guards the paths but not the folders above them (renaming `~/.config` moves `~/.config/systemd/user` away), and a folder that does not exist when the shell starts is not bound. The root-owned install root of pds18 closes both; moving owner-mac and WSL to it is the follow-up ([self-update §3.1](fleet-self-update.md#31-layout)).
+- Tests: the install path list and its rules; a sandboxed shell that tries to create a release, repoint `current`, edit the unit and the env file and write the update state gets `EPERM` (macOS `sandbox-exec`) or `EROFS` (Linux `bwrap`) on every attempt while the worktree stays writable, and the updater's own writes in the same stand-in tree succeed.
+
 #### Private folders on macOS
 
 A macOS host denies the owner's private folders to every harness launch surface, so a read fails with `EPERM` and macOS shows no TCC dialog for the executor. One list feeds all surfaces (`privateFolders` in `go/executor/private_folders.go`): the executor user's `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Pictures` (Photos libraries included), `~/Music`, `~/Movies`, `~/Library/Photos`, `~/Library/Mobile Documents`, `~/Library/Application Support/AddressBook`, `~/Library/Messages`, and `/Volumes` (network volumes and external disks). Other platforms have no list.
