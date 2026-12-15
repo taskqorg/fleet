@@ -1410,7 +1410,7 @@ WITH stuck AS (
        '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\m(t-[a-z0-9]+-[0-9]+|p-[0-9]+)\M', '<ref>', 'g'),
      '[[:space:]]+', ' ', 'g'), ' .') AS reason, phase_at
  FROM problem
- WHERE state = 'open' AND phase = 'stuck' AND source <> 'stuck-cluster'
+ WHERE state = 'open' AND closed_at IS NULL AND phase = 'stuck' AND source <> 'stuck-cluster'
    AND ($2::text IS NULL OR project_id = $2::text)
 ), sampled AS (
  SELECT seq, project, source, reason, phase_at, row_number() OVER (PARTITION BY project, source, reason ORDER BY seq) AS sample
