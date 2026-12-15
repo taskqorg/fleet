@@ -18,6 +18,8 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 		"automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original",
 		"optional followup artifacts", "different head", "different review head", "later different head",
 		"unrelated session", "unrelated intervening turn", "unrelated turn with verifier original", "unrelated original", "unadmitted check",
+		"closure wake reportless", "closure wake with report", "failed report then wake", "failed report then wake with originals",
+		"wake with own original", "wake after purged verifier original", "wake after purged one of two verifier originals", "unrelated session wake",
 		"wrong key", "late check", "missing original", "missing publisher with verifier original", "deleted original",
 		"unrelated turn with deleted publisher original", "duplicate publication after unrelated turn", "refused check artifact", "rejected publisher",
 	} {
@@ -108,9 +110,40 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			addRun(verifier, verifierSession, now.Add(-time.Minute), now, report)
 			var verifierOriginal string
 			if name == "required verifier original" || name == "missing publisher with verifier original" ||
-				name == "unrelated turn with verifier original" || name == "unrelated turn with deleted publisher original" {
+				name == "unrelated turn with verifier original" || name == "unrelated turn with deleted publisher original" ||
+				strings.HasPrefix(name, "closure wake") || name == "failed report then wake with originals" || name == "wake with own original" ||
+				strings.HasPrefix(name, "wake after purged") {
 				verifierOriginal = newID()
 				saveArtifact(verifierOriginal, verifier, "check.txt", true)
+			}
+			if name == "wake after purged verifier original" || name == "wake after purged one of two verifier originals" {
+				sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", verifierOriginal, now)
+			}
+			if name == "wake after purged one of two verifier originals" {
+				saveArtifact(newID(), verifier, "check2.txt", true)
+			}
+			var wakeOriginal string
+			tailAt := now.Add(time.Second)
+			tail := func(data doc, sid string) string {
+				id := newID()
+				addRun(id, sid, tailAt, tailAt.Add(time.Second), data)
+				tailAt = tailAt.Add(2 * time.Second)
+				return id
+			}
+			switch name {
+			case "closure wake reportless", "wake after purged verifier original", "wake after purged one of two verifier originals":
+				tail(doc{}, session)
+			case "closure wake with report":
+				tail(doc{"report": doc{"outcome": "succeeded", "summary": "Closed the earlier problem."}}, session)
+			case "failed report then wake", "failed report then wake with originals":
+				failed := tail(doc{"report": doc{"outcome": "failed"}}, session)
+				sql("UPDATE execution SET state='failed' WHERE id=$1", failed)
+				tail(doc{}, session)
+			case "wake with own original":
+				wakeOriginal = newID()
+				saveArtifact(wakeOriginal, tail(doc{"report": doc{"outcome": "succeeded"}}, session), "wake.txt", true)
+			case "unrelated session wake":
+				tail(doc{}, other)
 			}
 			if name != "unadmitted check" {
 				deadline := now.Add(time.Minute)
@@ -177,7 +210,8 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch name {
-			case "automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original", "optional followup artifacts":
+			case "automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original", "optional followup artifacts",
+				"closure wake reportless", "closure wake with report":
 				expected := []string{artifact}
 				if verifierOriginal != "" {
 					expected = append(expected, verifierOriginal)
@@ -191,6 +225,11 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id, content_hash, size FROM artifact WHERE id=$1", artifact).Scan(&owner, &digest, &size)
 				if err != nil || owner != publisher || digest != strings.Repeat("a", 64) || size != 12 {
 					t.Fatalf("publisher original owner=%s digest=%s size=%d (%v)", owner, digest, size, err)
+				}
+			case "wake with own original":
+				// The wake's own result is selected; it never carries the earlier originals.
+				if !slices.Equal(accepted, []string{wakeOriginal}) {
+					t.Fatalf("accepted=%v, want the wake's own original %s", accepted, wakeOriginal)
 				}
 			default:
 				if len(accepted) != 0 || row.DeliveredResult != nil || row.AcceptanceEvidence != nil {
