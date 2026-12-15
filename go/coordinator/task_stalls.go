@@ -631,10 +631,11 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 			}
 			return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true})
 		}
-		var staleFailedCopy bool
+		// A card stored without text (Q-CBZ-528) is regenerated like a stale-copy card.
+		staleFailedCopy := strings.TrimSpace(row.Text) == ""
 		if d.Key.Kind == recoveryExhaustedStall && d.Key.TaskID != "" {
 			if t, err := taskLoad(q, d.Key.TaskID); err == nil {
-				staleFailedCopy = stallCardHasFailedCopy(row.Text, t)
+				staleFailedCopy = staleFailedCopy || stallCardHasFailedCopy(row.Text, t)
 			} else if !errors.Is(err, errNotFound) {
 				return err
 			}

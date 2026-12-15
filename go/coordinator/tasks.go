@@ -997,6 +997,9 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 			}
 		}
 	}
+	if strings.TrimSpace(a.Text) == "" {
+		return "", refuseEmptyQuestion(q, a.Kind, a.TaskID, a.ProjectID, deref(a.AskedBy))
+	}
 	if a.ID == "" {
 		a.ID = newID()
 	}
@@ -1030,6 +1033,29 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 		}
 	}
 	return a.ID, nil
+}
+
+// refuseEmptyQuestion is the one refusal of a question with no text: an error log, and a Problem raised once this transaction rolls back.
+func refuseEmptyQuestion(q *Request, kind, task, project, askedBy string) error {
+	slog.Error("question refused: empty text", "kind", kind, "task", task, "project", project, "askedBy", askedBy)
+	app := q.app
+	afterRollback(q, func() { recordEmptyQuestionRefusal(app, kind, task, project) })
+	return fail(400, "A question needs text")
+}
+
+func recordEmptyQuestionRefusal(app *App, kind, task, project string) {
+	if app == nil {
+		return
+	}
+	err := app.store.Write(context.Background(), nil, []string{GLOBAL}, func(q *Request) error {
+		return problemRaise(q, "empty-question", Problem{
+			Cause: "problem:empty-question:" + firstString(project, "system") + ":" + kind, Rule: "empty-question", ProjectID: project, RefreshText: true,
+			Text: fmt.Sprintf("Fleet refused to create a %s question with empty text (task %s).", kind, firstString(task, "none")),
+		})
+	})
+	if err != nil {
+		slog.Error("empty question problem not recorded", "err", err)
+	}
 }
 
 // addressToManagingBot routes task decisions and agent questions to the managing bot.

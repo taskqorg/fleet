@@ -787,7 +787,10 @@ func init() {
 		if _, err := projectContext(q, r.ProjectId); err != nil {
 			return contract.QuestionAskReply{}, err
 		}
-		if r.RequestId == "" || r.Text == "" || len([]rune(r.Text)) > 2000 {
+		if strings.TrimSpace(r.Text) == "" {
+			return contract.QuestionAskReply{}, refuseEmptyQuestion(q, "question_ask", "", r.ProjectId, "")
+		}
+		if r.RequestId == "" || len([]rune(r.Text)) > 2000 {
 			return contract.QuestionAskReply{}, fail(400, "Expected question text and requestId")
 		}
 		options, err := questionOptions(r.Options)

@@ -63,9 +63,6 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		return nil, fail(400, "Expected requestId")
 	}
 	question := deref(r.Question)
-	if question == "" {
-		return nil, fail(400, "Expected question")
-	}
 	taskLaunch := isTrue(r.TaskLaunch)
 	link, err := q.db().AgentExecutionLink(q.ctx(), eid)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -98,6 +95,16 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 			return nil, err
 		}
 	}
+	s, err := sessionByID(q, e.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if projectID == "" {
+		projectID = s.ProjectID
+	}
+	if strings.TrimSpace(question) == "" {
+		return nil, refuseEmptyQuestion(q, "agent", taskID, projectID, "execution:"+eid)
+	}
 	if old, err := agentQuestionsList(q, db.AgentQuestionsParams{ExecutionID: &eid, RequestID: &rid}); err != nil {
 		return nil, err
 	} else if len(old) > 0 {
@@ -107,13 +114,7 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		}
 		return recOf(old[0]), nil
 	}
-	s, err := sessionByID(q, e.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if projectID == "" {
-		projectID = s.ProjectID
-	}
+
 	options, err := questionOptions(r.Options)
 	if err != nil {
 		return nil, err

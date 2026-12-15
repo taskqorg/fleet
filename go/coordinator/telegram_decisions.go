@@ -395,7 +395,7 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 			wait = strings.TrimSpace(silence + "\n" + wait)
 		}
 	case kind == "act":
-		question, details = telegramCardSubstance(telegramCardText(row.Text, lang)), ""
+		question, details = telegramCardSummary(telegramCardText(row.Text, lang), data.StallEscalation), ""
 		if row.Kind == "secret" {
 			question = telegramKeyRequestCopy(row.Options, lang)
 		}
@@ -439,7 +439,7 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 	spec.Details = telegramCardText(details, lang)
 	if data.Approval == nil {
 		if kind != "acceptance" && (!open || len(choices) > 0) {
-			spec.Summary = telegramCardSubstance(spec.Summary)
+			spec.Summary = telegramCardSummary(spec.Summary, data.StallEscalation)
 		}
 		if data.StallEscalation && len(data.StallCardEvidence) > 0 {
 			// Excerpt each source so long worker prose cannot hide the duty note.
