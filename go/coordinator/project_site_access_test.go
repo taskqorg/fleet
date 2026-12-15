@@ -571,8 +571,13 @@ func TestAgentSiteAccessCaptureTargetIsReadEligible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target, reason := selectSiteTarget(soleConfig, roles, "cs", "worker", "coding-worker", "read", ""); target != nil || reason != "role_or_scope_not_eligible" {
-		t.Errorf("omitted id, read-only dev-next default: got %v, %q", target, reason)
+	for _, access := range []string{"read", "write"} {
+		if target, reason := selectSiteTarget(soleConfig, roles, "cs", "worker", "coding-worker", access, ""); target != nil || reason != "role_or_scope_not_eligible" {
+			t.Errorf("omitted id, %s access, dev-next default: got %v, %q", access, target, reason)
+		}
+	}
+	if target, reason := selectSiteTarget(config, roles, "cs", "worker", "coding-worker", "write", ""); target != nil || reason != "target_selection_required" {
+		t.Errorf("omitted id, write access, dev-next among several: got %v, %q", target, reason)
 	}
 	if target, reason := selectSiteTarget(soleConfig, roles, "cs", "worker", "coding-worker", "read", "dev-next"); target == nil || reason != "" {
 		t.Errorf("explicit id, verify_read_only dev-next: got %v, %q", target, reason)

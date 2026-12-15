@@ -86,7 +86,7 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
 - Read-only capture exception (decision 1B): a read-only session of project `cs` can select the target
   `dev-next` whatever its scope, only when it passes `siteTargetId: "dev-next"`, the target's origin is
   `https://dev-next.cyprus.bz` and the target lists the session role. An omitted `siteTargetId` never
-  selects it for a read-only session, even as the default or sole `verify_read_only` target. Capture is
+  selects it, for any session access, even as the default or sole eligible target. Capture is
   enabled only for the selected target `dev-next` at that origin; production `https://cyprus.bz` and every
   other target ID at that origin stay non-capturable.
 - A refused explicit `siteTargetId` answers 409 with the first failing cause and its explanation, checked in

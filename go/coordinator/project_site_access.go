@@ -101,7 +101,7 @@ func validSiteProbe(t contract.AgentSiteTarget) bool {
 
 // selectSiteTarget shares selection rules between the mediator and the current-run projection.
 // Read-only execution access cannot select an operator principal, except an explicit request for the
-// screenshot-opted target (readCaptureTarget). A declared default applies only when eligible.
+// screenshot-opted target (captureTarget). A declared default applies only when eligible.
 func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, projectID, role, profile, access, targetID string) (*contract.AgentSiteTarget, string) {
 	if targetID != "" {
 		return selectRequestedSiteTarget(config, roles, projectID, role, profile, access, targetID)
@@ -121,9 +121,9 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, project
 	eligible := make([]*contract.AgentSiteTarget, 0, len(config.Targets))
 	for i := range config.Targets {
 		target := &config.Targets[i]
-		// A read-only session reaches the capture target only by naming it (decision 1B).
-		if slices.Contains(target.Roles, role) && (access == "write" ||
-			target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly && !readCaptureTarget(projectID, *target)) {
+		// A session reaches the capture target only by naming it (decision 1B).
+		if slices.Contains(target.Roles, role) && !captureTarget(projectID, *target) &&
+			(target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly || access == "write") {
 			eligible = append(eligible, target)
 		}
 	}
@@ -157,15 +157,15 @@ func selectRequestedSiteTarget(config *contract.AgentSiteAccess, roles rawObject
 	if role == "" || profile == "" || rawText(roles[role]) != profile || !slices.Contains(target.Roles, role) {
 		return nil, "role_not_bound_to_target"
 	}
-	if target.Scope != contract.AgentSiteAccessScopeVerifyReadOnly && access != "write" && !readCaptureTarget(projectID, *target) {
+	if target.Scope != contract.AgentSiteAccessScopeVerifyReadOnly && access != "write" && !captureTarget(projectID, *target) {
 		return nil, "scope_not_eligible"
 	}
 	return target, ""
 }
 
-// readCaptureTarget is the read-only exception of owner decision 1B (T-FLT-1110): only the exact
+// captureTarget is the screenshot opt-in of owner decision 1B (T-FLT-1110): only the exact
 // cs dev-next target at its opted-in origin. Only an explicit request reaches it.
-func readCaptureTarget(projectID string, target contract.AgentSiteTarget) bool {
+func captureTarget(projectID string, target contract.AgentSiteTarget) bool {
 	return contract.SiteCaptureTarget(projectID, target.Id, target.Origin)
 }
 
