@@ -1724,6 +1724,9 @@ func TestWorkerDoneExperimentNeedsVerdict(t *testing.T) {
 		{"punctuation evidence", "Verdict: confirmed !\nRecommendation: adopt\nNext tasks: none", false},
 		{"ellipsis evidence", "Verdict: refuted …\nRecommendation: drop\nNext tasks: none", false},
 		{"backtick status", "Verdict: `inconclusive`\nMissing evidence: more runs\nRecommendation: retry\nNext tasks: none", false},
+		{"two statuses", "Verdict: confirmed/refuted\nRecommendation: adopt\nNext tasks: none", false},
+		{"linked status", "Verdict: [confirmed](https://example.invalid)\nRecommendation: adopt\nNext tasks: none", false},
+		{"linked evidence", "Verdict: confirmed, [12/12 runs](https://example.invalid)\nRecommendation: adopt\nNext tasks: none", true},
 		{"backtick status with evidence", "Verdict: `confirmed`, 12/12 runs\nRecommendation: adopt\nNext tasks: none", true},
 		{"empty next tasks", "Verdict: confirmed, 12/12 runs passed the rule\nRecommendation: adopt\nNext tasks:", true},
 		{"confirmed", "**Verdict:** confirmed, 12/12 runs passed the rule\nRecommendation: adopt\nNext tasks: none", true},
@@ -1753,6 +1756,7 @@ func TestAcceptTaskResultRefusesExperimentWithoutVerdict(t *testing.T) {
 		{"verdict", verdict, "", true},
 		{"verdict then reportless turn", verdict, `{}`, true},
 		{"verdict then failed report", verdict, `{"report":{"outcome":"failed","summary":"x"}}`, true},
+		{"verdict then reportless pipeline", verdict, "pipeline", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -1762,7 +1766,11 @@ func TestAcceptTaskResultRefusesExperimentWithoutVerdict(t *testing.T) {
 			if tc.later != "" {
 				later := newID()
 				lifecycleTask(t, e, newID(), newID(), later, "succeeded")
-				lifecycleSQL(t, e, `UPDATE execution SET task_id=$2, session_id=$3, data=$4::jsonb WHERE id=$1`, later, id, sid, tc.later)
+				if tc.later == "pipeline" {
+					lifecycleSQL(t, e, `UPDATE execution SET task_id=$2, session_id=$3, kind='pipeline_run', data='{}' WHERE id=$1`, later, id, sid)
+				} else {
+					lifecycleSQL(t, e, `UPDATE execution SET task_id=$2, session_id=$3, data=$4::jsonb WHERE id=$1`, later, id, sid, tc.later)
+				}
 			}
 			err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				return experimentAcceptanceRefusal(q, id)

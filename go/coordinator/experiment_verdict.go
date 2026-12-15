@@ -7,7 +7,11 @@ import (
 	"fleet/coordinator/db"
 )
 
-var contentWord = regexp.MustCompile(`[\p{L}\p{N}]+`)
+var (
+	contentWord     = regexp.MustCompile(`[\p{L}\p{N}]+`)
+	linkDestination = regexp.MustCompile(`\]\([^)]*\)`)
+	verdictStatus   = map[string]bool{"confirmed": true, "refuted": true, "inconclusive": true}
+)
 
 // experimentVerdictMissing: the parts an experiment task's hand-in lacks (specq engineering/task-planning.md#experiment-tasks).
 // The one owner of this decision; worker_done calls it for a task whose completionRequirements.experiment is true.
@@ -26,14 +30,20 @@ func experimentVerdictMissing(summary string) []string {
 		return contentWord.FindAllString(strings.ToLower(v), -1)
 	}
 	var missing []string
-	verdict := words("Verdict")
-	status := ""
-	if len(verdict) > 0 {
-		status = verdict[0]
+	// A Markdown link destination is not text, and a second status word is not evidence.
+	v, _ := field("Verdict")
+	verdict := contentWord.FindAllString(strings.ToLower(linkDestination.ReplaceAllString(v, "]")), -1)
+	status, evidence := "", 0
+	for i, w := range verdict {
+		if i == 0 {
+			status = w
+		} else if !verdictStatus[w] {
+			evidence++
+		}
 	}
 	switch status {
 	case "confirmed", "refuted", "inconclusive":
-		if len(verdict) < 2 {
+		if evidence == 0 {
 			missing = append(missing, "evidence against the decision rule on the Verdict line")
 		}
 		if status == "inconclusive" && len(words("Missing evidence")) == 0 {
@@ -61,8 +71,8 @@ func experimentAcceptanceRefusal(q *Request, taskID string) error {
 		return nil
 	}
 	var summary string
-	// The latest confirmed success, as earlier-result acceptance selects it: a later reportless or failed turn does not hide it.
-	if latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Earlier: true}); err == nil {
+	// The latest succeeded agent work report: a later reportless or failed turn, or a reportless pipeline run, does not hide it.
+	if latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, ImplementationReport: true, Earlier: true}); err == nil {
 		if e, err := getExecution(q, latest.ID); err == nil && e.Report != nil && e.Report.Outcome == "succeeded" {
 			summary = deref(e.Report.Summary)
 		}
