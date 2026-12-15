@@ -40,19 +40,20 @@ const (
 )
 
 type workStallEvidence struct {
-	TaskID           string          `json:"taskId,omitempty"`
-	TaskCode         string          `json:"taskCode,omitempty"`
-	ExecutionID      string          `json:"executionId,omitempty"`
-	QuestionID       string          `json:"sourceQuestionId,omitempty"`
-	RecoveryKind     string          `json:"-"`
-	OwnerOnlyReason  OwnerOnlyReason `json:"ownerOnlyReason,omitempty"`
-	Kind             string          `json:"stallKind"`
-	Reason           string          `json:"reason"`
-	Blocker          string          `json:"blocker,omitempty"`
-	Key              *workStallKey   `json:"stallKey,omitempty"`
-	CardFault        string          `json:"cardFault,omitempty"`
-	BlockedTaskCodes []string        `json:"blockedTaskCodes,omitempty"`
-	RecoveryWait     *taskStallWait  `json:"recoveryWait,omitempty"`
+	TaskID            string          `json:"taskId,omitempty"`
+	TaskCode          string          `json:"taskCode,omitempty"`
+	ExecutionID       string          `json:"executionId,omitempty"`
+	QuestionID        string          `json:"sourceQuestionId,omitempty"`
+	RecoveryKind      string          `json:"-"`
+	OwnerOnlyReason   OwnerOnlyReason `json:"ownerOnlyReason,omitempty"`
+	Kind              string          `json:"stallKind"`
+	Reason            string          `json:"reason"`
+	Blocker           string          `json:"blocker,omitempty"`
+	Key               *workStallKey   `json:"stallKey,omitempty"`
+	CardFault         string          `json:"cardFault,omitempty"`
+	BlockedTaskCodes  []string        `json:"blockedTaskCodes,omitempty"`
+	RecoveryWait      *taskStallWait  `json:"recoveryWait,omitempty"`
+	BlockedConnection string          `json:"blockedConnection,omitempty"`
 
 	connectionProfileOmission bool
 }
@@ -772,6 +773,9 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		} else if block.reason != "" {
 			evidence.Reason = block.reason
 			evidence.connectionProfileOmission = block.profileOmission
+			if run != nil && run.Report != nil && run.Report.BlockedConnection != nil {
+				evidence.BlockedConnection = run.Report.BlockedConnection.Connection
+			}
 			if !block.profileOmission {
 				evidence.OwnerOnlyReason = ownerOnlyConnectionGrant
 			}

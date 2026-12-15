@@ -144,9 +144,17 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if e.TaskID != "" && e.OwnerOnlyReason == ownerOnlyConnectionGrant {
 		// The pending scoped grant request is the owner's decision for this missing
 		// connection; a second generic card would duplicate it.
-		pending, err := q.db().TaskStallPendingConnectionGrant(q.ctx(), &t.ID)
-		if err != nil || pending {
-			return "", err
+		var kinds []string
+		for _, k := range []string{"mysql", "postgres", "files", "youtrack"} {
+			if e.BlockedConnection == k || strings.HasSuffix(e.BlockedConnection, "-"+k) {
+				kinds = append(kinds, k)
+			}
+		}
+		if len(kinds) > 0 {
+			pending, err := q.db().TaskStallPendingConnectionGrant(q.ctx(), db.TaskStallPendingConnectionGrantParams{TaskID: &t.ID, Kinds: kinds})
+			if err != nil || pending {
+				return "", err
+			}
 		}
 	}
 	owner := ownerEmail(q)

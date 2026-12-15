@@ -380,13 +380,18 @@ const taskStallPendingConnectionGrant = `-- name: TaskStallPendingConnectionGran
 SELECT EXISTS (
   SELECT 1 FROM question qn JOIN access_grant g ON g.question_id=qn.id
   WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
-    AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id
+    AND g.kind = ANY($2::text[]) AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id
 )::boolean
 `
 
-// A scoped access grant still asked for this task already carries the owner decision for its missing connection.
-func (q *Queries) TaskStallPendingConnectionGrant(ctx context.Context, taskID *string) (bool, error) {
-	row := q.db.QueryRow(ctx, taskStallPendingConnectionGrant, taskID)
+type TaskStallPendingConnectionGrantParams struct {
+	TaskID *string
+	Kinds  []string
+}
+
+// A scoped access grant of a matching kind, still asked for this task, already carries the owner decision for its missing connection.
+func (q *Queries) TaskStallPendingConnectionGrant(ctx context.Context, arg TaskStallPendingConnectionGrantParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskStallPendingConnectionGrant, arg.TaskID, arg.Kinds)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

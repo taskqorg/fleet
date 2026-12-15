@@ -730,7 +730,7 @@ func TestIdleStallReusesBotRoutedQuestion(t *testing.T) {
 // A pending scoped grant request of the same task is the owner's decision for its
 // missing connection: no second generic card. Another task's request or none still gets one.
 func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
-	for _, mode := range []string{"same-task", "other-task", "none"} {
+	for _, mode := range []string{"same-task", "other-task", "other-connection", "none"} {
 		e := openTestCoordinator(t, false)
 		id, other, run := newID(), newID(), newID()
 		lifecycleTask(t, e, id, newID(), run, "cancelled")
@@ -747,7 +747,11 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 		if err := auditTaskLiveness(e.ctx, e.app, time.Now().Add(taskIdleInterval()+time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		lifecycleSQL(t, e, `UPDATE problem SET data=jsonb_set(data,'{ownerOnlyReason}','"connection_grant"') WHERE cause=$1`, taskRecoveryCause(id, "stalled"))
+		blocked := "youtrack"
+		if mode == "other-connection" {
+			blocked = "bugsink" // a pending YouTrack grant does not cover Bugsink
+		}
+		lifecycleSQL(t, e, `UPDATE problem SET data=data||jsonb_build_object('ownerOnlyReason','connection_grant','blockedConnection',$2::text) WHERE cause=$1`, taskRecoveryCause(id, "stalled"), blocked)
 		if mode != "none" {
 			holder := id
 			if mode == "other-task" {

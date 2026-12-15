@@ -177,11 +177,11 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: TaskStallPendingConnectionGrant :one
--- A scoped access grant still asked for this task already carries the owner decision for its missing connection.
+-- A scoped access grant of a matching kind, still asked for this task, already carries the owner decision for its missing connection.
 SELECT EXISTS (
   SELECT 1 FROM question qn JOIN access_grant g ON g.question_id=qn.id
-  WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
-    AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id
+  WHERE qn.task_id=sqlc.arg(task_id) AND qn.state='open' AND qn.tombstoned_at IS NULL
+    AND g.kind = ANY(sqlc.arg(kinds)::text[]) AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id
 )::boolean;
 
 -- name: TaskStallObservationSchedules :many
