@@ -568,6 +568,18 @@ test('the pending rule keys causes by equality, keeps one run clock, and never o
   const refused = await settlePending(receipts, open, 'one', 'wait one', t0 + M); // confirm() never called
   assert.equal(refused.conclusion, 'action_required');
   assert.equal((await settlePending(receipts, open, 'two', 'wait two', t0 + M + 1)).conclusion, 'action_required');
+  // After A expired, B's clock is saved before B's run is published; a refused B publication
+  // leaves A's confirmed conclusion in place, and an unconfirmed B run still ends within the limit.
+  const swap = 'b'.repeat(40);
+  await (await settlePending(receipts, swap, 'A', 'wait A', t0)).confirm();
+  await (await settlePending(receipts, swap, 'A', 'wait A', t0 + M)).confirm();
+  assert.equal((await settlePending(receipts, swap, 'B', 'wait B', t0 + M + 1)).conclusion, null); // confirm() never called
+  const backToA = await settlePending(receipts, swap, 'A', 'wait A', t0 + M + 2);
+  assert.equal(backToA.conclusion, 'action_required');
+  assert.match(backToA.reason, /wait A.*no conclusion after 15 min/);
+  const bExpired = await settlePending(receipts, swap, 'B', 'wait B', t0 + 2 * M + 1);
+  assert.equal(bExpired.conclusion, 'action_required');
+  assert.match(bExpired.reason, /wait B.*no conclusion after 15 min/);
   // A stored record is validated: an older {since} record keeps its start, an unusable one concludes at once.
   const { writeFileSync: write } = await import('node:fs');
   const old = 'c'.repeat(40);

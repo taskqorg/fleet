@@ -29,15 +29,20 @@ export async function settlePending(receipts, head, key, reason, now = Date.now(
     if (record !== null && !validRecord(record, now)) throw new Error('unusable pending record');
     if (record) record.run ??= record.since; // an older record names its start `since`
     if (record?.expired && record.key !== key) {
-      // The new cause's clock is saved only once its run is published, so a refused write
-      // leaves the confirmed conclusion of the old cause in place.
-      return { conclusion: null, reason, confirm: () => receipts.writePending(head, { run: now, key, reason }) };
+      // The new cause's clock is saved now, so its run cannot outlive the limit; the expired record stays
+      // as `prior` until the new run is published, and the old cause returning meanwhile keeps its conclusion.
+      const fresh = { run: now, key, reason };
+      await receipts.writePending(head, { ...fresh, prior: record });
+      return { conclusion: null, reason, confirm: () => receipts.writePending(head, fresh) };
     }
+    if (record?.prior?.key === key && record.key !== key)
+      return { conclusion: 'action_required', reason: record.prior.reason, confirm: async () => {} };
     if (!record) record = { run: now, key, reason };
     record.key = key;
     if (record.expired) return { conclusion: 'action_required', reason: record.reason, confirm: noop };
     if (now - record.run >= PENDING_LIMIT_MS) {
-      const expired = { ...record, reason: withSuffix(reason, ` (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`), expired: true };
+      const { prior, ...rest } = record;
+      const expired = { ...rest, reason: withSuffix(reason, ` (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`), expired: true };
       return { conclusion: 'action_required', reason: expired.reason, confirm: () => receipts.writePending(head, expired) };
     }
     await receipts.writePending(head, record);
