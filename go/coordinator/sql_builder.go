@@ -1096,7 +1096,7 @@ func taskWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 		}
 	}
 	if f.Search != nil {
-		c = append(c, searchWhere(*f.Search, p, taskSearchText, taskSearchFields, true)...)
+		c = append(c, searchWhere(*f.Search, p, taskSearchText, taskSearchFields, withState)...)
 	}
 	return c, nil
 }
@@ -1177,11 +1177,11 @@ func sqlProjectTaskCounts(f rowFilter) (string, []any) {
 		") AS focused FROM task t" + where(conditions) + " GROUP BY t.project_id", args
 }
 
-// sqlTaskStateCounts: the filtered tasks per state, without the state filter (listCount rows, g empty); by group too
-// with G.
+// sqlTaskStateCounts: the filtered tasks per state, with the state filter, so each count is the rows task_page returns for
+// that state (counts-are-views; listCount rows, g empty); by group too with G.
 func sqlTaskStateCounts(f rowFilter, G *taskGroup) (string, []any, error) {
 	p := []any{}
-	c, err := taskWhere(f, &p, false)
+	c, err := taskWhere(f, &p, true)
 	if err != nil {
 		return "", nil, err
 	}

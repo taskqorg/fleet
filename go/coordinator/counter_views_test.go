@@ -37,17 +37,22 @@ func TestCountersCountTheirView(t *testing.T) {
 		}
 		var page contract.TaskPageReply
 		e.opInto(t, "task_page", doc{"filter": filter, "limit": 100}, owner, &page)
-		// The strip counts the view: the per-state counts of the view's states add up to the rows, nothing more or less.
+		// Every state's counter is the row count of that state in this filter: states outside it count 0 (none inflated), and no
+		// two states can swap.
 		var sum int64
-		for _, s := range states {
-			var one contract.TaskPageReply
-			sf := doc{"state": []string{s}}
-			if len(projects) > 0 {
-				sf["projectId"] = projects
+		for _, s := range contract.Vocabulary.Lists["tasks"].States {
+			var want int64
+			if slices.Contains(states, s) {
+				var one contract.TaskPageReply
+				sf := doc{"state": []string{s}}
+				if len(projects) > 0 {
+					sf["projectId"] = projects
+				}
+				e.opInto(t, "task_page", doc{"filter": sf, "limit": 100}, owner, &one)
+				want = int64(len(one.Tasks))
 			}
-			e.opInto(t, "task_page", doc{"filter": sf, "limit": 100}, owner, &one)
-			if page.Counts[s] != int64(len(one.Tasks)) {
-				t.Fatalf("task_page %v %v: chip %s counts %d, its rows are %d", states, projects, s, page.Counts[s], len(one.Tasks))
+			if page.Counts[s] != want {
+				t.Fatalf("task_page %v %v: chip %s counts %d, its rows are %d", states, projects, s, page.Counts[s], want)
 			}
 			sum += page.Counts[s]
 		}
@@ -97,6 +102,12 @@ func TestCountersCountTheirView(t *testing.T) {
 	}
 	for _, l := range projects.Lines {
 		lines += l.InFlight
+		if deref(l.ProjectId) != "desiign" {
+			t.Fatalf("a focused line for project %q, the focus is desiign", deref(l.ProjectId))
+		}
+		if want := rows(projectsRunningTasks(), deref(l.ProjectId)); l.InFlight != want {
+			t.Fatalf("line %s counts %d in flight, its Running rows are %d", deref(l.ProjectId), l.InFlight, want)
+		}
 	}
 	if running := projectsRunningTasks(); catalogue != rows(running) || lines != rows(running, "desiign") {
 		t.Fatalf("projects_view counts %d (catalogue) and %d (focus), the Running view holds %d and %d", catalogue, lines, rows(running), rows(running, "desiign"))
@@ -114,8 +125,13 @@ func TestCountersKeepSearchState(t *testing.T) {
 		('ss-1','T-SS-1','desiign','one','paused','held'),('ss-2','T-SS-2','desiign','two','queued',NULL)`)
 	var page contract.TaskPageReply
 	e.opInto(t, "task_page", doc{"filter": doc{"search": "state:held"}, "limit": 100}, owner, &page)
-	if page.Total != int64(len(page.Tasks)) || len(page.Tasks) != 1 {
+	if page.Total != int64(len(page.Tasks)) || len(page.Tasks) != 1 || page.Counts["held"] != 1 || page.Counts["queued"] != 0 {
 		t.Fatalf("search state:held: %d rows, total %d, counts %v", len(page.Tasks), page.Total, page.Counts)
+	}
+	// An explicit state filter limits the counts to its states as well.
+	e.opInto(t, "task_page", doc{"filter": doc{"view": "Running", "search": "state:queued"}, "limit": 100}, owner, &page)
+	if len(page.Tasks) != 1 || page.Counts["queued"] != 1 || page.Counts["held"] != 0 || page.Counts["failed"] != 0 {
+		t.Fatalf("Running + state:queued: %d rows, counts %v", len(page.Tasks), page.Counts)
 	}
 }
 
