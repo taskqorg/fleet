@@ -57,6 +57,10 @@ func TestCountersCountTheirView(t *testing.T) {
 		return int64(len(page.Tasks))
 	}
 
+	// A pin joins the list (OR-12) and never a count: pin a task outside every view.
+	var pinned contract.PersonSettings
+	e.opInto(t, "person_settings_set", doc{"rowPins": doc{"tasks": []string{"cv-" + itoa(n)}}}, owner, &pinned)
+
 	for _, view := range navSystemViews["tasks"] {
 		if !slices.Equal(view.states, tasksViewStates(t, view.name)) {
 			t.Fatalf("view %s: states differ between the vocabulary and the counters", view.name)

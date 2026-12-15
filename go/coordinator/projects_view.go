@@ -123,8 +123,7 @@ func projectWork(q *Request, f rowFilter) (map[string]contract.ProjectWorkCounts
 		All       int64   `db:"n"`
 		Focused   int64   `db:"focused"`
 	}
-	running, _ := navSystemView("conversations", "Running")
-	sql, args := sqlProjectWorkingCounts(f, running.states)
+	sql, args := sqlProjectWorkingCounts(f)
 	working, err := typedRows[workCount](q, sql, args)
 	if err != nil {
 		return nil, nil, err
