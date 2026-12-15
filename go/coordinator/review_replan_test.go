@@ -1257,11 +1257,14 @@ func TestReviewReplanRebindsAdvancedSameBranchHead(t *testing.T) {
 		foreign  bool   // the advanced head is attributed to another session
 		keepHead *string
 		rebound  bool
+		refused  bool // the old head's retirement was refused before the advance
+		note     string
 	}{
 		{name: "same branch advance", rebound: true},
 		{name: "advance with stale keepHead", keepHead: &oldHead, rebound: true},
-		{name: "other branch", branch: "fleet/other"},
-		{name: "other owner", foreign: true},
+		{name: "refused old-head retirement", refused: true, rebound: true},
+		{name: "other branch", branch: "fleet/other", note: "not the recorded branch"},
+		{name: "other owner", foreign: true, note: "not attributed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := openTestCoordinator(t, false)
@@ -1313,8 +1316,23 @@ func TestReviewReplanRebindsAdvancedSameBranchHead(t *testing.T) {
 					pubBranch = tc.branch
 				}
 				publish(q, newHead, pubBranch, exec)
+				if tc.refused {
+					plan.Change.CloseError = "head moved before the publisher checked it"
+					if err := reviewReplanSave(q, problem, plan); err != nil {
+						return err
+					}
+				}
 				for range 2 { // the second pass is idempotent
-					if err := reviewReplanResume(q, task, problem, &plan); err != nil {
+					if tc.refused {
+						if _, _, err := reviewReplanStep(q, task, time.Now()); err != nil {
+							return err
+						}
+						_, stored, err := reviewReplanLoad(q, taskID)
+						if err != nil {
+							return err
+						}
+						plan = stored
+					} else if err := reviewReplanResume(q, task, problem, &plan); err != nil {
 						return err
 					}
 					want := oldHead
@@ -1326,6 +1344,11 @@ func TestReviewReplanRebindsAdvancedSameBranchHead(t *testing.T) {
 					}
 					if tc.rebound && !strings.HasSuffix(plan.Change.CloseRequestID, sha256hex(jsonBytes([]any{rc.PRProvider, rc.PRHost, rc.PRRepo, rc.PRNumber, branch, newHead}))) {
 						t.Fatalf("retirement must be requested for the new head, got %q", plan.Change.CloseRequestID)
+					}
+					if tc.note != "" {
+						if pr, _ := q.db().ProblemGet(q.ctx(), id); !strings.Contains(pr.Note, tc.note) {
+							t.Fatalf("note must name the failed prerequisite %q, got %q", tc.note, pr.Note)
+						}
 					}
 					if !tc.rebound && plan.Change.ClosePending {
 						t.Fatalf("an unverified binding must not retire the PR")

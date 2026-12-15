@@ -132,6 +132,18 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		r.Change.CloseRefusals = max(r.Change.CloseRefusals, 1)
 		r.Change.CloseAdmissionAttempts = r.Change.CloseRefusals
 	}
+	if r.Change.CloseError != "" && r.Change.ClosedAt == "" && r.AppliedAt != nil {
+		// A refusal on the old head: a verified same-branch advance releases it.
+		pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if open && !reviewReplanSamePR(pr, r.Change) {
+			if _, _, err := reviewReplanRebindHead(q, t, p, &r, pr); err != nil {
+				return "", time.Time{}, err
+			}
+		}
+	}
 	if r.Change.CloseError != "" {
 		return "review replan PR retirement blocked", time.Time{}, nil
 	}
@@ -1184,9 +1196,17 @@ func reviewReplanHeadProof(q *Request, t db.Task, binding reviewConvergenceData)
 func reviewReplanRebindHead(q *Request, t db.Task, p db.Problem, r *reviewReplan, pr db.TaskLatestPublishedPRRow) (bool, string, error) {
 	rc := &r.Change
 	const unverified = "The pull request head advanced after the replan, but its binding is not verified: "
-	if pr.Provider != rc.PRProvider || pr.Host != rc.PRHost || pr.Repo != rc.PRRepo || pr.Number != rc.PRNumber ||
-		pr.Branch != rc.PRBranch || rc.PRHead == "" || pr.HeadSha == rc.PRHead || !contract.ValidPublishingSHA(pr.HeadSha) {
-		return false, "The pull request changed after the replan. The current branch owner and head need verification before continuing.", nil
+	switch {
+	case pr.Provider != rc.PRProvider || pr.Host != rc.PRHost || pr.Repo != rc.PRRepo || pr.Number != rc.PRNumber:
+		return false, unverified + "the open pull request is a different change (provider, host, repository or number).", nil
+	case pr.Branch != rc.PRBranch:
+		return false, unverified + "the open pull request is on branch " + pr.Branch + ", not the recorded branch " + rc.PRBranch + ".", nil
+	case rc.PRHead == "":
+		return false, unverified + "the replan recorded no previous head.", nil
+	case pr.HeadSha == rc.PRHead:
+		return false, "The pull request changed after the replan in a field other than its head. The change binding needs verification before continuing.", nil
+	case !contract.ValidPublishingSHA(pr.HeadSha):
+		return false, unverified + "the observed head is not a valid commit SHA.", nil
 	}
 	_, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
 		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
@@ -1196,7 +1216,16 @@ func reviewReplanRebindHead(q *Request, t db.Task, p db.Problem, r *reviewReplan
 	if sess.TaskID != t.ID || rc.WriterSessionID != "" && sess.ID != rc.WriterSessionID {
 		return false, unverified + "the branch is not owned by this task's writer session.", nil
 	}
-	source, err := executionMaybe(q, pr.SourceExecutionID)
+	// The observed head replaces the published one, so attribution must come from a
+	// publication record of that exact head, never from an older head's source.
+	published, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, "", err
+	}
+	if published.HeadSha != pr.HeadSha {
+		return false, unverified + "no publication record of the new head exists yet.", nil
+	}
+	source, err := executionMaybe(q, published.SourceExecutionID)
 	if err != nil {
 		return false, "", err
 	}
