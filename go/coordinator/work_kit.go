@@ -927,10 +927,29 @@ func startWorkKit(ctx context.Context, a *App) {
 	}
 }
 
+// kitBusyRetry: a pass that left a due item skipped on a busy lock passes its queue again this soon, doubling while
+// the skip repeats and never later than the queue's period, so a short writer holding the lock does not delay the
+// item by a whole period.
+var kitBusyRetry = 100 * time.Millisecond
+
+// busyPending: the last pass of q left a due item skipped on a busy lock.
+func (k *workKit) busyPending(q *kitQueue) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	h := k.health[q.Name]
+	return h != nil && !h.busySince.IsZero()
+}
+
+// kitBusyDelay: the pause before the next pass after the n-th consecutive busy-skipped pass (n from 0).
+func kitBusyDelay(period time.Duration, n int) time.Duration {
+	return min(period, kitBusyRetry<<min(n, 20))
+}
+
 // kitLoop passes each queue of one lane every Period and at once on a wake naming it (an empty name names every
-// queue); one pass at a time.
+// queue); one pass at a time. A pass that left a due item skipped on a busy lock passes again after kitBusyDelay.
 func kitLoop(ctx context.Context, k *workKit, queues []*kitQueue, wake <-chan string) {
 	next := make(map[string]time.Time, len(queues))
+	busy := make(map[string]int, len(queues))
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for ctx.Err() == nil {
@@ -945,6 +964,12 @@ func kitLoop(ctx context.Context, k *workKit, queues []*kitQueue, wake <-chan st
 					log.Printf("work kit: %v", err)
 				}
 				next[q.Name] = time.Now().Add(q.Period)
+				if k.busyPending(q) {
+					next[q.Name] = time.Now().Add(kitBusyDelay(q.Period, busy[q.Name]))
+					busy[q.Name]++
+				} else {
+					busy[q.Name] = 0
+				}
 			}
 			if next[q.Name].Before(soonest) {
 				soonest = next[q.Name]

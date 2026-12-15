@@ -584,7 +584,9 @@ func TestLatestConditionalGet(t *testing.T) {
 // Exercise the install path with its real proof selection and a stubbed dump.
 func TestDumpOnlyForMigrations(t *testing.T) {
 	const version = "1.261111.0"
-	now := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
+	// A fixed clock behind the wall clock: every marker the fixture writes gets its time set explicitly, so no subtest
+	// depends on when it runs (a wall-clock minute boundary used to put a fresh .verified proof after now).
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		name, carried, snapshot, invalidate, reliesOn string
 		age                                           time.Duration
@@ -629,6 +631,9 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 				}
 				if invalidate != "missing" {
 					if err := os.WriteFile(file+".verified", []byte(archiveIdentity(info)), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chtimes(file+".verified", now.Add(-age), now.Add(-age)); err != nil {
 						t.Fatal(err)
 					}
 				}
