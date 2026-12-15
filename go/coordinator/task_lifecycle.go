@@ -1874,7 +1874,7 @@ func withdrawResolvedTaskRecovery(q *Request, t db.Task, proof db.TaskDeliveryRe
 				resolved = append(resolved, decision.ID)
 				continue
 			}
-			selected, err := acceptanceResult(q, t.ID, false, false, !deliverySuppliesResult(t, pr))
+			selected, err := guardedAcceptanceResult(q, t.ID, false, false, !deliverySuppliesResult(t, pr))
 			if err != nil {
 				var conflict *HTTPError
 				if errors.As(err, &conflict) && conflict.Code == 409 {
