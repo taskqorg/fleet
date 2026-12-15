@@ -772,7 +772,9 @@ func TestReviewReplanReportsConfirmedRetirementRefusal(t *testing.T) {
 	const refusal = "close_pr fence: current closure event could not be attributed"
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		plan := reviewReplan{TaskID: taskID, AppliedAt: ptr(time.Now()),
-			Change: reviewConvergenceData{PRRepo: projectpublisher.Repo, PRNumber: 2020, CloseRequestID: "invented-retirement-request", CloseError: refusal}}
+			// The owner's Cancel retires the PR; a Narrow retirement is never admitted (TestReviewReplanNarrowKeepsThePROpen).
+			Change: reviewConvergenceData{PRRepo: projectpublisher.Repo, PRNumber: 2020, CloseRequestID: "invented-retirement-request", CloseError: refusal,
+				AppliedAction: reviewConvergenceCancel}}
 		return problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Review replan", Data: plan})
 	}); err != nil {
 		t.Fatal(err)
@@ -995,28 +997,75 @@ func TestReviewReplanPublishChoiceKeepsQuestionOpenOnMovedHead(t *testing.T) {
 
 // Requirement: a superseded PR retirement that cannot be admitted names the failed precondition and is retried.
 // Risk: P-2808 stored "could not be admitted (internal)" and the task waited with no retry.
-func TestReviewReplanRetriesUnadmittedRetirement(t *testing.T) {
+// T-CBZ-173/174: a Narrow replan closed the open draft MR and started a fresh
+// writer from main. The owner's rule is never to close an unmerged change: the
+// PR stays open and the writer adopts its branch.
+func TestReviewReplanNarrowKeepsThePROpen(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		moved, keep  bool
+		pendingClose bool // an earlier release queued the Narrow retirement
+		handedOut    bool // a host already received that retirement
+		offline      bool // the conversation's earlier host is offline
+	}{
+		{name: "earlier host offline strands unpushed commits", offline: true},
+		{name: "same head"},
+		{name: "moved head without keepHead", moved: true},
+		{name: "moved head with keepHead", moved: true, keep: true},
+		{name: "kept head without an eligible workspace", keep: true},
+		{name: "pending retirement withdrawn", pendingClose: true},
+		{name: "handed-out retirement awaits its receipt", pendingClose: true, handedOut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testReviewReplanNarrowKeepsThePROpen(t, tc.moved, tc.keep, tc.pendingClose, tc.handedOut, tc.offline)
+		})
+	}
+}
+
+func testReviewReplanNarrowKeepsThePROpen(t *testing.T, moved, keep, pendingClose, handedOut, offline bool) {
 	e := openTestCoordinator(t, false)
 	seedFleetReviewProject(t, e)
-	taskID, sid, writer := seedWriterTask(t, e, "Narrow and retire", "Narrowed scope.")
+	taskID, sid, writer := seedWriterTask(t, e, "Narrow and keep", "Narrowed scope.")
 	const host = projectpublisher.Executor
-	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	e.registerHost(t, host)
 	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now(), host_id=$2 WHERE id=$1`, writer, host)
 	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
-	head := strings.Repeat("a", 40)
-	// The stored state of P-2808: the refusal was reduced to an error class and treated as terminal.
+	if offline {
+		e.registerHost(t, "gone-host") // registered, never polled: not online
+		lifecycleSQL(t, e, `UPDATE session SET host_id='gone-host' WHERE id=$1`, sid)
+	}
+	head, live := strings.Repeat("a", 40), strings.Repeat("a", 40)
+	if moved {
+		live = strings.Repeat("b", 40) // the writer pushed after the convergence refusal (T-CBZ-185)
+	}
 	rc := reviewConvergenceData{WriterSessionID: sid, PRProvider: "github", PRHost: projectpublisher.Host,
 		PRRepo: projectpublisher.Repo, PRBranch: "fleet/" + sid, PRHead: head, PRNumber: 2056, PRBaseBranch: "main",
-		AuthorizedActorEmail: testOwnerEmail, CloseError: "The exact PR retirement could not be admitted (internal)."}
+		AuthorizedActorEmail: testOwnerEmail}
+	if !pendingClose {
+		// The stored state of P-2808: the refusal was reduced to an error class and treated as terminal.
+		rc.CloseError = "The exact PR retirement could not be admitted (internal)."
+	}
+	plan := reviewReplan{TaskID: taskID, AppliedAt: ptr(time.Now())}
+	if keep {
+		plan.Proposal = &contract.TaskReviewReplanProposal{Summary: "Keep the head", KeepHead: &head}
+	}
+	closeRequest := reviewReplanClosePrefix + "earlier-release"
+	if pendingClose {
+		rc.ClosePending, rc.CloseRequestID = true, closeRequest
+		payload := doc{"payload": doc{"action": "close_pr", "requestId": closeRequest}}
+		lifecycleSQL(t, e, `INSERT INTO command(id,host_id,project_id,kind,status,handed_out,payload) VALUES($1,$2,'fleet','publishing','pending',$3,$4::jsonb)`,
+			newID(), host, handedOut, jsonBytes(payload))
+	}
+	plan.Change = rc
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		if err := audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
 			Provider: rc.PRProvider, Host: rc.PRHost, Repo: rc.PRRepo, Number: rc.PRNumber,
-			Branch: rc.PRBranch, HeadSha: head, BaseBranch: &rc.PRBaseBranch, State: "OPEN", SourceExecutionId: &writer,
+			Branch: rc.PRBranch, HeadSha: live, BaseBranch: &rc.PRBaseBranch, State: "OPEN", SourceExecutionId: &writer,
 		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
 			return err
 		}
 		if err := problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
-			Text: "Review replan", Data: reviewReplan{TaskID: taskID, Change: rc, AppliedAt: ptr(time.Now())}}); err != nil {
+			Text: "Review replan", Data: plan}); err != nil {
 			return err
 		}
 		return wakeTask(q, taskID)
@@ -1037,34 +1086,70 @@ func TestReviewReplanRetriesUnadmittedRetirement(t *testing.T) {
 	now := time.Now().Add(time.Second)
 	runLifecycleWake(t, e, "task:"+taskID, now)
 	got := change()
-	const refusal = "No online eligible host has an available publishing connection for " + projectpublisher.Repo + " (refusal 409)"
-	if got.ClosePending || got.CloseError != "" || got.CloseAdmissionError != refusal || got.CloseAdmissionAttempts != 1 {
-		t.Fatalf("unadmitted retirement must keep its refusal and stay retryable: %+v", got)
+	var commandStatus string
+	if pendingClose {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT status::text FROM command WHERE payload->'payload'->>'requestId'=$1`,
+			closeRequest).Scan(&commandStatus); err != nil {
+			t.Fatal(err)
+		}
 	}
-	var detail contract.TaskDetail
-	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
-	if action := detail.NextAction; action == nil || !strings.Contains(action.ReleaseCondition, refusal) ||
-		!strings.Contains(action.ReleaseCondition, projectpublisher.Repo+"#2056") {
-		t.Fatalf("expected the retried admission and its refusal, got %+v", action)
+	if handedOut {
+		if !got.ClosePending || commandStatus != "pending" {
+			t.Fatalf("a retirement a host holds must keep waiting for its receipt: %s %+v", commandStatus, got)
+		}
+		return
 	}
-
-	if code, reply := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{
-		"hostId": host, "platform": "linux",
-		"capabilities": []string{projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2),
-			string(contract.CapabilityPublishingClosePrKeepBranchV1)},
-	}, hostHeaders); code != 200 {
-		t.Fatalf("publisher poll returned %d: %v", code, reply)
+	if pendingClose && commandStatus != "stopped" {
+		t.Fatalf("the queued Narrow retirement was not withdrawn: %s", commandStatus)
 	}
-	// The wake rescheduled itself; no operator action or new answer is needed.
-	runLifecycleWake(t, e, "task:"+taskID, now.Add(time.Minute))
-	got = change()
-	if !got.ClosePending || got.CloseError != "" || got.CloseAdmissionError != "" || got.CloseAdmissionAttempts != 0 {
-		t.Fatalf("retirement was not admitted on retry: %+v", got)
+	if got.ClosePending || got.CloseError != "" || got.CloseAdmissionError != "" || got.CloseRequestID != "" || !got.PRRetained {
+		t.Fatalf("a Narrow replan must keep the open PR and admit no retirement: %+v", got)
 	}
-	var commands int
+	if got.PRHead != live {
+		t.Fatalf("the continuation is not bound to the live head %s: %+v", live, got)
+	}
+	var closes int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command
-		WHERE kind='publishing' AND payload->'payload'->>'requestId'=$1`, got.CloseRequestID).Scan(&commands); err != nil || commands != 1 {
-		t.Fatalf("expected one retirement command for %s, got %d %v", got.CloseRequestID, commands, err)
+		WHERE kind='publishing' AND status<>'stopped' AND payload->'payload'->>'requestId' LIKE $1`, reviewReplanClosePrefix+"%").Scan(&closes); err != nil || closes != 0 {
+		t.Fatalf("a Narrow replan left %d PR close commands (%v)", closes, err)
+	}
+	// The writer conversation that owns the branch continues it on any eligible host.
+	var text, base string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(text,'') FROM message WHERE session_id=$1 ORDER BY seq DESC LIMIT 1`,
+		sid).Scan(&text); err != nil {
+		var note string
+		_ = e.app.store.Read(e.ctx, nil, func(q *Request) error { p, _, _ := reviewReplanLoad(q, taskID); note = p.Text; return nil })
+		var queued int
+		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM queued_message WHERE session_id=$1`, sid).Scan(&queued)
+		t.Fatalf("%v; note %q; queued %d; %+v", err, note, queued, got)
+	}
+	if !strings.HasPrefix(text, replanContinueNarrowed) {
+		t.Fatalf("the branch's writer was not continued on the open PR: %q", text)
+	}
+	if offline != strings.Contains(text, "which is offline: commits it never pushed") {
+		t.Fatalf("the brief misreports stranded commits (offline=%v): %q", offline, text)
+	}
+	if offline {
+		var note string
+		err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			p, _, err := reviewReplanLoad(q, taskID)
+			note = p.Note
+			return err
+		})
+		if err != nil || !strings.Contains(note, "stay stranded there") {
+			t.Fatalf("the Problem does not report the stranded commits: %q %v", note, err)
+		}
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		s, err := sessionByID(q, sid)
+		base = s.StartBaseBranch
+		return err
+	}); err != nil || base != "fleet/"+sid {
+		t.Fatalf("the continued turn does not carry the PR branch binding: %q %v", base, err)
+	}
+	var sessions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM session WHERE task_id=$1`, taskID).Scan(&sessions); err != nil || sessions != 1 {
+		t.Fatalf("a Narrow replan opened another writer conversation: %d %v", sessions, err)
 	}
 }
 
@@ -1247,122 +1332,142 @@ func TestReviewReplanRefusesLongerText(t *testing.T) {
 	}
 }
 
-// An applied plan whose draft head advanced on the same branch rebinds once to the
-// verified head; nothing else inherits the old binding.
-func TestReviewReplanRebindsAdvancedSameBranchHead(t *testing.T) {
-	oldHead, newHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	for _, tc := range []struct {
-		name     string
-		branch   string // published branch of the advanced head; empty keeps the plan's
-		foreign  bool   // the advanced head is attributed to another session
-		keepHead *string
-		rebound  bool
-		refused  bool // the old head's retirement was refused before the advance
-		cancel   bool // the owner chose Cancel
-		note     string
-	}{
-		{name: "same branch advance", rebound: true},
-		{name: "advance with stale keepHead", keepHead: &oldHead, rebound: true},
-		{name: "refused old-head retirement", refused: true, rebound: true},
-		{name: "cancelled by owner", refused: true, cancel: true},
-		{name: "other branch", refused: true, branch: "fleet/other", note: "not the recorded branch"},
-		{name: "other owner", foreign: true, note: "not attributed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+// Technical blockers of a Narrow continuation go to project duty, never to the
+// owner: duty starts a fresh writer on the open PR's branch, which stays open.
+func TestReviewReplanNarrowBlockersGoToDuty(t *testing.T) {
+	for _, blocker := range []string{"adopted PR branch", "branch of another task", "deleted conversation"} {
+		t.Run(blocker, func(t *testing.T) {
 			e := openTestCoordinator(t, false)
 			seedFleetReviewProject(t, e)
-			taskID, sid, writer := seedWriterTask(t, e, "Rebind", "Narrowed scope.")
-			hostID := "review-replan-rebind-host"
-			e.registerHost(t, hostID)
-			lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now(), host_id=$2 WHERE id=$1`, writer, hostID)
-			other := newID()
-			lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, directed_by, payload) VALUES ($1,'fleet',$2,$3,'{"access":"write","branch":true}')`,
-				other, taskID, testOwnerEmail)
-			otherExec := newID()
-			lifecycleSQL(t, e, `INSERT INTO execution(id, kind, observation, session_id, project_id, state, ended_at) VALUES ($1,'agent_run','confirmed',$2,'fleet','cancelled',now())`, otherExec, other)
+			taskID, sid, writer := seedWriterTask(t, e, "Narrow and adopt", "Narrowed scope.")
+			const host = projectpublisher.Executor
+			e.registerHost(t, host)
+			lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now(), host_id=$2 WHERE id=$1`, writer, host)
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
 			branch := "fleet/" + sid
-			rc := reviewConvergenceData{WriterSessionID: sid, PRProvider: "github", PRHost: "github.com",
-				PRRepo: projectpublisher.Repo, PRBranch: branch, PRHead: oldHead, PRNumber: 1929, PRBaseBranch: "main",
-				AuthorizedActorEmail: testOwnerEmail}
-			publish := func(q *Request, head, branch, exec string) {
-				t.Helper()
-				if err := audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
-					Provider: rc.PRProvider, Host: rc.PRHost, Repo: rc.PRRepo, Number: rc.PRNumber,
-					Branch: branch, HeadSha: head, BaseBranch: &rc.PRBaseBranch, State: "OPEN", SourceExecutionId: &exec,
-				}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
-					t.Fatal(err)
-				}
+			switch blocker {
+			case "adopted PR branch":
+				branch = "feature/opened-by-hand"
+			case "branch of another task":
+				other := newID()
+				lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,'fleet','Other','in_progress',$2)`, other, testOwnerEmail)
+				lifecycleSQL(t, e, `UPDATE session SET task_id=$2 WHERE id=$1`, sid, other)
+			case "deleted conversation":
+				// The branch names a conversation Fleet no longer has.
+				branch = "fleet/" + newID()
 			}
+			head := strings.Repeat("a", 40)
+			rc := reviewConvergenceData{WriterSessionID: sid, PRProvider: "github", PRHost: projectpublisher.Host,
+				PRRepo: projectpublisher.Repo, PRBranch: branch, PRHead: head, PRNumber: 2057, PRBaseBranch: "main",
+				PRURL: "https://github.com/" + projectpublisher.Repo + "/pull/2057", AuthorizedActorEmail: testOwnerEmail}
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-				task, err := taskLoad(q, taskID)
-				if err != nil {
+				if err := audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+					Provider: rc.PRProvider, Host: rc.PRHost, Repo: rc.PRRepo, Number: rc.PRNumber, Url: rc.PRURL,
+					Branch: rc.PRBranch, HeadSha: head, BaseBranch: &rc.PRBaseBranch, State: "OPEN", SourceExecutionId: &writer,
+				}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
 					return err
 				}
-				publish(q, oldHead, branch, writer)
-				plan := reviewReplan{TaskID: taskID, Change: rc, AppliedAt: ptr(time.Now()),
-					Proposal: &contract.TaskReviewReplanProposal{KeepHead: tc.keepHead}}
-				id, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
-					Text: "Review replan", Data: plan})
-				if err != nil {
+				if err := problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
+					Text: "Review replan", Data: reviewReplan{TaskID: taskID, Change: rc, AppliedAt: ptr(time.Now())}}); err != nil {
 					return err
 				}
-				problem, err := problemFind(q, id, "")
-				if err != nil {
-					return err
-				}
-				exec, pubBranch := writer, branch
-				if tc.foreign {
-					exec = otherExec
-				}
-				if tc.branch != "" {
-					pubBranch = tc.branch
-				}
-				publish(q, newHead, pubBranch, exec)
-				if tc.cancel {
-					plan.Change.AppliedAction = reviewConvergenceCancel
-				}
-				if tc.refused {
-					plan.Change.CloseError = "head moved before the publisher checked it"
-					if err := reviewReplanSave(q, problem, plan); err != nil {
-						return err
-					}
-				}
-				for range 2 { // the second pass is idempotent
-					if tc.refused {
-						if _, _, err := reviewReplanStep(q, task, time.Now()); err != nil {
-							return err
-						}
-						_, stored, err := reviewReplanLoad(q, taskID)
-						if err != nil {
-							return err
-						}
-						plan = stored
-					} else if err := reviewReplanResume(q, task, problem, &plan); err != nil {
-						return err
-					}
-					want := oldHead
-					if tc.rebound {
-						want = newHead
-					}
-					if plan.Change.PRHead != want || plan.Finished {
-						t.Fatalf("head=%s finished=%t, want %s; note %v", plan.Change.PRHead, plan.Finished, want, func() any { pr, _ := q.db().ProblemGet(q.ctx(), id); return pr.Note }())
-					}
-					if tc.rebound && !strings.HasSuffix(plan.Change.CloseRequestID, sha256hex(jsonBytes([]any{rc.PRProvider, rc.PRHost, rc.PRRepo, rc.PRNumber, branch, newHead}))) {
-						t.Fatalf("retirement must be requested for the new head, got %q", plan.Change.CloseRequestID)
-					}
-					if tc.note != "" {
-						if pr, _ := q.db().ProblemGet(q.ctx(), id); !strings.Contains(pr.Note, tc.note) {
-							t.Fatalf("note must name the failed prerequisite %q, got %q", tc.note, pr.Note)
-						}
-					}
-					if !tc.rebound && plan.Change.ClosePending {
-						t.Fatalf("an unverified binding must not retire the PR")
-					}
-				}
-				return nil
+				return wakeTask(q, taskID)
 			}); err != nil {
 				t.Fatal(err)
 			}
+			load := func() (db.Problem, reviewReplan) {
+				t.Helper()
+				var p db.Problem
+				var r reviewReplan
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
+					p, r, err = reviewReplanLoad(q, taskID)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return p, r
+			}
+			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+			p, r := load()
+			if p.State != "open" || p.QuestionID != nil || r.Escalated || r.EscalationReason != "" ||
+				r.AdoptState != replanAdoptAvailable {
+				t.Fatalf("the blocker must reach project duty, not the owner: %+v %+v", p, r)
+			}
+			var got contract.ProblemGetReply
+			e.opInto(t, "problem_get", doc{"id": p.ID}, e.ownerHeaders(), &got)
+			if got.Recovery == nil || len(got.Recovery.Actions) != 1 || got.Recovery.Actions[0].Action != adoptReplanBranch ||
+				got.Recovery.Actions[0].Status != "eligible" {
+				t.Fatalf("adopt_branch is not eligible: %+v", got.Recovery)
+			}
+			var reply contract.ProblemRecoverReply
+			e.opInto(t, "problem_recover", doc{"id": p.ID, "action": adoptReplanBranch, "reason": "Continue the open PR"}, e.ownerHeaders(), &reply)
+			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(2*time.Second))
+			p, r = load()
+			if !r.Finished || r.Change.RestartSessionID == "" || r.Change.RestartSessionID == sid || !r.Change.PRRetained {
+				t.Fatalf("no fresh writer started on the open PR's branch: %+v", r.Change)
+			}
+			var base, text string
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				s, err := sessionByID(q, r.Change.RestartSessionID)
+				base = s.StartBaseBranch
+				return err
+			}); err != nil || base != branch {
+				t.Fatalf("the fresh writer does not start from the PR branch: %q %v", base, err)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(text,'') FROM message WHERE session_id=$1 ORDER BY seq LIMIT 1`,
+				r.Change.RestartSessionID).Scan(&text); err != nil || !strings.Contains(text, "stays open; Fleet does not close it") ||
+				!strings.Contains(text, "State in the new pull request body that it supersedes "+rc.PRURL) ||
+				!strings.Contains(text, "comment the new pull request's URL on "+rc.PRURL) {
+				t.Fatalf("the fresh writer brief does not keep the PR: %q %v", text, err)
+			}
+			var closes int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE kind='publishing'
+				AND payload->'payload'->>'action'='close_pr'`).Scan(&closes); err != nil || closes != 0 {
+				t.Fatalf("the open PR was retired: %d %v", closes, err)
+			}
 		})
+	}
+}
+
+// Cancel never closes an unmerged PR: the task is cancelled and the PR recorded.
+func TestReviewReplanCancelKeepsThePROpen(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, sid, writer := seedWriterTask(t, e, "Cancel and keep", "Scope.")
+	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, writer)
+	head := strings.Repeat("c", 40)
+	rc := reviewConvergenceData{WriterSessionID: sid, PRProvider: "github", PRHost: projectpublisher.Host,
+		PRRepo: projectpublisher.Repo, PRBranch: "fleet/" + sid, PRHead: head, PRNumber: 2058, PRBaseBranch: "main"}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if err := audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+			Provider: rc.PRProvider, Host: rc.PRHost, Repo: rc.PRRepo, Number: rc.PRNumber,
+			Branch: rc.PRBranch, HeadSha: head, BaseBranch: &rc.PRBaseBranch, State: "OPEN", SourceExecutionId: &writer,
+		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		if err := problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
+			Text: "Review replan", Data: reviewReplan{TaskID: taskID, Change: rc}}); err != nil {
+			return err
+		}
+		p, r, err := reviewReplanLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		t, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		return reviewReplanCancel(q, t, p, &r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	var closes int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text FROM task WHERE id=$1`, taskID).Scan(&state); err != nil || state != "cancelled" {
+		t.Fatalf("task state = %q %v", state, err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE kind='publishing'
+		AND payload->'payload'->>'action'='close_pr'`).Scan(&closes); err != nil || closes != 0 {
+		t.Fatalf("Cancel retired the unmerged PR: %d %v", closes, err)
 	}
 }

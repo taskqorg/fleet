@@ -277,6 +277,8 @@ func TestRunWorkHostReceipt(t *testing.T) {
 		{"earlier-helper-open", "succeeded"}, {"earlier-helper-new-helper", "failed"},
 		{"earlier-helper-owner-message", "failed"}, {"earlier-helper-defect", "failed"},
 		{"session-delivered-pr-task", "failed"}, {"session-delivered-artifact-rules", "succeeded"},
+		// T-CBZ-173: the only delivery record is a change closed without merge.
+		{"closed-unmerged-delivery", "failed"}, {"open-delivery", "succeeded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, session, run := newID(), newID(), newID()
@@ -356,6 +358,15 @@ func TestRunWorkHostReceipt(t *testing.T) {
 				if readProblems("unobserved-edit") != 1 {
 					t.Fatal("claimed edit without a host effect did not open a Problem")
 				}
+			case "closed-unmerged-delivery", "open-delivery":
+				stage := "closed"
+				if tc.name == "open-delivery" {
+					stage = "pr_open"
+				}
+				proof := doc{"url": "https://gitlab.example/g/r/-/merge_requests/240", "repo": "g/r", "stage": stage,
+					"number": 240, "headSha": head, "delivered": false, "mergedAt": ""}
+				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
+					SELECT id,project_id,$2::jsonb,'k' FROM task WHERE id=$1`, task, jsonBytes(proof))
 			case "open-question", "answered-question":
 				state := "open"
 				if tc.name == "answered-question" {

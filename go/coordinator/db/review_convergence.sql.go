@@ -118,6 +118,27 @@ func (q *Queries) ReviewConvergenceQuestionRefresh(ctx context.Context, arg Revi
 	return err
 }
 
+const reviewReplanCloseCommand = `-- name: ReviewReplanCloseCommand :one
+SELECT id, status::text AS status, coalesce(handed_out, false)::boolean AS handed_out FROM command
+WHERE kind = 'publishing' AND tombstoned_at IS NULL AND payload->'payload'->>'action' = 'close_pr'
+  AND payload->'payload'->>'requestId' = $1::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type ReviewReplanCloseCommandRow struct {
+	ID        string
+	Status    string
+	HandedOut bool
+}
+
+// The newest close_pr command of a replan retirement request, and whether a poll reply carried it to a host.
+func (q *Queries) ReviewReplanCloseCommand(ctx context.Context, requestID string) (ReviewReplanCloseCommandRow, error) {
+	row := q.db.QueryRow(ctx, reviewReplanCloseCommand, requestID)
+	var i ReviewReplanCloseCommandRow
+	err := row.Scan(&i.ID, &i.Status, &i.HandedOut)
+	return i, err
+}
+
 const taskActiveWriterExecution = `-- name: TaskActiveWriterExecution :one
 SELECT e.id, e.session_id
 FROM execution e

@@ -74,6 +74,9 @@ type reviewConvergenceData struct {
 	CloseRetryAt int64 `json:"closeRetryAt,omitempty"`
 	// Pre-forge refusals of this replan's retirement; the retry delay grows with them.
 	CloseRefusals int `json:"closeRefusals,omitempty"`
+	// PRRetained: a Narrow replan left this open pull request open (it never
+	// closes an unmerged change); the branch's writer conversation continues it.
+	PRRetained bool `json:"prRetained,omitempty"`
 }
 
 type reviewConvergenceRound struct {
@@ -1162,7 +1165,15 @@ func startFreshReviewConvergenceTurn(q *Request, t db.Task, questionID string, r
 	if s := strings.TrimSpace(deref(t.ExpectedOutcome)); s != "" {
 		fmt.Fprintf(&b, "\nExpected outcome:\n%s\n", s)
 	}
-	if rc.ReplanProblemID != "" {
+	if rc.ReplanProblemID != "" && rc.PRRetained {
+		old := firstString(rc.PRURL, fmt.Sprintf("%s#%d", rc.PRRepo, rc.PRNumber))
+		fmt.Fprintf(&b, "\nReplan applied. The open pull request %s stays open; Fleet does not close it. "+
+			"Your worktree starts from its branch origin/%s. Keep only the work within the revised task text and publish it; "+
+			"commits that were never pushed to that branch are not in it. "+
+			"State in the new pull request body that it supersedes %s, and once it exists comment the new pull request's URL on %s if the forge lets you comment. "+
+			"Review starts at round 1 using the revised task text.",
+			old, base, old, old)
+	} else if rc.ReplanProblemID != "" {
 		fmt.Fprintf(&b, "\nReplan applied. Start fresh from %s on a new branch. Review starts at round 1 using the revised task text.", base)
 	} else {
 		fmt.Fprintf(&b, "\nThe previous attempt did not converge in review. Start fresh from %s on a new branch with the original task text and keep scope tight.", base)

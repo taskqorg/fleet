@@ -61,6 +61,10 @@ type reviewReplan struct {
 	Finished     bool   `json:"finished,omitempty"`
 	// Retryable refusals of the fresh writer start since the replan was applied.
 	FreshStartRefusals int `json:"freshStartRefusals,omitempty"`
+	// AdoptState: available when the open PR has no continuable writer conversation and project duty
+	// may start a fresh writer on its branch (problem_recover adopt_branch); pending once duty chose it.
+	AdoptState   string `json:"adoptState,omitempty"`
+	AdoptBlocker string `json:"adoptBlocker,omitempty"`
 	// Set in memory when this pass's fresh writer start was refused: the wake retries then.
 	freshRetryAt time.Time
 }
@@ -116,8 +120,21 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if r.EscalationReason != "" {
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, r.EscalationReason)
 	}
+	if r.Change.ClosePending && r.Change.AppliedAction != reviewConvergenceCancel {
+		// An earlier release queued this Narrow retirement; withdraw it while no host has it.
+		if err := withdrawReplanRetirement(q, t, p, &r); err != nil {
+			return "", time.Time{}, err
+		}
+	}
 	if r.Change.ClosePending {
 		return "review replan awaits PR retirement", time.Time{}, nil
+	}
+	if r.Change.CloseError != "" && r.Change.ClosedAt == "" && r.Change.AppliedAction != reviewConvergenceCancel {
+		// A refused Narrow retirement left the PR open: Narrow keeps it open and continues.
+		r.Change.CloseError, r.Change.CloseRequestID = "", ""
+		if err := reviewReplanSave(q, p, r); err != nil {
+			return "", time.Time{}, err
+		}
 	}
 	if legacy := r.Change.CloseError; strings.HasPrefix(legacy, replanAdmissionPrefix) {
 		// Earlier releases stored a failed admission as a terminal refusal.
@@ -131,24 +148,6 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		r.Change.CloseAdmissionError = refusal
 		r.Change.CloseRefusals = max(r.Change.CloseRefusals, 1)
 		r.Change.CloseAdmissionAttempts = r.Change.CloseRefusals
-	}
-	if r.Change.CloseError != "" && r.Change.ClosedAt == "" && r.AppliedAt != nil {
-		// A refusal on the old head: a verified same-branch advance releases it.
-		pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
-		if err != nil {
-			return "", time.Time{}, err
-		}
-		if open && r.Change.AppliedAction != reviewConvergenceCancel && !reviewReplanSamePR(pr, r.Change) {
-			advanced, reason, err := reviewReplanRebindHead(q, t, p, &r, pr)
-			if err != nil {
-				return "", time.Time{}, err
-			}
-			if !advanced && reason != "" {
-				if err := reviewReplanNote(q, p, reason+" The earlier retirement refusal stands: "+r.Change.CloseError); err != nil {
-					return "", time.Time{}, err
-				}
-			}
-		}
 	}
 	if r.Change.CloseError != "" {
 		return "review replan PR retirement blocked", time.Time{}, nil
@@ -1098,16 +1097,18 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 	if err != nil {
 		return err
 	}
-	if open && !reviewReplanSamePR(pr, *rc) {
-		advanced, reason, err := reviewReplanRebindHead(q, t, p, r, pr)
-		if err != nil {
-			return err
-		}
-		if !advanced {
-			return reviewReplanNote(q, p, reason)
-		}
+	if !open {
+		return reviewReplanFresh(q, t, p, r)
 	}
-	if open && r.Proposal != nil && deref(r.Proposal.KeepHead) == rc.PRHead && rc.PRHead != "" {
+	switch r.AdoptState {
+	case replanAdoptAvailable:
+		return nil // project duty decides; the PR stays open
+	case replanAdoptPending:
+		return reviewReplanAdopt(q, t, p, r)
+	}
+	// A Narrow replan never closes an unmerged pull request: the task's writer
+	// conversation continues on the same branch, so its pushes stay on the same change.
+	if keep := r.Proposal != nil && deref(r.Proposal.KeepHead) == rc.PRHead && rc.PRHead != ""; keep && reviewReplanSamePR(pr, *rc) {
 		observed, ready := reviewReplanHeadProof(q, t, *rc)
 		if !ready {
 			if q.reviewReplanWake == nil {
@@ -1115,51 +1116,199 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 			}
 			return nil
 		}
-		if !observed.Matches {
-			return reviewReplanNote(q, p, "The forge did not confirm the open pull request and exact narrowed head. The writer is waiting for that binding to be verified.")
+		if observed.Matches {
+			continued, err := reviewReplanContinue(q, t, p, *rc, replanContinueKeptHead)
+			if err != nil {
+				return err
+			}
+			if continued != nil {
+				return reviewReplanFinish(q, p, r)
+			}
 		}
-		continued, err := reviewReplanContinue(q, t, p, *rc)
+		// The exact kept workspace is unavailable or the forge head differs: the
+		// narrowed continuation below resumes on the live head instead of waiting.
+	}
+	// The live change replaces the refusal's snapshot when the writer moved it after the refusal.
+	rc.PRProvider, rc.PRHost, rc.PRRepo, rc.PRNumber = pr.Provider, pr.Host, pr.Repo, pr.Number
+	rc.PRBranch, rc.PRHead, rc.PRURL = pr.Branch, pr.HeadSha, firstString(pr.Url, rc.PRURL)
+	rc.PRRetained = true
+	return reviewReplanContinueBranch(q, t, p, r)
+}
+
+// reviewReplanContinueBranch: a new turn of the conversation that owns the open
+// PR's branch, placed on any eligible host. The session carries the branch as its
+// start binding, so a fresh worktree checks out origin/<branch> under the same
+// branch name and every push updates the same PR. A refusal no wake can resolve
+// goes to the owner; another refusal retries with the admission backoff.
+func reviewReplanContinueBranch(q *Request, t db.Task, p db.Problem, r *reviewReplan) error {
+	rc := r.Change
+	_, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
+		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
+	var refusal *HTTPError
+	if errors.As(err, &refusal) && refusal.Code < 500 {
+		return offerReplanBranchAdoption(q, t, p, r, "the branch has no Fleet writer conversation that can continue it ("+strings.TrimRight(refusal.Msg, ".")+")")
+	}
+	if err != nil {
+		return err
+	}
+	if sess.TaskID != t.ID {
+		return offerReplanBranchAdoption(q, t, p, r, "the branch belongs to a conversation of another task")
+	}
+	var stranded string
+	err = withSavepoint(q, func(q *Request) error {
+		q.reviewReplanTask = t.ID
+		s, err := sessionLocked(q, sess.ID)
+		if errors.Is(err, errNotFound) {
+			return fail(404, "The open PR's writer conversation is unavailable")
+		}
 		if err != nil {
 			return err
 		}
-		if continued == nil {
-			return reviewReplanNote(q, p, "The narrowed pull request is retained. Its branch owner needs an eligible host to resume.")
+		if ok, err := taskSessionAuthorized(q, &s); err != nil {
+			return err
+		} else if !ok {
+			return fail(403, "The open PR's writer conversation lost project access")
+		}
+		if active, err := agentActive(q, s.ID); err != nil {
+			return err
+		} else if active != nil || s.PendingTransition != nil {
+			return fail(409, "The open PR's writer conversation already owns a turn")
+		}
+		s.StartBaseBranch = rc.PRBranch
+		s.StartRepo = rc.PRProvider + ":" + rc.PRHost + "/" + rc.PRRepo
+		if err := sessionPut(q, &s); err != nil {
+			return err
+		}
+		text := replanContinueNarrowed
+		// The conversation stays on its host while it is online; another host checks
+		// out origin/<branch>, so commits the earlier host never pushed stay there.
+		if s.HostID != "" {
+			if online, err := reviewReplanHostOnline(q, s.HostID); err != nil {
+				return err
+			} else if !online {
+				stranded = s.HostID
+				text += " Earlier turns ran on " + s.HostID + ", which is offline: commits it never pushed to " + rc.PRBranch +
+					" are not on origin. Start from origin/" + rc.PRBranch + " and redo any missing work."
+			}
+		}
+		text += "\n\n" + deref(t.ExpectedOutcome)
+		request := "review-replan:continue-branch:" + firstString(r.RestartKey, p.ID)
+		submitted, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &request, Text: &text}, "wake")
+		if err != nil {
+			return err
+		}
+		if submitted.execution == nil {
+			return fail(409, "The open PR's writer conversation could not be admitted")
+		}
+		return nil
+	})
+	if err == nil {
+		if stranded != "" {
+			if err := reviewReplanNote(q, p, "The writer conversation continues the open PR away from "+stranded+
+				", which is offline: commits it never pushed to "+rc.PRBranch+" stay stranded there."); err != nil {
+				return err
+			}
 		}
 		return reviewReplanFinish(q, p, r)
 	}
-	if open {
-		rc.CloseRequestID = replanCloseRequestID(firstString(r.RestartKey, p.ID), *rc)
-		rc.ClosePending = true
+	if !errors.As(err, &refusal) || refusal.Code >= 500 {
+		return err
+	}
+	wait, retry := replanFreshRetry(refusal, r.FreshStartRefusals+1)
+	if !retry {
+		return offerReplanBranchAdoption(q, t, p, r, strings.ToLower(strings.TrimRight(refusal.Msg, ".")[:1])+strings.TrimRight(refusal.Msg, ".")[1:])
+	}
+	r.FreshStartRefusals++
+	r.freshRetryAt = time.Now().Add(wait)
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return err
+	}
+	return reviewReplanNote(q, p, "The open PR stays open. Its writer conversation could not continue: "+
+		strings.TrimRight(refusal.Msg, ".")+fmt.Sprintf(" (refusal %d). Fleet tries again in %s.", refusal.Code, wait))
+}
+
+// reviewReplanAdopt: project duty chose adopt_branch. A fresh writer starts from
+// origin/<PR branch> on its own branch and publishes its own change; the open PR
+// stays open and is named in the writer's brief. Refusals follow reviewReplanFresh.
+func reviewReplanAdopt(q *Request, t db.Task, p db.Problem, r *reviewReplan) error {
+	rc := r.Change
+	rc.PRBaseBranch, rc.PRRetained, rc.ReplanProblemID = rc.PRBranch, true, p.ID
+	err := withSavepoint(q, func(sub *Request) error {
+		sub.reviewReplanTask = t.ID
+		return startFreshReviewConvergenceTurn(sub, t, "adopt:"+firstString(r.RestartKey, p.ID), &rc)
+	})
+	if err == nil {
+		r.Change.RestartSessionID, r.Change.PRRetained = rc.RestartSessionID, true
+		if err := audit(q, "task:"+t.ID, "review-replan-adopt-branch", nil, rc.PRURL, auditExtra{
+			ProjectID: t.ProjectID, Reason: "The open PR stays open; a fresh writer starts on its branch",
+		}); err != nil {
+			return err
+		}
+		return reviewReplanFinish(q, p, r)
+	}
+	var refusal *HTTPError
+	if !errors.As(err, &refusal) {
+		return err
+	}
+	wait, retry := replanFreshRetry(refusal, r.FreshStartRefusals+1)
+	if !retry {
+		r.AdoptState = replanAdoptAvailable
+		r.AdoptBlocker = strings.TrimRight(refusal.Msg, ".")
 		if err := reviewReplanSave(q, p, *r); err != nil {
 			return err
 		}
-		var pending bool
-		err := withSavepoint(q, func(q *Request) (err error) {
-			pending, err = queueReviewConvergencePRClose(q, t, p.ID, rc, true,
-				"Closed after review replan; the branch is retained.", rc.AuthorizedActorEmail)
-			return err
-		})
-		if err != nil {
-			// The savepoint rolled back, so no retirement command exists and the
-			// same request can be admitted again by the next task wake.
-			var refusal *HTTPError
-			if !errors.As(err, &refusal) || refusal.Code >= 500 {
-				slog.Warn("review replan retirement admission failed", "task_id", t.ID, "request_id", rc.CloseRequestID, "error", err)
-			}
-			rc.ClosePending, rc.CloseError = false, ""
-			rc.CloseAdmissionError = replanAdmissionReason(err)
-			rc.CloseAdmissionAttempts = attempts + 1
-			if err := reviewReplanSave(q, p, *r); err != nil {
-				return err
-			}
-			return reviewReplanNote(q, p, replanAdmissionPrefix+": "+rc.CloseAdmissionError+". Fleet retries it with the same request.")
-		}
-		if pending {
-			return reviewReplanSave(q, p, *r)
-		}
-		rc.ClosePending = false
+		return reviewReplanNote(q, p, "The fresh writer on the open PR's branch was refused: "+r.AdoptBlocker+". The PR stays open.")
 	}
-	return reviewReplanFresh(q, t, p, r)
+	r.FreshStartRefusals++
+	r.freshRetryAt = time.Now().Add(wait)
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return err
+	}
+	return reviewReplanNote(q, p, "The fresh writer on the open PR's branch could not start: "+
+		strings.TrimRight(refusal.Msg, ".")+fmt.Sprintf(" (refusal %d). Fleet tries again in %s.", refusal.Code, wait))
+}
+
+// withdrawReplanRetirement stops a Narrow retirement that no host has received:
+// its command is still pending and was never in a poll reply, and no forge
+// retirement checkpoint exists. A command a host already holds may reach the
+// forge, so the replan keeps waiting for its receipt.
+func withdrawReplanRetirement(q *Request, t db.Task, p db.Problem, r *reviewReplan) error {
+	rc := &r.Change
+	if rc.CloseRequestID == "" {
+		return nil
+	}
+	if _, err := q.db().ForgeRetirementGet(q.ctx(), retirementID(deref(t.ProjectID), rc.CloseRequestID)); err == nil {
+		return nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	cmd, err := q.db().ReviewReplanCloseCommand(q.ctx(), rc.CloseRequestID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // no record of what was sent: wait for the receipt as before
+	}
+	if err != nil {
+		return err
+	}
+	status, err := commandStatus(q, cmd.ID) // locks the command against a concurrent hand-out
+	if err != nil {
+		return err
+	}
+	if status == string(db.CommandStatusPending) {
+		if again, err := q.db().ReviewReplanCloseCommand(q.ctx(), rc.CloseRequestID); err != nil || again.ID != cmd.ID || again.HandedOut {
+			return err
+		}
+		detail := "Withdrawn: a Narrow replan keeps the pull request open"
+		if _, err := commandStop(q, commandStopFilter{id: &cmd.ID, statuses: []db.CommandStatus{db.CommandStatusPending}, detail: &detail}); err != nil {
+			return err
+		}
+	} else if status != string(db.CommandStatusStopped) || cmd.HandedOut {
+		return nil
+	}
+	rc.ClosePending, rc.CloseRequestID, rc.CloseError = false, "", ""
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return err
+	}
+	return reviewReplanNote(q, p, "Fleet withdrew the queued PR retirement before any host received it. Narrow keeps the PR open.")
 }
 
 const replanAdmissionPrefix = "The exact PR retirement could not be admitted"
@@ -1195,64 +1344,18 @@ func reviewReplanHeadProof(q *Request, t db.Task, binding reviewConvergenceData)
 	return replanLiveHead{}, false
 }
 
-// reviewReplanRebindHead moves an applied plan's binding to a same-branch head
-// advance once the change, branch and branch owner are verified. It carries over
-// only the approved scope and actor: the new head inherits no keepHead, review
-// approval or retirement request, and the retirement is admitted for that exact head.
-func reviewReplanRebindHead(q *Request, t db.Task, p db.Problem, r *reviewReplan, pr db.TaskLatestPublishedPRRow) (bool, string, error) {
-	rc := &r.Change
-	if rc.AppliedAction == reviewConvergenceCancel {
-		return false, "The owner cancelled the task; a moved head does not continue that decision.", nil
-	}
-	const unverified = "The pull request head advanced after the replan, but its binding is not verified: "
-	switch {
-	case pr.Provider != rc.PRProvider || pr.Host != rc.PRHost || pr.Repo != rc.PRRepo || pr.Number != rc.PRNumber:
-		return false, unverified + "the open pull request is a different change (provider, host, repository or number).", nil
-	case pr.Branch != rc.PRBranch:
-		return false, unverified + "the open pull request is on branch " + pr.Branch + ", not the recorded branch " + rc.PRBranch + ".", nil
-	case rc.PRHead == "":
-		return false, unverified + "the replan recorded no previous head.", nil
-	case pr.HeadSha == rc.PRHead:
-		return false, "The pull request changed after the replan in a field other than its head. The change binding needs verification before continuing.", nil
-	case !contract.ValidPublishingSHA(pr.HeadSha):
-		return false, unverified + "the observed head is not a valid commit SHA.", nil
-	}
-	_, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
-		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
-	if err != nil {
-		return false, unverified + "the branch owner could not be resolved.", nil
-	}
-	if sess.TaskID != t.ID || rc.WriterSessionID != "" && sess.ID != rc.WriterSessionID {
-		return false, unverified + "the branch is not owned by this task's writer session.", nil
-	}
-	// The observed head replaces the published one, so attribution must come from a
-	// publication record of that exact head, never from an older head's source.
-	published, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, "", err
-	}
-	if published.HeadSha != pr.HeadSha {
-		return false, unverified + "no publication record of the new head exists yet.", nil
-	}
-	source, err := executionMaybe(q, published.SourceExecutionID)
-	if err != nil {
-		return false, "", err
-	}
-	if source == nil || source.SessionID != sess.ID {
-		return false, unverified + "the new head is not attributed to the branch owner's session.", nil
-	}
-	rc.PRHead, rc.PRURL = pr.HeadSha, firstString(pr.Url, rc.PRURL)
-	rc.ClosePending, rc.CloseError, rc.CloseRequestID = false, "", ""
-	rc.CloseAdmissionError, rc.CloseAdmissionAttempts, rc.CloseRetryAt, rc.CloseRefusals = "", 0, 0, 0
-	return true, "", reviewReplanSave(q, p, *r)
-}
-
 func reviewReplanSamePR(pr db.TaskLatestPublishedPRRow, rc reviewConvergenceData) bool {
 	return pr.Provider == rc.PRProvider && pr.Host == rc.PRHost && pr.Repo == rc.PRRepo &&
 		pr.Number == rc.PRNumber && pr.Branch == rc.PRBranch && pr.HeadSha == rc.PRHead
 }
 
-func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConvergenceData) (*agentExecution, error) {
+const (
+	replanContinueKeptHead = "Replan applied. Continue on the existing PR at its verified head. Review starts at round 1 using the revised task text."
+	replanContinueNarrowed = "Replan applied. Continue on the existing PR and its branch; Fleet keeps it open. " +
+		"Remove the work outside the revised task text, keep the rest, and push to the same branch. Review starts at round 1 using the revised task text."
+)
+
+func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConvergenceData, lead string) (*agentExecution, error) {
 	owner, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
 		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
 	if err != nil {
@@ -1282,7 +1385,7 @@ func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConverge
 	if err != nil || !online {
 		return nil, err
 	}
-	text := "Replan applied. Continue on the existing PR at its verified head. Review starts at round 1 using the revised task text.\n\n" + deref(t.ExpectedOutcome)
+	text := lead + "\n\n" + deref(t.ExpectedOutcome)
 	var run *agentExecution
 	err = withSavepoint(q, func(q *Request) error {
 		q.reviewReplanTask = t.ID
@@ -1645,21 +1748,22 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 	return questionRecord(q, row.ID)
 }
 
+// reviewReplanCancel: the owner cancelled the task. Fleet never closes an
+// unmerged PR (owner rule): an open PR stays open and is recorded on the task.
 func reviewReplanCancel(q *Request, t db.Task, p db.Problem, r *reviewReplan) error {
-	r.Change.CloseRequestID = replanCloseRequestID(firstString(r.RestartKey, p.ID), r.Change)
-	r.Change.ClosePending = true
-	if err := reviewReplanSave(q, p, *r); err != nil {
+	if pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID)); err != nil {
 		return err
+	} else if open {
+		r.Change.PRRetained = true
+		if err := audit(q, "task:"+t.ID, "review-replan-cancel-pr-retained", nil, firstString(pr.Url, fmt.Sprintf("%s#%d", pr.Repo, pr.Number)),
+			auditExtra{ProjectID: t.ProjectID, Reason: "The task was cancelled; the unmerged PR stays open"}); err != nil {
+			return err
+		}
+		if err := reviewReplanNote(q, p, "The task was cancelled. Fleet left the unmerged PR "+
+			firstString(pr.Url, fmt.Sprintf("%s#%d", pr.Repo, pr.Number))+" open."); err != nil {
+			return err
+		}
 	}
-	pending, err := queueReviewConvergencePRClose(q, t, p.ID, &r.Change, true,
-		"Closed after the owner cancelled the task; the branch is retained.", r.Change.AuthorizedActorEmail)
-	if err != nil {
-		return err
-	}
-	if pending {
-		return reviewReplanSave(q, p, *r)
-	}
-	r.Change.ClosePending = false
 	if err := cancelTask(q, t.ID); err != nil {
 		return err
 	}

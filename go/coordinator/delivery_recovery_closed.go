@@ -251,8 +251,44 @@ func closeSupersededClosedChangeProblemInTx(q *Request, taskID, changeKey string
 }
 
 func reviewConvergenceOwnsClosedChange(q *Request, taskID, changeKey string) (bool, error) {
-	changes, err := q.db().ReviewConvergenceOwnedChanges(q.ctx(), taskID)
+	changes, err := reviewConvergenceOwnedChanges(q, taskID)
 	return slices.Contains(changes, changeKey), err
+}
+
+// reviewConvergenceOwnedChanges: the closed changes a review-convergence
+// decision still owns. The ownership lapses once the restarted writer reported
+// success with no work left on the task: that writer delivered nothing for the
+// closed change, so its recovery returns to the closed-change decision instead
+// of waiting forever on the closed change's proof.
+func reviewConvergenceOwnedChanges(q *Request, taskID string) ([]string, error) {
+	changes, err := q.db().ReviewConvergenceOwnedChanges(q.ctx(), taskID)
+	if err != nil || len(changes) == 0 {
+		return changes, err
+	}
+	lapsed, err := replanWriterEndedWithoutDelivery(q, taskID)
+	if err != nil || lapsed {
+		return nil, err
+	}
+	return changes, nil
+}
+
+func replanWriterEndedWithoutDelivery(q *Request, taskID string) (bool, error) {
+	if _, err := q.db().ProblemOpenGet(q.ctx(), reviewReplanCause(taskID)); err == nil {
+		return false, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if active, err := q.db().TaskReviewReplanActiveWork(q.ctx(), &taskID); err != nil || active {
+		return false, err
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return latest.Kind == db.ExecutionKindAgentRun && latest.State == db.ExecutionStateSucceeded, nil
 }
 
 // replanRetiredDelivery reports whether the task's retained delivery evidence is
@@ -274,7 +310,7 @@ func replanRetiredDelivery(q *Request, t db.Task, proof db.TaskDeliveryResult, p
 		provider = string(contract.PublishingProviderGitlab)
 	}
 	key := provider + ":" + ref.Hostname() + "/" + pr.Repo + "#" + strconv.FormatInt(pr.Number, 10)
-	changes, err := q.db().ReviewConvergenceOwnedChanges(q.ctx(), t.ID)
+	changes, err := reviewConvergenceOwnedChanges(q, t.ID)
 	if err != nil {
 		return false, err
 	}
@@ -282,7 +318,7 @@ func replanRetiredDelivery(q *Request, t db.Task, proof db.TaskDeliveryResult, p
 }
 
 func requireCurrentClosedChangeRecovery(q *Request, taskID string, p db.Problem) error {
-	changes, err := q.db().ReviewConvergenceOwnedChanges(q.ctx(), taskID)
+	changes, err := reviewConvergenceOwnedChanges(q, taskID)
 	if err != nil {
 		return err
 	}

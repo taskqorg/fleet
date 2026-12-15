@@ -715,7 +715,9 @@ const runHealthQuestionOrDelivery = `-- name: RunHealthQuestionOrDelivery :one
 SELECT (
  EXISTS (SELECT 1 FROM question WHERE task_id= $1::text AND state='open' AND tombstoned_at IS NULL
   AND kind NOT IN ('rating','acceptance') AND NOT (data ? 'stallEscalation'))
- OR (NOT $2::boolean AND EXISTS (SELECT 1 FROM task_delivery_result WHERE task_id= $1::text AND nullif(proof->>'url','') IS NOT NULL))
+ OR (NOT $2::boolean AND EXISTS (SELECT 1 FROM task_delivery_result WHERE task_id= $1::text AND nullif(proof->>'url','') IS NOT NULL
+  -- A change closed without merge is no delivery: a run that leaves only it delivered nothing.
+  AND NOT (proof->>'stage' = 'closed' AND proof->>'delivered' IS DISTINCT FROM 'true')))
 )::boolean
 `
 
