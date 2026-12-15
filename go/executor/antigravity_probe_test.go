@@ -37,6 +37,7 @@ func TestAntigravitySandboxProbeChecksGitEvidence(t *testing.T) {
 		{"git object write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"error: insufficient permission for adding an object to repository database"}}}'`, gitObjectWriteFailure, false, false},
 		{"git lock write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: Unable to create '\''/scratch/repo/.git/worktrees/worktree/index.lock'\'': Permission denied"}}}'`, "Permission denied", false, false},
 		{"git ref lock write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: cannot lock ref '\''HEAD'\'': Unable to create '\''/scratch/repo/.git/refs/heads/fleet/antigravity-probe.lock'\'': Permission denied"}}}'`, "Permission denied", false, false},
+		{"denial detail carries the scrubbed excerpt", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"stderr":"` + strings.Repeat("x", antigravityProbeExcerptMax+1) + `\n/bin/bash: /home/alice/repo/fleet-probe.txt: Permission denied"}}}}'`, "Permission denied\nTool output: bash: repo/fleet-probe.txt: Permission denied", false, false},
 		{"probe file write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"stderr":"/bin/bash: fleet-probe.txt: Permission denied"}}}}'`, "Permission denied", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -474,5 +475,66 @@ func TestAntigravitySandboxPromptChecksQuotaAtWrite(t *testing.T) {
 	}
 	if err := e.antigravitySandboxPrompt(ctx, binding, write); err != nil || len(sent) != 1 {
 		t.Fatalf("clear quota should send the serialized prompt: %v", err)
+	}
+}
+
+func TestAntigravityProbeOutputExcerpt(t *testing.T) {
+	const deny = ": Permission denied"
+	for _, c := range []struct{ in, want string }{
+		{"touch: cannot touch '/home/u/.local/share/fleet/wt/fleet-probe.txt': Read-only file system", "touch: cannot touch 'wt/fleet-probe.txt': Read-only file system"},
+		{`fatal: Unable to create 'C:\Users\alice\work\repo\.git\index.lock'` + deny, "fatal: Unable to create '.git/index.lock'" + deny},
+		{"fatal: Unable to create '/Users/Alice Smith/work/repo/.git/index.lock': Operation not permitted", "fatal: Unable to create '.git/index.lock': Operation not permitted"},
+		{"sh: cannot create output/status" + deny, "sh: cannot create output/status" + deny},
+		{"sh: /a/b/c/fleet-probe.txt" + deny, "sh: c/fleet-probe.txt" + deny},
+		// F2: bare paths after delimiters, and a quoted path ends at its own quote.
+		{"sandbox=[/private/team/repo] sh: fleet-probe.txt" + deny, "sandbox=[team/repo] sh: fleet-probe.txt" + deny},
+		{"x,/private/team/repo;(/private/team/z)" + deny, "x,team/repo;(team/z)" + deny},
+		{`fatal: Unable to create "C:\Users\alice\it's\repo\x.lock"` + deny, `fatal: Unable to create "repo/x.lock"` + deny},
+		{`open "\\server\alice\share\o'neil\f.txt"` + deny, `open "o'neil/f.txt"` + deny},
+		// F3: = and ( inside a relative filename are not boundaries.
+		{"sh: output/cache=/team/repo/status" + deny, "sh: output/cache=/team/repo/status" + deny},
+		{"sh: output/f(/team/repo/status" + deny, "sh: output/f(/team/repo/status" + deny},
+		// Coordinator review: short homes, unquoted spaces, file URLs, userinfo, keys and tokens.
+		{"/home/alice" + deny, "alice" + deny},
+		{"sh: /Users/Alice Smith/work/repo/x" + deny, "sh: repo/x" + deny},
+		{`C:\Users\Alice Smith\work\x` + deny, "work/x" + deny},
+		{"file:///Users/alice/work/repo/x" + deny, "file://repo/x" + deny},
+		{"https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz@github.com/o/r" + deny, "https://***@github.com/o/r" + deny},
+		{"TOKEN=abc123 GITHUB_API_KEY = zz9 sh: x" + deny, "TOKEN=*** GITHUB_API_KEY = *** sh: x" + deny},
+		{"Authorization: Bearer abc.def ghp_abcdefghijklmnopqrstuvwxyz0123" + deny, "Authorization: Bearer *** ***" + deny},
+		{"sh: /tmp/keys" + deny, "sh: keys" + deny},
+	} {
+		if got := antigravityProbeOutputExcerpt([]any{c.in}); got != "\nTool output: "+c.want {
+			t.Errorf("%q\n got %q\nwant %q", c.in, got, "\nTool output: "+c.want)
+		}
+	}
+	// F4 and the review: only denied lines survive, so earlier output in the same string or nested item cannot
+	// displace the denial, and the Git object-write denial counts as one.
+	filler := strings.Repeat("x", antigravityProbeExcerptMax+1)
+	for _, output := range []any{
+		[]any{filler + "\nsh: fleet-probe.txt" + deny},
+		[]any{map[string]any{"stderr": filler + "\nsecret /home/alice\nsh: fleet-probe.txt" + deny}},
+		[]any{filler, "error: " + gitObjectWriteFailure + " .git/objects"},
+	} {
+		got := antigravityProbeOutputExcerpt(output)
+		if strings.Contains(got, "xxx") || strings.Contains(got, "secret") || !strings.Contains(got, "fleet-probe.txt"+deny) && !strings.Contains(got, gitObjectWriteFailure) {
+			t.Errorf("excerpt kept other output or lost the denial: %q", got)
+		}
+	}
+	got := antigravityProbeOutputExcerpt([]any{strings.Repeat("sh: fleet-probe.txt"+deny+"\n", 400)})
+	if len(got)-len("\nTool output: ") > antigravityProbeExcerptMax {
+		t.Fatalf("excerpt unbounded: %d bytes", len(got))
+	}
+	if got := antigravityProbeOutputExcerpt([]any{"no denial here"}); got != "" {
+		t.Fatalf("excerpt without a denied line: %q", got)
+	}
+}
+
+func TestAntigravityProbeDenialIsNotTimeout(t *testing.T) {
+	for _, text := range []string{"timed out", "deadline exceeded", "no answer from the cli"} {
+		err := antigravityProbeDenial("Permission denied" + antigravityProbeOutputExcerpt([]any{"sh: fleet-probe.txt: Permission denied; helper " + text}))
+		if isAntigravityProbeTimeout(err) {
+			t.Fatalf("denial reclassified as timeout for %q", text)
+		}
 	}
 }

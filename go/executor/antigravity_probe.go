@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,11 @@ func (err antigravityProbeDenial) Error() string { return string(err) }
 
 func isAntigravityProbeTimeout(err error) bool {
 	if err == nil {
+		return false
+	}
+	// A confirmed denial stays a failure even when its excerpt mentions a timeout.
+	var denial antigravityProbeDenial
+	if errors.As(err, &denial) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -666,7 +672,7 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 		}
 		if status, update := antigravityToolResult(event); status == "failed" || status == "completed" {
 			if denial := antigravityProbeCommandDenial([]any{update.RawOutput, update.Content.V}, session.root); denial != "" {
-				return nil, false, antigravityProbeDenial(denial)
+				return nil, false, antigravityProbeDenial(denial + antigravityProbeOutputExcerpt([]any{update.RawOutput, update.Content.V}))
 			}
 			if status == "failed" {
 				return nil, false, antigravityProbeUnavailable(antigravityToolFailure)
@@ -691,8 +697,8 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 	return antigravityProbeUnavailable("could not complete the ACP exchange for the sandbox probe")
 }
 
-// Failed tool output may contain arbitrary text. Retain only the known diagnostic
-// or a fixed failure reason in the host Problem, never raw account or model data.
+// Failed tool output may contain arbitrary text. The host Problem keeps the known diagnostic or a fixed failure
+// reason; a confirmed denial adds only its scrubbed denied lines (antigravityProbeOutputExcerpt).
 func antigravityFailureLine(detail string) string {
 	for _, line := range []string{gitfileFailure, "Read-only file system", "Permission denied", "Operation not permitted"} {
 		if strings.Contains(strings.ToLower(detail), strings.ToLower(line)) {
@@ -752,6 +758,158 @@ func antigravityProbeCommandDenial(output any, work string) string {
 		}
 	}
 	return ""
+}
+
+const antigravityProbeExcerptMax = 4000
+
+var (
+	// URL userinfo, key or token assignments, bearer values and token-shaped strings never reach the excerpt.
+	antigravityProbeUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@'"\x60]+@`)
+	antigravityProbeSecret   = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|key|secret|passw(?:or)?d|pass|auth|credential)[A-Za-z0-9_.-]*(?:\s*=\s*|:))[^\s'"\x60,;]+`)
+	antigravityProbeBearer   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
+	antigravityProbeTokenish = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[a-z]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16}|ya29\.[A-Za-z0-9._-]{16,})`)
+)
+
+// antigravityProbeText flattens tool output to its raw strings, one per line, so quotes and backslashes are not JSON-escaped.
+func antigravityProbeText(v any) string {
+	switch value := v.(type) {
+	case string:
+		return value
+	case []any:
+		lines := make([]string, 0, len(value))
+		for _, item := range value {
+			lines = append(lines, antigravityProbeText(item))
+		}
+		return strings.Join(lines, "\n")
+	case map[string]any:
+		var lines []string
+		for _, field := range []string{"stderr", "output", "content", "text"} {
+			if text := antigravityProbeText(value[field]); text != "" {
+				lines = append(lines, text)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	return ""
+}
+
+func antigravityProbeDeniedLine(line string) bool {
+	return antigravityFailureLine(line) != antigravityToolFailure || strings.Contains(line, gitObjectWriteFailure)
+}
+
+// antigravityCutPath keeps the last two components of an absolute path, or only the last one when the path has no
+// more, so a home such as /home/alice never survives whole.
+func antigravityCutPath(path string) string {
+	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+	keep := 2
+	if len(parts) <= 2 {
+		keep = 1
+	}
+	if len(parts) > keep {
+		parts = parts[len(parts)-keep:]
+	}
+	return strings.Join(parts, "/")
+}
+
+func antigravityProbeQuote(c byte) bool { return c == '\'' || c == '"' || c == '`' }
+
+func antigravityAbsPathAt(s string, i int) bool {
+	switch {
+	case s[i] == '/':
+		return true
+	case s[i] == '\\':
+		return i+1 < len(s) && s[i+1] == '\\'
+	case i+2 < len(s) && (s[i]|0x20) >= 'a' && (s[i]|0x20) <= 'z' && s[i+1] == ':' && (s[i+2] == '\\' || s[i+2] == '/'):
+		return i+3 >= len(s) || s[i+3] != '/' // c:// is a URL scheme, not a drive
+	}
+	return false
+}
+
+// antigravityPathEnd finds where the path at i ends. A quoted path ends at its own quote, so an apostrophe inside a
+// double-quoted path is part of it. An unquoted path with spaces continues while the next word still holds a separator.
+func antigravityPathEnd(s string, i int, quote byte) int {
+	if quote != 0 {
+		if end := strings.IndexAny(s[i:], string(quote)+"\r\n"); end >= 0 {
+			return i + end
+		}
+		return len(s)
+	}
+	for j := i; j < len(s); j++ {
+		switch s[j] {
+		case '\'', '"', '`', ',', ';', '(', ')', '<', '>', '[', ']', '{', '}', '\r', '\n':
+			return j
+		case ':':
+			if j+1 == len(s) || s[j+1] == ' ' || s[j+1] == '\t' {
+				return j
+			}
+		case ' ', '\t':
+			word := strings.TrimLeft(s[j:], " \t")
+			if stop := strings.IndexAny(word, " \t\r\n'\"`,;()<>[]{}"); stop >= 0 {
+				word = word[:stop]
+			}
+			if !strings.ContainsAny(word, `/\`) {
+				return j
+			}
+		}
+	}
+	return len(s)
+}
+
+// antigravityScrubPaths cuts each absolute path (POSIX, drive, UNC or file URL) to its last two components. A path
+// starts a word (after whitespace or a quote), follows file://, or follows one of [ ( { < , ; = when the word before it
+// is not itself a relative path, so output/cache=/team/x stays as written.
+func antigravityScrubPaths(s string) string {
+	var out strings.Builder
+	word := 0 // start of the current word
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || antigravityProbeQuote(c) {
+			out.WriteByte(c)
+			i++
+			word = i
+			continue
+		}
+		start := i == word || strings.HasSuffix(s[:i], "file://") ||
+			strings.IndexByte("[({<,;=", s[i-1]) >= 0 && !strings.ContainsAny(s[word:i], `/\`)
+		if !start || !antigravityAbsPathAt(s, i) {
+			out.WriteByte(c)
+			i++
+			continue
+		}
+		var quote byte
+		if i == word && i > 0 && antigravityProbeQuote(s[i-1]) {
+			quote = s[i-1]
+		}
+		end := antigravityPathEnd(s, i, quote)
+		out.WriteString(antigravityCutPath(s[i:end]))
+		i, word = end, end // the next path may follow a delimiter right after this one
+	}
+	return out.String()
+}
+
+// antigravityProbeOutputExcerpt keeps the denied lines of the command's output after the fixed diagnostic so the cause
+// can be read from the host's probe Detail (T-FLT-1068). Only lines that carry a recognized denial are kept, so other
+// output can neither displace nor accompany them. URL userinfo and key or token values are redacted, and each absolute
+// path is cut to its last two components. The excerpt is bounded to antigravityProbeExcerptMax bytes.
+func antigravityProbeOutputExcerpt(output any) string {
+	var lines []string
+	for _, line := range strings.Split(antigravityProbeText(output), "\n") {
+		if line = strings.TrimSpace(line); line != "" && antigravityProbeDeniedLine(line) {
+			line = antigravityProbeUserinfo.ReplaceAllString(line, "${1}***@")
+			line = antigravityProbeSecret.ReplaceAllString(line, "${1}***")
+			line = antigravityProbeBearer.ReplaceAllString(line, "${1} ***")
+			line = antigravityProbeTokenish.ReplaceAllString(line, "***")
+			lines = append(lines, antigravityScrubPaths(line))
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	text := strings.Join(lines, "\n")
+	if len(text) > antigravityProbeExcerptMax {
+		text = strings.ToValidUTF8(text[:antigravityProbeExcerptMax], "")
+	}
+	return "\nTool output: " + text
 }
 
 func antigravityToolResult(event M) (status string, update acpUpdate) {
