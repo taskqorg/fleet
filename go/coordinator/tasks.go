@@ -305,7 +305,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		}
 	}
 	if withGap {
-		if err := experimentAcceptanceRefusal(q, id); err != nil {
+		if err := experimentRefusal(q, id, nil); err != nil {
 			return "", err
 		}
 		_, _, installed, err := retainedTaskInstallation(q, t, nil)
@@ -2338,7 +2338,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 }
 
 func acceptTaskResult(q *Request, id, by string, artifacts []string, basis acceptanceBasis) error {
-	if err := experimentAcceptanceRefusal(q, id); err != nil {
+	if err := experimentRefusal(q, id, nil); err != nil {
 		return err
 	}
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {

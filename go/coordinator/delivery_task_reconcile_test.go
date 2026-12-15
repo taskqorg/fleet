@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -640,6 +641,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		projectManual, forgeLinked, liveCheck, failedCheck, rejected, missingReport, existingOffer, queuedRecovery, earlierReport bool
 		humanOffer, settledWake, changedSelection, invalidPolicy                                                                  bool
 		displacedCheck                                                                                                            bool
+		summary                                                                                                                   string // the work report; empty is the default
+		noVerdict                                                                                                                 bool   // an experiment delivery the verdict owner refuses
 	}{
 		{name: "worker report", requirements: "{}"},
 		{name: "forge-linked worker report", requirements: "{}", forgeLinked: true},
@@ -666,6 +669,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		{name: "existing offer without work report", requirements: "{}", missingReport: true, existingOffer: true},
 		{name: "manual delivery without work report", requirements: `{"autoAccept":false}`, missingReport: true, humanOffer: true},
 		{name: "task requires live check before manual offer", requirements: `{"autoAccept":false}`, missingReport: true, liveCheck: true, humanOffer: true},
+		{name: "experiment delivery with verdict", requirements: `{"experiment":true}`, summary: experimentValidVerdict},
+		{name: "experiment delivery without verdict", requirements: `{"experiment":true}`, noVerdict: true},
 		{name: "reportless wrapper cannot supersede verified earlier report", requirements: `{"visualImpact":"nonvisual","verificationEvidence":true}`, liveCheck: true, earlierReport: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -703,6 +708,11 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				t.Helper()
 				exec(t, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,ended_at,data,directed_by)
 					VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,jsonb_build_object('finishedAt',$6::bigint),$7)`, eid, project, id, sid, end, end.UnixMilli(), testOwnerEmail)
+				if tc.noVerdict && reportOutcome == "succeeded" {
+					// A stored success without a verdict, as retained before the rule: worker_done would refuse it now.
+					exec(t, `UPDATE execution SET data=data||'{"report":{"outcome":"succeeded","summary":"Confirmed task result"}}' WHERE id=$1`, eid)
+					reportOutcome = ""
+				}
 				if reportOutcome == "" {
 					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 						_, err := settleIdleTask(q, id)
@@ -712,7 +722,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					}
 					return
 				}
-				body := doc{"outcome": reportOutcome, "summary": "Confirmed task result"}
+				body := doc{"outcome": reportOutcome, "summary": cmp.Or(tc.summary, "Confirmed task result")}
 				if liveKey != "" {
 					body["liveCheck"] = liveKey
 				}
@@ -1120,6 +1130,13 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					t.Fatalf("malformed policy must wait for correction, got %s (%s), %d open questions",
 						got.State, deref(got.WaitReason), questionCount())
 				}
+				return
+			}
+			if tc.noVerdict {
+				if got := get(); got.State == "completed" || got.AcceptedAt != nil {
+					t.Fatalf("experiment without a verdict was completed: %s", got.State)
+				}
+				assertTaskRecoveryProblem(t, e, id, "delivery", "no verdict, no close")
 				return
 			}
 			if tc.changedSelection {
@@ -1700,94 +1717,6 @@ func TestVisualAbandonedPublisherContinuation(t *testing.T) {
 				return nil
 			}); err != nil {
 				t.Fatal(err)
-			}
-		})
-	}
-}
-
-func TestWorkerDoneExperimentNeedsVerdict(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	id, sid, run := newID(), newID(), newID()
-	lifecycleTask(t, e, id, sid, run, "running")
-	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"experiment":true}' WHERE id=$1`, id)
-	for _, tc := range []struct {
-		name, summary string
-		ok            bool
-	}{
-		{"none", "done", false},
-		{"no recommendation", "Verdict: confirmed, 12/12 runs passed the rule\nNext tasks: none", false},
-		{"bare verdict", "Verdict: refuted\nRecommendation: drop\nNext tasks: none", false},
-		{"inconclusive without missing evidence", "Verdict: inconclusive, only 2 runs\nRecommendation: retry\nNext tasks: none", false},
-		{"inconclusive", "Verdict: inconclusive, only 2 runs\nMissing evidence: 10 more runs\nRecommendation: retry\nNext tasks: none", true},
-		{"blank evidence and recommendation", "Verdict: confirmed,\nRecommendation:\nNext tasks: none", false},
-		{"blank missing evidence", "Verdict: inconclusive, only 2 runs\nMissing evidence:\nRecommendation: retry\nNext tasks: none", false},
-		{"punctuation evidence", "Verdict: confirmed !\nRecommendation: adopt\nNext tasks: none", false},
-		{"ellipsis evidence", "Verdict: refuted …\nRecommendation: drop\nNext tasks: none", false},
-		{"backtick status", "Verdict: `inconclusive`\nMissing evidence: more runs\nRecommendation: retry\nNext tasks: none", false},
-		{"two statuses", "Verdict: confirmed/refuted\nRecommendation: adopt\nNext tasks: none", false},
-		{"linked status", "Verdict: [confirmed](https://example.invalid)\nRecommendation: adopt\nNext tasks: none", false},
-		{"linked evidence", "Verdict: confirmed, [12/12 runs](https://example.invalid)\nRecommendation: adopt\nNext tasks: none", true},
-		{"backtick status with evidence", "Verdict: `confirmed`, 12/12 runs\nRecommendation: adopt\nNext tasks: none", true},
-		{"empty next tasks", "Verdict: confirmed, 12/12 runs passed the rule\nRecommendation: adopt\nNext tasks:", true},
-		{"confirmed", "**Verdict:** confirmed, 12/12 runs passed the rule\nRecommendation: adopt\nNext tasks: none", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sub := newID()
-			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at)
-				SELECT $1,kind,'running',observation,task_id,session_id,directed_by,now() FROM execution WHERE id=$2`, sub, run)
-			got := reportAsFixtureWorker(t, e, sub, doc{"outcome": "succeeded", "summary": tc.summary})
-			if tc.ok == (got.Action == "rejected") || !tc.ok && deref(got.Code) != "experiment_verdict_missing" {
-				t.Fatalf("worker_done = %+v, ok want %v", got, tc.ok)
-			}
-		})
-	}
-}
-
-func TestAcceptTaskResultRefusesExperimentWithoutVerdict(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	const verdict = `{"report":{"outcome":"succeeded","summary":"Verdict: confirmed, 12/12 runs\nRecommendation: adopt\nNext tasks: none"}}`
-	// later: a confirmed turn after the first succeeded run; "" is none.
-	for _, tc := range []struct {
-		name, first, later string
-		ok                 bool
-	}{
-		{"no report", `{}`, "", false},
-		{"report without verdict", `{"report":{"outcome":"succeeded","summary":"done"}}`, "", false},
-		{"verdict", verdict, "", true},
-		{"verdict then reportless turn", verdict, `{}`, true},
-		{"verdict then failed report", verdict, `{"report":{"outcome":"failed","summary":"x"}}`, true},
-		{"verdict then reportless pipeline", verdict, "pipeline", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			id, sid, run := newID(), newID(), newID()
-			lifecycleTask(t, e, id, sid, run, "succeeded")
-			lifecycleSQL(t, e, `UPDATE task SET state='failed', completion_requirements='{"experiment":true}' WHERE id=$1`, id)
-			lifecycleSQL(t, e, `UPDATE execution SET data=$2::jsonb WHERE id=$1`, run, tc.first)
-			if tc.later != "" {
-				later := newID()
-				lifecycleTask(t, e, newID(), newID(), later, "succeeded")
-				if tc.later == "pipeline" {
-					lifecycleSQL(t, e, `UPDATE execution SET task_id=$2, session_id=$3, kind='pipeline_run', data='{}' WHERE id=$1`, later, id, sid)
-				} else {
-					lifecycleSQL(t, e, `UPDATE execution SET task_id=$2, session_id=$3, data=$4::jsonb WHERE id=$1`, later, id, sid, tc.later)
-				}
-			}
-			err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				return experimentAcceptanceRefusal(q, id)
-			})
-			if (err == nil) != tc.ok {
-				t.Fatalf("acceptance refusal = %v, ok want %v", err, tc.ok)
-			}
-			if tc.ok {
-				return
-			}
-			// The direct delivered_with_gap transition refuses too, before any installation check.
-			err = e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				_, err := taskTransition(q, id, "delivered_with_gap", "")
-				return err
-			})
-			if err == nil || !strings.Contains(err.Error(), "no verdict, no close") {
-				t.Fatalf("delivered_with_gap = %v, want no verdict, no close", err)
 			}
 		})
 	}

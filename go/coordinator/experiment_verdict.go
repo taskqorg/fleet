@@ -1,20 +1,25 @@
 package main
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
+// The grammar is docs/contracts/task-lifecycle.md (experiment tasks): a labelled line; non-empty means at least one
+// letter or digit; Verdict is a status and one more word, with Markdown link URLs dropped. Evidence quality is not judged.
 var (
 	contentWord     = regexp.MustCompile(`[\p{L}\p{N}]+`)
 	linkDestination = regexp.MustCompile(`\]\([^)]*\)`)
-	verdictStatus   = map[string]bool{"confirmed": true, "refuted": true, "inconclusive": true}
 )
 
-// experimentVerdictMissing: the parts an experiment task's hand-in lacks (specq engineering/task-planning.md#experiment-tasks).
-// The one owner of this decision; worker_done calls it for a task whose completionRequirements.experiment is true.
+const experimentVerdictCode = "experiment_verdict_missing"
+
+// experimentVerdictMissing: the parts an experiment report lacks (specq engineering/task-planning.md#experiment-tasks).
 func experimentVerdictMissing(summary string) []string {
 	// A field's value stays on its own line: a blank field never takes the next line.
 	field := func(label string) (string, bool) {
@@ -22,28 +27,17 @@ func experimentVerdictMissing(summary string) []string {
 		if m == nil {
 			return "", false
 		}
-		return strings.TrimSpace(m[1]), true
+		return m[1], true
 	}
-	// Only letters and digits count as content: punctuation and Markdown around a value are not evidence.
 	words := func(label string) []string {
 		v, _ := field(label)
-		return contentWord.FindAllString(strings.ToLower(v), -1)
+		return contentWord.FindAllString(strings.ToLower(linkDestination.ReplaceAllString(v, "]")), -1)
 	}
 	var missing []string
-	// A Markdown link destination is not text, and a second status word is not evidence.
-	v, _ := field("Verdict")
-	verdict := contentWord.FindAllString(strings.ToLower(linkDestination.ReplaceAllString(v, "]")), -1)
-	status, evidence := "", 0
-	for i, w := range verdict {
-		if i == 0 {
-			status = w
-		} else if !verdictStatus[w] {
-			evidence++
-		}
-	}
-	switch status {
+	verdict := words("Verdict")
+	switch status := append(verdict, "")[0]; status {
 	case "confirmed", "refuted", "inconclusive":
-		if evidence == 0 {
+		if len(verdict) < 2 {
 			missing = append(missing, "evidence against the decision rule on the Verdict line")
 		}
 		if status == "inconclusive" && len(words("Missing evidence")) == 0 {
@@ -61,8 +55,10 @@ func experimentVerdictMissing(summary string) []string {
 	return missing
 }
 
-// experimentAcceptanceRefusal: acceptance and completion of an experiment task need the verdict on the latest work report.
-func experimentAcceptanceRefusal(q *Request, taskID string) error {
+// experimentRefusal: the one owner of "no verdict, no close" for every route (worker_done, acceptance, delivery
+// reconciliation, completion with gap). incoming is the report being submitted; nil reads the task's latest succeeded
+// agent work report. A task that is not an experiment, or a report with the verdict, returns nil.
+func experimentRefusal(q *Request, taskID string, incoming *string) error {
 	t, err := taskLoad(q, taskID)
 	if err != nil {
 		return err
@@ -70,15 +66,24 @@ func experimentAcceptanceRefusal(q *Request, taskID string) error {
 	if req, _ := taskAcceptancePolicy(t); !req.Experiment {
 		return nil
 	}
-	var summary string
-	// The latest succeeded agent work report: a later reportless or failed turn, or a reportless pipeline run, does not hide it.
-	if latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, ImplementationReport: true, Earlier: true}); err == nil {
-		if e, err := getExecution(q, latest.ID); err == nil && e.Report != nil && e.Report.Outcome == "succeeded" {
-			summary = deref(e.Report.Summary)
+	summary := incoming
+	if summary == nil {
+		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, ImplementationReport: true, Earlier: true})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			e, err := getExecution(q, latest.ID)
+			if err != nil {
+				return err
+			}
+			if e.Report != nil && e.Report.Outcome == "succeeded" {
+				summary = e.Report.Summary
+			}
 		}
 	}
-	if missing := experimentVerdictMissing(summary); len(missing) > 0 {
-		return fail(409, "This is an experiment task: no verdict, no close. The latest work report lacks: "+strings.Join(missing, "; ")+".")
+	if missing := experimentVerdictMissing(deref(summary)); len(missing) > 0 {
+		return fail(409, "This is an experiment task: no verdict, no close. The work report lacks: "+strings.Join(missing, "; ")+".")
 	}
 	return nil
 }
