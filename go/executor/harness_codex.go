@@ -440,10 +440,11 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 			// The legacy selector outranks the named permission profile: send the mode as config and no selector, so the
 			// profile that denies the private folders stays in force.
 			cfg := params["config"].(M)
-			cfg["sandbox_mode"] = params["sandbox"]
+			mode, _ := params["sandbox"].(string)
+			cfg["sandbox_mode"] = mode
 			delete(params, "sandbox")
 			cfg["default_permissions"] = "fleet-private"
-			cfg["permissions"] = codexPrivatePermissions(folders)
+			cfg["permissions"] = codexPrivatePermissions(folders, mode, s.root, jStrings(p["writableRoots"]), p["gitNetwork"] == true)
 		}
 		method := "thread/start"
 		if s.resume != "" {

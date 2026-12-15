@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -60,17 +61,6 @@ func TestPrivateDenyReachesEverySandboxProfile(t *testing.T) {
 	}
 }
 
-func TestCodexPrivateConfigNonePerFolder(t *testing.T) {
-	got := codexPrivateConfig([]string{"/Users/o/Documents"})
-	want := []string{"-c", `default_permissions="fleet-private"`, "-c", `permissions.fleet-private.filesystem."/Users/o/Documents"="none"`}
-	if !slices.Equal(got, want) {
-		t.Errorf("got %q", got)
-	}
-	if codexPrivateConfig(nil) != nil {
-		t.Error("config without folders")
-	}
-}
-
 func TestWorkerRulesForbidHomeWideSearchForEveryHarness(t *testing.T) {
 	for _, h := range []string{"claude", "codex", "antigravity"} {
 		runtime, _ := prepareInstructions(h, M{"agentConfig": M{"instructions": "base"}}, "", attemptContext{}, nil)
@@ -83,11 +73,40 @@ func TestWorkerRulesForbidHomeWideSearchForEveryHarness(t *testing.T) {
 	}
 }
 
-func TestPrivateShellScriptWrapsBashAndSkipsOwnMCP(t *testing.T) {
-	got := privateShellScript("/d/it's.sb", "/bin/fleet-exec")
-	for _, want := range []string{`*/bin/fleet-exec mcp *) exec /bin/bash -c "$*"`, `exec /usr/bin/sandbox-exec -f '/d/it'\''s.sb' /bin/bash -c "$*"`} {
-		if !strings.Contains(got, want) {
-			t.Errorf("script lacks %s:\n%s", want, got)
+func TestPrivateShellScriptParsesAndRoutesCommands(t *testing.T) {
+	dir := t.TempDir()
+	profile := filepath.Join(dir, "it's.sb")
+	for _, executor := range []string{"/bin/fleet-exec", "/Users/o/Fleet Agent/bin/fleet exec", `/odd/$x"y`} {
+		script := filepath.Join(dir, "shell.sh")
+		text := privateShellScript(profile, executor, "/usr/bin/sandbox-exec")
+		if err := os.WriteFile(script, []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, sh := range [][]string{{"/bin/sh", "-n"}, {"/bin/bash", "--posix", "-n"}} {
+			if out, err := exec.Command(sh[0], append(sh[1:], script)...).CombinedOutput(); err != nil {
+				t.Errorf("%v rejects the script for %q: %v %s\n%s", sh, executor, err, out, text)
+			}
+		}
+		for _, want := range []string{"-f '" + filepath.Join(dir, `it'\''s.sb`) + "'"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("script lacks %s:\n%s", want, text)
+			}
+		}
+	}
+	// Run the real script with a sandbox-exec stand-in that prints a marker before running the command.
+	fake := filepath.Join(dir, "sandbox-exec")
+	os.WriteFile(fake, []byte("#!/bin/sh\necho wrapped\n"), 0o700)
+	bin := filepath.Join(dir, "Fleet Agent")
+	os.MkdirAll(bin, 0o755)
+	mcp := filepath.Join(bin, "fleet exec")
+	os.WriteFile(mcp, []byte("#!/bin/sh\necho unwrapped\n"), 0o700)
+	script := filepath.Join(dir, "route.sh")
+	os.WriteFile(script, []byte(privateShellScript(profile, mcp, fake)), 0o700)
+	for command, want := range map[string]string{"\"" + mcp + "\" mcp code": "unwrapped", "'" + mcp + "' mcp code": "unwrapped",
+		"echo hi " + mcp + " mcp": "wrapped", "ls": "wrapped"} {
+		out, _ := exec.Command(script, command).Output()
+		if strings.TrimSpace(string(out)) != want {
+			t.Errorf("%q routed %q, want %q", command, out, want)
 		}
 	}
 }
@@ -126,8 +145,31 @@ func TestHostPathsUnderListsHomesAndVisibleChildren(t *testing.T) {
 	}
 	h := filepath.Join(root, "home")
 	got := hostPathsUnder([]string{h, filepath.Join(root, "missing")}, []string{filepath.Join(h, "u", "Documents")})
-	want := []string{filepath.Join(h, "u"), filepath.Join(h, "u", "proj"), filepath.Join(h, "v")}
+	want := []string{"/", filepath.Join(h, "u"), filepath.Join(h, "u", ".cache"), filepath.Join(h, "u", "proj"), filepath.Join(h, "v")}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestCodexPrivatePermissionsKeepModeGrants(t *testing.T) {
+	folders := []string{"/Users/o/Documents"}
+	table := func(mode string, writable []string, network bool) (M, M) {
+		p := codexPrivatePermissions(folders, mode, "/w", writable, network)["fleet-private"].(M)
+		return p["filesystem"].(M), p["network"].(M)
+	}
+	fs, net := table("workspace-write", []string{"/c"}, true)
+	if fs["/"] != "read" || fs["/w"] != "write" || fs["/c"] != "write" || fs["/Users/o/Documents"] != "none" || net["enabled"] != true {
+		t.Errorf("workspace-write: %v %v", fs, net)
+	}
+	if fs, net = table("workspace-write", nil, false); net["enabled"] != false || fs["/w"] != "write" {
+		t.Errorf("workspace-write without network: %v %v", fs, net)
+	}
+	fs, net = table("read-only", []string{"/c"}, false)
+	if fs["/"] != "read" || fs["/w"] != nil || fs["/c"] != nil || fs["/Users/o/Documents"] != "none" || net["enabled"] != false {
+		t.Errorf("read-only: %v %v", fs, net)
+	}
+	fs, net = table("danger-full-access", nil, false)
+	if fs["/"] != "write" || fs["/Users/o/Documents"] != "none" || net["enabled"] != true {
+		t.Errorf("full access: %v %v", fs, net)
 	}
 }

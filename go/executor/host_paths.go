@@ -8,19 +8,29 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 )
 
 const hostPathsCap = 4000
 
-// hostPathsUnder lists the homes below each parent and the visible children of each home, skipping the private folders
-// and hidden names. A directory it cannot read adds only itself.
+// hostPathsUnder lists "/" (so an empty scan still reads as observed), the homes below each parent and the children of
+// each home, skipping the private folders. A home it cannot read adds home+"/*": its children are unobserved and pass.
+// It returns nil (unknown) when the cap cut the list.
 func hostPathsUnder(parents []string, skip []string) []string {
-	var out []string
+	out, full := hostPathsScan(parents, skip)
+	if full {
+		return nil
+	}
+	return out
+}
+
+func hostPathsScan(parents []string, skip []string) ([]string, bool) {
+	out := []string{"/"}
+	full := false
 	add := func(p string) bool {
 		if len(out) >= hostPathsCap {
+			full = true
 			return false
 		}
 		out = append(out, p)
@@ -44,20 +54,21 @@ func hostPathsUnder(parents []string, skip []string) []string {
 			}
 			kids, err := os.ReadDir(home)
 			if err != nil {
+				add(home + "/*")
 				continue
 			}
 			for _, k := range kids {
 				p := filepath.Join(home, k.Name())
-				if strings.HasPrefix(k.Name(), ".") || slices.Contains(skip, p) {
+				if slices.Contains(skip, p) {
 					continue
 				}
 				if !add(p) {
-					return out
+					return out, full
 				}
 			}
 		}
 	}
-	return out
+	return out, full
 }
 
 var (

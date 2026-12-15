@@ -80,6 +80,12 @@ func TestHostPathSkipObservedPaths(t *testing.T) {
 	if _, bad := hostPathSkip(paths, []string{"x.txt"}, "linux", other); bad {
 		t.Error("the shipped file did not waive the missing path")
 	}
+	if _, bad := hostPathSkip(paths, nil, "linux", []string{"/", "/home/fleet-agent/*"}); bad {
+		t.Error("a home whose children were unreadable refused a child")
+	}
+	if _, bad := hostPathSkip(taskNamedPaths("/home/u/.config/s.json"), nil, "linux", []string{"/", "/home/u", "/home/u/.config"}); bad {
+		t.Error("a hidden child that exists was refused")
+	}
 	if _, bad := hostPathSkip(taskNamedPaths("/root/a/b"), nil, "linux", []string{"/root", "/root/a"}); bad {
 		t.Error("/root/a is present")
 	}

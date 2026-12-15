@@ -75,35 +75,50 @@ func claudePrivateSettings(folders []string) string {
 	return enc(M{"permissions": M{"deny": deny}})
 }
 
-// codexPrivateConfig is the -c pairs for Codex's native tools: a permission profile whose filesystem entries are none.
-func codexPrivateConfig(folders []string) []string {
-	if len(folders) == 0 {
-		return nil
-	}
-	out := []string{"-c", `default_permissions="fleet-private"`}
-	for _, f := range folders {
-		out = append(out, "-c", `permissions.fleet-private.filesystem.`+enc(f)+`="none"`)
-	}
-	return out
-}
-
 // privateShellScript is the Claude shell prefix. Claude passes the command line as one argument, so the script runs it
-// through bash under the profile. A command that starts Fleet's own MCP server (Code Mode) runs as it is: that server
-// starts its own sandboxes, and a sandbox cannot nest in another.
-func privateShellScript(profile, executor string) string {
-	q := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
-	return "#!/bin/sh\ncase \"$*\" in\n  *" + executor + " mcp *) exec /bin/bash -c \"$*\" ;;\nesac\n" +
-		"exec /usr/bin/sandbox-exec -f " + q(profile) + " /bin/bash -c \"$*\"\n"
+// through bash under the profile. A command that starts with Fleet's own executable and its mcp subcommand (Code Mode's
+// server, quoted or not) runs as it is: that server starts its own sandboxes, and a sandbox cannot nest in another.
+func privateShellScript(profile, executor, sandbox string) string {
+	sq := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
+	dq := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace
+	pat := `"` + dq(executor) + ` mcp "*|"'` + dq(executor) + `' mcp "*|"\"` + dq(executor) + `\" mcp "*`
+	return "#!/bin/sh\ncase \"$*\" in\n  " + pat + ") exec /bin/bash -c \"$*\" ;;\nesac\n" +
+		"exec " + sq(sandbox) + " -f " + sq(profile) + " /bin/bash -c \"$*\"\n"
 }
 
 // codexPrivate is the folder list for Codex launches; a test replaces it.
 var codexPrivate = privateFolders
 
-// codexPrivatePermissions is the permission profile table for a thread's config: each folder is none.
-func codexPrivatePermissions(folders []string) M {
-	fs := M{}
+// codexPrivatePermissions is the permission profile table for a thread's config. The profile replaces the legacy
+// sandbox selector, so it restates what the mode grants: read of everything (write of everything for full access), write
+// of the working directory, the writable roots and the temporary directories for workspace-write, network when git
+// needs it; then each private folder is none.
+func codexPrivatePermissions(folders []string, mode, root string, writable []string, network bool) M {
+	fs := M{"/": "read"}
+	switch mode {
+	case "danger-full-access":
+		fs["/"] = "write"
+	case "workspace-write":
+		for _, w := range append([]string{root, os.Getenv("TMPDIR"), "/private/tmp"}, writable...) {
+			if w != "" {
+				fs[w] = "write"
+			}
+		}
+	}
 	for _, f := range folders {
 		fs[f] = "none"
 	}
-	return M{"fleet-private": M{"filesystem": fs}}
+	return M{"fleet-private": M{"filesystem": fs, "network": M{"enabled": network || mode == "danger-full-access"}}}
+}
+
+// jStrings is the string items of a JSON array value.
+func jStrings(v any) []string {
+	var out []string
+	a, _ := v.([]any)
+	for _, x := range a {
+		if s, ok := x.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }

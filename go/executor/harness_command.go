@@ -198,7 +198,7 @@ func codexImages(p M) bool {
 // codexRunIsolation: codexIsolation for one run; images turns built-in image generation on in place of its
 // --disable image_generation pair.
 func codexRunIsolation(images bool) []string {
-	out := append(slices.Clone(codexIsolation), codexPrivateConfig(privateFolders())...)
+	out := slices.Clone(codexIsolation)
 	for i := 0; images && i+1 < len(out); i++ {
 		if out[i] == "--disable" && out[i+1] == "image_generation" {
 			out[i] = "--enable"
@@ -465,7 +465,7 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 				return nil, nil, err
 			}
 			wrapper := filepath.Join(dir, "private-shell.sh")
-			if err := os.WriteFile(wrapper, []byte(privateShellScript(profile, selfPath)), 0o700); err != nil {
+			if err := os.WriteFile(wrapper, []byte(privateShellScript(profile, selfPath, "/usr/bin/sandbox-exec")), 0o700); err != nil {
 				return nil, nil, err
 			}
 			setEnv(c, "CLAUDE_CODE_SHELL_PREFIX", wrapper)
