@@ -179,7 +179,7 @@ ORDER BY tr.id;
 SELECT * FROM question
 WHERE task_id=sqlc.arg(task_id)::text AND project_id=sqlc.arg(project_id)::text AND tombstoned_at IS NULL
   AND kind='operator_decision' AND state IN ('open','answered')
-  AND data->'deliveryAuthority'->>'authority'='external_authority'
+  AND data->'deliveryAuthority'->>'authority' IN ('external_authority','project_policy','project_grant')
 ORDER BY seq DESC;
 
 -- name: TaskStallLatestReviewRefusal :one

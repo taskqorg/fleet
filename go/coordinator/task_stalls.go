@@ -488,6 +488,24 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 	if len(deadEndActions) > 0 {
 		recordRecoveryDeadEnd(q, "problem_raise", project, taskRow.ID, evidence.ExecutionID, id, cause, "", deadEndActions)
 	}
+	if stage == "owner" && taskRow.ID != "" && evidence.OwnerOnlyReason == ownerOnlyNone && prerequisiteWorkStall(evidence.Kind) {
+		// A recorded prerequisite holds the stall before any owner card can ask the same decision again.
+		created, err := q.db().ProblemGet(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		if held, err := retainTaskStallWait(q, created, evidence, taskRow, now); err != nil {
+			return err
+		} else if held {
+			if created, err = q.db().ProblemGet(q.ctx(), id); err != nil {
+				return err
+			}
+			stage, bot = "system", created.OwnerBotID
+			if bot != nil {
+				stage = "manager"
+			}
+		}
+	}
 	return workStallStage(q, id, project, bot, stage, since, now)
 }
 
