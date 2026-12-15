@@ -557,6 +557,12 @@ func TestAgentSiteAccessCaptureTargetIsReadEligible(t *testing.T) {
 			t.Errorf("%+v: got %q, %q", tc, got, reason)
 		}
 	}
+	empty := &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb}
+	for requested, want := range map[string]string{"dev-next": "target_not_declared", "": "target_missing"} {
+		if target, reason := selectSiteTarget(empty, roles, "cs", "worker", "coding-worker", "read", requested); target != nil || reason != want {
+			t.Errorf("no targets, request %q: got %v, %q", requested, target, reason)
+		}
+	}
 	for reason, want := range map[string]string{
 		"target_not_declared": "no site target with this id", "role_not_bound_to_target": "does not list the session role",
 		"scope_not_eligible": "verify_read_only", "role_or_scope_not_eligible": "no target lists the session role",

@@ -109,6 +109,9 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, project
 	if config.Mode == contract.AgentSiteAccessModeNotAWebApp {
 		return nil, "not_a_web_app"
 	}
+	if len(config.Targets) == 0 && targetID != "" {
+		return nil, "target_not_declared"
+	}
 	if len(config.Targets) == 0 {
 		return nil, "target_missing"
 	}
