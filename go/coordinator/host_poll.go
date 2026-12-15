@@ -965,11 +965,29 @@ type pollExecutionView struct {
 	CheckoutPreparation bool            `json:"checkoutPreparation"`
 	AutomaticStop       string          `json:"automaticStop"`
 	ReviewReplan        bool            `json:"reviewReplan"`
+	State               string          `json:"state"`
 	StopRequested       *bool           `json:"stopRequested"`
 	TaskStopRequested   *bool           `json:"taskStopRequested"`
 	ProjectID           json.RawMessage `json:"projectId"`
 	DirectedBy          json.RawMessage `json:"directedBy"`
 }
+
+// delegationGated: whether a command waits for its execution's delegated inputs (docs/contracts/execution-and-dispatch.md,
+// Handoff and turn recovery). Stop and teardown never wait; an ended execution's commands wait only when they would
+// deliver work. A review replan's stopped writer supplies evidence, not delegated inputs, and it has no delegation
+// record, so none of its commands binds.
+func delegationGated(kind string, ev pollExecutionView, fixedCapture bool) bool {
+	switch {
+	case kind == string(contract.CommandKindStop) || kind == string(contract.CommandKindTeardown) || fixedCapture || ev.ReviewReplan:
+		return false
+	case executionEnds(ev.State):
+		return inList(delegatedWorkKinds, kind)
+	}
+	return true
+}
+
+// delegatedWorkKinds: the command kinds that deliver work to the harness.
+var delegatedWorkKinds = []string{string(contract.CommandKindStart), string(contract.CommandKindSteer), string(contract.CommandKindInput)}
 
 const handoutPermissionWait = "Waiting for current project and message authority to hand out the command."
 const handoutAccountWaitPrefix = "Waiting for the account row lock on account "
@@ -1267,8 +1285,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, setStartHandoutWait(wq, cv, "permission", handoutPermissionWait)
 		}
 	}
-	// The stopped writer supplies review evidence, not delegated inputs.
-	if cv.Kind != "stop" && !fixedCapture && !(cv.Kind == "start" && ev.ReviewReplan) {
+	if delegationGated(cv.Kind, ev, fixedCapture) {
 		ok, err := a.delegationReady(wq, e)
 		if err != nil {
 			return nil, err
