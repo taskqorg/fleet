@@ -135,7 +135,8 @@ export function collectLocalWorker(child, { job, bytes, max, timeout, signal, on
         child.stdin.destroy();
         child.stdout.destroy();
         child.unref();
-        reject(new VerificationWait('Isolated ' + job + ' cleanup unconfirmed'));
+        reject(new VerificationWait('Isolated ' + job + ' cleanup unconfirmed', undefined,
+          new Error(failure + (diagnostic ? ': ' + diagnostic : ''))));
         onUnconfirmed?.();
       }, cleanupTimeout);
       try { child.kill('SIGKILL'); } catch { /* The cleanup deadline still applies. */ }

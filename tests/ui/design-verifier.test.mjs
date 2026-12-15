@@ -543,7 +543,7 @@ test('the pending rule keys causes by equality, keeps one run clock, and never o
   t.after(() => rmSync(path, { recursive: true, force: true }));
   const receipts = await receiptStore(path, 'e'.repeat(40), {});
   const head = 'a'.repeat(40), M = PENDING_LIMIT_MS, t0 = 1_000_000;
-  const settle = (key, now) => settlePending(receipts, head, key, 'wait ' + key, now);
+  const settle = async (key, now) => { const r = await settlePending(receipts, head, key, 'wait ' + key, now); await r.confirm(); return r; };
   // foo.ts and foo.tsx are different causes: after foo.tsx concluded, foo.ts opens a new run.
   assert.equal((await settle('impact-unmapped:app/src/foo.tsx', t0)).conclusion, null);
   assert.equal((await settle('impact-unmapped:app/src/foo.tsx', t0 + M)).conclusion, 'action_required');
@@ -554,6 +554,25 @@ test('the pending rule keys causes by equality, keeps one run clock, and never o
   const last = await settle('c', t0 + M + 2 + M);
   assert.equal(last.conclusion, 'action_required');
   assert.match(last.reason, /wait c.*no conclusion after 15 min/);
+  // A conclusion GitHub refused is not saved: a new cause then still ends the same open run.
+  const open = 'd'.repeat(40);
+  await settlePending(receipts, open, 'one', 'wait one', t0);
+  const refused = await settlePending(receipts, open, 'one', 'wait one', t0 + M); // confirm() never called
+  assert.equal(refused.conclusion, 'action_required');
+  assert.equal((await settlePending(receipts, open, 'two', 'wait two', t0 + M + 1)).conclusion, 'action_required');
+  // A stored record is validated: an older {since} record keeps its start, an unusable one concludes at once.
+  const { writeFileSync: write } = await import('node:fs');
+  const old = 'c'.repeat(40);
+  write(join(path, 'pending', old + '.json'), JSON.stringify({ key: 'k', since: t0, reason: 'r' }));
+  assert.equal((await settlePending(receipts, old, 'k', 'wait', t0 + M)).conclusion, 'action_required');
+  for (const body of ['null', '{"key":"k","run":"x"}', '{broken']) {
+    write(join(path, 'pending', old + '.json'), body);
+    assert.match((await settlePending(receipts, old, 'k', 'wait', t0)).reason, /pending clock is unavailable/);
+  }
+  // The clock diagnostic survives a summary that fills the limit.
+  const longPending = await settlePending({ readPending: async () => { throw new Error('x'); } }, head, 'k', 'x'.repeat(900), t0);
+  assert.match(longPending.reason, /pending clock is unavailable\)$/);
+  assert.ok(longPending.reason.length <= 400);
   // Storage that cannot be read concludes at once.
   const broken = { readPending: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } };
   assert.equal((await settlePending(broken, head, 'k', 'wait k', t0)).conclusion, 'action_required');

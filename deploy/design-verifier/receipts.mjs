@@ -38,8 +38,10 @@ export async function receiptStore(state, revision, checks) {
     },
     // The verifier's own record of a head's open pending run (see settlePending). Null when absent.
     async readPending(head) {
-      try { return JSON.parse(await readFile(join(pendingDir, head + '.json'), 'utf8')); }
+      let text;
+      try { text = await readFile(join(pendingDir, head + '.json'), 'utf8'); }
       catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+      return JSON.parse(text) ?? {}; // JSON null is an unusable record, never an absent one
     },
     async writePending(head, record) {
       await durableJSON(pendingDir, head + '.json', record);

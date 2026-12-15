@@ -16,23 +16,28 @@ const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 
 // { run, key, reason, expired }: `run` is when the head's open in_progress run began, `key` the current cause.
 // A run open for PENDING_LIMIT_MS concludes action_required. The conclusion covers its cause key; a different
 // cause after the conclusion opens a new run with a new clock. A cause change inside an open run keeps `run`.
-// Storage that cannot be read or written concludes at once, so a pending run never outlives the limit unseen.
+// `expired` is saved by `confirm()` only after GitHub accepted the conclusion, so a refused write never
+// restarts the clock. A stored record that is unusable concludes at once with the clock diagnostic.
+const withSuffix = (text, suffix) => publicReason(text).slice(0, 400 - suffix.length) + suffix;
+const validRecord = r => r && typeof r === 'object' && typeof r.key === 'string' && Number.isFinite(r.run ?? r.since);
+
 export async function settlePending(receipts, head, key, reason, now = Date.now()) {
-  const expiredReason = text => publicReason(`${text} (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`);
+  const noop = async () => {};
   try {
     let record = await receipts.readPending(head);
+    if (record !== null && !validRecord(record)) throw new Error('unusable pending record');
+    if (record) record.run ??= record.since; // an older record names its start `since`
     if (!record || (record.expired && record.key !== key)) record = { run: now, key, reason };
     record.key = key;
-    if (record.expired) return { conclusion: 'action_required', reason: record.reason };
+    if (record.expired) return { conclusion: 'action_required', reason: record.reason, confirm: noop };
     if (now - record.run >= PENDING_LIMIT_MS) {
-      record = { ...record, reason: expiredReason(reason), expired: true };
-      await receipts.writePending(head, record);
-      return { conclusion: 'action_required', reason: record.reason };
+      const expired = { ...record, reason: withSuffix(reason, ` (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`), expired: true };
+      return { conclusion: 'action_required', reason: expired.reason, confirm: () => receipts.writePending(head, expired) };
     }
     await receipts.writePending(head, record);
-    return { conclusion: null, reason };
+    return { conclusion: null, reason, confirm: noop };
   } catch {
-    return { conclusion: 'action_required', reason: publicReason(`${reason} (the pending clock is unavailable)`) };
+    return { conclusion: 'action_required', reason: withSuffix(reason, ' (the pending clock is unavailable)'), confirm: noop };
   }
 }
 
@@ -41,7 +46,7 @@ export async function evaluateShared(head, candidates, { provider, receipts, che
   const ensureRunning = () => { if (signal?.aborted) throw new Error('Verifier stopped'); };
   ensureRunning();
   const pending = 'The SHA has multiple active provider identities';
-  const { conclusion, reason } = await settlePending(receipts, head, 'multiple-identities', pending, now());
+  const { conclusion, reason, confirm } = await settlePending(receipts, head, 'multiple-identities', pending, now());
   // The candidate list leaves the retained evidence once concluded, so a changing list opens no new run.
   const evidence = { head, classification: 'pending', reason, ...(conclusion === null && { candidates }) };
   const id = await receipts.retain(evidence, conclusion);
@@ -51,11 +56,13 @@ export async function evaluateShared(head, candidates, { provider, receipts, che
     ensureRunning();
   });
   await receipts.recordReadback(id, check);
+  await confirm();
   return { ...check, kind: candidates[0].kind, classification: 'pending', reason };
 }
 
 export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, signal, now = Date.now }) {
   let candidate, policy, evidence, conclusion, evidenceState, pendingKey;
+  let confirm = async () => {};
   const memberReceipts = [];
   const visual = {};
   const selections = new Map();
@@ -152,7 +159,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
 
   async function settle() {
     if (conclusion !== null) return;
-    ({ conclusion, reason: evidence.reason } = await settlePending(receipts, event.head, pendingKey, evidence.reason, now()));
+    ({ conclusion, reason: evidence.reason, confirm } = await settlePending(receipts, event.head, pendingKey, evidence.reason, now()));
   }
   await settle();
 
@@ -194,6 +201,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       ensureRunning();
     });
     await receipts.recordReadback(id, check);
+    await confirm();
     // A final conclusion ends the head's pending record; a provisional success that retries keeps it.
     if (conclusion !== null && conclusion !== 'action_required') await receipts.clearPending(event.head).catch(() => {});
     return { ...check, kind: event.kind, number: event.number, ref: event.ref, classification: evidence.classification,
