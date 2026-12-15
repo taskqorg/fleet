@@ -203,10 +203,21 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 		if row.State != db.QuestionStateAnswered || row.AnsweredBy == nil {
 			return none, nil // The newer decision carries its own authority.
 		}
+		// A project grant or policy decision is a recorded approval only for the recommended choice
+		// on the exact-head review. Its admission blocker stays with technical Problems duty; a
+		// declined choice or another operation leaves recovery to its ordinary owner path.
+		granted := d.Decision.Authority == "project_policy" || d.Decision.Authority == "project_grant"
+		if granted && (target.Operation != "record_code_review" || deref(row.Answer) != d.Decision.Recommendation) {
+			return none, nil
+		}
 		for _, choice := range d.Decision.Choices {
 			if choice.Label == deref(row.Answer) {
-				return taskStallWait{Ref: row.ID, Head: target.Head, Reason: fmt.Sprintf("%s recorded %q for %s, branch %s. %s Await the provider readback required by that decision.",
-					firstString(deref(row.Code), "The delivery decision"), choice.Label, change.Url, target.Branch, choice.Consequence)}, nil
+				reason := "Await the provider readback required by that decision."
+				if granted {
+					reason = "Its admission refusal is a technical blocker: Problems duty diagnoses it and keeps the approval, run limit and review fences unchanged."
+				}
+				return taskStallWait{Ref: row.ID, Head: target.Head, Duty: granted, Reason: fmt.Sprintf("%s recorded %q for %s, branch %s. %s %s",
+					firstString(deref(row.Code), "The delivery decision"), choice.Label, change.Url, target.Branch, choice.Consequence, reason)}, nil
 			}
 		}
 		return none, nil

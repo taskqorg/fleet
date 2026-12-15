@@ -34,6 +34,7 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 		{"scheduled read-only installation observation", awaitingRecovery, "idle", "2026-12-14 06:30 UTC", "work-stall", 2079},
 		{"approved maintainer closure", awaitingDeliveryProof, recoveryExhaustedStall, "Close the MR in GitLab and preserve its source branch.", "work-stall", 202},
 		{"missing typed review replan", awaitingRecovery, recoveryExhaustedStall, "missing typed review replan", "only-you", 2005},
+		{"approved exact-head review admission", awaitingDeliveryProof, recoveryExhaustedStall, "Its admission refusal is a technical blocker", "work-stall", 2220},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run, problem, card := newID(), newID(), newID(), newID(), newID()
@@ -120,6 +121,17 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 					VALUES($1,$2,$3,'operator_decision','answered','Invented maintainer decision',$4,$5,$6)`,
 					approved, project, id, testOwnerEmail, choice.Label, jsonBytes(approval))
 				seedStallPublication(t, e, project, ref, "https://gitlab.fixture.test/fixture/project/-/merge_requests/202")
+			case 2220:
+				approved = newID()
+				lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, problem, manager)
+				choice := contract.DeliveryAuthorityChoice{Label: "Allow one exact-head review", Consequence: "Authorize one additional review."}
+				ref.Operation = "record_code_review"
+				approval := deliveryAuthorityQuestion{ProblemID: newID(), Policy: "invented-policy", Target: ref,
+					Decision: contract.DeliveryAuthorityDecision{Authority: "project_policy", Recommendation: choice.Label, Choices: []contract.DeliveryAuthorityChoice{choice}}}
+				lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
+					VALUES($1,$2,$3,'operator_decision','answered','Invented review capacity decision',$4,$5,$6)`,
+					approved, project, id, testOwnerEmail, choice.Label, jsonBytes(approval))
+				seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/2220")
 			case 2005:
 				approved = newID()
 				lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, problem, manager)
@@ -166,7 +178,7 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 				t.Errorf("wrong retained recovery: %q, Problem %s with card %v, old card %s (%s), task wait %q, scope %q",
 					text, problemState, questionID, cardState, withdrawal, waitReason, outcome)
 			}
-			if tc.number == 2005 && deref(owner) != bot {
+			if tc.number == 2005 && deref(owner) != bot || tc.number == 2220 && deref(owner) != bot {
 				t.Errorf("missing typed replan was not routed to Problems duty: %v", owner)
 			}
 			if head != ref.Head {
@@ -649,4 +661,57 @@ func TestScheduledObservationGatesAllSettlementPaths(t *testing.T) {
 			t.Fatalf("unverified live-check taskDeliveryVerified = %t (%v), want false", verified, err)
 		}
 	})
+}
+
+// Only the recommended answer on the exact-head review holds recovery. A declined
+// or unanswered capacity decision, or another operation, leaves the owner path.
+func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	allow := contract.DeliveryAuthorityChoice{Label: "Allow one exact-head review", Consequence: "Authorize one review."}
+	keep := contract.DeliveryAuthorityChoice{Label: "Keep the current run limit", Consequence: "Wait."}
+	for _, tc := range []struct {
+		name, state, answer, op string
+		held                    bool
+	}{
+		{"approved", "answered", allow.Label, "record_code_review", true},
+		{"declined", "answered", keep.Label, "record_code_review", false},
+		{"unanswered", "open", "", "record_code_review", false},
+		{"other operation", "answered", allow.Label, "publish_draft", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "failed")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, id, project, awaitingDeliveryProof)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			ref := deliveryBlocker{Provider: "github", Host: "github.com", Repo: githubPublicRepo, Number: 2220, Branch: "fleet/" + sid,
+				Head: strings.Repeat("a", 40), Task: id, Session: sid, Execution: run, Operation: tc.op}
+			approval := deliveryAuthorityQuestion{ProblemID: newID(), Policy: "invented-policy", Target: ref,
+				Decision: contract.DeliveryAuthorityDecision{Authority: "project_policy", Recommendation: allow.Label,
+					Choices: []contract.DeliveryAuthorityChoice{allow, keep}}}
+			var answer *string
+			if tc.answer != "" {
+				answer = &tc.answer
+			}
+			lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
+				VALUES($1,$2,$3,'operator_decision',$4,'Invented review capacity decision',$5,$6,$7)`,
+				newID(), project, id, tc.state, testOwnerEmail, answer, jsonBytes(approval))
+			seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/2220")
+			var wait taskStallWait
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				wait, err = taskStallPrerequisite(q, task, now)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if (wait.Reason != "") != tc.held || wait.Duty != tc.held {
+				t.Errorf("held=%v duty=%v, want held=%v", wait.Reason != "", wait.Duty, tc.held)
+			}
+		})
+	}
 }
