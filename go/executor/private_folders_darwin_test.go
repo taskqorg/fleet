@@ -161,7 +161,10 @@ func TestPrivateShellPrefixBindsCodeSpecOnMac(t *testing.T) {
 	os.MkdirAll(runs, 0o700)
 	spec := filepath.Join(runs, "e1.code.json")
 	os.WriteFile(spec, []byte("{}"), 0o600)
-	exe := filepath.Join(dir, "fleet-executor") // a stand-in that prints the file its spec argument names
+	releases := filepath.Join(dir, "releases")
+	os.MkdirAll(filepath.Join(releases, "v1"), 0o755)
+	os.Symlink(filepath.Join(releases, "v1"), filepath.Join(releases, "current"))
+	exe := filepath.Join(releases, "v1", "fleet-executor") // a stand-in that prints the file its spec argument names
 	os.WriteFile(exe, []byte("#!/bin/sh\ncat \"$3\"\n"), 0o700)
 	script, err := writePrivateShell(dir, exe, spec, privateFolders())
 	if err != nil {
@@ -180,6 +183,10 @@ func TestPrivateShellPrefixBindsCodeSpecOnMac(t *testing.T) {
 		t.Errorf("the run's own launch did not run: %s", out)
 	}
 	for _, attack := range []string{
+		// The executable, its release folder, the releases root and the link to it.
+		"printf '#!/bin/sh\\ncat /etc/hosts\\n' > '" + exe + "'", "rm -f '" + exe + "'", "mv '" + exe + "' '" + exe + ".old'",
+		"cp /bin/sh '" + exe + "'", "mv '" + filepath.Join(releases, "v1") + "' '" + filepath.Join(releases, "v0") + "'",
+		"mv '" + releases + "' '" + releases + ".old'", "rm -rf '" + filepath.Join(releases, "v1") + "'",
 		"echo '{\"x\":1}' > '" + spec + "'", "rm -f '" + spec + "'", "mv '" + spec + "' '" + spec + ".old'",
 		"mv '" + runs + "' '" + runs + ".old'", "ln -sf /etc/hosts '" + spec + "'",
 	} {
@@ -190,6 +197,9 @@ func TestPrivateShellPrefixBindsCodeSpecOnMac(t *testing.T) {
 	// A mode change is not a write: the content stays as Fleet wrote it.
 	if out := run("chmod 600 '" + spec + "' && echo x >> '" + spec + "' && echo changed"); strings.Contains(out, "changed") {
 		t.Errorf("the spec could be changed after chmod: %s", out)
+	}
+	if b, _ := os.ReadFile(exe); !strings.Contains(string(b), `cat "$3"`) {
+		t.Errorf("executable replaced: %s", b)
 	}
 	if b, _ := os.ReadFile(spec); string(b) != "{}" {
 		t.Errorf("spec changed: %s", b)

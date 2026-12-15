@@ -106,10 +106,13 @@ func taskNamedPaths(text string) []string {
 	return out
 }
 
+// usersPath: p is under /Users/ in any case (/users/ is the same folder on macOS).
+func usersPath(p string) bool { return len(p) >= 7 && strings.EqualFold(p[:7], "/Users/") }
+
 // hostPathStart: rs starts a host-only path.
 func hostPathStart(rs []rune) bool {
 	head := string(rs[:min(len(rs), 8)])
-	if strings.HasPrefix(head, "/home/") || strings.HasPrefix(head, "/Users/") || strings.HasPrefix(head, "/root") &&
+	if strings.HasPrefix(head, "/home/") || usersPath(head) || strings.HasPrefix(head, "/root") &&
 		(len(rs) == 5 || !unicode.IsLetter(rs[5]) && !unicode.IsDigit(rs[5]) && rs[5] != '_' && rs[5] != '-' && rs[5] != '.') {
 		return true
 	}
@@ -122,7 +125,7 @@ func hostOnlyPlatform(p string) (contract.Platform, bool) {
 	switch {
 	case strings.HasPrefix(p, "/home/") || p == "/root" || strings.HasPrefix(p, "/root/"):
 		return contract.PlatformLinux, true
-	case strings.HasPrefix(p, "/Users/"):
+	case usersPath(p):
 		return contract.PlatformDarwin, true
 	case len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') &&
 		(p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z'):
@@ -142,7 +145,7 @@ func pathKey(p string) (string, bool) {
 	switch {
 	case p == "/root" || strings.HasPrefix(p, "/root/"):
 		return "/" + strings.Join(parts[:min(len(parts), 2)], "/"), true
-	case strings.HasPrefix(p, "/home/") || strings.HasPrefix(p, "/Users/"):
+	case strings.HasPrefix(p, "/home/") || usersPath(p):
 		return "/" + strings.Join(parts[:min(len(parts), 3)], "/"), true
 	}
 	return "", false
@@ -158,8 +161,10 @@ func hostPathSkip(paths []string, attachmentNames []string, platform string, pre
 		want, _ := hostOnlyPlatform(p)
 		if string(want) == platform {
 			key, observed := pathKey(p)
-			if !observed || present == nil || slices.Contains(present, key) || slices.Contains(present, path.Dir(key)+"/*") ||
-				slices.Contains(present, path.Dir(path.Dir(key))+"/*") {
+			listed := func(v string) bool { // macOS paths match in any case, as its file system does
+				return slices.ContainsFunc(present, func(q string) bool { return q == v || want == contract.PlatformDarwin && strings.EqualFold(q, v) })
+			}
+			if !observed || present == nil || listed(key) || listed(path.Dir(key)+"/*") || listed(path.Dir(path.Dir(key))+"/*") {
 				continue // an unreadable home or parent (/home, /Users) lists itself+"/*": what is below is unobserved
 			}
 		}

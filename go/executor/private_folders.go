@@ -60,21 +60,27 @@ func privateDenyProfile(folders []string) string {
 // codeSpecPath is the spec file this process's Code Mode server read ("" elsewhere).
 var codeSpecPath string
 
-// specWriteDeny refuses writes to Code Mode's spec file and to every folder above it (rename, unlink, replacement by a
-// link), so the one command the Claude shell prefix runs unsandboxed always reads the spec Fleet wrote. Empty without a
-// spec. Both the given and the resolved path are named.
-func specWriteDeny(spec string) string {
+// exceptionWriteDeny refuses writes, renames and unlinks on the two files the Claude shell prefix's one exception runs,
+// Fleet's executable and Code Mode's spec, and on every folder above each (a release folder, its parents, any link
+// on the way), at the given and the resolved path. So the exact launch line always runs Fleet's own binary with the
+// spec Fleet wrote. Empty without a spec, since there is no exception then.
+func exceptionWriteDeny(executor, spec string) string {
 	if spec == "" {
 		return ""
 	}
 	var paths []string
-	for _, p := range []string{spec, resolvedPath(spec)} {
-		for q := filepath.Clean(p); ; q = filepath.Dir(q) {
-			if !slices.Contains(paths, q) {
-				paths = append(paths, q)
-			}
-			if q == filepath.Dir(q) {
-				break
+	for _, f := range []string{executor, spec} {
+		if f == "" {
+			continue
+		}
+		for _, p := range []string{f, resolvedPath(f)} {
+			for q := filepath.Clean(p); ; q = filepath.Dir(q) {
+				if !slices.Contains(paths, q) {
+					paths = append(paths, q)
+				}
+				if q == filepath.Dir(q) {
+					break
+				}
 			}
 		}
 	}
@@ -85,8 +91,11 @@ func specWriteDeny(spec string) string {
 	return b.String()
 }
 
-// resolvedPath is p with its folders' links resolved (the spec file itself may not exist yet).
+// resolvedPath is p with its links resolved; for a file that does not exist yet, its folder's.
 func resolvedPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
 	if d, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
 		return filepath.Join(d, filepath.Base(p))
 	}
@@ -127,9 +136,9 @@ func gitignoreAnyCase(p string) string {
 
 // claudePrivateRules are the permission deny rules for Claude's native tools: Read (which Claude applies to Grep and
 // Glob) and Edit (Write too) on each folder and everything in it, in its own case and in any case, at its path and at
-// its /System/Volumes/Data firmlink path. `//` anchors a pattern at the file system root. With a Code Mode spec, Edit
-// is refused on it too.
-func claudePrivateRules(folders []string, spec string) []string {
+// its /System/Volumes/Data firmlink path. `//` anchors a pattern at the file system root. Edit is refused on each
+// protected file too (Code Mode's spec and Fleet's executable).
+func claudePrivateRules(folders []string, protect ...string) []string {
 	var deny []string
 	for _, f := range folders {
 		rel := strings.TrimPrefix(f, "/")
@@ -147,15 +156,17 @@ func claudePrivateRules(folders []string, spec string) []string {
 			}
 		}
 	}
-	if spec != "" {
-		deny = append(deny, "Edit(//"+gitignoreEscape(strings.TrimPrefix(spec, "/"))+")")
+	for _, p := range protect {
+		if p != "" {
+			deny = append(deny, "Edit(//"+gitignoreEscape(strings.TrimPrefix(p, "/"))+")")
+		}
 	}
 	return deny
 }
 
 // claudePrivateSettings is the --settings JSON carrying claudePrivateRules.
-func claudePrivateSettings(folders []string, spec string) string {
-	return enc(M{"permissions": M{"deny": claudePrivateRules(folders, spec)}})
+func claudePrivateSettings(folders []string, protect ...string) string {
+	return enc(M{"permissions": M{"deny": claudePrivateRules(folders, protect...)}})
 }
 
 // shellWords are the ways a shell quoting library may write one word: bare, single-quoted, double-quoted and with
@@ -171,7 +182,7 @@ func shellWords(v string) []string {
 // privateShellScript is the Claude shell prefix. Claude passes the command line as one argument, so the script runs it
 // through bash under the profile. One line runs as it is: Code Mode's server launch for this run, Fleet's executable,
 // "mcp code" and the spec path Fleet wrote (spec), each word bare or quoted, and nothing else. That server starts its
-// own sandboxes, and a sandbox cannot nest in another. The profile keeps the spec unwritable (specWriteDeny), so the
+// own sandboxes, and a sandbox cannot nest in another. The profile keeps the executable and the spec unwritable (exceptionWriteDeny), so the
 // exception never runs another spec. Without a spec there is no exception.
 func privateShellScript(profile, executor, spec, sandbox string) string {
 	sq := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
@@ -192,7 +203,7 @@ func privateShellScript(profile, executor, spec, sandbox string) string {
 // the spec) into dir and returns the prefix's path.
 func writePrivateShell(dir, executor, spec string, folders []string) (string, error) {
 	profile := filepath.Join(dir, "private-folders.sb")
-	if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(folders)+specWriteDeny(spec)), 0o600); err != nil {
+	if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(folders)+exceptionWriteDeny(executor, spec)), 0o600); err != nil {
 		return "", err
 	}
 	wrapper := filepath.Join(dir, "private-shell.sh")
@@ -202,8 +213,14 @@ func writePrivateShell(dir, executor, spec string, folders []string) (string, er
 // claudePrivateCodeSpec binds Claude's private-folder guards to the run's Code Mode spec once the MCP servers are known:
 // the shell prefix lets that one launch through, and the profile and the Edit rules keep the spec unwritable.
 func claudePrivateCodeSpec(c *exec.Cmd, servers M) error {
+	return claudeBindCodeSpec(c, servers, privateFolders())
+}
+
+// claudeBindCodeSpec is claudePrivateCodeSpec for a given folder list (none: no guards, nothing to bind).
+func claudeBindCodeSpec(c *exec.Cmd, servers M, folders []string) error {
 	args, _ := jAt(servers, "code", "args").([]any)
-	if len(args) != 3 {
+	executor, _ := jAt(servers, "code", "command").(string)
+	if len(args) != 3 || executor == "" {
 		return nil
 	}
 	spec, _ := args[2].(string)
@@ -213,15 +230,14 @@ func claudePrivateCodeSpec(c *exec.Cmd, servers M) error {
 			wrapper = v
 		}
 	}
-	folders := privateFolders()
 	if spec == "" || wrapper == "" || len(folders) == 0 {
 		return nil
 	}
 	if i := slices.Index(c.Args, "--settings"); i >= 0 && i+1 < len(c.Args) {
-		c.Args[i+1] = claudePrivateSettings(folders, spec)
+		c.Args[i+1] = claudePrivateSettings(folders, spec, executor)
 	}
 	_ = os.Chmod(spec, 0o400)
-	_, err := writePrivateShell(filepath.Dir(wrapper), selfPath, spec, folders)
+	_, err := writePrivateShell(filepath.Dir(wrapper), executor, spec, folders)
 	return err
 }
 

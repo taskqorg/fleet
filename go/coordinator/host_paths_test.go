@@ -123,6 +123,8 @@ func TestTaskNamedPathsForms(t *testing.T) {
 		{"'/home/u/it is'", "/home/u/it is"},
 		{"`C:\\Program Files\\x`", `C:\Program Files\x`},
 		{"(/root)", "/root"},
+		{"open /users/o/r.csv", "/users/o/r.csv"},
+		{"open /USERS/o/r.csv", "/USERS/o/r.csv"},
 		{"keeps /home/u/a_b-c/~#%@", "/home/u/a_b-c/~#%@"},
 	} {
 		if got := taskNamedPaths(tc.text); !slices.Equal(got, []string{tc.want}) {
@@ -137,5 +139,21 @@ func TestTaskNamedPathsForms(t *testing.T) {
 	// An unclosed quote falls back to the separator.
 	if got := taskNamedPaths("“/home/u/a b"); !slices.Equal(got, []string{"/home/u/a"}) {
 		t.Errorf("unclosed quote: %q", got)
+	}
+}
+
+func TestHostPathSkipUsersAnyCase(t *testing.T) {
+	paths := taskNamedPaths("read /users/O/proj/x and /USERS/o/proj/y")
+	if len(paths) != 2 {
+		t.Fatalf("paths %q", paths)
+	}
+	if _, bad := hostPathSkip(paths, nil, "darwin", []string{"/", "/Users/o", "/Users/o/proj"}); bad {
+		t.Error("a macOS host with the folder refused a lowercase /users path")
+	}
+	if _, bad := hostPathSkip(paths, nil, "linux", nil); !bad {
+		t.Error("a lowercase /users path was placed on Linux")
+	}
+	if _, bad := hostPathSkip(taskNamedPaths("/home/U/x"), nil, "linux", []string{"/", "/home/u", "/home/u/x"}); !bad {
+		t.Error("Linux paths matched in another case")
 	}
 }

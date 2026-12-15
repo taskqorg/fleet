@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -151,15 +150,29 @@ func TestPrivateShellScriptParsesAndRoutesCommands(t *testing.T) {
 	}
 }
 
-func TestSpecWriteDenyNamesSpecAndEveryParent(t *testing.T) {
-	got := specWriteDeny("/nonexistent-fleet/runs/e.code.json")
-	for _, p := range []string{"/nonexistent-fleet/runs/e.code.json", "/nonexistent-fleet/runs", "/nonexistent-fleet", "/"} {
+func TestExceptionWriteDenyNamesExecutableSpecAndEveryParent(t *testing.T) {
+	got := exceptionWriteDeny("/nonexistent-rel/releases/v1/fleet-executor", "/nonexistent-fleet/runs/e.code.json")
+	for _, p := range []string{"/nonexistent-fleet/runs/e.code.json", "/nonexistent-fleet/runs", "/nonexistent-fleet", "/",
+		"/nonexistent-rel/releases/v1/fleet-executor", "/nonexistent-rel/releases/v1", "/nonexistent-rel/releases", "/nonexistent-rel"} {
 		if !strings.Contains(got, `(deny file-write* (literal "`+p+`"))`) {
 			t.Errorf("missing %s in %s", p, got)
 		}
 	}
-	if specWriteDeny("") != "" {
-		t.Error("a deny without a spec")
+	if exceptionWriteDeny("/x/fleet-executor", "") != "" {
+		t.Error("a deny without a spec, where there is no exception")
+	}
+	// A link on the way is named both as written and resolved.
+	dir := t.TempDir()
+	real := filepath.Join(dir, "releases", "v1")
+	os.MkdirAll(real, 0o755)
+	os.WriteFile(filepath.Join(real, "fleet-executor"), nil, 0o755)
+	os.Symlink(real, filepath.Join(dir, "current"))
+	got = exceptionWriteDeny(filepath.Join(dir, "current", "fleet-executor"), filepath.Join(dir, "s.json"))
+	resolved, _ := filepath.EvalSymlinks(filepath.Join(real, "fleet-executor"))
+	for _, p := range []string{filepath.Join(dir, "current"), filepath.Join(dir, "current", "fleet-executor"), resolved, filepath.Dir(resolved)} {
+		if !strings.Contains(got, `(literal "`+p+`")`) {
+			t.Errorf("missing %s", p)
+		}
 	}
 }
 
@@ -258,34 +271,51 @@ func legacyCodexSelectors(t *testing.T) {
 
 // Requirement: Claude's launch binds the prefix to the run's spec, makes the spec read-only, and a later launch of the
 // same run can still rewrite it.
+// Requirement: Claude's launch binds the prefix to the run's executable and spec, makes the spec read-only and keeps
+// both unwritable, and a later launch of the same run can still rewrite the spec. Stand-in folders, any platform.
 func TestClaudePrivateCodeSpecBindsLaunch(t *testing.T) {
 	dir := t.TempDir()
 	spec := filepath.Join(dir, "runs", "e1.code.json")
-	servers := M{}
-	if err := addCodeServer(servers, "code", &codeFleet{}, nil, filepath.Join(dir, "run.json"), spec, dir, codeAuthority{}); err != nil {
+	if err := writeCodeSpec(spec, "{}"); err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS != "darwin" {
-		return
-	}
-	t.Setenv("FLEET_USER_HOME", filepath.Join(dir, "home"))
-	wrapper, err := writePrivateShell(dir, selfPath, "", privateFolders())
+	exe := filepath.Join(dir, "releases", "v1", "fleet-executor")
+	servers := M{"code": M{"command": exe, "args": []any{"mcp", "code", spec}}}
+	folders := privateFoldersFor(filepath.Join(dir, "home"))
+	wrapper, err := writePrivateShell(dir, exe, "", folders)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := exec.Command("claude", "--settings", claudePrivateSettings(privateFolders(), ""))
+	c := exec.Command("claude", "--settings", claudePrivateSettings(folders))
 	c.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + wrapper}
-	if err := claudePrivateCodeSpec(c, servers); err != nil {
+	if err := claudeBindCodeSpec(c, servers, folders); err != nil {
 		t.Fatal(err)
 	}
 	text, _ := os.ReadFile(wrapper)
-	if !strings.Contains(string(text), spec) || !strings.Contains(c.Args[2], "e1.code.json") {
-		t.Errorf("launch not bound to the spec: %s %q", text, c.Args)
+	profile, _ := os.ReadFile(filepath.Join(dir, "private-folders.sb"))
+	for _, want := range []string{"'" + exe + " mcp code " + spec + "'"} {
+		if !strings.Contains(string(text), want) {
+			t.Errorf("prefix lacks %s:\n%s", want, text)
+		}
+	}
+	for _, p := range []string{spec, exe, filepath.Dir(exe), filepath.Dir(spec)} {
+		if !strings.Contains(string(profile), `(deny file-write* (literal "`+p+`"))`) {
+			t.Errorf("profile leaves %s writable", p)
+		}
+	}
+	if !strings.Contains(c.Args[2], `Edit(//`+strings.TrimPrefix(exe, "/")+`)`) || !strings.Contains(c.Args[2], "e1.code.json") {
+		t.Errorf("Edit rules do not protect the executable and spec: %s", c.Args[2])
 	}
 	if st, err := os.Stat(spec); err != nil || st.Mode().Perm() != 0o400 {
 		t.Errorf("spec mode %v %v", st.Mode(), err)
 	}
-	if err := addCodeServer(M{}, "code", &codeFleet{}, nil, filepath.Join(dir, "run.json"), spec, dir, codeAuthority{}); err != nil {
+	if err := writeCodeSpec(spec, "{}"); err != nil {
 		t.Errorf("a later launch could not rewrite the read-only spec: %v", err)
+	}
+	// No folders (Linux, Windows): nothing is bound.
+	c = exec.Command("claude")
+	c.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + wrapper}
+	if err := claudeBindCodeSpec(c, servers, nil); err != nil || len(c.Args) != 1 {
+		t.Errorf("bound without folders: %v %q", err, c.Args)
 	}
 }

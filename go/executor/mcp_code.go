@@ -1188,6 +1188,16 @@ func codeSpecFile(root, execution string) string {
 	return filepath.Join(root, "runs", execution+".code.json")
 }
 
+// writeCodeSpec writes the spec (0600). An earlier launch of the run may have left it read-only (claudePrivateCodeSpec),
+// so the old file goes first.
+func writeCodeSpec(specFile, text string) error {
+	if err := os.MkdirAll(filepath.Dir(specFile), 0o700); err != nil {
+		return err
+	}
+	os.Remove(specFile)
+	return os.WriteFile(specFile, []byte(text), 0o600)
+}
+
 // codeFleet is the fleet server's journal and context for the code server; nil without Fleet tools.
 type codeFleet struct {
 	journal string
@@ -1300,11 +1310,7 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 			delete(servers, codeConnOf(c).name)
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(specFile), 0o700); err != nil {
-		return err
-	}
-	os.Remove(specFile) // an earlier launch of this run left it read-only (claudePrivateCodeSpec)
-	if err := os.WriteFile(specFile, []byte(enc(spec)), 0o600); err != nil {
+	if err := writeCodeSpec(specFile, enc(spec)); err != nil {
 		return err
 	}
 	servers["code"] = M{"command": exe(), "args": []any{"mcp", "code", specFile}, "tools": mcpToolNames(M{"tools": codeTools}), "env": []any{"HOME", "PATH"}}
