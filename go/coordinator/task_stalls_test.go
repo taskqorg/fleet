@@ -1239,3 +1239,29 @@ func TestDeliveryProofWaitStall(t *testing.T) {
 		})
 	}
 }
+
+// The delivery_proof stall has its own Problem cause, so stalled and pre-install recovery cleanup cannot close it.
+func TestDeliveryProofStallProblemCause(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,state,wait_reason,state_at) VALUES($1,$1,'waiting',$2,now()-interval '2 hours')`, id, awaitingLiveCheckProof)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return recordTaskStallSignal(q, id, time.Now(), false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1`,
+		taskRecoveryCause(id, deliveryProofStall)).Scan(&open); err != nil || open != 1 {
+		t.Fatalf("open delivery_proof Problems = %d, error %v", open, err)
+	}
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return closeTaskRecoveryKind(q, id, "stalled")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1`,
+		taskRecoveryCause(id, deliveryProofStall)).Scan(&open); err != nil || open != 1 {
+		t.Fatalf("stalled cleanup closed the delivery_proof Problem: %d, error %v", open, err)
+	}
+}
