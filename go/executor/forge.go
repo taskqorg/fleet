@@ -73,6 +73,8 @@ type forgeContext struct {
 	checkpointRetirement func(contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error)
 	openPublishingPack   func() (io.ReadCloser, error)
 	checkMergePermission func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
+	// pushSource: the exact commit publish_draft read and records; the push sends this object, not HEAD resolved again.
+	pushSource string
 	mergeProbeDeadline   time.Time
 	privateWorkdir       string
 	privateHead          string
@@ -744,7 +746,7 @@ func forgeVerifyBranchHead(ctx forgeContext, headSha string) error {
 	return nil
 }
 
-// forgeLocalHead: the exact commit publish_draft pushes (the push source is HEAD), or "" when unreadable.
+// forgeLocalHead: the commit publish_draft pins as its push source, or "" when unreadable.
 func forgeLocalHead(ctx forgeContext) string {
 	out, err := boundedOutput(forgeCommand(ctx, "git", "rev-parse", "HEAD"), probeWait)
 	if head := strings.TrimSpace(string(out)); err == nil && validForgeHex40(head) {
@@ -773,13 +775,17 @@ func checkCleanTransportConfig(ctx forgeContext) error {
 	return nil
 }
 
-func forgePushArgs(branch, remote, leaseSHA string) []string {
+// forgePushArgs: a pinned source (a full commit SHA) is pushed as is; otherwise HEAD, or the branch ref under a lease.
+func forgePushArgs(branch, remote, leaseSHA, pinned string) []string {
 	ref := "refs/heads/" + branch
 	args := []string{"-c", "push.pushOption=", "push", "--no-follow-tags", "--recurse-submodules=no"}
 	source := "HEAD"
 	if leaseSHA != "" {
 		args = append(args, "--force-with-lease="+ref+":"+leaseSHA)
 		source = ref
+	}
+	if validForgeHex40(pinned) {
+		source = pinned
 	}
 	return append(args, "--", remote, source+":"+ref)
 }
@@ -857,7 +863,7 @@ func (a githubAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseS
 	if err := checkCleanTransportConfig(ctx); err != nil {
 		return err
 	}
-	args := forgePushArgs(ctx.Branch, "https://"+a.ghHost()+"/"+ref.Slug+".git", leaseSHA)
+	args := forgePushArgs(ctx.Branch, "https://"+a.ghHost()+"/"+ref.Slug+".git", leaseSHA, ctx.pushSource)
 	c := forgeCommand(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"}, args...)...)
 	if _, err := boundedOutput(c, probeWait); err != nil {
 		return errors.New("project-push-failed; inspect remote branch before retry")
@@ -1281,7 +1287,7 @@ func (a gitlabAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseS
 		proj := contract.ProjectContext{}
 		repo := contract.ProjectRepo{Remote: &ctx.Remote, Connection: &ctx.Connection}
 		if vars, err := gitEnv(proj, &repo, ctx.ConnectionsDir); err == nil {
-			c := forgeCommand(ctx, "git", forgePushArgs(ctx.Branch, ctx.Remote, leaseSHA)...)
+			c := forgeCommand(ctx, "git", forgePushArgs(ctx.Branch, ctx.Remote, leaseSHA, ctx.pushSource)...)
 			gitApply(c, vars)
 			if out, err := boundedOutput(c, probeWait); err != nil {
 				return gitlabPushError(out, err, leaseSHA)
@@ -1289,7 +1295,7 @@ func (a gitlabAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseS
 			return nil
 		}
 	}
-	args := forgePushArgs(ctx.Branch, "https://"+a.glHost()+"/"+ref.Slug+".git", leaseSHA)
+	args := forgePushArgs(ctx.Branch, "https://"+a.glHost()+"/"+ref.Slug+".git", leaseSHA, ctx.pushSource)
 	c := forgeCommand(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!glab auth git-credential"}, args...)...)
 	if out, err := boundedOutput(c, probeWait); err != nil {
 		return gitlabPushError(out, err, leaseSHA)
@@ -2166,8 +2172,12 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 				args.leaseSHA = existing.HeadRefOid
 			}
 		}
+		// Read the head once and push exactly that object, so the receipt and the push name the same commit
+		// even if the branch moves meanwhile. Unreadable: push HEAD as before and record the forge view.
 		pushed := forgeLocalHead(ctx)
-		if err := adapter.pushBranch(ctx, ref, args.leaseSHA); err != nil {
+		pushCtx := ctx
+		pushCtx.pushSource = pushed
+		if err := adapter.pushBranch(pushCtx, ref, args.leaseSHA); err != nil {
 			return nil, err
 		}
 		if staleUpdate.Updated {
