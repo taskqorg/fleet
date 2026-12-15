@@ -55,7 +55,7 @@ type codeSpec struct {
 	GitEnv       *[]string          `json:"gitEnv"`
 	Journal      string             `json:"journal"` // the executor journal, "" without Fleet tools
 	Context      jsonValue          `json:"context"` // the fleet server context
-	Guard        []string           `json:"guard"`   // the trusted install paths (installPaths in the executor)
+	Guard        *installSet        `json:"guard"`   // the trusted install paths (installPaths in the executor)
 }
 
 type codeInstructions struct {
@@ -1288,7 +1288,7 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 	if err != nil {
 		return err
 	}
-	spec := M{"dir": dir, "read": anyStrings(auth.read), "write": auth.write, "edit": auth.edit, "runFile": runFile, "connections": conns, "node": node, "sandbox": sandbox, "instructions": []any{}, "guard": installPaths()}
+	spec := M{"dir": dir, "read": anyStrings(auth.read), "write": auth.write, "edit": auth.edit, "runFile": runFile, "connections": conns, "node": node, "sandbox": sandbox, "instructions": []any{}, "guard": installSetNow()}
 	if err := ensureInstallPaths(); err != nil {
 		return err
 	}

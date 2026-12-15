@@ -52,7 +52,7 @@ type workerSpec struct {
 	Servers      M               `json:"servers,omitempty"`
 	Extra        []string        `json:"extra,omitempty"`
 	GitRoots     []any           `json:"gitRoots,omitempty"`
-	Guard        []string        `json:"guard,omitempty"` // the executor's installPaths: this worker has no home to derive them
+	Guard        *installSet     `json:"guard,omitempty"` // the executor's installPaths: this worker has no home to derive them
 	GatewayConns map[string]bool `json:"gatewayConns,omitempty"`
 	UseMCP       bool            `json:"useMcp"`
 	TimeoutMs    *int64          `json:"timeoutMs,omitempty"`

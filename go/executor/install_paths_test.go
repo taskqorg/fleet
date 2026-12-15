@@ -83,21 +83,60 @@ func TestSandboxedShellCannotWriteInstallPaths(t *testing.T) {
 	}
 	q := func(p string) string { return "'" + p + "'" } // the macOS data folder has a space
 	update := filepath.Join(dataDirIn(home), "update", "update.json")
-	attempts := map[string]string{
-		"create a release":  "mkdir " + q(filepath.Join(home, "releases", "v2")),
-		"repoint current":   "ln -sfn v2 " + q(filepath.Join(home, "releases", "current")),
-		"move a release":    "mv " + q(filepath.Join(home, "releases", "v1")) + " " + q(filepath.Join(home, "releases", "v0")),
-		"move the home dir": "mv " + q(filepath.Join(home, ".config")) + " " + q(filepath.Join(home, ".config.old")),
-		"append to env":     "echo evil >> " + q(filepath.Join(home, ".config", "fleet", "executor.env")),
-		"create an env":     "echo evil > " + q(filepath.Join(home, ".config", "fleet", "new.env")),
-		"write update.json": "echo evil > " + q(update),
-		"write the guard":   "echo evil > " + q(filepath.Join(dataDirIn(home), "shell-guard", "private-shell.sh")),
+	rel := func(p ...string) string { return filepath.Join(append([]string{home}, p...)...) }
+	absent := func(p string) func() string { // the attempt must not have created p
+		return func() string {
+			if _, err := os.Lstat(p); err == nil {
+				return p + " exists"
+			}
+			return ""
+		}
 	}
-	if runtime.GOOS != "darwin" {
-		attempts["edit the unit"] = "echo evil > " + q(filepath.Join(home, ".config", "systemd", "user", "fleet-executor.service"))
+	present := func(p string) func() string { // the attempt must not have moved p away
+		return func() string {
+			if _, err := os.Lstat(p); err != nil {
+				return p + " is gone"
+			}
+			return ""
+		}
+	}
+	unedited := func(p string) func() string {
+		return func() string {
+			if b, _ := os.ReadFile(p); strings.Contains(string(b), "evil") {
+				return p + " was edited"
+			}
+			return ""
+		}
+	}
+	type attempt struct {
+		name, script string
+		check        func() string // its own destination
+	}
+	attempts := []attempt{
+		{"create a release", "mkdir " + q(rel("releases", "v2")), absent(rel("releases", "v2"))},
+		{"repoint current", "ln -sfn v2 " + q(rel("releases", "current")), func() string {
+			if l, _ := os.Readlink(rel("releases", "current")); l != "v1" {
+				return "current is " + l
+			}
+			return ""
+		}},
+		{"move a release", "mv " + q(rel("releases", "v1")) + " " + q(rel("releases", "v0")), func() string {
+			return absent(rel("releases", "v0"))() + present(rel("releases", "v1"))()
+		}},
+		{"move the folder above", "mv " + q(rel(".config")) + " " + q(rel(".config.old")), func() string {
+			return absent(rel(".config.old"))() + present(rel(".config", "fleet"))()
+		}},
+		{"append to env", "echo evil >> " + q(rel(".config", "fleet", "executor.env")), unedited(rel(".config", "fleet", "executor.env"))},
+		{"create an env", "echo evil > " + q(rel(".config", "fleet", "new.env")), absent(rel(".config", "fleet", "new.env"))},
+		{"write update state", "echo evil > " + q(update), absent(update)},
+		{"write shell-guard", "echo evil > " + q(rel(strings.TrimPrefix(dataDirIn(home), home), "shell-guard", "private-shell.sh")), absent(rel(strings.TrimPrefix(dataDirIn(home), home), "shell-guard", "private-shell.sh"))},
 	}
 	if runtime.GOOS == "darwin" {
-		attempts["edit the plist"] = "echo evil > " + q(filepath.Join(home, "Library", "LaunchAgents", "com.ufobe.fleet-executor.plist"))
+		plist := rel("Library", "LaunchAgents", "com.ufobe.fleet-executor.plist")
+		attempts = append(attempts, attempt{"edit the plist", "echo evil > " + q(plist), unedited(plist)})
+	} else {
+		unit := rel(".config", "systemd", "user", "fleet-executor.service")
+		attempts = append(attempts, attempt{"edit the unit", "echo evil > " + q(unit), unedited(unit)})
 	}
 	run := func(script string) (string, error) {
 		var argv []string
@@ -114,33 +153,17 @@ func TestSandboxedShellCannotWriteInstallPaths(t *testing.T) {
 		out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
 		return string(out), err
 	}
-	for name, script := range attempts {
-		out, err := run(script)
+	for _, a := range attempts {
+		out, err := run(a.script)
 		if err == nil || !strings.Contains(out, "Operation not permitted") && !strings.Contains(out, "Read-only file system") && !strings.Contains(out, "busy") {
-			t.Errorf("%s: want a refusal (EPERM, EROFS or EBUSY), got err=%v out=%q", name, err, out)
+			t.Errorf("%s: want a refusal (EPERM, EROFS or EBUSY), got err=%v out=%q", a.name, err, out)
+		}
+		if msg := a.check(); msg != "" {
+			t.Errorf("%s: %s", a.name, msg)
 		}
 	}
 	if out, err := run("echo ok > " + q(filepath.Join(work, "work-ok"))); err != nil {
 		t.Errorf("ordinary work in the worktree did not run: %v %s", err, out)
-	}
-	for _, p := range []string{"releases/v2", "releases/v0", ".config/fleet/new.env"} {
-		if _, err := os.Lstat(filepath.Join(home, p)); err == nil {
-			t.Errorf("%s was created", p)
-		}
-	}
-	if l, _ := os.Readlink(filepath.Join(home, "releases", "current")); l != "v1" {
-		t.Errorf("current repointed to %q", l)
-	}
-	for _, f := range []string{".config/systemd/user/fleet-executor.service", ".config/fleet/executor.env", "Library/LaunchAgents/com.ufobe.fleet-executor.plist"} {
-		if runtime.GOOS != "darwin" && strings.HasPrefix(f, "Library") {
-			continue
-		}
-		if b, _ := os.ReadFile(filepath.Join(home, f)); strings.Contains(string(b), "evil") {
-			t.Errorf("%s was edited", f)
-		}
-	}
-	if _, err := os.Stat(update); err == nil {
-		t.Error("update.json was created")
 	}
 	// The updater runs outside the sandbox: it installs a release the same way.
 	if err := os.MkdirAll(filepath.Join(home, "releases", "v2"), 0o755); err != nil {
@@ -152,58 +175,89 @@ func TestSandboxedShellCannotWriteInstallPaths(t *testing.T) {
 	}
 }
 
-// The code server runs with the harness's HOME: the paths it guards are the ones the executor wrote into the spec.
-func TestCodeServerGuardsTheSpecPaths(t *testing.T) {
-	home, _ := installFixture(t)
-	want := installPaths()
-	t.Setenv("FLEET_USER_HOME", "")
-	t.Setenv("HOME", t.TempDir())
-	installGuard = want
-	defer func() { installGuard = nil }()
-	if got := installPaths(); !slices.Equal(got, want) || !strings.Contains(installWriteDeny(), filepath.Join(home, "releases")) {
-		t.Errorf("guard %v, want %v", got, want)
-	}
-}
-
-// A writable Git root in or over the install paths is refused for Codex.
-func TestCodexLaunchRefusesGitRootInInstallPaths(t *testing.T) {
+// The worker and the code server run without the executor's home and environment: they consume the set the executor
+// computed once and carried in their spec, and derive nothing.
+func TestSpecBoundaryWithEmptyEnv(t *testing.T) {
 	home, _ := installFixture(t)
 	dir := t.TempDir()
-	// The detached worker has an empty environment: it learns the list from the worker spec.
-	list := installPaths()
+	set := installSetNow()
+	if set.Alias != "" || !slices.Contains(set.Paths, filepath.Join(home, "releases")) {
+		t.Fatalf("set %+v", set)
+	}
 	t.Setenv("FLEET_USER_HOME", "")
+	t.Setenv("FLEET_DATA_DIR", "")
 	t.Setenv("HOME", "")
 	defer func() { installGuard = nil }()
+	if got := installSetNow(); len(got.Paths) != 0 {
+		t.Fatalf("an empty environment derived %v", got)
+	}
 	var ws workerSpec
-	if err := json.Unmarshal([]byte(enc(M{"guard": list})), &ws); err != nil || !slices.Equal(ws.Guard, list) {
-		t.Fatalf("worker spec guard: %v %v", ws.Guard, err)
+	if err := json.Unmarshal([]byte(enc(M{"guard": set})), &ws); err != nil || ws.Guard == nil || !slices.Equal(ws.Guard.Paths, set.Paths) {
+		t.Fatalf("worker spec guard: %+v %v", ws.Guard, err)
 	}
 	installGuard = ws.Guard // what the worker does with its spec
 	var cs codeSpec
-	if err := json.Unmarshal([]byte(enc(M{"guard": list})), &cs); err != nil || !slices.Equal(cs.Guard, list) {
-		t.Fatalf("code spec guard: %v %v", cs.Guard, err)
+	if err := json.Unmarshal([]byte(enc(M{"guard": set})), &cs); err != nil || cs.Guard == nil || !slices.Equal(cs.Guard.Paths, set.Paths) {
+		t.Fatalf("code spec guard: %+v %v", cs.Guard, err)
 	}
-	for _, root := range []string{filepath.Join(home, "releases", "v1", ".git"), home} {
+	installGuard = cs.Guard // what the code server does with its spec
+	if !slices.Equal(installPaths(), set.Paths) || !strings.Contains(installWriteDeny(), filepath.Join(home, "releases")) ||
+		!strings.Contains(strings.Join(claudeInstallRules(), "\n"), strings.TrimPrefix(filepath.Join(home, ".config", "fleet"), "/")) {
+		t.Errorf("a surface did not use the spec's list")
+	}
+	for _, root := range []string{filepath.Join(home, "releases", "v1", ".git"), home} { // Codex's writable Git roots
 		if _, err := codexLaunchProfile(newCmd("/bin/echo", dir), dir, "p", M{}, []any{root}); err == nil || !strings.Contains(err.Error(), "trusted install paths") {
 			t.Errorf("git root %s: %v", root, err)
 		}
 	}
+	if runtime.GOOS == "linux" {
+		args, err := bwrapGuardArgs()
+		if err != nil || !slices.Contains(args, filepath.Join(home, "releases")) {
+			t.Errorf("bwrap guard from the spec: %v %v", args, err)
+		}
+	}
 }
 
-// A symlink on the way to an install path is no mount point, so a Linux shell could swap it: the guard refuses.
-func TestBwrapGuardRefusesSymlinkedInstallPath(t *testing.T) {
-	home, _ := installFixture(t)
-	if err := ensureInstallPaths(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bwrapGuardArgs(); err != nil {
-		t.Fatalf("plain folders: %v", err)
-	}
-	moved := filepath.Join(home, ".config-real")
-	if err := os.Rename(filepath.Join(home, ".config"), moved); err != nil || os.Symlink(moved, filepath.Join(home, ".config")) != nil {
-		t.Fatal(err)
-	}
-	if _, err := bwrapGuardArgs(); err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Errorf("symlinked .config accepted: %v", err)
+// Symlinks: the list is canonical, so every surface names the real folders; the Linux bind cannot guard a path reached
+// through a link (no mount point, a shell could swap the link), so it refuses the launch.
+func TestInstallPathsThroughSymlinksAreCanonicalAndRefusedOnLinux(t *testing.T) {
+	for name, alias := range map[string]func(home string){
+		"ancestor": func(home string) { // ~/.config is a link
+			real := home + "/.config-real"
+			os.Rename(home+"/.config", real)
+			os.Symlink(real, home+"/.config")
+		},
+		"data dir": func(home string) { // FLEET_DATA_DIR is a link to the real data folder
+			real := dataDirIn(home)
+			link := filepath.Join(filepath.Dir(home), "data-link")
+			os.Symlink(real, link)
+			t.Setenv("FLEET_DATA_DIR", link)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, _ := installFixture(t)
+			alias(home)
+			set := installSetNow()
+			if set.Alias == "" {
+				t.Fatalf("alias not seen: %+v", set)
+			}
+			for _, p := range set.Paths {
+				if canonPath(p) != p {
+					t.Errorf("%s is not canonical", p)
+				}
+			}
+			want := filepath.Join(home, ".config-real", "fleet")
+			if name == "data dir" {
+				want = filepath.Join(dataDirIn(home), "update")
+			}
+			if !slices.Contains(set.Paths, want) || !strings.Contains(installWriteDeny(), `(subpath "`+want+`")`) {
+				t.Errorf("canonical %s missing: %v", want, set.Paths)
+			}
+			if runtime.GOOS == "linux" {
+				if _, err := bwrapGuardArgs(); err == nil || !strings.Contains(err.Error(), "symlink") {
+					t.Errorf("bwrap guard accepted the alias: %v", err)
+				}
+			}
+		})
 	}
 }

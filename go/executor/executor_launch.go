@@ -821,6 +821,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		return err
 	}
 	const harnessLaunchSeq = 3
+	guardSet := installSetNow() // computed once; the worker and the Code Mode server consume it
 	spec := workerSpec{
 		Kind:         "harness",
 		Execution:    execution,
@@ -844,7 +845,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		Servers:      servers,
 		Extra:        extra,
 		GitRoots:     gitRoots,
-		Guard:        installPaths(),
+		Guard:        &guardSet,
 		GatewayConns: gatewayConns,
 		UseMCP:       len(servers) > 0,
 		InitialSeq:   harnessLaunchSeq,
