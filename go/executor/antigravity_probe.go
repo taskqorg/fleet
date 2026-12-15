@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,11 @@ func (err antigravityProbeDenial) Error() string { return string(err) }
 
 func isAntigravityProbeTimeout(err error) bool {
 	if err == nil {
+		return false
+	}
+	// A confirmed denial stays a failure whatever its summary says.
+	var denial antigravityProbeDenial
+	if errors.As(err, &denial) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -666,7 +672,7 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 		}
 		if status, update := antigravityToolResult(event); status == "failed" || status == "completed" {
 			if denial := antigravityProbeCommandDenial([]any{update.RawOutput, update.Content.V}, session.root); denial != "" {
-				return nil, false, antigravityProbeDenial(denial)
+				return nil, false, antigravityProbeDenial(denial + antigravityProbeDenialSummary([]any{update.RawOutput, update.Content.V}, session.root))
 			}
 			if status == "failed" {
 				return nil, false, antigravityProbeUnavailable(antigravityToolFailure)
@@ -691,8 +697,8 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 	return antigravityProbeUnavailable("could not complete the ACP exchange for the sandbox probe")
 }
 
-// Failed tool output may contain arbitrary text. Retain only the known diagnostic
-// or a fixed failure reason in the host Problem, never raw account or model data.
+// Failed tool output may contain arbitrary text. The host Problem keeps the known diagnostic or a fixed failure
+// reason; a confirmed denial adds only a fixed allowlist summary (antigravityProbeDenialSummary), never output text.
 func antigravityFailureLine(detail string) string {
 	for _, line := range []string{gitfileFailure, "Read-only file system", "Permission denied", "Operation not permitted"} {
 		if strings.Contains(strings.ToLower(detail), strings.ToLower(line)) {
@@ -752,6 +758,135 @@ func antigravityProbeCommandDenial(output any, work string) string {
 		}
 	}
 	return ""
+}
+
+var (
+	antigravityProbeQuoted = regexp.MustCompile(`'([^']*)'|"([^"]*)"`)
+	// Programs the summary may name. Anything else is left out.
+	antigravityProbeTools = []string{"bash", "sh", "git", "node", "python", "touch", "mkdir", "cp", "mv", "pwsh", "cmd"}
+	// The closed list of file names the summary may echo: the probe's own files (antigravityProbeCommand writes
+	// fleet-probe.txt and output/status; the scratch branch lock is antigravity-probe.lock) and Git's own fixed names.
+	antigravityProbeFileNames = []string{
+		"fleet-probe.txt", "status", "antigravity-probe.lock",
+		".git", "index", "index.lock", "HEAD", "HEAD.lock", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "COMMIT_EDITMSG",
+		"config", "config.lock", "packed-refs", "packed-refs.lock", "objects", "refs", "heads", "logs", "shallow", "shallow.lock",
+	}
+)
+
+// antigravityProbeText flattens tool output to its raw strings, one per line, so quotes and backslashes are not JSON-escaped.
+func antigravityProbeText(v any) string {
+	switch value := v.(type) {
+	case string:
+		return value
+	case []any:
+		lines := make([]string, 0, len(value))
+		for _, item := range value {
+			lines = append(lines, antigravityProbeText(item))
+		}
+		return strings.Join(lines, "\n")
+	case map[string]any:
+		var lines []string
+		for _, field := range []string{"stderr", "output", "content", "text"} {
+			if text := antigravityProbeText(value[field]); text != "" {
+				lines = append(lines, text)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	return ""
+}
+
+// antigravityProbeDenialKind classifies one raw output line, or returns "" when it carries no denial.
+func antigravityProbeDenialKind(line string) string {
+	if strings.Contains(line, gitObjectWriteFailure) {
+		return "git object write denied"
+	}
+	switch antigravityFailureLine(line) {
+	case gitfileFailure:
+		return "gitfile invalid"
+	case "Read-only file system":
+		return "sandbox write denied (read-only file system)"
+	case "Permission denied":
+		return "sandbox write denied (permission denied)"
+	case "Operation not permitted":
+		return "sandbox write denied (operation not permitted)"
+	}
+	return ""
+}
+
+// antigravityProbeTool names the program that reported the line, only when it is on the known list.
+func antigravityProbeTool(line string) string {
+	source, _, found := strings.Cut(strings.TrimSpace(line), ":")
+	if !found {
+		return ""
+	}
+	parts := strings.FieldsFunc(source, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) == 0 {
+		return ""
+	}
+	name := strings.TrimSuffix(strings.ToLower(parts[len(parts)-1]), ".exe")
+	if name == "fatal" || name == "error" {
+		name = "git"
+	}
+	if slices.Contains(antigravityProbeTools, name) {
+		return name
+	}
+	return ""
+}
+
+// antigravityProbeFile names the denied target's final component only when it is on the closed list, else [file].
+func antigravityProbeFile(line string) string {
+	var target string
+	if quoted := antigravityProbeQuoted.FindAllStringSubmatch(line, -1); len(quoted) > 0 {
+		last := quoted[len(quoted)-1]
+		target = last[1] + last[2]
+	} else if fields := strings.Split(strings.TrimSpace(line), ": "); len(fields) >= 3 {
+		target = fields[len(fields)-2]
+	} else {
+		return ""
+	}
+	parts := strings.FieldsFunc(target, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) > 0 && slices.Contains(antigravityProbeFileNames, parts[len(parts)-1]) {
+		return parts[len(parts)-1]
+	}
+	return "[file]"
+}
+
+// antigravityProbeDenialSummary turns the denied command's raw output into a fixed allowlist summary for the host's
+// probe Detail (T-FLT-1068): the denial kind, the program name from a known list and the target file name from a
+// closed list, all taken from the line the classifier confirmed, and the count of denial lines. No other output text
+// is kept.
+func antigravityProbeDenialSummary(output any, work string) string {
+	var confirmed, first string
+	count := 0
+	for _, line := range strings.Split(antigravityProbeText(output), "\n") {
+		if antigravityProbeDenialKind(line) == "" {
+			continue
+		}
+		count++
+		if first == "" {
+			first = line
+		}
+		if confirmed == "" && antigravityProbeCommandDenial(line, work) != "" {
+			confirmed = line
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	if confirmed == "" {
+		confirmed = first
+	}
+	kind, tool, file := antigravityProbeDenialKind(confirmed), antigravityProbeTool(confirmed), antigravityProbeFile(confirmed)
+	summary := "\nDenial: " + kind
+	if parts := slices.DeleteFunc([]string{tool, file}, func(s string) bool { return s == "" }); len(parts) > 0 {
+		summary += ": " + strings.Join(parts, ", ")
+	}
+	unit := "lines"
+	if count == 1 {
+		unit = "line"
+	}
+	return fmt.Sprintf("%s (%d %s)", summary, count, unit)
 }
 
 func antigravityToolResult(event M) (status string, update acpUpdate) {
