@@ -1326,7 +1326,7 @@ func settleStartupTasks(ctx context.Context, a *App) (passErr error) {
 			stage = time.Now()
 			blockedErr := wakeBlockedContinuation(q, id)
 			blocked += time.Since(stage)
-			return errors.Join(retainedErr, blockedErr)
+			return errors.Join(retainedErr, blockedErr, wakeParkedReviewReplan(q, id))
 		})
 		total := time.Since(started)
 		timings := []slog.Attr{slog.Int64("total_ns", total.Nanoseconds())}

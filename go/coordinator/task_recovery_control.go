@@ -49,6 +49,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if action == requestReviewAgain {
 		return requestReviewAgainOp(q, p, reason)
 	}
+	if action == restartReviewReplan && p.Source == "task-recovery" {
+		return restartReopenedReplanOp(q, p, reason)
+	}
 	if action == restartReviewReplan {
 		return restartReviewReplanOp(q, p, reason)
 	}

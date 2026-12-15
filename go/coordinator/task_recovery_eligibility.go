@@ -50,6 +50,11 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 	if err != nil {
 		return nil, err
 	}
+	if restart, err := reopenedReplanEligibility(q, p, t); err != nil {
+		return nil, err
+	} else if restart != nil {
+		evaluated = append(evaluated, *restart)
+	}
 	if recoveryActionsDeadEnd(evaluated) {
 		recordRecoveryDeadEnd(q, "eligibility_read", deref(t.ProjectID), t.ID, latest.ID, p.ID, p.Cause, "", evaluated)
 	}
