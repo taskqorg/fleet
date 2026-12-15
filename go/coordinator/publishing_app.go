@@ -876,7 +876,17 @@ func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Ope
 			TaskID: taskID, ProjectID: "fleet", Repo: projectpublisher.Repo, Host: projectpublisher.Host,
 			Branch: op.Branch, HeadSha: op.Lease, Number: number,
 		}); errors.Is(err, pgx.ErrNoRows) {
-			return fail(409, "Draft rebase recovery requires a recorded publication of the current head")
+			// A rebase push can land without its publication receipt; a provider status
+			// readback of this task's open draft at the same head confirms it.
+			observed, obsErr := q.db().AuditDraftHeadObserved(q.ctx(), db.AuditDraftHeadObservedParams{
+				TaskID: taskID, Branch: op.Branch, Number: number, HeadSha: op.Lease,
+			})
+			if obsErr != nil {
+				return obsErr
+			}
+			if !observed {
+				return fail(409, "Draft rebase recovery requires a recorded publication of the current head")
+			}
 		} else if err != nil {
 			return err
 		}

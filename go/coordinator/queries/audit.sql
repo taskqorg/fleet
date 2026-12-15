@@ -56,6 +56,20 @@ SELECT EXISTS (
    AND a.value->>'branch' = @branch::text AND e.project_id = 'fleet' AND e.task_id = @task_id::text
 );
 
+-- name: AuditDraftHeadObserved :one
+-- A provider status readback of this task's own open draft PR also records its head, for a
+-- rebase push whose publication receipt was never written.
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a
+ JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''), a.value->>'executionId')
+ WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet' AND a.field = 'status'
+   AND coalesce(a.value->>'error','') = '' AND a.value->>'state' = 'OPEN' AND a.value->>'isDraft' = 'true'
+   AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
+   AND a.value->>'number' = @number::text AND a.value->>'branch' = @branch::text
+   AND a.value->>'headSha' = @head_sha::text
+   AND e.project_id = 'fleet' AND e.task_id = @task_id::text AND e.kind = 'agent_run'
+);
+
 -- name: AuditDraftRebaseAttempted :one
 -- A previous authorization permits exact readback only, including after a pack relay fails.
 SELECT EXISTS (

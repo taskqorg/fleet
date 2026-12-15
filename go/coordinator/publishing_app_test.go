@@ -287,6 +287,36 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	if _, err := publishApp(q, &unknownLease, draftAuthorize); err == nil || !strings.Contains(err.Error(), "requires a recorded publication of the current head") {
 		t.Fatalf("unmanaged remote head reached the publisher: %v", err)
 	}
+	// A head confirmed only by a provider status readback of the open draft has no publish receipt.
+	statusHead := strings.Repeat("d", 40)
+	write(func(q *Request) error {
+		return audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
+			ExecutionId: &source, SourceExecutionId: &source, ProjectId: ptr("fleet"), Provider: "github",
+			Host: projectpublisher.Host, Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
+			State: "OPEN", IsDraft: true, HeadSha: statusHead,
+		}, auditExtra{ProjectID: ptr("fleet")})
+	})
+	statusLease := draft
+	statusLease.Lease = &statusHead
+	statusLease.AgentToolKey, statusLease.RequestId = "invented-status-rebase", ptr("invented-status-rebase")
+	statusAuthorize := func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+		if op.Lease != statusHead || !op.DraftOnly {
+			t.Fatalf("status-confirmed rebase lost its lease: %+v", op)
+		}
+		return projectpublisher.Reply{Ticket: "invented-draft-rebase-ticket"}, nil
+	}
+	if got, err := publishApp(q, &statusLease, statusAuthorize); err != nil || deref(got.Ticket) != "invented-draft-rebase-ticket" {
+		t.Fatalf("status-confirmed draft head refused: %+v, %v", got, err)
+	}
+	if _, err := publishingRecordRoute(q, &contract.PublishingHostRecord{
+		HostId: host, CommandId: &cmd, ExecutionId: &source, RequestId: statusLease.RequestId, Action: &statusLease.Action,
+		ProjectId: ptr("fleet"), SourceExecutionId: &source, Provider: "github", Host: projectpublisher.Host,
+		Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
+		State: "OPEN", IsDraft: true, HeadSha: deref(statusLease.ExpectedHeadSha),
+		Result: jsonBytes(doc{"appAuthorizationKey": statusLease.AgentToolKey, "draftRebase": true, "expectedRemoteHeadSha": statusHead}),
+	}); err != nil {
+		t.Fatalf("record status-confirmed rebase readback: %v", err)
+	}
 	if got, err := publishApp(q, &draft, draftAuthorize); err != nil || deref(got.Ticket) != "invented-draft-rebase-ticket" {
 		t.Fatalf("owned draft rebase without a review = %+v, %v", got, err)
 	}
