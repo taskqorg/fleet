@@ -257,9 +257,9 @@ go test ./executor -run CodeMode
 
 The tests start a real code server with a real Node runtime, a fake gateway and an empty journal. They check the reply parts and the last expression as the result; `sh` in the worktree, refused writes outside its write roots and no network without `gitNetwork`; `write` and `edit` inside and outside the worktree; no `sh`, `write` or `edit` for a Claude profile without `Bash`, `Write` or `Edit`; the hidden native tools for `only`; persistent `state`, parallel bridged calls, ungranted calls, detach and `poll`, a tool error as `FleetCallError`, reads inside a read root and refused reads outside it, blocked writes, commands, signals to another process and network (`fetch` and the internal `_http_client` reach no server), a timer throw that keeps `state`, a 70 MB value, `poll` reset of a spinning job, a result returned once, probes that send no call, a restarted runtime, a journal error as `unknown`, and the launch servers for `add` and `only`. The runtime tests skip when the host has no such Node or no sandbox that starts. CI's hosted unit job installs `bubblewrap`, lifts Ubuntu 24.04's user-namespace restriction and sets `FLEET_REQUIRE_CODE_MODE`, so there a missing sandbox fails the tests instead of skipping them.
 
-## Trusted install paths
+## Root-owned install paths
 
-Code mode's shell sandbox, the macOS private-folder deny and the Claude permission rules keep an agent from rewriting the executor's release, unit and env file, but only while the sandbox holds. This section moves that protection to the OS: the agent user cannot write the install at all. Status: design for owner approval; no host follows it yet except the PDS18 release root.
+The [sandbox deny on the trusted install paths](#trusted-install-paths) keeps the agent's sandboxed tools from rewriting the executor's release, unit and env file, but only while the sandbox holds. This section moves that protection to the OS: the agent user cannot write the install at all. Status: design approved (option: dedicated `fleet-agent` user on every host); only the PDS18 release root and the Linux system unit file exist.
 
 ### Rule
 
