@@ -294,8 +294,24 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 			ExecutionId: &source, SourceExecutionId: &source, ProjectId: ptr("fleet"), Provider: "github",
 			Host: projectpublisher.Host, Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
 			State: "OPEN", IsDraft: true, HeadSha: statusHead,
+			Result: json.RawMessage(`{"headMatchesExpected":true}`),
 		}, auditExtra{ProjectID: ptr("fleet")})
 	})
+	// A head the writer did not push (a maintainer's commit) reads headMatchesExpected=false and is refused.
+	foreignHead := strings.Repeat("e", 40)
+	write(func(q *Request) error {
+		return audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
+			ExecutionId: &source, SourceExecutionId: &source, ProjectId: ptr("fleet"), Provider: "github",
+			Host: projectpublisher.Host, Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
+			State: "OPEN", IsDraft: true, HeadSha: foreignHead,
+			Result: json.RawMessage(`{"headMatchesExpected":false}`),
+		}, auditExtra{ProjectID: ptr("fleet")})
+	})
+	foreign := draft
+	foreign.Lease = &foreignHead
+	if _, err := publishApp(q, &foreign, draftAuthorize); err == nil || !strings.Contains(err.Error(), "requires a recorded publication of the current head") {
+		t.Fatalf("foreign status head reached the publisher: %v", err)
+	}
 	statusLease := draft
 	statusLease.Lease = &statusHead
 	statusLease.AgentToolKey, statusLease.RequestId = "invented-status-rebase", ptr("invented-status-rebase")
