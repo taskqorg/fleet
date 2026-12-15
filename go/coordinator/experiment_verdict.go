@@ -12,8 +12,10 @@ import (
 // letter or digit; Verdict is a status and one more word, with Markdown link URLs dropped. Evidence quality is not judged.
 var (
 	contentWord = regexp.MustCompile(`[\p{L}\p{N}]+`)
-	// Markdown that is not text: HTML comments, tags and autolinks, reference labels and bare URLs.
-	markdownNoise = regexp.MustCompile(`(?s)<!--.*?-->|<[^>\n]*>|\]\[[^\]]*\]|\bhttps?://\S*`)
+	// Markdown that is not text: autolinks, HTML tags, reference labels and bare URLs.
+	markdownNoise = regexp.MustCompile("<[a-zA-Z][a-zA-Z0-9+.-]*:[^>\\s]*>|</?[a-zA-Z][^>\n]*>|\\]\\[[^\\]]*\\]|\\bhttps?://\\S*")
+	// An HTML comment, which may span lines or stay unclosed, is removed from the whole report first.
+	htmlComment = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
 	// A label starts its line after Markdown markers: list bullets or numbers, quotes, headings, emphasis, code.
 	labelPrefix = "^[ \t]*(?:(?:[-*+>#_`]|\\d+[.)])[ \t]*)*"
 )
@@ -26,7 +28,9 @@ func markdownText(v string) string {
 		if strings.HasPrefix(v[i:], "](") {
 			depth, j := 0, i+1
 			for ; j < len(v); j++ {
-				if v[j] == '(' {
+				if v[j] == '\\' {
+					j++ // an escaped character, a parenthesis included, is part of the destination
+				} else if v[j] == '(' {
 					depth++
 				} else if v[j] == ')' {
 					if depth--; depth == 0 {
@@ -34,7 +38,7 @@ func markdownText(v string) string {
 					}
 				}
 			}
-			b.WriteByte(']')
+			b.WriteString("] ") // the gap keeps a following link apart from this one
 			i = j
 			continue
 		}
@@ -43,10 +47,20 @@ func markdownText(v string) string {
 	return markdownNoise.ReplaceAllString(b.String(), " ")
 }
 
-const experimentVerdictCode = "experiment_verdict_missing"
+const (
+	experimentVerdictCode   = "experiment_verdict_missing"
+	experimentRefusalPrefix = "This is an experiment task: no verdict, no close."
+)
+
+// experimentRefused: err is the verdict owner's refusal, with the missing parts in its message.
+func experimentRefused(err error) (*HTTPError, bool) {
+	var refused *HTTPError
+	return refused, errors.As(err, &refused) && refused.Code == 409 && strings.HasPrefix(refused.Msg, experimentRefusalPrefix)
+}
 
 // experimentVerdictMissing: the parts an experiment report lacks (specq engineering/task-planning.md#experiment-tasks).
 func experimentVerdictMissing(summary string) []string {
+	summary = htmlComment.ReplaceAllString(summary, " ")
 	// A field's value stays on its own line: a blank field never takes the next line.
 	field := func(label string) (string, bool) {
 		m := regexp.MustCompile(`(?im)` + labelPrefix + label + "[ \t*_`]*:[ \t*_]*(.*)$").FindStringSubmatch(summary)
@@ -101,7 +115,7 @@ func experimentRefusal(q *Request, taskID string, incoming *string) error {
 		summary = &stored
 	}
 	if missing := experimentVerdictMissing(deref(summary)); len(missing) > 0 {
-		return fail(409, "This is an experiment task: no verdict, no close. The work report lacks: "+strings.Join(missing, "; ")+".")
+		return fail(409, experimentRefusalPrefix+" The work report lacks: "+strings.Join(missing, "; ")+".")
 	}
 	return nil
 }

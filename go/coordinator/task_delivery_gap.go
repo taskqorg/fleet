@@ -265,13 +265,7 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 		// route a later verified result to its authorized acceptor.
 		return true, recordDeliveredGap(q, t, plan)
 	}
-	if err := experimentRefusal(q, t.ID, nil); err != nil {
-		if errors.As(err, &conflict) && conflict.Code == 409 {
-			return false, nil // an experiment without a verdict waits for one
-		}
-		return false, err
-	}
-	err = completeDeliveredWithGap(q, t, plan)
+	err = completeDeliveredWithGap(q, t, plan) // the verdict refusal returns to the caller, which shows it
 	return err == nil, err
 }
 

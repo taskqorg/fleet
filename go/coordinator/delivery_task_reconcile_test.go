@@ -671,6 +671,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		{name: "task requires live check before manual offer", requirements: `{"autoAccept":false}`, missingReport: true, liveCheck: true, humanOffer: true},
 		{name: "experiment delivery with verdict", requirements: `{"experiment":true}`, summary: experimentValidVerdict},
 		{name: "experiment delivery without verdict", requirements: `{"experiment":true}`, noVerdict: true},
+		{name: "experiment gap without verdict", requirements: `{"experiment":true}`, gapRecovery: recoveryRetryRefused, noVerdict: true},
 		{name: "reportless wrapper cannot supersede verified earlier report", requirements: `{"visualImpact":"nonvisual","verificationEvidence":true}`, liveCheck: true, earlierReport: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -924,6 +925,14 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				}
 				runLifecycleWake(t, e, "task:"+id, reconcileAt)
 				task := get()
+				if tc.noVerdict {
+					// Automatic gap completion shows the verdict refusal instead of a generic window message.
+					if task.State == "completed" || task.AcceptedAt != nil {
+						t.Fatalf("experiment without a verdict completed with a gap: %s", task.State)
+					}
+					assertTaskRecoveryProblem(t, e, id, "delivery", "no verdict, no close")
+					return
+				}
 				if tc.missingReport {
 					if task.State == "completed" {
 						t.Fatal("a fixture gap cannot replace a successful work result")
