@@ -130,6 +130,11 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 	json.Unmarshal([]byte(head.Text), &edited)
 	edited["description"] = "Edited in Fleet."
 	e.opInto(t, "definition_save", doc{"kind": "pipeline", "id": "search-basic", "baseRevision": head.Revision, "content": doc{"pipeline": edited}, "message": "edit"}, owner, &doc{})
+	var after contract.DefinitionGetReply
+	e.opInto(t, "definition_get", doc{"kind": "pipeline", "id": "search-basic"}, owner, &after)
+	if after.State != contract.DefinitionStateAhead || after.Revision <= head.Revision {
+		t.Fatalf("the edited pipeline is ahead at a new revision: %s r%d", after.State, after.Revision)
+	}
 	var exported contract.DefinitionExportReply
 	e.opInto(t, "definition_export", doc{}, owner, &exported)
 	agentExported := false
@@ -137,7 +142,9 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 		if strings.HasPrefix(f.Path, "config/projects/") {
 			t.Fatalf("a project is never exported: %s", f.Path)
 		}
-		agentExported = agentExported || f.Path == head.Path
+	}
+	for _, c := range exported.Covers {
+		agentExported = agentExported || c.Kind == contract.DefinitionKindPipeline && c.Id == "search-basic" && c.Revision == after.Head
 	}
 	if !agentExported {
 		t.Fatalf("an ahead pipeline is still exported: %+v", exported.Files)
