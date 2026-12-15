@@ -183,9 +183,11 @@ func TestReplanFreshRetryClassifiesRefusals(t *testing.T) {
 
 func TestReplanPreForgeCloseRefusalShape(t *testing.T) {
 	for reason, want := range map[string]string{
-		`409 {"statusCode":409,"error":"Conflict","message":"Publisher command is inactive"}` + "\n": "Publisher command is inactive (refusal 409)",
-		`409 {"statusCode":409,"error":"Conflict","message":"Pull request head moved"}`:              "",
-		`403 {"statusCode":403,"error":"Forbidden","message":"Publisher command is inactive"}`:       "",
+		`409 {"statusCode":409,"error":"Conflict","message":"Publisher command is inactive"}` + "\n":                  "Publisher command is inactive (refusal 409)",
+		`409 {"statusCode":409,"error":"Conflict","message":"Publishing retirement command is inactive"}` + "\n":      "Publishing retirement command is inactive (refusal 409)",
+		`403 {"statusCode":403,"error":"Forbidden","message":"Publishing retirement operator or host grant expired"}`: "",
+		`409 {"statusCode":409,"error":"Conflict","message":"Pull request head moved"}`:                               "",
+		`403 {"statusCode":403,"error":"Forbidden","message":"Publisher command is inactive"}`:                        "",
 		"Publisher command is inactive": "",
 		"publisher-provider-http-409":   "",
 	} {
@@ -199,13 +201,24 @@ func TestReplanPreForgeCloseRefusalShape(t *testing.T) {
 // T-FLT-1039: the reconciler abandoned the close_pr host job and the coordinator
 // refused the host's call before any forge request. That refusal is retried with
 // the same request after a backoff; a stored terminal row of that shape recovers
-// on its next wake without a database edit.
+// on its next wake without a database edit. A host publisher gets the same
+// refusal from its retirement checkpoint (T-CBZ-169: MR !217 on owner-mac).
 func TestReviewReplanRetriesPreForgeCloseRefusal(t *testing.T) {
-	const stored = `409 {"statusCode":409,"error":"Conflict","message":"Publisher command is inactive"}` + "\n"
-	for _, legacy := range []bool{false, true} {
-		name := "receipt"
+	for _, tc := range []struct {
+		message string
+		legacy  bool
+	}{
+		{"Publisher command is inactive", false},
+		{"Publisher command is inactive", true},
+		{"Publishing retirement command is inactive", false},
+		{"Publishing retirement command is inactive", true},
+	} {
+		legacy := tc.legacy
+		stored := `409 {"statusCode":409,"error":"Conflict","message":"` + tc.message + `"}` + "\n"
+		refusal := tc.message + " (refusal 409)"
+		name := tc.message + "/receipt"
 		if legacy {
-			name = "stored terminal row"
+			name = tc.message + "/stored terminal row"
 		}
 		t.Run(name, func(t *testing.T) {
 			e := openTestCoordinator(t, false)
@@ -274,7 +287,6 @@ func TestReviewReplanRetriesPreForgeCloseRefusal(t *testing.T) {
 				}
 			} else {
 				got := change()
-				const refusal = "Publisher command is inactive (refusal 409)"
 				if got.ClosePending || got.CloseError != "" || got.CloseAdmissionError != refusal || got.CloseAdmissionAttempts != 1 || got.CloseRefusals != 1 ||
 					got.CloseRetryAt <= time.Now().UnixMilli() {
 					t.Fatalf("a pre-forge refusal must stay retryable after a backoff: %+v", got)
