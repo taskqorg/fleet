@@ -3254,6 +3254,7 @@ type TaskDetail struct {
 	RequestedBy             *string                    `json:"requestedBy"`
 	Resources               *ScopedResourceRollup      `json:"resources,omitempty"`
 	ResultDestination       *string                    `json:"resultDestination"`
+	RunBudgetRuns           *int64                     `json:"runBudgetRuns,omitempty"`
 	RunWork                 *RunWork                   `json:"runWork,omitempty"`
 	SimilarOpenTasks        []SimilarOpenTask          `json:"similarOpenTasks,omitempty"`
 	Stall                   *WorkStallRow              `json:"stall,omitempty"`

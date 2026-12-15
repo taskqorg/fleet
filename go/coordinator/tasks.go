@@ -2976,6 +2976,15 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 			}
 		}
 	}
+	if openTask[string(t.State)] {
+		runs, err := q.db().TaskRunBudgetRuns(q.ctx(), id)
+		if err != nil {
+			return none, err
+		}
+		if len(runs) == 1 {
+			d.RunBudgetRuns = &runs[0]
+		}
+	}
 	missingReport, err := taskCompletionReportMissing(q, t)
 	if err != nil {
 		return none, err
@@ -3105,6 +3114,7 @@ type taskListDBRow struct {
 	ActiveObservation *string         `db:"active_observation"`
 	ActiveLastSeenAt  *string         `db:"active_last_seen_at"`
 	ActiveStalled     bool            `db:"active_stalled"`
+	RunBudgetRuns     *int64          `db:"run_budget_runs"`
 	RunWork           json.RawMessage `db:"run_work"`
 	G                 string          `db:"g"`
 	Sk                float64         `db:"sk"`
@@ -3118,7 +3128,7 @@ func (x taskListDBRow) row() contract.TaskRow {
 		HeldBy: x.HeldBy, HeldByName: x.HeldByName, WaitReason: x.WaitReason, Priority: x.Priority, Agent: x.Agent, Host: x.Host, StartedAt: x.StartedAt, CreatedAt: x.CreatedAt,
 		UpdatedAt: x.UpdatedAt, OpenQuestions: x.OpenQuestions, StateAt: x.StateAt, Executions: x.Executions, LastAgent: x.LastAgent, LastStartedAt: x.LastStartedAt,
 		ActiveState: x.ActiveState, ActiveStartedAt: x.ActiveStartedAt, ActiveObservation: x.ActiveObservation,
-		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunWork: runWork, SortKey: sortKey(x.G, x.Sk, x.ID)}
+		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunBudgetRuns: x.RunBudgetRuns, RunWork: runWork, SortKey: sortKey(x.G, x.Sk, x.ID)}
 }
 
 // taskFilter: a task list's filter as sent (rowFilterOf).

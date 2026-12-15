@@ -329,6 +329,17 @@ ORDER BY 1, 3;
 SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'executionIds')) FROM audit_log
   WHERE target = 'task:' || @task_id::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), '{}'::text[])::text[];
 
+-- name: TaskRunBudgetRuns :many
+-- The run count of the open run-budget Problem of an open task while no live non-tool run of the task (a pipeline
+-- run or step included), nor a live reviewer run attributed to it by review_task_id, is preparing or running
+-- (sqlRunBudgetRuns in sql_builder.go).
+SELECT (pb.data->>'count')::bigint AS runs FROM problem pb
+JOIN task t ON t.id = @task_id::text AND t.state::text IN ('queued', 'in_progress', 'waiting', 'paused')
+WHERE pb.cause = 'task-run-budget:' || @task_id::text AND pb.state = 'open' AND pb.tombstoned_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = @task_id::text AND e.kind <> 'tool_run' AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id = @task_id::text AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
+LIMIT 1;
+
 -- name: ExecutionMarkNativeLaunchRejected :exec
 -- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
 UPDATE execution

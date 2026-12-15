@@ -938,6 +938,38 @@ func (q *Queries) TaskRunBudgetBaseline(ctx context.Context, taskID string) ([]s
 	return column_1, err
 }
 
+const taskRunBudgetRuns = `-- name: TaskRunBudgetRuns :many
+SELECT (pb.data->>'count')::bigint AS runs FROM problem pb
+JOIN task t ON t.id = $1::text AND t.state::text IN ('queued', 'in_progress', 'waiting', 'paused')
+WHERE pb.cause = 'task-run-budget:' || $1::text AND pb.state = 'open' AND pb.tombstoned_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = $1::text AND e.kind <> 'tool_run' AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id = $1::text AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
+LIMIT 1
+`
+
+// The run count of the open run-budget Problem of an open task while no live non-tool run of the task (a pipeline
+// run or step included), nor a live reviewer run attributed to it by review_task_id, is preparing or running
+// (sqlRunBudgetRuns in sql_builder.go).
+func (q *Queries) TaskRunBudgetRuns(ctx context.Context, taskID string) ([]int64, error) {
+	rows, err := q.db.Query(ctx, taskRunBudgetRuns, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var runs int64
+		if err := rows.Scan(&runs); err != nil {
+			return nil, err
+		}
+		items = append(items, runs)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const totalsConfirmedUsage = `-- name: TotalsConfirmedUsage :exec
 INSERT INTO execution_totals(execution_id,project_id,directed_by,billing_basis,computed_at)
  SELECT id,project_id,directed_by,CASE

@@ -14,7 +14,7 @@ import {
   statesOf, openStates,
   timeOf, usdOf,
 } from '../../../packages/ui/src/index.ts';
-import { runWorkText } from '../task-facts.ts';
+import { liveWorkStatus, runBudgetText, runWorkText } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds, noProject } from '../prefs.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
@@ -60,7 +60,10 @@ const taskWorkLife = (t: { state: string; activeState?: string | null }): Life =
   if (t.state === 'in_progress') return 'waiting';
   return lifeOfTask(t.state);
 };
-const taskWorkLabel = (t: { state: string; activeState?: string | null }): string => {
+/** The server states the budget only with no active non-tool run; the row shows it on its own work-status line, so a stall reason keeps its full width. */
+const budgetLabel = (t?: { runBudgetRuns?: number | null } | null) => runBudgetText(t?.runBudgetRuns);
+const taskWorkLabel = (t: { state: string; activeState?: string | null; runBudgetRuns?: number | null }): string => {
+  if (budgetLabel(t) && !isTaskActive(t)) return budgetLabel(t)!;
   if (t.state === 'in_progress' && !isTaskActive(t)) return 'In progress · idle';
   return states.task[t.state as keyof typeof states.task]?.label ?? t.state;
 };
@@ -581,7 +584,7 @@ export function Live(props: { wall: boolean }) {
                   const stall = () => row().stall;
                   const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
                   return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: 'waiting' })} code={row().code ?? undefined}
-                    title={row().title} workStatus={runWorkText(task()?.runWork, now())} stale={stale()} returnKey={path()}
+                    title={row().title} workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))} stale={stale()} returnKey={path()}
                     stallReturnKey={props.wall ? undefined : 'row:' + (row().code ?? row().id)}
                     onOpen={props.wall ? undefined : opener => {
                       const id = row().code ?? row().id;
