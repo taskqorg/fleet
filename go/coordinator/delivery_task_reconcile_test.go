@@ -1704,3 +1704,31 @@ func TestVisualAbandonedPublisherContinuation(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerDoneExperimentNeedsVerdict(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "running")
+	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"experiment":true}' WHERE id=$1`, id)
+	for _, tc := range []struct {
+		name, summary string
+		ok            bool
+	}{
+		{"none", "done", false},
+		{"no recommendation", "Verdict: confirmed, 12/12 runs passed the rule\nNext tasks: none", false},
+		{"bare verdict", "Verdict: refuted\nRecommendation: drop\nNext tasks: none", false},
+		{"inconclusive without missing evidence", "Verdict: inconclusive, only 2 runs\nRecommendation: retry\nNext tasks: none", false},
+		{"inconclusive", "Verdict: inconclusive, only 2 runs\nMissing evidence: 10 more runs\nRecommendation: retry\nNext tasks: none", true},
+		{"confirmed", "**Verdict:** confirmed, 12/12 runs passed the rule\nRecommendation: adopt\nNext tasks: none", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sub := newID()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at)
+				SELECT $1,kind,'running',observation,task_id,session_id,directed_by,now() FROM execution WHERE id=$2`, sub, run)
+			got := reportAsFixtureWorker(t, e, sub, doc{"outcome": "succeeded", "summary": tc.summary})
+			if tc.ok == (got.Action == "rejected") || !tc.ok && deref(got.Code) != "experiment_verdict_missing" {
+				t.Fatalf("worker_done = %+v, ok want %v", got, tc.ok)
+			}
+		})
+	}
+}

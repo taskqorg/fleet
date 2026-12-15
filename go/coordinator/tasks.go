@@ -3793,6 +3793,7 @@ type taskCompletionReq struct {
 	PrURL       string `json:"prUrl"`
 	Branch      string `json:"branch"`
 	LiveCheck   any    `json:"liveCheck"`
+	Experiment  bool   `json:"experiment"`
 	// Preserved legacy array entries require policy correction before acceptance.
 	LegacyRequirements json.RawMessage `json:"legacyRequirements,omitempty"`
 }
