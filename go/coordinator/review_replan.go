@@ -132,6 +132,24 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		r.Change.CloseRefusals = max(r.Change.CloseRefusals, 1)
 		r.Change.CloseAdmissionAttempts = r.Change.CloseRefusals
 	}
+	if r.Change.CloseError != "" && r.Change.ClosedAt == "" && r.AppliedAt != nil {
+		// A refusal on the old head: a verified same-branch advance releases it.
+		pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if open && r.Change.AppliedAction != reviewConvergenceCancel && !reviewReplanSamePR(pr, r.Change) {
+			advanced, reason, err := reviewReplanRebindHead(q, t, p, &r, pr)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if !advanced && reason != "" {
+				if err := reviewReplanNote(q, p, reason+" The earlier retirement refusal stands: "+r.Change.CloseError); err != nil {
+					return "", time.Time{}, err
+				}
+			}
+		}
+	}
 	if r.Change.CloseError != "" {
 		return "review replan PR retirement blocked", time.Time{}, nil
 	}
@@ -1081,7 +1099,13 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 		return err
 	}
 	if open && !reviewReplanSamePR(pr, *rc) {
-		return reviewReplanNote(q, p, "The pull request changed after the replan. The current branch owner and head need verification before continuing.")
+		advanced, reason, err := reviewReplanRebindHead(q, t, p, r, pr)
+		if err != nil {
+			return err
+		}
+		if !advanced {
+			return reviewReplanNote(q, p, reason)
+		}
 	}
 	if open && r.Proposal != nil && deref(r.Proposal.KeepHead) == rc.PRHead && rc.PRHead != "" {
 		observed, ready := reviewReplanHeadProof(q, t, *rc)
@@ -1169,6 +1193,58 @@ func reviewReplanHeadProof(q *Request, t db.Task, binding reviewConvergenceData)
 	app, project := q.app, deref(t.ProjectID)
 	claim.Call = func(ctx context.Context) any { return reviewReplanObserveHead(ctx, app, project, binding) }
 	return replanLiveHead{}, false
+}
+
+// reviewReplanRebindHead moves an applied plan's binding to a same-branch head
+// advance once the change, branch and branch owner are verified. It carries over
+// only the approved scope and actor: the new head inherits no keepHead, review
+// approval or retirement request, and the retirement is admitted for that exact head.
+func reviewReplanRebindHead(q *Request, t db.Task, p db.Problem, r *reviewReplan, pr db.TaskLatestPublishedPRRow) (bool, string, error) {
+	rc := &r.Change
+	if rc.AppliedAction == reviewConvergenceCancel {
+		return false, "The owner cancelled the task; a moved head does not continue that decision.", nil
+	}
+	const unverified = "The pull request head advanced after the replan, but its binding is not verified: "
+	switch {
+	case pr.Provider != rc.PRProvider || pr.Host != rc.PRHost || pr.Repo != rc.PRRepo || pr.Number != rc.PRNumber:
+		return false, unverified + "the open pull request is a different change (provider, host, repository or number).", nil
+	case pr.Branch != rc.PRBranch:
+		return false, unverified + "the open pull request is on branch " + pr.Branch + ", not the recorded branch " + rc.PRBranch + ".", nil
+	case rc.PRHead == "":
+		return false, unverified + "the replan recorded no previous head.", nil
+	case pr.HeadSha == rc.PRHead:
+		return false, "The pull request changed after the replan in a field other than its head. The change binding needs verification before continuing.", nil
+	case !contract.ValidPublishingSHA(pr.HeadSha):
+		return false, unverified + "the observed head is not a valid commit SHA.", nil
+	}
+	_, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
+		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
+	if err != nil {
+		return false, unverified + "the branch owner could not be resolved.", nil
+	}
+	if sess.TaskID != t.ID || rc.WriterSessionID != "" && sess.ID != rc.WriterSessionID {
+		return false, unverified + "the branch is not owned by this task's writer session.", nil
+	}
+	// The observed head replaces the published one, so attribution must come from a
+	// publication record of that exact head, never from an older head's source.
+	published, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, "", err
+	}
+	if published.HeadSha != pr.HeadSha {
+		return false, unverified + "no publication record of the new head exists yet.", nil
+	}
+	source, err := executionMaybe(q, published.SourceExecutionID)
+	if err != nil {
+		return false, "", err
+	}
+	if source == nil || source.SessionID != sess.ID {
+		return false, unverified + "the new head is not attributed to the branch owner's session.", nil
+	}
+	rc.PRHead, rc.PRURL = pr.HeadSha, firstString(pr.Url, rc.PRURL)
+	rc.ClosePending, rc.CloseError, rc.CloseRequestID = false, "", ""
+	rc.CloseAdmissionError, rc.CloseAdmissionAttempts, rc.CloseRetryAt, rc.CloseRefusals = "", 0, 0, 0
+	return true, "", reviewReplanSave(q, p, *r)
 }
 
 func reviewReplanSamePR(pr db.TaskLatestPublishedPRRow, rc reviewConvergenceData) bool {
@@ -1642,7 +1718,14 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 		return err
 	}
 	if reason != "" {
-		return reviewReplanNote(q, p, "Review replan PR retirement is blocked: "+reason)
+		if err := reviewReplanNote(q, p, "Review replan PR retirement is blocked: "+reason); err != nil {
+			return err
+		}
+		if r.Change.AppliedAction == reviewConvergenceCancel {
+			return nil
+		}
+		// One wake lets the step release a refusal on a head that has since advanced.
+		return wakeTask(q, t.ID)
 	}
 	if !openTask[string(t.State)] {
 		return reviewReplanFinish(q, p, &r)
