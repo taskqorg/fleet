@@ -132,11 +132,20 @@ func TestTaskDependencyReadyIsAccepted(t *testing.T) {
 	if !ready() {
 		t.Fatal("an accepted predecessor did not unblock its dependent")
 	}
+	e.opInto(t, "task_get", doc{"taskId": "dep-rdy-b"}, e.ownerHeaders(), &d)
+	if d.Dependencies[0].Accepted == nil || !*d.Dependencies[0].Accepted || !*d.Dependencies[0].Ready {
+		t.Fatalf("dependencies = %+v; want accepted and ready", d.Dependencies)
+	}
 	// Completed with nothing to accept (no delivery proof): ready, so report-only work still releases its dependents.
 	lifecycleSQL(t, e, `UPDATE task SET accepted_at=NULL,accepted_by=NULL WHERE id='dep-rdy-a'`)
 	lifecycleSQL(t, e, `DELETE FROM task_delivery_result WHERE task_id='dep-rdy-a'`)
 	if !ready() {
 		t.Fatal("a completed task with no delivery proof blocked its dependent")
+	}
+	var plain contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-rdy-b"}, e.ownerHeaders(), &plain)
+	if p := plain.Dependencies[0]; p.Accepted == nil || *p.Accepted || p.Ready == nil || !*p.Ready {
+		t.Fatalf("dependencies = %+v; want ready but not labelled accepted", plain.Dependencies)
 	}
 }
 
@@ -224,7 +233,7 @@ func TestDependencyHintPattern(t *testing.T) {
 	for text, want := range map[string]string{
 		"after T-FLT-42 lands": "T-FLT-42", "Depends on `T-FLT-42`.": "T-FLT-42", "blocked by: **T-FLT-42**": "T-FLT-42",
 		"split from (T-FLT-42)": "T-FLT-42", "after T-FLT-42suffix": "", "after T-FLT-42-suffix": "", "after T-FLT-42é": "",
-		"depends on _T-FLT-42_": "T-FLT-42", "blocked by __T-FLT-42__": "T-FLT-42", "after T-FLT-42": "T-FLT-42", "after T-FLT-42, then": "T-FLT-42", "after T-FLT-42!": "", "after:T-FLT-42": "", "after:(T-FLT-42)": "T-FLT-42", "depends on:_T-FLT-42_": "T-FLT-42",
+		"depends on _T-FLT-42_": "T-FLT-42", "blocked by __T-FLT-42__": "T-FLT-42", "after T-FLT-42": "T-FLT-42", "after T-FLT-42, then": "T-FLT-42", "after T-FLT-42!": "", "after:T-FLT-42": "", "after :T-FLT-42": "", "blocked by: :T-FLT-42": "", "split from: (T-FLT-42)": "T-FLT-42", "after:(T-FLT-42)": "T-FLT-42", "depends on:_T-FLT-42_": "T-FLT-42",
 		"split from:[T-FLT-42]": "T-FLT-42", "blocked by : T-FLT-42": "T-FLT-42", "after:: T-FLT-42": "T-FLT-42", "after(T-FLT-42)": "T-FLT-42",
 	} {
 		m := dependencyHint.FindStringSubmatch(text)

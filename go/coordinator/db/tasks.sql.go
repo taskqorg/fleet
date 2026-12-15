@@ -689,7 +689,7 @@ func (q *Queries) TaskDeliverySessions(ctx context.Context, taskIds []string) ([
 }
 
 const taskDependencies = `-- name: TaskDependencies :many
-SELECT d.depends_on_task_id AS id,d.kind,t.code,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(d.depends_on_task_id),false)::boolean AS ready FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
+SELECT d.depends_on_task_id AS id,d.kind,t.code,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(d.depends_on_task_id),false)::boolean AS ready,(t.accepted_at IS NOT NULL)::boolean AS accepted FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
 `
 
 type TaskDependenciesRow struct {
@@ -700,6 +700,7 @@ type TaskDependenciesRow struct {
 	State      string
 	WaitReason *string
 	Ready      bool
+	Accepted   bool
 }
 
 func (q *Queries) TaskDependencies(ctx context.Context, taskID string) ([]TaskDependenciesRow, error) {
@@ -719,6 +720,7 @@ func (q *Queries) TaskDependencies(ctx context.Context, taskID string) ([]TaskDe
 			&i.State,
 			&i.WaitReason,
 			&i.Ready,
+			&i.Accepted,
 		); err != nil {
 			return nil, err
 		}

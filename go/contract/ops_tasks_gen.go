@@ -3168,6 +3168,7 @@ func (v *TaskDeliveredResult) Validate() error {
 
 // TaskDependency: kind blocks or revision_of.
 type TaskDependency struct {
+	Accepted   *bool   `json:"accepted,omitempty"`
 	Code       *string `json:"code,omitempty"`
 	Id         string  `json:"id"`
 	Kind       string  `json:"kind"`

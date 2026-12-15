@@ -3074,7 +3074,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	d.Dependencies = make([]contract.TaskDependency, 0, len(deps))
 	for _, x := range deps {
 		d.Dependencies = append(d.Dependencies, contract.TaskDependency{Id: x.ID, Kind: x.Kind, Code: x.Code, Title: optStr(x.Title),
-			State: optStr(x.State), WaitReason: x.WaitReason, Ready: &x.Ready})
+			State: optStr(x.State), WaitReason: x.WaitReason, Ready: &x.Ready, Accepted: &x.Accepted})
 	}
 	if d.DependencySuggestions, err = dependencySuggestions(q, t, deps); err != nil {
 		return none, err

@@ -10,8 +10,8 @@ type Task = Ops['task_get']['reply'];
 type Dep = Task['dependencies'][number];
 
 /** What the predecessor's state means for this task: only an accepted one unblocks it. */
-export function dependencyStatus(d: Pick<Dep, 'state' | 'waitReason' | 'ready'>): { text: string; cls: string } {
-  if (d.ready) return { text: 'Accepted', cls: 't-success' };
+export function dependencyStatus(d: Pick<Dep, 'state' | 'waitReason' | 'ready' | 'accepted'>): { text: string; cls: string } {
+  if (d.ready) return d.accepted ? { text: 'Accepted', cls: 't-success' } : { text: 'Completed · nothing to accept', cls: 't-success' };
   if (d.state === 'waiting' && d.waitReason === 'delivered') return { text: 'Delivered · awaiting acceptance', cls: 't-attention' };
   if (d.state === 'failed' || d.state === 'cancelled') return { text: `${d.state === 'failed' ? 'Failed' : 'Cancelled'} · replace or remove the link`, cls: 't-danger' };
   const s = (d.state ?? 'unknown').replace(/_/g, ' ');
