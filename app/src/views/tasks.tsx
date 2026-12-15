@@ -193,7 +193,8 @@ function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focus
   const activeStats = createMemo<Stat[]>(() => {
     if (!props.page.list.at) return [];
     const c = counts();
-    const active = (props.page.view.state ?? []) as StateOf<'task'>[];
+    // The rows on screen belong to the shown view, which lags the chosen one while a new view loads.
+    const active = (props.page.list.shownView.state ?? []) as StateOf<'task'>[];
     const inView = (s: StateOf<'task'>) => active.length === 0 || active.includes(s);
     const tone = { waiting: 'attention', failed: 'danger', held: 'attention' } as const;
     const stat = (s: StateOf<'task'>, label: string): Stat => ({
