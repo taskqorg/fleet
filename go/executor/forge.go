@@ -785,7 +785,9 @@ func forgePushArgs(branch, remote, leaseSHA, pinned string) []string {
 		source = ref
 	}
 	if validForgeHex40(pinned) {
-		source = pinned
+		// A bare SHA could match a local ref of that name first; "^{commit}" is never a valid ref name, so git
+		// resolves it as the object.
+		source = pinned + "^{commit}"
 	}
 	return append(args, "--", remote, source+":"+ref)
 }
@@ -2173,8 +2175,11 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			}
 		}
 		// Read the head once and push exactly that object, so the receipt and the push name the same commit
-		// even if the branch moves meanwhile. Unreadable: push HEAD as before and record the forge view.
+		// even if the branch moves meanwhile. Unreadable: refuse, since no commit can bind the receipt.
 		pushed := forgeLocalHead(ctx)
+		if pushed == "" {
+			return nil, errors.New("publication head unreadable: refusing to push without a commit to bind the receipt to")
+		}
 		pushCtx := ctx
 		pushCtx.pushSource = pushed
 		if err := adapter.pushBranch(pushCtx, ref, args.leaseSHA); err != nil {
