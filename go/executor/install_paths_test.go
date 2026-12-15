@@ -170,21 +170,40 @@ func TestCodexLaunchRefusesGitRootInInstallPaths(t *testing.T) {
 	home, _ := installFixture(t)
 	dir := t.TempDir()
 	// The detached worker has an empty environment: it learns the list from the worker spec.
-	installGuard = installPaths()
-	defer func() { installGuard = nil }()
+	list := installPaths()
 	t.Setenv("FLEET_USER_HOME", "")
 	t.Setenv("HOME", "")
+	defer func() { installGuard = nil }()
 	var ws workerSpec
-	if err := json.Unmarshal([]byte(enc(M{"guard": installGuard})), &ws); err != nil || !slices.Equal(ws.Guard, installGuard) {
+	if err := json.Unmarshal([]byte(enc(M{"guard": list})), &ws); err != nil || !slices.Equal(ws.Guard, list) {
 		t.Fatalf("worker spec guard: %v %v", ws.Guard, err)
 	}
+	installGuard = ws.Guard // what the worker does with its spec
 	var cs codeSpec
-	if err := json.Unmarshal([]byte(enc(M{"guard": installGuard})), &cs); err != nil || !slices.Equal(cs.Guard, installGuard) {
+	if err := json.Unmarshal([]byte(enc(M{"guard": list})), &cs); err != nil || !slices.Equal(cs.Guard, list) {
 		t.Fatalf("code spec guard: %v %v", cs.Guard, err)
 	}
 	for _, root := range []string{filepath.Join(home, "releases", "v1", ".git"), home} {
-		if _, err := codexLaunchProfile(newCmd("/bin/echo", dir), dir, "p", M{}, []any{root}); err == nil {
-			t.Errorf("git root %s accepted", root)
+		if _, err := codexLaunchProfile(newCmd("/bin/echo", dir), dir, "p", M{}, []any{root}); err == nil || !strings.Contains(err.Error(), "trusted install paths") {
+			t.Errorf("git root %s: %v", root, err)
 		}
+	}
+}
+
+// A symlink on the way to an install path is no mount point, so a Linux shell could swap it: the guard refuses.
+func TestBwrapGuardRefusesSymlinkedInstallPath(t *testing.T) {
+	home, _ := installFixture(t)
+	if err := ensureInstallPaths(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bwrapGuardArgs(); err != nil {
+		t.Fatalf("plain folders: %v", err)
+	}
+	moved := filepath.Join(home, ".config-real")
+	if err := os.Rename(filepath.Join(home, ".config"), moved); err != nil || os.Symlink(moved, filepath.Join(home, ".config")) != nil {
+		t.Fatal(err)
+	}
+	if _, err := bwrapGuardArgs(); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("symlinked .config accepted: %v", err)
 	}
 }

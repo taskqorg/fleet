@@ -408,7 +408,7 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 			return nil, err
 		}
 		for _, p := range installPaths() { // after the write roots: a root in or over an install path stays read-only there
-			if slices.ContainsFunc(hide, func(h string) bool { return under(p, h) }) {
+			if slices.ContainsFunc(hide, func(h string) bool { return under(resolvedPath(p), h) }) {
 				continue // hidden with its data directory: binding it would show its files
 			}
 			if _, err := os.Lstat(p); err != nil {

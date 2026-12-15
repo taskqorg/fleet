@@ -7,6 +7,7 @@ package main
 // outside the sandboxes and still writes them.
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,6 +136,13 @@ var bwrapGuardOK = sync.OnceValue(func() bool {
 func bwrapGuardArgs(extra ...string) ([]string, error) {
 	if err := ensureInstallPaths(); err != nil {
 		return nil, err
+	}
+	for _, p := range installPaths() { // a symlink is no mount point: a shell could swap it, so none may be on the way
+		for q := p; q != "/" && q != "."; q = filepath.Dir(q) {
+			if st, err := os.Lstat(q); err == nil && st.Mode()&os.ModeSymlink != 0 {
+				return nil, errors.New("the trusted install path " + p + " lies behind the symlink " + q)
+			}
+		}
 	}
 	var seen, above []string
 	for i, p := range append(installPaths(), extra...) {
