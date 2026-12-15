@@ -12,6 +12,21 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const PENDING_LIMIT_MS = 15 * 60_000;
 const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400);
 
+// A pending result concludes action_required once its check run has been in progress for
+// PENDING_LIMIT_MS, and a concluded run is kept while the same cause stays pending.
+// Returns the concluding reason, or undefined while the check may stay pending.
+export async function expiredPending(checks, head, reason) {
+  if (!checks.find) return;
+  try {
+    const run = await checks.find(head);
+    if (!run) return;
+    const kept = run.output?.summary;
+    if (run.status === 'completed' && run.conclusion === 'action_required' && kept?.startsWith(reason)) return publicReason(kept);
+    if (run.status === 'in_progress' && Date.now() - Date.parse(run.started_at) >= PENDING_LIMIT_MS)
+      return publicReason(`${reason} (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`);
+  } catch { /* a failed read keeps the check pending; the next poll retries */ }
+}
+
 export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, signal }) {
   let candidate, policy, evidence, conclusion, evidenceState;
   const memberReceipts = [];
@@ -107,21 +122,10 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     failed(err);
   }
 
-  // A pending result concludes action_required once its check run has been in progress for
-  // PENDING_LIMIT_MS, and a concluded run is kept while the cause stays pending.
   async function expirePending() {
-    if (conclusion !== null || !checks.find) return;
-    try {
-      const run = await checks.find(event.head);
-      if (!run) return;
-      if (run.status === 'completed' && run.conclusion === 'action_required' && run.output?.summary) {
-        conclusion = 'action_required';
-        evidence.reason = publicReason(run.output.summary);
-      } else if (run.status === 'in_progress' && Date.now() - Date.parse(run.started_at) >= PENDING_LIMIT_MS) {
-        conclusion = 'action_required';
-        evidence.reason = publicReason(`${evidence.reason} (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`);
-      }
-    } catch { /* a failed read keeps the check pending; the next poll retries */ }
+    if (conclusion !== null) return;
+    const expired = await expiredPending(checks, event.head, evidence.reason);
+    if (expired) { conclusion = 'action_required'; evidence.reason = expired; }
   }
   await expirePending();
 
@@ -175,6 +179,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     } else if (err instanceof FreshnessError) {
       failed(err.cause);
     } else throw err;
+    await expirePending();
     return publication();
   }
 }

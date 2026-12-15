@@ -11,7 +11,7 @@ import { appId, DesignBlocked, githubCandidates, repo, repositoryId } from '../.
 import { openRepository } from '../../deploy/design-verifier/git.mjs';
 import { openAsyncRepository, runGitProcess } from '../../deploy/design-verifier/git-isolated.mjs';
 import { receiptStore } from '../../deploy/design-verifier/receipts.mjs';
-import { evaluate } from '../../deploy/design-verifier/verifier.mjs';
+import { evaluate, expiredPending } from '../../deploy/design-verifier/verifier.mjs';
 import { openSite } from '../../deploy/design-verifier/worker/site.mjs';
 import { registerImageOpenSelector } from '../../deploy/design-verifier/worker/image-journey.mjs';
 import { loadPolicy, measureImpact } from '../../deploy/design-verifier/parity.mjs';
@@ -346,6 +346,8 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const kept = await evaluate(unknown, { ...deps, rendererPending: true });
   assert.equal(kept.checkRunId, expired.checkRunId);
   assert.equal(kept.conclusion, 'action_required');
+  // A different pending cause does not inherit the expired summary.
+  assert.equal(await expiredPending(checks, unknown.head, 'Waiting for something else'), undefined);
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };

@@ -6,7 +6,7 @@ import { appId, installationId, repositoryId, githubCandidates, repo, sha } from
 import { fleetVerifierClient } from './fleet.mjs';
 import { openAsyncRepository } from './git-isolated.mjs';
 import { receiptStore } from './receipts.mjs';
-import { evaluate } from './verifier.mjs';
+import { evaluate, expiredPending } from './verifier.mjs';
 import { parityRunner } from './parity.mjs';
 import { rendererController, rendererPoll, pollComplete } from './renderer-state.mjs';
 
@@ -59,7 +59,7 @@ async function report(observation, results) {
       const { kind, head, externalId, checkRunId, conclusion } = check;
       if (!checkRunId) continue;
       await receipts.reportReadback(check, () => fleet.observe({ kind, head, externalId, checkRunId,
-        revision: release.commit, state: conclusion ?? 'pending' }));
+        revision: release.commit, state: conclusion === null ? 'pending' : conclusion === 'action_required' ? 'failure' : conclusion }));
     }
     return 'ready';
   } catch {
@@ -85,14 +85,17 @@ async function poll() {
           ensureRunning();
           const reason = 'The SHA has multiple active provider identities';
           const evidence = { head, classification: 'pending', reason, candidates };
-          const id = await receipts.retain(evidence, null);
+          const expired = await expiredPending(checks, head, reason);
+          const conclusion = expired ? 'action_required' : null;
+          if (expired) evidence.reason = expired;
+          const id = await receipts.retain(evidence, conclusion);
           ensureRunning();
-          const check = await checks.publish(head, id, null, reason, async () => {
+          const check = await checks.publish(head, id, conclusion, evidence.reason, async () => {
             for (const current of candidates) await provider.assertCurrent(current);
             ensureRunning();
           });
           await receipts.recordReadback(id, check);
-          results.push({ ...check, kind: event.kind, classification: 'pending', reason });
+          results.push({ ...check, kind: event.kind, classification: 'pending', reason: evidence.reason });
         }
       } catch {
         results.push({ kind: event.kind, head, ref: event.ref, number: event.number, state: 'unknown',
