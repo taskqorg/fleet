@@ -387,8 +387,8 @@ type receiptReply struct {
 	err   error
 }
 
-// receiptBeforeLock replays a stored receipt for a write without taking its lock. Any failure to settle it here
-// (no receipt, authority or execution checks failing) falls through to the locked path, which answers as before.
+// receiptBeforeLock replays a stored receipt for a write without taking its lock. No receipt falls through to the
+// locked path; the authority and execution refusals that path gives first are returned as they are.
 func (a *App) receiptBeforeLock(sub *Request, name string, b json.RawMessage, rc *toolReceipt) (receiptReply, bool) {
 	probe := *sub
 	probe.tx, probe.accessTx = nil, nil
@@ -399,10 +399,13 @@ func (a *App) receiptBeforeLock(sub *Request, name string, b json.RawMessage, rc
 	var res receiptReply
 	var found bool
 	err := a.store.Read(withDBPoolOperation(sub.ctx(), name), &probe, func(p *Request) error {
-		if err := authorizeOp(p, name); err != nil {
+		// The refusals the locked path gives first (authority, execution) are answered here too, not queued.
+		if res.err = authorizeOp(p, name); res.err != nil {
+			found = true
 			return nil
 		}
-		if _, err := getExecution(p, rc.execution); err != nil {
+		if _, res.err = getExecution(p, rc.execution); res.err != nil {
+			found = true
 			return nil
 		}
 		res.reply, found, res.err = agentReceiptReplay(p, *rc.key, rc.execution, name, frameHash(payload))

@@ -55,6 +55,12 @@ func TestTaskUpdateReceiptReplaysWhileGlobalHeld(t *testing.T) {
 	if _, err := call(ctx, doc{"taskId": task.Id, "priority": "urgent"}); !errors.As(err, &he) || he.Code != http.StatusConflict {
 		t.Fatalf("changed payload under the same key: %v", err)
 	}
+	// A refusal the locked path gives first (here an unknown execution) is answered at once, not queued behind GLOBAL.
+	q := scopedRequest(ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+	q.agent = "execution:missing-run"
+	if _, err := e.app.runOp(q, "task_update", jsonBytes(doc{"taskId": task.Id, "priority": "background"}), &toolReceipt{key: ptr("invented-other-key"), execution: "missing-run"}); !errors.As(err, &he) {
+		t.Fatalf("unknown execution under held GLOBAL: %v", err)
+	}
 	var receipts int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM agent_tool_receipt WHERE id='invented-update-key'`).Scan(&receipts); err != nil || receipts != 1 {
 		t.Fatalf("receipts: %d, %v", receipts, err)
