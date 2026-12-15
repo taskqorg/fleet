@@ -40,6 +40,15 @@ func TestCountersCountTheirView(t *testing.T) {
 		// The strip counts the view: the per-state counts of the view's states add up to the rows, nothing more or less.
 		var sum int64
 		for _, s := range states {
+			var one contract.TaskPageReply
+			sf := doc{"state": []string{s}}
+			if len(projects) > 0 {
+				sf["projectId"] = projects
+			}
+			e.opInto(t, "task_page", doc{"filter": sf, "limit": 100}, owner, &one)
+			if page.Counts[s] != int64(len(one.Tasks)) {
+				t.Fatalf("task_page %v %v: chip %s counts %d, its rows are %d", states, projects, s, page.Counts[s], len(one.Tasks))
+			}
 			sum += page.Counts[s]
 		}
 		if sum != int64(len(page.Tasks)) {
@@ -103,6 +112,27 @@ func TestCountersKeepSearchState(t *testing.T) {
 	e.opInto(t, "task_page", doc{"filter": doc{"search": "state:held"}, "limit": 100}, owner, &page)
 	if page.Total != int64(len(page.Tasks)) || len(page.Tasks) != 1 {
 		t.Fatalf("search state:held: %d rows, total %d, counts %v", len(page.Tasks), page.Total, page.Counts)
+	}
+}
+
+// task_page resolves a named Tasks view itself: the same rows as the expanded states, and a bad name or both is a 400.
+func TestTaskPageResolvesNamedView(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	lifecycleSQL(t, e, `INSERT INTO task(id,code,project_id,title,state,pause_reason) VALUES
+		('nv-1','T-NV-1','desiign','one','paused','held'),('nv-2','T-NV-2','desiign','two','queued',NULL),('nv-3','T-NV-3','desiign','three','failed',NULL)`)
+	for _, v := range navSystemViews["tasks"] {
+		var named, spelled contract.TaskPageReply
+		e.opInto(t, "task_page", doc{"filter": doc{"view": v.name}}, owner, &named)
+		e.opInto(t, "task_page", doc{"filter": doc{"state": v.states}}, owner, &spelled)
+		if len(named.Tasks) != len(spelled.Tasks) || named.Counts["held"] != spelled.Counts["held"] {
+			t.Fatalf("view %s: %d rows by name, %d by states", v.name, len(named.Tasks), len(spelled.Tasks))
+		}
+	}
+	for _, f := range []doc{{"view": "Nope"}, {"view": "Running", "state": []string{"failed"}}} {
+		if code, _ := e.callJSON(t, "POST", "/api/ops/task_page", doc{"filter": f}, owner); code != 400 {
+			t.Fatalf("filter %v: status %d, want 400", f, code)
+		}
 	}
 }
 

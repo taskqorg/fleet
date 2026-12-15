@@ -3148,7 +3148,26 @@ func (x taskListDBRow) row() contract.TaskRow {
 
 // taskFilter: a task list's filter as sent (rowFilterOf).
 func taskFilter(raw json.RawMessage) (rowFilter, error) {
-	return rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search", "untriaged")
+	f, err := rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search", "untriaged", "view")
+	if err != nil {
+		return f, err
+	}
+	// A named Tasks view is resolved here, by the one lookup the counters use (navSystemView), so a client names the view
+	// and never copies its states (design-system/README.md#counts-are-views).
+	var named struct {
+		View *string `json:"view"`
+	}
+	if json.Unmarshal(raw, &named) == nil && named.View != nil {
+		v, ok := navSystemView("tasks", *named.View)
+		if !ok || len(v.states) == 0 {
+			return f, fail(400, "view: no Tasks view named "+*named.View)
+		}
+		if len(f.States) > 0 {
+			return f, fail(400, "view and state are exclusive")
+		}
+		f.States = v.states
+	}
+	return f, nil
 }
 
 // taskListRows: the task rows of an assembled list statement.

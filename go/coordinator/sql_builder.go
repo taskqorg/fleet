@@ -833,7 +833,7 @@ func rowFilterOf(raw json.RawMessage, known ...string) (rowFilter, error) {
 		case "projectId":
 			var l []json.RawMessage
 			ok = jsonKind(v) == '[' && json.Unmarshal(v, &l) == nil && len(l) > 0
-		case "search", "pmProject":
+		case "search", "pmProject", "view":
 			ok = jsonKind(v) == '"'
 			if ok && k == "pmProject" {
 				ok = json.Unmarshal(v, &f.PMProject) == nil && idOK(f.PMProject)
@@ -1004,9 +1004,8 @@ func searchWhere(raw string, p *[]any, text []string, fields map[string]string, 
 		switch {
 		case !has:
 			c = append(c, "false")
+		case k == "state" && !withState: // per-state counts: every state, like the state filter
 		case k == "state":
-			// A state: term of the search filters the list, so the counts keep it too (counts-are-views); only the state
-			// filter itself is dropped from the per-state counts.
 			*p = append(*p, strings.ToLower(v))
 			c = append(c, fmt.Sprintf("%s=$%d", col, len(*p)))
 		default:
@@ -1097,7 +1096,7 @@ func taskWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 		}
 	}
 	if f.Search != nil {
-		c = append(c, searchWhere(*f.Search, p, taskSearchText, taskSearchFields, withState)...)
+		c = append(c, searchWhere(*f.Search, p, taskSearchText, taskSearchFields, true)...)
 	}
 	return c, nil
 }
