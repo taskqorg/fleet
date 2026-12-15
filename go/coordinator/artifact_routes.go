@@ -309,6 +309,7 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 		}
 	}
 	d := connDB(ctx, a)
+	siteScreenshot := x.MediaType == contract.SiteScreenshotMediaType
 	names := func(id any) bool { return id == x.ID || x.LegacyID != nil && id == *x.LegacyID }
 	if deref(b.CommandId) != "" {
 		if c, err := d.ArtCommandOf(ctx, deref(b.CommandId)); err == nil && c.HostID == hostID && (c.Status == "pending" || c.Status == "accepted" || c.Status == "started") {
@@ -317,13 +318,13 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 			switch c.Kind {
 			case "delivery-step":
 				for _, f := range p.Files {
-					if names(f.ArtifactID) {
+					if !siteScreenshot && names(f.ArtifactID) {
 						return x, nil
 					}
 				}
 			case string(contract.CommandKindPublishing):
 				var publication contract.PublishingCommandPayload
-				if hostID == projectpublisher.Executor && json.Unmarshal(c.Payload, &publication) == nil &&
+				if !siteScreenshot && hostID == projectpublisher.Executor && json.Unmarshal(c.Payload, &publication) == nil &&
 					publication.ProjectId == "fleet" && projectpublisher.PushAction(publication.Action) &&
 					deref(publication.PackArtifactId) == x.ID &&
 					(deref(publication.SourceExecutionId) == deref(x.ExecutionID) ||
@@ -348,6 +349,9 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 		}
 		if x.ExecutionID != nil && *x.ExecutionID == e.ID || e.ProjectID != nil && x.ProjectID != nil && *e.ProjectID == *x.ProjectID {
 			return x, nil
+		}
+		if siteScreenshot {
+			return nil, fail(403, "Site screenshot must stay in its source project")
 		}
 		ps, err := d.ArtStartPayloads(ctx, db.ArtStartPayloadsParams{ExecutionID: &e.ID, HostID: &hostID})
 		if err != nil {

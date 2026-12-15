@@ -859,6 +859,9 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if err != nil {
 		return nil, err
 	}
+	if b.MediaType == contract.SiteScreenshotMediaType && deref(e.ProjectID) != contract.CyprusBrowserProject {
+		return nil, fail(403, "Site screenshot must stay in its source project")
+	}
 	scope := "prod"
 	if e.Experiment != nil {
 		scope = "lab"

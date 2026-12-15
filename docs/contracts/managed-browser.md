@@ -69,6 +69,14 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   Setup reads current evidence without starting jobs. An explicit non-web project has no site-access attention.
   Setup findings are advisory. Tasks that require live verification still prove the requested scenario.
   See [Agent Site Access](../designs/fleet-project-access.md#agent-site-access).
+- Screenshot access is off by default for HTTPS. An explicit owner opt-in sets `capture: true` on the
+  prepared site grant for its exact project and origin. Decision 1B of 2026-12-16 (T-FLT-1110) opts
+  in only project `cs` at `https://dev-next.cyprus.bz`, which holds a copy of real data.
+  The owner decision is installed with Fleet's browser policy. An active site grant is still required.
+  The active page must be on the opted-in origin throughout capture. Earlier HTTPS activity does
+  not affect that opt-in. `https://cyprus.bz` has no opt-in.
+  Stored screenshots from the opted-in origin are marked as possibly containing personal data
+  and are confined to the source project. Loopback preview and matrix capture retain their existing rules.
 - An authorized project agent can start a task-linked verification session with `session_start`.
   Pass the task ID as `taskId`, the declared target ID as `siteTargetId`, a mapped `role` eligible for that
   target, `access: "read"`, `branch: false`, and a first-turn brief in `text`. Read-only sessions can select

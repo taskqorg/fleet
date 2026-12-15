@@ -19,6 +19,42 @@ import (
 	"fleet/obs"
 )
 
+// A cross-project start input must not bypass the project scope of a site screenshot.
+func TestSiteScreenshotProjectScope(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "screenshot-host"
+	secret := e.registerHost(t, host)
+	headers := map[string]string{"Authorization": "Bearer " + secret}
+	hash := strings.Repeat("ab", 32)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, kind, state, host_id, project_id, started_at, data, observation, config_ref)
+		VALUES ('cs-screenshot-run', 'host_job', 'running', $1, 'cs', now(), '{}', 'confirmed', '{}'),
+		       ('foreign-screenshot-run', 'host_job', 'running', $1, 'hello-world', now(), '{}', 'confirmed', '{}')`, host)
+	lifecycleSQL(t, e, `INSERT INTO artifact (id, project_id, scope, content_hash, size, media_type, name, execution_id, state)
+		VALUES ('site-screenshot', 'cs', 'prod', $1, 10, $2, 'screenshot.png', 'cs-screenshot-run', 'stored')`,
+		hash, contract.SiteScreenshotMediaType)
+	lifecycleSQL(t, e, `INSERT INTO command (id, execution_id, host_id, project_id, kind, status, payload)
+		VALUES ('foreign-screenshot-input', 'foreign-screenshot-run', $1, 'hello-world', 'start', 'pending',
+		        '{"payload":{"inputs":[{"artifactId":"site-screenshot"}]}}')`, host)
+	for _, tc := range []struct {
+		execution string
+		status    int
+	}{{"cs-screenshot-run", 200}, {"foreign-screenshot-run", 403}} {
+		code, reply := e.callJSON(t, "POST", contract.RouteArtifactsGet.Path, contract.HostArtifactGetRequest{
+			HostId: host, ExecutionId: &tc.execution, ArtifactId: "site-screenshot",
+		}, headers)
+		if code != tc.status {
+			t.Fatalf("read from %s: status %d, want %d: %v", tc.execution, code, tc.status, reply)
+		}
+	}
+	code, reply := e.callJSON(t, "POST", contract.RouteArtifactsReserve.Path, contract.ArtifactReserveRequest{
+		HostId: host, ExecutionId: "foreign-screenshot-run", Name: "copied.png", MediaType: contract.SiteScreenshotMediaType,
+		Size: 10, Sha256: hash,
+	}, headers)
+	if code != 403 {
+		t.Fatalf("reserve in another project: status %d, want 403: %v", code, reply)
+	}
+}
+
 // Verify the reserve route records only safe refusal metadata after checking host ownership.
 func TestArtifactReserveRefusalSpan(t *testing.T) {
 	e := openTestCoordinator(t, false)

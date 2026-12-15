@@ -19,6 +19,9 @@ const (
 	BrowserAccessBytes       = 4096
 	SiteAccessRefresh        = 10 * time.Minute
 	SiteAccessEvidenceAge    = SiteAccessRefresh + time.Minute
+	CyprusBrowserProject     = "cs"
+	CyprusCaptureOrigin      = "https://dev-next.cyprus.bz"
+	SiteScreenshotMediaType  = "image/png; fleet-personal-data=possible"
 )
 
 // BrowserBindingProduction is the file configuration. Header values are env
