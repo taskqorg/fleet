@@ -233,6 +233,11 @@ func (s *codeServer) shellTmp() (string, error) {
 // other Mach service (so no launchd job or app runs outside the sandbox for it), signals only inside the sandbox, and
 // network (IP and the DNS socket, no other Unix socket) only when the policy has it.
 func darwinShellProfile(roots, protected, hidden, visible []string, network bool) string {
+	return darwinShellProfileDeny(roots, protected, hidden, visible, network, privateFolders())
+}
+
+// darwinShellProfileDeny: darwinShellProfile with the private folders given; they are refused after every allow.
+func darwinShellProfileDeny(roots, protected, hidden, visible []string, network bool, private []string) string {
 	q := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace
 	var b strings.Builder
 	b.WriteString("(version 1)(deny default)(allow process-exec)(allow process-fork)(allow signal (target same-sandbox))" +
@@ -270,6 +275,7 @@ func darwinShellProfile(roots, protected, hidden, visible []string, network bool
 			` (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.networkd") (global-name "com.apple.trustd")` +
 			` (global-name "com.apple.trustd.agent") (global-name "com.apple.SecurityServer") (global-name "com.apple.ocspd"))`)
 	}
+	b.WriteString(privateDenyProfile(private))
 	return b.String()
 }
 
@@ -283,7 +289,14 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 		bash = "/bin/sh"
 	}
 	run := append([]string{bash, "-c", command, "fleet-code"}, args...)
-	if policy == nil || !policy.Sandbox {
+	if policy == nil {
+		return run, nil
+	}
+	if !policy.Sandbox {
+		// Claude's sh has no shell sandbox; on macOS the private folders are still refused, by this one sandbox-exec.
+		if folders := privateFolders(); len(folders) > 0 {
+			return append([]string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + privateDenyProfile(folders)}, run...), nil
+		}
 		return run, nil
 	}
 	network, readOnly := policy.Network, policy.ReadOnly

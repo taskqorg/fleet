@@ -198,7 +198,7 @@ func codexImages(p M) bool {
 // codexRunIsolation: codexIsolation for one run; images turns built-in image generation on in place of its
 // --disable image_generation pair.
 func codexRunIsolation(images bool) []string {
-	out := slices.Clone(codexIsolation)
+	out := append(slices.Clone(codexIsolation), codexPrivateConfig(privateFolders())...)
 	for i := 0; images && i+1 < len(out); i++ {
 		if out[i] == "--disable" && out[i+1] == "image_generation" {
 			out[i] = "--enable"
@@ -456,6 +456,16 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 		setEnv(c, "CLAUDE_CONFIG_DIR", nh)
 		c.Args = append(c.Args, "-p", "--output-format", "stream-json", "--verbose", "--model", model, "--permission-mode", "dontAsk",
 			"--strict-mcp-config", "--setting-sources", "")
+		if folders := privateFolders(); len(folders) > 0 {
+			// Native Read, Grep, Glob, Edit and Write: permission deny rules. Native Bash is unsandboxed, so each command runs
+			// under one sandbox-exec that denies the same folders (EPERM, no TCC dialog).
+			c.Args = append(c.Args, "--settings", claudePrivateSettings(folders))
+			profile := filepath.Join(dir, "private-folders.sb")
+			if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(folders)), 0o600); err != nil {
+				return nil, nil, err
+			}
+			setEnv(c, "CLAUDE_CODE_SHELL_PREFIX", "/usr/bin/sandbox-exec -f "+profile)
+		}
 		tools, err := claudeNativeTools(p)
 		if err != nil {
 			return fail(err.Error())

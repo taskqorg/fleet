@@ -1362,6 +1362,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		subs = append(subs, nil)
 	}
 	dp := x.payload()
+	taskPaths := taskNamedPaths(deref(x.Input))
+	var shipped []string
+	for _, a := range dp.Attachments {
+		m, _ := asT[messageAttachment](a)
+		shipped = append(shipped, pathBase(m.Name))
+	}
 	limitNow, limitInterval := nowMs(), limitRefreshInterval()
 	var publisherWait RefusalCode
 	switch {
@@ -1423,6 +1429,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if design && hv.Platform != string(contract.PlatformLinux) {
 				skip(RefusalHostDesignPlatform, "Fleet Design requires a Linux executor", "host:"+id+":design-platform")
+				continue
+			}
+			if p, bad := hostPathSkip(taskPaths, shipped, hv.Platform); bad {
+				skip(RefusalHostPathMissing, "The task names "+p+", which "+id+" does not have; run it where it exists or attach its data", "host:"+id+":path-missing")
 				continue
 			}
 			if len(permissionProblems) > 0 {

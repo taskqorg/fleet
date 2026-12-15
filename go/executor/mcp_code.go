@@ -738,7 +738,7 @@ func codeArgv(spec codeSpec) ([]string, error) {
 func codeProfile(node string) string {
 	quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(node)
 	return noNetworkProfile + `(deny file-write*)(allow file-write-data (literal "/dev/null"))(deny signal)(allow signal (target self))` +
-		`(deny process-exec)(allow process-exec (literal "` + quoted + `"))(deny process-fork)`
+		`(deny process-exec)(allow process-exec (literal "` + quoted + `"))(deny process-fork)` + privateDenyProfile(privateFolders())
 }
 
 // sandboxArgv wraps a command in the OS sandbox: no network, no writes, no signals to other processes. On macOS Unix

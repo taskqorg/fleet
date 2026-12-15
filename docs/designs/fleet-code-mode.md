@@ -123,6 +123,20 @@ The host functions mirror what the harness's own tools may do in this execution:
 | `claude` | With `Read`, `Grep`, `Glob` or `Bash` in `tools`. | `write` with `Write`, `edit` with `Edit`. | With `Bash`, without a sandbox, because Fleet runs Claude's own `Bash` without one (`--permission-mode dontAsk`). |
 | `antigravity`, `acp` | Read roots. | Unavailable. | Unavailable. |
 
+#### Private folders on macOS
+
+A macOS host denies the owner's private folders to every harness launch surface, so a read fails with `EPERM` and macOS shows no TCC dialog for the executor. One list feeds all surfaces (`privateFolders` in `go/executor/private_folders.go`): the executor user's `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Pictures` (Photos libraries included), `~/Music`, `~/Movies`, `~/Library/Photos`, `~/Library/Mobile Documents`, `~/Library/Application Support/AddressBook`, `~/Library/Messages`, and `/Volumes` (network volumes and external disks). Other platforms have no list.
+
+| Harness | Native tools | Code Mode runtime and `sh` |
+|---|---|---|
+| `claude` | `--settings` permission deny rules `Read(...)` and `Edit(...)` per folder, which cover Grep, Glob and Write. Native `Bash` runs under `CLAUDE_CODE_SHELL_PREFIX="sandbox-exec -f <profile>"`, a profile that allows everything but the folders. | The runtime profile and the `sh` wrapper each carry the same deny. |
+| `codex` | A Codex permission profile, `default_permissions="fleet-private"`, with each folder set to `none` through `-c` pairs; the pairs reach `codex exec` and `codex app-server`. | The runtime profile and the `sh` seatbelt profile end with the deny, so no later allow reopens a folder. |
+| `antigravity`, `acp` | Fleet denies client file and terminal operations; nothing reads a folder. | Unavailable. |
+
+- Each launch surface has exactly one `sandbox-exec`: the harness process is never wrapped, so the runtime and `sh` profiles never nest in another one.
+- A home path in a Claude rule escapes every gitignore metacharacter: `\ [ ] * ? ! #`, and a leading or trailing space.
+- Not verified here: the Claude shell prefix and the Codex permission profile on a macOS owner host. Evidence to collect there: an owner-mac run that reads `~/Documents` gets `EPERM`, and `log show --predicate 'subsystem == "com.apple.TCC"'` lists no prompt for the executor.
+
 A read-only start (`readOnly`, [conversations](fleet-conversations.md)) narrows the grants: Codex gets only the read functions and sandboxed `sh` with no writes or network. Claude keeps `read`, `glob` and `grep` within its read roots. Antigravity and other ACP agents use the same read functions in both modes, consistent with Fleet's denial of ACP client file and terminal operations. Antigravity may request one-time permission for the execution's injected Code Mode MCP tools during its active turn.
 
 The shell sandbox reads files as Codex's sandbox does and reaches no host Unix socket:
