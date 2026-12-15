@@ -469,3 +469,17 @@ func TestStallCardTextAlwaysNamesWaitReason(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyQuestionRefusalGivesOneProblemPerProject(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	recordEmptyQuestionRefusal(e.app, "agent", "", "hello-world")
+	recordEmptyQuestionRefusal(e.app, "agent", "", "specq")
+	recordEmptyQuestionRefusal(e.app, "agent", "", "")
+	var n int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(DISTINCT coalesce(project_id,'')) FROM problem WHERE data->>'cause' LIKE 'problem:empty-question:%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Fatalf("empty-question Problems by project = %d, want 3", n)
+	}
+}
