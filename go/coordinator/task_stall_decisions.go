@@ -445,7 +445,15 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		if err := checkDeliveryRetry(q, t, latest.ID, false); err != nil {
 			return nil, err
 		}
-		return nil, fail(409, "The task already has delivery evidence to reconcile")
+		pr, err := scopedRetainedDelivery(q, proof)
+		if err != nil {
+			return nil, err
+		}
+		if retired, err := replanRetiredDelivery(q, t, proof, pr); err != nil {
+			return nil, err
+		} else if !retired {
+			return nil, fail(409, "The task already has delivery evidence to reconcile")
+		}
 	}
 	s, err := taskRecoveryRetrySession(q, t, latest, kind, false, false, false)
 	if err != nil {
