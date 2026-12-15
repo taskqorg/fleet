@@ -233,8 +233,8 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 }
 
 // heldReviewGrant: the owner answered the marked grant for one exact-head record_code_review, its source
-// blocker is still open and no review is recorded for that head. Labels never decide; a closed blocker
-// or a recorded review spends the hold.
+// blocker has stayed open since the card was asked and no review is recorded for that head. Labels never
+// decide; closing the blocker (even if it later reopens) or a recorded review spends the hold.
 func heldReviewGrant(q *Request, project string, d deliveryAuthorityQuestion, row db.Question) (bool, error) {
 	target := d.Target
 	if d.Decision.Authority != "project_policy" && d.Decision.Authority != "project_grant" || target.Operation != "record_code_review" ||
@@ -243,7 +243,7 @@ func heldReviewGrant(q *Request, project string, d deliveryAuthorityQuestion, ro
 		return false, nil
 	}
 	p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && p.State != "open" {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (p.State != "open" || p.Reopened != d.Reopened) {
 		return false, nil
 	}
 	if err != nil {

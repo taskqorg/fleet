@@ -681,16 +681,19 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 	for _, tc := range []struct {
 		name, state, answer, op string
 		held, spent, closed     bool
+		reopened, otherHost     bool
 	}{
-		{"approved", "answered", allow.Label, "record_code_review", true, false, false},
-		{"declined", "answered", keep.Label, "record_code_review", false, false, false},
-		{"unanswered", "open", "", "record_code_review", false, false, false},
-		{"other operation", "answered", allow.Label, "publish_draft", false, false, false},
-		{"spent by a recorded review", "answered", allow.Label, "record_code_review", false, true, false},
-		{"blocker closed", "answered", allow.Label, "record_code_review", false, false, true},
-		{"unmarked allow label", "answered", "Allow no additional review", "record_code_review", false, false, false},
-		{"unmarked grant label", "answered", "Grant one exact-head review", "record_code_review", false, false, false},
-		{"answer matching no choice", "answered", "Allow one exact-head review.", "record_code_review", false, false, false},
+		{"approved", "answered", allow.Label, "record_code_review", true, false, false, false, false},
+		{"declined", "answered", keep.Label, "record_code_review", false, false, false, false, false},
+		{"unanswered", "open", "", "record_code_review", false, false, false, false, false},
+		{"other operation", "answered", allow.Label, "publish_draft", false, false, false, false, false},
+		{"spent by a recorded review", "answered", allow.Label, "record_code_review", false, true, false, false, false},
+		{"blocker closed", "answered", allow.Label, "record_code_review", false, false, true, false, false},
+		{"blocker closed and reopened", "answered", allow.Label, "record_code_review", false, false, false, true, false},
+		{"approval on another host", "answered", allow.Label, "record_code_review", false, false, false, false, true},
+		{"unmarked allow label", "answered", "Allow no additional review", "record_code_review", false, false, false, false, false},
+		{"unmarked grant label", "answered", "Grant one exact-head review", "record_code_review", false, false, false, false, false},
+		{"answer matching no choice", "answered", "Allow one exact-head review.", "record_code_review", false, false, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -707,9 +710,16 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,state,owner_bot_id)
 				VALUES($1,$2,'publishing-blocker',$3,'Invented review admission blocker',$4,$5,'invented-duty-bot')`,
 				blocker, "publishing:"+blocker, project, jsonBytes(publishingBlockerData{Delivery: ref}), blockerState)
+			if tc.reopened {
+				lifecycleSQL(t, e, `UPDATE problem SET reopened=reopened+1 WHERE id=$1`, blocker)
+			}
 			approval := deliveryAuthorityQuestion{ProblemID: blocker, Policy: "invented-policy", Target: ref,
 				Decision: contract.DeliveryAuthorityDecision{Authority: "project_policy", Recommendation: allow.Label,
 					Choices: []contract.DeliveryAuthorityChoice{allow, keep, {Label: "Allow no additional review"}, {Label: "Allow no\u00a0additional review"}, {Label: "Allow zero extra reviews"}, {Label: "Grant one exact-head review"}}}}
+			if tc.otherHost {
+				// Same task, slug, number, branch and head on a second forge binding: a different repository.
+				approval.Target.Host = "github.example.test"
+			}
 			var answer *string
 			if tc.answer != "" {
 				answer = &tc.answer

@@ -204,6 +204,8 @@ type deliveryAuthorityQuestion struct {
 	Decision  contract.DeliveryAuthorityDecision `json:"deliveryAuthority"`
 	Policy    string                             `json:"deliveryPolicy"`
 	Target    deliveryBlocker                    `json:"deliveryTarget"`
+	// Reopened is the blocker's reopen count when the card was asked; a close and reopen spends its answer.
+	Reopened int32 `json:"problemReopened,omitempty"`
 }
 
 func deliveryAuthorityOf(raw []byte) (deliveryAuthorityQuestion, bool) {
@@ -463,7 +465,7 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		for _, row := range decided {
 			prior, ok := deliveryAuthorityOf(row.Data)
 			t := prior.Target
-			if !ok || t.Task != target.Task || !strings.EqualFold(t.Repo, target.Repo) || t.Number != target.Number || t.Branch != target.Branch || t.Head != target.Head {
+			if !ok || t.Task != target.Task || t.Provider != target.Provider || !strings.EqualFold(t.Host, target.Host) || !strings.EqualFold(t.Repo, target.Repo) || t.Number != target.Number || t.Branch != target.Branch || t.Head != target.Head {
 				continue
 			}
 			held, err := heldReviewGrant(q, project, prior, row)
@@ -480,7 +482,7 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		return contract.ProblemEscalateReply{}, err
 	}
 	code := problemCode(p.Seq)
-	data := deliveryAuthorityQuestion{ProblemID: p.ID, Problem: code, Decision: *decision, Policy: policy, Target: target}
+	data := deliveryAuthorityQuestion{ProblemID: p.ID, Problem: code, Decision: *decision, Policy: policy, Target: target, Reopened: p.Reopened}
 	taskID, subject := "", target.Repo+" @ "+target.Base
 	if target.Task != "" {
 		task, err := taskLoad(q, target.Task)
