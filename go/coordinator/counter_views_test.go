@@ -20,7 +20,7 @@ func TestCountersCountTheirView(t *testing.T) {
 	}{
 		{"desiign", "queued", "", 2}, {"desiign", "in_progress", "", 3}, {"desiign", "waiting", "", 1}, {"desiign", "paused", "held", 2}, {"desiign", "paused", "", 1},
 		{"desiign", "completed", "", 4}, {"desiign", "failed", "", 2}, {"desiign", "cancelled", "", 1},
-		{"hello-world", "queued", "", 1}, {"hello-world", "in_progress", "", 2}, {"hello-world", "waiting", "", 2}, {"hello-world", "paused", "held", 1}, {"hello-world", "failed", "", 3}, {"hello-world", "completed", "", 1},
+		{"hello-world", "queued", "", 1}, {"hello-world", "in_progress", "", 2}, {"hello-world", "waiting", "", 2}, {"hello-world", "paused", "held", 3}, {"hello-world", "failed", "", 3}, {"hello-world", "completed", "", 1},
 	} {
 		for range s.count {
 			n++
@@ -122,11 +122,20 @@ func TestCountersKeepSearchState(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	owner := e.ownerHeaders()
 	lifecycleSQL(t, e, `INSERT INTO task(id,code,project_id,title,state,pause_reason) VALUES
-		('ss-1','T-SS-1','desiign','one','paused','held'),('ss-2','T-SS-2','desiign','two','queued',NULL)`)
+		('ss-1','T-SS-1','desiign','one','paused','held'),('ss-2','T-SS-2','desiign','two','queued',NULL),('ss-3','T-SS-3','desiign','three','completed',NULL)`)
 	var page contract.TaskPageReply
 	e.opInto(t, "task_page", doc{"filter": doc{"search": "state:held"}, "limit": 100}, owner, &page)
-	if page.Total != int64(len(page.Tasks)) || len(page.Tasks) != 1 || page.Counts["held"] != 1 || page.Counts["queued"] != 0 {
+	if len(page.Tasks) != 1 || page.Counts["held"] != 1 || page.Counts["queued"] != 0 {
 		t.Fatalf("search state:held: %d rows, total %d, counts %v", len(page.Tasks), page.Total, page.Counts)
+	}
+	e.opInto(t, "task_page", doc{"filter": doc{"view": "Running", "search": "state:failed"}, "limit": 100}, owner, &page)
+	if len(page.Tasks) != 0 || total(page.Counts) != 0 {
+		t.Fatalf("Running + state:failed: %d rows, counts %v", len(page.Tasks), page.Counts)
+	}
+	// total stays what the list could hold without its state filter, for the "X of Y".
+	e.opInto(t, "task_page", doc{"filter": doc{"view": "Running"}, "limit": 100}, owner, &page)
+	if page.Total != 3 || len(page.Tasks) != 2 {
+		t.Fatalf("Running: %d rows of total %d", len(page.Tasks), page.Total)
 	}
 	// An explicit state filter limits the counts to its states as well.
 	e.opInto(t, "task_page", doc{"filter": doc{"view": "Running", "search": "state:queued"}, "limit": 100}, owner, &page)

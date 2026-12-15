@@ -3325,6 +3325,16 @@ func taskPage(q *Request, r *contract.TaskPageRequest, raw json.RawMessage) (con
 		out.NextAfter = jsonBytes(out.Tasks[len(out.Tasks)-1].SortKey)
 	}
 	out.Total = total(out.Counts)
+	// total is what the list could hold without its state filter, so the filter bar can say "X of Y".
+	if len(f.States) > 0 || f.Search != nil {
+		sql, p, err := sqlTaskTotal(f)
+		if err != nil {
+			return out, err
+		}
+		if err := q.tx.QueryRow(q.ctx(), sql, p...).Scan(&out.Total); err != nil {
+			return out, err
+		}
+	}
 	return out, nil
 }
 
