@@ -1079,6 +1079,14 @@ func TestTaskRunBudgetSingleRunApproval(t *testing.T) {
 		taskRunBudgetCause(taskID)).Scan(&problems); err != nil || problems != 1 {
 		t.Fatalf("budget problems=%d err=%v, want the one raised at the budget", problems, err)
 	}
+	// The reconciler takes runs admitted by single-run decisions as recorded: no new reached audit.
+	if err := auditTaskRunBudgets(e.ctx, e.app); err != nil {
+		t.Fatalf("auditTaskRunBudgets: %v", err)
+	}
+	if auditCount("run-budget") != 1 || auditCount("run-budget-cleared") != 0 {
+		t.Fatalf("reconciler after single runs: reached=%d cleared=%d, want 1 and 0 (runs=%d)",
+			auditCount("run-budget"), auditCount("run-budget-cleared"), count())
+	}
 	base := count()
 
 	// Every review-role predicate path must be classified as review and never consume a writer approval.

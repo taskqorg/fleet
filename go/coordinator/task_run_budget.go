@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,15 @@ func taskRunBudgetCause(taskID string) string {
 }
 
 func taskRunBudgetMessage(count int64) string {
-	return fmt.Sprintf("run budget reached (%d runs)", count)
+	return fmt.Sprintf("%s (%d runs)", taskRunBudgetReached, count)
+}
+
+const taskRunBudgetReached = "run budget reached"
+
+// taskRunBudgetRefusal: err is the admission refusal of a task at its run budget (a 409 from taskRunBudgetCheck).
+func taskRunBudgetRefusal(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && he.Code == 409 && strings.HasPrefix(he.Msg, taskRunBudgetReached)
 }
 
 // parseTaskRunBudget parses taskRunBudget as a non-negative whole number in any valid JSON number form
@@ -209,9 +218,10 @@ func applyTaskRunBudgetNarrowing(q *Request, t db.Task, newText *string) error {
 }
 
 // taskRunBudgetCheck enforces the per-task agent_run budget under the task row lock before a new
-// task-bound agent_run is admitted. Bot turns and pipeline steps are outside this slice.
+// task-bound agent_run is admitted. Bot turns are outside it; a pipeline agent step is gated through
+// the task of its pipeline run.
 func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBudgetPending, error) {
-	if s.BotID != "" || s.PipelineRunID != "" {
+	if s.BotID != "" {
 		return nil, nil
 	}
 	if taskID == "" {
@@ -221,6 +231,13 @@ func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBud
 		if id, writer, _ := resolveSessionStartReviewTask(q, "", "", s.ProjectID, s.CreatedByExecutionID, s.CreatedBySessionID); writer != "" {
 			taskID = id
 		}
+	}
+	if taskID == "" && s.PipelineRunID != "" {
+		id, err := q.db().PipelineRunTaskID(q.ctx(), s.PipelineRunID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		taskID = deref(id)
 	}
 	if taskID == "" {
 		return nil, nil
@@ -399,8 +416,7 @@ func recordSingleRunOwnerAnswer(q *Request, row db.Question, answer string, proj
 		auditExtra{ProjectID: project, Reason: "the Fleet owner answered personally: one run past the task run budget"})
 }
 
-// recordTaskRunBudgetReached records the task audit entry and opens one Problem when the newly
-// admitted run brings the task's agent_run count to its budget.
+// recordTaskRunBudgetReached reconciles the stop after a run was admitted: the admitted run is the +1.
 func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, executionID string) error {
 	if pending == nil {
 		return nil
@@ -412,16 +428,48 @@ func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, execu
 		return audit(q, "task:"+pending.task.ID, singleRunAuditField, nil, a, auditExtra{ProjectID: pending.task.ProjectID,
 			Reason: "single-run decision " + a.QuestionCode + " admitted one run past the budget (" + a.Answer + ")"})
 	}
-	newCount := pending.count + 1
-	if newCount < pending.budget {
+	return reconcileTaskRunBudget(q, pending.task, pending.budget, pending.count+1, executionID)
+}
+
+// reconcileTaskRunBudget writes the stop's records from the live count (state table in the task lifecycle
+// contract). At or over the budget, a count above the recorded one is audited once and opens the Problem; the
+// recorded count itself changes nothing, so a Problem the owner closed stays closed until the count rises. A
+// finished task, a disabled budget or a count under it clears the stop. The caller holds the task lifecycle
+// lock. Admission and the reconciler call it; nothing else writes these records.
+func reconcileTaskRunBudget(q *Request, t db.Task, budget, count int64, executionID string) error {
+	cause := taskRunBudgetCause(t.ID)
+	audited, err := q.db().TaskRunBudgetAuditedCount(q.ctx(), t.ID)
+	if err != nil {
+		return err
+	}
+	if finished := t.TombstonedAt != nil || t.State == db.TaskStateCompleted || t.State == db.TaskStateCancelled || t.State == db.TaskStateFailed; finished {
+		return clearTaskRunBudget(q, t, cause, audited, count, budget, "task finished")
+	}
+	if budget <= 0 {
+		return clearTaskRunBudget(q, t, cause, audited, count, budget, "budget disabled")
+	}
+	if count < budget {
+		// A rejected native launch leaves the count before its replacement is admitted; until a replacement
+		// (nativeResumeOf) exists it keeps the stop, so the stop is not closed and reopened around it.
+		base, err := q.db().TaskRunBudgetBaseline(q.ctx(), t.ID)
+		if err != nil {
+			return err
+		}
+		held, err := q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: t.ID, Exclude: base, WithPendingRejected: true})
+		if err != nil {
+			return err
+		}
+		if held >= budget {
+			return nil
+		}
+		return clearTaskRunBudget(q, t, cause, audited, count, budget, "under budget")
+	}
+	if count <= audited {
 		return nil
 	}
-	t := pending.task
-	msg := taskRunBudgetMessage(newCount)
+	msg := taskRunBudgetMessage(count)
 	if err := audit(q, "task:"+t.ID, "run-budget", nil, taskRunBudgetAudit{
-		ExecutionID: executionID,
-		Count:       newCount,
-		Budget:      pending.budget,
+		ExecutionID: executionID, Count: count, Budget: budget,
 	}, auditExtra{ProjectID: t.ProjectID, Reason: msg}); err != nil {
 		return err
 	}
@@ -434,20 +482,73 @@ func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, execu
 		return err
 	}
 	data := taskRunBudgetProblemData{
-		TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: executionID, Count: newCount, Budget: pending.budget,
-		Proposal: taskRunBudgetProposalFor(t, newCount, pending.budget),
+		TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: executionID, Count: count, Budget: budget,
+		Proposal: taskRunBudgetProposalFor(t, count, budget),
 	}
 	for _, k := range kinds {
 		data.Kinds = append(data.Kinds, taskRunBudgetKind{Kind: k.Kind, Runs: k.Runs, Currency: k.Currency, Spend: pricedSpend(k), Unpriced: k.Unpriced})
 	}
 	_, err = problemRaiseID(q, taskRunBudgetSource, Problem{
-		Cause:       taskRunBudgetCause(t.ID),
+		Cause:       cause,
 		ProjectID:   deref(t.ProjectID),
-		Text:        fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, pending.budget),
+		Text:        fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, budget),
 		RefreshText: true,
 		Data:        data,
 	})
 	return err
+}
+
+// clearTaskRunBudget closes the stop: when a Problem is open or a count is recorded, it records
+// "run-budget-cleared" (so a later stop audits and opens again) and closes the Problem.
+func clearTaskRunBudget(q *Request, t db.Task, cause string, audited, count, budget int64, reason string) error {
+	_, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if errors.Is(err, pgx.ErrNoRows) && audited < 0 {
+		return nil
+	}
+	if err := audit(q, "task:"+t.ID, "run-budget-cleared", nil, struct {
+		Count  int64  `json:"count"`
+		Budget int64  `json:"budget"`
+		Reason string `json:"reason"`
+	}{count, budget, reason}, auditExtra{ProjectID: t.ProjectID, Reason: "run budget stop cleared: " + reason}); err != nil {
+		return err
+	}
+	return problemClose(q, cause)
+}
+
+// auditTaskRunBudgets is the reconciler pass: it reconciles each candidate task's stop with its live count.
+func auditTaskRunBudgets(ctx context.Context, a *App) error {
+	var ids []string
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		var err error
+		ids, err = q.db().TaskRunBudgetCandidates(q.ctx())
+		return err
+	}); err != nil {
+		return err
+	}
+	var failed error
+	for _, id := range ids {
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+				return err
+			}
+			t, err := q.db().TaskGet(q.ctx(), id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			count, err := taskRunBudgetEffectiveCount(q, id)
+			if err != nil {
+				return err
+			}
+			return reconcileTaskRunBudget(q, t, projectTaskRunBudget(q, deref(t.ProjectID)), count, "")
+		}))
+	}
+	return failed
 }
 
 // pricedSpend: the priced spend of a group, absent (unknown) when the group has no priced run.

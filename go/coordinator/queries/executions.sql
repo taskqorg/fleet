@@ -281,41 +281,63 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: TaskAgentRunCount :one
--- Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery),
--- excluding host-fault attempt copies and rejected native launches.
+-- Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery and agent
+-- steps of pipeline runs bound to the task), excluding host-fault attempt copies and rejected native launches.
+-- With with_pending_rejected a rejected native launch whose replacement (nativeResumeOf) is not admitted yet
+-- still counts. Each branch of runs uses its own index (task_id, review_task_id, pipelineRunId; execution_data).
+WITH runs AS (
+  SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
+    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
 SELECT count(*)::bigint
-FROM execution e
-WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
-  AND e.kind = 'agent_run'
+FROM runs JOIN execution e ON e.id = runs.id
+WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.data ? 'nativeLaunchRejected')
+  AND (NOT (e.data ? 'nativeLaunchRejected') OR (@with_pending_rejected::boolean
+    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)))
   AND NOT (e.id = ANY(@exclude::text[]));
 
 -- name: TaskAgentRunIDs :many
 -- The counted agent_run execution ids of a task (same rules as TaskAgentRunCount, nothing excluded).
+WITH runs AS (
+  SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
+    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
 SELECT e.id::text
-FROM execution e
-WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
-  AND e.kind = 'agent_run'
+FROM runs JOIN execution e ON e.id = runs.id
+WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.data ? 'nativeLaunchRejected');
 
 -- name: TaskAgentRunKinds :many
--- The counted agent_run executions of a task by kind (reviewer when attributed by review_task_id, else
--- writer) with observed priced spend per currency and the runs without a priced spend row.
-SELECT CASE WHEN e.review_task_id = @task_id::text THEN 'reviewer' ELSE 'writer' END::text AS kind,
+-- The counted agent_run executions of a task by kind (reviewer when attributed by review_task_id, step for a
+-- pipeline agent step, else writer) with observed priced spend per currency and the runs without a priced spend row.
+WITH runs AS (
+  SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
+    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
+SELECT CASE WHEN e.review_task_id = @task_id::text THEN 'reviewer'
+            WHEN e.task_id IS DISTINCT FROM @task_id::text THEN 'step' ELSE 'writer' END::text AS kind,
        count(DISTINCT e.id)::bigint AS runs,
        coalesce(s.cost_currency, '')::text AS currency,
        coalesce(sum(s.cost_value), 0)::float8 AS spend,
        count(DISTINCT e.id) FILTER (WHERE s.cost_value IS NULL)::bigint AS unpriced
-FROM execution e
+FROM runs JOIN execution e ON e.id = runs.id
 LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.tombstoned_at IS NULL AND s.cost_value IS NOT NULL
-WHERE (e.task_id = @task_id::text OR e.review_task_id = @task_id::text)
-  AND e.kind = 'agent_run'
+WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
@@ -368,6 +390,37 @@ WHERE q.task_id = @task_id::text
       AND a.value->>'questionId' = q.id
   )
 ORDER BY q.answered_at, q.seq;
+
+-- name: TaskRunBudgetAuditedCount :one
+-- The count of the latest run-budget or run-budget-single-run audit when no outcome was applied and the stop was not
+-- cleared after it, else -1. A run admitted by a single-run decision is recorded, so it never reopens the Problem.
+SELECT coalesce((SELECT (a.value->>'count')::bigint FROM audit_log a
+  WHERE a.target = 'task:' || @task_id::text AND a.field IN ('run-budget', 'run-budget-single-run')
+   AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = a.target AND b.field IN ('run-budget-applied', 'run-budget-cleared')), 0)
+  ORDER BY a.seq DESC LIMIT 1), -1)::bigint;
+
+-- name: TaskRunBudgetCandidates :many
+-- Tasks the reconciler checks: those holding an open run-budget Problem (any state, so a finished task's stop
+-- closes) and unfinished tasks with a task-bound agent_run. Every branch is index-driven; the set is bounded by
+-- open Problems and unfinished tasks, so it is read whole (no limit leaves a task unchecked).
+SELECT c.id::text FROM (
+  SELECT substr(p.cause, length('task-run-budget:') + 1) AS id FROM problem p
+  WHERE p.state = 'open' AND p.cause LIKE 'task-run-budget:%'
+  UNION
+  SELECT t.id FROM task t
+  WHERE t.tombstoned_at IS NULL AND t.state IN ('queued','in_progress','waiting','paused')
+    AND (EXISTS (SELECT 1 FROM execution e WHERE e.task_id = t.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL)
+      OR EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id = t.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL))
+  UNION
+  -- LATERAL with LIMIT keeps the step lookup per pipeline run on execution_pipeline_run_id (no hash of all steps).
+  SELECT t.id FROM task t
+  CROSS JOIN LATERAL (SELECT 1 AS one FROM execution p
+    CROSS JOIN LATERAL (SELECT 1 AS one FROM execution e WHERE e.data ? 'pipelineRunId' AND e.data->>'pipelineRunId' = p.id
+      AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL LIMIT 1) step
+    WHERE p.task_id = t.id AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL LIMIT 1) bound
+  WHERE t.tombstoned_at IS NULL AND t.state IN ('queued','in_progress','waiting','paused')
+) c
+ORDER BY c.id;
 
 -- name: ExecutionMarkNativeLaunchRejected :exec
 -- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
