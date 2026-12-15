@@ -179,13 +179,27 @@ func init() {
 			limit = max(1, min(1000, int(*r.Limit)))
 		}
 		if r.Cursor == nil {
-			c, err := head(q.ctx(), q.tx)
+			setHTTPSpanAttr(q.ctx(), "fleet.changes_since.mode", "head")
+			var c int64
+			err := observePhase(q.ctx(), "changes_since.head", func(ctx context.Context) (err error) {
+				c, err = head(ctx, q.tx)
+				return
+			})
 			return contract.ChangesSinceReply{Changes: []contract.Change{}, Cursor: c}, err
 		}
 		if *r.Cursor < 0 {
 			return contract.ChangesSinceReply{}, fail(400, "Invalid cursor")
 		}
-		cs, next, resync, held, err := since(q.ctx(), q.tx, *r.Cursor, limit)
+		setHTTPSpanAttr(q.ctx(), "fleet.changes_since.mode", "incremental")
+		var (
+			cs           []change
+			next         int64
+			resync, held bool
+		)
+		err := observePhase(q.ctx(), "changes_since.read", func(ctx context.Context) (err error) {
+			cs, next, resync, held, err = since(ctx, q.tx, *r.Cursor, limit)
+			return
+		})
 		if err != nil {
 			return contract.ChangesSinceReply{}, err
 		}
