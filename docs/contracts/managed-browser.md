@@ -93,4 +93,7 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   this order: `target_not_declared` (no declared target has that ID, including a project with zero targets),
   `role_not_bound_to_target` (the target does not list the session role, or the role is not mapped to the
   session profile), `scope_not_eligible` (read-only access and neither `verify_read_only` scope nor the
-  exception above). A refusal with an omitted `siteTargetId` keeps its existing codes.
+  exception above). Checkout and caller-access checks (400/403,
+  [start a conversation](../designs/fleet-conversations.md#start-a-conversation)) keep their place ahead of the
+  target check; only the generic profile error comes after it. A refusal with an omitted `siteTargetId` keeps
+  its existing codes.

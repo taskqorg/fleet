@@ -169,7 +169,7 @@ func readCaptureTarget(projectID string, target contract.AgentSiteTarget) bool {
 	return contract.SiteCaptureTarget(projectID, target.Id, target.Origin)
 }
 
-// siteTargetReasonText tells a worker why a site target was refused, not only the code.
+// siteTargetReasonText explains the refusal of an explicit siteTargetId, not only its code.
 func siteTargetReasonText(reason string) string {
 	switch reason {
 	case "target_not_declared":
@@ -178,14 +178,6 @@ func siteTargetReasonText(reason string) string {
 		return reason + " (the target does not list the session role, or the role is not mapped to the session profile)"
 	case "scope_not_eligible":
 		return reason + " (read-only sessions select only verify_read_only targets: start with write access or ask for a verify_read_only target)"
-	case "role_or_scope_not_eligible":
-		return reason + " (no target lists the session role with a scope this access can select)"
-	case "role_not_eligible":
-		return reason + " (the session role is not mapped to this project's profile)"
-	case "target_selection_required":
-		return reason + " (several targets are eligible: pass siteTargetId)"
-	case "target_missing", "not_a_web_app", "applicability_unknown":
-		return reason + " (the project declares no usable web site target)"
 	}
 	return reason
 }

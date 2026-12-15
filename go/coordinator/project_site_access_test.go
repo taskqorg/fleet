@@ -589,7 +589,7 @@ func TestAgentSiteAccessCaptureTargetIsReadEligible(t *testing.T) {
 	}
 	for reason, want := range map[string]string{
 		"target_not_declared": "no site target with this id", "role_not_bound_to_target": "does not list the session role",
-		"scope_not_eligible": "verify_read_only", "role_or_scope_not_eligible": "no target lists the session role",
+		"scope_not_eligible": "verify_read_only",
 	} {
 		if text := siteTargetReasonText(reason); !strings.Contains(text, want) {
 			t.Errorf("%s explained as %q", reason, text)
