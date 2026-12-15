@@ -1762,6 +1762,28 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["project_id", "mr_iid"], "properties": {"project_id": {"type": "string"}, "mr_iid": {"type": "string"}}},
     "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "mr_iid": "^[0-9]{1,12}$"}
    },
+   "delivery_mr_versions": {
+    "coordinatorRequires": "mrs_merged",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/merge_requests/{mr_iid}/versions?per_page=100",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "List the pushed versions of a merge request with their head and base commits.",
+    "inputSchema": {"type": "object", "required": ["project_id", "mr_iid"], "properties": {"project_id": {"type": "string"}, "mr_iid": {"type": "string"}}},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "mr_iid": "^[0-9]{1,12}$"}
+   },
+   "delivery_mr_version": {
+    "coordinatorRequires": "mrs_merged",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/merge_requests/{mr_iid}/versions/{version_id}",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "Read one merge request version's diff against its base to compare a rebased merge with the reviewed patch.",
+    "inputSchema": {"type": "object", "required": ["project_id", "mr_iid", "version_id"], "properties": {"project_id": {"type": "string"}, "mr_iid": {"type": "string"}, "version_id": {"type": "string"}}},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "mr_iid": "^[0-9]{1,12}$", "version_id": "^[0-9]{1,12}$"}
+   },
    "pipelines_recent": {
     "method": "GET",
     "path": "/api/v4/projects/{project_id}/pipelines?ref={ref}&per_page=20",

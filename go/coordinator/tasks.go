@@ -3933,7 +3933,8 @@ func matchTaskDeliveryObservations(
 		if current != nil {
 			ref, err := url.Parse(pr.URL)
 			if err != nil || !strings.EqualFold(ref.Hostname(), current.Host) || !strings.EqualFold(pr.Repo, current.Repo) ||
-				pr.Number != current.Number || !strings.EqualFold(pr.HeadSHA, current.HeadSha) {
+				pr.Number != current.Number ||
+				!strings.EqualFold(pr.HeadSHA, current.HeadSha) && !rebasedPublishedMerge(pr, current.Branch, current.HeadSha) {
 				continue
 			}
 		}
@@ -3961,6 +3962,62 @@ func matchTaskDeliveryObservations(
 	}
 	return matched[0], true
 }
+
+// GitLab can rebase the published branch as it merges (fast-forward with no merge_commit_sha), so the merged
+// head differs from the last publication. Only a merge of the same request and branch whose patch equals the
+// published one links (markGitLabRebasedPatches). On GitHub the head moves only by a push, so it never links;
+// an open request with a moved head never links either (T-CBZ-188: !256 merged at a rebased head).
+func rebasedPublishedMerge(pr deliveryMergedPR, branch, head string) bool {
+	return gitLabMerge(pr) && branch != "" && pr.Branch == branch && pr.Stage != "closed" && pr.Stage != "ambiguous" &&
+		pr.gitLabPatchSame && strings.EqualFold(pr.gitLabPatchFrom, head)
+}
+
+// rebasedMergeMismatches raises a Problem for each task whose current publication merged at a moved head
+// with different content. The task keeps waiting for delivery proof.
+func rebasedMergeMismatches(q *Request, delivered []deliveryMergedPR) error {
+	var moved []deliveryMergedPR
+	for _, pr := range delivered {
+		if gitLabMerge(pr) && pr.gitLabPatchFrom != "" && !pr.gitLabPatchSame {
+			moved = append(moved, pr)
+		}
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	publications, err := q.db().DeliveryReplacementPublications(q.ctx(), nil)
+	if err != nil {
+		return err
+	}
+	for _, pub := range publications {
+		for _, pr := range moved {
+			ref, err := url.Parse(pr.URL)
+			if err != nil || !strings.EqualFold(ref.Hostname(), pub.Host) || !strings.EqualFold(pr.Repo, pub.Repo) ||
+				pr.Number != pub.Number || pr.Branch != pub.Branch || !strings.EqualFold(pr.gitLabPatchFrom, pub.HeadSha) {
+				continue
+			}
+			t, err := taskLoad(q, pub.TaskID)
+			if errors.Is(err, errNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := problemRaise(q, "delivery-observer", Problem{
+				Cause: rebasedMergeMismatchCause(t.ID), ProjectID: deref(t.ProjectID), RefreshText: true,
+				KeepClosed: true, Count: 1, // One merge is one occurrence, however many passes see it.
+				Text: fmt.Sprintf("Merged content differs from the reviewed head: %s merged at %s, reviewed head %s (%s). "+
+					"The task waits for delivery proof; review the merged change and accept or reopen the task.",
+					pr.URL, pr.HeadSHA, pub.HeadSha, firstString(pr.gitLabPatchReason, "patch differs")),
+				Data: map[string]string{"taskId": t.ID, "url": pr.URL, "mergedHead": pr.HeadSHA, "reviewedHead": pub.HeadSha},
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func rebasedMergeMismatchCause(taskID string) string { return "delivery-merged-content:" + taskID }
 
 // A task branch can be reused after its MR merges. Disjoint intervals on the
 // same source and target identify successive deliveries of that branch.
