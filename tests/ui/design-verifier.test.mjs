@@ -593,6 +593,14 @@ test('the pending rule keys causes by equality, keeps one run clock, and never o
   // Storage that cannot be read concludes at once.
   const broken = { readPending: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } };
   assert.equal((await settlePending(broken, head, 'k', 'wait k', t0)).conclusion, 'action_required');
+  // After A expired, a refused clock write for B concludes B at once instead of opening an unclocked run.
+  const unwritable = { readPending: async () => ({ key: 'A', run: t0, reason: 'wait A (no conclusion after 15 min)', expired: true }),
+    writePending: async () => { throw Object.assign(new Error('read-only'), { code: 'EROFS' }); } };
+  for (const now of [t0 + M + 1, t0 + 3 * M]) {
+    const r = await settlePending(unwritable, head, 'B', 'wait B', now);
+    assert.equal(r.conclusion, 'action_required');
+    assert.match(r.reason, /wait B.*pending clock is unavailable/);
+  }
   // A changing candidate list leaves the concluded shared-head check on one run.
   const published = [];
   const checks = { publish: async (h, id, conclusion, summary) => { published.push({ id, conclusion, summary });
