@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -118,13 +119,16 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 	release(next)
 	var context contract.ProjectContextReply
 	e.opInto(t, "project_context", doc{"projectId": project}, owner, &context)
-	wantSource, err := canonicalText([]byte(next))
-	if err != nil {
-		t.Fatal(err)
+	// One home per kind: a project's store head differing from its seed file is not compared and not exported.
+	if context.Revision != saved.Revision || context.SourceState != nil || context.RepositorySource != nil {
+		t.Fatalf("a project reads its store head with no repository state: %+v", context)
 	}
-	if context.Revision != saved.Revision || deref(context.RepoSha) != gitBlobSha(next) ||
-		deref(context.SourceState) != string(contract.DefinitionStateRepositoryChanged) || deref(context.RepositorySource) != wantSource {
-		t.Fatalf("Setup recovery read the wrong revision, repository SHA, state, or source: %+v", context)
+	var exported contract.DefinitionExportReply
+	e.opInto(t, "definition_export", doc{}, owner, &exported)
+	for _, f := range exported.Files {
+		if strings.HasPrefix(f.Path, "config/projects/") {
+			t.Fatalf("a project is never exported: %s", f.Path)
+		}
 	}
 	if rawText(context.Description) != "Stored draft rules" || !slices.Contains(context.UnknownKeys, "Content") ||
 		!slices.Contains(context.UnknownKeys, "Resources") || rawText(context.Content.Settings.Rest["AgentSiteAccess"]) != "authored note" {
@@ -143,7 +147,7 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 	})
 	var unavailable contract.ProjectContextReply
 	e.opInto(t, "project_context", doc{"projectId": project}, owner, &unavailable)
-	if unavailable.Resources != nil || deref(unavailable.RepositorySource) != wantSource {
-		t.Fatal("unavailable usage must leave the saved configuration and observed source readable")
+	if unavailable.Resources != nil {
+		t.Fatal("unavailable usage must leave the saved configuration readable")
 	}
 }

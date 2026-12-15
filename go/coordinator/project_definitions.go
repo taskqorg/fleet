@@ -495,7 +495,6 @@ func projectContext(q *Request, id string) (rawObject, error) {
 			return nil, err
 		}
 		out["repoSha"] = jsonBytes(head.RepoSha)
-		out["sourceState"] = jsonBytes(head.state())
 	}
 	if q.person != nil && q.person.Owner && q.tx != nil {
 		a, err := q.db().DefProjectAccess(q.ctx(), id)

@@ -205,3 +205,15 @@ func TestSpecqPinsAgree(t *testing.T) {
 		t.Errorf("ci.yml specq checkout ref %q, AGENTS.md pins %s", ref, pin)
 	}
 }
+
+// Requirement (fleet-definition-editors.md, One home per kind): a project has no repository state, an agent in the same
+// situation (store head differs from the seed) is still ahead. Risk: a false "Local changes ahead" on the Projects list.
+func TestStoreHomedKindsHaveNoRepositoryState(t *testing.T) {
+	sha, base := "c2", "b1"
+	for kind, want := range map[string]contract.DefinitionState{"project": "", "agent": contract.DefinitionStateAhead} {
+		r := definitionRow{Kind: kind, EverShipped: true, RepoSha: &base, RepoContentSha: &sha, ContentSha: "h", RepoBase: &base}
+		if got := r.state(); got != want {
+			t.Fatalf("%s: state %q, want %q", kind, got, want)
+		}
+	}
+}

@@ -52,14 +52,10 @@ function isRec(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
-/** Readiness of a project from its list row: the repository state, then whether an environment is configured. */
+/** Readiness of a project from its list row: whether an environment is configured (projects live in the store, no repository state). */
 function readiness(p: Record<string, unknown>): { state: 'ready' | 'missing' | 'changed' | 'draft' | 'unchecked'; reason?: string } {
-  const sourceState = str(p.sourceState);
   const settings = isRec(p.settings) ? p.settings : null;
   const envs = Array.isArray(settings?.environments) ? settings.environments : [];
-  if (sourceState === 'repository-deleted') return { state: 'missing', reason: 'Repository deleted' };
-  if (sourceState === 'repository-changed') return { state: 'changed', reason: 'Repository changed' };
-  if (sourceState === 'ahead') return { state: 'draft', reason: 'Local changes ahead' };
   return envs.length > 0 ? { state: 'ready' } : { state: 'unchecked', reason: 'No environment configured' };
 }
 

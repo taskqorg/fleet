@@ -366,7 +366,14 @@ func personOf(q *Request, email string) *contract.Person {
 	return &p
 }
 
+// storeHomed: projects live in the store (fleet-definition-editors.md, One home per kind); Fleet never compares them
+// with the repository, so they have no state.
+func storeHomed(kind string) bool { return kind == "project" }
+
 func (x definitionRow) state() contract.DefinitionState {
+	if storeHomed(x.Kind) {
+		return ""
+	}
 	headSha, base := x.ContentSha, x.RepoBase
 	return definitionState(x.EverShipped, x.RepoSha, x.RepoContentSha, headSha, base)
 }
