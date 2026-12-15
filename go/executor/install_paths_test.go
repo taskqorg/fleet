@@ -42,6 +42,16 @@ func installFixture(t *testing.T) (home, work string) {
 	return home, work
 }
 
+// installFixtureProvisioned is installFixture with every install folder made, as the executor does at start.
+func installFixtureProvisioned(t *testing.T) (home, work string) {
+	t.Helper()
+	home, work = installFixture(t)
+	if err := ensureInstallPaths(); err != nil {
+		t.Fatal(err)
+	}
+	return home, work
+}
+
 func TestInstallPathsNameEveryTrustedPath(t *testing.T) {
 	home, _ := installFixture(t)
 	got := installPaths()
@@ -614,10 +624,7 @@ func TestACPHarnessCommandIsGuarded(t *testing.T) {
 	if runtime.GOOS != "linux" || !bwrapGuardOK() {
 		t.Skip("Linux with bwrap")
 	}
-	home, work := installFixture(t)
-	if err := ensureInstallPaths(); err != nil {
-		t.Fatal(err)
-	}
+	home, work := installFixtureProvisioned(t)
 	script := `echo x > "$1/releases/v1/own" 2>&1; echo $?; echo y > "$2/ok"; echo $?`
 	cmd := exec.Command("/bin/sh", "-c", script, "sh", home, work)
 	if err := guardHarnessCommand(cmd); err != nil {

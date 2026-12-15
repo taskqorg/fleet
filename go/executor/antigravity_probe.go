@@ -28,7 +28,7 @@ const (
 	gitfileFailure              = "fatal: gitfile does not point to a valid repository"
 	gitObjectWriteFailure       = "insufficient permission for adding an object to repository database"
 	antigravityProofFile        = "antigravity-sandbox-probe.json"
-	antigravityProofRevision    = 2 // the sandbox launch uses a verified workspace-private repository
+	antigravityProofRevision    = 3 // the launch uses a verified workspace-private repository, and on Linux runs under the install-path guard
 	antigravityToolFailure      = "Antigravity reported a failed tool during the sandbox probe"
 )
 

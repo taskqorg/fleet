@@ -41,6 +41,7 @@ func TestAntigravitySandboxProbeChecksGitEvidence(t *testing.T) {
 		{"probe file write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"stderr":"/bin/bash: fleet-probe.txt: Permission denied"}}}}'`, "Permission denied", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			installFixtureProvisioned(t)
 			root := t.TempDir()
 			home := t.TempDir()
 			if err := os.Chmod(home, 0700); err != nil {

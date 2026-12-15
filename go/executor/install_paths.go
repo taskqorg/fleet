@@ -306,6 +306,18 @@ func reachesInstall(target, root string) bool {
 	}
 }
 
+var bwrapStartCache sync.Map // path -> bool
+
+// bwrapStarts is whether this bwrap runs a command here, checked once per path.
+func bwrapStarts(bwrap string) bool {
+	if v, ok := bwrapStartCache.Load(bwrap); ok {
+		return v.(bool)
+	}
+	ok := exec.Command(bwrap, "--dev-bind", "/", "/", "true").Run() == nil
+	bwrapStartCache.Store(bwrap, ok)
+	return ok
+}
+
 // guardHarnessCommand runs an ACP harness process (Antigravity, `acp`) under the Linux install-path guard: the same
 // read-only binds as the Claude shell prefix, in front of its own executable. What the agent's terminal sandbox or its
 // unsandboxed commands (Antigravity `auto` may run one it judges safe) then write cannot reach the install paths. It
@@ -328,6 +340,11 @@ func guardHarnessCommand(cmd *exec.Cmd) error {
 	}
 	if err != nil {
 		return errors.New("bwrap is missing, so the trusted install paths cannot be guarded")
+	}
+	// bwrap can exist and still exit before it starts the agent (user namespaces denied): refuse here, before the
+	// worker's start reply, never as an agent that died after it.
+	if !bwrapStarts(bwrap) {
+		return errors.New("bwrap cannot start, so the trusted install paths cannot be guarded")
 	}
 	target := cmd.Path
 	if !filepath.IsAbs(target) {
