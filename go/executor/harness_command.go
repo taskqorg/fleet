@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -465,6 +466,9 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 			tools = readOnlyTools(tools)
 		}
 		c.Args = append(c.Args, "--tools", strings.Join(tools, ","))
+		if runtime.GOOS == "darwin" { // native Read/Edit/Glob/Grep stay out of the owner's TCC folders even without the Seatbelt wrapper
+			c.Args = append(c.Args, "--disallowedTools", strings.Join(claudeTCCDenies(tccFolders(tccHomes()...)), ","))
+		}
 		// The session's input folder (FLEET_INPUT_DIR: message attachments of this and earlier turns, attachments.go).
 		c.Args = append(c.Args, "--add-dir", filepath.Join(dir, "input"))
 		if native != "" {

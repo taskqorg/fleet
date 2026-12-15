@@ -35,3 +35,15 @@ func TestHarnessSandboxArgv(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeTCCDenies(t *testing.T) {
+	got := strings.Join(claudeTCCDenies(tccFolders("/Users/owner")), ",")
+	for _, w := range []string{"Read(//Users/owner/Documents/**)", "Edit(//Users/owner/Desktop/**)", "Read(//Volumes/**)"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %s in %s", w, got)
+		}
+	}
+	if p := tccOnlyProfile(); !strings.HasPrefix(p, "(version 1)(allow default)(deny file-read*") {
+		t.Error(p)
+	}
+}

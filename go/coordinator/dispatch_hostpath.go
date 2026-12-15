@@ -10,13 +10,16 @@ import (
 // A task text that names an absolute path of one operating system names data that exists only on a host of that system
 // (e.g. /home/fleet-agent/... on the Linux server, never on the owner's Mac). Placement skips every host of another
 // platform than any named path, unless the text says the data is shipped as run inputs (FLEET_INPUT_DIR).
-var hostPathRE = regexp.MustCompile("(?:^|[\\s\"'`(=:])(/home/[^/\\s\"'`)]+|/root|/Users/[^/\\s\"'`)]+|[A-Za-z]:[\\\\/][^\\s\"'`)]*)(?:[/\\\\]|$|[\\s\"'`).,;])")
+var hostPathRE = regexp.MustCompile("(?:^|[\\s\"'`(=:])(/home/[^/\\s\"'`)]+|/root|/Users/[^/\\s\"'`)]+|[A-Za-z]:[\\\\/][^\\s\"'`)]*)")
 
 // hostPathPlatforms are the platforms the paths in text are bound to.
 func hostPathPlatforms(text string) map[contract.Platform]bool {
 	out := map[contract.Platform]bool{}
-	for _, m := range hostPathRE.FindAllStringSubmatch(text, -1) {
-		switch p := m[1]; {
+	for _, m := range hostPathRE.FindAllStringSubmatchIndex(text, -1) {
+		if e := m[3]; e < len(text) && !strings.ContainsRune("/\\ \t\r\n\"'`).,;", rune(text[e])) {
+			continue // /rootfs, /home/x.d: not the path itself
+		}
+		switch p := text[m[2]:m[3]]; {
 		case strings.HasPrefix(p, "/Users"):
 			out[contract.PlatformDarwin] = true
 		case p[0] == '/':

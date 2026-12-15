@@ -285,6 +285,9 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 	}
 	run := append([]string{bash, "-c", command, "fleet-code"}, args...)
 	if policy == nil || !policy.Sandbox {
+		if runtime.GOOS == "darwin" { // no sandbox of its own: still never a TCC prompt
+			return append([]string{sandbox, "-p", tccOnlyProfile()}, run...), nil
+		}
 		return run, nil
 	}
 	network, readOnly := policy.Network, policy.ReadOnly

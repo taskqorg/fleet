@@ -57,6 +57,22 @@ func harnessSandboxArgv(goos, harness string, path string, args []string) (strin
 		return path, args
 	}
 	const tool = "/usr/bin/sandbox-exec"
-	profile := "(version 1)(allow default)" + tccDenyRules(tccFolders(tccHomes()...))
+	profile := tccOnlyProfile()
 	return tool, append([]string{tool, "-p", profile, path}, args[1:]...)
+}
+
+// claudeTCCDenies: Claude permission rules refusing its file tools in the folders ("//" marks an absolute path).
+func claudeTCCDenies(folders []string) []string {
+	var out []string
+	for _, f := range folders {
+		for _, t := range []string{"Read", "Edit"} {
+			out = append(out, t+"(/"+f+"/**)")
+		}
+	}
+	return out
+}
+
+// tccOnlyProfile: an allow-default Seatbelt profile whose only effect is the private-folder denies.
+func tccOnlyProfile() string {
+	return "(version 1)(allow default)" + tccDenyRules(tccFolders(tccHomes()...))
 }
