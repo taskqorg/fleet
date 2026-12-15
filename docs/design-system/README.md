@@ -73,14 +73,15 @@ The protected `design-approval` verifier attests sealed decisions only. It has n
 
 ## Counts are views
 
-Owner decision 2026-12-15: one server-side definition per list view; a counter is a count of the same query. Experiment on Tasks first (T-FLT-1107); other surfaces follow after the verdict.
+Owner decision 2026-12-15: one server-side definition per list view; a counter is a count of the same query. Experiment on Tasks only (T-FLT-1107); Home, Live, the entity card, Conversations counters and the other lists follow as proposed tasks after the verdict.
 
-* **A number on screen counts a named server view and opens it.** The view is a system view of [vocabulary.json](../../contracts/vocabulary.json) (`systemViews`) or a saved view. The number is what the view's list would show as rows (same states, search, projects and visibility), so equality holds by construction, not by two queries kept alike.
-* **One definition per view.** The state set of a view lives once, in `vocabulary.json`, and the coordinator resolves a view name through one lookup (`navSystemView`) for `task_page` (`filter.view`, which the app sends for an unchanged Tasks preset and whose counts follow), `nav_counts`, `projects_view` and the MCP `tasks_list` (`view`, `states`). A new reader calls the lookup; it never copies a state set. A filter that changes a preset's states travels as `state`.
-* **Counters inside a filtered list count that filter.** With a state filter the Tasks strip and its Σ cover the states of the rows on screen only, every state in it (held included), and Σ is their sum, so the numbers add up to the rows.
-* **A label names what is counted.** The conversations fact counts the Conversations Running view and says Conversations.
-* **Scope.** With a focus, the in-focus number is the view's rows inside the focus ([navigation rail](controls/nav-rail.md)); the catalogue counts every project by design and says so. A pinned row outside the view still joins the list's Pinned group (OR-12) and is not in the count; this one gap stays open until the pinned group marks such rows.
-* **Test.** `TestCountersCountTheirView` (`go/coordinator/counter_views_test.go`) compares each Tasks counter with the row count of the view it opens, on a fixture with every state, two projects and a focus.
+* **Term.** A counter is the per-state count of the rows `task_page` returns for the same filter: view or states, search (a `state:` term included), projects and triage. A sum alone is never the check.
+* **Every number counts a named server view and opens it.** The view is a Tasks system view of [vocabulary.json](../../contracts/vocabulary.json) (`systemViews`) or a saved view. A chip of one state is a drill-down link: it opens that state's rows. A control of several states (a preset such as Running or Needs me) carries no number of its own and opens its view. The rail counter is not a link of its own: its section opens as the person left it ([navigation rail](controls/nav-rail.md)), and the counted view is one preset away. Equality holds by construction, not by two queries kept alike.
+* **One definition per Tasks view.** The state set of a view lives once, in `vocabulary.json`; the coordinator resolves a view name through one lookup (`navSystemView`) for `task_page` (`filter.view`, which the app sends for an unchanged preset; its counts follow), `nav_counts` (saved-view triage included), the project rows' tasks-in-flight counter (`projects_view`) and the MCP `tasks_list` (`view`, `states`). A filter that changes a preset's states travels as `state`. A new reader calls the lookup; it never copies a state set.
+* **The strip counts the rows on screen.** The Tasks strip and Σ cover the states of the shown filter, every state in it (held included), and a `state:` search term filters the counts too. Counts and rows always belong to the same view while a new one loads; without data the strip shows nothing, never a measured zero.
+* **Label.** The conversations fact says Conversations (text only; what it counts is unchanged).
+* **Scope.** With a focus, the in-focus number is the view's rows inside the focus; the project catalogue counts every project by design. A pinned row outside the view joins the list's Pinned group (OR-12) and is not in any count; counters ignore pins.
+* **Test.** `TestCountersCountTheirView` (`go/coordinator/counter_views_test.go`) compares each Tasks counter per state and per project with the rows of the view it opens, on a fixture with every state, two projects, a focus and a pin.
 
 ## Design board
 
