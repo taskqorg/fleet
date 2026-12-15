@@ -448,7 +448,7 @@ LIMIT sqlc.narg(lim)::int;
 SELECT execution_count,executions_by_state,latest_result,open_questions FROM task_view WHERE task_id=$1;
 
 -- name: TaskDependencies :many
-SELECT d.depends_on_task_id AS id,d.kind,t.code FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1;
+SELECT d.depends_on_task_id AS id,d.kind,t.code,t.title,t.state::text AS state,t.wait_reason,task_result_ready(t.state,t.wait_reason)::boolean AS ready FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1;
 
 -- name: TaskAcceptedResult :one
 -- A completed task's first accepted result in selection order ($2, a JSON array of ids), among the stored artifacts of

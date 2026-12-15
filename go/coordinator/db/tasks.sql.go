@@ -689,13 +689,17 @@ func (q *Queries) TaskDeliverySessions(ctx context.Context, taskIds []string) ([
 }
 
 const taskDependencies = `-- name: TaskDependencies :many
-SELECT d.depends_on_task_id AS id,d.kind,t.code FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
+SELECT d.depends_on_task_id AS id,d.kind,t.code,t.title,t.state::text AS state,t.wait_reason,task_result_ready(t.state,t.wait_reason)::boolean AS ready FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
 `
 
 type TaskDependenciesRow struct {
-	ID   string
-	Kind string
-	Code *string
+	ID         string
+	Kind       string
+	Code       *string
+	Title      *string
+	State      string
+	WaitReason *string
+	Ready      bool
 }
 
 func (q *Queries) TaskDependencies(ctx context.Context, taskID string) ([]TaskDependenciesRow, error) {
@@ -707,7 +711,15 @@ func (q *Queries) TaskDependencies(ctx context.Context, taskID string) ([]TaskDe
 	var items []TaskDependenciesRow
 	for rows.Next() {
 		var i TaskDependenciesRow
-		if err := rows.Scan(&i.ID, &i.Kind, &i.Code); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Code,
+			&i.Title,
+			&i.State,
+			&i.WaitReason,
+			&i.Ready,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

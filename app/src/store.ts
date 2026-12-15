@@ -873,7 +873,7 @@ function applyReceipt(name: OpName, body: unknown, reply: unknown) {
     void syncFeed();
     return;
   }
-  if (name === 'task_update' || name === 'task_hold' || name === 'task_cancel' || name === 'task_release' || name === 'task_retry' || name === 'task_accept' || name === 'task_reopen') {
+  if (name === 'task_update' || name === 'task_hold' || name === 'task_cancel' || name === 'task_release' || name === 'task_retry' || name === 'task_dependency_set' || name === 'task_accept' || name === 'task_reopen') {
     if (!ids.taskId) return;
     change = { seq: 0, kind: 'task', id: ids.taskId, taskId: ids.taskId, sessionId: null, hostId: null, op: 'update',
       touches: ['home_view', 'daily_summary_view', 'projects_view', 'project_view', 'task_page', 'task_get', 'nav_counts', 'questions_list', 'session_view'] };

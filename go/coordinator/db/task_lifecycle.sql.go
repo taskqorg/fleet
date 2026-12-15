@@ -1069,6 +1069,29 @@ func (q *Queries) TaskDeliveryVerifiedAt(ctx context.Context, arg TaskDeliveryVe
 	return verified_at, err
 }
 
+const taskDependencyCyclePath = `-- name: TaskDependencyCyclePath :one
+WITH RECURSIVE walk(id, path) AS (
+ SELECT p, ARRAY[$1::text, p] FROM unnest($2::text[]) p
+ UNION ALL
+ SELECT d.depends_on_task_id, w.path || d.depends_on_task_id FROM task_dependency d JOIN walk w ON d.task_id=w.id
+ WHERE d.kind='blocks' AND w.id<>$1::text AND NOT d.depends_on_task_id = ANY(w.path[2:])
+)
+SELECT coalesce((SELECT w.path FROM walk w WHERE w.id=$1::text ORDER BY cardinality(w.path) LIMIT 1), '{}')::text[] AS path
+`
+
+type TaskDependencyCyclePathParams struct {
+	Dependent     string
+	Prerequisites []string
+}
+
+// The shortest chain dependent -> prerequisite -> ... -> dependent a new blocks link would close; empty when none.
+func (q *Queries) TaskDependencyCyclePath(ctx context.Context, arg TaskDependencyCyclePathParams) ([]string, error) {
+	row := q.db.QueryRow(ctx, taskDependencyCyclePath, arg.Dependent, arg.Prerequisites)
+	var path []string
+	err := row.Scan(&path)
+	return path, err
+}
+
 const taskDependencyPending = `-- name: TaskDependencyPending :one
 SELECT d.depends_on_task_id FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
 WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason) ORDER BY d.depends_on_task_id LIMIT 1
@@ -1096,27 +1119,6 @@ func (q *Queries) TaskDependencyWaive(ctx context.Context, arg TaskDependencyWai
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const taskDependencyWouldCycle = `-- name: TaskDependencyWouldCycle :one
-WITH RECURSIVE reachable(id) AS (
- SELECT unnest($2::text[])
- UNION
- SELECT d.depends_on_task_id FROM task_dependency d JOIN reachable r ON d.task_id=r.id WHERE d.kind='blocks'
-)
-SELECT EXISTS (SELECT 1 FROM reachable WHERE id=$1::text)::boolean
-`
-
-type TaskDependencyWouldCycleParams struct {
-	Dependent     string
-	Prerequisites []string
-}
-
-func (q *Queries) TaskDependencyWouldCycle(ctx context.Context, arg TaskDependencyWouldCycleParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskDependencyWouldCycle, arg.Dependent, arg.Prerequisites)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const taskExecutionHasDeletedRequiredOriginal = `-- name: TaskExecutionHasDeletedRequiredOriginal :one

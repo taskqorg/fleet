@@ -357,13 +357,15 @@ SELECT EXISTS (
  WHERE d.task_id=$1 AND d.kind='blocks' AND (b.id IS NULL OR b.state IN ('failed','cancelled'))
 )::boolean;
 
--- name: TaskDependencyWouldCycle :one
-WITH RECURSIVE reachable(id) AS (
- SELECT unnest(sqlc.arg(prerequisites)::text[])
- UNION
- SELECT d.depends_on_task_id FROM task_dependency d JOIN reachable r ON d.task_id=r.id WHERE d.kind='blocks'
+-- name: TaskDependencyCyclePath :one
+-- The shortest chain dependent -> prerequisite -> ... -> dependent a new blocks link would close; empty when none.
+WITH RECURSIVE walk(id, path) AS (
+ SELECT p, ARRAY[sqlc.arg(dependent)::text, p] FROM unnest(sqlc.arg(prerequisites)::text[]) p
+ UNION ALL
+ SELECT d.depends_on_task_id, w.path || d.depends_on_task_id FROM task_dependency d JOIN walk w ON d.task_id=w.id
+ WHERE d.kind='blocks' AND w.id<>sqlc.arg(dependent)::text AND NOT d.depends_on_task_id = ANY(w.path[2:])
 )
-SELECT EXISTS (SELECT 1 FROM reachable WHERE id=sqlc.arg(dependent)::text)::boolean;
+SELECT coalesce((SELECT w.path FROM walk w WHERE w.id=sqlc.arg(dependent)::text ORDER BY cardinality(w.path) LIMIT 1), '{}')::text[] AS path;
 
 -- name: TaskDeliveryProofPut :execrows
 INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)

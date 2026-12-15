@@ -3168,13 +3168,60 @@ func (v *TaskDeliveredResult) Validate() error {
 
 // TaskDependency: kind blocks or revision_of.
 type TaskDependency struct {
-	Code *string `json:"code,omitempty"`
-	Id   string  `json:"id"`
-	Kind string  `json:"kind"`
+	Code       *string `json:"code,omitempty"`
+	Id         string  `json:"id"`
+	Kind       string  `json:"kind"`
+	Ready      *bool   `json:"ready,omitempty"`
+	State      *string `json:"state,omitempty"`
+	Title      *string `json:"title,omitempty"`
+	WaitReason *string `json:"waitReason,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskDependency) Validate() error {
+	return nil
+}
+
+type TaskDependencySetReply = TaskDetail
+
+type TaskDependencySetRequest struct {
+	Action    string `json:"action"`
+	DependsOn string `json:"dependsOn"`
+	TaskId    string `json:"taskId"`
+	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
+	Rest map[string]json.RawMessage `json:"-"`
+}
+
+func (v TaskDependencySetRequest) MarshalJSON() ([]byte, error) {
+	type plain TaskDependencySetRequest
+	return marshalRest(plain(v), v.Rest)
+}
+
+func (v *TaskDependencySetRequest) UnmarshalJSON(b []byte) error {
+	type plain TaskDependencySetRequest
+	var rest map[string]json.RawMessage
+	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
+		return err
+	}
+	v.Rest = rest
+	return nil
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskDependencySetRequest) Validate() error {
+	return nil
+}
+
+// TaskDependencySuggestion: An unlinked task the text names as a predecessor. A suggestion only; it never blocks.
+type TaskDependencySuggestion struct {
+	Code   string `json:"code"`
+	Id     string `json:"id"`
+	Phrase string `json:"phrase"`
+	Title  string `json:"title"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskDependencySuggestion) Validate() error {
 	return nil
 }
 
@@ -3234,6 +3281,7 @@ type TaskDetail struct {
 	DeliveryGapProblem      *string                    `json:"deliveryGapProblem,omitempty"`
 	DeliveryMethod          json.RawMessage            `json:"deliveryMethod"`
 	Dependencies            []TaskDependency           `json:"dependencies"`
+	DependencySuggestions   []TaskDependencySuggestion `json:"dependencySuggestions,omitempty"`
 	DirectedBy              *string                    `json:"directedBy"`
 	Executions              []ExecutionRow             `json:"executions"`
 	ExpectedOutcome         *string                    `json:"expectedOutcome"`
@@ -3305,6 +3353,11 @@ func (v *TaskDetail) Validate() error {
 	}
 	for i := range v.Dependencies {
 		if err := Check(&v.Dependencies[i], "dependencies"); err != nil {
+			return err
+		}
+	}
+	for i := range v.DependencySuggestions {
+		if err := Check(&v.DependencySuggestions[i], "dependencySuggestions"); err != nil {
 			return err
 		}
 	}
@@ -4178,6 +4231,7 @@ func init() {
 		"task_accept":               {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "no", Description: "Accept the current delivered result after checking its evidence. Use task_get for the resultId and selected originals.", InputSchema: json.RawMessage("{\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"resultId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"resultId\"],\"type\":\"object\"}")},
 		"task_cancel":               {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Cancel a task (taskId): no further work starts and running work is asked to stop", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_create":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 503}, Auth: "person", Agent: "bound:focus", Description: "held: the task waits for task_release (always for an agent). youtrackIssue links a readable issue key or immutable issue ID in the project's active YouTrack binding. An existing visible open link returns its task. Pass `requestId`, a string you choose once per intended task. After a timeout, a cut reply or a 5xx, send the same body with the same `requestId`. Without `requestId`, every call creates a task. Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual. resultDestination settles from the merged PR/MR alone when empty, the exact PR/MR URL, owner/repo#N, a GitLab MR phrase (mr, merge request, reviewed merge request), or a GitHub PR phrase (PR, pull request, merged/reviewed pull request [in <repo>] matching the delivered repo); destinations asking for extra evidence still require a work report.", InputSchema: json.RawMessage("{\"$comment\":\"held: the task waits for task_release (always for an agent). Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual.\",\"additionalProperties\":true,\"properties\":{\"blocksTaskId\":{\"$comment\":\"Atomically make this task a prerequisite of the named open task in the same project.\",\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"completionRequirements\":{\"description\":\"Required for Fleet tasks. Include visualImpact: visual, unknown, minor-ui or nonvisual.\"},\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"expectedOutcome\":{\"type\":\"string\"},\"held\":{\"type\":\"boolean\"},\"holdReason\":{\"description\":\"With held: fplan holds the task for the owner's agreement round; only the owner releases it.\",\"enum\":[\"fplan\"],\"type\":\"string\"},\"priority\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"requestId\":{\"maxLength\":200,\"type\":\"string\"},\"resultDestination\":{\"description\":\"Where the task result must be delivered. Empty, the exact PR/MR URL, owner/repo#N, GitLab MR phrases (mr, merge request, reviewed merge request), or GitHub PR phrases (PR, pull request, merged/reviewed pull request [in \\u003crepo\\u003e] matching the delivered repo) settle from the delivered PR/MR alone; destinations asking for extra evidence still require a work report.\",\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"youtrackIssue\":{\"description\":\"Readable YouTrack issue key or immutable ID in the Fleet project’s active binding.\",\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},
+		"task_dependency_set":       {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Add or remove a blocks link on a live task (taskId, dependsOn the predecessor's id or code, action add or remove). Needs write access on the task project, as the task card does. A predecessor unblocks the task only when accepted. A link that would close a cycle is refused with 409 naming the path.", Changes: []string{"task"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"action\":{\"enum\":[\"add\",\"remove\"],\"type\":\"string\"},\"dependsOn\":{\"$comment\":\"The predecessor's task id or code.\",\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"dependsOn\",\"action\"],\"type\":\"object\"}")},
 		"task_derived_check":        {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Check that stored task states match the states derived from their executions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"task_get":                  {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read a task with its executions, questions, results and visualStage for declared Fleet visual work. Pass the exact task UUID copied verbatim from a current-turn discovery receipt (id from a task_page row, a search hit with kind \"task\", or an entity_resolve result with type \"T\") as taskId; never reconstruct, pad or recall a UUID from memory or a partial prefix. If you have a task code such as T-FLT-42, resolve it with entity_resolve, task_page or search first. HTTP 404 means no visible task matched that exact taskId; do not retry the same or an edited UUID—run fresh discovery and pass its exact returned id.", Changes: []string{"task", "execution", "question", "artifact", "problem", "delivery:delivery-state:"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"description\":\"Exact task UUID copied verbatim from a current-turn discovery receipt (id from a task_page row, a search hit with kind \\\"task\\\", or an entity_resolve result with type \\\"T\\\"). Never reconstruct, pad or guess from memory. Display codes such as T-FLT-42 are for lookup only; on 404, run fresh discovery and use the exact returned id.\",\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_hold":                 {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Hold a task (taskId; reason fplan for the owner agreement round): no new work starts until task_release", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"reason\":{\"description\":\"Name the gate: fplan holds the task for the owner's agreement round; only the owner releases it.\",\"enum\":[\"fplan\"],\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},

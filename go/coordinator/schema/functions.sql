@@ -2189,7 +2189,7 @@ CREATE OR REPLACE FUNCTION public.task_result_ready(state task_state, wait_reaso
  LANGUAGE sql
  IMMUTABLE
 AS $function$
-  SELECT coalesce(state = 'completed' OR (state = 'waiting' AND wait_reason = 'delivered'), false)
+  SELECT coalesce(state = 'completed', false)
 $function$;
 
 CREATE OR REPLACE FUNCTION public.task_site_release_retain()

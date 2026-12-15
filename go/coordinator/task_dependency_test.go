@@ -1,0 +1,136 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"fleet/contract"
+)
+
+func depTask(t *testing.T, e *testCoordEnv, id, title, outcome string) string {
+	t.Helper()
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,expected_outcome,state,directed_by) VALUES($1,'desiign',$2,$3,'queued',$4)`,
+		id, title, outcome, testOwnerEmail)
+	var d contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &d)
+	return deref(d.Code)
+}
+
+func depSet(t *testing.T, e *testCoordEnv, task, on, action string) (int, map[string]any) {
+	t.Helper()
+	return e.callJSON(t, "POST", "/api/ops/task_dependency_set", doc{"taskId": task, "dependsOn": on, "action": action}, e.ownerHeaders())
+}
+
+// T-FLT-1106: a blocks link is added to and removed from a live task by one op, by id or code.
+func TestTaskDependencySetAddRemove(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	a := depTask(t, e, "dep-add-a", "Predecessor", "")
+	depTask(t, e, "dep-add-b", "Dependent", "")
+	if code, body := depSet(t, e, "dep-add-b", a, "add"); code != 200 {
+		t.Fatalf("add by code = %d %v", code, body)
+	}
+	var d contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-add-b"}, e.ownerHeaders(), &d)
+	if len(d.Dependencies) != 1 || d.Dependencies[0].Id != "dep-add-a" || d.Dependencies[0].Ready == nil || *d.Dependencies[0].Ready {
+		t.Fatalf("dependencies = %+v; want one unready link to dep-add-a", d.Dependencies)
+	}
+	if code, body := depSet(t, e, "dep-add-b", "dep-add-a", "add"); code != 200 { // repeating is safe
+		t.Fatalf("repeat add = %d %v", code, body)
+	}
+	if code, body := depSet(t, e, "dep-add-b", "T-NOPE-9", "add"); code != 404 {
+		t.Fatalf("unknown prerequisite = %d %v; want 404", code, body)
+	}
+	if code, body := depSet(t, e, "dep-add-b", "dep-add-a", "remove"); code != 200 {
+		t.Fatalf("remove = %d %v", code, body)
+	}
+	if code, body := depSet(t, e, "dep-add-b", "dep-add-a", "remove"); code != 409 {
+		t.Fatalf("remove of a missing link = %d %v; want 409", code, body)
+	}
+	if code, _ := depSet(t, e, "dep-add-b", "dep-add-a", "toggle"); code != 400 {
+		t.Fatalf("bad action = %d; want 400", code)
+	}
+}
+
+// T-FLT-1106: every way to add a blocks link refuses a cycle with 409 and the path.
+func TestTaskDependencyCycle(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	a := depTask(t, e, "dep-cyc-a", "A", "")
+	b := depTask(t, e, "dep-cyc-b", "B", "")
+	c := depTask(t, e, "dep-cyc-c", "C", "")
+	if code, body := depSet(t, e, "dep-cyc-b", "dep-cyc-a", "add"); code != 200 {
+		t.Fatalf("b after a = %d %v", code, body)
+	}
+	if code, body := depSet(t, e, "dep-cyc-c", "dep-cyc-b", "add"); code != 200 {
+		t.Fatalf("c after b = %d %v", code, body)
+	}
+	for _, tc := range []struct{ name, task, on string }{
+		{"self", "dep-cyc-a", "dep-cyc-a"},
+		{"direct", "dep-cyc-a", "dep-cyc-b"},
+		{"transitive", "dep-cyc-a", "dep-cyc-c"},
+	} {
+		code, body := depSet(t, e, tc.task, tc.on, "add")
+		msg, _ := body["message"].(string)
+		if code != 409 || !strings.Contains(msg, "cycle") || !strings.Contains(msg, a) {
+			t.Fatalf("%s: %d %v; want 409 naming the cycle path", tc.name, code, body)
+		}
+		if tc.name == "transitive" && (!strings.Contains(msg, b) || !strings.Contains(msg, c)) {
+			t.Fatalf("transitive message %q lacks the middle of the path", msg)
+		}
+	}
+	// A replacement is a link too.
+	code, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": "dep-cyc-a", "waiveDependencyId": "dep-none", "replaceDependencyId": "dep-cyc-c"}, e.ownerHeaders())
+	if code != 409 {
+		t.Fatalf("replace into a cycle = %d %v; want 409", code, body)
+	}
+	// Create with an inverse link is refused the same way.
+	code, body = e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": "desiign", "title": "New", "held": true, "blocksTaskId": "dep-cyc-a", "dependsOn": []string{"dep-cyc-c"}}, e.ownerHeaders())
+	if msg, _ := body["message"].(string); code != 409 || !strings.Contains(msg, "cycle") {
+		t.Fatalf("create into a cycle = %d %v; want 409", code, body)
+	}
+}
+
+// T-FLT-1106: a predecessor unblocks only when accepted, not when merely delivered.
+func TestTaskDependencyReadyIsAccepted(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	depTask(t, e, "dep-rdy-a", "Predecessor", "")
+	depTask(t, e, "dep-rdy-b", "Dependent", "")
+	if code, body := depSet(t, e, "dep-rdy-b", "dep-rdy-a", "add"); code != 200 {
+		t.Fatalf("add = %d %v", code, body)
+	}
+	ready := func() bool {
+		var r bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT NOT EXISTS (SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id
+			WHERE d.task_id='dep-rdy-b' AND d.kind='blocks' AND NOT task_result_ready(b.state,b.wait_reason))`).Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='delivered' WHERE id='dep-rdy-a'`)
+	if ready() {
+		t.Fatal("a delivered, unaccepted predecessor unblocked its dependent")
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='completed',wait_reason=NULL WHERE id='dep-rdy-a'`)
+	if !ready() {
+		t.Fatal("an accepted predecessor did not unblock its dependent")
+	}
+}
+
+// T-FLT-1106: a task text naming another task as a predecessor gets a suggestion, never a link.
+func TestTaskDependencySuggestion(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	a := depTask(t, e, "dep-sug-a", "Seed readers", "")
+	depTask(t, e, "dep-sug-b", "Remove seeds", "Do it after "+a+" lists the readers. Unrelated mention of T-ZZZ-9 after T-ZZZ-9.")
+	var d contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-sug-b"}, e.ownerHeaders(), &d)
+	if len(d.DependencySuggestions) != 1 || d.DependencySuggestions[0].Code != a || len(d.Dependencies) != 0 {
+		t.Fatalf("suggestions = %+v, dependencies = %+v; want one suggestion for %s and no link", d.DependencySuggestions, d.Dependencies, a)
+	}
+	if code, body := depSet(t, e, "dep-sug-b", a, "add"); code != 200 {
+		t.Fatalf("link = %d %v", code, body)
+	}
+	var linked contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-sug-b"}, e.ownerHeaders(), &linked)
+	if len(linked.DependencySuggestions) != 0 {
+		t.Fatalf("a linked task is still suggested: %+v", linked.DependencySuggestions)
+	}
+}
