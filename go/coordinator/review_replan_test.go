@@ -1722,3 +1722,26 @@ func TestReplanDroppedOutcomeLineSectionLookalikes(t *testing.T) {
 		t.Fatalf("dropped line = %q", got)
 	}
 }
+
+func TestReplanDroppedOutcomeLineSiblingAndHashColon(t *testing.T) {
+	for _, old := range []string{"#Scope:\nKeep it.", "#Tests:\nKeep it."} {
+		if got := droppedReviewOutcomeLine(old, "Keep it."); got == "" {
+			t.Fatalf("dropped requirement in %q went unnamed", old)
+		}
+	}
+	// A sibling heading with an unknown title ends the amendable section.
+	if got := droppedReviewOutcomeLine("## Acceptance\n- Extra test\n## Receipt handling\nKeep the receipt.", "## Acceptance\n- Extra test"); got != "Keep the receipt." {
+		t.Fatalf("dropped line = %q", got)
+	}
+}
+
+func TestLiveCheckWriteChanges(t *testing.T) {
+	for _, c := range []struct {
+		stored, written string
+		want            bool
+	}{{`{"liveCheck":true}`, "", true}, {`{}`, "", false}, {`{"liveCheck":"a"}`, "a", false}, {`{"liveCheck":true}`, "a", true}, {`{}`, "a", true}} {
+		if got := liveCheckWriteChanges(db.Task{CompletionRequirements: []byte(c.stored)}, c.written); got != c.want {
+			t.Fatalf("%s write %q = %v, want %v", c.stored, c.written, got, c.want)
+		}
+	}
+}

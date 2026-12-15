@@ -118,6 +118,9 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if r.Escalated {
 		return "review replan awaits owner", time.Time{}, nil
 	}
+	if strings.Contains(r.EscalationReason, droppedLineReason) && replanDroppedLine(t, &r) == "" {
+		r.EscalationReason = "" // the owner edited the text meanwhile: nothing is dropped now
+	}
 	if r.EscalationReason != "" {
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, r.EscalationReason)
 	}
@@ -235,7 +238,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan ended without a task_update.")
 	case replanDroppedLine(t, &r) != "":
 		// Only a dropped owner line asks, with or without a named ownerDecision.
-		reason := "The proposal drops this expected-outcome line: " + replanDroppedLine(t, &r)
+		reason := droppedLineReason + " " + replanDroppedLine(t, &r)
 		if r.Proposal.OwnerDecision != nil {
 			reason = "The proposal identifies an owner decision: " + string(*r.Proposal.OwnerDecision) + ". " + reason
 		}
@@ -739,6 +742,8 @@ func replanOwnerDecisionStated(proposal *contract.TaskReviewReplanProposal) erro
 
 // replanDroppedLine: the owner line the proposal would drop from the text Fleet would actually write
 // (a text the owner edited during the replan is kept, so it drops nothing), or "".
+const droppedLineReason = "The proposal drops this expected-outcome line:"
+
 func replanDroppedLine(t db.Task, r *reviewReplan) string {
 	next, _ := reviewReplanFields(t, r)
 	if next.ExpectedOutcome == nil {
@@ -806,7 +811,10 @@ func reviewOutcomeLines(text string) []outcomeLine {
 			return len(line) > 4 && strings.HasPrefix(line, m) && strings.HasSuffix(strings.TrimSuffix(line, ":"), m) && strings.Count(line, m) == 2
 		}
 		boldTitle := bold("**") || bold("__")
-		trimmed := strings.TrimSpace(strings.Trim(line, "#*_"))
+		trimmed := strings.TrimSpace(strings.Trim(line, "*_"))
+		if hashHeading {
+			trimmed = strings.TrimSpace(strings.Trim(trimmed, "#"))
+		}
 		colonOnly := strings.HasSuffix(trimmed, ":") && strings.Count(trimmed, ":") == 1 && !strings.HasPrefix(line, "- ")
 		head, _, hasColon := strings.Cut(trimmed, ":")
 		title := strings.ToLower(strings.Trim(strings.TrimSpace(head), "*_"))
@@ -818,6 +826,11 @@ func reviewOutcomeLines(text string) []outcomeLine {
 		nested := amendable && sectionDepth != 0 && (depth == 0 || depth > sectionDepth)
 		if heading && (!nested || kind == "protected") {
 			switch kind {
+			case "":
+				// A heading at the section's level or above ends it, whatever its title.
+				if depth > 0 && amendable && sectionDepth > 0 && depth <= sectionDepth {
+					amendable, sectionDepth = false, 0
+				}
 			case "amendable":
 				amendable, sectionDepth = true, depth
 			case "protected":
@@ -1029,7 +1042,7 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		}
 		// A field set to the value it already holds changes nothing and is no feed line.
 		textApplied := next.ExpectedOutcome != nil && *next.ExpectedOutcome != deref(t.ExpectedOutcome)
-		changesField := textApplied || next.LiveCheck != nil && strings.TrimSpace(*next.LiveCheck) != storedLiveCheck(t)
+		changesField := textApplied || next.LiveCheck != nil && liveCheckWriteChanges(t, strings.TrimSpace(*next.LiveCheck))
 		if next.LiveCheck != nil && registeredLiveCheck(t) != nil {
 			return fail(409, "The live check is bound to a registered installation.")
 		}
@@ -2031,14 +2044,17 @@ func droppedReviewLines(old, next string) ([]string, int) {
 	return out, total
 }
 
-// storedLiveCheck: the liveCheck text the task row holds (what TaskUpdateFields writes), "" when none.
-func storedLiveCheck(t db.Task) string {
-	var policy struct {
-		LiveCheck any `json:"liveCheck"`
-	}
+// liveCheckWriteChanges: whether TaskUpdateFields with this live check alters the row: "" removes the
+// key (a change only when it exists), text sets it as a string (a boolean or other text differs).
+func liveCheckWriteChanges(t db.Task, written string) bool {
+	var policy map[string]any
 	if json.Unmarshal(t.CompletionRequirements, &policy) != nil {
-		return ""
+		policy = nil
 	}
-	v, _ := policy.LiveCheck.(string)
-	return strings.TrimSpace(v)
+	stored, present := policy["liveCheck"]
+	if written == "" {
+		return present
+	}
+	v, isString := stored.(string)
+	return !present || !isString || v != written
 }
