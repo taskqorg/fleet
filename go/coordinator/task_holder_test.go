@@ -40,3 +40,57 @@ func TestTaskHolder(t *testing.T) {
 		t.Fatalf("release keeps the holder: %v %v %v", released.PauseReason, released.HeldBy, released.HeldByName)
 	}
 }
+
+// Requirement: fleet-pm-agent.md §4 "fplan": a task held with reason fplan reports holdReason, task_release by a
+// non-owner is refused with the fplan message, the owner's release clears the reason, and an unknown reason is 400.
+// Risk: the agreement-round hold mixes with ordinary holds or a non-owner releases it.
+func TestTaskHoldReasonFplan(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	var created contract.TaskDetail
+	e.opInto(t, "task_create", map[string]any{"title": "round at create", "held": true, "holdReason": "fplan"}, h, &created)
+	if deref(created.HoldReason) != "fplan" || deref(created.PauseReason) != "held" {
+		t.Fatalf("create: holdReason %v pauseReason %v", created.HoldReason, created.PauseReason)
+	}
+	var plain contract.TaskDetail
+	e.opInto(t, "task_create", map[string]any{"title": "ordinary hold", "held": true}, h, &plain)
+	if plain.HoldReason != nil {
+		t.Fatalf("ordinary hold has reason %v", *plain.HoldReason)
+	}
+	var queued contract.TaskDetail
+	e.opInto(t, "task_create", map[string]any{"title": "hold later"}, h, &queued)
+	var held contract.TaskDetail
+	e.opInto(t, "task_hold", map[string]any{"taskId": queued.Id, "reason": "fplan"}, h, &held)
+	if deref(held.HoldReason) != "fplan" {
+		t.Fatalf("task_hold reason: %v", held.HoldReason)
+	}
+	var page contract.TaskPageReply
+	e.opInto(t, "task_page", map[string]any{"filter": map[string]any{"state": []string{"held"}}}, h, &page)
+	n := 0
+	for _, r := range page.Tasks {
+		if deref(r.HoldReason) == "fplan" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("task_page rows with fplan: %d, want 2", n)
+	}
+
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = "member@example.com"
+	status, body := e.callJSON(t, "POST", "/api/ops/task_release", doc{"taskId": created.Id}, member)
+	if status != 403 {
+		t.Fatalf("non-owner release: %d %v", status, body)
+	}
+	var plainReleased contract.TaskDetail
+	e.opInto(t, "task_release", map[string]any{"taskId": plain.Id}, h, &plainReleased)
+	var released contract.TaskDetail
+	e.opInto(t, "task_release", map[string]any{"taskId": created.Id}, h, &released)
+	if released.HoldReason != nil || released.PauseReason != nil {
+		t.Fatalf("release keeps the reason: %v %v", released.HoldReason, released.PauseReason)
+	}
+	status, _ = e.callJSON(t, "POST", "/api/ops/task_hold", doc{"taskId": created.Id, "reason": "later"}, h)
+	if status != 400 {
+		t.Fatalf("unknown reason status %d, want 400", status)
+	}
+}

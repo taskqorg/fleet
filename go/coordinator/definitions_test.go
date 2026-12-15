@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -122,6 +123,12 @@ func TestPlanningProfilesResolveFplanSkill(t *testing.T) {
 	for _, id := range []string{"pm", "coding-worker", "claude-worker"} {
 		if text := resolved(id, "fplan"); !regexp.MustCompile(`task-planning\.md#agreement-round-fplan`).MatchString(text) {
 			t.Errorf("profile %s did not resolve the fplan skill pointing to the specq rule", id)
+		}
+	}
+	// The round is stored on the task and linked, and the gate is the fplan hold reason.
+	for _, want := range []string{`holdReason: "fplan"`, `task_hold {reason: "fplan"}`, "artifact_save", "question_ask", "link to that stored round"} {
+		if text := resolved("pm", "fplan"); !strings.Contains(text, want) {
+			t.Errorf("pm fplan skill lacks %q", want)
 		}
 	}
 	for _, id := range []string{"claude-reviewer", "coding-worker"} {

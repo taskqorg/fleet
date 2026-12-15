@@ -1296,7 +1296,7 @@ func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendS
 }
 
 const analyticsSpendTasks = `-- name: AnalyticsSpendTasks :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason
 FROM task t
 WHERE t.tombstoned_at IS NULL
   AND (t.id = ANY($1::text[]) OR
@@ -1383,6 +1383,7 @@ func (q *Queries) AnalyticsSpendTasks(ctx context.Context, arg AnalyticsSpendTas
 			&i.Task.NormalizedTitle,
 			&i.Task.DeliveredResult,
 			&i.Task.AcceptanceEvidence,
+			&i.Task.HoldReason,
 		); err != nil {
 			return nil, err
 		}

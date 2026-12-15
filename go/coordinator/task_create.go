@@ -141,8 +141,9 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 			ExpectedOutcome: r.ExpectedOutcome, Priority: r.Priority, CompletionRequirements: r.CompletionRequirements,
 			ResultDestination: r.ResultDestination, CreatedBy: actor(q, "operator"), DirectedBy: director(q),
 			DependsOn: r.DependsOn, BlocksTaskID: deref(r.BlocksTaskId),
-			Held:     q.agent != "" || (q.person != nil && q.person.MachineProjects != nil && r.Held == nil) || (r.Held != nil && *r.Held),
-			Youtrack: q.taskYoutrack, RequireVisualImpact: true})
+			HoldReason: deref(r.HoldReason),
+			Held:       q.agent != "" || (q.person != nil && q.person.MachineProjects != nil && r.Held == nil) || (r.Held != nil && *r.Held),
+			Youtrack:   q.taskYoutrack, RequireVisualImpact: true})
 		if err != nil {
 			return none, err
 		}

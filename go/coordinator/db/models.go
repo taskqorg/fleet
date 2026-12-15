@@ -2308,6 +2308,7 @@ type Task struct {
 	NormalizedTitle        *string
 	DeliveredResult        []byte
 	AcceptanceEvidence     []byte
+	HoldReason             *string
 }
 
 type TaskCreateRequest struct {
