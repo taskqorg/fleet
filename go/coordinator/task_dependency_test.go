@@ -177,13 +177,31 @@ func TestTaskDependencyEdgeCases(t *testing.T) {
 	if before != after {
 		t.Fatalf("a repeated add wrote %d audit rows", after-before)
 	}
+	// A predecessor the reader cannot read keeps the card open and shows as a placeholder.
+	tx, err := e.ownerStore.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{`SELECT set_config('fleet.deleted','on',true)`, `UPDATE task SET tombstoned_at=now() WHERE id='dep-edge-a'`} {
+		if _, err := tx.Exec(e.ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var d contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-edge-b"}, e.ownerHeaders(), &d)
+	if len(d.Dependencies) != 1 || d.Dependencies[0].Id != "dep-edge-a" || d.Dependencies[0].Title != nil || d.Dependencies[0].Ready == nil || *d.Dependencies[0].Ready {
+		t.Fatalf("dependencies = %+v; want the link kept as an unreadable, unready placeholder", d.Dependencies)
+	}
 }
 
 func TestDependencyHintPattern(t *testing.T) {
 	for text, want := range map[string]string{
 		"after T-FLT-42 lands": "T-FLT-42", "Depends on `T-FLT-42`.": "T-FLT-42", "blocked by: **T-FLT-42**": "T-FLT-42",
 		"split from (T-FLT-42)": "T-FLT-42", "after T-FLT-42suffix": "", "after T-FLT-42-suffix": "", "after T-FLT-42é": "",
-		"depends on _T-FLT-42_": "T-FLT-42", "blocked by __T-FLT-42__": "T-FLT-42", "after T-FLT-42": "T-FLT-42",
+		"depends on _T-FLT-42_": "T-FLT-42", "blocked by __T-FLT-42__": "T-FLT-42", "after T-FLT-42": "T-FLT-42", "after T-FLT-42, then": "T-FLT-42", "after T-FLT-42!": "",
 	} {
 		m := dependencyHint.FindStringSubmatch(text)
 		if got := ""; (m == nil) != (want == "") || (m != nil && m[1] != want) {

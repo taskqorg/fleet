@@ -56,7 +56,7 @@ export function TaskDependencies(props: { task: Task }) {
             return (
               <li class="dep-row">
                 <EntityCode code={d.code} id={d.id} kind="task" cls="inline" />
-                <span class="dep-title">{d.title ?? 'Task not found'}</span>
+                <span class="dep-title">{d.title ?? 'Task not readable by you'}</span>
                 <span class="grow" />
                 <Show when={control()}>
                   <Button label={`Remove dependency ${d.code ?? d.id}`} icon="x" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => void call(d.code ?? d.id, 'remove')} />
