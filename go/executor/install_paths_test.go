@@ -543,3 +543,67 @@ func TestInstallPathsThroughSymlinksAreCanonicalAndRefusedOnLinux(t *testing.T) 
 		})
 	}
 }
+
+// The guard leaves the devices and system folders a shell needs alone: the root is a device bind (a plain --bind mounts
+// it nodev and every `> /dev/null` fails with EACCES), no bind and no deny rule names /, /dev, /proc, /sys or /tmp, and a
+// guarded shell writes /dev/null and reads /dev/urandom.
+func TestInstallGuardKeepsDevicesAndSystemPaths(t *testing.T) {
+	installFixture(t)
+	if err := ensureInstallPaths(); err != nil {
+		t.Fatal(err)
+	}
+	system := []string{"/", "/dev", "/dev/null", "/dev/urandom", "/proc", "/sys", "/tmp"}
+	for _, p := range installPaths() {
+		for _, s := range system {
+			if p == s || under(s, p) {
+				t.Errorf("install path %s covers %s", p, s)
+			}
+		}
+	}
+	deny := installWriteDeny()
+	for _, s := range system {
+		if strings.Contains(deny, `(subpath "`+s+`")`) {
+			t.Errorf("sandbox write deny covers %s: %s", s, deny)
+		}
+	}
+	for _, rule := range claudeInstallRules() {
+		for _, s := range system {
+			if rule == "Edit(/"+s+")" || rule == "Edit(/"+s+"/**)" || rule == "Edit(//**)" {
+				t.Errorf("Claude deny rule %s covers %s", rule, s)
+			}
+		}
+	}
+	if runtime.GOOS != "linux" {
+		return
+	}
+	args, err := bwrapGuardArgs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(args) < 3 || args[0] != "--dev-bind" || args[1] != "/" || args[2] != "/" {
+		t.Errorf("the guard root is not a device bind: %v", args)
+	}
+	for i := 3; i+2 < len(args); i++ {
+		if args[i] == "--bind" || args[i] == "--ro-bind" {
+			for _, s := range system {
+				// A folder above an install path is bound over itself, still writable (the fixture's home is under /tmp).
+				if s == "/tmp" && args[i] == "--bind" {
+					continue
+				}
+				if args[i+2] == s || under(s, args[i+2]) {
+					t.Errorf("%s %s covers %s", args[i], args[i+2], s)
+				}
+			}
+			i += 2
+		}
+	}
+	if !bwrapGuardOK() {
+		t.Log("no working bwrap: live device check skipped")
+		return
+	}
+	script := "echo x > /dev/null && head -c 1 /dev/urandom > /dev/null && : < /dev/null && echo ok"
+	out, err := exec.Command("bwrap", append(append([]string{}, args...), "/bin/sh", "-c", script)...).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "ok" {
+		t.Errorf("a guarded shell cannot use /dev: %v %q", err, out)
+	}
+}

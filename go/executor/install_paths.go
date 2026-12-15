@@ -184,7 +184,7 @@ var bwrapGuardOK = sync.OnceValue(func() bool {
 		return false
 	}
 	bwrap, err := exec.LookPath("bwrap")
-	return err == nil && exec.Command(bwrap, "--bind", "/", "/", "true").Run() == nil
+	return err == nil && exec.Command(bwrap, "--dev-bind", "/", "/", "true").Run() == nil
 })
 
 // verifiedInstallPaths is the set a Linux guard binds, checked at bind time and never repaired here (the executor made
@@ -240,7 +240,9 @@ func bwrapGuardArgs(extra ...string) ([]string, error) {
 		}
 	}
 	slices.SortFunc(above, func(a, b string) int { return len(a) - len(b) })
-	args := []string{"--bind", "/", "/"}
+	// --dev-bind: a plain --bind remounts the root nodev, so /dev/null and every other device refuse to open (EACCES)
+	// and no shell runs (docs/designs/fleet-code-mode.md#trusted-install-paths).
+	args := []string{"--dev-bind", "/", "/"}
 	for _, d := range above {
 		if !slices.Contains(seen, d) {
 			args = append(args, "--bind", d, d)
