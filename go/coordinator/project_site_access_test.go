@@ -653,3 +653,25 @@ func TestSessionStartExplainsRefusedSiteTarget(t *testing.T) {
 		}
 	}
 }
+
+// A dev-next capture session is placed only where the browser tool exists; every other
+// site-access session keeps the advisory exemption (T-FLT-1120).
+func TestBrowserToolAdvisoryExcludesCaptureSession(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		design, access      bool
+		project, siteTarget string
+		advisory            bool
+	}{
+		{"default site session", false, true, "cs", "", true},
+		{"other target", false, true, "cs", "dev-admin", true},
+		{"capture session", false, true, "cs", "dev-next", false},
+		{"other project same id", false, true, "dam", "dev-next", true},
+		{"no site access", false, false, "cs", "dev-next", false},
+		{"design", true, true, "cs", "", false},
+	} {
+		if got := browserToolAdvisory(tc.design, tc.access, tc.project, tc.siteTarget); got != tc.advisory {
+			t.Errorf("%s: advisory = %v, want %v", tc.name, got, tc.advisory)
+		}
+	}
+}
