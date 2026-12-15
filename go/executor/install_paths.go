@@ -306,16 +306,9 @@ func reachesInstall(target, root string) bool {
 	}
 }
 
-var bwrapStartCache sync.Map // path -> bool
-
-// bwrapStarts is whether this bwrap runs a command here, checked once per path.
+// bwrapStarts is whether this bwrap runs a command here now: checked at every launch, never cached.
 func bwrapStarts(bwrap string) bool {
-	if v, ok := bwrapStartCache.Load(bwrap); ok {
-		return v.(bool)
-	}
-	ok := exec.Command(bwrap, "--dev-bind", "/", "/", "true").Run() == nil
-	bwrapStartCache.Store(bwrap, ok)
-	return ok
+	return exec.Command(bwrap, "--dev-bind", "/", "/", "true").Run() == nil
 }
 
 // guardHarnessCommand runs an ACP harness process (Antigravity, `acp`) under the Linux install-path guard: the same
