@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"fleet/coordinator/db"
 )
 
 const experimentValidVerdict = "Verdict: confirmed, 12/12 runs\nRecommendation: adopt\nNext tasks: none"
@@ -76,6 +78,7 @@ func TestExperimentVerdictRoutes(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			task.State = db.TaskStateInProgress // an open task without gap auto-acceptance only records the gap
 			return completeDeliveredWithGap(q, task, deliveredGap{detail: "test"})
 		},
 	}
