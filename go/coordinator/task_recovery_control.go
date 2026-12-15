@@ -499,6 +499,14 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	if t.State == db.TaskStateFailed && action != "complete_with_gap" {
 		return fail(409, "Only delivery gap recovery can change a failed task")
 	}
+	if action == "complete_with_gap" && t.State == db.TaskStateWaiting {
+		// A stored original with no delivery proof completes the task whatever it waits on.
+		if _, err := planStoredOriginalGap(q, t); err == nil {
+			if _, perr := q.db().TaskDeliveryProof(q.ctx(), t.ID); errors.Is(perr, pgx.ErrNoRows) {
+				return nil
+			}
+		}
+	}
 	if cache != nil && cache.linkedChecked {
 		for qid := range cache.openQuestions {
 			if ignoreQuestionID != "" && qid == ignoreQuestionID {

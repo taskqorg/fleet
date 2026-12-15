@@ -671,6 +671,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}
+	if reportOnlyTask(t) {
+		proof.TaskID = "" // a report-only task has no delivery to reconcile
+	}
 	deadlineWake, err := reconcileAutomaticTurns(q, now, t, recovery, proof)
 	if err != nil {
 		return "", time.Time{}, err
@@ -761,7 +764,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		e.Problem = deref(latest.Problem)
 	}
 	var pr deliveryMergedPR
-	if proof.TaskID != "" && !reportOnlyTask(t) {
+	if proof.TaskID != "" {
 		pr, err = scopedRetainedDelivery(q, proof)
 		if err != nil {
 			return "", time.Time{}, err
