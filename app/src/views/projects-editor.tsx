@@ -297,7 +297,7 @@ export function ProjectEditor(props: {
       editBase = { content: check.content, revision: check.revision, contentSha: check.contentSha, repoSha: null };
       if (JSON.stringify(latest) === JSON.stringify(submitted)) setBundle(check.content); else remember(latest);
       setRevision(check.revision); setAccess(check.initialAccess);
-      setRepoShanull; setSourceState('');
+      setRepoSha(null); setSourceState('');
       setConflict(''); props.onSaved(p.projectId);
     } catch (e) {
       if (isAccessCurrent(generation) && !alive.aborted) {
