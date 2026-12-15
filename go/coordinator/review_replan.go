@@ -741,7 +741,7 @@ func droppedReviewOutcomeLine(old, next string) string {
 	protected := strings.Join(reviewOutcomeLines(next), "\n")
 	for _, line := range reviewOutcomeLines(old) {
 		// A heading reformatted or removed with its body kept drops no statement.
-		if strings.HasPrefix(line, "#") || strings.HasSuffix(strings.Trim(line, "*_ "), ":") {
+		if outcomeSectionTitle(line) {
 			continue
 		}
 		if !briefHasLiveCriterion(protected, line) {
@@ -1937,4 +1937,17 @@ func replanPreForgeCloseRefusal(reason string) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("%s (refusal %d)", reply.Message, code), true
+}
+
+// outcomeSectionTitle: a bare section title or setext underline, in any heading style
+// (`Expected outcome:`, `**Expected outcome**`, `## Expected outcome`). It carries no requirement.
+func outcomeSectionTitle(line string) bool {
+	if strings.Trim(line, "=-") == "" {
+		return true
+	}
+	switch strings.ToLower(strings.Trim(line, "#*_: \t")) {
+	case "expected outcome", "expected outcome (new)", "purpose", "scope", "limits", "keep", "approvals":
+		return true
+	}
+	return false
 }

@@ -1661,3 +1661,16 @@ func TestReplanDroppedOutcomeLineIgnoresHeadings(t *testing.T) {
 		t.Fatalf("heading reformat names %q", got)
 	}
 }
+
+func TestReplanDroppedOutcomeLineKeepsColonAndHashRequirements(t *testing.T) {
+	for _, old := range []string{"- Keep the exact receipt prefix RECEIVED:\nKeep two.", "#123 must stay linked.\nKeep two."} {
+		if got := droppedReviewOutcomeLine(old, "Keep two."); got == "" {
+			t.Fatalf("dropped requirement in %q went unnamed", old)
+		}
+	}
+	for _, old := range []string{"**Expected outcome**\nKeep it.", "Expected outcome\n================\nKeep it."} {
+		if got := droppedReviewOutcomeLine(old, "## Expected outcome\nKeep it."); got != "" {
+			t.Fatalf("heading style change names %q", got)
+		}
+	}
+}
