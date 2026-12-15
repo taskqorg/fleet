@@ -177,7 +177,7 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 			forced = true // the home lost its last run: another host takes it
 		case home.Cause == "route:"+host+":down":
 			forced = true // the home route is down: another route takes the work
-		case hardHomeRefusal(home.Cause):
+		case deref(e.TaskID) != "" && hardHomeRefusal(home.Cause):
 			forced = deref(x.Host) == "" && deref(x.WorkingDirectory) == "" && deref(x.WorkspaceKey) == "" && !x.nativeFork
 		case home.Cause == "placement:home-login" || strings.HasPrefix(home.Cause, "placement:only:"):
 			forced = true
@@ -219,7 +219,7 @@ func hardHomeRefusal(cause string) bool {
 	code, _ := ClassifyCauseString(cause)
 	switch code {
 	case RefusalHostPathMissing, RefusalHostTool, RefusalHostCapabilityVersion,
-		RefusalHostStartAccess, RefusalHostWorkspaceVersion, RefusalHostWorktreeReadOnly,
+		RefusalHostStartAccess, RefusalHostWorktreeReadOnly,
 		RefusalHostRoots, RefusalHostReviewCheckout, RefusalHostRequiredPlatform, RefusalHostAvoided:
 		return true
 	default:

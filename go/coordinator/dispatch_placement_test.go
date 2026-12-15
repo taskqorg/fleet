@@ -541,6 +541,7 @@ func TestDispatchHardHomeRefusal(t *testing.T) {
 		{RefusalHostPathMissing, "path-missing"},
 		{RefusalHostTool, "tool:example"},
 		{RefusalHostCapabilityVersion, "attachments-version"},
+		{RefusalHostStartAccess, "start-access"},
 		{RefusalHostWorktreeReadOnly, "worktree-readonly"},
 	} {
 		t.Run(string(tc.code), func(t *testing.T) {
@@ -548,7 +549,7 @@ func TestDispatchHardHomeRefusal(t *testing.T) {
 			skipCandidate(home, tc.code, "host:"+homeID+":"+tc.cause, "home cannot run this work")
 			alternate := &candidate{Host: "linux-worker"}
 			d := dispatchSpec{Last: ptr(homeID), Branch: ptr(true)}
-			routes := (&App{}).placeContinuation([]*candidate{alternate, home}, k, d, nil, &dispatchExecution{}, 0, false)
+			routes := (&App{}).placeContinuation([]*candidate{alternate, home}, k, d, nil, &dispatchExecution{TaskID: ptr("fixture-task")}, 0, false)
 			best, wait, held := dispatchChoice(routes)
 			if best != alternate || wait != nil || held != nil || best.move == nil || best.move.Cause != home.Cause || best.move.Note == "" {
 				t.Fatalf("hard refusal did not move the continuation: best=%+v wait=%+v held=%+v", best, wait, held)
