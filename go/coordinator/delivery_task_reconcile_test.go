@@ -1719,6 +1719,9 @@ func TestWorkerDoneExperimentNeedsVerdict(t *testing.T) {
 		{"bare verdict", "Verdict: refuted\nRecommendation: drop\nNext tasks: none", false},
 		{"inconclusive without missing evidence", "Verdict: inconclusive, only 2 runs\nRecommendation: retry\nNext tasks: none", false},
 		{"inconclusive", "Verdict: inconclusive, only 2 runs\nMissing evidence: 10 more runs\nRecommendation: retry\nNext tasks: none", true},
+		{"blank evidence and recommendation", "Verdict: confirmed,\nRecommendation:\nNext tasks: none", false},
+		{"blank missing evidence", "Verdict: inconclusive, only 2 runs\nMissing evidence:\nRecommendation: retry\nNext tasks: none", false},
+		{"empty next tasks", "Verdict: confirmed, 12/12 runs passed the rule\nRecommendation: adopt\nNext tasks:", true},
 		{"confirmed", "**Verdict:** confirmed, 12/12 runs passed the rule\nRecommendation: adopt\nNext tasks: none", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1730,5 +1733,18 @@ func TestWorkerDoneExperimentNeedsVerdict(t *testing.T) {
 				t.Fatalf("worker_done = %+v, ok want %v", got, tc.ok)
 			}
 		})
+	}
+}
+
+func TestAcceptTaskResultRefusesExperimentWithoutVerdict(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "running")
+	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"experiment":true}' WHERE id=$1`, id)
+	err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return experimentAcceptanceRefusal(q, id)
+	})
+	if err == nil || !strings.Contains(err.Error(), "no verdict, no close") {
+		t.Fatalf("acceptance refusal = %v, want no verdict, no close", err)
 	}
 }

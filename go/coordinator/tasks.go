@@ -2335,6 +2335,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 }
 
 func acceptTaskResult(q *Request, id, by string, artifacts []string, basis acceptanceBasis) error {
+	if err := experimentAcceptanceRefusal(q, id); err != nil {
+		return err
+	}
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
 		return err
 	}
