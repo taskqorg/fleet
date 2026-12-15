@@ -20,34 +20,8 @@ func agentReceipt(q *Request, key *string, execution, operation string, payload 
 	} // Older hosts did not send identities.
 	digest := frameHash(payload)
 	span := obs.From(q.ctx())
-	lookup := time.Now()
-	prior, err := q.db().ReceiptOf(q.ctx(), *key)
-	span.Set("fleet.coordinator_receipt_lookup_ms", strconv.FormatInt(time.Since(lookup).Milliseconds(), 10))
-	if err == nil {
-		if prior.ExecutionID != execution || prior.DirectingEmail != q.person.Email || prior.Operation != operation || prior.PayloadSha != digest {
-			return nil, fail(409, "Agent tool request identity conflict")
-		}
-		var previous Person
-		if err := json.Unmarshal(prior.Authority, &previous); err != nil {
-			return nil, err
-		}
-		if !receiptAuthority(q.person, &previous) {
-			return nil, fail(403, "Request already committed; current authority no longer permits its acknowledgment. Do not repeat the mutation")
-		}
-		span.Set("fleet.coordinator_receipt", "reused")
-		if operation == "task_create" {
-			var priorTask struct {
-				ID string `json:"id"`
-			}
-			if err := json.Unmarshal(prior.Result, &priorTask); err != nil {
-				return nil, err
-			}
-			return readTaskCreateReply(q, priorTask.ID, false)
-		}
-		return json.RawMessage(prior.Result), nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
+	if out, found, err := agentReceiptReplay(q, *key, execution, operation, digest); found || err != nil {
+		return out, err
 	}
 	out, err := run()
 	if err != nil {
@@ -89,4 +63,42 @@ func receiptAuthority(current, previous *Person) bool {
 		}
 	}
 	return true
+}
+
+// agentReceiptReplay answers a key whose mutation already committed: its exact stored result, or the identity conflict
+// and authority refusals. found false: no receipt, the caller runs the mutation. It only reads, so a read transaction
+// can serve it ahead of the write lock queue (ops.go runOp).
+func agentReceiptReplay(q *Request, key, execution, operation, digest string) (any, bool, error) {
+	span := obs.From(q.ctx())
+	lookup := time.Now()
+	prior, err := q.db().ReceiptOf(q.ctx(), key)
+	span.Set("fleet.coordinator_receipt_lookup_ms", strconv.FormatInt(time.Since(lookup).Milliseconds(), 10))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	if prior.ExecutionID != execution || prior.DirectingEmail != q.person.Email || prior.Operation != operation || prior.PayloadSha != digest {
+		return nil, true, fail(409, "Agent tool request identity conflict")
+	}
+	var previous Person
+	if err := json.Unmarshal(prior.Authority, &previous); err != nil {
+		return nil, true, err
+	}
+	if !receiptAuthority(q.person, &previous) {
+		return nil, true, fail(403, "Request already committed; current authority no longer permits its acknowledgment. Do not repeat the mutation")
+	}
+	span.Set("fleet.coordinator_receipt", "reused")
+	if operation == "task_create" {
+		var priorTask struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(prior.Result, &priorTask); err != nil {
+			return nil, true, err
+		}
+		out, err := readTaskCreateReply(q, priorTask.ID, false)
+		return out, true, err
+	}
+	return json.RawMessage(prior.Result), true, nil
 }

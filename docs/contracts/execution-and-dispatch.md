@@ -80,6 +80,8 @@ The executor drains native turn output and closes owned processes before reporti
 
 If a rejected host event leaves an ended turn active past shutdown grace, Fleet asks the owning host to clean up without cancelling queued turns. Host receipts and reconciliation determine the outcome.
 
+A host agent write whose request key already has a committed receipt is answered from that receipt in a read transaction, without queueing for the write lock. A retried delayed call, such as a `task_update` that waited on GLOBAL, therefore returns its exact stored result, or the identity-conflict or authority refusal, and never runs the mutation again.
+
 A terminal host receipt for an agent run outside a pipeline or experiment locks the execution, its session and the session that created it when present. The receipt rechecks eligibility and the lock set inside the write transaction. A changed scope asks the host to retry before the receipt can settle. The bundled process close, execution transition, creator wake and workspace release settle in the same transaction. Dispatch skips busy sessions and can advance other work while the receipt settles.
 
 Terminal receipts for standalone artifact verification and account status inspections lock the execution and recheck the execution scope and stored command under row locks. Artifact verification results and account observations still use their respective report routes. Account limit probes retain their shared lock path, including the dispatch lock that serializes probe settlement with admission.
