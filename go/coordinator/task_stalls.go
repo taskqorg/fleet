@@ -435,11 +435,24 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return nil
 			}
 			if reroute {
-				ok, err := withdrawConnectionProfileStallCard(q, open, evidence.Key)
+				ok, err := withdrawConnectionProfileStallCard(q, open, evidence.Key, "The existing connection grant allows the session. The profile prerequisite goes through technical task recovery.")
 				if err != nil || !ok {
 					return err
 				}
 				return workStallStage(q, open.ID, project, bot, stage, since, now)
+			}
+			if evidence.OwnerOnlyReason == ownerOnlyConnectionGrant && open.QuestionID != nil {
+				// A card asked before the pending grant existed duplicates its approval.
+				covered, err := pendingGrantProvisions(q, taskRow.ID, evidence.BlockedConnection)
+				if err != nil || covered {
+					if err != nil {
+						return err
+					}
+					if ok, err := withdrawConnectionProfileStallCard(q, open, evidence.Key, "A pending grant request for this task already asks the owner to approve this connection."); err != nil || !ok {
+						return err
+					}
+					return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: open.ID, ClearQuestion: true})
+				}
 			}
 			if open.QuestionID != nil {
 				return repairLegacyStallCard(q, open)
@@ -492,7 +505,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 	return workStallStage(q, id, project, bot, stage, since, now)
 }
 
-func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStallKey) (bool, error) {
+func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStallKey, reason string) (bool, error) {
 	if p.QuestionID == nil {
 		// A cleared link can mean an owner already admitted a diagnosis.
 		_, _, _, decisionID, err := stallDecisionContext(q, p, "", true)
@@ -509,11 +522,10 @@ func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStall
 	if err := lenientDecode(row.Data, &d); err != nil {
 		return false, err
 	}
-	if deref(row.AskedBy) != "fleet" || !d.StallEscalation || d.Escalation != "work-stall" ||
+	if deref(row.AskedBy) != "fleet" || !d.StallEscalation || (d.Escalation != "work-stall" && d.Escalation != "only-you") ||
 		d.ProblemID != p.ID || !sameStallKey(d.Key, key) {
 		return false, nil
 	}
-	const reason = "The existing connection grant allows the session. The profile prerequisite goes through technical task recovery."
 	moved, err := questionTransition(q, row.ID, questionEvent{
 		To: "withdrawn", Withdrawal: jsonBytes(map[string]string{"kind": "connection_profile_recovery", "reason": reason}),
 	})

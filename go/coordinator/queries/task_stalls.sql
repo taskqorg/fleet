@@ -177,8 +177,8 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: TaskStallPendingConnectionGrants :many
--- Scoped access grants still asked for this task: each may later serve the connection the worker reported missing.
-SELECT g.project_id, g.kind, coalesce(g.server_id, '')::text AS server_id
+-- Scoped access grants still asked for this task: the naming function says which connection each would provision.
+SELECT g.id
 FROM question qn JOIN access_grant g ON g.question_id=qn.id
 WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
   AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id;

@@ -144,14 +144,8 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if e.TaskID != "" && e.OwnerOnlyReason == ownerOnlyConnectionGrant {
 		// The pending scoped grant request is the owner's decision for this missing
 		// connection; a second generic card would duplicate it.
-		grants, err := q.db().TaskStallPendingConnectionGrants(q.ctx(), &t.ID)
-		if err != nil {
+		if covered, err := pendingGrantProvisions(q, t.ID, e.BlockedConnection); err != nil || covered {
 			return "", err
-		}
-		if slices.ContainsFunc(grants, func(g db.TaskStallPendingConnectionGrantsRow) bool {
-			return pendingGrantMayServe(g, e.BlockedConnection)
-		}) {
-			return "", nil
 		}
 	}
 	owner := ownerEmail(q)
@@ -704,19 +698,26 @@ func init() {
 	}
 }
 
-// pendingGrantMayServe: a pending grant has no connection yet, so it covers a missing connection only when
-// its provisioning could name it: the project's own kind name, or a name carrying the grant's server.
-func pendingGrantMayServe(g db.TaskStallPendingConnectionGrantsRow, name string) bool {
+// pendingGrantProvisions: a pending scoped grant of this task covers the missing connection only when
+// the provisioning naming function gives it exactly the reported name (same kind, server and level).
+func pendingGrantProvisions(q *Request, taskID, name string) (bool, error) {
 	if name == "" {
-		return false
+		return false, nil
 	}
-	base := strings.TrimPrefix(accessOSUser(g.ProjectID), "fleet-")
-	if base == "" || base[0] < 'a' || base[0] > 'z' {
-		base = "p" + base
+	ids, err := q.db().TaskStallPendingConnectionGrants(q.ctx(), &taskID)
+	if err != nil {
+		return false, err
 	}
-	if name == base+"-"+g.Kind {
-		return true
+	for _, id := range ids {
+		g, _, err := accessGrantGet(q, id)
+		if err != nil {
+			return false, err
+		}
+		if got, err := accessConnName(q, g); err != nil {
+			return false, err
+		} else if got == name {
+			return true, nil
+		}
 	}
-	server := strings.Trim(accessNameStrip.ReplaceAllString(strings.ToLower(g.ServerID), "-"), "-")
-	return server != "" && strings.Contains(name, "-"+server+"-"+g.Kind)
+	return false, nil
 }

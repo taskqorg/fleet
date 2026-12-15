@@ -377,32 +377,26 @@ func (q *Queries) TaskStallPausedPrerequisite(ctx context.Context, taskID string
 }
 
 const taskStallPendingConnectionGrants = `-- name: TaskStallPendingConnectionGrants :many
-SELECT g.project_id, g.kind, coalesce(g.server_id, '')::text AS server_id
+SELECT g.id
 FROM question qn JOIN access_grant g ON g.question_id=qn.id
 WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
   AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id
 `
 
-type TaskStallPendingConnectionGrantsRow struct {
-	ProjectID string
-	Kind      string
-	ServerID  string
-}
-
-// Scoped access grants still asked for this task: each may later serve the connection the worker reported missing.
-func (q *Queries) TaskStallPendingConnectionGrants(ctx context.Context, taskID *string) ([]TaskStallPendingConnectionGrantsRow, error) {
+// Scoped access grants still asked for this task: the naming function says which connection each would provision.
+func (q *Queries) TaskStallPendingConnectionGrants(ctx context.Context, taskID *string) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskStallPendingConnectionGrants, taskID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []TaskStallPendingConnectionGrantsRow
+	var items []string
 	for rows.Next() {
-		var i TaskStallPendingConnectionGrantsRow
-		if err := rows.Scan(&i.ProjectID, &i.Kind, &i.ServerID); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
