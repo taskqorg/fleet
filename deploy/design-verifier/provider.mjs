@@ -10,9 +10,24 @@ const target = 'main';
 export const sha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const positive = value => Number.isSafeInteger(value) && value > 0;
 
-export class VerificationWait extends Error {}
+// A pending cause is a stable key compared by equality, never message text.
+// The default key is the class name; a site whose cause has a subject names it, for example `impact-unmapped:<path>`.
+// The default key names the throw site (file:line), so two different waits never share a cause.
+const siteOf = stack => {
+  const frame = String(stack).split('\n').slice(1).find(line => !/at (new \w+|VerificationWait|requireFact|throwSite)\b/.test(line)) ?? '';
+  return /([^/\s(]+:\d+):\d+\)?$/.exec(frame)?.[1] ?? 'unknown';
+};
+const throwSite = () => siteOf(new Error().stack);
+export class VerificationWait extends Error {
+  constructor(message, key, cause) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.key = key ?? `${new.target.name}@${throwSite()}`;
+  }
+}
+// Any other error is keyed by class and the site that created it.
+export const causeKey = error => error?.key ?? `${error?.constructor?.name ?? 'Error'}@${siteOf(error?.stack)}`;
 export class RendererBusy extends VerificationWait {
-  constructor() { super('Protected VM is busy. The renderer will retry.'); }
+  constructor() { super('Protected VM is busy. The renderer will retry.', 'renderer-busy'); }
 }
 export class QueueModeUnconfirmed extends VerificationWait {}
 export class DesignBlocked extends Error {}

@@ -11,7 +11,7 @@ import { appId, DesignBlocked, githubCandidates, repo, repositoryId } from '../.
 import { openRepository } from '../../deploy/design-verifier/git.mjs';
 import { openAsyncRepository, runGitProcess } from '../../deploy/design-verifier/git-isolated.mjs';
 import { receiptStore } from '../../deploy/design-verifier/receipts.mjs';
-import { evaluate } from '../../deploy/design-verifier/verifier.mjs';
+import { evaluate, evaluateShared, PENDING_LIMIT_MS, settlePending } from '../../deploy/design-verifier/verifier.mjs';
 import { openSite } from '../../deploy/design-verifier/worker/site.mjs';
 import { registerImageOpenSelector } from '../../deploy/design-verifier/worker/image-journey.mjs';
 import { loadPolicy, measureImpact } from '../../deploy/design-verifier/parity.mjs';
@@ -285,6 +285,10 @@ test('the verifier gives each original head its own receipt and fences the cumul
 
   mutateQueuePage = (result, cursor) => cursor ? { ...result, errors: [{ type: 'FORBIDDEN' }] } : result;
   assert.match((await evaluate(group, deps)).reason, /did not confirm the live merge queue/);
+  // Queue-unconfirmed retry path: the same expiry rule concludes it.
+  const queueExpired = await evaluate(group, { ...deps, now: () => Date.now() + 16 * 60_000 });
+  assert.equal(queueExpired.conclusion, 'action_required');
+  assert.match(queueExpired.reason, /did not confirm the live merge queue.*no conclusion after 15 min/);
   mutateQueuePage = (result, cursor) => {
     if (cursor) result.data.repository.mergeQueue.entries.totalCount++;
     return result;
@@ -337,6 +341,19 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const pendingRenderer = await evaluate(unknown, { ...deps, rendererPending: true });
   assert.equal(pendingRenderer.conclusion, null);
   assert.match(pendingRenderer.reason, /temporarily unavailable/);
+  // The 15-minute clock is the verifier's own record per head (the mock runs carry no started_at).
+  const later = Date.now() + 16 * 60_000;
+  const expired = await evaluate(unknown, { ...deps, rendererPending: true, now: () => later });
+  assert.equal(expired.conclusion, 'action_required');
+  assert.match(expired.reason, /temporarily unavailable.*no conclusion after 15 min/);
+  const kept = await evaluate(unknown, { ...deps, rendererPending: true, now: () => later + 1000 });
+  assert.equal(kept.checkRunId, expired.checkRunId);
+  assert.equal(kept.conclusion, 'action_required');
+  // A different cause after the conclusion opens a new pending run with a new clock.
+  const changed = await evaluate(unknown, { ...deps, now: () => later + 2000 });
+  assert.equal(changed.conclusion, null);
+  assert.match(changed.reason, /unconfigured/);
+  assert.notEqual(changed.checkRunId, expired.checkRunId);
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };
@@ -519,4 +536,85 @@ test('lost mint response emits uncertainty without claiming token revocation', a
     await assert.rejects(mintDesignToken(async () => { throw Object.assign(Error('server failed'), { status:503 }); }, '/fixture', 'redacted', {}));
     assert.match(lines[0], /issuance outcome unconfirmed/);
   } finally { console.error = original; }
+});
+
+test('plain errors from different sites are different causes', async () => {
+  const { causeKey } = await import('../../deploy/design-verifier/provider.mjs');
+  const a = () => new Error('HTTP 503');
+  const b = () => new Error('HTTP 503');
+  assert.notEqual(causeKey(a()), causeKey(b()));
+  assert.equal(causeKey(Object.assign(new Error('x'), { key: 'named' })), 'named');
+});
+
+test('the pending rule keys causes by equality, keeps one run clock, and never outlives its record', async t => {
+  const path = mkdtempSync(join(tmpdir(), 'fleet-pending-'));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const receipts = await receiptStore(path, 'e'.repeat(40), {});
+  const head = 'a'.repeat(40), M = PENDING_LIMIT_MS, t0 = 1_000_000;
+  const settle = async (key, now) => { const r = await settlePending(receipts, head, key, 'wait ' + key, now); await r.confirm(); return r; };
+  // foo.ts and foo.tsx are different causes: after foo.tsx concluded, foo.ts opens a new run.
+  assert.equal((await settle('impact-unmapped:app/src/foo.tsx', t0)).conclusion, null);
+  assert.equal((await settle('impact-unmapped:app/src/foo.tsx', t0 + M)).conclusion, 'action_required');
+  assert.equal((await settle('impact-unmapped:app/src/foo.tsx', t0 + M + 1)).conclusion, 'action_required');
+  assert.equal((await settle('impact-unmapped:app/src/foo.ts', t0 + M + 2)).conclusion, null);
+  // A cause change inside an open run keeps its clock, so the run still ends within the limit.
+  assert.equal((await settle('b', t0 + M + 2 + M / 2)).conclusion, null);
+  const last = await settle('c', t0 + M + 2 + M);
+  assert.equal(last.conclusion, 'action_required');
+  assert.match(last.reason, /wait c.*no conclusion after 15 min/);
+  // A conclusion GitHub refused is not saved: a new cause then still ends the same open run.
+  const open = 'd'.repeat(40);
+  await settlePending(receipts, open, 'one', 'wait one', t0);
+  const refused = await settlePending(receipts, open, 'one', 'wait one', t0 + M); // confirm() never called
+  assert.equal(refused.conclusion, 'action_required');
+  assert.equal((await settlePending(receipts, open, 'two', 'wait two', t0 + M + 1)).conclusion, 'action_required');
+  // After A expired, B's clock is saved before B's run is published; a refused B publication
+  // leaves A's confirmed conclusion in place, and an unconfirmed B run still ends within the limit.
+  const swap = 'b'.repeat(40);
+  await (await settlePending(receipts, swap, 'A', 'wait A', t0)).confirm();
+  await (await settlePending(receipts, swap, 'A', 'wait A', t0 + M)).confirm();
+  assert.equal((await settlePending(receipts, swap, 'B', 'wait B', t0 + M + 1)).conclusion, null); // confirm() never called
+  const backToA = await settlePending(receipts, swap, 'A', 'wait A', t0 + M + 2);
+  assert.equal(backToA.conclusion, 'action_required');
+  assert.match(backToA.reason, /wait A.*no conclusion after 15 min/);
+  const bExpired = await settlePending(receipts, swap, 'B', 'wait B', t0 + 2 * M + 1);
+  assert.equal(bExpired.conclusion, 'action_required');
+  assert.match(bExpired.reason, /wait B.*no conclusion after 15 min/);
+  // A stored record is validated: an older {since} record keeps its start, an unusable one concludes at once.
+  const { writeFileSync: write } = await import('node:fs');
+  const old = 'c'.repeat(40);
+  write(join(path, 'pending', old + '.json'), JSON.stringify({ key: 'k', since: t0, reason: 'r' }));
+  assert.equal((await settlePending(receipts, old, 'k', 'wait', t0 + M)).conclusion, 'action_required');
+  for (const body of ['null', '{"key":"k","run":"x"}', '{broken', JSON.stringify({ key: 'k', run: t0 + 10 * M }),
+    JSON.stringify({ key: 'k', run: t0, expired: true })]) {
+    write(join(path, 'pending', old + '.json'), body);
+    assert.match((await settlePending(receipts, old, 'k', 'wait', t0)).reason, /pending clock is unavailable/);
+  }
+  // Storage that cannot be read concludes at once.
+  const broken = { readPending: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } };
+  assert.equal((await settlePending(broken, head, 'k', 'wait k', t0)).conclusion, 'action_required');
+  // After A expired, a refused clock write for B concludes B at once instead of opening an unclocked run.
+  const unwritable = { readPending: async () => ({ key: 'A', run: t0, reason: 'wait A (no conclusion after 15 min)', expired: true }),
+    writePending: async () => { throw Object.assign(new Error('read-only'), { code: 'EROFS' }); } };
+  for (const now of [t0 + M + 1, t0 + 3 * M]) {
+    const r = await settlePending(unwritable, head, 'B', 'wait B', now);
+    assert.equal(r.conclusion, 'action_required');
+    assert.match(r.reason, /wait B.*pending clock is unavailable/);
+  }
+  // A changing candidate list leaves the concluded shared-head check on one run.
+  const published = [];
+  const checks = { publish: async (h, id, conclusion, summary) => { published.push({ id, conclusion, summary });
+    return { checkRunId: 1, externalId: id, head: h, conclusion }; } };
+  const provider = { assertCurrent: async () => {} };
+  const sharedHead = 'f'.repeat(40);
+  const three = ['1', '2', '3'].map(number => ({ kind: 'pull_request', number, head: sharedHead }));
+  let now = t0;
+  const shared = candidates => evaluateShared(sharedHead, candidates, { provider, receipts, checks, now: () => now });
+  assert.equal((await shared(three)).conclusion, null);
+  now = t0 + M;
+  assert.equal((await shared(three)).conclusion, 'action_required');
+  await shared(three.slice(1));
+  assert.equal(published.at(-1).conclusion, 'action_required');
+  assert.equal(published.at(-1).id, published.at(-2).id);
+  assert.match(published.at(-1).summary, /multiple active provider identities.*no conclusion after 15 min/);
 });

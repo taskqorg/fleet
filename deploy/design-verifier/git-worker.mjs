@@ -11,5 +11,5 @@ try {
   const value = method === 'changes' ? candidateChanges(git.dir, ...args) : git[method](...args);
   process.stdout.write(JSON.stringify({ ok: true, value: method === 'archive' ? value.toString('base64') : value }));
 } catch (error) {
-  process.stdout.write(JSON.stringify({ ok: false, type: error.constructor.name, message: error.message }));
+  process.stdout.write(JSON.stringify({ ok: false, type: error.constructor.name, message: error.message, key: error.key }));
 }

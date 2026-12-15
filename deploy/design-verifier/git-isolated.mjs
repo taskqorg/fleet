@@ -134,7 +134,7 @@ export function openAsyncRepository(state, { signal, onUnconfirmed } = {}) {
     if (!reply.ok) {
       if (reply.type === 'ProtectedDesignRejection') throw new ProtectedDesignRejection(reply.message);
       if (reply.type === 'DesignBlocked') throw new DesignBlocked(reply.message);
-      if (reply.type === 'VerificationWait') throw new VerificationWait(reply.message);
+      if (reply.type === 'VerificationWait') throw new VerificationWait(reply.message, typeof reply.key === 'string' ? reply.key : undefined);
       throw new Error('Git operation failed');
     }
     return method === 'archive' ? Buffer.from(reply.value, 'base64') : reply.value;

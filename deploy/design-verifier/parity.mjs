@@ -115,13 +115,13 @@ function worker({ directory, scripts, compareFile }, job, args, bytes, max, time
   else params.push('--ro-bind', scripts, '/trusted', '--', runtimeDir + '/node/bin/node', '/trusted/' + job + '.mjs', ...args);
 
   if (signal?.aborted) return Promise.reject(new VerificationWait('Isolated worker stopped'));
-  const child = spawn('/usr/bin/bwrap', params, { env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn('/usr/bin/bwrap', params, { env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'pipe'] });
   return collectLocalWorker(child, { job, bytes, max, timeout, signal, onUnconfirmed });
 }
 
 export function collectLocalWorker(child, { job, bytes, max, timeout, signal, onUnconfirmed, cleanupTimeout = 3000 }) {
   return new Promise((accept, reject) => {
-    let failure, cleanupTimer;
+    let failure, cleanupTimer, startError;
     const clear = () => {
       clearTimeout(timer);
       clearTimeout(cleanupTimer);
@@ -134,8 +134,10 @@ export function collectLocalWorker(child, { job, bytes, max, timeout, signal, on
         clear();
         child.stdin.destroy();
         child.stdout.destroy();
+        child.stderr?.destroy();
         child.unref();
-        reject(new VerificationWait('Isolated ' + job + ' cleanup unconfirmed'));
+        reject(new VerificationWait('Isolated ' + job + ' cleanup unconfirmed', undefined,
+          new Error(failure + (diagnostic ? ': ' + diagnostic : ''))));
         onUnconfirmed?.();
       }, cleanupTimeout);
       try { child.kill('SIGKILL'); } catch { /* The cleanup deadline still applies. */ }
@@ -143,20 +145,23 @@ export function collectLocalWorker(child, { job, bytes, max, timeout, signal, on
     const abort = () => kill('stopped');
     const timer = setTimeout(() => kill('watchdog expired'), timeout);
     const chunks = [];
-    let size = 0;
+    let size = 0, diagnostic = '';
+    // Keep a bounded tail of stderr only as the failure cause; it never reaches a result or a check.
+    child.stderr?.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-300); });
     child.stdin.on('error', () => {}); // Subprocess exit supplies the diagnostic.
     child.stdout.on('data', chunk => {
       size += chunk.length;
       if (size > max) kill('output exceeded its limit');
       else chunks.push(chunk);
     });
-    child.on('error', () => kill('could not start'));
+    child.on('error', error => { startError = error; kill('could not start'); });
     child.on('close', (code) => {
       clear();
       if (!failure && code === 0) return accept(Buffer.concat(chunks));
       if (!failure && job === 'build' && code === 42) return reject(new DesignBlocked('A selected dependency fingerprint differs in the isolated toolchain'));
       if (!failure && job === 'build' && code === 43) return reject(new DesignBlocked('The isolated production build or its output was invalid'));
-      reject(new VerificationWait('Isolated ' + job + ' ' + (failure ?? 'exited with status ' + code)));
+      reject(new VerificationWait('Isolated ' + job + ' ' + (failure ?? 'exited with status ' + code), undefined,
+        startError ?? (diagnostic ? new Error(diagnostic) : undefined)));
     });
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
@@ -235,8 +240,8 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
   let policy;
   try { policy = loadPolicy(read); }
   catch (err) {
-    if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent for ' + paths[0]);
-    throw new VerificationWait('The protected route policy could not be loaded');
+    if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent for ' + paths[0], 'impact-policy-absent:' + paths[0]);
+    throw new VerificationWait('The protected route policy could not be loaded', 'impact-policy-unreadable');
   }
   evidence.policy = policy.hash;
   const base = await git.diffBase(event);
@@ -254,7 +259,7 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
       pathsToCases[path] = row.cases;
     }
   }
-  if (unmapped.length) throw new VerificationWait('Protected impact has no matching content mapping for ' + unmapped[0]);
+  if (unmapped.length) throw new VerificationWait('Protected impact has no matching content mapping for ' + unmapped[0], 'impact-unmapped:' + unmapped[0]);
   return { ...event, paths: pathsToCases, policy };
 }
 

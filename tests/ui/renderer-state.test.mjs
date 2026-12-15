@@ -65,3 +65,42 @@ test('one-shot status cannot succeed with pending results or unavailable evidenc
   assert.equal(pollComplete({ provider: 'ready' }, 'ready', [{ state: 'unknown' }]), false);
   assert.equal(pollComplete({ provider: 'ready' }, 'unknown', []), false);
 });
+
+test('every probe error class records its real cause and the first failure time', async () => {
+  const { RendererBusy, VerificationWait } = await import('../../deploy/design-verifier/provider.mjs');
+  const state = {};
+  for (const error of [new RendererBusy(), new VerificationWait('Protected VM probe did not match guest release and runtime pins'),
+    new TypeError('socket closed'), 'plain string']) {
+    await refreshRenderer(state, () => ({ probe: async () => { throw error; } }));
+    assert.match(state.visualParityCause, /\S/);
+    assert.ok(state.visualParitySince);
+  }
+  assert.match(state.visualParityCause, /plain string/);
+  const first = state.visualParitySince;
+  await refreshRenderer(state, () => ({ probe: async () => { throw new Error('again'); } }));
+  assert.equal(state.visualParitySince, first);
+  assert.match(state.visualParityCause, /Error: again/);
+  await refreshRenderer(state, () => ({ probe: async () => ({}) }));
+  assert.equal(state.visualParitySince, undefined);
+  assert.equal(state.visualParityCause, undefined);
+});
+
+test('the status keeps the underlying diagnostic of a wrapped probe error', async () => {
+  const { VerificationWait } = await import('../../deploy/design-verifier/provider.mjs');
+  const state = {};
+  const wrapped = new VerificationWait('Protected VM execution or identity could not be confirmed', undefined,
+    Object.assign(new Error('connect ENOENT /run/fleet-design-vm/broker.sock'), { code: 'ENOENT' }));
+  await refreshRenderer(state, () => ({ probe: async () => { throw wrapped; } }));
+  assert.match(state.visualParityCause, /identity could not be confirmed.*<- Error: connect ENOENT/);
+});
+
+test('an abort without an error keeps the recorded probe cause', async () => {
+  const { rendererController } = await import('../../deploy/design-verifier/renderer-state.mjs');
+  const state = {};
+  let failed;
+  const manager = rendererController(state, onUnavailable => { failed = onUnavailable; return { probe: async () => ({}), measure: async () => {} }; });
+  manager.start(); await manager.wait();
+  failed(new Error('watchdog expired: chromium crashed'));
+  failed();
+  assert.match(state.visualParityCause, /watchdog expired: chromium crashed/);
+});
