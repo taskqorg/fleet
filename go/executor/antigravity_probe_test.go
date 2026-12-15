@@ -37,7 +37,7 @@ func TestAntigravitySandboxProbeChecksGitEvidence(t *testing.T) {
 		{"git object write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"error: insufficient permission for adding an object to repository database"}}}'`, gitObjectWriteFailure, false, false},
 		{"git lock write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: Unable to create '\''/scratch/repo/.git/worktrees/worktree/index.lock'\'': Permission denied"}}}'`, "Permission denied", false, false},
 		{"git ref lock write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: cannot lock ref '\''HEAD'\'': Unable to create '\''/scratch/repo/.git/refs/heads/fleet/antigravity-probe.lock'\'': Permission denied"}}}'`, "Permission denied", false, false},
-		{"denial detail carries the scrubbed excerpt", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"stderr":"` + strings.Repeat("x", antigravityProbeExcerptMax+1) + `\n/bin/bash: /home/alice/repo/fleet-probe.txt: Permission denied"}}}}'`, "Permission denied\nTool output: bash: fleet-probe.txt: Permission denied", false, false},
+		{"denial detail carries the scrubbed excerpt", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"stderr":"` + strings.Repeat("x", 5000) + `\n/bin/bash: /home/alice/repo/fleet-probe.txt: Permission denied"}}}}'`, "Permission denied\nDenial: sandbox write denied (permission denied): bash, fleet-probe.txt (1 line)", false, false},
 		{"probe file write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"stderr":"/bin/bash: fleet-probe.txt: Permission denied"}}}}'`, "Permission denied", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -478,95 +478,76 @@ func TestAntigravitySandboxPromptChecksQuotaAtWrite(t *testing.T) {
 	}
 }
 
-func TestAntigravityProbeOutputExcerpt(t *testing.T) {
+func TestAntigravityProbeDenialSummary(t *testing.T) {
 	const deny = ": Permission denied"
-	cases := []struct{ in, want string }{
-		// Earlier review rounds (F2, F3, coordinator round 1).
-		{"touch: cannot touch '/home/u/.local/share/fleet/wt/fleet-probe.txt': Read-only file system", "touch: cannot touch 'fleet-probe.txt': Read-only file system"},
-		{`fatal: Unable to create 'C:\Users\alice\work\repo\.git\index.lock'` + deny, "fatal: Unable to create 'index.lock'" + deny},
-		{"fatal: Unable to create '/Users/Alice Smith/work/repo/.git/index.lock': Operation not permitted", "fatal: Unable to create '[redacted] index.lock': Operation not permitted"},
-		{"sh: cannot create output/status" + deny, "sh: cannot create status" + deny},
-		{"sh: /a/b/c/fleet-probe.txt" + deny, "sh: fleet-probe.txt" + deny},
-		{"sandbox=[/private/team/repo] sh: fleet-probe.txt" + deny, "repo] sh: fleet-probe.txt" + deny},
-		{"x,/private/team/repo;(/private/team/z)" + deny, "z)" + deny},
-		{`fatal: Unable to create "C:\Users\alice\it's\repo\x.lock"` + deny, `fatal: Unable to create "x.lock"` + deny},
-		{`open "\\server\alice\share\o'neil\f.txt"` + deny, `open "f.txt"` + deny},
-		{"sh: output/cache=/team/repo/status" + deny, "sh: status" + deny},
-		{"sh: output/f(/team/repo/status" + deny, "sh: status" + deny},
-		{"/home/alice" + deny, "[redacted]" + deny},
-		{"sh: /Users/Alice Smith/work/repo/x" + deny, "sh: [redacted] x" + deny},
-		{`C:\Users\Alice Smith\work\x` + deny, "[redacted] x" + deny},
-		{"/Users/Alice Smith" + deny, "[redacted] [redacted]" + deny},
-		{"file:///Users/alice/work/repo/x" + deny, "x" + deny},
-		{"https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz@github.com/o/r" + deny, "r" + deny},
-		{"TOKEN=abc123 GITHUB_API_KEY = zz9 sh: x" + deny, "TOKEN=[redacted] GITHUB_API_KEY = [redacted] sh: x" + deny},
-		{"Authorization: Bearer abc.def ghp_abcdefghijklmnopqrstuvwxyz0123" + deny, "Authorization: Bearer [redacted] [redacted]" + deny},
-		{"sh: /tmp/keys" + deny, "sh: keys" + deny},
-		// Coordinator round 2 (deny-by-default).
-		{"error:/Users/alice/work/x" + deny, "x" + deny},
-		{"file:/Users/alice/work/x" + deny, "x" + deny},
-		{"x=/Users/alice/work/x" + deny, "x" + deny},
-		{"x=/Users/alice" + deny, "[redacted]" + deny},
-		{"output/cache=/Users/alice/x" + deny, "x" + deny},
-		{`{"token":"s3cr3tvalue"}` + deny, `{"token":"[redacted]"}` + deny},
-		{`{"api_key": "abc123"}` + deny, `{"api_key": "[redacted]"}` + deny},
-		{"password is hunter2" + deny, "password is [redacted]" + deny},
-		{"token abc123" + deny, "token [redacted]" + deny},
-		{"cookie=sessionid42 auth: s3cr3tvalue" + deny, "cookie=[redacted] auth: [redacted]" + deny},
-		{"secret 'hunter2'" + deny, "secret '[redacted]'" + deny},
-		{"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl" + deny, "[redacted]" + deny},
-		{"glpat-abcdefghijklmnop1234" + deny, "[redacted]" + deny},
-		{"AIzaSyA1234567890abcdefghij" + deny, "[redacted]" + deny},
-		{"-----BEGIN RSA PRIVATE KEY----- MIIEsecretbody -----END RSA PRIVATE KEY----- sh: x" + deny, "sh: x" + deny},
-		{"/home/alice/.gitconfig" + deny, ".gitconfig" + deny},
-		{"~alice/work/x" + deny, "x" + deny},
-		{"~alice" + deny, "[redacted]" + deny},
-		{"''/home/alice/x''" + deny, "''x''" + deny},
-		{"''/home/alice''" + deny, "''[redacted]''" + deny},
-		{"alice@example.com" + deny, "[email]" + deny},
-		{"git push alice.smith+ci@corp.example.org:repo" + deny, "git push [email]:repo" + deny},
-	}
-	leaks := []string{"alice", "Alice", "Smith", "hunter2", "s3cr3t", "abc123", "zz9", "sessionid", "eyJ", "glpat", "AIza", "MII", "ghs_", "ghp_", "example", "/Users", "/home", "team/", "private"}
-	for _, c := range cases {
-		got := antigravityProbeOutputExcerpt([]any{c.in})
-		if got != "\nTool output: "+c.want {
-			t.Errorf("%q\n got %q\nwant %q", c.in, got, "\nTool output: "+c.want)
+	for _, c := range []struct{ in, want string }{
+		{"/bin/bash: fleet-probe.txt" + deny, "sandbox write denied (permission denied): bash, fleet-probe.txt (1 line)"},
+		{"touch: cannot touch '/home/u/.local/share/fleet/wt/fleet-probe.txt': Read-only file system", "sandbox write denied (read-only file system): touch, fleet-probe.txt (1 line)"},
+		{"fatal: Unable to create '/scratch/repo/.git/worktrees/w/index.lock': Operation not permitted", "sandbox write denied (operation not permitted): git, index.lock (1 line)"},
+		{`fatal: cannot lock ref 'HEAD': Unable to create 'C:\x\refs\heads\fleet\antigravity-probe.lock'` + deny, "sandbox write denied (permission denied): git, antigravity-probe.lock (1 line)"},
+		{"sh: cannot create output/status" + deny, "sandbox write denied (permission denied): sh, status (1 line)"},
+		{"error: " + gitObjectWriteFailure + " .git/objects", "git object write denied: git (1 line)"},
+		{"sh: /home/alice" + deny, "sandbox write denied (permission denied): sh, [file] (1 line)"},
+		{"weird-tool: alice.smith" + deny, "sandbox write denied (permission denied): [file] (1 line)"},
+		{"sh: x.txt" + deny + "\nnoise\nsh: y.txt" + deny, "sandbox write denied (permission denied): sh, x.txt (2 lines)"},
+	} {
+		if got := antigravityProbeDenialSummary([]any{c.in}); got != "\nDenial: "+c.want {
+			t.Errorf("%q\n got %q\nwant %q", c.in, got, "\nDenial: "+c.want)
 		}
-		for _, leak := range leaks {
-			if strings.Contains(got, leak) {
-				t.Errorf("%q leaked %q: %q", c.in, leak, got)
+	}
+	// Adversarial lines from the review rounds: no output text but the allowlisted parts may reach the summary.
+	adversarial := []string{
+		"/home/alice/.local/share/fleet/wt/fleet-probe.txt", `C:\Users\alice\work\repo\.git\index.lock`, "'/Users/Alice Smith/work/repo/.git/index.lock'",
+		"/a/b/c/alice", "sandbox=[/private/team/repo] sh: fleet-probe.txt", "x,/private/team/repo;(/private/team/z)",
+		`"C:\Users\alice\it's\repo\x.lock"`, `"\\server\alice\share\o'neil\f.txt"`, "output/cache=/team/repo/status", "output/f(/team/repo/status",
+		"/home/alice", "/Users/Alice Smith/work/repo/x", `C:\Users\Alice Smith\work\x`, "/Users/Alice Smith", "file:///Users/alice/work/repo/x",
+		"https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz@github.com/o/r", "TOKEN=abc123 GITHUB_API_KEY = zz9 sh: x",
+		"Authorization: Bearer abc.def ghp_abcdefghijklmnopqrstuvwxyz0123", "error:/Users/alice/work/x", "file:/Users/alice/work/x",
+		"x=/Users/alice/work/x", "x=/Users/alice", "output/cache=/Users/alice/x", `{"token":"s3cr3tvalue"}`, `{"api_key": "abc123"}`,
+		"password is hunter2", "token abc123", "cookie=sessionid42 auth: s3cr3tvalue", "secret 'hunter2'",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl", "glpat-abcdefghijklmnop1234", "AIzaSyA1234567890abcdefghij",
+		"-----BEGIN RSA PRIVATE KEY----- MIIEsecretbody -----END RSA PRIVATE KEY-----", "/home/alice/.gitconfig", "~alice/work/x", "~alice",
+		"''/home/alice/x''", "''/home/alice''", "alice@example.com", "git push alice.smith+ci@corp.example.org:repo",
+		// Round 3: the 11 leaks at 1ff801ac.
+		"https://h/x?path=/home/alice/a&token=abc123", "Authorization:Bearer short123", "%2Fhome%2Falice%2Fx", "token%3Dabc123",
+		"csrftoken=abc123", "session=abc123", "PASS=hunter2", "pwd=hunter2", "mysql -phunter2", "ghp_abcdefghij klmnopqrstuvwxyz0123",
+		"/home∕alice∕x", "alice@localhost", "uid=1000(alice) gid=1000(alice)", "'alice'", `"alice"`, "alice", "alice.txt.alice",
+		"/home/alice/" + strings.Repeat("a", 30) + ".txt", "sk-abcdefghijklmnopqrstuvwxyz", "AKIAABCDEFGHIJKLMNOP",
+	}
+	forbidden := []string{"alice", "Alice", "Smith", "hunter2", "s3cr3t", "abc123", "short123", "zz9", "sessionid", "eyJ", "glpat", "AIza", "MII",
+		"ghs_", "ghp_", "sk-", "AKIA", "example", "localhost", "1000", "%2F", "%3D", "home", "Users", "∕", "token", "Bearer", "private", "team", "repo/", "path=", "aaaaaaaaaaaaaaaaaaaa"}
+	inputs := 0
+	for _, text := range adversarial {
+		for _, line := range []string{
+			"sh: " + text + deny,
+			text + deny,
+			"fatal: Unable to create '" + text + "'" + deny,
+			"touch: cannot touch " + text + ": Read-only file system",
+			text + " error: " + gitObjectWriteFailure,
+		} {
+			inputs++
+			got := antigravityProbeDenialSummary([]any{map[string]any{"stderr": line}})
+			if !strings.HasPrefix(got, "\nDenial: ") {
+				t.Errorf("%q gave no summary: %q", line, got)
+			}
+			for _, leak := range forbidden {
+				if strings.Contains(got, leak) {
+					t.Errorf("%q leaked %q: %q", line, leak, got)
+				}
 			}
 		}
 	}
-	// A multi-line PEM block is dropped even when its body carries a denial.
-	if got := antigravityProbeOutputExcerpt([]any{"-----BEGIN PRIVATE KEY-----\nMIIEbody" + deny + "\n-----END PRIVATE KEY-----\nsh: x" + deny}); got != "\nTool output: sh: x"+deny {
-		t.Errorf("PEM block kept: %q", got)
+	if inputs < 79 {
+		t.Fatalf("only %d adversarial inputs", inputs)
 	}
-	// F4 and the review: only denied lines survive, so earlier output in the same string or nested item cannot
-	// displace the denial, and the Git object-write denial counts as one.
-	filler := strings.Repeat("x", antigravityProbeExcerptMax+1)
-	for _, output := range []any{
-		[]any{filler + "\nsh: fleet-probe.txt" + deny},
-		[]any{map[string]any{"stderr": filler + "\nsecret /home/alice\nsh: fleet-probe.txt" + deny}},
-		[]any{filler, "error: " + gitObjectWriteFailure + " .git/objects"},
-	} {
-		got := antigravityProbeOutputExcerpt(output)
-		if strings.Contains(got, "xxx") || strings.Contains(got, "secret") || !strings.Contains(got, "fleet-probe.txt"+deny) && !strings.Contains(got, gitObjectWriteFailure) {
-			t.Errorf("excerpt kept other output or lost the denial: %q", got)
-		}
-	}
-	got := antigravityProbeOutputExcerpt([]any{strings.Repeat("sh: fleet-probe.txt"+deny+"\n", 400)})
-	if len(got)-len("\nTool output: ") > antigravityProbeExcerptMax {
-		t.Fatalf("excerpt unbounded: %d bytes", len(got))
-	}
-	if got := antigravityProbeOutputExcerpt([]any{"no denial here"}); got != "" {
-		t.Fatalf("excerpt without a denied line: %q", got)
+	if got := antigravityProbeDenialSummary([]any{strings.Repeat("x", 5000), "no denial"}); got != "" {
+		t.Fatalf("summary without a denial: %q", got)
 	}
 }
 
 func TestAntigravityProbeDenialIsNotTimeout(t *testing.T) {
 	for _, text := range []string{"timed out", "deadline exceeded", "no answer from the cli"} {
-		err := antigravityProbeDenial("Permission denied" + antigravityProbeOutputExcerpt([]any{"sh: fleet-probe.txt: Permission denied; helper " + text}))
+		err := antigravityProbeDenial("Permission denied" + antigravityProbeDenialSummary([]any{"sh: fleet-probe.txt: Permission denied; helper " + text}))
 		if isAntigravityProbeTimeout(err) {
 			t.Fatalf("denial reclassified as timeout for %q", text)
 		}

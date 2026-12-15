@@ -44,7 +44,7 @@ func isAntigravityProbeTimeout(err error) bool {
 	if err == nil {
 		return false
 	}
-	// A confirmed denial stays a failure even when its excerpt mentions a timeout.
+	// A confirmed denial stays a failure whatever its summary says.
 	var denial antigravityProbeDenial
 	if errors.As(err, &denial) {
 		return false
@@ -672,7 +672,7 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 		}
 		if status, update := antigravityToolResult(event); status == "failed" || status == "completed" {
 			if denial := antigravityProbeCommandDenial([]any{update.RawOutput, update.Content.V}, session.root); denial != "" {
-				return nil, false, antigravityProbeDenial(denial + antigravityProbeOutputExcerpt([]any{update.RawOutput, update.Content.V}))
+				return nil, false, antigravityProbeDenial(denial + antigravityProbeDenialSummary([]any{update.RawOutput, update.Content.V}))
 			}
 			if status == "failed" {
 				return nil, false, antigravityProbeUnavailable(antigravityToolFailure)
@@ -698,7 +698,7 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 }
 
 // Failed tool output may contain arbitrary text. The host Problem keeps the known diagnostic or a fixed failure
-// reason; a confirmed denial adds only its denied lines, scrubbed deny-by-default (antigravityProbeOutputExcerpt).
+// reason; a confirmed denial adds only a fixed allowlist summary (antigravityProbeDenialSummary), never output text.
 func antigravityFailureLine(detail string) string {
 	for _, line := range []string{gitfileFailure, "Read-only file system", "Permission denied", "Operation not permitted"} {
 		if strings.Contains(strings.ToLower(detail), strings.ToLower(line)) {
@@ -760,19 +760,24 @@ func antigravityProbeCommandDenial(output any, work string) string {
 	return ""
 }
 
-const antigravityProbeExcerptMax = 4000
-
 var (
-	antigravityProbePEM    = regexp.MustCompile(`(?s)-----BEGIN[^\n]*?-----.*?(?:-----END[^\n]*?-----|$)`)
-	antigravityProbeEmail  = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
-	antigravityProbeOpaque = regexp.MustCompile(`^[A-Za-z0-9_\-+/=.]{20,}$`)
+	antigravityProbeSafeFile = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
+	antigravityProbeQuoted   = regexp.MustCompile(`'([^']*)'|"([^"]*)"`)
+	// Programs the summary may name. Anything else is left out.
+	antigravityProbeTools = []string{"bash", "sh", "git", "node", "python", "touch", "mkdir", "cp", "mv", "pwsh", "cmd"}
+	// Extensionless file names the probe and Git write. Other names without an extension could be user names.
+	antigravityProbeBareFiles = []string{"HEAD", "ORIG_HEAD", "FETCH_HEAD", "index", "config", "status", "packed-refs", "objects"}
 )
 
-// antigravityProbeKeyWords are the key-like words whose next word is always redacted.
-var antigravityProbeKeyWords = []string{"token", "password", "passwd", "secret", "key", "auth", "apikey", "authorization", "cookie", "credential", "credentials"}
-
-// antigravityProbeHomes are path segments whose next segment is a user name.
-var antigravityProbeHomes = []string{"users", "home"}
+// antigravityProbeKnownName accepts Git's extensionless names, Git dotfiles and names with a known extension, so a
+// bare word or a dotted user name such as alice.smith is never echoed.
+func antigravityProbeKnownName(name string) bool {
+	if slices.Contains(antigravityProbeBareFiles, name) || slices.Contains([]string{".git", ".gitconfig", ".gitignore", ".gitmodules", ".gitattributes"}, name) {
+		return true
+	}
+	dot := strings.LastIndexByte(name, '.')
+	return dot > 0 && slices.Contains([]string{"txt", "lock", "json", "pack", "idx", "keep", "tmp", "log", "yml", "yaml", "md", "sh", "ps1", "cfg", "conf", "toml"}, strings.ToLower(name[dot+1:]))
+}
 
 // antigravityProbeText flattens tool output to its raw strings, one per line, so quotes and backslashes are not JSON-escaped.
 func antigravityProbeText(v any) string {
@@ -797,122 +802,100 @@ func antigravityProbeText(v any) string {
 	return ""
 }
 
-func antigravityProbeDeniedLine(line string) bool {
-	return antigravityFailureLine(line) != antigravityToolFailure || strings.Contains(line, gitObjectWriteFailure)
+// antigravityProbeDenialKind classifies one raw output line, or returns "" when it carries no denial.
+func antigravityProbeDenialKind(line string) string {
+	if strings.Contains(line, gitObjectWriteFailure) {
+		return "git object write denied"
+	}
+	switch antigravityFailureLine(line) {
+	case gitfileFailure:
+		return "gitfile invalid"
+	case "Read-only file system":
+		return "sandbox write denied (read-only file system)"
+	case "Permission denied":
+		return "sandbox write denied (permission denied)"
+	case "Operation not permitted":
+		return "sandbox write denied (operation not permitted)"
+	}
+	return ""
 }
 
-// antigravityProbeKeyWord reports whether word ends in a key-like word, such as GITHUB_API_KEY or "api_key".
-func antigravityProbeKeyWord(word string) bool {
-	parts := strings.FieldsFunc(strings.ToLower(word), func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
-	})
-	if len(parts) == 0 {
-		return false
-	}
-	last := parts[len(parts)-1]
-	return slices.Contains(antigravityProbeKeyWords, last) ||
-		len(parts) > 1 && slices.Contains(antigravityProbeKeyWords, parts[len(parts)-2]+last)
-}
+// antigravityProbeLockName is the scratch branch lock; it is the one known name of 20 or more characters.
+const antigravityProbeLockName = "antigravity-probe.lock"
 
-// antigravityProbeTrim splits a token into leading punctuation, its core and trailing punctuation.
-func antigravityProbeTrim(token string) (lead, core, tail string) {
-	const punct = "'\"`()[]{}<>,;:"
-	core = strings.TrimLeft(token, punct)
-	lead = token[:len(token)-len(core)]
-	trimmed := strings.TrimRight(core, punct)
-	return lead, trimmed, core[len(trimmed):]
-}
-
-// antigravityProbeScrubCore applies the deny-by-default rules to one token core. home reports that the core ends with a
-// user name right after a home segment, so the caller can also redact the rest of a name split by a space.
-func antigravityProbeScrubCore(core string) (out string, home bool) {
-	if core == "" {
-		return "", false
-	}
-	if !strings.ContainsAny(core, `/\`) {
-		switch {
-		case strings.HasPrefix(core, "~"):
-			return "[redacted]", true
-		case antigravityProbeOpaque.MatchString(core):
-			return "[redacted]", false
-		}
-		return core, false
-	}
-	parts := strings.FieldsFunc(core, func(r rune) bool { return r == '/' || r == '\\' })
-	if len(parts) == 0 {
-		return "", false
-	}
-	last := parts[len(parts)-1]
-	if len(parts) == 1 && strings.HasPrefix(core, "~") || len(parts) > 1 && slices.Contains(antigravityProbeHomes, strings.ToLower(parts[len(parts)-2])) {
-		return "[redacted]", true
-	}
-	if antigravityProbeOpaque.MatchString(last) || strings.HasPrefix(last, "~") {
-		return "[redacted]", false
-	}
-	return last, false
-}
-
-// antigravityProbeScrubLine applies the deny-by-default rule to one kept denial line, token by token: a token with a
-// path keeps only its final component (nothing when that component is a user name), opaque tokens of 20 or more
-// characters and every word after a key-like word are redacted, and emails become [email].
-func antigravityProbeScrubLine(line string) string {
-	line = antigravityProbeEmail.ReplaceAllString(line, "[email]")
-	tokens := strings.Fields(line)
-	redactNext, afterHome := false, false
-	for i, token := range tokens {
-		lead, core, tail := antigravityProbeTrim(token)
-		lower := strings.ToLower(core)
-		switch {
-		case redactNext && (lower == "is" || lower == "=" || lower == "bearer" || lower == "basic" || core == ""):
-			// Separators between a key-like word and its value keep the value redacted.
-		case redactNext:
-			tokens[i], redactNext = lead+"[redacted]"+tail, false
-			continue
-		case afterHome && !strings.ContainsAny(core, `/\`):
-			tokens[i], afterHome = lead+"[redacted]"+tail, false
-			continue
-		}
-		afterHome = false
-		// key=value, "token":"value" and similar inside one token.
-		if at := strings.IndexAny(core, "=:"); at > 0 && antigravityProbeKeyWord(core[:at]) && !strings.ContainsAny(core[:at], `/\`) {
-			value := strings.TrimLeft(core[at+1:], "'\"`")
-			if value == "" {
-				tokens[i], redactNext = lead+core+tail, true
-			} else {
-				tokens[i] = lead + core[:at+1] + core[at+1:len(core)-len(value)] + "[redacted]" + tail
-			}
-			continue
-		}
-		if !strings.ContainsAny(core, `/\`) && antigravityProbeKeyWord(core) && strings.TrimLeft(core, "'\"`") != "" {
-			tokens[i], redactNext = lead+core+tail, true
-			continue
-		}
-		scrubbed, home := antigravityProbeScrubCore(core)
-		tokens[i] = lead + scrubbed + tail
-		afterHome = home && tail == ""
-	}
-	return strings.Join(tokens, " ")
-}
-
-// antigravityProbeOutputExcerpt keeps the denied lines of the command's output after the fixed diagnostic so the cause
-// can be read from the host's probe Detail (T-FLT-1068). PEM blocks are dropped, only lines that carry a recognized
-// denial are kept, and each kept line is scrubbed deny-by-default (antigravityProbeScrubLine). The excerpt is bounded
-// to antigravityProbeExcerptMax bytes.
-func antigravityProbeOutputExcerpt(output any) string {
-	var lines []string
-	for _, line := range strings.Split(antigravityProbePEM.ReplaceAllString(antigravityProbeText(output), ""), "\n") {
-		if line = strings.TrimSpace(line); line != "" && antigravityProbeDeniedLine(line) {
-			lines = append(lines, antigravityProbeScrubLine(line))
-		}
-	}
-	if len(lines) == 0 {
+// antigravityProbeTool names the program that reported the line, only when it is on the known list.
+func antigravityProbeTool(line string) string {
+	source, _, found := strings.Cut(strings.TrimSpace(line), ":")
+	if !found {
 		return ""
 	}
-	text := strings.Join(lines, "\n")
-	if len(text) > antigravityProbeExcerptMax {
-		text = strings.ToValidUTF8(text[:antigravityProbeExcerptMax], "")
+	parts := strings.FieldsFunc(source, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) == 0 {
+		return ""
 	}
-	return "\nTool output: " + text
+	name := strings.TrimSuffix(strings.ToLower(parts[len(parts)-1]), ".exe")
+	if name == "fatal" || name == "error" {
+		name = "git"
+	}
+	if slices.Contains(antigravityProbeTools, name) {
+		return name
+	}
+	return ""
+}
+
+// antigravityProbeFile names the denied target's final component, or [file] when it could identify a person or secret.
+func antigravityProbeFile(line string) string {
+	var target string
+	if quoted := antigravityProbeQuoted.FindAllStringSubmatch(line, -1); len(quoted) > 0 {
+		last := quoted[len(quoted)-1]
+		target = last[1] + last[2]
+	} else if fields := strings.Split(strings.TrimSpace(line), ": "); len(fields) >= 3 {
+		target = fields[len(fields)-2]
+	} else {
+		return ""
+	}
+	parts := strings.FieldsFunc(target, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) == 0 {
+		return "[file]"
+	}
+	name := parts[len(parts)-1]
+	switch {
+	case !antigravityProbeSafeFile.MatchString(name), len(name) >= 20 && name != antigravityProbeLockName, strings.HasPrefix(target, "~"),
+		len(parts) > 1 && slices.Contains([]string{"users", "home"}, strings.ToLower(parts[len(parts)-2])),
+		!antigravityProbeKnownName(name):
+		return "[file]"
+	}
+	return name
+}
+
+// antigravityProbeDenialSummary turns the denied command's raw output into a fixed allowlist summary for the host's
+// probe Detail (T-FLT-1068): the denial kind, the program name from a known list, the target file's final component
+// when it is safe, and the count of denial lines. No other output text is kept.
+func antigravityProbeDenialSummary(output any) string {
+	var kind, tool, file string
+	count := 0
+	for _, line := range strings.Split(antigravityProbeText(output), "\n") {
+		lineKind := antigravityProbeDenialKind(line)
+		if lineKind == "" {
+			continue
+		}
+		count++
+		if count == 1 {
+			kind, tool, file = lineKind, antigravityProbeTool(line), antigravityProbeFile(line)
+		}
+	}
+	if count == 0 {
+		return ""
+	}
+	summary := "\nDenial: " + kind
+	if parts := slices.DeleteFunc([]string{tool, file}, func(s string) bool { return s == "" }); len(parts) > 0 {
+		summary += ": " + strings.Join(parts, ", ")
+	}
+	unit := "lines"
+	if count == 1 {
+		unit = "line"
+	}
+	return fmt.Sprintf("%s (%d %s)", summary, count, unit)
 }
 
 func antigravityToolResult(event M) (status string, update acpUpdate) {
