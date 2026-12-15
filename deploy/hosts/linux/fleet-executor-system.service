@@ -1,0 +1,24 @@
+# Fleet executor as a root-owned system unit running as the unprivileged service user
+# (docs/designs/fleet-code-mode.md#trusted-install-paths). Install as root to /etc/systemd/system/, with the env file at
+# /etc/fleet/executor.env (root:fleet-agent 0640) and releases under /opt/fleet-agent/releases (root:root).
+# Replaces the user unit fleet-executor.service; remove that one after this starts. Worker scopes still use the service
+# user's own manager (linger on), so fleetwork.slice stays a user slice.
+[Unit]
+Description=Fleet executor
+After=network-online.target
+
+[Service]
+User=fleet-agent
+Group=fleet-agent
+EnvironmentFile=-/etc/fleet/executor.env
+ExecStart=/opt/fleet-agent/releases/current/fleet-executor
+KillMode=process
+OOMPolicy=continue
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+Environment=FLEET_TMP_SWEEP=owned
+
+[Install]
+WantedBy=multi-user.target
