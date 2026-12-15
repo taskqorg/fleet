@@ -736,22 +736,28 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 		grantOn       string
 		covered       bool
 		youtrack      bool
+		project       string // default specq
 	}{
-		{"short name fits any server", "specq-postgres", false, "same", false, false},
-		{"youtrack grant provisions none", "specq-youtrack", false, "same", false, true},
-		{"exact with server name", "specq-pds20-postgres", true, "same", true, false},
-		{"other kind", "specq-mysql", false, "same", false, false},
-		{"same kind other server", "specq-pds18-postgres", true, "same", false, false},
-		{"existing name the grant would not take", "specq-postgres", true, "same", false, false},
-		{"other task", "specq-postgres", false, "other", false, false},
-		{"none", "specq-postgres", false, "", false, false},
+		{"short name fits any server", "specq-postgres", false, "same", false, false, ""},
+		{"youtrack grant provisions none", "specq-youtrack", false, "same", false, true, ""},
+		{"exact with server name", "specq-pds20-postgres", true, "same", true, false, ""},
+		{"other kind", "specq-mysql", false, "same", false, false, ""},
+		{"same kind other server", "specq-pds18-postgres", true, "same", false, false, ""},
+		{"existing name the grant would not take", "specq-postgres", true, "same", false, false, ""},
+		{"other task", "specq-postgres", false, "other", false, false, ""},
+		{"none", "specq-postgres", false, "", false, false, ""},
+		// The project stem ends in the server id: the short name only looks server-qualified.
+		{"short name whose stem ends in the server", "specq-pds20-postgres", false, "same", false, false, "specq-pds20"},
 	}
 	for _, c := range cases {
+		if c.project == "" {
+			c.project = "specq"
+		}
 		for _, open := range []bool{false, true} {
 			e := openTestCoordinator(t, false)
 			id, other, run := newID(), newID(), newID()
 			lifecycleTask(t, e, id, newID(), run, "cancelled")
-			lifecycleSQL(t, e, `UPDATE task SET project_id='specq',state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id)
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id, c.project)
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 				task, err := taskLoad(q, id)
 				if err != nil {
@@ -803,13 +809,13 @@ func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
 				}
 				lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('pds20','10.0.0.20','ssh-ed25519 AAAA',now()),('pds18','127.0.0.1','ssh-ed25519 AAAA',now())`)
 				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,addressed_to)
-					VALUES('grant-q','operator_decision','specq',$1,'Approve access','operator','owner')`, holder)
+					VALUES('grant-q','operator_decision',$2,$1,'Approve access','operator','owner')`, holder, c.project)
 				kind, server := "postgres", "'pds20'"
 				if c.youtrack {
 					kind, server = "youtrack", "NULL"
 				}
 				lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, question_id, payload)
-					VALUES('grant:fixture','specq',`+server+`,'`+kind+`','read','fixture-req','operator','asked','grant-q','{}')`)
+					VALUES('grant:fixture',$1,`+server+`,'`+kind+`','read','fixture-req','operator','asked','grant-q','{}')`, c.project)
 				if c.holder {
 					lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload)
 						VALUES('grant:holder','specq','pds18','postgres','read','holder-req','operator','ready','{"connection":"specq-postgres"}')`)
