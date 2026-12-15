@@ -21,7 +21,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 		"wrong key", "late check", "missing original", "missing publisher with verifier original", "deleted original",
 		"unrelated turn with deleted publisher original", "duplicate publication after unrelated turn", "refused check artifact", "rejected publisher",
 		"closure wake", "closure wake with original", "closure wake in other session", "closure wake reporting check", "closure wake after unadmitted check",
-		"closure wake after different head",
+		"closure wake after different head", "closure wake without report", "closure wake after failed report", "closure wake with verifier-only original",
 	} {
 		t.Run(name, func(t *testing.T) {
 			task, session, other, publisher, followup, verifier, artifact := newID(), newID(), newID(), newID(), newID(), newID(), newID()
@@ -53,7 +53,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			deletedOriginal := name == "deleted original" || name == "unrelated turn with deleted publisher original"
 			if name == "unrelated original" {
 				originalOwner = followup
-			} else if !deletedOriginal {
+			} else if !deletedOriginal && name != "closure wake with verifier-only original" {
 				work["requiredArtifacts"] = []string{"proof.txt"}
 			}
 			addRun(publisher, session, merged.Add(-time.Minute), merged, work)
@@ -94,7 +94,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 					VALUES($1,$2,$3,$4,$5,1)`, key, task, project, prior, merged.Add(3*time.Minute))
 				attempt = 2
 			}
-			if name != "missing original" && name != "missing publisher with verifier original" {
+			if name != "missing original" && name != "missing publisher with verifier original" && name != "closure wake with verifier-only original" {
 				saveArtifact(artifact, originalOwner, "proof.txt", true)
 			}
 			if deletedOriginal {
@@ -110,7 +110,8 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			addRun(verifier, verifierSession, now.Add(-time.Minute), now, report)
 			var verifierOriginal string
 			if name == "required verifier original" || name == "missing publisher with verifier original" ||
-				name == "unrelated turn with verifier original" || name == "unrelated turn with deleted publisher original" {
+				name == "unrelated turn with verifier original" || name == "unrelated turn with deleted publisher original" ||
+				name == "closure wake with verifier-only original" {
 				verifierOriginal = newID()
 				saveArtifact(verifierOriginal, verifier, "check.txt", true)
 			}
@@ -136,7 +137,13 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				if name == "closure wake reporting check" {
 					wakeData = doc{"report": doc{"outcome": "succeeded", "liveCheck": key}}
 				}
+				if name == "closure wake without report" {
+					wakeData = doc{}
+				}
 				wake := newID()
+				if name == "closure wake after failed report" {
+					addRun(newID(), session, now.Add(500*time.Millisecond), now.Add(900*time.Millisecond), doc{"report": doc{"outcome": "failed", "summary": "Contradicts the check."}})
+				}
 				addRun(wake, wakeSession, now.Add(time.Second), now.Add(2*time.Second), wakeData)
 				if name == "closure wake with original" {
 					saveArtifact(newID(), wake, "wake.txt", true)
@@ -203,14 +210,20 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch name {
-			case "automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original", "optional followup artifacts", "closure wake":
+			case "automatic", "human", "task artifact rule", "admitted retry", "earlier overlap", "required verifier original", "optional followup artifacts", "closure wake", "closure wake without report", "closure wake with verifier-only original":
 				expected := []string{artifact}
+				if name == "closure wake with verifier-only original" {
+					expected = nil
+				}
 				if verifierOriginal != "" {
 					expected = append(expected, verifierOriginal)
 				}
 				if row.State != "completed" || !slices.Equal(accepted, expected) || row.AcceptanceEvidence == nil ||
 					!slices.Contains(row.AcceptanceEvidence.Checked, "live check "+check) {
 					t.Fatalf("state=%s accepted=%v evidence=%+v, want exact originals %v and installed check", row.State, accepted, row.AcceptanceEvidence, expected)
+				}
+				if name == "closure wake with verifier-only original" {
+					return
 				}
 				var owner, digest string
 				var size int

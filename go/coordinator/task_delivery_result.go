@@ -1027,13 +1027,20 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		return none, nil
 	}
 	if err != nil || latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
-		latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" || designStageExecution(latest) || latest.SessionID == nil {
+		latest.Observation != db.ObservationConfirmed || (latest.Outcome != "succeeded" && latest.Outcome != "") ||
+		designStageExecution(latest) || latest.SessionID == nil {
 		return none, err
+	}
+	if noCheck && latest.Outcome != "succeeded" {
+		return none, nil
 	}
 	if !noCheck {
 		checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID)
 		if err != nil {
 			return none, err
+		}
+		if checkTurn && latest.Outcome != "succeeded" {
+			return none, nil
 		}
 		if !checkTurn {
 			// A later successful turn of the same conversation (for example a closure wake)
@@ -1122,8 +1129,20 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		return none, fail(409, "A required publisher original is no longer available")
 	}
 	result, err := installedPublisherArtifacts(q, t, run, pr)
-	if err != nil || len(result.required) == 0 {
+	if err != nil || (len(result.required) == 0 && tail == nil) {
 		return none, err
+	}
+	// The publisher owed no original: the admitted check's own originals are the result.
+	verifierOnly := len(result.required) == 0
+	if verifierOnly {
+		result, err = acceptanceExecutionArtifacts(q, t, latest, "")
+		if err != nil || len(result.required) == 0 {
+			return none, err
+		}
+		result.delivery = &pr
+		if result, err = checkInstalledArtifactRefusals(q, t, &pr, result, nil); err != nil {
+			return none, err
+		}
 	}
 	if !noCheck {
 		continuation, err = q.db().TaskInstalledCheckContinuesPublisher(q.ctx(), db.TaskInstalledCheckContinuesPublisherParams{
@@ -1165,6 +1184,9 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		if len(required) > 0 {
 			return none, fail(409, "Work after the installed check needs its own required result evidence")
 		}
+	}
+	if verifierOnly {
+		return result, nil
 	}
 	required, err := installedContinuationOriginals(q, t, latest.ID)
 	if err != nil {

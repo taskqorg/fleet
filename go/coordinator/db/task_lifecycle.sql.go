@@ -1080,7 +1080,8 @@ WHERE latest.id=$2 AND latest.kind='agent_run'
  AND NOT EXISTS (
   SELECT 1 FROM execution x
   WHERE x.task_id=latest.task_id AND x.seq>verifier.seq AND x.seq<=latest.seq AND x.tombstoned_at IS NULL
-   AND task_primary_attempt(x) AND x.data->'report'->>'liveCheck' IS NOT NULL
+   AND task_primary_attempt(x) AND (x.data->'report'->>'liveCheck' IS NOT NULL
+    OR coalesce(x.data->'report'->>'outcome','succeeded')<>'succeeded')
  )
 ORDER BY verifier.seq DESC LIMIT 1
 `
