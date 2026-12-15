@@ -71,6 +71,17 @@ Owner decisions of 2026-11-30 ([decisions](decisions.md)) and 2026-12-09. The Fl
 
 The protected `design-approval` verifier attests sealed decisions only. It has no evidence for an owner selection of the designer's pictures, so its check never succeeds for a pull request it classifies as visual ([design approval](../designs/fleet-delivery-pipeline.md#design-approval)).
 
+## Counts are views
+
+Owner decision 2026-12-15: one server-side definition per list view; a counter is a count of the same query. Experiment on Tasks first (T-FLT-1107); other surfaces follow after the verdict.
+
+* **A number on screen counts a named server view and opens it.** The view is a system view of [vocabulary.json](../../contracts/vocabulary.json) (`systemViews`) or a saved view. The number is what the view's list would show as rows (same states, search, projects and visibility), so equality holds by construction, not by two queries kept alike.
+* **One definition per view.** The Tasks list (`task_page` and its state counters), the navigation counter (`nav_counts`), the project rows (`projects_view`) and the MCP `tasks_list` (`view`, `states`) read the view's states through the coordinator's one lookup (`navSystemView`). A new reader calls it; it never copies a state set.
+* **Counters inside a filtered list count that filter.** With a state filter the Tasks strip and its Σ cover the filter's states only, every state in it (held included), and Σ is their sum, so the numbers add up to the rows.
+* **A label names what is counted.** The conversations fact counts the Conversations Running view and says Conversations.
+* **Scope.** With a focus, the in-focus number is the view's rows inside the focus ([navigation rail](controls/nav-rail.md)); the catalogue counts every project by design and says so. A pinned row outside the view still joins the list's Pinned group (OR-12) and is not in the count; this one gap stays open until the pinned group marks such rows.
+* **Test.** `TestCountersCountTheirView` (`go/coordinator/counter_views_test.go`) compares each Tasks counter with the row count of the view it opens, on a fixture with every state, two projects and a focus.
+
 ## Design board
 
 [Legacy canvases](board/) and their [frame index](board/index.json) preserve the Brilliant design history. Existing links still identify their original frames. The board freezes at cutover. New approval references then point to the immutable Fleet packet and corresponding scene sources.

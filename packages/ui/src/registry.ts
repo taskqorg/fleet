@@ -93,7 +93,7 @@ export const factKinds = {
   behind: { label: 'Hosts behind', icon: 'clock', tone: 'attention' },
   reverting: { label: 'Reverts in flight', icon: 'undo-2', tone: 'attention' },
   drift: { label: 'Drifting', icon: 'circle-alert', tone: 'attention' },
-  working: { label: 'Sessions working', icon: 'activity', tone: 'running' },
+  working: { label: 'Conversations', icon: 'activity', tone: 'running' },
   installing: { label: 'Hosts installing', icon: 'download', tone: 'running' },
   inFlight: { label: 'Tasks in flight', icon: 'list', tone: 'neutral' },
   onWay: { label: 'On their way to the repository', icon: 'git-pull-request', tone: 'neutral' },

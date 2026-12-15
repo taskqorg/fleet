@@ -1458,14 +1458,14 @@ func sqlSessionSummary(f rowFilter, o sessionOrder) (string, []any, error) {
 		strings.Join(gc, " AND ") + ") AS ng FROM x WHERE " + strings.Join(cc, " AND ") + " GROUP BY 1,2 ORDER BY 2", p, nil
 }
 
-// sqlProjectWorkingCounts: the working conversations per checkout project, with the same visibility and
-// focus predicates as the conversations list. Only active summary rows join the sessions.
-func sqlProjectWorkingCounts(f rowFilter) (string, []any) {
-	var args []any
+// sqlProjectWorkingCounts: the conversations of the Running view (its states) per checkout project, with the same
+// visibility and focus predicates as the conversations list. Only active summary rows join the sessions.
+func sqlProjectWorkingCounts(f rowFilter, states []string) (string, []any) {
+	args := []any{states}
 	conditions, _ := sessionWhere(rowFilter{}, &args, false)
 	focus := f.projectConds(&args, "x.project_id", "x.project_ids", []string{"true"})
 	return `WITH x AS (SELECT d.project_id, d.archived_at, d.actor, d.pipeline_run_id,` + sessionModelCols + `
- FROM session_summary ss JOIN session d ON d.id=ss.session_id WHERE ss.state IN ('preparing','running'))
+ FROM session_summary ss JOIN session d ON d.id=ss.session_id WHERE ss.state=ANY($1))
  SELECT x.project_id,count(*) AS n,count(*) FILTER (WHERE ` + strings.Join(focus, " AND ") + `) AS focused
  FROM x` + where(conditions) + " GROUP BY x.project_id", args
 }

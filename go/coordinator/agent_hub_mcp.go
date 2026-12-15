@@ -355,11 +355,12 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 // --- Tool discovery ---
 
 type hubSchemaProp struct {
-	Type        string   `json:"type"`
-	Description string   `json:"description,omitempty"`
-	Enum        []string `json:"enum,omitempty"`
-	Minimum     *int     `json:"minimum,omitempty"`
-	Maximum     *int     `json:"maximum,omitempty"`
+	Type        string         `json:"type"`
+	Description string         `json:"description,omitempty"`
+	Enum        []string       `json:"enum,omitempty"`
+	Minimum     *int           `json:"minimum,omitempty"`
+	Maximum     *int           `json:"maximum,omitempty"`
+	Items       *hubSchemaProp `json:"items,omitempty"`
 }
 
 type hubToolSchema struct {
@@ -489,6 +490,8 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 					Properties: map[string]hubSchemaProp{
 						"projectId": hubProjectProp(allIDs),
 						"state":     {Type: "string", Description: "Optional task state filter", Enum: []string{"queued", "in_progress", "waiting", "held", "paused", "completed", "failed", "cancelled"}},
+						"states":    {Type: "array", Description: "Optional several task states; the rows of those states together", Items: &hubSchemaProp{Type: "string", Enum: []string{"queued", "in_progress", "waiting", "held", "paused", "completed", "failed", "cancelled"}}},
+						"view":      {Type: "string", Description: "Optional named Tasks view, the one the Tasks page and its counters use; replaces state and states", Enum: tasksViewNames()},
 						"search":    {Type: "string", Description: "Optional search text"},
 						"limit":     {Type: "integer", Description: "Page size (1-100)", Minimum: &minOne, Maximum: &maxPage},
 					},
@@ -1050,12 +1053,14 @@ func (a *App) dispatchHubSummaryRead(ctx context.Context, r *http.Request, auth 
 
 func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
 	var base struct {
-		ProjectID string `json:"projectId"`
-		TaskID    string `json:"taskId"`
-		SessionID string `json:"sessionId"`
-		State     string `json:"state"`
-		Search    string `json:"search"`
-		Limit     *int   `json:"limit"`
+		ProjectID string   `json:"projectId"`
+		TaskID    string   `json:"taskId"`
+		SessionID string   `json:"sessionId"`
+		State     string   `json:"state"`
+		States    []string `json:"states"`
+		View      string   `json:"view"`
+		Search    string   `json:"search"`
+		Limit     *int     `json:"limit"`
 	}
 	if err := json.Unmarshal(rawArgs, &base); err != nil {
 		return hubToolOutcome{}, fail(400, "Invalid arguments")
@@ -1087,6 +1092,17 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 		}{ProjectID: []string{pid}, Search: base.Search}
 		if base.State != "" {
 			f.State = []string{base.State}
+		}
+		// The same named views as the Tasks list and its counters (navSystemViews): one definition, one read.
+		if len(base.States) > 0 {
+			f.State = base.States
+		}
+		if base.View != "" {
+			v, ok := navSystemView("tasks", base.View)
+			if !ok || len(v.states) == 0 {
+				return hubToolOutcome{projectID: &pid}, fail(400, "view: no Tasks view named "+base.View)
+			}
+			f.State = v.states
 		}
 		opBody = jsonBytes(struct {
 			Filter any `json:"filter"`

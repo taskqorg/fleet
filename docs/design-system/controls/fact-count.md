@@ -15,7 +15,7 @@
 | `behind` Hosts behind | `clock` | attention | yes |
 | `reverting` Reverts in flight | `undo-2` | attention | yes |
 | `drift` Drifting | `circle-alert` | attention | yes |
-| `working` Sessions working | `activity` | running | yes |
+| `working` Conversations | `activity` | running | yes |
 | `installing` Hosts installing | `download` | running | yes |
 | `inFlight` Tasks in flight | `list` | neutral | yes |
 | `onWay` On their way to the repository | `git-pull-request` | neutral | yes |

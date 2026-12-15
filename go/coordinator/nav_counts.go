@@ -56,6 +56,16 @@ var navSystemViews = func() map[string][]navView {
 
 var navDefaults = contract.Vocabulary.NavDefaults
 
+// tasksViewNames: the names of the Tasks system views, which the app, nav_counts, projects_view and the MCP tasks_list
+// all read through navSystemViews (one definition per list view, design-system/README.md#counts-are-views).
+func tasksViewNames() []string {
+	out := []string{}
+	for _, v := range navSystemViews["tasks"] {
+		out = append(out, v.name)
+	}
+	return out
+}
+
 // navCounterOff: the navCounters value that turns a section's counter off; a saved view named "-" cannot be counted.
 const navCounterOff = "-"
 
