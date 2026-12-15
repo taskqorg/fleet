@@ -86,7 +86,7 @@ func TestReviewReplanAccountContentionAndDeadline(t *testing.T) {
 		t.Fatalf("ready replans did not pass the still contended start or withheld replan: %v retry=%v (%v)", commands, retry, err)
 	}
 	releaseLater()
-	if got := replanDeadlineStep(t, e, task, time.Now().UTC()); got != "review replan timed out" {
+	if got := replanDeadlineStep(t, e, task, time.Now().UTC()); got != "review replan awaits restart" {
 		t.Fatalf("expired replan = %q", got)
 	}
 	checkReplanAccountReason(t, e, task, accounts[0])
@@ -101,19 +101,21 @@ func TestReviewReplanDeadlineRecordsAccountBeforePoll(t *testing.T) {
 	lifecycleSQL(t, e, "INSERT INTO managed_account(id,holder,intake,payload) VALUES($1,$2,'active','{}')", account, testOwnerEmail)
 	placeReplanForDeadline(t, e, plan, host, account)
 	release := holdStartAccount(t, e, account)
-	if got := replanDeadlineStep(t, e, task, plan.StartedAt.Add(recoveryWindow+time.Second)); got != "review replan timed out" {
+	if got := replanDeadlineStep(t, e, task, plan.StartedAt.Add(recoveryWindow+time.Second)); got != "review replan awaits restart" {
 		t.Fatalf("expired replan = %q", got)
 	}
 	release()
 	checkReplanAccountReason(t, e, task, account)
 }
 
+// An account lock is a technical blocker kept on the replan for project duty, not an owner question.
 func checkReplanAccountReason(t *testing.T, e *testCoordEnv, task, account string) {
 	t.Helper()
-	var reason string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE task_id=$1 AND state='open' AND data ? 'reviewConvergence'`, task).Scan(&reason); err != nil ||
-		!strings.Contains(reason, (&handoutAccountLock{id: account}).Error()) {
-		t.Fatalf("owner card omitted the account lock reason: %q (%v)", reason, err)
+	if blocker := replanDeadlinePlan(t, e, task).StartBlocker; !strings.Contains(blocker, (&handoutAccountLock{id: account}).Error()) {
+		t.Fatalf("replan omitted the account lock blocker: %q", blocker)
+	}
+	if n := replanOwnerCards(t, e, task); n != 0 {
+		t.Fatalf("owner cards for an account lock = %d, want 0", n)
 	}
 }
 
@@ -239,4 +241,76 @@ func TestReviewReplanRunningGoesToOwnerAfterGrace(t *testing.T) {
 		FROM execution WHERE id=$1`, plan.ExecutionID).Scan(&state, &stop); err != nil || state != "running" || stop {
 		t.Fatalf("replan state = %q stop requested = %v (%v)", state, stop, err)
 	}
+}
+
+// Q-CBZ-477: a start that placement never handed out is a technical blocker for
+// project duty (restart_replan), never a scope question to the owner. An
+// authority refusal (permission), checked first, or a handed-out start still goes
+// to the owner.
+func TestReviewReplanStartRefusalIsTechnicalBlocker(t *testing.T) {
+	cases := []struct {
+		name    string
+		data    string // execution data merged before the limit
+		lock    bool
+		handed  bool
+		blocker string // expected StartBlocker; "" means the owner is asked
+	}{
+		{name: "placement wait", data: `{"waitReason":"placement"}`, blocker: "waits for placement"},
+		{name: "wait detail", data: `{"waitReason":"placement","waitDetail":"No Antigravity account on this host"}`, blocker: "No Antigravity account"},
+		{name: "account lock", lock: true, blocker: "account"},
+		{name: "permission wins over an older placement detail", data: `{"waitReason":"permission","waitDetail":"older placement wait"}`},
+		{name: "handed out start", data: `{"waitReason":"placement"}`, handed: true},
+		{name: "no recorded blocker", data: `{}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			taskID, plan := startReplanForDeadline(t, e)
+			host := "replan-blocker-host"
+			e.registerHost(t, host)
+			lifecycleSQL(t, e, `UPDATE execution SET state='preparing', host_id=$2, data=(data-'stopRequested')||$3::jsonb WHERE id=$1`,
+				plan.ExecutionID, host, firstString(c.data, "{}"))
+			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
+				VALUES($1,$2,$3,$4,'start','pending',$5,'{}')`, newID(), plan.ExecutionID, plan.SessionID, host, c.handed)
+			if c.lock {
+				account := newID()
+				lifecycleSQL(t, e, "INSERT INTO managed_account(id,holder,intake,payload) VALUES($1,$2,'active','{}')", account, testOwnerEmail)
+				bindStartAccount(t, e, plan.ExecutionID, account)
+				defer holdStartAccount(t, e, account)()
+			}
+			before := e.taskScope(t, taskID)
+			limit := plan.StartedAt.Add(recoveryWindow)
+			got := replanDeadlineStep(t, e, taskID, limit.Add(time.Minute))
+			after := replanDeadlinePlan(t, e, taskID)
+			if c.blocker == "" {
+				if got != "review replan timed out" || replanOwnerCards(t, e, taskID) != 1 || after.StartBlocker != "" {
+					t.Fatalf("step=%q cards=%d blocker=%q, want the owner asked", got, replanOwnerCards(t, e, taskID), after.StartBlocker)
+				}
+				return
+			}
+			if got != "review replan awaits restart" || replanOwnerCards(t, e, taskID) != 0 || !strings.Contains(after.StartBlocker, c.blocker) {
+				t.Fatalf("step=%q cards=%d blocker=%q, want a technical blocker containing %q", got, replanOwnerCards(t, e, taskID), after.StartBlocker, c.blocker)
+			}
+			// The stop is confirmed on the next pass: project duty gets the restart card.
+			if got := replanDeadlineStep(t, e, taskID, limit.Add(2*time.Minute)); got != "review replan awaits restart" {
+				t.Fatalf("after the stop = %q", got)
+			}
+			after = replanDeadlinePlan(t, e, taskID)
+			if after.RestartState != replanRestartAvailable || after.Escalated || replanOwnerCards(t, e, taskID) != 0 {
+				t.Fatalf("restart must be offered without an owner question: %+v", after)
+			}
+			if e.taskScope(t, taskID) != before || after.OldText != plan.OldText {
+				t.Fatal("a technical blocker must keep the task scope and replan inputs")
+			}
+		})
+	}
+}
+
+func (e *testCoordEnv) taskScope(t *testing.T, taskID string) string {
+	t.Helper()
+	var s string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(expected_outcome,'') FROM task WHERE id=$1`, taskID).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
