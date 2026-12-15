@@ -2456,16 +2456,33 @@ func guardInstalledSelection(q *Request, taskID, executionID string) error {
 }
 
 // guardInstalledPublisher blocks every selection path, earlier results
-// included, when the exact publisher of the installed delivery owes a purged
-// required original: no other execution's originals can stand in for it.
+// included, when an admitted check verified the installed delivery in the
+// conversation of its exact publisher and that publisher owes a purged
+// required original: the verifier's originals cannot stand in for it. Without
+// such a check, the session-continuation rules decide alone.
 func guardInstalledPublisher(q *Request, t db.Task, pr deliveryMergedPR) error {
+	key, _ := installedCheckKeys(t, pr)
 	ref, err := url.Parse(pr.URL)
-	if err != nil || ref.Hostname() == "" || pr.Branch == "" {
+	landed, timeErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	if key == "" || err != nil || timeErr != nil || ref.Hostname() == "" || pr.Branch == "" {
 		return nil
 	}
 	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(),
 		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	run, err := q.db().ExecutionByID(q.ctx(), publisher.ExecutionID)
+	if err != nil || run.SessionID == nil {
+		return err
+	}
+	_, err = q.db().TaskInstalledCheckEvidenceOwner(q.ctx(), db.TaskInstalledCheckEvidenceOwnerParams{
+		TaskID: &t.ID, SessionID: run.SessionID, VerificationKey: key, DeliveredAt: tsOf(&landed),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
