@@ -159,9 +159,10 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if err != nil {
 		return "", err
 	}
-	var options []string
+	var options, explain []string
 	for _, action := range d.Actions {
 		options = append(options, say(lang, "stall_"+action, ""))
+		explain = append(explain, "• "+say(lang, "stall_"+action, "")+": "+say(lang, "stall_do_"+action, ""))
 	}
 	d.Escalation = "work-stall"
 	text := workStallCardText(e, t, lang)
@@ -172,6 +173,9 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		}
 		d.Escalation = "only-you"
 		text += " " + say(lang, "stall_no_recovery", "")
+	}
+	if len(explain) > 0 {
+		text += "\n\n" + strings.Join(explain, "\n")
 	}
 	if e.QuestionID != "" {
 		source, err := q.db().TaskQuestion(q.ctx(), e.QuestionID)
@@ -400,6 +404,11 @@ func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
 		message = e.Kind
 	}
 	text := say(lang, "stall_"+message, stallTaskName(t))
+	if text == "" {
+		// A blocker without its own sentence (for example nothing_delivered) still names the task and the cause.
+		text = say(lang, "stall_other", stallTaskName(t))
+	}
+	text += " " + fmt.Sprintf(stallWord(lang, "stall_cause"), firstString(e.Blocker, e.Kind, "unknown"), firstString(deref(t.WaitReason), "none"))
 	reason, refusal, hasRefusal := strings.Cut(" "+e.Reason, " Automatic retry refused: ")
 	if detail := strings.TrimSpace(reason); e.Kind == handoffStall && detail != "" {
 		text = stallTaskName(t) + "\n\n" + detail
@@ -408,6 +417,13 @@ func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
 		text += "\n\n" + say(lang, "stall_retry_refused", refusal)
 	}
 	return text
+}
+
+func stallWord(lang, key string) string {
+	if w, ok := telegramWords[lang]; ok {
+		return w[key]
+	}
+	return telegramWords["en"][key]
 }
 
 func stallTaskName(t db.Task) string {
@@ -685,6 +701,11 @@ func init() {
 		"stall_retry":              {"Retry task", "Повторить запуск"},
 		"stall_retry_refused":      {"Automatic retry refused: %s", "Автоповтор отклонён: %s"},
 		"stall_diagnose":           {"Diagnose and fix the cause", "Диагностировать и починить причину"},
+		"stall_other":              {"%s. The task stopped without a deliverable result.", "%s. Задача остановилась без готового результата."},
+		"stall_cause":              {"Cause: blocker %s, wait reason: %s.", "Причина: блокер %s, причина ожидания: %s."},
+		"stall_do_retry":           {"run the worker again on this task.", "запустить исполнителя заново."},
+		"stall_do_diagnose":        {"ask the duty bot to find and fix the cause.", "дежурный бот найдёт и исправит причину."},
+		"stall_do_cancel":          {"stop and cancel the task.", "остановить и отменить задачу."},
 		"stall_cancel":             {"Cancel task", "Отменить задачу"},
 	} {
 		telegramWords["en"][name], telegramWords["ru"][name] = words[0], words[1]

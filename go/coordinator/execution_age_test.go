@@ -444,3 +444,16 @@ func TestExecutionAgeStallCardNamesObservedState(t *testing.T) {
 		}
 	}
 }
+
+func TestStallCardTextNothingDeliveredAwaitingRecovery(t *testing.T) {
+	code := "T-INV-1"
+	task := db.Task{Code: &code, Title: "Invented task", WaitReason: ptr(awaitingRecovery)}
+	for _, lang := range []string{"en", "ru"} {
+		text := workStallCardText(workStallEvidence{Kind: "blocked", Blocker: nothingDelivered}, task, lang)
+		for _, want := range []string{"T-INV-1 Invented task", nothingDelivered, awaitingRecovery} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s card text = %q, want %q", lang, text, want)
+			}
+		}
+	}
+}

@@ -994,6 +994,13 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 			}
 		}
 	}
+	if strings.TrimSpace(a.Text) == "" {
+		// A question nobody can read is never stored: log it and open a Problem after this transaction rolls back.
+		slog.Error("question refused: empty text", "kind", a.Kind, "task", a.TaskID, "askedBy", deref(a.AskedBy))
+		app, kind, task, project := q.app, a.Kind, a.TaskID, a.ProjectID
+		afterRollback(q, func() { recordEmptyQuestionRefusal(app, kind, task, project) })
+		return "", fail(400, "A question needs text")
+	}
 	if a.ID == "" {
 		a.ID = newID()
 	}
@@ -1027,6 +1034,21 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 		}
 	}
 	return a.ID, nil
+}
+
+func recordEmptyQuestionRefusal(app *App, kind, task, project string) {
+	if app == nil {
+		return
+	}
+	err := app.store.Write(context.Background(), nil, []string{GLOBAL}, func(q *Request) error {
+		return problemRaise(q, "empty-question", Problem{
+			Cause: "problem:empty-question:" + kind, Rule: "empty-question", ProjectID: project, RefreshText: true,
+			Text: fmt.Sprintf("Fleet refused to create a %s question with empty text (task %s).", kind, firstString(task, "none")),
+		})
+	})
+	if err != nil {
+		slog.Error("empty question problem not recorded", "err", err)
+	}
 }
 
 // addressToManagingBot routes task decisions and agent questions to the managing bot.
