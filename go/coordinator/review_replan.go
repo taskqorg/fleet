@@ -2059,14 +2059,14 @@ func droppedReviewLines(old, next string) ([]string, int) {
 // liveCheckWriteChanges: whether TaskUpdateFields with this live check alters the row: "" removes the
 // key (a change only when it exists), text sets it as a string (a boolean or other text differs).
 func liveCheckWriteChanges(t db.Task, written string) bool {
-	var policy map[string]any
-	if json.Unmarshal(t.CompletionRequirements, &policy) != nil {
-		policy = nil
+	var policy struct {
+		LiveCheck json.RawMessage `json:"liveCheck"`
 	}
-	stored, present := policy["liveCheck"]
+	_ = json.Unmarshal(t.CompletionRequirements, &policy)
+	present := len(policy.LiveCheck) != 0
 	if written == "" {
 		return present
 	}
-	v, isString := stored.(string)
-	return !present || !isString || v != written
+	var v string
+	return !present || json.Unmarshal(policy.LiveCheck, &v) != nil || v != written
 }
