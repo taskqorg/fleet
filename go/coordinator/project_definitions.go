@@ -489,14 +489,6 @@ func projectContext(q *Request, id string) (rawObject, error) {
 		ctx = append(ctx, projectContextFile{Path: f.Path, Text: f.Text, Sha256: sha256Text(js(f.Text))})
 	}
 	out["context"] = openJSON(ctx)
-	if q.tx != nil {
-		head, err := headOf(q, "project", id, false)
-		if err != nil {
-			return nil, err
-		}
-		out["repoSha"] = jsonBytes(head.RepoSha)
-		out["sourceState"] = jsonBytes(head.state())
-	}
 	if q.person != nil && q.person.Owner && q.tx != nil {
 		a, err := q.db().DefProjectAccess(q.ctx(), id)
 		if err != nil {
