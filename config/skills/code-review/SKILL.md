@@ -29,7 +29,7 @@ For Fleet visual work, check normal routes and semantic changes that affect copy
 
 ## Findings and verdict
 
-Use the task's stated scope, including any narrowed scope written into the task text. A defect is wrong behaviour, lost data, an access hole, or a crash within that scope. Tag each finding with exactly one level:
+Use the task's stated scope, including any narrowed scope written into the task text. A defect is wrong behaviour, lost data, an access hole, or a crash within that scope. Check the result against the acceptance items an [agreement round](../fplan/SKILL.md) wrote into the task text: a departure from an accepted item is a blocking `code` finding that cites that item's task text line, with the item and the observed departure as evidence ([review](https://github.com/taskqorg/specq/blob/99b735d52fbd65d578859e8068a02de6775efc71/engineering/review.md#review)). Tag each finding with exactly one level:
 
 - `code` for an implementation finding within the task scope.
 - `brief-design` for a challenge to the brief, its premise, or the design, including a missing decision. Cite the clause being challenged or the clause whose scope exposes the gap. Reuse the same citation when the same clause comes up in a later round.
