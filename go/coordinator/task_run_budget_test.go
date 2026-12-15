@@ -930,6 +930,7 @@ func TestTaskRunBudgetRunsOnRowAndDetail(t *testing.T) {
 	// detail rereads when they change.
 	for _, q := range []string{
 		`SELECT task_id FROM change WHERE kind='execution' AND id='budget-row-reviewer' ORDER BY seq DESC LIMIT 1`,
+		`SELECT task_id FROM change WHERE kind='execution' AND id='budget-row-session' ORDER BY seq DESC LIMIT 1`,
 		`SELECT task_id FROM change WHERE kind='problem' AND id IN (SELECT id FROM problem WHERE source='task-run-budget') ORDER BY seq DESC LIMIT 1`,
 	} {
 		var got string

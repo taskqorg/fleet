@@ -387,7 +387,7 @@ END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w 
    (NEW.state, NEW.pause_reason, NEW.wait_reason) IS DISTINCT FROM (OLD.state, OLD.pause_reason, OLD.wait_reason)) THEN
   task_signal := CASE WHEN NEW.pause_reason = 'held' THEN 'held' ELSE NEW.state::text END;
  END IF;
- ELSIF TG_TABLE_NAME IN ('task_derived', 'task_dependency') THEN k := 'task'; i := r.task_id; t := r.task_id; task_signal := ''; ELSIF TG_TABLE_NAME = 'execution' THEN IF r.kind = 'tool_run' THEN RETURN NULL; END IF; k := 'execution'; i := r.id; t := coalesce(r.task_id, r.review_task_id); s := r.session_id; h := r.host_id;
+ ELSIF TG_TABLE_NAME IN ('task_derived', 'task_dependency') THEN k := 'task'; i := r.task_id; t := r.task_id; task_signal := ''; ELSIF TG_TABLE_NAME = 'execution' THEN IF r.kind = 'tool_run' THEN RETURN NULL; END IF; k := 'execution'; i := r.id; t := coalesce(r.task_id, r.review_task_id, (SELECT xs.task_id FROM session xs WHERE xs.id = r.session_id)); s := r.session_id; h := r.host_id;
  IF TG_OP = 'DELETE' THEN
   signal := '';
  ELSE

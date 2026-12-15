@@ -60,6 +60,9 @@ const taskWorkLife = (t: { state: string; activeState?: string | null }): Life =
   if (t.state === 'in_progress') return 'waiting';
   return lifeOfTask(t.state);
 };
+/** A stall reply is the fresher read of a stalled task's budget text: it alone decides, with no fallback to the paged task. */
+const budgetRuns = (stall: WorkStallRow | undefined, task: { state: string; activeState?: string | null; runBudgetRuns?: number } | undefined) =>
+  stall ? stall.runBudgetRuns : task && !isTaskActive(task) ? task.runBudgetRuns : undefined;
 const taskWorkLabel = (t: { state: string; activeState?: string | null; runBudgetRuns?: number }): string => {
   if (t.runBudgetRuns != null && !isTaskActive(t)) return runBudgetText(t.runBudgetRuns);
   if (t.state === 'in_progress' && !isTaskActive(t)) return 'In progress · idle';
@@ -592,7 +595,7 @@ export function Live(props: { wall: boolean }) {
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
                       workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
                       state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined}
-                      before={<><Show when={task() && isTaskActive(task()!) ? undefined : (stall()?.runBudgetRuns ?? task()?.runBudgetRuns)} keyed>{runs => <LiveStallReason reason={runBudgetText(runs)} tone="attention" />}</Show><Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show></>}
+                      before={<><Show when={budgetRuns(stall(), task())} keyed>{runs => <LiveStallReason reason={runBudgetText(runs)} tone="attention" />}</Show><Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show></>}
                       time={stall() ? <LiveStallAge since={stall()!.since - offset()} /> : undefined} />} />;
                 }}</For>
               </ul>
