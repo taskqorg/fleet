@@ -1,4 +1,5 @@
 // Project configuration editor and readiness checks (docs/design-system/pages/projects.md).
+import { dropStaleRepoSha } from './project-draft.ts';
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
@@ -167,9 +168,7 @@ export function ProjectEditor(props: {
     try {
       const text = draft?.read();
       if (!text) return null;
-      const saved = JSON.parse(text);
-      // Projects are not compared with the repository: a draft saved before that carries a stale repoSha.
-      if (isRec(saved?.base)) saved.base.repoSha = null;
+      const saved = dropStaleRepoSha(JSON.parse(text));
       return validBundle(saved.bundle) && validBundle(saved.base?.content) && Number.isSafeInteger(saved.base.revision) && typeof saved.base.contentSha === 'string' && typeof saved.requestId === 'string' && (!saved.pendingSave || (['project_create', 'project_update'].includes(saved.pendingSave.name) && typeof saved.pendingSave.body?.requestId === 'string' && validBundle(saved.pendingSave.body.content)))
         ? (saved as { bundle: Bundle; base: EditBase; requestId: string; pendingSave?: PendingSave | null; earlierReceipt?: typeof earlierReceipt })
         : null;
