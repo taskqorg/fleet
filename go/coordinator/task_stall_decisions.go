@@ -396,7 +396,7 @@ func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
 		return say(lang, "stall_system", "")
 	case "question", "idle":
 		return say(lang, "stall_"+e.Kind, stallTaskName(t))
-	case handoffStall, silentStall, recoveryExhaustedStall:
+	case handoffStall, silentStall, recoveryExhaustedStall, deliveryProofStall:
 		message = e.Kind
 	}
 	text := say(lang, "stall_"+message, stallTaskName(t))
@@ -674,6 +674,7 @@ func init() {
 		"stall_incomplete":         {"%s. The worker stopped before finishing the task.", "%s. Исполнитель остановился, не завершив задачу."},
 		"stall_idle":               {"%s. The task is open and no work has progressed.", "%s. Задача открыта, но работа не продвигается."},
 		"stall_recovery_exhausted": {"%s. Automatic recovery expired without a deliverable result.", "%s. Автоматическое восстановление завершилось без готового результата."},
+		"stall_delivery_proof":     {"%s. The task has waited more than 30 minutes for delivery proof.", "%s. Задача ждёт подтверждения доставки более 30 минут."},
 		"stall_question":           {"%s. A question on this task is still waiting for an answer.", "%s. Вопрос по этой задаче остался без ответа."},
 		"stall_question_ref":       {"%s still needs an answer.", "%s всё ещё ждёт ответа."},
 		"stall_system":             {"Fleet has had eligible work for an hour without progress.", "Во Fleet уже час есть задачи, готовые к запуску, но работа не продвигается."},

@@ -9,14 +9,16 @@ WITH signals AS (
          WHEN lease.kind IS NOT NULL THEN lease.kind
          WHEN e.id IS NOT NULL THEN 'blocked'
          WHEN age.kind <> '' THEN age.kind
+         WHEN dp.kind <> '' THEN dp.kind
          ELSE '' END::text AS stall_kind,
     CASE WHEN q.id IS NOT NULL THEN 'Waiting for an overdue human answer'
          WHEN lease.kind IS NOT NULL THEN lease.reason
          WHEN e.id IS NOT NULL THEN coalesce(nullif(e.summary,''), 'The worker could not continue')
          WHEN age.kind <> '' THEN age.reason
+         WHEN dp.kind <> '' THEN dp.reason
          ELSE '' END::text AS reason,
     coalesce(q.asked_at + make_interval(secs => sqlc.arg(question_secs)::float8), lease.since, e.reported_at,
-      CASE WHEN age.kind <> '' THEN age.since END)::timestamptz AS since
+      CASE WHEN age.kind <> '' THEN age.since END, CASE WHEN dp.kind <> '' THEN dp.since END)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
     SELECT ex.id, CASE WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'Nothing delivered' ELSE coalesce(nullif(ex.data->'report'->>'summary',''),
@@ -122,6 +124,17 @@ WITH signals AS (
       )
     ORDER BY ax.seq DESC LIMIT 1
   ) age ON true
+  LEFT JOIN LATERAL (
+    -- A task waiting for delivery proof past the window names the proof it waits for and since when.
+    SELECT 'delivery_proof'::text AS kind,
+      'Waiting for ' || CASE WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'live-check proof'
+        ELSE 'delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC' AS reason,
+      d.state_at AS since
+    FROM task d
+    WHERE d.id=t.id AND d.state='waiting' AND d.wait_reason IN ('awaiting delivery proof (project delivery observer)',
+        'awaiting live-check proof (authorized verification execution)')
+      AND d.state_at <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(delivery_proof_secs)::float8)
+  ) dp ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
     AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)

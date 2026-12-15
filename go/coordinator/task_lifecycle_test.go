@@ -4688,3 +4688,34 @@ func deliveredResultFixture(t *testing.T, e *testCoordEnv, taskID string) *contr
 	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &result)
 	return result.DeliveredResult
 }
+
+// The installed path wins: an expired recovery lease on a task with a retained installation never opens recovery_exhausted.
+func TestInstalledDeliveryNeverExpiresIntoRecoveryExhausted(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	id, sid := newID(), newID()
+	now := time.Now().UTC().Truncate(time.Second)
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by)
+		VALUES($1,$1,$2,'waiting','awaiting result',$3)`, id, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`, sid, id, project, testOwnerEmail)
+	pr := installedRecoveryTestPR(sid, now.Add(-20*time.Minute))
+	var reason string
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		if err := retainTaskDelivery(q, task, pr); err != nil {
+			return err
+		}
+		reason, _, err = settleExpiredRecovery(q, now, now.Add(-time.Minute), task, db.TaskAcceptanceExecutionRow{}, "Invented lease expiry")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1`,
+		taskRecoveryCause(id, recoveryExhaustedStall)).Scan(&open); err != nil || open != 0 || reason != "delivery installed" {
+		t.Fatalf("reason %q, open recovery_exhausted Problems %d, error %v", reason, open, err)
+	}
+}

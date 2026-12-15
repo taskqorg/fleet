@@ -1011,6 +1011,10 @@ func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, lates
 	if _, retained := deliveredTaskResultOf(current); retained && deref(current.WaitReason) == deliveredResult {
 		return deliveredResult, time.Time{}, nil
 	}
+	// The installed path wins: an installed delivery never expires into recovery_exhausted.
+	if _, _, installed, err := retainedTaskInstallation(q, current, nil); err != nil || installed {
+		return "delivery installed", time.Time{}, err
+	}
 	if !taskCanReviewResult(current) || deref(current.WaitReason) == awaitingImplementation {
 		return "existing task lifecycle", time.Time{}, nil
 	}
