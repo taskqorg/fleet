@@ -2300,3 +2300,110 @@ func TestDeliveryRecoveryTransient503AndStaleCardRetirement(t *testing.T) {
 		}
 	})
 }
+
+// GitHub answers the rules read of a private repository on a plan without rulesets with a 403 that names the plan.
+// That repository enforces no required checks; every other 403 stays a failed read.
+func TestGitHubRulesPlanUnavailableMeansNoRules(t *testing.T) {
+	plan := `{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}`
+	line := func(status int64, code, output string) contract.CallLine {
+		return contract.CallLine{CallId: "invented-call", Status: status, Outcome: contract.CallOutcomeError, ErrorCode: &code, Output: json.RawMessage(output)}
+	}
+	for _, tc := range []struct {
+		name, provider, tool string
+		line                 contract.CallLine
+		want                 bool
+	}{
+		{"plan without rulesets", "github", "delivery_required_checks", line(403, "http-403", plan), true},
+		{"ordinary 403", "github", "delivery_required_checks", line(403, "http-403", `{"message":"Resource not accessible by integration"}`), false},
+		{"rate limit 403", "github", "delivery_required_checks", line(403, "http-403", `{"message":"API rate limit exceeded"}`), false},
+		{"plan text on another status", "github", "delivery_required_checks", line(404, "http-404", plan), false},
+		{"gateway refusal", "github", "delivery_required_checks", line(403, "not-granted", plan), false},
+		{"no gateway call", "github", "delivery_required_checks", contract.CallLine{Status: 403, ErrorCode: new("http-403"), Output: json.RawMessage(plan)}, false},
+		{"another read", "github", "pull_get", line(403, "http-403", plan), false},
+		{"another provider", "gitlab", "delivery_required_checks", line(403, "http-403", plan), false},
+	} {
+		if got := githubRulesPlanUnavailable(tc.provider, tc.tool, tc.line); got != tc.want {
+			t.Errorf("%s: plan-unavailable = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	head := strings.Repeat("a", 40)
+	target := deliveryRecoveryTarget{
+		ref:    contract.RepoRef{Provider: "github", Host: "github.com", Slug: "invented/private"},
+		worker: db.DeliveryCIWorkersRow{Number: "7", Branch: "fleet/topic", BaseBranch: "main"},
+	}
+	for _, tc := range []struct {
+		name      string
+		rules     func() ([]byte, error)
+		wantError string
+	}{
+		// readForgeGateway answers the plan 403 as this empty rule set.
+		{name: "plan without rulesets", rules: func() ([]byte, error) { return []byte("[]"), nil }},
+		{name: "ordinary 403", rules: func() ([]byte, error) { return nil, errors.New("github delivery_required_checks: http-403 403") }, wantError: "http-403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(_ context.Context, tool string, _ map[string]string) ([]byte, error) {
+				switch tool {
+				case "delivery_required_checks":
+					return tc.rules()
+				case "delivery_required_branch":
+					return []byte(`{"name":"main","protection":{"required_status_checks":{"contexts":[]}}}`), nil
+				default:
+					t.Fatalf("unexpected forge read %s", tool)
+					return nil, nil
+				}
+			}
+			got, err := observeGitHubRecoveryChecks(t.Context(), target, read, deliveryRecoveryObservation{head: head})
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("error = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil || got.check != "" || got.running || len(got.cancelledChecks) != 0 {
+				t.Fatalf("no required checks observed as %+v, error %v", got, err)
+			}
+		})
+	}
+}
+
+// The plan 403 settles the read's poll: its backoff ends instead of growing into an hourly Problem.
+func TestGitHubRulesPlanUnavailableSettlesProviderPoll(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	target := providerPollTarget{project: "invented", provider: "github", resource: "github.com/invented/private", route: "github", endpoint: "delivery_required_checks"}
+	for _, tc := range []struct {
+		name       string
+		reply      providerPollReply
+		fetchErr   error
+		wantRows   int
+		wantStreak int
+	}{
+		{name: "ordinary 403", reply: providerPollReply{status: 403}, fetchErr: errors.New("github delivery_required_checks: http-403 403"), wantRows: 1, wantStreak: 2},
+		{name: "plan without rulesets", reply: providerPollReply{status: 403, skipReason: "rules-plan-unavailable"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := e.ownerStore.pool.Exec(e.ctx, `
+				INSERT INTO provider_poll_backoff (id, status, streak, skip_reason, retry_at) VALUES ($1, 403, 1, '', NULL)
+				ON CONFLICT (id) DO UPDATE SET status=403, streak=1, skip_reason='', retry_at=NULL
+			`, target.cause()); err != nil {
+				t.Fatal(err)
+			}
+			body, err := providerPoll(e.ctx, e.app, target, func() ([]byte, providerPollReply, error) {
+				if tc.fetchErr != nil {
+					return nil, tc.reply, tc.fetchErr
+				}
+				return []byte("[]"), tc.reply, nil
+			})
+			if (tc.fetchErr == nil) != (err == nil) || tc.fetchErr == nil && string(body) != "[]" {
+				t.Fatalf("poll = %s, %v", body, err)
+			}
+			var rows, streak int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), coalesce(max(streak), 0) FROM provider_poll_backoff WHERE id=$1`, target.cause()).Scan(&rows, &streak); err != nil {
+				t.Fatal(err)
+			}
+			if rows != tc.wantRows || streak != tc.wantStreak {
+				t.Fatalf("backoff rows %d streak %d, want %d and %d", rows, streak, tc.wantRows, tc.wantStreak)
+			}
+		})
+	}
+}
