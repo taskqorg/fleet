@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -118,103 +117,23 @@ type taskRunBudgetKind struct {
 	Unpriced int64    `json:"unpriced"`
 }
 
-// taskRunBudgetProposal: the ready next step. Kind "replan" carries narrowing task text no longer than the
-// current text; kind "question" carries one owner question.
+// taskRunBudgetProposal: the ready next step, one owner question. The budget is a hard stop (owner decision
+// 2026-12-15): no narrowing, Continue, replan or restart_replan adds runs, so the proposal never offers a fresh budget.
 type taskRunBudgetProposal struct {
 	Kind string `json:"kind"`
 	Text string `json:"text"`
 }
 
-// taskRunBudgetContinue: an owner answer starting with this word grants a fresh budget.
-const taskRunBudgetContinue = "continue"
-
-const taskRunBudgetReplanLead = "Finish only the unmet acceptance of the original task from the retained work. No new scope. Original: "
-
-// taskRunBudgetProposalFor builds the proposal for a task stopped at count runs. A replan text is offered
-// only when it is strictly shorter than the task text; a task text too short to narrow gets one owner question.
+// taskRunBudgetProposalFor builds the owner question for a task stopped at count runs.
 func taskRunBudgetProposalFor(t db.Task, count, budget int64) *taskRunBudgetProposal {
-	text := deref(t.ExpectedOutcome)
-	if room := utf8.RuneCountInString(text) - utf8.RuneCountInString(taskRunBudgetReplanLead) - 1; room >= 40 {
-		// Keep both ends of the brief so a closing acceptance item survives the cut.
-		runes := []rune(text)
-		head := room / 2
-		return &taskRunBudgetProposal{Kind: "replan", Text: taskRunBudgetReplanLead + string(runes[:head]) + " … " + string(runes[len(runes)-(room-head-2):])}
-	}
 	return &taskRunBudgetProposal{Kind: "question", Text: fmt.Sprintf(
-		"%s stopped at %d runs (budget %d) and its text is too short to narrow. Continue with a fresh budget, or stop? 1. Continue: plus: finishes the task; minus: more spend. 2. Stop: plus: no more spend; minus: task stays unfinished. Recommended: stop unless the last run was close to done.",
+		"%s stopped at %d runs (budget %d, a hard stop for the task's lifetime: narrowing, Continue, a replan or restart_replan add no runs). 1. Finish outside Fleet: plus: the work is finished from the retained branch; minus: manual work. 2. Allow one writer turn (your own answer only): plus: one more Fleet run; minus: more spend, one run only. 3. Cancel: plus: no more spend; minus: the task stays unfinished. Recommended: finish outside Fleet.",
 		taskReference(t.ID, t.Code), count, budget)}
 }
 
-// taskRunBudgetEffectiveCount: runs counted since the last applied budget outcome.
-func taskRunBudgetEffectiveCount(q *Request, taskID string) (int64, error) {
-	base, err := q.db().TaskRunBudgetBaseline(q.ctx(), taskID)
-	if err != nil {
-		return 0, err
-	}
-	return q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: taskID, Exclude: base})
-}
-
-// applyTaskRunBudgetOutcome applies the outcome of an open budget Problem: the PM narrowed the task or the
-// owner answered its question. It records the current run count as the new baseline so the same count does
-// not refuse the task again, and closes the Problem.
-func applyTaskRunBudgetOutcome(q *Request, t db.Task, outcome string) error {
-	if _, err := q.db().ProblemOpenGet(q.ctx(), taskRunBudgetCause(t.ID)); errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	ids, err := q.db().TaskAgentRunIDs(q.ctx(), t.ID)
-	if err != nil {
-		return err
-	}
-	if ids == nil {
-		ids = []string{} // an empty baseline is a JSON array, never null
-	}
-	if err := audit(q, "task:"+t.ID, "run-budget-applied", nil, struct {
-		Count        int      `json:"count"`
-		Outcome      string   `json:"outcome"`
-		ExecutionIDs []string `json:"executionIds"`
-	}{len(ids), outcome, ids}, auditExtra{ProjectID: t.ProjectID, Reason: "run budget outcome applied: " + outcome}); err != nil {
-		return err
-	}
-	return problemClose(q, taskRunBudgetCause(t.ID))
-}
-
-// applyTaskRunBudgetAnswer applies the outcome when the answered question is the one the open budget
-// Problem links.
-func applyTaskRunBudgetAnswer(q *Request, row db.Question, answer string) error {
-	if row.TaskID == nil {
-		return nil
-	}
-	p, err := q.db().ProblemOpenGet(q.ctx(), taskRunBudgetCause(*row.TaskID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	if p.QuestionID == nil || *p.QuestionID != row.ID {
-		return nil
-	}
-	t, err := q.db().TaskGet(q.ctx(), *row.TaskID)
-	if err != nil {
-		return err
-	}
-	if q.person == nil || !q.person.Owner {
-		return nil // only the Fleet owner grants a fresh budget
-	}
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(answer)), taskRunBudgetContinue) {
-		return nil // Stop (or any other answer) keeps the budget refusal in force.
-	}
-	return applyTaskRunBudgetOutcome(q, t, "owner-answer")
-}
-
-// applyTaskRunBudgetNarrowing applies the outcome when a task edit leaves the task text no longer than it was.
-func applyTaskRunBudgetNarrowing(q *Request, t db.Task, newText *string) error {
-	if newText == nil || *newText == deref(t.ExpectedOutcome) ||
-		utf8.RuneCountInString(*newText) > utf8.RuneCountInString(deref(t.ExpectedOutcome)) {
-		return nil
-	}
-	return applyTaskRunBudgetOutcome(q, t, "narrowed")
+// taskRunBudgetCount: every counted agent_run of the task over its lifetime. Nothing resets the count.
+func taskRunBudgetCount(q *Request, taskID string) (int64, error) {
+	return q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: taskID})
 }
 
 // taskRunBudgetCheck enforces the per-task agent_run budget under the task row lock before a new
@@ -263,7 +182,7 @@ func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task) (*taskRunBud
 	if budget <= 0 {
 		return nil, nil
 	}
-	count, err := taskRunBudgetEffectiveCount(q, t.ID)
+	count, err := taskRunBudgetCount(q, t.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +269,7 @@ func singleRunTextNamesHead(text, head string) bool {
 // exactly this admission: one writer turn for a non-review run, or one review of the task's current open
 // linked PR/MR head when the decision text contains a 7-40 character hex prefix of that head as a token.
 // The decision must be addressed to the Fleet owner and answered by the owner personally (singleRunOwnerAnswer);
-// it is spent by the admission that uses it. The budget baseline is untouched; the admitted run is counted.
+// it is spent by the admission that uses it. The admitted run is counted in the lifetime count.
 func findSingleRunApproval(q *Request, s *agentSession, t db.Task) (*singleRunApproval, error) {
 	projectID := firstString(deref(t.ProjectID), s.ProjectID)
 	review := isSingleRunReviewSession(q, s, projectID)
@@ -458,11 +377,7 @@ func reconcileTaskRunBudget(q *Request, t db.Task, budget, count int64, executio
 	if count < budget {
 		// A rejected native launch leaves the count before its replacement is admitted; until a replacement
 		// (nativeResumeOf) exists it keeps the stop, so the stop is not closed and reopened around it.
-		base, err := q.db().TaskRunBudgetBaseline(q.ctx(), t.ID)
-		if err != nil {
-			return err
-		}
-		held, err := q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: t.ID, Exclude: base, WithPendingRejected: true})
+		held, err := q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: t.ID, WithPendingRejected: true})
 		if err != nil {
 			return err
 		}
@@ -480,11 +395,7 @@ func reconcileTaskRunBudget(q *Request, t db.Task, budget, count int64, executio
 	}, auditExtra{ProjectID: t.ProjectID, Reason: msg}); err != nil {
 		return err
 	}
-	base, err := q.db().TaskRunBudgetBaseline(q.ctx(), t.ID)
-	if err != nil {
-		return err
-	}
-	kinds, err := q.db().TaskAgentRunKinds(q.ctx(), db.TaskAgentRunKindsParams{TaskID: t.ID, Exclude: base})
+	kinds, err := q.db().TaskAgentRunKinds(q.ctx(), t.ID)
 	if err != nil {
 		return err
 	}
@@ -548,7 +459,7 @@ func auditTaskRunBudgets(ctx context.Context, a *App) error {
 			if err != nil {
 				return err
 			}
-			count, err := taskRunBudgetEffectiveCount(q, id)
+			count, err := taskRunBudgetCount(q, id)
 			if err != nil {
 				return err
 			}

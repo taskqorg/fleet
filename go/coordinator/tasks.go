@@ -3401,9 +3401,6 @@ func init() {
 					return none, err
 				}
 			}
-			if err := applyTaskRunBudgetNarrowing(q, t, set.ExpectedOutcome); err != nil {
-				return none, err
-			}
 			if err := wakeTask(q, id); err != nil {
 				return none, err
 			}
