@@ -1488,6 +1488,10 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, err
 		}
 	}
+	// A named site target defers this check so the target answers its ordered 409 cause first.
+	if reviewer != reviewAuto && (profileID == "" || profile == nil) && !given["siteTargetId"] {
+		return none, fail(400, "Expected profileId, a role mapped to a profile, or a preset")
+	}
 	caller := readOnlyCallerSession(q)
 	readOnlyChild := caller != nil
 	if readOnlyChild && design && caller.ProjectID == pid {
@@ -1533,20 +1537,6 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	if machineReview && (access != "read" || branch) {
 		return none, fail(400, "A machine Review uses a detached read-only checkout")
-	}
-	// An explicit site target answers its ordered 409 cause before the generic profile check.
-	if given["siteTargetId"] {
-		p := agentView[siteAccessProject](project)
-		if !idPattern.MatchString(deref(r.SiteTargetId)) {
-			return none, fail(400, "Expected site target id")
-		}
-		target, reason := selectSiteTarget(p.Config, p.Roles, pid, role, profileID, access, deref(r.SiteTargetId))
-		if target == nil {
-			return none, fail(409, "Site target unavailable: "+siteTargetReasonText(reason))
-		}
-	}
-	if reviewer != reviewAuto && (profileID == "" || profile == nil) {
-		return none, fail(400, "Expected profileId, a role mapped to a profile, or a preset")
 	}
 	// Write work needs its own branch: commits on a detached worktree could never be delivered.
 	if design {
@@ -1652,6 +1642,19 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		if len(r.Projects) > 0 {
 			focus = &agentFocus{ProjectIDs: jsonBytes(r.Projects)}
+		}
+	}
+	if given["siteTargetId"] {
+		p := agentView[siteAccessProject](project)
+		if !idPattern.MatchString(deref(r.SiteTargetId)) {
+			return none, fail(400, "Expected site target id")
+		}
+		target, reason := selectSiteTarget(p.Config, p.Roles, pid, role, profileID, access, deref(r.SiteTargetId))
+		if target == nil {
+			return none, fail(409, "Site target unavailable: "+siteTargetReasonText(reason))
+		}
+		if reviewer != reviewAuto && (profileID == "" || profile == nil) {
+			return none, fail(400, "Expected profileId, a role mapped to a profile, or a preset")
 		}
 	}
 	startBase, startRepo := "", ""

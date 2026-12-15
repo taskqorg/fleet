@@ -639,4 +639,12 @@ func TestSessionStartExplainsRefusedSiteTarget(t *testing.T) {
 			t.Errorf("%+v: got %d %s", tc, status, text)
 		}
 	}
+	// Checkout checks keep their precedence over the site target refusal.
+	for _, target := range []string{"dev-nex", "verify"} {
+		status, body := e.callJSON(t, "POST", "/api/ops/session_start", doc{"projectId": "cs", "role": "worker",
+			"siteTargetId": target, "access": "write", "branch": false, "requestId": "site-write-" + target, "text": "Invented."}, owner)
+		if text := fmt.Sprint(body); status != http.StatusBadRequest || !strings.Contains(text, "Write access needs a branch") {
+			t.Errorf("write without branch, target %q: got %d %s", target, status, text)
+		}
+	}
 }
