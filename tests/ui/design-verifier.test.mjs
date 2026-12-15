@@ -348,6 +348,7 @@ test('the verifier gives each original head its own receipt and fences the cumul
   assert.equal(kept.conclusion, 'action_required');
   // A different pending cause does not inherit the expired summary.
   assert.equal(await expiredPending(checks, unknown.head, 'Waiting for something else'), undefined);
+  assert.equal(await expiredPending(checks, unknown.head, expired.reason.split(' (no conclusion')[0].slice(0, -3)), undefined);
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };

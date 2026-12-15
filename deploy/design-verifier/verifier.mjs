@@ -20,10 +20,9 @@ export async function expiredPending(checks, head, reason) {
   try {
     const run = await checks.find(head);
     if (!run) return;
-    const kept = run.output?.summary;
-    if (run.status === 'completed' && run.conclusion === 'action_required' && kept?.startsWith(reason)) return publicReason(kept);
-    if (run.status === 'in_progress' && Date.now() - Date.parse(run.started_at) >= PENDING_LIMIT_MS)
-      return publicReason(`${reason} (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`);
+    const expired = publicReason(`${reason} (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`);
+    if (run.status === 'completed' && run.conclusion === 'action_required' && run.output?.summary === expired) return expired;
+    if (run.status === 'in_progress' && Date.now() - Date.parse(run.started_at) >= PENDING_LIMIT_MS) return expired;
   } catch { /* a failed read keeps the check pending; the next poll retries */ }
 }
 
