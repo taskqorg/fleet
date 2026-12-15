@@ -655,7 +655,7 @@ func runWorker(args []string) error {
 	}
 
 	if spec.Kind == "harness" && isACP(spec.Harness) {
-		if err := guardHarnessCommand(cmd); err != nil {
+		if err := harnessGuard(cmd); err != nil {
 			if pw != nil {
 				pw.Close()
 			}

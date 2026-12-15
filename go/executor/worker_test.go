@@ -656,7 +656,7 @@ func TestWorkerSteerResultDoesNotDeadlock(t *testing.T) {
 // Requirement: a quota stop with ACP end_turn writes a rejected limit reading
 // and finishes as a failed execution with a quota reason.
 func TestWorkerReportsAntigravityQuotaStop(t *testing.T) {
-	installFixtureProvisioned(t)
+	withoutHarnessGuard(t)
 	e, root := scriptExecutor(t)
 	defer e.db.Close()
 	const execution, cid, sid = "quota-stop", "quota-cmd", "session"

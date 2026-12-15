@@ -42,6 +42,15 @@ func installFixture(t *testing.T) (home, work string) {
 	return home, work
 }
 
+// withoutHarnessGuard: the test exercises the ACP protocol, not the guard (TestACPHarnessCommandIsGuarded does), and
+// must not need bwrap on the runner.
+func withoutHarnessGuard(t *testing.T) {
+	t.Helper()
+	old := harnessGuard
+	harnessGuard = func(*exec.Cmd) error { return nil }
+	t.Cleanup(func() { harnessGuard = old })
+}
+
 // installFixtureProvisioned is installFixture with every install folder made, as the executor does at start.
 func installFixtureProvisioned(t *testing.T) (home, work string) {
 	t.Helper()

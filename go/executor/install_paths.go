@@ -311,6 +311,9 @@ func bwrapStarts(bwrap string) bool {
 	return exec.Command(bwrap, "--dev-bind", "/", "/", "true").Run() == nil
 }
 
+// harnessGuard is guardHarnessCommand; tests of the launch protocol on a runner without bwrap replace it.
+var harnessGuard = guardHarnessCommand
+
 // guardHarnessCommand runs an ACP harness process (Antigravity, `acp`) under the Linux install-path guard: the same
 // read-only binds as the Claude shell prefix, in front of its own executable. What the agent's terminal sandbox or its
 // unsandboxed commands (Antigravity `auto` may run one it judges safe) then write cannot reach the install paths. It
