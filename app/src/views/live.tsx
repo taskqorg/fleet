@@ -60,8 +60,10 @@ const taskWorkLife = (t: { state: string; activeState?: string | null }): Life =
   if (t.state === 'in_progress') return 'waiting';
   return lifeOfTask(t.state);
 };
+/** The server states the budget only with no active non-tool run; the row shows it as its own text, also beside a stall. */
+const budgetLabel = (t?: { runBudgetRuns?: number | null } | null) => t?.runBudgetRuns != null ? `run budget reached (${t.runBudgetRuns} runs)` : null;
 const taskWorkLabel = (t: { state: string; activeState?: string | null; runBudgetRuns?: number | null }): string => {
-  if (t.runBudgetRuns != null && !isTaskActive(t)) return `run budget reached (${t.runBudgetRuns} runs)`;
+  if (budgetLabel(t) && !isTaskActive(t)) return budgetLabel(t)!;
   if (t.state === 'in_progress' && !isTaskActive(t)) return 'In progress · idle';
   return states.task[t.state as keyof typeof states.task]?.label ?? t.state;
 };
@@ -592,7 +594,7 @@ export function Live(props: { wall: boolean }) {
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
                       workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
                       state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined}
-                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show>}
+                      before={<><Show when={budgetLabel(task())}>{text => <LiveStallReason reason={text()} tone="attention" />}</Show><Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show></>}
                       time={stall() ? <LiveStallAge since={stall()!.since - offset()} /> : undefined} />} />;
                 }}</For>
               </ul>
