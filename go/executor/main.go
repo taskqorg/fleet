@@ -152,6 +152,7 @@ var subcommands = map[string]func(args []string) error{
 	"qualify-mcp":    qualifyMCP,
 	"mcp-guardian":   mcpGuardian,
 	"code-shell":     codeShellGuardian,
+	"shell-guard":    shellGuardCLI,
 	"scene-chromium": runSceneChromium,
 	"run-worker":     runWorker,
 	"reproject":      func([]string) error { return reproject() },

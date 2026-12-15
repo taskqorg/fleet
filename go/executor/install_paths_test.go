@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -198,7 +197,11 @@ func TestSpecBoundaryWithEmptyEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	specJSON, _ := os.ReadFile(specFile)
-	workerJSON := enc(workerSpec{Guard: &set})
+	wdir := filepath.Join(dir, "worker")
+	os.MkdirAll(wdir, 0o700)
+	if err := writeWorkerSpec(wdir, workerSpec{Kind: "harness"}); err != nil { // the production writer adds the set
+		t.Fatal(err)
+	}
 	// Empty environment, no snapshot: derives nothing.
 	installGuard = nil
 	t.Setenv("FLEET_USER_HOME", "")
@@ -208,11 +211,9 @@ func TestSpecBoundaryWithEmptyEnv(t *testing.T) {
 		t.Fatalf("an empty environment derived %v", got)
 	}
 	// Readers: the worker adopts its spec's set; the code server (codeMCP, closed stdin) adopts its spec's.
-	var ws workerSpec
-	if err := json.Unmarshal([]byte(workerJSON), &ws); err != nil {
+	if _, err := loadWorkerSpec(wdir); err != nil { // the production reader: runWorker's first step
 		t.Fatal(err)
 	}
-	ws.adoptGuard()
 	if !slices.Equal(installPaths(), set.Paths) {
 		t.Fatalf("worker: %v", installPaths())
 	}
@@ -300,6 +301,80 @@ func TestLinuxGuardRefusesAtEveryShellLaunch(t *testing.T) {
 		if err := launch(); err == nil {
 			t.Errorf("%s: an alias in the set did not refuse the launch", name)
 		}
+	}
+}
+
+// Claude's native Bash on Linux: the prefix re-checks the set on every command (never recreating a folder), so a path
+// that became a link or vanished after the prefix was written refuses the command; without bwrap the prefix only refuses.
+func TestLinuxNativePrefixChecksEveryCommand(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux")
+	}
+	home, work := installFixture(t)
+	dir := t.TempDir()
+	runPrefix := func(wrapper string) (string, int) {
+		cmd := exec.Command("/bin/sh", wrapper, "echo ran-ok")
+		cmd.Dir = work
+		out, err := cmd.CombinedOutput()
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		}
+		return string(out), code
+	}
+	t.Run("without bwrap", func(t *testing.T) {
+		old := bwrapGuardOK
+		bwrapGuardOK = func() bool { return false }
+		defer func() { bwrapGuardOK = old }()
+		wrapper, err := writePrivateShell(t.TempDir(), "/x/fleet-executor", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runPrefix(wrapper); code != 126 || strings.Contains(out, "ran-ok") {
+			t.Errorf("no-bwrap prefix ran or did not refuse: %d %q", code, out)
+		}
+	})
+	if !bwrapGuardOK() {
+		t.Skip("no bwrap")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := selfPath
+	selfPath = exe // the test binary answers `shell-guard` (TestMain)
+	defer func() { selfPath = old }()
+	if err := ensureInstallPaths(); err != nil {
+		t.Fatal(err)
+	}
+	wrapper, err := writePrivateShell(dir, exe, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runPrefix(wrapper); code != 0 || !strings.Contains(out, "ran-ok") {
+		t.Fatalf("sound set: %d %q", code, out)
+	}
+	gone := filepath.Join(dataDirIn(home), "update")
+	os.RemoveAll(gone)
+	if out, code := runPrefix(wrapper); code != 126 || strings.Contains(out, "ran-ok") {
+		t.Errorf("a vanished folder did not refuse: %d %q", code, out)
+	}
+	if _, err := os.Lstat(gone); err == nil {
+		t.Error("the prefix recreated the install folder")
+	}
+	os.MkdirAll(gone, 0o700)
+	moved := filepath.Join(home, ".config-real")
+	os.Rename(filepath.Join(home, ".config"), moved)
+	os.Symlink(moved, filepath.Join(home, ".config"))
+	if out, code := runPrefix(wrapper); code != 126 || strings.Contains(out, "ran-ok") {
+		t.Errorf("a path that became a link did not refuse: %d %q", code, out)
+	}
+}
+
+// On a case-insensitive volume another spelling names the same folder.
+func TestUnderInstallIgnoresCaseOnMacOS(t *testing.T) {
+	if !underInstall("/Users/o/Work/Data/UPDATE/update.json", "/Users/o/work/data/update", true) || underInstall("/Users/o/Work/Data/UPDATE/update.json", "/Users/o/work/data/update", false) {
+		t.Error("case folding")
 	}
 }
 

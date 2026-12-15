@@ -497,7 +497,7 @@ func codeFile(dir, tool string, arguments any) (any, *codeCallError) {
 		return nil, callError("error", "outside-worktree", err.Error())
 	}
 	for _, p := range installPaths() { // a trusted install folder whose canonical place lies inside the worktree
-		if under(filepath.Join(real, rel), p) {
+		if underInstall(filepath.Join(real, rel), p, runtime.GOOS == "darwin") {
 			return nil, callError("error", "trusted-path", "the trusted install paths are not writable from code mode")
 		}
 	}

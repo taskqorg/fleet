@@ -224,15 +224,18 @@ func writePrivateShell(dir, executor, spec string, folders []string) (string, er
 		if err := ensureInstallPaths(); err != nil {
 			return "", err
 		}
-		guard, err := bwrapGuardArgs(executor, spec)
-		if err != nil {
+		// Every command re-checks the set (shell-guard) and never recreates a folder: a path that became a link or vanished
+		// since this prefix was written refuses the command.
+		setFile := filepath.Join(dir, "install-set.json")
+		os.Remove(setFile)
+		if err := os.WriteFile(setFile, []byte(enc(installSetNow())), 0o400); err != nil {
 			return "", err
 		}
-		argv := append([]string{"bwrap"}, guard...)
+		argv := []string{selfPath, "shell-guard", setFile, executor, spec}
 		for i, a := range argv {
 			argv[i] = shQuote(a)
 		}
-		return wrapper, os.WriteFile(wrapper, []byte(privateShellScriptExec(executor, spec, "exec "+strings.Join(argv, " ")+" /bin/bash -c \"$cmd\"\n")), 0o700)
+		return wrapper, os.WriteFile(wrapper, []byte(privateShellScriptExec(executor, spec, "exec "+strings.Join(argv, " ")+" bash -c \"$cmd\"\n")), 0o700)
 	}
 	return wrapper, os.WriteFile(wrapper, []byte(privateShellScript(profile, executor, spec, "/usr/bin/sandbox-exec")), 0o700)
 }

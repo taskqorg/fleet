@@ -415,17 +415,11 @@ func runWorker(args []string) error {
 		}
 	}
 
-	specBytes, err := os.ReadFile(filepath.Join(workerDir, "spec.json"))
+	spec, err := loadWorkerSpec(workerDir)
 	if err != nil {
 		sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 		return err
 	}
-	var spec workerSpec
-	if err := json.Unmarshal(specBytes, &spec); err != nil {
-		sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
-		return err
-	}
-	spec.adoptGuard()
 	var scope string
 	if spec.Scoped {
 		scope, err = verifyWorkerScope(workerDir)
@@ -1256,7 +1250,7 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 	if err := os.MkdirAll(wdir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(wdir, "spec.json"), []byte(enc(spec)), 0o600); err != nil {
+	if err := writeWorkerSpec(wdir, spec); err != nil {
 		return nil, err
 	}
 	pr, pw, err := os.Pipe()
@@ -1850,5 +1844,21 @@ func selfExecTargetFrom(resolvedSelf string) string {
 	return resolvedCur
 }
 
-// adoptGuard takes the install set the executor computed: this process has no home to derive it from.
-func (s workerSpec) adoptGuard() { installGuard = s.Guard }
+// writeWorkerSpec writes the worker's spec with the executor's install set: the detached worker has an empty
+// environment and no home to derive it from.
+func writeWorkerSpec(wdir string, spec workerSpec) error {
+	set := installSetNow()
+	spec.Guard = &set
+	return os.WriteFile(filepath.Join(wdir, "spec.json"), []byte(enc(spec)), 0o600)
+}
+
+// loadWorkerSpec reads the spec and takes the install set from it.
+func loadWorkerSpec(workerDir string) (workerSpec, error) {
+	var spec workerSpec
+	b, err := os.ReadFile(filepath.Join(workerDir, "spec.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &spec)
+	}
+	installGuard = spec.Guard
+	return spec, err
+}

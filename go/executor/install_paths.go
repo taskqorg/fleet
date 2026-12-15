@@ -7,7 +7,9 @@ package main
 // outside the sandboxes and still writes them.
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // installSet is the trusted install paths of this host: the one list every launch surface consumes. Paths are
@@ -191,6 +194,9 @@ func bwrapGuardArgs(extra ...string) ([]string, error) {
 	}
 	var seen, above []string
 	for _, p := range append(slices.Clone(paths), extra...) {
+		if p == "" {
+			continue // no spec: no exception to protect
+		}
 		q := canonPath(p)
 		if slices.Contains(seen, q) {
 			continue
@@ -217,4 +223,46 @@ func bwrapGuardArgs(extra ...string) ([]string, error) {
 		args = append(args, "--ro-bind", q, q)
 	}
 	return append(args, "--die-with-parent"), nil
+}
+
+// shellGuardCLI is the Linux Claude shell prefix's last step: `shell-guard <set file> <executable> <spec> <command...>`.
+// It takes the install set the executor wrote, checks it now (verifiedInstallPaths: no alias, no path that became a
+// link or vanished, nothing recreated) and runs the command under bwrap's read-only binds, or refuses with status 126.
+func shellGuardCLI(args []string) error {
+	if len(args) < 4 {
+		return errors.New("usage: shell-guard <set file> <executable> <spec> <command...>")
+	}
+	var set installSet
+	b, err := os.ReadFile(args[0])
+	if err == nil {
+		err = json.Unmarshal(b, &set)
+	}
+	if err != nil {
+		return err
+	}
+	installGuard = &set
+	guard, err := bwrapGuardArgs(args[1], args[2])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Bash refused:", err)
+		os.Exit(126)
+	}
+	bwrap, err := exec.LookPath("bwrap")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Bash refused: bwrap is missing")
+		os.Exit(126)
+	}
+	if err := syscall.Exec(bwrap, append(append([]string{"bwrap"}, guard...), args[3:]...), os.Environ()); err != nil {
+		fmt.Fprintln(os.Stderr, "Bash refused: bwrap cannot start:", err)
+		os.Exit(126)
+	}
+	return nil
+}
+
+// underInstall is whether p is root or lies under it; ignoreCase for a case-insensitive volume (macOS), where another
+// spelling names the same folder.
+func underInstall(p, root string, ignoreCase bool) bool {
+	if ignoreCase {
+		p, root = strings.ToLower(p), strings.ToLower(root)
+	}
+	return under(p, root)
 }
