@@ -349,6 +349,12 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if trigger == "release" && deref(t.PauseReason) != "held" {
 		return "", fail(409, "Paused by a person: resume it")
 	}
+	if (trigger == "release" || trigger == "resume") && deref(t.HoldReason) == holdReasonFplan && (q.person == nil || !q.person.Owner) {
+		return "", fail(403, "Held for the agreement round (fplan): only the owner releases it")
+	}
+	if trigger == "hold" && reason != "" && reason != holdReasonFplan {
+		return "", fail(400, "Expected reason fplan")
+	}
 	to := rule.to
 	if to == "previous" && t.StateBeforePause != nil {
 		to = string(*t.StateBeforePause)
@@ -378,6 +384,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	if trigger == "hold" {
 		set.PauseReason = strPtr("held")
+		set.HoldReason = strPtr(reason)
 		if set.HeldBy, set.HeldByName, err = taskHolder(q); err != nil {
 			return "", err
 		}
@@ -451,6 +458,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 // taskHolder: who holds a task now and the name to show for it (fleet-pm-agent.md §4): the calling agent execution
 // (its bot's name, else its profile, else its harness), else the request person; nil for the coordinator. Any other
 // transition clears both with pause_reason (TaskSetState).
+// holdReasonFplan: the named hold gate for the agreement round; only the owner releases it (fleet-pm-agent.md §4).
+const holdReasonFplan = "fplan"
+
 func taskHolder(q *Request) (*string, *string, error) {
 	if eid := strings.TrimPrefix(q.agent, "execution:"); eid != "" {
 		// The holder's own run and bot, whatever the request person may see (as createTask reads its session).
@@ -2470,8 +2480,9 @@ type newTask struct {
 	Title, CreatedBy, DirectedBy, BlocksTaskID              string
 	CompletionRequirements                                  json.RawMessage
 	DependsOn                                               []string
-	RequireVisualImpact                                     bool // public Fleet intake requires the caller to classify scope
-	Held                                                    bool // a Held task: paused before its first queue (fleet-pm-agent.md §4)
+	RequireVisualImpact                                     bool   // public Fleet intake requires the caller to classify scope
+	HoldReason                                              string // fplan: Held for the owner's agreement round (fleet-pm-agent.md §4)
+	Held                                                    bool   // a Held task: paused before its first queue (fleet-pm-agent.md §4)
 	Youtrack                                                *taskYoutrackLink
 }
 
@@ -2599,6 +2610,9 @@ func insertTask(q *Request, v newTask) (string, error) {
 		}
 	}
 	var heldBy, heldByName *string
+	if v.HoldReason != "" && (!v.Held || v.HoldReason != holdReasonFplan) {
+		return "", fail(400, "Expected held with holdReason fplan")
+	}
 	if v.Held {
 		var err error
 		if heldBy, heldByName, err = taskHolder(q); err != nil {
@@ -2607,7 +2621,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 	}
 	if err := q.db().TaskInsert(q.ctx(), db.TaskInsertParams{ID: id, ProjectID: v.ProjectID, Title: v.Title, ExpectedOutcome: v.ExpectedOutcome, CompletionRequirements: cr,
 		ResultDestination: v.ResultDestination, CreatedBy: strPtr(v.CreatedBy), CreatedByExecutionID: createdByExec, CreatedBySessionID: createdBySess, Held: v.Held,
-		HeldBy: heldBy, HeldByName: heldByName,
+		HeldBy: heldBy, HeldByName: heldByName, HoldReason: strPtr(v.HoldReason),
 		DirectedBy: strPtr(v.DirectedBy), Priority: priority}); err != nil {
 		return "", err
 	}
@@ -2851,7 +2865,7 @@ func taskItem(t db.Task, count *int64, byState, open []byte) contract.TaskListIt
 		WaitReason: t.WaitReason, Priority: t.Priority, CompletionRequirements: rawJSON(t.CompletionRequirements), ResultDestination: t.ResultDestination,
 		DeliveryMethod: rawJSON(t.DeliveryMethod), AcceptedBy: t.AcceptedBy, AcceptedAt: optTime(t.AcceptedAt), AcceptedArtifactIds: t.AcceptedArtifactIds,
 		CreatedBy: t.CreatedBy, DirectedBy: t.DirectedBy, RequestedBy: t.RequestedBy, TakenFrom: t.TakenFrom, CreatedAt: timeText(t.CreatedAt),
-		UpdatedAt: timeText(t.UpdatedAt), PauseReason: t.PauseReason, HeldBy: t.HeldBy, HeldByName: t.HeldByName,
+		UpdatedAt: timeText(t.UpdatedAt), PauseReason: t.PauseReason, HeldBy: t.HeldBy, HeldByName: t.HeldByName, HoldReason: t.HoldReason,
 		Progress: contract.TaskProgress{Executions: rawJSON(jsonBytes(count)), ByState: rawJSON(byState)}, OpenQuestions: rawJSON(open)}
 }
 
@@ -2943,7 +2957,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		Priority: it.Priority, CompletionRequirements: it.CompletionRequirements, ResultDestination: it.ResultDestination, DeliveryMethod: it.DeliveryMethod,
 		AcceptedBy: it.AcceptedBy, AcceptedAt: it.AcceptedAt, AcceptedArtifactIds: it.AcceptedArtifactIds, CreatedBy: it.CreatedBy, DirectedBy: it.DirectedBy,
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
-		HeldBy: it.HeldBy, HeldByName: it.HeldByName,
+		HeldBy: it.HeldBy, HeldByName: it.HeldByName, HoldReason: it.HoldReason,
 		CanControl: ptr(q.person != nil && !isViewer(q.person)),
 		Progress:   it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
 	outcomes, err := taskOutcomes(q, []string{id})
@@ -3097,6 +3111,7 @@ type taskListDBRow struct {
 	PauseReason       *string         `db:"pause_reason"`
 	HeldBy            *string         `db:"held_by"`
 	HeldByName        *string         `db:"held_by_name"`
+	HoldReason        *string         `db:"hold_reason"`
 	WaitReason        *string         `db:"wait_reason"`
 	Priority          string          `db:"priority"`
 	CreatedAt         string          `db:"created_at"`
@@ -3125,7 +3140,7 @@ func (x taskListDBRow) row() contract.TaskRow {
 	var runWork *contract.RunWork
 	_ = json.Unmarshal(x.RunWork, &runWork)
 	return contract.TaskRow{Id: x.ID, Code: x.Code, ProjectId: x.ProjectID, Title: x.Title, State: x.State, PauseReason: x.PauseReason,
-		HeldBy: x.HeldBy, HeldByName: x.HeldByName, WaitReason: x.WaitReason, Priority: x.Priority, Agent: x.Agent, Host: x.Host, StartedAt: x.StartedAt, CreatedAt: x.CreatedAt,
+		HeldBy: x.HeldBy, HeldByName: x.HeldByName, HoldReason: x.HoldReason, WaitReason: x.WaitReason, Priority: x.Priority, Agent: x.Agent, Host: x.Host, StartedAt: x.StartedAt, CreatedAt: x.CreatedAt,
 		UpdatedAt: x.UpdatedAt, OpenQuestions: x.OpenQuestions, StateAt: x.StateAt, Executions: x.Executions, LastAgent: x.LastAgent, LastStartedAt: x.LastStartedAt,
 		ActiveState: x.ActiveState, ActiveStartedAt: x.ActiveStartedAt, ActiveObservation: x.ActiveObservation,
 		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunBudgetRuns: x.RunBudgetRuns, RunWork: runWork, SortKey: sortKey(x.G, x.Sk, x.ID)}
@@ -3407,7 +3422,7 @@ func init() {
 		}
 		return taskDetail(q, id)
 	})
-	for _, x := range []struct{ name, trig string }{{"task_hold", "hold"}, {"task_release", "release"}, {"task_cancel", "cancel"}} {
+	for _, x := range []holdOp{{"task_hold", "hold"}, {"task_release", "release"}, {"task_cancel", "cancel"}} {
 		op(x.name, func(q *Request, r *contract.TaskHoldRequest) (contract.TaskDetail, error) {
 			if !idOK(r.TaskId) {
 				return contract.TaskDetail{}, fail(400, "Expected taskId")
@@ -3416,7 +3431,7 @@ func init() {
 				if err := cancelTask(q, r.TaskId); err != nil {
 					return contract.TaskDetail{}, err
 				}
-			} else if _, err := taskTransition(q, r.TaskId, x.trig, ""); err != nil {
+			} else if _, err := taskTransition(q, r.TaskId, x.trig, x.reason(r)); err != nil {
 				return contract.TaskDetail{}, err
 			}
 			return taskDetail(q, r.TaskId)
@@ -4205,4 +4220,14 @@ func deliveryRejectedEarlier(q *Request, taskID, executionID string, pr delivery
 		}
 	}
 	return false, nil
+}
+
+// holdOp: a hold, release or cancel operation; only the hold takes a reason.
+type holdOp struct{ name, trig string }
+
+func (x holdOp) reason(r *contract.TaskHoldRequest) string {
+	if x.trig == "hold" {
+		return deref(r.Reason)
+	}
+	return ""
 }

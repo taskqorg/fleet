@@ -1790,7 +1790,8 @@ CREATE TABLE task (
   "duplicate_anchor" text,
   "normalized_title" text,
   "delivered_result" jsonb,
-  "acceptance_evidence" jsonb
+  "acceptance_evidence" jsonb,
+  "hold_reason" text
 );
 CREATE TABLE task_create_request (
   "requested_by" text NOT NULL,
