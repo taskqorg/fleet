@@ -110,7 +110,7 @@ func TestAgentSiteAccessRoleAndScope(t *testing.T) {
 		{"write", "operations", "", "pm", "pm", "", "role_or_scope_not_eligible"},
 	} {
 		config.DefaultTargetId = optStr(tc.preferred)
-		target, reason := selectSiteTarget(config, roles, tc.role, tc.profile, tc.access, tc.requested)
+		target, reason := selectSiteTarget(config, roles, "site-test", tc.role, tc.profile, tc.access, tc.requested)
 		gotTarget := ""
 		if target != nil {
 			gotTarget = target.Id
@@ -142,7 +142,7 @@ func TestAgentSiteAccessSelectsSameOriginReadOnlyTargetsByID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target, reason := selectSiteTarget(config, roles, "worker", "coding-worker", "read", ""); target != nil || reason != "target_selection_required" {
+	if target, reason := selectSiteTarget(config, roles, "site-test", "worker", "coding-worker", "read", ""); target != nil || reason != "target_selection_required" {
 		t.Fatalf("without selection got %v, %q", target, reason)
 	}
 	config.DefaultTargetId = optStr("public")
@@ -150,7 +150,7 @@ func TestAgentSiteAccessSelectsSameOriginReadOnlyTargetsByID(t *testing.T) {
 		{"", "public", "anonymous"},
 		{"production", "production", "test-verifier"},
 	} {
-		target, reason := selectSiteTarget(config, roles, "worker", "coding-worker", "read", tc.requested)
+		target, reason := selectSiteTarget(config, roles, "site-test", "worker", "coding-worker", "read", tc.requested)
 		if target == nil || reason != "" || target.Id != tc.wantID || deref(target.ExpectedIdentity) != tc.wantIdentity {
 			t.Errorf("selection %q got %v, %q", tc.requested, target, reason)
 		}
@@ -524,5 +524,33 @@ func TestAgentSiteAccessIgnoresLateEvidence(t *testing.T) {
 	got = projectSiteTarget("site-test", target, grant, []projectSetupHost{host}, now+contract.SiteAccessEvidenceAge.Milliseconds())
 	if got.State != contract.ProjectSetupCheckStateUnknown {
 		t.Fatalf("expired evidence was treated as current: %+v", got)
+	}
+}
+
+func TestAgentSiteAccessCaptureTargetIsReadEligible(t *testing.T) {
+	roles := rawObject{"worker": jsonBytes("coding-worker")}
+	dev, prod := siteTestTarget(), siteTestTarget()
+	dev["id"], dev["scope"], dev["origin"] = "dev-next", "operator", contract.CyprusCaptureOrigin
+	prod["id"], prod["scope"], prod["origin"] = "production", "operator", "https://cyprus.bz"
+	config, err := parseAgentSiteAccess(jsonBytes(doc{"mode": "web", "targets": []doc{dev, prod}}), roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ project, requested, wantID, wantReason string }{
+		{"cs", "dev-next", "dev-next", ""},
+		{"cs", "production", "", "role_or_scope_not_eligible"},
+		{"other", "dev-next", "", "role_or_scope_not_eligible"},
+	} {
+		target, reason := selectSiteTarget(config, roles, tc.project, "worker", "coding-worker", "read", tc.requested)
+		got := ""
+		if target != nil {
+			got = target.Id
+		}
+		if got != tc.wantID || reason != tc.wantReason {
+			t.Errorf("%+v: got %q, %q", tc, got, reason)
+		}
+	}
+	if !strings.Contains(siteTargetReasonText("role_or_scope_not_eligible"), "verify_read_only") {
+		t.Error("refusal reason lacks an explanation")
 	}
 }

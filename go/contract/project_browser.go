@@ -24,6 +24,11 @@ const (
 	SiteScreenshotMediaType  = "image/png; fleet-personal-data=possible"
 )
 
+// SiteCaptureTarget reports the owner opt-in of decision 1B (T-FLT-1110): screenshots on exactly this site grant.
+func SiteCaptureTarget(projectID, origin string) bool {
+	return projectID == CyprusBrowserProject && origin == CyprusCaptureOrigin
+}
+
 // BrowserBindingProduction is the file configuration. Header values are env
 // names here and are resolved only by the trusted process that owns the file.
 type BrowserBindingProduction struct {

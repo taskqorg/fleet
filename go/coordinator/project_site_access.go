@@ -100,8 +100,9 @@ func validSiteProbe(t contract.AgentSiteTarget) bool {
 }
 
 // selectSiteTarget shares selection rules between the mediator and the current-run projection.
-// Read-only execution access cannot select an operator principal. A declared default applies only when eligible.
-func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, role, profile, access, targetID string) (*contract.AgentSiteTarget, string) {
+// Read-only execution access cannot select an operator principal, except the screenshot-opted target
+// (contract.SiteCaptureTarget). A declared default applies only when eligible.
+func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, projectID, role, profile, access, targetID string) (*contract.AgentSiteTarget, string) {
 	if config == nil {
 		return nil, "applicability_unknown"
 	}
@@ -118,7 +119,8 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, role, p
 	for i := range config.Targets {
 		target := &config.Targets[i]
 		if slices.Contains(target.Roles, role) &&
-			(target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly || access == "write") {
+			(target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly || access == "write" ||
+				contract.SiteCaptureTarget(projectID, target.Origin)) {
 			eligible = append(eligible, target)
 		}
 	}
@@ -134,4 +136,19 @@ func selectSiteTarget(config *contract.AgentSiteAccess, roles rawObject, role, p
 		return nil, "target_selection_required"
 	}
 	return eligible[0], ""
+}
+
+// siteTargetReasonText tells a worker why a site target was refused, not only the code.
+func siteTargetReasonText(reason string) string {
+	switch reason {
+	case "role_or_scope_not_eligible":
+		return reason + " (read-only sessions select only verify_read_only targets, and the role must be bound to the target)"
+	case "role_not_eligible":
+		return reason + " (the session role is not mapped to this project's profile)"
+	case "target_selection_required":
+		return reason + " (several targets are eligible: pass siteTargetId)"
+	case "target_missing", "not_a_web_app", "applicability_unknown":
+		return reason + " (the project declares no usable web site target)"
+	}
+	return reason
 }

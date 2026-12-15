@@ -145,7 +145,7 @@ func browserConfig(payload any, origin string) (M, error) {
 	if origin != "" {
 		production := M{"origin": origin}
 		// Owner decision 1B (T-FLT-1110) applies to this exact existing site grant.
-		if projectID == contract.CyprusBrowserProject && origin == contract.CyprusCaptureOrigin {
+		if contract.SiteCaptureTarget(projectID, origin) {
 			production["capture"] = true
 		}
 		config["production"] = production

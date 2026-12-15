@@ -80,6 +80,8 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
 - An authorized project agent can start a task-linked verification session with `session_start`.
   Pass the task ID as `taskId`, the declared target ID as `siteTargetId`, a mapped `role` eligible for that
   target, `access: "read"`, `branch: false`, and a first-turn brief in `text`. Read-only sessions can select
-  targets with `verify_read_only` scope. Fleet Review keeps its existing checkout and site-access restrictions.
+  targets with `verify_read_only` scope, and the screenshot-opted `cs` target `dev-next` whatever its scope
+  (`contract.SiteCaptureTarget`); production `https://cyprus.bz` stays refused. A refused `siteTargetId`
+  answers 409 with the reason code and its explanation. Fleet Review keeps its existing checkout and site-access restrictions.
   The selection belongs to the new session and is revalidated on each run. Omit `siteTargetId` to use the
   existing default or sole eligible target. Selection requires the usual project, role, host, and site grant checks.
