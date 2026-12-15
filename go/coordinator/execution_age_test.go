@@ -477,7 +477,12 @@ func TestEmptyAskGivesOneProblemPerProject(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO session (id,project_id) VALUES ('ask-a','hello-world'), ('ask-b','specq'), ('ask-none',NULL)`)
 	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,session_id,project_id,host_id,directed_by)
 		SELECT id,'agent_run','running',id,project_id,$1,$2 FROM session WHERE id LIKE 'ask-%'`, host, testOwnerEmail)
-	for _, run := range []string{"ask-a", "ask-b", "ask-none"} {
+	lifecycleSQL(t, e, `UPDATE execution SET project_id=NULL WHERE id='ask-b'`) // project only on the session
+	first := &Request{app: e.app, person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:ask-a"}
+	if _, err := e.app.runOp(first, "ask", jsonBytes(doc{"executionId": "ask-a", "question": "Valid?", "requestId": "empty-ask-a"}), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []string{"ask-a", "ask-b", "ask-none"} { // ask-a reuses a request ID with blank text
 		q := &Request{app: e.app, person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:" + run}
 		_, err := e.app.runOp(q, "ask", jsonBytes(doc{"executionId": run, "question": "  ", "requestId": "empty-" + run}), nil)
 		if err == nil {
@@ -503,10 +508,10 @@ func TestEmptyAskGivesOneProblemPerProject(t *testing.T) {
 }
 
 func TestTelegramStallSummaryKeepsCause(t *testing.T) {
-	task := db.Task{Code: ptr("T-INV-1"), Title: "Verify the workspace", WaitReason: ptr(awaitingRecovery)}
+	task := db.Task{Code: ptr("T-INV-1"), Title: "Fix API. Restore delivery", WaitReason: ptr(awaitingRecovery)}
 	for _, lang := range []string{"en", "ru"} {
 		text := workStallCardText(workStallEvidence{Kind: "blocked", Blocker: nothingDelivered}, task, lang)
-		if got := telegramCardSentences(text, stallCardSentences(telegramDecisionData{StallEscalation: true})); !strings.Contains(got, awaitingRecovery) {
+		if got := telegramCardSummary(text, true); !strings.Contains(got, awaitingRecovery) {
 			t.Errorf("%s summary = %q", lang, got)
 		}
 	}

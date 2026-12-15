@@ -289,7 +289,24 @@ var telegramSentenceEnd = regexp.MustCompile(`[.!?][”»"]?\s+\p{Lu}`)
 
 func telegramCardSubstance(text string) string { return telegramCardSentences(text, 2) }
 
-// telegramCardSentences keeps the first n sentences (a stall card keeps 3: task, state, cause).
+// telegramCardSummary: a work-stall card keeps everything through its cause line, wherever sentence ends fall in the title.
+func telegramCardSummary(text string, stall bool) string {
+	if stall {
+		for _, lang := range []string{"en", "ru"} {
+			label := strings.SplitN(telegramWords[lang]["stall_cause"], "%s", 2)[0]
+			if i := strings.Index(text, label); i >= 0 {
+				end := len(text)
+				if j := strings.Index(text[i:], "\n"); j >= 0 {
+					end = i + j
+				}
+				return telegramCardExcerpt(strings.Join(strings.Fields(text[:end]), " "), 400)
+			}
+		}
+	}
+	return telegramCardSubstance(text)
+}
+
+// telegramCardSentences keeps the first n sentences.
 func telegramCardSentences(text string, n int) string {
 	text = strings.Join(strings.Fields(text), " ")
 	if ends := telegramSentenceEnd.FindAllStringIndex(text, n); len(ends) == n {

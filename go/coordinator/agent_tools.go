@@ -95,15 +95,6 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 			return nil, err
 		}
 	}
-	if old, err := agentQuestionsList(q, db.AgentQuestionsParams{ExecutionID: &eid, RequestID: &rid}); err != nil {
-		return nil, err
-	} else if len(old) > 0 {
-		if old[0].Question != question || deref(old[0].TaskID) != taskID || !slices.Equal(old[0].Options, r.Options) ||
-			old[0].TaskLaunch != taskLaunch {
-			return nil, fail(409, "Question identity conflict")
-		}
-		return recOf(old[0]), nil
-	}
 	s, err := sessionByID(q, e.SessionID)
 	if err != nil {
 		return nil, err
@@ -114,6 +105,16 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 	if strings.TrimSpace(question) == "" {
 		return nil, refuseEmptyQuestion(q, "agent", taskID, projectID, "execution:"+eid)
 	}
+	if old, err := agentQuestionsList(q, db.AgentQuestionsParams{ExecutionID: &eid, RequestID: &rid}); err != nil {
+		return nil, err
+	} else if len(old) > 0 {
+		if old[0].Question != question || deref(old[0].TaskID) != taskID || !slices.Equal(old[0].Options, r.Options) ||
+			old[0].TaskLaunch != taskLaunch {
+			return nil, fail(409, "Question identity conflict")
+		}
+		return recOf(old[0]), nil
+	}
+
 	options, err := questionOptions(r.Options)
 	if err != nil {
 		return nil, err
