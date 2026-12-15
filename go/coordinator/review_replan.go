@@ -138,9 +138,15 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		if open && !reviewReplanSamePR(pr, r.Change) {
-			if _, _, err := reviewReplanRebindHead(q, t, p, &r, pr); err != nil {
+		if open && r.Change.AppliedAction != reviewConvergenceCancel && !reviewReplanSamePR(pr, r.Change) {
+			advanced, reason, err := reviewReplanRebindHead(q, t, p, &r, pr)
+			if err != nil {
 				return "", time.Time{}, err
+			}
+			if !advanced && reason != "" {
+				if err := reviewReplanNote(q, p, reason+" The earlier retirement refusal stands: "+r.Change.CloseError); err != nil {
+					return "", time.Time{}, err
+				}
 			}
 		}
 	}
@@ -1195,6 +1201,9 @@ func reviewReplanHeadProof(q *Request, t db.Task, binding reviewConvergenceData)
 // approval or retirement request, and the retirement is admitted for that exact head.
 func reviewReplanRebindHead(q *Request, t db.Task, p db.Problem, r *reviewReplan, pr db.TaskLatestPublishedPRRow) (bool, string, error) {
 	rc := &r.Change
+	if rc.AppliedAction == reviewConvergenceCancel {
+		return false, "The owner cancelled the task; a moved head does not continue that decision.", nil
+	}
 	const unverified = "The pull request head advanced after the replan, but its binding is not verified: "
 	switch {
 	case pr.Provider != rc.PRProvider || pr.Host != rc.PRHost || pr.Repo != rc.PRRepo || pr.Number != rc.PRNumber:
@@ -1709,7 +1718,14 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 		return err
 	}
 	if reason != "" {
-		return reviewReplanNote(q, p, "Review replan PR retirement is blocked: "+reason)
+		if err := reviewReplanNote(q, p, "Review replan PR retirement is blocked: "+reason); err != nil {
+			return err
+		}
+		if r.Change.AppliedAction == reviewConvergenceCancel {
+			return nil
+		}
+		// One wake lets the step release a refusal on a head that has since advanced.
+		return wakeTask(q, t.ID)
 	}
 	if !openTask[string(t.State)] {
 		return reviewReplanFinish(q, p, &r)

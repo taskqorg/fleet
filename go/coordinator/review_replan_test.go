@@ -1258,12 +1258,14 @@ func TestReviewReplanRebindsAdvancedSameBranchHead(t *testing.T) {
 		keepHead *string
 		rebound  bool
 		refused  bool // the old head's retirement was refused before the advance
+		cancel   bool // the owner chose Cancel
 		note     string
 	}{
 		{name: "same branch advance", rebound: true},
 		{name: "advance with stale keepHead", keepHead: &oldHead, rebound: true},
 		{name: "refused old-head retirement", refused: true, rebound: true},
-		{name: "other branch", branch: "fleet/other", note: "not the recorded branch"},
+		{name: "cancelled by owner", refused: true, cancel: true},
+		{name: "other branch", refused: true, branch: "fleet/other", note: "not the recorded branch"},
 		{name: "other owner", foreign: true, note: "not attributed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1316,6 +1318,9 @@ func TestReviewReplanRebindsAdvancedSameBranchHead(t *testing.T) {
 					pubBranch = tc.branch
 				}
 				publish(q, newHead, pubBranch, exec)
+				if tc.cancel {
+					plan.Change.AppliedAction = reviewConvergenceCancel
+				}
 				if tc.refused {
 					plan.Change.CloseError = "head moved before the publisher checked it"
 					if err := reviewReplanSave(q, problem, plan); err != nil {
