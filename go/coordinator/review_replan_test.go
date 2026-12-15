@@ -19,6 +19,8 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/projectpublisher"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func seedReplanStore(t *testing.T, e *testCoordEnv) {
@@ -1469,5 +1471,174 @@ func TestReviewReplanCancelKeepsThePROpen(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE kind='publishing'
 		AND payload->'payload'->>'action'='close_pr'`).Scan(&closes); err != nil || closes != 0 {
 		t.Fatalf("Cancel retired the unmerged PR: %d %v", closes, err)
+	}
+}
+
+// A replan an earlier release finished by retiring its PR resumes when that PR is
+// open again (T-CBZ-174): the task recovery Problem offers restart_replan, and the
+// branch's writer continues under the approved scope without an owner question.
+func TestReviewReplanRestartsWhenRetiredPRReopens(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, sid, writer := seedWriterTask(t, e, "Reopened PR", "Narrowed scope.")
+	const host = projectpublisher.Executor
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now(), host_id=$2 WHERE id=$1`, writer, host)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason='awaiting delivery proof' WHERE id=$1`, taskID)
+	head := strings.Repeat("d", 40)
+	rc := reviewConvergenceData{WriterSessionID: sid, PRProvider: "github", PRHost: projectpublisher.Host,
+		PRRepo: projectpublisher.Repo, PRBranch: "fleet/" + sid, PRHead: head, PRNumber: 2059, PRBaseBranch: "main",
+		PRURL: "https://github.com/" + projectpublisher.Repo + "/pull/2059", AuthorizedActorEmail: testOwnerEmail,
+		CloseRequestID: reviewReplanClosePrefix + "earlier-release", ClosedAt: time.Now().UTC().Format(time.RFC3339)}
+	recovery := newID()
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		// The PR the earlier release closed was reopened on the forge.
+		if err := audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+			Provider: rc.PRProvider, Host: rc.PRHost, Repo: rc.PRRepo, Number: rc.PRNumber, Url: rc.PRURL,
+			Branch: rc.PRBranch, HeadSha: head, BaseBranch: &rc.PRBaseBranch, State: "OPEN", SourceExecutionId: &writer,
+		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		if err := problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
+			Text: "Review replan", Data: reviewReplan{TaskID: taskID, Change: rc, AppliedAt: ptr(time.Now()), Finished: true}}); err != nil {
+			return err
+		}
+		return problemClose(q, reviewReplanCause(taskID))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,state,data) VALUES($1,$2,'task-recovery','fleet','Recovery exhausted','open',$3::jsonb)`,
+		recovery, taskRecoveryCause(taskID, recoveryExhaustedStall), jsonBytes(doc{"taskId": taskID}))
+
+	var got contract.ProblemGetReply
+	e.opInto(t, "problem_get", doc{"id": recovery}, e.ownerHeaders(), &got)
+	if got.Recovery == nil || !slices.ContainsFunc(got.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool {
+		return a.Action == restartReviewReplan && a.Status == "eligible"
+	}) {
+		t.Fatalf("restart_replan is not offered on the task recovery Problem: %+v", got.Recovery)
+	}
+	var reply contract.ProblemRecoverReply
+	e.opInto(t, "problem_recover", doc{"id": recovery, "action": restartReviewReplan, "reason": "The retired PR is open again"}, e.ownerHeaders(), &reply)
+
+	var p db.Problem
+	var r reviewReplan
+	var task db.Task
+	load := func() {
+		t.Helper()
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
+			if p, r, err = reviewReplanLoad(q, taskID); err != nil {
+				return err
+			}
+			task, err = taskLoad(q, taskID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load()
+	if p.State != "open" || r.Finished || r.Change.ClosedAt != "" || r.Change.CloseRequestID != "" ||
+		deref(task.WaitReason) != awaitingReviewReplan {
+		t.Fatalf("the replan was not reopened: %s %+v %q", p.State, r.Change, deref(task.WaitReason))
+	}
+	var audits int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='review-replan-reopened-pr-restart'`,
+		"task:"+taskID).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("the restart is not audited: %d %v", audits, err)
+	}
+	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+	load()
+	if p.QuestionID != nil || r.Escalated {
+		t.Fatalf("the approved scope asked the owner again: %+v", r)
+	}
+	var text, base string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(text,'') FROM message WHERE session_id=$1 ORDER BY seq DESC LIMIT 1`,
+		sid).Scan(&text); err != nil || !strings.HasPrefix(text, replanContinueNarrowed) {
+		t.Fatalf("the branch's writer was not continued: %q %v; note %q", text, err, p.Note)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		s, err := sessionByID(q, sid)
+		base = s.StartBaseBranch
+		return err
+	}); err != nil || base != rc.PRBranch {
+		t.Fatalf("the continued turn is not bound to the PR branch: %q %v", base, err)
+	}
+	var closes, sessions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE kind='publishing'
+		AND payload->'payload'->>'action'='close_pr'`).Scan(&closes); err != nil || closes != 0 {
+		t.Fatalf("the reopened PR was retired again: %d %v", closes, err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM session WHERE task_id=$1`, taskID).Scan(&sessions); err != nil || sessions != 1 {
+		t.Fatalf("another writer conversation was opened: %d %v", sessions, err)
+	}
+}
+
+// A coordinator start gives a task parked in review replan one reconcile wake
+// when no wake is queued (T-CBZ-185), and leaves a queued wake's schedule alone.
+func TestStartupWakesParkedReviewReplan(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	parked, queued, other := newID(), newID(), newID()
+	for _, id := range []string{parked, queued, other} {
+		lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by) VALUES($1,'fleet','Parked','waiting',$2,$3)`,
+			id, awaitingReviewReplan, testOwnerEmail)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET wait_reason='question' WHERE id=$1`, other)
+	later := time.Now().Add(time.Hour)
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition) VALUES('task:'||$1,'task',$1,$1,'fleet','review replan applied')`, parked)
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,next_attempt_at) VALUES('task:'||$1,'task',$1,$1,'fleet',$2)`, queued, later)
+	for _, id := range []string{parked, queued, other} {
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeParkedReviewReplan(q, id) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func(id string) (bool, int64, time.Time) {
+		t.Helper()
+		var pending bool
+		var revision int64
+		var next time.Time
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT disposition IS NULL, revision, next_attempt_at FROM task_wake WHERE id='task:'||$1`, id).
+			Scan(&pending, &revision, &next)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, 0, next
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pending, revision, next
+	}
+	if pending, _, _ := state(parked); !pending {
+		t.Fatal("the parked review replan task got no reconcile wake")
+	}
+	if pending, revision, next := state(queued); !pending || revision != 1 || next.Before(later.Add(-time.Second)) {
+		t.Fatalf("a queued wake was changed: %v %d %v", pending, revision, next)
+	}
+	if pending, _, _ := state(other); pending {
+		t.Fatal("a task outside review replan was woken")
+	}
+}
+
+// Pause keeps review replan through resume; hold applies only to queued tasks.
+func TestPauseKeepsReviewReplanWait(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by) VALUES($1,'fleet','Parked','waiting',$2,$3)`,
+		id, awaitingReviewReplan, testOwnerEmail)
+	for _, trigger := range []string{"pause", "resume"} {
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			_, err := taskTransition(q, id, trigger, "")
+			return err
+		}); err != nil {
+			t.Fatal(trigger, err)
+		}
+	}
+	var state, reason string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce(wait_reason,'') FROM task WHERE id=$1`, id).Scan(&state, &reason); err != nil ||
+		state != "waiting" || reason != awaitingReviewReplan {
+		t.Fatalf("pause and resume dropped review replan: %s %q %v", state, reason, err)
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := taskTransition(q, id, "hold", "")
+		return err
+	}); err == nil {
+		t.Fatal("hold applied to a task waiting in review replan")
 	}
 }
