@@ -51,7 +51,7 @@ func init() {
 			if err := terminalTaskLinksBacklog(ctx, a, terminalLinksBacklogTask); err != nil {
 				return fmt.Errorf("terminal task links backlog: %w", err)
 			}
-			return errors.Join(auditTaskBlockers(ctx, a), auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a), auditClosedConversations(ctx, a), auditDesignPictures(ctx, a, time.Now()))
+			return errors.Join(auditTaskBlockers(ctx, a), auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a), auditClosedConversations(ctx, a), auditDesignPictures(ctx, a, time.Now()), auditTaskRunBudgets(ctx, a))
 		})
 	})
 }

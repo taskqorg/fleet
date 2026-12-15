@@ -808,36 +808,52 @@ func (q *Queries) StoppedRequestBefore(ctx context.Context, executionID string) 
 }
 
 const taskAgentRunCount = `-- name: TaskAgentRunCount :one
+WITH runs AS (
+  SELECT x.id FROM execution x WHERE x.task_id = $3::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.review_task_id = $3::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
+    SELECT p.id FROM execution p WHERE p.task_id = $3::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
 SELECT count(*)::bigint
-FROM execution e
-WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
-  AND e.kind = 'agent_run'
+FROM runs JOIN execution e ON e.id = runs.id
+WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.data ? 'nativeLaunchRejected')
+  AND (NOT (e.data ? 'nativeLaunchRejected') OR ($1::boolean
+    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)))
   AND NOT (e.id = ANY($2::text[]))
 `
 
 type TaskAgentRunCountParams struct {
-	TaskID  string
-	Exclude []string
+	WithPendingRejected bool
+	Exclude             []string
+	TaskID              string
 }
 
-// Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery),
-// excluding host-fault attempt copies and rejected native launches.
+// Non-tombstoned agent_run executions counted once per task (writer, reviewer, replan, recovery and agent
+// steps of pipeline runs bound to the task), excluding host-fault attempt copies and rejected native launches.
+// With with_pending_rejected a rejected native launch whose replacement (nativeResumeOf) is not admitted yet
+// still counts. Each branch of runs uses its own index (task_id, review_task_id, pipelineRunId; execution_data).
 func (q *Queries) TaskAgentRunCount(ctx context.Context, arg TaskAgentRunCountParams) (int64, error) {
-	row := q.db.QueryRow(ctx, taskAgentRunCount, arg.TaskID, arg.Exclude)
+	row := q.db.QueryRow(ctx, taskAgentRunCount, arg.WithPendingRejected, arg.Exclude, arg.TaskID)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
 }
 
 const taskAgentRunIDs = `-- name: TaskAgentRunIDs :many
+WITH runs AS (
+  SELECT x.id FROM execution x WHERE x.task_id = $1::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.review_task_id = $1::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
+    SELECT p.id FROM execution p WHERE p.task_id = $1::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
 SELECT e.id::text
-FROM execution e
-WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
-  AND e.kind = 'agent_run'
+FROM runs JOIN execution e ON e.id = runs.id
+WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
@@ -866,15 +882,22 @@ func (q *Queries) TaskAgentRunIDs(ctx context.Context, taskID string) ([]string,
 }
 
 const taskAgentRunKinds = `-- name: TaskAgentRunKinds :many
-SELECT CASE WHEN e.review_task_id = $1::text THEN 'reviewer' ELSE 'writer' END::text AS kind,
+WITH runs AS (
+  SELECT x.id FROM execution x WHERE x.task_id = $1::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.review_task_id = $1::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
+    SELECT p.id FROM execution p WHERE p.task_id = $1::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
+SELECT CASE WHEN e.review_task_id = $1::text THEN 'reviewer'
+            WHEN e.task_id IS DISTINCT FROM $1::text THEN 'step' ELSE 'writer' END::text AS kind,
        count(DISTINCT e.id)::bigint AS runs,
        coalesce(s.cost_currency, '')::text AS currency,
        coalesce(sum(s.cost_value), 0)::float8 AS spend,
        count(DISTINCT e.id) FILTER (WHERE s.cost_value IS NULL)::bigint AS unpriced
-FROM execution e
+FROM runs JOIN execution e ON e.id = runs.id
 LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.tombstoned_at IS NULL AND s.cost_value IS NOT NULL
-WHERE (e.task_id = $1::text OR e.review_task_id = $1::text)
-  AND e.kind = 'agent_run'
+WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
@@ -897,8 +920,8 @@ type TaskAgentRunKindsRow struct {
 	Unpriced int64
 }
 
-// The counted agent_run executions of a task by kind (reviewer when attributed by review_task_id, else
-// writer) with observed priced spend per currency and the runs without a priced spend row.
+// The counted agent_run executions of a task by kind (reviewer when attributed by review_task_id, step for a
+// pipeline agent step, else writer) with observed priced spend per currency and the runs without a priced spend row.
 func (q *Queries) TaskAgentRunKinds(ctx context.Context, arg TaskAgentRunKindsParams) ([]TaskAgentRunKindsRow, error) {
 	rows, err := q.db.Query(ctx, taskAgentRunKinds, arg.TaskID, arg.Exclude)
 	if err != nil {
@@ -925,6 +948,22 @@ func (q *Queries) TaskAgentRunKinds(ctx context.Context, arg TaskAgentRunKindsPa
 	return items, nil
 }
 
+const taskRunBudgetAuditedCount = `-- name: TaskRunBudgetAuditedCount :one
+SELECT coalesce((SELECT (a.value->>'count')::bigint FROM audit_log a
+  WHERE a.target = 'task:' || $1::text AND a.field IN ('run-budget', 'run-budget-single-run')
+   AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = a.target AND b.field IN ('run-budget-applied', 'run-budget-cleared')), 0)
+  ORDER BY a.seq DESC LIMIT 1), -1)::bigint
+`
+
+// The count of the latest run-budget or run-budget-single-run audit when no outcome was applied and the stop was not
+// cleared after it, else -1. A run admitted by a single-run decision is recorded, so it never reopens the Problem.
+func (q *Queries) TaskRunBudgetAuditedCount(ctx context.Context, taskID string) (int64, error) {
+	row := q.db.QueryRow(ctx, taskRunBudgetAuditedCount, taskID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskRunBudgetBaseline = `-- name: TaskRunBudgetBaseline :one
 SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'executionIds')) FROM audit_log
   WHERE target = 'task:' || $1::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), '{}'::text[])::text[]
@@ -936,6 +975,50 @@ func (q *Queries) TaskRunBudgetBaseline(ctx context.Context, taskID string) ([]s
 	var column_1 []string
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const taskRunBudgetCandidates = `-- name: TaskRunBudgetCandidates :many
+SELECT c.id::text FROM (
+  SELECT substr(p.cause, length('task-run-budget:') + 1) AS id FROM problem p
+  WHERE p.state = 'open' AND p.cause LIKE 'task-run-budget:%'
+  UNION
+  SELECT t.id FROM task t
+  WHERE t.tombstoned_at IS NULL AND t.state IN ('queued','in_progress','waiting','paused')
+    AND (EXISTS (SELECT 1 FROM execution e WHERE e.task_id = t.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL)
+      OR EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id = t.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL))
+  UNION
+  -- LATERAL with LIMIT keeps the step lookup per pipeline run on execution_pipeline_run_id (no hash of all steps).
+  SELECT t.id FROM task t
+  CROSS JOIN LATERAL (SELECT 1 AS one FROM execution p
+    CROSS JOIN LATERAL (SELECT 1 AS one FROM execution e WHERE e.data ? 'pipelineRunId' AND e.data->>'pipelineRunId' = p.id
+      AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL LIMIT 1) step
+    WHERE p.task_id = t.id AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL LIMIT 1) bound
+  WHERE t.tombstoned_at IS NULL AND t.state IN ('queued','in_progress','waiting','paused')
+) c
+ORDER BY c.id
+`
+
+// Tasks the reconciler checks: those holding an open run-budget Problem (any state, so a finished task's stop
+// closes) and unfinished tasks with a task-bound agent_run. Every branch is index-driven; the set is bounded by
+// open Problems and unfinished tasks, so it is read whole (no limit leaves a task unchecked).
+func (q *Queries) TaskRunBudgetCandidates(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskRunBudgetCandidates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var c_id string
+		if err := rows.Scan(&c_id); err != nil {
+			return nil, err
+		}
+		items = append(items, c_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskRunBudgetRuns = `-- name: TaskRunBudgetRuns :many

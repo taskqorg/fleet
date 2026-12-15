@@ -823,6 +823,18 @@ func (q *Queries) PipelineRunOfExecution(ctx context.Context, id string) (string
 	return run_id, err
 }
 
+const pipelineRunTaskID = `-- name: PipelineRunTaskID :one
+SELECT task_id FROM execution WHERE id=$1 AND kind='pipeline_run' AND tombstoned_at IS NULL
+`
+
+// The task a pipeline run is bound to, nested or not (the run budget counts and gates its agent steps).
+func (q *Queries) PipelineRunTaskID(ctx context.Context, id string) (*string, error) {
+	row := q.db.QueryRow(ctx, pipelineRunTaskID, id)
+	var task_id *string
+	err := row.Scan(&task_id)
+	return task_id, err
+}
+
 const pipelineRunUpdate = `-- name: PipelineRunUpdate :exec
 
 UPDATE execution SET observation=$1::observation,project_id=$2,started_at=$3,ended_at=$4,
