@@ -331,7 +331,8 @@ BEGIN
   v := 'changed'; o := 'info'; sec := CASE WHEN k = 'task' THEN 'work' ELSE 'system' END;
   subj := r.target; act := r.actor; hold := r.holder; gk := r.target || ':' || r.field || CASE WHEN r.field = 'live_check_attached' THEN ':' || r.id ELSE '' END;
   det := jsonb_strip_nulls(jsonb_build_object('field', r.field, 'previous', CASE WHEN length(r.previous::text) <= 2000 THEN r.previous END,
-   'value', CASE WHEN length(r.value::text) <= 2000 THEN r.value END));
+   'value', CASE WHEN r.field = 'review-replan' THEN jsonb_build_object('Change', left(r.value->>'Change', 500), 'Dropped', r.value->'Dropped', 'DroppedTotal', r.value->'DroppedTotal', 'FollowUps', r.value->'FollowUps')
+     WHEN length(r.value::text) <= 2000 THEN r.value END));
  ELSE RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
  BEGIN

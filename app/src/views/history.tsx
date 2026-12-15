@@ -43,8 +43,8 @@ export function historyText(e: Entry): string {
   if (e.kind === 'task' && e.detail?.field === 'review-replan') {
     // Fleet narrowed the task itself after review stopped converging: what was dropped and any Held follow-up.
     const v = (e.detail.value ?? {}) as Record<string, unknown>, list = (k: string) => (Array.isArray(v[k]) ? v[k] as string[] : []);
-    const dropped = list('Dropped'), follow = list('FollowUps');
-    return `${what}: review replan applied by Fleet. ${String(v.Change ?? '')}${dropped.length ? ` Dropped: ${dropped.join('; ')}.` : ' Nothing dropped.'}${follow.length ? ` Follow-up: ${follow.join(', ')}.` : ''}`;
+    const dropped = list('Dropped'), follow = list('FollowUps'), more = Math.max(0, Number(v.DroppedTotal ?? 0) - dropped.length);
+    return `${what}: review replan applied by Fleet. ${String(v.Change ?? '')}${dropped.length ? ` Dropped: ${dropped.join('; ')}${more ? `; and ${more} more` : ''}.` : ' Nothing dropped.'}${follow.length ? ` Follow-up: ${follow.join(', ')}.` : ''}`;
   }
   if (e.kind === 'task' && e.verb !== 'created') return `${what} ${TASK_WORDS[e.verb] ?? e.verb}`;
   if (e.kind === 'question') return `Question ${e.verb}: ${what}`;

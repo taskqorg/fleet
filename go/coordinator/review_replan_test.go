@@ -1692,3 +1692,16 @@ func TestReplanDroppedOutcomeLineHeadingStyles(t *testing.T) {
 		t.Fatalf("hash heading: dropped line = %q", got)
 	}
 }
+
+func TestReplanDroppedOutcomeLineMarkdownEdges(t *testing.T) {
+	// Tab-delimited heading removed with its body kept: no statement dropped.
+	if got := droppedReviewOutcomeLine("##\tReceipt handling\nKeep the receipt.", "Keep the receipt."); got != "" {
+		t.Fatalf("tab heading names %q", got)
+	}
+	// "#Tests" is a statement, not an amendable section marker; a bold-in-the-middle statement is not a title.
+	for _, old := range []string{"#Tests\nKeep it.", "**Keep** the **receipt.**\nKeep it."} {
+		if got := droppedReviewOutcomeLine(old, "Keep it."); got == "" {
+			t.Fatalf("dropped statement in %q went unnamed", old)
+		}
+	}
+}

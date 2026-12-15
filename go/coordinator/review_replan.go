@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"fleet/contract"
@@ -232,7 +233,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan failed or timed out.")
 	case r.Proposal == nil:
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan ended without a task_update.")
-	case r.Proposal.OwnerDecision != nil && (r.ProposedText == nil || droppedReviewOutcome(r.OldText, *r.ProposedText)):
+	case r.Proposal.OwnerDecision != nil && (r.ProposedText == nil && r.ProposedLiveCheck == nil || r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText)):
 		// A decision the proposal names matters to the owner only when the narrowing drops an owner line.
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal identifies an owner decision: "+string(*r.Proposal.OwnerDecision)+".")
 	case r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText):
@@ -774,6 +775,9 @@ func reviewOutcomeLines(text string) []outcomeLine {
 			continue
 		}
 		depth := len(line) - len(strings.TrimLeft(line, "#"))
+		if rest := line[depth:]; depth > 0 && (rest == "" || !unicode.IsSpace(rune(rest[0]))) {
+			depth = 0 // "#123" and "#Tests" are statements, not headings
+		}
 		if depth == 0 && i+1 < len(rows) {
 			underline := strings.TrimSpace(rows[i+1])
 			switch {
@@ -797,9 +801,9 @@ func reviewOutcomeLines(text string) []outcomeLine {
 			}
 		}
 		if !amendable {
-			hashHeading := depth != 0 && strings.HasPrefix(strings.TrimLeft(line, "#"), " ")
+			hashHeading := strings.HasPrefix(line, "#") && depth != 0
 			underlined := depth != 0 && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "- ")
-			boldTitle := len(line) > 4 && (strings.HasPrefix(line, "**") && strings.HasSuffix(strings.TrimSuffix(line, ":"), "**") || strings.HasPrefix(line, "__") && strings.HasSuffix(strings.TrimSuffix(line, ":"), "__"))
+			boldTitle := len(line) > 4 && (strings.HasPrefix(line, "**") && strings.HasSuffix(strings.TrimSuffix(line, ":"), "**") && strings.Count(line, "**") == 2 || strings.HasPrefix(line, "__") && strings.HasSuffix(strings.TrimSuffix(line, ":"), "__") && strings.Count(line, "__") == 2)
 			ruler := len(line) >= 2 && (strings.Trim(line, "=") == "" || strings.Trim(line, "-") == "")
 			lines = append(lines, outcomeLine{line, hashHeading || underlined || boldTitle || ruler})
 		}
@@ -931,20 +935,21 @@ type reviewReplanAudit struct {
 	Applied bool
 	// Dropped: lines of the old text the new text no longer carries; FollowUps: Held tasks the replan created.
 	Dropped, FollowUps []string `json:",omitempty"`
+	DroppedTotal       int      `json:",omitempty"`
 }
 
-func reviewReplanRecord(q *Request, t db.Task, r *reviewReplan, change, oldTextHash string, applied bool) error {
+func reviewReplanRecord(q *Request, t db.Task, r *reviewReplan, change, oldTextHash string, applied, textApplied bool) error {
 	if r.AuditRecorded {
 		return nil
 	}
-	if err := auditReviewReplan(q, t, r, "review-replan", firstString(oldTextHash, sha256hex([]byte(r.OldText))), change, applied); err != nil {
+	if err := auditReviewReplan(q, t, r, "review-replan", firstString(oldTextHash, sha256hex([]byte(r.OldText))), change, applied, textApplied); err != nil {
 		return err
 	}
 	r.AuditRecorded = true
 	return nil
 }
 
-func auditReviewReplan(q *Request, t db.Task, r *reviewReplan, field, oldTextHash, change string, applied bool) error {
+func auditReviewReplan(q *Request, t db.Task, r *reviewReplan, field, oldTextHash, change string, applied, textApplied bool) error {
 	var spend json.RawMessage
 	if r.ExecutionID != "" {
 		var err error
@@ -962,7 +967,9 @@ func auditReviewReplan(q *Request, t db.Task, r *reviewReplan, field, oldTextHas
 		NewTextHash: sha256hex([]byte(deref(t.ExpectedOutcome))), ExecutionID: r.ExecutionID,
 		OldTextArtifact: r.OldTextArtifact, Spend: spend, Applied: applied}
 	if applied && field == "review-replan" {
-		record.Dropped = droppedReviewLines(r.OldText, deref(t.ExpectedOutcome))
+		if textApplied {
+			record.Dropped, record.DroppedTotal = droppedReviewLines(r.OldText, deref(t.ExpectedOutcome))
+		}
 		if r.ExecutionID != "" {
 			follow, err := q.db().TaskReviewReplanFollowUps(q.ctx(), r.ExecutionID)
 			if err != nil {
@@ -999,6 +1006,10 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		if changedDuringReplan && r.Proposal != nil {
 			r.Proposal.KeepHead = nil
 		}
+		// A field set to the value it already holds changes nothing and is no feed line.
+		check, _ := taskLiveCheck(t)
+		textApplied := next.ExpectedOutcome != nil && *next.ExpectedOutcome != deref(t.ExpectedOutcome)
+		changesField := textApplied || next.LiveCheck != nil && strings.TrimSpace(*next.LiveCheck) != check
 		if next.LiveCheck != nil && registeredLiveCheck(t) != nil {
 			return fail(409, "The live check is bound to a registered installation.")
 		}
@@ -1043,10 +1054,10 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 			if r.EscalationHash != "" {
 				currentTextHash = escalationTextHash
 			}
-			if err := auditReviewReplan(q, t, &ownerAmendment, "review-replan-owner-amendment", currentTextHash, change, false); err != nil {
+			if err := auditReviewReplan(q, t, &ownerAmendment, "review-replan-owner-amendment", currentTextHash, change, false, false); err != nil {
 				return err
 			}
-		} else if err := reviewReplanRecord(q, t, r, change, escalationTextHash, authorizedActor == "" && (next.ExpectedOutcome != nil || next.LiveCheck != nil)); err != nil {
+		} else if err := reviewReplanRecord(q, t, r, change, escalationTextHash, authorizedActor == "" && changesField, textApplied); err != nil {
 			return err
 		}
 	}
@@ -1760,7 +1771,7 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 			return nil, err
 		}
 	} else if answer == reviewConvergenceCancel {
-		if err := reviewReplanRecord(q, t, &r, "The owner cancelled the task", "", false); err != nil {
+		if err := reviewReplanRecord(q, t, &r, "The owner cancelled the task", "", false, false); err != nil {
 			return nil, err
 		}
 		r.RestartKey = row.ID
@@ -1776,7 +1787,7 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 			return nil, err
 		}
 	} else {
-		if err := reviewReplanRecord(q, t, &r, "The owner selected the last passed head", "", false); err != nil {
+		if err := reviewReplanRecord(q, t, &r, "The owner selected the last passed head", "", false, false); err != nil {
 			return nil, err
 		}
 		input := fmt.Sprintf("The owner selected the last passed head %s (review artifact %s). Publish only that exact head through the ordinary exact-head Pass and CI checks.",
@@ -1983,17 +1994,21 @@ func outcomeSectionTitle(line string) bool {
 	return false
 }
 
-// droppedReviewLines: the non-blank lines of the old text the new text does not carry, at most 8 of 200 bytes.
-func droppedReviewLines(old, next string) []string {
+// droppedReviewLines: the non-blank lines of the old text the new text does not carry (the first 6, 160 bytes
+// each, with the total).
+func droppedReviewLines(old, next string) ([]string, int) {
 	have := map[string]bool{}
 	for _, l := range strings.Split(next, "\n") {
 		have[strings.TrimSpace(l)] = true
 	}
 	var out []string
+	total := 0
 	for _, l := range strings.Split(old, "\n") {
-		if l = strings.TrimSpace(l); l != "" && !have[l] && len(out) < 8 {
-			out = append(out, truncateRunes(l, 200))
+		if l = strings.TrimSpace(l); l != "" && !have[l] {
+			if total++; total <= 6 {
+				out = append(out, truncateRunes(l, 160))
+			}
 		}
 	}
-	return out
+	return out, total
 }
