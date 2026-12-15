@@ -387,6 +387,24 @@ func TestReachesInstallByIdentity(t *testing.T) {
 			t.Error("another letter case was not recognised")
 		}
 	}
+	// Unicode forms: a folder made as NFC "é" (U+00E9) and named as NFD "e" + U+0301.
+	nfc := filepath.Join(t.TempDir(), "café", "update")
+	os.MkdirAll(nfc, 0o755)
+	nfd := filepath.Join(filepath.Dir(filepath.Dir(nfc)), "café", "update", "u.json")
+	if _, err := os.Stat(filepath.Dir(nfd)); err == nil { // the volume normalises Unicode (APFS, HFS+)
+		if !reachesInstall(nfd, nfc) {
+			t.Error("another Unicode form was not recognised")
+		}
+	} else if reachesInstall(nfd, nfc) {
+		t.Error("a distinct folder on a byte-exact volume was taken for the install folder")
+	}
+}
+
+// The Linux shell interpreter is never found through PATH.
+func TestShellPathIsAbsolute(t *testing.T) {
+	if p := shellPath(); !filepath.IsAbs(p) {
+		t.Errorf("shell interpreter %q is not absolute", p)
+	}
 }
 
 // Code Mode write and edit never reach a trusted folder, also when its canonical place lies inside the worktree.
