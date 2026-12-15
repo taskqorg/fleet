@@ -118,8 +118,10 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if r.Escalated {
 		return "review replan awaits owner", time.Time{}, nil
 	}
-	if strings.Contains(r.EscalationReason, droppedLineReason) && replanDroppedLine(t, &r) == "" {
-		r.EscalationReason = "" // the owner edited the text meanwhile: nothing is dropped now
+	if strings.Contains(r.EscalationReason, droppedLineReason) {
+		// Saved while Fleet checked the PR head: recheck against the text Fleet would write now. An owner
+		// edit meanwhile can leave nothing dropped (no question) or drop another line (name that one).
+		r.EscalationReason = replanDroppedReason(t, &r)
 	}
 	if r.EscalationReason != "" {
 		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, r.EscalationReason)
@@ -238,11 +240,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan ended without a task_update.")
 	case replanDroppedLine(t, &r) != "":
 		// Only a dropped owner line asks, with or without a named ownerDecision.
-		reason := droppedLineReason + " " + replanDroppedLine(t, &r)
-		if r.Proposal.OwnerDecision != nil {
-			reason = "The proposal identifies an owner decision: " + string(*r.Proposal.OwnerDecision) + ". " + reason
-		}
-		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, reason)
+		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, replanDroppedReason(t, &r))
 	default:
 		// The "review-replan" audit line is the owner's feed entry; it states what was applied.
 		return reviewReplanApplied(now, &r, reviewReplanApply(q, t, p, &r, ""))
@@ -752,6 +750,19 @@ func replanDroppedLine(t db.Task, r *reviewReplan) string {
 	return droppedReviewOutcomeLine(deref(t.ExpectedOutcome), *next.ExpectedOutcome)
 }
 
+// replanDroppedReason: the owner question's reason for the line replanDroppedLine names, or "" when none is dropped.
+func replanDroppedReason(t db.Task, r *reviewReplan) string {
+	line := replanDroppedLine(t, r)
+	if line == "" {
+		return ""
+	}
+	reason := droppedLineReason + " " + line
+	if r.Proposal != nil && r.Proposal.OwnerDecision != nil {
+		reason = "The proposal identifies an owner decision: " + string(*r.Proposal.OwnerDecision) + ". " + reason
+	}
+	return reason
+}
+
 func droppedReviewOutcome(old, next string) bool { return droppedReviewOutcomeLine(old, next) != "" }
 
 // droppedReviewOutcomeLine is the first owner-written expected-outcome line the proposed
@@ -827,8 +838,9 @@ func reviewOutcomeLines(text string) []outcomeLine {
 		if heading && (!nested || kind == "protected") {
 			switch kind {
 			case "":
-				// A heading at the section's level or above ends it, whatever its title.
-				if depth > 0 && amendable && sectionDepth > 0 && depth <= sectionDepth {
+				// A heading at the section's level or above ends it, whatever its title; any hash or setext
+				// heading ends a section a bare `Title:` field opened (depth 0).
+				if depth > 0 && amendable && (sectionDepth == 0 || depth <= sectionDepth) {
 					amendable, sectionDepth = false, 0
 				}
 			case "amendable":

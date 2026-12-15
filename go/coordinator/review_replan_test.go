@@ -1733,6 +1733,16 @@ func TestReplanDroppedOutcomeLineSiblingAndHashColon(t *testing.T) {
 	if got := droppedReviewOutcomeLine("## Acceptance\n- Extra test\n## Receipt handling\nKeep the receipt.", "## Acceptance\n- Extra test"); got != "Keep the receipt." {
 		t.Fatalf("dropped line = %q", got)
 	}
+	// A heading also ends a section a bare `Tests:` field opened; '#Tests:' opens none.
+	for _, c := range [][2]string{
+		{"Tests:\n- Extra test\n## Receipt handling\nKeep the receipt.", "Tests:\n- Extra test"},
+		{"Tests:\n- Extra test\nReceipt handling\n---\nKeep the receipt.", "Tests:\n- Extra test"},
+		{"#Tests:\nKeep it.\nKeep the receipt.", "#Tests:\nKeep it."},
+	} {
+		if got := droppedReviewOutcomeLine(c[0], c[1]); got != "Keep the receipt." {
+			t.Fatalf("%q: dropped line = %q", c[0], got)
+		}
+	}
 }
 
 func TestLiveCheckWriteChanges(t *testing.T) {
@@ -1742,6 +1752,50 @@ func TestLiveCheckWriteChanges(t *testing.T) {
 	}{{`{"liveCheck":true}`, "", true}, {`{}`, "", false}, {`{"liveCheck":"a"}`, "a", false}, {`{"liveCheck":true}`, "a", true}, {`{}`, "a", true}} {
 		if got := liveCheckWriteChanges(db.Task{CompletionRequirements: []byte(c.stored)}, c.written); got != c.want {
 			t.Fatalf("%s write %q = %v, want %v", c.stored, c.written, got, c.want)
+		}
+	}
+}
+
+// A dropped-line reason saved while Fleet checked the PR head is rechecked before the owner is asked: an
+// owner edit in between leaves nothing dropped, so the step applies instead of asking.
+func TestReviewReplanSavedDropReasonIsRechecked(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		e := openTestCoordinator(t, false)
+		seedFleetReviewProject(t, e)
+		const old = "Keep the receipt.\nShip the fix."
+		taskID, sid, eid := seedWriterTask(t, e, "Saved reason", old)
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=now() WHERE id=$1`, eid)
+		lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			r := reviewReplan{TaskID: taskID, OldText: old, ExecutionID: eid, SessionID: sid, StartedAt: time.Now(),
+				Change: reviewConvergenceData{WriterSessionID: sid}, ProposedText: ptr("Ship the fix."),
+				Proposal:         &contract.TaskReviewReplanProposal{Summary: "Narrow to the fix"},
+				EscalationReason: droppedLineReason + " Keep the receipt."}
+			_, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Review replan", Data: r})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if edited {
+			lifecycleSQL(t, e, `UPDATE task SET expected_outcome='Ship the fix.' WHERE id=$1`, taskID)
+		}
+		var result string
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			task, err := taskLoad(q, taskID)
+			if err != nil {
+				return err
+			}
+			result, _, err = reviewReplanStep(q, task, time.Now())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var questions int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&questions); err != nil {
+			t.Fatal(err)
+		}
+		if asked := questions != 0 || result == "review replan awaits owner"; asked == edited {
+			t.Fatalf("edited=%t: step %q with %d owner questions", edited, result, questions)
 		}
 	}
 }
