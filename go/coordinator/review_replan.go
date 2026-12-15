@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -120,8 +121,9 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		r.Change.CloseError = ""
 		// Kept as an admission error so the resume pass persists the clear.
 		r.Change.CloseAdmissionError = legacy
-	} else if refusal, ok := replanPreForgeCloseRefusal(legacy); ok && r.Change.AppliedAction != reviewConvergenceCancel {
-		// Earlier releases stored the coordinator's own pre-forge refusal as terminal.
+	} else if refusal, ok := replanRetryableCloseFailure(legacy); ok && r.Change.AppliedAction != reviewConvergenceCancel {
+		// Earlier releases stored the coordinator's own pre-forge refusal, or a host
+		// call to the coordinator that got no HTTP response, as terminal.
 		r.Change.CloseError = ""
 		r.Change.CloseAdmissionError = refusal
 		r.Change.CloseRefusals = max(r.Change.CloseRefusals, 1)
@@ -1566,9 +1568,12 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 	}
 	r.Change.ClosePending = false
 	// Owner cancellation keeps its terminal record; only the replan's own retirement retries.
-	if refusal, ok := replanPreForgeCloseRefusal(reason); ok && closedAt == "" && r.Change.AppliedAction != reviewConvergenceCancel {
-		// The coordinator refused the host's close before any forge call, so the PR
-		// is untouched. Admit the same request again after a backoff.
+	if refusal, ok := replanRetryableCloseFailure(reason); ok && closedAt == "" && r.Change.AppliedAction != reviewConvergenceCancel {
+		// The coordinator refused the host's close before any forge call, or the host
+		// got no HTTP response from the coordinator's publishing route; no
+		// forge_retirement row is closing or closed, so the PR was not closed by this
+		// request. Admit the same request again after a backoff: the retirement
+		// lookup of that request records an already-closed PR as closed.
 		r.Change.CloseError = ""
 		r.Change.CloseAdmissionError = refusal
 		// The resume pass clears the admission count; these refusals keep their own so the delay grows.
@@ -1578,7 +1583,7 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 		if err := reviewReplanSave(q, p, r); err != nil {
 			return err
 		}
-		if err := reviewReplanNote(q, p, "The PR retirement was refused before reaching the forge: "+refusal+". Fleet retries it with the same request."); err != nil {
+		if err := reviewReplanNote(q, p, "The PR retirement stopped before reaching the forge: "+refusal+". Fleet retries it with the same request."); err != nil {
 			return err
 		}
 		return wakeTask(q, t.ID)
@@ -1611,6 +1616,49 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 var replanPreForgeCloseRefusals = map[string]int{
 	"Publisher command is inactive":             409,
 	"Publishing retirement command is inactive": 409,
+}
+
+// replanRetryableCloseFailure reports whether a close_pr failure left the PR to
+// the same request's retry, and names it for the retry note.
+func replanRetryableCloseFailure(reason string) (string, bool) {
+	if refusal, ok := replanPreForgeCloseRefusal(reason); ok {
+		return refusal, true
+	}
+	return replanHostTransportCloseFailure(reason)
+}
+
+// The coordinator routes a host publisher calls while it runs close_pr: the App
+// adapter's close (the coordinator makes the forge call behind it) and a host
+// publisher's retirement checkpoints.
+var replanHostTransportCloseRoutes = []string{contract.RoutePublishingApp.Path, contract.RoutePublishingRetirement.Path}
+
+// replanHostTransportCloseFailure reports whether a close_pr failure is the
+// host's call to one of those coordinator routes that got no HTTP response
+// (timeout, connection refused or reset). The executor reports such a failure as
+// the text of Go's *url.Error, `Post "<coordinator URL><route>": <cause>`; an
+// HTTP answer is reported as "<status> <body>" instead, and a forge call is never
+// made to a coordinator host route. A failure reaches the replan only while no
+// forge_retirement row of the request is closing or closed.
+func replanHostTransportCloseFailure(reason string) (string, bool) {
+	reason = strings.TrimSpace(reason)
+	rest, ok := strings.CutPrefix(reason, `Post "`)
+	if !ok || strings.ContainsAny(reason, "\r\n") {
+		return "", false
+	}
+	target, cause, ok := strings.Cut(rest, `": `)
+	if !ok || strings.TrimSpace(cause) == "" {
+		return "", false
+	}
+	u, err := url.Parse(target)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	for _, route := range replanHostTransportCloseRoutes {
+		if strings.HasSuffix(u.Path, route) {
+			return "no HTTP response from the coordinator's " + route + " (host transport failure)", true
+		}
+	}
+	return "", false
 }
 
 // replanPreForgeCloseRefusal reports whether a close_pr failure is the
