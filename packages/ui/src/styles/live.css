@@ -466,6 +466,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* A run-budget text beside a stall reason: both stay whole, on their own lines. */
+  .lr-in .row-facts:has(.stall-reason + .stall-reason) { flex-wrap: wrap; }
+  .lr-in .row-facts:has(.stall-reason + .stall-reason) .stall-reason { flex: 1 1 100%; overflow: visible; white-space: normal; }
   .live-start-stalls .stall-reason { overflow: visible; white-space: normal; }
   .stall-since {
     flex: none;
