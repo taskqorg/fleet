@@ -294,17 +294,17 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 			ExecutionId: &source, SourceExecutionId: &source, ProjectId: ptr("fleet"), Provider: "github",
 			Host: projectpublisher.Host, Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
 			State: "OPEN", IsDraft: true, HeadSha: statusHead,
-			Result: json.RawMessage(`{"headMatchesExpected":true}`),
+			Result: json.RawMessage(`{"headPushedByPublisher":true}`),
 		}, auditExtra{ProjectID: ptr("fleet")})
 	})
-	// A head the writer did not push (a maintainer's commit) reads headMatchesExpected=false and is refused.
+	// A head the writer did not push (a maintainer's commit) has no publisher push and is refused.
 	foreignHead := strings.Repeat("e", 40)
 	write(func(q *Request) error {
 		return audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
 			ExecutionId: &source, SourceExecutionId: &source, ProjectId: ptr("fleet"), Provider: "github",
 			Host: projectpublisher.Host, Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
 			State: "OPEN", IsDraft: true, HeadSha: foreignHead,
-			Result: json.RawMessage(`{"headMatchesExpected":false}`),
+			Result: json.RawMessage(`{"headPushedByPublisher":false}`),
 		}, auditExtra{ProjectID: ptr("fleet")})
 	})
 	foreign := draft

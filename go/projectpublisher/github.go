@@ -282,6 +282,27 @@ func (g github) branchHead(ctx context.Context, branch string) (string, error) {
 	return ref.Object.SHA, nil
 }
 
+// headPushedByPublisher reads GitHub's push activity of the branch: only the publisher App's own push
+// of exactly this head proves the head is managed, not a commit a person pushed to the draft branch.
+func (g github) headPushedByPublisher(ctx context.Context, branch, head string) bool {
+	var activities []struct {
+		After string `json:"after"`
+		Actor struct {
+			Login string `json:"login"`
+		} `json:"actor"`
+	}
+	q := url.Values{"ref": {"refs/heads/" + branch}, "per_page": {"100"}}
+	if g.rest(ctx, http.MethodGet, repoPath+"/activity?"+q.Encode(), nil, &activities) != nil {
+		return false
+	}
+	for _, a := range activities {
+		if a.After == head && a.Actor.Login == Actor {
+			return true
+		}
+	}
+	return false
+}
+
 // republish checks the existing PR before pushing. Git enforces the branch lease at the ref update.
 func (g github) republish(ctx context.Context, op Operation, push func(context.Context) error) (map[string]any, error) {
 	pr, err := g.lookup(ctx, op, "open")
@@ -454,6 +475,10 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 		}
 		if op.Head != "" {
 			out["expectedHeadSha"], out["headMatchesExpected"] = op.Head, pr.Head.SHA == op.Head
+			if pr.Head.SHA == op.Head {
+				// Unknown stays false: a failed activity read never proves a managed push.
+				out["headPushedByPublisher"] = g.headPushedByPublisher(ctx, pr.Head.Ref, op.Head)
+			}
 		}
 		return out, nil
 	}

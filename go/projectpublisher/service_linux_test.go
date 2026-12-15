@@ -185,6 +185,11 @@ func TestPublishingAppAPI(t *testing.T) {
 				return missing, nil
 			}
 			return reply(fmt.Sprintf(`{"ref":%q,"object":{"sha":%q,"type":"commit"}}`, "refs/heads/"+branch, head)), nil
+		case "GET " + repoPath + "/activity":
+			if r.URL.Query().Get("ref") != "refs/heads/"+branch {
+				t.Fatal("activity lookup escaped its branch")
+			}
+			return reply(fmt.Sprintf(`[{"after":%q,"actor":{"login":%q}}]`, head, Actor)), nil
 		case "GET " + repoPath + "/pulls/42":
 			if readPull != nil {
 				return reply(readPull(pr())), nil

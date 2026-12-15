@@ -58,8 +58,8 @@ SELECT EXISTS (
 
 -- name: AuditDraftHeadObserved :one
 -- A provider status readback of this task's own open draft PR also records its head, for a
--- rebase push whose publication receipt was never written. headMatchesExpected means the writer's
--- own local commit equals the remote head, so a commit pushed by someone else never qualifies.
+-- rebase push whose publication receipt was never written. headPushedByPublisher means the provider's push
+-- activity shows the publisher App pushed exactly this head, so a person's commit never qualifies.
 SELECT EXISTS (
  SELECT 1 FROM audit_log a
  JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''), a.value->>'executionId')
@@ -68,7 +68,7 @@ SELECT EXISTS (
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
    AND a.value->>'number' = @number::text AND a.value->>'branch' = @branch::text
    AND a.value->>'headSha' = @head_sha::text
-   AND a.value->'result'->>'headMatchesExpected' = 'true'
+   AND a.value->'result'->>'headPushedByPublisher' = 'true'
    AND e.project_id = 'fleet' AND e.task_id = @task_id::text AND e.kind = 'agent_run'
 );
 

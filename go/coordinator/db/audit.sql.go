@@ -57,7 +57,7 @@ SELECT EXISTS (
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
    AND a.value->>'number' = $1::text AND a.value->>'branch' = $2::text
    AND a.value->>'headSha' = $3::text
-   AND a.value->'result'->>'headMatchesExpected' = 'true'
+   AND a.value->'result'->>'headPushedByPublisher' = 'true'
    AND e.project_id = 'fleet' AND e.task_id = $4::text AND e.kind = 'agent_run'
 )
 `
@@ -70,8 +70,8 @@ type AuditDraftHeadObservedParams struct {
 }
 
 // A provider status readback of this task's own open draft PR also records its head, for a
-// rebase push whose publication receipt was never written. headMatchesExpected means the writer's
-// own local commit equals the remote head, so a commit pushed by someone else never qualifies.
+// rebase push whose publication receipt was never written. headPushedByPublisher means the provider's push
+// activity shows the publisher App pushed exactly this head, so a person's commit never qualifies.
 func (q *Queries) AuditDraftHeadObserved(ctx context.Context, arg AuditDraftHeadObservedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, auditDraftHeadObserved,
 		arg.Number,
