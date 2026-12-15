@@ -1062,3 +1062,73 @@ func TestWorkStallUsesCurrentWorkerOutcome(t *testing.T) {
 		}
 	})
 }
+
+// A change Fleet closed for an applied review-convergence Narrow scope decision
+// is no delivery to reconcile: the restarted writer's incomplete turn gets its
+// automatic retry, and the idle reducer raises no fail-only delivery decision.
+// A closure no restart owns still fences the retry.
+func TestWorkStallRetryPastReplanClosedChange(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const number = 2214
+	for _, tc := range []struct {
+		name  string
+		owned bool
+	}{{"replan owns the closed change", true}, {"closure without a replan", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "failed")
+			lifecycleSQL(t, e, `UPDATE task SET project_id='specq',code=NULL WHERE id=$1`, id)
+			lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, sid)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', started_at=NULL,ended_at=now(),
+			  data=jsonb_build_object('report',jsonb_build_object('outcome','failed','summary','Branch rebuilt; checks still running')) WHERE id=$1`, run)
+			proof := doc{"url": fmt.Sprintf("https://github.com/taskqorg/fleet/pull/%d", number), "repo": "taskqorg/fleet",
+				"stage": "closed", "branch": "fleet/" + sid, "number": number, "headSha": strings.Repeat("a", 40),
+				"closedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), "mergedAt": "", "delivered": false}
+			lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES ($1,'specq',$2::jsonb,'k1')`,
+				id, jsonBytes(proof))
+			if tc.owned {
+				lifecycleSQL(t, e, `INSERT INTO question(id, kind, project_id, task_id, text, state, answer, data)
+					VALUES ($1, 'operator_decision', 'specq', $2, 'Review not converging', 'answered', $3, $4)`,
+					newID(), id, reviewConvergenceNarrowScope, jsonBytes(doc{"reviewConvergence": reviewConvergenceData{
+						PRProvider: "github", PRHost: "github.com", PRRepo: "taskqorg/fleet", PRNumber: number,
+						PRBranch: "fleet/" + sid, PRHead: strings.Repeat("a", 40), AppliedAction: "Narrow scope", RestartSessionID: sid,
+					}}))
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+			var deliveryProblems int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
+				taskRecoveryCause(id, "delivery")).Scan(&deliveryProblems); err != nil {
+				t.Fatal(err)
+			}
+			if tc.owned != (deliveryProblems == 0) {
+				t.Fatalf("open delivery Problems = %d for owned=%v", deliveryProblems, tc.owned)
+			}
+			now := time.Now()
+			for range 2 {
+				if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var automatic string
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT execution_id FROM task_recovery WHERE task_id=$1 AND turns=1`, id).Scan(&automatic)
+			if tc.owned {
+				if err != nil || automatic == "" || automatic == run {
+					t.Fatalf("missing automatic continuation past the replan-closed change: %q (%v)", automatic, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("a closure without a replan admitted continuation %s", automatic)
+			}
+			var text string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE cause=$1 AND state='open'`,
+				taskRecoveryCause(id, "worker_incomplete")).Scan(&text); err != nil ||
+				!strings.Contains(text, "Automatic retry refused: The task already has delivery evidence to reconcile") {
+				t.Fatalf("unowned closure stall = %q (%v)", text, err)
+			}
+		})
+	}
+}

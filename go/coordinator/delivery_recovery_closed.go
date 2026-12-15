@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -251,6 +253,32 @@ func closeSupersededClosedChangeProblemInTx(q *Request, taskID, changeKey string
 func reviewConvergenceOwnsClosedChange(q *Request, taskID, changeKey string) (bool, error) {
 	changes, err := q.db().ReviewConvergenceOwnedChanges(q.ctx(), taskID)
 	return slices.Contains(changes, changeKey), err
+}
+
+// replanRetiredDelivery reports whether the task's retained delivery evidence is
+// a change closed without merge whose recovery an applied review-convergence
+// Narrow scope decision owns. The restarted writer publishes a new change from
+// the task branch, so that closure is no delivery to reconcile and does not
+// fence the writer's own retry.
+func replanRetiredDelivery(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (bool, error) {
+	if proof.TaskID == "" || deref(proof.ProjectID) != deref(t.ProjectID) || pr.Delivered || pr.RollbackConfirmed ||
+		pr.Stage != "closed" || pr.MergedAt != "" || pr.MergeSHA != "" || pr.Number == 0 || pr.Repo == "" {
+		return false, nil
+	}
+	ref, err := url.Parse(pr.URL)
+	if err != nil || ref.Hostname() == "" {
+		return false, nil
+	}
+	provider := string(contract.PublishingProviderGithub)
+	if strings.Contains(ref.Path, "/-/merge_requests/") {
+		provider = string(contract.PublishingProviderGitlab)
+	}
+	key := provider + ":" + ref.Hostname() + "/" + pr.Repo + "#" + strconv.FormatInt(pr.Number, 10)
+	changes, err := q.db().ReviewConvergenceOwnedChanges(q.ctx(), t.ID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(changes, func(change string) bool { return strings.EqualFold(change, key) }), nil
 }
 
 func requireCurrentClosedChangeRecovery(q *Request, taskID string, p db.Problem) error {
