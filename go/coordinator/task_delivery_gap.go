@@ -372,6 +372,11 @@ func planStoredOriginalGap(q *Request, t db.Task) (deliveredGap, error) {
 	if t.HeldBy != nil {
 		return deliveredGap{}, fail(409, "The task is paused or Held")
 	}
+	if open, err := taskHasUnmergedChange(q, t.ID); err != nil {
+		return deliveredGap{}, err
+	} else if open {
+		return deliveredGap{}, errStoredGapOpenChange
+	}
 	originals, err := q.db().TaskOriginalArtifacts(q.ctx(), &t.ID)
 	if err != nil {
 		return deliveredGap{}, err
@@ -384,6 +389,26 @@ func planStoredOriginalGap(q *Request, t db.Task) (deliveredGap, error) {
 		plan.result.artifacts = append(plan.result.artifacts, a.ID)
 	}
 	return plan, nil
+}
+
+var errStoredGapOpenChange = fail(409, "The task has an open, unmerged PR or MR. Merge or close it before completing with a gap.")
+
+// taskHasUnmergedChange reports a PR or MR of the task that is open or not known to be merged:
+// an open delivery stage, or forge review refs with no merged delivery stage.
+func taskHasUnmergedChange(q *Request, taskID string) (bool, error) {
+	stages, err := taskDeliveryStages(q, []string{taskID})
+	if err != nil {
+		return false, err
+	}
+	switch stage := stages[taskID]; {
+	case openRecoveryDeliveryStage(stage):
+		return true, nil
+	case stage == contract.DeliveryStageMerged || stage == contract.DeliveryStageReleasing ||
+		stage == contract.DeliveryStageInstalling || stage == contract.DeliveryStageInstalled:
+		return false, nil
+	}
+	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{taskID})
+	return len(refs) != 0, err
 }
 
 func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, allowUnadmitted bool) (deliveredGap, error) {
