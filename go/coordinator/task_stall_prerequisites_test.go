@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,6 +14,8 @@ import (
 // A stale generic card must neither block a known prerequisite nor replace an
 // authorized decision. Exercise the question operation and the work-stall audit
 // against synthetic retained records, without running a trigger or forge call.
+var granted = true
+
 func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	project := installedRecoveryTestProject(t, e)
@@ -34,6 +37,7 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 		{"scheduled read-only installation observation", awaitingRecovery, "idle", "2026-12-14 06:30 UTC", "work-stall", 2079},
 		{"approved maintainer closure", awaitingDeliveryProof, recoveryExhaustedStall, "Close the MR in GitLab and preserve its source branch.", "work-stall", 202},
 		{"missing typed review replan", awaitingRecovery, recoveryExhaustedStall, "missing typed review replan", "only-you", 2005},
+		{"approved exact-head review admission", awaitingDeliveryProof, recoveryExhaustedStall, "Its admission refusal is a technical blocker", "work-stall", 2220},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run, problem, card := newID(), newID(), newID(), newID(), newID()
@@ -120,6 +124,21 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 					VALUES($1,$2,$3,'operator_decision','answered','Invented maintainer decision',$4,$5,$6)`,
 					approved, project, id, testOwnerEmail, choice.Label, jsonBytes(approval))
 				seedStallPublication(t, e, project, ref, "https://gitlab.fixture.test/fixture/project/-/merge_requests/202")
+			case 2220:
+				approved = newID()
+				lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, problem, manager)
+				choice := contract.DeliveryAuthorityChoice{Label: "Allow one exact-head review", Consequence: "Authorize one additional review.", Grants: &granted}
+				ref.Operation = "record_code_review"
+				blocker := newID()
+				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,owner_bot_id)
+					VALUES($1,$2,'publishing-blocker',$3,'Invented review admission blocker',$4,$5)`,
+					blocker, "publishing:"+blocker, project, jsonBytes(publishingBlockerData{Delivery: ref}), manager)
+				approval := deliveryAuthorityQuestion{ProblemID: blocker, Policy: "invented-policy", Target: ref,
+					Decision: contract.DeliveryAuthorityDecision{Authority: "project_policy", Recommendation: choice.Label, Choices: []contract.DeliveryAuthorityChoice{choice}}}
+				lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
+					VALUES($1,$2,$3,'operator_decision','answered','Invented review capacity decision',$4,$5,$6)`,
+					approved, project, id, testOwnerEmail, choice.Label, jsonBytes(approval))
+				seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/2220")
 			case 2005:
 				approved = newID()
 				lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, problem, manager)
@@ -166,7 +185,7 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 				t.Errorf("wrong retained recovery: %q, Problem %s with card %v, old card %s (%s), task wait %q, scope %q",
 					text, problemState, questionID, cardState, withdrawal, waitReason, outcome)
 			}
-			if tc.number == 2005 && deref(owner) != bot {
+			if tc.number == 2005 && deref(owner) != bot || tc.number == 2220 && deref(owner) != bot {
 				t.Errorf("missing typed replan was not routed to Problems duty: %v", owner)
 			}
 			if head != ref.Head {
@@ -649,4 +668,150 @@ func TestScheduledObservationGatesAllSettlementPaths(t *testing.T) {
 			t.Fatalf("unverified live-check taskDeliveryVerified = %t (%v), want false", verified, err)
 		}
 	})
+}
+
+// Only the recommended answer on the exact-head review holds recovery. A declined
+// or unanswered capacity decision, or another operation, leaves the owner path.
+func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	allow := contract.DeliveryAuthorityChoice{Label: "Allow one exact-head review", Consequence: "Authorize one review.", Grants: &granted}
+	keep := contract.DeliveryAuthorityChoice{Label: "Keep the current run limit", Consequence: "Wait."}
+	for _, tc := range []struct {
+		name, state, answer, op string
+		held, spent, closed     bool
+		reopened, otherHost     bool
+		olderExternal           bool
+	}{
+		{"approved", "answered", allow.Label, "record_code_review", true, false, false, false, false, false},
+		{"declined", "answered", keep.Label, "record_code_review", false, false, false, false, false, false},
+		{"unanswered", "open", "", "record_code_review", false, false, false, false, false, false},
+		{"other operation", "answered", allow.Label, "publish_draft", false, false, false, false, false, false},
+		{"spent by a recorded review", "answered", allow.Label, "record_code_review", false, true, false, false, false, false},
+		{"blocker closed", "answered", allow.Label, "record_code_review", false, false, true, false, false, false},
+		{"blocker closed and reopened", "answered", allow.Label, "record_code_review", false, false, false, true, false, false},
+		{"approval on another host", "answered", allow.Label, "record_code_review", false, false, false, false, true, false},
+		{"unmarked allow label", "answered", "Allow no additional review", "record_code_review", false, false, false, false, false, false},
+		{"unmarked grant label", "answered", "Grant one exact-head review", "record_code_review", false, false, false, false, false, false},
+		{"answer matching no choice", "answered", "Allow one exact-head review.", "record_code_review", false, false, false, false, false, false},
+		{"declined grant behind an older external decision", "answered", keep.Label, "record_code_review", false, false, false, false, false, true},
+		{"open grant behind an older external decision", "open", "", "record_code_review", false, false, false, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "failed")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, id, project, awaitingDeliveryProof)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			ref := deliveryBlocker{Provider: "github", Host: "github.com", Repo: githubPublicRepo, Number: 2220, Branch: "fleet/" + sid,
+				Head: strings.Repeat("a", 40), Task: id, Session: sid, Execution: run, Operation: tc.op}
+			blocker := newID()
+			blockerState := "open"
+			if tc.closed {
+				blockerState = "closed"
+			}
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,state,owner_bot_id)
+				VALUES($1,$2,'publishing-blocker',$3,'Invented review admission blocker',$4,$5,'invented-duty-bot')`,
+				blocker, "publishing:"+blocker, project, jsonBytes(publishingBlockerData{Delivery: ref}), blockerState)
+			if tc.reopened {
+				lifecycleSQL(t, e, `UPDATE problem SET reopened=reopened+1 WHERE id=$1`, blocker)
+			}
+			if tc.olderExternal {
+				// An older maintainer decision on the same head keeps its hold under any grant that holds nothing.
+				choice := contract.DeliveryAuthorityChoice{Label: "Close PR, keep branch", Consequence: "The maintainer closes it."}
+				external := deliveryAuthorityQuestion{ProblemID: newID(), Policy: "invented-policy", Target: ref,
+					Decision: contract.DeliveryAuthorityDecision{Authority: "external_authority", Choices: []contract.DeliveryAuthorityChoice{choice}}}
+				lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
+					VALUES($1,$2,$3,'operator_decision','answered','Invented maintainer decision',$4,$5,$6)`,
+					newID(), project, id, testOwnerEmail, choice.Label, jsonBytes(external))
+			}
+			approval := deliveryAuthorityQuestion{ProblemID: blocker, Policy: "invented-policy", Target: ref,
+				Decision: contract.DeliveryAuthorityDecision{Authority: "project_policy", Recommendation: allow.Label,
+					Choices: []contract.DeliveryAuthorityChoice{allow, keep, {Label: "Allow no additional review"}, {Label: "Allow no\u00a0additional review"}, {Label: "Allow zero extra reviews"}, {Label: "Grant one exact-head review"}}}}
+			if tc.otherHost {
+				// Same task, slug, number, branch and head on a second forge binding: a different repository.
+				approval.Target.Host = "github.example.test"
+			}
+			var answer *string
+			if tc.answer != "" {
+				answer = &tc.answer
+			}
+			lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
+				VALUES($1,$2,$3,'operator_decision',$4,'Invented review capacity decision',$5,$6,$7)`,
+				newID(), project, id, tc.state, testOwnerEmail, answer, jsonBytes(approval))
+			seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/2220")
+			if tc.spent {
+				lifecycleSQL(t, e, `INSERT INTO audit_log (id, project_id, target, field, actor, value) VALUES ($1,$2,$3,'code-review','test',$4)`,
+					newID(), project, "forge:"+githubPublicRepo+":"+ref.Head, jsonBytes(map[string]any{"headSha": ref.Head, "branch": ref.Branch, "host": ref.Host, "provider": ref.Provider}))
+			}
+			var wait taskStallWait
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				wait, err = taskStallPrerequisite(q, task, now)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if (wait.Reason != "") != (tc.held || tc.olderExternal) || wait.Duty != tc.held {
+				t.Errorf("held=%v duty=%v, want held=%v duty=%v", wait.Reason != "", wait.Duty, tc.held || tc.olderExternal, tc.held)
+			}
+			// Repeating the escalation for a held grant never reopens the owner decision.
+			var escalated error
+			_ = e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				p, err := q.db().ProblemGet(q.ctx(), blocker)
+				if err != nil {
+					escalated = err
+					return nil
+				}
+				d := approval.Decision
+				d.Check, d.Diagnosis, d.Attempts, d.Uncertainty, d.Waiting = "Review admission", "Admission refused the review.", "Rechecked admission.", "The refusal cause.", "The review."
+				d.Choices = []contract.DeliveryAuthorityChoice{allow, keep}
+				_, escalated = askDeliveryAuthority(q, p, &contract.ProblemEscalateRequest{Id: blocker, Kind: "authority", Text: "May the task run one exact-head review?", DeliveryAuthority: &d}, sid, "invented-duty-bot")
+				return errors.New("roll back the escalation")
+			})
+			if regranted := escalated != nil && strings.Contains(escalated.Error(), "already granted this exact-head review"); regranted != tc.held {
+				t.Errorf("repeat escalation refused as granted=%v, want %v: %v", regranted, tc.held, escalated)
+			}
+		})
+	}
+}
+
+func TestGrantMarkerOnlyOnGrantAuthority(t *testing.T) {
+	for _, authority := range []contract.DeliveryAuthorityKind{"external_authority", "product_decision", "project_grant", "project_policy"} {
+		d := contract.DeliveryAuthorityDecision{Authority: authority, Check: "c", Diagnosis: "d", Attempts: "a", Uncertainty: "u", Waiting: "w", Recommendation: "Allow",
+			Choices: []contract.DeliveryAuthorityChoice{{Label: "Allow", Consequence: "x", Grants: &granted}, {Label: "Keep", Consequence: "y"}}}
+		_, _, _, err := deliveryAuthorityCopy("title", d)
+		grant := authority == "project_grant" || authority == "project_policy"
+		if (err == nil) != grant {
+			t.Errorf("%s: err=%v, want accepted=%v", authority, err, grant)
+		}
+	}
+	allow := contract.DeliveryAuthorityChoice{Label: "Allow", Consequence: "x", Grants: &granted}
+	keep := contract.DeliveryAuthorityChoice{Label: "Keep", Consequence: "y"}
+	markedKeep := keep
+	markedKeep.Grants = &granted
+	for _, tc := range []struct {
+		name           string
+		recommendation string
+		choices        []contract.DeliveryAuthorityChoice
+		ok             bool
+	}{
+		{"one marked recommended choice", "Allow", []contract.DeliveryAuthorityChoice{allow, keep}, true},
+		{"marked decline", "Allow", []contract.DeliveryAuthorityChoice{{Label: "Allow", Consequence: "x"}, markedKeep}, false},
+		{"every choice marked", "Allow", []contract.DeliveryAuthorityChoice{allow, markedKeep}, false},
+		{"marked choice not recommended", "Keep", []contract.DeliveryAuthorityChoice{allow, keep}, false},
+	} {
+		d := contract.DeliveryAuthorityDecision{Authority: "project_grant", Check: "c", Diagnosis: "d", Attempts: "a", Uncertainty: "u", Waiting: "w",
+			Recommendation: tc.recommendation, Choices: tc.choices}
+		_, _, card, err := deliveryAuthorityCopy("title", d)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err=%v, want accepted=%v", tc.name, err, tc.ok)
+		}
+		if tc.ok && !strings.Contains(card, "Allow — x "+grantingChoiceNote) {
+			t.Errorf("%s: card %q does not show which answer approves", tc.name, card)
+		}
+	}
 }

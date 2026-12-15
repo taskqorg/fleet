@@ -204,6 +204,8 @@ type deliveryAuthorityQuestion struct {
 	Decision  contract.DeliveryAuthorityDecision `json:"deliveryAuthority"`
 	Policy    string                             `json:"deliveryPolicy"`
 	Target    deliveryBlocker                    `json:"deliveryTarget"`
+	// Reopened is the blocker's reopen count when the card was asked; a close and reopen spends its answer.
+	Reopened int32 `json:"problemReopened,omitempty"`
 }
 
 func deliveryAuthorityOf(raw []byte) (deliveryAuthorityQuestion, bool) {
@@ -453,12 +455,34 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 			return contract.ProblemEscalateReply{}, escalationConflict(*other.QuestionID, "This delivery already has an open authority decision")
 		}
 	}
+	if target.Operation == "record_code_review" && target.Task != "" {
+		// An answered grant for this exact-head review is a recorded owner decision: its admission
+		// blocker stays with Problems duty instead of a second card for the same decision.
+		decided, err := q.db().TaskStallExternalDecisions(q.ctx(), db.TaskStallExternalDecisionsParams{TaskID: target.Task, ProjectID: project})
+		if err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+		for _, row := range decided {
+			prior, ok := deliveryAuthorityOf(row.Data)
+			t := prior.Target
+			if !ok || t.Task != target.Task || t.Provider != target.Provider || !strings.EqualFold(t.Host, target.Host) || !strings.EqualFold(t.Repo, target.Repo) || t.Number != target.Number || t.Branch != target.Branch || t.Head != target.Head {
+				continue
+			}
+			held, err := heldReviewGrant(q, project, prior, row)
+			if err != nil {
+				return contract.ProblemEscalateReply{}, err
+			}
+			if held {
+				return contract.ProblemEscalateReply{}, escalationConflict(row.ID, "The owner already granted this exact-head review; its admission blocker stays with Problems duty")
+			}
+		}
+	}
 	policy, err := deliveryPolicy(q, project, bot, target)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}
 	code := problemCode(p.Seq)
-	data := deliveryAuthorityQuestion{ProblemID: p.ID, Problem: code, Decision: *decision, Policy: policy, Target: target}
+	data := deliveryAuthorityQuestion{ProblemID: p.ID, Problem: code, Decision: *decision, Policy: policy, Target: target, Reopened: p.Reopened}
 	taskID, subject := "", target.Repo+" @ "+target.Base
 	if target.Task != "" {
 		task, err := taskLoad(q, target.Task)
@@ -551,16 +575,31 @@ func deliveryAuthorityCopy(title string, d contract.DeliveryAuthorityDecision) (
 		return "", nil, "", fail(400, "Supply two to four choices and their consequences")
 	}
 	var lines []string
+	marked := ""
 	for _, c := range d.Choices {
 		if !deliveryDecisionLine(c.Label, 30) || !deliveryDecisionLine(c.Consequence, 200) || slices.Contains(labels, c.Label) {
 			return "", nil, "", fail(400, "Supply distinct choice labels and one consequence per choice, using entity codes")
 		}
+		line := c.Label + " — " + c.Consequence
+		if choiceGrants(c) {
+			if d.Authority != "project_grant" && d.Authority != "project_policy" {
+				return "", nil, "", fail(400, "Only a project grant or policy decision can mark a granting choice")
+			}
+			if marked != "" {
+				return "", nil, "", fail(400, "Mark at most one granting choice")
+			}
+			marked = c.Label
+			line += " " + grantingChoiceNote
+		}
 		labels = append(labels, c.Label)
-		lines = append(lines, c.Label+" — "+c.Consequence)
+		lines = append(lines, line)
 	}
 	recommended := slices.Index(labels, d.Recommendation)
 	if recommended < 0 {
 		return "", nil, "", fail(400, "Recommend one of the listed choices")
+	}
+	if marked != "" && marked != d.Recommendation {
+		return "", nil, "", fail(400, "Mark only the recommended choice as the granting choice")
 	}
 	if recommended > 0 {
 		label, line := labels[recommended], lines[recommended]
@@ -716,3 +755,10 @@ func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAutho
 	wakeDispatchAfter(q)
 	return q.db().ProblemsWoken(q.ctx(), []string{p.ID})
 }
+
+// grantingChoiceNote tells the owner, on the card, which answer approves the review.
+const grantingChoiceNote = "(this answer approves the one exact-head review)"
+
+// choiceGrants: the choice the asking bot marked as granting the exact-head review. Fleet accepts at most one
+// such mark, only on the recommended choice, and shows it on the owner's card, so the owner sees which answer approves.
+func choiceGrants(c contract.DeliveryAuthorityChoice) bool { return c.Grants != nil && *c.Grants }
