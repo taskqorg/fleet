@@ -545,9 +545,9 @@ func (i *installation) api(ctx context.Context, bearer, method, endpoint string,
 	return nil
 }
 
-// GitHubRulesPlanUnavailable reports GitHub's answer to a rules or branch protection read on a private repository whose
+// GitHubRulesPlanUnavailable reports GitHub's answer to a branch rules read on a private repository whose
 // plan has no rulesets: HTTP 403 with "Upgrade to GitHub Pro or make this repository public to enable this feature."
-// Such a repository enforces no rules, so the read means an empty rule set. Any other 403 stays a failed read.
+// Coordinator delivery recovery reads it as an empty rule set; merge paths stay fail-closed. Any other 403 is a failed read.
 func GitHubRulesPlanUnavailable(status int, diagnostic string) bool {
 	return status == 403 && strings.Contains(strings.ToLower(diagnostic), "upgrade to github pro or make this repository public")
 }

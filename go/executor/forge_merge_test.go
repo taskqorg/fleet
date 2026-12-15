@@ -33,8 +33,8 @@ func TestGitHubDeclaredNoQueueMerge(t *testing.T) {
 		{name: "declared", project: "lead-assistant", checks: ci + "," + review, merge: "mergePullRequest"},
 		{name: "unknown policy", project: "another-project", checks: ci + "," + review, wantError: "merge queue policy unavailable"},
 		{name: "ordinary 403 on branch rules", project: "another-project", checks: ci + "," + review, rulesFail: "Resource not accessible by integration", wantError: "merge queue policy unavailable"},
-		// A private repository on a plan without rulesets enforces no rules, so it has no merge queue.
-		{name: "plan without rulesets", project: "another-project", checks: ci + "," + review, rulesFail: "Upgrade to GitHub Pro or make this repository public to enable this feature.", merge: "mergePullRequest"},
+		// An undeclared private repository on a plan without rulesets stays fail-closed: nothing else would enforce CI.
+		{name: "undeclared plan without rulesets", project: "another-project", checks: ci + "," + review, rulesFail: "Upgrade to GitHub Pro or make this repository public to enable this feature.", wantError: "merge queue policy unavailable"},
 		{name: "queue", project: "another-project", checks: ci + "," + review, rules: `[{"type":"merge_queue"}]`, merge: "enqueuePullRequest"},
 		{name: "declaration contradicted by GitHub", project: "lead-assistant", checks: ci + "," + review, queueEnabled: true, wantError: "has not confirmed the declared no-queue policy"},
 		{name: "queue unreadable", project: "lead-assistant", checks: ci + "," + review, queueUnknown: true, wantError: "has not confirmed the declared no-queue policy"},
