@@ -594,6 +594,9 @@ func TestMinorUIFastTrack(t *testing.T) {
 	}), 0)
 	verify := newID()
 	addRun(verify, doc{"report": doc{"outcome": "succeeded", "liveCheck": deliveryCheckKey(task.Id, "Verify the corrected label", pr)}})
+	// Only an admitted retry verifies the check and supersedes the failed gap attempt.
+	exec(`INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
+		VALUES ($1,$2,'fleet',$3,now()+interval '1 hour',2)`, gapKey, task.Id, verify)
 	assertStatus(write(func(q *Request) error {
 		_, err := reconcileTaskDelivery(q, task.Id, pr)
 		return err

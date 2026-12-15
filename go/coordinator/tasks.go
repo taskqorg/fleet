@@ -2884,7 +2884,7 @@ func taskCompletionReportMissing(q *Request, t db.Task) (bool, error) {
 		if !data.EarlierResult && deref(offer.AskedBy) == "fleet" {
 			continue
 		}
-		selected, err := acceptanceResult(q, t.ID, data.EarlierResult, false, deref(offer.AskedBy) == "fleet")
+		selected, err := guardedAcceptanceResult(q, t.ID, data.EarlierResult, false, deref(offer.AskedBy) == "fleet")
 		var conflict *HTTPError
 		if errors.As(err, &conflict) && conflict.Code == 409 {
 			continue

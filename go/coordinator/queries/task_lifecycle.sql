@@ -1277,3 +1277,35 @@ VALUES (@id, @task_id, sqlc.narg(project_id), @outcome, @complete, @observed, @i
 
 -- name: TaskLiveCheckAttestations :many
 SELECT * FROM task_live_check_attestation WHERE task_id=$1 ORDER BY recorded_at, id;
+
+-- name: TaskInstalledCheckEvidenceOwner :one
+-- The latest admitted check of this key in the session that succeeded with a report naming the key.
+SELECT x.id, x.seq FROM execution x
+ JOIN task_delivery_verification v ON v.execution_id=x.id AND v.task_id=x.task_id AND v.project_id IS NOT DISTINCT FROM x.project_id
+ WHERE x.task_id=sqlc.arg(task_id) AND x.session_id=sqlc.arg(session_id) AND x.kind='agent_run' AND x.tombstoned_at IS NULL
+  AND v.verification_key=sqlc.arg(verification_key)::text AND x.data->'report'->>'liveCheck'=v.verification_key
+  AND x.state='succeeded' AND x.observation='confirmed' AND x.data->'report'->>'outcome'='succeeded'
+  AND x.started_at>=sqlc.arg(delivered_at)::timestamptz AND x.ended_at BETWEEN x.started_at AND v.deadline
+ ORDER BY x.seq DESC LIMIT 1;
+
+-- name: TaskTurnsAfter :many
+-- Primary turns after an execution, with whether each owes a required original (stored or purged),
+-- is a verified admitted check of the current key, or is an attempt of any key of the same check
+-- (ordinary, registered or fixture recheck) that reported failure.
+SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS state, x.observation::text AS observation,
+ coalesce(x.data->'report'->>'outcome','')::text AS outcome,
+ EXISTS (SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.project_id IS NOT DISTINCT FROM x.project_id
+  AND (a.task_id IS NULL OR a.task_id=x.task_id) AND a.role='original' AND a.required AND a.name NOT LIKE 'mcp-lifecycle-%'
+  AND (a.state='stored' OR a.state='deleted' OR a.deleted_at IS NOT NULL))::boolean AS owes_original,
+ (sqlc.arg(verification_key)::text<>'' AND x.state='succeeded' AND x.observation='confirmed'
+  AND x.data->'report'->>'outcome'='succeeded' AND x.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
+  AND EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id AND v.task_id=x.task_id
+   AND v.verification_key=sqlc.arg(verification_key)::text AND x.ended_at BETWEEN x.started_at AND v.deadline))::boolean AS verified_check,
+ (x.data->'report'->>'outcome'='failed'
+  AND (coalesce(x.data->'report'->>'liveCheck','')=ANY(sqlc.arg(check_keys)::text[])
+   OR EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id
+    AND v.verification_key=ANY(sqlc.arg(check_keys)::text[]))))::boolean AS exemptible
+ FROM execution sel JOIN execution x ON x.task_id=sel.task_id AND x.seq>sel.seq
+ WHERE sel.id=sqlc.arg(execution_id) AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run')
+  AND task_primary_attempt(x)
+ ORDER BY x.seq;

@@ -793,7 +793,26 @@ func reportDeliveredBindingFailure(q *Request, t db.Task, run db.TaskAcceptanceE
 	return taskRecoveryProblem(q, t, run.ID, deref(run.SessionID), reason, "delivery")
 }
 
+// eligibleTaskResult selects the task's result; every path then passes the
+// shared installed-evidence guards (see guardInstalledSelection).
 func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {
+	result, err := selectTaskResult(q, taskID, earlier, pending, requireReport, delivery)
+	var refusal *HTTPError
+	if !earlier && errors.As(err, &refusal) && refusal.Code == 409 {
+		// A purge or contradiction on the turn that would have been selected still blocks the fallback.
+		if latest, lerr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID}); lerr == nil {
+			if gerr := guardInstalledSelection(q, taskID, latest.ID); selectionBlocked(gerr) {
+				return taskAcceptanceResult{}, gerr
+			}
+		}
+	}
+	if err != nil || result.id == "" {
+		return result, err
+	}
+	return result, guardInstalledSelection(q, taskID, result.id)
+}
+
+func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {
 	t, err := taskLoad(q, taskID)
 	if err != nil {
 		return taskAcceptanceResult{}, err
@@ -1025,6 +1044,9 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
 	}
+	if err == nil && !noCheck {
+		latest, err = installedCheckEvidenceOwner(q, t, latest, deliveryCheckKey(t.ID, requirement, pr), tsOf(&landed))
+	}
 	if err != nil || latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
 		latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" || designStageExecution(latest) || latest.SessionID == nil {
 		return none, err
@@ -1079,10 +1101,10 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		return none, err
 	}
 	if deleted {
-		return none, fail(409, "A required publisher original is no longer available")
+		return none, errPurgedPublisherOriginal
 	}
 	result, err := installedPublisherArtifacts(q, t, run, pr)
-	if err != nil || len(result.required) == 0 {
+	if err != nil || (len(result.required) == 0 && noCheck) {
 		return none, err
 	}
 	if !noCheck {
@@ -1120,6 +1142,10 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	required, err := installedContinuationOriginals(q, t, latest.ID)
 	if err != nil {
 		return none, err
+	}
+	// A publisher that owes nothing leaves the admitted check's own originals as the evidence.
+	if len(result.required)+len(required) == 0 {
+		return none, nil
 	}
 	result.artifacts = append(result.artifacts, required...)
 	result.required = append(result.required, required...)
@@ -2197,7 +2223,7 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 		} else if data.Delivery != nil && deref(offer.AskedBy) == deliveryActor {
 			selected, err = eligibleOfferedTaskResult(q, t.ID, offer.ID, data, pending, deliveryActor)
 		} else {
-			selected, err = acceptanceResult(q, t.ID, data.EarlierResult, pending, false)
+			selected, err = guardedAcceptanceResult(q, t.ID, data.EarlierResult, pending, false)
 		}
 		if err != nil {
 			return false, err
@@ -2299,7 +2325,8 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		return result, false, resultErr
 	}
 	var conflict *HTTPError
-	if !errors.As(resultErr, &conflict) || conflict.Code != 409 {
+	if !errors.As(resultErr, &conflict) || conflict.Code != 409 ||
+		selectionBlocked(resultErr) {
 		return result, false, resultErr
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
@@ -2327,4 +2354,200 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		return result, false, resultErr
 	}
 	return earlier, true, nil
+}
+
+// Owed original: a required original of an execution, stored or purged
+// (deleted rows count). Contradicting turn: a later same-session turn that did
+// not succeed or whose report outcome is not succeeded.
+var (
+	errPurgedOriginal    = fail(409, "A required original of the selected result is no longer available")
+	errContradictingTurn = fail(409, "A later turn contradicts the selected result")
+	// The installed-check path selected a publisher whose owed original is purged.
+	errPurgedPublisherOriginal = fail(409, "A required publisher original is no longer available")
+)
+
+// selectionBlocked reports a refusal of the shared guards; no fallback may swallow it.
+func selectionBlocked(err error) bool {
+	return errors.Is(err, errPurgedOriginal) || errors.Is(err, errPurgedPublisherOriginal) || errors.Is(err, errContradictingTurn)
+}
+
+func contradictingTurn(r db.TaskTurnsAfterRow) bool {
+	return r.State != string(db.ExecutionStateSucceeded) || r.Observation != string(db.ObservationConfirmed) ||
+		(r.Outcome != "" && r.Outcome != "succeeded")
+}
+
+// installedCheckEvidenceOwner is the one decision of which execution owns the
+// installed delivery's check evidence. A verified check stays the owner when
+// only later same-session turns follow it that owe no original; a
+// contradicting turn blocks. Any other tail leaves the latest turn selected.
+func installedCheckEvidenceOwner(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, key string, deliveredAt pgtype.Timestamptz) (db.TaskAcceptanceExecutionRow, error) {
+	if latest.SessionID == nil || latest.Kind != db.ExecutionKindAgentRun {
+		return latest, nil
+	}
+	checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), latest.ID)
+	if err != nil || checkTurn {
+		return latest, err
+	}
+	owner, err := q.db().TaskInstalledCheckEvidenceOwner(q.ctx(), db.TaskInstalledCheckEvidenceOwnerParams{
+		TaskID: &t.ID, SessionID: latest.SessionID, VerificationKey: key, DeliveredAt: deliveredAt,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return latest, nil
+	}
+	if err != nil {
+		return latest, err
+	}
+	tail, err := q.db().TaskTurnsAfter(q.ctx(), db.TaskTurnsAfterParams{ExecutionID: owner.ID, VerificationKey: key, CheckKeys: []string{key}})
+	if err != nil {
+		return latest, err
+	}
+	for _, turn := range tail {
+		if turn.SessionID != *latest.SessionID || turn.OwesOriginal {
+			return latest, nil
+		}
+	}
+	if contradictedAfterCheck(tail, *latest.SessionID) {
+		return latest, errContradictingTurn
+	}
+	return q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &owner.ID})
+}
+
+// guardInstalledSelection applies the two guards every selection path shares
+// for an installed delivery: a purged owed original of the selected execution
+// gives 409, and a later same-session contradicting turn blocks.
+func guardInstalledSelection(q *Request, taskID, executionID string) error {
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return err
+	}
+	req, err := taskAcceptancePolicy(t)
+	if err != nil {
+		return err
+	}
+	retained, err := requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
+	if err != nil || retained == nil || !taskDeliveryInstalled(*retained) {
+		return err
+	}
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+		ExecutionID: &executionID, TaskID: &t.ID, ProjectID: t.ProjectID,
+	})
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return errPurgedOriginal
+	}
+	if err := guardInstalledPublisher(q, t, *retained); err != nil {
+		return err
+	}
+	run, err := q.db().ExecutionByID(q.ctx(), executionID)
+	if err != nil || run.SessionID == nil {
+		return err
+	}
+	current, keys := installedCheckKeys(t, *retained)
+	tail, err := q.db().TaskTurnsAfter(q.ctx(), db.TaskTurnsAfterParams{ExecutionID: executionID, VerificationKey: current, CheckKeys: keys})
+	if err != nil {
+		return err
+	}
+	if contradictedAfterCheck(tail, *run.SessionID) {
+		return errContradictingTurn
+	}
+	return nil
+}
+
+// guardInstalledPublisher blocks every selection path, earlier results
+// included, when an admitted check verified the installed delivery in the
+// conversation of its exact publisher and that publisher owes a purged
+// required original: the verifier's originals cannot stand in for it. Without
+// such a check, the session-continuation rules decide alone.
+func guardInstalledPublisher(q *Request, t db.Task, pr deliveryMergedPR) error {
+	key, _ := installedCheckKeys(t, pr)
+	ref, err := url.Parse(pr.URL)
+	landed, timeErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	if key == "" || err != nil || timeErr != nil || ref.Hostname() == "" || pr.Branch == "" {
+		return nil
+	}
+	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: ref.Hostname(),
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	run, err := q.db().ExecutionByID(q.ctx(), publisher.ExecutionID)
+	if err != nil || run.SessionID == nil {
+		return err
+	}
+	_, err = q.db().TaskInstalledCheckEvidenceOwner(q.ctx(), db.TaskInstalledCheckEvidenceOwnerParams{
+		TaskID: &t.ID, SessionID: run.SessionID, VerificationKey: key, DeliveredAt: tsOf(&landed),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+		ExecutionID: &publisher.ExecutionID, TaskID: &t.ID, ProjectID: t.ProjectID,
+	})
+	if err != nil || !deleted {
+		return err
+	}
+	return errPurgedPublisherOriginal
+}
+
+// guardedAcceptanceResult is the ordinary selection with the shared installed
+// guards, for callers that validate an offer outside eligibleTaskResult.
+func guardedAcceptanceResult(q *Request, taskID string, earlier, pending, requireReport bool) (taskAcceptanceResult, error) {
+	result, err := acceptanceResult(q, taskID, earlier, pending, requireReport)
+	if err != nil || result.id == "" {
+		return result, err
+	}
+	return result, guardInstalledSelection(q, taskID, result.id)
+}
+
+// An attempt of the installed check that reported failure is superseded by a
+// later verified admitted check (succeeded, confirmed, reporting the key within
+// its admission). A cancelled or failed execution claiming success, a same-key
+// claim without admission and a reportless admitted turn neither are exempt
+// nor supersede; any other contradicting turn blocks.
+// The verified check may run in any session of the task (a fixture recheck
+// does); only turns of the given session can contradict.
+func contradictedAfterCheck(tail []db.TaskTurnsAfterRow, session string) bool {
+	from := 0
+	for i, turn := range tail {
+		if turn.VerifiedCheck {
+			from = i + 1
+		}
+	}
+	for i, turn := range tail {
+		if turn.SessionID == session && contradictingTurn(turn) && (i >= from || !turn.Exemptible) {
+			return true
+		}
+	}
+	return false
+}
+
+// installedCheckKeys returns the key a check of this delivery is admitted and
+// verified under now (taskDeliveryCheckKey: ordinary, registered or fixture
+// recheck) and every key of the same check whose failed attempts a verified
+// current check supersedes.
+func installedCheckKeys(t db.Task, pr deliveryMergedPR) (string, []string) {
+	requirement, err := taskLiveCheck(t)
+	if err != nil || requirement == "" {
+		return "", []string{}
+	}
+	current := taskDeliveryCheckKey(t, requirement, pr)
+	keys := []string{deliveryCheckKey(t.ID, requirement, pr)}
+	if registration := registeredLiveCheck(t); registration != nil {
+		registered := registration.key(t.ID, requirement, pr)
+		keys = append(keys, registered, fixtureRecheckKey(registered))
+	}
+	if !slices.Contains(keys, current) {
+		keys = append(keys, current)
+	}
+	return current, keys
 }
