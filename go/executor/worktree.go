@@ -40,9 +40,15 @@ func removeStale(w string) {
 	}
 }
 
-// hardenedGit: cleared environment, no system or global config, hooks and fsmonitor off, file protocol refused.
+// gitFsync: Git's default fsyncs refs but not loose objects, so an unclean shutdown (a killed WSL VM) could keep a new
+// branch ref and lose the fetched commit it names; every later fetch then fails with "bad object". committed adds
+// loose objects.
+const gitFsync = "committed"
+
+// hardenedGit: cleared environment, no system or global config, hooks and fsmonitor off, file protocol refused, objects
+// and refs fsynced.
 func hardenedGit(args ...string) *exec.Cmd {
-	c := exec.Command("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.file.allow=never"}, args...)...)
+	c := exec.Command("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.file.allow=never", "-c", "core.fsync=" + gitFsync}, args...)...)
 	c.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 	if p, ok := os.LookupEnv("PATH"); ok {
 		c.Env = append(c.Env, "PATH="+p)
@@ -335,9 +341,32 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 	var se bytes.Buffer
 	c.Stderr = &se
 	if err := c.Run(); err != nil {
-		return errors.New("git fetch failed for origin/" + branch + ": " + gitFailureReason(err, se.String()))
+		if !gitObjectDamage(se.String()) {
+			return errors.New("git fetch failed for origin/" + branch + ": " + gitFailureReason(err, se.String()))
+		}
+		// A local ref names a missing or corrupt object: bring the branch in through a scratch repository that reads
+		// neither, then set only its remote-tracking ref, as the plain fetch would have.
+		sha, ok := fetchIsolated(top, access, branch)
+		if ok {
+			u := hardenedGit("-C", top, "update-ref", "refs/remotes/origin/"+branch, sha)
+			if u.Run() == nil {
+				return nil
+			}
+		}
+		return errors.New("git fetch failed for origin/" + branch + " and the isolated re-fetch did not repair it: " + gitFailureReason(err, se.String()))
 	}
 	return nil
+}
+
+// gitObjectDamage: git's stderr names a missing or corrupt local object, which a fetch that reads no local ref or
+// object can work around.
+func gitObjectDamage(stderr string) bool {
+	for _, s := range []string{"bad object", "did not send all necessary objects", "missing object", "is corrupt", "object file", "invalid sha1 pointer", "bad ref for"} {
+		if strings.Contains(stderr, s) {
+			return true
+		}
+	}
+	return false
 }
 
 var urlUserinfo = regexp.MustCompile(`(https?://)[^/\s@]+@`)
