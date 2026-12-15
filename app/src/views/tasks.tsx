@@ -16,6 +16,7 @@ import { op, online } from '../api.ts';
 import { WorkReturn, workFault } from '../work-return.tsx';
 import { decisionEligibility, useAnswers } from '../answers.ts';
 import { useOp } from '../store.ts';
+import { TaskDependencies } from './task-dependencies.tsx';
 import type { TaskRow as ContractTaskRow } from '../../../contracts/generated/ops.ts';
 import { ExecutionHealth } from './host-health.tsx';
 import { HistoryFeed } from './history.tsx';
@@ -345,17 +346,6 @@ function latestResult(v: unknown): { id: string; artifactId?: string; name?: str
   const r = v as Record<string, unknown>, s = (k: string) => (typeof r[k] === 'string' ? (r[k] as string) : undefined);
   const id = s('id'); return id ? { id, artifactId: s('artifactId'), name: s('name'), path: s('path'), mediaType: s('mediaType') } : null;
 }
-function dependsOn(ds: { id: string; code?: string | null }[]) {
-  const shown = ds.filter(d => d.code), hidden = ds.length - shown.length;
-  return (
-    <span class="deps">
-      Depends on{' '}
-      <For each={shown}>{d => <EntityCode code={d.code} id={d.id} kind="task" cls="inline" />}</For>
-      <Show when={hidden > 0}><span>{hidden} other task{hidden > 1 ? 's' : ''}</span></Show>
-    </span>
-  );
-}
-
 function TaskDetail(props: { id: string; onClose: () => void }) {
   const [, go] = useLocation();
   const tDoc = useOp('task_get', () => ({ taskId: props.id }));
@@ -552,8 +542,9 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               title={fileLabel(linked().path ?? linked().name ?? '') || 'Result'} />
           </DetailSection>
         }</Show>
-        <Show when={task().expectedOutcome || req().length > 0 || task().dependencies.length > 0}>
-          <OutcomeBlock outcome={task().expectedOutcome ?? ''} requirements={req()} inputs={[]} depends={task().dependencies.length ? dependsOn(task().dependencies) : undefined} />
+        <TaskDependencies task={task()} />
+        <Show when={task().expectedOutcome || req().length > 0}>
+          <OutcomeBlock outcome={task().expectedOutcome ?? ''} requirements={req()} inputs={[]} />
         </Show>
         <Show when={causeOf(latestExecution()?.failure, latestExecution()?.problem)} keyed>
           {c => (

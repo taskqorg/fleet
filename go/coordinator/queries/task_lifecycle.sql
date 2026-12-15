@@ -357,13 +357,15 @@ SELECT EXISTS (
  WHERE d.task_id=$1 AND d.kind='blocks' AND (b.id IS NULL OR b.state IN ('failed','cancelled'))
 )::boolean;
 
--- name: TaskDependencyWouldCycle :one
-WITH RECURSIVE reachable(id) AS (
- SELECT unnest(sqlc.arg(prerequisites)::text[])
- UNION
- SELECT d.depends_on_task_id FROM task_dependency d JOIN reachable r ON d.task_id=r.id WHERE d.kind='blocks'
+-- name: TaskDependencyCyclePath :one
+-- The shortest chain dependent -> prerequisite -> ... -> dependent a new blocks link would close; empty when none.
+WITH RECURSIVE walk(id, path) AS (
+ SELECT p, ARRAY[sqlc.arg(dependent)::text, p] FROM unnest(sqlc.arg(prerequisites)::text[]) p
+ UNION ALL
+ SELECT d.depends_on_task_id, w.path || d.depends_on_task_id FROM task_dependency d JOIN walk w ON d.task_id=w.id
+ WHERE d.kind='blocks' AND w.id<>sqlc.arg(dependent)::text AND NOT d.depends_on_task_id = ANY(w.path[2:])
 )
-SELECT EXISTS (SELECT 1 FROM reachable WHERE id=sqlc.arg(dependent)::text)::boolean;
+SELECT coalesce((SELECT w.path FROM walk w WHERE w.id=sqlc.arg(dependent)::text ORDER BY cardinality(w.path) LIMIT 1), '{}')::text[] AS path;
 
 -- name: TaskDeliveryProofPut :execrows
 INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
@@ -759,7 +761,7 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
    AND qq.tombstoned_at IS NULL AND qq.kind IN ('agent_question','operator_decision','secret')
    AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
+   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
 ),false)::boolean AS allowed,a.deadline,a.explicit_retry,
  CASE WHEN sqlc.arg(execution_id)::text IN (
        t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
@@ -799,7 +801,7 @@ ORDER BY (kind='reply') DESC,next_attempt_at,id LIMIT 1;
 
 -- name: TaskDependencyPending :one
 SELECT d.depends_on_task_id FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason) ORDER BY d.depends_on_task_id LIMIT 1;
+WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(b.id) ORDER BY d.depends_on_task_id LIMIT 1;
 
 -- name: TaskDependencyWaive :execrows
 DELETE FROM task_dependency WHERE task_id=sqlc.arg(task_id) AND depends_on_task_id=sqlc.arg(blocker) AND kind='blocks';
@@ -1002,7 +1004,7 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
  AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id
    WHERE s.task_id=t.id AND tr.enabled AND tr.name<>'' AND tr.next_at > now())
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
+   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
    AND (coalesce(qq.addressed_to,'') NOT LIKE 'bot:%' OR qq.kind='secret'
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>sqlc.arg(idle_before)::timestamptz))
