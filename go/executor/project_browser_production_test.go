@@ -491,22 +491,25 @@ func TestProjectBrowserSiteCapture(t *testing.T) {
 	t.Setenv("FLEET_BROWSER_EXECUTABLE", module)
 	t.Setenv("FLEET_BROWSER_BINDINGS", "")
 	for _, tc := range []struct {
-		project, origin string
-		wantCapture     bool
+		project, origin, target string
+		wantCapture             bool
 	}{
-		{"cs", "https://dev-next.cyprus.bz", true},
-		{"cs", "https://cyprus.bz", false},
-		{"other", "https://dev-next.cyprus.bz", false},
+		{"cs", "https://dev-next.cyprus.bz", "dev-next", true},
+		{"cs", "https://dev-next.cyprus.bz", "dev-admin", false},
+		{"cs", "https://dev-next.cyprus.bz", "", false},
+		{"cs", "https://cyprus.bz", "dev-next", false},
+		{"cs", "https://cyprus.bz", "production", false},
+		{"other", "https://dev-next.cyprus.bz", "dev-next", false},
 	} {
-		cfg, err := browserConfig(M{"projectId": tc.project}, tc.origin)
+		cfg, err := browserConfig(M{"projectId": tc.project}, tc.origin, tc.target)
 		noErr(t, err)
 		if capture := jIsTrue(jObj(cfg, "production"), "capture"); capture != tc.wantCapture {
-			t.Errorf("%s %s: grant capture = %t, want %t", tc.project, tc.origin, capture, tc.wantCapture)
+			t.Errorf("%s %s %q: grant capture = %t, want %t", tc.project, tc.origin, tc.target, capture, tc.wantCapture)
 		}
 	}
 	const origin = "https://dev-next.cyprus.bz"
 	const other = "https://other.invalid"
-	cfg, err := browserConfig(M{"projectId": "cs"}, origin)
+	cfg, err := browserConfig(M{"projectId": "cs"}, origin, contract.CyprusCaptureTargetID)
 	noErr(t, err)
 	captureDir := t.TempDir()
 	cfg["captureDir"], cfg["siteCaptureFixture"] = captureDir, true

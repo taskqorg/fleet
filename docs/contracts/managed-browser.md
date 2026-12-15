@@ -83,3 +83,17 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   targets with `verify_read_only` scope. Fleet Review keeps its existing checkout and site-access restrictions.
   The selection belongs to the new session and is revalidated on each run. Omit `siteTargetId` to use the
   existing default or sole eligible target. Selection requires the usual project, role, host, and site grant checks.
+- Read-only capture exception (decision 1B): a read-only session of project `cs` can select the target
+  `dev-next` whatever its scope, only when it passes `siteTargetId: "dev-next"`, the target's origin is
+  `https://dev-next.cyprus.bz` and the target lists the session role. An omitted `siteTargetId` never
+  selects it, for any session access, even as the default or sole eligible target. Capture is
+  enabled only for the selected target `dev-next` at that origin; production `https://cyprus.bz` and every
+  other target ID at that origin stay non-capturable.
+- A refused explicit `siteTargetId` answers 409 with the first failing cause and its explanation, checked in
+  this order: `target_not_declared` (no declared target has that ID, including a project with zero targets),
+  `role_not_bound_to_target` (the target does not list the session role, or the role is not mapped to the
+  session profile), `scope_not_eligible` (read-only access and neither `verify_read_only` scope nor the
+  exception above). Checkout and caller-access checks (400/403,
+  [start a conversation](../designs/fleet-conversations.md#start-a-conversation)) keep their place ahead of the
+  target check; only the generic profile error comes after it. A refusal with an omitted `siteTargetId` keeps
+  its existing codes.
