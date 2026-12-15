@@ -128,6 +128,7 @@ type navSaved struct {
 	Project  []*string `json:"project"`
 	State    []string  `json:"state"`
 	Archived bool      `json:"archived"`
+	Triage   string    `json:"triage"`
 }
 
 // navList: a saved view's filter as the list operation takes it (task_page, sessions_list): its states, its search and
@@ -152,6 +153,9 @@ func navList(v *navSaved, states []string, s navScope) rowFilter {
 	}
 	if v != nil && v.Archived {
 		f.Archived = true
+	}
+	if v != nil && v.Triage == "unacknowledged" {
+		f.Untriaged = true
 	}
 	return f
 }

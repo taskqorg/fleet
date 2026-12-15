@@ -37,8 +37,13 @@ func TestCountersCountTheirView(t *testing.T) {
 		}
 		var page contract.TaskPageReply
 		e.opInto(t, "task_page", doc{"filter": filter, "limit": 100}, owner, &page)
-		if int64(len(page.Tasks)) > page.Total {
-			t.Fatalf("task_page returned %d rows for a total of %d", len(page.Tasks), page.Total)
+		// The strip counts the view: the per-state counts of the view's states add up to the rows, nothing more or less.
+		var sum int64
+		for _, s := range states {
+			sum += page.Counts[s]
+		}
+		if sum != int64(len(page.Tasks)) {
+			t.Fatalf("task_page %v %v: counts add up to %d, the list holds %d rows", states, projects, sum, len(page.Tasks))
 		}
 		return int64(len(page.Tasks))
 	}
@@ -73,6 +78,9 @@ func TestCountersCountTheirView(t *testing.T) {
 	var catalogue, lines int64
 	for _, c := range projects.Catalogue {
 		catalogue += c.InFlight
+		if want := rows(projectsRunningTasks(), deref(c.ProjectId)); c.InFlight != want {
+			t.Fatalf("project %s counts %d in flight, its Running rows are %d", deref(c.ProjectId), c.InFlight, want)
+		}
 	}
 	for _, l := range projects.Lines {
 		lines += l.InFlight
@@ -82,6 +90,19 @@ func TestCountersCountTheirView(t *testing.T) {
 	}
 	if !slices.Contains(projectsRunningTasks(), "held") {
 		t.Fatal("the Running view lost held")
+	}
+}
+
+// A state: term of the search filters the list and its counts alike.
+func TestCountersKeepSearchState(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	lifecycleSQL(t, e, `INSERT INTO task(id,code,project_id,title,state,pause_reason) VALUES
+		('ss-1','T-SS-1','desiign','one','paused','held'),('ss-2','T-SS-2','desiign','two','queued',NULL)`)
+	var page contract.TaskPageReply
+	e.opInto(t, "task_page", doc{"filter": doc{"search": "state:held"}, "limit": 100}, owner, &page)
+	if page.Total != int64(len(page.Tasks)) || len(page.Tasks) != 1 {
+		t.Fatalf("search state:held: %d rows, total %d, counts %v", len(page.Tasks), page.Total, page.Counts)
 	}
 }
 

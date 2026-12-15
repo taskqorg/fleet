@@ -191,6 +191,7 @@ function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focus
   // The strip counts the view the list shows (design-system/README.md#counts-are-views): the states of the active filter,
   // each state in it (held too), and the total is their sum, so the numbers add up to the list's rows.
   const activeStats = createMemo<Stat[]>(() => {
+    if (!props.page.list.at) return [];
     const c = counts();
     const active = (props.page.view.state ?? []) as StateOf<'task'>[];
     const inView = (s: StateOf<'task'>) => active.length === 0 || active.includes(s);

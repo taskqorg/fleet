@@ -1004,8 +1004,9 @@ func searchWhere(raw string, p *[]any, text []string, fields map[string]string, 
 		switch {
 		case !has:
 			c = append(c, "false")
-		case k == "state" && !withState: // per-state counts: every state, like the state filter
 		case k == "state":
+			// A state: term of the search filters the list, so the counts keep it too (counts-are-views); only the state
+			// filter itself is dropped from the per-state counts.
 			*p = append(*p, strings.ToLower(v))
 			c = append(c, fmt.Sprintf("%s=$%d", col, len(*p)))
 		default:
