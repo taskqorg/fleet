@@ -245,6 +245,7 @@ function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focus
                   counts={counts()}
                   active={(props.page.view.state ?? []) as StateOf<'task'>[]}
                   within={(props.page.list.shownView.state ?? []) as StateOf<'task'>[]}
+                  pending={props.page.list.pending}
                   hideZero
                   onAll={() => props.page.set({ state: [] })}
                   onToggle={s => props.page.set({ state: [s] })}

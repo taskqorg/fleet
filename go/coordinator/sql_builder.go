@@ -1191,17 +1191,6 @@ func sqlTaskStateCounts(f rowFilter, G *taskGroup) (string, []any, error) {
 	return "SELECT " + G.sql + " AS g," + sqlTaskState + " AS state,count(*) AS n,NULL::text AS label " + taskFrom(*G) + where(c) + " GROUP BY 1,2", p, nil
 }
 
-// sqlTaskTotal: the tasks of the filter without its state filter (and a state: search term), the "of Y" a state filter
-// narrows (FilterBar shows "X of Y" while the rows on screen are fewer).
-func sqlTaskTotal(f rowFilter) (string, []any, error) {
-	p := []any{}
-	c, err := taskWhere(f, &p, false)
-	if err != nil {
-		return "", nil, err
-	}
-	return "SELECT count(*) FROM task t" + where(c), p, nil
-}
-
 // sqlTaskGroups: the groups of the filtered list (with the state filter) in key order, with their labels.
 func sqlTaskGroups(f rowFilter, name string, G taskGroup) (string, []any) {
 	p := []any{}
