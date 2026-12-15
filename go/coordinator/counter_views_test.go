@@ -66,6 +66,12 @@ func TestCountersCountTheirView(t *testing.T) {
 	var pinned contract.PersonSettings
 	e.opInto(t, "person_settings_set", doc{"rowPins": doc{"tasks": []string{"cv-" + itoa(n)}}}, owner, &pinned)
 
+	// The unfiltered view too: completed and cancelled are checked per state like the rest, in all and per project.
+	every := contract.Vocabulary.Lists["tasks"].States
+	rows(every)
+	rows(every, "desiign")
+	rows(every, "hello-world")
+
 	for _, view := range navSystemViews["tasks"] {
 		if !slices.Equal(view.states, tasksViewStates(t, view.name)) {
 			t.Fatalf("view %s: states differ between the vocabulary and the counters", view.name)
@@ -132,10 +138,10 @@ func TestCountersKeepSearchState(t *testing.T) {
 	if len(page.Tasks) != 0 || total(page.Counts) != 0 {
 		t.Fatalf("Running + state:failed: %d rows, counts %v", len(page.Tasks), page.Counts)
 	}
-	// total stays what the list could hold without its state filter, for the "X of Y".
+	// total is what the list holds: the counts add up to it.
 	e.opInto(t, "task_page", doc{"filter": doc{"view": "Running"}, "limit": 100}, owner, &page)
-	if page.Total != 3 || len(page.Tasks) != 2 {
-		t.Fatalf("Running: %d rows of total %d", len(page.Tasks), page.Total)
+	if page.Total != 2 || len(page.Tasks) != 2 || total(page.Counts) != page.Total {
+		t.Fatalf("Running: %d rows of total %d, counts %v", len(page.Tasks), page.Total, page.Counts)
 	}
 	// An explicit state filter limits the counts to its states as well.
 	e.opInto(t, "task_page", doc{"filter": doc{"view": "Running", "search": "state:queued"}, "limit": 100}, owner, &page)

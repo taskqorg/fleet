@@ -119,6 +119,7 @@ export function StateCounters<F extends Family>(p: {
                 type="button"
                 class={['counter', `t-${d().tone}`, { on: on(), zero: n() === 0 }]}
                 aria-pressed={on() ? 'true' : 'false'}
+                disabled={!!p.within && !!p.pending}
                 aria-label={`${d().label}: ${n() === null ? 'unknown' : n()}`}
                 data-tip={d().label}
                 onClick={() => p.onToggle(s)}
