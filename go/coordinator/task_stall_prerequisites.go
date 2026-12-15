@@ -213,12 +213,8 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 			return none, nil // The newer decision carries its own authority.
 		}
 		if granted {
-			if !slices.ContainsFunc(d.Decision.Choices, func(c contract.DeliveryAuthorityChoice) bool { return choiceGrants(c) && c.Label == deref(row.Answer) }) {
-				return none, nil // only the marked grant holds; labels never decide
-			}
-			ref := contract.RepoRef{Provider: change.Provider, Host: change.Host, Slug: change.Repo}
-			if reviewed, err := deliveryRecoveryReviewed(q, *t.ProjectID, ref, change.Branch, change.HeadSha); err != nil || reviewed {
-				return none, err // a recorded review spends the approval
+			if held, err := heldReviewGrant(q, *t.ProjectID, d, row); err != nil || !held {
+				return none, err
 			}
 		}
 		for _, choice := range d.Decision.Choices {
@@ -234,6 +230,27 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 		return none, nil
 	}
 	return none, nil
+}
+
+// heldReviewGrant: the owner answered the marked grant for one exact-head record_code_review, its source
+// blocker is still open and no review is recorded for that head. Labels never decide; a closed blocker
+// or a recorded review spends the hold.
+func heldReviewGrant(q *Request, project string, d deliveryAuthorityQuestion, row db.Question) (bool, error) {
+	target := d.Target
+	if d.Decision.Authority != "project_policy" && d.Decision.Authority != "project_grant" || target.Operation != "record_code_review" ||
+		row.State != db.QuestionStateAnswered || row.AnsweredBy == nil ||
+		!slices.ContainsFunc(d.Decision.Choices, func(c contract.DeliveryAuthorityChoice) bool { return choiceGrants(c) && c.Label == deref(row.Answer) }) {
+		return false, nil
+	}
+	p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && p.State != "open" {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	reviewed, err := deliveryRecoveryReviewed(q, project, contract.RepoRef{Provider: target.Provider, Host: target.Host, Slug: target.Repo}, target.Branch, target.Head)
+	return err == nil && !reviewed, err
 }
 
 func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow, open bool) (taskStallWait, error) {

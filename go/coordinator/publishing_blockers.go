@@ -453,6 +453,28 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 			return contract.ProblemEscalateReply{}, escalationConflict(*other.QuestionID, "This delivery already has an open authority decision")
 		}
 	}
+	if target.Operation == "record_code_review" && target.Task != "" {
+		// An answered grant for this exact-head review is a recorded owner decision: its admission
+		// blocker stays with Problems duty instead of a second card for the same decision.
+		decided, err := q.db().TaskStallExternalDecisions(q.ctx(), db.TaskStallExternalDecisionsParams{TaskID: target.Task, ProjectID: project})
+		if err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+		for _, row := range decided {
+			prior, ok := deliveryAuthorityOf(row.Data)
+			t := prior.Target
+			if !ok || t.Task != target.Task || !strings.EqualFold(t.Repo, target.Repo) || t.Number != target.Number || t.Branch != target.Branch || t.Head != target.Head {
+				continue
+			}
+			held, err := heldReviewGrant(q, project, prior, row)
+			if err != nil {
+				return contract.ProblemEscalateReply{}, err
+			}
+			if held {
+				return contract.ProblemEscalateReply{}, escalationConflict(row.ID, "The owner already granted this exact-head review; its admission blocker stays with Problems duty")
+			}
+		}
+	}
 	policy, err := deliveryPolicy(q, project, bot, target)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err

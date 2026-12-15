@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -128,7 +129,11 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 				lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, problem, manager)
 				choice := contract.DeliveryAuthorityChoice{Label: "Allow one exact-head review", Consequence: "Authorize one additional review.", Grants: &granted}
 				ref.Operation = "record_code_review"
-				approval := deliveryAuthorityQuestion{ProblemID: newID(), Policy: "invented-policy", Target: ref,
+				blocker := newID()
+				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,owner_bot_id)
+					VALUES($1,$2,'publishing-blocker',$3,'Invented review admission blocker',$4,$5)`,
+					blocker, "publishing:"+blocker, project, jsonBytes(publishingBlockerData{Delivery: ref}), manager)
+				approval := deliveryAuthorityQuestion{ProblemID: blocker, Policy: "invented-policy", Target: ref,
 					Decision: contract.DeliveryAuthorityDecision{Authority: "project_policy", Recommendation: choice.Label, Choices: []contract.DeliveryAuthorityChoice{choice}}}
 				lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
 					VALUES($1,$2,$3,'operator_decision','answered','Invented review capacity decision',$4,$5,$6)`,
@@ -675,16 +680,17 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 	keep := contract.DeliveryAuthorityChoice{Label: "Keep the current run limit", Consequence: "Wait."}
 	for _, tc := range []struct {
 		name, state, answer, op string
-		held, spent             bool
+		held, spent, closed     bool
 	}{
-		{"approved", "answered", allow.Label, "record_code_review", true, false},
-		{"declined", "answered", keep.Label, "record_code_review", false, false},
-		{"unanswered", "open", "", "record_code_review", false, false},
-		{"other operation", "answered", allow.Label, "publish_draft", false, false},
-		{"spent by a recorded review", "answered", allow.Label, "record_code_review", false, true},
-		{"unmarked allow label", "answered", "Allow no additional review", "record_code_review", false, false},
-		{"unmarked grant label", "answered", "Grant one exact-head review", "record_code_review", false, false},
-		{"answer matching no choice", "answered", "Allow one exact-head review.", "record_code_review", false, false},
+		{"approved", "answered", allow.Label, "record_code_review", true, false, false},
+		{"declined", "answered", keep.Label, "record_code_review", false, false, false},
+		{"unanswered", "open", "", "record_code_review", false, false, false},
+		{"other operation", "answered", allow.Label, "publish_draft", false, false, false},
+		{"spent by a recorded review", "answered", allow.Label, "record_code_review", false, true, false},
+		{"blocker closed", "answered", allow.Label, "record_code_review", false, false, true},
+		{"unmarked allow label", "answered", "Allow no additional review", "record_code_review", false, false, false},
+		{"unmarked grant label", "answered", "Grant one exact-head review", "record_code_review", false, false, false},
+		{"answer matching no choice", "answered", "Allow one exact-head review.", "record_code_review", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -693,7 +699,15 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
 			ref := deliveryBlocker{Provider: "github", Host: "github.com", Repo: githubPublicRepo, Number: 2220, Branch: "fleet/" + sid,
 				Head: strings.Repeat("a", 40), Task: id, Session: sid, Execution: run, Operation: tc.op}
-			approval := deliveryAuthorityQuestion{ProblemID: newID(), Policy: "invented-policy", Target: ref,
+			blocker := newID()
+			blockerState := "open"
+			if tc.closed {
+				blockerState = "closed"
+			}
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,state,owner_bot_id)
+				VALUES($1,$2,'publishing-blocker',$3,'Invented review admission blocker',$4,$5,'invented-duty-bot')`,
+				blocker, "publishing:"+blocker, project, jsonBytes(publishingBlockerData{Delivery: ref}), blockerState)
+			approval := deliveryAuthorityQuestion{ProblemID: blocker, Policy: "invented-policy", Target: ref,
 				Decision: contract.DeliveryAuthorityDecision{Authority: "project_policy", Recommendation: allow.Label,
 					Choices: []contract.DeliveryAuthorityChoice{allow, keep, {Label: "Allow no additional review"}, {Label: "Allow no\u00a0additional review"}, {Label: "Allow zero extra reviews"}, {Label: "Grant one exact-head review"}}}}
 			var answer *string
@@ -721,6 +735,23 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 			}
 			if (wait.Reason != "") != tc.held || wait.Duty != tc.held {
 				t.Errorf("held=%v duty=%v, want held=%v", wait.Reason != "", wait.Duty, tc.held)
+			}
+			// Repeating the escalation for a held grant never reopens the owner decision.
+			var escalated error
+			_ = e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				p, err := q.db().ProblemGet(q.ctx(), blocker)
+				if err != nil {
+					escalated = err
+					return nil
+				}
+				d := approval.Decision
+				d.Check, d.Diagnosis, d.Attempts, d.Uncertainty, d.Waiting = "Review admission", "Admission refused the review.", "Rechecked admission.", "The refusal cause.", "The review."
+				d.Choices = []contract.DeliveryAuthorityChoice{allow, keep}
+				_, escalated = askDeliveryAuthority(q, p, &contract.ProblemEscalateRequest{Id: blocker, Kind: "authority", Text: "May the task run one exact-head review?", DeliveryAuthority: &d}, sid, "invented-duty-bot")
+				return errors.New("roll back the escalation")
+			})
+			if regranted := escalated != nil && strings.Contains(escalated.Error(), "already granted this exact-head review"); regranted != tc.held {
+				t.Errorf("repeat escalation refused as granted=%v, want %v: %v", regranted, tc.held, escalated)
 			}
 		})
 	}
