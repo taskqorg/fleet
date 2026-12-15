@@ -270,6 +270,34 @@ func TestTaskRunBudgetCountsAndEnforces(t *testing.T) {
 		t.Fatalf("runs by kind = %v, want writer 3 reviewer 1", byKind)
 	}
 
+	// The server states the reached budget on the task and on its task_page row while no non-tool run is active.
+	var detail contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
+	if detail.RunBudgetRuns == nil || *detail.RunBudgetRuns != 4 {
+		t.Fatalf("task_get runBudgetRuns = %v, want 4", detail.RunBudgetRuns)
+	}
+	var page contract.TaskPageReply
+	e.opInto(t, "task_page", doc{"filter": doc{"projectId": []string{pid}}, "limit": 10}, e.ownerHeaders(), &page)
+	var seen bool
+	for _, r := range page.Tasks {
+		if r.Id == taskID {
+			seen = true
+			if r.RunBudgetRuns == nil || *r.RunBudgetRuns != 4 {
+				t.Fatalf("task_page runBudgetRuns = %v, want 4", r.RunBudgetRuns)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("task_page lacks the budgeted task")
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='running',task_id=$2 WHERE id=$1`, writerExec1, taskID)
+	var active contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &active)
+	if active.RunBudgetRuns != nil {
+		t.Fatalf("task_get runBudgetRuns with an active run = %d, want absent", *active.RunBudgetRuns)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, writerExec1)
+
 	// The PM narrows the task text: the outcome is applied, the Problem closes and the same count no longer refuses.
 	e.opInto(t, "task_update", doc{"taskId": taskID, "expectedOutcome": "Verify budget."}, e.ownerHeaders(), &contract.TaskDetail{})
 	if err := e.ownerStore.pool.QueryRow(e.ctx,

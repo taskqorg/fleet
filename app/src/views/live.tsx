@@ -60,7 +60,8 @@ const taskWorkLife = (t: { state: string; activeState?: string | null }): Life =
   if (t.state === 'in_progress') return 'waiting';
   return lifeOfTask(t.state);
 };
-const taskWorkLabel = (t: { state: string; activeState?: string | null }): string => {
+const taskWorkLabel = (t: { state: string; activeState?: string | null; runBudgetRuns?: number | null }): string => {
+  if (t.runBudgetRuns != null && !isTaskActive(t)) return `run budget reached (${t.runBudgetRuns} runs)`;
   if (t.state === 'in_progress' && !isTaskActive(t)) return 'In progress · idle';
   return states.task[t.state as keyof typeof states.task]?.label ?? t.state;
 };
