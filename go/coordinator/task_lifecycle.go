@@ -671,6 +671,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}
+	if reportOnlyTask(t) {
+		proof.TaskID = "" // a report-only task has no delivery to reconcile
+	}
 	deadlineWake, err := reconcileAutomaticTurns(q, now, t, recovery, proof)
 	if err != nil {
 		return "", time.Time{}, err
@@ -898,7 +901,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return "", time.Time{}, err
 		}
 		switch reason := deref(current.WaitReason); reason {
-		case awaitingDeliveryProof, awaitingLiveCheckProof, awaitingAcceptancePolicy:
+		case awaitingDeliveryProof:
+			if !reportOnlyTask(current) {
+				return reason, time.Time{}, nil
+			}
+		case awaitingLiveCheckProof, awaitingAcceptancePolicy:
 			return reason, time.Time{}, nil
 		}
 	}

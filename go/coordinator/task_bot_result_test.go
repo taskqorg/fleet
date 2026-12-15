@@ -261,7 +261,7 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 					}
 					problemID = problem.ID
 					if !strings.Contains(problem.Text, "Reconcile the earlier required file on this task") ||
-						!strings.Contains(problem.Text, "Eligible controls: fail.") {
+						!strings.Contains(problem.Text, "Eligible controls: complete_with_gap, fail.") {
 						t.Fatalf("unexpected recovery Problem: %s", problem.Text)
 					}
 					return nil
@@ -556,8 +556,8 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 	}{
 		{
 			name:         "reconciliation",
-			wantEligible: []string{"fail"},
-			wantText:     []string{"Eligible controls: fail."},
+			wantEligible: []string{"complete_with_gap", "fail"},
+			wantText:     []string{"Eligible controls: complete_with_gap, fail."},
 		},
 		{
 			name:         "reconciliation-with-delivery",
@@ -571,8 +571,8 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 		},
 		{
 			name:         "awaiting-result-offer",
-			wantEligible: []string{"offer"},
-			wantText:     []string{"Eligible controls: offer."},
+			wantEligible: []string{"offer", "complete_with_gap"},
+			wantText:     []string{"Eligible controls: offer, complete_with_gap."},
 		},
 		{
 			name:         "complete-with-gap",

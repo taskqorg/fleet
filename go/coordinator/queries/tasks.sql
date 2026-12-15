@@ -709,6 +709,13 @@ FROM artifact
 WHERE task_id=$1 AND execution_id IS NULL AND state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
 ORDER BY seq;
 
+-- name: TaskOriginalArtifacts :many
+-- Stored originals of the task from any execution (a report-only task's deliverable).
+SELECT coalesce(legacy_id,id)::text AS id,name
+FROM artifact
+WHERE task_id=$1 AND state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
+ORDER BY seq;
+
 -- name: TaskHistory :many
 -- Task history (fleet-conversations.md#entities): the conversations that created the task, run on it, or are a bot's
 -- conversation for subject task:<id>, oldest first; host command sessions are not conversations.
