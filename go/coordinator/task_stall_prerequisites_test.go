@@ -680,6 +680,8 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 		{"unanswered", "open", "", "record_code_review", false},
 		{"other operation", "answered", allow.Label, "publish_draft", false},
 		{"allow no review", "answered", "Allow no additional review", "record_code_review", false},
+		{"allow nbsp no review", "answered", "Allow no\u00a0additional review", "record_code_review", false},
+		{"allow zero reviews", "answered", "Allow zero extra reviews", "record_code_review", false},
 		{"grant one review", "answered", "Grant one exact-head review", "record_code_review", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -691,7 +693,7 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 				Head: strings.Repeat("a", 40), Task: id, Session: sid, Execution: run, Operation: tc.op}
 			approval := deliveryAuthorityQuestion{ProblemID: newID(), Policy: "invented-policy", Target: ref,
 				Decision: contract.DeliveryAuthorityDecision{Authority: "project_policy", Recommendation: allow.Label,
-					Choices: []contract.DeliveryAuthorityChoice{allow, keep, {Label: "Allow no additional review"}, {Label: "Grant one exact-head review"}}}}
+					Choices: []contract.DeliveryAuthorityChoice{allow, keep, {Label: "Allow no additional review"}, {Label: "Allow no\u00a0additional review"}, {Label: "Allow zero extra reviews"}, {Label: "Grant one exact-head review"}}}}
 			var answer *string
 			if tc.answer != "" {
 				answer = &tc.answer
