@@ -65,6 +65,9 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 	if len(candidates) == 0 {
 		return nil
 	}
+	if err := rebasedMergeMismatches(q, candidates); err != nil {
+		return err
+	}
 	matches, err := findTaskDeliveryMatches(q, candidates)
 	if err != nil {
 		return err

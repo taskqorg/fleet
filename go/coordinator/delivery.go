@@ -80,6 +80,11 @@ type deliveryMergedPR struct {
 	gitLabTarget      string
 	gitLabSource      int64
 	ownedHead         bool
+	// A GitLab merge whose head moved from the task's last publication: the published head whose reviewed
+	// patch was compared, whether the merged patch is the same, and why not (gitLabRebasedPatch).
+	gitLabPatchFrom   string
+	gitLabPatchSame   bool
+	gitLabPatchReason string
 }
 
 var (
@@ -267,6 +272,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 		deployment         *gitLabDeployment
 		branch, connection string
 		linked, blockers   []int64
+		published          map[int64]gitLabPublication
 	}
 	type target struct {
 		gitLabScopes map[string]gitLabScope
@@ -330,9 +336,11 @@ func deliveryPass(ctx context.Context, a *App) error {
 						return err
 					}
 					replacements := map[string]string{}
+					published := map[int64]gitLabPublication{}
 					for _, publication := range publications {
 						if strings.EqualFold(publication.Host, ref.Host) && strings.EqualFold(publication.Repo, ref.Slug) {
 							replacements[publication.TaskID] = prefix + strconv.FormatInt(publication.Number, 10)
+							published[publication.Number] = gitLabPublication{Head: publication.HeadSha, Branch: publication.Branch}
 						}
 					}
 					params := db.TaskLinkedGitLabMRsParams{ProjectID: &id, Prefix: prefix, BlockersOnly: deploy == nil,
@@ -349,7 +357,8 @@ func deliveryPass(ctx context.Context, a *App) error {
 							return err
 						}
 					}
-					scope := gitLabScope{deployment: deploy, connection: spec.Connection, linked: linked, blockers: blockers}
+					scope := gitLabScope{deployment: deploy, connection: spec.Connection, linked: linked, blockers: blockers,
+						published: published}
 					if deploy != nil {
 						scope.branch = firstString(deploy.Branch, spec.DefaultBranch, "main")
 					}
@@ -502,6 +511,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 				}
 				extra := readLinkedGitLabRequests(pollCtx, read, t.host, t.slug, scope.linked, scope.blockers, r.delivered, r.ci.Changes)
 				r.delivered = append(r.delivered, extra...)
+				if err := markGitLabRebasedPatches(pollCtx, read, t.host, t.slug, scope.published, r.delivered); err != nil {
+					log.Printf("delivery %s rebased merge patch for %s: %v", t.slug, project, err)
+				}
 				if scope.deployment == nil {
 					continue
 				}

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -358,4 +359,133 @@ func taskGitLabInstallationPending(q *Request, taskID string) (bool, error) {
 	}
 	pr, err := scopedRetainedDelivery(q, row)
 	return gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling), err
+}
+
+// gitLabPublication: the head and branch of a task's current managed publication of a merge request.
+type gitLabPublication struct{ Head, Branch string }
+
+type glMRVersion struct {
+	ID            int64      `json:"id"`
+	HeadCommitSHA string     `json:"head_commit_sha"`
+	BaseCommitSHA string     `json:"base_commit_sha"`
+	Diffs         []glMRDiff `json:"diffs"`
+}
+
+type glMRDiff struct {
+	OldPath     string `json:"old_path"`
+	NewPath     string `json:"new_path"`
+	AMode       string `json:"a_mode"`
+	BMode       string `json:"b_mode"`
+	Diff        string `json:"diff"`
+	NewFile     bool   `json:"new_file"`
+	RenamedFile bool   `json:"renamed_file"`
+	DeletedFile bool   `json:"deleted_file"`
+	TooLarge    bool   `json:"too_large"`
+	Collapsed   bool   `json:"collapsed"`
+}
+
+// gitLabPatchCache keeps settled comparisons: both versions are immutable once GitLab records them.
+var gitLabPatchCache sync.Map // host/repo!number:published:merged -> gitLabPatchResult
+
+type gitLabPatchResult struct {
+	same   bool
+	reason string
+}
+
+// markGitLabRebasedPatches compares each merge whose head moved from the task's current publication on the same
+// branch with that publication. A rebase as GitLab merges (fast-forward with no merge commit) keeps the reviewed
+// patch; any other change of content does not. A read failure leaves the merge undecided until the next pass.
+func markGitLabRebasedPatches(ctx context.Context, read gitLabDeliveryRead, host, repo string,
+	published map[int64]gitLabPublication, prs []deliveryMergedPR,
+) error {
+	var errs error
+	for i := range prs {
+		pr := &prs[i]
+		pub, ok := published[pr.Number]
+		if !ok || !gitLabMerge(*pr) || pr.Branch == "" || pr.Branch != pub.Branch || !validCommitSHA(pub.Head) ||
+			!validCommitSHA(pr.HeadSHA) || strings.EqualFold(pr.HeadSHA, pub.Head) || pr.gitLabPatchFrom != "" {
+			continue
+		}
+		key := fmt.Sprintf("%s/%s!%d:%s:%s", strings.ToLower(host), strings.ToLower(repo), pr.Number, pub.Head, pr.HeadSHA)
+		cached, ok := gitLabPatchCache.Load(key)
+		if !ok {
+			same, reason, err := gitLabRebasedPatch(ctx, read, pr.Number, pub.Head, pr.HeadSHA)
+			if err != nil {
+				errs = errors.Join(errs, err)
+				continue
+			}
+			cached = gitLabPatchResult{same, reason}
+			gitLabPatchCache.Store(key, cached)
+		}
+		r := cached.(gitLabPatchResult)
+		pr.gitLabPatchFrom, pr.gitLabPatchSame, pr.gitLabPatchReason = pub.Head, r.same, r.reason
+	}
+	return errs
+}
+
+// gitLabRebasedPatch reports whether the merge request versions at the two heads carry the same patch, as
+// git patch-id compares them: each version's diff against its own base, ignoring line numbers and whitespace.
+func gitLabRebasedPatch(ctx context.Context, read gitLabDeliveryRead, number int64, published, merged string) (bool, string, error) {
+	iid := strconv.FormatInt(number, 10)
+	var versions []glMRVersion
+	if err := readGitLabDelivery(ctx, read, "delivery_mr_versions", map[string]string{"mr_iid": iid}, &versions); err != nil {
+		return false, "", err
+	}
+	ids := map[string]int64{}
+	for _, v := range versions {
+		head := strings.ToLower(v.HeadCommitSHA)
+		if _, seen := ids[head]; !seen || v.ID > ids[head] {
+			ids[head] = v.ID
+		}
+	}
+	var patches [2]string
+	for i, head := range []string{published, merged} {
+		id, ok := ids[strings.ToLower(head)]
+		if !ok {
+			return false, "GitLab records no merge request version at " + head, nil
+		}
+		var v glMRVersion
+		if err := readGitLabDelivery(ctx, read, "delivery_mr_version", map[string]string{"mr_iid": iid, "version_id": strconv.FormatInt(id, 10)}, &v); err != nil {
+			return false, "", err
+		}
+		if v.ID != id || !strings.EqualFold(v.HeadCommitSHA, head) {
+			return false, "", fmt.Errorf("GitLab returned another merge request version for %s", head)
+		}
+		patch, ok := gitLabPatchID(v)
+		if !ok {
+			return false, "GitLab truncated the diff at " + head, nil
+		}
+		patches[i] = patch
+	}
+	if patches[0] != patches[1] {
+		return false, "the merged patch differs from the published patch", nil
+	}
+	return true, "", nil
+}
+
+// gitLabPatchID normalizes a version's diff like git patch-id: files in path order, hunk positions and
+// whitespace dropped. A truncated diff cannot be compared.
+func gitLabPatchID(v glMRVersion) (string, bool) {
+	diffs := slices.Clone(v.Diffs)
+	slices.SortFunc(diffs, func(a, b glMRDiff) int {
+		return strings.Compare(a.OldPath+"\x00"+a.NewPath, b.OldPath+"\x00"+b.NewPath)
+	})
+	var b strings.Builder
+	for _, d := range diffs {
+		if d.TooLarge || d.Collapsed {
+			return "", false
+		}
+		fmt.Fprintf(&b, "file %q %q %s %s %t %t %t\n", d.OldPath, d.NewPath, d.AMode, d.BMode, d.NewFile, d.RenamedFile, d.DeletedFile)
+		for _, line := range strings.Split(d.Diff, "\n") {
+			if strings.HasPrefix(line, "@@") {
+				b.WriteString("@@\n")
+				continue
+			}
+			if line != "" {
+				b.WriteString(line[:1] + strings.Join(strings.Fields(line[1:]), ""))
+			}
+			b.WriteByte('\n')
+		}
+	}
+	return b.String(), true
 }
