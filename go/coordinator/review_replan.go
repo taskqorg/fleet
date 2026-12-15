@@ -1604,7 +1604,14 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 
 // The coordinator's own publisher refusals that end a close_pr host job before
 // any forge call. The executor reports them as "<code> <JSON error body>".
-var replanPreForgeCloseRefusals = map[string]int{"Publisher command is inactive": 409}
+// "Publisher command is inactive" comes from the App adapter; a host publisher
+// gets "Publishing retirement command is inactive" from its retirement
+// checkpoint. A failure reaches the replan only while no forge_retirement row is
+// closing or closed, so either refusal left the PR untouched.
+var replanPreForgeCloseRefusals = map[string]int{
+	"Publisher command is inactive":             409,
+	"Publishing retirement command is inactive": 409,
+}
 
 // replanPreForgeCloseRefusal reports whether a close_pr failure is the
 // coordinator's pre-forge refusal, and names it with its status code.
