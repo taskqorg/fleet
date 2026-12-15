@@ -37,8 +37,22 @@ func newACPSession(root, resume string, profile, servers M) *acpSession {
 	s.mode, _ = str(jAt(s.config(), "settings", "mode"))
 	if jIsTrue(profile, "readOnly") {
 		s.mode = "plan"
+	} else if s.sandboxedWrite() {
+		s.mode = antigravitySandboxACPMode
 	}
 	return s
+}
+
+// antigravitySandboxACPMode: the ACP mode Fleet asks for when a profile's accept-edits turn runs in Antigravity's
+// terminal sandbox. In accept-edits, Antigravity 1.5.x mounts the workspace read-only inside the sandbox; only auto
+// mounts it read-write (docs/contracts/execution-and-dispatch.md, T-FLT-1068).
+const antigravitySandboxACPMode = "auto"
+
+// sandboxedWrite: an Antigravity turn whose profile asks for accept-edits with the terminal sandbox on, not read-only.
+func (s *acpSession) sandboxedWrite() bool {
+	mode, _ := str(jAt(s.config(), "settings", "mode"))
+	return pharness(s.profile) == "antigravity" && mode == "accept-edits" && !jIsTrue(s.profile, "readOnly") &&
+		jIsTrue(s.config(), "settings", "sandbox")
 }
 
 func (s *acpSession) config() any {
@@ -196,7 +210,7 @@ func (s *acpSession) selectModel(result acpResult, model string) (M, error) {
 // Antigravity requests ACP permission during its active turn. Fleet grants a single
 // allow_once only for explicitly injected Code Mode MCP tools (when codeMode is
 // enabled), other Fleet-injected s.servers MCP tools, or run_command (kind
-// "execute") when the session runs in sandboxed accept-edits mode, or read_file (kind "read") of a file inside one of
+// "execute") when a sandboxed accept-edits profile runs in ACP mode auto, or read_file (kind "read") of a file inside one of
 // readRoots, the run's staged inputs and browser captures.
 func (s *acpSession) permission(params acpParams) string {
 	if pharness(s.profile) != "antigravity" || s.stage != 5 || s.session == "" || params.SessionID != s.session {
@@ -216,7 +230,7 @@ func (s *acpSession) permission(params acpParams) string {
 	case call.Name == "read_file" && call.Kind == "read":
 		allowed = s.mayRead(call.RawInput.Path)
 	case call.Name == "run_command" && call.Kind == "execute":
-		allowed = s.mode == "accept-edits" && !jIsTrue(s.profile, "readOnly") && jIsTrue(s.config(), "settings", "sandbox")
+		allowed = s.sandboxedWrite() && s.mode == antigravitySandboxACPMode
 	}
 	if !allowed {
 		return ""

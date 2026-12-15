@@ -870,6 +870,48 @@ func TestACPCodePermission(t *testing.T) {
 	}
 }
 
+// Requirement: a sandboxed writable Antigravity turn asks for ACP mode auto, because Antigravity 1.5.x mounts the
+// workspace read-only inside its terminal sandbox in accept-edits (T-FLT-1068, upstream #974 and #1305); without the
+// sandbox the turn keeps accept-edits, and a read-only turn keeps plan.
+// Risk: accept-edits under the sandbox leaves every worker unable to write its worktree; auto without the sandbox would
+// let Antigravity run commands outside Fleet's permission gate with no isolation at all.
+func TestACPSandboxedAntigravityMode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		profile M
+		want    string
+	}{
+		{"sandboxed accept-edits agentConfig", M{"harness": "antigravity", "agentConfig": M{"settings": M{"mode": "accept-edits", "sandbox": true}}}, "auto"},
+		{"sandboxed accept-edits top-level", M{"harness": "antigravity", "settings": M{"mode": "accept-edits", "sandbox": true}}, "auto"},
+		{"sandbox false keeps accept-edits", M{"harness": "antigravity", "agentConfig": M{"settings": M{"mode": "accept-edits", "sandbox": false}}}, "accept-edits"},
+		{"sandbox omitted keeps accept-edits", M{"harness": "antigravity", "agentConfig": M{"settings": M{"mode": "accept-edits"}}}, "accept-edits"},
+		{"readOnly keeps plan", M{"harness": "antigravity", "readOnly": true, "agentConfig": M{"settings": M{"mode": "accept-edits", "sandbox": true}}}, "plan"},
+		{"plan stays plan", M{"harness": "antigravity", "agentConfig": M{"settings": M{"mode": "plan", "sandbox": true}}}, "plan"},
+		{"other acp agent unchanged", M{"harness": "acp", "agentConfig": M{"settings": M{"mode": "accept-edits", "sandbox": true}}}, "accept-edits"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newACPSession("/work", "", tc.profile, M{})
+			if s.mode != tc.want {
+				t.Fatalf("mode %q, want %q", s.mode, tc.want)
+			}
+			s.session, s.legacyModeAvailable = "s", true
+			if r, err := s.applyMode(acpResult{}); err != nil || jStr(r, "method") != "session/set_mode" || jStr(r, "params", "modeId") != tc.want {
+				t.Fatal(r, err)
+			}
+		})
+	}
+}
+
+// A profile cannot ask for ACP mode auto itself: it only follows from accept-edits with the sandbox on.
+func TestAntigravitySettingsRefuseAutoMode(t *testing.T) {
+	if validateAntigravitySettings(M{"mode": "auto", "sandbox": true}) == nil {
+		t.Fatal("profile mode auto accepted")
+	}
+	if err := validateAntigravitySettings(M{"mode": "accept-edits", "sandbox": true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Requirement: sandboxed Antigravity sessions in accept-edits mode can execute commands via run_command (#640).
 // Risk: refusing run_command prevents Antigravity workers from writing results, while granting it without sandbox=true or accept-edits mode allows unsandboxed or read-only shell execution.
 func TestACPSandboxRunCommandPermission(t *testing.T) {

@@ -62,9 +62,9 @@ test "${git_directory:-}" = "$(git rev-parse --path-format=absolute --git-common
 IFS= read -r line
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r line
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","modes":{"availableModes":[{"id":"accept-edits"}]}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","modes":{"availableModes":[{"id":"accept-edits"},{"id":"auto"}]}}}'
 IFS= read -r line
-case "$line" in *session/set_mode*accept-edits*) ;; *) exit 1 ;; esac
+case "$line" in *session/set_mode*'"modeId":"auto"'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}'
 IFS= read -r line
 case "$line" in *session/prompt*git\ status*git*commit*) ;; *) exit 1 ;; esac
