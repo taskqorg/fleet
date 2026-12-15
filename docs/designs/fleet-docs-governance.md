@@ -108,7 +108,7 @@ Nothing blocks a merge.
 
 ## Shared rule (specq)
 
-The canonical shared home is [Project documents in principles.md](https://github.com/taskqorg/specq/blob/1fc3716cc0971f8ca11f313d383db09751ffc132/engineering/principles.md#project-documents), published in [specq PR140](https://github.com/taskqorg/specq/pull/140). Fleet adopts that exact revision through its agent entrypoint, contract references and CI checkout; it does not copy the shared rule here.
+The canonical shared home is [Project documents in principles.md](https://github.com/taskqorg/specq/blob/99b735d52fbd65d578859e8068a02de6775efc71/engineering/principles.md#project-documents), published in [specq PR140](https://github.com/taskqorg/specq/pull/140). Fleet adopts that exact revision through its agent entrypoint, contract references and CI checkout; it does not copy the shared rule here.
 
 Fleet-specific rules remain the document paths and kinds above, the EGM artifact directory, report IDs, CI steps and the single docs-order issue. The accepted-reference-picture exception in the shared rule preserves pictures used by a specification or check; it does not turn review screenshots into permanent records merely because they exist.
 

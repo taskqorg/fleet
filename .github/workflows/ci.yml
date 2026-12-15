@@ -274,7 +274,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: taskqorg/specq
-          ref: 1fc3716cc0971f8ca11f313d383db09751ffc132
+          ref: 99b735d52fbd65d578859e8068a02de6775efc71
           path: .specq
           persist-credentials: false
       - name: Contract lint

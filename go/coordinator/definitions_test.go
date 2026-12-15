@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"fleet/contract"
@@ -88,5 +90,84 @@ func TestCodingProfilesResolveCodeReviewSkill(t *testing.T) {
 		if !found {
 			t.Fatalf("profile %s did not resolve non-empty code-review skill", id)
 		}
+	}
+}
+
+// Requirement: fleet-pm-agent.md §9 "Agreement round": pm, coding-worker and claude-worker resolve the shipped fplan skill,
+// and code-review carries the specq review rule for accepted items.
+// Risk: a planning profile loses the round, or reviewers stop treating accepted items as binding.
+func TestPlanningProfilesResolveFplanSkill(t *testing.T) {
+	root := filepath.Join("..", "..")
+	t.Setenv("FLEET_PROFILES_DIRECTORY", filepath.Join(root, "config", "agents"))
+	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", filepath.Join(root, "config"))
+	files, _ := shippedDefinitions()
+	resolved := func(id, skill string) string {
+		for _, f := range files {
+			if f.kind == "agent" && f.id == id {
+				skills, err := profileSkills(json.RawMessage(f.raw))
+				if err != nil {
+					t.Fatalf("profileSkills(%s) failed: %v", id, err)
+				}
+				for _, sk := range skills {
+					if sk.ID == skill {
+						return sk.Text
+					}
+				}
+				return ""
+			}
+		}
+		t.Fatalf("missing shipped agent profile %s", id)
+		return ""
+	}
+	for _, id := range []string{"pm", "coding-worker", "claude-worker"} {
+		if text := resolved(id, "fplan"); !regexp.MustCompile(`task-planning\.md#agreement-round-fplan`).MatchString(text) {
+			t.Errorf("profile %s did not resolve the fplan skill pointing to the specq rule", id)
+		}
+	}
+	for _, id := range []string{"claude-reviewer", "coding-worker"} {
+		if text := resolved(id, "code-review"); !regexp.MustCompile(`review\.md#review`).MatchString(text) {
+			t.Errorf("profile %s code-review skill does not carry the specq review rule", id)
+		}
+	}
+}
+
+// Requirement: AGENTS.md "Shared rules are binding at specq commit <sha>": every specq pin in the repository names that one commit.
+// Risk: CI lints against one specq revision while agents and skills read another.
+func TestSpecqPinsAgree(t *testing.T) {
+	root := filepath.Join("..", "..")
+	agents, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile("binding at specq commit `([0-9a-f]{40})`").FindSubmatch(agents)
+	if m == nil {
+		t.Fatal("AGENTS.md names no specq pin")
+	}
+	pin := string(m[1])
+	link := regexp.MustCompile(`taskqorg/specq/blob/([0-9a-f]{40})/`)
+	paths := []string{"AGENTS.md", "docs/configuration.md", "docs/designs/fleet-pm-agent.md"}
+	skills, _ := filepath.Glob(filepath.Join(root, "config", "skills", "*", "SKILL.md"))
+	for _, s := range skills {
+		rel, _ := filepath.Rel(root, s)
+		paths = append(paths, rel)
+	}
+	for _, p := range paths {
+		b, err := os.ReadFile(filepath.Join(root, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, got := range link.FindAllSubmatch(b, -1) {
+			if string(got[1]) != pin {
+				t.Errorf("%s pins specq %s, AGENTS.md pins %s", p, got[1], pin)
+			}
+		}
+	}
+	ci, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := regexp.MustCompile(`repository: taskqorg/specq\s+ref: ([0-9a-f]{40})`).FindSubmatch(ci)
+	if ref == nil || string(ref[1]) != pin {
+		t.Errorf("ci.yml specq checkout ref %q, AGENTS.md pins %s", ref, pin)
 	}
 }
