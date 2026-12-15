@@ -63,15 +63,15 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		return nil, fail(400, "Expected requestId")
 	}
 	question := deref(r.Question)
-	if strings.TrimSpace(question) == "" {
-		return nil, refuseEmptyQuestion(q, "agent", "", "", "execution:"+eid)
-	}
 	taskLaunch := isTrue(r.TaskLaunch)
 	link, err := q.db().AgentExecutionLink(q.ctx(), eid)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	taskID, projectID := deref(link.TaskID), deref(link.ProjectID)
+	if strings.TrimSpace(question) == "" {
+		return nil, refuseEmptyQuestion(q, "agent", taskID, projectID, "execution:"+eid)
+	}
 	explicit := r.TaskId != nil || bodyKeys(q)["taskId"]
 	if explicit {
 		tid := deref(r.TaskId)
