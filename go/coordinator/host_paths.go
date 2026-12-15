@@ -69,8 +69,9 @@ func hostPathSkip(paths []string, attachmentNames []string, platform string, pre
 		want, _ := hostOnlyPlatform(p)
 		if string(want) == platform {
 			key, observed := pathKey(p)
-			if !observed || present == nil || slices.Contains(present, key) || slices.Contains(present, path.Dir(key)+"/*") {
-				continue // an unreadable home lists home+"/*": its children are unobserved
+			if !observed || present == nil || slices.Contains(present, key) || slices.Contains(present, path.Dir(key)+"/*") ||
+				slices.Contains(present, path.Dir(path.Dir(key))+"/*") {
+				continue // an unreadable home or parent (/home, /Users) lists itself+"/*": what is below is unobserved
 			}
 		}
 		if i := slices.Index(left, pathBase(p)); i >= 0 {

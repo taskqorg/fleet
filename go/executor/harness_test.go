@@ -583,6 +583,7 @@ func TestRunMetricsPerHarnessAndOverflow(t *testing.T) {
 // Requirement: fleet-conversations.md "Start a conversation": a read-only preset starts the agent without write tools.
 // Risk: a Discuss or Review conversation edits the repository.
 func TestReadOnlyStart(t *testing.T) {
+	legacyCodexSelectors(t)
 	if got := strings.Join(readOnlyTools([]string{"Read", "Edit", "Write", "Bash", "Glob", "Grep", "Task", "TaskStop", "Skill"}), ","); got != "Read,Glob,Grep,Skill" {
 		t.Fatal(got)
 	}
@@ -623,6 +624,7 @@ func TestReadOnlyStart(t *testing.T) {
 // Requirement: T-FLT-54 gives managed Codex commands writable Go caches.
 // Risk: a cache stays under the account home, is omitted from the native sandbox, or expands a read-only grant.
 func TestCodexGoCacheLaunch(t *testing.T) {
+	legacyCodexSelectors(t)
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

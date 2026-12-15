@@ -49,14 +49,14 @@ func TestClaudePrivateSettingsDenyReadAndEdit(t *testing.T) {
 func TestPrivateDenyReachesEverySandboxProfile(t *testing.T) {
 	folders := []string{"/Users/o/Documents", `/Users/o/a"b`}
 	deny := privateDenyProfile(folders)
-	if !strings.Contains(deny, `(deny file* (subpath "/Users/o/Documents"))`) || !strings.Contains(deny, `a\"b`) {
+	if !strings.Contains(deny, `(deny file-read* file-write* (subpath "/Users/o/Documents"))`) || !strings.Contains(deny, `a\"b`) {
 		t.Errorf("deny profile %q", deny)
 	}
 	sh := darwinShellProfileDeny([]string{"/w"}, nil, nil, nil, true, folders)
 	if !strings.HasSuffix(sh, deny) { // last rule wins: nothing allows the folders after the deny
 		t.Errorf("shell profile does not end with the deny: %q", sh)
 	}
-	if got := darwinShellProfileDeny(nil, nil, nil, nil, false, nil); strings.Contains(got, "deny file*") {
+	if got := darwinShellProfileDeny(nil, nil, nil, nil, false, nil); strings.Contains(got, "deny file-read* file-write*") {
 		t.Errorf("no folders, still a deny: %q", got)
 	}
 }
@@ -102,8 +102,34 @@ func TestPrivateShellScriptParsesAndRoutesCommands(t *testing.T) {
 	os.WriteFile(mcp, []byte("#!/bin/sh\necho unwrapped\n"), 0o700)
 	script := filepath.Join(dir, "route.sh")
 	os.WriteFile(script, []byte(privateShellScript(profile, mcp, fake)), 0o700)
-	for command, want := range map[string]string{"\"" + mcp + "\" mcp code": "unwrapped", "'" + mcp + "' mcp code": "unwrapped",
-		"echo hi " + mcp + " mcp": "wrapped", "ls": "wrapped"} {
+	spec := filepath.Join(dir, "code-spec.json")
+	for command, want := range map[string]string{
+		"\"" + mcp + "\" mcp code " + spec:                    "unwrapped",
+		"'" + mcp + "' mcp code '" + spec + "'":               "unwrapped",
+		"'" + mcp + "' mcp code \"" + spec + "\"":             "unwrapped",
+		"'" + mcp + "' mcp code " + spec + "; cat x":          "wrapped", // a chained command never rides on the exception
+		"'" + mcp + "' mcp code " + spec + " && cat x":        "wrapped",
+		"'" + mcp + "' mcp code " + spec + " | cat":           "wrapped",
+		"'" + mcp + "' mcp code $(cat x)":                     "wrapped",
+		"'" + mcp + "' mcp code `cat x`":                      "wrapped",
+		"'" + mcp + "' mcp code " + spec + " > ~/x":           "wrapped",
+		"'" + mcp + "' mcp code " + spec + "\ncat x":          "wrapped",
+		"'" + mcp + "' mcp code ":                             "wrapped",
+		"'" + mcp + "' mcp connection github":                 "wrapped", // other Fleet servers start no sandbox: they stay inside
+		"'" + mcp + "' mcp code " + spec + " " + mcp + " mcp": "unwrapped",
+		"echo hi '" + mcp + "' mcp code " + spec:              "wrapped",
+		"ls":                                                  "wrapped",
+	} {
+		out, _ := exec.Command(script, command).Output()
+		if strings.TrimSpace(string(out)) != want {
+			t.Errorf("%q routed %q, want %q", command, out, want)
+		}
+	}
+	// A bare executable path (no spaces) needs no quotes.
+	bare := filepath.Join(dir, "fleet-executor")
+	os.WriteFile(bare, []byte("#!/bin/sh\necho unwrapped\n"), 0o700)
+	os.WriteFile(script, []byte(privateShellScript(profile, bare, fake)), 0o700)
+	for command, want := range map[string]string{bare + " mcp code " + spec: "unwrapped", bare + " mcp code " + spec + ";id": "wrapped"} {
 		out, _ := exec.Command(script, command).Output()
 		if strings.TrimSpace(string(out)) != want {
 			t.Errorf("%q routed %q, want %q", command, out, want)
@@ -172,4 +198,34 @@ func TestCodexPrivatePermissionsKeepModeGrants(t *testing.T) {
 	if fs["/"] != "write" || fs["/Users/o/Documents"] != "none" || net["enabled"] != true {
 		t.Errorf("full access: %v %v", fs, net)
 	}
+}
+
+func TestHostPathsUnderMarksUnreadableAsUnobserved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	root := t.TempDir()
+	parent, home := filepath.Join(root, "Users"), filepath.Join(root, "home", "u")
+	for _, d := range []string{parent, home} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Chmod(parent, 0)
+	os.Chmod(home, 0)
+	defer os.Chmod(parent, 0o755)
+	defer os.Chmod(home, 0o755)
+	got := hostPathsUnder([]string{filepath.Join(root, "home"), parent}, nil)
+	want := []string{"/", home, home + "/*", parent + "/*"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// legacyCodexSelectors pins the platform without private folders (Linux, Windows), where Codex gets the legacy sandbox
+// selector and turn policy; macOS replaces both with the private-folder profile (TestCodexPrivateFoldersReplaceLegacySelectors).
+func legacyCodexSelectors(t *testing.T) {
+	old := codexPrivate
+	codexPrivate = func() []string { return nil }
+	t.Cleanup(func() { codexPrivate = old })
 }

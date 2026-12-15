@@ -4,6 +4,8 @@ package main
 // children exist on this host, so placement can check a task's named path here and not only by platform.
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -41,6 +43,9 @@ func hostPathsScan(parents []string, skip []string) ([]string, bool) {
 		if parent != "/root" {
 			entries, err := os.ReadDir(parent)
 			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					add(parent + "/*") // an unreadable /home or /Users: its homes are unobserved and pass
+				}
 				continue
 			}
 			homes = nil

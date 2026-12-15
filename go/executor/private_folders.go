@@ -42,11 +42,13 @@ func privateFolders() []string {
 // sbplQuote quotes a path for a sandbox-exec profile string.
 func sbplQuote(p string) string { return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(p) }
 
-// privateDenyProfile is the sandbox-exec rule text that refuses every access to the folders (empty without folders).
+// privateDenyProfile is the sandbox-exec rule text that refuses every read and write in the folders (empty without
+// folders). It names file-read* and file-write*: under (deny default) a (deny file* ...) rule does not override an
+// earlier (allow file-read*), so the folder stayed readable to the runtime and sh profiles.
 func privateDenyProfile(folders []string) string {
 	var b strings.Builder
 	for _, f := range folders {
-		b.WriteString(`(deny file* (subpath "` + sbplQuote(f) + `"))`)
+		b.WriteString(`(deny file-read* file-write* (subpath "` + sbplQuote(f) + `"))`)
 	}
 	return b.String()
 }
@@ -76,14 +78,26 @@ func claudePrivateSettings(folders []string) string {
 }
 
 // privateShellScript is the Claude shell prefix. Claude passes the command line as one argument, so the script runs it
-// through bash under the profile. A command that starts with Fleet's own executable and its mcp subcommand (Code Mode's
-// server, quoted or not) runs as it is: that server starts its own sandboxes, and a sandbox cannot nest in another.
+// through bash under the profile. Only Code Mode's server launch runs as it is, since that server starts its own
+// sandboxes and a sandbox cannot nest in another: Fleet's executable (bare, single- or double-quoted), then "mcp code",
+// then one spec path made of letters, digits, / . _ + - space and quotes. Any shell metacharacter after the prefix
+// (; & | $ ` ( ) < > * ? ~ # newline and others) sends the whole line through the sandbox, so a chained command cannot
+// ride on the exception.
 func privateShellScript(profile, executor, sandbox string) string {
 	sq := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
-	dq := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace
-	pat := `"` + dq(executor) + ` mcp "*|"'` + dq(executor) + `' mcp "*|"\"` + dq(executor) + `\" mcp "*`
-	return "#!/bin/sh\ncase \"$*\" in\n  " + pat + ") exec /bin/bash -c \"$*\" ;;\nesac\n" +
-		"exec " + sq(sandbox) + " -f " + sq(profile) + " /bin/bash -c \"$*\"\n"
+	return "#!/bin/sh\n" +
+		"cmd=$*\n" +
+		"exe=" + sq(executor) + "\n" +
+		"for q in '' \"'\" '\"'; do\n" +
+		"  rest=${cmd#\"$q$exe$q mcp code \"}\n" +
+		"  if [ \"$rest\" != \"$cmd\" ]; then\n" +
+		"    case $rest in\n" +
+		"      ''|*[!-[:alnum:]/._+\\ \\'\\\"]*) ;;\n" +
+		"      *) exec /bin/bash -c \"$cmd\" ;;\n" +
+		"    esac\n" +
+		"  fi\n" +
+		"done\n" +
+		"exec " + sq(sandbox) + " -f " + sq(profile) + " /bin/bash -c \"$cmd\"\n"
 }
 
 // codexPrivate is the folder list for Codex launches; a test replaces it.

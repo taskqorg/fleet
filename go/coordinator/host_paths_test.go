@@ -86,6 +86,12 @@ func TestHostPathSkipObservedPaths(t *testing.T) {
 	if _, bad := hostPathSkip(taskNamedPaths("/home/u/.config/s.json"), nil, "linux", []string{"/", "/home/u", "/home/u/.config"}); bad {
 		t.Error("a hidden child that exists was refused")
 	}
+	if _, bad := hostPathSkip(paths, nil, "linux", []string{"/", "/home/*"}); bad {
+		t.Error("an unreadable /home refused a path below it")
+	}
+	if _, bad := hostPathSkip(paths, nil, "linux", []string{"/"}); !bad {
+		t.Error("an empty observation admitted a path it did not list")
+	}
 	if _, bad := hostPathSkip(taskNamedPaths("/root/a/b"), nil, "linux", []string{"/root", "/root/a"}); bad {
 		t.Error("/root/a is present")
 	}

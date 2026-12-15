@@ -1,0 +1,157 @@
+//go:build darwin
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// These tests run the real launch surfaces on macOS against a stand-in home (FLEET_USER_HOME in a temporary folder), so
+// they never touch the owner's folders: a read of a private folder must fail with EPERM, other work must still run.
+
+func privateFixture(t *testing.T) (home, secret, work string) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, work = filepath.Join(base, "home"), filepath.Join(base, "work")
+	for _, d := range []string{filepath.Join(home, "Documents"), work} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret = filepath.Join(home, "Documents", "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEET_USER_HOME", home)
+	return home, secret, work
+}
+
+func runDenied(t *testing.T, surface string, argv []string, dir string) {
+	t.Helper()
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = dir
+	out, _ := cmd.CombinedOutput()
+	text := string(out)
+	for _, line := range strings.Split(text, "\n") {
+		if line == "secret" || line == "secret.txt" {
+			t.Errorf("%s: read or listed the private folder: %s", surface, text)
+		}
+	}
+	if strings.Count(text, "Operation not permitted") < 2 {
+		t.Errorf("%s: want EPERM on the private folder, got %s", surface, text)
+	}
+	if !strings.Contains(text, "work-ok") {
+		t.Errorf("%s: ordinary work did not run: %s", surface, text)
+	}
+}
+
+// Requirement: Claude's native Bash runs through the shell prefix, under one sandbox-exec that refuses the folders.
+func TestPrivateShellPrefixDeniesFoldersOnMac(t *testing.T) {
+	_, secret, work := privateFixture(t)
+	dir := t.TempDir()
+	profile := filepath.Join(dir, "private-folders.sb")
+	if err := os.WriteFile(profile, []byte("(version 1)(allow default)"+privateDenyProfile(privateFolders())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "private-shell.sh")
+	if err := os.WriteFile(script, []byte(privateShellScript(profile, "/nonexistent/fleet-executor", "/usr/bin/sandbox-exec")), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runDenied(t, "claude Bash", []string{script, "cat '" + secret + "'; ls '" + filepath.Dir(secret) + "'; touch x && echo work-ok"}, work)
+}
+
+// Requirement: Claude's Code Mode sh (no shell sandbox) and Codex's sandboxed sh both refuse the folders.
+func TestCodeModeShellDeniesFoldersOnMac(t *testing.T) {
+	_, secret, work := privateFixture(t)
+	command := "cat '" + secret + "'; ls '" + filepath.Dir(secret) + "'; echo work-ok"
+	for name, policy := range map[string]*codeShell{
+		"claude sh": {Sandbox: false},
+		"codex sh":  {Sandbox: true, Read: []string{"/"}, Write: []string{work}},
+	} {
+		argv, err := shellArgv(policy, "/usr/bin/sandbox-exec", work, t.TempDir(), command, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if strings.Count(strings.Join(argv, "\x00"), "sandbox-exec") != 1 {
+			t.Errorf("%s: want exactly one sandbox-exec, got %q", name, argv)
+		}
+		runDenied(t, name, argv, work)
+	}
+}
+
+// tomlValue renders a permission profile value as an inline TOML value for `codex -c`.
+func tomlValue(v any) string {
+	switch x := v.(type) {
+	case M:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var parts []string
+		for _, k := range keys {
+			parts = append(parts, fmt.Sprintf("%q=%s", k, tomlValue(x[k])))
+		}
+		return "{" + strings.Join(parts, ",") + "}"
+	case string:
+		return fmt.Sprintf("%q", x)
+	case bool:
+		return fmt.Sprint(x)
+	}
+	panic(fmt.Sprintf("tomlValue %T", v))
+}
+
+// Requirement: the permission profile Fleet gives a Codex thread is the one Codex enforces: the private folders refused,
+// the mode's grants kept. It runs the installed Codex's own seatbelt with the same config keys the app-server receives.
+func TestCodexPrivateProfileEnforcedOnMac(t *testing.T) {
+	codex, err := exec.LookPath("codex")
+	if err != nil {
+		t.Skip("codex is not installed")
+	}
+	_, secret, work := privateFixture(t)
+	for _, tc := range []struct {
+		mode      string
+		writeWork bool
+	}{{"workspace-write", true}, {"read-only", false}, {"danger-full-access", true}} {
+		perms := codexPrivatePermissions(privateFolders(), tc.mode, work, nil, false)
+		argv := []string{codex, "sandbox", "-c", `sandbox_mode="` + tc.mode + `"`, "-c", `default_permissions="fleet-private"`,
+			"-c", "permissions=" + tomlValue(perms), "--", "/bin/sh", "-c",
+			"cat '" + secret + "'; touch x && echo wrote; echo work-ok"}
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Dir = work
+		cmd.Env = append(os.Environ(), "CODEX_HOME="+t.TempDir())
+		out, _ := cmd.CombinedOutput()
+		text := string(out)
+		if strings.Contains(text, "secret\n") || !strings.Contains(text, "Operation not permitted") || !strings.Contains(text, "work-ok") {
+			t.Errorf("%s: want EPERM on the private folder and the command to run: %s", tc.mode, text)
+		}
+		if strings.Contains(text, "wrote") != tc.writeWork {
+			t.Errorf("%s: write to the working directory = %v, want %v: %s", tc.mode, !tc.writeWork, tc.writeWork, text)
+		}
+		os.Remove(filepath.Join(work, "x"))
+	}
+}
+
+// Requirement: the Code Mode runtime profile refuses the folders even where Node's own permission model would allow the
+// read (here Node runs without --permission, so only the sandbox stands between it and the folder).
+func TestCodeRuntimeProfileDeniesFoldersOnMac(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	if r, err := filepath.EvalSymlinks(node); err == nil {
+		node = r
+	}
+	_, secret, work := privateFixture(t)
+	js := `const fs=require("fs");for(const p of [process.argv[1],require("path").dirname(process.argv[1])]){try{fs.statSync(p).isDirectory()?fs.readdirSync(p):fs.readFileSync(p);console.log("secret")}catch(e){console.log(e.code==="EPERM"?"Operation not permitted":e.code)}}console.log("work-ok")`
+	runDenied(t, "code runtime", []string{"/usr/bin/sandbox-exec", "-p", codeProfile(node), node, "-e", js, secret}, work)
+}
