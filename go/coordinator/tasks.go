@@ -3933,7 +3933,8 @@ func matchTaskDeliveryObservations(
 		if current != nil {
 			ref, err := url.Parse(pr.URL)
 			if err != nil || !strings.EqualFold(ref.Hostname(), current.Host) || !strings.EqualFold(pr.Repo, current.Repo) ||
-				pr.Number != current.Number || !strings.EqualFold(pr.HeadSHA, current.HeadSha) {
+				pr.Number != current.Number ||
+				!strings.EqualFold(pr.HeadSHA, current.HeadSha) && !mergedPublishedBranch(pr, current.Branch) {
 				continue
 			}
 		}
@@ -3960,6 +3961,13 @@ func matchTaskDeliveryObservations(
 		return conflict, true
 	}
 	return matched[0], true
+}
+
+// A forge can rebase the published branch as it merges (GitLab "rebase and merge", fast-forward with no
+// merge_commit_sha), so the merged head differs from the last publication. The merge of the same request
+// and branch is terminal: no earlier open sample can replay it (T-CBZ-188: !256 merged at a rebased head).
+func mergedPublishedBranch(pr deliveryMergedPR, branch string) bool {
+	return branch != "" && pr.Branch == branch && pr.MergedAt != "" && pr.Stage != "closed" && pr.Stage != "ambiguous"
 }
 
 // A task branch can be reused after its MR merges. Disjoint intervals on the

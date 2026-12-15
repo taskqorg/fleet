@@ -200,3 +200,85 @@ func TestReadLinkedGitLabRequestsReportsClosedRequests(t *testing.T) {
 		t.Fatalf("closed linked request = %+v, want one closed observation", got)
 	}
 }
+
+// A GitLab MR published twice and then rebased as it merges (fast-forward, no merge_commit_sha) merges at a
+// head no publication recorded. The observer must still link that merge to the task and carry it to
+// installation (T-CBZ-188: !256 published at 35609ef8, merged at 62a7c59a, stuck at pr_ci).
+func TestGitLabRebasedMergeReachesInstallation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, repo, host = "rebased-gitlab", "example/rebased", "gitlab.example.com"
+	const remote = "https://" + host + "/" + repo
+	jobs := []string{"deploy-dev-next", "deploy-next"}
+	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+			"repos": []doc{{"remote": remote + ".git", "forge": "gitlab"}}, "integration": doc{"autoAccept": true},
+			"delivery": doc{"gitlab": doc{"deployJobs": jobs}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "GitLab deployment fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "succeeded")
+	merged := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Millisecond)
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting result',created_at=$3 WHERE id=$1`,
+		id, project, merged.Add(-time.Hour))
+	lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,ended_at=$3,data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`,
+		run, project, merged.Add(-time.Minute))
+	const number = 256
+	url := fmt.Sprintf("%s/-/merge_requests/%d", remote, number)
+	branch := "fleet/" + sid
+	first, published, rebased := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(q *Request) error {
+		var errs error
+		for i, head := range []string{first, published} {
+			errs = errors.Join(errs, audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
+				ProjectId: ptr(project), SourceExecutionId: &run, Repo: repo, Host: host, Provider: "gitlab",
+				Number: number, Branch: branch, HeadSha: head, Url: url, State: "OPEN",
+				Result: jsonBytes(doc{"observedAt": merged.Add(time.Duration(i-30) * time.Minute)}),
+			}, auditExtra{ProjectID: ptr(project)}))
+		}
+		return errs
+	})
+	stage := func() (string, string) {
+		t.Helper()
+		var stage, head string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT proof->>'stage',proof->>'headSha' FROM task_delivery_result WHERE task_id=$1`,
+			id).Scan(&stage, &head); err != nil {
+			t.Fatal(err)
+		}
+		return stage, head
+	}
+	_, merges := gitlabDeliveryStages(project, host, repo, glRepo{merged: []glMR{{
+		State: "merged", IID: number, WebURL: url, SHA: rebased, SourceBranch: branch, TargetBranch: "main",
+		SourceProjectID: 7, TargetProjectID: 7, CreatedAt: merged.Add(-time.Hour).Format(time.RFC3339Nano),
+		MergedAt: ptr(merged.Format(time.RFC3339Nano)),
+	}}}, time.Now())
+	if len(merges) != 1 || merges[0].MergeSHA != rebased {
+		t.Fatalf("fast-forward merge must use the final head: %+v", merges)
+	}
+	candidates, err := gitLabInstallationCandidates(e.ctx, e.app, project, merges)
+	if err != nil || len(candidates) != 1 || candidates[0].MergeSHA != rebased {
+		t.Fatalf("rebased merge is not an installation candidate: %+v (%v)", candidates, err)
+	}
+	observe := func(installs map[string]*gitLabInstallation) {
+		write(func(q *Request) error {
+			return observeTaskDeliveries(q, map[string]*deliveryRepo{repo: {projects: []string{project}, delivered: merges,
+				gitLabInstalls: map[string]map[string]*gitLabInstallation{project: installs}}})
+		})
+	}
+	observe(nil)
+	if got, head := stage(); got != string(contract.DeliveryStageInstalling) || head != rebased {
+		t.Fatalf("merged at rebased head: stage=%s head=%s", got, head)
+	}
+	observe(map[string]*gitLabInstallation{rebased: {Policy: (gitLabDeployment{DeployJobs: jobs}).policyKey(), Branch: "main",
+		SHA: strings.Repeat("d", 40), Pipeline: 14967, Jobs: map[string]int64{jobs[0]: 1, jobs[1]: 2},
+		At: merged.Add(time.Minute).Format(time.RFC3339Nano)}})
+	if got, head := stage(); got != string(contract.DeliveryStageInstalled) || head != rebased {
+		t.Fatalf("installed at rebased head: stage=%s head=%s", got, head)
+	}
+}
