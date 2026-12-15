@@ -270,6 +270,7 @@ func darwinShellProfile(roots, protected, hidden, visible []string, network bool
 			` (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.networkd") (global-name "com.apple.trustd")` +
 			` (global-name "com.apple.trustd.agent") (global-name "com.apple.SecurityServer") (global-name "com.apple.ocspd"))`)
 	}
+	b.WriteString(tccDenyRules(tccFolders(tccHomes()...))) // never a TCC prompt for the owner's private folders
 	return b.String()
 }
 

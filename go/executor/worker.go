@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -515,6 +516,9 @@ func runWorker(args []string) error {
 	}
 
 	cmd := &exec.Cmd{Path: spec.CmdPath, Args: append([]string(nil), spec.CmdArgs...), Env: append([]string(nil), spec.CmdEnv...), Dir: spec.CmdDir}
+	if spec.Kind == "harness" {
+		cmd.Path, cmd.Args = harnessSandboxArgv(runtime.GOOS, spec.Harness, cmd.Path, cmd.Args)
+	}
 	if capturePipe != nil {
 		if spec.Kind != "script" || spec.UseMCP || cmd.Path != exe() || len(cmd.Args) != 3 || cmd.Args[1] != "design-capture-client" {
 			return errCaptureBroker

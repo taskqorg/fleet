@@ -1425,6 +1425,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(RefusalHostDesignPlatform, "Fleet Design requires a Linux executor", "host:"+id+":design-platform")
 				continue
 			}
+			if hostPathRefused(deref(x.Input), given(dp.Inputs) && string(dp.Inputs) != "[]" || len(dp.Attachments) > 0, hv.Platform) {
+				skip(RefusalHostPath, "The task names a path that exists only on another platform than "+id+"; ship the data as run inputs", "host:"+id+":host-path")
+				continue
+			}
 			if len(permissionProblems) > 0 {
 				if problem := mergePermissionBlock(permissionProblems, deref(projectID), settings, id); problem != "" {
 					skip(RefusalForgePermissionDenied, contract.ForgePermissionDenied+": see "+problem, contract.ForgePermissionDenied)

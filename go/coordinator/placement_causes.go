@@ -60,6 +60,7 @@ const (
 	RefusalPlacementOnlyHost              RefusalCode = "placement_only_host"
 	RefusalPlacementOnlySubscription      RefusalCode = "placement_only_subscription"
 	RefusalHostDesignPlatform             RefusalCode = "host_design_platform"
+	RefusalHostPath                       RefusalCode = "host_path"
 	RefusalHostTrust                      RefusalCode = "host_trust"
 	RefusalHostHolder                     RefusalCode = "host_holder"
 	RefusalSubscriptionNotTaken           RefusalCode = "subscription_not_taken"
@@ -132,6 +133,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalPlacementOnlyHost, Class: ClassIntendedSetting},
 	{Code: RefusalPlacementOnlySubscription, Class: ClassIntendedSetting},
 	{Code: RefusalHostDesignPlatform, Class: ClassIntendedSetting},
+	{Code: RefusalHostPath, Class: ClassIntendedSetting},
 	{Code: RefusalHostTrust, Class: ClassIntendedSetting},
 	{Code: RefusalHostHolder, Class: ClassIntendedSetting},
 	{Code: RefusalSubscriptionNotTaken, Class: ClassIntendedSetting},
@@ -464,6 +466,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostLost, res
 		case rest == "design-platform":
 			return RefusalHostDesignPlatform, res
+		case rest == "host-path":
+			return RefusalHostPath, res
 		case rest == "trust":
 			return RefusalHostTrust, res
 		case rest == "holder":
