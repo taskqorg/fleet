@@ -2649,13 +2649,14 @@ SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS sta
  EXISTS (SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.project_id IS NOT DISTINCT FROM x.project_id
   AND (a.task_id IS NULL OR a.task_id=x.task_id) AND a.role='original' AND a.required AND a.name NOT LIKE 'mcp-lifecycle-%'
   AND (a.state='stored' OR a.state='deleted' OR a.deleted_at IS NOT NULL))::boolean AS owes_original,
- ($1::text<>'' AND (EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id
-   AND v.verification_key=$1::text)
-  OR coalesce(x.data->'report'->>'liveCheck','')=$1::text))::boolean AS check_attempt,
- ($1::text<>'' AND (EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id
-   AND v.verification_key=$1::text)
-  OR (coalesce(x.data->'report'->>'liveCheck','')=$1::text
-   AND x.data->'report'->>'outcome'='failed')))::boolean AS exemptible
+ ($1::text<>'' AND x.state='succeeded' AND x.observation='confirmed'
+  AND x.data->'report'->>'outcome'='succeeded' AND x.data->'report'->>'liveCheck'=$1::text
+  AND EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id AND v.task_id=x.task_id
+   AND v.verification_key=$1::text AND x.ended_at BETWEEN x.started_at AND v.deadline))::boolean AS verified_check,
+ ($1::text<>'' AND x.data->'report'->>'outcome'='failed'
+  AND (coalesce(x.data->'report'->>'liveCheck','')=$1::text
+   OR EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id
+    AND v.verification_key=$1::text)))::boolean AS exemptible
  FROM execution sel JOIN execution x ON x.task_id=sel.task_id AND x.seq>sel.seq
  WHERE sel.id=$2 AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run')
   AND task_primary_attempt(x)
@@ -2668,17 +2669,18 @@ type TaskTurnsAfterParams struct {
 }
 
 type TaskTurnsAfterRow struct {
-	ID           string
-	SessionID    string
-	State        string
-	Observation  string
-	Outcome      string
-	OwesOriginal bool
-	CheckAttempt bool
-	Exemptible   bool
+	ID            string
+	SessionID     string
+	State         string
+	Observation   string
+	Outcome       string
+	OwesOriginal  bool
+	VerifiedCheck bool
+	Exemptible    bool
 }
 
-// Primary turns after an execution, with whether each owes a required original (stored or purged).
+// Primary turns after an execution, with whether each owes a required original (stored or purged),
+// is a verified admitted check of the key, or is a check attempt of the key that reported failure.
 func (q *Queries) TaskTurnsAfter(ctx context.Context, arg TaskTurnsAfterParams) ([]TaskTurnsAfterRow, error) {
 	rows, err := q.db.Query(ctx, taskTurnsAfter, arg.VerificationKey, arg.ExecutionID)
 	if err != nil {
@@ -2695,7 +2697,7 @@ func (q *Queries) TaskTurnsAfter(ctx context.Context, arg TaskTurnsAfterParams) 
 			&i.Observation,
 			&i.Outcome,
 			&i.OwesOriginal,
-			&i.CheckAttempt,
+			&i.VerifiedCheck,
 			&i.Exemptible,
 		); err != nil {
 			return nil, err

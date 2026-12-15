@@ -20,6 +20,8 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 		"unrelated session", "unrelated intervening turn", "unrelated turn with verifier original", "unrelated original", "unadmitted check",
 		"closure wake reportless", "closure wake with report", "failed report then wake", "failed report then wake with originals",
 		"wake with own original", "publisher owing none", "failure then unadmitted check claim", "wake with two originals one purged", "wake with only original purged", "cancelled check then same key claim", "wake after purged verifier original", "wake after purged one of two verifier originals", "unrelated session wake",
+		"cancelled admission then verified retry", "failed admission then verified retry", "failed check then same key claim",
+		"failed check then reportless admitted turn", "purged publisher then verifier log and wake",
 		"wrong key", "late check", "missing original", "missing publisher with verifier original", "deleted original",
 		"unrelated turn with deleted publisher original", "duplicate publication after unrelated turn", "refused check artifact", "rejected publisher",
 	} {
@@ -50,7 +52,8 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			}
 			work := doc{"report": doc{"outcome": "succeeded"}}
 			originalOwner := publisher
-			deletedOriginal := name == "deleted original" || name == "unrelated turn with deleted publisher original"
+			deletedOriginal := name == "deleted original" || name == "unrelated turn with deleted publisher original" ||
+				name == "purged publisher then verifier log and wake"
 			if name == "unrelated original" {
 				originalOwner = followup
 			} else if !deletedOriginal && name != "publisher owing none" {
@@ -85,11 +88,19 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				saveArtifact(newID(), followup, "debug.txt", false)
 			}
 			attempt := 1
-			if name == "admitted retry" {
+			if name == "admitted retry" || name == "cancelled admission then verified retry" || name == "failed admission then verified retry" {
 				prior := newID()
-				addRun(prior, session, merged.Add(time.Minute), merged.Add(2*time.Minute), doc{
-					"report": doc{"outcome": "failed", "liveCheck": key, "liveCheckGap": "unavailable_evidence"},
-				})
+				priorReport := doc{"outcome": "failed", "liveCheck": key, "liveCheckGap": "unavailable_evidence"}
+				if name != "admitted retry" {
+					// The admission recorded success before its execution ended without succeeding.
+					priorReport = doc{"outcome": "succeeded", "liveCheck": key}
+				}
+				addRun(prior, session, merged.Add(time.Minute), merged.Add(2*time.Minute), doc{"report": priorReport})
+				if name == "cancelled admission then verified retry" {
+					sql("UPDATE execution SET state='cancelled' WHERE id=$1", prior)
+				} else if name == "failed admission then verified retry" {
+					sql("UPDATE execution SET state='failed' WHERE id=$1", prior)
+				}
 				sql(`INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
 					VALUES($1,$2,$3,$4,$5,1)`, key, task, project, prior, merged.Add(3*time.Minute))
 				attempt = 2
@@ -112,7 +123,7 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 			if name == "required verifier original" || name == "missing publisher with verifier original" ||
 				name == "unrelated turn with verifier original" || name == "unrelated turn with deleted publisher original" ||
 				strings.HasPrefix(name, "closure wake") || name == "publisher owing none" || name == "wake with only original purged" || name == "cancelled check then same key claim" || name == "failed report then wake with originals" || name == "wake with own original" ||
-				strings.HasPrefix(name, "wake after purged") {
+				strings.HasPrefix(name, "wake after purged") || name == "purged publisher then verifier log and wake" {
 				verifierOriginal = newID()
 				saveArtifact(verifierOriginal, verifier, "check.txt", true)
 			}
@@ -163,6 +174,18 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				sql("UPDATE artifact SET state='deleted',deleted_at=$2 WHERE id=$1", purged, now)
 			case "unrelated session wake":
 				tail(doc{}, other)
+			case "purged publisher then verifier log and wake":
+				tail(doc{}, session)
+			case "failed check then same key claim", "failed check then reportless admitted turn":
+				failed := tail(doc{"report": doc{"outcome": "failed", "liveCheck": key}}, session)
+				sql("UPDATE execution SET state='failed' WHERE id=$1", failed)
+				if name == "failed check then same key claim" {
+					tail(doc{"report": doc{"outcome": "succeeded", "liveCheck": key}}, session)
+					break
+				}
+				admitted := tail(doc{}, session)
+				sql(`INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+					VALUES($1,$2,$3,$4,$5,2)`, key, task, project, admitted, now.Add(time.Minute))
 			}
 			if name != "unadmitted check" {
 				deadline := now.Add(time.Minute)

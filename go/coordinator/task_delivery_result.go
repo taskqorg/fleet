@@ -801,7 +801,7 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 	if !earlier && errors.As(err, &refusal) && refusal.Code == 409 {
 		// A purge or contradiction on the turn that would have been selected still blocks the fallback.
 		if latest, lerr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID}); lerr == nil {
-			if gerr := guardInstalledSelection(q, taskID, latest.ID); errors.Is(gerr, errPurgedOriginal) || errors.Is(gerr, errContradictingTurn) {
+			if gerr := guardInstalledSelection(q, taskID, latest.ID); selectionBlocked(gerr) {
 				return taskAcceptanceResult{}, gerr
 			}
 		}
@@ -1101,7 +1101,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 		return none, err
 	}
 	if deleted {
-		return none, fail(409, "A required publisher original is no longer available")
+		return none, errPurgedPublisherOriginal
 	}
 	result, err := installedPublisherArtifacts(q, t, run, pr)
 	if err != nil || (len(result.required) == 0 && noCheck) {
@@ -2326,7 +2326,7 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	}
 	var conflict *HTTPError
 	if !errors.As(resultErr, &conflict) || conflict.Code != 409 ||
-		errors.Is(resultErr, errPurgedOriginal) || errors.Is(resultErr, errContradictingTurn) {
+		selectionBlocked(resultErr) {
 		return result, false, resultErr
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
@@ -2362,7 +2362,14 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 var (
 	errPurgedOriginal    = fail(409, "A required original of the selected result is no longer available")
 	errContradictingTurn = fail(409, "A later turn contradicts the selected result")
+	// The installed-check path selected a publisher whose owed original is purged.
+	errPurgedPublisherOriginal = fail(409, "A required publisher original is no longer available")
 )
+
+// selectionBlocked reports a refusal of the shared guards; no fallback may swallow it.
+func selectionBlocked(err error) bool {
+	return errors.Is(err, errPurgedOriginal) || errors.Is(err, errPurgedPublisherOriginal) || errors.Is(err, errContradictingTurn)
+}
 
 func contradictingTurn(r db.TaskTurnsAfterRow) bool {
 	return r.State != string(db.ExecutionStateSucceeded) || r.Observation != string(db.ObservationConfirmed) ||
@@ -2400,7 +2407,7 @@ func installedCheckEvidenceOwner(q *Request, t db.Task, latest db.TaskAcceptance
 		}
 	}
 	if contradictedAfterCheck(tail) {
-		return latest, fail(409, "A later turn contradicts the verified delivery evidence")
+		return latest, errContradictingTurn
 	}
 	return q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &owner.ID})
 }
@@ -2450,12 +2457,15 @@ func guardInstalledSelection(q *Request, taskID, executionID string) error {
 	return nil
 }
 
-// A failed (admitted, or failed-report) attempt of the installed check is superseded by a later verified
-// attempt; any other contradicting turn blocks.
+// An attempt of the installed check that reported failure is superseded by a
+// later verified admitted check (succeeded, confirmed, reporting the key within
+// its admission). A cancelled or failed execution claiming success, a same-key
+// claim without admission and a reportless admitted turn neither are exempt
+// nor supersede; any other contradicting turn blocks.
 func contradictedAfterCheck(tail []db.TaskTurnsAfterRow) bool {
 	from := 0
 	for i, turn := range tail {
-		if turn.CheckAttempt && !contradictingTurn(turn) {
+		if turn.VerifiedCheck {
 			from = i + 1
 		}
 	}
