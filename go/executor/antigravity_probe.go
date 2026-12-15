@@ -698,7 +698,7 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 }
 
 // Failed tool output may contain arbitrary text. The host Problem keeps the known diagnostic or a fixed failure
-// reason; a confirmed denial adds only its scrubbed denied lines (antigravityProbeOutputExcerpt).
+// reason; a confirmed denial adds only its denied lines, scrubbed deny-by-default (antigravityProbeOutputExcerpt).
 func antigravityFailureLine(detail string) string {
 	for _, line := range []string{gitfileFailure, "Read-only file system", "Permission denied", "Operation not permitted"} {
 		if strings.Contains(strings.ToLower(detail), strings.ToLower(line)) {
@@ -763,12 +763,16 @@ func antigravityProbeCommandDenial(output any, work string) string {
 const antigravityProbeExcerptMax = 4000
 
 var (
-	// URL userinfo, key or token assignments, bearer values and token-shaped strings never reach the excerpt.
-	antigravityProbeUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@'"\x60]+@`)
-	antigravityProbeSecret   = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:token|key|secret|passw(?:or)?d|pass|auth|credential)[A-Za-z0-9_.-]*(?:\s*=\s*|:))[^\s'"\x60,;]+`)
-	antigravityProbeBearer   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
-	antigravityProbeTokenish = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[a-z]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16}|ya29\.[A-Za-z0-9._-]{16,})`)
+	antigravityProbePEM    = regexp.MustCompile(`(?s)-----BEGIN[^\n]*?-----.*?(?:-----END[^\n]*?-----|$)`)
+	antigravityProbeEmail  = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
+	antigravityProbeOpaque = regexp.MustCompile(`^[A-Za-z0-9_\-+/=.]{20,}$`)
 )
+
+// antigravityProbeKeyWords are the key-like words whose next word is always redacted.
+var antigravityProbeKeyWords = []string{"token", "password", "passwd", "secret", "key", "auth", "apikey", "authorization", "cookie", "credential", "credentials"}
+
+// antigravityProbeHomes are path segments whose next segment is a user name.
+var antigravityProbeHomes = []string{"users", "home"}
 
 // antigravityProbeText flattens tool output to its raw strings, one per line, so quotes and backslashes are not JSON-escaped.
 func antigravityProbeText(v any) string {
@@ -797,109 +801,108 @@ func antigravityProbeDeniedLine(line string) bool {
 	return antigravityFailureLine(line) != antigravityToolFailure || strings.Contains(line, gitObjectWriteFailure)
 }
 
-// antigravityCutPath keeps the last two components of an absolute path, or only the last one when the path has no
-// more, so a home such as /home/alice never survives whole.
-func antigravityCutPath(path string) string {
-	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
-	keep := 2
-	if len(parts) <= 2 {
-		keep = 1
+// antigravityProbeKeyWord reports whether word ends in a key-like word, such as GITHUB_API_KEY or "api_key".
+func antigravityProbeKeyWord(word string) bool {
+	parts := strings.FieldsFunc(strings.ToLower(word), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	})
+	if len(parts) == 0 {
+		return false
 	}
-	if len(parts) > keep {
-		parts = parts[len(parts)-keep:]
-	}
-	return strings.Join(parts, "/")
+	last := parts[len(parts)-1]
+	return slices.Contains(antigravityProbeKeyWords, last) ||
+		len(parts) > 1 && slices.Contains(antigravityProbeKeyWords, parts[len(parts)-2]+last)
 }
 
-func antigravityProbeQuote(c byte) bool { return c == '\'' || c == '"' || c == '`' }
-
-func antigravityAbsPathAt(s string, i int) bool {
-	switch {
-	case s[i] == '/':
-		return true
-	case s[i] == '\\':
-		return i+1 < len(s) && s[i+1] == '\\'
-	case i+2 < len(s) && (s[i]|0x20) >= 'a' && (s[i]|0x20) <= 'z' && s[i+1] == ':' && (s[i+2] == '\\' || s[i+2] == '/'):
-		return i+3 >= len(s) || s[i+3] != '/' // c:// is a URL scheme, not a drive
-	}
-	return false
+// antigravityProbeTrim splits a token into leading punctuation, its core and trailing punctuation.
+func antigravityProbeTrim(token string) (lead, core, tail string) {
+	const punct = "'\"`()[]{}<>,;:"
+	core = strings.TrimLeft(token, punct)
+	lead = token[:len(token)-len(core)]
+	trimmed := strings.TrimRight(core, punct)
+	return lead, trimmed, core[len(trimmed):]
 }
 
-// antigravityPathEnd finds where the path at i ends. A quoted path ends at its own quote, so an apostrophe inside a
-// double-quoted path is part of it. An unquoted path with spaces continues while the next word still holds a separator.
-func antigravityPathEnd(s string, i int, quote byte) int {
-	if quote != 0 {
-		if end := strings.IndexAny(s[i:], string(quote)+"\r\n"); end >= 0 {
-			return i + end
+// antigravityProbeScrubCore applies the deny-by-default rules to one token core. home reports that the core ends with a
+// user name right after a home segment, so the caller can also redact the rest of a name split by a space.
+func antigravityProbeScrubCore(core string) (out string, home bool) {
+	if core == "" {
+		return "", false
+	}
+	if !strings.ContainsAny(core, `/\`) {
+		switch {
+		case strings.HasPrefix(core, "~"):
+			return "[redacted]", true
+		case antigravityProbeOpaque.MatchString(core):
+			return "[redacted]", false
 		}
-		return len(s)
+		return core, false
 	}
-	for j := i; j < len(s); j++ {
-		switch s[j] {
-		case '\'', '"', '`', ',', ';', '(', ')', '<', '>', '[', ']', '{', '}', '\r', '\n':
-			return j
-		case ':':
-			if j+1 == len(s) || s[j+1] == ' ' || s[j+1] == '\t' {
-				return j
-			}
-		case ' ', '\t':
-			word := strings.TrimLeft(s[j:], " \t")
-			if stop := strings.IndexAny(word, " \t\r\n'\"`,;()<>[]{}"); stop >= 0 {
-				word = word[:stop]
-			}
-			if !strings.ContainsAny(word, `/\`) {
-				return j
-			}
-		}
+	parts := strings.FieldsFunc(core, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) == 0 {
+		return "", false
 	}
-	return len(s)
+	last := parts[len(parts)-1]
+	if len(parts) == 1 && strings.HasPrefix(core, "~") || len(parts) > 1 && slices.Contains(antigravityProbeHomes, strings.ToLower(parts[len(parts)-2])) {
+		return "[redacted]", true
+	}
+	if antigravityProbeOpaque.MatchString(last) || strings.HasPrefix(last, "~") {
+		return "[redacted]", false
+	}
+	return last, false
 }
 
-// antigravityScrubPaths cuts each absolute path (POSIX, drive, UNC or file URL) to its last two components. A path
-// starts a word (after whitespace or a quote), follows file://, or follows one of [ ( { < , ; = when the word before it
-// is not itself a relative path, so output/cache=/team/x stays as written.
-func antigravityScrubPaths(s string) string {
-	var out strings.Builder
-	word := 0 // start of the current word
-	for i := 0; i < len(s); {
-		c := s[i]
-		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || antigravityProbeQuote(c) {
-			out.WriteByte(c)
-			i++
-			word = i
+// antigravityProbeScrubLine applies the deny-by-default rule to one kept denial line, token by token: a token with a
+// path keeps only its final component (nothing when that component is a user name), opaque tokens of 20 or more
+// characters and every word after a key-like word are redacted, and emails become [email].
+func antigravityProbeScrubLine(line string) string {
+	line = antigravityProbeEmail.ReplaceAllString(line, "[email]")
+	tokens := strings.Fields(line)
+	redactNext, afterHome := false, false
+	for i, token := range tokens {
+		lead, core, tail := antigravityProbeTrim(token)
+		lower := strings.ToLower(core)
+		switch {
+		case redactNext && (lower == "is" || lower == "=" || lower == "bearer" || lower == "basic" || core == ""):
+			// Separators between a key-like word and its value keep the value redacted.
+		case redactNext:
+			tokens[i], redactNext = lead+"[redacted]"+tail, false
+			continue
+		case afterHome && !strings.ContainsAny(core, `/\`):
+			tokens[i], afterHome = lead+"[redacted]"+tail, false
 			continue
 		}
-		start := i == word || strings.HasSuffix(s[:i], "file://") ||
-			strings.IndexByte("[({<,;=", s[i-1]) >= 0 && !strings.ContainsAny(s[word:i], `/\`)
-		if !start || !antigravityAbsPathAt(s, i) {
-			out.WriteByte(c)
-			i++
+		afterHome = false
+		// key=value, "token":"value" and similar inside one token.
+		if at := strings.IndexAny(core, "=:"); at > 0 && antigravityProbeKeyWord(core[:at]) && !strings.ContainsAny(core[:at], `/\`) {
+			value := strings.TrimLeft(core[at+1:], "'\"`")
+			if value == "" {
+				tokens[i], redactNext = lead+core+tail, true
+			} else {
+				tokens[i] = lead + core[:at+1] + core[at+1:len(core)-len(value)] + "[redacted]" + tail
+			}
 			continue
 		}
-		var quote byte
-		if i == word && i > 0 && antigravityProbeQuote(s[i-1]) {
-			quote = s[i-1]
+		if !strings.ContainsAny(core, `/\`) && antigravityProbeKeyWord(core) && strings.TrimLeft(core, "'\"`") != "" {
+			tokens[i], redactNext = lead+core+tail, true
+			continue
 		}
-		end := antigravityPathEnd(s, i, quote)
-		out.WriteString(antigravityCutPath(s[i:end]))
-		i, word = end, end // the next path may follow a delimiter right after this one
+		scrubbed, home := antigravityProbeScrubCore(core)
+		tokens[i] = lead + scrubbed + tail
+		afterHome = home && tail == ""
 	}
-	return out.String()
+	return strings.Join(tokens, " ")
 }
 
 // antigravityProbeOutputExcerpt keeps the denied lines of the command's output after the fixed diagnostic so the cause
-// can be read from the host's probe Detail (T-FLT-1068). Only lines that carry a recognized denial are kept, so other
-// output can neither displace nor accompany them. URL userinfo and key or token values are redacted, and each absolute
-// path is cut to its last two components. The excerpt is bounded to antigravityProbeExcerptMax bytes.
+// can be read from the host's probe Detail (T-FLT-1068). PEM blocks are dropped, only lines that carry a recognized
+// denial are kept, and each kept line is scrubbed deny-by-default (antigravityProbeScrubLine). The excerpt is bounded
+// to antigravityProbeExcerptMax bytes.
 func antigravityProbeOutputExcerpt(output any) string {
 	var lines []string
-	for _, line := range strings.Split(antigravityProbeText(output), "\n") {
+	for _, line := range strings.Split(antigravityProbePEM.ReplaceAllString(antigravityProbeText(output), ""), "\n") {
 		if line = strings.TrimSpace(line); line != "" && antigravityProbeDeniedLine(line) {
-			line = antigravityProbeUserinfo.ReplaceAllString(line, "${1}***@")
-			line = antigravityProbeSecret.ReplaceAllString(line, "${1}***")
-			line = antigravityProbeBearer.ReplaceAllString(line, "${1} ***")
-			line = antigravityProbeTokenish.ReplaceAllString(line, "***")
-			lines = append(lines, antigravityScrubPaths(line))
+			lines = append(lines, antigravityProbeScrubLine(line))
 		}
 	}
 	if len(lines) == 0 {
