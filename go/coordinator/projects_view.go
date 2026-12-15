@@ -24,12 +24,10 @@ const projectsViewWaiting = 3
 var projectsInFlight = []contract.DeliveryStage{contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStagePrFailed,
 	contract.DeliveryStageMqWait, contract.DeliveryStageMqCi, contract.DeliveryStageMqFailed, contract.DeliveryStageReleasing, contract.DeliveryStageInstalling}
 
-// projectsRunningTasks: the task states of the Running system view (contracts/vocabulary.json), the tasks in flight.
+// projectsRunningTasks: the task states of the Running system view, the tasks in flight (navSystemViews owns them).
 func projectsRunningTasks() []string {
-	for _, v := range contract.Vocabulary.SystemViews["tasks"] {
-		if v.Name == "Running" {
-			return v.State
-		}
+	if v, ok := navSystemView("tasks", "Running"); ok {
+		return v.states
 	}
 	return []string{"in_progress", "waiting"}
 }

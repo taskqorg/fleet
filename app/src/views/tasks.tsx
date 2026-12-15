@@ -95,6 +95,7 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
         noun="Tasks"
         placeholder="Search tasks, agent:claude host:mac"
         family="task"
+        countsWithinView
         groups={GROUPS}
         sorts={SORTS}
         focused={taskId() ?? props.id}
@@ -185,18 +186,29 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
   );
 }
 
+const RUNNING = [...(SYSTEM_VIEWS.tasks.find(v => v.name === 'Running')?.view.state ?? [])].sort().join();
+/** Whether the rows on screen are the Running view (the shown filter, not the chosen one, which lags while a view loads). */
+const isRunning = (state?: string[]) => !!state && [...state].sort().join() === RUNNING;
+
 function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focused: boolean }) {
   const counts = () => props.page.list.counts as Partial<Record<StateOf<'task'>, number>>;
+  // The strip counts the view the list shows (design-system/README.md#counts-are-views): the states of the active filter,
+  // each state in it (held too), and the total is their sum, so the numbers add up to the list's rows.
   const activeStats = createMemo<Stat[]>(() => {
+    if (!props.page.list.at) return [];
     const c = counts();
-    return ([
-      { label: 'total', icon: 'list', value: { value: props.page.list.total, basis: 'measured' } },
-      { label: 'waiting', icon: states_.task.waiting.icon, value: { value: c.waiting ?? 0, basis: 'measured' }, tone: (c.waiting ?? 0) > 0 ? 'attention' : undefined },
-      { label: 'failed', icon: states_.task.failed.icon, value: { value: c.failed ?? 0, basis: 'measured' }, tone: (c.failed ?? 0) > 0 ? 'danger' : undefined },
-      { label: 'in progress', icon: states_.task.in_progress.icon, value: { value: c.in_progress ?? 0, basis: 'measured' } },
-      { label: 'queued', icon: states_.task.queued.icon, value: { value: c.queued ?? 0, basis: 'measured' } },
-      { label: 'paused', icon: states_.task.paused.icon, value: { value: c.paused ?? 0, basis: 'measured' } },
-    ] satisfies Stat[]).filter(s => (s.value.value ?? 0) > 0);
+    // The rows on screen belong to the shown view, which lags the chosen one while a new view loads.
+    const active = (props.page.list.shownView.state ?? []) as StateOf<'task'>[];
+    const inView = (s: StateOf<'task'>) => active.length === 0 || active.includes(s);
+    const tone = { waiting: 'attention', failed: 'danger', held: 'attention' } as const;
+    const stat = (s: StateOf<'task'>, label: string): Stat => ({
+      label, icon: states_.task[s].icon, value: { value: c[s] ?? 0, basis: 'measured' }, tone: (c[s] ?? 0) > 0 ? tone[s as keyof typeof tone] : undefined,
+    });
+    const states = ([['queued', 'queued'], ['in_progress', 'in progress'], ['waiting', 'waiting'], ['held', 'held'], ['paused', 'paused'], ['failed', 'failed'], ['completed', 'completed'], ['cancelled', 'cancelled']] as const)
+      .filter(([s]) => inView(s));
+    const total = states.reduce((n, [s]) => n + (c[s] ?? 0), 0);
+    return [{ label: 'total', icon: 'list', value: { value: total, basis: 'measured' } } satisfies Stat,
+      ...states.map(([s, label]) => stat(s, label)).filter(s => (s.value.value ?? 0) > 0)];
   });
   const nonZeroGroups = createMemo(() => props.page.list.groups.filter(g => g.count > 0));
   const groupTitle = createMemo(() => GROUPS.find(g => g[0] === props.page.rowsGroup)?.[1] ?? props.page.rowsGroup);
@@ -205,7 +217,7 @@ function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focus
   return (
     <article class="detail" aria-label="Tasks summary">
       <OpsSummary>
-        <Show when={props.page.activePreset === 'Running'}>
+        <Show when={isRunning(props.page.list.shownView.state)}>
           <p class="muted">Unresolved tasks: queued, in progress, waiting, held, and paused.</p>
         </Show>
         <Show when={!(props.page.list.pending && !props.page.list.total)} fallback={<Skeleton rows={3} />}>
@@ -233,12 +245,11 @@ function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focus
                   label="Tasks by state"
                   counts={counts()}
                   active={(props.page.view.state ?? []) as StateOf<'task'>[]}
+                  within={(props.page.list.shownView.state ?? []) as StateOf<'task'>[]}
+                  pending={props.page.list.pending}
                   hideZero
                   onAll={() => props.page.set({ state: [] })}
-                  onToggle={s => {
-                    const cur = (props.page.view.state ?? []) as StateOf<'task'>[];
-                    props.page.set({ state: cur.includes(s) ? cur.filter(x => x !== s) : [...cur, s] });
-                  }}
+                  onToggle={s => props.page.set({ state: [s] })}
                 />
               </DetailSection>
             </Match>

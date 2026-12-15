@@ -833,7 +833,7 @@ func rowFilterOf(raw json.RawMessage, known ...string) (rowFilter, error) {
 		case "projectId":
 			var l []json.RawMessage
 			ok = jsonKind(v) == '[' && json.Unmarshal(v, &l) == nil && len(l) > 0
-		case "search", "pmProject":
+		case "search", "pmProject", "view":
 			ok = jsonKind(v) == '"'
 			if ok && k == "pmProject" {
 				ok = json.Unmarshal(v, &f.PMProject) == nil && idOK(f.PMProject)
@@ -1177,11 +1177,11 @@ func sqlProjectTaskCounts(f rowFilter) (string, []any) {
 		") AS focused FROM task t" + where(conditions) + " GROUP BY t.project_id", args
 }
 
-// sqlTaskStateCounts: the filtered tasks per state, without the state filter (listCount rows, g empty); by group too
-// with G.
+// sqlTaskStateCounts: the filtered tasks per state, with the state filter, so each count is the rows task_page returns for
+// that state (counts-are-views; listCount rows, g empty); by group too with G.
 func sqlTaskStateCounts(f rowFilter, G *taskGroup) (string, []any, error) {
 	p := []any{}
-	c, err := taskWhere(f, &p, false)
+	c, err := taskWhere(f, &p, true)
 	if err != nil {
 		return "", nil, err
 	}

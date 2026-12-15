@@ -10,7 +10,7 @@ export type View = {
   /** Not in the URL: projects the list leaves out (the person's ignored ones, OR-34; null is no project). Part of listKey and toPageParams. */
   exclude?: (string | null)[];
 };
-export type PageParams = { filter: { state?: string[]; search?: string; projectId?: (string | null)[]; excludeProjectId?: (string | null)[]; untriaged?: boolean; archived?: boolean; listed?: boolean; origin?: SessionOrigin[] }; group?: string; sort?: string };
+export type PageParams = { filter: { view?: string; state?: string[]; search?: string; projectId?: (string | null)[]; excludeProjectId?: (string | null)[]; untriaged?: boolean; archived?: boolean; listed?: boolean; origin?: SessionOrigin[] }; group?: string; sort?: string };
 
 // The one source of these lists is contracts/vocabulary.json; the coordinator reads the same file (go/contract Vocabulary).
 const L = vocabulary.lists;
@@ -214,7 +214,11 @@ export function listKey(v: View): string {
 
 export function toPageParams(v: View): PageParams {
   const filter: PageParams['filter'] = {};
-  if (v.state?.length) filter.state = sorted(v.state);
+  // A state set equal to a Tasks system view travels by name: the coordinator resolves its states (counts-are-views). The
+  // request follows the states alone, which the list key holds, so one key always sends one request.
+  const named = v.view === 'tasks' && v.state?.length ? (vocabulary.systemViews.tasks as { name: string; state?: string[] }[]).find(p => p.state && sorted(p.state).join() === sorted(v.state!).join()) : undefined;
+  if (named) filter.view = named.name;
+  else if (v.state?.length) filter.state = sorted(v.state);
   if (v.view === 'tasks' && v.triage) filter.untriaged = true;
   if (v.q) filter.search = v.q;
   if (v.project?.length) filter.projectId = sortProjects(v.project);

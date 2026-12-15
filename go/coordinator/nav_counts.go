@@ -56,6 +56,16 @@ var navSystemViews = func() map[string][]navView {
 
 var navDefaults = contract.Vocabulary.NavDefaults
 
+// tasksViewNames: the names of the Tasks system views, which the app, nav_counts, projects_view and the MCP tasks_list
+// all read through navSystemViews (one definition per list view, design-system/README.md#counts-are-views).
+func tasksViewNames() []string {
+	out := []string{}
+	for _, v := range navSystemViews["tasks"] {
+		out = append(out, v.name)
+	}
+	return out
+}
+
 // navCounterOff: the navCounters value that turns a section's counter off; a saved view named "-" cannot be counted.
 const navCounterOff = "-"
 
@@ -118,6 +128,7 @@ type navSaved struct {
 	Project  []*string `json:"project"`
 	State    []string  `json:"state"`
 	Archived bool      `json:"archived"`
+	Triage   string    `json:"triage"`
 }
 
 // navList: a saved view's filter as the list operation takes it (task_page, sessions_list): its states, its search and
@@ -142,6 +153,9 @@ func navList(v *navSaved, states []string, s navScope) rowFilter {
 	}
 	if v != nil && v.Archived {
 		f.Archived = true
+	}
+	if v != nil && v.Triage == "unacknowledged" {
+		f.Untriaged = true
 	}
 	return f
 }

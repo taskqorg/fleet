@@ -30,7 +30,7 @@ func TestTaskPageToolContract(t *testing.T) {
 	}
 	page := decode("task_page")
 	filter := page.Properties["filter"].Properties
-	if got := slices.Sorted(maps.Keys(filter)); !slices.Equal(got, []string{"excludeProjectId", "projectId", "search", "state", "untriaged"}) {
+	if got := slices.Sorted(maps.Keys(filter)); !slices.Equal(got, []string{"excludeProjectId", "projectId", "search", "state", "untriaged", "view"}) {
 		t.Fatalf("advertised task filters: %v", got)
 	}
 	if got := string(filter["untriaged"].Type); got != `"boolean"` {

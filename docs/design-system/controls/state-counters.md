@@ -12,7 +12,7 @@
 * *Active:* outlined in the tone colour, `aria-pressed`.
 
 **Behaviour.**
-* Σ shows all items: it clears the state filter and is pressed while no state is selected ([D12](../decisions.md)).
+* Σ shows all items: it clears the state filter and is pressed while no state is selected ([D12](../decisions.md)). Exception, Tasks ([counts are views](../README.md#counts-are-views)): the counters count the rows on screen, Σ is their sum and no control, and a chip opens that state alone; while a new view loads the chips are disabled.
 * A state capsule toggles that state in the filter. Several states can be on together. Clicking an active state turns it off; when the last one turns off, Σ is pressed again.
 * The Σ total is the sum of the shown states. If any count is unknown, the total is `?`.
 * Counts reflect every other active filter (project, agent, search), so they show what one click will give.
