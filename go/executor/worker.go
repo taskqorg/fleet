@@ -55,11 +55,14 @@ type workerSpec struct {
 	GitRoots     []any           `json:"gitRoots,omitempty"`
 	GatewayConns map[string]bool `json:"gatewayConns,omitempty"`
 	UseMCP       bool            `json:"useMcp"`
-	TimeoutMs    *int64          `json:"timeoutMs,omitempty"`
-	Trial        *[2]string      `json:"trial,omitempty"`
-	InitialSeq   uint64          `json:"initialSeq"`
-	ObserveSpawn bool            `json:"observeSpawn,omitempty"`
-	Scoped       bool            `json:"scoped,omitempty"`
+	// HostSandbox: wrap the harness in the private-folder Seatbelt. Off with code mode, whose runtime and shell apply their own
+	// sandbox-exec, which cannot nest; their profiles carry the same denies.
+	HostSandbox  bool       `json:"hostSandbox,omitempty"`
+	TimeoutMs    *int64     `json:"timeoutMs,omitempty"`
+	Trial        *[2]string `json:"trial,omitempty"`
+	InitialSeq   uint64     `json:"initialSeq"`
+	ObserveSpawn bool       `json:"observeSpawn,omitempty"`
+	Scoped       bool       `json:"scoped,omitempty"`
 
 	BrowserTools *browserToolTelemetry `json:"browserTools,omitempty"`
 }
@@ -516,7 +519,7 @@ func runWorker(args []string) error {
 	}
 
 	cmd := &exec.Cmd{Path: spec.CmdPath, Args: append([]string(nil), spec.CmdArgs...), Env: append([]string(nil), spec.CmdEnv...), Dir: spec.CmdDir}
-	if spec.Kind == "harness" {
+	if spec.Kind == "harness" && spec.HostSandbox {
 		cmd.Path, cmd.Args = harnessSandboxArgv(runtime.GOOS, spec.Harness, cmd.Path, cmd.Args)
 	}
 	if capturePipe != nil {

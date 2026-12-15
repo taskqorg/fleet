@@ -2,32 +2,41 @@ package main
 
 import (
 	"regexp"
+	"strings"
 
 	"fleet/contract"
 )
 
 // A task text that names an absolute path of one operating system names data that exists only on a host of that system
-// (e.g. /home/fleet-agent/... on the Linux server, never on the owner's Mac). Placement skips every other platform,
-// unless the run ships inputs or attachments, which carry the data to any host.
-var hostPathRE = regexp.MustCompile("(?:^|[\\s\"'`(=:])(/home/[^/\\s\"'`)]+|/root|/Users/[^/\\s\"'`)]+|[A-Za-z]:\\\\[^\\s\"'`)]+)(?:[/\\\\]|$|[\\s\"'`).,;])")
+// (e.g. /home/fleet-agent/... on the Linux server, never on the owner's Mac). Placement skips every host of another
+// platform than any named path, unless the text says the data is shipped as run inputs (FLEET_INPUT_DIR).
+var hostPathRE = regexp.MustCompile("(?:^|[\\s\"'`(=:])(/home/[^/\\s\"'`)]+|/root|/Users/[^/\\s\"'`)]+|[A-Za-z]:[\\\\/][^\\s\"'`)]*)(?:[/\\\\]|$|[\\s\"'`).,;])")
 
-// hostPathPlatform is the platform a path in text is bound to, or "" when the text names none.
-func hostPathPlatform(text string) contract.Platform {
-	m := hostPathRE.FindStringSubmatch(text)
-	if m == nil {
-		return ""
+// hostPathPlatforms are the platforms the paths in text are bound to.
+func hostPathPlatforms(text string) map[contract.Platform]bool {
+	out := map[contract.Platform]bool{}
+	for _, m := range hostPathRE.FindAllStringSubmatch(text, -1) {
+		switch p := m[1]; {
+		case strings.HasPrefix(p, "/Users"):
+			out[contract.PlatformDarwin] = true
+		case p[0] == '/':
+			out[contract.PlatformLinux] = true
+		default:
+			out[contract.PlatformWin32] = true
+		}
 	}
-	switch p := m[1]; {
-	case p[0] == '/' && len(p) > 5 && p[:6] == "/Users":
-		return contract.PlatformDarwin
-	case p[0] == '/':
-		return contract.PlatformLinux
-	}
-	return contract.PlatformWin32
+	return out
 }
 
-// hostPathRefused: the text names a host-only path of another platform than hostPlatform and no input carries the data.
+// hostPathRefused: some path in the text lives on another platform than hostPlatform and the text ships no inputs.
 func hostPathRefused(text string, shipped bool, hostPlatform string) bool {
-	want := hostPathPlatform(text)
-	return want != "" && !shipped && hostPlatform != "" && hostPlatform != string(want)
+	if shipped || strings.Contains(text, "FLEET_INPUT_DIR") || hostPlatform == "" {
+		return false
+	}
+	for p := range hostPathPlatforms(text) {
+		if string(p) != hostPlatform {
+			return true
+		}
+	}
+	return false
 }
