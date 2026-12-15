@@ -404,15 +404,13 @@ func shellArgv(policy *codeShell, sandbox, cwd, tmp, command string, args []stri
 		for _, g := range protected {
 			argv = append(argv, "--ro-bind", g, g)
 		}
-		if err := ensureInstallPaths(); err != nil {
+		guarded, err := verifiedInstallPaths()
+		if err != nil {
 			return nil, err
 		}
-		for _, p := range installPaths() { // after the write roots: a root in or over an install path stays read-only there
+		for _, p := range guarded { // after the write roots: a root in or over an install path stays read-only there
 			if slices.ContainsFunc(hide, func(h string) bool { return under(p, h) }) {
 				continue // hidden with its data directory: binding it would show its files
-			}
-			if _, err := os.Lstat(p); err != nil {
-				return nil, err
 			}
 			argv = append(argv, "--ro-bind", p, p)
 		}
@@ -497,6 +495,11 @@ func codeFile(dir, tool string, arguments any) (any, *codeCallError) {
 	}
 	if err != nil {
 		return nil, callError("error", "outside-worktree", err.Error())
+	}
+	for _, p := range installPaths() { // a trusted install folder whose canonical place lies inside the worktree
+		if under(filepath.Join(real, rel), p) {
+			return nil, callError("error", "trusted-path", "the trusted install paths are not writable from code mode")
+		}
 	}
 	old := args.Old
 	if tool == "edit" && old == "" {

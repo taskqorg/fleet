@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,7 +177,7 @@ func TestSandboxedShellCannotWriteInstallPaths(t *testing.T) {
 }
 
 // The worker and the code server run without the executor's home and environment: they consume the set the executor
-// computed once and carried in their spec, and derive nothing.
+// computed and carried in their spec, and derive nothing. The spec writers and readers are the production ones.
 func TestSpecBoundaryWithEmptyEnv(t *testing.T) {
 	home, _ := installFixture(t)
 	dir := t.TempDir()
@@ -184,24 +185,46 @@ func TestSpecBoundaryWithEmptyEnv(t *testing.T) {
 	if set.Alias != "" || !slices.Contains(set.Paths, filepath.Join(home, "releases")) {
 		t.Fatalf("set %+v", set)
 	}
+	// Writers: the Code Mode spec (addCodeServer) and the worker spec (its JSON), from the executor's snapshot.
+	old := codeHost
+	defer func() { codeHost = old }()
+	codeHost = func() (string, string, error) { return "/node", "/sandbox", nil }
+	installGuard = &set
+	defer func() { installGuard = nil }()
+	specFile := filepath.Join(dir, "runs", "x.code.json")
+	servers := M{"fleet": M{}}
+	if err := addCodeServer(servers, "add", nil, []any{M{"name": "web", "tools": []any{M{"name": "search"}}}}, "", specFile, "/work",
+		codeAuthorityFor("codex", M{}, "/work", []string{"/work"}, nil, false, false, "/exec")); err != nil {
+		t.Fatal(err)
+	}
+	specJSON, _ := os.ReadFile(specFile)
+	workerJSON := enc(workerSpec{Guard: &set})
+	// Empty environment, no snapshot: derives nothing.
+	installGuard = nil
 	t.Setenv("FLEET_USER_HOME", "")
 	t.Setenv("FLEET_DATA_DIR", "")
 	t.Setenv("HOME", "")
-	defer func() { installGuard = nil }()
 	if got := installSetNow(); len(got.Paths) != 0 {
 		t.Fatalf("an empty environment derived %v", got)
 	}
+	// Readers: the worker adopts its spec's set; the code server (codeMCP, closed stdin) adopts its spec's.
 	var ws workerSpec
-	if err := json.Unmarshal([]byte(enc(M{"guard": set})), &ws); err != nil || ws.Guard == nil || !slices.Equal(ws.Guard.Paths, set.Paths) {
-		t.Fatalf("worker spec guard: %+v %v", ws.Guard, err)
+	if err := json.Unmarshal([]byte(workerJSON), &ws); err != nil {
+		t.Fatal(err)
 	}
-	installGuard = ws.Guard // what the worker does with its spec
-	var cs codeSpec
-	if err := json.Unmarshal([]byte(enc(M{"guard": set})), &cs); err != nil || cs.Guard == nil || !slices.Equal(cs.Guard.Paths, set.Paths) {
-		t.Fatalf("code spec guard: %+v %v", cs.Guard, err)
+	ws.adoptGuard()
+	if !slices.Equal(installPaths(), set.Paths) {
+		t.Fatalf("worker: %v", installPaths())
 	}
-	installGuard = cs.Guard // what the code server does with its spec
-	if !slices.Equal(installPaths(), set.Paths) || !strings.Contains(installWriteDeny(), filepath.Join(home, "releases")) ||
+	installGuard = nil
+	spec, _ := dec(string(specJSON))
+	if err := codeMCP(spec, strings.NewReader(""), io.Discard); err != nil {
+		t.Skip("code server did not start here: " + err.Error())
+	}
+	if !slices.Equal(installPaths(), set.Paths) {
+		t.Fatalf("code server: %v", installPaths())
+	}
+	if !strings.Contains(installWriteDeny(), filepath.Join(home, "releases")) ||
 		!strings.Contains(strings.Join(claudeInstallRules(), "\n"), strings.TrimPrefix(filepath.Join(home, ".config", "fleet"), "/")) {
 		t.Errorf("a surface did not use the spec's list")
 	}
@@ -215,6 +238,89 @@ func TestSpecBoundaryWithEmptyEnv(t *testing.T) {
 		if err != nil || !slices.Contains(args, filepath.Join(home, "releases")) {
 			t.Errorf("bwrap guard from the spec: %v %v", args, err)
 		}
+	}
+	installGuard = nil
+}
+
+// Linux fails closed at every shell launch: an alias in the set, a path that became a link or vanished after the set
+// was taken (and is not recreated here) refuses native Bash's and Code Mode's shells alike.
+func TestLinuxGuardRefusesAtEveryShellLaunch(t *testing.T) {
+	if runtime.GOOS != "linux" || !bwrapGuardOK() {
+		t.Skip("Linux with bwrap")
+	}
+	home, work := installFixture(t)
+	if err := ensureInstallPaths(); err != nil {
+		t.Fatal(err)
+	}
+	set := installSetNow()
+	installGuard = &set
+	defer func() { installGuard = nil }()
+	launches := map[string]func() error{
+		"bwrap guard": func() error { _, err := bwrapGuardArgs(); return err },
+		"claude sh": func() error {
+			_, err := shellArgv(&codeShell{}, "", work, "", "true", nil)
+			return err
+		},
+		"sandboxed sh": func() error {
+			_, err := shellArgv(&codeShell{Sandbox: true, Write: []string{work}}, "bwrap", work, "", "true", nil)
+			return err
+		},
+	}
+	for name, launch := range launches {
+		if err := launch(); err != nil {
+			t.Fatalf("%s refused a sound set: %v", name, err)
+		}
+	}
+	gone := filepath.Join(dataDirIn(home), "update")
+	os.RemoveAll(gone)
+	for name, launch := range launches {
+		if err := launch(); err == nil {
+			t.Errorf("%s: a vanished install folder did not refuse the launch", name)
+		}
+	}
+	if _, err := os.Lstat(gone); err == nil {
+		t.Error("a shell launch recreated the install folder")
+	}
+	os.MkdirAll(gone, 0o700)
+	moved := filepath.Join(home, ".config-real")
+	os.Rename(filepath.Join(home, ".config"), moved)
+	os.Symlink(moved, filepath.Join(home, ".config")) // became a link after the set was taken
+	for name, launch := range launches {
+		if err := launch(); err == nil {
+			t.Errorf("%s: a path that became a link did not refuse the launch", name)
+		}
+	}
+	installGuard = nil
+	aliased := installSetNow() // the link is there from the start: the set carries the alias
+	installGuard = &aliased
+	if aliased.Alias == "" {
+		t.Fatal("alias not seen")
+	}
+	for name, launch := range launches {
+		if err := launch(); err == nil {
+			t.Errorf("%s: an alias in the set did not refuse the launch", name)
+		}
+	}
+}
+
+// Code Mode write and edit never reach a trusted folder, also when its canonical place lies inside the worktree.
+func TestCodeFileRefusesInstallPathInsideWorktree(t *testing.T) {
+	_, work := installFixture(t)
+	t.Setenv("FLEET_DATA_DIR", filepath.Join(work, "data"))
+	if err := ensureInstallPaths(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"write", "edit"} {
+		_, err := codeFile(work, tool, M{"path": "data/update/update.json", "text": "evil", "old": "x", "new": "y"})
+		if err == nil || !strings.Contains(enc(err), "trusted-path") {
+			t.Errorf("%s: %v", tool, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(work, "data", "update", "update.json")); err == nil {
+		t.Error("update.json was written")
+	}
+	if _, err := codeFile(work, "write", M{"path": "ok.txt", "text": "fine"}); err != nil {
+		t.Errorf("ordinary write refused: %v", err)
 	}
 }
 

@@ -210,6 +210,11 @@ func runExecutor() error {
 		return err
 	}
 	startLog(root)
+	snapshot := computeInstallSet() // one snapshot for every launch, worker and code server of this executor
+	installGuard = &snapshot
+	if err := ensureInstallPaths(); err != nil {
+		fmt.Fprintln(os.Stderr, "trusted install folders:", err) // a Linux shell is refused until they exist
+	}
 	lock, err := os.OpenFile(filepath.Join(root, "executor.lock"), os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err

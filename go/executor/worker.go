@@ -425,7 +425,7 @@ func runWorker(args []string) error {
 		sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 		return err
 	}
-	installGuard = spec.Guard
+	spec.adoptGuard()
 	var scope string
 	if spec.Scoped {
 		scope, err = verifyWorkerScope(workerDir)
@@ -1849,3 +1849,6 @@ func selfExecTargetFrom(resolvedSelf string) string {
 	}
 	return resolvedCur
 }
+
+// adoptGuard takes the install set the executor computed: this process has no home to derive it from.
+func (s workerSpec) adoptGuard() { installGuard = s.Guard }

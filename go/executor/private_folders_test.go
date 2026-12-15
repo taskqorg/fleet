@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -274,6 +275,9 @@ func legacyCodexSelectors(t *testing.T) {
 // Requirement: Claude's launch binds the prefix to the run's executable and spec, makes the spec read-only and keeps
 // both unwritable, and a later launch of the same run can still rewrite the spec. Stand-in folders, any platform.
 func TestClaudePrivateCodeSpecBindsLaunch(t *testing.T) {
+	if runtime.GOOS == "linux" && !bwrapGuardOK() {
+		t.Skip("without bwrap the Linux prefix only refuses; see TestLinuxGuardRefusesAtEveryShellLaunch")
+	}
 	dir := t.TempDir()
 	spec := filepath.Join(dir, "runs", "e1.code.json")
 	if err := writeCodeSpec(spec, "{}"); err != nil {

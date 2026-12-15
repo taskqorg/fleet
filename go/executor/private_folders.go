@@ -221,6 +221,9 @@ func writePrivateShell(dir, executor, spec string, folders []string) (string, er
 		return wrapper, os.WriteFile(wrapper, []byte("#!/bin/sh\necho 'Bash refused: bwrap cannot start, so the trusted install paths cannot be guarded' >&2\nexit 126\n"), 0o700)
 	}
 	if runtime.GOOS == "linux" { // bwrap: read-only binds over the install paths, the executable and the spec
+		if err := ensureInstallPaths(); err != nil {
+			return "", err
+		}
 		guard, err := bwrapGuardArgs(executor, spec)
 		if err != nil {
 			return "", err

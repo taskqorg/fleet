@@ -39,6 +39,12 @@ func installSetNow() installSet {
 	if installGuard != nil {
 		return *installGuard
 	}
+	return computeInstallSet()
+}
+
+// computeInstallSet derives the set from this process's home, data folder and binary. The executor takes it once at
+// start (installGuard), so every launch, its worker and its code server consume one snapshot.
+func computeInstallSet() installSet {
 	home := os.Getenv("FLEET_USER_HOME")
 	if home == "" {
 		home, _ = os.UserHomeDir()
@@ -154,27 +160,43 @@ var bwrapGuardOK = sync.OnceValue(func() bool {
 	return err == nil && exec.Command(bwrap, "--bind", "/", "/", "true").Run() == nil
 })
 
+// verifiedInstallPaths is the set a Linux guard binds, checked at bind time and never repaired here (the executor made
+// the folders): it fails when the set holds an alias, when a path now resolves elsewhere (it became a link after the
+// set was taken), or when a path is absent. A shell is refused rather than started with a path unguarded.
+func verifiedInstallPaths() ([]string, error) {
+	set := installSetNow()
+	if set.Alias != "" {
+		return nil, errors.New("the trusted install path " + set.Alias + " is reached through a symlink, which a bind cannot guard")
+	}
+	for _, p := range set.Paths {
+		if c := canonPath(p); c != p {
+			return nil, errors.New("the trusted install path " + p + " now resolves to " + c)
+		}
+		if _, err := os.Lstat(p); err != nil {
+			return nil, errors.New("the trusted install path is absent: " + err.Error())
+		}
+	}
+	return set.Paths, nil
+}
+
 // bwrapGuardArgs is bwrap's argument list for a shell that sees the whole host but cannot write the install paths and
 // the extra files: read-only binds over them. A bind makes a path a mount point, so it cannot be renamed or replaced.
 // Each folder above one is bound over itself first (still writable), so it is a mount point too: renaming `~/.config`
 // fails with EBUSY. It fails closed: a path reached through a symlink (no mount point, a shell could swap it), one that
 // is absent and cannot be made, or one that is not there at bind time refuses the launch.
 func bwrapGuardArgs(extra ...string) ([]string, error) {
-	set := installSetNow()
-	if set.Alias != "" {
-		return nil, errors.New("the trusted install path " + set.Alias + " is reached through a symlink, which a bind cannot guard")
-	}
-	if err := ensureInstallPaths(); err != nil {
+	paths, err := verifiedInstallPaths()
+	if err != nil {
 		return nil, err
 	}
 	var seen, above []string
-	for _, p := range append(slices.Clone(set.Paths), extra...) {
+	for _, p := range append(slices.Clone(paths), extra...) {
 		q := canonPath(p)
 		if slices.Contains(seen, q) {
 			continue
 		}
 		if _, err := os.Lstat(q); err != nil {
-			if slices.Contains(set.Paths, p) {
+			if slices.Contains(paths, p) {
 				return nil, err
 			}
 			continue
