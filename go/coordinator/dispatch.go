@@ -1033,15 +1033,21 @@ func (e *dispatchExecution) projectID() *string {
 // raisePlacementDefects raises a Problem for each defect a skipped candidate
 // has shown for the whole persistence window. The observation is marked opened
 // only after the raise commits: a rolled-back pass raises it again next time.
-func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID string, now time.Time) {
+func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID string, now time.Time, autoReview ...bool) {
 	if a.defectProducer == nil {
 		return
 	}
+	// An Auto review is satisfied by any allowed route: a harness a host does not offer is not an install defect
+	// while another candidate can still place. An explicitly requested harness keeps the Problem.
+	autoSpare := len(autoReview) > 0 && autoReview[0] && !placementDefectWait(cs)
 	for _, c := range cs {
 		if c.Skipped == "" {
 			continue
 		}
 		if code, res := ClassifyCauseString(c.Cause); code != "" {
+			if autoSpare && code == RefusalHostReviewHarness {
+				continue
+			}
 			if p := a.defectProducer.Observe(now, res, code, c.Skipped, projectID); p != nil {
 				if err := problemRaise(q, "placement-defect", *p); err != nil {
 					log.Printf("placement defect raise %s: %v", p.Cause, err)
@@ -2297,7 +2303,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err != nil {
 			return err
 		}
-		a.raisePlacementDefects(q, cs, deref(e.projectID()), time.Now().UTC())
+		a.raisePlacementDefects(q, cs, deref(e.projectID()), time.Now().UTC(), e.Dispatch != nil && e.Dispatch.Reviewer == reviewAuto)
 		var reviewerRefusal string
 		if e.Dispatch != nil && e.Dispatch.Reviewer != "" && e.PipelineRunID == nil {
 			reviewerRefusal, err = reviewSessionRefusal(q, &e, reviewerSession.CreatedByExecutionID, k, cs)

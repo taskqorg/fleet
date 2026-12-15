@@ -231,3 +231,35 @@ func TestPlacementDefectObservationFollowsCommit(t *testing.T) {
 		t.Fatalf("next close: open %v, opened causes %v; want both cleared", placementDefectOpen(t, e, cause), producer.OpenedCauses("forge"))
 	}
 }
+
+// An unoffered review harness is no install defect for an Auto review while another candidate can still place;
+// an explicit harness, or an Auto review with every route defective, keeps the Problem.
+func TestPlacementDefectReviewHarnessAuto(t *testing.T) {
+	skipped := func() *candidate {
+		return &candidate{Reviewer: reviewClaude, Skipped: "invented-host does not advertise the claude harness", Cause: "host:invented-host:review-harness"}
+	}
+	waiting := &candidate{Reviewer: reviewCodex, Skipped: "invented-mac is overloaded", Cause: "host:invented-mac:overloaded"}
+	cause := defectProblemCause("host:invented-host", RefusalHostReviewHarness)
+	for _, tc := range []struct {
+		name string
+		cs   []*candidate
+		auto bool
+		want bool
+	}{
+		{"auto with a passing route", []*candidate{skipped(), waiting}, true, false},
+		{"auto with a free route", []*candidate{skipped(), {Reviewer: reviewCodex}}, true, false},
+		{"explicit harness", []*candidate{skipped(), waiting}, false, true},
+		{"auto, every route defective", []*candidate{skipped()}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			e.app.defectProducer = NewPlacementDefectProducer(time.Minute)
+			t0 := time.Now().UTC()
+			placementDefectPass(t, e, false, func(q *Request) { e.app.raisePlacementDefects(q, tc.cs, "", t0, tc.auto) })
+			placementDefectPass(t, e, false, func(q *Request) { e.app.raisePlacementDefects(q, tc.cs, "", t0.Add(time.Minute), tc.auto) })
+			if got := placementDefectOpen(t, e, cause); got != tc.want {
+				t.Fatalf("Problem open = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
