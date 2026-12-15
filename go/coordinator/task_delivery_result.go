@@ -1116,6 +1116,15 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 			return none, err
 		}
 		tailIDs = append(same.InterveningIds, tail.ID)
+		for _, executionID := range tailIDs {
+			turn, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &executionID})
+			if err != nil {
+				return none, err
+			}
+			if turn.Outcome != "" && turn.Outcome != "succeeded" {
+				return none, fail(409, "Work after the installed check reported a contradicting outcome")
+			}
+		}
 	}
 	// An admitted verifier cannot supply an implementation original the exact
 	// publisher still owes, even if a later provenance check rules out the pair.
@@ -1185,12 +1194,12 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 			return none, fail(409, "Work after the installed check needs its own required result evidence")
 		}
 	}
-	if verifierOnly {
-		return result, nil
-	}
 	required, err := installedContinuationOriginals(q, t, latest.ID)
 	if err != nil {
 		return none, err
+	}
+	if verifierOnly {
+		return result, nil
 	}
 	result.artifacts = append(result.artifacts, required...)
 	result.required = append(result.required, required...)
