@@ -147,6 +147,22 @@ func nameHTTPSpan(ctx context.Context, name string) {
 	}
 }
 
+// setHTTPSpanAttr tags the request's server span; values are fixed words, never request data.
+func setHTTPSpanAttr(ctx context.Context, key, value string) {
+	if s := obs.From(ctx); s != nil && s.Kind == obs.KindServer {
+		s.Set(key, value)
+	}
+}
+
+// observePhase times one stage of an operation as a child span (stage names, like boot.*, carry no request data).
+// Server span time outside its phase spans is the surrounding request handling.
+func observePhase(ctx context.Context, name string, f func(context.Context) error) error {
+	ctx, span := obs.Start(ctx, name, obs.KindInternal)
+	err := f(ctx)
+	span.End(err)
+	return err
+}
+
 // observeBrowserRequestArrival records entry independently of the server span's completion.
 func observeBrowserRequestArrival(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
