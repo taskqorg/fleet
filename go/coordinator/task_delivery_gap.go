@@ -31,6 +31,7 @@ const (
 	gapRecoveryLease     = "expired_recovery_lease"
 	gapHistoricalFailure = "historical_failure"
 	gapCheckNotAdmitted  = "live_check_not_admitted"
+	gapStoredOriginal    = "stored_original"
 )
 
 func retainedTaskInstallation(q *Request, t db.Task, cache *recoveryReadinessCache) (db.TaskDeliveryResult, deliveryMergedPR, bool, error) {
@@ -168,6 +169,17 @@ func checkInstalledAdmittedVerificationAttempts(q *Request, t db.Task, pr delive
 }
 
 func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
+	if err := experimentRefusal(q, t.ID, nil); err != nil {
+		return err
+	}
+	if plan.kind == gapStoredOriginal {
+		if _, err := settleTask(q, t.ID, ""); err != nil {
+			return err
+		}
+		return acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
+			policy: "stored report with a recorded gap: " + plan.detail,
+		})
+	}
 	if plan.autoAccept {
 		// This is the existing automatic acceptance path. The ordinary result
 		// selection and acceptance policy have already qualified this result.
@@ -207,6 +219,9 @@ func tryInstalledDisposition(q *Request, t db.Task, plan deliveredGap) (bool, er
 			return false, err
 		}
 		ready = recoveryControlReady(q, current, latest, "delivery", "complete_with_gap", true, false)
+	}
+	if ready == nil {
+		ready = experimentRefusal(q, current.ID, nil) // an experiment without a verdict is not ready
 	}
 	if err := ready; err != nil {
 		var refusal *HTTPError
@@ -259,6 +274,12 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 		// route a later verified result to its authorized acceptor.
 		return true, recordDeliveredGap(q, t, plan)
 	}
+	if err := experimentRefusal(q, t.ID, nil); err != nil {
+		if errors.As(err, &conflict) && conflict.Code == 409 {
+			return false, nil // an experiment without a verdict waits for one
+		}
+		return false, err
+	}
 	err = completeDeliveredWithGap(q, t, plan)
 	return err == nil, err
 }
@@ -272,19 +293,17 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 	if t.State == db.TaskStateFailed {
 		return planHistoricalDeliveryGap(q, t, cache)
 	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return deliveredGap{}, err
+	}
+	if err != nil || deref(proof.ProjectID) != deref(t.ProjectID) {
+		// Without a delivery to reconcile, a waiting task completes on its stored original.
+		return planStoredOriginalGap(q, t)
+	}
 	check, err := taskLiveCheck(t)
 	if err != nil {
 		return deliveredGap{}, err
-	}
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return deliveredGap{}, errAcceptanceDeliveryProof
-	}
-	if err != nil {
-		return deliveredGap{}, err
-	}
-	if deref(proof.ProjectID) != deref(t.ProjectID) {
-		return deliveredGap{}, errAcceptanceDeliveryProof
 	}
 	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil {
@@ -342,6 +361,54 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 		return deliveredGap{}, err
 	}
 	return planDeliveredGap(q, t, pr, check, key, deliveryPolicyForProject(q, deref(t.ProjectID)), attempts, true)
+}
+
+// planStoredOriginalGap completes a waiting task that has no delivery proof from
+// its stored original report; the recorded gap text says what was not proved.
+func planStoredOriginalGap(q *Request, t db.Task) (deliveredGap, error) {
+	if t.State != db.TaskStateWaiting {
+		return deliveredGap{}, errAcceptanceDeliveryProof
+	}
+	if t.HeldBy != nil {
+		return deliveredGap{}, fail(409, "The task is paused or Held")
+	}
+	if open, err := taskHasUnmergedChange(q, t.ID); err != nil {
+		return deliveredGap{}, err
+	} else if open {
+		return deliveredGap{}, errStoredGapOpenChange
+	}
+	originals, err := q.db().TaskOriginalArtifacts(q.ctx(), &t.ID)
+	if err != nil {
+		return deliveredGap{}, err
+	}
+	if len(originals) == 0 {
+		return deliveredGap{}, errAcceptanceDeliveryProof
+	}
+	plan := deliveredGap{kind: gapStoredOriginal}
+	for _, a := range originals {
+		plan.result.artifacts = append(plan.result.artifacts, a.ID)
+	}
+	return plan, nil
+}
+
+var errStoredGapOpenChange = fail(409, "The task has an open, unmerged PR or MR. Merge or close it before completing with a gap.")
+
+// taskHasUnmergedChange reports a PR or MR of the task that is open or not known to be merged:
+// an open delivery stage, or forge review refs with no merged delivery stage.
+func taskHasUnmergedChange(q *Request, taskID string) (bool, error) {
+	stages, err := taskDeliveryStages(q, []string{taskID})
+	if err != nil {
+		return false, err
+	}
+	switch stage := stages[taskID]; {
+	case openRecoveryDeliveryStage(stage):
+		return true, nil
+	case stage == contract.DeliveryStageMerged || stage == contract.DeliveryStageReleasing ||
+		stage == contract.DeliveryStageInstalling || stage == contract.DeliveryStageInstalled:
+		return false, nil
+	}
+	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{taskID})
+	return len(refs) != 0, err
 }
 
 func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, allowUnadmitted bool) (deliveredGap, error) {

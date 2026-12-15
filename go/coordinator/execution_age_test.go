@@ -444,3 +444,75 @@ func TestExecutionAgeStallCardNamesObservedState(t *testing.T) {
 		}
 	}
 }
+
+func TestStallCardTextNothingDeliveredAwaitingRecovery(t *testing.T) {
+	code := "T-INV-1"
+	task := db.Task{Code: &code, Title: "Invented task", WaitReason: ptr(awaitingRecovery)}
+	for _, lang := range []string{"en", "ru"} {
+		text := workStallCardText(workStallEvidence{Kind: "blocked", Blocker: nothingDelivered}, task, lang)
+		for _, want := range []string{"T-INV-1 Invented task", nothingDelivered, awaitingRecovery} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s card text = %q, want %q", lang, text, want)
+			}
+		}
+	}
+}
+
+func TestStallCardTextAlwaysNamesWaitReason(t *testing.T) {
+	task := db.Task{Title: "Invented task", WaitReason: ptr(awaitingRecovery)}
+	for _, e := range []workStallEvidence{
+		{Kind: "idle"}, {Kind: "question"}, {Kind: recoveryExhaustedStall}, {Kind: deliveryProofStall}, {Kind: handoffStall, Reason: "host wait detail"}, {Kind: silentStall},
+		{Kind: "blocked", Blocker: "failed"}, {Kind: "blocked", Blocker: "unknown_blocker"},
+	} {
+		if text := workStallCardText(e, task, "en"); !strings.Contains(text, awaitingRecovery) {
+			t.Errorf("%s/%s card text = %q", e.Kind, e.Blocker, text)
+		}
+	}
+}
+
+func TestEmptyAskGivesOneProblemPerProject(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, `INSERT INTO session (id,project_id) VALUES ('ask-a','hello-world'), ('ask-b','specq'), ('ask-none',NULL)`)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,session_id,project_id,host_id,directed_by)
+		SELECT id,'agent_run','running',id,project_id,$1,$2 FROM session WHERE id LIKE 'ask-%'`, host, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id=NULL WHERE id='ask-b'`) // project only on the session
+	first := &Request{app: e.app, person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:ask-a"}
+	if _, err := e.app.runOp(first, "ask", jsonBytes(doc{"executionId": "ask-a", "question": "Valid?", "requestId": "empty-ask-a"}), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []string{"ask-a", "ask-b", "ask-none"} { // ask-a reuses a request ID with blank text
+		q := &Request{app: e.app, person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:" + run}
+		_, err := e.app.runOp(q, "ask", jsonBytes(doc{"executionId": run, "question": "  ", "requestId": "empty-" + run}), nil)
+		if err == nil {
+			t.Fatalf("%s: empty ask was accepted", run)
+		}
+	}
+	rows, err := e.ownerStore.pool.Query(e.ctx, `SELECT coalesce(project_id,'') FROM problem WHERE data->>'cause' LIKE 'problem:empty-question:%' ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, p)
+	}
+	if want := []string{"", "hello-world", "specq"}; !slices.Equal(got, want) {
+		t.Fatalf("empty-ask Problems by project = %q, want %q", got, want)
+	}
+}
+
+func TestTelegramStallSummaryKeepsCause(t *testing.T) {
+	task := db.Task{Code: ptr("T-INV-1"), Title: "Fix API. Restore delivery", WaitReason: ptr(awaitingRecovery)}
+	for _, lang := range []string{"en", "ru"} {
+		text := workStallCardText(workStallEvidence{Kind: "blocked", Blocker: nothingDelivered}, task, lang)
+		if got := telegramCardSummary(text, true); !strings.Contains(got, awaitingRecovery) {
+			t.Errorf("%s summary = %q", lang, got)
+		}
+	}
+}

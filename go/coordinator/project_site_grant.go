@@ -196,7 +196,7 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 	if e.Dispatch != nil && deref(e.Dispatch.Access) == "write" && s.Access == "write" {
 		access = "write"
 	}
-	target, reason := selectSiteTarget(project.Config, project.Roles, s.Role, profile.ID, access, s.SiteTargetID)
+	target, reason := selectSiteTarget(project.Config, project.Roles, label, s.Role, profile.ID, access, s.SiteTargetID)
 	if target == nil {
 		return nil, s.Role, reason
 	}

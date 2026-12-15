@@ -9,14 +9,16 @@ WITH signals AS (
          WHEN lease.kind IS NOT NULL THEN lease.kind
          WHEN e.id IS NOT NULL THEN 'blocked'
          WHEN age.kind <> '' THEN age.kind
+         WHEN dp.kind <> '' THEN dp.kind
          ELSE '' END::text AS stall_kind,
     CASE WHEN q.id IS NOT NULL THEN 'Waiting for an overdue human answer'
          WHEN lease.kind IS NOT NULL THEN lease.reason
          WHEN e.id IS NOT NULL THEN coalesce(nullif(e.summary,''), 'The worker could not continue')
          WHEN age.kind <> '' THEN age.reason
+         WHEN dp.kind <> '' THEN dp.reason
          ELSE '' END::text AS reason,
     coalesce(q.asked_at + make_interval(secs => sqlc.arg(question_secs)::float8), lease.since, e.reported_at,
-      CASE WHEN age.kind <> '' THEN age.since END)::timestamptz AS since
+      CASE WHEN age.kind <> '' THEN age.since END, CASE WHEN dp.kind <> '' THEN dp.since END)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
     SELECT ex.id, CASE WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'Nothing delivered' ELSE coalesce(nullif(ex.data->'report'->>'summary',''),
@@ -74,7 +76,7 @@ WITH signals AS (
         AND qq.tombstoned_at IS NULL AND qq.id IS DISTINCT FROM p.question_id AND qq.kind <> 'rating'
         AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
       AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-        WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
+        WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
       AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
         AND x.state IN ('preparing','running','waiting') AND (x.task_id=t.id OR (x.task_id IS NULL AND EXISTS (
           SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id=t.id))))
@@ -122,6 +124,17 @@ WITH signals AS (
       )
     ORDER BY ax.seq DESC LIMIT 1
   ) age ON true
+  LEFT JOIN LATERAL (
+    -- A task waiting for delivery proof past the window names the proof it waits for and since when.
+    SELECT 'delivery_proof'::text AS kind,
+      'Waiting for ' || CASE WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'live-check proof'
+        ELSE 'delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC' AS reason,
+      d.state_at AS since
+    FROM task d
+    WHERE d.id=t.id AND d.state='waiting' AND d.wait_reason IN ('awaiting delivery proof (project delivery observer)',
+        'awaiting live-check proof (authorized verification execution)')
+      AND d.state_at <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(delivery_proof_secs)::float8)
+  ) dp ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
     AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
@@ -162,6 +175,13 @@ SELECT EXISTS (
   WHERE task_id=$1 AND state='open' AND tombstoned_at IS NULL
     AND addressed_to LIKE 'bot:%' AND asked_by IS DISTINCT FROM 'fleet'
 )::boolean;
+
+-- name: TaskStallPendingConnectionGrants :many
+-- Scoped access grants still asked for this task: the naming function says which connection each would provision.
+SELECT g.id
+FROM question qn JOIN access_grant g ON g.question_id=qn.id
+WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
+  AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id;
 
 -- name: TaskStallObservationSchedules :many
 -- A scheduled observation names its task and installed change. These
@@ -287,7 +307,7 @@ SELECT (EXISTS (
   WHERE t.state IN ('queued','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
     AND t.state_at <= sqlc.arg(since)::timestamptz
     AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task dep ON dep.id=d.depends_on_task_id
-      WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(dep.state, dep.wait_reason))
+      WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(dep.id))
     AND NOT EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL
       AND NOT (q.data ? 'stallEscalation'))
     AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id

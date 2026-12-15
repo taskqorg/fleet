@@ -421,7 +421,7 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
    AND qq.tombstoned_at IS NULL AND qq.kind IN ('agent_question','operator_decision','secret')
    AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
+   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
 ),false)::boolean AS allowed,a.deadline,a.explicit_retry,
  CASE WHEN $1::text IN (
        t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
@@ -1069,9 +1069,32 @@ func (q *Queries) TaskDeliveryVerifiedAt(ctx context.Context, arg TaskDeliveryVe
 	return verified_at, err
 }
 
+const taskDependencyCyclePath = `-- name: TaskDependencyCyclePath :one
+WITH RECURSIVE walk(id, path) AS (
+ SELECT p, ARRAY[$1::text, p] FROM unnest($2::text[]) p
+ UNION ALL
+ SELECT d.depends_on_task_id, w.path || d.depends_on_task_id FROM task_dependency d JOIN walk w ON d.task_id=w.id
+ WHERE d.kind='blocks' AND w.id<>$1::text AND NOT d.depends_on_task_id = ANY(w.path[2:])
+)
+SELECT coalesce((SELECT w.path FROM walk w WHERE w.id=$1::text ORDER BY cardinality(w.path) LIMIT 1), '{}')::text[] AS path
+`
+
+type TaskDependencyCyclePathParams struct {
+	Dependent     string
+	Prerequisites []string
+}
+
+// The shortest chain dependent -> prerequisite -> ... -> dependent a new blocks link would close; empty when none.
+func (q *Queries) TaskDependencyCyclePath(ctx context.Context, arg TaskDependencyCyclePathParams) ([]string, error) {
+	row := q.db.QueryRow(ctx, taskDependencyCyclePath, arg.Dependent, arg.Prerequisites)
+	var path []string
+	err := row.Scan(&path)
+	return path, err
+}
+
 const taskDependencyPending = `-- name: TaskDependencyPending :one
 SELECT d.depends_on_task_id FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason) ORDER BY d.depends_on_task_id LIMIT 1
+WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(b.id) ORDER BY d.depends_on_task_id LIMIT 1
 `
 
 func (q *Queries) TaskDependencyPending(ctx context.Context, taskID string) (string, error) {
@@ -1096,27 +1119,6 @@ func (q *Queries) TaskDependencyWaive(ctx context.Context, arg TaskDependencyWai
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const taskDependencyWouldCycle = `-- name: TaskDependencyWouldCycle :one
-WITH RECURSIVE reachable(id) AS (
- SELECT unnest($2::text[])
- UNION
- SELECT d.depends_on_task_id FROM task_dependency d JOIN reachable r ON d.task_id=r.id WHERE d.kind='blocks'
-)
-SELECT EXISTS (SELECT 1 FROM reachable WHERE id=$1::text)::boolean
-`
-
-type TaskDependencyWouldCycleParams struct {
-	Dependent     string
-	Prerequisites []string
-}
-
-func (q *Queries) TaskDependencyWouldCycle(ctx context.Context, arg TaskDependencyWouldCycleParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskDependencyWouldCycle, arg.Dependent, arg.Prerequisites)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const taskExecutionHasDeletedRequiredOriginal = `-- name: TaskExecutionHasDeletedRequiredOriginal :one
@@ -1684,7 +1686,7 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
  AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id
    WHERE s.task_id=t.id AND tr.enabled AND tr.name<>'' AND tr.next_at > now())
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
+   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
    AND (coalesce(qq.addressed_to,'') NOT LIKE 'bot:%' OR qq.kind='secret'
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>$1::timestamptz))

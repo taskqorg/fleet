@@ -128,7 +128,7 @@ SELECT (EXISTS (
   WHERE t.state IN ('queued','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
     AND t.state_at <= $1::timestamptz
     AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task dep ON dep.id=d.depends_on_task_id
-      WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(dep.state, dep.wait_reason))
+      WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(dep.id))
     AND NOT EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL
       AND NOT (q.data ? 'stallEscalation'))
     AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id
@@ -376,6 +376,34 @@ func (q *Queries) TaskStallPausedPrerequisite(ctx context.Context, taskID string
 	return column_1, err
 }
 
+const taskStallPendingConnectionGrants = `-- name: TaskStallPendingConnectionGrants :many
+SELECT g.id
+FROM question qn JOIN access_grant g ON g.question_id=qn.id
+WHERE qn.task_id=$1 AND qn.state='open' AND qn.tombstoned_at IS NULL
+  AND g.state='asked' AND g.deleted_at IS NULL AND g.project_id=qn.project_id
+`
+
+// Scoped access grants still asked for this task: the naming function says which connection each would provision.
+func (q *Queries) TaskStallPendingConnectionGrants(ctx context.Context, taskID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskStallPendingConnectionGrants, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskStallSignals = `-- name: TaskStallSignals :many
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,
@@ -387,14 +415,16 @@ WITH signals AS (
          WHEN lease.kind IS NOT NULL THEN lease.kind
          WHEN e.id IS NOT NULL THEN 'blocked'
          WHEN age.kind <> '' THEN age.kind
+         WHEN dp.kind <> '' THEN dp.kind
          ELSE '' END::text AS stall_kind,
     CASE WHEN q.id IS NOT NULL THEN 'Waiting for an overdue human answer'
          WHEN lease.kind IS NOT NULL THEN lease.reason
          WHEN e.id IS NOT NULL THEN coalesce(nullif(e.summary,''), 'The worker could not continue')
          WHEN age.kind <> '' THEN age.reason
+         WHEN dp.kind <> '' THEN dp.reason
          ELSE '' END::text AS reason,
     coalesce(q.asked_at + make_interval(secs => $1::float8), lease.since, e.reported_at,
-      CASE WHEN age.kind <> '' THEN age.since END)::timestamptz AS since
+      CASE WHEN age.kind <> '' THEN age.since END, CASE WHEN dp.kind <> '' THEN dp.since END)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
     SELECT ex.id, CASE WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'Nothing delivered' ELSE coalesce(nullif(ex.data->'report'->>'summary',''),
@@ -452,7 +482,7 @@ WITH signals AS (
         AND qq.tombstoned_at IS NULL AND qq.id IS DISTINCT FROM p.question_id AND qq.kind <> 'rating'
         AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
       AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-        WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
+        WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
       AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
         AND x.state IN ('preparing','running','waiting') AND (x.task_id=t.id OR (x.task_id IS NULL AND EXISTS (
           SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id=t.id))))
@@ -500,20 +530,32 @@ WITH signals AS (
       )
     ORDER BY ax.seq DESC LIMIT 1
   ) age ON true
+  LEFT JOIN LATERAL (
+    -- A task waiting for delivery proof past the window names the proof it waits for and since when.
+    SELECT 'delivery_proof'::text AS kind,
+      'Waiting for ' || CASE WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'live-check proof'
+        ELSE 'delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC' AS reason,
+      d.state_at AS since
+    FROM task d
+    WHERE d.id=t.id AND d.state='waiting' AND d.wait_reason IN ('awaiting delivery proof (project delivery observer)',
+        'awaiting live-check proof (authorized verification execution)')
+      AND d.state_at <= $2::timestamptz - make_interval(secs => $6::float8)
+  ) dp ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
-    AND ($6::text IS NULL OR t.id=$6::text)
+    AND ($7::text IS NULL OR t.id=$7::text)
 )
 SELECT task_id, project_id, code, title, execution_id, question_id, question_kind, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
 `
 
 type TaskStallSignalsParams struct {
-	QuestionSecs float64
-	NowAt        pgtype.Timestamptz
-	Started      pgtype.Timestamptz
-	HandoffSecs  float64
-	SilentSecs   float64
-	TaskID       *string
+	QuestionSecs      float64
+	NowAt             pgtype.Timestamptz
+	Started           pgtype.Timestamptz
+	HandoffSecs       float64
+	SilentSecs        float64
+	DeliveryProofSecs float64
+	TaskID            *string
 }
 
 type TaskStallSignalsRow struct {
@@ -538,6 +580,7 @@ func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsPara
 		arg.Started,
 		arg.HandoffSecs,
 		arg.SilentSecs,
+		arg.DeliveryProofSecs,
 		arg.TaskID,
 	)
 	if err != nil {

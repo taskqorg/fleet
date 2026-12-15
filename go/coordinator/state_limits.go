@@ -28,6 +28,8 @@ const (
 	recoveryWindow = 90 * time.Minute
 	// questionStallLimit: an open owner question on an open task becomes a stall.
 	questionStallLimit = 30 * time.Minute
+	// deliveryProofStallLimit: a task waiting for delivery or live-check proof this long becomes a delivery_proof stall.
+	deliveryProofStallLimit = 30 * time.Minute
 	// problemOwnerLimit: an open Problem with nobody able to act gets the next actor.
 	problemOwnerLimit = 30 * time.Minute
 	// problemStuckLimit: a Problem working this long without a change turns stuck.

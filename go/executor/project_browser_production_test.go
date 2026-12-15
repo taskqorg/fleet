@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -481,6 +482,105 @@ func TestProjectBrowserManagedGenerationFence(t *testing.T) {
 	}
 }
 
+// Capture follows the active origin in the same browser and tags the PNG for storage.
+func TestProjectBrowserSiteCapture(t *testing.T) {
+	dir := t.TempDir()
+	module := filepath.Join(dir, "fixture.cjs")
+	noErr(t, os.WriteFile(module, []byte(browserProductionFixture), 0o600))
+	t.Setenv("FLEET_PLAYWRIGHT_MODULE", module)
+	t.Setenv("FLEET_BROWSER_EXECUTABLE", module)
+	t.Setenv("FLEET_BROWSER_BINDINGS", "")
+	for _, tc := range []struct {
+		project, origin, target string
+		wantCapture             bool
+	}{
+		{"cs", "https://dev-next.cyprus.bz", "dev-next", true},
+		{"cs", "https://dev-next.cyprus.bz", "dev-admin", false},
+		{"cs", "https://dev-next.cyprus.bz", "", false},
+		{"cs", "https://cyprus.bz", "dev-next", false},
+		{"cs", "https://cyprus.bz", "production", false},
+		{"other", "https://dev-next.cyprus.bz", "dev-next", false},
+	} {
+		cfg, err := browserConfig(M{"projectId": tc.project}, tc.origin, tc.target)
+		noErr(t, err)
+		if capture := jIsTrue(jObj(cfg, "production"), "capture"); capture != tc.wantCapture {
+			t.Errorf("%s %s %q: grant capture = %t, want %t", tc.project, tc.origin, tc.target, capture, tc.wantCapture)
+		}
+	}
+	const origin = "https://dev-next.cyprus.bz"
+	const other = "https://other.invalid"
+	cfg, err := browserConfig(M{"projectId": "cs"}, origin, contract.CyprusCaptureTargetID)
+	noErr(t, err)
+	captureDir := t.TempDir()
+	cfg["captureDir"], cfg["siteCaptureFixture"] = captureDir, true
+	pipe, err := browserPipe(M{"production": M{"origin": origin,
+		"headers":        []M{{"name": "X-DAM-Verification-Token", "value": damBrowserToken}, {"name": "X-DAM-Aux", "value": "invented-dam-secondary"}},
+		"readinessProbe": M{"path": "/api/ready", "method": "GET", "status": 200}}})
+	noErr(t, err)
+	defer pipe.Close()
+	cmd := browserCommand(cfg, dir, false)
+	cmd.ExtraFiles = []*os.File{pipe}
+	// Production binds one HTTPS origin today. Add a second granted origin only
+	// in this adapter fixture to exercise scope changes within the same context.
+	cmd.Args[2] += "\nallowed.add(" + enc(other) + ");"
+	var calls strings.Builder
+	encoder := json.NewEncoder(&calls)
+	for i, call := range []struct {
+		name string
+		args M
+	}{
+		{"navigate", M{"url": other}},
+		{"screenshot", M{}},
+		{"navigate", M{"url": origin}},
+		{"screenshot", M{}},
+		{"navigate", M{"url": other}},
+		{"screenshot", M{}},
+		{"close", M{}},
+	} {
+		noErr(t, encoder.Encode(M{"id": i + 1, "method": "tools/call", "params": M{"name": call.name, "arguments": call.args}}))
+	}
+	cmd.Stdin = strings.NewReader(calls.String())
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("adapter failed: %v\n%s", err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 7 {
+		t.Fatalf("expected 7 replies, got %s", out)
+	}
+	for i, line := range lines {
+		reply := decM(line)
+		if i == 1 || i == 5 {
+			if !strings.Contains(jStr(reply, "error", "message"), "[capture-denied]") {
+				t.Fatalf("other origin screenshot was not denied: %s", line)
+			}
+		} else if reply["error"] != nil {
+			t.Fatalf("call %d failed: %s", i+1, line)
+		}
+	}
+	content := jArr(jObj(decM(lines[3]), "result"), "content")
+	result := decM(jStr(content[0], "text"))
+	path := jStr(result, "path")
+	tagged, err := isSiteScreenshot(path)
+	noErr(t, err)
+	if !jIsTrue(result, "possiblePersonalData") || !tagged {
+		t.Fatalf("site screenshot missing personal data classification: %v", result)
+	}
+	file, err := os.Open(path)
+	noErr(t, err)
+	defer file.Close()
+	img, err := png.Decode(file)
+	noErr(t, err)
+	if img.Bounds().Dx() != 1 || img.Bounds().Dy() != 1 {
+		t.Fatalf("unexpected screenshot dimensions: %v", img.Bounds())
+	}
+	files, err := os.ReadDir(captureDir)
+	noErr(t, err)
+	if len(files) != 1 {
+		t.Fatalf("expected only the opted-in screenshot, got %d capture directories", len(files))
+	}
+}
+
 // Browser diagnostics must classify terminal events without exposing request data
 // or propagating a correlation header to anything except a same-origin read.
 func TestProjectBrowserRequestOutcomes(t *testing.T) {
@@ -738,7 +838,17 @@ const page = {
   setContent: async () => {},
   title: async () => process.argv[2] === 'check' ? 'Fleet readiness' : token,
   locator: () => ({innerText:async()=>token+' '+auxToken+' '+cookie}),
+  on: () => {},
+  off: () => {},
+  screenshot: async () => Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC', 'base64'),
   goto: async url => {
+    if (cfg.siteCaptureFixture) {
+      const hop = await request(url);
+      assert.equal(hop.method, 'Fetch.continueRequest');
+      assert.deepEqual(hop.values, url === origin ? expected : {});
+      pageURL = url;
+      return;
+    }
     if (cfg.navigationMarker) {
       await authenticated(url);
       fs.appendFileSync(cfg.navigationMarker, url+'\n');

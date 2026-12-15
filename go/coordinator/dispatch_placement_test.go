@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"fleet/contract"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // FLT-80: a dispatch pass spreads coding and review starts over equally preferred routes.
@@ -525,5 +527,91 @@ func TestAntigravitySandboxWriteCapabilityCheck(t *testing.T) {
 	_, missing = contract.MissingCapability([]string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityAntigravitySandboxWriteV1)}, contract.StartNeeds{AntigravitySandboxWrite: true})
 	if missing {
 		t.Fatal("host with CapabilityAntigravitySandboxWriteV1 should not be missing capability")
+	}
+}
+
+// T-FLT-1115: a hard refusal at the native home must not mask an eligible alternate.
+func TestDispatchHardHomeRefusal(t *testing.T) {
+	const homeID = "owner-mac"
+	k := &dispatchContext{hosts: map[string]dispatchHost{homeID: {ID: homeID}}}
+	for _, tc := range []struct {
+		code  RefusalCode
+		cause string
+	}{
+		{RefusalHostPathMissing, "path-missing"},
+		{RefusalHostTool, "tool:example"},
+		{RefusalHostCapabilityVersion, "attachments-version"},
+		{RefusalHostStartAccess, "start-access"},
+		{RefusalHostWorktreeReadOnly, "worktree-readonly"},
+	} {
+		t.Run(string(tc.code), func(t *testing.T) {
+			home := &candidate{Host: homeID}
+			skipCandidate(home, tc.code, "host:"+homeID+":"+tc.cause, "home cannot run this work")
+			alternate := &candidate{Host: "linux-worker"}
+			d := dispatchSpec{Last: ptr(homeID), Branch: ptr(true)}
+			routes := (&App{}).placeContinuation([]*candidate{alternate, home}, k, d, nil, &dispatchExecution{TaskID: ptr("fixture-task")}, 0, false)
+			best, wait, held := dispatchChoice(routes)
+			if best != alternate || wait != nil || held != nil || best.move == nil || best.move.Cause != home.Cause || best.move.Note == "" {
+				t.Fatalf("hard refusal did not move the continuation: best=%+v wait=%+v held=%+v", best, wait, held)
+			}
+		})
+	}
+}
+
+// T-FLT-1115: the persisted wait and start command must reflect the fallback,
+// even for an older queued resume with its native home stored as the dispatch host.
+func TestDispatchHardHomeWaitAndHandoff(t *testing.T) {
+	e := retryFixture(t)
+	const session, run = "resume-fixture", "resume-run"
+	lifecycleSQL(t, e, `
+	 INSERT INTO task(id,project_id,title,state,directed_by)
+	 VALUES ('resume-task','desiign','Continue the invented fixture','in_progress',$1);
+	 INSERT INTO session(id,project_id,task_id,directed_by,payload)
+	 VALUES ('resume-fixture','desiign','resume-task',$1,
+	  '{"role":"worker","branch":true,"agentConfig":{"harness":"claude"},"nativeSessionId":"old-thread"}');
+	 INSERT INTO execution(id,kind,state,project_id,task_id,session_id,directed_by,host_id,account_id,harness,started_at,data)
+	 VALUES ('prior-turn','agent_run','succeeded','desiign','resume-task','resume-fixture',$1,'retry-a','acct-retry-a','claude',now(),
+	  '{"effectiveAccount":{"accountId":"acct-retry-a","binding":"test-login"}}');
+	 INSERT INTO message(id,session_id,execution_id,text)
+	 VALUES ('prior-request','resume-fixture','prior-turn','Retained request from the first host');
+	 INSERT INTO execution(id,kind,state,project_id,task_id,session_id,directed_by,model,data)
+	 VALUES ('resume-run','agent_run','preparing','desiign','resume-task','resume-fixture',$1,'sonnet[1m]',
+	  '{"dispatch":{"harness":"claude","host":"retry-a","projectId":"desiign","branch":true,"last":"retry-a","lastAccount":"acct-retry-a","lastBinding":"test-login","input":"Continue at /home/fixture/repo"}}');
+	 UPDATE host_observation SET payload=payload || '{"platform":"darwin","hostPaths":[]}' WHERE id='retry-a';
+	 UPDATE host_observation SET payload=payload || '{"platform":"linux","hostPaths":["/home/fixture/repo"]}' WHERE id='retry-b';
+	 UPDATE session SET host_id='retry-a' WHERE id='resume-fixture';`, pgx.QueryExecModeSimpleProtocol, testOwnerEmail)
+	dispatch := func() {
+		t.Helper()
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dispatch()
+	var assigned *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT host_id FROM execution WHERE id=$1`, run).Scan(&assigned); err != nil || assigned != nil {
+		t.Fatalf("explicitly pinned session moved: host=%v err=%v", assigned, err)
+	}
+	lifecycleSQL(t, e, `UPDATE session SET host_id=NULL WHERE id='resume-fixture';
+	 UPDATE host SET intake='paused' WHERE host_id='retry-b';`)
+	dispatch()
+	var detail string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'waitDetail' FROM execution WHERE id=$1 AND host_id IS NULL`, run).Scan(&detail); err != nil ||
+		!strings.Contains(detail, "retry-a: The task names /home/fixture/repo") || !strings.Contains(detail, "retry-b:") {
+		t.Fatalf("wait detail = %q, %v; expected path refusal and paused alternate", detail, err)
+	}
+	lifecycleSQL(t, e, `UPDATE host SET intake='all' WHERE host_id='retry-b'`)
+	dispatch()
+	var cmdHost, cmdSession string
+	var raw json.RawMessage
+	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT host_id,session_id,payload->'payload' FROM command WHERE execution_id=$1 AND kind='start'`, run).
+		Scan(&cmdHost, &cmdSession, &raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := agentView[contract.StartPayload](raw)
+	if cmdHost != "retry-b" || cmdSession != session || payload.NativeSessionId != nil ||
+		!strings.Contains(deref(payload.Text), "Retained request from the first host") || !strings.Contains(deref(payload.Text), "Continue at /home/fixture/repo") ||
+		contract.SessionBranch(contract.ProjectContext{}, cmdSession) != "fleet/"+session || (payload.Branch != nil && !*payload.Branch) {
+		t.Fatalf("alternate lost the managed branch or handoff: host=%s session=%s native=%v text=%q", cmdHost, cmdSession, payload.NativeSessionId, deref(payload.Text))
 	}
 }

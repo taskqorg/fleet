@@ -15,7 +15,7 @@ const timeout=cfg.timeoutMs || 60000;
 const problems = {
   deniedOrigin: ['denied', 'origin-denied', 'Use a granted URL. Close the private scene first if one is open.'],
   deniedTool: ['denied', 'tool-or-route-denied', 'Use a tool and route allowed by the current grant.'],
-  deniedCapture: ['denied', 'capture-denied', 'Open a private scene or a granted loopback preview in a fresh browser.'],
+  deniedCapture: ['denied', 'capture-denied', 'Open an opted-in site, private scene, or granted loopback preview in a fresh browser.'],
   diagnosticOpen: ['denied', 'browser-already-open', 'Close the browser before starting request outcome capture.'],
   authority: ['denied', 'authority-changed', 'Verify the project browser grant before opening the page again.'],
   noPage: ['failed', 'page-not-open', 'Open a granted URL or private scene first.'],
@@ -615,7 +615,7 @@ const tools = [
   actionTool('press', 'Send a trusted Playwright key or chord such as Escape, ArrowDown, Space, Enter or Shift+Tab. Optionally focus a unique locator first.', {key:{type:'string'},selector:{type:'string'}}, ['key']),
   actionTool('drag', 'Perform a trusted pointer drag from a unique source locator to a unique target locator. Optional steps interpolate pointer movement (default 10).', {source:{type:'string'},target:{type:'string'},steps:{type:'integer',minimum:1}}, ['source','target']),
   {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, both at device scale 1 with reduced motion.',inputSchema:{type:'object',properties:{viewport:{enum:['desktop','mobile']},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
-  {name:'screenshot',description:'Capture a granted loopback preview viewport or an optional unique Playwright locator as PNG. Use a fresh browser after production. Returns a run-private path and pixel dimensions for artifact_save.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},additionalProperties:false}},
+  {name:'screenshot',description:'Capture a granted loopback preview or opted-in HTTPS site as PNG. Pass a unique Playwright selector for an element. Use a fresh browser for previews after production. Returns a run-private path and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},additionalProperties:false}},
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
 const damChecks = new Map([
@@ -766,12 +766,18 @@ function loopbackPreview(raw) {
   const origin = new URL(raw);
   return origin.protocol === 'http:' && ['localhost','127.0.0.1'].includes(origin.hostname);
 }
-function requirePreview(current, beforeCapture = false) {
+function requirePreview(current, beforeCapture = false, allowSite = false) {
   requireScopedPage(current);
-  if (activeScene) return;
-  if(usedProduction || !loopbackPreview(current.url())) throw new BrowserProblem('deniedCapture', beforeCapture);
+  if (activeScene) return false;
+  const url = current.url();
+  if (allowSite && cfg.production?.capture === true && !damOrigin &&
+      requestOrigin(url) === cfg.production.origin) return true;
+  if (usedProduction || !loopbackPreview(url)) throw new BrowserProblem('deniedCapture', beforeCapture);
+  return false;
 }
-function savePNG(png, checkpoint) {
+// PNG tEXt chunk (keyword Fleet, value Possible personal data), including length and CRC.
+const personalDataChunk = Buffer.from('0000001c74455874466c65657400506f737369626c6520706572736f6e616c20646174616c8a9930','hex');
+function savePNG(png, checkpoint, possiblePersonalData) {
   const root = cfg.captureDir;
   if(!root || !path.isAbsolute(root) || !fs.lstatSync(root).isDirectory()) throw Error('capture directory unavailable');
   if(png.length < 33 || png.subarray(0,8).toString('hex') !== '89504e470d0a1a0a' ||
@@ -780,8 +786,9 @@ function savePNG(png, checkpoint) {
   const height = png.readUInt32BE(20);
   if(!width || !height) throw Error('invalid screenshot dimensions');
   const dir = fs.mkdtempSync(path.join(root,'browser-capture-'));
-  const file = path.join(dir,'screenshot.png');
+  const file = path.join(dir,possiblePersonalData ? 'screenshot-possible-personal-data.png' : 'screenshot.png');
   try {
+    if (possiblePersonalData) png = Buffer.concat([png.subarray(0,33),personalDataChunk,png.subarray(33)]);
     fs.writeFileSync(file,png,{flag:'wx',mode:0o600});
     if (checkpoint) fs.renameSync(file, checkpoint);
   } catch(error) {
@@ -789,7 +796,7 @@ function savePNG(png, checkpoint) {
     throw error;
   }
   if (checkpoint) fs.rmdirSync(dir);
-  return textResult({path:checkpoint ?? file,width,height});
+  return textResult({path:checkpoint ?? file,width,height,...(possiblePersonalData ? {possiblePersonalData:true} : {})});
 }
 function validCapture(args) {
   return args && typeof args === 'object' && !Array.isArray(args) &&
@@ -799,7 +806,8 @@ function validCapture(args) {
 async function screenshot(current, args, signal, checkpoint, assert) {
   if (!validCapture(args)) throw new BrowserProblem('invalid', true);
   const {selector} = args;
-  requirePreview(current, true);
+  const allowSite = checkpoint === undefined;
+  const possiblePersonalData = requirePreview(current, true, allowSite);
   let navigated = false;
   const onNavigation = frame => {if(frame === current.mainFrame()) navigated = true;};
   current.on('framenavigated',onNavigation);
@@ -814,11 +822,13 @@ async function screenshot(current, args, signal, checkpoint, assert) {
     // Playwright waits for fonts in the captured frame and settles CSS/Web Animations for the PNG.
     const options = {type:'png',animations:'disabled',caret:'hide',scale:'css',timeout};
     const png = await (selector === undefined ? current.screenshot(options) : current.locator(selector).screenshot(options));
-    requirePreview(current);
-    if(navigated) throw Error('page navigated during capture');
+    if (possiblePersonalData) await requireGeneration();
+    if (requirePreview(current, false, allowSite) !== possiblePersonalData || navigated) {
+      throw Error('page navigated during capture');
+    }
     // Publish bytes only after the final scope check. No asynchronous write can outlive a timed-out call.
     signal.throwIfAborted();
-    return savePNG(png, checkpoint);
+    return savePNG(png, checkpoint, possiblePersonalData);
   } finally {
     current.off('framenavigated',onNavigation);
   }

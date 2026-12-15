@@ -671,6 +671,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}
+	if reportOnlyTask(t) {
+		proof.TaskID = "" // a report-only task has no delivery to reconcile
+	}
 	deadlineWake, err := reconcileAutomaticTurns(q, now, t, recovery, proof)
 	if err != nil {
 		return "", time.Time{}, err
@@ -898,7 +901,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return "", time.Time{}, err
 		}
 		switch reason := deref(current.WaitReason); reason {
-		case awaitingDeliveryProof, awaitingLiveCheckProof, awaitingAcceptancePolicy:
+		case awaitingDeliveryProof:
+			if !reportOnlyTask(current) {
+				return reason, time.Time{}, nil
+			}
+		case awaitingLiveCheckProof, awaitingAcceptancePolicy:
 			return reason, time.Time{}, nil
 		}
 	}
@@ -1010,6 +1017,10 @@ func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, lates
 	}
 	if _, retained := deliveredTaskResultOf(current); retained && deref(current.WaitReason) == deliveredResult {
 		return deliveredResult, time.Time{}, nil
+	}
+	// The installed path wins: an installed delivery never expires into recovery_exhausted.
+	if _, _, installed, err := retainedTaskInstallation(q, current, nil); err != nil || installed {
+		return "delivery installed", time.Time{}, err
 	}
 	if !taskCanReviewResult(current) || deref(current.WaitReason) == awaitingImplementation {
 		return "existing task lifecycle", time.Time{}, nil

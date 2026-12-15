@@ -63,9 +63,6 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		return nil, fail(400, "Expected requestId")
 	}
 	question := deref(r.Question)
-	if question == "" {
-		return nil, fail(400, "Expected question")
-	}
 	taskLaunch := isTrue(r.TaskLaunch)
 	link, err := q.db().AgentExecutionLink(q.ctx(), eid)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -98,6 +95,16 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 			return nil, err
 		}
 	}
+	s, err := sessionByID(q, e.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if projectID == "" {
+		projectID = s.ProjectID
+	}
+	if strings.TrimSpace(question) == "" {
+		return nil, refuseEmptyQuestion(q, "agent", taskID, projectID, "execution:"+eid)
+	}
 	if old, err := agentQuestionsList(q, db.AgentQuestionsParams{ExecutionID: &eid, RequestID: &rid}); err != nil {
 		return nil, err
 	} else if len(old) > 0 {
@@ -107,13 +114,7 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 		}
 		return recOf(old[0]), nil
 	}
-	s, err := sessionByID(q, e.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if projectID == "" {
-		projectID = s.ProjectID
-	}
+
 	options, err := questionOptions(r.Options)
 	if err != nil {
 		return nil, err
@@ -307,6 +308,21 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 		}
 		if !current {
 			return reject("invalid_live_check", "The registered live-check key is stale or belongs to another execution.")
+		}
+	}
+	if outcome == "succeeded" {
+		link, err := q.db().AgentExecutionLink(q.ctx(), eid)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		if taskID := deref(link.TaskID); taskID != "" {
+			incoming := deref(summary) // the report being submitted, never an earlier one
+			var refused *HTTPError
+			if err := experimentRefusal(q, taskID, &incoming); errors.As(err, &refused) && refused.Code == 409 {
+				return reject(experimentVerdictCode, refused.Msg+" Add them to the worker_done summary.")
+			} else if err != nil {
+				return none, err
+			}
 		}
 	}
 	var completionAdvice string

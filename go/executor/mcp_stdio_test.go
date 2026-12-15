@@ -46,6 +46,10 @@ func TestMain(m *testing.M) {
 					return snapshotProcesses()
 				}
 			}
+			if os.Args[1] == "run-worker" && len(os.Args) > 2 && filepath.Base(os.Args[2]) == "quota-stop" {
+				// TestWorkerReportsAntigravityQuotaStop tests the ACP protocol, not the guard: no bwrap needed on the runner.
+				harnessGuard = func(*exec.Cmd) error { return nil }
+			}
 			main()
 			os.Exit(0)
 		case "mcp-fixture":

@@ -193,9 +193,11 @@ The adapter creates a clean temporary browser context, closes service-worker tar
 
 `emulate` accepts `viewport` (`desktop` for 1440×900 or `mobile` for 390×844) and `colorScheme` (`dark` or `light`). It sets Chromium's layout viewport at device scale 1 and enables reduced motion. Call before navigation to set the initial media preferences or after navigation to reflow the current page.
 
-`screenshot` captures the active granted loopback preview viewport. Pass a unique Playwright `selector` to capture an element. Capture waits for fonts and disables CSS and Web Animations. Use a fresh browser after a production request, including a request initiated by a preview, so authenticated pixels stay out of preview artifacts. Use fixture data suitable for retention because images preserve rendered content.
+`screenshot` captures an active granted loopback preview or an HTTPS site whose exact origin has the owner's capture opt-in. Pass a unique Playwright `selector` to capture an element. Capture waits for fonts and disables CSS and Web Animations. Loopback previews still require a fresh browser after a production request, including a request initiated by a preview.
 
-The result contains `path`, `width` and `height` in PNG pixels. The returned path is a private file staged under the execution's temporary directory. Inspect it through the harness and pass it to `artifact_save` with media type `image/png` before the execution ends. `close` cleans the browser profile. Execution cleanup removes the staged files.
+Decision 1B (T-FLT-1110, 2026-12-16) opts in only the `cs` grant for `https://dev-next.cyprus.bz`, which holds a copy of real data. See [site access grants](contracts/managed-browser.md#site-access-grants).
+
+The result contains `path`, `width` and `height` in PNG pixels. An opted-in site screenshot also returns `possiblePersonalData: true`. Pass the returned run-private path directly to `artifact_save` before the execution ends. Fleet marks the stored site screenshot as possibly containing personal data and limits artifact transfers to the source project. `close` cleans the browser profile. Execution cleanup removes the staged files.
 
 `project_readiness` checks applicable configured managed account HOMEs. The `coding-worker` profile is intended for ordinary repository work; projects select it through their configurable worker role. The Lab baseline remains unchanged.
 

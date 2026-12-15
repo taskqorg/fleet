@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -640,6 +641,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		projectManual, forgeLinked, liveCheck, failedCheck, rejected, missingReport, existingOffer, queuedRecovery, earlierReport bool
 		humanOffer, settledWake, changedSelection, invalidPolicy                                                                  bool
 		displacedCheck                                                                                                            bool
+		summary                                                                                                                   string // the work report; empty is the default
+		noVerdict                                                                                                                 bool   // an experiment delivery the verdict owner refuses
 	}{
 		{name: "worker report", requirements: "{}"},
 		{name: "forge-linked worker report", requirements: "{}", forgeLinked: true},
@@ -666,6 +669,9 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		{name: "existing offer without work report", requirements: "{}", missingReport: true, existingOffer: true},
 		{name: "manual delivery without work report", requirements: `{"autoAccept":false}`, missingReport: true, humanOffer: true},
 		{name: "task requires live check before manual offer", requirements: `{"autoAccept":false}`, missingReport: true, liveCheck: true, humanOffer: true},
+		{name: "experiment delivery with verdict", requirements: `{"experiment":true}`, summary: experimentValidVerdict},
+		{name: "experiment delivery without verdict", requirements: `{"experiment":true}`, noVerdict: true},
+		{name: "experiment gap without verdict", requirements: `{"experiment":true}`, gapRecovery: recoveryRetryRefused, noVerdict: true},
 		{name: "reportless wrapper cannot supersede verified earlier report", requirements: `{"visualImpact":"nonvisual","verificationEvidence":true}`, liveCheck: true, earlierReport: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -703,6 +709,11 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				t.Helper()
 				exec(t, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,ended_at,data,directed_by)
 					VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,jsonb_build_object('finishedAt',$6::bigint),$7)`, eid, project, id, sid, end, end.UnixMilli(), testOwnerEmail)
+				if tc.noVerdict && reportOutcome == "succeeded" {
+					// A stored success without a verdict, as retained before the rule: worker_done would refuse it now.
+					exec(t, `UPDATE execution SET data=data||'{"report":{"outcome":"succeeded","summary":"Confirmed task result"}}' WHERE id=$1`, eid)
+					reportOutcome = ""
+				}
 				if reportOutcome == "" {
 					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 						_, err := settleIdleTask(q, id)
@@ -712,7 +723,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					}
 					return
 				}
-				body := doc{"outcome": reportOutcome, "summary": "Confirmed task result"}
+				body := doc{"outcome": reportOutcome, "summary": cmp.Or(tc.summary, "Confirmed task result")}
 				if liveKey != "" {
 					body["liveCheck"] = liveKey
 				}
@@ -914,6 +925,13 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				}
 				runLifecycleWake(t, e, "task:"+id, reconcileAt)
 				task := get()
+				if tc.noVerdict {
+					// Automatic gap completion does not complete an experiment without a verdict.
+					if task.State == "completed" || task.AcceptedAt != nil {
+						t.Fatalf("experiment without a verdict completed with a gap: %s", task.State)
+					}
+					return
+				}
 				if tc.missingReport {
 					if task.State == "completed" {
 						t.Fatal("a fixture gap cannot replace a successful work result")
@@ -1120,6 +1138,13 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					t.Fatalf("malformed policy must wait for correction, got %s (%s), %d open questions",
 						got.State, deref(got.WaitReason), questionCount())
 				}
+				return
+			}
+			if tc.noVerdict {
+				if got := get(); got.State == "completed" || got.AcceptedAt != nil {
+					t.Fatalf("experiment without a verdict was completed: %s", got.State)
+				}
+				assertTaskRecoveryProblem(t, e, id, "delivery", "no verdict, no close")
 				return
 			}
 			if tc.changedSelection {

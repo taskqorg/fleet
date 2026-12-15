@@ -141,6 +141,13 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 			return "", err
 		}
 	}
+	if e.TaskID != "" && e.OwnerOnlyReason == ownerOnlyConnectionGrant {
+		// The pending scoped grant request is the owner's decision for this missing
+		// connection; a second generic card would duplicate it.
+		if covered, err := pendingGrantProvisions(q, t.ID, e.BlockedConnection); err != nil || covered {
+			return "", err
+		}
+	}
 	owner := ownerEmail(q)
 	if owner == "" {
 		return "", errors.New("work stall: Fleet owner is unavailable")
@@ -159,9 +166,10 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if err != nil {
 		return "", err
 	}
-	var options []string
+	var options, explain []string
 	for _, action := range d.Actions {
 		options = append(options, say(lang, "stall_"+action, ""))
+		explain = append(explain, "• "+say(lang, "stall_"+action, "")+": "+say(lang, "stall_do_"+action, ""))
 	}
 	d.Escalation = "work-stall"
 	text := workStallCardText(e, t, lang)
@@ -172,6 +180,9 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 		}
 		d.Escalation = "only-you"
 		text += " " + say(lang, "stall_no_recovery", "")
+	}
+	if len(explain) > 0 {
+		text += "\n\n" + strings.Join(explain, "\n")
 	}
 	if e.QuestionID != "" {
 		source, err := q.db().TaskQuestion(q.ctx(), e.QuestionID)
@@ -390,24 +401,38 @@ func addWorkStallCardEvidence(q *Request, p db.Problem, e workStallEvidence, d *
 }
 
 func workStallCardText(e workStallEvidence, t db.Task, lang string) string {
+	cause := fmt.Sprintf(stallWord(lang, "stall_cause"), firstString(e.Blocker, e.Kind, "unknown"), firstString(deref(t.WaitReason), "none"))
 	message := firstString(e.Blocker, "failed")
 	switch e.Kind {
 	case "system":
 		return say(lang, "stall_system", "")
 	case "question", "idle":
-		return say(lang, "stall_"+e.Kind, stallTaskName(t))
-	case handoffStall, silentStall, recoveryExhaustedStall:
+		return say(lang, "stall_"+e.Kind, stallTaskName(t)) + " " + cause
+	case handoffStall, silentStall, recoveryExhaustedStall, deliveryProofStall:
 		message = e.Kind
 	}
 	text := say(lang, "stall_"+message, stallTaskName(t))
+	if text == "" {
+		// A blocker without its own sentence (for example nothing_delivered) still names the task and the cause.
+		text = say(lang, "stall_other", stallTaskName(t))
+	}
 	reason, refusal, hasRefusal := strings.Cut(" "+e.Reason, " Automatic retry refused: ")
 	if detail := strings.TrimSpace(reason); e.Kind == handoffStall && detail != "" {
-		text = stallTaskName(t) + "\n\n" + detail
+		text = stallTaskName(t) + " " + cause + "\n\n" + detail
+	} else {
+		text += " " + cause
 	}
 	if hasRefusal {
 		text += "\n\n" + say(lang, "stall_retry_refused", refusal)
 	}
 	return text
+}
+
+func stallWord(lang, key string) string {
+	if w, ok := telegramWords[lang]; ok {
+		return w[key]
+	}
+	return telegramWords["en"][key]
 }
 
 func stallTaskName(t db.Task) string {
@@ -674,6 +699,7 @@ func init() {
 		"stall_incomplete":         {"%s. The worker stopped before finishing the task.", "%s. Исполнитель остановился, не завершив задачу."},
 		"stall_idle":               {"%s. The task is open and no work has progressed.", "%s. Задача открыта, но работа не продвигается."},
 		"stall_recovery_exhausted": {"%s. Automatic recovery expired without a deliverable result.", "%s. Автоматическое восстановление завершилось без готового результата."},
+		"stall_delivery_proof":     {"%s. The task has waited more than 30 minutes for delivery proof.", "%s. Задача ждёт подтверждения доставки более 30 минут."},
 		"stall_question":           {"%s. A question on this task is still waiting for an answer.", "%s. Вопрос по этой задаче остался без ответа."},
 		"stall_question_ref":       {"%s still needs an answer.", "%s всё ещё ждёт ответа."},
 		"stall_system":             {"Fleet has had eligible work for an hour without progress.", "Во Fleet уже час есть задачи, готовые к запуску, но работа не продвигается."},
@@ -684,8 +710,55 @@ func init() {
 		"stall_retry":              {"Retry task", "Повторить запуск"},
 		"stall_retry_refused":      {"Automatic retry refused: %s", "Автоповтор отклонён: %s"},
 		"stall_diagnose":           {"Diagnose and fix the cause", "Диагностировать и починить причину"},
+		"stall_other":              {"%s. The task stopped without a deliverable result.", "%s. Задача остановилась без готового результата."},
+		"stall_cause":              {"Cause: blocker %s, wait reason: %s.", "Причина: блокер %s, причина ожидания: %s."},
+		"stall_do_retry":           {"run the worker again on this task.", "запустить исполнителя заново."},
+		"stall_do_diagnose":        {"ask the duty bot to find and fix the cause.", "дежурный бот найдёт и исправит причину."},
+		"stall_do_cancel":          {"stop and cancel the task.", "остановить и отменить задачу."},
 		"stall_cancel":             {"Cancel task", "Отменить задачу"},
 	} {
 		telegramWords["en"][name], telegramWords["ru"][name] = words[0], words[1]
 	}
+}
+
+// pendingGrantProvisions: a pending scoped grant of this task covers the missing connection only when
+// the provisioning naming function gives it exactly the reported name, and that name is the
+// server-qualified form (<project>-<server>-<kind>...). A short name (no server) is free for any server, so it proves nothing and keeps the card.
+// A YouTrack grant binds an existing connection and provisions none. Two servers whose IDs normalize to
+// the same name segment make the name ambiguous, so it proves no server either.
+func pendingGrantProvisions(q *Request, taskID, name string) (bool, error) {
+	if name == "" {
+		return false, nil
+	}
+	ids, err := q.db().TaskStallPendingConnectionGrants(q.ctx(), &taskID)
+	if err != nil || len(ids) == 0 {
+		return false, err
+	}
+	servers, err := q.db().AccessServerList(q.ctx())
+	if err != nil {
+		return false, err
+	}
+	segments := map[string]int{}
+	for _, s := range servers {
+		segments[accessServerSegment(s.ID)]++
+	}
+	for _, id := range ids {
+		g, _, err := accessGrantGet(q, id)
+		if err != nil {
+			return false, err
+		}
+		if g.Kind == "youtrack" {
+			continue
+		}
+		server := accessServerSegment(g.ServerID)
+		if segments[server] != 1 {
+			continue
+		}
+		if got, err := accessConnName(q, g); err != nil {
+			return false, err
+		} else if got == name && server != "" && strings.HasPrefix(got, accessConnBase(g.ProjectID)+"-"+server+"-"+g.Kind) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

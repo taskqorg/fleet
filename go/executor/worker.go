@@ -654,6 +654,16 @@ func runWorker(args []string) error {
 		worktreeAtStart = observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "start")
 	}
 
+	if spec.Kind == "harness" && isACP(spec.Harness) {
+		if err := harnessGuard(cmd); err != nil {
+			if pw != nil {
+				pw.Close()
+			}
+			closePipeSide()
+			sendReply(workerStartReply{Ok: false, FailReason: "harness did not start: " + err.Error()})
+			return err
+		}
+	}
 	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, KillLeftovers: protocol, Started: func(pid int) { ident, identErr = identity(pid) }})
 	if err != nil {
 		if pw != nil {

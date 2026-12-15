@@ -355,6 +355,9 @@ func sideText(q *Request, kind, id string, s contract.DiffSide) (string, bool, e
 		}
 		return d.Content, true, nil
 	}
+	if storeHomed(kind) {
+		return "", false, fail(400, "A "+kind+" lives in the store and is not compared with the repository")
+	}
 	t, err := q.db().DefRepoContent(q.ctx(), db.DefRepoContentParams{Kind: kind, ID: id})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", false, err

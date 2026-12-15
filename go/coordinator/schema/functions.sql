@@ -2184,12 +2184,13 @@ AS $function$
  END
 $function$;
 
-CREATE OR REPLACE FUNCTION public.task_result_ready(state task_state, wait_reason text)
+CREATE OR REPLACE FUNCTION public.task_result_ready(task_id text)
  RETURNS boolean
  LANGUAGE sql
- IMMUTABLE
+ STABLE
 AS $function$
-  SELECT coalesce(state = 'completed' OR (state = 'waiting' AND wait_reason = 'delivered'), false)
+  SELECT coalesce((SELECT t.state = 'completed' AND (t.accepted_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM task_delivery_result r WHERE r.task_id = t.id))
+    FROM task t WHERE t.id = task_id), false)
 $function$;
 
 CREATE OR REPLACE FUNCTION public.task_site_release_retain()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -28,6 +29,23 @@ var projectBrowserScript string
 
 func browserCaptureDir(root, execution string) string {
 	return filepath.Join(runTempDir(root, execution), "browser-captures")
+}
+
+// Site captures put a fixed tEXt chunk immediately after IHDR. Read the
+// screenshot's marker even when it was copied or renamed before upload.
+func isSiteScreenshot(path string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	const marker = "\x00\x00\x00\x1ctEXtFleet\x00Possible personal data"
+	var prefix [33 + len(marker)]byte
+	_, err = io.ReadFull(file, prefix[:])
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return false, nil
+	}
+	return err == nil && bytes.HasPrefix(prefix[:], []byte("\x89PNG\r\n\x1a\n")) && string(prefix[33:]) == marker, err
 }
 
 func projectBrowserServer(config M, managed bool) M {
@@ -90,7 +108,7 @@ func browserRuntime() bool {
 	return isFile(os.Getenv("FLEET_PLAYWRIGHT_MODULE")) && isFile(os.Getenv("FLEET_BROWSER_EXECUTABLE"))
 }
 
-func browserConfig(payload any, origin string) (M, error) {
+func browserConfig(payload any, origin, targetID string) (M, error) {
 	projectID := browserProject(payload)
 	if projectID == "" || (origin == contract.ProductionBrowserOrigin && projectID != contract.ProductionBrowserProject) {
 		return nil, errors.New("browser-project-not-granted")
@@ -125,7 +143,12 @@ func browserConfig(payload any, origin string) (M, error) {
 		}
 	}
 	if origin != "" {
-		config["production"] = M{"origin": origin}
+		production := M{"origin": origin}
+		// Owner decision 1B (T-FLT-1110) applies to this exact site target and origin.
+		if contract.SiteCaptureTarget(projectID, targetID, origin) {
+			production["capture"] = true
+		}
+		config["production"] = production
 		if projectID == "dam" && origin == "https://revilio.com" {
 			config["damVerification"] = true
 		}
@@ -389,12 +412,12 @@ func newBrowserAuthority(payload any, access contract.BrowserAccessReply) (*brow
 	if err != nil {
 		return nil, err
 	}
-	config, err := browserConfig(payload, origin)
+	config, err := browserConfig(payload, origin, deref(access.TargetId))
 	if err != nil {
 		return nil, err
 	}
 	if siteManaged(access.Managed) {
-		config["production"] = M{"origin": origin, "managed": true}
+		config["production"].(M)["managed"] = true
 	}
 	node, err := managedBrowserRuntime(config)
 	if err != nil {
@@ -450,7 +473,7 @@ func (e *executor) prepareBrowser(payload any, home string) (M, *browserAuthorit
 			return authority.Config, authority, nil
 		}
 	}
-	config, err := browserConfig(payload, "")
+	config, err := browserConfig(payload, "", "")
 	if err != nil {
 		if productionErr != nil {
 			return nil, nil, productionErr

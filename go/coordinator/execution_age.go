@@ -20,16 +20,17 @@ import (
 // that never started; a silent run is reported to the stall ladder and never
 // stopped by Fleet.
 const (
-	handoffStall     = "handoff"
-	silentStall      = "silent"
-	handoffLimitStop = "handoff-limit"
-	handoffRetry     = "stall-retry-handoff"
+	handoffStall       = "handoff"
+	silentStall        = "silent"
+	deliveryProofStall = "delivery_proof"
+	handoffLimitStop   = "handoff-limit"
+	handoffRetry       = "stall-retry-handoff"
 )
 
 func taskStallSignalParams(now time.Time, taskID *string) db.TaskStallSignalsParams {
 	return db.TaskStallSignalsParams{NowAt: tsOf(&now), TaskID: taskID, Started: tsOf(&coordinatorStart),
 		HandoffSecs: executionHandoffLimit.Seconds(), SilentSecs: executionSilentLimit.Seconds(),
-		QuestionSecs: questionStallLimit.Seconds()}
+		QuestionSecs: questionStallLimit.Seconds(), DeliveryProofSecs: deliveryProofStallLimit.Seconds()}
 }
 
 func executionStartHandout(q *Request, e *agentExecution, now time.Time) (*contract.ExecutionStartHandout, error) {

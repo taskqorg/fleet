@@ -305,6 +305,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		}
 	}
 	if withGap {
+		if err := experimentRefusal(q, id, nil); err != nil {
+			return "", err
+		}
 		_, _, installed, err := retainedTaskInstallation(q, t, nil)
 		if err != nil {
 			return "", err
@@ -994,6 +997,9 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 			}
 		}
 	}
+	if strings.TrimSpace(a.Text) == "" {
+		return "", refuseEmptyQuestion(q, a.Kind, a.TaskID, a.ProjectID, deref(a.AskedBy))
+	}
 	if a.ID == "" {
 		a.ID = newID()
 	}
@@ -1027,6 +1033,29 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 		}
 	}
 	return a.ID, nil
+}
+
+// refuseEmptyQuestion is the one refusal of a question with no text: an error log, and a Problem raised once this transaction rolls back.
+func refuseEmptyQuestion(q *Request, kind, task, project, askedBy string) error {
+	slog.Error("question refused: empty text", "kind", kind, "task", task, "project", project, "askedBy", askedBy)
+	app := q.app
+	afterRollback(q, func() { recordEmptyQuestionRefusal(app, kind, task, project) })
+	return fail(400, "A question needs text")
+}
+
+func recordEmptyQuestionRefusal(app *App, kind, task, project string) {
+	if app == nil {
+		return
+	}
+	err := app.store.Write(context.Background(), nil, []string{GLOBAL}, func(q *Request) error {
+		return problemRaise(q, "empty-question", Problem{
+			Cause: "problem:empty-question:" + firstString(project, "system") + ":" + kind, Rule: "empty-question", ProjectID: project, RefreshText: true,
+			Text: fmt.Sprintf("Fleet refused to create a %s question with empty text (task %s).", kind, firstString(task, "none")),
+		})
+	})
+	if err != nil {
+		slog.Error("empty question problem not recorded", "err", err)
+	}
 }
 
 // addressToManagingBot routes task decisions and agent questions to the managing bot.
@@ -2335,6 +2364,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 }
 
 func acceptTaskResult(q *Request, id, by string, artifacts []string, basis acceptanceBasis) error {
+	if err := experimentRefusal(q, id, nil); err != nil {
+		return err
+	}
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
 		return err
 	}
@@ -2599,15 +2631,6 @@ func insertTask(q *Request, v newTask) (string, error) {
 		if !openTask[string(dependent.State)] {
 			return "", fail(409, "The dependent task is closed")
 		}
-		cycle, err := unscoped(q, func() (bool, error) {
-			return q.db().TaskDependencyWouldCycle(q.ctx(), db.TaskDependencyWouldCycleParams{Dependent: dependent.ID, Prerequisites: v.DependsOn})
-		})
-		if err != nil {
-			return "", err
-		}
-		if cycle {
-			return "", fail(409, "This dependency would create a cycle")
-		}
 	}
 	var heldBy, heldByName *string
 	if v.HoldReason != "" && (!v.Held || v.HoldReason != holdReasonFplan) {
@@ -2626,7 +2649,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 		return "", err
 	}
 	for _, d := range v.DependsOn {
-		if err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: id, DependsOn: d, ProjectID: v.ProjectID}); err != nil {
+		if _, err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: id, DependsOn: d, ProjectID: v.ProjectID}); err != nil {
 			return "", err
 		}
 	}
@@ -2634,7 +2657,11 @@ func insertTask(q *Request, v newTask) (string, error) {
 		if err := q.db().TaskLifecycleLock(q.ctx(), dependent.ID); err != nil {
 			return "", err
 		}
-		if err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: dependent.ID, DependsOn: id, ProjectID: dependent.ProjectID}); err != nil {
+		// The check runs with the new task and its prerequisites in place, so the path names the whole cycle.
+		if err := dependencyCycle(q, dependent.ID, []string{id}); err != nil {
+			return "", err
+		}
+		if _, err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: dependent.ID, DependsOn: id, ProjectID: dependent.ProjectID}); err != nil {
 			return "", err
 		}
 		if err := wakeTask(q, dependent.ID); err != nil {
@@ -2690,17 +2717,41 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 
 var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")
 
-func addTaskDependency(q *Request, params db.TaskDependencyAddParams) error {
-	err := q.db().TaskDependencyAdd(q.ctx(), params)
+// addTaskDependency reports whether it changed anything (false: the blocks link already existed).
+func addTaskDependency(q *Request, params db.TaskDependencyAddParams) (bool, error) {
+	n, err := q.db().TaskDependencyAdd(q.ctx(), params)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "task_dependency_depends_on_task_id_fkey" {
-		return errTaskPrerequisiteNotFound
+		return false, errTaskPrerequisiteNotFound
 	}
-	return err
+	return n > 0, err
 }
 
+// dependencyCycle refuses (409, naming the path by task codes) a blocks link from dependent to any of prerequisites that
+// would close a cycle. Every way of adding a blocks link runs it.
+func dependencyCycle(q *Request, dependent string, prerequisites []string) error {
+	path, err := unscoped(q, func() ([]string, error) {
+		return q.db().TaskDependencyCyclePath(q.ctx(), db.TaskDependencyCyclePathParams{Dependent: dependent, Prerequisites: prerequisites})
+	})
+	if err != nil || len(path) == 0 {
+		return err
+	}
+	label := func(id string) string {
+		if code, err := q.db().TaskCodeByID(q.ctx(), id); err == nil && deref(code) != "" {
+			return *code
+		}
+		return id
+	}
+	steps := make([]string, 0, len(path)-1)
+	for i := 0; i+1 < len(path); i++ {
+		steps = append(steps, label(path[i])+" depends on "+label(path[i+1])+".")
+	}
+	return fail(409, "This link creates a cycle. "+strings.Join(steps, " "))
+}
+
+// resolveTaskDependency waives blocker, replaces it with replacement, or (blocker empty) only adds replacement as a blocks link.
 func resolveTaskDependency(q *Request, taskID, blocker, replacement string) error {
-	if !idOK(blocker) || (replacement != "" && (!idOK(replacement) || blocker == replacement)) {
+	if (blocker == "" && replacement == "") || (blocker != "" && !idOK(blocker)) || (replacement != "" && (!idOK(replacement) || blocker == replacement)) {
 		return fail(400, "Supply a dependency to waive and, if needed, a different replacement")
 	}
 	t, err := taskLoad(q, taskID)
@@ -2727,28 +2778,26 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 		if deref(t.ProjectID) == "" || deref(r.ProjectID) != deref(t.ProjectID) {
 			return fail(403, "The replacement must be in the same project")
 		}
-		cycle, err := unscoped(q, func() (bool, error) {
-			return q.db().TaskDependencyWouldCycle(q.ctx(), db.TaskDependencyWouldCycleParams{
-				Dependent: taskID, Prerequisites: []string{replacement},
-			})
-		})
+		if err := dependencyCycle(q, taskID, []string{replacement}); err != nil {
+			return err
+		}
+	}
+	if blocker != "" {
+		n, err := q.db().TaskDependencyWaive(q.ctx(), db.TaskDependencyWaiveParams{TaskID: taskID, Blocker: blocker})
 		if err != nil {
 			return err
 		}
-		if cycle {
-			return fail(409, "This dependency would create a cycle")
+		if n == 0 {
+			return fail(409, "The task has no matching dependency")
 		}
 	}
-	n, err := q.db().TaskDependencyWaive(q.ctx(), db.TaskDependencyWaiveParams{TaskID: taskID, Blocker: blocker})
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return fail(409, "The task has no matching dependency")
-	}
 	if replacement != "" {
-		if err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: taskID, DependsOn: replacement, ProjectID: t.ProjectID}); err != nil {
+		changed, err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: taskID, DependsOn: replacement, ProjectID: t.ProjectID})
+		if err != nil {
 			return err
+		}
+		if !changed && blocker == "" {
+			return nil // the link already exists: no audit, wake or decision change
 		}
 	}
 	if err := audit(q, "task:"+taskID, "dependency", blocker, replacement, auditExtra{ProjectID: t.ProjectID}); err != nil {
@@ -2958,8 +3007,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		AcceptedBy: it.AcceptedBy, AcceptedAt: it.AcceptedAt, AcceptedArtifactIds: it.AcceptedArtifactIds, CreatedBy: it.CreatedBy, DirectedBy: it.DirectedBy,
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName, HoldReason: it.HoldReason,
-		CanControl: ptr(q.person != nil && !isViewer(q.person)),
-		Progress:   it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
+		CanControl:   ptr(q.person != nil && !isViewer(q.person)),
+		CanLinkTasks: ptr(mayEditProject(q) && it.ProjectId != nil && mayAccessProjectID(q.person, *it.ProjectId)),
+		Progress:     it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
 	outcomes, err := taskOutcomes(q, []string{id})
 	if err != nil {
 		return none, err
@@ -3055,7 +3105,11 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.Dependencies = make([]contract.TaskDependency, 0, len(deps))
 	for _, x := range deps {
-		d.Dependencies = append(d.Dependencies, contract.TaskDependency{Id: x.ID, Kind: x.Kind, Code: x.Code})
+		d.Dependencies = append(d.Dependencies, contract.TaskDependency{Id: x.ID, Kind: x.Kind, Code: x.Code, Title: optStr(x.Title),
+			State: optStr(x.State), WaitReason: x.WaitReason, Ready: &x.Ready, Accepted: &x.Accepted})
+	}
+	if d.DependencySuggestions, err = dependencySuggestions(q, t, deps); err != nil {
+		return none, err
 	}
 	d.Questions, err = questionsList(q, id, "", "", "", nil, nil, nil)
 	if err != nil {
@@ -3389,6 +3443,9 @@ func init() {
 			}
 		}
 		if r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil {
+			if !idOK(deref(r.WaiveDependencyId)) {
+				return none, fail(400, "Supply a dependency to waive and, if needed, a different replacement")
+			}
 			if err := resolveTaskDependency(q, id, deref(r.WaiveDependencyId), deref(r.ReplaceDependencyId)); err != nil {
 				return none, err
 			}
@@ -3457,6 +3514,7 @@ func init() {
 		})
 	}
 	op("task_retry", taskRetry)
+	op("task_dependency_set", taskDependencySet)
 	op("task_get", func(q *Request, r *contract.TaskGetRequest) (contract.TaskDetail, error) {
 		if !idOK(r.TaskId) {
 			return contract.TaskDetail{}, fail(400, "Expected taskId")
@@ -3812,6 +3870,7 @@ type taskCompletionReq struct {
 	PrURL       string `json:"prUrl"`
 	Branch      string `json:"branch"`
 	LiveCheck   any    `json:"liveCheck"`
+	Experiment  bool   `json:"experiment"`
 	// Preserved legacy array entries require policy correction before acceptance.
 	LegacyRequirements json.RawMessage `json:"legacyRequirements,omitempty"`
 }

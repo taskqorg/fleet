@@ -136,6 +136,9 @@ func buildPreviews(db *sql.DB, body M, response any) {
 		return
 	}
 	src := *file.Path
+	if sensitive, err := isSiteScreenshot(src); err != nil || sensitive {
+		return
+	}
 	name := "artifact"
 	if file.Name != nil {
 		name = *file.Name

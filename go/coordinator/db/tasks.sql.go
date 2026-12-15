@@ -689,13 +689,18 @@ func (q *Queries) TaskDeliverySessions(ctx context.Context, taskIds []string) ([
 }
 
 const taskDependencies = `-- name: TaskDependencies :many
-SELECT d.depends_on_task_id AS id,d.kind,t.code FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
+SELECT d.depends_on_task_id AS id,d.kind,t.code,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(d.depends_on_task_id),false)::boolean AS ready,(t.accepted_at IS NOT NULL)::boolean AS accepted FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
 `
 
 type TaskDependenciesRow struct {
-	ID   string
-	Kind string
-	Code *string
+	ID         string
+	Kind       string
+	Code       *string
+	Title      string
+	State      string
+	WaitReason *string
+	Ready      bool
+	Accepted   bool
 }
 
 func (q *Queries) TaskDependencies(ctx context.Context, taskID string) ([]TaskDependenciesRow, error) {
@@ -707,7 +712,16 @@ func (q *Queries) TaskDependencies(ctx context.Context, taskID string) ([]TaskDe
 	var items []TaskDependenciesRow
 	for rows.Next() {
 		var i TaskDependenciesRow
-		if err := rows.Scan(&i.ID, &i.Kind, &i.Code); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Code,
+			&i.Title,
+			&i.State,
+			&i.WaitReason,
+			&i.Ready,
+			&i.Accepted,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -718,8 +732,9 @@ func (q *Queries) TaskDependencies(ctx context.Context, taskID string) ([]TaskDe
 	return items, nil
 }
 
-const taskDependencyAdd = `-- name: TaskDependencyAdd :exec
-INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES($1,$2,'blocks',$3) ON CONFLICT DO NOTHING
+const taskDependencyAdd = `-- name: TaskDependencyAdd :execrows
+INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES($1,$2,'blocks',$3)
+ON CONFLICT (task_id,depends_on_task_id) DO UPDATE SET kind='blocks' WHERE task_dependency.kind<>'blocks'
 `
 
 type TaskDependencyAddParams struct {
@@ -728,9 +743,13 @@ type TaskDependencyAddParams struct {
 	ProjectID *string
 }
 
-func (q *Queries) TaskDependencyAdd(ctx context.Context, arg TaskDependencyAddParams) error {
-	_, err := q.db.Exec(ctx, taskDependencyAdd, arg.TaskID, arg.DependsOn, arg.ProjectID)
-	return err
+// Rows changed: 0 when the blocks link already exists; a revision_of link on the pair becomes blocks.
+func (q *Queries) TaskDependencyAdd(ctx context.Context, arg TaskDependencyAddParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taskDependencyAdd, arg.TaskID, arg.DependsOn, arg.ProjectID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const taskDerivedDrift = `-- name: TaskDerivedDrift :one
@@ -1219,7 +1238,7 @@ func (q *Queries) TaskHasOpenBlockingQuestionExcept(ctx context.Context, arg Tas
 }
 
 const taskHasOpenDependency = `-- name: TaskHasOpenDependency :one
-SELECT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(t.state, t.wait_reason))::boolean
+SELECT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(d.depends_on_task_id))::boolean
 `
 
 func (q *Queries) TaskHasOpenDependency(ctx context.Context, taskID string) (bool, error) {
@@ -1420,6 +1439,22 @@ func (q *Queries) TaskInsert(ctx context.Context, arg TaskInsertParams) error {
 		arg.Priority,
 	)
 	return err
+}
+
+const taskLatestSucceededReportSummary = `-- name: TaskLatestSucceededReportSummary :one
+SELECT coalesce(data->'report'->>'summary', '')::text FROM execution x
+WHERE x.task_id = $1 AND x.kind = 'agent_run' AND x.tombstoned_at IS NULL AND task_primary_attempt(x)
+ AND x.state = 'succeeded' AND x.observation = 'confirmed' AND x.data->'report'->>'outcome' = 'succeeded'
+ORDER BY x.seq DESC LIMIT 1
+`
+
+// The summary of the task's latest primary agent run with a confirmed succeeded work report, admitted verification
+// runs included: the experiment verdict reads it (docs/contracts/task-lifecycle.md).
+func (q *Queries) TaskLatestSucceededReportSummary(ctx context.Context, taskID *string) (string, error) {
+	row := q.db.QueryRow(ctx, taskLatestSucceededReportSummary, taskID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const taskList = `-- name: TaskList :many
@@ -1645,6 +1680,39 @@ func (q *Queries) TaskOpenHeldByTitle(ctx context.Context, arg TaskOpenHeldByTit
 	var i TaskOpenHeldByTitleRow
 	err := row.Scan(&i.ID, &i.Code)
 	return i, err
+}
+
+const taskOriginalArtifacts = `-- name: TaskOriginalArtifacts :many
+SELECT coalesce(legacy_id,id)::text AS id,name
+FROM artifact
+WHERE task_id=$1 AND state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
+ORDER BY seq
+`
+
+type TaskOriginalArtifactsRow struct {
+	ID   string
+	Name string
+}
+
+// Stored originals of the task from any execution (a report-only task's deliverable).
+func (q *Queries) TaskOriginalArtifacts(ctx context.Context, taskID *string) ([]TaskOriginalArtifactsRow, error) {
+	rows, err := q.db.Query(ctx, taskOriginalArtifacts, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskOriginalArtifactsRow
+	for rows.Next() {
+		var i TaskOriginalArtifactsRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskPausedRunStopCounts = `-- name: TaskPausedRunStopCounts :one

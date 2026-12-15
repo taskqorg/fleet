@@ -656,6 +656,7 @@ func TestWorkerSteerResultDoesNotDeadlock(t *testing.T) {
 // Requirement: a quota stop with ACP end_turn writes a rejected limit reading
 // and finishes as a failed execution with a quota reason.
 func TestWorkerReportsAntigravityQuotaStop(t *testing.T) {
+	// The worker is a child process: TestMain drops its guard for the "quota-stop" execution (mcp_stdio_test.go).
 	e, root := scriptExecutor(t)
 	defer e.db.Close()
 	const execution, cid, sid = "quota-stop", "quota-cmd", "session"

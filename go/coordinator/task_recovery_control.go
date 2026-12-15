@@ -499,6 +499,18 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	if t.State == db.TaskStateFailed && action != "complete_with_gap" {
 		return fail(409, "Only delivery gap recovery can change a failed task")
 	}
+	// A stored original with no delivery proof completes the task whatever its wait reason,
+	// once no run, queued work or answer continuation is live (checked below).
+	storedGap := false
+	if action == "complete_with_gap" && t.State == db.TaskStateWaiting {
+		if _, err := planStoredOriginalGap(q, t); err == nil {
+			if _, perr := q.db().TaskDeliveryProof(q.ctx(), t.ID); errors.Is(perr, pgx.ErrNoRows) {
+				storedGap = true
+			} else if perr != nil {
+				return perr
+			}
+		}
+	}
 	if cache != nil && cache.linkedChecked {
 		for qid := range cache.openQuestions {
 			if ignoreQuestionID != "" && qid == ignoreQuestionID {
@@ -571,7 +583,13 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 		}
 	}
 	if pendingWork {
+		if storedGap {
+			return fail(409, "A run is running or queued, or an answer continuation is pending. Complete with a gap after it ends.")
+		}
 		return fail(409, "Task work or an answer continuation is pending")
+	}
+	if storedGap {
+		return nil
 	}
 	// Only confirmed closure advances through the typed closed-change checks.
 	if action == "retry" && !confirmedClosed {
@@ -1129,6 +1147,7 @@ func taskRecoveryDutyStatus(q *Request, projectID string) (string, error) {
 type recoveryConnectionBlock struct {
 	reason          string
 	profileOmission bool
+	missing         bool // the named connection does not exist yet
 }
 
 // Check only external connection access that the worker identified as necessary for remaining work.
@@ -1166,7 +1185,7 @@ func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s
 	}
 	switch {
 	case conn == nil:
-		return recoveryConnectionBlock{reason: scope + " The connection is missing."}, nil
+		return recoveryConnectionBlock{reason: scope + " The connection is missing.", missing: true}, nil
 	case !runConnectionAllowed(q, *conn, run):
 		return recoveryConnectionBlock{reason: scope + " The task session has no grant for this connection."}, nil
 	case conn.Intake != "all":

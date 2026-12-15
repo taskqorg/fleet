@@ -924,6 +924,7 @@ type dispatchSpec struct {
 	Input            *string                `json:"input,omitempty"`
 	Payload          json.RawMessage        `json:"payload,omitempty"`
 	rest             recordRest
+	nativeFork       bool // derived from the session for placement only
 }
 
 func (d *dispatchSpec) UnmarshalJSON(b []byte) error {
@@ -978,6 +979,7 @@ type dispatchExecution struct {
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
+	TaskID                *string              `json:"taskId,omitempty"`
 	SessionID             string               `json:"sessionId,omitempty"`
 	ParentExecutionID     *string              `json:"parentExecutionId,omitempty"`
 	HostID                *string              `json:"hostId,omitempty"`
@@ -1019,6 +1021,7 @@ type dispatchExecution struct {
 	// requireProbedModels marks a ranking trial of one standard coding tier candidate (rankModelTier), where an unprobed
 	// Antigravity login is skipped (classModelRefusal); never stored.
 	requireProbedModels bool
+	environmentBlockers []db.TaskEnvironmentBlockersRow // task-scoped placement evidence, never stored on the queued run
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -1145,20 +1148,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	harness := x.Harness
 	x.selectHarness(harness)
 	prof, _ := profileOf(e.AgentConfig)
-	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
-		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
-		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
-	effort, _ := jsonText(e.Effort)
-	order := []string{}
-	if deref(x.Host) != "" {
-		order = []string{*x.Host}
-	} else {
-		for _, id := range append([]string{a.hostID}, k.hostIDs...) {
-			if _, ok := k.hosts[id]; ok && !inList(order, id) {
-				order = append(order, id)
-			}
-		}
-	}
 	named := func(v string) func(*dispatchAccountRec) bool {
 		return func(s *dispatchAccountRec) bool {
 			if s.ID == v || (s.Name != nil && *s.Name == v) {
@@ -1192,10 +1181,33 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	} else if projectID != nil {
 		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
 	}
-	startRepo := ""
+	startRepo, siteTargetID := "", ""
+	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
-			startRepo = liveSess.StartRepo
+			startRepo, siteTargetID = liveSess.StartRepo, liveSess.SiteTargetID
+			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
+			// An older continuation can carry its home in Host as well as Last.
+			// The session's explicit host and step or trial overrides remain pins.
+			if !x.nativeFork && e.TaskID != nil && e.PipelineRunID == nil && e.ExperimentID == nil &&
+				x.Reviewer == "" && deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == "" &&
+				deref(x.Host) != "" && sameText(x.Host, x.Last) && liveSess.row.HostID == nil {
+				x.Host = nil
+			}
+		}
+	}
+	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
+		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
+		deref(x.WorkspaceKey) == "" && deref(x.WorkingDirectory) == ""
+	effort, _ := jsonText(e.Effort)
+	order := []string{}
+	if deref(x.Host) != "" {
+		order = []string{*x.Host}
+	} else {
+		for _, id := range append([]string{a.hostID}, k.hostIDs...) {
+			if _, ok := k.hosts[id]; ok && !inList(order, id) {
+				order = append(order, id)
+			}
 		}
 	}
 	if startRepo != "" {
@@ -1456,6 +1468,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(m.placementSkip())
 				continue
 			}
+			if code, reason, cause := environmentHostRefusal(e.environmentBlockers, id, hv.Platform); code != "" {
+				skip(code, reason, cause)
+				continue
+			}
 			if design && hv.Platform != string(contract.PlatformLinux) {
 				skip(RefusalHostDesignPlatform, "Fleet Design requires a Linux executor", "host:"+id+":design-platform")
 				continue
@@ -1508,14 +1524,18 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			missingTool := ""
 			for _, tool := range tools {
-				if tool == "browser" && !design && settings.AgentSiteAccess != nil {
-					// Agent site access is advisory. The executor checks it before granting the tool.
+				if tool == "browser" && browserToolAdvisory(design, settings.AgentSiteAccess != nil, deref(projectID), siteTargetID) {
 					continue
 				}
 				if !contract.HasCapability(k.caps[id], contract.ToolCapability(tool)) {
 					missingTool = tool
 					break
 				}
+			}
+			// A capture session needs the browser whatever execution.tools or execution.profiles say.
+			if missingTool == "" && captureSessionTarget(deref(projectID), siteTargetID) &&
+				!contract.HasCapability(k.caps[id], contract.ToolCapability("browser")) {
+				missingTool = "browser"
 			}
 			if missingTool != "" {
 				skip(RefusalHostTool, "coding tool unavailable: "+missingTool+" on "+id, "host:"+id+":tool:"+missingTool)
@@ -2650,6 +2670,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				code = hostWait
 			}
 		}
+		if e.Dispatch != nil && (deref(e.Dispatch.Last) != "" || len(e.Dispatch.Homes) != 0) {
+			reason += hostRefusalDetail(cs)
+			if quota != nil {
+				quota.Detail = reason
+			}
+		}
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
@@ -2920,6 +2946,7 @@ type dispatchSession struct {
 	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	StartRepo           string                     `json:"startRepo,omitempty"`
+	SiteTargetID        string                     `json:"siteTargetId,omitempty"`
 	BotID               *string                    `json:"-"`
 	row                 db.Session                 `json:"-"`
 	rest                recordRest
@@ -2945,6 +2972,7 @@ type dispatchSessionPayload struct {
 	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	StartRepo           string                     `json:"startRepo,omitempty"`
+	SiteTargetID        string                     `json:"siteTargetId,omitempty"`
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
@@ -3004,6 +3032,7 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		ReviewRecovery:      s.ReviewRecovery,
 		StartBaseBranch:     s.StartBaseBranch,
 		StartRepo:           s.StartRepo,
+		SiteTargetID:        s.SiteTargetID,
 	}
 	payload, err := restEncode(p, s.rest)
 	if err != nil {
@@ -3347,6 +3376,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if d.NativeStale || accountChange || worktreeGone || nativeReset || e.FreshReviewContext {
 		p.NativeSessionId = nil
 	}
+	hostMoved := deref(d.Last) != "" && deref(d.Last) != host
 	moved := deref(liveSession.NativeSessionID) != "" && deref(p.NativeSessionId) == ""
 	if e.BotContext != nil {
 		applyBotContext(p, e.BotContext)
@@ -3397,7 +3427,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	// A session transition's pending delta holds only the turns since the native session it resumed; this start drops
 	// that session, so the fresh one gets the whole handoff below instead.
-	if hid := sess.PendingHandoffID; (moved || nativeReset) && hid != "" {
+	if hid := sess.PendingHandoffID; (hostMoved || moved || nativeReset) && hid != "" {
 		h, err := handoffGet(q, hid)
 		if err != nil {
 			return none, err
@@ -3418,7 +3448,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// queued request, keeping the earlier request as history.
 	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == ""
 	rolloverRecovery := liveSession.PMRolloverSeq > 0 && deref(liveSession.NativeSessionID) == ""
-	if !e.FreshReviewContext && (moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
+	if !e.FreshReviewContext && (hostMoved || moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
 		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, e.ID, e.NativeResumeOf)
 		if err != nil {
 			return none, err
@@ -3649,4 +3679,15 @@ func (a *App) applyRouteHealth(e *dispatchExecution, out []*candidate, routes ma
 			skipCandidate(c, code, cause, reason)
 		}
 	}
+}
+
+// browserToolAdvisory: agent site access is advisory, the executor checks it before granting the tool.
+// A dev-next capture session names its target, so it is placed only where the browser tool exists:
+// a host whose browser cannot start (owner-mac) is skipped with "coding tool unavailable: browser".
+func browserToolAdvisory(design, siteAccess bool, projectID, siteTargetID string) bool {
+	return !design && siteAccess && !captureSessionTarget(projectID, siteTargetID)
+}
+
+func captureSessionTarget(projectID, siteTargetID string) bool {
+	return projectID == contract.CyprusBrowserProject && siteTargetID == contract.CyprusCaptureTargetID
 }

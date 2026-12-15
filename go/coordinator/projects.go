@@ -787,7 +787,10 @@ func init() {
 		if _, err := projectContext(q, r.ProjectId); err != nil {
 			return contract.QuestionAskReply{}, err
 		}
-		if r.RequestId == "" || r.Text == "" || len([]rune(r.Text)) > 2000 {
+		if strings.TrimSpace(r.Text) == "" {
+			return contract.QuestionAskReply{}, refuseEmptyQuestion(q, "question_ask", "", r.ProjectId, "")
+		}
+		if r.RequestId == "" || len([]rune(r.Text)) > 2000 {
 			return contract.QuestionAskReply{}, fail(400, "Expected question text and requestId")
 		}
 		options, err := questionOptions(r.Options)
@@ -802,6 +805,9 @@ func init() {
 		}
 		if r.Choice != nil && deref(r.AddressedTo) == "" {
 			r.AddressedTo = nil
+		}
+		if r.ResumePlacement != nil && (deref(r.Blocker) != "technical" || isTrue(r.TaskLaunch)) {
+			return contract.QuestionAskReply{}, fail(400, "Resume placement requires a technical blocker")
 		}
 		taskLaunch := isTrue(r.TaskLaunch)
 		if taskLaunch && (r.Choice != nil || deref(r.Blocker) == "product") {
@@ -839,9 +845,10 @@ func init() {
 			d := projectQuestionOf(row)
 			var data struct {
 				productChoiceData
-				Blocker           string `json:"blocker"`
-				TaskLaunch        bool   `json:"taskLaunch"`
-				OwnerActionReason string `json:"ownerActionReason"`
+				Blocker           string                       `json:"blocker"`
+				TaskLaunch        bool                         `json:"taskLaunch"`
+				OwnerActionReason string                       `json:"ownerActionReason"`
+				ResumePlacement   contract.TaskResumePlacement `json:"resumePlacement"`
 			}
 			_ = json.Unmarshal(row.Data, &data)
 			originalText := d.Text
@@ -849,7 +856,7 @@ func init() {
 				originalText = data.OwnerActionReason
 			}
 			if originalText != r.Text || !reflect.DeepEqual(d.OwnerAction, r.OwnerAction) || !reflect.DeepEqual(data.Choice, r.Choice) ||
-				data.Blocker != deref(r.Blocker) || data.TaskLaunch != taskLaunch ||
+				data.Blocker != deref(r.Blocker) || data.TaskLaunch != taskLaunch || data.ResumePlacement != valueOr(r.ResumePlacement) ||
 				r.Choice == nil && r.OwnerAction == nil && !slices.Equal(d.Options, r.Options) ||
 				r.AddressedTo != nil && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
 				taskID != nil && *taskID != deref(row.TaskID) {
@@ -868,6 +875,11 @@ func init() {
 		v := contract.QuestionAskReply{Hint: productChoiceHint(r), Id: newID(), ProjectId: r.ProjectId, RequestId: r.RequestId, Text: r.Text, State: "waiting", CreatedAt: nowMs(), Actor: actor(q, "operator")}
 		if prior, err := replayPublishingTechnicalAsk(q, r, v, eid); prior.Id != "" || err != nil {
 			return prior, err
+		}
+		if r.ResumePlacement != nil {
+			if err := retainEnvironmentBlocker(q, eid, deref(taskID), r.ProjectId, string(*r.ResumePlacement)); err != nil {
+				return v, err
+			}
 		}
 		at := time.UnixMilli(v.CreatedAt).UTC()
 		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at, Options: options, TaskLaunch: taskLaunch}
@@ -903,6 +915,11 @@ func init() {
 				return routeTechnicalAskToPublishingProblem(q, ask, v, r.Options)
 			}
 			return v, err
+		}
+		if r.ResumePlacement != nil {
+			data := recOf(ask.Data)
+			data["resumePlacement"] = jsonBytes(*r.ResumePlacement)
+			ask.Data = jsonBytes(data)
 		}
 		v.Hint = samePicturesHint(jsonPathString(ask.Data, "samePicturesAs"), v.Hint)
 		existing, err := reusableTaskDecision(q, ask, false)

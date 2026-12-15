@@ -69,9 +69,34 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   Setup reads current evidence without starting jobs. An explicit non-web project has no site-access attention.
   Setup findings are advisory. Tasks that require live verification still prove the requested scenario.
   See [Agent Site Access](../designs/fleet-project-access.md#agent-site-access).
+- Screenshot access is off by default for HTTPS. An explicit owner opt-in sets `capture: true` on the
+  prepared site grant for its exact project and origin. Decision 1B of 2026-12-16 (T-FLT-1110) opts
+  in only project `cs` at `https://dev-next.cyprus.bz`, which holds a copy of real data.
+  The owner decision is installed with Fleet's browser policy. An active site grant is still required.
+  The active page must be on the opted-in origin throughout capture. Earlier HTTPS activity does
+  not affect that opt-in. `https://cyprus.bz` has no opt-in.
+  Stored screenshots from the opted-in origin are marked as possibly containing personal data
+  and are confined to the source project. Loopback preview and matrix capture retain their existing rules.
 - An authorized project agent can start a task-linked verification session with `session_start`.
   Pass the task ID as `taskId`, the declared target ID as `siteTargetId`, a mapped `role` eligible for that
   target, `access: "read"`, `branch: false`, and a first-turn brief in `text`. Read-only sessions can select
   targets with `verify_read_only` scope. Fleet Review keeps its existing checkout and site-access restrictions.
   The selection belongs to the new session and is revalidated on each run. Omit `siteTargetId` to use the
   existing default or sole eligible target. Selection requires the usual project, role, host, and site grant checks.
+- Read-only capture exception (decision 1B): a read-only session of project `cs` can select the target
+  `dev-next` whatever its scope, only when it passes `siteTargetId: "dev-next"`, the target's origin is
+  `https://dev-next.cyprus.bz` and the target lists the session role. An omitted `siteTargetId` never
+  selects it, for any session access, even as the default or sole eligible target. Capture is
+  enabled only for the selected target `dev-next` at that origin; production `https://cyprus.bz` and every
+  other target ID at that origin stay non-capturable.
+- A refused explicit `siteTargetId` answers 409 with the first failing cause and its explanation, checked in
+  this order: `target_not_declared` (no declared target has that ID, including a project with zero targets),
+  `role_not_bound_to_target` (the target does not list the session role, or the role is not mapped to the
+  session profile), `scope_not_eligible` (read-only access and neither `verify_read_only` scope nor the
+  exception above). Checkout and caller-access checks (400/403,
+  [start a conversation](../designs/fleet-conversations.md#start-a-conversation)) keep their place ahead of the
+  target check; only the generic profile error comes after it. A refusal with an omitted `siteTargetId` keeps
+  its existing codes.
+- Placement of a capture session: a session that names `siteTargetId: "dev-next"` in project `cs` is placed only on
+  a host that advertises the `browser` tool. Other site-access sessions keep the advisory exemption. A host whose
+  browser cannot start (for example `owner-mac`) is skipped with `coding tool unavailable: browser on <host>`.

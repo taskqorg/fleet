@@ -39,7 +39,7 @@ func TestProjectBrowserMCPInitialization(t *testing.T) {
 			if tc.preview {
 				t.Setenv("FLEET_BROWSER_BINDINGS", binding)
 			}
-			cfg, err := browserConfig(M{"projectId": "dam"}, tc.origin)
+			cfg, err := browserConfig(M{"projectId": "dam"}, tc.origin, "")
 			noErr(t, err)
 			server := projectBrowserServer(cfg, tc.origin != "")
 			selected := server["tools"].([]any)
@@ -98,13 +98,13 @@ func TestProjectBrowserDAMVerification(t *testing.T) {
 	for _, pair := range []struct{ project, origin string }{
 		{"another", dam}, {"dam", damBrowserOrigin}, {"fleet", contract.ProductionBrowserOrigin},
 	} {
-		cfg, err := browserConfig(M{"projectId": pair.project}, pair.origin)
+		cfg, err := browserConfig(M{"projectId": pair.project}, pair.origin, "")
 		noErr(t, err)
 		if cfg["damVerification"] != nil {
 			t.Fatal("DAM policy applied to another grant")
 		}
 	}
-	cfg, err := browserConfig(M{"projectId": "dam"}, dam)
+	cfg, err := browserConfig(M{"projectId": "dam"}, dam, "")
 	noErr(t, err)
 	cfg["timeoutMs"] = 3000
 	cfg["captureDir"] = d

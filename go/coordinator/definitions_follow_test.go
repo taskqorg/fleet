@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -118,13 +119,35 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 	release(next)
 	var context contract.ProjectContextReply
 	e.opInto(t, "project_context", doc{"projectId": project}, owner, &context)
-	wantSource, err := canonicalText([]byte(next))
-	if err != nil {
-		t.Fatal(err)
+	// One home per kind: a project's store head differing from its seed file is not compared and not exported.
+	if context.Revision != saved.Revision || context.SourceState != nil || context.RepoSha != nil || context.RepositorySource != nil {
+		t.Fatalf("a project reads its store head with no repository state: %+v", context)
 	}
-	if context.Revision != saved.Revision || deref(context.RepoSha) != gitBlobSha(next) ||
-		deref(context.SourceState) != string(contract.DefinitionStateRepositoryChanged) || deref(context.RepositorySource) != wantSource {
-		t.Fatalf("Setup recovery read the wrong revision, repository SHA, state, or source: %+v", context)
+	// An agent in the same situation (edited in Fleet) is ahead and exported; the project is not.
+	var head contract.DefinitionGetReply
+	e.opInto(t, "definition_get", doc{"kind": "pipeline", "id": "search-basic"}, owner, &head)
+	var edited doc
+	json.Unmarshal([]byte(head.Text), &edited)
+	edited["description"] = "Edited in Fleet."
+	e.opInto(t, "definition_save", doc{"kind": "pipeline", "id": "search-basic", "baseRevision": head.Revision, "content": doc{"pipeline": edited}, "message": "edit"}, owner, &doc{})
+	var after contract.DefinitionGetReply
+	e.opInto(t, "definition_get", doc{"kind": "pipeline", "id": "search-basic"}, owner, &after)
+	if after.State != contract.DefinitionStateAhead || after.Revision <= head.Revision {
+		t.Fatalf("the edited pipeline is ahead at a new revision: %s r%d", after.State, after.Revision)
+	}
+	var exported contract.DefinitionExportReply
+	e.opInto(t, "definition_export", doc{}, owner, &exported)
+	agentExported := false
+	for _, f := range exported.Files {
+		if strings.HasPrefix(f.Path, "config/projects/") {
+			t.Fatalf("a project is never exported: %s", f.Path)
+		}
+	}
+	for _, c := range exported.Covers {
+		agentExported = agentExported || c.Kind == contract.DefinitionKindPipeline && c.Id == "search-basic" && c.Revision == after.Head
+	}
+	if !agentExported {
+		t.Fatalf("an ahead pipeline is still exported: %+v", exported.Files)
 	}
 	if rawText(context.Description) != "Stored draft rules" || !slices.Contains(context.UnknownKeys, "Content") ||
 		!slices.Contains(context.UnknownKeys, "Resources") || rawText(context.Content.Settings.Rest["AgentSiteAccess"]) != "authored note" {
@@ -143,7 +166,7 @@ func TestProjectContextReportsRepositoryOnlyChange(t *testing.T) {
 	})
 	var unavailable contract.ProjectContextReply
 	e.opInto(t, "project_context", doc{"projectId": project}, owner, &unavailable)
-	if unavailable.Resources != nil || deref(unavailable.RepositorySource) != wantSource {
-		t.Fatal("unavailable usage must leave the saved configuration and observed source readable")
+	if unavailable.Resources != nil {
+		t.Fatal("unavailable usage must leave the saved configuration readable")
 	}
 }

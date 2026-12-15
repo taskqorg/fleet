@@ -1,0 +1,245 @@
+package main
+
+import (
+	"regexp"
+	"testing"
+
+	"fleet/contract"
+)
+
+func depTask(t *testing.T, e *testCoordEnv, id, title, outcome string) string {
+	t.Helper()
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,expected_outcome,state,directed_by) VALUES($1,'desiign',$2,$3,'queued',$4)`,
+		id, title, outcome, testOwnerEmail)
+	var d contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &d)
+	return deref(d.Code)
+}
+
+func depSet(t *testing.T, e *testCoordEnv, task, on, action string) (int, map[string]any) {
+	t.Helper()
+	return e.callJSON(t, "POST", "/api/ops/task_dependency_set", doc{"taskId": task, "dependsOn": on, "action": action}, e.ownerHeaders())
+}
+
+// T-FLT-1106: a blocks link is added to and removed from a live task by one op, by id or code.
+func TestTaskDependencySetAddRemove(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	a := depTask(t, e, "dep-add-a", "Predecessor", "")
+	depTask(t, e, "dep-add-b", "Dependent", "")
+	if code, body := depSet(t, e, "dep-add-b", a, "add"); code != 200 {
+		t.Fatalf("add by code = %d %v", code, body)
+	}
+	var d contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-add-b"}, e.ownerHeaders(), &d)
+	if len(d.Dependencies) != 1 || d.Dependencies[0].Id != "dep-add-a" || d.Dependencies[0].Ready == nil || *d.Dependencies[0].Ready {
+		t.Fatalf("dependencies = %+v; want one unready link to dep-add-a", d.Dependencies)
+	}
+	if code, body := depSet(t, e, "dep-add-b", "dep-add-a", "add"); code != 200 { // repeating is safe
+		t.Fatalf("repeat add = %d %v", code, body)
+	}
+	if code, body := depSet(t, e, "dep-add-b", "T-NOPE-9", "add"); code != 404 {
+		t.Fatalf("unknown prerequisite = %d %v; want 404", code, body)
+	}
+	if code, body := depSet(t, e, "dep-add-b", "dep-add-a", "remove"); code != 200 {
+		t.Fatalf("remove = %d %v", code, body)
+	}
+	if code, body := depSet(t, e, "dep-add-b", "dep-add-a", "remove"); code != 409 {
+		t.Fatalf("remove of a missing link = %d %v; want 409", code, body)
+	}
+	if code, _ := depSet(t, e, "dep-add-b", "dep-add-a", "toggle"); code != 400 {
+		t.Fatalf("bad action = %d; want 400", code)
+	}
+}
+
+// T-FLT-1106: every way to add a blocks link refuses a cycle with 409 and the path.
+func TestTaskDependencyCycle(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	a := depTask(t, e, "dep-cyc-a", "A", "")
+	b := depTask(t, e, "dep-cyc-b", "B", "")
+	c := depTask(t, e, "dep-cyc-c", "C", "")
+	if code, body := depSet(t, e, "dep-cyc-b", "dep-cyc-a", "add"); code != 200 {
+		t.Fatalf("b after a = %d %v", code, body)
+	}
+	if code, body := depSet(t, e, "dep-cyc-c", "dep-cyc-b", "add"); code != 200 {
+		t.Fatalf("c after b = %d %v", code, body)
+	}
+	for _, tc := range []struct{ name, task, on, want string }{
+		{"self", "dep-cyc-a", "dep-cyc-a", a + " depends on " + a + "."},
+		{"direct", "dep-cyc-a", "dep-cyc-b", a + " depends on " + b + ". " + b + " depends on " + a + "."},
+		{"transitive", "dep-cyc-a", "dep-cyc-c", a + " depends on " + c + ". " + c + " depends on " + b + ". " + b + " depends on " + a + "."},
+	} {
+		code, body := depSet(t, e, tc.task, tc.on, "add")
+		if msg, _ := body["message"].(string); code != 409 || msg != "This link creates a cycle. "+tc.want {
+			t.Fatalf("%s: %d %q; want 409 %q", tc.name, code, msg, "This link creates a cycle. "+tc.want)
+		}
+	}
+	// A replacement is a link too: a real link is waived and replaced by one that closes a cycle; nothing changes.
+	d := depTask(t, e, "dep-cyc-d", "D", "")
+	if code, body := depSet(t, e, "dep-cyc-a", "dep-cyc-d", "add"); code != 200 {
+		t.Fatalf("a after d = %d %v", code, body)
+	}
+	code, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": "dep-cyc-a", "waiveDependencyId": "dep-cyc-d", "replaceDependencyId": "dep-cyc-c"}, e.ownerHeaders())
+	want := "This link creates a cycle. " + a + " depends on " + c + ". " + c + " depends on " + b + ". " + b + " depends on " + a + "."
+	if msg, _ := body["message"].(string); code != 409 || msg != want {
+		t.Fatalf("replace into a cycle = %d %q; want 409 %q", code, msg, want)
+	}
+	var kept contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-cyc-a"}, e.ownerHeaders(), &kept)
+	if len(kept.Dependencies) != 1 || deref(kept.Dependencies[0].Code) != d {
+		t.Fatalf("a refused replace changed the links: %+v", kept.Dependencies)
+	}
+	// Create with an inverse link names the proposed task in the path: a -> new -> c -> b -> a.
+	code, body = e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": "desiign", "title": "New", "held": true, "blocksTaskId": "dep-cyc-a", "dependsOn": []string{"dep-cyc-c"}}, e.ownerHeaders())
+	msg, _ := body["message"].(string)
+	pattern := regexp.MustCompile("^This link creates a cycle\\. " + a + " depends on (T-[A-Z0-9]+-[0-9]+)\\. (T-[A-Z0-9]+-[0-9]+) depends on " + c + "\\. " + c + " depends on " + b + "\\. " + b + " depends on " + a + "\\.$")
+	if m := pattern.FindStringSubmatch(msg); code != 409 || m == nil || m[1] != m[2] || m[1] == a || m[1] == b || m[1] == c {
+		t.Fatalf("create into a cycle = %d %q; want 409 with the path a -> new -> c -> b -> a", code, msg)
+	}
+}
+
+// T-FLT-1106: a predecessor unblocks only when accepted, not when merely delivered.
+func TestTaskDependencyReadyIsAccepted(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	depTask(t, e, "dep-rdy-a", "Predecessor", "")
+	depTask(t, e, "dep-rdy-b", "Dependent", "")
+	if code, body := depSet(t, e, "dep-rdy-b", "dep-rdy-a", "add"); code != 200 {
+		t.Fatalf("add = %d %v", code, body)
+	}
+	ready := func() bool {
+		var r bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT NOT EXISTS (SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id
+			WHERE d.task_id='dep-rdy-b' AND d.kind='blocks' AND NOT task_result_ready(b.id))`).Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='delivered' WHERE id='dep-rdy-a'`)
+	if ready() {
+		t.Fatal("a delivered, unaccepted predecessor unblocked its dependent")
+	}
+	// Completed with a delivery proof but no acceptance (a delivery closed with a gap): still blocking.
+	lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES('dep-rdy-a','desiign','{"delivered":true}','k')`)
+	lifecycleSQL(t, e, `UPDATE task SET state='completed',wait_reason=NULL WHERE id='dep-rdy-a'`)
+	if ready() {
+		t.Fatal("a completed but never accepted delivery unblocked its dependent")
+	}
+	var d contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-rdy-b"}, e.ownerHeaders(), &d)
+	if len(d.Dependencies) != 1 || d.Dependencies[0].Ready == nil || *d.Dependencies[0].Ready {
+		t.Fatalf("dependencies = %+v; want the unaccepted delivery shown as not ready", d.Dependencies)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET accepted_at=now(),accepted_by='owner' WHERE id='dep-rdy-a'`)
+	if !ready() {
+		t.Fatal("an accepted predecessor did not unblock its dependent")
+	}
+	e.opInto(t, "task_get", doc{"taskId": "dep-rdy-b"}, e.ownerHeaders(), &d)
+	if d.Dependencies[0].Accepted == nil || !*d.Dependencies[0].Accepted || !*d.Dependencies[0].Ready {
+		t.Fatalf("dependencies = %+v; want accepted and ready", d.Dependencies)
+	}
+	// Completed with nothing to accept (no delivery proof): ready, so report-only work still releases its dependents.
+	lifecycleSQL(t, e, `UPDATE task SET accepted_at=NULL,accepted_by=NULL WHERE id='dep-rdy-a'`)
+	lifecycleSQL(t, e, `DELETE FROM task_delivery_result WHERE task_id='dep-rdy-a'`)
+	if !ready() {
+		t.Fatal("a completed task with no delivery proof blocked its dependent")
+	}
+	var plain contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-rdy-b"}, e.ownerHeaders(), &plain)
+	if p := plain.Dependencies[0]; p.Accepted == nil || *p.Accepted || p.Ready == nil || !*p.Ready {
+		t.Fatalf("dependencies = %+v; want ready but not labelled accepted", plain.Dependencies)
+	}
+}
+
+// T-FLT-1106: a task text naming another task as a predecessor gets a suggestion, never a link.
+func TestTaskDependencySuggestion(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	a := depTask(t, e, "dep-sug-a", "Seed readers", "")
+	depTask(t, e, "dep-sug-b", "Remove seeds", "Do it after "+a+" lists the readers. Unrelated mention of T-ZZZ-9 after T-ZZZ-9.")
+	c := depTask(t, e, "dep-sug-c", "Other readers", "")
+	depTask(t, e, "dep-sug-d", "Emphasis", "Blocked by _"+c+"_ for now.")
+	depTask(t, e, "dep-sug-e", "Attached", "Blocked by "+c+"-suffix and after "+c+"é.")
+	var em, at contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-sug-d"}, e.ownerHeaders(), &em)
+	e.opInto(t, "task_get", doc{"taskId": "dep-sug-e"}, e.ownerHeaders(), &at)
+	if len(em.DependencySuggestions) != 1 || em.DependencySuggestions[0].Code != c || len(at.DependencySuggestions) != 0 {
+		t.Fatalf("emphasis suggestions = %+v, attached suggestions = %+v; want %s and none", em.DependencySuggestions, at.DependencySuggestions, c)
+	}
+	var d contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-sug-b"}, e.ownerHeaders(), &d)
+	if len(d.DependencySuggestions) != 1 || d.DependencySuggestions[0].Code != a || len(d.Dependencies) != 0 {
+		t.Fatalf("suggestions = %+v, dependencies = %+v; want one suggestion for %s and no link", d.DependencySuggestions, d.Dependencies, a)
+	}
+	if code, body := depSet(t, e, "dep-sug-b", a, "add"); code != 200 {
+		t.Fatalf("link = %d %v", code, body)
+	}
+	var linked contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-sug-b"}, e.ownerHeaders(), &linked)
+	if len(linked.DependencySuggestions) != 0 {
+		t.Fatalf("a linked task is still suggested: %+v", linked.DependencySuggestions)
+	}
+}
+
+// T-FLT-1106: a repeat add changes nothing; add over revision_of blocks.
+func TestTaskDependencyEdgeCases(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	depTask(t, e, "dep-edge-a", "A", "")
+	depTask(t, e, "dep-edge-b", "B", "")
+	lifecycleSQL(t, e, `INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES('dep-edge-b','dep-edge-a','revision_of','desiign')`)
+	if code, body := depSet(t, e, "dep-edge-b", "dep-edge-a", "add"); code != 200 {
+		t.Fatalf("add over revision_of = %d %v", code, body)
+	}
+	var kind string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT kind FROM task_dependency WHERE task_id='dep-edge-b'`).Scan(&kind); err != nil || kind != "blocks" {
+		t.Fatalf("kind = %q, %v; want blocks", kind, err)
+	}
+	// A repeat add leaves audit and decisions alone.
+	var before, after int
+	count := `SELECT count(*) FROM audit_log WHERE target='task:dep-edge-b' AND field='dependency'`
+	if err := e.ownerStore.pool.QueryRow(e.ctx, count).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if before != 1 {
+		t.Fatalf("the first add wrote %d audit rows; want exactly 1", before)
+	}
+	if code, body := depSet(t, e, "dep-edge-b", "dep-edge-a", "add"); code != 200 {
+		t.Fatalf("repeat add = %d %v", code, body)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, count).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatalf("a repeated add wrote %d audit rows", after-before)
+	}
+	// A predecessor the reader cannot read keeps the card open and shows as a placeholder.
+	tx, err := e.ownerStore.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{`SELECT set_config('fleet.deleted','on',true)`, `UPDATE task SET tombstoned_at=now() WHERE id='dep-edge-a'`} {
+		if _, err := tx.Exec(e.ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var d contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": "dep-edge-b"}, e.ownerHeaders(), &d)
+	if len(d.Dependencies) != 1 || d.Dependencies[0].Id != "dep-edge-a" || d.Dependencies[0].Title != nil || d.Dependencies[0].Ready == nil || *d.Dependencies[0].Ready {
+		t.Fatalf("dependencies = %+v; want the link kept as an unreadable, unready placeholder", d.Dependencies)
+	}
+}
+
+func TestDependencyHintPattern(t *testing.T) {
+	for text, want := range map[string]string{
+		"after T-FLT-42 lands": "T-FLT-42", "Depends on `T-FLT-42`.": "T-FLT-42", "blocked by: **T-FLT-42**": "T-FLT-42",
+		"split from (T-FLT-42)": "T-FLT-42", "after T-FLT-42suffix": "", "after T-FLT-42-suffix": "", "after T-FLT-42é": "",
+		"depends on _T-FLT-42_": "T-FLT-42", "blocked by __T-FLT-42__": "T-FLT-42", "after T-FLT-42": "T-FLT-42", "after T-FLT-42, then": "T-FLT-42", "after T-FLT-42!": "", "after:T-FLT-42": "", "after :T-FLT-42": "", "blocked by: :T-FLT-42": "", "split from: (T-FLT-42)": "T-FLT-42", "after:(T-FLT-42)": "T-FLT-42", "depends on:_T-FLT-42_": "T-FLT-42",
+		"split from:[T-FLT-42]": "T-FLT-42", "blocked by : T-FLT-42": "T-FLT-42", "after:: T-FLT-42": "T-FLT-42", "after(T-FLT-42)": "T-FLT-42",
+	} {
+		m := dependencyHint.FindStringSubmatch(text)
+		if got := ""; (m == nil) != (want == "") || (m != nil && m[1] != want) {
+			_ = got
+			t.Errorf("%q: got %v, want %q", text, m, want)
+		}
+	}
+}

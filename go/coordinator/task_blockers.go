@@ -467,7 +467,7 @@ func fleetIssuedQuestion(row db.Question) bool {
 
 // withdrawableStallKinds are the stall kinds whose Fleet-issued work-stall card is purely technical.
 // "question" stalls are excluded: the source question carries the decision.
-var withdrawableStallKinds = []string{"idle", "blocked", handoffStall, silentStall, recoveryExhaustedStall}
+var withdrawableStallKinds = []string{"idle", "blocked", handoffStall, silentStall, recoveryExhaustedStall, deliveryProofStall}
 
 // ownerAuthorityCardKeys mark a card that carries an owner or person decision even when Fleet raised it.
 var ownerAuthorityCardKeys = []string{"deliveryAuthority", "closedChange", "deliveryPremise", "productChoice",
@@ -554,4 +554,53 @@ func dutyMayWithdrawSystemQuestion(q *Request, row db.Question, eid string) (boo
 	}
 	settings := projectSettingsOf(q, project)
 	return settings != nil && b.Settings.ProfileId == firstString(presetSettingsOf(settings).Roles["pm"], "pm"), nil
+}
+
+// retainEnvironmentBlocker trusts the bound execution for task and host identity.
+func retainEnvironmentBlocker(q *Request, eid, taskID, projectID, blocker string) error {
+	if err := lockExecutionTask(q, eid); err != nil {
+		return err
+	}
+	if _, err := q.db().ExecutionLockState(q.ctx(), eid); err != nil {
+		return err
+	}
+	run, err := q.db().ExecutionByID(q.ctx(), eid)
+	if err != nil {
+		return err
+	}
+	if run.Kind != db.ExecutionKindAgentRun || run.State != db.ExecutionStateRunning && run.State != db.ExecutionStateWaiting ||
+		deref(run.TaskID) != taskID || deref(run.ProjectID) != projectID || deref(run.HostID) == "" {
+		return fail(409, "Resume placement requires an active worker on this task and project")
+	}
+	task, err := taskLoad(q, taskID)
+	if err != nil {
+		return err
+	}
+	if deref(task.ProjectID) != projectID || !openTask[string(task.State)] {
+		return fail(409, "Resume placement requires an open task in this project")
+	}
+	session, err := dispatchSessionByID(q, deref(run.SessionID))
+	if err != nil {
+		return err
+	}
+	if deref(session.Role) != "worker" {
+		return fail(403, "Only the task worker can report a resume placement requirement")
+	}
+	return q.db().ExecutionRetainEnvironmentBlocker(q.ctx(), db.ExecutionRetainEnvironmentBlockerParams{
+		ExecutionID: eid, Blocker: blocker,
+	})
+}
+
+func environmentHostRefusal(blockers []db.TaskEnvironmentBlockersRow, host, platform string) (RefusalCode, string, string) {
+	for _, b := range blockers {
+		if b.Linux && platform != string(contract.PlatformLinux) {
+			return RefusalHostRequiredPlatform, "The task worker reported that this work requires Linux", "host:" + host + ":required-platform"
+		}
+	}
+	for _, b := range blockers {
+		if b.AvoidHost && b.HostID == host {
+			return RefusalHostAvoided, "The task worker reported a sandbox capability failure on " + host, "host:" + host + ":avoided"
+		}
+	}
+	return "", "", ""
 }

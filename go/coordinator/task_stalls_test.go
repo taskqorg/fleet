@@ -727,6 +727,146 @@ func TestIdleStallReusesBotRoutedQuestion(t *testing.T) {
 	}
 }
 
+// A pending scoped grant that provably provisions the exact reported connection is the owner's decision
+// for it: no second generic card, and an already-open one is withdrawn. Anything else keeps the card.
+func TestConnectionGrantStallReusesPendingGrantRequest(t *testing.T) {
+	cases := []struct {
+		name, blocked string
+		holder        bool // a live grant already holds specq-postgres, so the pending one is named by its server
+		grantOn       string
+		covered       bool
+		youtrack      bool
+		project       string // default specq
+	}{
+		{"short name fits any server", "specq-postgres", false, "same", false, false, ""},
+		{"youtrack grant provisions none", "specq-youtrack", false, "same", false, true, ""},
+		{"exact with server name", "specq-pds20-postgres", true, "same", true, false, ""},
+		{"other kind", "specq-mysql", false, "same", false, false, ""},
+		{"same kind other server", "specq-pds18-postgres", true, "same", false, false, ""},
+		{"existing name the grant would not take", "specq-postgres", true, "same", false, false, ""},
+		{"other task", "specq-pds20-postgres", true, "other", false, false, ""},
+		{"server id that normalizes like another", "specq-pds-20-postgres", true, "same", false, false, ""},
+		{"none", "specq-postgres", false, "", false, false, ""},
+		// The project stem ends in the server id: the short name only looks server-qualified.
+		{"short name whose stem ends in the server", "specq-pds20-postgres", false, "same", false, false, "specq-pds20"},
+	}
+	for _, c := range cases {
+		if c.project == "" {
+			c.project = "specq"
+		}
+		for _, open := range []bool{false, true} {
+			e := openTestCoordinator(t, false)
+			id, other, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, newID(), run, "cancelled")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id, c.project)
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				return taskRecoveryProblem(q, task, run, "", "needs a connection", recoveryRetryRefused)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := auditTaskLiveness(e.ctx, e.app, time.Now().Add(taskIdleInterval()+time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			// An already-open card predates the recorded connection name: the audit adds it later.
+			recorded := c.blocked
+			if open {
+				recorded = ""
+			}
+			lifecycleSQL(t, e, `UPDATE problem SET data=data||jsonb_build_object('ownerOnlyReason','connection_grant','blockedConnection',$2::text) WHERE cause=$1`, taskRecoveryCause(id, "stalled"), recorded)
+			getProblem := func() (p db.Problem) {
+				if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+					p, err = q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "stalled"))
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			ask := func() (card string) {
+				p := getProblem()
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) (err error) {
+					card, err = askWorkStallDecision(q, p, "")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return card
+			}
+			var card string
+			if open {
+				if card = ask(); card == "" {
+					t.Fatalf("%s: expected an owner card before the grant exists", c.name)
+				}
+			}
+			if c.grantOn != "" {
+				holder := id
+				if c.grantOn == "other" {
+					holder = other
+					lifecycleTask(t, e, other, newID(), newID(), "cancelled")
+				}
+				lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('pds20','10.0.0.20','ssh-ed25519 AAAA',now()),('pds18','127.0.0.1','ssh-ed25519 AAAA',now())`)
+				pending := "pds20"
+				if c.name == "server id that normalizes like another" {
+					// pds-20 and pds.20 both name pds-20: the name cannot tell them apart.
+					pending = "pds-20"
+					lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('pds-20','10.0.0.21','ssh-ed25519 AAAA',now()),('pds.20','10.0.0.22','ssh-ed25519 AAAA',now())`)
+				}
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,addressed_to)
+					VALUES('grant-q','operator_decision',$2,$1,'Approve access','operator','owner')`, holder, c.project)
+				kind, server := "postgres", "'"+pending+"'"
+				if c.youtrack {
+					kind, server = "youtrack", "NULL"
+				}
+				lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, question_id, payload)
+					VALUES('grant:fixture',$1,`+server+`,'`+kind+`','read','fixture-req','operator','asked','grant-q','{}')`, c.project)
+				if c.holder {
+					lifecycleSQL(t, e, `INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload)
+						VALUES('grant:holder','specq','pds18','postgres','read','holder-req','operator','ready','{"connection":"specq-postgres"}')`)
+				}
+			}
+			if !open {
+				if got := ask() != ""; got == c.covered {
+					t.Errorf("%s: owner card asked = %t, want %t", c.name, got, !c.covered)
+				}
+				continue
+			}
+			p := getProblem()
+			var ev workStallEvidence
+			if err := lenientDecode(p.Data, &ev); err != nil {
+				t.Fatal(err)
+			}
+			ev.Key = nil
+			ev.BlockedConnection = c.blocked
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				return recordWorkStall(q, time.Now(), *p.StallSince, deref(p.ProjectID), "", ev)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if linked := getProblem().QuestionID != nil; linked == c.covered {
+				t.Errorf("%s: open card still linked = %t, want %t", c.name, linked, !c.covered)
+			}
+			var state string
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				row, err := q.db().TaskQuestion(q.ctx(), card)
+				state = string(row.State)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]string{true: "withdrawn", false: "open"}[c.covered]; state != want {
+				t.Errorf("%s: open card state = %s, want %s", c.name, state, want)
+			}
+			if c.covered && ask() != "" {
+				t.Errorf("%s: the advance pass asked the covered card again", c.name)
+			}
+		}
+	}
+}
+
 // Reads and the answer guard share one premise check, so a card whose Problem
 // lost its stall (or whose system episode moved on) advertises no action.
 func TestStallPremiseCurrent(t *testing.T) {
@@ -1193,5 +1333,75 @@ func TestReplanClosedChangeOwnershipRelease(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// A task waiting for delivery or live-check proof past 30 minutes shows the proof and the start of the wait.
+func TestDeliveryProofWaitStall(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now()
+	for _, tc := range []struct {
+		name, reason string
+		age          time.Duration
+		held         bool
+		want         string
+	}{
+		{"delivery proof past window", awaitingDeliveryProof, 31 * time.Minute, false, "Waiting for delivery proof since "},
+		{"live-check proof past window", awaitingLiveCheckProof, 2 * time.Hour, false, "Waiting for live-check proof since "},
+		{"within window", awaitingDeliveryProof, 29 * time.Minute, false, ""},
+		{"held task", awaitingDeliveryProof, 2 * time.Hour, true, ""},
+		{"other wait reason", "awaiting result", 2 * time.Hour, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,state,wait_reason,state_at) VALUES($1,$1,'waiting',$2,$3)`,
+				id, tc.reason, now.Add(-tc.age))
+			if tc.held {
+				lifecycleSQL(t, e, `UPDATE task SET held_by='owner' WHERE id=$1`, id)
+			}
+			var signals []db.TaskStallSignalsRow
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+				signals, err = q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &id))
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if len(signals) != 0 {
+					t.Fatalf("unexpected stall: %+v", signals)
+				}
+				return
+			}
+			if len(signals) != 1 || signals[0].StallKind != deliveryProofStall || !strings.HasPrefix(signals[0].Reason, tc.want) ||
+				signals[0].Since.Time.Before(now.Add(-tc.age-time.Second)) || signals[0].Since.Time.After(now.Add(-tc.age+time.Second)) {
+				t.Fatalf("want %q since %s ago, got %+v", tc.want, tc.age, signals)
+			}
+		})
+	}
+}
+
+// The delivery_proof stall has its own Problem cause, so stalled and pre-install recovery cleanup cannot close it.
+func TestDeliveryProofStallProblemCause(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,state,wait_reason,state_at) VALUES($1,$1,'waiting',$2,now()-interval '2 hours')`, id, awaitingLiveCheckProof)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return recordTaskStallSignal(q, id, time.Now(), false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var open int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1`,
+		taskRecoveryCause(id, deliveryProofStall)).Scan(&open); err != nil || open != 1 {
+		t.Fatalf("open delivery_proof Problems = %d, error %v", open, err)
+	}
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return closeTaskRecoveryKind(q, id, "stalled")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1`,
+		taskRecoveryCause(id, deliveryProofStall)).Scan(&open); err != nil || open != 1 {
+		t.Fatalf("stalled cleanup closed the delivery_proof Problem: %d, error %v", open, err)
 	}
 }

@@ -28,7 +28,7 @@ const (
 	gitfileFailure              = "fatal: gitfile does not point to a valid repository"
 	gitObjectWriteFailure       = "insufficient permission for adding an object to repository database"
 	antigravityProofFile        = "antigravity-sandbox-probe.json"
-	antigravityProofRevision    = 2 // the sandbox launch uses a verified workspace-private repository
+	antigravityProofRevision    = 3 // the launch uses a verified workspace-private repository, and on Linux runs under the install-path guard
 	antigravityToolFailure      = "Antigravity reported a failed tool during the sandbox probe"
 )
 
@@ -599,6 +599,9 @@ func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigr
 		return antigravityProbeUnavailable("could not verify the probe worktree's Git directory")
 	}
 	setEnv(cmd, "FLEET_OUTPUT_DIR", filepath.Join(work, "output"))
+	if err := harnessGuard(cmd); err != nil {
+		return antigravityProbeUnavailable("could not guard the install paths for the probe: " + err.Error())
+	}
 	protocol := newACPSession(work, "", profile, nil)
 	protocol.useDefaultModel = true
 	if err := antigravityProbeTurn(ctx, cmd, protocol, sendPrompt); err != nil {

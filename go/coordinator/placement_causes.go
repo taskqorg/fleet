@@ -59,6 +59,7 @@ const (
 	// Intended setting causes: explicit configuration or trust boundaries.
 	RefusalPlacementOnlyHost              RefusalCode = "placement_only_host"
 	RefusalPlacementOnlySubscription      RefusalCode = "placement_only_subscription"
+	RefusalHostRequiredPlatform           RefusalCode = "host_required_platform"
 	RefusalHostDesignPlatform             RefusalCode = "host_design_platform"
 	RefusalHostPathMissing                RefusalCode = "host_path_missing"
 	RefusalHostTrust                      RefusalCode = "host_trust"
@@ -117,7 +118,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalHostOverloaded, Class: ClassPassing},
 	{Code: RefusalHostConcurrency, Class: ClassPassing},
 	{Code: RefusalHostPaused, Class: ClassPassing},
-	{Code: RefusalHostAvoided, Class: ClassPassing},     // task_retry avoidHost: this run only, never a host mark
+	{Code: RefusalHostAvoided, Class: ClassPassing},     // Request- or task-scoped avoidance, never a global host mark
 	{Code: RefusalHostPreparation, Class: ClassPassing}, // Fleet retries after a start succeeds on the host, or one probe later
 	{Code: RefusalHostLost, Class: ClassPassing},        // Fleet retries after a later run succeeds on the host
 	{Code: RefusalRouteDown, Class: ClassPassing},       // route health: the next check is due in at most one probe interval
@@ -132,6 +133,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	// Intended settings
 	{Code: RefusalPlacementOnlyHost, Class: ClassIntendedSetting},
 	{Code: RefusalPlacementOnlySubscription, Class: ClassIntendedSetting},
+	{Code: RefusalHostRequiredPlatform, Class: ClassIntendedSetting},
 	{Code: RefusalHostDesignPlatform, Class: ClassIntendedSetting},
 	{Code: RefusalHostPathMissing, Class: ClassIntendedSetting},
 	{Code: RefusalHostTrust, Class: ClassIntendedSetting},
@@ -464,6 +466,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostPreparation, res
 		case rest == "lost":
 			return RefusalHostLost, res
+		case rest == "required-platform":
+			return RefusalHostRequiredPlatform, res
 		case rest == "design-platform":
 			return RefusalHostDesignPlatform, res
 		case rest == "path-missing":
