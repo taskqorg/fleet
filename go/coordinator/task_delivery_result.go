@@ -242,10 +242,23 @@ func taskRequiresPR(t db.Task, req taskCompletionReq) bool {
 		prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(destination, ""))
 }
 
+// A report-only task (an investigation or report that names no repository change
+// and no PR) is delivered by its stored report, never by a delivery proof.
+var reportOnlyPattern = regexp.MustCompile(`(?i)\b(?:report[- ]only|investigation[- ]only|investigation task|no (?:code|repository|repo) changes?)\b`)
+
+func reportOnlyTask(t db.Task) bool {
+	req, _ := taskAcceptancePolicy(t)
+	return !taskRequiresPR(t, req) && !landingWaitPattern.MatchString(deref(t.ExpectedOutcome)) &&
+		(reportOnlyPattern.MatchString(deref(t.ExpectedOutcome)) || reportOnlyPattern.MatchString(deref(t.ResultDestination)))
+}
+
 func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	req, _ := taskAcceptancePolicy(t)
 	if taskRequiresPR(t, req) || landingWaitPattern.MatchString(deref(t.ExpectedOutcome)) {
 		return true, nil
+	}
+	if reportOnlyTask(t) {
+		return false, nil
 	}
 	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
 		return err == nil, err
@@ -356,6 +369,9 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 			return nil, err
 		}
 		return nil, errAcceptancePolicy
+	}
+	if liveCheck == "" && reportOnlyTask(t) {
+		return nil, nil
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {

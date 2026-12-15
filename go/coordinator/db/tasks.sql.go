@@ -2390,6 +2390,39 @@ func (q *Queries) TaskStateForShare(ctx context.Context, id string) (TaskState, 
 	return state, err
 }
 
+const taskOriginalArtifacts = `-- name: TaskOriginalArtifacts :many
+SELECT coalesce(legacy_id,id)::text AS id,name
+FROM artifact
+WHERE task_id=$1 AND state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND tombstoned_at IS NULL
+ORDER BY seq
+`
+
+type TaskOriginalArtifactsRow struct {
+	ID   string
+	Name string
+}
+
+// Stored originals of the task from any execution (a report-only task's deliverable).
+func (q *Queries) TaskOriginalArtifacts(ctx context.Context, taskID *string) ([]TaskOriginalArtifactsRow, error) {
+	rows, err := q.db.Query(ctx, taskOriginalArtifacts, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskOriginalArtifactsRow
+	for rows.Next() {
+		var i TaskOriginalArtifactsRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskStoredArtifactNames = `-- name: TaskStoredArtifactNames :many
 SELECT coalesce(legacy_id,id)::text AS id,name
 FROM artifact
