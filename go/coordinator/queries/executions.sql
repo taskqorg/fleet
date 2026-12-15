@@ -330,10 +330,12 @@ SELECT coalesce((SELECT ARRAY(SELECT jsonb_array_elements_text(value->'execution
   WHERE target = 'task:' || @task_id::text AND field = 'run-budget-applied' ORDER BY seq DESC LIMIT 1), '{}'::text[])::text[];
 
 -- name: TaskRunBudgetRuns :many
--- The run count of the open run-budget Problem of a task while no non-tool run is preparing or running (sqlRunBudgetRuns).
+-- The run count of the open run-budget Problem of a task while no non-tool run of the task, nor a reviewer run
+-- attributed to it by review_task_id, is preparing or running (sqlRunBudgetRuns in sql_builder.go).
 SELECT (pb.data->>'count')::bigint AS runs FROM problem pb
 WHERE pb.cause = 'task-run-budget:' || @task_id::text AND pb.state = 'open'
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = @task_id::text AND e.kind <> 'tool_run' AND e.state IN ('preparing', 'running'))
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id = @task_id::text AND e.state IN ('preparing', 'running'))
 LIMIT 1;
 
 -- name: ExecutionMarkNativeLaunchRejected :exec
