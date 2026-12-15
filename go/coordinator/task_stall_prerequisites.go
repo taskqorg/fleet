@@ -200,15 +200,25 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 			!strings.EqualFold(target.Repo, change.Repo) || target.Number != change.Number || target.Branch != change.Branch || target.Head != change.HeadSha {
 			continue
 		}
+		// A project grant or policy decision is a recorded approval only for an approving answer
+		// on the exact-head review. Its admission blocker stays with technical Problems duty; a
+		// declined choice leaves recovery to its ordinary owner path, and another operation's
+		// decision never hides this review approval.
+		granted := d.Decision.Authority == "project_policy" || d.Decision.Authority == "project_grant"
+		if granted && target.Operation != "record_code_review" {
+			continue
+		}
 		if row.State != db.QuestionStateAnswered || row.AnsweredBy == nil {
 			return none, nil // The newer decision carries its own authority.
 		}
-		// A project grant or policy decision is a recorded approval only for the recommended choice
-		// on the exact-head review. Its admission blocker stays with technical Problems duty; a
-		// declined choice or another operation leaves recovery to its ordinary owner path.
-		granted := d.Decision.Authority == "project_policy" || d.Decision.Authority == "project_grant"
-		if granted && (target.Operation != "record_code_review" || deref(row.Answer) != d.Decision.Recommendation) {
-			return none, nil
+		if granted {
+			if !approvingChoice(deref(row.Answer)) {
+				return none, nil
+			}
+			ref := contract.RepoRef{Provider: change.Provider, Host: change.Host, Slug: change.Repo}
+			if reviewed, err := deliveryRecoveryReviewed(q, *t.ProjectID, ref, change.Branch, change.HeadSha); err != nil || reviewed {
+				return none, err // a recorded review spends the approval
+			}
 		}
 		for _, choice := range d.Decision.Choices {
 			if choice.Label == deref(row.Answer) {
@@ -223,6 +233,12 @@ func externalDeliveryStallWait(q *Request, t db.Task, change db.TaskLatestPublis
 		return none, nil
 	}
 	return none, nil
+}
+
+// approvingChoice: the owner granted the review rather than keeping the limit or declining.
+func approvingChoice(label string) bool {
+	l := strings.ToLower(strings.TrimSpace(label))
+	return strings.HasPrefix(l, "allow") || strings.HasPrefix(l, "approve") || strings.HasPrefix(l, "authorize")
 }
 
 func reviewReplanStallWait(q *Request, t db.Task, change db.TaskLatestPublishedPRRow, open bool) (taskStallWait, error) {
