@@ -599,6 +599,9 @@ func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigr
 		return antigravityProbeUnavailable("could not verify the probe worktree's Git directory")
 	}
 	setEnv(cmd, "FLEET_OUTPUT_DIR", filepath.Join(work, "output"))
+	if err := guardHarnessCommand(cmd); err != nil {
+		return antigravityProbeUnavailable("could not guard the install paths for the probe: " + err.Error())
+	}
 	protocol := newACPSession(work, "", profile, nil)
 	protocol.useDefaultModel = true
 	if err := antigravityProbeTurn(ctx, cmd, protocol, sendPrompt); err != nil {

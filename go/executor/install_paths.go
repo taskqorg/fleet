@@ -305,3 +305,38 @@ func reachesInstall(target, root string) bool {
 		}
 	}
 }
+
+// guardHarnessCommand runs an ACP harness process (Antigravity, `acp`) under the Linux install-path guard: the same
+// read-only binds as the Claude shell prefix, in front of its own executable. What the agent's terminal sandbox or its
+// unsandboxed commands (Antigravity `auto` may run one it judges safe) then write cannot reach the install paths. It
+// fails closed: no install set, a path that became a link or vanished, or no `bwrap` refuses the launch. macOS has no
+// such wrap: a seatbelt profile cannot nest inside Antigravity's own sandbox, a known gap in the design page.
+func guardHarnessCommand(cmd *exec.Cmd) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	guard, err := bwrapGuardArgs()
+	if err != nil {
+		return err
+	}
+	// The worker has an empty environment (no PATH): look in the standard places too.
+	bwrap, err := exec.LookPath("bwrap")
+	for _, d := range []string{"/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"} {
+		if err != nil {
+			bwrap, err = exec.LookPath(d)
+		}
+	}
+	if err != nil {
+		return errors.New("bwrap is missing, so the trusted install paths cannot be guarded")
+	}
+	target := cmd.Path
+	if !filepath.IsAbs(target) {
+		if target, err = exec.LookPath(target); err != nil {
+			return err
+		}
+	}
+	args := append([]string{"bwrap"}, guard...)
+	cmd.Args = append(append(args, target), cmd.Args[1:]...)
+	cmd.Path = bwrap
+	return nil
+}

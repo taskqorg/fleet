@@ -607,3 +607,39 @@ func TestInstallGuardKeepsDevicesAndSystemPaths(t *testing.T) {
 		t.Errorf("a guarded shell cannot use /dev: %v %q", err, out)
 	}
 }
+
+// An ACP harness process (Antigravity) runs under the Linux guard: what it runs cannot write the install paths, while
+// the worktree stays writable; an empty set or a vanished path refuses the launch.
+func TestACPHarnessCommandIsGuarded(t *testing.T) {
+	if runtime.GOOS != "linux" || !bwrapGuardOK() {
+		t.Skip("Linux with bwrap")
+	}
+	home, work := installFixture(t)
+	if err := ensureInstallPaths(); err != nil {
+		t.Fatal(err)
+	}
+	script := `echo x > "$1/releases/v1/own" 2>&1; echo $?; echo y > "$2/ok"; echo $?`
+	cmd := exec.Command("/bin/sh", "-c", script, "sh", home, work)
+	if err := guardHarnessCommand(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(cmd.Path, "bwrap") || !slices.Contains(cmd.Args, "/bin/sh") {
+		t.Fatalf("not wrapped: %v", cmd.Args)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	lines := strings.Fields(string(out))
+	if len(lines) < 2 || lines[len(lines)-2] == "0" || lines[len(lines)-1] != "0" {
+		t.Errorf("install path written or worktree not writable: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "releases", "v1", "own")); err == nil {
+		t.Error("a guarded process created a file in a release")
+	}
+	installGuard = &installSet{}
+	defer func() { installGuard = nil }()
+	if err := guardHarnessCommand(exec.Command("/bin/true")); err == nil {
+		t.Error("an empty install set did not refuse the launch")
+	}
+}
