@@ -489,9 +489,11 @@ func TestAntigravityProbeDenialSummary(t *testing.T) {
 		{"error: " + gitObjectWriteFailure + " .git/objects", "git object write denied: git (1 line)"},
 		{"sh: /home/alice" + deny, "sandbox write denied (permission denied): sh, [file] (1 line)"},
 		{"weird-tool: alice.smith" + deny, "sandbox write denied (permission denied): [file] (1 line)"},
-		{"sh: x.txt" + deny + "\nnoise\nsh: y.txt" + deny, "sandbox write denied (permission denied): sh, x.txt (2 lines)"},
+		{"sh: x.txt" + deny + "\nnoise\nsh: y.txt" + deny, "sandbox write denied (permission denied): sh, [file] (2 lines)"},
+		// The summary comes from the line the classifier confirmed, not the first denial line.
+		{"provider: cmd.txt: Read-only file system\n/bin/bash: fleet-probe.txt" + deny, "sandbox write denied (permission denied): bash, fleet-probe.txt (2 lines)"},
 	} {
-		if got := antigravityProbeDenialSummary([]any{c.in}); got != "\nDenial: "+c.want {
+		if got := antigravityProbeDenialSummary([]any{c.in}, ""); got != "\nDenial: "+c.want {
 			t.Errorf("%q\n got %q\nwant %q", c.in, got, "\nDenial: "+c.want)
 		}
 	}
@@ -513,9 +515,11 @@ func TestAntigravityProbeDenialSummary(t *testing.T) {
 		"csrftoken=abc123", "session=abc123", "PASS=hunter2", "pwd=hunter2", "mysql -phunter2", "ghp_abcdefghij klmnopqrstuvwxyz0123",
 		"/home∕alice∕x", "alice@localhost", "uid=1000(alice) gid=1000(alice)", "'alice'", `"alice"`, "alice", "alice.txt.alice",
 		"/home/alice/" + strings.Repeat("a", 30) + ".txt", "sk-abcdefghijklmnopqrstuvwxyz", "AKIAABCDEFGHIJKLMNOP",
+		// Round 4: names with a known extension were echoed at c110fbc6.
+		"alice.txt", "/tmp/jsmith.sh", "alice.lock", "/home/alice/alice.txt", "alice-smith.conf", "'/tmp/alice.json'", "ghp_abcdefghij1.txt",
 	}
 	forbidden := []string{"alice", "Alice", "Smith", "hunter2", "s3cr3t", "abc123", "short123", "zz9", "sessionid", "eyJ", "glpat", "AIza", "MII",
-		"ghs_", "ghp_", "sk-", "AKIA", "example", "localhost", "1000", "%2F", "%3D", "home", "Users", "∕", "token", "Bearer", "private", "team", "repo/", "path=", "aaaaaaaaaaaaaaaaaaaa"}
+		"ghs_", "ghp_", "jsmith", "smith", "sk-", "AKIA", "example", "localhost", "1000", "%2F", "%3D", "home", "Users", "∕", "token", "Bearer", "private", "team", "repo/", "path=", "aaaaaaaaaaaaaaaaaaaa"}
 	inputs := 0
 	for _, text := range adversarial {
 		for _, line := range []string{
@@ -526,7 +530,7 @@ func TestAntigravityProbeDenialSummary(t *testing.T) {
 			text + " error: " + gitObjectWriteFailure,
 		} {
 			inputs++
-			got := antigravityProbeDenialSummary([]any{map[string]any{"stderr": line}})
+			got := antigravityProbeDenialSummary([]any{map[string]any{"stderr": line}}, "")
 			if !strings.HasPrefix(got, "\nDenial: ") {
 				t.Errorf("%q gave no summary: %q", line, got)
 			}
@@ -540,14 +544,14 @@ func TestAntigravityProbeDenialSummary(t *testing.T) {
 	if inputs < 79 {
 		t.Fatalf("only %d adversarial inputs", inputs)
 	}
-	if got := antigravityProbeDenialSummary([]any{strings.Repeat("x", 5000), "no denial"}); got != "" {
+	if got := antigravityProbeDenialSummary([]any{strings.Repeat("x", 5000), "no denial"}, ""); got != "" {
 		t.Fatalf("summary without a denial: %q", got)
 	}
 }
 
 func TestAntigravityProbeDenialIsNotTimeout(t *testing.T) {
 	for _, text := range []string{"timed out", "deadline exceeded", "no answer from the cli"} {
-		err := antigravityProbeDenial("Permission denied" + antigravityProbeDenialSummary([]any{"sh: fleet-probe.txt: Permission denied; helper " + text}))
+		err := antigravityProbeDenial("Permission denied" + antigravityProbeDenialSummary([]any{"sh: fleet-probe.txt: Permission denied; helper " + text}, ""))
 		if isAntigravityProbeTimeout(err) {
 			t.Fatalf("denial reclassified as timeout for %q", text)
 		}

@@ -672,7 +672,7 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 		}
 		if status, update := antigravityToolResult(event); status == "failed" || status == "completed" {
 			if denial := antigravityProbeCommandDenial([]any{update.RawOutput, update.Content.V}, session.root); denial != "" {
-				return nil, false, antigravityProbeDenial(denial + antigravityProbeDenialSummary([]any{update.RawOutput, update.Content.V}))
+				return nil, false, antigravityProbeDenial(denial + antigravityProbeDenialSummary([]any{update.RawOutput, update.Content.V}, session.root))
 			}
 			if status == "failed" {
 				return nil, false, antigravityProbeUnavailable(antigravityToolFailure)
@@ -761,23 +761,17 @@ func antigravityProbeCommandDenial(output any, work string) string {
 }
 
 var (
-	antigravityProbeSafeFile = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
-	antigravityProbeQuoted   = regexp.MustCompile(`'([^']*)'|"([^"]*)"`)
+	antigravityProbeQuoted = regexp.MustCompile(`'([^']*)'|"([^"]*)"`)
 	// Programs the summary may name. Anything else is left out.
 	antigravityProbeTools = []string{"bash", "sh", "git", "node", "python", "touch", "mkdir", "cp", "mv", "pwsh", "cmd"}
-	// Extensionless file names the probe and Git write. Other names without an extension could be user names.
-	antigravityProbeBareFiles = []string{"HEAD", "ORIG_HEAD", "FETCH_HEAD", "index", "config", "status", "packed-refs", "objects"}
-)
-
-// antigravityProbeKnownName accepts Git's extensionless names, Git dotfiles and names with a known extension, so a
-// bare word or a dotted user name such as alice.smith is never echoed.
-func antigravityProbeKnownName(name string) bool {
-	if slices.Contains(antigravityProbeBareFiles, name) || slices.Contains([]string{".git", ".gitconfig", ".gitignore", ".gitmodules", ".gitattributes"}, name) {
-		return true
+	// The closed list of file names the summary may echo: the probe's own files (antigravityProbeCommand writes
+	// fleet-probe.txt and output/status; the scratch branch lock is antigravity-probe.lock) and Git's own fixed names.
+	antigravityProbeFileNames = []string{
+		"fleet-probe.txt", "status", "antigravity-probe.lock",
+		".git", "index", "index.lock", "HEAD", "HEAD.lock", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "COMMIT_EDITMSG",
+		"config", "config.lock", "packed-refs", "packed-refs.lock", "objects", "refs", "heads", "logs", "shallow", "shallow.lock",
 	}
-	dot := strings.LastIndexByte(name, '.')
-	return dot > 0 && slices.Contains([]string{"txt", "lock", "json", "pack", "idx", "keep", "tmp", "log", "yml", "yaml", "md", "sh", "ps1", "cfg", "conf", "toml"}, strings.ToLower(name[dot+1:]))
-}
+)
 
 // antigravityProbeText flattens tool output to its raw strings, one per line, so quotes and backslashes are not JSON-escaped.
 func antigravityProbeText(v any) string {
@@ -820,9 +814,6 @@ func antigravityProbeDenialKind(line string) string {
 	return ""
 }
 
-// antigravityProbeLockName is the scratch branch lock; it is the one known name of 20 or more characters.
-const antigravityProbeLockName = "antigravity-probe.lock"
-
 // antigravityProbeTool names the program that reported the line, only when it is on the known list.
 func antigravityProbeTool(line string) string {
 	source, _, found := strings.Cut(strings.TrimSpace(line), ":")
@@ -843,7 +834,7 @@ func antigravityProbeTool(line string) string {
 	return ""
 }
 
-// antigravityProbeFile names the denied target's final component, or [file] when it could identify a person or secret.
+// antigravityProbeFile names the denied target's final component only when it is on the closed list, else [file].
 func antigravityProbeFile(line string) string {
 	var target string
 	if quoted := antigravityProbeQuoted.FindAllStringSubmatch(line, -1); len(quoted) > 0 {
@@ -855,38 +846,38 @@ func antigravityProbeFile(line string) string {
 		return ""
 	}
 	parts := strings.FieldsFunc(target, func(r rune) bool { return r == '/' || r == '\\' })
-	if len(parts) == 0 {
-		return "[file]"
+	if len(parts) > 0 && slices.Contains(antigravityProbeFileNames, parts[len(parts)-1]) {
+		return parts[len(parts)-1]
 	}
-	name := parts[len(parts)-1]
-	switch {
-	case !antigravityProbeSafeFile.MatchString(name), len(name) >= 20 && name != antigravityProbeLockName, strings.HasPrefix(target, "~"),
-		len(parts) > 1 && slices.Contains([]string{"users", "home"}, strings.ToLower(parts[len(parts)-2])),
-		!antigravityProbeKnownName(name):
-		return "[file]"
-	}
-	return name
+	return "[file]"
 }
 
 // antigravityProbeDenialSummary turns the denied command's raw output into a fixed allowlist summary for the host's
-// probe Detail (T-FLT-1068): the denial kind, the program name from a known list, the target file's final component
-// when it is safe, and the count of denial lines. No other output text is kept.
-func antigravityProbeDenialSummary(output any) string {
-	var kind, tool, file string
+// probe Detail (T-FLT-1068): the denial kind, the program name from a known list and the target file name from a
+// closed list, all taken from the line the classifier confirmed, and the count of denial lines. No other output text
+// is kept.
+func antigravityProbeDenialSummary(output any, work string) string {
+	var confirmed, first string
 	count := 0
 	for _, line := range strings.Split(antigravityProbeText(output), "\n") {
-		lineKind := antigravityProbeDenialKind(line)
-		if lineKind == "" {
+		if antigravityProbeDenialKind(line) == "" {
 			continue
 		}
 		count++
-		if count == 1 {
-			kind, tool, file = lineKind, antigravityProbeTool(line), antigravityProbeFile(line)
+		if first == "" {
+			first = line
+		}
+		if confirmed == "" && antigravityProbeCommandDenial(line, work) != "" {
+			confirmed = line
 		}
 	}
 	if count == 0 {
 		return ""
 	}
+	if confirmed == "" {
+		confirmed = first
+	}
+	kind, tool, file := antigravityProbeDenialKind(confirmed), antigravityProbeTool(confirmed), antigravityProbeFile(confirmed)
 	summary := "\nDenial: " + kind
 	if parts := slices.DeleteFunc([]string{tool, file}, func(s string) bool { return s == "" }); len(parts) > 0 {
 		summary += ": " + strings.Join(parts, ", ")
