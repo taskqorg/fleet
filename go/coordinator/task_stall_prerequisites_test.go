@@ -679,6 +679,7 @@ func TestReviewCapacityDecisionHoldsOnlyWhenApproved(t *testing.T) {
 		{"declined", "answered", keep.Label, "record_code_review", false},
 		{"unanswered", "open", "", "record_code_review", false},
 		{"other operation", "answered", allow.Label, "publish_draft", false},
+		{"recommended keep", "answered", keep.Label, "record_code_review", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
