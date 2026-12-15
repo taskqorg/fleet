@@ -207,14 +207,16 @@ func TestReadLinkedGitLabRequestsReportsClosedRequests(t *testing.T) {
 // when the merged patch equals the published one (T-CBZ-188: !256 published at 35609ef8, merged at 62a7c59a,
 // stuck at pr_ci). Changed content, an open request at a moved head and a GitHub merge at a moved head do not link.
 func TestGitLabRebasedMergeReachesInstallation(t *testing.T) {
-	const published = "@@ -10,3 +10,4 @@ func a() {\n context\n-old\n+new  value\n"
+	const published = "@@ -10,3 +10,4 @@ def a():\n context\n-old\n+    new  value\n"
 	for _, tc := range []struct {
 		name, merged          string
 		open, github          bool
 		linked, problemRaised bool
 	}{
-		{name: "same patch rebased", merged: "@@ -12,3 +12,4 @@ func a() {\n context\n-old\n+new value\n", linked: true},
-		{name: "changed patch", merged: "@@ -12,3 +12,4 @@ func a() {\n context\n-old\n+other value\n", problemRaised: true},
+		{name: "same patch rebased", merged: "@@ -12,3 +12,4 @@ def a():\n context\n-old\n+    new  value\n", linked: true},
+		{name: "changed patch", merged: "@@ -12,3 +12,4 @@ def a():\n context\n-old\n+    other  value\n", problemRaised: true},
+		{name: "re-indented patch", merged: "@@ -12,3 +12,4 @@ def a():\n context\n-old\n+  new  value\n", problemRaised: true},
+		{name: "inner whitespace changed", merged: "@@ -12,3 +12,4 @@ def a():\n context\n-old\n+    new value\n", problemRaised: true},
 		{name: "open request at a moved head", merged: published, open: true},
 		{name: "github merge at a moved head", merged: published, github: true},
 	} {
