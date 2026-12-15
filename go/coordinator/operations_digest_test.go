@@ -488,3 +488,44 @@ func TestOperationsDigestByteBudget(t *testing.T) {
 		t.Fatalf("digest with flow (%d bytes): %s", len(got), got)
 	}
 }
+
+// A row already disposed (closed_at set) but still reading open+stuck is not a victim; genuine open
+// members still cluster, and the summary clears on the next pass once none remain.
+func TestStuckClustersIgnoreDisposedRows(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now()
+	reason := "Recovery eligibility is stale."
+	var ids []string
+	if err := e.app.store.Write(e.ctx, nil, []string{"problems:watch"}, func(q *Request) error {
+		for j := range 3 {
+			id, err := problemRaiseID(q, "task-recovery", Problem{Cause: fmt.Sprintf("problem:fixture:%d", j), ProjectID: "specq",
+				Text: fmt.Sprintf("Task %d is stuck", j), Data: struct {
+					Reason string `json:"reason"`
+				}{reason}})
+			if err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE problem SET phase='stuck', phase_at = now() - interval '5 hours' WHERE id = ANY($1::text[])`, ids)
+	lifecycleSQL(t, e, `UPDATE problem SET closed_at = now() WHERE id = $1`, ids[0])
+	clusters := func() []db.ProblemStuckClustersRow {
+		t.Helper()
+		rows, err := db.New(e.ownerStore.pool).ProblemStuckClusters(e.ctx, db.ProblemStuckClustersParams{ObservedAt: tstz(now)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	if got := clusters(); len(got) != 1 || got[0].Victims != 2 {
+		t.Fatalf("clusters = %+v, want one with 2 genuine victims", got)
+	}
+	lifecycleSQL(t, e, `UPDATE problem SET closed_at = now() WHERE id = ANY($1::text[])`, ids)
+	if got := clusters(); len(got) != 0 {
+		t.Fatalf("clusters = %+v, want none", got)
+	}
+}
