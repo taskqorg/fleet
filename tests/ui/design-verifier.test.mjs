@@ -337,6 +337,15 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const pendingRenderer = await evaluate(unknown, { ...deps, rendererPending: true });
   assert.equal(pendingRenderer.conclusion, null);
   assert.match(pendingRenderer.reason, /temporarily unavailable/);
+  // A pending check concludes with its reason after 15 minutes and stays concluded while the cause persists.
+  const stuck = [...runs.values()].findLast(run => run.head_sha === unknown.head);
+  stuck.started_at = new Date(Date.now() - 16 * 60_000).toISOString();
+  const expired = await evaluate(unknown, { ...deps, rendererPending: true });
+  assert.equal(expired.conclusion, 'action_required');
+  assert.match(expired.reason, /temporarily unavailable.*no conclusion after 15 min/);
+  const kept = await evaluate(unknown, { ...deps, rendererPending: true });
+  assert.equal(kept.checkRunId, expired.checkRunId);
+  assert.equal(kept.conclusion, 'action_required');
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };

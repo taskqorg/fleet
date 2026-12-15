@@ -9,11 +9,16 @@ export async function refreshRenderer(service, createRunner) {
     service.visualParity = 'ready';
     service.rendererProbedAt = new Date().toISOString();
     delete service.visualParityReason;
+    delete service.visualParitySince;
     return runner;
   } catch (error) {
     delete service.renderer;
     service.visualParity = 'unavailable';
     service.visualParityReason = error instanceof RendererBusy ? error.message : 'Isolated renderer runtime or Chromium probe failed';
+    // Keep the first failure time and the real cause, so a stall is visible in the journal and status.
+    service.visualParitySince ??= new Date().toISOString();
+    console.error(JSON.stringify({ visualParity: 'unavailable', since: service.visualParitySince,
+      cause: String(error?.message ?? error).slice(0, 300) }));
     return undefined;
   }
 }

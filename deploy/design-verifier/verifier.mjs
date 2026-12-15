@@ -8,6 +8,8 @@ const decision = ({ found, review, selected }) => ({
 });
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// A check never waits in progress longer than this; it then concludes with the reason.
+export const PENDING_LIMIT_MS = 15 * 60_000;
 const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400);
 
 export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, signal }) {
@@ -104,6 +106,24 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
   } catch (err) {
     failed(err);
   }
+
+  // A pending result concludes action_required once its check run has been in progress for
+  // PENDING_LIMIT_MS, and a concluded run is kept while the cause stays pending.
+  async function expirePending() {
+    if (conclusion !== null || !checks.find) return;
+    try {
+      const run = await checks.find(event.head);
+      if (!run) return;
+      if (run.status === 'completed' && run.conclusion === 'action_required' && run.output?.summary) {
+        conclusion = 'action_required';
+        evidence.reason = publicReason(run.output.summary);
+      } else if (run.status === 'in_progress' && Date.now() - Date.parse(run.started_at) >= PENDING_LIMIT_MS) {
+        conclusion = 'action_required';
+        evidence.reason = publicReason(`${evidence.reason} (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`);
+      }
+    } catch { /* a failed read keeps the check pending; the next poll retries */ }
+  }
+  await expirePending();
 
   const ensureRunning = () => { if (signal?.aborted) throw new Error('Verifier stopped'); };
   const publication = async (recheck = false) => {
