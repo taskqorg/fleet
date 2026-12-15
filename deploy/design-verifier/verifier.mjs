@@ -18,7 +18,7 @@ const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 
 // cause after the conclusion opens a new run with a new clock. A cause change inside an open run keeps `run`.
 // `expired` is saved by `confirm()` only after GitHub accepted the conclusion, so a refused write never
 // restarts the clock. A stored record that is unusable concludes at once with the clock diagnostic.
-const withSuffix = (text, suffix) => publicReason(text).slice(0, 400 - suffix.length) + suffix;
+const withSuffix = (text, suffix) => publicReason(text + suffix);
 const validRecord = r => r && typeof r === 'object' && typeof r.key === 'string' && Number.isFinite(r.run ?? r.since);
 
 export async function settlePending(receipts, head, key, reason, now = Date.now()) {

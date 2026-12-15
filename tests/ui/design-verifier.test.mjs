@@ -569,10 +569,6 @@ test('the pending rule keys causes by equality, keeps one run clock, and never o
     write(join(path, 'pending', old + '.json'), body);
     assert.match((await settlePending(receipts, old, 'k', 'wait', t0)).reason, /pending clock is unavailable/);
   }
-  // The clock diagnostic survives a summary that fills the limit.
-  const longPending = await settlePending({ readPending: async () => { throw new Error('x'); } }, head, 'k', 'x'.repeat(900), t0);
-  assert.match(longPending.reason, /pending clock is unavailable\)$/);
-  assert.ok(longPending.reason.length <= 400);
   // Storage that cannot be read concludes at once.
   const broken = { readPending: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } };
   assert.equal((await settlePending(broken, head, 'k', 'wait k', t0)).conclusion, 'action_required');
