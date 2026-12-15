@@ -310,10 +310,14 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 		}
 	}
 	if outcome == "succeeded" {
-		if link, err := q.db().AgentExecutionLink(q.ctx(), eid); err == nil && deref(link.TaskID) != "" {
+		link, err := q.db().AgentExecutionLink(q.ctx(), eid)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		if taskID := deref(link.TaskID); taskID != "" {
 			incoming := deref(summary) // the report being submitted, never an earlier one
 			var refused *HTTPError
-			if err := experimentRefusal(q, *link.TaskID, &incoming); errors.As(err, &refused) && refused.Code == 409 {
+			if err := experimentRefusal(q, taskID, &incoming); errors.As(err, &refused) && refused.Code == 409 {
 				return reject(experimentVerdictCode, refused.Msg+" Add them to the worker_done summary.")
 			} else if err != nil {
 				return none, err
