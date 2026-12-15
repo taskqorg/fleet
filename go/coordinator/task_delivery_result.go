@@ -370,7 +370,7 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 		}
 		return nil, errAcceptancePolicy
 	}
-	if liveCheck == "" && reportOnlyTask(t) {
+	if reportOnlyTask(t) {
 		return nil, nil
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)

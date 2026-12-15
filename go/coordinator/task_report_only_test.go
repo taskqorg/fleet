@@ -61,7 +61,7 @@ func TestReportOnlyTaskCompletesWithGap(t *testing.T) {
 	}
 	var detail contract.TaskDetail
 	e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &detail)
-	if detail.State != "accepted" {
-		t.Fatalf("state = %q (%q), want accepted", detail.State, deref(detail.WaitReason))
+	if detail.State != "completed" {
+		t.Fatalf("state = %q (%q), want completed", detail.State, deref(detail.WaitReason))
 	}
 }

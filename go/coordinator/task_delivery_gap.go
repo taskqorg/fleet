@@ -293,10 +293,6 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 	if t.State == db.TaskStateFailed {
 		return planHistoricalDeliveryGap(q, t, cache)
 	}
-	check, err := taskLiveCheck(t)
-	if err != nil {
-		return deliveredGap{}, err
-	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return deliveredGap{}, err
@@ -304,6 +300,10 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 	if err != nil || deref(proof.ProjectID) != deref(t.ProjectID) {
 		// Without a delivery to reconcile, a waiting task completes on its stored original.
 		return planStoredOriginalGap(q, t)
+	}
+	check, err := taskLiveCheck(t)
+	if err != nil {
+		return deliveredGap{}, err
 	}
 	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil {
@@ -369,8 +369,8 @@ func planStoredOriginalGap(q *Request, t db.Task) (deliveredGap, error) {
 	if t.State != db.TaskStateWaiting {
 		return deliveredGap{}, errAcceptanceDeliveryProof
 	}
-	if err := installedDispositionReady(q, t); err != nil {
-		return deliveredGap{}, err
+	if t.HeldBy != nil {
+		return deliveredGap{}, fail(409, "The task is paused or Held")
 	}
 	originals, err := q.db().TaskOriginalArtifacts(q.ctx(), &t.ID)
 	if err != nil {

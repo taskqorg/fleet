@@ -761,7 +761,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		e.Problem = deref(latest.Problem)
 	}
 	var pr deliveryMergedPR
-	if proof.TaskID != "" {
+	if proof.TaskID != "" && !reportOnlyTask(t) {
 		pr, err = scopedRetainedDelivery(q, proof)
 		if err != nil {
 			return "", time.Time{}, err
