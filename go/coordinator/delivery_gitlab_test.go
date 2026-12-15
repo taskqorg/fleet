@@ -182,3 +182,21 @@ func TestGitLabInstalledTaskReconciliation(t *testing.T) {
 		})
 	}
 }
+
+// A linked request that Fleet or a person closed reports its closure even when no technical blocker names it,
+// so the retained task stage does not stay at the last open-list sample (T-CBZ-175: pr_ci on a replan-closed MR).
+func TestReadLinkedGitLabRequestsReportsClosedRequests(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	read := func(_ context.Context, tool string, args map[string]string) ([]byte, error) {
+		if tool != "delivery_mr" || args["mr_iid"] != "219" {
+			t.Fatalf("unexpected read %s %v", tool, args)
+		}
+		return jsonBytes(glMR{IID: 219, State: "closed", SHA: head, SourceBranch: "fleet/session",
+			WebURL: "https://gitlab.example.com/group/repo/-/merge_requests/219", ClosedAt: "2026-12-14T21:13:49.418Z"}), nil
+	}
+	got := readLinkedGitLabRequests(t.Context(), read, "gitlab.example.com", "group/repo", []int64{219}, nil, nil, map[int64]deliveryRevision{})
+	if len(got) != 1 || got[0].Stage != "closed" || got[0].Number != 219 || got[0].HeadSHA != head ||
+		got[0].Branch != "fleet/session" || got[0].ClosedAt != "2026-12-14T21:13:49.418Z" {
+		t.Fatalf("closed linked request = %+v, want one closed observation", got)
+	}
+}

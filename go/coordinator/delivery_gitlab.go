@@ -305,10 +305,10 @@ func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host
 				changes[id] = revision
 			}
 		case "closed":
-			if slices.Contains(blockers, id) {
-				closed = append(closed, deliveryMergedPR{Repo: repo, Number: id, URL: mr.WebURL,
-					Branch: mr.SourceBranch, HeadSHA: mr.SHA, Stage: "closed", ClosedAt: deliveryTimestamp(mr.ClosedAt)})
-			}
+			// Every linked request read here reports its closure, as the GitHub closed list does. Without it a
+			// task keeps the stage last seen in the open list, such as pr_ci for a request a review replan closed.
+			closed = append(closed, deliveryMergedPR{Repo: repo, Number: id, URL: mr.WebURL,
+				Branch: mr.SourceBranch, HeadSHA: mr.SHA, Stage: "closed", ClosedAt: deliveryTimestamp(mr.ClosedAt)})
 		}
 	}
 	_, observed := gitlabDeliveryStages("", host, repo, glRepo{merged: found}, time.Now())
