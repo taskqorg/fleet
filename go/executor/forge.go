@@ -744,6 +744,25 @@ func forgeVerifyBranchHead(ctx forgeContext, headSha string) error {
 	return nil
 }
 
+// forgeLocalHead: the exact commit publish_draft pushes (the push source is HEAD), or "" when unreadable.
+func forgeLocalHead(ctx forgeContext) string {
+	out, err := boundedOutput(forgeCommand(ctx, "git", "rev-parse", "HEAD"), probeWait)
+	if head := strings.TrimSpace(string(out)); err == nil && validForgeHex40(head) {
+		return head
+	}
+	return ""
+}
+
+// withPushedHead: after a successful push the remote branch is at the pushed commit. A forge's pull/merge request
+// view can still name the previous head for a while (GitLab refreshes an MR's sha asynchronously after a push), so
+// the publish_draft receipt, which admits a reviewer for exactly that head, records the pushed commit.
+func withPushedHead(pr pubView, pushed string) pubView {
+	if pushed != "" {
+		pr.HeadRefOid = pushed
+	}
+	return pr
+}
+
 func checkCleanTransportConfig(ctx forgeContext) error {
 	// Git can resolve a literal URL as a configured remote name.
 	rewrites, err := boundedOutput(forgeCommand(ctx, "git", "config", "--get-regexp", `^(url\.|http\.|https\.|core\.gitproxy$|remote\.(https://|ssh://|git@))`), probeWait)
@@ -2147,6 +2166,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 				args.leaseSHA = existing.HeadRefOid
 			}
 		}
+		pushed := forgeLocalHead(ctx)
 		if err := adapter.pushBranch(ctx, ref, args.leaseSHA); err != nil {
 			return nil, err
 		}
@@ -2156,6 +2176,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		if existing, ok, err := adapter.findOpen(ctx); err != nil {
 			return nil, err
 		} else if ok {
+			existing = withPushedHead(existing, pushed)
 			out := M{
 				"provider": ref.Provider, "host": ref.Host, "repo": ref.Slug, "branch": ctx.Branch, "baseBranch": ctx.Base,
 				"kind": adapter.kind(), "number": existing.Number, "url": existing.URL, "headSha": existing.HeadRefOid,
@@ -2175,6 +2196,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		if err != nil {
 			return nil, err
 		}
+		created = withPushedHead(created, pushed)
 		out := M{
 			"provider": ref.Provider, "host": ref.Host, "repo": ref.Slug, "branch": ctx.Branch, "baseBranch": ctx.Base,
 			"kind": adapter.kind(), "number": created.Number, "url": created.URL, "headSha": created.HeadRefOid,
