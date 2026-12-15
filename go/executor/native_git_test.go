@@ -9,6 +9,7 @@ import (
 
 // Requirement: native Git writes reach only this project's linked metadata; risk: protected admin paths deny commits or another checkout is granted.
 func TestNativeGitRoots(t *testing.T) {
+	legacyCodexSelectors(t)
 	top, work, other := t.TempDir(), filepath.Join(t.TempDir(), "work"), t.TempDir()
 	git := func(dir string, args ...string) {
 		t.Helper()

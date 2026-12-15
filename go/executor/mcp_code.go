@@ -738,7 +738,7 @@ func codeArgv(spec codeSpec) ([]string, error) {
 func codeProfile(node string) string {
 	quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(node)
 	return noNetworkProfile + `(deny file-write*)(allow file-write-data (literal "/dev/null"))(deny signal)(allow signal (target self))` +
-		`(deny process-exec)(allow process-exec (literal "` + quoted + `"))(deny process-fork)`
+		`(deny process-exec)(allow process-exec (literal "` + quoted + `"))(deny process-fork)` + privateDenyProfile(privateFolders())
 }
 
 // sandboxArgv wraps a command in the OS sandbox: no network, no writes, no signals to other processes. On macOS Unix
@@ -1188,6 +1188,16 @@ func codeSpecFile(root, execution string) string {
 	return filepath.Join(root, "runs", execution+".code.json")
 }
 
+// writeCodeSpec writes the spec (0600). An earlier launch of the run may have left it read-only (claudePrivateCodeSpec),
+// so the old file goes first.
+func writeCodeSpec(specFile, text string) error {
+	if err := os.MkdirAll(filepath.Dir(specFile), 0o700); err != nil {
+		return err
+	}
+	os.Remove(specFile)
+	return os.WriteFile(specFile, []byte(text), 0o600)
+}
+
 // codeFleet is the fleet server's journal and context for the code server; nil without Fleet tools.
 type codeFleet struct {
 	journal string
@@ -1300,10 +1310,7 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 			delete(servers, codeConnOf(c).name)
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(specFile), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(specFile, []byte(enc(spec)), 0o600); err != nil {
+	if err := writeCodeSpec(specFile, enc(spec)); err != nil {
 		return err
 	}
 	servers["code"] = M{"command": exe(), "args": []any{"mcp", "code", specFile}, "tools": mcpToolNames(M{"tools": codeTools}), "env": []any{"HOME", "PATH"}}

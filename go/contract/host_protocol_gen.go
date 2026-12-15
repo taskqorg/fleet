@@ -2902,6 +2902,7 @@ type PollRequest struct {
 	GitConnections          []string                   `json:"gitConnections"`
 	HarnessVersions         []HarnessVersion           `json:"harnessVersions,omitempty"`
 	HostId                  string                     `json:"hostId"`
+	HostPaths               []string                   `json:"hostPaths,omitempty"`
 	InventoryDiagnostic     json.RawMessage            `json:"inventoryDiagnostic,omitempty"`
 	Load                    *HostLoad                  `json:"load,omitempty"`
 	Outbox                  *OutboxSnapshot            `json:"outbox,omitempty"`

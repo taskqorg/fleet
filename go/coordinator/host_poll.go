@@ -1675,6 +1675,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	if b.ProjectRoots != nil {
 		obs.ProjectRoots = &b.ProjectRoots
 	}
+	if b.HostPaths != nil {
+		obs.HostPaths = &b.HostPaths
+	}
 	if b.ForgeLogins != nil {
 		obs.ForgeLogins = &b.ForgeLogins
 	}
@@ -2184,6 +2187,7 @@ type hostPollObservationPayload struct {
 	ToolVersions     *[]contract.ToolVersion             `json:"toolVersions,omitempty"`
 	GitConnections   *[]string                           `json:"gitConnections,omitempty"`
 	ProjectRoots     *[]string                           `json:"projectRoots,omitempty"`
+	HostPaths        *[]string                           `json:"hostPaths,omitempty"`
 	ForgeLogins      *[]contract.ForgeLogin              `json:"forgeLogins,omitempty"`
 	ActiveExecutions *[]string                           `json:"activeExecutions,omitempty"`
 	Version          *string                             `json:"version,omitempty"`

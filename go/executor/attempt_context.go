@@ -291,12 +291,20 @@ func stageContextFile(input, rel string, data []byte) error {
 	return nil
 }
 
+// workerFileRules: no home-wide search. A path the task names is opened directly; a missing one is reported missing.
+// The owner's machine asks for access to private folders on each such search (docs/designs/fleet-code-mode.md).
+const workerFileRules = `
+
+# Finding files
+Never run find /, find ~ or any search over the whole file system or a home folder (find, grep -r, ls -R, du, mdfind). Open a path the task names directly. If it does not exist on this host, report it as missing in your result; do not search for it.`
+
 func prepareInstructions(harness string, p M, projectInstructions string, context attemptContext, evidence M) (M, M) {
 	base, hasProfile := p["agentConfig"]
 	if !hasProfile {
 		base = p
 	}
 	text := assembledInstructions(profileInstructions(base), p["skills"], projectInstructions, context)
+	text += workerFileRules
 	if harness == "codex" {
 		text += `
 

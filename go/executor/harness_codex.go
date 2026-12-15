@@ -197,6 +197,8 @@ func claudeMCP(c *exec.Cmd, profile any, servers M, extra []string) {
 		}
 	}
 	c.Args = append(c.Args, "--mcp-config", enc(M{"mcpServers": config}), "--allowedTools", strings.Join(allowed, ","))
+	// On failure the prefix keeps no exception: Code Mode cannot start, and nothing runs outside the sandbox.
+	_ = claudePrivateCodeSpec(c, servers)
 }
 
 func (h harness) Protocol(cmd *exec.Cmd, root, native string, p map[string]any, servers map[string]any) (*exec.Cmd, Session) {
@@ -311,6 +313,9 @@ func (s *codexSession) turnRequest() M {
 		params["sandboxPolicy"] = M{"type": "dangerFullAccess"}
 	} else if has(s.profile, "writableRoots") {
 		params["sandboxPolicy"] = M{"type": "workspaceWrite", "writableRoots": s.profile["writableRoots"], "networkAccess": s.profile["gitNetwork"] == true}
+	}
+	if len(codexPrivate()) > 0 {
+		delete(params, "sandboxPolicy") // the thread's config carries the mode and the private-folder profile
 	}
 	return M{"id": 3, "method": "turn/start", "params": params}
 }
@@ -432,6 +437,16 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 			params["sandbox"] = "danger-full-access"
 		} else if has(p, "writableRoots") {
 			params["config"].(M)["sandbox_workspace_write.writable_roots"] = p["writableRoots"]
+		}
+		if folders := codexPrivate(); len(folders) > 0 {
+			// The legacy selector outranks the named permission profile: send the mode as config and no selector, so the
+			// profile that denies the private folders stays in force.
+			cfg := params["config"].(M)
+			mode, _ := params["sandbox"].(string)
+			cfg["sandbox_mode"] = mode
+			delete(params, "sandbox")
+			cfg["default_permissions"] = "fleet-private"
+			cfg["permissions"] = codexPrivatePermissions(folders, mode, s.root, jStrings(p["writableRoots"]), p["gitNetwork"] == true)
 		}
 		method := "thread/start"
 		if s.resume != "" {

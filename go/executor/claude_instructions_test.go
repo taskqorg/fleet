@@ -38,7 +38,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"o
 	if err := os.WriteFile(harness, []byte(fixture), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "expected-prompt"), []byte(text), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "expected-prompt"), []byte(text+workerFileRules), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := newCmd(harness, dir)

@@ -1,0 +1,197 @@
+package main
+
+import (
+	"net/url"
+	"path"
+	"slices"
+	"strings"
+	"unicode"
+
+	"fleet/contract"
+)
+
+// Host-only paths in task text (docs/work-allocation.md#placement-and-selection): a task that names an absolute path
+// of one platform's layout runs only on a host of that platform, unless the data ships in FLEET_INPUT_DIR.
+
+// pathPairs are the openers a named path may sit in and their closers: ASCII and typographic quotes, guillemets, CJK
+// corner brackets and brackets (a Markdown link target included).
+var pathPairs = map[rune]rune{'"': '"', '\'': '\'', '`': '`', '“': '”', '„': '“', '”': '”', '‘': '’', '‚': '’', '’': '’',
+	'«': '»', '»': '«', '‹': '›', '「': '」', '『': '』', '(': ')', '[': ']', '{': '}', '<': '>'}
+
+// pathSep is a character that ends an unquoted path: Unicode white space, line and paragraph separators and invisible
+// format characters (zero-width space and joiners, word joiner, byte order mark).
+func pathSep(r rune) bool {
+	return unicode.IsSpace(r) || unicode.In(r, unicode.Zs, unicode.Zl, unicode.Zp, unicode.Cf)
+}
+
+// cjkStops end an unquoted path too: CJK text puts no space after its full stop, commas and other marks.
+const cjkStops = "。、，；：！？…"
+
+// pathBoundary: a path may start at rs[i] only after the text's start, a separator, an opener, or = , ; : (path=/home/x).
+func pathBoundary(rs []rune, i int) bool {
+	if i == 0 {
+		return true
+	}
+	r := rs[i-1]
+	_, opener := pathPairs[r]
+	return pathSep(r) || opener || strings.ContainsRune("=,;:", r)
+}
+
+// trimPathEnd drops the punctuation after a path: closers and sentence marks in any script (. , ; : ! ? … 。 、 ) ] » ”),
+// never / \ _ - * # % @ ~, which end real names.
+func trimPathEnd(p string) string {
+	return strings.TrimRightFunc(p, func(r rune) bool {
+		return !strings.ContainsRune(`/\_-*#%@~`, r) && (unicode.IsPunct(r) || strings.ContainsRune("<>|", r))
+	})
+}
+
+func hasPrefixFold(rs []rune, prefix string) bool {
+	return len(rs) >= len(prefix) && strings.EqualFold(string(rs[:len(prefix)]), prefix)
+}
+
+// taskNamedPaths is the one tokenizer. A path starts at a host-only prefix (/home/, /root, /Users/, X:\ or X:/, also
+// inside a file:// URI) at a boundary (pathBoundary). Inside an opener it runs to the matching closer on the same line,
+// spaces included; otherwise to the next separator (pathSep) or CJK mark (cjkStops). Trailing punctuation is dropped (trimPathEnd), a file URI
+// is percent-decoded, and each path is returned once, in order.
+func taskNamedPaths(text string) []string {
+	rs := []rune(text)
+	var out []string
+	for i := 0; i < len(rs); i++ {
+		if !pathBoundary(rs, i) {
+			continue
+		}
+		start, uri := i, false
+		if hasPrefixFold(rs[i:], "file://") {
+			start, uri = i+len("file://"), true
+			if hasPrefixFold(rs[start:], "localhost") {
+				start += len("localhost")
+			}
+			if start+3 < len(rs) && rs[start] == '/' && rs[start+2] == ':' {
+				start++ // file:///C:/x
+			}
+		}
+		if !hostPathStart(rs[start:]) {
+			continue
+		}
+		end := -1
+		if i > 0 && !uri {
+			if closer, ok := pathPairs[rs[i-1]]; ok {
+				for k := start; k < len(rs) && rs[k] != '\n' && rs[k] != '\r'; k++ {
+					if rs[k] == closer {
+						end = k
+						break
+					}
+				}
+			}
+		}
+		if end < 0 {
+			for end = start; end < len(rs) && !pathSep(rs[end]) && !strings.ContainsRune(cjkStops, rs[end]); end++ {
+			}
+		}
+		p := string(rs[start:end])
+		if uri {
+			if q, _, _ := strings.Cut(p, "?"); q != "" {
+				p = q
+			}
+			if d, err := url.PathUnescape(p); err == nil {
+				p = d
+			}
+		}
+		p = trimPathEnd(p)
+		if _, ok := hostOnlyPlatform(p); ok && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+		i = end
+	}
+	return out
+}
+
+// usersPath: p is under /Users/ in any case (/users/ is the same folder on macOS).
+func usersPath(p string) bool { return len(p) >= 7 && strings.EqualFold(p[:7], "/Users/") }
+
+// hostPathStart: rs starts a host-only path.
+func hostPathStart(rs []rune) bool {
+	head := string(rs[:min(len(rs), 8)])
+	if strings.HasPrefix(head, "/home/") || usersPath(head) || strings.HasPrefix(head, "/root") &&
+		(len(rs) == 5 || !unicode.IsLetter(rs[5]) && !unicode.IsDigit(rs[5]) && rs[5] != '_' && rs[5] != '-' && rs[5] != '.') {
+		return true
+	}
+	return len(rs) >= 3 && rs[1] == ':' && (rs[2] == '\\' || rs[2] == '/') && (rs[0] >= 'a' && rs[0] <= 'z' || rs[0] >= 'A' && rs[0] <= 'Z')
+}
+
+// hostOnlyPlatform is the platform a path exists on: /home/ and /root are Linux layout, /Users/ is macOS, X:\ and X:/
+// are Windows.
+func hostOnlyPlatform(p string) (contract.Platform, bool) {
+	switch {
+	case strings.HasPrefix(p, "/home/") || p == "/root" || strings.HasPrefix(p, "/root/"):
+		return contract.PlatformLinux, true
+	case usersPath(p):
+		return contract.PlatformDarwin, true
+	case len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') &&
+		(p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z'):
+		return contract.PlatformWin32, true
+	}
+	return "", false
+}
+
+func pathBase(p string) string {
+	return path.Base(strings.ReplaceAll(p, `\`, "/"))
+}
+
+// pathKey is the part of a path the host observation lists: a home (/home/u, /Users/u) and its direct child, or /root
+// and its direct child. Deeper components are not observed.
+func pathKey(p string) (string, bool) {
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	switch {
+	case p == "/root" || strings.HasPrefix(p, "/root/"):
+		return "/" + strings.Join(parts[:min(len(parts), 2)], "/"), true
+	case strings.HasPrefix(p, "/home/") || usersPath(p):
+		return "/" + strings.Join(parts[:min(len(parts), 3)], "/"), true
+	}
+	return "", false
+}
+
+// hostPathSkip names the first task path the host lacks. A path of another platform is lacking. On the platform, a host
+// that observed its paths (present not nil) must list the path's key; one that did not is unknown and passes. An
+// attachment whose file name is the path's last component ships that path's data in FLEET_INPUT_DIR and waives it; each
+// attachment waives one path, and any other attachment waives nothing.
+func hostPathSkip(paths []string, attachmentNames []string, platform string, present []string) (string, bool) {
+	left := slices.Clone(attachmentNames)
+	for _, p := range paths {
+		want, _ := hostOnlyPlatform(p)
+		if string(want) == platform {
+			key, observed := pathKey(p)
+			listed := func(v string) bool { // macOS paths match in any case, as its file system does
+				return slices.ContainsFunc(present, func(q string) bool { return q == v || want == contract.PlatformDarwin && strings.EqualFold(q, v) })
+			}
+			if !observed || present == nil || listed(key) || listed(path.Dir(key)+"/*") || listed(path.Dir(path.Dir(key))+"/*") {
+				continue // an unreadable home or parent (/home, /Users) lists itself+"/*": what is below is unobserved
+			}
+		}
+		if i := slices.Index(left, pathBase(p)); i >= 0 {
+			left = slices.Delete(left, i, i+1)
+			continue
+		}
+		return p, true
+	}
+	return "", false
+}
+
+// taskPathText is the text placement scans for named paths: the turn message and the linked task's title, expected
+// outcome and live check, so a worker launched with "run the linked task" is placed by the task's own paths.
+func taskPathText(q *Request, e *dispatchExecution, input string) string {
+	text := input
+	id := e.DeliveryID
+	if id == "" && e.SessionID != "" {
+		if s, err := dispatchSessionByID(q, e.SessionID); err == nil {
+			id = firstString(s.DeliveryID, s.TaskID)
+		}
+	}
+	if id == "" {
+		return text
+	}
+	if t, err := q.db().TaskGet(q.ctx(), id); err == nil {
+		text += "\n" + t.Title + "\n" + deref(t.ExpectedOutcome)
+	}
+	return text
+}

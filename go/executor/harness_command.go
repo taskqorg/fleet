@@ -456,6 +456,16 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 		setEnv(c, "CLAUDE_CONFIG_DIR", nh)
 		c.Args = append(c.Args, "-p", "--output-format", "stream-json", "--verbose", "--model", model, "--permission-mode", "dontAsk",
 			"--strict-mcp-config", "--setting-sources", "")
+		if folders := privateFolders(); len(folders) > 0 {
+			// Native Read, Grep, Glob, Edit and Write: permission deny rules. Native Bash is unsandboxed, so each command runs
+			// under one sandbox-exec that denies the same folders (EPERM, no TCC dialog).
+			c.Args = append(c.Args, "--settings", claudePrivateSettings(folders, ""))
+			wrapper, err := writePrivateShell(dir, selfPath, "", folders) // claudeMCP binds the Code Mode spec
+			if err != nil {
+				return nil, nil, err
+			}
+			setEnv(c, "CLAUDE_CODE_SHELL_PREFIX", wrapper)
+		}
 		tools, err := claudeNativeTools(p)
 		if err != nil {
 			return fail(err.Error())
