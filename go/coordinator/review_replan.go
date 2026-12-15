@@ -1081,7 +1081,13 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 		return err
 	}
 	if open && !reviewReplanSamePR(pr, *rc) {
-		return reviewReplanNote(q, p, "The pull request changed after the replan. The current branch owner and head need verification before continuing.")
+		advanced, reason, err := reviewReplanRebindHead(q, t, p, r, pr)
+		if err != nil {
+			return err
+		}
+		if !advanced {
+			return reviewReplanNote(q, p, reason)
+		}
 	}
 	if open && r.Proposal != nil && deref(r.Proposal.KeepHead) == rc.PRHead && rc.PRHead != "" {
 		observed, ready := reviewReplanHeadProof(q, t, *rc)
@@ -1169,6 +1175,38 @@ func reviewReplanHeadProof(q *Request, t db.Task, binding reviewConvergenceData)
 	app, project := q.app, deref(t.ProjectID)
 	claim.Call = func(ctx context.Context) any { return reviewReplanObserveHead(ctx, app, project, binding) }
 	return replanLiveHead{}, false
+}
+
+// reviewReplanRebindHead moves an applied plan's binding to a same-branch head
+// advance once the change, branch and branch owner are verified. It carries over
+// only the approved scope and actor: the new head inherits no keepHead, review
+// approval or retirement request, and the retirement is admitted for that exact head.
+func reviewReplanRebindHead(q *Request, t db.Task, p db.Problem, r *reviewReplan, pr db.TaskLatestPublishedPRRow) (bool, string, error) {
+	rc := &r.Change
+	const unverified = "The pull request head advanced after the replan, but its binding is not verified: "
+	if pr.Provider != rc.PRProvider || pr.Host != rc.PRHost || pr.Repo != rc.PRRepo || pr.Number != rc.PRNumber ||
+		pr.Branch != rc.PRBranch || rc.PRHead == "" || pr.HeadSha == rc.PRHead || !contract.ValidPublishingSHA(pr.HeadSha) {
+		return false, "The pull request changed after the replan. The current branch owner and head need verification before continuing.", nil
+	}
+	_, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
+		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
+	if err != nil {
+		return false, unverified + "the branch owner could not be resolved.", nil
+	}
+	if sess.TaskID != t.ID || rc.WriterSessionID != "" && sess.ID != rc.WriterSessionID {
+		return false, unverified + "the branch is not owned by this task's writer session.", nil
+	}
+	source, err := executionMaybe(q, pr.SourceExecutionID)
+	if err != nil {
+		return false, "", err
+	}
+	if source == nil || source.SessionID != sess.ID {
+		return false, unverified + "the new head is not attributed to the branch owner's session.", nil
+	}
+	rc.PRHead, rc.PRURL = pr.HeadSha, firstString(pr.Url, rc.PRURL)
+	rc.ClosePending, rc.CloseError, rc.CloseRequestID = false, "", ""
+	rc.CloseAdmissionError, rc.CloseAdmissionAttempts, rc.CloseRetryAt, rc.CloseRefusals = "", 0, 0, 0
+	return true, "", reviewReplanSave(q, p, *r)
 }
 
 func reviewReplanSamePR(pr db.TaskLatestPublishedPRRow, rc reviewConvergenceData) bool {

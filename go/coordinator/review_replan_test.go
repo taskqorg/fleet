@@ -1246,3 +1246,95 @@ func TestReviewReplanRefusesLongerText(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// An applied plan whose draft head advanced on the same branch rebinds once to the
+// verified head; nothing else inherits the old binding.
+func TestReviewReplanRebindsAdvancedSameBranchHead(t *testing.T) {
+	oldHead, newHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, tc := range []struct {
+		name     string
+		branch   string // published branch of the advanced head; empty keeps the plan's
+		foreign  bool   // the advanced head is attributed to another session
+		keepHead *string
+		rebound  bool
+	}{
+		{name: "same branch advance", rebound: true},
+		{name: "advance with stale keepHead", keepHead: &oldHead, rebound: true},
+		{name: "other branch", branch: "fleet/other"},
+		{name: "other owner", foreign: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			seedFleetReviewProject(t, e)
+			taskID, sid, writer := seedWriterTask(t, e, "Rebind", "Narrowed scope.")
+			hostID := "review-replan-rebind-host"
+			e.registerHost(t, hostID)
+			lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now(), host_id=$2 WHERE id=$1`, writer, hostID)
+			other := newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, directed_by, payload) VALUES ($1,'fleet',$2,$3,'{"access":"write","branch":true}')`,
+				other, taskID, testOwnerEmail)
+			otherExec := newID()
+			lifecycleSQL(t, e, `INSERT INTO execution(id, kind, observation, session_id, project_id, state, ended_at) VALUES ($1,'agent_run','confirmed',$2,'fleet','cancelled',now())`, otherExec, other)
+			branch := "fleet/" + sid
+			rc := reviewConvergenceData{WriterSessionID: sid, PRProvider: "github", PRHost: "github.com",
+				PRRepo: projectpublisher.Repo, PRBranch: branch, PRHead: oldHead, PRNumber: 1929, PRBaseBranch: "main",
+				AuthorizedActorEmail: testOwnerEmail}
+			publish := func(q *Request, head, branch, exec string) {
+				t.Helper()
+				if err := audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+					Provider: rc.PRProvider, Host: rc.PRHost, Repo: rc.PRRepo, Number: rc.PRNumber,
+					Branch: branch, HeadSha: head, BaseBranch: &rc.PRBaseBranch, State: "OPEN", SourceExecutionId: &exec,
+				}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				task, err := taskLoad(q, taskID)
+				if err != nil {
+					return err
+				}
+				publish(q, oldHead, branch, writer)
+				plan := reviewReplan{TaskID: taskID, Change: rc, AppliedAt: ptr(time.Now()),
+					Proposal: &contract.TaskReviewReplanProposal{KeepHead: tc.keepHead}}
+				id, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
+					Text: "Review replan", Data: plan})
+				if err != nil {
+					return err
+				}
+				problem, err := problemFind(q, id, "")
+				if err != nil {
+					return err
+				}
+				exec, pubBranch := writer, branch
+				if tc.foreign {
+					exec = otherExec
+				}
+				if tc.branch != "" {
+					pubBranch = tc.branch
+				}
+				publish(q, newHead, pubBranch, exec)
+				for range 2 { // the second pass is idempotent
+					if err := reviewReplanResume(q, task, problem, &plan); err != nil {
+						return err
+					}
+					want := oldHead
+					if tc.rebound {
+						want = newHead
+					}
+					if plan.Change.PRHead != want || plan.Finished {
+						t.Fatalf("head=%s finished=%t, want %s; note %v", plan.Change.PRHead, plan.Finished, want, func() any { pr, _ := q.db().ProblemGet(q.ctx(), id); return pr.Note }())
+					}
+					if tc.rebound && !strings.HasSuffix(plan.Change.CloseRequestID, sha256hex(jsonBytes([]any{rc.PRProvider, rc.PRHost, rc.PRRepo, rc.PRNumber, branch, newHead}))) {
+						t.Fatalf("retirement must be requested for the new head, got %q", plan.Change.CloseRequestID)
+					}
+					if !tc.rebound && plan.Change.ClosePending {
+						t.Fatalf("an unverified binding must not retire the PR")
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
