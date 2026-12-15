@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -270,6 +271,20 @@ func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
 				err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id, content_hash, size FROM artifact WHERE id=$1", artifact).Scan(&owner, &digest, &size)
 				if name != "publisher owing none" && (err != nil || owner != publisher || digest != strings.Repeat("a", 64) || size != 12) {
 					t.Fatalf("publisher original owner=%s digest=%s size=%d (%v)", owner, digest, size, err)
+				}
+			case "purged publisher then verifier log and wake":
+				if len(accepted) != 0 || row.DeliveredResult != nil || row.AcceptanceEvidence != nil {
+					t.Fatalf("ineligible result selected: accepted=%v offer=%+v", accepted, row.DeliveredResult)
+				}
+				// An explicitly requested earlier result cannot offer the verifier's log alone either.
+				for _, earlier := range []bool{false, true} {
+					err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						_, err := eligibleTaskResult(q, task, earlier, false, false, nil)
+						return err
+					})
+					if !errors.Is(err, errPurgedPublisherOriginal) {
+						t.Fatalf("earlier=%t selection = %v, want the purged publisher refusal", earlier, err)
+					}
 				}
 			case "wake with own original":
 				// The wake's own result is selected; it never carries the earlier originals.

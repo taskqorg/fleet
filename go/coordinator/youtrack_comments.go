@@ -171,7 +171,7 @@ func youtrackMilestone(q *Request, b db.YoutrackBinding, taskID, id string) (str
 		if err != nil {
 			return "", err
 		}
-		selected, err := acceptanceResult(q, taskID, data.EarlierResult, pending, deref(m.AskedBy) == "fleet")
+		selected, err := guardedAcceptanceResult(q, taskID, data.EarlierResult, pending, deref(m.AskedBy) == "fleet")
 		if err != nil {
 			return "", err
 		}

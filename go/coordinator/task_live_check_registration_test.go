@@ -555,6 +555,10 @@ func recheckRegisteredFixture(t *testing.T, e *testCoordEnv, taskID string, pr d
 	sql("UPDATE execution SET state='succeeded',observation='confirmed',started_at=coalesce(started_at,now()),ended_at=now() WHERE id=$1", second)
 	write(t, func(q *Request) error { return check(q, true) })
 	checkOutcome("proven", "")
+	// The verified recheck supersedes the original registered attempt's failure under its own key.
+	write(t, func(q *Request) error {
+		return guardInstalledSelection(q, taskID, registration["publisherExecutionId"].(string))
+	})
 	version = "1.261206.1"
 	write(t, func(q *Request) error { return check(q, false) })
 	version = "1.261209.1"

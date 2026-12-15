@@ -1290,7 +1290,8 @@ SELECT x.id, x.seq FROM execution x
 
 -- name: TaskTurnsAfter :many
 -- Primary turns after an execution, with whether each owes a required original (stored or purged),
--- is a verified admitted check of the key, or is a check attempt of the key that reported failure.
+-- is a verified admitted check of the current key, or is an attempt of any key of the same check
+-- (ordinary, registered or fixture recheck) that reported failure.
 SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS state, x.observation::text AS observation,
  coalesce(x.data->'report'->>'outcome','')::text AS outcome,
  EXISTS (SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.project_id IS NOT DISTINCT FROM x.project_id
@@ -1300,10 +1301,10 @@ SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS sta
   AND x.data->'report'->>'outcome'='succeeded' AND x.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
   AND EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id AND v.task_id=x.task_id
    AND v.verification_key=sqlc.arg(verification_key)::text AND x.ended_at BETWEEN x.started_at AND v.deadline))::boolean AS verified_check,
- (sqlc.arg(verification_key)::text<>'' AND x.data->'report'->>'outcome'='failed'
-  AND (coalesce(x.data->'report'->>'liveCheck','')=sqlc.arg(verification_key)::text
+ (x.data->'report'->>'outcome'='failed'
+  AND (coalesce(x.data->'report'->>'liveCheck','')=ANY(sqlc.arg(check_keys)::text[])
    OR EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id
-    AND v.verification_key=sqlc.arg(verification_key)::text)))::boolean AS exemptible
+    AND v.verification_key=ANY(sqlc.arg(check_keys)::text[]))))::boolean AS exemptible
  FROM execution sel JOIN execution x ON x.task_id=sel.task_id AND x.seq>sel.seq
  WHERE sel.id=sqlc.arg(execution_id) AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run')
   AND task_primary_attempt(x)
