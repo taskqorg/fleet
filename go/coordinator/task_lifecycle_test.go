@@ -5578,3 +5578,42 @@ func TestFailedPublishingRecordSkipsClosedChange(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// T-FLT-1121 review round 2: a retirement receipt closes the newer cached change; a snapshot of another project
+// that omits the older change never discards it.
+func TestFailedPublishingRecordRetirementAndForeignSnapshot(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "succeeded")
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2 WHERE id=$1`, id, project)
+	sid2 := newID()
+	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`, sid2, id, project, testOwnerEmail)
+	now := time.Now()
+	rec := func(n int64, sess, head string, at time.Time) cachedPublishingRecord {
+		b, h, st := "fleet/"+sess, head, "open"
+		return cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{
+			ProjectId: project, Provider: contract.PublishingProviderGithub, Host: "github.com", Repo: githubPublicRepo, Number: n,
+			Branch: &b, HeadSha: &h, State: &st, Stage: string(contract.DeliveryStagePrFailed)}, observedAt: at}
+	}
+	older, newer := rec(42, sid, strings.Repeat("a", 40), now.Add(-time.Hour)), rec(43, sid2, strings.Repeat("b", 40), now.Add(-time.Minute))
+	lifecycleSQL(t, e, `INSERT INTO forge_retirement(id, project_id, request_id, provider, forge_host, repo, repo_id, provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, keep_branch, state, closed_at, closed_by)
+		VALUES ($1, $2, $1, 'github', 'github.com', $3, $2, $7::bigint, 43, $4, 'main', 'fleet/', $5, $6, true, 'closed', $8, 'invented-bot')`,
+		newID(), project, githubPublicRepo, "fleet/"+sid2, strings.Repeat("b", 40), testOwnerEmail, time.Now().UnixNano(), now.Format(time.RFC3339Nano))
+	// Another project's snapshot of the repository lists neither change.
+	swapDelivery(t, map[string]*deliveryRepo{githubPublicRepo: {projects: []string{"another-project"},
+		ci: deliveryEvidence{ReadAt: now, OpenListReadAt: now, OpenListComplete: true}}},
+		map[string]cachedPublishingRecord{publishingRecordKey(project, older.PublishingRecord): older, publishingRecordKey(project, newer.PublishingRecord): newer})
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		if got, ok := failedPublishingRecord(q, task); !ok || got.Number != 42 {
+			t.Errorf("record = %d, %t; want 42", got.Number, ok)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
