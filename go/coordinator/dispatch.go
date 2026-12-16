@@ -119,6 +119,7 @@ func startDispatchLoop(ctx context.Context, a *App) {
 			span.Set("fleet.dispatch.woken", strconv.FormatBool(woken))
 			span.Set("fleet.dispatch.explicit", strconv.FormatBool(explicit))
 		}
+		a.wakeLost() // a run on a host that just crossed the offline limit is reclaimed within a dispatch cycle
 		err := a.dispatchPass(ctx, explicit)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("dispatch pass: %v", err)

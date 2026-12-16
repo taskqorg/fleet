@@ -767,7 +767,7 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 		h.SlotLimit = hostSlotLimit(r.MaxConcurrent, configured, h.Load)
 		out = append(out, h)
 	}
-	return contract.HostsListReply{StaleAfterMs: hostStaleMs, ServerNow: now, Hosts: out}, nil
+	return contract.HostsListReply{StaleAfterMs: hostStaleMs, OfflineRunAfterMs: ptr(hostOfflineRunLimit.Milliseconds()), ServerNow: now, Hosts: out}, nil
 }
 
 // hostRuns: the runs the caller may see per host, oldest start first. Slot identity is this order, not a stored slot:

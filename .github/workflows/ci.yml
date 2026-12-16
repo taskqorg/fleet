@@ -104,6 +104,7 @@ jobs:
           pnpm run app:bundle
           node tests/ui/app.check.ts --stability-only
           node tests/ui/rework-note.check.ts
+          node tests/ui/live-host-offline.check.ts
       - uses: actions/cache/save@v4
         if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:
@@ -204,6 +205,7 @@ jobs:
           pnpm run app:bundle
           node tests/ui/app.check.ts --stability-only
           node tests/ui/rework-note.check.ts
+          node tests/ui/live-host-offline.check.ts
       - name: Tested Git tree ${{ steps.tree.outputs.sha }}
         if: github.event_name == 'pull_request'
         env:

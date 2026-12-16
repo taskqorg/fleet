@@ -2212,9 +2212,10 @@ func (v *HostWriteReply) Validate() error {
 }
 
 type HostsListReply struct {
-	Hosts        []HostRow `json:"hosts"`
-	ServerNow    int64     `json:"serverNow"`
-	StaleAfterMs int64     `json:"staleAfterMs"`
+	Hosts             []HostRow `json:"hosts"`
+	OfflineRunAfterMs *int64    `json:"offlineRunAfterMs,omitempty"`
+	ServerNow         int64     `json:"serverNow"`
+	StaleAfterMs      int64     `json:"staleAfterMs"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

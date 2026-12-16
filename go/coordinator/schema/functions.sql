@@ -41,6 +41,42 @@ AS $function$
   END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.execution_offline_reclaimable(x execution, offline_secs double precision)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+DECLARE prev text := current_setting('fleet.project_ids', true); r boolean;
+BEGIN
+ -- The one definition of a run no offline host can finish: running, waiting (not for artifacts), or preparing once its
+ -- start was handed out, on a host last seen before offline_secs ago. A host never observed has no last-seen time.
+ -- A host heartbeat has no project: read it whatever the caller's scope, as hosts_list does.
+ PERFORM set_config('fleet.project_ids', '*', true);
+ SELECT x.kind='agent_run' AND x.host_id IS NOT NULL
+  AND coalesce(x.wait_reason, x.data->>'waitReason', '') IS DISTINCT FROM CASE WHEN x.state='waiting' THEN 'artifacts' END
+  AND (x.state IN ('running','waiting') OR (x.state='preparing' AND EXISTS (
+   SELECT 1 FROM command c WHERE c.execution_id=x.id AND c.kind='start'
+    AND (c.status IN ('accepted','started','unknown') OR (c.status='pending' AND c.handed_out)))))
+  AND EXISTS (SELECT 1 FROM host_observation o WHERE o.id=x.host_id AND o.last_seen_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM host_observation o WHERE o.id=x.host_id
+   AND o.last_seen_at > now() - make_interval(secs => offline_secs))
+  -- A closed run (recorded close, or a close queued in the host outbox) with undelivered outbox work for it stays open
+  -- (task-lifecycle.md, Recovery and reconciliation): the lost-run pass takes it to duty instead.
+  AND NOT EXISTS (SELECT 1 FROM host_observation o, jsonb_array_elements(CASE
+    WHEN jsonb_typeof(o.payload->'outbox'->'executions')='array' THEN o.payload->'outbox'->'executions'
+    WHEN jsonb_typeof(o.payload->'lastCompleteOutbox'->'executions')='array' THEN o.payload->'lastCompleteOutbox'->'executions'
+    ELSE '[]'::jsonb END) ex
+   WHERE o.id=x.host_id AND ex->>'executionId'=x.id
+    AND (ex->>'terminalQueued'='true' OR (jsonb_typeof(ex->'depth')='number' AND ex->'depth'>'0'::jsonb))
+    AND ((ex->>'terminalQueued'='true' AND jsonb_typeof(ex->'close')='object') OR EXISTS (
+     SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=x.id
+      AND (ev.type='process.closed' OR (ev.type='outbox.failed' AND jsonb_typeof(ev.payload->'data'->'close')='object')))))
+ INTO r;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN r;
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.execution_spend_on_conn()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -1946,6 +1982,21 @@ AS $function$
   tokens_cache_write=CASE WHEN coalesce(n.input,n.output,n.cache_read,n.cache_write) IS NOT NULL THEN n.cache_write ELSE execution_totals.tokens_cache_write END,
   tokens_cache_write_basis=CASE WHEN coalesce(n.input,n.output,n.cache_read,n.cache_write) IS NOT NULL THEN CASE WHEN n.cache_write IS NULL THEN 'unavailable' ELSE 'measured' END ELSE execution_totals.tokens_cache_write_basis END
  FROM n WHERE execution_id=eid
+$function$;
+
+CREATE OR REPLACE FUNCTION public.host_offline_facts(p_host text)
+ RETURNS TABLE(last_seen timestamp with time zone, name text)
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+DECLARE prev text := current_setting('fleet.project_ids', true);
+BEGIN
+ -- A host record and heartbeat have no project: read them whatever the caller's scope, as hosts_list does.
+ PERFORM set_config('fleet.project_ids', '*', true);
+ RETURN QUERY SELECT (SELECT o.last_seen_at FROM host_observation o WHERE o.id=p_host),
+  coalesce((SELECT h.payload->>'name' FROM host h WHERE h.host_id=p_host AND h.tombstoned_at IS NULL), '')::text;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+END
 $function$;
 
 CREATE OR REPLACE FUNCTION public.resource_align_totals_owner()
