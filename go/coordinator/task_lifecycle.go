@@ -999,7 +999,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" || e == nil {
 		if state == "waiting" && latest.ID == "" {
 			// A task that never ran has nothing to recover: queue it again so autostart starts it (T-FLT-1125).
-			if n, err := requeueUnstartedTask(q, t.ID); err != nil || n > 0 {
+			if n, err := requeueUnstartedTask(q, t.ID, false); err != nil || n > 0 {
 				wakeDispatchAfter(q)
 				return "requeued: never ran", time.Time{}, err
 			}

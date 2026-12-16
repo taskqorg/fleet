@@ -124,10 +124,11 @@ func migrateDefaultRoles(q *Request) error {
 		}
 		for _, h := range heads {
 			text, changed, err := dropDefaultRoles(h.id, h.text, defaults)
-			if err != nil || !changed {
-				if err != nil {
-					return err
-				}
+			if err != nil { // a project that does not validate without the duplicate keeps its roles
+				log.Printf("default roles migration: %s kept as is: %v", h.id, err)
+				continue
+			}
+			if !changed {
 				continue
 			}
 			head, err := headOf(q, "project", h.id, true)
@@ -151,4 +152,19 @@ func init() {
 			log.Printf("default roles migration: %v", err)
 		}
 	})
+}
+
+// siteAccessRoles: the roles a site target may name: the project's own and the system roles it inherits. A saved project
+// has no coordinator context here, so an inherited role counts as mapped; selection reads the resolved roles at run time.
+func siteAccessRoles(own rawObject) rawObject {
+	out := rawObject{}
+	for _, role := range []string{"pm", "worker", "reviewer", "designer"} {
+		out[role] = jsonBytes("inherited")
+	}
+	for role, v := range own {
+		if rawText(v) != "" {
+			out[role] = v
+		}
+	}
+	return out
 }

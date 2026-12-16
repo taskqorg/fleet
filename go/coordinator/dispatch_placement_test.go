@@ -568,7 +568,7 @@ func TestDispatchHardHomeWaitAndHandoff(t *testing.T) {
 	 VALUES ('resume-task','desiign','Continue the invented fixture','in_progress',$1);
 	 INSERT INTO session(id,project_id,task_id,directed_by,payload)
 	 VALUES ('resume-fixture','desiign','resume-task',$1,
-	  '{"role":"worker","branch":true,"agentConfig":{"harness":"claude"},"nativeSessionId":"old-thread"}');
+	  '{"role":"investigator","branch":true,"agentConfig":{"harness":"claude"},"nativeSessionId":"old-thread"}');
 	 INSERT INTO execution(id,kind,state,project_id,task_id,session_id,directed_by,host_id,account_id,harness,started_at,data)
 	 VALUES ('prior-turn','agent_run','succeeded','desiign','resume-task','resume-fixture',$1,'retry-a','acct-retry-a','claude',now(),
 	  '{"effectiveAccount":{"accountId":"acct-retry-a","binding":"test-login"}}');

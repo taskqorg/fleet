@@ -146,7 +146,7 @@ func (a *App) reconcileProjectSiteProblems(ctx context.Context) error {
 		var hosts []projectSetupHost
 		now := nowMs()
 		for _, head := range heads {
-			project := agentView[siteAccessProject](projectHeadSettings(head.id, head.text))
+			project := agentView[siteAccessProject](withResolvedRoles(q, projectHeadSettings(head.id, head.text)))
 			if project.Config == nil || project.Config.Mode != contract.AgentSiteAccessModeWeb {
 				continue
 			}

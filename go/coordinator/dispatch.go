@@ -1621,7 +1621,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			// A worker (write access in a project) needs the project's checkout like a reviewer: a host without one only
 			// ends the run in no_worktree (T-FLT-1125).
-			worker := sessionRole == "worker" && deref(x.Access) == "write" && deref(projectID) != ""
+			worker := deref(projectID) != "" && (sessionRole == "worker" || startsWorkerProfile(q, e, deref(projectID)))
 			if (x.Reviewer != "" || startRepo != "" || worker) && len(settings.Repos) != 0 && checkout == "" {
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
@@ -3723,4 +3723,10 @@ func siteBrowserProfileDenied(siteTargetID string, x browserExecution, profileID
 // tool or the site-access capability (the handout strips the browser from such a host), or the profile is not granted it.
 func browserPlacementMissing(projectID, siteTargetID string, x browserExecution, profileID string, hostHasBrowser bool) bool {
 	return siteTargetID != "" && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
+}
+
+// startsWorkerProfile: the run's profile is the one the project's worker role resolves to (a start by profileId, without role).
+func startsWorkerProfile(q *Request, e *dispatchExecution, projectID string) bool {
+	profile, ok := profileOf(e.AgentConfig)
+	return ok && profile.ID != "" && profile.ID == presetSettingsOf(projectSettingsOf(q, projectID)).Roles["worker"]
 }

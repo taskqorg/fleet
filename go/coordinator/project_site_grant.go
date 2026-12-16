@@ -229,7 +229,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 				return err
 			}
 			for _, h := range heads {
-				p := agentView[siteAccessProject](projectHeadSettings(h.id, h.text))
+				p := agentView[siteAccessProject](withResolvedRoles(q, projectHeadSettings(h.id, h.text)))
 				if p.Config != nil && p.Config.Mode == contract.AgentSiteAccessModeWeb && p.hostEligible(q.hostID()) {
 					for _, t := range p.Config.Targets {
 						out.Targets = append(out.Targets, contract.BrowserTargetRef{ProjectId: h.id, TargetId: t.Id})

@@ -52,14 +52,6 @@ func TestNeverRunTaskIsRequeuedNotRecovered(t *testing.T) {
 	task := newID()
 	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by) VALUES($1,'Never ran','norole2','waiting',$2,$3)`,
 		task, noWorkerRole, testOwnerEmail)
-	var n int64
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-		var err error
-		n, err = requeueUnstartedTask(q, task)
-		return err
-	}); err != nil || n != 1 {
-		t.Fatalf("requeue = %d, %v", n, err)
-	}
 	if err := e.app.taskAutoStart(e.ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -194,5 +186,29 @@ func TestWorkerSkipsHostWithoutCheckout(t *testing.T) {
 		if (placed == host) != want {
 			t.Fatalf("%s: worker placed on %q; placed=%v, want %v", project, placed, placed == host, want)
 		}
+	}
+}
+
+// T-FLT-1125 review: a blocked role is also refused by presets and by visual task creation; a worker started by profile
+// id (or read-only) still needs a checkout.
+func TestBlockedRolesAndWorkerByProfile(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	roleProject(t, e, "blk-preset", doc{"worker": "none"})
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		_, id, _, unavailable := resolvePreset(q, preset{Role: "worker", Profile: "coding-worker"}, projectSettingsOf(q, "blk-preset"))
+		if id != "" || !strings.Contains(unavailable, "blocks the worker role") {
+			t.Fatalf("blocked worker preset = %q %q", id, unavailable)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := siteAccessRoles(rawObject{"worker": jsonBytes("claude-worker")}); rawText(got["worker"]) != "claude-worker" || rawText(got["pm"]) == "" {
+		t.Fatalf("site access roles = %v", got)
+	}
+	// A site target naming a role whose profile equals the default still validates once the duplicate is dropped.
+	if _, changed, err := dropDefaultRoles("site-test", jsonBytes(siteTestBundle(doc{"mode": "web", "targets": []doc{siteTestTarget()}})),
+		map[string]string{"worker": "coding-worker"}); err != nil || !changed {
+		t.Fatalf("drop default roles: changed=%v err=%v", changed, err)
 	}
 }

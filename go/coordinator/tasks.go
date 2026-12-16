@@ -2527,6 +2527,16 @@ func createTask(q *Request, v newTask) (string, error) {
 	if pid := deref(v.ProjectID); pid != "" && deref(v.BotID) == "" && roleBlocked(projectSettingsOf(q, pid), "worker") {
 		return "", fail(400, "Project "+pid+" blocks the worker role (roles.worker is none), so it cannot run a task. Remove the block in the project's roles to create tasks")
 	}
+	// Fleet's visual tasks also need the designer role (autostart waits on "no designer role" otherwise).
+	if pid := deref(v.ProjectID); pid == "fleet" && deref(v.BotID) == "" {
+		var cr struct {
+			VisualImpact string `json:"visualImpact"`
+		}
+		json.Unmarshal(v.CompletionRequirements, &cr)
+		if (cr.VisualImpact == "visual" || cr.VisualImpact == "unknown") && roleBlocked(projectSettingsOf(q, pid), "designer") {
+			return "", fail(400, "Project "+pid+" blocks the designer role (roles.designer is none), so it cannot run a visual task")
+		}
+	}
 	return insertTask(q, v)
 }
 
@@ -2722,8 +2732,8 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 
 // requeueUnstartedTask puts a waiting task that never ran back in the queue (autostart then gives it its first run); the
 // number of tasks changed. Only this file writes task state (DESIGN_RULES.md S5).
-func requeueUnstartedTask(q *Request, id string) (int64, error) {
-	return q.db().DispTaskRequeueUnstarted(q.ctx(), id)
+func requeueUnstartedTask(q *Request, id string, startWaitsOnly bool) (int64, error) {
+	return q.db().DispTaskRequeueUnstarted(q.ctx(), db.DispTaskRequeueUnstartedParams{TaskID: &id, StartWaitsOnly: startWaitsOnly})
 }
 
 var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")

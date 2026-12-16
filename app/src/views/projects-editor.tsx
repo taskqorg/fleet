@@ -371,10 +371,19 @@ export function ProjectEditor(props: {
   // override the default per role; the rest inherit it (docs/designs/fleet-pm-agent.md §4a).
   const ownRoles = createMemo(() => (isRec(bundle().settings.roles) ? bundle().settings.roles as Record<string, unknown> : {}));
   const roleNames = createMemo(() => [...new Set(['pm', 'worker', 'reviewer', 'designer', ...Object.keys(ownRoles())])]);
-  const roleMode = (role: string) => { const v = str(ownRoles()[role]); return v === 'none' ? 'block' : v ? 'profile' : 'default'; };
+  // A role in Set profile with no profile typed yet has no saved value; the editor keeps it open until the person picks
+  // another mode.
+  const [typing, setTyping] = createSignal<string[]>([]);
+  const roleMode = (role: string) => { const v = str(ownRoles()[role]); return v === 'none' ? 'block' : v || typing().includes(role) ? 'profile' : 'default'; };
   const setRole = (role: string, value: string | null) => {
     const { [role]: _, ...rest } = ownRoles();
-    setting('roles', value == null ? rest : { ...rest, [role]: value });
+    setting('roles', value == null || value === '' ? rest : { ...rest, [role]: value });
+  };
+  const pickMode = (role: string, mode: string) => {
+    setTyping(t => (mode === 'profile' ? [...new Set([...t, role])] : t.filter(r => r !== role)));
+    if (mode === 'default') setRole(role, null);
+    else if (mode === 'block') setRole(role, 'none');
+    else setRole(role, roleMode(role) === 'profile' ? str(ownRoles()[role]) : str(defaultRoles()[role]));
   };
 
   const editedRules = createMemo(() => retentionRules(bundle().settings.artifact_rules));
@@ -584,8 +593,8 @@ export function ProjectEditor(props: {
                   <div>
                     <Choice label={`${name} role`} value={roleMode(role)}
                       options={[{ id: 'default', label: 'Use default' }, { id: 'profile', label: 'Set profile' }, { id: 'block', label: 'Block role' }]}
-                      onChange={mode => setRole(role, mode === 'default' ? null : mode === 'block' ? 'none'
-                        : roleMode(role) === 'profile' ? str(ownRoles()[role]) : fallback())} />
+                      onChange={mode => pickMode(role, mode)}
+                      />
                     <Switch>
                       <Match when={roleMode(role) === 'default'}>
                         <p class="muted">System default <span class="mono">{fallback() || 'none'}</span></p>
