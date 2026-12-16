@@ -1029,7 +1029,7 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 			return refuse(errCaptureBroker.Error())
 		}
 		if captureJob.OriginHost == e.host {
-			captureStageDir = e.captureStageInput(captureJob.Request.Execution, captureJob.Request.Session)
+			captureStageDir = e.captureStageInput(context.Background(), e.db, captureJob.Request.Execution, captureJob.Request.Session)
 			if captureStageDir == "" || !captureStageReady(captureStageDir) {
 				return refuse(errCaptureStageUnavailable.Error())
 			}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -79,8 +80,8 @@ func fixedCaptureCommand(c contract.Command, host, execution string) (contract.D
 
 // The launch spec supplies the very input directory given to artifact_get.
 // Re-resolving the session root could select a different legacy workspace.
-func (e *executor) captureStageInput(execution, session string) string {
-	if e.db == nil || !captureID.MatchString(execution) {
+func (e *executor) captureStageInput(ctx context.Context, db *sql.DB, execution, session string) string {
+	if db == nil || !captureID.MatchString(execution) {
 		return ""
 	}
 	spec, ok := readWorkerSpec(workerDirFor(e.root, execution))
@@ -90,9 +91,7 @@ func (e *executor) captureStageInput(execution, session string) string {
 		return ""
 	}
 	var raw string
-	qctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
-	defer cancel()
-	if e.readDB().QueryRowContext(qctx, "SELECT body FROM commands WHERE id=? AND terminal=0", spec.CommandId).Scan(&raw) != nil {
+	if db.QueryRowContext(ctx, "SELECT body FROM commands WHERE id=? AND terminal=0", spec.CommandId).Scan(&raw) != nil {
 		return ""
 	}
 	cmd := commandOf(raw)
@@ -115,10 +114,12 @@ func (e *executor) captureStageInput(execution, session string) string {
 	return spec.InputDir
 }
 
-func (e *executor) captureStageCapabilities(active []string, preflight func(string) bool) []string {
+func (e *executor) captureStageCapabilities(db *sql.DB, active []string, preflight func(string) bool) []string {
 	var ready []string
+	ctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
+	defer cancel()
 	for _, execution := range active {
-		if input := e.captureStageInput(execution, ""); input != "" && preflight(input) {
+		if input := e.captureStageInput(ctx, db, execution, ""); input != "" && preflight(input) {
 			ready = append(ready, contract.DesignCaptureStageCapability(execution))
 		}
 	}
