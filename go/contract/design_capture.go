@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // DesignCaptureScript selects only the executor's fixed renderer transport.
@@ -90,7 +91,23 @@ func (f DesignCaptureBrokerFailure) Error() string {
 	if f.Diagnostic == "" {
 		return f.summary()
 	}
-	return strings.TrimRight(f.Diagnostic, "\n") + "\nexecutor: " + f.summary()
+	return f.compactDiagnostic() + "\nexecutor: " + f.summary()
+}
+
+// The executor keeps only the last 2000 bytes of stderr, so print the exit
+// header and the end of the output; the artifact holds all of it.
+func (f DesignCaptureBrokerFailure) compactDiagnostic() string {
+	d := strings.TrimRight(f.Diagnostic, "\n")
+	const keep = 1500
+	if len(d) <= keep+100 {
+		return d
+	}
+	head, _, _ := strings.Cut(d, "\n")
+	tail := d[len(d)-keep:]
+	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+	return head + "\n[...]\n" + tail
 }
 
 // Text is the Problem text: the summary and the diagnostic after it.

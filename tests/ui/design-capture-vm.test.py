@@ -522,8 +522,9 @@ class CaptureTests(unittest.TestCase):
 
     def test_failed_designer_returns_exit_code_and_redacted_output_tail(self):
         client = type('Client', (), {'recv': lambda _self, _size: b''})()
-        script = ('import sys;print("out line",flush=True);print("designer: known stderr line token=abcdefgh1234",file=sys.stderr);'
-                  'print("x"*70000,file=sys.stderr);print("last line",file=sys.stderr);sys.exit(1)')
+        script = ('import sys;print("out line",flush=True);print("x"*70000,file=sys.stderr);'
+                  'print("designer: known stderr line token=abcdefgh1234",file=sys.stderr);'
+                  'print("last line",file=sys.stderr);sys.exit(1)')
         real = subprocess.run
         def run(args, **kwargs):
             if args[0] == '/usr/bin/node':
@@ -536,7 +537,16 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertTrue(body.startswith(b'designer exit 1\n'))
         self.assertTrue(body.endswith(b'last line\n'))
+        self.assertIn(b'designer: known stderr line [redacted]\nlast line\n', body)
         self.assertLessEqual(len(body), guest_worker.DIAGNOSTIC_MAX)
+        # A designer that prints exactly 64 KiB keeps all of it: the header is extra.
+        exact = tempfile.TemporaryFile()
+        exact.write(b'a' * guest_worker.TAIL_MAX)
+        self.assertEqual(guest_worker.diagnostic(exact, 1, False), b'designer exit 1\n' + b'a' * guest_worker.TAIL_MAX)
+        # A credential cut by the 64 KiB boundary is redacted whole.
+        cut = tempfile.TemporaryFile()
+        cut.write(b'token=' + b'S' * 100 + b'\n' + b'b' * (guest_worker.TAIL_MAX - 50))
+        self.assertNotIn(b'SSS', guest_worker.diagnostic(cut, 1, False))
         small = tempfile.TemporaryFile()
         small.write(b'out line\nknown stderr line token=abcdefgh1234 sk-abcdefghij\x01\n')
         text = guest_worker.diagnostic(small, 1, False)

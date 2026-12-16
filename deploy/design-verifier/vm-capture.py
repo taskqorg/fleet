@@ -15,7 +15,7 @@ GUEST_TOOLCHAIN_STATUS = 3
 # Fixed FDE1 codes on the host capture socket.
 FAIL_GUEST, FAIL_TOOLCHAIN, FAIL_TRANSPORT, FAIL_RESULT = (1, 2, 3, 4)
 RECEIPT_MAX = 8192
-DIAGNOSTIC_MAX = 64 << 10  # Redacted tail of the designer's output, only with a guest failure.
+DIAGNOSTIC_MAX = (64 << 10) + 64  # Redacted tail of the designer's output, only with a guest failure.
 ARCHIVE_MAX = 100 << 20
 INPUT_MAX = sum(size + FRAME.size for _, size, _ in FILES)
 OUTPUT_MAX = REPLY.size + RECEIPT_MAX + ARCHIVE_MAX  # a guest failure body is far smaller

@@ -191,9 +191,15 @@ func captureBrokerCLI(args []string) error {
 	conn, receipt, archive, err := awaitCaptureBroker(dialCaptureBroker, args[0], permit,
 		time.Unix(auth.Permit.ExpiresAt, 0), jobDeadline, 2*time.Second, func() bool { return auth.redemptionReady(captureStageReady) })
 	if err != nil {
+		// Every failed capture keeps its diagnosis: the guest output when it sent
+		// any, else the failure line. An upload refusal is reported before it.
+		text := err.Error()
 		var failure contract.DesignCaptureBrokerFailure
 		if errors.As(err, &failure) && failure.Diagnostic != "" {
-			uploadCaptureDiagnostic(client, auth.Execution, failure.Diagnostic)
+			text = failure.Diagnostic
+		}
+		if uploadCaptureDiagnostic(client, auth.Execution, text) != nil {
+			fmt.Fprintln(os.Stderr, "executor: diagnostic artifact upload failed")
 		}
 		return err
 	}
@@ -330,7 +336,7 @@ func captureBrokerFailure(conn io.Reader, code, reserved int64) error {
 	return failure
 }
 
-const captureDiagnosticMax = 64 << 10
+const captureDiagnosticMax = 64<<10 + 64 // output tail plus the guest's header line
 
 var captureSecretShapes = regexp.MustCompile(`AIza[0-9A-Za-z_\-]{20,}|(?i:bearer\s+)[0-9A-Za-z._\-]{8,}|\bsk-[0-9A-Za-z_\-]{8,}|` +
 	`\bgh[pousr]_[0-9A-Za-z]{16,}|\bgithub_pat_[0-9A-Za-z_]{16,}|(?i:\b(?:key|token|api_key|access_token|secret|password)=)[^&"'\s]+`)
@@ -348,18 +354,18 @@ func cleanCaptureDiagnostic(raw []byte) string {
 }
 
 // The diagnostic artifact is best effort and never changes the failure.
-func uploadCaptureDiagnostic(client *transferClient, execution, diagnostic string) {
+func uploadCaptureDiagnostic(client *transferClient, execution, diagnostic string) error {
 	f, err := anonymousCaptureFile()
 	if err != nil {
-		return
+		return err
 	}
 	defer f.Close()
 	if _, err := io.WriteString(f, diagnostic+"\n"); err != nil {
-		return
+		return err
 	}
 	sum := sha256.Sum256([]byte(execution + "\x00diagnostic.txt"))
 	body := transferJob{Path: fmt.Sprintf("/proc/self/fd/%d", f.Fd()), ExecutionId: execution, Name: "diagnostic.txt", MediaType: "text/plain", Required: false}
-	_ = settlePrivateCaptureUpload(client, fmt.Sprintf("script-%x", sum[:16]), &body, time.Now().Add(20*time.Second), time.Second)
+	return settlePrivateCaptureUpload(client, fmt.Sprintf("script-%x", sum[:16]), &body, time.Now().Add(20*time.Second), time.Second)
 }
 
 func uploadCaptureResponse(client *transferClient, execution string, wire io.Reader, receipt, archive int64, deadline time.Time) error {

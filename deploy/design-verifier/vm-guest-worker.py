@@ -20,7 +20,9 @@ QUALIFY = 6
 LIMITS[QUALIFY] = (9, 25)
 ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8', 'TMPDIR': '/tmp'}
 CAPTURE_TOOLCHAIN_STATUS = 3  # Empty capture-only status in vm-capture.py.
-DIAGNOSTIC_MAX = 64 << 10  # Keep equal to DIAGNOSTIC_MAX in vm-capture.py.
+TAIL_MAX = 64 << 10  # Output bytes kept; the one-line exit header comes on top of them.
+DIAGNOSTIC_MAX = TAIL_MAX + 64  # Keep equal to DIAGNOSTIC_MAX in vm-capture.py.
+REDACT_MARGIN = 4096  # Extra bytes read so a credential at the cutoff is whole when redacted.
 SECRET = re.compile(rb'(?i)AIza[0-9A-Za-z_\-]{20,}|bearer\s+[0-9A-Za-z._\-]{8,}|\bsk-[0-9A-Za-z_\-]{8,}'
                     rb'|\bgh[pousr]_[0-9A-Za-z]{16,}|\bgithub_pat_[0-9A-Za-z_]{16,}'
                     rb'|\b(?:key|token|api_key|access_token|secret|password)=[^&"\'\s]+')
@@ -29,14 +31,12 @@ SECRET = re.compile(rb'(?i)AIza[0-9A-Za-z_\-]{20,}|bearer\s+[0-9A-Za-z._\-]{8,}|
 def diagnostic(output, code, timed_out):
     """Exit code plus the redacted last 64 KiB of the designer's combined output."""
     head = b'designer timed out\n' if timed_out else b'designer exit %d\n' % code
-    keep = DIAGNOSTIC_MAX - len(head)
     size = output.seek(0, os.SEEK_END)
-    output.seek(max(0, size - keep))
-    tail = SECRET.sub(b'[redacted]', output.read(keep))
-    text = (head + tail).decode('utf-8', 'replace')
+    output.seek(max(0, size - TAIL_MAX - REDACT_MARGIN))
+    tail = SECRET.sub(b'[redacted]', output.read(TAIL_MAX + REDACT_MARGIN))[-TAIL_MAX:]
+    text = tail.decode('utf-8', 'replace')
     text = ''.join(c for c in text if c in '\n\t' or c >= ' ' and c != '\x7f')
-    # Redaction only shortens, and replacement characters may grow it: cap by bytes once more.
-    return head + text.encode('utf-8')[len(head):][-keep:]
+    return head + text.encode('utf-8')[-TAIL_MAX:]
 
 
 def run_job(op, client):

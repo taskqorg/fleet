@@ -639,6 +639,12 @@ func eventCause(kind string, data any, script bool) string {
 		if t := strings.TrimSpace(d.text("stderrTail")); t != "" {
 			lines := strings.Split(t, "\n")
 			p += ": " + lines[len(lines)-1]
+			if script {
+				// A capture guest failure keeps the designer's exit code and error text before the summary line.
+				if failure, ok := contract.ParseDesignCaptureBrokerFailure(t); ok && failure.Diagnostic != "" {
+					p = fmt.Sprintf("%s exited %d: %s", what, int(code), t)
+				}
+			}
 		}
 		return p
 	case "turn.failed":

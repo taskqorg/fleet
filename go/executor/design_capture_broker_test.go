@@ -168,6 +168,26 @@ func TestDesignCaptureBrokerFailureKeepsGuestDiagnostic(t *testing.T) {
 	}
 }
 
+// The real handoff: the printed error goes to script.stderr, stderrTail reads it
+// back, and the exit code and the designer's known line still parse.
+func TestDesignCaptureGuestDiagnosticSurvivesStderrTail(t *testing.T) {
+	diagnostic := "designer exit 1\nboom: known designer line\n" + strings.Repeat("build output line\n", 400) + "last line"
+	err := contract.DesignCaptureBrokerFailure{Step: "broker_result", Detail: "guest_failed", Diagnostic: diagnostic}
+	dir := t.TempDir()
+	if e := os.MkdirAll(filepath.Join(dir, "output"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(dir, "output", "script.stderr"), []byte("executor: "+err.Error()+"\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	tail := stderrTail(dir, "x", new(int64(1)))
+	got, ok := contract.ParseDesignCaptureBrokerFailure(*tail)
+	if !ok || got.Detail != "guest_failed" || !strings.HasPrefix(got.Diagnostic, "designer exit 1\n") ||
+		!strings.HasSuffix(got.Diagnostic, "last line") {
+		t.Fatalf("exit code or error end lost: %+v", got)
+	}
+}
+
 func TestDesignCaptureBrokerFailureFrames(t *testing.T) {
 	input := t.TempDir()
 	for _, name := range []string{"request.json", "base.bundle", "overlay.json", "fixture.json"} {
