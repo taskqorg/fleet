@@ -205,6 +205,9 @@ func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task, automatic bo
 		}
 	}
 	if gate >= budget {
+		if count < budget { // a released slot is held for the ordinary reply: no automatic turn takes it, approval or not
+			return nil, fail(409, taskRunBudgetMessage(gate))
+		}
 		approval, err := findSingleRunApproval(q, s, t, automatic)
 		if err != nil {
 			return nil, err

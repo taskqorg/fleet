@@ -130,6 +130,28 @@ func TestTaskRunBudgetReleasesSupersededUnhandedRuns(t *testing.T) {
 			t.Fatalf("automatic admission %s took the released slot: err=%v spends=%d", id, err, spends())
 		}
 	}
+	// Nor with an unused writer decision: while the live count is under the budget (here one more released run makes
+	// it 1 of 2, the automatic count 2 of 2), the slot is the ordinary reply's.
+	var early string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE task_id=$1 AND kind='agent_run' AND state='succeeded' ORDER BY id LIMIT 1`, taskID).Scan(&early); err != nil {
+		t.Fatal(err)
+	}
+	shape(early, "")
+	ask("rel-f5")
+	if p, w := counts(); p != 1 || w != 3 {
+		t.Fatalf("F5 counts = %d/%d, want 1/3", p, w)
+	}
+	for _, id := range []string{"verify-delivery:k2", "recover:" + taskID + ":1:2", "wake:f5"} {
+		if err := automatic(id, "wake", "Fleet"); err == nil || !strings.Contains(err.Error(), "run budget reached") || spends() != 1 {
+			t.Fatalf("automatic admission %s spent an unused decision on the released slot: err=%v spends=%d", id, err, spends())
+		}
+	}
+	lifecycleSQL(t, e, `DELETE FROM question WHERE id='rel-f5'`)
+	lifecycleSQL(t, e, `DELETE FROM command WHERE execution_id=$1`, early)
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', data = data - 'automaticStop' - 'stopDetail' - 'stopRequested' WHERE id=$1`, early)
+	if p, w := counts(); p != 2 || w != 3 {
+		t.Fatalf("restored counts = %d/%d, want 2/3", p, w)
+	}
 	// The ordinary writer reply gets it, exactly once, however often the attempt is repeated.
 	for i, id := range []string{"rel-w4", "rel-w5", "rel-w6"} {
 		code, body = send(id)
