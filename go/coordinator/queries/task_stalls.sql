@@ -255,14 +255,18 @@ SELECT t.id, t.code, t.title, x.since AS stall_since,
   coalesce(CASE WHEN x.data #>> '{dispatchPlacementWait,detail}' = x.data->>'waitDetail'
     THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS placement_code,
   CASE WHEN x.host_offline THEN 'host_offline' ELSE x.state::text END AS observation, x.id AS execution_id,
-  CASE WHEN x.state='preparing' THEN x.since + make_interval(secs => @dispatch_wait_secs::float8) END::timestamptz AS preparing_at,
+  CASE WHEN x.state='preparing' AND NOT x.host_offline THEN x.since + make_interval(secs => @dispatch_wait_secs::float8) END::timestamptz AS preparing_at,
   CASE WHEN x.host_offline THEN 1
        WHEN x.state='waiting' THEN 3
        WHEN x.since < now() - make_interval(secs => @dispatch_wait_secs::float8) THEN 1 ELSE 4 END AS priority,
   (SELECT o.last_seen_at FROM host_observation o WHERE o.id=x.host_id)::timestamptz AS host_last_seen
 FROM task t JOIN LATERAL (
   SELECT ax.id, ax.state, ax.host_id, ax.wait_reason, ax.data,
-    (ax.state IN ('running','waiting') AND ax.host_id IS NOT NULL AND coalesce(ax.wait_reason,ax.data->>'waitReason','')<>'artifacts'
+    (ax.host_id IS NOT NULL AND coalesce(ax.wait_reason,ax.data->>'waitReason','')<>'artifacts'
+      AND (ax.state IN ('running','waiting') OR (ax.state='preparing' AND EXISTS (SELECT 1 FROM command c
+        WHERE c.execution_id=ax.id AND c.kind='start'
+          AND (c.status IN ('accepted','started','unknown') OR (c.status='pending' AND c.handed_out)))))
+      AND EXISTS (SELECT 1 FROM host_observation o WHERE o.id=ax.host_id AND o.last_seen_at IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM host_observation o WHERE o.id=ax.host_id
         AND o.last_seen_at > now() - make_interval(secs => @host_offline_secs::float8))) AS host_offline,
     coalesce(

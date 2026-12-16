@@ -76,24 +76,32 @@ func TestExecutionStopSettlesRunOnOfflineHost(t *testing.T) {
 }
 
 func TestLiveStallNamesOfflineHost(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	const host = "owner-mac"
-	task, sid, run := newID(), newID(), newID()
-	lifecycleTask(t, e, task, sid, run, "running")
-	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
-	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now()-interval '45 minutes','{}')`, host)
-	var live contract.WorkStallsViewReply
-	e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
-	for _, s := range live.Stalls {
-		if s.TaskId == task {
-			if s.Kind != "host_offline" {
-				t.Fatalf("stall kind %q", s.Kind)
+	for _, preparing := range []bool{false, true} {
+		t.Run(map[bool]string{false: "running", true: "preparing with a handed-out start"}[preparing], func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			const host = "owner-mac"
+			task, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "running")
+			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
+			if preparing {
+				lifecycleSQL(t, e, "UPDATE execution SET state='preparing' WHERE id=$1", run)
+				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,handed_out,payload) VALUES ($1,$2,$3,'start','pending',true,'{}')`, newID(), run, host)
 			}
-			if !strings.Contains(s.Reason, "Host offline") || !strings.Contains(s.Reason, host) || !strings.Contains(s.Reason, "last seen") {
-				t.Fatalf("stall reason %q", s.Reason)
+			lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now()-interval '45 minutes','{}')`, host)
+			var live contract.WorkStallsViewReply
+			e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
+			for _, s := range live.Stalls {
+				if s.TaskId == task {
+					if s.Kind != "host_offline" {
+						t.Fatalf("stall kind %q", s.Kind)
+					}
+					if !strings.Contains(s.Reason, "Host offline") || !strings.Contains(s.Reason, host) || !strings.Contains(s.Reason, "last seen") {
+						t.Fatalf("stall reason %q", s.Reason)
+					}
+					return
+				}
 			}
-			return
-		}
+			t.Fatalf("no stall for the task: %+v", live.Stalls)
+		})
 	}
-	t.Fatalf("no stall for the task: %+v", live.Stalls)
 }
