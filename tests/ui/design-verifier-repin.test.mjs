@@ -160,8 +160,8 @@ while [ $# -gt 0 ]; do [ "$1" = -b ] && src=$2; last=$1; shift; done
 t=$(mktemp -d "${p('trees')}/o.XXXXXX"); cp -a "$(cat "$src")/." "$t"; printf %s "$t" > "$last"`);
   stub('qemu-nbd', `[ -e "${p('fail-nbd')}" ] && exit 1
 case "$1" in --connect=*) for a; do img=$a; done; printf %s "$img" > "${p('nbd.img')}"; echo "$*" >> "${p('nbd.log')}";; esac`);
-  stub('mount', `for a; do mp=$a; done; touch "${p('mounted')}"; cp -a "$(cat "$(cat "${p('nbd.img')}")")/." "$mp"`);
-  stub('umount', `rm -f "${p('mounted')}"; t=$(cat "$(cat "${p('nbd.img')}")"); rm -rf "$t"; mkdir "$t"; cp -a "$1/." "$t"`);
+  stub('mount', `for a; do mp=$a; done; touch "${p('mounted')}"; t="$(cat "$(cat "${p('nbd.img')}")")"; [ -d "$t" ] || t="${p('seed')}"; cp -a "$t/." "$mp"`);
+  stub('umount', `rm -f "${p('mounted')}"; t=$(cat "$(cat "${p('nbd.img')}")"); [ -d "$t" ] || exit 0; rm -rf "$t"; mkdir "$t"; cp -a "$1/." "$t"`);
   stub('mountpoint', `[ -e "${p('mounted')}" ]`);
   stub('modprobe', 'exit 0'); stub('udevadm', 'exit 0');
   // The shadow tools: groupadd and useradd refuse an existing id the way the real ones do.
@@ -169,7 +169,7 @@ case "$1" in --connect=*) for a; do img=$a; done; printf %s "$img" > "${p('nbd.i
 grep -q ':990:' "$r/etc/group" && exit 4; echo "$n:x:990:" >> "$r/etc/group"`);
   stub('useradd', `echo "useradd $*" >> "${p('accounts.log')}"; while [ $# -gt 0 ]; do case "$1" in --root) r=$2; shift;; esac; n=$1; shift; done
 grep -q "^$n:" "$r/etc/passwd" && exit 9; echo "$n:x:990:990::/:/usr/sbin/nologin" >> "$r/etc/passwd"`);
-  image(p('base.qcow2'));
+  seed(p('seed')); image(p('base.qcow2'));
   const releases = {};
   const release = (version, n, { drop, marker } = {}) => {
     const build = p('build' + n), dv = join(build, 'deploy/design-verifier');
@@ -661,7 +661,7 @@ test('repin.sh --check-env accepts the values of the hand pin and names every wr
   // No pin yet: only the format is checked.
   let r = check({}); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /repin\.env is valid/);
   // The hand pin: capture.json carries the CLIENT_UID and PUBLIC_KEY the env must repeat.
-  writeFileSync(w.p('etc/capture.json'), JSON.stringify({ clientUid: 1001, publicKey: 'e'.repeat(64) }));
+  writeFileSync(w.p('bin/capture.json'), JSON.stringify({ clientUid: 1001, publicKey: 'e'.repeat(64) }));
   assert.equal(check({}).status, 0);
   writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1002\nPUBLIC_KEY=${'f'.repeat(64)}\nBASE_IMAGE=${w.p('missing.qcow2')}\n`);
   r = check({});
@@ -673,6 +673,24 @@ test('repin.sh --check-env accepts the values of the hand pin and names every wr
   r = check({});
   assert.match(r.stderr, /CLIENT_UID must be a positive integer/);
   assert.match(r.stderr, /PUBLIC_KEY must be 64 lowercase hex/);
+});
+
+test('a failed provisioning step fails the build and publishes nothing; the pin follows the golden, not a changed renderer', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  // GID 990 is taken under another name and the worker is absent: groupadd fails, so the build must too.
+  const prev = seed0(w, { account: false });
+  writeFileSync(join(prev.tree, 'etc/group'), 'root:x:0:\nother:x:990:\n');
+  const out = w.p('golden/failed.qcow2');
+  const r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, out], { encoding: 'utf8', env: w.env });
+  assert.notEqual(r.status, 0);
+  assert.equal(existsSync(out), false);
+  assert.equal(existsSync(`${out}.new`), false);
+  // The renderer is updated after the golden was built: the pin still measures the golden's own runtime.
+  w.deploy('1.261216.0');
+  assert.equal(w.run(w.extract('1.261216.0')).status, 0);
+  writeFileSync(w.p('runtime/runtime.json'), JSON.stringify({ ...runtime, chromium: '9' }));
+  assert.equal(w.repin('--check').status, 0);
 });
 
 test('a release.json without a valid 40-hex commit is never pinned', () => {

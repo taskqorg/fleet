@@ -48,9 +48,9 @@ with_tree() {
       for sub in "" /root; do # /root: a btrfs root subvolume
         if [ -f "$mnt$sub/etc/passwd" ] && [ -d "$mnt$sub/usr" ]; then
           TREE=$mnt$sub
-          status=0; "$fn" || status=$?
+          "$fn" # set -e stays active here: a failed step exits and the EXIT trap unmounts and detaches
           sync; umount "$mnt"; qemu-nbd --disconnect "$dev" >/dev/null; dev=
-          return "$status"
+          return 0
         fi
       done
       umount "$mnt"

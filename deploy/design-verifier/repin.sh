@@ -7,7 +7,7 @@
 # times out is counted in /etc/fleet-render-vm/repin-blocked.json; the coordinator raises a Problem from it.
 # Config, set once: /etc/fleet-render-vm/repin.env (CLIENT_UID, PUBLIC_KEY; optional BASE_IMAGE, BIOS and STATE).
 # BASE_IMAGE is the golden a new golden is built from; it defaults to the golden the broker opens (the previous one).
-# The renderer runtime.json comes from RUNTIME_DIR or /opt/fleet-design-renderer when installed there, else from the golden itself.
+# The runtime.json that is pinned is the one inside the pinned golden (an installed renderer at RUNTIME_DIR only replaces it when a golden is built).
 # Nothing in it names a release: the base bundle, golden and every digest come from the signed release itself.
 # Paths below can be overridden for tests.
 set -eu
@@ -21,7 +21,7 @@ if [ "$mode" = --check-env ]; then
   case "${CLIENT_UID:-}" in ''|*[!0-9]*|0) echo "repin.env: CLIENT_UID must be a positive integer, got '${CLIENT_UID:-}'" >&2; bad=1 ;; esac
   printf '%s\n' "${PUBLIC_KEY:-}" | grep -Eq '^[0-9a-f]{64}$' || { echo "repin.env: PUBLIC_KEY must be 64 lowercase hex characters" >&2; bad=1; }
   if [ -n "${BASE_IMAGE:-}" ] && [ ! -f "$BASE_IMAGE" ]; then echo "repin.env: BASE_IMAGE $BASE_IMAGE does not exist (unset it to build from the golden the broker opens)" >&2; bad=1; fi
-  pinned=${ETC_RENDER:-/etc/fleet-render-vm}/capture.json
+  pinned=${RENDER_BIN:-${RENDER_OPT:-/opt/fleet-render-vm}/bin}/capture.json
   if [ -f "$pinned" ]; then
     uid=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).clientUid)' "$pinned") || uid=
     key=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).publicKey)' "$pinned") || key=
@@ -50,7 +50,8 @@ lock=${REPIN_LOCK:-/run/fleet-design-repin.lock}
 drain_wait=${DRAIN_WAIT:-300} # the longest the broker is drained in one run
 hashes=${HASH_CACHE:-/var/cache/fleet-design-repin/hashes.json}
 base_image=${BASE_IMAGE:-$opt/image.qcow2}
-# The installed renderer's runtime, when there is one. Without it the golden carries the runtime (build-golden.sh keeps it).
+# The installed renderer's runtime, when there is one, replaces the golden's at build time. The pin always reads the runtime.json
+# of the golden it pins, so a reused golden is never pinned with another runtime.
 rtdir=${RUNTIME_DIR:-/opt/fleet-design-renderer/rootfs/opt/fleet-design-runtime}
 rt_installed=; [ -f "$rtdir/runtime.json" ] && rt_installed=$rtdir
 # Every tool this procedure runs, checked first so a missing one is named instead of failing a later step. JSON is
@@ -104,14 +105,13 @@ golden=$golden_dir/$version.qcow2
 bundle=$rel/deploy/design-verifier/base.bundle
 # runtime_json GOLDEN: the path of the runtime.json that GOLDEN runs with; a missing one is named with every path tried.
 runtime_json() {
-  if [ -n "$rt_installed" ]; then echo "$rt_installed/runtime.json"; return 0; fi
   sum=$(node "$here/repin.mjs" --sha "$1" "$hashes") || { echo "cannot read golden $1 for its runtime.json" >&2; return 1; }
   cached=$(dirname "$hashes")/runtime-$sum.json
   if [ ! -f "$cached" ]; then
     mkdir -p "$(dirname "$cached")"
     sh "$here/build-golden.sh" --extract "$1" /opt/fleet-design-runtime/runtime.json "$cached.new" && mv -f "$cached.new" "$cached" || {
       rm -f "$cached.new"
-      echo "no renderer runtime.json: not at $rtdir/runtime.json (renderer not installed) and not at /opt/fleet-design-runtime/runtime.json inside golden $1" >&2
+      echo "no renderer runtime.json: not at $rtdir/runtime.json (renderer not installed, used only to build) and not at /opt/fleet-design-runtime/runtime.json inside golden $1" >&2
       return 1
     }
   fi
