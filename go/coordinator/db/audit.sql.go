@@ -49,7 +49,7 @@ func (q *Queries) AuditBranchHeadPublished(ctx context.Context, arg AuditBranchH
 }
 
 const auditDraftHeadAuthorized = `-- name: AuditDraftHeadAuthorized :one
-SELECT EXISTS (
+SELECT (EXISTS (
  SELECT 1 FROM execution e
  JOIN audit_log a ON a.target = 'execution:' || e.id AND a.project_id = e.project_id
  WHERE e.task_id = $1::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
@@ -57,8 +57,6 @@ SELECT EXISTS (
    AND a.value->>'head' = $3::text AND a.value->>'action' IN ('publish_draft','republish_draft')
    AND a.value->>'number' = $4::text
 ) OR EXISTS (
- -- A relayed remote push records no intent; its handed-out publishing command is Fleet's authorization.
- -- The caller already proved the PR number and branch belong to this task.
  SELECT 1 FROM execution e
  JOIN command c ON c.payload->'payload'->>'sourceExecutionId' = e.id
  WHERE e.task_id = $1::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
@@ -66,7 +64,7 @@ SELECT EXISTS (
    AND c.payload->'payload'->>'action' = 'publish_draft'
    AND c.payload->'payload'->>'branch' = $2::text
    AND c.payload->'payload'->>'expectedHeadSha' = $3::text
-)
+))::boolean
 `
 
 type AuditDraftHeadAuthorizedParams struct {
@@ -78,6 +76,8 @@ type AuditDraftHeadAuthorizedParams struct {
 
 // Fleet itself authorized a push of exactly this head to this task's branch and PR, so a lost
 // publication receipt does not make the head foreign. A head nobody here authorized stays refused.
+// A relayed remote push records no intent; its handed-out publishing command is Fleet's authorization.
+// The caller already proved the PR number and branch belong to this task.
 func (q *Queries) AuditDraftHeadAuthorized(ctx context.Context, arg AuditDraftHeadAuthorizedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, auditDraftHeadAuthorized,
 		arg.TaskID,
@@ -85,9 +85,9 @@ func (q *Queries) AuditDraftHeadAuthorized(ctx context.Context, arg AuditDraftHe
 		arg.HeadSha,
 		arg.Number,
 	)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const auditDraftRebaseAttempted = `-- name: AuditDraftRebaseAttempted :one
