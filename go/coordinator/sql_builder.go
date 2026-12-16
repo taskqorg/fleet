@@ -1116,7 +1116,7 @@ var sqlRunBudgetRuns = `(SELECT (pb.data->>'count')::bigint FROM problem pb WHER
 	`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id=t.id AND e.state IN ('preparing','running') AND e.tombstoned_at IS NULL) LIMIT 1) AS run_budget_runs`
 
 // sqlScheduledWait: scheduledWait (tasks.go) for a task row t.
-const sqlScheduledWait = `CASE WHEN t.not_before > now() AND t.state IN ('queued','waiting') THEN 'scheduled until ' || to_char(t.not_before AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC' ELSE t.wait_reason END`
+const sqlScheduledWait = `CASE WHEN task_scheduled(t.state, t.not_before, now()) THEN 'scheduled until ' || to_char(t.not_before AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC' ELSE t.wait_reason END`
 
 // sqlTaskListCols: the columns of taskListDBRow (tasks.go), then its group key g and sort key sk. last_started_at: the
 // latest agent turn's start (index execution_task_seq), so a row shows the time since the latest attempt.

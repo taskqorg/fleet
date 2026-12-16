@@ -146,7 +146,7 @@ WITH signals AS (
   ) dp ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
-    AND (t.not_before IS NULL OR t.not_before <= sqlc.arg(now_at)::timestamptz)
+    AND NOT task_scheduled(t.state, t.not_before, sqlc.arg(now_at)::timestamptz)
     AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
 )
 SELECT * FROM signals WHERE stall_kind <> '' ORDER BY task_id;
@@ -321,7 +321,7 @@ ORDER BY seq LIMIT 1;
 SELECT (EXISTS (
   SELECT 1 FROM task t
   WHERE t.state IN ('queued','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
-    AND (t.not_before IS NULL OR t.not_before <= now())
+    AND NOT task_scheduled(t.state, t.not_before, now())
     AND t.state_at <= sqlc.arg(since)::timestamptz
     AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task dep ON dep.id=d.depends_on_task_id
       WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(dep.id))

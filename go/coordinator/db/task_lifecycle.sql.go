@@ -582,6 +582,32 @@ func (q *Queries) TaskBotAcceptancesInPass(ctx context.Context, id string) ([]Ta
 	return items, nil
 }
 
+const taskDeferredProblemWakes = `-- name: TaskDeferredProblemWakes :many
+SELECT id FROM task_wake WHERE task_id=$1::text AND kind='problem-task' AND disposition IS NULL AND next_attempt_at>now()
+`
+
+// The open Problem continuations of a task deferred to a later time (a scheduled start): task_update brings them
+// forward when the schedule changes.
+func (q *Queries) TaskDeferredProblemWakes(ctx context.Context, taskID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskDeferredProblemWakes, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskDeliveryGapHasNewerWork = `-- name: TaskDeliveryGapHasNewerWork :one
 SELECT EXISTS (
  SELECT 1 FROM execution x
@@ -1698,7 +1724,7 @@ func (q *Queries) TaskLiveCheckAttestations(ctx context.Context, taskID string) 
 const taskLivenessDue = `-- name: TaskLivenessDue :many
 SELECT t.id FROM task t
 WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL AND t.held_by IS NULL
- AND (t.not_before IS NULL OR t.not_before <= now())
+ AND NOT task_scheduled(t.state, t.not_before, now())
  AND t.updated_at<=$1::timestamptz
  AND ($2::text IS NULL OR t.id=$2::text)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.tombstoned_at IS NULL

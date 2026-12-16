@@ -2268,3 +2268,4 @@ CREATE FUNCTION task_primary_attempt(x execution) RETURNS boolean LANGUAGE sql A
 CREATE FUNCTION task_recovery_offer_retired(offer_id text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_recovery_question_cause(kind text, asked_by text, data jsonb, failure text DEFAULT NULL::text, outcome text DEFAULT NULL::text, stop text DEFAULT NULL::text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_result_ready(task_id text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION task_scheduled(state task_state, not_before timestamp with time zone, at timestamp with time zone) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;

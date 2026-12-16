@@ -366,12 +366,14 @@ SELECT DISTINCT sid::text FROM (
 
 -- name: DispNeedsSweep :one
 -- Open delegations, open stall problems (causes matching the pattern), unfinished executions or a queued task nothing
--- has started (one waiting for a worker role is rechecked on the next explicit pass).
+-- has started (one waiting for a worker role is rechecked on the next explicit pass). A task scheduled ahead
+-- (task_scheduled) needs no sweep until its time: the fallback pass sees it once it is due.
 SELECT (EXISTS(SELECT 1 FROM execution WHERE delegation IS NOT NULL AND coalesce(delegation->>'continuationExecutionId','')='' AND coalesce(delegation->>'state','')<>'suppressed')
  OR EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ @pattern::text)
  OR EXISTS(SELECT 1 FROM execution WHERE state IN ('preparing','running','waiting'))
  OR EXISTS(SELECT 1 FROM task t WHERE t.state='queued' AND t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
   AND coalesce(t.wait_reason,'') NOT IN ('no worker role','no designer role','worker start refused')
+  AND NOT task_scheduled(t.state, t.not_before, now())
   AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
   AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL)
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
@@ -477,7 +479,7 @@ LEFT JOIN LATERAL (
  SELECT a.id FROM audit_log a WHERE a.target='task:'||t.id AND a.field='designImpactReduction' ORDER BY a.seq DESC LIMIT 1
 ) reduction ON t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('minor-ui','nonvisual')
 WHERE t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL AND t.held_by IS NULL
- AND (t.not_before IS NULL OR t.not_before <= now())
+ AND NOT task_scheduled(t.state, t.not_before, now())
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
  AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))

@@ -2916,15 +2916,21 @@ func executionsPage(q *Request, f contract.ExecutionsListRequest) (contract.Exec
 // scheduledWait: the wait reason a task shows. A task whose start time lies ahead reads "scheduled until <time> UTC"
 // (task-lifecycle.md Scheduled start); every list view builds it with sqlScheduledWait.
 func scheduledWait(t db.Task) *string {
-	if t.NotBefore == nil || !t.NotBefore.After(time.Now()) || t.State != db.TaskStateQueued && t.State != db.TaskStateWaiting {
+	if !scheduledAhead(t, time.Now()) {
 		return t.WaitReason
 	}
-	return strPtr("scheduled until " + t.NotBefore.UTC().Format("2006-01-02 15:04") + " UTC")
+	return strPtr(scheduledUntil(*t.NotBefore))
 }
 
-// scheduledAhead: the task's start time lies after now, so nothing starts, retries or raises a Problem for it.
+func scheduledUntil(at time.Time) string {
+	return "scheduled until " + at.UTC().Format("2006-01-02 15:04") + " UTC"
+}
+
+// scheduledAhead: the one scheduled predicate (task-lifecycle.md Scheduled start), the Go form of the SQL function
+// task_scheduled (schema/functions.sql) that every query uses: a queued or waiting task whose start time lies after
+// now. Nothing starts, retries, recovers or raises a Problem for it; a running turn is not stopped by a schedule.
 func scheduledAhead(t db.Task, now time.Time) bool {
-	return t.NotBefore != nil && t.NotBefore.After(now)
+	return (t.State == db.TaskStateQueued || t.State == db.TaskStateWaiting) && t.NotBefore != nil && t.NotBefore.After(now)
 }
 
 // pgTime: a nullable time as a nullable query argument.
@@ -3528,8 +3534,15 @@ func init() {
 			}
 			if set.SetNotBefore {
 				// A Problem continuation deferred to the old time is due again: it re-reads the new schedule.
-				if err := exec(q, `UPDATE task_wake SET attempts=0,next_attempt_at=now() WHERE task_id=$1 AND kind='problem-task' AND disposition IS NULL AND next_attempt_at>now()`, id); err != nil {
+				deferred, err := q.db().TaskDeferredProblemWakes(q.ctx(), id)
+				if err != nil {
 					return none, err
+				}
+				now := time.Now()
+				for _, w := range deferred {
+					if err := kitSchedule(q, taskWakeQueue, w, now); err != nil {
+						return none, err
+					}
 				}
 				if err := kitNotify(q, taskWakeQueue); err != nil {
 					return none, err

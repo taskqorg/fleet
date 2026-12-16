@@ -996,7 +996,7 @@ ON CONFLICT (id) DO NOTHING;
 -- name: TaskLivenessDue :many
 SELECT t.id FROM task t
 WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL AND t.held_by IS NULL
- AND (t.not_before IS NULL OR t.not_before <= now())
+ AND NOT task_scheduled(t.state, t.not_before, now())
  AND t.updated_at<=sqlc.arg(idle_before)::timestamptz
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.tombstoned_at IS NULL
@@ -1326,3 +1326,8 @@ SELECT EXISTS (
  SELECT 1 FROM audit_log WHERE target=sqlc.arg(target)::text AND field=sqlc.arg(field)::text
   AND value->>'repo'=sqlc.arg(repo)::text AND value->>'head'=sqlc.arg(head)::text
 )::boolean;
+
+-- name: TaskDeferredProblemWakes :many
+-- The open Problem continuations of a task deferred to a later time (a scheduled start): task_update brings them
+-- forward when the schedule changes.
+SELECT id FROM task_wake WHERE task_id=sqlc.arg(task_id)::text AND kind='problem-task' AND disposition IS NULL AND next_attempt_at>now();
