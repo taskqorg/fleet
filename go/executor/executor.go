@@ -34,9 +34,10 @@ type executor struct {
 	stopCtx       context.Context
 	db            *sql.DB
 	sweeping      atomic.Bool
-	obsDB         *sql.DB // the host report's own journal reader: a WAL read never waits behind e.db's transaction
+	obsDB         *sql.DB      // the host report's own journal reader: a WAL read never waits behind e.db's transaction
 	lastSendMs    atomic.Int64 // when the last host poll left for the coordinator; the stall watchdog reads it
-	ex            execer // db, or the open transaction
+	hostRemoved   atomic.Bool  // the heartbeat saw 410 host-removed; the command loop runs the removal shutdown
+	ex            execer       // db, or the open transaction
 	root          string
 	url           string
 	token         string
@@ -318,7 +319,7 @@ func runExecutor() error {
 	if reconcileErr != nil {
 		return reconcileErr
 	}
-	if errors.Is(startupErr, errHostRemoved) {
+	if errors.Is(startupErr, errHostRemoved) || e.hostRemoved.Load() {
 		e.stopRemovedHost()
 		return nil
 	}
@@ -346,6 +347,10 @@ func runExecutor() error {
 			status("done", "")
 			return nil
 		}
+		if e.hostRemoved.Load() {
+			e.stopRemovedHost()
+			return nil
+		}
 		if err := e.tick(); err != nil {
 			status("error", "")
 			return err
@@ -369,7 +374,7 @@ func runExecutor() error {
 			status("error", "")
 			return failed.error
 		}
-		if errors.Is(err, errHostRemoved) {
+		if errors.Is(err, errHostRemoved) || e.hostRemoved.Load() {
 			// The owner removed this host (fleet-system-management.md, Hosts): stop polling and exit 0, so the unit's
 			// Restart=on-failure does not start it again.
 			e.stopRemovedHost()
@@ -683,7 +688,8 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.Duration, payload any, diagnostic *pendingInventoryDiagnostic, flush bool) (*pollReply, *updateSignal, error) {
 	var a answer
 	var pollOutcome string
-	first := e.firstPollSent.CompareAndSwap(false, true)
+	keepalive := ctx.Value(keepaliveKey{}) != nil
+	first := !keepalive && e.firstPollSent.CompareAndSwap(false, true)
 	if first {
 		// A full coordinator hold can outlast the updater's probe window.
 		wait = 0
@@ -695,10 +701,13 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 			e.logFirstPoll("outcome", traceID, pollOutcome, a.status)
 		}()
 	}
-	if ctx.Value(keepaliveKey{}) == nil {
+	if !keepalive {
 		e.lastSendMs.Store(monoMs())
 	}
-	if wait > 0 {
+	if keepalive {
+		// Report only: the coordinator hands out nothing to a poll whose reply is dropped.
+		a = sendWithClient(ctx, outboxClient, e.url, e.token, route+"?report=1", route, payload)
+	} else if wait > 0 {
 		a = sendPoll(ctx, e.url, e.token, route+"?wait="+wait.String(), payload)
 	} else {
 		a = sendWithClient(ctx, outboxClient, e.url, e.token, route, route, payload)

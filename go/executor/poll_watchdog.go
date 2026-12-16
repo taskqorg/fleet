@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -50,41 +51,60 @@ func (e *executor) heartbeat(ctx context.Context, tick, beat, stall time.Duratio
 				reported = last
 				fmt.Fprintf(os.Stderr, "executor: host poll stalled %s while the process is alive\n%s", age.Round(time.Second), stackSummary())
 			}
-			if age >= beat {
-				e.sendHeartbeatPoll(ctx)
+			if age >= beat && e.sendHeartbeatPoll(ctx) {
+				// Host removed: polling stops; the command loop, which owns the runs, starts the removal shutdown as
+				// soon as it is free (it checks hostRemoved before each tick).
+				fmt.Fprintln(os.Stderr, "executor: heartbeat poll: host removed; heartbeat stops, runs stop when the command loop is free")
+				return
 			}
 		}
 	})
 }
 
-// sendHeartbeatPoll: one poll for the host report; its answer is dropped. The poll's own ctx value keeps it from
-// counting as the command loop's progress.
-func (e *executor) sendHeartbeatPoll(ctx context.Context) {
+// sendHeartbeatPoll: one report-only poll for the host report; its answer is dropped. The poll's own ctx value keeps
+// it from counting as the command loop's progress and makes it report-only. True when the host was removed.
+func (e *executor) sendHeartbeatPoll(ctx context.Context) (removed bool) {
 	pctx, cancel := context.WithTimeout(context.WithValue(ctx, keepaliveKey{}, true), 30*time.Second)
 	defer cancel()
-	if _, _, err := e.pollWaitSignal(pctx, 0, false); err != nil && ctx.Err() == nil {
+	_, _, err := e.pollWaitSignal(pctx, 0, false)
+	if errors.Is(err, errHostRemoved) {
+		e.hostRemoved.Store(true)
+		return true
+	}
+	if err != nil && ctx.Err() == nil {
 		fmt.Fprintf(os.Stderr, "executor: heartbeat poll: %v\n", err)
 	}
+	return false
 }
 
+var stackDumpMax = 16 << 20 // a var so a test can cut the dump
+
 const (
-	stackDumpMax  = 16 << 20
 	stackReportAt = 64 << 10
 	stackFrames   = 9 // lines per goroutine
 )
 
 // stackSummary: one block per goroutine, cut to its first frames. A summary that does not hold every goroutine says so.
 func stackSummary() string {
+	total := runtime.NumGoroutine()
 	buf := make([]byte, 1<<20)
+	cut := false
 	for {
 		n := runtime.Stack(buf, true)
 		if n < len(buf) || len(buf) >= stackDumpMax {
+			cut = n == len(buf) // the dump filled the largest buffer: later goroutines are missing
 			buf = buf[:n]
 			break
 		}
 		buf = make([]byte, len(buf)*2)
 	}
 	groups := bytes.Split(buf, []byte("\n\n"))
+	if cut && len(groups) > 1 {
+		groups = groups[:len(groups)-1] // the last block is cut mid-stack
+	}
+	if !cut || total < len(groups) { // a whole dump is its own count; the count only stands in for what a cut dump lost
+		total = len(groups)
+	}
 	var out bytes.Buffer
 	shown := 0
 	for _, g := range groups {
@@ -99,8 +119,8 @@ func stackSummary() string {
 		out.Write(block)
 		shown++
 	}
-	if shown < len(groups) {
-		fmt.Fprintf(&out, "INCOMPLETE: %d of %d goroutines shown\n", shown, len(groups))
+	if shown < total {
+		fmt.Fprintf(&out, "INCOMPLETE: %d of about %d goroutines shown\n", shown, total)
 	}
 	return out.String()
 }

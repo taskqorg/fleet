@@ -548,6 +548,11 @@ func parsePollWait(r *http.Request) time.Duration {
 	return d
 }
 
+// pollReportOnly: ?report=1 marks the executor's heartbeat poll, whose reply is dropped.
+func pollReportOnly(r *http.Request) bool {
+	return r != nil && r.URL.Query().Get("report") == "1"
+}
+
 // hostProblem: one problem of a host observation.
 type hostProblem struct {
 	Kind     string  `json:"kind"`
@@ -1971,6 +1976,15 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 	wait := parsePollWait(q.r)
 	out := []contract.Command{}
 	var loginCodes []contract.AccountLoginDelivery
+	if pollReportOnly(q.r) {
+		// The executor's heartbeat poll drops its reply: it reports the host and takes nothing (no hand-out, no login
+		// codes), so a command or code waits for the command loop's own poll (fleet-system-management.md#hosts).
+		reply := contract.PollReply{Commands: out, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
+		if pollWantsDiagnosis(q, host) {
+			reply.Diagnose = ptr(true)
+		}
+		return reply, nil
+	}
 	if wait == 0 {
 		target := flushGen
 		if cur := a.currentDispatchReqGen(); cur > target {
