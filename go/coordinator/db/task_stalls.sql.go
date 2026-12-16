@@ -910,18 +910,22 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
 UNION ALL
 SELECT t.id, t.code, t.title, x.since AS stall_since,
   coalesce(nullif(x.wait_reason,''),nullif(x.data->>'waitReason',''),'')::text AS reason,
-  x.state::text AS kind, coalesce(x.host_id,'')::text AS host_id,
+  CASE WHEN x.host_offline THEN 'host_offline' ELSE x.state::text END AS kind, coalesce(x.host_id,'')::text AS host_id,
   coalesce(x.data->>'waitDetail','')::text AS wait_detail, x.data->'dispatchQuotaWait' AS quota_wait,
   coalesce(CASE WHEN x.data #>> '{dispatchPlacementWait,detail}' = x.data->>'waitDetail'
     THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS placement_code,
-  x.state::text AS observation, x.id AS execution_id,
+  CASE WHEN x.host_offline THEN 'host_offline' ELSE x.state::text END AS observation, x.id AS execution_id,
   CASE WHEN x.state='preparing' THEN x.since + make_interval(secs => $3::float8) END::timestamptz AS preparing_at,
-  CASE WHEN x.state='running' THEN 1
+  CASE WHEN x.host_offline THEN 1
        WHEN x.state='waiting' THEN 3
        WHEN x.since < now() - make_interval(secs => $3::float8) THEN 1 ELSE 4 END AS priority,
   (SELECT o.last_seen_at FROM host_observation o WHERE o.id=x.host_id)::timestamptz AS host_last_seen
 FROM task t JOIN LATERAL (
-  SELECT ax.id, ax.state, ax.host_id, ax.wait_reason, ax.data, coalesce(
+  SELECT ax.id, ax.state, ax.host_id, ax.wait_reason, ax.data,
+    (ax.state IN ('running','waiting') AND ax.host_id IS NOT NULL AND coalesce(ax.wait_reason,ax.data->>'waitReason','')<>'artifacts'
+      AND NOT EXISTS (SELECT 1 FROM host_observation o WHERE o.id=ax.host_id
+        AND o.last_seen_at > now() - make_interval(secs => $4::float8))) AS host_offline,
+    coalesce(
     CASE WHEN ax.state='preparing' AND ax.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$'
       THEN to_timestamp((ax.data->>'createdAt')::float8 / 1000)
     WHEN ax.state='preparing' AND ax.data->>'handoffPlacedAt' ~ '^[1-9][0-9]{0,14}$'
@@ -946,9 +950,8 @@ FROM task t JOIN LATERAL (
     )
   ORDER BY ax.seq DESC LIMIT 1
 ) x ON x.state='preparing'
-  OR (x.state='waiting' AND x.since <= now() - make_interval(secs => $4::float8))
-  OR (x.state='running' AND x.host_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM host_observation o WHERE o.id=x.host_id
-    AND o.last_seen_at > now() - make_interval(secs => $5::float8)))
+  OR x.host_offline
+  OR (x.state='waiting' AND x.since <= now() - make_interval(secs => $5::float8))
 WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
   AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
@@ -962,8 +965,8 @@ type WorkStallsViewParams struct {
 	Include          []string
 	Exclude          []string
 	DispatchWaitSecs float64
-	WaitingSecs      float64
 	HostOfflineSecs  float64
+	WaitingSecs      float64
 }
 
 type WorkStallsViewRow struct {
@@ -990,8 +993,8 @@ func (q *Queries) WorkStallsView(ctx context.Context, arg WorkStallsViewParams) 
 		arg.Include,
 		arg.Exclude,
 		arg.DispatchWaitSecs,
-		arg.WaitingSecs,
 		arg.HostOfflineSecs,
+		arg.WaitingSecs,
 	)
 	if err != nil {
 		return nil, err

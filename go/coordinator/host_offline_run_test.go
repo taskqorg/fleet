@@ -57,6 +57,9 @@ func TestExecutionStopSettlesRunOnOfflineHost(t *testing.T) {
 				ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`, host, tc.seen)
 			var out doc
 			e.opInto(t, "execution_stop", doc{"executionId": run}, e.ownerHeaders(), &out)
+			if stop, _ := out["stop"].(doc); tc.want == "cancelled" && stop["outcome"] != "unknown" {
+				t.Fatalf("settled without host proof must read unknown: %v", out["stop"])
+			}
 			var state, detail, cmd string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,coalesce(data->>'stopDetail',''),
 				coalesce((SELECT status::text FROM command WHERE execution_id=$1 AND kind='stop'),'') FROM execution WHERE id=$1`, run).Scan(&state, &detail, &cmd); err != nil {
@@ -83,6 +86,9 @@ func TestLiveStallNamesOfflineHost(t *testing.T) {
 	e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
 	for _, s := range live.Stalls {
 		if s.TaskId == task {
+			if s.Kind != "host_offline" {
+				t.Fatalf("stall kind %q", s.Kind)
+			}
 			if !strings.Contains(s.Reason, "Host offline") || !strings.Contains(s.Reason, host) || !strings.Contains(s.Reason, "last seen") {
 				t.Fatalf("stall reason %q", s.Reason)
 			}

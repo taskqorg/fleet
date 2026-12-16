@@ -467,6 +467,14 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	cur := receiptRank[c.Status]
 	restore := lateStartReceiptCandidate(c, status) &&
 		abandonedAgentRun(locked.Kind, locked.State, locked.Observation, locked.Problem)
+	if restore {
+		// A run reclaimed from an offline host keeps its loss: a returning host never restores its outcome.
+		lost, err := executionMaybe(q, b.ExecutionId)
+		if err != nil {
+			return nil, "", err
+		}
+		restore = lost == nil || lost.rest["hostOfflineLost"] == nil
+	}
 	if !restore && (receiptRank[status] < cur || cur == 3 && status != c.Status) {
 		return nil, "", fail(409, "Receipt regression")
 	}

@@ -594,7 +594,7 @@ export function Live(props: { wall: boolean }) {
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
                       workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
                       state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined}
-                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show>}
+                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={item.kind === 'host_offline' ? item.reason : liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show>}
                       time={stall() ? <LiveStallAge since={stall()!.since - offset()} /> : undefined} />} />;
                 }}</For>
               </ul>

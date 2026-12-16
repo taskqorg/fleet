@@ -906,6 +906,9 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 		return fenced(err)
 	}
 	if loss.Cause == "host_offline" {
+		if loss.ReportedOutboxPending {
+			return duty("The host outbox may still contain requests with unconfirmed effects")
+		}
 		// No process close is recorded: the host never reported one. Fence the lost run's publishing tickets so a late
 		// push cannot reach the task branch once the replacement starts; its late receipts reach a terminal run.
 		if err := fenceFreshWriterPublishing(q, deref(t.ProjectID), t.ID); err != nil {

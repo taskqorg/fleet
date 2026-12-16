@@ -1004,7 +1004,7 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 	}
 	// A host that stopped polling cannot acknowledge the stop: settle the run here. The stop command stays pending, so
 	// a returning host still stops its process; its late receipts reach a terminal run and are refused.
-	if known && !neverHandedOut && !e.terminal() && e.HostID != nil && (e.State == "running" || e.State == "waiting") {
+	if known && !neverHandedOut && !e.terminal() && e.HostID != nil && (e.State == "running" || e.State == "waiting" || e.State == "preparing") {
 		var persisted *time.Time
 		if obsv, err := q.db().HostObservationOf(q.ctx(), *e.HostID); err == nil {
 			persisted = obsv.LastSeenAt
@@ -1640,7 +1640,8 @@ func lostCandidateEligible(a *App, c db.DispLostCandidatesRow) bool {
 			a.hostPollWindowElapsed(hostStaleMs*time.Millisecond)
 	case "host_offline":
 		_, offline := hostOfflineSince(a, deref(c.HostID), c.LastPoll, hostOfflineRunLimit)
-		return offline && a.hostPollWindowElapsed(hostOfflineRunLimit)
+		// A restarted coordinator waits two stale intervals for hosts to poll again, not the whole limit.
+		return offline && a.hostPollWindowElapsed(2*hostStaleMs*time.Millisecond)
 	case "retirement_host_offline":
 		return !c.ReportedOutboxPending &&
 			a.hostPollWindowElapsed(retirementHostOfflineSecs*time.Second)
@@ -1984,6 +1985,9 @@ func abandonExecution(q *Request, id, reason string, hostLoss *db.DispLostCandid
 		if err := markHostLoss(q, &e); err != nil { // the next placement of this work avoids the host (hostfault.go)
 			return "", err
 		}
+	}
+	if hostLoss != nil && hostLoss.Cause == "host_offline" {
+		e.rest["hostOfflineLost"] = jsonBytes(true)
 	}
 	now := nowMs()
 	e.State, e.StopRequested, e.StopDetail, e.Error, e.UpdatedAt, e.FinishedAt = "failed", ptr(true), "abandoned", "abandoned: "+reason, now, jsonBytes(now)

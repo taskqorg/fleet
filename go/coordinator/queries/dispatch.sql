@@ -231,7 +231,7 @@ WITH flagged AS (
   (kind='agent_run' AND host_id IS NOT NULL
    AND (state='running' OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')
     OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id
-     AND c.kind='start' AND c.status IN ('accepted','started','unknown'))))
+     AND c.kind='start' AND (c.status IN ('accepted','started','unknown') OR (c.status='pending' AND c.handed_out)))))
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @host_offline_run_secs::float8)
    AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
     AND h.last_seen_at > now() - make_interval(secs => @host_offline_run_secs::float8))) AS is_host_offline,

@@ -222,7 +222,7 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 			reason = preparingStallReason(row, unhanded[row.ExecutionID], now, scopeOf(q.person) == nil)
 		case "waiting":
 			reason = "The run waits: " + firstString(row.Reason, "no reason recorded")
-		case "running":
+		case "host_offline":
 			var seen *time.Time
 			if row.HostLastSeen.Valid {
 				seen = &row.HostLastSeen.Time
