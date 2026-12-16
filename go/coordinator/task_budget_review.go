@@ -27,7 +27,7 @@ type budgetReviewContinuation struct {
 }
 
 func budgetReviewRequestShape(q *Request, executionID string) bool {
-	if q.host == nil || q.person == nil || q.person.machine() || q.agentRunProject == "" ||
+	if q.host == nil || q.person == nil || q.agentRunProject == "" ||
 		q.agent != "execution:"+executionID || jsonPathString(q.body, "role") != "reviewer" {
 		return false
 	}
@@ -63,9 +63,14 @@ func retainBudgetReviewRequest(q *Request) error {
 	if writerID != writer.ID || task != writer.TaskID {
 		return nil
 	}
-	request := budgetReviewRequest{Body: q.body, Director: q.person.Email, Grants: grantsVersion(q.person)}
+	request := budgetReviewRequest{Body: q.body, Director: q.person.Email, Grants: budgetReviewGrantVersion(q.person)}
 	return audit(q, "task:"+task, budgetReviewRequestField, nil, request,
 		auditExtra{ProjectID: &pid, Reason: "Authenticated managed review request reached the task run budget"})
+}
+
+// Include the credential binding and project restrictions of the original authenticated request.
+func budgetReviewGrantVersion(person *Person) string {
+	return frameHash([]any{grantsVersion(person), person.AccessCommonName, person.MachineProjects})
 }
 
 func budgetReviewAnswer(question db.Question) bool {
@@ -233,8 +238,8 @@ func checkBudgetReviewRequester(q *Request, task db.Task, request budgetReviewRe
 	if err != nil {
 		return err
 	}
-	if !mayWriteProject(person) || person.machine() || isViewer(person) || !mayAccessProjectID(person, pid) ||
-		grantsVersion(person) != request.Grants {
+	if !mayWriteProject(person) || isViewer(person) || !mayAccessProjectID(person, pid) ||
+		budgetReviewGrantVersion(person) != request.Grants {
 		return fail(403, "The original review requester's authority changed")
 	}
 	return nil
