@@ -295,10 +295,10 @@ func verifyDesignWriter(q *Request, r *contract.DesignVerifierEvidenceRequest, t
 		deref(row.AnsweredBy) == "" || deref(row.Answer) == designRework {
 		return out, fail(409, "This PR has no current design selection")
 	}
-	if ok, err := designChosenWithAuthority(q, deref(row.AnsweredBy)); err != nil {
+	if ok, err := designChosenByOwner(q, deref(row.AnsweredBy)); err != nil {
 		return out, err
 	} else if !ok {
-		return out, fail(409, "The current design selection was not made with Fleet owner authority")
+		return out, fail(409, "The current design selection was not made by the Fleet owner")
 	}
 	writer, err := designWriter(row)
 	if err != nil {

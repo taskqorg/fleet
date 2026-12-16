@@ -48,14 +48,16 @@ export function verifyDesignEvidence({ project, repository, cases, unknown }, se
   for (const { decision, packet } of selections) {
     if (decision.state !== 'selected' || decision.project !== project || packet.project !== project || decision.repository !== repository || packet.repository !== repository ||
         packet.task !== decision.task || !nonempty(decision.ownerActor) || !nonempty(decision.question) ||
-        !nonempty(decision.executionId) || decision.packet !== packetDigest(packet)) invalid('unconfirmed or stale owner decision');
+        !nonempty(decision.executionId) ||
+        // An unsealed selection has no packet: Fleet's selection digest (the hash of the exact selected pictures) is the binding.
+        (decision.unsealed ? !digest(decision.packet) : decision.packet !== packetDigest(packet))) invalid('unconfirmed or stale owner decision');
 
     const selected = packet.options.find(option => option.key === decision.option);
     if (!selected) invalid('selected option is absent');
     for (const option of packet.options) for (const capture of option.cases) for (const frame of capture.frames) {
       const row = lookupArtifact(frame.artifactId);
       if (!row || row.state !== 'stored' || row.mediaType !== 'image/png' || row.sha256 !== frame.sha256 ||
-          row.executionId !== decision.executionId || row.task !== packet.task || row.project !== project || row.repository !== repository)
+          (!decision.unsealed && row.executionId !== decision.executionId) || row.task !== packet.task || row.project !== project || row.repository !== repository)
         invalid('missing, changed or foreign original');
     }
     for (const item of selected.cases) {
@@ -87,10 +89,12 @@ export async function verifyRetainedDesignEvidence(candidate, taskIds, readRevie
       if (!expected || f.theme !== expected.theme || f.viewport !== expected.viewport) invalid('unexpected retained matrix cell');
       return { ...f, width: expected.width, height: expected.height };
     }) })) }));
+    const unsealed = r.selection?.kind === 'unsealed';
     const packet = { project: r.projectId, repository: r.repository, task, scope: options[0]?.cases.map(c => c.scopeKey),
       liveWalk: r.walkArtifactId, options };
     const decision = { state: r.state, project: r.projectId, repository: r.repository, task, question: r.questionId,
-      executionId: r.executionId, ownerActor: r.owner, option: r.selected, packet: packetDigest(packet) };
+      executionId: r.executionId, ownerActor: r.owner, option: r.selected, unsealed,
+      packet: unsealed ? r.digest : packetDigest(packet) };
     for (const o of options) for (const c of o.cases) for (const f of c.frames) {
       if (!originals.has(f.artifactId)) originals.set(f.artifactId, await readOriginal(f.artifactId));
     }
