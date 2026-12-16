@@ -5441,13 +5441,7 @@ func TestFailedDeliveryCauseLinksTheFailingWorkflowRun(t *testing.T) {
 		{"unfinished run is no failure", []ghRun{run(1, 1, "", "2026-01-01T00:00:01Z")}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := latestRunPerWorkflow(tc.runs)
-			var shown ghRun
-			for k, r := range got {
-				if k.sha == head && ghWorkflowFailed(r) && (r.UpdatedAt > shown.UpdatedAt || r.UpdatedAt == shown.UpdatedAt && r.ID > shown.ID) {
-					shown = r
-				}
-			}
+			shown := failingRun(tc.runs, head)
 			if shown.ID != tc.want {
 				t.Errorf("shown run %d, want %d", shown.ID, tc.want)
 			}
@@ -5538,13 +5532,49 @@ func TestLiveCheckProofWaitWithoutCheckLeavesTheWait(t *testing.T) {
 			runLifecycleWake(t, e, "task:"+id, now.Add(time.Second))
 			var state, wait, disposition string
 			var checks, execs int
-			_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,coalesce(wait_reason,''),
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,coalesce(wait_reason,''),
 				(SELECT count(*) FROM task_delivery_verification WHERE task_id=$1),
 				(SELECT count(*) FROM execution WHERE task_id=$1),
 				coalesce((SELECT disposition FROM task_wake WHERE id='task:'||$1),'') FROM task WHERE id=$1`, id).Scan(&state, &wait, &checks, &execs, &disposition)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if state == "waiting" && wait == awaitingLiveCheckProof && checks == 0 {
 				t.Errorf("still waiting for live-check proof with no verification run (state=%s wait=%q execs=%d disposition=%q)", state, wait, execs, disposition)
 			}
 		})
+	}
+}
+
+// T-FLT-1121 review F1: a newer cached record of the same task whose change closed is not the failed change.
+func TestFailedPublishingRecordSkipsClosedChange(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "succeeded")
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2 WHERE id=$1`, id, project)
+	sid2 := newID()
+	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`, sid2, id, project, testOwnerEmail)
+	now := time.Now()
+	rec := func(n int64, sess, head, state string, at time.Time) cachedPublishingRecord {
+		b, h, st := "fleet/"+sess, head, state
+		return cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{
+			ProjectId: project, Provider: contract.PublishingProviderGithub, Host: "github.com", Repo: githubPublicRepo, Number: n,
+			Branch: &b, HeadSha: &h, State: &st, Stage: string(contract.DeliveryStagePrFailed)}, observedAt: at}
+	}
+	open, closed := rec(42, sid, strings.Repeat("a", 40), "open", now.Add(-time.Hour)), rec(43, sid2, strings.Repeat("b", 40), "closed", now)
+	swapDelivery(t, map[string]*deliveryRepo{}, map[string]cachedPublishingRecord{
+		publishingRecordKey(project, open.PublishingRecord): open, publishingRecordKey(project, closed.PublishingRecord): closed})
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		if got, ok := failedPublishingRecord(q, task); !ok || got.Number != 42 {
+			t.Errorf("record = %d, %t; want the open change 42", got.Number, ok)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
