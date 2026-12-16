@@ -6,13 +6,12 @@ import (
 	"sync"
 	"time"
 
-	"fleet/contract"
 	"fleet/errtrack"
 )
 
 // File system and process probes never run on the poll or the heartbeat (fleet-system-management.md#hosts): a denied
-// or hung call (a macOS privacy prompt, a hung mount) would hold the host report. Each probe runs on its own goroutine,
-// one at a time; the poll reads its last value, and a value older than the stale bound is sent as unknown (omitted).
+// or hung call (a macOS privacy prompt, a hung mount) would hold the host report. The host snapshot (host_snapshot.go)
+// probes them; boundedCall bounds a probe that needs the poll's own inputs.
 
 // probeSlowAfter: a probe still running after this long is logged once.
 var probeSlowAfter = 10 * time.Second
@@ -22,70 +21,6 @@ func slowProbe(name string) func() bool {
 	return time.AfterFunc(probeSlowAfter, func() {
 		fmt.Fprintf(os.Stderr, "executor: %s probe still running after %s; the poll reports it as unknown\n", name, probeSlowAfter)
 	}).Stop
-}
-
-// pollSample is one cached probe value for the poll.
-type pollSample[T any] struct {
-	name         string
-	every, stale time.Duration
-
-	mu      sync.Mutex
-	val     T
-	at      time.Time
-	running bool
-}
-
-// get answers the cached value (ok false when none is younger than stale) and starts a refresh when it is due.
-func (s *pollSample[T]) get(probe func() T) (T, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.running && (s.at.IsZero() || time.Since(s.at) >= s.every) {
-		s.running = true
-		errtrack.Go("poll.sample."+s.name, func() {
-			stop := slowProbe(s.name)
-			v := probe()
-			stop()
-			s.mu.Lock()
-			s.val, s.at, s.running = v, time.Now(), false
-			s.mu.Unlock()
-		})
-	}
-	if s.at.IsZero() || time.Since(s.at) > s.stale {
-		var zero T
-		return zero, false
-	}
-	return s.val, true
-}
-
-// reset drops the cached value (tests).
-func (s *pollSample[T]) reset() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var zero T
-	s.val, s.at = zero, time.Time{}
-}
-
-var (
-	toolVersionsSample   = &pollSample[[]contract.ToolVersion]{name: "tool-versions", every: 30 * time.Second, stale: 5 * time.Minute}
-	gitConnectionsSample = &pollSample[[]string]{name: "git-connections", every: 15 * time.Second, stale: 2 * time.Minute}
-)
-
-// toolVersionsCached: the host tools' versions for the poll; nil (unknown) until a probe answered recently.
-func toolVersionsCached() []contract.ToolVersion {
-	v, ok := toolVersionsSample.get(toolVersions)
-	if !ok {
-		return nil
-	}
-	return v
-}
-
-// gitConnectionsCached: the connection names for the poll; nil (unknown) until a read answered recently.
-func gitConnectionsCached(dir string) []string {
-	v, ok := gitConnectionsSample.get(func() []string { return gitConnections(dir) })
-	if !ok {
-		return nil
-	}
-	return v
 }
 
 // boundedCall runs a probe that needs the poll's current inputs: the poll waits at most its bound, and while one call
@@ -122,34 +57,60 @@ func (b *boundedCall[T]) run(bound time.Duration, fn func() T) (T, bool) {
 	}
 }
 
+func (b *boundedCall[T]) isBusy() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.busy
+}
+
 const pollProbeBound = time.Second
 
 var (
-	updateStateSample = &pollSample[contract.UpdateStateFile]{name: "update-state", every: 5 * time.Second, stale: 2 * time.Minute}
-	rootsSample       = &pollSample[[]string]{name: "project-roots", every: 30 * time.Second, stale: 5 * time.Minute}
 	captureBrokerCall = &boundedCall[bool]{name: "capture-broker"}
 	captureStageCall  = &boundedCall[[]string]{name: "capture-stages"}
 	// captureBrokerProbe is the broker socket check (a var so a test can hang it).
 	captureBrokerProbe = captureBrokerReady
 )
 
-// updateStateCached: update-state.json for the poll; empty (unknown) until a read answered recently.
-func updateStateCached(root string) contract.UpdateStateFile {
-	v, _ := updateStateSample.get(func() contract.UpdateStateFile { return localUpdateState(root) })
-	return v
-}
-
-// reportedRootsCached: the project roots for the poll; nil (unknown) until they were resolved recently.
-func reportedRootsCached() []string {
-	v, ok := rootsSample.get(reportedRoots)
-	if !ok {
-		return nil
-	}
-	return v
-}
-
 // captureBrokerReadyBounded: the broker socket check, unknown (false: not advertised) when it does not answer in time.
 func captureBrokerReadyBounded() bool {
 	v, _ := captureBrokerCall.run(pollProbeBound, captureBrokerProbe)
 	return v
+}
+
+// update.json is written by one goroutine at a time under signalMu; the poll waits for it at most signalWriteBound.
+var signalWriteCall = &boundedCall[error]{name: "update-signal"}
+
+const signalWriteBound = 5 * time.Second
+
+func writeUpdateSignalBounded(root string, sig updateSignal) error {
+	err, ok := signalWriteCall.run(signalWriteBound, func() error {
+		signalMu.Lock()
+		defer signalMu.Unlock()
+		return writeUpdateSignal(root, sig)
+	})
+	if !ok {
+		return fmt.Errorf("update.json write did not finish within %s", signalWriteBound)
+	}
+	return err
+}
+
+// firstPollLog keeps the first poll's log lines in order on one goroutine: the log file is written off the poll.
+var (
+	firstPollLog     = make(chan func(), 16)
+	firstPollLogOnce sync.Once
+)
+
+func (e *executor) logFirstPollAsync(event, traceID, outcome string, status int) {
+	firstPollLogOnce.Do(func() {
+		errtrack.Go("poll.first-log", func() {
+			for f := range firstPollLog {
+				f()
+			}
+		})
+	})
+	select {
+	case firstPollLog <- func() { e.logFirstPoll(event, traceID, outcome, status) }:
+	default: // the log writer is stuck: the line is dropped, never the poll
+	}
 }

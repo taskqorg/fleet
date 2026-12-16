@@ -392,10 +392,10 @@ func TestPollKeepsGoingWhenHostPathReadDenied(t *testing.T) {
 	stubHostPathScan(t, func(string) ([]os.DirEntry, error) { return nil, denied },
 		func(string) (os.FileInfo, error) { return nil, denied })
 	e, sent := pollFixture(t, true)
-	pollWithin(t, e, 5*time.Second) // starts the scan
-	<-sent
+	t.Cleanup(func() { waitProbesIdle(e) })
 	deadline := time.Now().Add(5 * time.Second)
 	for {
+		e.refreshSnapshot()
 		pollWithin(t, e, 5*time.Second)
 		req := <-sent
 		if req.HostPaths != nil {
@@ -417,8 +417,11 @@ func TestPollKeepsGoingWhileHostPathStatHangs(t *testing.T) {
 	release := make(chan struct{})
 	stubHostPathScan(t, func(p string) ([]os.DirEntry, error) { <-release; return nil, fs.ErrNotExist },
 		func(string) (os.FileInfo, error) { <-release; return nil, fs.ErrNotExist })
-	t.Cleanup(func() { close(release) })
 	e, sent := pollFixture(t, true)
+	refreshed := make(chan struct{})
+	go func() { e.refreshSnapshot(); close(refreshed) }()
+	t.Cleanup(func() { <-refreshed; waitProbesIdle(e) }) // runs after release closes, before the scan hooks return
+	t.Cleanup(func() { close(release) })
 	for range 3 {
 		pollWithin(t, e, 5*time.Second)
 		if req := <-sent; req.HostPaths != nil {
@@ -437,91 +440,45 @@ func TestPollKeepsGoingWhileHostPathStatHangs(t *testing.T) {
 	}
 }
 
-// The disk reading, the executable check behind tool and CLI versions, and the git connections read each hang (a
-// privacy prompt, a hung mount): the poll still leaves on time, and the hung fields are omitted, never old.
+// Every host probe hangs (disk, executable checks behind tool and CLI versions, git connections, update state,
+// project roots, home scan, capture broker): the snapshot refresher still finishes a pass within its bounds, the poll
+// leaves on time while it runs, and every hung field is omitted, never old.
 func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 	release := make(chan struct{})
 	prevVolume, prevStat, prevSlow := hostVolumeRead, versionStat, probeSlowAfter
-	prevUpdate, prevEval, prevBroker := updateStateRead, evalSymlinks, captureBrokerProbe
-	updateStateRead = func(string) ([]byte, error) { <-release; return nil, fs.ErrNotExist }
-	evalSymlinks = func(string) (string, error) { <-release; return "", fs.ErrNotExist }
-	captureBrokerProbe = func() bool { <-release; return false }
-	t.Setenv("FLEET_PROJECT_ROOTS", t.TempDir())
-	updateStateSample.reset()
-	rootsSample.reset()
-	hostVolumeRead = func(string) (*float64, *float64) { <-release; return nil, nil }
-	versionStat = func(string) (os.FileInfo, error) { <-release; return nil, fs.ErrNotExist }
+	prevUpdate, prevEval, prevBroker, prevReadDir := updateStateRead, evalSymlinks, captureBrokerProbe, gitConnectionsReadDir
+	hang := func() { <-release }
+	hostVolumeRead = func(string) (*float64, *float64) { hang(); return nil, nil }
+	versionStat = func(string) (os.FileInfo, error) { hang(); return nil, fs.ErrNotExist }
+	updateStateRead = func(string) ([]byte, error) { hang(); return nil, fs.ErrNotExist }
+	evalSymlinks = func(string) (string, error) { hang(); return "", fs.ErrNotExist }
+	captureBrokerProbe = func() bool { hang(); return false }
+	gitConnectionsReadDir = func(string) ([]os.DirEntry, error) { hang(); return nil, nil }
 	probeSlowAfter = 20 * time.Millisecond
-	toolVersionsSample.reset()
-	gitConnectionsSample.reset()
-	dir := t.TempDir()
-	prevReadDir := gitConnectionsReadDir
-	gitConnectionsReadDir = func(string) ([]os.DirEntry, error) { <-release; return nil, nil }
-	t.Cleanup(func() {
-		hostVolumeRead, versionStat, probeSlowAfter, gitConnectionsReadDir = prevVolume, prevStat, prevSlow, prevReadDir
-		updateStateRead, evalSymlinks, captureBrokerProbe = prevUpdate, prevEval, prevBroker
-		updateStateSample.reset()
-		rootsSample.reset()
-		toolVersionsSample.reset()
-		gitConnectionsSample.reset()
-	})
+	t.Setenv("FLEET_PROJECT_ROOTS", t.TempDir())
+	t.Setenv("FLEET_CONNECTIONS_DIR", t.TempDir())
+	stubHostPathScan(t, func(string) ([]os.DirEntry, error) { hang(); return nil, nil },
+		func(string) (os.FileInfo, error) { hang(); return nil, fs.ErrNotExist })
 	cliObservationsMu.Lock()
 	cliObservations = map[string]*cliObservation{}
 	cliObservationsMu.Unlock()
-	done := make(chan []string, 1)
-	go func() { done <- gitConnectionsCached(dir) }()
-	select {
-	case got := <-done:
-		if got != nil {
-			t.Fatalf("git connections while the read hangs = %v, want unknown", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("git connections waited on the hung read")
-	}
 	e, sent := pollFixture(t, true)
 	e.host = contract.DesignCaptureHost // the broker socket check runs on this host's poll
-	t.Cleanup(func() {                  // runs before the hooks are restored: every probe goroutine has finished reading them
-		for {
-			e.loadMu.Lock()
-			busy := e.loadSampling
-			e.loadMu.Unlock()
-			toolVersionsSample.mu.Lock()
-			busy = busy || toolVersionsSample.running
-			toolVersionsSample.mu.Unlock()
-			gitConnectionsSample.mu.Lock()
-			busy = busy || gitConnectionsSample.running
-			gitConnectionsSample.mu.Unlock()
-			for _, s := range []*pollSample[contract.UpdateStateFile]{updateStateSample} {
-				s.mu.Lock()
-				busy = busy || s.running
-				s.mu.Unlock()
-			}
-			rootsSample.mu.Lock()
-			busy = busy || rootsSample.running
-			rootsSample.mu.Unlock()
-			captureBrokerCall.mu.Lock()
-			busy = busy || captureBrokerCall.busy
-			captureBrokerCall.mu.Unlock()
-			cliObservationsMu.Lock()
-			for _, o := range cliObservations {
-				busy = busy || !o.checking.IsZero()
-			}
-			cliObservationsMu.Unlock()
-			if !busy {
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
+	t.Cleanup(func() {
+		hostVolumeRead, versionStat, probeSlowAfter = prevVolume, prevStat, prevSlow
+		updateStateRead, evalSymlinks, captureBrokerProbe, gitConnectionsReadDir = prevUpdate, prevEval, prevBroker, prevReadDir
 	})
+	t.Cleanup(func() { waitProbesIdle(e) }) // before the hooks are restored: no probe goroutine still reads them
 	t.Cleanup(func() { close(release) })
+	refreshed := make(chan struct{})
+	go func() { e.refreshSnapshot(); close(refreshed) }()
 	for range 3 {
 		pollWithin(t, e, 5*time.Second)
 		req := <-sent
-		if req.Load == nil || req.Load.DiskFree != nil || req.Load.MemFree != nil {
-			t.Fatalf("load while its sampler hangs = %+v, want memory and disk unknown", req.Load)
-		}
-		if req.ProjectRoots != nil || req.Update != nil || slices.Contains(req.Capabilities, contract.DesignCaptureCapability) {
-			t.Fatalf("hung reads sent as values: roots %v update %v caps %v", req.ProjectRoots, req.Update, req.Capabilities)
+		if req.Load != nil || req.GitConnections != nil || req.ProjectRoots != nil || req.Update != nil || req.HostPaths != nil ||
+			slices.Contains(req.Capabilities, contract.DesignCaptureCapability) {
+			t.Fatalf("hung probes sent as values: load %+v git %v roots %v update %v paths %v caps %v",
+				req.Load, req.GitConnections, req.ProjectRoots, req.Update, req.HostPaths, req.Capabilities)
 		}
 		for _, v := range req.ToolVersions {
 			if v.Observed != nil {
@@ -529,10 +486,43 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 			}
 		}
 	}
-	cliObservationsMu.Lock()
-	v := observeCLIVersion(filepath.Join(dir, "claude"))
-	cliObservationsMu.Unlock()
-	if v != nil {
-		t.Fatalf("version while the stat hangs = %v, want unknown", *v)
+	select {
+	case <-refreshed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("a snapshot pass waited on hung probes past their bounds")
+	}
+	pollWithin(t, e, 5*time.Second)
+	if req := <-sent; (req.Load != nil && (req.Load.DiskFree != nil || req.Load.MemFree != nil)) || req.ProjectRoots != nil || req.Update != nil {
+		t.Fatalf("hung probes after a refresh pass: load %+v roots %v update %v git %v", req.Load, req.ProjectRoots, req.Update, req.GitConnections)
+	}
+}
+
+// waitProbesIdle waits until no background probe of e (snapshot fields, load sampler, home scan, version checks) runs,
+// so a test can restore the hooks the probes read.
+func waitProbesIdle(e *executor) {
+	for {
+		busy := false
+		s := &e.snapshot
+		calls := []interface{ isBusy() bool }{&s.versions.call, &s.caps.call, &s.antigravity.call, &s.stores.call, &s.roots.call,
+			&s.hostPaths.call, &s.tools.call, &s.gitConns.call, &s.readiness.call, &s.load.call, &s.update.call, captureBrokerCall,
+			captureStageCall, signalWriteCall}
+		for _, c := range calls {
+			busy = busy || c.isBusy()
+		}
+		e.loadMu.Lock()
+		busy = busy || e.loadSampling
+		e.loadMu.Unlock()
+		hostPathsMu.Lock()
+		busy = busy || hostPathsRunning
+		hostPathsMu.Unlock()
+		cliObservationsMu.Lock()
+		for _, o := range cliObservations {
+			busy = busy || !o.checking.IsZero()
+		}
+		cliObservationsMu.Unlock()
+		if !busy {
+			return
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

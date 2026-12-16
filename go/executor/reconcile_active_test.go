@@ -38,6 +38,8 @@ func TestPollReportsActiveExecutions(t *testing.T) {
 	}
 	defer reader.Close()
 	e := &executor{db: db, ex: db, obsDB: reader, root: t.TempDir(), url: srv.URL, token: "tok", host: "h-active"}
+	t.Cleanup(func() { waitProbesIdle(e) })
+	e.refreshSnapshot() // host facts (load) come from the snapshot, never from the poll itself
 
 	// 1. Empty journal: non-nil empty slice (marshals as [], distinct from omitted legacy hosts).
 	if got := e.activeExecutions(); got == nil || len(got) != 0 {

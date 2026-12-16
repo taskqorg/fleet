@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,6 +35,8 @@ type executor struct {
 	stopCtx       context.Context
 	db            *sql.DB
 	sweeping      atomic.Bool
+	snapshot      hostSnapshot // host facts for the poll, refreshed off it
+	platform      string       // platform(), read once at startup
 	obsDB         *sql.DB      // the host report's own journal reader: a WAL read never waits behind e.db's transaction
 	lastSendMs    atomic.Int64 // when the last host poll left for the coordinator; the stall watchdog reads it
 	hostRemoved   atomic.Bool  // the heartbeat saw 410 host-removed; the command loop runs the removal shutdown
@@ -294,6 +297,7 @@ func runExecutor() error {
 	// The release paths are read once here, before any poll: the poll never makes the first read.
 	releaseHarnesses()
 	releaseTools()
+	e.platform = platform()
 	startTelemetry(root, odb, host)
 	spawnOutbox(odb, url, token, host)
 	if err := os.MkdirAll(sessions, 0o700); err != nil {
@@ -305,6 +309,7 @@ func runExecutor() error {
 	stopCtx, cancelStop := context.WithCancel(context.Background())
 	defer cancelStop()
 	e.stopCtx = stopCtx
+	e.startSnapshot(stopCtx)
 	e.heartbeat(stopCtx, 10*time.Second, heartbeatAfter, pollStallAfter)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
@@ -629,33 +634,46 @@ func (e *executor) pollWait(ctx context.Context, wait time.Duration) (*pollReply
 }
 
 func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush bool) (*pollReply, *updateSignal, error) {
-	v, roots := version, reportedRootsCached()
+	// Host facts come from the snapshot (host_snapshot.go): this function and what it calls never touch a file or
+	// start a process (TestPollPathReachesNoFileAccess). A field without a recent answer is omitted (unknown).
+	s := &e.snapshot
+	v := version
 	_, offset := time.Now().Zone() // seconds east of UTC: the coordinator's daily update window is in local time
 	offsetMinutes := int64(offset / 60)
 	browserReady, browserProblems := e.productionBrowserStatus()
 	active := e.activeExecutions()
-	harnessVersions := managedVersions()
-	caps := capabilities(browserReady != nil && *browserReady, harnessVersions)
-	antigravityProof := e.antigravitySandboxProbe(harnessVersions)
-	if antigravityProof.Passed() {
-		caps = append(caps, string(contract.CapabilityAntigravitySandboxWriteV1))
-	}
-	platformID := contract.Platform(platform())
-	if platformID == contract.PlatformLinux {
-		stages, _ := captureStageCall.run(pollProbeBound+journalReadTimeout, func() []string {
-			return e.captureStageCapabilities(e.pollDB(), active, captureStageReady)
-		})
-		caps = append(caps, stages...)
-	}
-	if e.host == contract.DesignCaptureHost && captureBrokerReadyBounded() {
-		caps = append(caps, contract.DesignCaptureCapability)
+	harnessVersions, _ := fresh(s, &s.versions)
+	caps, capsKnown := fresh(s, &s.caps)
+	antigravityProof, _ := fresh(s, &s.antigravity)
+	platformID := contract.Platform(e.platform)
+	if capsKnown {
+		caps = slices.Clone(caps)
+		if antigravityProof.Passed() {
+			caps = append(caps, string(contract.CapabilityAntigravitySandboxWriteV1))
+		}
+		if platformID == contract.PlatformLinux {
+			stages, _ := captureStageCall.run(pollProbeBound+journalReadTimeout, func() []string {
+				return e.captureStageCapabilities(e.pollDB(), active, captureStageReady)
+			})
+			caps = append(caps, stages...)
+		}
+		if e.host == contract.DesignCaptureHost && captureBrokerReadyBounded() {
+			caps = append(caps, contract.DesignCaptureCapability)
+		}
 	}
 	browserTargets := e.projectSiteStatus(active)
-	stores, storeProbeTrace := e.stores()
+	stores, _ := fresh(s, &s.stores)
+	roots, _ := fresh(s, &s.roots)
+	hostPaths, _ := fresh(s, &s.hostPaths)
+	tools, _ := fresh(s, &s.tools)
+	readiness, _ := fresh(s, &s.readiness)
+	gitConns, _ := fresh(s, &s.gitConns)
+	load, _ := fresh(s, &s.load)
+	update, _ := fresh(s, &s.update)
 	loginPoll := e.accountLoginPoll.Add(1)
-	body := contract.PollRequest{AccountLoginPoll: &loginPoll, UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores, StoreProbeTrace: storeProbeTrace,
-		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, HostPaths: observeHostPaths(), ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersionsCached(), AntigravitySandboxProbe: antigravityProof, Readiness: e.observeReadiness(harnessVersions),
-		GitConnections: gitConnectionsCached(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
+	body := contract.PollRequest{AccountLoginPoll: &loginPoll, UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores.reports, StoreProbeTrace: stores.trace,
+		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, HostPaths: hostPaths, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: tools, AntigravitySandboxProbe: antigravityProof, Readiness: readiness,
+		GitConnections: gitConns, ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: load}
 	if db := e.pollDB(); db != nil {
 		ctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
 		snapshot, err := outboxSnapshot(ctx, db)
@@ -666,7 +684,6 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 			fmt.Fprintf(os.Stderr, "executor: outbox observation unavailable: %v\n", err)
 		}
 	}
-	update := updateStateCached(e.root)
 	body.Update = update.Last
 	if runtime.GOOS == "darwin" {
 		body.UpdateDrainBlocker = e.updateDrainBlocker(ctx, e.pollDB())
@@ -722,9 +739,9 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 	}
 	if first && e.startedAt != 0 {
 		traceID, _, _ := obs.ParseTraceparent(obs.Traceparent(ctx))
-		e.logFirstPoll("send", traceID, "", 0)
+		e.logFirstPollAsync("send", traceID, "", 0)
 		defer func() {
-			e.logFirstPoll("outcome", traceID, pollOutcome, a.status)
+			e.logFirstPollAsync("outcome", traceID, pollOutcome, a.status)
 		}()
 	}
 	if !keepalive {
@@ -791,11 +808,11 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 			}
 		}
 	}
+	signalMu.Unlock()
 	var signalErr error
 	if flush {
-		signalErr = writeUpdateSignal(e.root, sig)
+		signalErr = writeUpdateSignalBounded(e.root, sig)
 	}
-	signalMu.Unlock()
 	if signalErr != nil {
 		fmt.Fprintln(os.Stderr, "executor: update.json:", signalErr)
 		if startup {
@@ -837,11 +854,9 @@ func (e *executor) heldPoll() (*pollReply, error) {
 		select {
 		case a := <-got:
 			if a.sig != nil {
-				signalMu.Lock()
-				if err := writeUpdateSignal(e.root, *a.sig); err != nil {
+				if err := writeUpdateSignalBounded(e.root, *a.sig); err != nil {
 					fmt.Fprintln(os.Stderr, "executor: update.json:", err)
 				}
-				signalMu.Unlock()
 			}
 			return a.reply, a.err
 		case <-beat.C:
