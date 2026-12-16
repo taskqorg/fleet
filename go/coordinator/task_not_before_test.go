@@ -763,3 +763,30 @@ func TestTaskNotBeforeStallViewsAndDesignWaits(t *testing.T) {
 		t.Fatalf("scheduled tasks listed: view %v, recovery rows %v, design waits %v", view, rows, waits)
 	}
 }
+
+// Requirement: at its time a scheduled task starts a recovery turn only for a renewed recovery generation and never
+// while an owner decision is pending. Risk: a notBefore written past the renewal rules, or a card opened during the
+// wait, still gets an automatic turn.
+func TestTaskNotBeforeStartNeedsRenewalAndNoDecision(t *testing.T) {
+	t.Run("unrenewed", func(t *testing.T) {
+		f := newRecoveryShape(t)
+		// A recovery with turns left and a live lease, but no recovery_rescheduled for this generation.
+		lifecycleSQL(t, f.e, `UPDATE task_recovery SET turns=0,deadline=now()+interval '1 day' WHERE task_id=$1`, f.task)
+		f.due()
+		if d := f.wake(); f.runs() != 1 || strings.HasPrefix(d, "scheduled start") {
+			t.Fatalf("an unrenewed schedule started a turn: %d runs, disposition %q", f.runs(), d)
+		}
+	})
+	t.Run("decision opened during the wait", func(t *testing.T) {
+		f := newRecoveryShape(t)
+		f.reschedule(time.Now().Add(7 * 24 * time.Hour))
+		f.raise("run_failed", "The worker run failed.")
+		qid := newID()
+		lifecycleSQL(t, f.e, `INSERT INTO question(id,kind,state,text,project_id,task_id,asked_by) VALUES($1,'operator_decision','open','Run failed: decide','hello-world',$2,'fleet')`, qid, f.task)
+		lifecycleSQL(t, f.e, `UPDATE problem SET question_id=$2 WHERE cause=$1 AND state='open'`, taskRecoveryCause(f.task, "run_failed"), qid)
+		f.due()
+		if d := f.wake(); f.runs() != 1 || strings.HasPrefix(d, "scheduled start") {
+			t.Fatalf("a turn started while the owner decides: %d runs, disposition %q", f.runs(), d)
+		}
+	})
+}
