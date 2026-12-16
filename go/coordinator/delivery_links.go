@@ -15,6 +15,7 @@ type recoveryDeliveryScope struct {
 	project, taskID              string
 	repositories                 map[string]bool
 	retainedRepo                 string
+	retainedPath, retainedURL    string
 	retainedNumber               int64
 	retainedBranch, retainedHead string
 	retainedStage                contract.DeliveryStage
@@ -143,7 +144,31 @@ func taskDeliveryActivity(q *Request, taskIDs []string) (map[string]contract.Del
 }
 
 func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservations bool, recovery *recoveryDeliveryScope) (map[string]contract.DeliveryStage, error) {
+	changes, err := selectTaskDeliveryChanges(q, taskIDs, useCurrentObservations, recovery)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]contract.DeliveryStage, len(changes))
+	for id, c := range changes {
+		out[id] = c.stage
+	}
+	return out, nil
+}
+
+// selectedDeliveryChange is the change the delivery stage selector picked for a task: its stage and the exact change
+// (repository, request number, branch, head, link and delivery cache key) that holds that stage. Every reader of "which
+// change failed" (the recovery stage, the failed-delivery cause, the retry prompt and the failed-head wake) takes the
+// change from here, so closure evidence (a closed record, this project's forge snapshot, a retirement receipt) is read
+// in this one place.
+type selectedDeliveryChange struct {
+	stage                            contract.DeliveryStage
+	repo, branch, head, url, repoKey string
+	number                           int64
+}
+
+func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservations bool, recovery *recoveryDeliveryScope) (map[string]selectedDeliveryChange, error) {
 	type pr struct {
+		url            string
 		repo           string
 		number         int64
 		branch         string
@@ -217,7 +242,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 					observedAt = r.checkedAt
 				}
 				byKey[repoKey+"#"+strconv.FormatInt(it.Number, 10)] = pr{
-					repo: it.Repo, number: it.Number, branch: b, head: head, stage: stage,
+					url: it.Url, repo: it.Repo, number: it.Number, branch: b, head: head, stage: stage,
 					delivery: it, repoKey: repoKey, observedAt: observedAt, openObservedAt: openObservedAt,
 				}
 			}
@@ -304,16 +329,18 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 			retainedStage, retainedOpenSince, retainedObservedAt = stage, openObservedAt, observedAt
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
-			byKey[key] = pr{repo: rec.Repo, number: rec.Number, branch: b, head: head, source: src, stage: stage,
+			byKey[key] = pr{url: firstString(existing.url, rec.Url), repo: rec.Repo, number: rec.Number, branch: b, head: head, source: src, stage: stage,
 				delivery: existing.delivery, repoKey: repoKey, observedAt: observedAt, openObservedAt: openObservedAt}
 		}
 	}
 	pubMu.Unlock()
-	out := map[string]contract.DeliveryStage{}
+	out := map[string]selectedDeliveryChange{}
 	if retainedKey != "" && openRecoveryDeliveryStage(retainedStage) &&
 		(closedAt.IsZero() || closedAt.Before(retainedOpenSince)) &&
 		(recovery.retainedClosedAt.IsZero() || recovery.retainedClosedAt.Before(retainedOpenSince)) {
-		out[recovery.taskID] = retainedStage
+		out[recovery.taskID] = selectedDeliveryChange{stage: retainedStage, repo: recovery.retainedPath,
+			branch: recovery.retainedBranch, head: recovery.retainedHead, url: recovery.retainedURL,
+			repoKey: recovery.retainedRepo, number: recovery.retainedNumber}
 	}
 	if len(byKey) == 0 || len(taskIDs) == 0 {
 		return out, nil
@@ -377,12 +404,23 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				continue
 			}
 		}
-		stage, seen := out[t]
+		current, seen := out[t]
+		stage := current.stage
+		if seen && recovery != nil && current.repoKey == recovery.retainedRepo && current.number == recovery.retainedNumber &&
+			current.head == recovery.retainedHead && p.repoKey == current.repoKey && p.number == current.number &&
+			p.branch == current.branch && validCommitSHA(p.head) && p.head != current.head &&
+			failedRecoveryDeliveryStage(current.stage) && failedRecoveryDeliveryStage(p.stage) {
+			// The forge observes the retained request failing at a newer head: that head is the one that failed now.
+			current.head, current.url = p.head, firstString(p.url, current.url)
+			out[t] = current
+			continue
+		}
 		preferred := useCurrentObservations && !deliveryInFlight(stage) && deliveryInFlight(p.stage) ||
 			useCurrentObservations && !taskDeliveryPending(stage) && p.stage == contract.DeliveryStagePrOpen ||
 			recovery != nil && !taskDeliveryPending(stage) && !openRecoveryDeliveryStage(stage) && openRecoveryDeliveryStage(p.stage)
 		if !seen || preferred {
-			out[t] = p.stage
+			out[t] = selectedDeliveryChange{stage: p.stage, repo: p.repo, branch: p.branch, head: p.head, url: p.url,
+				repoKey: p.repoKey, number: p.number}
 		}
 	}
 	return out, nil

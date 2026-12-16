@@ -781,18 +781,24 @@ func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, 
 }
 
 func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage, error) {
+	c, err := pendingRecoveryDeliveryChange(q, t)
+	return c.stage, err
+}
+
+// pendingRecoveryDeliveryChange: the recovery delivery stage and the exact change holding it, from the one selector.
+func pendingRecoveryDeliveryChange(q *Request, t db.Task) (selectedDeliveryChange, error) {
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
+		return selectedDeliveryChange{}, err
 	}
 	var pr deliveryMergedPR
 	if err == nil && deref(proof.ProjectID) == deref(t.ProjectID) {
 		pr, err = scopedRetainedDelivery(q, proof)
 		if err != nil {
-			return "", err
+			return selectedDeliveryChange{}, err
 		}
 	}
-	return taskRecoveryDeliveryStage(q, t, proof, pr)
+	return taskRecoveryDeliveryChange(q, t, proof, pr)
 }
 
 func protectRetainedRecoveryResult(q *Request, taskID string, latest db.TaskAcceptanceExecutionRow, allowReconciliation bool) error {
