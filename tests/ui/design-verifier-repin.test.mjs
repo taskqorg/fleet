@@ -657,6 +657,21 @@ test('a golden without a renderer runtime is named with its path, and the runtim
   assert.equal(w.pinned(), '1.261216.0');
 });
 
+test('a cached golden needs no base image and no installed renderer', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const prev = seed0(w);
+  const cached = w.p('golden/cache/1.261216.0.qcow2');
+  mkdirSync(w.p('golden/cache'), { recursive: true });
+  assert.equal(spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, cached], { env: w.env }).status, 0);
+  writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1001\nPUBLIC_KEY=${'e'.repeat(64)}\nBASE_IMAGE=${w.p('gone.qcow2')}\n`);
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  w.deploy('1.261216.0');
+  const r = spawnSync('sh', [w.extract('1.261216.0')], { encoding: 'utf8', env: { ...w.env, RUNTIME_DIR: w.p('no-renderer') } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(w.pinned(), '1.261216.0');
+});
+
 test('repin.sh --check-env accepts the values of the hand pin and names every wrong one', () => {
   const w = world();
   w.release('1.261216.0', 1);
