@@ -566,7 +566,11 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 		}
 		code, _ := ClassifyCauseString(c.Cause)
 		switch {
-		case eligibilityRefusal(code), code == RefusalPlacementOnlySubscription && c.drawnKind != "":
+		case code == RefusalPlacementOnlyHost:
+			// The project's placement excludes this host: it is no route to wait for. A harness that none of the
+			// allowed hosts offers must still be named (T-FLT-1132), so the allowed hosts decide below.
+			continue
+		case eligibilityRefusal(code), code == RefusalPlacementHarness, code == RefusalPlacementOnlySubscription && c.drawnKind != "":
 			// The project's own subscription list leaves the director no subscription at all.
 			refused = true
 		case code == RefusalSubscriptionPaused && c.Subscription != nil:

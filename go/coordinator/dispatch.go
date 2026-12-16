@@ -2351,6 +2351,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 		}
+		if err := refreshQueuedProject(q, &e); err != nil {
+			return err
+		}
 		if err := loadDispatchHomes(q, &e); err != nil {
 			return err
 		}
@@ -2911,6 +2914,54 @@ const dispatchStallCauses = `^(subscription|placement|director|execution):|^host
 
 // claimRow locks an execution's row for this transaction and returns it while it is still claimable, nil otherwise.
 // executionStop takes the same row lock; every dispatch write of a queued execution goes through here.
+// refreshQueuedProject: work no host has started yet is placed and started under the project as it is now, never under
+// the revision its enqueue froze (T-FLT-1132: a retry waited under tight revision 2 after the project reached 5).
+// A pipeline run or trial keeps the definition it was frozen with on purpose. The new snapshot and the project
+// reference of the execution are stored, so the wait shown and the start command read the same revision.
+func refreshQueuedProject(q *Request, e *dispatchExecution) error {
+	pid := deref(e.projectID())
+	if pid == "" || e.PipelineRunID != nil || e.ExperimentID != nil || e.ReviewReplan {
+		return nil
+	}
+	cur, err := projectContext(q, pid)
+	if err != nil {
+		return err
+	}
+	raw := json.RawMessage(jsonBytes(cur))
+	var now, was projectSnapshot
+	if err := lenientDecode(raw, &now); err != nil {
+		return err
+	}
+	if jsonGiven(e.ProjectSnapshot) {
+		_ = lenientDecode(e.ProjectSnapshot, &was)
+		if string(was.Revision) == string(now.Revision) && string(was.ContentSha) == string(now.ContentSha) {
+			return nil
+		}
+	}
+	claimed, err := claimRow(q, e.ID)
+	if err != nil || claimed == nil {
+		return err
+	}
+	claimed.ProjectSnapshot = raw
+	var refs []map[string]json.RawMessage
+	if json.Unmarshal(claimed.rest["definitions"], &refs) == nil {
+		for _, ref := range refs {
+			if string(ref["kind"]) == `"project"` {
+				ref["revision"], ref["contentSha"] = now.Revision, now.ContentSha
+			}
+		}
+		if claimed.rest == nil {
+			claimed.rest = recordRest{}
+		}
+		claimed.rest["definitions"] = jsonBytes(refs)
+	}
+	if err := executionPut(q, claimed); err != nil {
+		return err
+	}
+	e.ProjectSnapshot, e.rest = claimed.ProjectSnapshot, claimed.rest
+	return nil
+}
+
 func claimRow(q *Request, id string) (*dispatchExecution, error) {
 	if err := q.db().DispExecLock(q.ctx(), id); err != nil {
 		return nil, err
