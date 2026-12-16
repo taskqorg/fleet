@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -209,6 +210,96 @@ func TestStackSummaryCompleteOrMarked(t *testing.T) {
 }
 
 func runtimeGoroutines() int { return runtime.NumGoroutine() }
+
+// A dump cut at its size cap counts every goroutine, not only the blocks it captured.
+func TestStackSummaryCutDumpCountsAll(t *testing.T) {
+	stop := make(chan struct{})
+	defer close(stop)
+	for range 8000 {
+		go func() { <-stop }()
+	}
+	time.Sleep(50 * time.Millisecond)
+	defer func(old int) { stackDumpMax = old }(stackDumpMax)
+	stackDumpMax = 1 << 20 // 8000 stacks do not fit
+	s := stackSummary()
+	var shown, total int
+	i := strings.Index(s, "INCOMPLETE: ")
+	if i < 0 {
+		t.Fatal("a cut dump is not marked incomplete")
+	}
+	if _, err := fmt.Sscanf(s[i:], "INCOMPLETE: %d of about %d goroutines shown", &shown, &total); err != nil {
+		t.Fatalf("incomplete line: %v: %.120q", err, s[i:])
+	}
+	if total < 8000 || shown >= total {
+		t.Fatalf("shown %d of %d, want the total to count all 8000+ goroutines", shown, total)
+	}
+}
+
+// The heartbeat's poll is report-only (?report=1): the coordinator hands it nothing, because its reply is dropped.
+// The command loop's own poll is not.
+func TestHeartbeatPollIsReportOnly(t *testing.T) {
+	e, _ := pollFixture(t, true)
+	queries := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == contract.RoutePoll.Path {
+			queries <- r.URL.RawQuery
+		}
+		io.WriteString(w, `{"commands":[]}`)
+	}))
+	defer srv.Close()
+	e.url = srv.URL
+	e.firstPollSent.Store(false)
+	if e.sendHeartbeatPoll(context.Background()) {
+		t.Fatal("heartbeat reported host removed")
+	}
+	if q := <-queries; q != "report=1" {
+		t.Fatalf("heartbeat poll query = %q, want report=1", q)
+	}
+	if e.firstPollSent.Load() {
+		t.Fatal("the heartbeat took the command loop's first poll")
+	}
+	if _, err := e.pollWait(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if q := <-queries; strings.Contains(q, "report") {
+		t.Fatalf("command loop poll query = %q, must not be report-only", q)
+	}
+}
+
+// 410 host-removed on a heartbeat poll stops the heartbeat and hands the removal shutdown to the command loop.
+func TestHeartbeatHostRemovedStopsAndFlags(t *testing.T) {
+	e, _ := pollFixture(t, true)
+	polls := make(chan struct{}, 16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == contract.RoutePoll.Path {
+			polls <- struct{}{}
+		}
+		w.WriteHeader(410)
+		io.WriteString(w, `{"error":"host-removed"}`)
+	}))
+	defer srv.Close()
+	e.url = srv.URL
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.heartbeat(ctx, 10*time.Millisecond, 30*time.Millisecond, time.Hour)
+	select {
+	case <-polls:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no heartbeat poll")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !e.hostRemoved.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !e.hostRemoved.Load() {
+		t.Fatal("host-removed not handed to the command loop")
+	}
+	select {
+	case <-polls:
+		t.Fatal("heartbeat kept polling a removed host")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
 
 // Unknown activity (nil) deletes no browser-site evidence; a known list that lacks the run still ages it out.
 func TestUnknownActivityKeepsSiteEvidence(t *testing.T) {
