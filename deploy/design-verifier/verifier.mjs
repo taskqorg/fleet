@@ -8,7 +8,14 @@ const decision = ({ found, review, selected }) => ({
 });
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400);
+const summaryLimit = 400;
+const printable = text => String(text).replace(/[\x00-\x1f\x7f]/g, ' ');
+const publicReason = reason => printable(reason).slice(0, summaryLimit);
+// A cut summary keeps its trailing note (the pending clock, review F10): the reason is cut, never the note.
+export const withSuffix = (text, suffix) => {
+  const note = printable(suffix).slice(0, summaryLimit);
+  return printable(text).slice(0, summaryLimit - note.length) + note;
+};
 
 export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, rendererFailure, outage, signal }) {
   let candidate, policy, evidence, conclusion, evidenceState;

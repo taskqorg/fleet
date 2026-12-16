@@ -305,9 +305,9 @@ Tests are in `tests/ui/`: `renderer-state` (RS), `design-verifier` (DV), `design
 | Git, input or archive error | not an outage | pending (unknown) | same | DV "the verifier gives each original head…" (`gitDown`), RS "a Fleet or Git failure during measure is not reclassified…" |
 | Build job error | not an outage | unchanged | unchanged | RS "failure table: only a failed renderer job is an outage" |
 | Pixels differ, route or selection blocked | design finding | `failure` | the finding | RS "failure table…" (blocked passes through), DV "the verifier gives each original head…" (`stale`) |
-| Renderer unavailable over 30 minutes | alert | unchanged | `<3>ALERT` journal line | RS "an unavailable renderer stalls the alert…", RS "the stall clock starts at the failure…" |
+| Renderer unavailable for 30 minutes | Fleet problem (Live) | unchanged | the renderer reason | Go `TestDesignVerifierParityStallProblem` (30 min opens, 29 does not), RS "the provider heartbeat carries the renderer failure…", RS "an unavailable renderer stalls the alert…" |
 | `vm-backend.json` pins another release commit at install | refused switch | unchanged | `check-pin.mjs` message | PIN "the verifier does not switch current…" |
 
-`status.json` records `visualParitySince` while the renderer is unavailable. After more than 30 minutes it sets `visualParityStalled: true`, and each poll writes a journal error line starting with `<3>ALERT`.
+`status.json` records `visualParitySince` while the renderer is unavailable, and the provider heartbeat to Fleet carries it as `paritySince` with `parityReason`. After 30 minutes Fleet opens the problem `problem:design-verifier:visual-parity` naming the reason (Live status pill); a heartbeat with the renderer back clears it. The verifier also sets `visualParityStalled: true` and writes a journal error line starting with `<3>ALERT`.
 
 `install.sh` refuses to switch `current` while `/etc/fleet-design-verifier/vm-backend.json` pins another release commit (`check-pin.mjs`). Re-qualify the golden guest and write the broker manifest and `vm-backend.json` for the new commit first; that step needs the owner's approval.

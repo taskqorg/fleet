@@ -8,7 +8,7 @@ import { openAsyncRepository } from './git-isolated.mjs';
 import { receiptStore } from './receipts.mjs';
 import { evaluate } from './verifier.mjs';
 import { parityRunner, measureImpact, policyIsCurrent } from './parity.mjs';
-import { rendererController, rendererPoll, pollComplete, rendererFailure, parityStall } from './renderer-state.mjs';
+import { rendererController, rendererPoll, pollComplete, rendererFailure, parityStall, parityReport } from './renderer-state.mjs';
 
 const once = process.argv[2] === '--once';
 if (process.argv.length !== (once ? 3 : 2)) throw new Error('Usage: service.mjs [--once]');
@@ -48,7 +48,7 @@ async function report(observation, results) {
   try {
     await fleet.probe();
     const providerReport = { kind: 'provider', state: observation.provider, revision: release.commit,
-      ...(observation.provider === 'ready' ? observation.authentication : {}) };
+      ...(observation.provider === 'ready' ? observation.authentication : {}), ...parityReport(service) };
     const signature = JSON.stringify(providerReport);
     if (signature !== reportedProvider || Date.now() - providerReportedAt >= 60_000) {
       await fleet.observe(providerReport);
@@ -106,7 +106,7 @@ async function poll() {
     observation = { provider: 'unknown', reason: 'Could not confirm the GitHub App installation and repository facts' };
   }
   const fleetEvidence = await report(observation, results);
-  // Priority 3 (error) in the journal: an unavailable renderer for over 30 minutes is an alert, not a log line.
+  // Priority 3 (error) in the journal after 30 minutes; Fleet raises the problem from the provider heartbeat (parityReport).
   if (parityStall(service)) console.error(`<3>ALERT visual parity unavailable since ${service.visualParitySince}: ${service.visualParityReason}`);
   const status = { ...service, ...observation, at: new Date().toISOString(), fleetEvidence, results };
   await receipts.observe(status);

@@ -78,11 +78,19 @@ export function pollComplete(observation, fleetEvidence, results) {
 
 export const stallAfterMs = 30 * 60_000;
 
-// The renderer has been unavailable for more than 30 minutes (alert or Live stall). `since` is when it first failed.
+// The renderer has been unavailable for 30 minutes or more (journal alert; Fleet raises its own problem from parityReport). `since` is when it first failed.
 export function parityStall(service, now = Date.now()) {
   if (service.visualParity !== 'unavailable') { delete service.visualParitySince; delete service.visualParityStalled; return false; }
   service.visualParitySince ??= new Date(now).toISOString(); // normally set at the failure
-  const stalled = now - Date.parse(service.visualParitySince) > stallAfterMs;
+  const stalled = now - Date.parse(service.visualParitySince) >= stallAfterMs;
   if (stalled) service.visualParityStalled = true; else delete service.visualParityStalled;
   return stalled;
+}
+
+// The renderer state the provider heartbeat carries to Fleet, which raises a problem after 30 minutes.
+export function parityReport(service) {
+  if (service.visualParity !== 'unavailable' || !service.visualParitySince) return {};
+  const since = Date.parse(service.visualParitySince);
+  if (!(since > 0)) return {};
+  return { paritySince: since, parityReason: String(service.visualParityReason || 'Isolated renderer unavailable').slice(0, 1000) };
 }

@@ -113,8 +113,8 @@ test('an unavailable renderer stalls the alert after 30 minutes and clears on re
   const { parityStall } = await import('../../deploy/design-verifier/renderer-state.mjs');
   const state = { visualParity: 'unavailable' }, t0 = Date.UTC(2026, 11, 16);
   assert.equal(parityStall(state, t0), false);
-  assert.equal(parityStall(state, t0 + 30 * 60_000), false);
-  assert.equal(parityStall(state, t0 + 30 * 60_000 + 1), true);
+  assert.equal(parityStall(state, t0 + 29 * 60_000), false);
+  assert.equal(parityStall(state, t0 + 30 * 60_000), true);
   assert.equal(state.visualParityStalled, true);
   state.visualParity = 'ready';
   assert.equal(parityStall(state, t0 + 40 * 60_000), false);
@@ -170,4 +170,24 @@ test('incomplete render frames and comparison replies are rejected as renderer f
   for (const bad of [null, {}, { differingPixels: 1 }, { differingPixels: 1, bounds: {} }, { differingPixels: 1, bounds: { ...bounds, X: -1 } },
     { differingPixels: 0, bounds }, { differingPixels: 'a' }])
     assert.equal(comparison(bad), false, JSON.stringify(bad));
+});
+
+test('the provider heartbeat carries the renderer failure and its onset to Fleet', async () => {
+  const { parityReport } = await import('../../deploy/design-verifier/renderer-state.mjs');
+  const state = {};
+  await refreshRenderer(state, () => ({ probe: async () => { throw Error('Protected VM identity does not match this signed release'); } }));
+  const report = parityReport(state);
+  assert.equal(report.paritySince, Date.parse(state.visualParitySince));
+  assert.match(report.parityReason, /does not match this signed release/);
+  await refreshRenderer(state, () => ({ probe: async () => ({}) }));
+  assert.deepEqual(parityReport(state), {});
+});
+
+test('a check summary cut to the limit keeps its clock note', async () => {
+  const { withSuffix } = await import('../../deploy/design-verifier/verifier.mjs');
+  const note = ' (no conclusion after 15 min)';
+  const cut = withSuffix('Visual parity is unavailable: ' + 'x'.repeat(600), note);
+  assert.equal(cut.length, 400);
+  assert.ok(cut.endsWith(note), cut.slice(-60));
+  assert.equal(withSuffix('short\nreason', note), 'short reason' + note);
 });

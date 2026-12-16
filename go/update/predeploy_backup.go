@@ -208,6 +208,8 @@ func markPredeployArchive(root *os.Root, name string) error {
 	return errors.Join(marker.Close(), parent.Sync())
 }
 
+// pgDump publishes the pre-deploy archive as soon as pg_dump completes. Its isolated restore check (about 25 min of
+// CPU for a 6.5 GB archive on PDS18, 2026-12-15) runs after the deploy in its own unit and adds the .verified proof.
 func pgDump(ver, file string) (err error) {
 	detail := "release=" + ver + " archive=pre-deploy/" + filepath.Base(file)
 	defer func() {
@@ -256,30 +258,6 @@ func pgDump(ver, file string) (err error) {
 		return errors.New("pg_dump produced an empty archive")
 	}
 	detail += " bytes=" + strconv.FormatInt(info.Size(), 10)
-	if _, err := f.Seek(0, 0); err != nil {
-		return err
-	}
-	restore := exec.Command("runuser", "-u", "fleet", "--", "nice", "-n", "19", "ionice", "-c", "2", "-n", "7", // best-effort: the idle class starved this restore (about 30 min on 2026-12-15)
-		"/bin/bash", "-c", restorePostgresScript, "_", "-", strconv.FormatInt(info.Size(), 10))
-	restore.Stdin, restore.Stderr = f, os.Stderr
-	restoreStarted := time.Now()
-	out, err := restore.Output()
-	log.Printf("%s: pre-deploy restore check took %s", ver, time.Since(restoreStarted).Round(time.Second))
-	if err != nil {
-		return errors.Join(fmt.Errorf("pre-deploy restore: %w", err), reportBackup("pre-deploy-restore", "failed", detail))
-	}
-	proof := strings.TrimSpace(string(out))
-	proofReportErr := reportBackup("pre-deploy-restore", "ok", "release="+ver+" archive=pre-deploy/"+filepath.Base(file)+" "+proof)
-	tempProof := ".verified-" + rand.Text()
-	marker, err := root.OpenFile(tempProof, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	defer root.Remove(tempProof)
-	_, writeErr := marker.WriteString(archiveIdentity(info))
-	if err := errors.Join(writeErr, marker.Sync(), marker.Close()); err != nil {
-		return err
-	}
 	if err := markPredeployArchive(root, name+".pending"); err != nil {
 		return err
 	}
@@ -291,13 +269,98 @@ func pgDump(ver, file string) (err error) {
 	if err := root.Rename(temp, name); err != nil {
 		return err
 	}
-	if err := root.Rename(tempProof, name+".verified"); err != nil {
-		return err
-	}
 	if err := parent.Sync(); err != nil {
 		return err
 	}
-	log.Printf("%s: completed pre-deploy dump %s %s", ver, filepath.Base(file), proof)
+	log.Printf("%s: completed pre-deploy dump %s bytes=%d in %s; restore check runs after the deploy", ver, name, info.Size(),
+		time.Since(started).Round(time.Second))
+	if err := startPredeployProof(ver, file); err != nil {
+		// The deploy does not wait for the proof; a check that cannot start is reported, not fatal.
+		log.Printf("%s: pre-deploy restore check not started: %v", ver, err)
+		return reportBackup("pre-deploy-restore", "failed", "release="+ver+" archive=pre-deploy/"+name+" not_started")
+	}
+	return nil
+}
+
+// startPredeployProof runs the restore check in its own transient unit, off the deploy's critical path.
+var startPredeployProof = func(ver, file string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	unit := "fleet-predeploy-restore-" + strings.ReplaceAll(ver, ".", "-")
+	return exec.Command("systemd-run", "--no-block", "--collect", "--quiet", "--unit", unit,
+		"--property=Type=oneshot", self, "prove-predeploy", file).Run()
+}
+
+// provePredeployDump restores a published pre-deploy archive in a scratch cluster and adds its .verified proof.
+// It waits for the nightly backup lock so it never runs beside the nightly dump or restore drill.
+func provePredeployDump(file string) (err error) {
+	ver, name := preDeployVersion(filepath.Base(file)), filepath.Base(file)
+	if ver == "" || filepath.Dir(file) != filepath.Join(backupRoot, "pre-deploy") {
+		return errors.New("prove-predeploy takes a pre-deploy archive under " + backupRoot + "/pre-deploy")
+	}
+	detail := "release=" + ver + " archive=pre-deploy/" + name
+	lock, err := os.OpenFile("/var/lib/fleet-update/postgres-backup.lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	root, err := openCheckedDir(filepath.Dir(file))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return errors.Join(err, errors.New("pre-deploy archive is not a non-empty regular file"))
+	}
+	restore := exec.Command("runuser", "-u", "fleet", "--", "nice", "-n", "19", "ionice", "-c", "2", "-n", "7",
+		"/bin/bash", "-c", restorePostgresScript, "_", "-", strconv.FormatInt(info.Size(), 10))
+	restore.Stdin, restore.Stderr = f, os.Stderr
+	restoreStarted := time.Now()
+	out, err := restore.Output()
+	log.Printf("%s: pre-deploy restore check took %s", ver, time.Since(restoreStarted).Round(time.Second))
+	if err != nil {
+		return errors.Join(fmt.Errorf("pre-deploy restore: %w", err), reportBackup("pre-deploy-restore", "failed", detail))
+	}
+	proof := strings.TrimSpace(string(out))
+	proofReportErr := reportBackup("pre-deploy-restore", "ok", detail+" "+proof)
+	// Prove only the archive that was restored: retention may have pruned or replaced it meanwhile.
+	if current, err := root.Lstat(name); err != nil || archiveIdentity(current) != archiveIdentity(info) {
+		log.Printf("%s: pre-deploy archive changed during its restore check; no proof written", ver)
+		return proofReportErr
+	}
+	tempProof := ".verified-" + rand.Text()
+	marker, err := root.OpenFile(tempProof, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tempProof)
+	_, writeErr := marker.WriteString(archiveIdentity(info))
+	if err := errors.Join(writeErr, marker.Sync(), marker.Close()); err != nil {
+		return err
+	}
+	if err := root.Rename(tempProof, name+".verified"); err != nil {
+		return err
+	}
+	parent, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	if err := parent.Sync(); err != nil {
+		return err
+	}
+	log.Printf("%s: pre-deploy restore check passed %s %s", ver, name, proof)
 	return proofReportErr
 }
 

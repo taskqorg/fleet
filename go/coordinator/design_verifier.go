@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,6 +21,10 @@ import (
 const designVerifierIdentity = "fleet-design-verifier"
 const designVerifierAudit = "design-verifier:taskqorg/fleet"
 const designVerifierObservationMaxAge = 2 * time.Minute
+
+// designVerifierParityStallAfter: an isolated renderer unavailable this long is a Fleet problem (Live status pill).
+const designVerifierParityStallAfter = 30 * time.Minute
+const designVerifierParityCause = "problem:design-verifier:visual-parity"
 
 func designVerifierPerson(p *Person) bool {
 	return isViewer(p) && p.Email == designVerifierIdentity &&
@@ -53,6 +58,11 @@ func designVerifierObservationField(o contract.DesignVerifierObservation, now in
 	}
 	hasToken := o.KeyFingerprint != nil || o.AuthenticatedAt != nil || o.ExpiresAt != nil
 	hasCheck := o.Head != nil || o.ExternalId != nil || o.CheckRunId != nil
+	hasParity := o.ParitySince != nil || o.ParityReason != nil
+	if hasParity && (o.Kind != "provider" || deref64(o.ParitySince) <= 0 || deref64(o.ParitySince) > now+designVerifierObservationMaxAge.Milliseconds() ||
+		strings.TrimSpace(deref(o.ParityReason)) == "" || len(deref(o.ParityReason)) > 1000) {
+		return ""
+	}
 	switch o.Kind {
 	case "provider":
 		fingerprint, prefixed := strings.CutPrefix(deref(o.KeyFingerprint), "SHA256:")
@@ -105,12 +115,34 @@ func observeDesignVerifier(q *Request, r *contract.DesignVerifierObserveRequest)
 	if err := q.db().DesignVerifierUpsert(q.ctx(), db.DesignVerifierUpsertParams{Field: field, Value: value}); err != nil {
 		return contract.OkReply{}, err
 	}
+	if r.Kind == "provider" {
+		if err := problemsSync(q, "design-verifier", designVerifierParityProblems(*r, nowMs())); err != nil {
+			return contract.OkReply{}, err
+		}
+	}
 	if emit {
 		if err := audit(q, designVerifierAudit, field, nil, r, auditExtra{ProjectID: ptr("fleet")}); err != nil {
 			return contract.OkReply{}, err
 		}
 	}
 	return contract.OkReply{Ok: true}, nil
+}
+
+// designVerifierParityProblems: the renderer stall the verifier's provider heartbeat reports, once the isolated
+// renderer has been unavailable for 30 minutes. A heartbeat without paritySince clears it.
+func designVerifierParityProblems(o contract.DesignVerifierObservation, now int64) []Problem {
+	since := deref64(o.ParitySince)
+	if since <= 0 || now-since < designVerifierParityStallAfter.Milliseconds() {
+		return nil
+	}
+	reason := cutRunes(strings.Join(strings.Fields(deref(o.ParityReason)), " "), 400)
+	return []Problem{{Cause: designVerifierParityCause, ProjectID: "fleet", RefreshText: true,
+		Text: fmt.Sprintf("Design verifier: visual parity unavailable since %s, so visual PR checks conclude action_required. Reason: %s",
+			time.UnixMilli(since).UTC().Format("2006-01-02 15:04 UTC"), reason),
+		Data: struct {
+			Since  int64  `json:"since"`
+			Reason string `json:"reason"`
+		}{since, reason}}}
 }
 
 // DesignVerifierLatest orders observations newest first.
