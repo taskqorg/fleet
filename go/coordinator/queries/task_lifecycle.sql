@@ -720,7 +720,7 @@ SELECT * FROM task_recovery WHERE task_id=$1;
 -- name: TaskRecoveryAdmit :exec
 -- An explicit turn never restores spent automatic admissions.
 UPDATE task_recovery SET
- turns=CASE WHEN sqlc.arg(explicit_retry)::boolean THEN least(turns+1,2) ELSE turns+1 END,
+ turns=CASE WHEN sqlc.arg(explicit_retry)::boolean THEN least(sqlc.arg(turns)::integer+1,2) ELSE sqlc.arg(turns)::integer+1 END,
  execution_id=$2,progress=coalesce(sqlc.arg(progress)::text[],'{}'::text[]),
  explicit_retry=sqlc.arg(explicit_retry) WHERE task_id=$1;
 

@@ -1280,14 +1280,38 @@ func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery)
 			return r, nil, err
 		}
 	}
-	progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
-	return r, progress, err
+	return effectiveTaskRecovery(q, r)
+}
+
+// The last admitted turn can be replaced without spending another slot if it
+// failed before launch on a host outside the run's own environment list.
+func effectiveTaskRecovery(q *Request, r db.TaskRecovery) (db.TaskRecovery, []string, error) {
+	progress, err := q.db().TaskRecoveryProgress(q.ctx(), &r.TaskID)
+	if err != nil || r.Turns == 0 || r.ExecutionID == nil {
+		return r, progress, err
+	}
+	run, err := executionMaybe(q, *r.ExecutionID)
+	if err != nil {
+		return r, progress, err
+	}
+	if run != nil && run.State == "failed" && placementMisfire(run) {
+		r.Turns--
+		progress = append(progress, placementReplacementProgress(*r.ExecutionID))
+	}
+	return r, progress, nil
+}
+
+func placementReplacementProgress(executionID string) string {
+	return "placement-replacement:" + executionID
 }
 
 func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskRecovery, progress []string, reason, operatorRequestID string) (*agentExecution, error) {
 	input := fmt.Sprintf("Fleet recovery for task %s. Inspect the last execution and its report, resolve any transient blocker within current grants, and resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done.",
 		firstString(deref(t.Code), t.Title))
 	requestID := fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1)
+	if r.ExecutionID != nil && slices.Contains(progress, placementReplacementProgress(*r.ExecutionID)) {
+		requestID += ":" + *r.ExecutionID
+	}
 	if operatorRequestID != "" {
 		requestID = operatorRequestID
 		exactCheck, err := recoveryDeliveryCheckInput(q, t)
@@ -1306,7 +1330,7 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 	if cause := failedDeliveryCause(q, t); cause != "" {
 		input += "\n\n" + cause + " Read the current forge status and the exact-head CI logs, fix the cause on the published branch and publish the next head through the managed route."
 	}
-	return admitBudgetedTaskContinuation(q, t, s, requestID, input, progress, reason != "")
+	return admitBudgetedTaskContinuation(q, t, s, requestID, input, progress, r.Turns, reason != "")
 }
 
 // failedChange is the task's change at a failed delivery stage: its stage, repository, branch, head, link and the
@@ -1498,13 +1522,13 @@ func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {
 	return deliveryCheckInput(t, pr, requirement, proof.VerificationKey, false), nil
 }
 
-func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, requestID, input string, progress []string, explicitRetry bool) (*agentExecution, error) {
+func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, requestID, input string, progress []string, turns int32, explicitRetry bool) (*agentExecution, error) {
 	continued, err := submitTaskContinuation(q, s, requestID, input)
 	if err != nil || continued == nil {
 		return continued, err
 	}
 	err = q.db().TaskRecoveryAdmit(q.ctx(), db.TaskRecoveryAdmitParams{
-		TaskID: t.ID, ExecutionID: &continued.ID, Progress: progress, ExplicitRetry: explicitRetry,
+		TaskID: t.ID, ExecutionID: &continued.ID, Progress: progress, Turns: turns, ExplicitRetry: explicitRetry,
 	})
 	return continued, err
 }

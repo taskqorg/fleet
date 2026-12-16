@@ -268,15 +268,23 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 			callerSession = callerExec.SessionID
 		}
 	}
-	if shouldAutoPrepareProject(create, beforeSettings, afterSettings) {
+	changedReadiness := !create && projectReadinessInputsChanged(beforeSettings, afterSettings)
+	if changedReadiness || shouldAutoPrepareProject(create, beforeSettings, afterSettings) {
 		normalizedAfter, _, err := projectSettings(bundle["settings"])
 		if err != nil {
 			return nil, err
 		}
-		if err := startProjectPreparation(q, id, normalizedAfter, callerSession, false); err != nil {
-			return nil, err
+		if changedReadiness && len(agentView[preparationSettings](normalizedAfter).Environments) != 0 {
+			if err := reverifyProjectReadiness(q, id, callerSession, normalizedAfter); err != nil {
+				return nil, err
+			}
+		} else if shouldAutoPrepareProject(create, beforeSettings, afterSettings) {
+			if err := startProjectPreparation(q, id, normalizedAfter, callerSession, false); err != nil {
+				return nil, err
+			}
 		}
 	}
+
 	if !sameJSON(beforeSettings["roles"], afterSettings["roles"]) {
 		wakeDispatchAfter(q) // a role added or unblocked: tasks waiting for it start in the next explicit pass
 	}

@@ -929,6 +929,9 @@ func stallRetrySignature(q *Request, t db.Task, key workStallKey, latest db.Task
 	if run == nil || stallRequiresDiagnosis(key, run) {
 		return "", fail(409, "Diagnose the incomplete work before continuing it")
 	}
+	if placementMisfire(run) {
+		return "", nil // placement put the run on a host outside the project's environments: not the task's blocker (T-FLT-1155)
+	}
 	progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
 	if err != nil {
 		return "", err
@@ -1245,4 +1248,14 @@ func scheduledDecisionHeld(q *Request, taskID, questionID string, now time.Time)
 		return false, err
 	}
 	return q.db().ProblemQuestionOpen(q.ctx(), questionID)
+}
+
+// placementMisfire: the run failed project-forge-unready on a host that its own frozen project settings list no
+// environment for.
+func placementMisfire(run *agentExecution) bool {
+	if run == nil || deref(run.HostID) == "" || !strings.Contains(run.Error, "project-forge-unready") {
+		return false
+	}
+	settings := agentView[projectSnapshot](run.ProjectSnapshot).Settings
+	return jsonIsObject(settings) && hostLacksEnvironment(agentView[preparationSettings](settings).Environments, *run.HostID)
 }

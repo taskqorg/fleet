@@ -263,6 +263,6 @@ func settleProjectCheckout(q *Request, e *agentExecution, c agentCommand, checko
 			return "", err
 		}
 	}
-	e.ReadinessExecutionID, err = queueProjectReadiness(q, pid, c.HostID, e.ReadinessOfSessionID, normalized, e.DirectedBy)
+	e.ReadinessExecutionID, err = queueProjectReadiness(q, pid, c.HostID, e.ReadinessOfSessionID, normalized, e.DirectedBy, false)
 	return "", err
 }

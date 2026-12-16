@@ -492,7 +492,7 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostReviewHarness, res
 		case rest == "design-checkout":
 			return RefusalHostDesignCheckout, res
-		case rest == "review-checkout":
+		case rest == "review-checkout", rest == "no-environment":
 			return RefusalHostReviewCheckout, res
 		case rest == "removed":
 			return RefusalHostRemoved, res

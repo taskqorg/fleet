@@ -975,7 +975,7 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 	if err := exec(q, "SAVEPOINT host_loss_continuation"); err != nil {
 		return err
 	}
-	continued, err := admitBudgetedTaskContinuation(q, t, s, "recover:host-loss:"+loss.ID, input, progress, false)
+	continued, err := admitBudgetedTaskContinuation(q, t, s, "recover:host-loss:"+loss.ID, input, progress, r.Turns, false)
 	if err != nil {
 		var refusal *HTTPError
 		if !errors.As(err, &refusal) || refusal.Code >= 500 {

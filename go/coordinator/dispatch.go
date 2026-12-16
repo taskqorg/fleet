@@ -1243,6 +1243,18 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	if design || requirements != nil && len(requirements.Profiles) > 0 && !slices.Contains(requirements.Profiles, prof.ID) {
 		requirements = nil
 	}
+	worker := workerStart(sessionRole, prof.ID, queuedSettings)
+	needsCheckout := len(settings.Repos) != 0 && (x.Reviewer != "" || startRepo != "" || worker)
+	devEnvironment := recOf(recOf(snapSettings)["execution"])["environment"]
+	needsEnvironment := needsCheckout || requirements != nil && (requirements.Forge && publishes(e) || jsonIsObject(devEnvironment))
+	var projectReadinessWaits map[string]bool
+	if deref(projectID) != "" && needsEnvironment && len(settings.Environments) != 0 {
+		projectReadinessWaits, err = projectReadinessPlacementWaits(q, *projectID, queuedSettings)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var permissionProblems map[string]string
 	var mergeReadiness map[string]map[string]observedForgeCheck
 	needsMergeReadiness := requirements != nil && requirements.Forge && publishes(e) && deref(projectID) != "" &&
@@ -1497,6 +1509,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				a.clearPlacementDefects(q, "forge", "forge readiness passed")
 			}
+			if projectID != nil && needsEnvironment && hostLacksEnvironment(cos, id) {
+				skip(RefusalHostReviewCheckout, id+" has no environment for project "+*projectID, missingProjectEnvironmentCause(id))
+				continue
+			}
+			if projectReadinessWaits[id] {
+				skip(RefusalHostPreparation, "Waiting for project readiness verification on "+id, "host:"+id+":preparation")
+				continue
+			}
+
 			if requirements != nil && requirements.Forge && publishes(e) {
 				code, reason, appRouteReady := hostProjectPublishingRefusal(k.caps[id], settings, id, appReady, publisherWait)
 				if code != "" {
@@ -1622,10 +1643,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					checkout = fallbackCheckout
 				}
 			}
-			// A worker start (role_defaults.go workerStart: by role or by the queued worker profile, any access) needs the
-			// project's checkout like a reviewer: a host without one only ends the run in no_worktree (T-FLT-1125).
-			worker := deref(projectID) != "" && workerStart(sessionRole, prof.ID, queuedSettings)
-			if (x.Reviewer != "" || startRepo != "" || worker) && len(settings.Repos) != 0 && checkout == "" {
+			if needsCheckout && checkout == "" {
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
 			}
@@ -3729,4 +3747,10 @@ func siteBrowserProfileDenied(siteTargetID string, x browserExecution, profileID
 // tool or the site-access capability (the handout strips the browser from such a host), or the profile is not granted it.
 func browserPlacementMissing(projectID, siteTargetID string, x browserExecution, profileID string, hostHasBrowser bool) bool {
 	return siteTargetID != "" && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
+}
+
+func missingProjectEnvironmentCause(host string) string { return "host:" + host + ":no-environment" }
+
+func hostLacksEnvironment(environments []projectEnvironment, host string) bool {
+	return !slices.ContainsFunc(environments, func(env projectEnvironment) bool { return env.HostID == host })
 }

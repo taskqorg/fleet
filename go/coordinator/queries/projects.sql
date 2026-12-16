@@ -89,6 +89,7 @@ FROM command c
 JOIN execution e ON e.id = c.execution_id
 WHERE c.project_id = @project_id::text
   AND c.kind IN ('prepare-checkout', 'readiness')
+  AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
   AND c.host_id IS NOT NULL
   AND c.tombstoned_at IS NULL
   AND e.tombstoned_at IS NULL

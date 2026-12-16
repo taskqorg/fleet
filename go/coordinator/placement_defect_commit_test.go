@@ -45,8 +45,9 @@ func TestFleetPublisherWaitAndPlacementDefectRecovery(t *testing.T) {
 		DirectedBy: ptr(testOwnerEmail),
 		Dispatch:   &dispatchSpec{ProjectID: ptr(project), Harness: "codex", Host: ptr(host)},
 		ProjectSnapshot: jsonBytes(doc{"settings": doc{
-			"execution": doc{"forge": true},
-			"repos":     []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
+			"execution":    doc{"forge": true},
+			"repos":        []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
+			"environments": []doc{{"hostId": host, "checkoutPath": "/work/invented-remote"}},
 		}}),
 	}
 	k := &dispatchContext{
