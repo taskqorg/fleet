@@ -2447,14 +2447,16 @@ func pendingRecoveryDecision(q *Request, taskID string) (bool, error) {
 	return false, nil
 }
 
-// rescheduleTaskRecovery: a waiting task given a notBefore at least scheduledRecoveryMinDelay ahead waits for its
+// rescheduleTaskRecovery: a waiting task (paused or held from waiting included) given a notBefore at least scheduledRecoveryMinDelay ahead waits for its
 // window instead of its spent recovery, once per recovery generation: its recovery lease is renewed to run from the
 // new time (turns 0, a new generation, recorded as recovery_rescheduled) and its open recovery Problems close. A
 // nearer, past or cleared time, a second reschedule in the same generation or a pending owner decision only delays
 // the task: no counter is reset and no Problem or card closes.
 func rescheduleTaskRecovery(q *Request, t db.Task, notBefore *time.Time) error {
 	now := time.Now()
-	if t.State != db.TaskStateWaiting || notBefore == nil || notBefore.Before(now.Add(scheduledRecoveryMinDelay)) {
+	// A paused or held waiting task is renewed now and keeps it through resume or release.
+	waiting := t.State == db.TaskStateWaiting || t.State == db.TaskStatePaused && t.StateBeforePause != nil && *t.StateBeforePause == db.TaskStateWaiting
+	if !waiting || notBefore == nil || notBefore.Before(now.Add(scheduledRecoveryMinDelay)) {
 		return nil
 	}
 	if pending, err := pendingRecoveryDecision(q, t.ID); err != nil || pending {

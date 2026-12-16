@@ -3635,8 +3635,16 @@ func init() {
 				if err := cancelTask(q, r.TaskId); err != nil {
 					return contract.TaskDetail{}, err
 				}
-			} else if _, err := taskTransition(q, r.TaskId, x.trig, x.reason(r)); err != nil {
+			} else if to, err := taskTransition(q, r.TaskId, x.trig, x.reason(r)); err != nil {
 				return contract.TaskDetail{}, err
+			} else if x.trig == "release" && to == "waiting" {
+				// A task held while waiting gets its wait reason back, as resume settles a paused one.
+				if _, err := settleTask(q, r.TaskId, ""); err != nil {
+					return contract.TaskDetail{}, err
+				}
+				if _, err := settleIdleTask(q, r.TaskId); err != nil {
+					return contract.TaskDetail{}, err
+				}
 			}
 			return taskDetail(q, r.TaskId)
 		})

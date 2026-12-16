@@ -413,6 +413,13 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if err := lenientDecode(open.Data, &old); err != nil {
 			return err
 		}
+		if taskRow.NotBefore != nil && open.QuestionID != nil {
+			// Scheduled start (task-lifecycle.md): the time arriving never replaces a pending owner decision; the
+			// card stays open until the owner answers and the task keeps waiting.
+			if pending, err := q.db().ProblemQuestionOpen(q.ctx(), *open.QuestionID); err != nil || pending {
+				return err
+			}
+		}
 		if evidence.OwnerOnlyReason == ownerOnlyNone && prerequisiteWorkStall(evidence.Kind) {
 			if held, err := retainTaskStallWait(q, open, old, taskRow, now); err != nil || held {
 				return err

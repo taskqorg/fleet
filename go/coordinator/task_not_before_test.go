@@ -547,6 +547,13 @@ func TestTaskNotBeforePendingDecisionOnlyDelays(t *testing.T) {
 	if d := f.wake(); f.runs() != 1 || strings.HasPrefix(d, "scheduled start") {
 		t.Fatalf("a turn started while the owner decides: %d runs, disposition %q", f.runs(), d)
 	}
+	var state string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT state::text FROM task WHERE id=$1`, f.task).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if !cardOpen() || !f.problemOpen() || state != "waiting" {
+		t.Fatalf("the time came with a pending decision: card open %v, problem open %v, state %s", cardOpen(), f.problemOpen(), state)
+	}
 	// Control: with no schedule the stall pass closes the signal-less Problem.
 	lifecycleSQL(t, f.e, `UPDATE task SET not_before=now()+interval '1 day' WHERE id=$1`, f.task)
 	lifecycleSQL(t, f.e, `UPDATE question SET state='withdrawn' WHERE id=$1`, qid)
@@ -789,4 +796,67 @@ func TestTaskNotBeforeStartNeedsRenewalAndNoDecision(t *testing.T) {
 			t.Fatalf("a turn started while the owner decides: %d runs, disposition %q", f.runs(), d)
 		}
 	})
+}
+
+// Requirement: T-CBZ-205's live path. The order of pause or hold and task_update notBefore does not matter: a waiting
+// task in recovery that is paused (or held), rescheduled at least an hour ahead and resumed (or released), and one
+// rescheduled and then paused and resumed, both get one real run when the time comes.
+// Risk: the paused task reaches its time with no run and "recovery lease exhausted".
+func TestTaskNotBeforePauseOrderIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		pause, resume func(f *recoveryShape)
+		scheduleFirst bool
+	}{
+		{"pause, schedule, resume", pauseTask, resumeTask, false},
+		{"schedule, pause, resume", pauseTask, resumeTask, true},
+		{"hold, schedule, release", holdTask, releaseTask, false},
+		{"schedule, hold, release", holdTask, releaseTask, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecoveryShape(t)
+			at := time.Now().Add(2 * time.Hour)
+			if tc.scheduleFirst {
+				f.reschedule(at)
+			}
+			tc.pause(f)
+			if !tc.scheduleFirst {
+				f.reschedule(at)
+			}
+			tc.resume(f)
+			var state, wait string
+			if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT state::text,coalesce(wait_reason,'') FROM task WHERE id=$1`, f.task).Scan(&state, &wait); err != nil {
+				t.Fatal(err)
+			}
+			if turns, _ := f.lease(); state != "waiting" || turns != 0 || f.problemOpen() {
+				t.Fatalf("after resume: state %s (%s), turns %d, problem open %v", state, wait, turns, f.problemOpen())
+			}
+			if d := f.wake(); f.runs() != 1 {
+				t.Fatalf("a run started before notBefore: %d runs, disposition %q", f.runs(), d)
+			}
+			f.due()
+			if d := f.wake(); f.runs() != 2 || d != "scheduled start" {
+				t.Fatalf("no run when due: %d runs, disposition %q", f.runs(), d)
+			}
+		})
+	}
+}
+
+func pauseTask(f *recoveryShape)  { f.action("pause") }
+func resumeTask(f *recoveryShape) { f.action("resume") }
+func holdTask(f *recoveryShape)   { f.op("task_hold") }
+func releaseTask(f *recoveryShape) {
+	f.op("task_release")
+}
+
+func (f *recoveryShape) action(a string) {
+	f.t.Helper()
+	var d contract.TaskDetail
+	f.e.opInto(f.t, "task_update", map[string]any{"taskId": f.task, "action": a}, f.h, &d)
+}
+
+func (f *recoveryShape) op(name string) {
+	f.t.Helper()
+	var d contract.TaskDetail
+	f.e.opInto(f.t, name, map[string]any{"taskId": f.task}, f.h, &d)
 }
