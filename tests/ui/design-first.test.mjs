@@ -202,8 +202,10 @@ test('the app import walk finds outside files that rendered sources import', asy
     assert.ok(text.length <= 400, String(text.length));
     assert.match(text, list.length > 1 ? /\(\+1 more\)$/ : /bad\.ts$/);
   }
-  // Root config files need review (T-FLT-1136): they are in the rendered-app allowlist.
-  assert.deepEqual(designImpact(['tsconfig.json', '.gitattributes'], readScenes(repository)).unknown, ['.gitattributes', 'tsconfig.json']);
+  // Root config (T-FLT-1136): tsconfig.json can change compilation and needs review; .gitattributes is nonvisual, since
+  // the verifier blocks attributes that change exported bytes (design-verifier.test.mjs).
+  assert.deepEqual(designImpact(['tsconfig.json', '.gitattributes'], readScenes(repository)).unknown, ['tsconfig.json']);
+  assert.deepEqual(designImpact(['.gitattributes'], readScenes(repository)), { affected: [], unknown: [] });
   const separators = { 'app/src/s.ts': "const a = 'x';\u2028import('../../one/u.ts');\r\nconst r = /\\//; import('../../one/v.ts');", 'one/u.ts': '', 'one/v.ts': '' };
   assert.deepEqual([...await appImports(Object.keys(separators), path => separators[path])].sort(), ['one/u.ts', 'one/v.ts']);
 });
