@@ -671,6 +671,45 @@ test('a cached golden without a runtime names its own path first, whatever rende
   assert.doesNotMatch(r.stderr, /and not at/, 'a valid installed renderer is not reported missing');
 });
 
+test('guest paths: links resolve as bytes inside the guest, the build checks the runtime the same way, /root is never a link, PIN_PATHS never replaces the measured files', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const stage = w.releases['1.261216.0'].stage;
+  const extract = (image, dest) => spawnSync('sh', [build, '--extract', image, '/opt/fleet-design-runtime/runtime.json', dest], { encoding: 'utf8', env: w.env });
+  // F4: a link to a name that is not UTF-8 reads that file, not the one with the replacement character.
+  const a = seed0(w), d = join(a.tree, 'opt/fleet-design-runtime');
+  writeFileSync(Buffer.concat([Buffer.from(d + '/'), Buffer.from([0x72, 0xff])]), 'right'); writeFileSync(join(d, 'r\ufffd'), 'wrong');
+  rmSync(join(d, 'runtime.json')); symlinkSync(Buffer.from([0x72, 0xff]), join(d, 'runtime.json'));
+  const out = w.p('bytes.json');
+  const r = extract(a.image, out);
+  assert.equal(r.status, 0, r.stderr); assert.equal(readFileSync(out, 'utf8'), 'right');
+  // F2: a build with no installed renderer follows the base's absolute runtime link inside the guest, never on the host.
+  const env0 = { ...w.env }; delete env0.RUNTIME_DIR;
+  const viaGuest = seed0(w), gd = join(viaGuest.tree, 'opt/fleet-design-runtime');
+  writeFileSync(join(gd, 'manifest.json'), JSON.stringify(runtime)); rmSync(join(gd, 'runtime.json')); symlinkSync('/opt/fleet-design-runtime/manifest.json', join(gd, 'runtime.json'));
+  assert.equal(spawnSync('sh', [build, stage, viaGuest.image, w.p('golden/guest.qcow2')], { encoding: 'utf8', env: env0 }).status, 0);
+  const viaHost = seed0(w), hd = join(viaHost.tree, 'opt/fleet-design-runtime');
+  writeFileSync(w.p('host-only.json'), JSON.stringify(runtime)); rmSync(join(hd, 'runtime.json')); symlinkSync(w.p('host-only.json'), join(hd, 'runtime.json'));
+  const hostOut = w.p('golden/host.qcow2');
+  assert.notEqual(spawnSync('sh', [build, stage, viaHost.image, hostOut], { encoding: 'utf8', env: env0 }).status, 0);
+  assert.equal(existsSync(hostOut), false);
+  // F3: a /root entry that is a link to a host directory is never the guest root.
+  const hostRoot = w.p('host-root'); mkdirSync(join(hostRoot, 'etc'), { recursive: true }); mkdirSync(join(hostRoot, 'usr'), { recursive: true });
+  mkdirSync(join(hostRoot, 'opt/fleet-design-runtime'), { recursive: true });
+  writeFileSync(join(hostRoot, 'etc/passwd'), ''); writeFileSync(join(hostRoot, 'opt/fleet-design-runtime/runtime.json'), 'host');
+  const linked = mkdtempSync(w.p('trees', 'l')); symlinkSync(hostRoot, join(linked, 'root'));
+  const li = w.p('linked.qcow2'); writeFileSync(li, linked);
+  const x = extract(li, w.p('linked.json'));
+  assert.notEqual(x.status, 0); assert.match(x.stderr, /no root filesystem/); assert.equal(existsSync(w.p('linked.json')), false);
+  // F1: stale PIN_PATHS naming another runtime or golden cannot replace the measured ones.
+  const other = w.p('other-runtime.json'); writeFileSync(other, JSON.stringify({ ...runtime, fontSha256: 'f'.repeat(64) }));
+  w.env.PIN_PATHS = `--key ${w.p('key.pem')} --runtime ${other} --golden ${w.p('base.qcow2')}`;
+  w.deploy('1.261216.0'); writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  const p = w.run(w.extract('1.261216.0'));
+  assert.equal(p.status, 0, p.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(w.p('etc/capture-installation.json'))).runtime, runtime);
+});
+
 test('inherited CLIENT_UID, PUBLIC_KEY and BASE_IMAGE never stand in for repin.env', () => {
   const w = world();
   w.release('1.261216.0', 1);

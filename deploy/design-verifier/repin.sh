@@ -125,8 +125,9 @@ runtime_json() {
 }
 # pin GOLDEN ARGS...: repin.mjs against GOLDEN, measured with that golden's own runtime.json.
 pin() { golden_arg=$1; shift; rtjson=$(runtime_json "$golden_arg") || return 1
-  node "$here/repin.mjs" --golden "$golden_arg" --runtime "$rtjson" --stage "$stage" --bios "$bios" --client-uid "$CLIENT_UID" --public-key "$PUBLIC_KEY" \
-  --base-bundle "$bundle" --hash-cache "$hashes" --bin "$bin" --render "$etc" --verifier "$vconf" ${PIN_PATHS:-} "$@"; }
+  # PIN_PATHS (test overrides) comes first: repin.mjs takes the last value of an option, so it never replaces the measured golden or runtime.
+  node "$here/repin.mjs" ${PIN_PATHS:-} --golden "$golden_arg" --runtime "$rtjson" --stage "$stage" --bios "$bios" --client-uid "$CLIENT_UID" --public-key "$PUBLIC_KEY" \
+  --base-bundle "$bundle" --hash-cache "$hashes" --bin "$bin" --render "$etc" --verifier "$vconf" "$@"; }
 # The pin is current only when the verifier also runs this release. It hashes the golden the broker actually opens.
 # The marker is written after the restart, so a failed restart is drift too.
 active() { pin "$opt/image.qcow2" --check && [ "$(readlink -f "$current")" = "$(readlink -f "$rel")" ] &&

@@ -45,8 +45,9 @@ with_tree() {
     [ -e "$part" ] || [ "$part" = "$dev" ] || continue
     for opt in "$mopt" "$mopt,nouuid"; do # nouuid: an XFS root with the host's own UUID
       mount -o "$opt" "$part" "$mnt" 2>/dev/null || continue
-      for sub in "" /root; do # /root: a btrfs root subvolume
-        if [ -f "$mnt$sub/etc/passwd" ] && [ -d "$mnt$sub/usr" ]; then
+      for sub in "" /root; do # /root: a btrfs root subvolume, a real directory (a link would leave the guest)
+        if [ -n "$sub" ] && [ -L "$mnt$sub" ]; then continue; fi
+        if guest_path "$mnt$sub" /etc/passwd file 2>/dev/null && guest_path "$mnt$sub" /usr dir 2>/dev/null; then
           TREE=$mnt$sub
           "$fn" # set -e stays active here: a failed step exits and the EXIT trap unmounts and detaches
           sync; umount "$mnt"; qemu-nbd --disconnect "$dev" >/dev/null; dev=
@@ -61,37 +62,42 @@ with_tree() {
   return 1
 }
 
-# Copy one file out of the guest root, resolving every link inside the guest the way chroot would: an absolute link
-# starts at the guest root, ".." stops at it, and nothing is read from the host. Names are passed as arguments, so a
-# newline in a name survives. A missing file, a loop or a non-regular file fails.
-extract_file() {
+# Resolve a path inside the guest root the way chroot would, and copy it out when it is a file: guest_path ROOT PATH file|dir [DEST].
+# An absolute link starts at the guest root, ".." stops at it, nothing is read from the host. Names are bytes (a newline or a
+# byte that is not UTF-8 survives); a missing path, a loop, the wrong type, or "." / ".." / a trailing slash after a file fails.
+guest_path() {
   node -e '
-const fs = require("fs"), path = require("path");
-const [root, src, dest] = process.argv.slice(1);
-// A trailing slash means "." : it, like "." and "..", is only valid after a directory.
-const parts = s => { const a = s.split("/").filter(Boolean); if (s.endsWith("/")) a.push("."); return a; };
-let todo = parts(src), stack = [], hops = 0;
+const fs = require("fs");
+const [root, src, kind, dest] = process.argv.slice(1);
+const S = Buffer.from("/"), DOT = Buffer.from("."), DOTDOT = Buffer.from("..");
+const parts = b => { const a = []; let from = 0;
+  for (let i = 0; i <= b.length; i++) if (i === b.length || b[i] === 47) { if (i > from) a.push(b.subarray(from, i)); from = i + 1; }
+  if (b.length && b[b.length - 1] === 47) a.push(DOT); return a; };
+const at = stack => Buffer.concat([Buffer.from(root), ...stack.flatMap(c => [S, c])]);
+const die = m => { console.error(src + " " + m); process.exit(1); };
+let todo = parts(Buffer.from(src)), stack = [], hops = 0;
 while (todo.length) {
   const c = todo.shift();
-  if (c === "." || c === "..") {
-    let d = false; try { d = fs.lstatSync(path.join(root, ...stack)).isDirectory(); } catch {}
-    if (!d) { console.error(src + " does not resolve in the guest: " + c + " after a file"); process.exit(1); }
-    if (c === "..") stack.pop();
+  if (c.equals(DOT) || c.equals(DOTDOT)) {
+    let d = false; try { d = fs.lstatSync(at(stack)).isDirectory(); } catch {}
+    if (!d) die("does not resolve in the guest: . or .. after a file");
+    if (c.equals(DOTDOT)) stack.pop();
     continue;
   }
-  const cand = path.join(root, ...stack, c);
-  let st; try { st = fs.lstatSync(cand); } catch (e) { console.error(src + " does not exist in the guest"); process.exit(1); }
+  const cand = at([...stack, c]);
+  let st; try { st = fs.lstatSync(cand); } catch { die("does not exist in the guest"); }
   if (st.isSymbolicLink()) {
-    if (++hops > 40) { console.error(src + " has too many links in the guest"); process.exit(1); }
-    const t = fs.readlinkSync(cand);
-    if (t.startsWith("/")) stack = [];
+    if (++hops > 40) die("has too many links in the guest");
+    const t = fs.readlinkSync(cand, { encoding: "buffer" });
+    if (t[0] === 47) stack = [];
     todo = parts(t).concat(todo);
   } else stack.push(c);
 }
-const real = path.join(root, ...stack);
-if (!fs.lstatSync(real).isFile()) { console.error(src + " is not a regular file in the guest"); process.exit(1); }
-fs.copyFileSync(real, dest);' "$TREE" "$SRC" "$DEST"
+const real = at(stack), st = fs.lstatSync(real);
+if (kind === "dir" ? !st.isDirectory() : !st.isFile()) die("is not a " + (kind === "dir" ? "directory" : "regular file") + " in the guest");
+if (kind === "file" && dest) fs.copyFileSync(real, dest);' "$1" "$2" "$3" "${4:-}"
 }
+extract_file() { guest_path "$TREE" "$SRC" file "$DEST"; }
 
 provision() {
   R=$TREE
@@ -101,7 +107,7 @@ provision() {
     tar -C "$runtime" -cf "$work/runtime.tar" .
     rm -rf "$rt"; mkdir -p "$rt"; tar -C "$rt" -xf "$work/runtime.tar" --no-same-owner
   fi
-  [ -f "$rt/runtime.json" ] || { echo "the guest holds no renderer runtime: missing $rt/runtime.json in $base (install the renderer or set RUNTIME_DIR)" >&2; return 1; }
+  guest_path "$R" /opt/fleet-design-runtime/runtime.json file 2>/dev/null || { echo "the guest holds no renderer runtime: missing $rt/runtime.json in $base (install the renderer or set RUNTIME_DIR)" >&2; return 1; }
   rels=$R/opt/fleet-design-verifier/releases
   mkdir -p "$rels"
   for old in "$rels"/v*; do [ -e "$old" ] && rm -rf "$old"; done
