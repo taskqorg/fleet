@@ -48,6 +48,7 @@ type executor struct {
 	harnessCache  map[string]M
 	storeCfg      *storeFile
 	declared      []string
+	storeMu       sync.Mutex // the heartbeat and the command loop both build polls
 	storeAt       time.Time
 	storeLast     []contract.StoreReport
 	browserHealth productionBrowserHealth
