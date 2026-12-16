@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -347,6 +347,94 @@ test('the broker is drained before the swap: a running job finishes first, a job
   writeFileSync(w.p('opt/image.qcow2'), 'damaged'); // drift, so the next run swaps again
   { const r = spawnSync('sh', [w.p('base/current/deploy/design-verifier/repin.sh')], { encoding: 'utf8', env: { ...w.env, DRAIN_WAIT: '0' } });
     assert.equal(r.status, 0, r.stderr); }
+});
+
+test('a successful swap prunes to the current and previous release: three releases leave two goldens', () => {
+  const w = world();
+  w.release('1.261216.0', 1); w.release('1.261217.0', 2); w.release('1.261218.0', 3);
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  w.deploy('1.261216.0');
+  assert.equal(w.run(w.extract('1.261216.0')).status, 0);
+  w.deploy('1.261217.0');
+  assert.equal(w.repin().status, 0);
+  // A golden under another name with the bytes launch.json will pin (and the broker will open) is in use: never pruned.
+  writeFileSync(w.p('golden/cache/1.261218.0.qcow2'), 'golden of 1.261218.0');
+  writeFileSync(w.p('golden/cache/1.261200.0.qcow2'), 'golden of 1.261218.0');
+  w.deploy('1.261218.0');
+  { const r = w.repin(); assert.equal(r.status, 0, r.stderr); }
+  const listing = d => readdirSync(w.p(d)).sort();
+  assert.deepEqual(listing('golden/cache').filter(f => f.endsWith('.qcow2')), ['1.261200.0.qcow2', '1.261217.0.qcow2', '1.261218.0.qcow2']);
+  assert.deepEqual(listing('base/releases'), ['v1.261217.0', 'v1.261218.0']);
+  // Only the in-use copy is extra: without it, exactly two goldens remain.
+  assert.equal(listing('golden/cache').filter(f => f.endsWith('.qcow2') && f !== '1.261200.0.qcow2').length, 2);
+  // What `current` and launch.json point to is intact.
+  assert.equal(w.current(), w.p('base/releases/v1.261218.0'));
+  const launch = JSON.parse(readFileSync(w.p('bin/launch.json')));
+  assert.equal(sha(readFileSync(w.p('opt/image.qcow2'))), launch.goldenSha256);
+  assert.equal(sha(readFileSync(w.p('golden/cache/1.261218.0.qcow2'))), launch.goldenSha256);
+  assert.equal(w.repin('--check').status, 0);
+  // A re-pin of the same release (drift repair) keeps the previous release for rollback.
+  rmSync(w.p('etc/repinned'));
+  assert.equal(w.repin().status, 0);
+  assert.deepEqual(listing('base/releases'), ['v1.261217.0', 'v1.261218.0']);
+  assert.ok(existsSync(w.p('golden/cache/1.261217.0.qcow2')));
+});
+
+test('a killed re-pin never leaves the broker drained: signals lift the drain, a stale marker is cleared', async () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  w.deploy('1.261216.0');
+  const first = w.extract('1.261216.0');
+  // SIGTERM (systemctl stop, the unit's timeout) during the drain wait lifts the drain.
+  w.touch('render-state/work/job-active');
+  const run = spawn('sh', [first], { env: w.env, stdio: 'ignore', detached: true });
+  for (let i = 0; i < 400 && !existsSync(w.p('render-state/repin-drain')); i++) await new Promise(r => setTimeout(r, 50));
+  assert.ok(existsSync(w.p('render-state/repin-drain')), 'the run drained the broker');
+  process.kill(-run.pid, 'SIGTERM');
+  await new Promise(r => run.exitCode !== null || run.signalCode ? r() : run.once('exit', r));
+  for (let i = 0; i < 100 && existsSync(w.p('render-state/repin-drain')); i++) await new Promise(r => setTimeout(r, 50));
+  assert.equal(existsSync(w.p('render-state/repin-drain')), false, 'SIGTERM lifted the drain');
+  w.rm('render-state/work/job-active');
+  assert.equal(w.run(first).status, 0);
+  // SIGKILL between the swap and lifting the drain: the pin is current, but the marker's re-pin is gone. The next
+  // run clears it instead of stopping at "pin is current".
+  writeFileSync(w.p('render-state/repin-drain'), '999999\n');
+  { const r = w.repin(); assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /stale broker drain/); }
+  assert.equal(existsSync(w.p('render-state/repin-drain')), false);
+  // A drain held by a live re-pin (the lock holder) is left alone.
+  writeFileSync(w.p('render-state/repin-drain'), '1\n');
+  const holder = spawn('flock', [w.p('repin.lock'), 'sh', '-c', `touch "${w.p('held')}"; sleep 30`], { stdio: 'ignore', detached: true });
+  try {
+    for (let i = 0; i < 100 && !existsSync(w.p('held')); i++) await new Promise(r => setTimeout(r, 50));
+    w.repin();
+    assert.ok(existsSync(w.p('render-state/repin-drain')), 'a running re-pin keeps its drain');
+  } finally { process.kill(-holder.pid, 'SIGKILL'); }
+});
+
+test('drain timeouts are counted for the coordinator Problem and cleared by a completed re-pin', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  w.deploy('1.261216.0');
+  const first = w.extract('1.261216.0');
+  w.touch('render-state/work/job-active');
+  const record = () => JSON.parse(readFileSync(w.p('etc/repin-blocked.json')));
+  let since;
+  for (const runs of [1, 2, 3]) {
+    const r = spawnSync('sh', [first], { encoding: 'utf8', env: { ...w.env, DRAIN_WAIT: '0' } });
+    assert.equal(r.status, 75, r.stderr);
+    assert.equal(existsSync(w.p('render-state/repin-drain')), false, 'one bounded wait per run');
+    assert.equal(record().runs, runs);
+    assert.equal(record().version, '1.261216.0');
+    since ??= record().since;
+    assert.equal(record().since, since, 'the first blocked run is kept');
+  }
+  // The coordinator reads exactly this shape (go/coordinator/design_pin_drift.go, designRepinBlocked).
+  assert.deepEqual(Object.keys(record()).sort(), ['runs', 'since', 'version']);
+  w.rm('render-state/work/job-active');
+  assert.equal(w.run(first).status, 0);
+  assert.equal(existsSync(w.p('etc/repin-blocked.json')), false);
 });
 
 test('the timer reuses the golden digest while its inode, size and mtime are unchanged', () => {

@@ -2,7 +2,8 @@
 # Re-pin the protected design-verifier VM to the deployed Fleet release. One command, run as root on PDS18:
 #   repin.sh           stage the release, its golden and pin files, then drain the broker and swap them in at once
 #   repin.sh --check   write nothing; exit 1 when the pin or the active golden differs from the deployed release
-# Exit 75: another re-pin runs, or a broker job outlived the drain wait; the timer tries again.
+# Exit 75: another re-pin runs, or a broker job outlived the drain wait; the timer tries again. Each drain wait that
+# times out is counted in /etc/fleet-render-vm/repin-blocked.json; the coordinator raises a Problem from it.
 # Config, set once: /etc/fleet-render-vm/repin.env (CLIENT_UID, PUBLIC_KEY, BASE_IMAGE, optional BIOS and STATE).
 # Nothing in it names a release: the base bundle, golden and every digest come from the signed release itself.
 # Paths below can be overridden for tests.
@@ -25,7 +26,7 @@ current=$verifier/current
 # The broker's state directory (its /state): the drain marker is ours, work/job-active is the broker's.
 render_state=${RENDER_STATE:-/var/lib/fleet-render-vm}
 lock=${REPIN_LOCK:-/run/fleet-design-repin.lock}
-drain_wait=${DRAIN_WAIT:-900}
+drain_wait=${DRAIN_WAIT:-300} # the longest the broker is drained in one run
 hashes=${HASH_CACHE:-/var/cache/fleet-design-repin/hashes.json}
 # The updater records the last successfully deployed release, so a refused later release does not hide it.
 version=$(cat "$state/deployed-version" 2>/dev/null || jq -er '.coordinator.last | select(.state == "ok") | .version' "$state/pds18-state.json")
@@ -72,16 +73,27 @@ active() { pin --check --golden "$opt/image.qcow2" && [ "$(readlink -f "$current
 if [ "$mode" = --check ]; then
   if active; then exit 0; else exit 1; fi
 fi
-if active 2>/dev/null; then echo "pin is current for $version"; exit 0; fi
-
-# One re-pin at a time: the kernel lock is released when this process ends, however it ends.
+drain=$render_state/repin-drain
+blocked=$etc/repin-blocked.json
+# One re-pin at a time: the kernel lock is released when its holder ends, however it ends.
 mkdir -p "$(dirname "$lock")"
 exec 9>"$lock"
+# A drain marker whose re-pin is gone (killed between drain and lift) is stale: the lock is free, so nobody drains.
+if [ -e "$drain" ] && flock -n 9; then
+  echo "clearing the stale broker drain of re-pin $(cat "$drain" 2>/dev/null)" >&2
+  rm -f "$drain"
+fi
+if active 2>/dev/null; then rm -f "$blocked"; echo "pin is current for $version"; exit 0; fi
+
 flock -n 9 || { echo 'another re-pin is running' >&2; exit 75; }
 drained=
 next=$etc/repin.next
-cleanup() { [ -z "$drained" ] || rm -f "$render_state/repin-drain"; }
+cleanup() { [ -z "$drained" ] || rm -f "$drain"; }
 trap cleanup EXIT
+# A stop (systemctl stop, timeout, Ctrl-C) lifts the drain too.
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 129' HUP
 
 # Stage: nothing the broker, the verifier or the coordinator reads changes here. A failure leaves them as they were.
 if [ ! -d "$rel" ]; then
@@ -103,15 +115,26 @@ done
 rm -rf "$next"; mkdir -p "$next"
 pin $build --golden "$opt/image.qcow2.next" --bin "$next" --render "$next" --verifier "$next" >/dev/null
 
-# Drain: the broker admits no new job (the updater's probe included) and the running one finishes.
-: >"$render_state/repin-drain"
+# Drain: the broker admits no new job (the updater's probe included) and the running one finishes. The marker names
+# this re-pin; it is drained for at most one bounded wait.
 drained=1
+printf '%s\n' "$$" >"$drain"
 waited=0
 while [ -e "$render_state/work/job-active" ] && systemctl is-active --quiet fleet-design-vm.service; do
-  if [ "$waited" -ge "$drain_wait" ]; then echo 'a broker job is still running; the timer retries' >&2; exit 75; fi
+  if [ "$waited" -ge "$drain_wait" ]; then
+    since=$(sed -n 's/.*"since":\([0-9]*\).*/\1/p' "$blocked" 2>/dev/null) || since=
+    runs=$(sed -n 's/.*"runs":\([0-9]*\).*/\1/p' "$blocked" 2>/dev/null) || runs=
+    printf '{"version":"%s","since":%s,"runs":%s}\n' "$version" "${since:-$(date +%s)}" "$((${runs:-0} + 1))" >"$blocked.new"
+    mv -f "$blocked.new" "$blocked"
+    echo "a broker job is still running after ${drain_wait}s; the timer retries" >&2
+    exit 75
+  fi
   sleep 2; waited=$((waited + 2))
 done
 
+# The release pinned before this swap is kept for rollback.
+before=$(cat "$etc/repinned" 2>/dev/null) || before=
+if [ -n "$before" ] && [ "$before" != "$version" ]; then printf '%s' "$before" >"$etc/repin-previous"; fi
 # Swap. `current` switches first (install.sh); the pin files follow the golden and broker files, the coordinator's
 # installation file last, then the idle broker and the verifier restart and the marker records the release.
 FLEET_REPIN=1 sh "$rel/deploy/design-verifier/install.sh"
@@ -127,6 +150,27 @@ mv -f "$next/capture-installation.json" "$etc/capture-installation.json"
 rmdir "$next"
 systemctl restart fleet-design-vm.service fleet-design-verifier.service
 printf '%s' "$version" >"$etc/repinned"
-rm -f "$render_state/repin-drain"
+rm -f "$drain" "$blocked"
 drained=
+
+# Prune, still under the lock: keep the release and golden of `current` and of the previous pin. A golden is also kept
+# while it is the one the broker opens or the one launch.json pins (by digest); nothing else references them.
+previous=$(cat "$etc/repin-previous" 2>/dev/null) || previous=
+in_use=$(readlink -f "$current")
+for dir in "$releases"/v*; do
+  [ -d "$dir" ] || continue
+  name=${dir##*/}
+  if [ "$(readlink -f "$dir")" = "$in_use" ] || [ "$name" = "v$version" ] || [ "$name" = "v$previous" ]; then continue; fi
+  echo "pruning release $name" >&2
+  rm -rf "$dir"
+done
+pinned=$(sed -n 's/.*"goldenSha256":"\([0-9a-f]*\)".*/\1/p' "$bin/launch.json")
+for g in "$golden_dir"/*.qcow2; do
+  [ -f "$g" ] || continue
+  name=${g##*/}
+  if [ "$name" = "$version.qcow2" ] || [ "$name" = "$previous.qcow2" ] || [ "$g" -ef "$opt/image.qcow2" ]; then continue; fi
+  if [ -z "$pinned" ] || [ "$(node "$here/repin.mjs" --sha "$g" "$hashes")" = "$pinned" ]; then continue; fi
+  echo "pruning golden $name" >&2
+  rm -f "$g"
+done
 active

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -127,5 +128,44 @@ func TestDesignPinDriftUnknownNeverClosesTheProblem(t *testing.T) {
 	write(pinned("1.261216.0"), 0o644)
 	if synced, p := pass(deployed); !synced || len(p) != 0 {
 		t.Fatalf("a current pin did not close the Problem: %v %+v", synced, p)
+	}
+}
+
+// Exit 75 is a success for the timer; the re-pin's record of timed-out drains is what raises the Problem.
+func TestDesignRepinBlockedRaisesAProblem(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "repin-blocked.json")
+	t.Setenv("FLEET_DESIGN_REPIN_BLOCKED_FILE", file)
+	now := time.Unix(1_800_000_000, 0)
+	pass := func() (synced bool, problems []Problem) {
+		t.Helper()
+		if err := designRepinBlockedPass(now, func(p []Problem) error { synced, problems = true, p; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if synced, p := pass(); !synced || len(p) != 0 {
+		t.Fatalf("no record must close the Problem: %v %+v", synced, p)
+	}
+	write(`{"version":"1.261217.0","since":1799999700,"runs":1}`)
+	if synced, p := pass(); !synced || len(p) != 0 {
+		t.Fatalf("one short wait opened the Problem: %+v", p)
+	}
+	write(`{"version":"1.261217.0","since":1799999700,"runs":3}`)
+	if _, p := pass(); len(p) != 1 || p[0].Cause != designRepinBlockedCause || !strings.Contains(p[0].Text, "3 runs") {
+		t.Fatalf("three timed-out drains in a row did not open the Problem: %+v", p)
+	}
+	write(`{"version":"1.261217.0","since":1799990000,"runs":1}`)
+	if _, p := pass(); len(p) != 1 {
+		t.Fatalf("a drain blocked for over 30 minutes did not open the Problem: %+v", p)
+	}
+	write(`{broken`)
+	if synced, _ := pass(); synced {
+		t.Fatal("a malformed record synced the Problem")
 	}
 }

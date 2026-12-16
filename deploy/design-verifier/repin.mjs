@@ -160,6 +160,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       console.log(release.version);
       process.exit(0);
     }
+    if (process.argv[2] === '--sha') { // repin.sh pruning: --sha FILE CACHE, the cached digest of one file
+      useHashCache(process.argv[4]);
+      console.log(fileSha(process.argv[3]));
+      saveHashCache();
+      process.exit(0);
+    }
     const a = parseArgs(process.argv.slice(2));
     useHashCache(a.hashCache);
     const files = computePin(measure(a));
