@@ -42,3 +42,5 @@ For coordinator-local publication leaves, the execution tree names the coordinat
 Private design preview: [Question image context](../../../packages/ui/book/scenes/pages/conversations/question-image-context).
 
 Under Executions, selecting a run opens its timing and recorded failure classification in place. An observed host pressure overlap adds the [host pressure disclosure](hosts.md), with measurements available under the host telemetry grant.
+
+**Draft repository placement.** Show the resolved repository above the tabs. See the [repository scene](../../../packages/ui/book/scenes/pages/tasks/repository/scene.json).

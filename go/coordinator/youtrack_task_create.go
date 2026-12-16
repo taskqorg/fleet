@@ -35,6 +35,14 @@ func prepareTaskYoutrackOp(q *Request, rc *toolReceipt) error {
 				}
 			}
 			ref = deref(r.YoutrackIssue)
+			if r.RepositoryId != nil {
+				// Before the binding and issue lookups, so an unknown id always answers with the valid ones.
+				if project, err := taskYoutrackProject(q, r); err == nil && project != "" {
+					if _, err := validTaskRepository(q, &project, *r.RepositoryId); err != nil {
+						return struct{}{}, err
+					}
+				}
+			}
 			var err error
 			bindings, err = taskYoutrackBindings(q, r, ref)
 			return struct{}{}, err

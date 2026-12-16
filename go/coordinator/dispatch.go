@@ -922,6 +922,7 @@ type dispatchSpec struct {
 	Branch           *bool                  `json:"branch,omitempty"`
 	WorkspaceKey     *string                `json:"workspaceKey,omitempty"`
 	WorkingDirectory *string                `json:"workingDirectory,omitempty"`
+	RepoPin          string                 `json:"repoPin,omitempty"` // a start not yet persisted (reviewer preflight) carries its pin
 	Input            *string                `json:"input,omitempty"`
 	Payload          json.RawMessage        `json:"payload,omitempty"`
 	rest             recordRest
@@ -1185,11 +1186,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		queuedSettings = projectSettingsOf(q, *projectID)
 		_ = lenientDecode(jsonBytes(queuedSettings), &settings)
 	}
-	startRepo, siteTargetID, sessionRole := "", "", ""
+	startRepo, siteTargetID, sessionRole := x.RepoPin, "", ""
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
-			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, liveSess.SiteTargetID, deref(liveSess.Role)
+			siteTargetID, sessionRole = liveSess.SiteTargetID, deref(liveSess.Role)
+			// An unresolvable task repository fails the start (409); placement then keeps the primary pin.
+			startRepo, _ = dispatchRepoPin(q, liveSess, false)
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
@@ -1214,25 +1217,14 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
+	primaryRepoID := ""
+	if len(settings.Repos) > 0 {
+		primaryRepoID = settings.Repos[0].ID
+	}
 	if startRepo != "" {
 		// Pin placement to the closed change's exact repository and compatible environments so host checkout,
 		// git connection, and forge checks all evaluate the same repository.
-		for _, r := range settings.Repos {
-			if ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host); ok {
-				full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
-				if strings.EqualFold(full, startRepo) || (!strings.Contains(startRepo, ":") && strings.EqualFold(ref.Slug, startRepo)) {
-					settings.Repos = []projectRepo{r}
-					filtered := settings.Environments[:0:0]
-					for _, en := range settings.Environments {
-						if en.Repo == nil || *en.Repo == r.ID {
-							filtered = append(filtered, en)
-						}
-					}
-					settings.Environments = filtered
-					break
-				}
-			}
-		}
+		pinRepoSettings(&settings, startRepo)
 	}
 	only, err := k.projectOnly(q, deref(projectID))
 	if err != nil {
@@ -1610,6 +1602,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 						(len(settings.Repos) == 0 || settings.Repos[0].ID != *co.Repo)) {
 						continue
 					}
+					if startRepo != "" && len(settings.Repos) > 0 && !checkoutServesRepo(co.Repo, settings.Repos[0].ID, primaryRepoID) {
+						continue
+					}
 					if startRepo != "" && co.Repo != nil && len(settings.Repos) > 0 && settings.Repos[0].ID == *co.Repo {
 						checkout = co.CheckoutPath
 						break
@@ -1620,6 +1615,19 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				if checkout == "" {
 					checkout = fallbackCheckout
+				}
+			}
+			if startRepo != "" && deref(x.WorkingDirectory) != "" && len(settings.Repos) > 0 && !design {
+				// An explicit working directory must be a checkout of the task's repository on this host.
+				inRepo := false
+				for _, co := range cos {
+					if co.HostID == id && explicitDirServesRepo(checkout, co.CheckoutPath, co.Repo, settings.Repos[0].ID, primaryRepoID) {
+						inRepo = true
+					}
+				}
+				if !inRepo {
+					skip(RefusalHostReviewCheckout, "The working directory is not a checkout of the task's repository on "+id, "host:"+id+":review-checkout")
+					continue
 				}
 			}
 			// A worker start (role_defaults.go workerStart: by role or by the queued worker profile, any access) needs the
@@ -2958,6 +2966,7 @@ type dispatchSession struct {
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
+	ReviewTaskID        string                     `json:"reviewTaskId,omitempty"`
 	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	StartRepo           string                     `json:"startRepo,omitempty"`
@@ -2984,6 +2993,7 @@ type dispatchSessionPayload struct {
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
+	ReviewTaskID        string                     `json:"reviewTaskId,omitempty"`
 	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	StartRepo           string                     `json:"startRepo,omitempty"`
@@ -3044,6 +3054,7 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		Starter:             s.Starter,
 		WorkspaceSnapshots:  s.WorkspaceSnapshots,
 		ReviewHead:          s.ReviewHead,
+		ReviewTaskID:        s.ReviewTaskID,
 		ReviewRecovery:      s.ReviewRecovery,
 		StartBaseBranch:     s.StartBaseBranch,
 		StartRepo:           s.StartRepo,
@@ -3230,13 +3241,35 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		} else if e.ReviewReplan || !publishes(e) {
 			withoutForge(p.Project)
 		}
+		pin, err := dispatchRepoPin(q, liveSession, design)
+		if err != nil {
+			return none, err
+		}
+		if pin != "" && liveSession.StartRepo == "" && !design {
+			// The session keeps the repository it first started in: a later change of the task's repository applies
+			// to its next session, and forge authorization, continuation and review stay with the first one.
+			s, err := sessionByID(q, liveSession.ID)
+			if err != nil {
+				return none, err
+			}
+			s.StartRepo = pin
+			if err := sessionPut(q, &s); err != nil {
+				return none, err
+			}
+			liveSession.StartRepo = pin // the later session writes of this start carry it
+		}
 		if liveSession.ReviewHead != "" {
 			reviewCheckoutAt(p, liveSession.ReviewHead)
 			if liveSession.ReviewRecovery != nil {
 				p.ReviewBundle = &liveSession.ReviewRecovery.Bundle
 			}
-		} else if liveSession.StartBaseBranch != "" || liveSession.StartRepo != "" {
-			if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, liveSession.StartRepo); err != nil {
+			if pin != "" {
+				if err := startFreshCheckoutAt(q, pid, p, "", pin); err != nil {
+					return none, err
+				}
+			}
+		} else if liveSession.StartBaseBranch != "" || pin != "" {
+			if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, pin); err != nil {
 				return none, err
 			}
 		}
@@ -3729,4 +3762,20 @@ func siteBrowserProfileDenied(siteTargetID string, x browserExecution, profileID
 // tool or the site-access capability (the handout strips the browser from such a host), or the profile is not granted it.
 func browserPlacementMissing(projectID, siteTargetID string, x browserExecution, profileID string, hostHasBrowser bool) bool {
 	return siteTargetID != "" && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
+}
+
+// checkoutServesRepo: whether an environment labelled coRepo is a checkout of the pinned repository. An unlabelled
+// environment stands for the project's primary repository only.
+func checkoutServesRepo(coRepo *string, pinnedID, primaryID string) bool {
+	if coRepo == nil {
+		return pinnedID == primaryID
+	}
+	return *coRepo == pinnedID
+}
+
+// explicitDirServesRepo: an explicit working directory of a task-pinned start is the pinned repository's checkout
+// itself. A path beneath it can be another repository (a nested checkout or a link), so only the exact path counts.
+func explicitDirServesRepo(dir, checkoutPath string, coRepo *string, pinnedID, primaryID string) bool {
+	return checkoutPath != "" && strings.TrimSuffix(dir, "/") == strings.TrimSuffix(checkoutPath, "/") &&
+		checkoutServesRepo(coRepo, pinnedID, primaryID)
 }

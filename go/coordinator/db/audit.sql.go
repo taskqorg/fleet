@@ -48,6 +48,34 @@ func (q *Queries) AuditBranchHeadPublished(ctx context.Context, arg AuditBranchH
 	return exists, err
 }
 
+const auditBranchHeadRepo = `-- name: AuditBranchHeadRepo :one
+SELECT coalesce(value->>'provider','')::text AS provider, coalesce(value->>'host','')::text AS host, coalesce(value->>'repo','')::text AS repo
+FROM audit_log
+WHERE project_id = $1::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'republish_draft')
+  AND value->>'error' IS NULL AND value->>'branch' = $2::text AND value->>'headSha' = $3::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type AuditBranchHeadRepoParams struct {
+	ProjectID string
+	Branch    string
+	HeadSha   string
+}
+
+type AuditBranchHeadRepoRow struct {
+	Provider string
+	Host     string
+	Repo     string
+}
+
+// The repository a publish_draft or republish_draft of the project pushed this branch head to.
+func (q *Queries) AuditBranchHeadRepo(ctx context.Context, arg AuditBranchHeadRepoParams) (AuditBranchHeadRepoRow, error) {
+	row := q.db.QueryRow(ctx, auditBranchHeadRepo, arg.ProjectID, arg.Branch, arg.HeadSha)
+	var i AuditBranchHeadRepoRow
+	err := row.Scan(&i.Provider, &i.Host, &i.Repo)
+	return i, err
+}
+
 const auditDraftHeadAuthorized = `-- name: AuditDraftHeadAuthorized :one
 SELECT EXISTS (
  SELECT 1 FROM execution e

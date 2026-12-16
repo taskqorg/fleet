@@ -393,6 +393,15 @@ Projects define operations and transition conditions; shared state meanings do n
 
 After execution failure, retain the error and follow project rules: continue automatically where safe and authorized, wait for a required decision, or mark the task failed when work ends without a result or a retained installation. A historical failed task can leave Failed only through the installed-delivery recovery control.
 
+### Task repository
+
+A task of a project with several repositories names the one its work is in with an optional `repositoryId` (an id from the project settings `repos`) on `task_create` or `task_update`; an empty `repositoryId` in `task_update` returns to the default. Omitted, the task uses the project's primary repository (the first in `repos`).
+
+- An unknown id is refused with 400 and the valid ids; a refused update leaves the selection unchanged. A project without repositories refuses any id.
+- One function (`dispatchRepoPin`) decides the repository of every dispatched session: its own pin (closed change, review convergence, or a reviewer pinned to the repository its head was published to), else the task's repository, else the primary repository of a project with several. Forge authorization reads the same pin. The first start of a session stores the pin on it: a session keeps the repository it started in (continuation, forge authorization, review), and a later change of the task's repository applies to the task's next session. A reviewer's pin is the repository its head was published to, also at admission. Placement, the start payload, the explicit working directory and the review checkout all read it. A failure follow-up of a task keeps its repository.
+- Dispatch pins the named repository the way a start-fresh writer is pinned (`startFreshCheckoutAt`): placement and checkout use its environment binding, and the work branch and merge request target it. A named repository the project no longer has refuses the start with 409; Fleet never falls back to the primary one. An environment without `repo` stands for the primary repository only, so a task naming another repository is never placed on it, and an explicit working directory must be a checkout of the task's repository. A continued session whose worktree belongs to another repository (the task's repository changed after its first turn) fails its start rather than continuing on the old branch. `task_create` checks `repositoryId` even when `youtrackIssue` returns an existing task.
+- `task_get` returns `repository` (`id`, `slug`, `defaulted`, `resolved`; absent when the project has no repositories), and the task detail shows it as a read-only Repository row above the tabs ([tasks page](../design-system/pages/tasks.md)).
+
 ### Scheduled start
 
 A task carries an optional `notBefore` (UTC, RFC 3339), set with `task_create` or `task_update`; an empty `notBefore` in `task_update` clears it. A task that measures something over time uses it to wait for its window.

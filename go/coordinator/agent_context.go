@@ -1698,6 +1698,15 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}
 	s.StartBaseBranch, s.StartRepo = startBase, startRepo
+	if reviewHead != "" && recovery == nil && startRepo == "" {
+		// The reviewer checks out the repository the head was published to, whatever the task names now.
+		if rec, err := q.db().AuditBranchHeadRepo(q.ctx(), db.AuditBranchHeadRepoParams{ProjectID: pid, Branch: deref(r.ReviewBranch), HeadSha: reviewHead}); err == nil && rec.Repo != "" {
+			s.StartRepo = rec.Provider + ":" + rec.Host + "/" + rec.Repo
+			if rec.Provider == "" || rec.Host == "" {
+				s.StartRepo = rec.Repo
+			}
+		}
+	}
 	if roleMapped != "" && agentView[agentProfile](profile).ID == roleMapped {
 		s.RoleProfile = roleMapped
 	}

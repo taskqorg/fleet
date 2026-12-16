@@ -2318,6 +2318,7 @@ type Task struct {
 	HoldReason             *string
 	NotBefore              *time.Time
 	RequirementRows        []byte
+	RepositoryID           *string
 }
 
 type TaskCreateRequest struct {

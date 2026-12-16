@@ -2546,6 +2546,7 @@ type newTask struct {
 	RequireVisualImpact                                     bool       // public Fleet intake requires the caller to classify scope
 	HoldReason                                              string     // fplan: Held for the owner's agreement round (fleet-pm-agent.md §4)
 	NotBefore                                               *time.Time // scheduled start (task-lifecycle.md Scheduled start)
+	RepositoryID                                            *string    // project repository of the work; nil is the primary one
 	Held                                                    bool       // a Held task: paused before its first queue (fleet-pm-agent.md §4)
 	Youtrack                                                *taskYoutrackLink
 }
@@ -2688,9 +2689,13 @@ func insertTask(q *Request, v newTask) (string, error) {
 			return "", err
 		}
 	}
+	repositoryID, err := validTaskRepository(q, v.ProjectID, deref(v.RepositoryID))
+	if err != nil {
+		return "", err
+	}
 	if err := q.db().TaskInsert(q.ctx(), db.TaskInsertParams{ID: id, ProjectID: v.ProjectID, Title: v.Title, ExpectedOutcome: v.ExpectedOutcome, CompletionRequirements: cr,
 		ResultDestination: v.ResultDestination, CreatedBy: strPtr(v.CreatedBy), CreatedByExecutionID: createdByExec, CreatedBySessionID: createdBySess, Held: v.Held,
-		HeldBy: heldBy, HeldByName: heldByName, HoldReason: strPtr(v.HoldReason), NotBefore: pgTime(v.NotBefore),
+		HeldBy: heldBy, HeldByName: heldByName, HoldReason: strPtr(v.HoldReason), NotBefore: pgTime(v.NotBefore), RepositoryID: repositoryID,
 		DirectedBy: strPtr(v.DirectedBy), Priority: priority}); err != nil {
 		return "", err
 	}
@@ -3084,7 +3089,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		return none, err
 	}
 	it := taskItem(t, v.ExecutionCount, v.ExecutionsByState, v.OpenQuestions)
-	d := contract.TaskDetail{Id: it.Id, Code: it.Code, ProjectId: it.ProjectId, Title: it.Title, ExpectedOutcome: it.ExpectedOutcome, State: it.State, WaitReason: it.WaitReason, NotBefore: it.NotBefore,
+	d := contract.TaskDetail{Id: it.Id, Code: it.Code, ProjectId: it.ProjectId, Title: it.Title, ExpectedOutcome: it.ExpectedOutcome, State: it.State, WaitReason: it.WaitReason, NotBefore: it.NotBefore, Repository: taskRepositoryOf(q, t),
 		Priority: it.Priority, CompletionRequirements: it.CompletionRequirements, ResultDestination: it.ResultDestination, DeliveryMethod: it.DeliveryMethod,
 		AcceptedBy: it.AcceptedBy, AcceptedAt: it.AcceptedAt, AcceptedArtifactIds: it.AcceptedArtifactIds, CreatedBy: it.CreatedBy, DirectedBy: it.DirectedBy,
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
@@ -3573,6 +3578,16 @@ func init() {
 			}
 			set.SetNotBefore, set.NotBefore = true, pgTime(nb)
 		}
+		if r.RepositoryId != nil {
+			if !openTask[string(t.State)] {
+				return none, fail(409, "Task is closed")
+			}
+			repo, err := validTaskRepository(q, t.ProjectID, *r.RepositoryId)
+			if err != nil {
+				return none, err
+			}
+			set.SetRepository, set.RepositoryID = true, repo
+		}
 		const maxTextLength = 4000
 		for _, f := range []struct {
 			name string
@@ -3599,7 +3614,7 @@ func init() {
 				return none, fail(409, "The live check is bound to a registered installation.")
 			}
 		}
-		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil || set.SetNotBefore {
+		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil || set.SetNotBefore || set.SetRepository {
 			if set.ExpectedOutcome != nil {
 				if err := recordTaskRequirements(q, id); err != nil {
 					return none, err
