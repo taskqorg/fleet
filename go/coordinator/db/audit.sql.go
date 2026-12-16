@@ -56,6 +56,16 @@ SELECT EXISTS (
    AND a.field = 'publishing_intent' AND a.value->>'branch' = $2::text
    AND a.value->>'head' = $3::text AND a.value->>'action' IN ('publish_draft','republish_draft')
    AND a.value->>'number' = $4::text
+) OR EXISTS (
+ -- A relayed remote push records no intent; its handed-out publishing command is Fleet's authorization.
+ -- The caller already proved the PR number and branch belong to this task.
+ SELECT 1 FROM execution e
+ JOIN command c ON c.payload->'payload'->>'sourceExecutionId' = e.id
+ WHERE e.task_id = $1::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
+   AND c.kind = 'publishing' AND c.tombstoned_at IS NULL AND (c.handed_out OR c.status <> 'stopped')
+   AND c.payload->'payload'->>'action' = 'publish_draft'
+   AND c.payload->'payload'->>'branch' = $2::text
+   AND c.payload->'payload'->>'expectedHeadSha' = $3::text
 )
 `
 

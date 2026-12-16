@@ -354,6 +354,35 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	if got, err := publishApp(q, &statusLease, statusAuthorize); err != nil || deref(got.Ticket) != "invented-draft-rebase-ticket" {
 		t.Fatalf("authorized draft head refused: %+v, %v", got, err)
 	}
+	// A relayed remote push (PR 2316 shape): it records no intent and its publication receipt was never
+	// confirmed. Fleet's handed-out relay command for that exact head is the authorization.
+	relayHead := strings.Repeat("9", 40)
+	write(func(q *Request) error {
+		return commandPut(q, &agentCommand{ID: newID(), ExecutionID: earlier, ProjectID: "fleet", HostID: host, Kind: "publishing",
+			Status: "completed", HandedOut: ptr(true), Payload: jsonBytes(doc{
+				"action": "publish_draft", "branch": branch, "expectedHeadSha": relayHead, "sourceExecutionId": earlier})})
+	})
+	relayLease := draft
+	relayLease.Lease = &relayHead
+	relayLease.AgentToolKey, relayLease.RequestId = "invented-relay-rebase", ptr("invented-relay-rebase")
+	relayAuthorize := func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+		if op.Lease != relayHead || !op.DraftOnly || op.Number != 42 {
+			t.Fatalf("relay rebase lost its lease: %+v", op)
+		}
+		return projectpublisher.Reply{Ticket: "invented-draft-rebase-ticket"}, nil
+	}
+	if got, err := publishApp(q, &relayLease, relayAuthorize); err != nil || deref(got.Ticket) != "invented-draft-rebase-ticket" {
+		t.Fatalf("relayed draft head with a lost receipt refused: %+v, %v", got, err)
+	}
+	if _, err := publishingRecordRoute(q, &contract.PublishingHostRecord{
+		HostId: host, CommandId: &cmd, ExecutionId: &source, RequestId: relayLease.RequestId, Action: &relayLease.Action,
+		ProjectId: ptr("fleet"), SourceExecutionId: &source, Provider: "github", Host: projectpublisher.Host,
+		Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
+		State: "OPEN", IsDraft: true, HeadSha: deref(relayLease.ExpectedHeadSha),
+		Result: jsonBytes(doc{"appAuthorizationKey": relayLease.AgentToolKey, "draftRebase": true, "expectedRemoteHeadSha": relayHead}),
+	}); err != nil {
+		t.Fatalf("record relay rebase readback: %v", err)
+	}
 	if _, err := publishingRecordRoute(q, &contract.PublishingHostRecord{
 		HostId: host, CommandId: &cmd, ExecutionId: &source, RequestId: statusLease.RequestId, Action: &statusLease.Action,
 		ProjectId: ptr("fleet"), SourceExecutionId: &source, Provider: "github", Host: projectpublisher.Host,
