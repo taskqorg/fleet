@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { designCredentialIsPrivate, fleetDesignChecks, fleetDesignGitHub } from '../../packages/ui/scripts/design-github-checks.mjs';
 import { appId, DesignBlocked, githubCandidates, repo, repositoryId } from '../../deploy/design-verifier/provider.mjs';
-import { openRepository } from '../../deploy/design-verifier/git.mjs';
+import { changesExport, openRepository, validateArchiveTree } from '../../deploy/design-verifier/git.mjs';
 import { openAsyncRepository, runGitProcess } from '../../deploy/design-verifier/git-isolated.mjs';
 import { receiptStore } from '../../deploy/design-verifier/receipts.mjs';
 import { evaluate, evaluateShared, PENDING_LIMIT_MS, settlePending } from '../../deploy/design-verifier/verifier.mjs';
@@ -167,6 +167,57 @@ test('the verifier repository lists outside files the app imports at one head', 
   assert.deepEqual(await git.appImports(head), ['contracts/shared.ts']);
   assert.deepEqual(children(), before);
   assert.deepEqual(await openAsyncRepository(path).appImports(head), ['contracts/shared.ts']);
+  // T-FLT-1136: an unparsable source hides its imports, so the change needs design review and the reason names the file.
+  writeFileSync(join(path, 'app/src/bad.tsx'), "import '../../contracts/other.ts'; const = ;\n");
+  run('add', '.');
+  run('commit', '-qm', 'unparsable');
+  execFileSync('git', ['fetch', '-q', '--no-tags', path, '+refs/heads/*:refs/heads/*'], { cwd: git.dir, stdio: 'ignore' });
+  await assert.rejects(git.appImports(run('rev-parse', 'HEAD')), error => error instanceof DesignBlocked && /app\/src\/bad\.tsx/.test(error.message));
+});
+
+// T-FLT-1136: `.gitattributes` is nonvisual by rule because the verifier blocks every candidate whose attributes can change
+// the bytes `git archive` exports. Merge and diff attributes pass; each content-changing attribute blocks, naming the file.
+test('Git attributes that change exported bytes need design review on every candidate', async t => {
+  for (const line of ['a export-ignore', 'a export-subst', '* text', '*.css eol=crlf', 'a crlf', 'a -text', 'a ident',
+    'a filter=lfs', 'a working-tree-encoding=UTF-16', '[attr]crlfy text eol=crlf', '  "a b" ident'])
+    assert.equal(changesExport('# note\n' + line + '\n'), true, line);
+  for (const text of ['docs/design-system/decisions.md merge=union\n', '*.png binary\n*.go diff=golang\n', '# text eol=crlf\n',
+    'text merge=union\n', 'a linguist-generated textual=1\n', ''])
+    assert.equal(changesExport(text), false, text);
+
+  const path = mkdtempSync(join(tmpdir(), 'fleet-git-attributes-'));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const run = (...args) => execFileSync('git', args, { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  run('init', '-q', '-b', 'main');
+  run('config', 'user.email', 'verifier-fixture@example.invalid');
+  run('config', 'user.name', 'Verifier fixture');
+  mkdirSync(join(path, 'app/src'), { recursive: true });
+  mkdirSync(join(path, 'go'));
+  writeFileSync(join(path, 'app/src/main.css'), 'a { color: red; }\n');
+  const commit = (file, text) => {
+    writeFileSync(join(path, file), text);
+    run('add', '.');
+    run('commit', '-qm', file);
+    return run('rev-parse', 'HEAD');
+  };
+  const git = openRepository(path);
+  const fetch = () => execFileSync('git', ['fetch', '-q', '--no-tags', path, '+refs/heads/*:refs/heads/*'], { cwd: git.dir, stdio: 'ignore' });
+  const merge = commit('.gitattributes', 'docs/design-system/decisions.md merge=union\n');
+  const crlf = commit('.gitattributes', '*.css text eol=crlf\n');
+  // The threat is real: this attribute rewrites the app's CSS in the archive the render build reads.
+  assert.match(run('archive', '--format=tar', crlf), /color: red; \}\r\n/);
+  run('branch', 'crlf');
+  run('reset', '-q', '--hard', merge);
+  const nested = commit('go/.gitattributes', 'ui.go ident\n');
+  fetch();
+  assert.deepEqual(await git.appImports(merge), []);
+  validateArchiveTree((...args) => execFileSync('git', args, { cwd: git.dir }), merge, {});
+  for (const [head, file] of [[crlf, '.gitattributes'], [nested, 'go/.gitattributes']]) {
+    const named = error => error instanceof DesignBlocked && error.message.endsWith(': ' + file);
+    await assert.rejects(git.appImports(head), named);
+    await assert.rejects(openAsyncRepository(path).appImports(head), error => error.message.endsWith(': ' + file));
+    assert.throws(() => validateArchiveTree((...args) => execFileSync('git', args, { cwd: git.dir }), head, {}), DesignBlocked);
+  }
 });
 
 // T-FLT-181: exercise the real Git diff, complete queue membership, disk receipts and Check Run adapter together.
@@ -191,7 +242,7 @@ test('the verifier gives each original head its own receipt and fences the cumul
   work('switch', '-qc', 'unknown', base);
   const visualPath = 'app/src/standalone.tsx';
   mkdirSync(join(path, 'app/src'), { recursive: true });
-  const second = commit(visualPath, 'unmapped app change');
+  const second = commit(visualPath, 'export const unmapped = 1; // unmapped app change');
   work('switch', '-qc', 'second', base);
   mkdirSync(join(path, 'go/coordinator/queries'), { recursive: true });
   mkdirSync(join(path, 'docs'));

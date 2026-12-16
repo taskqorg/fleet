@@ -11,7 +11,7 @@ import { findScene, readScenes, sceneDirectory } from '../../packages/ui/scripts
 import { buildScene, repository } from '../../packages/ui/scripts/scene-build.mjs';
 import { captureMatrix, captureScene } from '../../packages/ui/scripts/capture-scene.mjs';
 import { packetDigest, verifyDesignEvidence } from '../../packages/ui/scripts/design-evidence.mjs';
-import { appImports, candidates } from '../../packages/ui/scripts/design-app-imports.mjs';
+import { appImports, candidates, UnparsedSource } from '../../packages/ui/scripts/design-app-imports.mjs';
 import { designImpact } from '../../packages/ui/scripts/design-candidate.mjs';
 import { problemsInSource } from '../../packages/ui/scripts/design-sources.mjs';
 
@@ -185,8 +185,51 @@ test('the app import walk finds outside files that rendered sources import', asy
   };
   assert.deepEqual([...await appImports(Object.keys(resolved), path => resolved[path])].sort(),
     ['scripts/dir/index.css', 'scripts/helper.js.ts', 'scripts/mod.mts', 'scripts/view.tsx']);
+  // A file esbuild cannot parse hides its imports: the walk fails closed and names it (T-FLT-1136).
+  const broken = { 'app/src/ok.ts': "import '../../one/a.ts';", 'app/src/bad.ts': "import '../../one/b.ts'; const = ;", 'one/a.ts': '', 'one/b.ts': '' };
+  await assert.rejects(appImports(Object.keys(broken), path => broken[path]),
+    error => error instanceof UnparsedSource && /app\/src\/bad\.ts/.test(error.message) && !/ok\.ts/.test(error.message));
+  // The reason fits the 400-character display limit and never cuts a path.
+  const long = Array.from({ length: 6 }, (_, i) => 'app/src/' + String(i).repeat(100) + '.ts');
+  const reason = new UnparsedSource(long).message;
+  assert.ok(reason.length <= 400);
+  assert.match(reason, /\(\+\d+ more\)$/);
+  for (const path of reason.match(/app\/src\/\d+\.ts/g)) assert.ok(long.includes(path));
+  // Boundaries: one path too long for the limit keeps its file name; a second file keeps the omitted count.
+  const huge = 'app/src/' + ['a', 'b', 'c'].map(c => c.repeat(110)).join('/') + '/bad.ts';
+  for (const list of [[huge], [huge, 'app/src/z.ts'], ['app/src/' + 'a'.repeat(317) + '.ts', 'app/src/z.ts']]) {
+    const text = new UnparsedSource(list).message;
+    assert.ok(text.length <= 400, String(text.length));
+    assert.match(text, list.length > 1 ? /\(\+1 more\)$/ : /bad\.ts$/);
+  }
+  // Root config (T-FLT-1136): tsconfig.json can change compilation and needs review; .gitattributes is nonvisual, since
+  // the verifier blocks attributes that change exported bytes (design-verifier.test.mjs).
+  assert.deepEqual(designImpact(['tsconfig.json', '.gitattributes'], readScenes(repository)).unknown, ['tsconfig.json']);
+  assert.deepEqual(designImpact(['.gitattributes'], readScenes(repository)), { affected: [], unknown: [] });
   const separators = { 'app/src/s.ts': "const a = 'x';\u2028import('../../one/u.ts');\r\nconst r = /\\//; import('../../one/v.ts');", 'one/u.ts': '', 'one/v.ts': '' };
   assert.deepEqual([...await appImports(Object.keys(separators), path => separators[path])].sort(), ['one/u.ts', 'one/v.ts']);
+});
+
+// T-FLT-1136: the walk waits for the esbuild child to exit. esbuild's stop() closes the pipes and sends SIGTERM; this
+// wrapper defers the signal and outlives both by 1s, so it is still a live child when the walk returns without the wait.
+test('the import walk returns only after the esbuild child has exited', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-walk-wait-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const require = createRequire(createRequire(import.meta.url).resolve('esbuild'));
+  const real = require.resolve(`@esbuild/${process.platform}-${process.arch}/bin/esbuild`);
+  const slow = join(dir, 'esbuild-slow');
+  writeFileSync(slow, `#!/bin/sh\ntrap 'sleep 1; exit 143' TERM\n"${real}" "$@"\nstatus=$?\nsleep 1\nexit $status\n`);
+  chmodSync(slow, 0o755);
+  const script = join(dir, 'walk.mjs');
+  writeFileSync(script, `import { appImports } from ${JSON.stringify(join(repository, 'packages/ui/scripts/design-app-imports.mjs'))};
+import { spawnSync } from 'node:child_process';
+const files = { 'app/src/a.ts': "import '../../one/b.ts';", 'one/b.ts': '' };
+const found = [...await appImports(Object.keys(files), path => files[path])];
+console.log(JSON.stringify({ found, children: spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.trim() }));
+`);
+  const run = spawnSync(process.execPath, [script], { cwd: repository, env: { ...process.env, ESBUILD_BINARY_PATH: slow }, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { found: ['one/b.ts'], children: '' });
 });
 
 // T-FLT-1128: the release bundles esbuild's CommonJS API into ESM verifier files and ships the binary beside them.
