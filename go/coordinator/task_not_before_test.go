@@ -163,3 +163,18 @@ func TestTaskNotBeforeBlocksRecoveryAndIdleAudit(t *testing.T) {
 		t.Fatalf("outcome reason: %+v %v", out, err)
 	}
 }
+
+// Requirement: changing notBefore brings a Problem continuation deferred to the old time forward, and an exhausted
+// wake does not raise a Problem before the time. Risk: a cleared schedule leaves the continuation queued for days.
+func TestTaskNotBeforeRescheduleWakesProblemContinuation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", map[string]any{"title": "deferred continuation"}, h, &task)
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,next_attempt_at) VALUES('problem-task:p:1:'||$1,'problem-task','p',$1,now()+interval '1 day')`, task.Id)
+	e.opInto(t, "task_update", map[string]any{"taskId": task.Id, "notBefore": ""}, h, &task)
+	var due bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT next_attempt_at<=now() FROM task_wake WHERE id='problem-task:p:1:'||$1`, task.Id).Scan(&due); err != nil || !due {
+		t.Fatalf("deferred Problem continuation not brought forward: %v %v", due, err)
+	}
+}

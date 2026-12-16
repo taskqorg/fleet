@@ -3526,6 +3526,15 @@ func init() {
 			if err := wakeTask(q, id); err != nil {
 				return none, err
 			}
+			if set.SetNotBefore {
+				// A Problem continuation deferred to the old time is due again: it re-reads the new schedule.
+				if err := exec(q, `UPDATE task_wake SET attempts=0,next_attempt_at=now() WHERE task_id=$1 AND kind='problem-task' AND disposition IS NULL AND next_attempt_at>now()`, id); err != nil {
+					return none, err
+				}
+				if err := kitNotify(q, taskWakeQueue); err != nil {
+					return none, err
+				}
+			}
 		}
 		return taskDetail(q, id)
 	})
