@@ -3,10 +3,9 @@ import { sceneDirectory } from './scenes.ts';
 // The rendered app is an explicit, reviewed allowlist of path prefixes. Everything outside it is nonvisual by rule,
 // unless the app imports it (`appImports`, a static import walk of the PR head). Edit this list only with
 // docs/designs/fleet-delivery-pipeline.md (Design approval).
-const renderedPrefixes = /^(?:app\/|packages\/(?:ui|view-url)\/|docs\/design-system\/|contracts\/vocabulary\.json$|pnpm-lock\.yaml$|package\.json$)/;
-// Decided nonvisual outside the allowlist (T-FLT-1136): root `tsconfig.json` is `noEmit`, covers only view-url and scripts
-// for type checking, and no build reads it; `.gitattributes` sets Git merge and diff behavior, not bytes the app serves.
-// A change to either never needs design review unless the app imports it.
+const renderedPrefixes = /^(?:app\/|packages\/(?:ui|view-url)\/|docs\/design-system\/|contracts\/vocabulary\.json$|tsconfig\.json$|\.gitattributes$|pnpm-lock\.yaml$|package\.json$)/;
+// Decided to need review (T-FLT-1136): esbuild discovers the root `tsconfig.json` when it bundles `packages/view-url/`, and
+// release packaging (`git archive`) honors `.gitattributes` export attributes, so both can change shipped bytes.
 const browserAssetServing = new Set(['go/coordinator/artifact_routes.go', 'go/update/ui.go']);
 // Prose inside a prefix that no build or page reads.
 // An exact policy line still overrides this: prose paths reach the protected policy lookup, where no line means nonvisual.
