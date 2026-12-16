@@ -59,11 +59,12 @@ const savedView = (v: View): View => (v.group ? v : { ...v, group: 'priority' })
 export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
   const [, go] = useLocation();
   const taskId = useItemId(() => props.id);
-  // Pinned tasks are read by id with an empty filter and live through task changes.
+  // Pinned tasks are read by id within the list's project scope: task_page joins the same pins to its rows and counts
+  // (filter.pins, design-system/README.md#counts-are-views), so the Pinned group is part of the counted view.
   const page = useListPage<TaskRow>({
     view: 'tasks', entity: 'task', kind: 'tasks', defaultGroup: DEFAULT_TASK_GROUP, defaultSort: DEFAULT_TASK_SORT, system: SYSTEM_VIEWS.tasks, groupLabel,
     scope: () => props.project, focusOf: r => r.code ?? r.id,
-    pinRead: v => ({ filter: v.triage ? toPageParams(withFocus(v)).filter : {} }),
+    pinRead: v => { const f = toPageParams(withFocus(v)).filter; return { filter: { projectId: f.projectId, excludeProjectId: f.excludeProjectId, pins: true } }; },
     saveExtra: v => ({ triage: v.triage }), pickExtra: v => ({ triage: v.triage }),
     savedView, saveGroup: DEFAULT_TASK_GROUP,
     // Completed (7) and cancelled (8) start collapsed under state grouping (the state group keys of task_page, attention
@@ -199,7 +200,8 @@ function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focus
     const c = counts();
     // The rows on screen belong to the shown view, which lags the chosen one while a new view loads.
     const active = (props.page.list.shownView.state ?? []) as StateOf<'task'>[];
-    const inView = (s: StateOf<'task'>) => active.length === 0 || active.includes(s);
+    // A pinned row of another state joins the view (OR-12) and its count: its state shows too.
+    const inView = (s: StateOf<'task'>) => active.length === 0 || active.includes(s) || (c[s] ?? 0) > 0;
     const tone = { waiting: 'attention', failed: 'danger', held: 'attention' } as const;
     const stat = (s: StateOf<'task'>, label: string): Stat => ({
       label, icon: states_.task[s].icon, value: { value: c[s] ?? 0, basis: 'measured' }, tone: (c[s] ?? 0) > 0 ? tone[s as keyof typeof tone] : undefined,

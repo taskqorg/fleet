@@ -800,6 +800,9 @@ type rowFilter struct {
 	Origins      []string
 	Listed       *bool
 	PMProject    string
+	// Pins: the caller's pinned Tasks rows (rowPins.tasks, OR-12), which join the list inside its project scope whatever its
+	// states, search and triage; rows and counts read the same condition (design-system/README.md#counts-are-views).
+	Pins []string
 }
 
 // rowFilterOf reads a filter as sent (a null projectId item is work outside projects, which a typed list of strings
@@ -838,7 +841,7 @@ func rowFilterOf(raw json.RawMessage, known ...string) (rowFilter, error) {
 			if ok && k == "pmProject" {
 				ok = json.Unmarshal(v, &f.PMProject) == nil && idOK(f.PMProject)
 			}
-		case "archived", "listed", "untriaged":
+		case "archived", "listed", "untriaged", "pins":
 			ok = jsonKind(v) == 't' || jsonKind(v) == 'f'
 		case "botId", "subject", "room", "origin":
 			var l []string
@@ -1084,7 +1087,8 @@ var taskSearchFields = map[string]string{"agent": "(SELECT last_agent FROM task_
 	"project": "t.project_id", "state": sqlTaskState}
 
 func taskWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
-	c := f.projectConds(p, "t.project_id", "", []string{})
+	scope := f.projectConds(p, "t.project_id", "", []string{})
+	c := []string{}
 	if f.Untriaged {
 		c = append(c, `t.state='failed' AND EXISTS (SELECT 1 FROM question triage WHERE
 			triage.task_id=t.id AND triage.state='open' AND triage.tombstoned_at IS NULL AND triage.data ? 'taskFailureTriage')`)
@@ -1098,7 +1102,12 @@ func taskWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 	if f.Search != nil {
 		c = append(c, searchWhere(*f.Search, p, taskSearchText, taskSearchFields, withState)...)
 	}
-	return c, nil
+	// A pinned row joins the view inside its project scope (OR-12): one condition for the rows and every count.
+	if len(f.Pins) > 0 && len(c) > 0 {
+		*p = append(*p, f.Pins)
+		c = []string{fmt.Sprintf("((%s) OR t.id=ANY($%d))", strings.Join(c, " AND "), len(*p))}
+	}
+	return append(scope, c...), nil
 }
 
 // sqlActiveExec: latest preparing/running execution for task t with its start time, observation, last contact, and stuck problem flag.
@@ -1168,10 +1177,11 @@ func sqlTaskRows(f rowFilter, G taskGroup, S string, ids []string) (string, []an
 	return "SELECT " + sqlTaskListCols + "," + G.sql + " AS g," + S + " AS sk FROM task t LEFT JOIN task_derived d ON d.task_id=t.id LEFT JOIN LATERAL " + sqlActiveExec + " ae ON true" + where(c), p, nil
 }
 
-// sqlProjectTaskCounts counts the Running view's task states by project in and out of the focus.
-func sqlProjectTaskCounts(f rowFilter) (string, []any) {
+// sqlProjectTaskCounts counts the Running view's tasks (with the caller's pins, as the view opens) by project in and out of
+// the focus.
+func sqlProjectTaskCounts(f rowFilter, pins []string) (string, []any) {
 	var args []any
-	conditions, _ := taskWhere(rowFilter{States: projectsRunningTasks()}, &args, true)
+	conditions, _ := taskWhere(rowFilter{States: projectsRunningTasks(), Pins: pins}, &args, true)
 	focus := f.projectConds(&args, "t.project_id", "", []string{"true"})
 	return "SELECT t.project_id,count(*) AS n,count(*) FILTER (WHERE " + strings.Join(focus, " AND ") +
 		") AS focused FROM task t" + where(conditions) + " GROUP BY t.project_id", args

@@ -249,6 +249,8 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
     if (localMemo) return localMemo().rows.length;
     // The counts belong to the shown view, which lags the chosen one while a new view loads.
     const st = ((list.shownView as View | undefined)?.state ?? states());
+    // Tasks count the rows the view holds, pinned rows included (counts-are-views): the server total.
+    if (o.kind === 'tasks') return list.total;
     return st.length ? st.reduce((n, s) => n + (list.counts[s] ?? 0), 0) : list.total;
   });
   return {

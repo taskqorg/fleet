@@ -135,7 +135,11 @@ func projectWork(q *Request, f rowFilter) (map[string]contract.ProjectWorkCounts
 		l.Working += r.Focused
 		catalogue[p], lines[p] = c, l
 	}
-	sql, args = sqlProjectTaskCounts(f)
+	pins, err := taskPins(q)
+	if err != nil {
+		return nil, nil, err
+	}
+	sql, args = sqlProjectTaskCounts(f, pins)
 	tasks, err := typedRows[workCount](q, sql, args)
 	if err != nil {
 		return nil, nil, err

@@ -489,9 +489,9 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 					Required: []string{"projectId"},
 					Properties: map[string]hubSchemaProp{
 						"projectId": hubProjectProp(allIDs),
-						"state":     {Type: "string", Description: "Optional task state filter", Enum: []string{"queued", "in_progress", "waiting", "held", "paused", "completed", "failed", "cancelled"}},
-						"states":    {Type: "array", Description: "Optional several task states; the rows of those states together", Items: &hubSchemaProp{Type: "string", Enum: []string{"queued", "in_progress", "waiting", "held", "paused", "completed", "failed", "cancelled"}}},
-						"view":      {Type: "string", Description: "Optional named Tasks view, the one the Tasks page and its counters use; replaces state and states", Enum: tasksViewNames()},
+						"state":     {Type: "string", Description: "Optional task state filter; exclusive with states and view", Enum: []string{"queued", "in_progress", "waiting", "held", "paused", "completed", "failed", "cancelled"}},
+						"states":    {Type: "array", Description: "Optional several task states; the rows of those states together; exclusive with state and view", Items: &hubSchemaProp{Type: "string", Enum: []string{"queued", "in_progress", "waiting", "held", "paused", "completed", "failed", "cancelled"}}},
+						"view":      {Type: "string", Description: "Optional named Tasks view, the one the Tasks page and its counters use; exclusive with state and states (400, as task_page)", Enum: tasksViewNames()},
 						"search":    {Type: "string", Description: "Optional search text"},
 						"limit":     {Type: "integer", Description: "Page size (1-100)", Minimum: &minOne, Maximum: &maxPage},
 					},
@@ -1087,23 +1087,22 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 		opName = "task_page"
 		f := struct {
 			ProjectID []string `json:"projectId"`
+			View      string   `json:"view,omitempty"`
 			State     []string `json:"state,omitempty"`
 			Search    string   `json:"search,omitempty"`
-		}{ProjectID: []string{pid}, Search: base.Search}
+		}{ProjectID: []string{pid}, View: base.View, Search: base.Search}
+		// state and states are two spellings of one filter: both at once is a 400, as task_page answers view with state.
+		if base.State != "" && len(base.States) > 0 {
+			return hubToolOutcome{projectID: &pid}, fail(400, "state and states are exclusive")
+		}
 		if base.State != "" {
 			f.State = []string{base.State}
 		}
-		// The same named views as the Tasks list and its counters (navSystemViews): one definition, one read.
 		if len(base.States) > 0 {
 			f.State = base.States
 		}
-		if base.View != "" {
-			v, ok := navSystemView("tasks", base.View)
-			if !ok || len(v.states) == 0 {
-				return hubToolOutcome{projectID: &pid}, fail(400, "view: no Tasks view named "+base.View)
-			}
-			f.State = v.states
-		}
+		// The named view travels as is: task_page resolves it by the lookup of the Tasks list and its counters
+		// (navSystemView) and refuses an unknown name or a view with a state, the same answer for every caller.
 		opBody = jsonBytes(struct {
 			Filter any `json:"filter"`
 			Limit  int `json:"limit"`

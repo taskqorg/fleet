@@ -10,7 +10,7 @@ export type View = {
   /** Not in the URL: projects the list leaves out (the person's ignored ones, OR-34; null is no project). Part of listKey and toPageParams. */
   exclude?: (string | null)[];
 };
-export type PageParams = { filter: { view?: string; state?: string[]; search?: string; projectId?: (string | null)[]; excludeProjectId?: (string | null)[]; untriaged?: boolean; archived?: boolean; listed?: boolean; origin?: SessionOrigin[] }; group?: string; sort?: string };
+export type PageParams = { filter: { view?: string; pins?: boolean; state?: string[]; search?: string; projectId?: (string | null)[]; excludeProjectId?: (string | null)[]; untriaged?: boolean; archived?: boolean; listed?: boolean; origin?: SessionOrigin[] }; group?: string; sort?: string };
 
 // The one source of these lists is contracts/vocabulary.json; the coordinator reads the same file (go/contract Vocabulary).
 const L = vocabulary.lists;
@@ -220,6 +220,8 @@ export function toPageParams(v: View): PageParams {
   if (named) filter.view = named.name;
   else if (v.state?.length) filter.state = sorted(v.state);
   if (v.view === 'tasks' && v.triage) filter.untriaged = true;
+  // The person's pinned tasks join the rows and the counts inside the project scope (OR-12, counts-are-views).
+  if (v.view === 'tasks') filter.pins = true;
   if (v.q) filter.search = v.q;
   if (v.project?.length) filter.projectId = sortProjects(v.project);
   if (v.exclude?.length) filter.excludeProjectId = sortProjects(v.exclude);

@@ -74,7 +74,8 @@ export function StateCounters<F extends Family>(p: {
 }) {
   const all = createMemo(() => {
     const every = Object.keys(states[p.family]) as StateOf<F>[];
-    return p.within && p.within.length > 0 ? every.filter(s => p.within!.includes(s)) : every;
+    // A state outside the filter that still counts rows (a pinned row, OR-12) keeps its chip: the chips add up to the rows.
+    return p.within && p.within.length > 0 ? every.filter(s => p.within!.includes(s) || (p.counts[s] ?? 0) > 0) : every;
   });
   const total = createMemo(() => {
     const values = all().map(s => p.counts[s]).filter(n => n !== undefined) as (number | null)[];

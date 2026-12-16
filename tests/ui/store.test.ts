@@ -119,7 +119,7 @@ test('live task membership retains the paging boundary, confirmed order and unch
     assert.equal(calls.length, 0, 'an artifact cannot affect the task list');
     answer = async () => membership([a], snapshot.counts, groups);
     await applyChanges(Array.from({ length: 36 }, (_, i) => taskChange(10 + i, a.id)));
-    assert.deepEqual(calls, [{ name: 'list_membership', body: { ids: ['a'], lists: [{ name: 'tasks', filter: { state: ['queued'] }, group: 'state', sort: 'created' }] } }]);
+    assert.deepEqual(calls, [{ name: 'list_membership', body: { ids: ['a'], lists: [{ name: 'tasks', filter: { state: ['queued'], pins: true }, group: 'state', sort: 'created' }] } }]);
     assert.equal(peek.list('live'), before, 'no new state signal for an unchanged answer');
     // Read the next page using the original server tuple after a row moved out of that window.
     // An independent mounted key lets the second case run without waiting for the burst throttle.

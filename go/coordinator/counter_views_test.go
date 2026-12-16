@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,7 +13,8 @@ import (
 
 // TestCountersCountTheirView is the invariant of design-system/README.md#counts-are-views for Tasks: every counter of a
 // named Tasks view (the navigation counter, the project catalogue and the project lines) equals the row count of the
-// task_page that view opens, on a fixture with every state, two projects and a focus.
+// task_page that view opens (with the person's pins, as the Tasks page reads it), on a fixture with every state, two
+// projects, a focus and pins outside every view.
 func TestCountersCountTheirView(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	owner := e.ownerHeaders()
@@ -34,7 +36,7 @@ func TestCountersCountTheirView(t *testing.T) {
 
 	rows := func(states []string, projects ...string) int64 {
 		t.Helper()
-		filter := doc{"state": states}
+		filter := doc{"state": states, "pins": true}
 		if len(projects) > 0 {
 			filter["projectId"] = projects
 		}
@@ -44,15 +46,12 @@ func TestCountersCountTheirView(t *testing.T) {
 		// two states can swap.
 		var sum int64
 		for _, s := range contract.Vocabulary.Lists["tasks"].States {
+			// The rows of state s on the page itself: a pinned row of a state outside the filter counts under its state.
 			var want int64
-			if slices.Contains(states, s) {
-				var one contract.TaskPageReply
-				sf := doc{"state": []string{s}}
-				if len(projects) > 0 {
-					sf["projectId"] = projects
+			for _, r := range page.Tasks {
+				if taskListState(r) == s {
+					want++
 				}
-				e.opInto(t, "task_page", doc{"filter": sf, "limit": 100}, owner, &one)
-				want = int64(len(one.Tasks))
 			}
 			if page.Counts[s] != want {
 				t.Fatalf("task_page %v %v: chip %s counts %d, its rows are %d", states, projects, s, page.Counts[s], want)
@@ -65,9 +64,17 @@ func TestCountersCountTheirView(t *testing.T) {
 		return int64(len(page.Tasks))
 	}
 
-	// A pin joins the list (OR-12) and never a count: pin a task outside every view.
+	// Pins join the list (OR-12) and its counts: pin a completed task of each project, outside every view but the
+	// unfiltered one, and check that they are rows of every view (inside its project scope) and of every count.
+	pins := []string{"cv-11", "cv-" + itoa(n)} // desiign completed, hello-world completed
 	var pinned contract.PersonSettings
-	e.opInto(t, "person_settings_set", doc{"rowPins": doc{"tasks": []string{"cv-" + itoa(n)}}}, owner, &pinned)
+	e.opInto(t, "person_settings_set", doc{"rowPins": doc{"tasks": pins}}, owner, &pinned)
+	var running contract.TaskPageReply
+	e.opInto(t, "task_page", doc{"filter": doc{"view": "Running", "pins": true, "projectId": []string{"desiign"}}, "limit": 100}, owner, &running)
+	if !slices.ContainsFunc(running.Tasks, func(r contract.TaskRow) bool { return r.Id == "cv-11" }) || running.Counts["completed"] != 1 ||
+		slices.ContainsFunc(running.Tasks, func(r contract.TaskRow) bool { return r.Id == "cv-"+itoa(n) }) {
+		t.Fatalf("Running in desiign with pins: completed count %d, rows %d; want the desiign pin alone", running.Counts["completed"], len(running.Tasks))
+	}
 
 	// The unfiltered view too: completed and cancelled are checked per state like the rest, in all and per project.
 	every := contract.Vocabulary.Lists["tasks"].States
@@ -174,6 +181,14 @@ func TestTaskPageResolvesNamedView(t *testing.T) {
 	}
 }
 
+// taskListState: a row's list state (held is a paused task with the held reason).
+func taskListState(r contract.TaskRow) string {
+	if r.State == "paused" && deref(r.PauseReason) == "held" {
+		return "held"
+	}
+	return r.State
+}
+
 func tasksViewStates(t *testing.T, name string) []string {
 	t.Helper()
 	for _, v := range contract.Vocabulary.SystemViews["tasks"] {
@@ -207,7 +222,7 @@ func TestNavCounterKeepsSavedViewTriage(t *testing.T) {
 }
 
 // The MCP tasks_list reads the same named views and state sets as the Tasks page: view and states give the rows of
-// task_page for those states, view replaces state, and an unknown view is refused.
+// task_page for those states, and the inputs task_page refuses (an unknown view, a view with a state) are refused alike.
 func TestHubTasksListViewAndStates(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	owner := e.ownerHeaders()
@@ -241,7 +256,7 @@ func TestHubTasksListViewAndStates(t *testing.T) {
 	for _, v := range navSystemViews["tasks"] {
 		var want contract.TaskPageReply
 		e.opInto(t, "task_page", doc{"filter": doc{"state": v.states, "projectId": []string{"desiign"}}, "limit": 100}, owner, &want)
-		got, err := hub(doc{"projectId": "desiign", "view": v.name, "state": "completed"})
+		got, err := hub(doc{"projectId": "desiign", "view": v.name})
 		if err != nil {
 			t.Fatalf("view %s: %v", v.name, err)
 		}
@@ -256,7 +271,33 @@ func TestHubTasksListViewAndStates(t *testing.T) {
 	if !slices.Equal(ids(got), []string{"hv-1", "hv-3"}) {
 		t.Fatalf("tasks_list states held,failed: rows %v", ids(got))
 	}
-	if _, err := hub(doc{"projectId": "desiign", "view": "Nope"}); err == nil {
-		t.Fatal("tasks_list view Nope: accepted")
+	// The same input answers the same on both reads: task_page's 400 is tasks_list's 400.
+	for _, args := range []doc{
+		{"projectId": "desiign", "view": "Nope"},
+		{"projectId": "desiign", "view": "Running", "state": "completed"},
+		{"projectId": "desiign", "view": "Running", "states": []string{"failed"}},
+		{"projectId": "desiign", "state": "failed", "states": []string{"held"}},
+	} {
+		_, err := hub(args)
+		var refused *HTTPError
+		if !errors.As(err, &refused) || refused.Code != 400 {
+			t.Fatalf("tasks_list %v: %v, want a 400", args, err)
+		}
+		f := doc{"projectId": []string{"desiign"}}
+		if v, ok := args["view"]; ok {
+			f["view"] = v
+		}
+		if st, ok := args["state"]; ok {
+			f["state"] = []string{st.(string)}
+		}
+		if st, ok := args["states"]; ok && args["state"] == nil {
+			f["state"] = st
+		}
+		if args["state"] != nil && args["states"] != nil {
+			continue // two spellings of the state filter exist only in tasks_list
+		}
+		if code, _ := e.callJSON(t, "POST", "/api/ops/task_page", doc{"filter": f}, owner); code != 400 {
+			t.Fatalf("task_page %v: status %d, tasks_list refused it", f, code)
+		}
 	}
 }
