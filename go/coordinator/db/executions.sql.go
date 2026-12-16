@@ -844,7 +844,7 @@ WHERE e.kind = 'agent_run'
     AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (e.data ? 'hostOfflineLost')
     AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'nativeResumeOf') AND NOT (e.data ? 'resumeReplacedBy')
-    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+    AND NOT EXISTS (SELECT 1 FROM execution r WHERE (r.data ? 'hostFaultOf' AND r.data->>'hostFaultOf' = e.id AND r.data @> jsonb_build_object('hostFaultOf', e.id)) OR (r.data ? 'nativeResumeOf' AND r.data->>'nativeResumeOf' = e.id AND r.data @> jsonb_build_object('nativeResumeOf', e.id)))
     AND (
       (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
@@ -853,7 +853,7 @@ WHERE e.kind = 'agent_run'
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
          AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))))
   AND (NOT (e.data ? 'nativeLaunchRejected') OR ($2::boolean
-    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)))
+    AND NOT EXISTS (SELECT 1 FROM execution r WHERE (r.data ? 'nativeResumeOf' AND r.data->>'nativeResumeOf' = e.id AND r.data @> jsonb_build_object('nativeResumeOf', e.id)) AND r.tombstoned_at IS NULL)))
 `
 
 type TaskAgentRunCountParams struct {
@@ -904,7 +904,7 @@ WHERE e.kind = 'agent_run'
     AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (e.data ? 'hostOfflineLost')
     AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'nativeResumeOf') AND NOT (e.data ? 'resumeReplacedBy')
-    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+    AND NOT EXISTS (SELECT 1 FROM execution r WHERE (r.data ? 'hostFaultOf' AND r.data->>'hostFaultOf' = e.id AND r.data @> jsonb_build_object('hostFaultOf', e.id)) OR (r.data ? 'nativeResumeOf' AND r.data->>'nativeResumeOf' = e.id AND r.data @> jsonb_build_object('nativeResumeOf', e.id)))
     AND (
       (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
@@ -1108,7 +1108,7 @@ WHERE q.task_id = $1::text
     AND x.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (x.data ? 'hostOfflineLost')
     AND NOT (x.data ? 'hostFaultOf') AND NOT (x.data ? 'nativeResumeOf') AND NOT (x.data ? 'resumeReplacedBy')
-    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', x.id) OR r.data @> jsonb_build_object('nativeResumeOf', x.id))
+    AND NOT EXISTS (SELECT 1 FROM execution r WHERE (r.data ? 'hostFaultOf' AND r.data->>'hostFaultOf' = x.id AND r.data @> jsonb_build_object('hostFaultOf', x.id)) OR (r.data ? 'nativeResumeOf' AND r.data->>'nativeResumeOf' = x.id AND r.data @> jsonb_build_object('nativeResumeOf', x.id)))
     AND (
       (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script'))
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script')
