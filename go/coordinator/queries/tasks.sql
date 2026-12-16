@@ -32,9 +32,11 @@ SELECT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task t ON t.id=d.depend
 SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1 AND state<>'preparing')::boolean;
 
 -- name: TaskNeverRan :one
--- A task that never ran: no session of its own and no execution linked to it (T-FLT-1125).
+-- A task that never ran (T-FLT-1125): no session of its own, no execution linked to it directly and none as its
+-- delivery verification run.
 SELECT (NOT EXISTS (SELECT 1 FROM session WHERE task_id=sqlc.arg(task_id)::text)
- AND NOT EXISTS (SELECT 1 FROM execution WHERE task_id=sqlc.arg(task_id)::text))::boolean AS never_ran;
+ AND NOT EXISTS (SELECT 1 FROM execution WHERE task_id=sqlc.arg(task_id)::text)
+ AND NOT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=sqlc.arg(task_id)::text))::boolean AS never_ran;
 
 -- name: TaskSetState :execrows
 UPDATE task SET state= @state,wait_reason=sqlc.narg(wait_reason),state_before_pause=sqlc.narg(state_before_pause),

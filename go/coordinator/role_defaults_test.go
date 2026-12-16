@@ -304,6 +304,58 @@ func TestNeverRunTaskStartsOnePassAfterRoleFix(t *testing.T) {
 	}
 }
 
+// T-FLT-1125: only a task that never ran leaves 'awaiting recovery' for the queue. A task with a failed run and no
+// recovery row (the run linked directly, only through the task's session, or a helper run with no primary run) and a
+// task whose running execution is linked only as its delivery verification run all ran: neither settling nor the lifecycle sweep puts them back in the queue.
+func TestRanTaskNeverRequeuedAsNeverRun(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name  string
+		setup func(task, session, run string)
+	}{
+		{"failed run linked by its session only", func(task, session, run string) {
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)`, session, task, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,directed_by,started_at,ended_at)
+				VALUES($1,'agent_run','failed','confirmed',$2,$3,now()-interval '1 hour',now())`, run, session, testOwnerEmail)
+		}},
+		{"failed run without session", func(task, _, run string) {
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,directed_by,started_at,ended_at)
+				VALUES($1,'agent_run','failed','confirmed',$2,$3,now()-interval '1 hour',now())`, run, task, testOwnerEmail)
+		}},
+		{"failed helper run linked directly, no primary run", func(task, _, run string) {
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,directed_by,started_at,ended_at)
+				VALUES($1,'child_agent','failed','confirmed',$2,$3,now()-interval '1 hour',now())`, run, task, testOwnerEmail)
+		}},
+		{"running run linked by delivery only", func(task, _, run string) {
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,directed_by,started_at)
+				VALUES($1,'agent_run','running','confirmed',$2,now()-interval '1 minute')`, run, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO task_delivery_verification(verification_key,task_id,execution_id,deadline)
+				VALUES('verify:'||$1::text,$1,$2,now()+interval '1 hour')`, task, run)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, run := newID(), newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,state,wait_reason,directed_by) VALUES($1,'Ran once','waiting',$2,$3)`,
+				task, awaitingRecovery, testOwnerEmail)
+			tc.setup(task, session, run)
+			// Settling, as every run end and lifecycle step does, before any recovery row exists.
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				_, err := settleTask(q, task, "")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if state, reason, _ := taskStateOf(t, e, task); state != "waiting" || reason == "" {
+				t.Fatalf("settling a task that ran moved it to %s/%q; want it waiting on its recovery or result", state, reason)
+			}
+			disposition := lifecycleSweep(t, e, task)
+			if state, reason, _ := taskStateOf(t, e, task); state != "waiting" || reason == "" {
+				t.Fatalf("the sweep moved a task that ran to %s/%q (%s); want it waiting, never queued", state, reason, disposition)
+			}
+		})
+	}
+}
+
 // T-FLT-1125 replan item 2: every creation path refuses a task needing a blocked role: the worker block, the designer
 // block for Fleet's visual and unknown tasks, and a bot's run creating a task (a created link, which autostart runs).
 func TestBlockedRoleRefusedOnEveryCreatePath(t *testing.T) {

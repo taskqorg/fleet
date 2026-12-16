@@ -1572,10 +1572,12 @@ func (q *Queries) TaskManagingBot(ctx context.Context, taskID string) (string, e
 
 const taskNeverRan = `-- name: TaskNeverRan :one
 SELECT (NOT EXISTS (SELECT 1 FROM session WHERE task_id=$1::text)
- AND NOT EXISTS (SELECT 1 FROM execution WHERE task_id=$1::text))::boolean AS never_ran
+ AND NOT EXISTS (SELECT 1 FROM execution WHERE task_id=$1::text)
+ AND NOT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=$1::text))::boolean AS never_ran
 `
 
-// A task that never ran: no session of its own and no execution linked to it (T-FLT-1125).
+// A task that never ran (T-FLT-1125): no session of its own, no execution linked to it directly and none as its
+// delivery verification run.
 func (q *Queries) TaskNeverRan(ctx context.Context, taskID string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskNeverRan, taskID)
 	var never_ran bool
