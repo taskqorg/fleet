@@ -550,13 +550,14 @@ func eligibilityRefusal(code RefusalCode) bool {
 // subscription was allowed for site-agents in fleet-canary). It returns the cause sentence, the fix sentence (the wait
 // detail is both) and the stall cause
 // director:<director>:<project>:<harness> (the harness last, as the agent gap kind reads it), or empty strings when
-// some route can still start or clear by itself.
+// some route can still start or clear by itself. A host the project's placement excludes is no route: the allowed hosts
+// decide, so a harness none of them offers is named rather than left in an unnamed placement wait (T-FLT-1132).
 func eligibilityWait(cs []*candidate, director, project string) (reason, fix, cause string) {
 	if director == "" || len(cs) == 0 {
 		return "", "", ""
 	}
 	var harnesses, paused []string
-	refused := false
+	refused, projectList := false, false
 	for _, c := range cs {
 		if c.noShare { // a kind the installation gives no share is not a route to wait for
 			continue
@@ -566,8 +567,16 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 		}
 		code, _ := ClassifyCauseString(c.Cause)
 		switch {
-		case eligibilityRefusal(code), code == RefusalPlacementOnlySubscription && c.drawnKind != "":
-			// The project's own subscription list leaves the director no subscription at all.
+		case code == RefusalPlacementOnlyHost:
+			// The project's placement excludes this host: it is no route to wait for. A harness that none of the
+			// allowed hosts offers must still be named (T-FLT-1132), so the allowed hosts decide below.
+			continue
+		case code == RefusalPlacementOnlySubscription:
+			// The project's own subscription list leaves the director no subscription of this kind: for a fixed harness
+			// as for a drawn kind, whether or not an excluded host was seen (T-FLT-1132).
+			refused, projectList = true, true
+		case eligibilityRefusal(code), code == RefusalPlacementHarness:
+			// No subscription of this kind is open to the director on an allowed host.
 			refused = true
 		case code == RefusalSubscriptionPaused && c.Subscription != nil:
 			if name := firstString(deref(c.Subscription.Name), c.Subscription.ID); !slices.Contains(paused, name) {
@@ -595,6 +604,9 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 	}
 	reason = fmt.Sprintf("No %s subscription is allowed for %s%s", harness, director, where)
 	ways := []string{"add " + take + " to the take rule of a " + harness + " subscription", "give " + director + " a " + harness + " subscription of its own"}
+	if projectList {
+		ways = append([]string{"add a " + harness + " subscription to the subscriptions " + take + "'s placement allows"}, ways...)
+	}
 	if len(paused) > 0 {
 		reason += fmt.Sprintf(" except %s, which is Paused", strings.Join(paused, ", "))
 		ways = append(ways, "resume "+strings.Join(paused, ", "))

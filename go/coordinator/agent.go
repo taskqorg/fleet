@@ -295,6 +295,9 @@ type agentSession struct {
 	rest            recordRest
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
+	// RoleProfile: the profile the role mapped when the session started with no explicit profileId. Until the session's
+	// first run starts, a changed mapping replaces the profile (adoptRoleProfile, T-FLT-1132); an explicit profile never.
+	RoleProfile string `json:"roleProfile,omitempty"`
 }
 
 func (s *agentSession) UnmarshalJSON(b []byte) error {

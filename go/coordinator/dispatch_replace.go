@@ -11,8 +11,10 @@ import (
 // it again on the same execution. The old command stays as history, stopped with the cause. A handed-out start keeps its
 // receipt lifecycle and is never touched here.
 //
-// Reviewer, review-replan, pipeline, Lab, model-class and explicitly pinned runs keep their own placement rules and are
-// left alone: their start rewrote the route they were placed under (bindModelCandidate, startCandidate).
+// For a refused subscription, reviewer, review-replan, pipeline, Lab, model-class and explicitly pinned runs keep their
+// own placement rules and are left alone: their start rewrote the route they were placed under (bindModelCandidate,
+// startCandidate). A changed project takes back every unhanded start but a pipeline run's or a trial's
+// (takeBackStaleStart, start_project.go).
 var replaceableCauseSuffixes = []string{":paused", ":limit", ":signin-expired", ":not-ready", ":refused"}
 
 func replaceableStart(e *dispatchExecution) bool {
@@ -59,8 +61,8 @@ func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContex
 	return "", nil
 }
 
-// replaceUnhandedStart takes the placed run back to the queue when its subscription is no longer usable and the start
-// was never handed out. It reports whether the run is queued again; the caller places it in the same transaction.
+// replaceUnhandedStart takes the placed run back to the queue when the project changed or its subscription is no longer
+// usable, and the start was never handed out. It reports whether the run is queued again; the caller places it in the same transaction.
 func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (bool, error) {
 	if err := lockExecutionTask(q, id); err != nil { // the task row first, then the execution row: stop's order
 		return false, err
@@ -69,8 +71,15 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 		return false, err
 	}
 	e, err := executionGetAs[dispatchExecution](q, id)
-	if err != nil || !replaceableStart(&e) {
+	if err != nil {
 		return false, err
+	}
+	// A start no host has taken goes back to the queue when the project changed (start_project.go, T-FLT-1132).
+	if back, err := takeBackStaleStart(q, &e); err != nil || back {
+		return back, err
+	}
+	if !replaceableStart(&e) {
+		return false, nil
 	}
 	s, err := dispatchSessionByID(q, e.SessionID)
 	var placed resolvedAccount
@@ -90,21 +99,29 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 	if err != nil || reason == "" {
 		return false, err
 	}
-	detail := "replaced before hand-out: " + reason
+	return true, requeueStart(q, &e, placed, reason, "replaced before hand-out: "+reason)
+}
+
+// requeueStart stops the unhanded start command and queues the run again on the same execution, with its host and
+// subscription cleared. The old command stays as history, stopped with the cause.
+func requeueStart(q *Request, e *dispatchExecution, placed resolvedAccount, reason, detail string) error {
+	id := e.ID
 	if _, err := commandStop(q, commandStopFilter{executionID: &id, hostID: e.HostID,
 		kinds: []string{"start"}, detail: &detail}); err != nil {
-		return false, err
+		return err
+	}
+	if e.rest == nil {
+		e.rest = recordRest{}
 	}
 	if placed.ProbedModels {
 		e.rest["loanProbedModels"] = json.RawMessage("true")
 	}
 	e.HostID, e.EffectiveAccount, e.HandoffPlacedAt = nil, nil, 0
 	delete(e.rest, "effectiveAccount")
-	if err := executionPut(q, &e); err != nil {
-		return false, err
+	if err := executionPut(q, e); err != nil {
+		return err
 	}
-	return true, audit(q, "execution:"+id, "start-replaced", nil, reason, auditExtra{ProjectID: e.projectID(),
-		Reason: detail})
+	return audit(q, "execution:"+id, "start-replaced", nil, reason, auditExtra{ProjectID: e.projectID(), Reason: detail})
 }
 
 // replaceUnhandedStarts runs before the queued pass: every placed, unhanded start whose subscription went away is
