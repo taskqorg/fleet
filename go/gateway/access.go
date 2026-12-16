@@ -16,7 +16,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -520,7 +519,7 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 		}
 		return ok(out, detail)
 	case contract.GatewayTransportFiles:
-		target, err := chrootPath(a.Paths, in.Path)
+		target, err := contract.ChrootPath(a.Paths, in.Path)
 		if err != nil {
 			return failed(400, "bad-path", err, "path: "+in.Path)
 		}
@@ -549,31 +548,6 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 		return refusal(404, "error", "unknown-tool", "the connection has no such tool")
 	}
 	return refusal(404, "error", "unknown-tool", "unknown transport")
-}
-
-// chrootPath maps a path the agent gives (a server path under a granted folder, or /<folder>/... inside the grant's
-// chroot) to the chroot path; anything else is refused.
-func chrootPath(granted []string, given string) (string, error) {
-	for _, part := range strings.Split(given, "/") {
-		if part == ".." {
-			return "", errors.New("path may not contain ..")
-		}
-	}
-	p := path.Clean("/" + strings.TrimSpace(given))
-	if p == "/" {
-		return "/", nil
-	}
-	for _, g := range granted {
-		g = path.Clean(g)
-		base := "/" + path.Base(g)
-		switch {
-		case p == g || strings.HasPrefix(p, g+"/"):
-			return base + strings.TrimPrefix(p, g), nil
-		case p == base || strings.HasPrefix(p, base+"/"):
-			return p, nil
-		}
-	}
-	return "", fmt.Errorf("%s is outside the granted folders %s", given, strings.Join(granted, ", "))
 }
 
 // --- writes (docs/designs/fleet-project-access.md#people-on-a-grant-and-writes) ----------------------------------

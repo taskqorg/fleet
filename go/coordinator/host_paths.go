@@ -5,9 +5,11 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Host-only paths in task text (docs/work-allocation.md#placement-and-selection): a task that names an absolute path
@@ -97,7 +99,11 @@ func taskNamedPaths(text string) []string {
 				p = d
 			}
 		}
+		raw := p
 		p = trimPathEnd(p)
+		if strings.HasSuffix(p, "/") && strings.HasPrefix(raw[len(p):], "..") {
+			p += ".." // a terminal ".." is a path part, not sentence punctuation; ChrootPath refuses it
+		}
 		if _, ok := hostOnlyPlatform(p); ok && !slices.Contains(out, p) {
 			out = append(out, p)
 		}
@@ -194,4 +200,69 @@ func taskPathText(q *Request, e *dispatchExecution, input string) string {
 		text += "\n" + t.Title + "\n" + deref(t.ExpectedOutcome)
 	}
 	return text
+}
+
+// grantedFolders are the folders the project's ready, unexpired file-access grants serve to the run's director: the
+// server's own paths, which exist on the project's server and not on an executor host.
+func grantedFolders(q *Request, projectID, directedBy string) []string {
+	if projectID == "" {
+		return nil
+	}
+	rows, err := q.db().AccessGrantList(q.ctx(), projectID)
+	if err != nil {
+		return nil
+	}
+	var p *Person
+	if directedBy != "" {
+		p, _ = resolveAccessTx(q.ctx(), q.tx, directedBy)
+	}
+	grants := make([]accessGrant, len(rows))
+	for i, r := range rows {
+		grants[i] = accessGrantOf(db.AccessGrantGetRow(r))
+	}
+	return usableFolders(grants, p, time.Now())
+}
+
+// usableFolders: the folders of the usable files grants (ready, unexpired, audience includes the director p).
+func usableFolders(grants []accessGrant, p *Person, now time.Time) []string {
+	var out []string
+	for _, g := range grants {
+		if g.Kind != "files" || g.State != "ready" || g.ExpiresAt != nil && !g.ExpiresAt.After(now) {
+			continue
+		}
+		if len(g.People)+len(g.Groups) > 0 && (p == nil || !grantAudienceAllows(g, p)) {
+			continue
+		}
+		out = append(out, g.Scope.Paths...)
+	}
+	return out
+}
+
+// grantAliasReserved: folder names that are also top-level system directories, matched in any case (usersPath reads
+// /Users in any case). A grant whose folder is named like one waives no path by its /<name> alias, or it would waive
+// every /home or /Users path of the host; its own server path still counts.
+var grantAliasReserved = []string{"home", "Users", "root", "etc", "var", "tmp", "opt", "srv", "mnt"}
+
+// withoutGranted drops the task-named paths a files grant serves: those the file gateway's own contract.ChrootPath
+// accepts (the folder's server path or its /<folder name> alias, on a path boundary), except the alias of a folder
+// named in grantAliasReserved. ChrootPath refuses any ".." part, so anything it refuses or cannot decide stays a host
+// path.
+func withoutGranted(paths, granted []string) []string {
+	return slices.DeleteFunc(slices.Clone(paths), func(p string) bool {
+		return slices.ContainsFunc(granted, func(g string) bool { return grantServes(g, p) })
+	})
+}
+
+// grantServes: the granted folder g serves the task-named path p.
+func grantServes(g, p string) bool {
+	if _, err := contract.ChrootPath([]string{g}, p); err != nil {
+		return false
+	}
+	g = path.Clean(g)
+	base := path.Base(g)
+	if !slices.ContainsFunc(grantAliasReserved, func(r string) bool { return strings.EqualFold(r, base) }) {
+		return true
+	}
+	c := path.Clean("/" + strings.TrimSpace(p))
+	return c == g || strings.HasPrefix(c, g+"/")
 }
