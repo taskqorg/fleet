@@ -177,8 +177,8 @@ func fleetPackRetentionPreview(q *Request, req *contract.FleetPackRetentionPrevi
 	if err := operatorOnly(q); err != nil {
 		return out, err
 	}
-	if req.ExecutionId == "" || (q.agent != "" && q.agent != "execution:"+req.ExecutionId) {
-		return out, fail(403, "Preview must be retained by its owning execution")
+	if req.ExecutionId == "" {
+		return out, fail(400, "Expected executionId")
 	}
 	backups := fleetPackBackups{unknown: "PDS18 backup root unavailable"}
 	if root, err := os.OpenRoot("/backup/fleet"); err == nil {
