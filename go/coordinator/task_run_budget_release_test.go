@@ -85,13 +85,13 @@ func TestTaskRunBudgetReleasesSupersededUnhandedRuns(t *testing.T) {
 		}
 		return
 	}
-	automatic := func(id, source string) error {
+	automatic := func(id, source, sender string) error {
 		return e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + ws.SessionId}, func(q *Request) error {
 			s, err := sessionLocked(q, ws.SessionId)
 			if err != nil {
 				return err
 			}
-			_, err = agentEnqueue(q, &s, "Turn.", id, nil, nil, "", &agentProvenance{Source: source})
+			_, err = agentEnqueue(q, &s, "Turn.", id, nil, nil, "", &agentProvenance{SentBy: sender, Source: source, Reply: strings.HasPrefix(id, "reply:") && sender == "Fleet"})
 			return err
 		})
 	}
@@ -126,7 +126,7 @@ func TestTaskRunBudgetReleasesSupersededUnhandedRuns(t *testing.T) {
 	// An automatic turn (delivery verification, recovery, review-execution wake) cannot take the returned slot or
 	// the freed decision, whatever its source.
 	for _, id := range []string{"verify-delivery:k1", "recover:" + taskID + ":1:1", "wake:" + run3} {
-		if err := automatic(id, "wake"); err == nil || !strings.Contains(err.Error(), "run budget reached") || spends() != 1 {
+		if err := automatic(id, "wake", "Fleet"); err == nil || !strings.Contains(err.Error(), "run budget reached") || spends() != 1 {
 			t.Fatalf("automatic admission %s took the released slot: err=%v spends=%d", id, err, spends())
 		}
 	}
@@ -226,18 +226,32 @@ func TestTaskRunBudgetReleasesSupersededUnhandedRuns(t *testing.T) {
 		t.Fatalf("unplaced counts = %d/%d, want 3 and a larger automatic count", p, w)
 	}
 	for _, id := range []string{"recover:" + taskID + ":1:1", "wake:" + u} {
-		if err := automatic(id, "wake"); err == nil || !strings.Contains(err.Error(), "run budget reached") || spends() != n {
+		if err := automatic(id, "wake", "Fleet"); err == nil || !strings.Contains(err.Error(), "run budget reached") || spends() != n {
 			t.Fatalf("automatic %s took the unplaced run's grant: err=%v spends=%d", id, err, spends())
 		}
 	}
+	// Provenance, not the id, decides: a person's message with a caller-chosen `wake:` id is an ordinary reply,
+	// and a folded turn that carries an owner-decision reply stays one.
+	if err := automatic("wake:chosen-by-a-person", "", testOwnerEmail); err != nil || spends() != n+1 {
+		t.Fatalf("ordinary message with a wake-looking id: err=%v spends=%d, want %d", err, spends(), n+1)
+	}
+	unplaced(lastRun(), "")
+	n = spends()
 	// The ordinary reply (source wake, request reply:<question>) gets it, exactly once.
-	if err := automatic("reply:q-ordinary", "wake"); err != nil || spends() != n+1 {
+	if err := automatic("reply:q-ordinary", "wake", "Fleet"); err != nil || spends() != n+1 {
 		t.Fatalf("ordinary reply: err=%v spends=%d, want %d", err, spends(), n+1)
 	}
-	if err := automatic("reply:q-ordinary-2", "wake"); err == nil || spends() != n+1 {
+	if err := automatic("reply:q-ordinary-2", "wake", "Fleet"); err == nil || spends() != n+1 {
 		t.Fatalf("second reply admitted: err=%v spends=%d", err, spends())
 	}
 	unplaced(lastRun(), "")
+
+	// A manual cancellation (no automaticStop) stays counted.
+	before, _ := counts()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,started_at,data) VALUES ('rel-manual','agent_run','cancelled',$1,$2,now(),'{"stopRequested":true}')`, pid, taskID)
+	if after, _ := counts(); after != before+1 {
+		t.Fatalf("manually cancelled run not counted: %d -> %d", before, after)
+	}
 
 	// Role drift: a freed writer decision never admits a review run.
 	shape(lastRun(), "")

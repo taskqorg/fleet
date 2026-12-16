@@ -52,6 +52,8 @@ type agentProvenance struct {
 	TriggerID string `json:"triggerId,omitempty"`
 	QueuedAt  int64
 	BotWake   *botWakeProvenance `json:"botWake,omitempty"`
+	// Reply: the turn answers an owner decision (request `reply:<question>` from Fleet, also when folded into one turn).
+	Reply bool
 }
 
 var errSessionTransitionPermission = errors.New("Waiting for current project authority to apply the session transition.")
@@ -217,7 +219,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		*s = fresh
 		turnTaskID = firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
 	}
-	runBudget, err := taskRunBudgetCheck(q, s, turnTaskID, automaticRunRequest(requestID))
+	runBudget, err := taskRunBudgetCheck(q, s, turnTaskID, automaticTurn(prov))
 	if err != nil {
 		return none, err
 	}
@@ -959,7 +961,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 				BotContext *botExecutionContext `json:"botContext,omitempty"`
 			}{botContextOf(botForHome, "")}
 		}
-		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, AuthoritySender: authoritySender, SenderProject: senderProject})
+		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: sender == "Fleet" && strings.HasPrefix(requestID, "reply:"), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, AuthoritySender: authoritySender, SenderProject: senderProject})
 		switch {
 		case err == nil:
 			return agentSubmitted{execution: &e}, nil
@@ -1307,7 +1309,11 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}{botContextOf(promotedBot, "")}
 			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
-			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject})
+			reply := false
+			for _, j := range turn {
+				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
+			}
+			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject})
 			endPromoteSpan(call, err, m)
 			return e, err
 		}()

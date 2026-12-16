@@ -313,7 +313,7 @@ WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.state = 'cancelled' AND e.data->>'automaticStop' = 'review-not-converging')
+  AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
   AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
   AND (@with_released::boolean OR NOT (e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
     AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
@@ -354,7 +354,7 @@ WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
   AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.state = 'cancelled' AND e.data->>'automaticStop' = 'review-not-converging')
+  AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
   AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
   AND NOT (e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
     AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
