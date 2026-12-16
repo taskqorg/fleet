@@ -27,15 +27,12 @@ const (
 
 type requirementClosure struct {
 	Trigger   string              // accepted | gap | cancel | replan | transfer | settle
-	Proven    []string            // evidence that proves every unsettled row (clean acceptance with its live check met)
 	At        time.Time           // check time
 	Gap       string              // why rows stay open
 	Successor *db.Task            // transfer: the task that carries the open rows
 	NextText  string              // replan: the rewritten expected outcome
-	OldText   string              // replan: the text the owner first approved, kept when an edit already replaced it
 	Source    string              // decision that added the NextText rows
 	Observed  []string            // what an unproven closure observed; recorded on open rows
-	Auto      bool                // automatic acceptance: its proof covers the result, not each row
 	Settle    map[string][]contract.TaskRequirementEvidence // row id -> its own matching evidence, with the time it was observed
 	Waive     map[string]string   // row id -> the named owner decision
 }
@@ -110,7 +107,6 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 		text, source string
 	}{
 		{deref(t.ExpectedOutcome), "task:" + name + " expected outcome"},
-		{c.OldText, "task:" + name + " expected outcome (before the replan)"},
 		{c.NextText, firstString(c.Source, "task:"+name+" review replan")},
 	} {
 		for _, text := range requirementTexts(add.text) {
@@ -120,12 +116,7 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 			}
 		}
 	}
-	// Automatic acceptance proves the result, not any one requirement: it settles no row (a person's acceptance,
-	// or proof for the row itself, does).
-	proven, gap := c.Proven, c.Gap
-	if c.Auto && len(proven) > 0 {
-		proven, gap = nil, firstString(gap, "automatic acceptance proved the result, not each requirement")
-	}
+	gap := c.Gap
 	changed := len(rows) != len(taskRequirementRowsOf(t))
 	var settled []requirementSettled
 	for i := range rows {
@@ -135,11 +126,6 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 			continue
 		}
 		refs := c.Settle[r.Id]
-		if len(refs) == 0 && c.Trigger == "accepted" && r.Disposition == reqOpen {
-			for _, ref := range proven {
-				refs = append(refs, contract.TaskRequirementEvidence{Ref: ref})
-			}
-		}
 		switch {
 		case c.Waive[r.Id] != "":
 			r.Disposition, r.Waiver = reqWaived, strPtr(c.Waive[r.Id])

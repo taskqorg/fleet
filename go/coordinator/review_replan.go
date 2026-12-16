@@ -957,9 +957,8 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		if next.LiveCheck != nil {
 			next.LiveCheck = ptr(strings.TrimSpace(*next.LiveCheck))
 		}
-		// The rewritten or edited text may not drop an original requirement: its rows stay (the text the owner
-		// first approved included) and the rows of new text join, sourced to this replan.
-		if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "replan", OldText: r.OldText,
+		// A replan starts from the stored rows: they stay, and the rows of new text join, sourced to this replan.
+		if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "replan",
 			NextText: deref(next.ExpectedOutcome), Source: "review replan " + p.ID}); err != nil {
 			return err
 		}
