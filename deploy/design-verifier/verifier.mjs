@@ -41,14 +41,14 @@ export async function settlePending(receipts, head, key, reason, now = Date.now(
       return { conclusion: null, reason, confirm: () => receipts.writePending(head, fresh) };
     }
     if (record?.prior?.key === key && record.key !== key)
-      return { conclusion: 'action_required', reason: record.prior.reason, confirm: async () => {} };
+      return { conclusion: 'action_required', reason: record.prior.reason, confirm: async () => {}, keep: true };
     if (!record) record = { run: now, key, reason };
     record.key = key;
-    if (record.expired) return { conclusion: 'action_required', reason: record.reason, confirm: noop };
+    if (record.expired) return { conclusion: 'action_required', reason: record.reason, confirm: noop, keep: true };
     if (now - record.run >= PENDING_LIMIT_MS) {
       const { prior, ...rest } = record;
       const expired = { ...rest, reason: withSuffix(reason, ` (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`), expired: true };
-      return { conclusion: 'action_required', reason: expired.reason, confirm: () => receipts.writePending(head, expired) };
+      return { conclusion: 'action_required', reason: expired.reason, confirm: () => receipts.writePending(head, expired), keep: true };
     }
     await receipts.writePending(head, record);
     return { conclusion: null, reason, confirm: noop };
@@ -62,7 +62,7 @@ export async function evaluateShared(head, candidates, { provider, receipts, che
   const ensureRunning = () => { if (signal?.aborted) throw new Error('Verifier stopped'); };
   ensureRunning();
   const pending = 'The SHA has multiple active provider identities';
-  const { conclusion, reason, confirm } = await settlePending(receipts, head, 'multiple-identities', pending, now());
+  const { conclusion, reason, confirm, keep } = await settlePending(receipts, head, 'multiple-identities', pending, now());
   // The candidate list leaves the retained evidence once concluded, so a changing list opens no new run.
   const evidence = { head, classification: 'pending', reason, ...(conclusion === null && { candidates }) };
   const id = await receipts.retain(evidence, conclusion);
@@ -71,6 +71,8 @@ export async function evaluateShared(head, candidates, { provider, receipts, che
     for (const current of candidates) await provider.assertCurrent(current);
     ensureRunning();
   });
+  // A clock-error conclusion keeps no record; only an expired record stays so the same cause stays concluded.
+  if (conclusion !== null && !keep) await receipts.clearPending(head).catch(() => {});
   await receipts.recordReadback(id, check);
   await confirm();
   return { ...check, kind: candidates[0].kind, classification: 'pending', reason };
@@ -187,8 +189,9 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
 
   async function settle() {
     if (conclusion !== null) return;
-    ({ conclusion, reason: evidence.reason, confirm } = await settlePending(receipts, event.head, pendingKey, evidence.reason, now()));
-    settled = conclusion !== null;
+    let result;
+    ({ conclusion, reason: evidence.reason, confirm, ...result } = await settlePending(receipts, event.head, pendingKey, evidence.reason, now()));
+    settled = conclusion !== null && result.keep === true;
   }
   await settle();
 
@@ -229,11 +232,11 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       await provider.assertCurrent(event, candidate);
       ensureRunning();
     });
+    // Every conclusion ends the head's pending record, except the expired record settlePending keeps so the
+    // same cause stays concluded; a provisional success that retries keeps it. Cleared before the local readback.
+    if (conclusion !== null && !settled) await receipts.clearPending(event.head).catch(() => {});
     await receipts.recordReadback(id, check);
     await confirm();
-    // Every conclusion ends the head's pending record, except the expired record settlePending itself wrote;
-    // a provisional success that retries keeps it.
-    if (conclusion !== null && !(conclusion === 'action_required' && settled)) await receipts.clearPending(event.head).catch(() => {});
     return { ...check, kind: event.kind, number: event.number, ref: event.ref, classification: evidence.classification,
       evidenceState, reason: evidence.reason };
   };
