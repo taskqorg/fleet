@@ -287,6 +287,69 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	if _, err := publishApp(q, &unknownLease, draftAuthorize); err == nil || !strings.Contains(err.Error(), "requires a recorded publication of the current head") {
 		t.Fatalf("unmanaged remote head reached the publisher: %v", err)
 	}
+	// A head Fleet itself authorized to push keeps that authorization when its publication receipt is lost.
+	statusHead := strings.Repeat("d", 40)
+	earlier := newID()
+	write(func(q *Request) error {
+		if err := executionWrite(q, &agentExecution{ID: earlier, SessionID: session, ProjectID: "fleet", TaskID: task.Id, HostID: ptr(host),
+			State: "succeeded", CreatedAt: now.UnixMilli(), AgentConfig: jsonBytes(agentProfile{ID: "coding-worker", Harness: "codex"}),
+			Dispatch: &agentDispatch{ProjectID: ptr("fleet"), WorkspaceKey: ptr(key)}}); err != nil {
+			return err
+		}
+		return audit(q, "execution:"+earlier, "publishing_intent", nil, doc{
+			"commandId": cmd, "requestId": "invented-lost-receipt", "authorizationKey": "invented-lost-receipt-key",
+			"action": projectpublisher.RepublishDraft, "branch": branch, "head": statusHead,
+			"draftRebase": true, "lease": strings.Repeat("b", 40), "number": 42,
+		}, auditExtra{ProjectID: ptr("fleet")})
+	})
+	// An unnumbered intent cannot be tied to this PR, so its head stays refused.
+	unnumberedHead := strings.Repeat("f", 40)
+	write(func(q *Request) error {
+		return audit(q, "execution:"+earlier, "publishing_intent", nil, doc{
+			"commandId": cmd, "requestId": "invented-unnumbered", "authorizationKey": "invented-unnumbered-key",
+			"action": "publish_draft", "branch": branch, "head": unnumberedHead,
+		}, auditExtra{ProjectID: ptr("fleet")})
+	})
+	unnumbered := draft
+	unnumbered.Lease = &unnumberedHead
+	if _, err := publishApp(q, &unnumbered, draftAuthorize); err == nil || !strings.Contains(err.Error(), "requires a recorded publication of the current head") {
+		t.Fatalf("unnumbered intent authorized a PR: %v", err)
+	}
+	// A head pushed by someone else has provider status receipts at most, never an authorization, and is refused.
+	foreignHead := strings.Repeat("e", 40)
+	write(func(q *Request) error {
+		return audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
+			ExecutionId: &source, SourceExecutionId: &source, ProjectId: ptr("fleet"), Provider: "github",
+			Host: projectpublisher.Host, Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
+			State: "OPEN", IsDraft: true, HeadSha: foreignHead,
+		}, auditExtra{ProjectID: ptr("fleet")})
+	})
+	foreign := draft
+	foreign.Lease = &foreignHead
+	if _, err := publishApp(q, &foreign, draftAuthorize); err == nil || !strings.Contains(err.Error(), "requires a recorded publication of the current head") {
+		t.Fatalf("unauthorized head reached the publisher: %v", err)
+	}
+	statusLease := draft
+	statusLease.Lease = &statusHead
+	statusLease.AgentToolKey, statusLease.RequestId = "invented-status-rebase", ptr("invented-status-rebase")
+	statusAuthorize := func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+		if op.Lease != statusHead || !op.DraftOnly {
+			t.Fatalf("authorized rebase lost its lease: %+v", op)
+		}
+		return projectpublisher.Reply{Ticket: "invented-draft-rebase-ticket"}, nil
+	}
+	if got, err := publishApp(q, &statusLease, statusAuthorize); err != nil || deref(got.Ticket) != "invented-draft-rebase-ticket" {
+		t.Fatalf("authorized draft head refused: %+v, %v", got, err)
+	}
+	if _, err := publishingRecordRoute(q, &contract.PublishingHostRecord{
+		HostId: host, CommandId: &cmd, ExecutionId: &source, RequestId: statusLease.RequestId, Action: &statusLease.Action,
+		ProjectId: ptr("fleet"), SourceExecutionId: &source, Provider: "github", Host: projectpublisher.Host,
+		Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
+		State: "OPEN", IsDraft: true, HeadSha: deref(statusLease.ExpectedHeadSha),
+		Result: jsonBytes(doc{"appAuthorizationKey": statusLease.AgentToolKey, "draftRebase": true, "expectedRemoteHeadSha": statusHead}),
+	}); err != nil {
+		t.Fatalf("record authorized rebase readback: %v", err)
+	}
 	if got, err := publishApp(q, &draft, draftAuthorize); err != nil || deref(got.Ticket) != "invented-draft-rebase-ticket" {
 		t.Fatalf("owned draft rebase without a review = %+v, %v", got, err)
 	}

@@ -259,10 +259,12 @@ func pgDump(ver, file string) (err error) {
 	if _, err := f.Seek(0, 0); err != nil {
 		return err
 	}
-	restore := exec.Command("runuser", "-u", "fleet", "--", "nice", "-n", "19", "ionice", "-c", "3",
+	restore := exec.Command("runuser", "-u", "fleet", "--", "nice", "-n", "19", "ionice", "-c", "2", "-n", "7", // best-effort: the idle class starved this restore (about 30 min on 2026-12-15)
 		"/bin/bash", "-c", restorePostgresScript, "_", "-", strconv.FormatInt(info.Size(), 10))
 	restore.Stdin, restore.Stderr = f, os.Stderr
+	restoreStarted := time.Now()
 	out, err := restore.Output()
+	log.Printf("%s: pre-deploy restore check took %s", ver, time.Since(restoreStarted).Round(time.Second))
 	if err != nil {
 		return errors.Join(fmt.Errorf("pre-deploy restore: %w", err), reportBackup("pre-deploy-restore", "failed", detail))
 	}

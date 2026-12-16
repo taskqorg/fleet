@@ -29,7 +29,8 @@ export function validateCases(cases, fixture) {
     }));
 }
 
-function imageEvidence(flow, evidence) {
+// The exact image-journey observation the worker reports for each flow.
+export function imageEvidence(flow, evidence) {
   if (!evidence) return false;
   if (flow === 'image-returned') return Object.keys(evidence).sort().join(',') === 'focus,sourceScroll' &&
     evidence.focus === 'source opener' && Array.isArray(evidence.sourceScroll) &&

@@ -56,6 +56,18 @@ SELECT EXISTS (
    AND a.value->>'branch' = @branch::text AND e.project_id = 'fleet' AND e.task_id = @task_id::text
 );
 
+-- name: AuditDraftHeadAuthorized :one
+-- Fleet itself authorized a push of exactly this head to this task's branch and PR, so a lost
+-- publication receipt does not make the head foreign. A head nobody here authorized stays refused.
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ JOIN audit_log a ON a.target = 'execution:' || e.id AND a.project_id = e.project_id
+ WHERE e.task_id = @task_id::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
+   AND a.field = 'publishing_intent' AND a.value->>'branch' = @branch::text
+   AND a.value->>'head' = @head_sha::text AND a.value->>'action' IN ('publish_draft','republish_draft')
+   AND a.value->>'number' = @number::text
+);
+
 -- name: AuditDraftRebaseAttempted :one
 -- A previous authorization permits exact readback only, including after a pack relay fails.
 SELECT EXISTS (

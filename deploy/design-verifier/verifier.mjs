@@ -1,5 +1,5 @@
 import { ProtectedImpactUnverified, ProtectedDesignRejection, verifyProtectedDesignCandidate } from '../../packages/ui/scripts/design-protected.mjs';
-import { DesignAbsent, DesignBlocked, QueueModeUnconfirmed, VerificationWait } from './provider.mjs';
+import { DesignAbsent, DesignBlocked, QueueModeUnconfirmed, RendererUnavailable, VerificationWait } from './provider.mjs';
 
 const decision = ({ found, review, selected }) => ({
   number: found.number, head: found.head, branch: found.branch, writer: found.writer,
@@ -10,7 +10,7 @@ const decision = ({ found, review, selected }) => ({
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400);
 
-export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, signal }) {
+export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, rendererFailure, outage, signal }) {
   let candidate, policy, evidence, conclusion, evidenceState;
   const memberReceipts = [];
   const visual = {};
@@ -46,9 +46,10 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
 
   function failed(err) {
     const blocked = err instanceof DesignBlocked || err instanceof ProtectedDesignRejection;
-    conclusion = blocked ? 'failure' : null;
+    const unavailable = err instanceof RendererUnavailable;
+    conclusion = unavailable ? 'action_required' : blocked ? 'failure' : null;
     evidenceState = err instanceof DesignAbsent ? 'absent' : blocked ? 'blocked' : 'unknown';
-    const reason = err instanceof VerificationWait || err instanceof ProtectedImpactUnverified || blocked ? err.message :
+    const reason = err instanceof VerificationWait || unavailable || err instanceof ProtectedImpactUnverified || blocked ? err.message :
       'Protected verification could not confirm provider or local evidence';
     evidence = { ...event, classification: blocked ? 'visual-or-unknown' : 'pending', reason: publicReason(reason) };
   }
@@ -71,6 +72,14 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       readSceneInventory: () => [],
       measureImpact: async (_event, paths) => {
         if (!runner) {
+          if (rendererFailure) {
+            // The policy mapping needs no renderer: a nonvisual change is still nonvisual during an outage.
+            const measured = await outage.impact(event, paths, git, visual);
+            policy = measured.policy;
+            if (Object.values(measured.paths).some(cases => cases.length))
+              throw new RendererUnavailable(`Visual parity is unavailable: ${rendererFailure}`);
+            return measured;
+          }
           if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable');
           throw new VerificationWait('Protected normal-route impact review is unconfigured for this change');
         }
@@ -134,7 +143,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
                 throw new VerificationWait('The protected original-head receipt changed during the check');
             }
           }
-          if (!runner.policyIsCurrent(visual.policy)) throw new DesignBlocked('The protected route policy changed during the check');
+          if (!(runner ?? outage).policyIsCurrent(visual.policy)) throw new DesignBlocked('The protected route policy changed during the check');
         } catch (err) {
           throw new FreshnessError(err);
         }

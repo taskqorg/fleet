@@ -228,6 +228,7 @@ WITH flagged AS (
      AND jsonb_typeof(h.payload->'activeExecutions')='array' AND NOT (h.payload->'activeExecutions' ? execution.id)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < h.last_seen_at - make_interval(secs => @closed_grace_secs::float8)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8))) AS is_missing_active,
+  execution_offline_reclaimable(execution, @host_offline_run_secs::float8) AS is_host_offline,
   (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
@@ -285,13 +286,14 @@ SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolea
   WHEN closed_offline THEN 'process_closed_host_offline'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_missing_active THEN 'missing_from_host_active_executions'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_silent_host_job THEN 'silent_host_job'
+  WHEN closed_at IS NULL AND NOT terminal_queued AND is_host_offline THEN 'host_offline'
   WHEN closed_at IS NULL AND lost_retirement_host THEN 'retirement_host_offline'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_unconfirmed THEN 'unconfirmed_expired'
   WHEN is_orphan_step THEN 'orphan_pipeline_step'
  END::text AS cause
 FROM flagged
 WHERE is_outbox_failed OR is_terminal_cmd OR is_teardown OR is_host_removed OR closed_missing OR closed_offline
- OR (closed_at IS NULL AND (lost_retirement_host OR (NOT terminal_queued AND (is_missing_active OR is_silent_host_job OR is_unconfirmed))))
+ OR (closed_at IS NULL AND (lost_retirement_host OR (NOT terminal_queued AND (is_missing_active OR is_silent_host_job OR is_host_offline OR is_unconfirmed))))
  OR is_orphan_step
 ORDER BY seq;
 
@@ -551,3 +553,10 @@ UPDATE task SET wait_reason=sqlc.narg(wait_reason), updated_at=now() WHERE id= @
 SELECT id, coalesce(jsonb_array_length(CASE WHEN jsonb_typeof(payload->'activeExecutions') = 'array' THEN payload->'activeExecutions' END), 0)::int AS runs
 FROM host_observation WHERE jsonb_typeof(payload->'drain') = 'object'
  AND last_seen_at > now() - make_interval(secs => @secs::float8) ORDER BY seq;
+
+-- name: ExecutionOfflineReclaimable :one
+-- Whether the run is one no offline host can finish (execution_offline_reclaimable): the stop settles it here.
+SELECT execution_offline_reclaimable(e, @offline_secs::float8)::boolean AS reclaimable FROM execution e WHERE e.id=sqlc.arg(id)::text;
+
+-- name: HostOfflineFacts :one
+SELECT f.last_seen::timestamptz AS last_seen, f.name::text AS name FROM host_offline_facts(sqlc.arg(id)::text) f;
