@@ -140,6 +140,8 @@ test('repin.sh re-pins across a release change, refuses while the broker is busy
   // A failed activation leaves the pin files written but is still drift, and the next run retries it.
   writeFileSync(p('fail'), '');
   assert.notEqual(sh().status, 0);
+  assert.equal(JSON.parse(readFileSync(p('etc/capture-installation.json'))).producer.version, '1.261216.0', 'no pin file is written before the switch');
+  assert.equal(realpathSync(p('current')), realpathSync(p('releases/v1.261216.0')));
   assert.equal(sh('--check').status, 1);
   spawnSync('rm', [p('fail')]);
   assert.equal(sh().status, 0);

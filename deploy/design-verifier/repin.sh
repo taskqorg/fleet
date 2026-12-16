@@ -45,16 +45,18 @@ active() { pin --check && [ "$(readlink -f "$current")" = "$(readlink -f "$relea
 if [ "$mode" = --check ]; then active; exit; fi
 if active 2>/dev/null; then echo "pin is current for $version"; exit 0; fi
 if systemctl is-active --quiet fleet-design-vm.service; then echo 'broker busy' >&2; exit 75; fi
+# One transaction. The pin files are written last, after the release is extracted, installed and `current` is
+# switched; a step that fails leaves `active` false, so --check and the timer report drift and retry.
+rel=$releases/v$version
+if [ ! -d "$rel" ]; then
+  rm -rf "$rel.new"; mkdir -p "$rel.new"
+  tar -xzf "$archive" -C "$rel.new" --no-same-owner
+  mv -T "$rel.new" "$rel"
+fi
+FLEET_REPIN=1 sh "$rel/deploy/design-verifier/install.sh"
 [ -f "$golden" ] || sh "$here/build-golden.sh" "$stage" "$BASE_IMAGE" "$golden"
 install -m 0644 "$golden" "$opt/image.qcow2.new"
 mv -f "$opt/image.qcow2.new" "$opt/image.qcow2"
 pin
-# The verifier checks its own signed commit against vm-backend.json: switch it to this release, as install.sh does.
-rel=$releases/v$version
-if [ ! -d "$rel" ]; then
-  mkdir -p "$rel.new"
-  tar -xzf "$archive" -C "$rel.new" --no-same-owner
-  mv -T "$rel.new" "$rel"
-fi
-sh "$rel/deploy/design-verifier/install.sh"
+systemctl restart fleet-design-verifier.service
 active

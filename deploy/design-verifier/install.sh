@@ -14,7 +14,8 @@ esac
 }
 /usr/bin/node --input-type=module -e 'import { readFileSync } from "node:fs"; const { commit } = JSON.parse(readFileSync("release.json", "utf8")); if (!/^[0-9a-f]{40}$/.test(commit)) process.exit(1)'
 /usr/bin/node --check deploy/design-verifier/service.mjs
-/usr/bin/node deploy/design-verifier/check-pin.mjs release.json
+# repin.sh switches the release first and writes the pin after it: it sets FLEET_REPIN and restarts the verifier itself.
+[ -n "${FLEET_REPIN:-}" ] || /usr/bin/node deploy/design-verifier/check-pin.mjs release.json
 install -m 0644 deploy/design-verifier/fleet-design-verifier.service /etc/systemd/system/fleet-design-verifier.service
 ln -sfn "$release" "$base/.current"
 mv -Tf "$base/.current" "$base/current"
@@ -23,4 +24,4 @@ systemctl daemon-reload
 systemctl enable fleet-design-repin.timer
 systemctl start fleet-design-repin.timer
 systemctl enable fleet-design-verifier.service
-systemctl restart fleet-design-verifier.service
+[ -n "${FLEET_REPIN:-}" ] || systemctl restart fleet-design-verifier.service
