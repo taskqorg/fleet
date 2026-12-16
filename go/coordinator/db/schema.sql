@@ -1757,6 +1757,12 @@ CREATE TABLE store (
   "updated_at" timestamp with time zone NOT NULL,
   "holder" text
 );
+CREATE TABLE system_setting (
+  "key" text NOT NULL,
+  "value" jsonb NOT NULL,
+  "updated_by" text NOT NULL,
+  "updated_at" timestamp with time zone NOT NULL
+);
 CREATE TABLE task (
   "id" text NOT NULL,
   "project_id" text,

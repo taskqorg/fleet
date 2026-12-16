@@ -114,3 +114,5 @@ If a newer saved revision supersedes an acknowledged save, the editor keeps the 
 Creation fields become editable only after the validated actor scope and any authored draft have been restored. A late initialization cannot overwrite input typed into an already usable form; an authored project ID is never used as an authorization lookup.
 
 The [acceptance scene](../../../packages/ui/book/scenes/pages/projects/acceptance/scene.json) shows the project overview question card and the task detail decision.
+
+Who works lists the project's own role assignments first, each against the system default it replaces, then folds the inherited defaults. Its pencil opens the roles editor alone (Save roles): per role, Use default, Set profile or Block role. The mode is explicit state set only by that choice; clearing the profile or typing `none` keeps the field, and Save waits for a profile. Block role says that Fleet refuses new tasks that require the role. The [role defaults scene](../../../packages/ui/book/scenes/pages/projects/role-defaults/scene.json) shows the summary, the editor and a blocked role (owner selection Q-FLT-1842).

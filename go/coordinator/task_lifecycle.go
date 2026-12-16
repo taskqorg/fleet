@@ -1011,7 +1011,8 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, "", "",
 				"Fleet found no retained primary execution or queued work for this task.", "missing_result")
 		}
-		if t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingResult {
+		// t is the task before settling: a never-run task settling just put back in the queue has no result to recover.
+		if state == "waiting" && t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingResult {
 			open, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 			if err != nil || len(open) != 0 {
 				return "acceptance pending", time.Time{}, err

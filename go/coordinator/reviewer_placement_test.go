@@ -339,10 +339,19 @@ func TestFleetReviewPlacement(t *testing.T) {
 	legacy := doc{"projectId": "hello-world", "preset": "review", "requestId": "legacy", "text": "Review the invented legacy candidate"}
 	var reply contract.SessionStartReply
 	e.opInto(t, "session_start", legacy, e.ownerHeaders(), &reply)
-	if got, _ := jsonText(reply.ProfileId); got != claudeReviewProfile {
-		t.Fatalf("legacy Review resolved to %q", got)
+	// hello-world maps no reviewer role: the system default reviewer role plays it, so the reviewer is chosen at dispatch
+	// like any project's mapped reviewer (T-FLT-1125), instead of the preset's fixed Claude fallback.
+	if got, _ := jsonText(reply.Role); got != "reviewer" {
+		t.Fatalf("legacy Review resolved to role %q: %+v", got, reply)
 	}
-	legacy["reviewer"], legacy["requestId"] = "auto", "no-cross-project"
+	// A project that blocks the reviewer role (roles.reviewer is none) maps no reviewer: an explicit choice is refused.
+	if code, body := e.callJSON(t, "POST", "/api/ops/project_create", doc{"requestId": "blocked-review", "id": "blocked-review", "content": doc{
+		"settings":     doc{"id": "blocked-review", "name": "blocked-review", "roles": doc{"reviewer": "none"}, "contextFiles": []string{"rules.md"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented blocked reviewer."}},
+	}}, e.ownerHeaders()); code != 200 {
+		t.Fatalf("blocked reviewer project: %d %v", code, body)
+	}
+	legacy["projectId"], legacy["reviewer"], legacy["requestId"] = "blocked-review", "auto", "no-cross-project"
 	if code, body := e.callJSON(t, "POST", "/api/ops/session_start", legacy, e.ownerHeaders()); code != 400 {
 		t.Fatalf("project without a reviewer role accepted an explicit choice: %d %v", code, body)
 	}
