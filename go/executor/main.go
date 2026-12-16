@@ -85,6 +85,17 @@ func openJournal(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// openJournalReader: a read-only handle for the host report. WAL readers never wait for the writer, so a long
+// transaction or a slow fsync on the main handle cannot hold the report back.
+func openJournalReader(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(1000)&_pragma=query_only(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(2)
+	return db, nil
+}
+
 // journalSections: journal.sql split at its "-- version N" lines, numbers strictly increasing from 1; a header written any
 // other way is an error, never silently part of the previous section.
 func journalSections() ([]string, error) {

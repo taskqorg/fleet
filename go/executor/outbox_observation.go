@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"sort"
@@ -14,9 +15,9 @@ import (
 var journalObservationEpoch = newID()
 var journalObservationPosition atomic.Int64
 
-func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
+func outboxSnapshot(ctx context.Context, db *sql.DB) (*contract.OutboxSnapshot, error) {
 	position := journalObservationPosition.Add(1)
-	rows, err := db.Query(`SELECT route, enqueued_at, attempts, last_error,
+	rows, err := db.QueryContext(ctx, `SELECT route, enqueued_at, attempts, last_error,
 		CASE WHEN json_valid(body) THEN json_extract(body,'$.executionId') END,
 		CASE WHEN route=? AND json_valid(body) THEN
 			coalesce(json_extract(body,'$.status') IN ('completed','failed','stopped')

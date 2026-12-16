@@ -33,6 +33,9 @@ type executor struct {
 	updateDrain   updatedrain.Gate
 	stopCtx       context.Context
 	db            *sql.DB
+	obsDB         *sql.DB // the host report's own journal reader: a WAL read never waits behind e.db's transaction
+	lastActive    atomic.Pointer[[]string]
+	lastSendMs    atomic.Int64 // when the last host poll left for the coordinator; the stall watchdog reads it
 	ex            execer // db, or the open transaction
 	root          string
 	url           string
@@ -279,6 +282,12 @@ func runExecutor() error {
 	if err != nil {
 		return err
 	}
+	if r, err := openJournalReader(journal); err == nil {
+		defer r.Close()
+		e.obsDB = r
+	} else {
+		fmt.Fprintf(os.Stderr, "executor: report reader unavailable, the report reads the main journal handle: %v\n", err)
+	}
 	startTelemetry(root, odb, host)
 	spawnOutbox(odb, url, token, host)
 	if err := os.MkdirAll(sessions, 0o700); err != nil {
@@ -290,6 +299,7 @@ func runExecutor() error {
 	stopCtx, cancelStop := context.WithCancel(context.Background())
 	defer cancelStop()
 	e.stopCtx = stopCtx
+	e.watchPolls(stopCtx, pollStallAfter)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	errtrack.Go("signals", func() { <-sig; shutdown.Store(true); cancelStop() })
@@ -495,30 +505,53 @@ func (e *executor) activeExecutions() []string {
 	if e.db == nil {
 		return out
 	}
-	rows, err := e.db.Query(
+	ctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
+	defer cancel()
+	rows, err := e.readDB().QueryContext(ctx,
 		`SELECT DISTINCT json_extract(body,'$.executionId') FROM commands WHERE terminal=0
 		 UNION
 		 SELECT DISTINCT json_extract(body,'$.executionId') FROM outbox WHERE route=?`,
 		contract.RouteReceipts.Path,
 	)
 	if err != nil {
-		return nil
+		return e.staleActive(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id sql.NullString
 		if err := rows.Scan(&id); err != nil {
-			return nil
+			return e.staleActive(err)
 		}
 		if id.Valid && id.String != "" {
 			out = append(out, id.String)
 		}
 	}
-	if rows.Err() != nil {
-		return nil
+	if err := rows.Err(); err != nil {
+		return e.staleActive(err)
 	}
 	sort.Strings(out)
+	e.lastActive.Store(&out)
 	return out
+}
+
+// journalReadTimeout bounds every journal read of the host report: a blocked journal costs the report a field, never the report.
+var journalReadTimeout = 3 * time.Second
+
+// readDB: the journal handle for host-report reads.
+func (e *executor) readDB() *sql.DB {
+	if e.obsDB != nil {
+		return e.obsDB
+	}
+	return e.db
+}
+
+// staleActive answers a failed read with the last list read; before any read it answers nil (unknown), never an empty list.
+func (e *executor) staleActive(err error) []string {
+	fmt.Fprintf(os.Stderr, "executor: active executions unavailable, reporting the last read: %v\n", err)
+	if p := e.lastActive.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 const hostLoadMemTTL = 15 * time.Second
@@ -590,7 +623,9 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, HostPaths: observeHostPaths(), ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(), AntigravitySandboxProbe: antigravityProof, Readiness: e.observeReadiness(harnessVersions),
 		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
 	if e.db != nil {
-		snapshot, err := outboxSnapshot(e.db)
+		ctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
+		snapshot, err := outboxSnapshot(ctx, e.readDB())
+		cancel()
 		if err == nil {
 			body.Outbox = snapshot
 		} else {
@@ -633,6 +668,7 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 			e.logFirstPoll("outcome", traceID, pollOutcome, a.status)
 		}()
 	}
+	e.lastSendMs.Store(nowMs())
 	if wait > 0 {
 		a = sendPoll(ctx, e.url, e.token, route+"?wait="+wait.String(), payload)
 	} else {
