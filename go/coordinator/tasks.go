@@ -703,15 +703,21 @@ func settleTask(q *Request, id, target string) (string, error) {
 		return state, err
 	}
 	if state == "waiting" {
-		if deref(t.WaitReason) == "dependency" {
-			started, err := q.db().TaskHasStartedExecution(q.ctx(), &id)
-			if err != nil {
+		// A waiting task that never started goes back to the queue, where autostart gives it its first run once what it
+		// waited for (a dependency, a role, a capability) exists. "unblocked" would put it in progress with no run, and
+		// the next pass in recovery with zero runs (T-FLT-1125 dead end).
+		started, err := q.db().TaskHasStartedExecution(q.ctx(), &id)
+		if err != nil {
+			return "", err
+		}
+		if !started {
+			if err := step("dependency_released", ""); err != nil {
 				return "", err
 			}
-			if !started {
-				err := step("dependency_released", "")
-				return state, err
+			if state == "queued" {
+				wakeDispatchAfter(q)
 			}
+			return state, nil
 		}
 		if err := step("unblocked", ""); err != nil {
 			return "", err

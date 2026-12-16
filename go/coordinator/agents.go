@@ -80,15 +80,8 @@ func agentEffective(q *Request, r *contract.AgentEffectiveRequest) (contract.Age
 	jsonRoundTrip(project, &pv)
 	projectRevision := "r" + strconv.FormatInt(pv.Revision, 10)
 	roles := []string{}
-	for role, v := range pv.Settings.Roles {
-		var name string
-		var obj struct {
-			Profile string `json:"profile"`
-		}
-		if json.Unmarshal(v, &name) != nil {
-			json.Unmarshal(v, &obj)
-		}
-		if name == r.Id || obj.Profile == r.Id {
+	for role, id := range presetSettingsOf(withResolvedRoles(q, agentView[projectSettingsView](project).Settings)).Roles { // effective roles
+		if id == r.Id {
 			roles = append(roles, "role:"+role)
 		}
 	}

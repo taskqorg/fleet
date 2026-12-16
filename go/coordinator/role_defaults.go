@@ -15,8 +15,18 @@ import (
 
 // System default roles (docs/designs/fleet-pm-agent.md §4a): system_setting 'default_roles' maps a role to the profile that
 // plays it in every project. A project's settings.roles override it per role and inherit the rest; the profile id
-// roleNone blocks the role in that project. This file is the one place that decides which profile plays a role:
-// projectSettingsOf returns the settings with roles already resolved, so dispatch, presets and session_start share it.
+// roleNone blocks the role in that project.
+//
+// Effective roles: this file is the one place that decides which profile plays a role. Every reader takes settings
+// that passed withResolvedRoles; none reads the authored settings.roles, which only the project editor and its views
+// show (as own or default). The resolved settings come from:
+//   - projectSettingsOf / projectSettingsByID: dispatch, autostart, presets, session_start, task_create guards,
+//     readiness, site grants, Talk to PM, design capture, agent_effective, role-profile listing;
+//   - projectSnapshotOf: the project frozen with a queued run (agent turns, pipeline runs, dispatch of an old run), so
+//     a run keeps the roles it was queued under;
+//   - withResolvedRoles directly where a reader holds a head text (project list setup, site problems, Bugsink).
+//
+// Worker start: workerStart below, the one definition placement and connections use.
 const (
 	defaultRolesKey = "default_roles"
 	roleNone        = "none"
@@ -58,10 +68,11 @@ func resolveRoles(defaults, own map[string]string) (roles map[string]string, blo
 	return roles, blocked
 }
 
-// withResolvedRoles: settings with roles resolved (see resolveRoles) and blockedRoles added; nil stays nil.
+// withResolvedRoles: settings with roles resolved (see resolveRoles) and blockedRoles added; nil stays nil. Settings that
+// already carry blockedRoles are resolved and stay as they are.
 func withResolvedRoles(q *Request, settings rawObject) rawObject {
-	if settings == nil {
-		return nil
+	if settings == nil || jsonGiven(settings["blockedRoles"]) {
+		return settings
 	}
 	roles, blocked := resolveRoles(defaultRoles(q), presetSettingsOf(settings).Roles)
 	out := maps.Clone(settings)
@@ -75,6 +86,31 @@ func roleBlocked(settings rawObject, role string) bool {
 	var blocked []string
 	json.Unmarshal(settings["blockedRoles"], &blocked)
 	return slices.Contains(blocked, role)
+}
+
+// projectSnapshotOf: the project context frozen with a queued run, its settings carrying the effective roles of that
+// moment (a role changed after queueing never changes the run).
+func projectSnapshotOf(q *Request, id string) (rawObject, error) {
+	p, err := projectContext(q, id)
+	if err != nil {
+		return nil, err
+	}
+	out := maps.Clone(p)
+	if settings := agentView[projectSettingsView](p).Settings; settings != nil {
+		out["settings"] = jsonBytes(withResolvedRoles(q, settings))
+	}
+	return out, nil
+}
+
+// workerStart: the one definition of a worker start (T-FLT-1125). A start in the worker role, or a start that names no
+// role and runs the profile the project's effective worker role maps, whatever its access (read-only included).
+// settings are the effective settings the run was queued under (its frozen snapshot), so a role changed after
+// queueing never changes what the run is.
+func workerStart(role, profileID string, settings rawObject) bool {
+	if role != "" {
+		return role == "worker"
+	}
+	return profileID != "" && profileID == presetSettingsOf(settings).Roles["worker"]
 }
 
 const rolesMigratedKey = "roles_migrated_to_defaults"

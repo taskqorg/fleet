@@ -117,11 +117,7 @@ func projectView(q *Request, r *contract.ProjectViewRequest) (contract.ProjectVi
 	}
 	out.Conversations, out.ConversationsTotal = append(out.Conversations, sessions.Sessions...), sessions.Total
 	// Talk to PM opens the project's PM conversation: the newest session on its pm role, among its latest 200.
-	pm := agentView[struct {
-		Settings struct {
-			Roles map[string]string `json:"roles"`
-		} `json:"settings"`
-	}](pc).Settings.Roles["pm"]
+	pm := presetSettingsOf(withResolvedRoles(q, agentView[projectSettingsView](pc).Settings)).Roles["pm"] // effective pm
 	if pm == "" {
 		pm = "pm"
 	}

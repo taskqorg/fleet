@@ -1065,9 +1065,7 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 	if project == nil {
 		return none, fail(404, "Unknown project")
 	}
-	// Setup readiness reads the project's own settings, as the project page does: an inherited default role adds no check.
-	own, _ := projectSettingsByID(q, pid)
-	setup, access := readProjectSetup(q, pid, own)
+	setup, access := readProjectSetup(q, pid, project)
 	out := contract.ProjectReadinessReply{ProjectId: pid, Hosts: []contract.ProjectReadinessHost{}, Setup: &setup, SiteAccess: &access}
 	if valueOr(r.Mode) == contract.ProjectReadinessModeStatus {
 		return out, nil
@@ -1434,7 +1432,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	// A start by the profile the project's worker role resolves to is a worker start: record it once, so placement
 	// does not read the live role mapping later (T-FLT-1125).
-	if role == "" && givenProfile && profileID != "" && profileID == presetSettingsOf(project).Roles["worker"] {
+	if role == "" && givenProfile && workerStart(role, profileID, project) {
 		role = "worker"
 	}
 	if err := machineRequestProfile(q, project, role, profileID, pre, r, machineReview); err != nil {

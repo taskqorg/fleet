@@ -1177,10 +1177,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		_ = lenientDecode(e.ProjectSnapshot, &snap)
 		snapSettings = snap.Settings
 	}
+	var queuedSettings rawObject // the effective settings the run was queued under (projectSnapshotOf), else live
 	if jsonIsObject(snapSettings) {
 		_ = lenientDecode(snapSettings, &settings)
+		queuedSettings = withResolvedRoles(q, recOf(snapSettings))
 	} else if projectID != nil {
-		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
+		queuedSettings = projectSettingsOf(q, *projectID)
+		_ = lenientDecode(jsonBytes(queuedSettings), &settings)
 	}
 	startRepo, siteTargetID, sessionRole := "", "", ""
 	x.nativeFork = e.ForkOfNativeSessionID != ""
@@ -1619,9 +1622,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					checkout = fallbackCheckout
 				}
 			}
-			// A worker (write access in a project) needs the project's checkout like a reviewer: a host without one only
-			// ends the run in no_worktree (T-FLT-1125).
-			worker := deref(projectID) != "" && sessionRole == "worker"
+			// A worker start (role_defaults.go workerStart: by role or by the queued worker profile, any access) needs the
+			// project's checkout like a reviewer: a host without one only ends the run in no_worktree (T-FLT-1125).
+			worker := deref(projectID) != "" && workerStart(sessionRole, prof.ID, queuedSettings)
 			if (x.Reviewer != "" || startRepo != "" || worker) && len(settings.Repos) != 0 && checkout == "" {
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
@@ -3198,7 +3201,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	if pid := deref(d.ProjectID); pid != "" {
 		if !jsonGiven(e.ProjectSnapshot) { // queued before project snapshots: freeze the project as it is now
-			snapObj, err := projectContext(q, pid)
+			snapObj, err := projectSnapshotOf(q, pid)
 			if err != nil {
 				return none, err
 			}

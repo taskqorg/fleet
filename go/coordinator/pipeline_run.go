@@ -190,7 +190,7 @@ func startRun(q *Request, o pipelineStartOptions) (*runRecord, error) {
 	}
 	run.Definitions = []contract.DefinitionRef{ref}
 	if pid := run.project(); pid != "" {
-		ctx, err := projectContext(q, pid)
+		ctx, err := projectSnapshotOf(q, pid)
 		if err != nil {
 			return nil, err
 		}

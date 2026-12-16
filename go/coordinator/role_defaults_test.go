@@ -3,10 +3,15 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func roleProject(t *testing.T, e *testCoordEnv, id string, roles doc) {
@@ -220,5 +225,225 @@ func TestBlockedRolesAndWorkerByProfile(t *testing.T) {
 	if _, changed, err := dropDefaultRoles("site-test", jsonBytes(siteTestBundle(doc{"mode": "web", "targets": []doc{siteTestTarget()}})),
 		map[string]string{"worker": "coding-worker"}); err != nil || !changed {
 		t.Fatalf("drop default roles: changed=%v err=%v", changed, err)
+	}
+}
+
+// setProjectRoles replaces a project's own roles through project_update, the editor's entry point.
+func setProjectRoles(t *testing.T, e *testCoordEnv, id string, roles doc) {
+	t.Helper()
+	var ctx struct {
+		Revision int64 `json:"revision"`
+		Content  doc   `json:"content"`
+	}
+	e.opInto(t, "project_context", doc{"projectId": id}, e.ownerHeaders(), &ctx)
+	settings := ctx.Content["settings"].(map[string]any)
+	if roles == nil {
+		delete(settings, "roles")
+	} else {
+		settings["roles"] = roles
+	}
+	e.opInto(t, "project_update", doc{"projectId": id, "requestId": newID(), "baseRevision": ctx.Revision, "content": ctx.Content},
+		e.ownerHeaders(), &projectWriteResult{})
+}
+
+// T-FLT-1125 replan item 3, through the real entry points: a never-run task waiting on 'no worker role' stays out of
+// recovery while the role is blocked, and the first dispatch pass after the role returns starts it on the default worker.
+func TestNeverRunTaskStartsOnePassAfterRoleFix(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	roleProject(t, e, "late-role", doc{"worker": "none"})
+	task := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by) VALUES($1,'Waits for its worker','late-role','waiting',$2,$3)`,
+		task, noWorkerRole, testOwnerEmail)
+	if err := e.app.dispatchPass(e.ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, wait := taskSessions(t, e, task); n != 0 || wait != noWorkerRole {
+		t.Fatalf("blocked worker: sessions=%d wait=%q; want none and %q", n, wait, noWorkerRole)
+	}
+	// The lifecycle pass over a never-run waiting task never opens a recovery Problem.
+	var disposition string
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		var err error
+		disposition, _, err = decideTaskAction(q, time.Now().UTC(), db.TaskWake{SourceID: task})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var problems int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE work=(SELECT coalesce(code,id) FROM task WHERE id=$1) OR text LIKE '%'||$1||'%'`, task).Scan(&problems); err != nil {
+		t.Fatal(err)
+	}
+	var state, wait string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce(wait_reason,'') FROM task WHERE id=$1`, task).Scan(&state, &wait); err != nil {
+		t.Fatal(err)
+	}
+	if disposition == "recovery problem" || problems != 0 || state == "in_progress" || wait == awaitingRecovery {
+		t.Fatalf("never-run task headed to recovery: disposition=%q problems=%d state=%s wait=%q", disposition, problems, state, wait)
+	}
+	setProjectRoles(t, e, "late-role", nil) // the block is removed: the default worker plays the role
+	if err := e.app.dispatchPass(e.ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if n, profile, wait := taskSessions(t, e, task); n != 1 || profile != "coding-worker" || wait != "" {
+		t.Fatalf("after the fix: sessions=%d profile=%q wait=%q; want one coding-worker session", n, profile, wait)
+	}
+}
+
+// T-FLT-1125 replan item 2: every creation path refuses a task needing a blocked role: the worker block, the designer
+// block for Fleet's visual and unknown tasks, and a bot's run creating a task (a created link, which autostart runs).
+func TestBlockedRoleRefusedOnEveryCreatePath(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	if code, _ := e.callJSON(t, "POST", "/api/ops/project_context", doc{"projectId": "fleet"}, e.ownerHeaders()); code != 200 {
+		roleProject(t, e, "fleet", nil)
+	}
+	setProjectRoles(t, e, "fleet", doc{"designer": "none"})
+	for _, impact := range []string{"visual", "unknown"} {
+		code, body := e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": "fleet", "title": "Visual " + impact,
+			"completionRequirements": doc{"visualImpact": impact}}, e.ownerHeaders())
+		if msg, _ := body["message"].(string); code != 400 || !strings.Contains(msg, "blocks the designer role") {
+			t.Fatalf("%s task with a blocked designer = %d %v", impact, code, body)
+		}
+	}
+	if code, body := e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": "fleet", "title": "Nonvisual",
+		"completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders()); code != 200 {
+		t.Fatalf("nonvisual task with a blocked designer = %d %v", code, body)
+	}
+	const project, bot, session, run = "bot-blocked", "bot-blocked-duty", "bot-blocked-session", "bot-blocked-run"
+	roleProject(t, e, project, doc{"worker": "none"})
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, bot_id) VALUES ($1,$2,$3)`, session, project, bot)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state, session_id, bot_id) VALUES ($1,$2,'agent_run','running',$3,$4)`,
+		run, project, session, bot)
+	// The bot's own run creates the task: it is linked as created (not managed), so autostart would run it.
+	for _, args := range []doc{{"title": "Own task"}} {
+		q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+		q.agent = "execution:" + run
+		_, err := e.app.runOp(q, "task_create", jsonBytes(args), nil)
+		if err == nil || !strings.Contains(err.Error(), "blocks the worker role") {
+			t.Fatalf("bot-created task %v in a blocked project: %v", args, err)
+		}
+	}
+}
+
+// T-FLT-1125 replan item 4: the migration removes a role equal to the default, and a site grant issued for that role
+// keeps matching in Setup and readiness (effective roles), and the PM check reads the inherited pm.
+func TestMigrationKeepsSiteGrantMatching(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	root := t.TempDir()
+	t.Setenv("FLEET_SECRET_DIR", root)
+	dir := filepath.Join(root, "project-browser")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := siteTestTarget()
+	e.opInto(t, "project_create", doc{"id": "site-test", "requestId": "site-migrate", "content": siteTestBundle(doc{"mode": "web", "targets": []doc{target}})},
+		e.ownerHeaders(), &projectWriteResult{})
+	grant := doc{"target": target, "profiles": doc{"worker": "coding-worker"}, "generation": "invented-test-generation-for-site-access",
+		"siteReadOnly": true, "accessFile": "site.env", "headers": doc{"X-Site-Test-Token": "SITE_TOKEN"}}
+	for name, value := range map[string][]byte{"site-test.production.grant.json": jsonBytes(grant), "site.env": []byte("SITE_TOKEN=invented-site-secret\n")} {
+		if err := os.WriteFile(filepath.Join(dir, name), value, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when string) {
+		t.Helper()
+		var readiness contract.ProjectReadinessReply
+		e.opInto(t, "project_readiness", doc{"projectId": "site-test", "mode": "status"}, e.ownerHeaders(), &readiness)
+		// The project page's Setup reads the authored settings: it resolves the roles itself (projectSetupFor).
+		var page struct {
+			Setup      contract.ProjectSetup      `json:"setup"`
+			SiteAccess contract.ProjectSiteAccess `json:"siteAccess"`
+		}
+		e.opInto(t, "project_context", doc{"projectId": "site-test"}, e.ownerHeaders(), &page)
+		for name, view := range map[string]struct {
+			setup  contract.ProjectSetup
+			access contract.ProjectSiteAccess
+		}{"readiness": {*readiness.Setup, *readiness.SiteAccess}, "Setup": {page.Setup, page.SiteAccess}} {
+			if len(view.access.Targets) != 1 || view.access.Targets[0].ReasonCode == "grant_does_not_match" {
+				t.Fatalf("%s, %s: site target = %+v", when, name, view.access.Targets)
+			}
+			for _, c := range view.setup.Checks {
+				if c.Kind == contract.ProjectSetupCheckKindPm && c.ReasonCode == "pm_not_configured" {
+					t.Fatalf("%s, %s: the PM check ignores the inherited pm role", when, name)
+				}
+			}
+		}
+	}
+	check("before migration")
+	lifecycleSQL(t, e, `DELETE FROM system_setting WHERE key=$1`, rolesMigratedKey)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, migrateDefaultRoles); err != nil {
+		t.Fatal(err)
+	}
+	var own struct {
+		Content struct {
+			Settings struct {
+				Roles map[string]string `json:"roles"`
+			} `json:"settings"`
+		} `json:"content"`
+	}
+	e.opInto(t, "project_context", doc{"projectId": "site-test"}, e.ownerHeaders(), &own)
+	if len(own.Content.Settings.Roles) != 0 {
+		t.Fatalf("migration kept roles equal to the default: %v", own.Content.Settings.Roles)
+	}
+	check("after migration")
+}
+
+// T-FLT-1125 replan "one resolver": readers outside dispatch see the effective roles too: agent_effective lists the
+// default-mapped role, and Talk to PM, presets and session_start accept the default profiles.
+func TestEffectiveRolesInAgentEffective(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	roleProject(t, e, "eff", nil)
+	var out contract.AgentEffectiveReply
+	e.opInto(t, "agent_effective", doc{"projectId": "eff", "id": "coding-worker"}, e.ownerHeaders(), &out)
+	if len(out.Layers) == 0 || !slices.Contains(out.Layers[0].Fields, "role:worker") {
+		t.Fatalf("agent_effective role layer = %+v; want role:worker from the default", out.Layers)
+	}
+}
+
+// T-FLT-1125 replan item 7: a profile-only worker start keeps its checkout requirement after the worker role changes,
+// because the run carries the effective roles it was queued under (projectSnapshotOf), and a session that never
+// recorded a role (another start path) is still a worker start by its profile.
+func TestWorkerStartFixedAtQueue(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+	const host = "fixed-host"
+	e.opInto(t, "project_create", doc{"id": "fixed", "requestId": "fixed", "content": doc{
+		"settings": doc{"id": "fixed", "name": "fixed", "contextFiles": []string{"rules.md"},
+			"repos": []doc{{"id": "main", "remote": "https://github.com/taskqorg/invented.git", "forge": "github", "defaultBranch": "main"}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Fixture."}},
+	}}, e.ownerHeaders(), &projectWriteResult{})
+	token := e.registerHost(t, host)
+	if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+		HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), ProjectRoots: []string{"fixed"},
+		Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+	}, map[string]string{"Authorization": "Bearer " + token}); code != 200 {
+		t.Fatalf("poll: %d %v", code, reply)
+	}
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+	 VALUES ('fixed-account','fixed-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": "invented", "readiness": "ready"}}}))
+	var runs []string
+	for _, access := range []string{"write", "read"} {
+		var started contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"projectId": "fixed", "profileId": "coding-worker", "access": access,
+			"requestId": "fixed-" + access, "text": "Do the task."}, e.ownerHeaders(), &started)
+		run, _ := jsonText(started.ExecutionId)
+		runs = append(runs, run)
+	}
+	// The read-only start loses its recorded role, as a session from a path that records none.
+	lifecycleSQL(t, e, `UPDATE session SET payload=payload-'role' WHERE id=(SELECT session_id FROM execution WHERE id=$1)`, runs[1])
+	// The worker role changes after queueing, in the system default and in the project.
+	lifecycleSQL(t, e, `UPDATE system_setting SET value=jsonb_set(value,'{worker}','"claude-worker"') WHERE key=$1`, defaultRolesKey)
+	setProjectRoles(t, e, "fixed", doc{"worker": "antigravity-worker"})
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range runs {
+		var placed string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(host_id,'') FROM execution WHERE id=$1`, run).Scan(&placed); err != nil {
+			t.Fatal(err)
+		}
+		if placed == host {
+			t.Fatalf("run %s placed on a host with no checkout after the worker role changed", run)
+		}
 	}
 }

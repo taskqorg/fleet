@@ -128,7 +128,7 @@ func designCaptureAuthority(q *Request, id, expectedHost string) (contract.Desig
 	if err != nil {
 		return scope, err
 	}
-	if presetSettingsOf(project.object("settings")).Roles["designer"] != designProfileID {
+	if presetSettingsOf(withResolvedRoles(q, project.object("settings"))).Roles["designer"] != designProfileID {
 		return scope, fail(403, "The official Fleet designer role is unavailable")
 	}
 	if q.person == nil {
