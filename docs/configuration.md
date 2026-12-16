@@ -14,7 +14,7 @@ Where each setting lives, how settings resolve, what a project file holds and wh
 | Connection | Service access, accounts, quota pools, permitted use. | Protected credentials; never copied into prompts or definition files. |
 | Assignment | Outcome, inputs, explicit choices, requirements, budget. | Project context and selected definitions. |
 
-The catalogue indexes definitions; it is not another editable copy. A project references a shared profile and adds its own requirements without cloning it. Checked-in files: `config/catalogue.json`, `config/agents/<id>.json`, `config/pipelines/*.json`, `config/projects/<id>/project.json` with `rules.md` ([config/README.md](../config/README.md)).
+The catalogue indexes definitions; it is not another editable copy. A project references a shared profile and adds its own requirements without cloning it. Checked-in files: `config/catalogue.json`, `config/agents/<id>.json`, `config/pipelines/*.json` ([config/README.md](../config/README.md)). Projects are not checked in: they live in the store (`project_create`, `project_update`).
 
 ## Project context
 
@@ -36,7 +36,7 @@ The preparation receipt retains source identities/digests and the exact assemble
 
 ## Project settings
 
-Every setting is per project; absent key means the default below. The coordinator seeds every `config/projects/<id>/project.json` into the definition owner (no fixed list); `projectSettings` in `go/coordinator/projects.go` validates it: a wrong type or enum value fails the project (500 `Invalid project setting <key>`); an unknown key is kept out and listed in `unknownKeys`, never dropped silently.
+Every setting is per project; absent key means the default below. The repository ships no project files; a test configuration's `projects/<id>/project.json` (`tests/fixtures/projects/`) seeds a database that lacks it. `projectSettings` in `go/coordinator/projects.go` validates it: a wrong type or enum value fails the project (500 `Invalid project setting <key>`); an unknown key is kept out and listed in `unknownKeys`, never dropped silently.
 
 | Key | Default | Values and effect |
 |---|---|---|
@@ -105,7 +105,7 @@ Needs seen in the owner's repositories with no setting yet: submodules (pilotq);
 
 ## Project setup
 
-1. Write `config/projects/<id>/project.json` and `rules.md`: goal, context files, roles, repos, environments, identity, integration.
+1. Create the project with `project_create` (Projects › New) and set its settings and rules with `project_update`: goal, context files, roles, repos, environments, identity, integration.
 2. Bind each repo to a connection; ask an architect for a missing one (missing access is a question).
    A GitHub connection needs these read tools: for the Delivery page `pulls_open`, `pulls_closed`, `runs_in_progress`, `runs_queued`, `runs_completed_pr`, `runs_completed_mq` and `releases`; for delivery history (fleet repository) also `pulls_closed_page`, `releases_page`, `workflow_runs_day`, `workflow_runs_sha` and `run_jobs`; for CI runners `org_runners` and `runs_recent`. To find a repository, a GitHub connection has `repos_search` and a GitLab connection `projects_search`. A new connection gets every provider tool. An existing connection does not get a tool that a later release adds to the provider: grant it with `connections_set_tools`. For example, without `runs_completed_pr` Delivery never shows a failed pull request, and without `runs_completed_mq` never one removed from the merge queue.
 3. Creating a project with a repository (or adding a repository) starts checkout and readiness preparation on every eligible online executor automatically (see [Automatic preparation and per-host readiness](#automatic-preparation-and-per-host-readiness)); call `project_prepare_checkout` manually to re-run or target a specific host. Install any separately required toolchains and provision repository access through the existing host credential path.

@@ -464,6 +464,34 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		// the access refusal and avoid applying or retrying the stale receipt.
 		return contract.ReceiptReply{Ok: true}, "", nil
 	}
+	if lost, err := executionMaybe(q, b.ExecutionId); err != nil {
+		return nil, "", err
+	} else if lost != nil && lost.rest["hostOfflineLost"] != nil && lost.terminal() {
+		switch {
+		case c.Kind == "start" || c.Kind == "script":
+			// The coordinator reclaimed or stopped this run while its host was offline: the returning host's work report is
+			// stale. It changes neither the run nor its command; a terminal one stays evidence for task Stop, as for any late
+			// terminal receipt of an ended run.
+			if receiptRank[status] == 3 && locked.Observation == db.ObservationUnconfirmed && executionEnds(string(locked.State)) {
+				if err := q.db().ExecutionRetainTaskStopReceipt(q.ctx(), db.ExecutionRetainTaskStopReceiptParams{
+					ExecutionID: b.ExecutionId, CommandID: c.ID, Status: status,
+				}); err != nil {
+					return nil, "", err
+				}
+			}
+			if err := audit(q, "execution:"+b.ExecutionId, "stale_receipt", nil, c.ID, auditExtra{Reason: "host offline: late " + status + " receipt refused"}); err != nil {
+				return nil, "", err
+			}
+			return contract.ReceiptReply{Ok: true}, "", nil
+		case c.Kind == "stop" && status == "stopped" && c.Status == "stopped" && c.StopDetail == "abandoned":
+			// Reclaim closed the pending stop without the host; the returning host's own receipt is the proof it stopped.
+			c.StopDetail = hostConfirmedStop
+			if err := commandPut(q, &c); err != nil {
+				return nil, "", err
+			}
+			return contract.ReceiptReply{Ok: true}, "", nil
+		}
+	}
 	cur := receiptRank[c.Status]
 	restore := lateStartReceiptCandidate(c, status) &&
 		abandonedAgentRun(locked.Kind, locked.State, locked.Observation, locked.Problem)

@@ -396,6 +396,8 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 	}{
 		{name: "host missing", poll: "1 second", outbox: emptyOutbox, close: journaledClose},
 		{name: "host offline", poll: "2 hours", outbox: emptyOutbox, close: journaledClose},
+		{name: "running run, host unseen past the limit, no close recorded", poll: "11 minutes", outbox: `{"executions":[]}`},
+		{name: "running run, host unseen, outbox still queued", poll: "11 minutes", outbox: `{"executions":[{"executionId":"RUN_ID","depth":2,"terminalQueued":false}]}`, uncertainReason: "may still contain requests"},
 		{name: "host offline with older snapshot", poll: "2 hours", outbox: `{"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
 		{name: "delayed pre-close snapshot", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":1000,"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
 		{name: "sample before durable legacy close", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":2200,"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},

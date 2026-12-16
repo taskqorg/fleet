@@ -1813,6 +1813,14 @@ func agentStopOutcome(q *Request, e *agentExecution) (contract.StopOutcome, erro
 	if len(cs) > 0 {
 		stop = &cs[0]
 	}
+	if e.rest["hostOfflineLost"] != nil && e.terminal() && (stop == nil || stop.Status != "stopped" || stop.StopDetail == "abandoned") {
+		// Settled here because the host cannot answer: only a host's own stop receipt proves its process stopped.
+		o := contract.StopOutcome{Outcome: "unknown", Detail: "unconfirmed", State: e.State}
+		if stop != nil {
+			o.StopCommand = &contract.StopCommandRef{Id: stop.ID, Status: stop.Status}
+		}
+		return o, nil
+	}
 	if e.terminal() {
 		detail := "already_finished"
 		if isTrue(e.StopRequested) && (e.State == "cancelled" || (stop != nil && stop.Status == "stopped")) {

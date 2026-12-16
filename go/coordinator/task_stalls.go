@@ -188,6 +188,7 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 	rows, err := q.db().WorkStallsView(ctx, db.WorkStallsViewParams{
 		Include: append([]string{}, r.ProjectIds...), Exclude: append([]string{}, r.ExcludeProjectIds...),
 		DispatchWaitSecs: executionDispatchWaitLimit.Seconds(), WaitingSecs: executionSilentLimit.Seconds(),
+		HostOfflineSecs: hostOfflineRunLimit.Seconds(),
 	})
 	query.End(err)
 	if err != nil {
@@ -221,6 +222,12 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 			reason = preparingStallReason(row, unhanded[row.ExecutionID], now, scopeOf(q.person) == nil)
 		case "waiting":
 			reason = "The run waits: " + firstString(row.Reason, "no reason recorded")
+		case "host_offline":
+			var seen *time.Time
+			if row.HostLastSeen.Valid {
+				seen = &row.HostLastSeen.Time
+			}
+			reason = "Host offline · " + hostOfflineText(firstString(row.HostName, row.HostID), seen)
 		}
 		out.Stalls = append(out.Stalls, contract.WorkStallRow{
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
