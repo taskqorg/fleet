@@ -5733,92 +5733,131 @@ func TestResumedAwaitingRecoveryGetsRunOrProblem(t *testing.T) {
 	}
 }
 
-// T-FLT-1150: the run after a cancelled never-started run is a first start and is placed with the task's current
-// text, also when the brief is edited while that replacement is preparing, and whether or not the cancelled run left a
-// start command.
+// T-FLT-1150 helpers: a never-started run stopped through the execution_stop operation, and the prompt a run is placed with.
+func neverStartedStopped(t *testing.T, e *testCoordEnv, outcome string) (taskID, sid, run string) {
+	t.Helper()
+	taskID, sid, run = newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, run, "running")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world',title='Fix the widget',expected_outcome=$2 WHERE id=$1", taskID, outcome)
+	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='preparing',observation='confirmed',started_at=NULL WHERE id=$1", run)
+	var out doc
+	e.opInto(t, "execution_stop", doc{"executionId": run}, e.ownerHeaders(), &out)
+	var state string
+	_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text FROM execution WHERE id=$1`, run).Scan(&state)
+	if state != "cancelled" {
+		t.Fatalf("execution_stop left the unplaced run %q", state)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
+	return taskID, sid, run
+}
+
+func placedPrompt(t *testing.T, e *testCoordEnv, runID string) string {
+	t.Helper()
+	var command dispatchStartCommand
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		placed, err := executionGetAs[dispatchExecution](q, runID)
+		if err != nil {
+			return err
+		}
+		command, err = e.app.startCommand(q, &placed, "placement-host", nil)
+		return err
+	}); err != nil {
+		t.Fatalf("placement: %v", err)
+	}
+	var payload struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(command.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	return payload.Text
+}
+
+func wakeForReplacement(t *testing.T, e *testCoordEnv, taskID, sid, previous string) string {
+	t.Helper()
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
+		t.Fatal(err)
+	}
+	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+	var next string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE session_id=$1 AND id<>$2 AND kind='agent_run' AND state<>'cancelled'`, sid, previous).Scan(&next); err != nil {
+		t.Fatalf("no replacement run: %v", err)
+	}
+	return next
+}
+
+// The run after a cancelled never-started run is a first start placed with the task's current text, also when the
+// brief is edited while the replacement prepares, and when the outcome itself says "retained work".
 func TestRunAfterCancelledNeverStartedRunGetsCurrentTaskText(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
-		edited, command bool
+		name, outcome string
+		edited        bool
 	}{
-		{"plain", false, true}, {"edited while preparing", true, true}, {"no start command", false, false}, {"edited, no start command", true, false},
+		{"plain", "Old outcome text", false},
+		{"edited while preparing", "Old outcome text", true},
+		{"outcome says retained work", "retained work", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := openTestCoordinator(t, false)
-			taskID, sid, run := newID(), newID(), newID()
-			lifecycleTask(t, e, taskID, sid, run, "running")
-			lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world',title='Fix the widget',expected_outcome='Old outcome text' WHERE id=$1", taskID)
-			lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
-			lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='cancelled',observation='confirmed',started_at=NULL,ended_at=now() WHERE id=$1", run)
-			if tc.command {
-				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,kind,status,handed_out,payload) VALUES($1,$2,'start','stopped',false,'{}')`, newID(), run)
-			} else { // execution_stop of an unplaced run leaves only a stop command
-				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,kind,status,handed_out,payload) VALUES($1,$2,'stop','stopped',false,'{}')`, newID(), run)
-			}
-			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
-			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
-				t.Fatal(err)
-			}
-			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-			var next string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE session_id=$1 AND id<>$2 AND kind='agent_run'`, sid, run).Scan(&next); err != nil {
-				t.Fatalf("no replacement run: %v", err)
-			}
-			want := "Old outcome text"
+			taskID, sid, run := neverStartedStopped(t, e, tc.outcome)
+			next := wakeForReplacement(t, e, taskID, sid, run)
+			want := tc.outcome
 			if tc.edited {
 				want = "Brief edited while preparing"
-				lifecycleSQL(t, e, "UPDATE task SET expected_outcome=$2 WHERE id=$1", taskID, want)
+				lifecycleSQL(t, e, "UPDATE task SET title='Fix the widget now',expected_outcome=$2 WHERE id=$1", taskID, want)
 			}
-			var command dispatchStartCommand
-			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-				placed, err := executionGetAs[dispatchExecution](q, next)
-				if err != nil {
-					return err
-				}
-				command, err = e.app.startCommand(q, &placed, "placement-host", nil)
-				return err
-			}); err != nil {
-				t.Fatalf("placement: %v", err)
+			text := placedPrompt(t, e, next)
+			title := "Fix the widget"
+			if tc.edited {
+				title = "Fix the widget now"
 			}
-			var payload struct {
-				Text string `json:"text"`
-			}
-			if err := json.Unmarshal(command.Payload, &payload); err != nil {
-				t.Fatal(err)
-			}
-			for _, need := range []string{"Fix the widget", want, "Do the task under the project rules"} {
-				if !strings.Contains(payload.Text, need) {
-					t.Fatalf("prompt lacks %q:\n%s", need, payload.Text)
+			for _, need := range []string{"Task ", title, want, "Do the task under the project rules"} {
+				if !strings.Contains(text, need) {
+					t.Fatalf("prompt lacks %q:\n%s", need, text)
 				}
 			}
-			if strings.Contains(payload.Text, "retained work") || strings.Contains(payload.Text, "Old outcome text") && tc.edited {
-				t.Fatalf("stale or recovery-framed prompt:\n%s", payload.Text)
+			if strings.Contains(text, "Fleet recovery") || strings.Contains(text, "Old outcome text") && tc.edited {
+				t.Fatalf("stale or recovery-framed prompt:\n%s", text)
+			}
+			var turns int
+			_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(max(turns),0) FROM task_recovery WHERE task_id=$1`, taskID).Scan(&turns)
+			if turns != 0 {
+				t.Fatalf("the first start used %d recovery turns", turns)
 			}
 		})
 	}
 }
 
-// T-FLT-1150: a first-start replacement that is also cancelled before handout is replaced by another run, not the same one.
+// A first-start replacement that is also stopped before handout is replaced by another run, not returned again.
 func TestCancelledFirstStartReplacementIsReplacedAgain(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sid, run := neverStartedStopped(t, e, "Old outcome text")
+	second := wakeForReplacement(t, e, taskID, sid, run)
+	var out doc
+	e.opInto(t, "execution_stop", doc{"executionId": second}, e.ownerHeaders(), &out)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
+	third := wakeForReplacement(t, e, taskID, sid, second)
+	if third == second || third == run {
+		t.Fatalf("the cancelled replacement came back: %s", third)
+	}
+	if text := placedPrompt(t, e, third); !strings.Contains(text, "Fix the widget") {
+		t.Fatalf("second replacement lacks the task text:\n%s", text)
+	}
+}
+
+// A task-bound review-head run gets the task text too; the caller's text never replaces it.
+func TestReviewHeadRunGetsTaskText(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	taskID, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, taskID, sid, run, "running")
-	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world',title='Fix the widget' WHERE id=$1", taskID)
-	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
-	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='cancelled',observation='confirmed',started_at=NULL,ended_at=now() WHERE id=$1", run)
-	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
-	for round := 1; round <= 2; round++ {
-		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
-			t.Fatal(err)
+	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world',title='Fix the widget',expected_outcome='Review outcome' WHERE id=$1", taskID)
+	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world',payload=coalesce(payload,'{}'::jsonb)||jsonb_build_object('reviewHead',$2::text) WHERE id=$1", sid, strings.Repeat("b", 40))
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='preparing',started_at=NULL,data=coalesce(data,'{}'::jsonb)||jsonb_build_object('dispatch',jsonb_build_object('input','Begin')) WHERE id=$1", run)
+	text := placedPrompt(t, e, run)
+	for _, need := range []string{"Fix the widget", "Review outcome", "Begin"} {
+		if !strings.Contains(text, need) {
+			t.Fatalf("review-head prompt lacks %q:\n%s", need, text)
 		}
-		runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-		var runs int
-		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE session_id=$1 AND kind='agent_run'`, sid).Scan(&runs)
-		if runs != round+1 {
-			t.Fatalf("after wake %d: %d runs, want %d", round, runs, round+1)
-		}
-		// cancel the replacement before any handout, as an owner would
-		lifecycleSQL(t, e, `UPDATE execution SET state='cancelled',observation='confirmed',started_at=NULL,ended_at=now() WHERE session_id=$1 AND state<>'cancelled'`, sid)
-		lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
 	}
 }
