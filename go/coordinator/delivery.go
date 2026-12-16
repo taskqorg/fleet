@@ -241,6 +241,29 @@ type ghRelease struct {
 		Login string `json:"login"`
 	} `json:"author"`
 }
+
+// headRun keys the latest finished pull_request run of one workflow on one head commit.
+type headRun struct {
+	sha      string
+	workflow int64
+}
+
+// latestRunPerWorkflow: the latest finished pull_request run per head commit and workflow. A head whose latest run of
+// any workflow failed has failed checks (ghWorkflowFailed); a rerun or a later run of the workflow replaces it, so this
+// one rule decides both the pr_failed stage and the run the failed-delivery cause links.
+func latestRunPerWorkflow(runs []ghRun) map[headRun]ghRun {
+	latest := map[headRun]ghRun{}
+	for _, r := range runs {
+		k := headRun{r.HeadSHA, r.Workflow}
+		if o, ok := latest[k]; r.Event == "pull_request" && r.Conclusion != "" && (!ok || r.UpdatedAt > o.UpdatedAt) {
+			latest[k] = r
+		}
+	}
+	return latest
+}
+
+func ghWorkflowFailed(r ghRun) bool { return r.Conclusion == "failure" || r.Conclusion == "timed_out" }
+
 type ghRepo struct {
 	open, closed []ghPull
 	runs         []ghRun
@@ -790,20 +813,10 @@ func deliveryStagesWithMerged(project, repo string, g ghRepo, rollout taskDelive
 	}
 	// The latest finished pull_request run per head commit and workflow: a head whose latest run of any workflow failed
 	// has failed checks (one workflow passing later does not hide another's failure); since is the latest such failure.
-	type headRun struct {
-		sha      string
-		workflow int64
-	}
-	latest := map[headRun]ghRun{}
-	for _, r := range g.finished {
-		k := headRun{r.HeadSHA, r.Workflow}
-		if o, ok := latest[k]; r.Event == "pull_request" && (!ok || r.UpdatedAt > o.UpdatedAt) {
-			latest[k] = r
-		}
-	}
+	latest := latestRunPerWorkflow(g.finished)
 	failedAt, headFrom, checkedAt := map[string]string{}, map[string]string{}, map[string]string{}
 	for k, r := range latest {
-		if (r.Conclusion == "failure" || r.Conclusion == "timed_out") && r.UpdatedAt > failedAt[k.sha] {
+		if ghWorkflowFailed(r) && r.UpdatedAt > failedAt[k.sha] {
 			failedAt[k.sha] = r.UpdatedAt
 		}
 		checkedAt[k.sha] = max(checkedAt[k.sha], r.UpdatedAt)

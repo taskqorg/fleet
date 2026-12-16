@@ -433,6 +433,42 @@ func taskHasUnmergedChange(q *Request, taskID string) (bool, error) {
 	return false, nil
 }
 
+// forgeHostsOfRepo: the distinct forge hosts known to carry repository path repo, from the retained proof, the cached
+// publishing records and the delivery cache keys.
+func forgeHostsOfRepo(repo string, proof db.TaskDeliveryResult, proofErr error) []string {
+	var hosts []string
+	add := func(h string) {
+		h = strings.ToLower(h)
+		if h != "" && !slices.Contains(hosts, h) {
+			hosts = append(hosts, h)
+		}
+	}
+	if proofErr == nil {
+		if pr, err := retainedDelivery(proof); err == nil && strings.EqualFold(pr.Repo, repo) {
+			add(urlHost(pr.URL))
+		}
+	}
+	pubMu.Lock()
+	for _, cached := range pubRecords {
+		if strings.EqualFold(cached.Repo, repo) {
+			add(cached.Host)
+		}
+	}
+	pubMu.Unlock()
+	deliveryMu.Lock()
+	for key := range deliveryLast.repos {
+		if path, gitlab := strings.CutPrefix(key, "gitlab:"); gitlab {
+			if host, r, ok := strings.Cut(path, "/"); ok && strings.EqualFold(r, repo) {
+				add(host)
+			}
+		} else if strings.EqualFold(key, repo) {
+			add("github.com")
+		}
+	}
+	deliveryMu.Unlock()
+	return hosts
+}
+
 // forgeChangeClosed: whether the change of repository repo on forge host, branch and head is known closed without a
 // merge, from the retained delivery proof, the cached publishing record or the last forge read of that repository.
 // Every source must name the same forge: the same path on another host is another change.
@@ -440,11 +476,20 @@ func forgeChangeClosed(q *Request, taskID, provider, host, repo, branch, head st
 	if repo == "" || branch == "" {
 		return false, nil
 	}
-	sameHost := func(h string) bool { return host == "" || strings.EqualFold(h, host) }
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
+	if host == "" {
+		// A legacy audit entry names no host. It stands for the one forge host that carries this path; with several,
+		// the change is unresolved and never proven closed on another host's change.
+		hosts := forgeHostsOfRepo(repo, proof, err)
+		if len(hosts) != 1 {
+			return false, nil
+		}
+		host = hosts[0]
+	}
+	sameHost := func(h string) bool { return strings.EqualFold(h, host) }
 	if err == nil {
 		if pr, err := retainedDelivery(proof); err == nil && pr.Stage == "closed" && pr.MergedAt == "" && sameHost(urlHost(pr.URL)) &&
 			strings.EqualFold(pr.Repo, repo) && pr.Branch == branch && (head == "" || pr.HeadSHA == head) {

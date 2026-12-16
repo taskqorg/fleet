@@ -5352,3 +5352,199 @@ func TestInstalledDeliveryNeverExpiresIntoRecoveryExhausted(t *testing.T) {
 		t.Fatalf("reason %q, open recovery_exhausted Problems %d, error %v", reason, open, err)
 	}
 }
+
+// swapDelivery installs a delivery cache and publishing records for one test and restores them afterwards.
+func swapDelivery(t *testing.T, repos map[string]*deliveryRepo, recs map[string]cachedPublishingRecord) {
+	t.Helper()
+	deliveryMu.Lock()
+	previous := deliveryLast
+	deliveryLast = deliveryState{repos: repos}
+	deliveryMu.Unlock()
+	pubMu.Lock()
+	previousRecs := pubRecords
+	pubRecords = recs
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = previous
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		pubRecords = previousRecs
+		pubMu.Unlock()
+	})
+}
+
+// T-FLT-1121: neither a retained proof nor a code-review audit entry names the change; only the task's own current
+// publishing record shows the failed stage. The cause still comes from the forge read of that change, never from
+// another task's change on the same repository.
+func TestFailedDeliveryCausePublishingRecordOnly(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "succeeded")
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, id, project, awaitingDeliveryProof)
+	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
+	branch := "fleet/" + sid
+	otherBranch := "fleet/" + newID()
+	head, otherHead := strings.Repeat("a", 40), strings.Repeat("e", 40)
+	now := time.Now()
+	rec := func(n int64, b, h string) cachedPublishingRecord {
+		return cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{
+			ProjectId: project, Provider: contract.PublishingProviderGithub, Host: "github.com", Repo: githubPublicRepo, Number: n,
+			Branch: &b, HeadSha: &h, Stage: string(contract.DeliveryStagePrFailed), Url: fmt.Sprintf("https://github.com/%s/pull/%d", githubPublicRepo, n)},
+			observedAt: now}
+	}
+	own, other := rec(42, branch, head), rec(43, otherBranch, otherHead)
+	swapDelivery(t, map[string]*deliveryRepo{githubPublicRepo: {
+		projects: []string{project},
+		ci: deliveryEvidence{ReadAt: now, OpenListReadAt: now,
+			Changes: map[int64]deliveryRevision{42: {Branch: branch, Head: head}, 43: {Branch: otherBranch, Head: otherHead}},
+			Runs: []ghRun{{ID: 700, Event: "pull_request", HeadSHA: head, Conclusion: "failure", Workflow: 1, UpdatedAt: "2026-01-01T00:00:01Z"},
+				{ID: 701, Event: "pull_request", HeadSHA: otherHead, Conclusion: "failure", Workflow: 1, UpdatedAt: "2026-01-01T00:00:09Z"}}},
+	}}, map[string]cachedPublishingRecord{
+		publishingRecordKey(project, own.PublishingRecord): own, publishingRecordKey(project, other.PublishingRecord): other})
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		got := failedDeliveryCause(q, task)
+		if !strings.Contains(got, "actions/runs/700") || !strings.Contains(got, head) || strings.Contains(got, "701") || strings.Contains(got, otherHead) {
+			t.Errorf("cause = %q, want the own change's failed run only", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// T-FLT-1121: the linked run is the one that keeps the head at pr_failed: the latest run of a workflow decides, so a
+// later startup_failure or a rerun that passed never leaves an older failure linked.
+func TestFailedDeliveryCauseLinksTheFailingWorkflowRun(t *testing.T) {
+	const head = "1111111111111111111111111111111111111111"
+	run := func(id, wf int64, conclusion, at string) ghRun {
+		return ghRun{ID: id, Event: "pull_request", HeadSHA: head, Conclusion: conclusion, Workflow: wf, UpdatedAt: at, Attempt: 1}
+	}
+	for _, tc := range []struct {
+		name string
+		runs []ghRun
+		want int64 // 0: no run link
+	}{
+		{"later startup_failure replaces the workflow's failure", []ghRun{run(1, 1, "failure", "2026-01-01T00:00:01Z"),
+			run(2, 1, "startup_failure", "2026-01-01T00:00:05Z"), run(3, 2, "failure", "2026-01-01T00:00:02Z")}, 3},
+		{"rerun that passed supersedes the failure", []ghRun{run(1, 1, "failure", "2026-01-01T00:00:01Z"),
+			run(1, 1, "success", "2026-01-01T00:00:04Z"), run(3, 2, "timed_out", "2026-01-01T00:00:02Z")}, 3},
+		{"renamed workflow keeps its id", []ghRun{run(1, 7, "failure", "2026-01-01T00:00:01Z"),
+			run(2, 7, "failure", "2026-01-01T00:00:03Z")}, 2},
+		{"action_required is no failed stage", []ghRun{run(1, 1, "action_required", "2026-01-01T00:00:01Z")}, 0},
+		{"unfinished run is no failure", []ghRun{run(1, 1, "", "2026-01-01T00:00:01Z")}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := latestRunPerWorkflow(tc.runs)
+			var shown ghRun
+			for k, r := range got {
+				if k.sha == head && ghWorkflowFailed(r) && (r.UpdatedAt > shown.UpdatedAt || r.UpdatedAt == shown.UpdatedAt && r.ID > shown.ID) {
+					shown = r
+				}
+			}
+			if shown.ID != tc.want {
+				t.Errorf("shown run %d, want %d", shown.ID, tc.want)
+			}
+			// The pr_failed stage follows the same rule.
+			g := ghRepo{finished: tc.runs, open: []ghPull{{Number: 1}}}
+			g.open[0].Head.SHA = head
+			items, _, _ := deliveryStagesWithMerged("p", githubPublicRepo, g, taskDeliveryRollout{}, time.Now())
+			if failed := len(items) == 1 && items[0].Stage == contract.DeliveryStagePrFailed; failed != (tc.want != 0) {
+				t.Errorf("stage failed = %t for want %d (%v)", failed, tc.want, items)
+			}
+		})
+	}
+}
+
+// T-FLT-1121: a legacy code-review entry names no forge host. It never proves a change closed when more than one
+// host carries the path; it keeps matching when the path has a single host.
+func TestForgeChangeClosedLegacyEntryWithoutHost(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const repo, branch = "invented/project", "fleet/branch"
+	head := strings.Repeat("a", 40)
+	rec := func(host string, provider contract.PublishingProvider, n int64, state string) cachedPublishingRecord {
+		b, h, s := branch, head, state
+		return cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{ProjectId: "p", Provider: provider, Host: host, Repo: repo,
+			Number: n, Branch: &b, HeadSha: &h, State: &s}}
+	}
+	for _, tc := range []struct {
+		name string
+		recs []cachedPublishingRecord
+		want bool
+	}{
+		{"one host closed", []cachedPublishingRecord{rec("gitlab.example.com", contract.PublishingProviderGitlab, 1, "closed")}, true},
+		{"closed on one of two hosts", []cachedPublishingRecord{rec("gitlab.example.com", contract.PublishingProviderGitlab, 1, "closed"),
+			rec("gitlab.other.example", contract.PublishingProviderGitlab, 2, "open")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recs := map[string]cachedPublishingRecord{}
+			for _, r := range tc.recs {
+				recs[publishingRecordKey("p", r.PublishingRecord)] = r
+			}
+			swapDelivery(t, map[string]*deliveryRepo{}, recs)
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				got, err := forgeChangeClosed(q, newID(), "", "", repo, branch, head)
+				if err != nil || got != tc.want {
+					t.Errorf("closed = %t, %v; want %t", got, err, tc.want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// T-FLT-1121 (from T-FLT-1116): a task waiting for live-check proof with no live check defined and no verification
+// execution leaves the wait in one dispatch cycle: the verification run starts or the wait names its blocker.
+func TestLiveCheckProofWaitWithoutCheckLeavesTheWait(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	for _, tc := range []struct{ name, requirements, outcome string }{
+		{"no live check at all", `{}`, "Deliver the task."},
+		{"landing wait without a check", `{}`, "Deliver the task.\nLanding: wait"},
+		{"check defined, delivery merged not installed", `{"liveCheck":"Read installed status"}`, "Deliver the task."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			now := time.Now().UTC()
+			pr := installedRecoveryTestPR(sid, now.Add(-10*time.Minute))
+			if strings.Contains(tc.name, "not installed") {
+				pr.Stage, pr.InstalledOn = "merged", nil
+			}
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,expected_outcome,completion_requirements,state_at)
+				VALUES($1,$1,$2,'waiting',$3,$4,$5,$6,now()-interval '3 hours')`, id, project, awaitingLiveCheckProof, testOwnerEmail, tc.outcome, tc.requirements)
+			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, id, project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,ended_at,data)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,'{"report":{"outcome":"succeeded"}}')`, run, id, sid, project, testOwnerEmail, now.Add(-time.Minute))
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				if err := retainTaskDelivery(q, task, pr); err != nil {
+					return err
+				}
+				return wakeTask(q, id)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+id, now.Add(time.Second))
+			var state, wait, disposition string
+			var checks, execs int
+			_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,coalesce(wait_reason,''),
+				(SELECT count(*) FROM task_delivery_verification WHERE task_id=$1),
+				(SELECT count(*) FROM execution WHERE task_id=$1),
+				coalesce((SELECT disposition FROM task_wake WHERE id='task:'||$1),'') FROM task WHERE id=$1`, id).Scan(&state, &wait, &checks, &execs, &disposition)
+			if state == "waiting" && wait == awaitingLiveCheckProof && checks == 0 {
+				t.Errorf("still waiting for live-check proof with no verification run (state=%s wait=%q execs=%d disposition=%q)", state, wait, execs, disposition)
+			}
+		})
+	}
+}
