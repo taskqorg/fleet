@@ -206,6 +206,7 @@ jobs:
           node tests/ui/app.check.ts --stability-only
           node tests/ui/rework-note.check.ts
           node tests/ui/live-host-offline.check.ts
+          node tests/ui/design-fixtures.check.mjs
       - name: Tested Git tree ${{ steps.tree.outputs.sha }}
         if: github.event_name == 'pull_request'
         env:

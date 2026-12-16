@@ -67,8 +67,11 @@ function checkLiveAccess({ scopeKey, scenario }, reference) {
       throw new Error('Live, Wall or Access fixture contains an invalid or duplicate read');
   }
   const required = target === '/system/access' ? ['access_status', 'access_grants', 'local_agents'] :
-    target === '/live?wall' ? ['hosts_list'] : ['hosts_list', 'analytics_live_indices'];
-  if (['boot', ...required].some(op => !responses.some(row => row.op === op && row.required && exactKeys(row.request, ''))))
+    ['hosts_list', 'analytics_live_indices'];
+  // Each required read keeps the exact request the view sends (Live asks analytics_live_indices for {triad: true}).
+  const requestOf = op => reference.scenario.responses.find(row => row.op === op && row.required)?.request;
+  if (['boot', ...required].some(op => !responses.some(row => row.op === op && row.required &&
+      isDeepStrictEqual(row.request, requestOf(op)))))
     throw new Error('Live, Wall or Access fixture is missing a required read');
 }
 
