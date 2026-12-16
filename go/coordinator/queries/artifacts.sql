@@ -354,3 +354,9 @@ WHERE a.role = 'diagnostic' AND a.state = 'stored' AND a.tombstoned_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM question q WHERE q.execution_id = e.id AND q.state = 'open')
            AND NOT EXISTS (SELECT 1 FROM artifact pending WHERE pending.execution_id = e.id AND pending.state = 'pending'
                            AND pending.tombstoned_at IS NULL)));
+
+-- name: ArtDesignCaptureBase :one
+-- The retained design capture base of a release: a stored Fleet original with the pinned digest and name.
+SELECT id FROM artifact WHERE project_id = 'fleet' AND scope = 'prod' AND role = 'original' AND state = 'stored'
+  AND deleted_at IS NULL AND content_hash = @content_hash AND name = @name
+ORDER BY seq DESC LIMIT 1;

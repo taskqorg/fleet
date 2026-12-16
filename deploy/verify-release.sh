@@ -22,3 +22,9 @@ fi
 if [ -f "$new/deploy/design-verifier/fleet-design-capture.socket" ]; then
   node --test --test-concurrency=1 "$new/tests/ui/vm-transport.test.mjs"
 fi
+# The capture base the re-pin uses: a depth-one bundle whose one head is this release's commit.
+if [ -f "$new/deploy/design-verifier/service.mjs" ]; then
+  commit=$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' "$new/release.json")
+  heads=$(git bundle list-heads "$new/deploy/design-verifier/base.bundle")
+  [ "$heads" = "$commit refs/heads/release" ] || { echo "base.bundle does not hold release commit $commit" >&2; exit 1; }
+fi

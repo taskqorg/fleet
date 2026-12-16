@@ -1,12 +1,15 @@
 // Re-pin the protected design-verifier VM to one signed Fleet release. Computes every hash itself.
-//   node repin.mjs [--check] --stage DIR --golden FILE --bios FILE --client-uid N --public-key HEX --base-artifact ID [paths]
+//   node repin.mjs [--check] --stage DIR --golden FILE --bios FILE --client-uid N --public-key HEX --base-bundle FILE [paths]
+// FILE after --base-bundle is the release's own depth-one source bundle (./deploy/design-verifier/base.bundle of the
+// signed archive): its head must be the release commit. The coordinator retains it as the capture base artifact.
 // DIR is the updater's retained stage of the release (<state>/renderer/<archive sha>/): release.json, SHA256SUMS,
 // SHA256SUMS.sig, the signed archive and the staged components. The signature is checked before anything is read.
 // Write mode replaces the five files atomically, the coordinator's installation file last; --check writes nothing
 // and exits 1 when any installed file differs from what this release needs.
+import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 // The public key the native updater verifies releases with (deploy/design-verifier/README.md).
 export const RELEASE_KEY = `-----BEGIN PUBLIC KEY-----
@@ -16,11 +19,36 @@ MCowBQYDK2VwAyEAeT+0MVUmjUvvItJGhR3rUqW5PBzvE8QbD9Uq/wjAHlQ=
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const hex = (v, n) => typeof v === 'string' && new RegExp(`^[a-f0-9]{${n}}$`).test(v);
 // Streamed: a golden may be several GiB, beyond what readFileSync accepts.
-function fileSha(path) {
+function streamSha(path) {
   const hash = createHash('sha256'), buffer = Buffer.allocUnsafe(1 << 20), fd = openSync(path, 'r');
   try { for (let n; (n = readSync(fd, buffer, 0, buffer.length, null)) > 0;) hash.update(buffer.subarray(0, n)); }
   finally { closeSync(fd); }
   return hash.digest('hex');
+}
+
+// The timer checks every 10 minutes; a digest is reused while the file keeps its device, inode, size and mtime, so the
+// multi-GiB golden is hashed once per change. A rename keeps the inode: a staged golden swapped in is not hashed again.
+let hashCache = null, hashCachePath = null;
+export function useHashCache(path) {
+  hashCachePath = path;
+  try { hashCache = path ? JSON.parse(readFileSync(path, 'utf8')) : null; } catch { hashCache = {}; }
+  if (path && (typeof hashCache !== 'object' || hashCache === null || Array.isArray(hashCache))) hashCache = {};
+}
+export function saveHashCache() {
+  if (!hashCachePath || !hashCache) return;
+  mkdirSync(dirname(hashCachePath), { recursive: true, mode: 0o700 });
+  writeFileSync(`${hashCachePath}.new`, JSON.stringify(hashCache), { mode: 0o600 });
+  renameSync(`${hashCachePath}.new`, hashCachePath);
+}
+export function fileSha(path) {
+  if (!hashCache) return streamSha(path);
+  const st = statSync(path, { bigint: true });
+  const key = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`;
+  if (hex(hashCache[key], 64)) return hashCache[key];
+  const digest = streamSha(path);
+  for (const k of Object.keys(hashCache)) if (k.startsWith(`${st.dev}:${st.ino}:`)) delete hashCache[k];
+  hashCache[key] = digest;
+  return digest;
 }
 
 export function verifyStage(dir, key = RELEASE_KEY) {
@@ -48,6 +76,7 @@ export function computePin(m) {
   for (const k of ['goldenSha', 'biosSha', 'workerSha', 'probeSha', 'archiveSha'])
     if (!hex(m[k], 64)) throw new Error(`${k} is not a SHA-256`);
   if (!hex(m.publicKey, 64) || !Number.isInteger(m.clientUid) || m.clientUid <= 0) throw new Error('invalid capture client');
+  if (!m.baseBundle || !m.baseBundle.path?.startsWith('/') || !hex(m.baseBundle.sha256, 64)) throw new Error('invalid base bundle');
   // The verifier rejects a config whose runtime differs from the release's build pins (vm-backend.mjs).
   if (m.build && (m.build.files?.['pnpm-lock.yaml']?.split(':')[1] !== runtime.lockSha256 ||
       ['node', 'chromium', 'playwright'].some(k => m.build[k] !== runtime[k])))
@@ -63,7 +92,7 @@ export function computePin(m) {
     'capture.json': json({ version: 1, host: 'pds18-native', clientUid: m.clientUid, publicKey: m.publicKey,
       launchSha256: launchSha, producer, runtime }),
     'vm-backend.json': json({ version: 1, releaseCommit: commit, runtime, launchManifest: launch.toString() }),
-    'capture-installation.json': json({ host: 'pds18-native', baseArtifact: m.baseArtifact, producer, runtime, launchSha256: launchSha }),
+    'capture-installation.json': json({ host: 'pds18-native', baseBundle: m.baseBundle, producer, runtime, launchSha256: launchSha }),
   };
 }
 
@@ -73,8 +102,21 @@ export function measure(a) {
     workerSha: fileSha(join(a.stage, 'vm-guest-worker.mjs')),
     // ponytail: the stock probe is the staged readiness helper; change here if the broker pins another file.
     probeSha: fileSha(join(a.stage, 'vm-readiness.py')),
-    runtimeBytes: readFileSync(a.runtime), clientUid: Number(a.clientUid), publicKey: a.publicKey, baseArtifact: a.baseArtifact,
+    runtimeBytes: readFileSync(a.runtime), clientUid: Number(a.clientUid), publicKey: a.publicKey,
+    baseBundle: baseBundle(a.baseBundle, release.commit),
     build: a.buildPins ? JSON.parse(readFileSync(a.buildPins, 'utf8')) : undefined };
+}
+
+// The release's base bundle must name exactly the release commit as its one head.
+export function baseBundle(path, commit) {
+  const file = resolve(path);
+  let heads;
+  try {
+    heads = execFileSync('git', ['bundle', 'list-heads', file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } }).trim().split('\n');
+  } catch { throw new Error(`${file} is not a readable git bundle`); }
+  if (heads.length !== 1 || heads[0].split(' ')[0] !== commit) throw new Error(`${file} does not hold release commit ${commit}`);
+  return { path: file, sha256: fileSha(file) };
 }
 
 export function targets(a) {
@@ -106,7 +148,7 @@ export function parseArgs(argv) {
     if (!argv[i].startsWith('--') || argv[i + 1] === undefined) throw new Error(`bad argument ${argv[i]}`);
     a[key] = argv[++i];
   }
-  for (const k of ['stage', 'golden', 'bios', 'clientUid', 'publicKey', 'baseArtifact'])
+  for (const k of ['stage', 'golden', 'bios', 'clientUid', 'publicKey', 'baseBundle'])
     if (!a[k]) throw new Error(`--${k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())} is required`);
   return a;
 }
@@ -119,7 +161,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       process.exit(0);
     }
     const a = parseArgs(process.argv.slice(2));
+    useHashCache(a.hashCache);
     const files = computePin(measure(a));
+    saveHashCache();
     const paths = targets(a);
     const stale = drift(files, paths);
     if (a.check) {

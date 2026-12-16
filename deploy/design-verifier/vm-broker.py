@@ -29,6 +29,12 @@ BROKER_SHA = hashlib.sha256(Path(__file__).read_bytes()).digest()
 MANIFEST = '/app/launch.json'
 GOLDEN = '/image/base.qcow2'
 STATE = '/state/work'
+# The re-pin (repin.sh) drains the broker before it swaps the golden, launch manifest and broker files: while its
+# root-owned marker exists no job is admitted. The broker marks each admitted job until it settles, so the re-pin
+# waits for it. The broker marks first and then reads the drain marker; the re-pin drains first and then reads the
+# job marker, so one of them always sees the other.
+REPIN_DRAIN = '/state/repin-drain'
+JOB_ACTIVE = '/state/work/job-active'
 QEMU = '/usr/bin/qemu-system-x86_64'
 QEMU_IMG = '/usr/bin/qemu-img'
 BIOS = '/usr/share/seabios/bios-256k.bin'
@@ -631,6 +637,25 @@ def schedule(listeners, handlers, stop=None):
     protected_waiting = False
     protected_until = 0
     ordered = [path for path in (PROTECTED_SOCKET, CAPTURE_SOCKET) if path in listeners]
+    # No job runs at startup.
+    try:
+        os.unlink(JOB_ACTIVE)
+    except FileNotFoundError:
+        pass
+
+    def admit_drained():
+        # True when the re-pin drains the broker. A marker that cannot be written refuses the job too.
+        try:
+            os.close(os.open(JOB_ACTIVE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600))
+            if not os.path.lexists(REPIN_DRAIN):
+                return False
+        except OSError:
+            pass
+        try:
+            os.unlink(JOB_ACTIVE)
+        except OSError:
+            pass
+        return True
 
     def worker(connection, handler, path):
         nonlocal settled
@@ -654,6 +679,10 @@ def schedule(listeners, handlers, stop=None):
         active = None
         if not settled:
             return False
+        try:
+            os.unlink(JOB_ACTIVE)
+        except OSError:
+            pass
         if protected_waiting:
             protected_waiting = False
             protected_until = time.monotonic() + 45
@@ -673,7 +702,7 @@ def schedule(listeners, handlers, stop=None):
                     incoming.close()
                     return
                 now = time.monotonic()
-                if active is not None or (path == CAPTURE_SOCKET and now < protected_until):
+                if active is not None or (path == CAPTURE_SOCKET and now < protected_until) or admit_drained():
                     if path == PROTECTED_SOCKET:
                         protected_waiting = True
                     frame = b'FVBU\x01' + bytes(35) if path == PROTECTED_SOCKET else b'FDB1'

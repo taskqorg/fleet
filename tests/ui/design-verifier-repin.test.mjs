@@ -1,15 +1,31 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { RELEASE_KEY, computePin, drift, install, measure, targets, verifyStage } from '../../deploy/design-verifier/repin.mjs';
+import { RELEASE_KEY, computePin, drift, fileSha, install, measure, saveHashCache, targets, useHashCache, verifyStage } from '../../deploy/design-verifier/repin.mjs';
 import { validateVMConfig } from '../../deploy/design-verifier/vm-backend.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
-const commit = 'c'.repeat(40);
+// A real source repository: each release is a commit, and its base bundle is made by the release build's own script.
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Invented', GIT_AUTHOR_EMAIL: 'invented@example.invalid',
+  GIT_COMMITTER_NAME: 'Invented', GIT_COMMITTER_EMAIL: 'invented@example.invalid' };
+const git = (cwd, ...args) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+const source = mkdtempSync(join(tmpdir(), 'repin-source-'));
+git(source, 'init', '-q');
+const baseBundleScript = new URL('../../deploy/design-verifier/base-bundle.sh', import.meta.url).pathname;
+// A new commit for one release and its depth-one bundle at out; returns the commit.
+function sourceRelease(version, out) {
+  writeFileSync(join(source, 'VERSION'), version + ' ' + Math.random());
+  git(source, 'add', 'VERSION');
+  git(source, 'commit', '-q', '-m', 'release ' + version);
+  const commit = git(source, 'rev-parse', 'HEAD');
+  const r = spawnSync('sh', [baseBundleScript, source, commit, out], { encoding: 'utf8', env: gitEnv });
+  assert.equal(r.status, 0, r.stderr);
+  return commit;
+}
 const runtime = { chromium: '1', fontSha256: 'a'.repeat(64), imageSha256: 'b'.repeat(64), lockSha256: 'd'.repeat(64), node: '22', playwright: '2' };
 
 function fixture(version = '1.261216.0') {
@@ -18,6 +34,7 @@ function fixture(version = '1.261216.0') {
   const stage = join(dir, 'stage');
   mkdirSync(stage);
   const archive = `fleet-${version}-linux-amd64.tgz`;
+  const commit = sourceRelease(version, join(dir, 'base.bundle'));
   const body = Buffer.from('invented archive ' + version);
   const sums = Buffer.from(`${sha(body)}  ${archive}\n`);
   writeFileSync(join(stage, archive), body);
@@ -29,12 +46,12 @@ function fixture(version = '1.261216.0') {
   for (const [name, bytes] of [['golden.qcow2', 'golden ' + version], ['bios.fd', 'bios'], ['runtime.json', JSON.stringify(runtime)], ['key.pem', publicKey.export({ type: 'spki', format: 'pem' })]])
     writeFileSync(join(dir, name), bytes);
   const args = { stage, golden: join(dir, 'golden.qcow2'), bios: join(dir, 'bios.fd'), runtime: join(dir, 'runtime.json'), key: join(dir, 'key.pem'),
-    clientUid: '1001', publicKey: 'e'.repeat(64), baseArtifact: 'artifact-1', bin: join(dir, 'bin'), render: join(dir, 'render'), verifier: join(dir, 'verifier') };
-  return { dir, args, archiveSha: sha(body), key: publicKey.export({ type: 'spki', format: 'pem' }) };
+    clientUid: '1001', publicKey: 'e'.repeat(64), baseBundle: join(dir, 'base.bundle'), bin: join(dir, 'bin'), render: join(dir, 'render'), verifier: join(dir, 'verifier') };
+  return { dir, args, commit, archiveSha: sha(body), key: publicKey.export({ type: 'spki', format: 'pem' }) };
 }
 
 test('the pin computes every hash itself and its files agree', () => {
-  const f = fixture();
+  const f = fixture(), commit = f.commit;
   const files = computePin(measure(f.args));
   const launch = JSON.parse(files['launch.json']);
   assert.equal(launch.goldenSha256, sha('golden 1.261216.0'));
@@ -51,6 +68,9 @@ test('the pin computes every hash itself and its files agree', () => {
   assert.equal(sha(backend.launchManifest), launchSha);
   assert.deepEqual(installation.producer, { commit, version: '1.261216.0', target: 'linux-amd64' });
   assert.deepEqual(capture.producer, installation.producer);
+  // The coordinator's base is the release's own bundle, by digest: nothing names an artifact.
+  assert.deepEqual(installation.baseBundle, { path: f.args.baseBundle, sha256: sha(readFileSync(f.args.baseBundle)) });
+  assert.equal('baseArtifact' in installation, false);
   assert.match(files['image.env'].toString(), new RegExp(`^IMAGE_SHA256=${sha('golden 1.261216.0')}\nRELEASE_SHA256=${f.archiveSha}\nPROBE_SHA256=${sha('probe')}\n$`));
   // The verifier's own validator accepts the generated config for this release.
   const build = { files: { 'pnpm-lock.yaml': '100644:' + runtime.lockSha256 }, node: '22', chromium: '1', playwright: '2' };
@@ -80,18 +100,23 @@ test('an unsigned or altered release is never pinned', () => {
   const h = fixture();
   writeFileSync(join(h.args.runtime), JSON.stringify({ ...runtime, extra: 1 }));
   assert.throws(() => computePin(measure(h.args)), /unexpected fields/);
+  // A base bundle of another commit, or no bundle at all, is never pinned.
+  const i = fixture(), other = fixture('1.261217.0');
+  assert.throws(() => measure({ ...i.args, baseBundle: other.args.baseBundle }), /does not hold release commit/);
+  writeFileSync(i.args.baseBundle, 'not a bundle');
+  assert.throws(() => measure(i.args), /not a readable git bundle/);
 });
 
 test('the command writes in one run and --check then passes; the README key is the pinned key', () => {
   const f = fixture();
   const script = new URL('../../deploy/design-verifier/repin.mjs', import.meta.url).pathname;
   const argv = ['--stage', f.args.stage, '--golden', f.args.golden, '--bios', f.args.bios, '--runtime', f.args.runtime, '--key', f.args.key,
-    '--client-uid', '1001', '--public-key', 'e'.repeat(64), '--base-artifact', 'artifact-1', '--bin', f.args.bin, '--render', f.args.render, '--verifier', f.args.verifier];
+    '--client-uid', '1001', '--public-key', 'e'.repeat(64), '--base-bundle', f.args.baseBundle, '--bin', f.args.bin, '--render', f.args.render, '--verifier', f.args.verifier];
   assert.equal(spawnSync('node', [script, '--check', ...argv]).status, 1);
   assert.equal(spawnSync('node', [script, ...argv]).status, 0);
   assert.equal(spawnSync('node', [script, '--check', ...argv]).status, 0);
   assert.ok(readFileSync(new URL('../../deploy/design-verifier/README.md', import.meta.url), 'utf8').includes(RELEASE_KEY.split('\n')[1]));
-  for (const sh of ['repin.sh', 'build-golden.sh'])
+  for (const sh of ['repin.sh', 'build-golden.sh', 'base-bundle.sh'])
     assert.equal(spawnSync('sh', ['-n', new URL(`../../deploy/design-verifier/${sh}`, import.meta.url).pathname]).status, 0);
 });
 
@@ -102,18 +127,25 @@ function world() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'repin-sh-')));
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const p = (...a) => join(root, ...a);
-  for (const d of ['state/renderer', 'opt', 'golden', 'base/releases', 'bin', 'etc', 'verifier', 'units', 'stubs', 'runtime', 'tmp'])
+  for (const d of ['state/renderer', 'opt', 'golden', 'base/releases', 'bin', 'etc', 'verifier', 'units', 'stubs', 'runtime', 'tmp', 'render-state/work'])
     mkdirSync(p(d), { recursive: true });
   writeFileSync(p('key.pem'), publicKey.export({ type: 'spki', format: 'pem' }));
   writeFileSync(p('bios.bin'), 'seabios'); writeFileSync(p('runtime.json'), JSON.stringify(runtime)); writeFileSync(p('runtime/x'), 'rt');
   const stub = (name, body) => writeFileSync(p('stubs', name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  // Each systemctl call is logged with the installed pin version and the `current` target at that moment.
+  // Each systemctl call is logged with the drain and job markers, the installed pin version and the `current` target.
+  // The broker is active; a job marked in its state ends after the number of status checks in job-ends-after.
   stub('systemctl', `v=$(sed -n 's/.*"version":"\\([^"]*\\)".*/\\1/p' "${p('etc/capture-installation.json')}" 2>/dev/null)
-echo "$* | pin=$v | current=$(readlink "${p('base/current')}")" >> "${p('systemctl.log')}"
+d=0; [ -e "${p('render-state/repin-drain')}" ] && d=1
+j=0; [ -e "${p('render-state/work/job-active')}" ] && j=1
+echo "$* | drain=$d job=$j | pin=$v | current=$(readlink "${p('base/current')}")" >> "${p('systemctl.log')}"
+if [ "$1" = is-active ] && [ -e "${p('job-ends-after')}" ]; then
+  n=$(cat "${p('job-ends-after')}"); n=$((n - 1)); echo $n > "${p('job-ends-after')}"
+  [ $n -gt 0 ] || rm -f "${p('render-state/work/job-active')}"
+fi
+[ "$1" = is-active ] && [ -e "${p('broker-down')}" ] && exit 3
 [ "$1" = restart ] && [ -e "${p('fail-restart')}" ] && exit 1
 [ "$1 $2" = "enable --now" ] && [ -e "${p('fail-install')}" ] && exit 1
 exit 0`);
-  stub('pgrep', `[ -e "${p('busy')}" ]`);
   stub('id', 'echo 0');
   stub('timeout', 'shift; exec "$@"');
   stub('genisoimage', 'while [ "$1" != -output ]; do shift; done; : > "$2"');
@@ -127,7 +159,7 @@ for a; do case "$a" in file:*) echo GOLDEN-PROVISIONED-OK > "\${a#file:}";; file
     mkdirSync(build);
     cpSync(new URL('../../deploy/design-verifier', import.meta.url).pathname, dv, { recursive: true });
     writeFileSync(join(dv, 'build-inputs.json'), JSON.stringify({ files: { 'pnpm-lock.yaml': '100644:' + runtime.lockSha256 }, node: '22', chromium: '1', playwright: '2' }));
-    const commitN = String(n).repeat(40);
+    const commitN = sourceRelease(version, join(dv, 'base.bundle'));
     writeFileSync(join(build, 'release.json'), JSON.stringify({ version, previous: '', commit: commitN, target: 'linux-amd64' }));
     // This release's own procedure says that it ran, so the handoff to the newest scripts is observable.
     if (marker) writeFileSync(join(dv, 'repin.sh'), readFileSync(join(dv, 'repin.sh'), 'utf8').replace('set -eu\n', `set -eu\necho "$(cd "$(dirname "$0")" && pwd -P)" >> "${p('handoff.log')}"\n`));
@@ -140,15 +172,17 @@ for a; do case "$a" in file:*) echo GOLDEN-PROVISIONED-OK > "\${a#file:}";; file
     writeFileSync(join(stage, 'release.json'), JSON.stringify({ version, commit: commitN, target: 'linux-amd64' }));
     for (const f of ['vm-guest-worker.mjs', 'vm-readiness.py', 'vm-broker.py', 'vm-preflight.py', 'vm-capture.py', 'vm-capture-host.py'])
       writeFileSync(join(stage, f), `${f} ${version}`);
-    releases[version] = { stage, archive: join(stage, archive) };
+    releases[version] = { stage, archive: join(stage, archive), commit: commitN };
   };
   const deploy = version => writeFileSync(p('state/pds18-state.json'), JSON.stringify({ coordinator: { last: { state: 'ok', version } } }));
-  const env = { ...process.env, PATH: `${p('stubs')}:${process.env.PATH}`, TMPDIR: p('tmp'), NODE: process.execPath,
-    FLEET_VERIFIER_BASE: p('base'), SYSTEMD_DIR: p('units'), ETC_RENDER: p('etc'), RENDER_BIN: p('bin'), RELEASE_KEY_FILE: p('key.pem'),
-    CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64), BASE_ARTIFACT: 'a1', BASE_IMAGE: p('base.qcow2'), STATE: p('state'), BIOS: p('bios.bin'),
-    RENDER_OPT: p('opt'), GOLDEN_DIR: p('golden/cache'), RUNTIME_DIR: p('runtime'),
-    PIN_PATHS: `--bin ${p('bin')} --render ${p('etc')} --verifier ${p('verifier')} --runtime ${p('runtime.json')} --key ${p('key.pem')}` };
-  delete env.REPIN_HANDOFF;
+  // repin.env is written once, as on PDS18, and names no release.
+  writeFileSync(p('etc/repin.env'), `CLIENT_UID=1001\nPUBLIC_KEY=${'e'.repeat(64)}\nBASE_IMAGE=${p('base.qcow2')}\n`);
+  const env = { ...process.env, PATH: `${p('stubs')}:${process.env.PATH}`, TMPDIR: p('tmp'), NODE: process.execPath, REPIN_ENV: p('etc/repin.env'),
+    FLEET_VERIFIER_BASE: p('base'), SYSTEMD_DIR: p('units'), ETC_RENDER: p('etc'), RENDER_BIN: p('bin'), VERIFIER_ETC: p('verifier'), RELEASE_KEY_FILE: p('key.pem'),
+    STATE: p('state'), BIOS: p('bios.bin'), RENDER_OPT: p('opt'), GOLDEN_DIR: p('golden/cache'), RUNTIME_DIR: p('runtime'),
+    RENDER_STATE: p('render-state'), REPIN_LOCK: p('repin.lock'), HASH_CACHE: p('cache/hashes.json'), DRAIN_WAIT: '30',
+    PIN_PATHS: `--runtime ${p('runtime.json')} --key ${p('key.pem')}` };
+  for (const k of ['REPIN_HANDOFF', 'CLIENT_UID', 'PUBLIC_KEY', 'BASE_IMAGE', 'BASE_ARTIFACT']) delete env[k];
   // The documented command: /opt/fleet-design-verifier/current/deploy/design-verifier/repin.sh
   const documented = p('base/current/deploy/design-verifier/repin.sh');
   const run = (script, ...args) => spawnSync('sh', [script, ...args], { encoding: 'utf8', env });
@@ -162,8 +196,11 @@ for a; do case "$a" in file:*) echo GOLDEN-PROVISIONED-OK > "\${a#file:}";; file
   const pinFiles = () => [p('bin/launch.json'), p('bin/capture.json'), p('etc/image.env'), p('verifier/vm-backend.json'), p('etc/capture-installation.json')]
     .map(f => { try { return readFileSync(f, 'utf8'); } catch { return null; } });
   const pinned = () => JSON.parse(readFileSync(p('etc/capture-installation.json'))).producer.version;
-  const current = () => realpathSync(p('base/current'));
-  return { p, env, release, releases, deploy, run, repin, extract, pinFiles, pinned, current, touch: f => writeFileSync(p(f), ''), rm: f => rmSync(p(f), { force: true }) };
+  const current = () => { try { return realpathSync(p('base/current')); } catch { return null; } };
+  // What the broker, the verifier and the coordinator read: unchanged unless a re-pin completes its swap.
+  const live = () => [...pinFiles(), ...['opt/image.qcow2', 'bin/vm-broker.py', 'bin/vm-preflight.py', 'bin/vm-capture.py', 'bin/vm-capture-host.py']
+    .map(f => { try { return readFileSync(p(f), 'utf8'); } catch { return null; } }), current()];
+  return { p, env, live, release, releases, deploy, run, repin, extract, pinFiles, pinned, current, touch: f => writeFileSync(p(f), ''), rm: f => rmSync(p(f), { force: true }) };
 }
 
 test('the documented command re-pins old -> new as one transaction: pin files last, a failed step stays drift and is retried', () => {
@@ -173,10 +210,6 @@ test('the documented command re-pins old -> new as one transaction: pin files la
   w.deploy('1.261216.0');
   const first = w.extract('1.261216.0');
   { const r = w.run(first, '--check'); assert.equal(r.status, 1, r.stderr); }
-  w.touch('busy');
-  assert.equal(w.run(first).status, 75);
-  assert.equal(existsSync(w.p('etc/capture-installation.json')), false, 'a busy broker changes nothing');
-  w.rm('busy');
   { const r = w.run(first); assert.equal(r.status, 0, r.stderr); }
   assert.equal(w.current(), w.p('base/releases/v1.261216.0'));
   // (c) install.sh installs and enables the re-pin timer; the documented command now resolves to a release with repin.sh.
@@ -204,11 +237,14 @@ test('the documented command re-pins old -> new as one transaction: pin files la
   assert.equal(w.current(), w.p('base/releases/v1.261216.0'));
   assert.equal(w.repin('--check').status, 1);
   w.rm('fail-install');
-  // A failed golden build after the switch: still no pin file written, still drift.
+  // A failed golden build: everything is staged first, so the old broker files, launch.json, golden and `current` stay.
+  rmSync(w.p('golden/cache/1.261217.0.qcow2'), { force: true });
+  const old = w.live();
   w.touch('fail-qemu');
   assert.notEqual(w.repin().status, 0);
-  assert.deepEqual(w.pinFiles(), before, 'no pin file is written before the golden exists');
-  assert.equal(w.current(), w.p('base/releases/v1.261217.0'));
+  assert.deepEqual(w.live(), old, 'a failed build changes nothing the broker, verifier or coordinator reads');
+  assert.equal(w.current(), w.p('base/releases/v1.261216.0'));
+  assert.equal(existsSync(w.p('render-state/repin-drain')), false, 'the broker was never drained for a failed build');
   assert.equal(w.repin('--check').status, 1);
   w.rm('fail-qemu');
   // A failing verifier restart after the pin is written is drift too.
@@ -221,6 +257,7 @@ test('the documented command re-pins old -> new as one transaction: pin files la
   { const r = w.repin('--check'); assert.equal(r.status, 0, r.stderr); }
   assert.equal(w.pinned(), '1.261217.0');
   assert.equal(readFileSync(w.p('bin/vm-broker.py'), 'utf8'), 'vm-broker.py 1.261217.0');
+  assert.equal(existsSync(w.p('render-state/repin-drain')), false, 'the broker is admitting jobs again');
   assert.equal(w.current(), w.p('base/releases/v1.261217.0'));
   // (a) order: install.sh switched `current` while the old pin was still installed; the pin was in place at restart.
   const lines = log().trim().split('\n');
@@ -234,6 +271,105 @@ test('the documented command re-pins old -> new as one transaction: pin files la
   assert.equal(w.repin('--check').status, 1);
   assert.equal(w.repin().status, 0);
   assert.equal(w.repin('--check').status, 0);
+});
+
+test('two consecutive releases re-pin with no repin.env change: the base comes from each signed release', () => {
+  const w = world();
+  w.release('1.261216.0', 1); w.release('1.261217.0', 2); w.release('1.261218.0', 3);
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  const settings = readFileSync(w.p('etc/repin.env'));
+  w.deploy('1.261216.0');
+  assert.equal(w.run(w.extract('1.261216.0')).status, 0);
+  for (const version of ['1.261217.0', '1.261218.0']) {
+    w.deploy(version);
+    const r = w.repin();
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(w.repin('--check').status, 0);
+    const installation = JSON.parse(readFileSync(w.p('etc/capture-installation.json')));
+    const bundle = w.p('base/releases', 'v' + version, 'deploy/design-verifier/base.bundle');
+    assert.deepEqual(installation.producer.commit, w.releases[version].commit);
+    assert.deepEqual(installation.baseBundle, { path: bundle, sha256: sha(readFileSync(bundle)) });
+    assert.equal(git(w.p('tmp'), 'bundle', 'list-heads', bundle), `${w.releases[version].commit} refs/heads/release`);
+  }
+  assert.deepEqual(readFileSync(w.p('etc/repin.env')), settings, 'nobody edited repin.env');
+});
+
+test('one re-pin at a time: a second run waits for the lock holder and changes nothing', async () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  w.deploy('1.261216.0');
+  const first = w.extract('1.261216.0');
+  const before = w.live();
+  // Another re-pin (a manual run beside the timer) holds the lock.
+  const holder = spawn('flock', [w.p('repin.lock'), 'sh', '-c', `touch "${w.p('held')}"; sleep 30`], { stdio: 'ignore', detached: true });
+  try {
+    for (let i = 0; i < 100 && !existsSync(w.p('held')); i++) await new Promise(r => setTimeout(r, 50));
+    assert.ok(existsSync(w.p('held')));
+    const r = w.run(first);
+    assert.equal(r.status, 75, r.stderr);
+    assert.match(r.stderr, /another re-pin is running/);
+    assert.deepEqual(w.live(), before);
+    assert.equal(existsSync(w.p('golden/cache/1.261216.0.qcow2')), false, 'the second run did not even build');
+  } finally { process.kill(-holder.pid, 'SIGKILL'); } // the holder and its child, which shares the lock
+  await new Promise(r => holder.exitCode !== null || holder.signalCode ? r() : holder.once('exit', r));
+  // The lock goes with its holder: the next run proceeds.
+  { const r = w.run(first); assert.equal(r.status, 0, r.stderr); }
+});
+
+test('the broker is drained before the swap: a running job finishes first, a job that outlives the wait is retried', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  w.deploy('1.261216.0');
+  const first = w.extract('1.261216.0');
+  // A job the broker admitted keeps running beyond the wait: nothing is swapped, the drain is lifted, exit 75.
+  w.touch('render-state/work/job-active');
+  const before = w.live();
+  { const r = spawnSync('sh', [first], { encoding: 'utf8', env: { ...w.env, DRAIN_WAIT: '0' } });
+    assert.equal(r.status, 75, r.stderr); }
+  assert.deepEqual(w.live(), before, 'nothing swapped under a running job');
+  assert.equal(existsSync(w.p('render-state/repin-drain')), false, 'the broker admits jobs again');
+  assert.ok(existsSync(w.p('golden/cache/1.261216.0.qcow2')), 'the golden was staged before the drain');
+  // The job ends after two status checks: the re-pin waited for it, under the drain, and swapped only then.
+  writeFileSync(w.p('job-ends-after'), '2');
+  { const r = w.run(first); assert.equal(r.status, 0, r.stderr); }
+  const lines = readFileSync(w.p('systemctl.log'), 'utf8').trim().split('\n');
+  const waits = lines.filter(l => l.startsWith('is-active --quiet fleet-design-vm.service'));
+  assert.ok(waits.length >= 2 && waits.every(l => l.includes('drain=1')), lines.join('\n'));
+  assert.match(waits[0], /job=1/);
+  const switched = lines.findIndex(l => l.startsWith('enable fleet-design-verifier.service') && l.includes('v1.261216.0') && l.includes('drain=1 job=0'));
+  const restarted = lines.findIndex(l => l.startsWith('restart fleet-design-vm.service') && l.includes('drain=1 job=0') && l.includes('pin=1.261216.0'));
+  assert.ok(switched > lines.indexOf(waits.at(-1)) && restarted > switched, lines.join('\n'));
+  assert.equal(existsSync(w.p('render-state/repin-drain')), false);
+  // A stale job marker of a stopped broker does not hold the re-pin.
+  w.touch('render-state/work/job-active'); w.touch('broker-down');
+  writeFileSync(w.p('opt/image.qcow2'), 'damaged'); // drift, so the next run swaps again
+  { const r = spawnSync('sh', [w.p('base/current/deploy/design-verifier/repin.sh')], { encoding: 'utf8', env: { ...w.env, DRAIN_WAIT: '0' } });
+    assert.equal(r.status, 0, r.stderr); }
+});
+
+test('the timer reuses the golden digest while its inode, size and mtime are unchanged', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repin-hash-'));
+  const file = join(dir, 'image.qcow2'), cache = join(dir, 'cache/hashes.json');
+  writeFileSync(file, 'golden one');
+  utimesSync(file, 1_700_000_000, 1_700_000_000); // whole seconds, so the test can restore the mtime exactly
+  useHashCache(cache);
+  assert.equal(fileSha(file), sha('golden one'));
+  saveHashCache();
+  // Same inode, size and mtime: the cached digest stands, the file is not read.
+  writeFileSync(file, 'golden two');
+  utimesSync(file, 1_700_000_000, 1_700_000_000);
+  useHashCache(cache);
+  assert.equal(fileSha(file), sha('golden one'));
+  // A changed mtime (any rewrite) is hashed again.
+  utimesSync(file, 1_700_000_000, 1_700_000_005);
+  assert.equal(fileSha(file), sha('golden two'));
+  // A rename keeps the inode: the staged golden swapped in is not hashed again.
+  const moved = join(dir, 'moved.qcow2');
+  spawnSync('mv', [file, moved]);
+  assert.equal(fileSha(moved), sha('golden two'));
+  useHashCache(null);
 });
 
 test('the signed-script handoff fails loudly and never falls back to the installed scripts', () => {

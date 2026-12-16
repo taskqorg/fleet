@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -923,3 +924,102 @@ func (b capturePollReadBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 }
 
 func (capturePollReadBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Two consecutive releases are pinned by their signed base bundles alone: the coordinator retains each bundle as the
+// base artifact on first use and reuses it after; nothing names an artifact by hand. A bundle that differs from its
+// pin is never retained.
+func TestDesignCaptureBaseBundleIsRetainedPerRelease(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_GATEWAY_DIR", "")
+	var objects sync.Map
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			objects.Store(r.URL.Path, body)
+			w.Header().Set("ETag", `"fixture"`)
+		case http.MethodGet, http.MethodHead:
+			body, ok := objects.Load(r.URL.Path)
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(body.([]byte)))
+		}
+	}))
+	defer store.Close()
+	old, locations := storeSecretsDir, defaultLocations
+	storeSecretsDir, defaultLocations = t.TempDir(), []string{"base-store-host"}
+	t.Cleanup(func() { storeSecretsDir, defaultLocations = old, locations })
+	if err := os.WriteFile(filepath.Join(storeSecretsDir, "base-store.key"), []byte(`{"accessKeyId":"test","secretAccessKey":"test"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.registerHost(t, "base-store-host")
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO store (id,host_id,bucket,endpoint,state) VALUES ('base-store','base-store-host','fleet',$1,'reachable')`, store.URL); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	runtime := contract.DesignCaptureRuntime{Node: "test", Chromium: "test", Playwright: "test", ImageSHA256: strings.Repeat("1", 64), FontSHA256: strings.Repeat("2", 64), LockSHA256: strings.Repeat("3", 64)}
+	release := func(version, commit, bytes string) designCaptureInstallation {
+		path := filepath.Join(dir, version+".bundle")
+		if err := os.WriteFile(path, []byte(bytes), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return designCaptureInstallation{Host: contract.DesignCaptureHost, BaseBundle: &designCaptureBaseBundle{Path: path, SHA256: sha256hex([]byte(bytes))},
+			Producer: contract.DesignCaptureProducer{Commit: commit, Version: version, Target: "linux-amd64"}, Runtime: runtime, LaunchSHA256: strings.Repeat("5", 64)}
+	}
+	resolve := func(cfg designCaptureInstallation, retain bool) (*Artifact, error) {
+		t.Helper()
+		file := filepath.Join(dir, "capture-installation.json")
+		if err := os.WriteFile(file, jsonBytes(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("FLEET_DESIGN_CAPTURE_INSTALLATION_FILE", file)
+		loaded, err := loadDesignCaptureInstallation()
+		if err != nil {
+			t.Fatalf("installation with a base bundle refused: %v", err)
+		}
+		var got *Artifact
+		err = e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			var err error
+			got, err = designCaptureBase(q, loaded, retain)
+			return err
+		})
+		return got, err
+	}
+	first := release("1.261216.0", strings.Repeat("a", 40), "invented bundle one")
+	if _, err := resolve(first, false); err == nil {
+		t.Fatal("a poll retained a bundle")
+	}
+	a, err := resolve(first, true)
+	if err != nil || a.ContentHash != first.BaseBundle.SHA256 || a.Name != "source-base-v1.261216.0.bundle" || !captureArtifactMatches(a, "", "", designCaptureBaseLimit) {
+		t.Fatalf("first release bundle not retained: %+v %v", a, err)
+	}
+	if again, err := resolve(first, false); err != nil || again.ID != a.ID {
+		t.Fatalf("retained bundle not reused: %+v %v", again, err)
+	}
+	if body, err := artifactBytes(e.ctx, e.app, a.ID, 1<<20); err != nil || string(body) != "invented bundle one" {
+		t.Fatalf("retained bytes differ: %q %v", body, err)
+	}
+	second := release("1.261217.0", strings.Repeat("b", 40), "invented bundle two")
+	b, err := resolve(second, true)
+	if err != nil || b.ID == a.ID || b.ContentHash != second.BaseBundle.SHA256 {
+		t.Fatalf("next release bundle not retained: %+v %v", b, err)
+	}
+	if err := os.WriteFile(second.BaseBundle.Path, []byte("tampered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	third := second
+	third.Producer.Version = "1.261218.0"
+	if _, err := resolve(third, true); err == nil {
+		t.Fatal("a bundle that differs from its pin was retained")
+	}
+	both := first
+	both.BaseArtifact = a.ID
+	file := filepath.Join(dir, "both.json")
+	os.WriteFile(file, jsonBytes(both), 0o644)
+	t.Setenv("FLEET_DESIGN_CAPTURE_INSTALLATION_FILE", file)
+	if _, err := loadDesignCaptureInstallation(); err == nil {
+		t.Fatal("an installation naming both an artifact and a bundle was accepted")
+	}
+}

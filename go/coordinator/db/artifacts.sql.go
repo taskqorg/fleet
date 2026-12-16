@@ -413,6 +413,25 @@ func (q *Queries) ArtDeclareRequired(ctx context.Context, arg ArtDeclareRequired
 	return err
 }
 
+const artDesignCaptureBase = `-- name: ArtDesignCaptureBase :one
+SELECT id FROM artifact WHERE project_id = 'fleet' AND scope = 'prod' AND role = 'original' AND state = 'stored'
+  AND deleted_at IS NULL AND content_hash = $1 AND name = $2
+ORDER BY seq DESC LIMIT 1
+`
+
+type ArtDesignCaptureBaseParams struct {
+	ContentHash string
+	Name        string
+}
+
+// The retained design capture base of a release: a stored Fleet original with the pinned digest and name.
+func (q *Queries) ArtDesignCaptureBase(ctx context.Context, arg ArtDesignCaptureBaseParams) (string, error) {
+	row := q.db.QueryRow(ctx, artDesignCaptureBase, arg.ContentHash, arg.Name)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const artExecution = `-- name: ArtExecution :one
 SELECT id, coalesce(host_id,'')::text AS host_id, project_id, task_id, experiment_id,
  coalesce(data->'requiredArtifacts','[]'::jsonb)::jsonb AS required_artifacts,

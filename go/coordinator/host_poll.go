@@ -756,8 +756,12 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 						continue
 					}
 					current, err := loadDesignCaptureInstallation()
+					var base *Artifact
+					if err == nil {
+						base, err = designCaptureBase(wq, current, false)
+					}
 					producer, runtime := capture.DesignCapture.Producer, capture.DesignCapture.Runtime
-					if err != nil || len(capture.Inputs) != 3 || capture.Inputs[0].ArtifactId != current.BaseArtifact ||
+					if err != nil || len(capture.Inputs) != 3 || capture.Inputs[0].ArtifactId != base.ID ||
 						producer != current.Producer || runtime != current.Runtime || capture.DesignCapture.LaunchSHA256 != current.LaunchSHA256 {
 						if err := stopDesignerCapture(wq, request.Execution, "design-capture-installation-changed"); err != nil {
 							return err
