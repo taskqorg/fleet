@@ -273,6 +273,12 @@ func verifyDesignWriter(q *Request, r *contract.DesignVerifierEvidenceRequest, t
 		t.State == db.TaskStateFailed || t.State == db.TaskStateCompleted {
 		return out, fail(409, "No active design admission for this Fleet task")
 	}
+	// The owner's newest selection governs, sealed or unsealed; an unsealed record in force outranks older sealed offers.
+	if unsealed, inForce, err := unsealedDesignInForce(q, task); err != nil {
+		return out, err
+	} else if inForce {
+		return verifyUnsealedWriter(q, r, task, sources, unsealed)
+	}
 	row, err := q.db().LatestDesignOffer(q.ctx(), &task)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, designVerifierEvidenceAbsent(r)
@@ -374,6 +380,7 @@ func verifyDesignWriter(q *Request, r *contract.DesignVerifierEvidenceRequest, t
 		return out, fail(409, "The Fleet owner selection changed during verification")
 	}
 	out.Number, out.Head, out.Branch, out.Writer, out.Review, out.Recipes = r.Number, r.Head, r.Branch, writer, seal.reply(row), recipes
+	out.Selection = &contract.DesignVerifierSelection{Kind: "sealed", Sha256: seal.Digest, QuestionId: row.ID}
 	return out, nil
 }
 

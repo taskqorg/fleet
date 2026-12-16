@@ -23,6 +23,8 @@ const imagePolicyFile = '/etc/fleet-design-verifier/parity-v2.json';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const fingerprint = value => value === null || typeof value === 'string' && /^100(?:644|755):[a-f0-9]{64}$/.test(value);
+// Fixed clock of the reviewed route fixtures (scripts/app-originals-fixture.ts), used when a policy case sets none.
+export const unsealedClock = Date.parse('2026-11-01T00:00:00Z') + 60_000;
 const scopeKey = value => typeof value === 'string' && /^[a-z0-9/-]+:[a-z0-9-]+$/.test(value);
 const renderedSource = /^(?:app\/src\/|packages\/(?:ui|view-url)\/|docs\/design-system\/)/;
 const conversationRoute = /^\/(?:conversations|home)\/[^/?]+/;
@@ -98,6 +100,25 @@ export function loadPolicy(read = readTrusted) {
     mapping.set(key, row);
   }
   return { hash: sha256(raw), mapping, cases, images };
+}
+
+// The policy case a selected original is compared through. An unsealed owner selection carries no hand-written recipe:
+// Fleet derives it per task from the selected pictures and the case takes it (and the selection's source hash) by code,
+// so the policy's own recipe and sourceSha256 are placeholders. Sealed selections must equal the policy values.
+export function selectedCase(policy, key, entry) {
+  const { original, sourceSha256, recipe } = entry;
+  let s = policy.cases[key];
+  if (s && entry.admission.found.selection?.kind === 'unsealed') {
+    const { clock = unsealedClock, ...rest } = s;
+    if (Number.isSafeInteger(clock)) {
+      s = { ...rest, recipe: original.recipe, sourceSha256 };
+      entry.recipe = { ...recipe, clock };
+    }
+  }
+  if (!s || s.recipe !== original.recipe || s.sourceSha256 !== sourceSha256 ||
+      entry.recipe.timeZone !== 'UTC' || entry.recipe.locale !== 'en-US' || !Number.isSafeInteger(entry.recipe.clock))
+    throw new DesignBlocked('No protected normal-route fixture matches the selected recipe for ' + key);
+  return s;
 }
 
 function worker({ directory, scripts, compareFile }, job, args, bytes, max, timeout, signal, onUnconfirmed) {
@@ -346,11 +367,8 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
         if (await git.fingerprint(event.head, path) !== expected)
           throw new DesignBlocked('The candidate changed a signed build input: ' + path);
       }
-      const scenarios = [...selected].map(([key, { original, sourceSha256, recipe }]) => {
-        const s = policy.cases[key];
-        if (!s || s.recipe !== original.recipe || s.sourceSha256 !== sourceSha256 ||
-            recipe.timeZone !== 'UTC' || recipe.locale !== 'en-US' || !Number.isSafeInteger(recipe.clock))
-          throw new DesignBlocked('No protected normal-route fixture matches the selected recipe for ' + key);
+      const scenarios = [...selected].map(([key, entry]) => {
+        const s = selectedCase(policy, key, entry);
         return isImageFlow(s.flow) ? { ...s, ...resolveImages(s, policy.images) } : s;
       });
       const flows = new Set(scenarios.map(s => s.flow));
@@ -378,7 +396,8 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
         }), 32 * 1024 * 1024, 65_000), reply => reply?.chromium === runtime.chromium && Array.isArray(reply.frames) &&
           reply.frames.length === captureMatrix.length && reply.frames.every(frame => renderedFrame(frame, scenario.flow)));
         const measured = { scopeKey: key, recipe: original.recipe, recipeSha256: recipe.sha256, flow: scenario.flow,
-          selectedSourceSha256: admission.found.sourceSha256, decision: admission.review.digest, frames: [] };
+          selectedSourceSha256: admission.found.sourceSha256, decision: admission.review.digest, frames: [],
+          selection: admission.found.selection ?? { kind: 'sealed', sha256: admission.review.digest, questionId: admission.review.questionId } };
         if (isImageFlow(scenario.flow)) {
           const { surface, entry, image, thumbnail } = scenario;
           measured.imageJourney = { surface, entry, imageSha256: image.sha256, ...(thumbnail && { thumbnailSha256: thumbnail.sha256 }) };

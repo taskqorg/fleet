@@ -14,7 +14,7 @@ import { receiptStore } from '../../deploy/design-verifier/receipts.mjs';
 import { evaluate, evaluateShared, PENDING_LIMIT_MS, settlePending } from '../../deploy/design-verifier/verifier.mjs';
 import { openSite } from '../../deploy/design-verifier/worker/site.mjs';
 import { registerImageOpenSelector } from '../../deploy/design-verifier/worker/image-journey.mjs';
-import { loadPolicy, measureImpact } from '../../deploy/design-verifier/parity.mjs';
+import { loadPolicy, measureImpact, selectedCase, unsealedClock } from '../../deploy/design-verifier/parity.mjs';
 
 test('the pinned Playwright handle query runs the opener engine beyond main-world interception', async () => {
   const require = createRequire(import.meta.url);
@@ -777,4 +777,21 @@ test('the pending rule keys causes by equality, keeps one run clock, and never o
   const one = [{ kind: 'pull_request', number: '9', head: broke }];
   assert.match((await evaluateShared(broke, one, { provider, receipts, checks, now: () => t0 })).reason, /pending clock is unavailable/);
   assert.equal(await receipts.readPending(broke), null);
+});
+
+test('an unsealed owner selection fills the case recipe and source hash by code', () => {
+  const zero = '0'.repeat(64), recipeHash = 'a'.repeat(64), source = 'b'.repeat(64);
+  const policy = { cases: { 'pages/live/app-shell:default': { flow: 'open', recipe: zero, sourceSha256: zero, start: '/live', target: '/live' } } };
+  const entry = selection => ({ original: { recipe: recipeHash }, sourceSha256: source,
+    recipe: { sha256: recipeHash, timeZone: 'UTC', locale: 'en-US' }, admission: { found: { selection } } });
+  const unsealed = entry({ kind: 'unsealed', sha256: source, questionId: 'q' });
+  const s = selectedCase(policy, 'pages/live/app-shell:default', unsealed);
+  assert.equal(s.recipe, recipeHash);
+  assert.equal(s.sourceSha256, source);
+  assert.equal(unsealed.recipe.clock, unsealedClock);
+  // A sealed selection still has to equal the policy's own pins, so the placeholder never matches it.
+  assert.throws(() => selectedCase(policy, 'pages/live/app-shell:default', {
+    ...entry({ kind: 'sealed', sha256: source, questionId: 'q' }), recipe: { timeZone: 'UTC', locale: 'en-US', clock: 1 } }), /No protected normal-route fixture/);
+  // A scope the policy has no case for stays blocked.
+  assert.throws(() => selectedCase(policy, 'pages/live/app-shell:wall', entry({ kind: 'unsealed', sha256: source, questionId: 'q' })), DesignBlocked);
 });
