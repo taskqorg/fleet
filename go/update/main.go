@@ -62,13 +62,9 @@ func main() {
 }
 
 func run(args []string) error {
-	const usage = "usage: fleet-update pds18 | executor | backup-postgres | prove-postgres-backup | prove-predeploy <archive> | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json>"
-	if len(args) != 1 && (len(args) != 3 || args[0] != "install-local") && (len(args) != 5 || args[0] != "stage-candidate") &&
-		(len(args) != 2 || args[0] != "prove-predeploy") {
+	const usage = "usage: fleet-update pds18 | executor | backup-postgres | prove-postgres-backup | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json>"
+	if len(args) != 1 && (len(args) != 3 || args[0] != "install-local") && (len(args) != 5 || args[0] != "stage-candidate") {
 		return errors.New(usage)
-	}
-	if args[0] == "prove-predeploy" {
-		return provePredeployDump(args[1])
 	}
 	key, err := publicKey()
 	if err != nil {

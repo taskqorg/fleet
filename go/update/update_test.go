@@ -960,13 +960,3 @@ func TestAwaitPublisherMatchRespectsContext(t *testing.T) {
 		t.Fatalf("cancelled wait: err %v after %s, want context.Canceled well before the 5 s bound", err, time.Since(start))
 	}
 }
-
-// The deferred pre-deploy restore check accepts only a pre-deploy archive under the backup root.
-func TestProvePredeployRefusesOtherPaths(t *testing.T) {
-	for _, path := range []string{"/tmp/fleet-pre-1.261216.0.dump", backupRoot + "/daily/fleet-20261216.dump",
-		backupRoot + "/pre-deploy/../daily/fleet-pre-1.261216.0.dump", backupRoot + "/pre-deploy/other.dump"} {
-		if err := run([]string{"prove-predeploy", path}); err == nil || !strings.Contains(err.Error(), "pre-deploy archive under") {
-			t.Errorf("%s: %v", path, err)
-		}
-	}
-}

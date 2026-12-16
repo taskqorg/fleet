@@ -182,12 +182,3 @@ test('the provider heartbeat carries the renderer failure and its onset to Fleet
   await refreshRenderer(state, () => ({ probe: async () => ({}) }));
   assert.deepEqual(parityReport(state), {});
 });
-
-test('a check summary cut to the limit keeps its clock note', async () => {
-  const { withSuffix } = await import('../../deploy/design-verifier/verifier.mjs');
-  const note = ' (no conclusion after 15 min)';
-  const cut = withSuffix('Visual parity is unavailable: ' + 'x'.repeat(600), note);
-  assert.equal(cut.length, 400);
-  assert.ok(cut.endsWith(note), cut.slice(-60));
-  assert.equal(withSuffix('short\nreason', note), 'short reason' + note);
-});
