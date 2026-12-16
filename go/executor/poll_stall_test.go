@@ -92,6 +92,7 @@ func TestPollLeavesWhileWriterHeld(t *testing.T) {
 	e, sent := pollFixture(t, true)
 	holdWriter(t, e)
 	diagnoseNext.Store(true)
+	e.drainLaunchProblems.Store(&[]drainLaunchProblem{{execution: "x1", detail: "d"}}) // darwin: drain blocker reads launches
 	pollWithin(t, e, 5*time.Second)
 	req := <-sent
 	if len(req.ActiveExecutions) != 1 || req.ActiveExecutions[0] != "x1" {
@@ -319,4 +320,20 @@ func TestUnknownActivityKeepsSiteEvidence(t *testing.T) {
 	if got := e.projectSiteStatus([]string{}); len(got) != 0 {
 		t.Fatalf("known list without the run kept old evidence: %v", got)
 	}
+}
+
+// The heartbeat and the command loop build polls at the same time: the store cache they share is guarded (run with -race).
+func TestStoreCacheSharedByConcurrentPolls(t *testing.T) {
+	e := &executor{storeCfg: &storeFile{Id: "s1", BackingPath: t.TempDir()}}
+	done := make(chan struct{})
+	for range 2 {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for range 20 {
+				e.stores()
+			}
+		}()
+	}
+	<-done
+	<-done
 }
