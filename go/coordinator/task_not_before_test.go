@@ -860,3 +860,41 @@ func (f *recoveryShape) op(name string) {
 	var d contract.TaskDetail
 	f.e.opInto(f.t, name, map[string]any{"taskId": f.task}, f.h, &d)
 }
+
+// Requirement: only a task paused or held from waiting renews its recovery for a notBefore; one paused while in
+// progress keeps its spent lease and counters. Risk: any paused task resets its recovery through a schedule.
+func TestTaskNotBeforePausedInProgressDoesNotRenew(t *testing.T) {
+	f := newRecoveryShape(t)
+	lifecycleSQL(t, f.e, `UPDATE task SET state='in_progress',wait_reason=NULL WHERE id=$1`, f.task)
+	f.action("pause")
+	var state, before string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT state::text,coalesce(state_before_pause::text,'') FROM task WHERE id=$1`, f.task).Scan(&state, &before); err != nil || state != "paused" || before != "in_progress" {
+		t.Fatalf("fixture: %s from %s (%v)", state, before, err)
+	}
+	_, deadline := f.lease()
+	f.reschedule(time.Now().Add(2 * time.Hour))
+	var renewals int
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='recovery_rescheduled'`, "task:"+f.task).Scan(&renewals); err != nil {
+		t.Fatal(err)
+	}
+	if turns, after := f.lease(); turns != 1 || !after.Equal(deadline) || renewals != 0 || !f.problemOpen() {
+		t.Fatalf("a task paused in progress renewed its recovery: turns %d, deadline %v (was %v), renewals %d, problem open %v",
+			turns, after, deadline, renewals, f.problemOpen())
+	}
+}
+
+// Requirement: releasing a task held while queued restores it without settling a wait reason (only a task held
+// while waiting is settled). Risk: release settles a queued task as if it waited for a result.
+func TestTaskReleaseQueuedDoesNotSettle(t *testing.T) {
+	f := newRecoveryShape(t)
+	lifecycleSQL(t, f.e, `UPDATE task SET state='queued',wait_reason=NULL WHERE id=$1`, f.task)
+	f.op("task_hold")
+	f.op("task_release")
+	var state, wait string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT state::text,coalesce(wait_reason,'') FROM task WHERE id=$1`, f.task).Scan(&state, &wait); err != nil {
+		t.Fatal(err)
+	}
+	if state != "queued" || wait != "" {
+		t.Fatalf("release of a task held while queued: state %s, wait reason %q", state, wait)
+	}
+}
