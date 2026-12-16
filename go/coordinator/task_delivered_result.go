@@ -28,6 +28,7 @@ type acceptanceBasis struct {
 	resultID  string
 	gap       bool // the close records a verification gap: requirement rows stay open
 	gapDetail string
+	named     []string // requirement rows a person's acceptance names
 	observed  []string // what the gap check observed (check key, execution), kept on the open rows
 }
 
@@ -220,6 +221,16 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		return empty, err
 	}
 	basis.resultID = offer.ResultID
+	known := map[string]bool{}
+	for _, row := range taskRequirementRowsOf(t) {
+		known[row.Id] = true
+	}
+	for _, id := range r.RequirementIds {
+		if !known[id] {
+			return empty, fail(400, "Unknown requirement row "+id)
+		}
+	}
+	basis.named = r.RequirementIds
 	if err := acceptTaskResult(q, t.ID, q.person.Email, ids, basis); err != nil {
 		return empty, err
 	}
@@ -310,20 +321,28 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 		return err
 	}
 	rec := basis.record(q, by)
-	c := requirementClosure{Trigger: "accepted", Auto: rec.AutomaticBy != nil, Observed: basis.observed}
+	c := requirementClosure{Trigger: "accepted", Observed: basis.observed}
 	check, _ := taskLiveCheck(t)
 	met := check == "" && registeredLiveCheck(t) == nil || basis.liveCheck != ""
-	real := basis.delivery != nil || basis.liveCheck != ""
 	switch {
 	case basis.gap:
 		c.Gap = firstString(basis.gapDetail, basis.policy)
 	case !met:
 		c.Gap = "accepted with the live check unproven: " + check
-	case rec.AutomaticBy != nil && !real:
-		c.Gap = "automatic acceptance without delivery or live-check proof"
+	case rec.AutomaticBy != nil || len(basis.named) == 0:
+		c.Gap = "acceptance proved the result, not a named requirement"
 	default:
-		// A person's acceptance is their disposition of the result; the facts it rests on are the evidence.
-		c.Proven = append([]string{"accepted by " + by}, slices.DeleteFunc(slices.Clone(rec.Checked), func(x string) bool { return x == "nothing" })...)
+		// Only the rows a person's acceptance names settle, on that acceptance and the facts it rests on.
+		ev := []contract.TaskRequirementEvidence{{Ref: "accepted by " + by + ", naming this requirement"}}
+		for _, f := range rec.Checked {
+			if f != "nothing" {
+				ev = append(ev, contract.TaskRequirementEvidence{Ref: f})
+			}
+		}
+		c.Settle = map[string][]contract.TaskRequirementEvidence{}
+		for _, id := range basis.named {
+			c.Settle[id] = ev
+		}
 	}
 	_, err = reconcileTaskRequirements(q, t, c)
 	return err

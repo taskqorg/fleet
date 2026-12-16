@@ -88,19 +88,23 @@ func TestRequirementRowsStayOpenAfterUnprovenAcceptance(t *testing.T) {
 func TestRequirementRowsProvenAcceptanceAndGap(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	proof := acceptanceBasis{delivery: &deliveryMergedPR{Repo: "taskqorg/fleet", Number: 1, Stage: "installed"}}
-	// A person's acceptance settles every open row with its facts as evidence; automatic acceptance settles none.
+	// An acceptance settles only the rows it names; automatic acceptance names none.
 	one := reqFixture(t, e, t918Outcome, `{}`)
 	reqWrite(t, e, func(q *Request) error {
 		task, err := taskLoad(q, one)
 		if err != nil {
 			return err
 		}
-		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "accepted", Proven: []string{"accepted by owner", "delivery proof"}})
+		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "accepted", Settle: map[string][]contract.TaskRequirementEvidence{requirementID(requirementTexts(t918Outcome)[0]): {{Ref: "accepted by owner, naming this requirement"}, {Ref: "delivery proof"}}}})
 		return err
 	})
-	for _, r := range reqRows(t, e, one) {
-		if r.Disposition != reqSatisfied || len(r.Evidence) != 2 || r.Evidence[0].CheckedAt == "" || r.Assignee != nil {
-			t.Fatalf("person-accepted row: %+v", r)
+	for id, r := range reqRows(t, e, one) {
+		named := id == requirementID(requirementTexts(t918Outcome)[0])
+		if named && (r.Disposition != reqSatisfied || len(r.Evidence) != 2 || r.Evidence[0].CheckedAt == "" || r.Assignee != nil) {
+			t.Fatalf("named row: %+v", r)
+		}
+		if !named {
+			requireOpenTracked(t, r)
 		}
 	}
 	// Automatic acceptance proves the result, not each row; both stay open.
@@ -131,7 +135,7 @@ func TestRequirementRowsSurviveReplan(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "replan", OldText: t918Outcome, Source: "review replan P1", NextText: "- A narrower first item only.\n- " + keep[1]})
+		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "replan", Source: "review replan P1", NextText: "- A narrower first item only.\n- " + keep[1]})
 		return err
 	})
 	rows := reqRows(t, e, id)
@@ -251,7 +255,7 @@ func TestRequirementRowsRecordedBeforeEdit(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "replan", OldText: "- A."})
+		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "replan"})
 		return err
 	})
 	if rows := reqRows(t, e, id); len(rows) != 2 || rows[requirementID("B.")].Disposition != reqOpen {
