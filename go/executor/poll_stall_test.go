@@ -166,3 +166,59 @@ func TestActiveExecutionsUnknownWhenReadFails(t *testing.T) {
 		t.Fatalf("unknown activity is not written as null: %s", b)
 	}
 }
+
+// With no reader the diagnosis would wait on the held writer: the poll still leaves, without a diagnosis, and asks again.
+func TestPollLeavesWithoutDiagnosisWhenWriterHeldAndNoReader(t *testing.T) {
+	db, err := openJournal(filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	sent := make(chan contract.PollRequest, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.URL.Path != contract.RoutePoll.Path {
+			io.WriteString(w, "{}")
+			return
+		}
+		var req contract.PollRequest
+		json.Unmarshal(b, &req)
+		select {
+		case sent <- req:
+		default:
+		}
+		io.WriteString(w, `{"commands":[]}`)
+	}))
+	t.Cleanup(srv.Close)
+	old := journalReadTimeout
+	journalReadTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { journalReadTimeout = old })
+	e := &executor{db: db, ex: db, root: t.TempDir(), url: srv.URL, token: "invented", host: "h1"}
+	e.firstPollSent.Store(true)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO commands(id,body,terminal) VALUES('c2',?,0)`, enc(M{"executionId": "x2"})); err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	diagnoseNext.Store(true)
+	done := make(chan error, 1)
+	go func() { _, err := e.pollWait(context.Background(), 0); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("poll did not leave while the writer was held")
+	}
+	if req := <-sent; req.Diagnosis != nil || req.ActiveExecutions != nil {
+		t.Fatalf("diagnosis/activity = %v / %v, want none while the journal is blocked", req.Diagnosis != nil, req.ActiveExecutions)
+	}
+	if !diagnoseNext.Load() {
+		t.Fatal("the diagnosis request was dropped, want it asked again")
+	}
+	diagnoseNext.Store(false)
+}

@@ -75,7 +75,7 @@ func sanitizeBrowserTargets(observations []contract.BrowserTargetObservation, ac
 		digest, err := hex.DecodeString(v.Generation)
 		if !idPattern.MatchString(v.ProjectId) || !idPattern.MatchString(v.TargetId) || err != nil || len(digest) != 32 ||
 			v.StartedAt <= 0 || v.CheckedAt < v.StartedAt || v.CheckedAt > now ||
-			(now-v.StartedAt >= contract.SiteAccessEvidenceAge.Milliseconds() && (v.ExecutionId == nil || !slices.Contains(active, *v.ExecutionId))) {
+			(active != nil && now-v.StartedAt >= contract.SiteAccessEvidenceAge.Milliseconds() && (v.ExecutionId == nil || !slices.Contains(active, *v.ExecutionId))) {
 			continue
 		}
 		switch v.ReasonCode {

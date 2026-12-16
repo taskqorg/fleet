@@ -33,6 +33,7 @@ type executor struct {
 	updateDrain   updatedrain.Gate
 	stopCtx       context.Context
 	db            *sql.DB
+	sweeping      atomic.Bool
 	obsDB         *sql.DB // the host report's own journal reader: a WAL read never waits behind e.db's transaction
 	lastSendMs    atomic.Int64 // when the last host poll left for the coordinator; the stall watchdog reads it
 	ex            execer // db, or the open transaction
@@ -569,7 +570,13 @@ func (e *executor) sampleHostLoad() *contract.HostLoad {
 			e.loadPressure.DiskFree, e.loadPressure.DiskTotal = e.placementDisk(
 				func() (*float64, *float64) { return readHostVolume(e.root) },
 				func() {
-					e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", nil).record("disk-pressure")
+					// The sweep queries the journal: it never runs inside the poll that reports the pressure.
+					if e.sweeping.CompareAndSwap(false, true) {
+						errtrack.Go("disk.sweep", func() {
+							defer e.sweeping.Store(false)
+							e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", nil).record("disk-pressure")
+						})
+					}
 				},
 			)
 		}
@@ -634,7 +641,18 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		body.UpdateDrainBlocker = e.updateDrainBlocker(ctx)
 	}
 	if diagnoseNext.Swap(false) {
-		body.Diagnosis = diagnosis(e.readDB())
+		// diagnosis reads the journal without deadlines: a blocked journal costs the poll its diagnosis (asked again
+		// next poll), never the poll.
+		got := make(chan *contract.HostDiagnosis, 1)
+		go func(db *sql.DB) { got <- diagnosis(db) }(e.readDB())
+		select {
+		case body.Diagnosis = <-got:
+		case <-time.After(journalReadTimeout):
+			diagnoseNext.Store(true)
+			fmt.Fprintln(os.Stderr, "executor: diagnosis unavailable, journal read timed out; asked again next poll")
+		}
+	}
+	if body.Diagnosis != nil {
 		body.Diagnosis.Inventory = e.lastInventory.Load()
 		body.Diagnosis.FirstExecutorProbe = update.FirstExecutorProbe
 	}
