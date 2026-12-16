@@ -134,3 +134,25 @@ func TestCheckoutServesRepo(t *testing.T) {
 		}
 	}
 }
+
+// Requirement: an explicit working directory of a task-pinned start is the task's repository checkout itself.
+// Risk: a nested checkout of another repository under the task's checkout passes a prefix test.
+func TestExplicitDirServesRepo(t *testing.T) {
+	main := "main"
+	for _, c := range []struct {
+		name, dir string
+		want      bool
+	}{
+		{"the checkout", "/src/app", true},
+		{"trailing slash", "/src/app/", true},
+		{"nested other repository", "/src/app/vendor", false},
+		{"sibling", "/src/other", false},
+	} {
+		if got := explicitDirServesRepo(c.dir, "/src/app", &main, "main", "kvs"); got != c.want {
+			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+	if explicitDirServesRepo("/src/app", "/src/app", nil, "main", "kvs") {
+		t.Error("an unlabelled (primary) checkout served the secondary repository")
+	}
+}

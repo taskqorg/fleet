@@ -1636,8 +1636,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				// An explicit working directory must be a checkout of the task's repository on this host.
 				inRepo := false
 				for _, co := range cos {
-					if co.HostID == id && co.CheckoutPath != "" && (checkout == co.CheckoutPath || strings.HasPrefix(checkout, strings.TrimSuffix(co.CheckoutPath, "/")+"/")) &&
-						checkoutServesRepo(co.Repo, settings.Repos[0].ID, primaryRepoID) {
+					if co.HostID == id && explicitDirServesRepo(checkout, co.CheckoutPath, co.Repo, settings.Repos[0].ID, primaryRepoID) {
 						inRepo = true
 					}
 				}
@@ -3768,4 +3767,11 @@ func checkoutServesRepo(coRepo *string, pinnedID, primaryID string) bool {
 		return pinnedID == primaryID
 	}
 	return *coRepo == pinnedID
+}
+
+// explicitDirServesRepo: an explicit working directory of a task-pinned start is the pinned repository's checkout
+// itself. A path beneath it can be another repository (a nested checkout or a link), so only the exact path counts.
+func explicitDirServesRepo(dir, checkoutPath string, coRepo *string, pinnedID, primaryID string) bool {
+	return checkoutPath != "" && strings.TrimSuffix(dir, "/") == strings.TrimSuffix(checkoutPath, "/") &&
+		checkoutServesRepo(coRepo, pinnedID, primaryID)
 }
