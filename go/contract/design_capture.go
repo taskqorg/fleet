@@ -72,16 +72,42 @@ func designCaptureFailurePhase(value string) (DesignCaptureFailure, bool) {
 type DesignCaptureBrokerFailure struct {
 	Step   string `json:"failureStep"`
 	Detail string `json:"failureDetail"`
+	// Diagnostic is the guest designer's exit code and redacted output tail.
+	// It is only set with broker_result (guest_failed) and never in the summary line.
+	Diagnostic string `json:"diagnostic,omitempty"`
 }
 
 const designCaptureBrokerPrefix = "fixed Fleet design capture broker: "
 
-func (f DesignCaptureBrokerFailure) Error() string {
+func (f DesignCaptureBrokerFailure) summary() string {
 	return designCaptureBrokerPrefix + f.Step + " (" + f.Detail + ")"
 }
 
+// Error is what the client prints after "executor: ": the diagnostic first,
+// then the summary line last, so a tail that drops the start of a long
+// diagnostic keeps the line.
+func (f DesignCaptureBrokerFailure) Error() string {
+	if f.Diagnostic == "" {
+		return f.summary()
+	}
+	return strings.TrimRight(f.Diagnostic, "\n") + "\nexecutor: " + f.summary()
+}
+
+// Text is the Problem text: the summary and the diagnostic after it.
+func (f DesignCaptureBrokerFailure) Text() string {
+	if f.Diagnostic == "" {
+		return f.summary()
+	}
+	return f.summary() + "\n" + strings.TrimSpace(f.Diagnostic)
+}
+
 func ParseDesignCaptureBrokerFailure(stderr string) (DesignCaptureBrokerFailure, bool) {
-	line, ok := strings.CutPrefix(strings.TrimSpace(stderr), "executor: "+designCaptureBrokerPrefix)
+	stderr = strings.TrimSpace(stderr)
+	diagnostic := ""
+	if i := strings.LastIndex(stderr, "\n"); i >= 0 {
+		stderr, diagnostic = stderr[i+1:], strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stderr[:i]), "executor: "))
+	}
+	line, ok := strings.CutPrefix(stderr, "executor: "+designCaptureBrokerPrefix)
 	step, detail, split := strings.Cut(line, " (")
 	if !ok || !split || !strings.HasSuffix(detail, ")") {
 		return DesignCaptureBrokerFailure{}, false
@@ -106,7 +132,10 @@ func ParseDesignCaptureBrokerFailure(stderr string) (DesignCaptureBrokerFailure,
 			return DesignCaptureBrokerFailure{}, false
 		}
 	}
-	return DesignCaptureBrokerFailure{Step: step, Detail: detail}, true
+	if diagnostic != "" && (step != "broker_result" || detail != string(DesignCaptureGuestFailed)) {
+		return DesignCaptureBrokerFailure{}, false
+	}
+	return DesignCaptureBrokerFailure{Step: step, Detail: detail, Diagnostic: diagnostic}, true
 }
 
 type DesignCaptureScope struct {

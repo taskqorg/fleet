@@ -421,7 +421,7 @@ def wait_guest_response(guest, qmp, process, client, op, nonce, request_hash, de
                 magic, version, got_op, status, reserved, got_nonce, got_hash, guest_identity, size, expected = header
                 if (magic != b'FVMR' or version != 1 or got_op != op or not capture.guest_status(op, status) or
                         reserved != b'\0' or got_nonce != nonce or got_hash != request_hash or
-                        guest_identity != b'\0' * 32 or size > (CAPTURE_LIMITS if op == capture.OPERATION else LIMITS[op])[1] or status != 0 and size):
+                        guest_identity != b'\0' * 32 or size > (CAPTURE_LIMITS if op == capture.OPERATION else LIMITS[op])[1] or status != 0 and size and not (op == capture.OPERATION and status == 2)):
                     raise ValueError('invalid guest response')
                 wanted = RESPONSE.size + size
         if header is not None and len(response) == wanted and not worker_done:
@@ -579,7 +579,7 @@ def serve(client, manifest_loader=load_manifest, runner=run_vm, root=STATE):
                 raise ValueError('qualification start is missing or has the wrong nonce')
         client_alive(client)
         status, result = runner(client, op, nonce, request_hash, payload, launch_fd, bios_fd, root)
-        if status not in (0, 1, 2) or status == 1 and op != 2 or status != 0 and result or len(result) > LIMITS[op][1]:
+        if status not in (0, 1, 2) or status == 1 and op != 2 or status != 0 and result and not (op == capture.OPERATION and status == 2) or len(result) > LIMITS[op][1]:
             raise ValueError('invalid worker result')
         response = RESPONSE.pack(b'FVMR', 1, op, status, b'\0', nonce, request_hash, identity,
                                  len(result), hashlib.sha256(result).digest())

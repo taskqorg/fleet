@@ -620,13 +620,15 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 		t.Fatalf("completed job revoke released outputs: %+v %v", revoked, err)
 	}
 	t.Run("protected capture failure retains safe linked evidence", func(t *testing.T) {
-		for _, tc := range []struct{ tail, want, step, detail string }{
-			{"executor: fixed Fleet design capture failed: toolchain\n", `"toolchain"`, "", ""},
-			{"executor: fixed Fleet design capture failed: invented private diagnostic\n", "", "", ""},
-			{"executor: fixed Fleet design capture broker failed or unavailable\n", "", "", ""},
-			{"executor: fixed Fleet design capture broker: read_response_header (invented private response)\n", "", "", ""},
-			{"executor: fixed Fleet design capture broker: read_response_header (eof)\n", "", "read_response_header", "eof"},
-			{"executor: fixed Fleet design capture broker: broker_result (toolchain)\n", `"toolchain"`, "broker_result", "toolchain"},
+		for _, tc := range []struct{ tail, want, step, detail, diag string }{
+			{"executor: fixed Fleet design capture failed: toolchain\n", `"toolchain"`, "", "", ""},
+			{"executor: fixed Fleet design capture failed: invented private diagnostic\n", "", "", "", ""},
+			{"executor: fixed Fleet design capture broker failed or unavailable\n", "", "", "", ""},
+			{"executor: fixed Fleet design capture broker: read_response_header (invented private response)\n", "", "", "", ""},
+			{"executor: fixed Fleet design capture broker: read_response_header (eof)\n", "", "read_response_header", "eof", ""},
+			{"executor: fixed Fleet design capture broker: broker_result (toolchain)\n", `"toolchain"`, "broker_result", "toolchain", ""},
+			{"designer exit 1\nboom: invented designer error line\nexecutor: fixed Fleet design capture broker: broker_result (guest_failed)\n",
+				`"guest_failed"`, "broker_result", "guest_failed", "designer exit 1\nboom: invented designer error line"},
 		} {
 			session, owner := turn("designer")
 			overlay := asset(owner, "overlay.json", "fixture overlay")
@@ -667,10 +669,15 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 				wantData := map[string]string{"cause": cause, "source": "design-capture-broker", "taskId": task.Id,
 					"executionId": owner, "captureExecutionId": failed.JobId, "sessionId": session, "traceId": originTraceID,
 					"failureStep": tc.step, "failureDetail": tc.detail}
+				wantText := strings.TrimSpace(strings.TrimPrefix(tc.tail, "executor: "))
+				if tc.diag != "" {
+					wantData["diagnostic"] = tc.diag
+					wantText = "fixed Fleet design capture broker: broker_result (guest_failed)\n" + tc.diag
+				}
 				var data map[string]string
 				if json.Unmarshal(got.Data, &data) != nil || !maps.Equal(data, wantData) ||
 					deref(got.ProjectId) != "fleet" || got.Code == "" || got.Count != 1 ||
-					got.Text != strings.TrimSpace(strings.TrimPrefix(tc.tail, "executor: ")) {
+					got.Text != wantText {
 					t.Fatalf("wrong linked capture Problem: %+v, data %s", got, got.Data)
 				}
 			}
@@ -685,8 +692,8 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 			}
 		}
 		var count int
-		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM problem WHERE source = 'design-capture-broker'").Scan(&count); err != nil || count != 2 {
-			t.Fatalf("expected Problems only for the two classified failures: count %d, err %v", count, err)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM problem WHERE source = 'design-capture-broker'").Scan(&count); err != nil || count != 3 {
+			t.Fatalf("expected Problems only for the three classified failures: count %d, err %v", count, err)
 		}
 	})
 	_, next := turn("designer")

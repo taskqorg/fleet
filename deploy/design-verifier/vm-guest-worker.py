@@ -6,8 +6,10 @@ import pwd
 import selectors
 import signal
 import socket
+import re
 import struct
 import subprocess
+import tempfile
 import time
 
 RELEASE = Path('/opt/fleet-design-verifier/current/deploy/design-verifier')
@@ -18,6 +20,23 @@ QUALIFY = 6
 LIMITS[QUALIFY] = (9, 25)
 ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8', 'TMPDIR': '/tmp'}
 CAPTURE_TOOLCHAIN_STATUS = 3  # Empty capture-only status in vm-capture.py.
+DIAGNOSTIC_MAX = 64 << 10  # Keep equal to DIAGNOSTIC_MAX in vm-capture.py.
+SECRET = re.compile(rb'(?i)AIza[0-9A-Za-z_\-]{20,}|bearer\s+[0-9A-Za-z._\-]{8,}|\bsk-[0-9A-Za-z_\-]{8,}'
+                    rb'|\bgh[pousr]_[0-9A-Za-z]{16,}|\bgithub_pat_[0-9A-Za-z_]{16,}'
+                    rb'|\b(?:key|token|api_key|access_token|secret|password)=[^&"\'\s]+')
+
+
+def diagnostic(output, code, timed_out):
+    """Exit code plus the redacted last 64 KiB of the designer's combined output."""
+    head = b'designer timed out\n' if timed_out else b'designer exit %d\n' % code
+    keep = DIAGNOSTIC_MAX - len(head)
+    size = output.seek(0, os.SEEK_END)
+    output.seek(max(0, size - keep))
+    tail = SECRET.sub(b'[redacted]', output.read(keep))
+    text = (head + tail).decode('utf-8', 'replace')
+    text = ''.join(c for c in text if c in '\n\t' or c >= ' ' and c != '\x7f')
+    # Redaction only shortens, and replacement characters may grow it: cap by bytes once more.
+    return head + text.encode('utf-8')[len(head):][-keep:]
 
 
 def run_job(op, client):
@@ -33,9 +52,19 @@ def run_job(op, client):
             return CAPTURE_TOOLCHAIN_STATUS, b''
         args = ['/usr/bin/node', str(RELEASE / 'designer.mjs'), 'capture-job', '--job-input',
                 str(STATE / 'input'), '--out', str(STATE / 'results' / 'output')]
-        result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, env=ENV, timeout=deadline - time.monotonic())
-        return (0 if result.returncode == 0 else 2), b''
+        # Stdout and stderr share one file so their order survives; only its tail is kept.
+        # ponytail: the file lives on the 256M job /tmp and is unbounded while the designer runs; a rolling-tail pipe reader if designer output ever grows large
+        with tempfile.TemporaryFile() as output:
+            timed_out = False
+            try:
+                result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                        env=ENV, timeout=deadline - time.monotonic())
+                code = result.returncode
+            except subprocess.TimeoutExpired:
+                code, timed_out = None, True
+            if code == 0:
+                return 0, b''
+            return 2, diagnostic(output, code, timed_out)
     if op not in LIMITS:
         raise ValueError('unknown protected worker operation')
     maximum, seconds = LIMITS[op]

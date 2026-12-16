@@ -183,7 +183,7 @@ def serve_capture(broker, client, root=None, *, runner=None, manifest_loader=Non
         broker.client_alive(client)
         if time.time() >= expires:
             raise ValueError('capture permit expired before launch')
-        phase = 0
+        phase, diagnostic = 0, b''
         try:
             status, result = runner(client, schema.OPERATION, os.urandom(32), payload_hash, payload, image, bios, root)
         except (OSError, ValueError, EOFError, RuntimeError, subprocess.SubprocessError):
@@ -193,7 +193,7 @@ def serve_capture(broker, client, root=None, *, runner=None, manifest_loader=Non
             if status == schema.GUEST_TOOLCHAIN_STATUS:
                 phase = schema.FAIL_TOOLCHAIN
             elif status != 0:
-                phase = schema.FAIL_GUEST
+                phase, diagnostic = schema.FAIL_GUEST, result[:schema.DIAGNOSTIC_MAX]
             else:
                 try:
                     accepted_result(broker, result, request, request_hash, config)
@@ -202,4 +202,4 @@ def serve_capture(broker, client, root=None, *, runner=None, manifest_loader=Non
     broker.client_alive(client)
     if time.time() >= expires:
         raise ValueError('capture permit expired before return')
-    broker.send_all(client, schema.REPLY.pack(b'FDE1', phase, 0) if phase else result, time.monotonic() + 15)
+    broker.send_all(client, schema.REPLY.pack(b'FDE1', phase, len(diagnostic)) + diagnostic if phase else result, time.monotonic() + 15)

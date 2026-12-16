@@ -145,6 +145,29 @@ func assertCaptureFailureSpan(t *testing.T, failure error, step, detail string) 
 	}
 }
 
+func TestDesignCaptureBrokerFailureKeepsGuestDiagnostic(t *testing.T) {
+	frame := "FDE1\x00\x00\x00\x01\x00\x00\x00\x4b" + "designer exit 1\nboom: known line\x01\ntoken=abcdefgh123\n"
+	err := captureBrokerFailure(strings.NewReader(frame[12:]), 1, int64(len(frame)-12))
+	var failure contract.DesignCaptureBrokerFailure
+	if !errors.As(err, &failure) || failure.Detail != "guest_failed" ||
+		failure.Diagnostic != "designer exit 1\nboom: known line\n[redacted]" {
+		t.Fatalf("diagnostic lost or unredacted: %#v", err)
+	}
+	parsed, ok := contract.ParseDesignCaptureBrokerFailure("executor: " + err.Error())
+	if !ok || parsed != failure {
+		t.Fatalf("printed failure does not parse back: %+v %v", parsed, ok)
+	}
+	// Only a guest failure may carry text, and never more than 64 KiB.
+	for _, code := range []int64{2, 3, 4} {
+		if got := captureBrokerFailure(strings.NewReader("x"), code, 1); got == nil || strings.Contains(got.Error(), "guest_failed") {
+			t.Fatalf("code %d accepted a diagnostic: %v", code, got)
+		}
+	}
+	if got := captureBrokerFailure(strings.NewReader(""), 1, captureDiagnosticMax+1); got.Error() != "fixed Fleet design capture broker: broker_result (invalid_frame)" {
+		t.Fatalf("oversized diagnostic accepted: %v", got)
+	}
+}
+
 func TestDesignCaptureBrokerFailureFrames(t *testing.T) {
 	input := t.TempDir()
 	for _, name := range []string{"request.json", "base.bundle", "overlay.json", "fixture.json"} {

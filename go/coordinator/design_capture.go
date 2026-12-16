@@ -387,7 +387,7 @@ func recordDesignCaptureBrokerFailure(q *Request, job string, failure contract.D
 	scope := p.DesignCapture.Request.DesignCaptureScope
 	trace, _, _ := obs.ParseTraceparent(deref(c.Traceparent))
 	return problemRaise(q, source, Problem{
-		Cause: cause, ProjectID: scope.Project, Text: failure.Error(),
+		Cause: cause, ProjectID: scope.Project, Text: failure.Text(),
 		Data: struct {
 			contract.DesignCaptureBrokerFailure
 			ExecutionID        string `json:"executionId"`

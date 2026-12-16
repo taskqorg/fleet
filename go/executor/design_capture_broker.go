@@ -13,6 +13,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"fleet/contract"
@@ -189,6 +191,10 @@ func captureBrokerCLI(args []string) error {
 	conn, receipt, archive, err := awaitCaptureBroker(dialCaptureBroker, args[0], permit,
 		time.Unix(auth.Permit.ExpiresAt, 0), jobDeadline, 2*time.Second, func() bool { return auth.redemptionReady(captureStageReady) })
 	if err != nil {
+		var failure contract.DesignCaptureBrokerFailure
+		if errors.As(err, &failure) && failure.Diagnostic != "" {
+			uploadCaptureDiagnostic(client, auth.Execution, failure.Diagnostic)
+		}
 		return err
 	}
 	defer conn.Close()
@@ -302,8 +308,17 @@ func captureBrokerFailure(conn io.Reader, code, reserved int64) error {
 	phases := [...]contract.DesignCaptureFailure{
 		contract.DesignCaptureGuestFailed, contract.DesignCaptureToolchain, contract.DesignCaptureGuestTransport, contract.DesignCaptureResultRejected,
 	}
-	if reserved != 0 || code < 1 || code > int64(len(phases)) {
+	// Only a guest failure carries a diagnostic, up to the 64 KiB the guest keeps.
+	if reserved < 0 || reserved > captureDiagnosticMax || reserved != 0 && code != 1 || code < 1 || code > int64(len(phases)) {
 		return captureFailure("broker_result", "invalid_frame")
+	}
+	var diagnostic string
+	if reserved > 0 {
+		raw := make([]byte, reserved)
+		if _, err := io.ReadFull(conn, raw); err != nil {
+			return captureIOFailure("broker_result", err)
+		}
+		diagnostic = cleanCaptureDiagnostic(raw)
 	}
 	var extra [1]byte
 	if n, err := io.ReadFull(conn, extra[:]); n != 0 {
@@ -311,7 +326,40 @@ func captureBrokerFailure(conn io.Reader, code, reserved int64) error {
 	} else if err != io.EOF {
 		return captureIOFailure("broker_result", err)
 	}
-	return captureFailure("broker_result", string(phases[code-1]))
+	failure := contract.DesignCaptureBrokerFailure{Step: "broker_result", Detail: string(phases[code-1]), Diagnostic: diagnostic}
+	return failure
+}
+
+const captureDiagnosticMax = 64 << 10
+
+var captureSecretShapes = regexp.MustCompile(`AIza[0-9A-Za-z_\-]{20,}|(?i:bearer\s+)[0-9A-Za-z._\-]{8,}|\bsk-[0-9A-Za-z_\-]{8,}|` +
+	`\bgh[pousr]_[0-9A-Za-z]{16,}|\bgithub_pat_[0-9A-Za-z_]{16,}|(?i:\b(?:key|token|api_key|access_token|secret|password)=)[^&"'\s]+`)
+
+// The guest already redacted and bounded the text. Repeat both here because
+// the guest is untrusted: valid UTF-8, no control bytes, no credential shapes.
+func cleanCaptureDiagnostic(raw []byte) string {
+	text := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || r >= ' ' && r != 0x7f {
+			return r
+		}
+		return -1
+	}, strings.ToValidUTF8(string(raw), "\uFFFD"))
+	return strings.TrimSpace(captureSecretShapes.ReplaceAllString(text, "[redacted]"))
+}
+
+// The diagnostic artifact is best effort and never changes the failure.
+func uploadCaptureDiagnostic(client *transferClient, execution, diagnostic string) {
+	f, err := anonymousCaptureFile()
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if _, err := io.WriteString(f, diagnostic+"\n"); err != nil {
+		return
+	}
+	sum := sha256.Sum256([]byte(execution + "\x00diagnostic.txt"))
+	body := transferJob{Path: fmt.Sprintf("/proc/self/fd/%d", f.Fd()), ExecutionId: execution, Name: "diagnostic.txt", MediaType: "text/plain", Required: false}
+	_ = settlePrivateCaptureUpload(client, fmt.Sprintf("script-%x", sum[:16]), &body, time.Now().Add(20*time.Second), time.Second)
 }
 
 func uploadCaptureResponse(client *transferClient, execution string, wire io.Reader, receipt, archive int64, deadline time.Time) error {

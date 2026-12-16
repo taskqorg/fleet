@@ -10,6 +10,7 @@ import select
 import signal
 import socket
 import struct
+import sys
 import subprocess
 import tempfile
 import threading
@@ -236,6 +237,12 @@ class CaptureTests(unittest.TestCase):
                 self.assertFalse(list(root.glob('run.*')))
                 self.assertEqual(self.exchange(self.wire(), staging=root, runner=runner), b'')
 
+    def test_guest_failure_diagnostic_is_in_the_failure_record(self):
+        body = b'designer exit 1\ndesigner: known stderr line\n'
+        with tempfile.TemporaryDirectory(dir=STAGING_PARENT) as directory:
+            reply = self.exchange(self.wire(), staging=Path(directory), runner=lambda *_: (2, body))
+        self.assertEqual(reply, capture.REPLY.pack(b'FDE1', 1, len(body)) + body)
+
     def test_capture_manifest_mismatch_is_rejected_before_opening_golden(self):
         manifest = capture.encode({'version': 1, 'releaseCommit': 'a'*40, **{
             k: 'f'*64 for k in ('goldenSha256', 'biosSha256', 'releaseSha256', 'guestWorkerSha256', 'runtimeSha256')
@@ -342,14 +349,17 @@ class CaptureTests(unittest.TestCase):
                 out.mkdir()
                 (out/'receipt.json').write_bytes(b'test receipt')
                 (out/'capture.tar').write_bytes(b'test archive')
-                return 0
+                return 0, b''
             status, out = capture_guest.fixed_job(capture, guest.read_exact, io.BytesIO(raw), self.staging,
                                                   runner=fixed, worker=worker)
             self.assertEqual((status, out), (0, capture.REPLY.pack(b'FDR1', 12, 12)+b'test receipttest archive'))
             self.assertEqual(list(self.staging.iterdir()), [])
             status, out = capture_guest.fixed_job(capture, guest.read_exact, io.BytesIO(raw), self.staging,
-                                                  runner=lambda: 3, worker=worker)
+                                                  runner=lambda: (3, b''), worker=worker)
             self.assertEqual((status, out), (3, b''))
+            status, out = capture_guest.fixed_job(capture, guest.read_exact, io.BytesIO(raw), self.staging,
+                                                  runner=lambda: (2, b'designer exit 1\nboom'), worker=worker)
+            self.assertEqual((status, out), (2, b'designer exit 1\nboom'))
             self.assertEqual(list(self.staging.iterdir()), [])
             (self.staging/'stale').touch()
             with self.assertRaises(ValueError):
@@ -509,6 +519,41 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(guest_worker.run_job(5, client), (3, b''))
             self.assertEqual(run.call_count, 2)
             self.assertEqual(run.call_args.kwargs['stderr'], subprocess.DEVNULL)
+
+    def test_failed_designer_returns_exit_code_and_redacted_output_tail(self):
+        client = type('Client', (), {'recv': lambda _self, _size: b''})()
+        script = ('import sys;print("out line",flush=True);print("designer: known stderr line token=abcdefgh1234",file=sys.stderr);'
+                  'print("x"*70000,file=sys.stderr);print("last line",file=sys.stderr);sys.exit(1)')
+        real = subprocess.run
+        def run(args, **kwargs):
+            if args[0] == '/usr/bin/node':
+                args = [sys.executable, '-c', script]
+            else:
+                args = ['/bin/true']
+            return real(args, **kwargs)
+        with patch.object(guest_worker.subprocess, 'run', side_effect=run):
+            status, body = guest_worker.run_job(5, client)
+        self.assertEqual(status, 2)
+        self.assertTrue(body.startswith(b'designer exit 1\n'))
+        self.assertTrue(body.endswith(b'last line\n'))
+        self.assertLessEqual(len(body), guest_worker.DIAGNOSTIC_MAX)
+        small = tempfile.TemporaryFile()
+        small.write(b'out line\nknown stderr line token=abcdefgh1234 sk-abcdefghij\x01\n')
+        text = guest_worker.diagnostic(small, 1, False)
+        self.assertEqual(text, b'designer exit 1\nout line\nknown stderr line [redacted] [redacted]\n')
+        self.assertTrue(guest_worker.diagnostic(small, None, True).startswith(b'designer timed out\n'))
+
+    def test_guest_failure_diagnostic_crosses_the_guest_worker_socket(self):
+        body = b'designer exit 1\nknown stderr line\n'
+        class Client:
+            def settimeout(self, _): pass
+            def sendall(self, _): pass
+            def shutdown(self, _): pass
+            def makefile(self, _mode):
+                return io.BytesIO(guest.WORKER_REPLY.pack(2, len(body)) + body)
+        self.assertEqual(guest.worker_job(Client(), capture.OPERATION, None, capture.DIAGNOSTIC_MAX, 1), (2, body))
+        with self.assertRaises(ValueError):  # other operations never carry a failure body
+            guest.worker_job(Client(), 1, None, capture.DIAGNOSTIC_MAX, 1)
 
     def test_private_guest_handoff_requires_root_and_has_fixed_reply(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as temp, socket.socket(socket.AF_UNIX) as listener:
