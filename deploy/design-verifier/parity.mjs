@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { captureMatrix } from '../../packages/ui/scripts/capture-scene.mjs';
 import { designCheckDigest } from '../../packages/ui/scripts/design-github-checks.mjs';
 import { sourcePath } from './git.mjs';
-import { DesignBlocked, VerificationWait } from './provider.mjs';
+import { DesignBlocked, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
 import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
 import { historyCaseOK, isHistoryCase } from './designer-fixture.mjs';
@@ -281,6 +281,15 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
   } else {
     ({ runtime, run } = localRuntime(build, signal, onUnconfirmed));
   }
+  // Only a failing renderer job is a renderer outage. Fleet, Git and candidate-build failures stay as they were.
+  const rawRun = run;
+  run = async (job, ...rest) => {
+    try { return await rawRun(job, ...rest); }
+    catch (error) {
+      if (job === 'build' || error instanceof RendererBusy || error instanceof DesignBlocked || signal?.aborted) throw error;
+      throw new RendererUnavailable(error?.message ?? 'renderer job failed', { cause: error });
+    }
+  };
   return {
     async probe() {
       const result = await run('render', ['--probe'], undefined, 1024, 25_000);
@@ -330,7 +339,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
           files: app.files, main: app.main, scenario, matrix: captureMatrix, clock: recipe.clock,
         }), 32 * 1024 * 1024, 65_000));
         if (rendered.chromium !== runtime.chromium || !Array.isArray(rendered.frames) || rendered.frames.length !== captureMatrix.length)
-          throw new VerificationWait('Isolated renderer returned no complete capture matrix');
+          throw new RendererUnavailable('Isolated renderer returned no complete capture matrix');
         const measured = { scopeKey: key, recipe: original.recipe, recipeSha256: recipe.sha256, flow: scenario.flow,
           selectedSourceSha256: admission.found.sourceSha256, decision: admission.review.digest, frames: [] };
         if (isImageFlow(scenario.flow)) {
@@ -348,7 +357,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
             continue;
           }
           if (isImageFlow(scenario.flow)) {
-            if (!frame.imageJourney) throw new VerificationWait('Isolated renderer omitted the image journey observation');
+            if (!frame.imageJourney) throw new RendererUnavailable('Isolated renderer omitted the image journey observation');
             cell.imageJourney = frame.imageJourney;
           }
           const actual = Buffer.from(frame.png, 'base64');
@@ -357,7 +366,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
           const { differingPixels, bounds } = JSON.parse(await run('compare', [], JSON.stringify({ width, height,
             original: bytes.toString('base64'), actual: frame.png }), 1024, 10_000));
           if (!Number.isSafeInteger(differingPixels) || differingPixels < 0 || differingPixels > width * height)
-            throw new VerificationWait('Isolated image comparison did not return a valid pixel count');
+            throw new RendererUnavailable('Isolated image comparison did not return a valid pixel count');
           cell.differingPixels = differingPixels;
           if (bounds) cell.bounds = bounds;
         }

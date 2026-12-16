@@ -49,8 +49,8 @@ export function rendererController(service, createRunner, signal) {
             catch (error) {
               if (error instanceof DesignBlocked || signal?.aborted) throw error;
               unavailable(error);
-              // A measurement failure asks for action instead of leaving the check pending.
-              if (error instanceof RendererBusy) throw error;
+              // Only a renderer job failure asks for action; Fleet, Git and other failures stay as they were.
+              if (!(error instanceof RendererUnavailable)) throw error;
               throw new RendererUnavailable(`Visual parity is unavailable: ${service.visualParityReason}`, { cause: error });
             }
           } };

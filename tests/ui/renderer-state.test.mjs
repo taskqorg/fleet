@@ -15,11 +15,12 @@ test('renderer recovers on a later poll after an unavailable probe', async () =>
 
 test('provider can proceed while one probe waits and execution failure invalidates readiness', async () => {
   const { rendererController } = await import('../../deploy/design-verifier/renderer-state.mjs');
+  const { RendererUnavailable } = await import('../../deploy/design-verifier/provider.mjs');
   const state = {}, stop = new AbortController();
   let finish, unavailable, calls = 0;
   const manager = rendererController(state, failed => {
     calls++; unavailable = failed;
-    return { probe: () => new Promise(resolve => { finish = resolve; }), measure: async () => { throw new Error('bad renderer reply'); } };
+    return { probe: () => new Promise(resolve => { finish = resolve; }), measure: async () => { throw new RendererUnavailable('bad renderer reply'); } };
   }, stop.signal);
   manager.start(); manager.start();
   assert.equal(calls, 1);
@@ -77,4 +78,12 @@ test('the real probe error reaches the status reason and a permanent failure is 
   assert.equal(rendererFailure(state), undefined);
   await refreshRenderer(state, () => ({ probe: async () => ({}) }));
   assert.equal(rendererFailure(state), undefined);
+});
+
+test('a Fleet or Git failure during measure is not reclassified as a renderer outage', async () => {
+  const { rendererController } = await import('../../deploy/design-verifier/renderer-state.mjs');
+  const { RendererUnavailable } = await import('../../deploy/design-verifier/provider.mjs');
+  const manager = rendererController({}, () => ({ probe: async () => ({}), measure: async () => { throw new Error('Fleet returned 503'); } }));
+  manager.start(); await manager.wait();
+  await assert.rejects(manager.current.measure(), error => !(error instanceof RendererUnavailable) && /Fleet returned 503/.test(error.message));
 });
