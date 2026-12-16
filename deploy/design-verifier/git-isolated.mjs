@@ -91,10 +91,10 @@ async function reapFetchSlots(directory, objects) {
   await mkdir(directory, { mode: 0o700, recursive: true });
   const info = await lstat(directory);
   if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077))
-    throw new VerificationWait('Untrusted Git fetch slot directory');
+    throw new VerificationWait('Untrusted Git fetch slot directory', 'git-slot-untrusted');
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (!entry.isDirectory() || !/^slot-[a-zA-Z0-9]{6}$/.test(entry.name))
-      throw new VerificationWait('Unexpected Git fetch slot entry');
+      throw new VerificationWait('Unexpected Git fetch slot entry', 'git-slot-entry');
     // The sole owner is the verifier unit. Each Git fetch writes only to its own unique slot.
     await discardFetchSlot(join(directory, entry.name), objects);
   }
@@ -107,7 +107,7 @@ export async function retainFetchPacks(slot, objects, signal) {
   const packs = [...files].filter(name => packName.test(name));
   for (const pack of packs) {
     const index = packIndex(pack);
-    if (!files.has(index)) throw new VerificationWait('Git fetch pack has no complete index');
+    if (!files.has(index)) throw new VerificationWait('Git fetch pack has no complete index', 'git-pack-index');
     // Hard links publish only completed files. Git discovers the pack through the index, linked last.
     for (const name of [pack, index]) {
       signal?.throwIfAborted();
@@ -134,7 +134,7 @@ export function openAsyncRepository(state, { signal, onUnconfirmed } = {}) {
     if (!reply.ok) {
       if (reply.type === 'ProtectedDesignRejection') throw new ProtectedDesignRejection(reply.message);
       if (reply.type === 'DesignBlocked') throw new DesignBlocked(reply.message);
-      if (reply.type === 'VerificationWait') throw new VerificationWait(reply.message);
+      if (reply.type === 'VerificationWait') throw new VerificationWait(reply.message, typeof reply.key === 'string' ? reply.key : 'git-worker-wait');
       throw new Error('Git operation failed');
     }
     return method === 'archive' ? Buffer.from(reply.value, 'base64') : reply.value;

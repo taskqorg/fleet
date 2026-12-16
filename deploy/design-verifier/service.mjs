@@ -6,7 +6,7 @@ import { appId, installationId, repositoryId, githubCandidates, repo, sha } from
 import { fleetVerifierClient } from './fleet.mjs';
 import { openAsyncRepository } from './git-isolated.mjs';
 import { receiptStore } from './receipts.mjs';
-import { evaluate } from './verifier.mjs';
+import { evaluate, evaluateShared } from './verifier.mjs';
 import { parityRunner, measureImpact, policyIsCurrent } from './parity.mjs';
 import { rendererController, rendererPoll, pollComplete, rendererFailure, parityStall, parityReport } from './renderer-state.mjs';
 
@@ -41,27 +41,34 @@ const ensureRunning = () => { if (stop.signal.aborted) throw new Error('Verifier
 const renderer = rendererController(service, onUnavailable => parityRunner({ signal: stop.signal, onUnavailable,
   onUnconfirmed: () => failCleanup('Local isolated worker cleanup unconfirmed') }), stop.signal);
 
+// The coordinator accepts success, failure and pending; action_required is a non-success conclusion.
+const observedState = conclusion => conclusion === null ? 'pending' : conclusion === 'action_required' ? 'failure' : conclusion;
 let reportedProvider;
 let providerReportedAt = 0;
 async function report(observation, results) {
   if (!fleet) return fleetAccess;
   try {
-    await fleet.probe();
-    const providerReport = { kind: 'provider', state: observation.provider, revision: release.commit,
-      ...(observation.provider === 'ready' ? observation.authentication : {}), ...parityReport(service) };
-    const signature = JSON.stringify(providerReport);
-    if (signature !== reportedProvider || Date.now() - providerReportedAt >= 60_000) {
-      await fleet.observe(providerReport);
-      reportedProvider = signature;
-      providerReportedAt = Date.now();
-    }
+    // Each observation is independent: a refusal marks the poll unknown and never skips the others.
+    let failed = false;
+    const send = async step => { try { await step(); } catch { failed = true; } };
+    await send(() => fleet.probe());
+    await send(async () => {
+      const providerReport = { kind: 'provider', state: observation.provider, revision: release.commit,
+        ...(observation.provider === 'ready' ? observation.authentication : {}), ...parityReport(service) };
+      const signature = JSON.stringify(providerReport);
+      if (signature !== reportedProvider || Date.now() - providerReportedAt >= 60_000) {
+        await fleet.observe(providerReport);
+        reportedProvider = signature;
+        providerReportedAt = Date.now();
+      }
+    });
     for (const check of results) {
       const { kind, head, externalId, checkRunId, conclusion } = check;
       if (!checkRunId) continue;
-      await receipts.reportReadback(check, () => fleet.observe({ kind, head, externalId, checkRunId,
-        revision: release.commit, state: conclusion ?? 'pending' }));
+      await send(() => receipts.reportReadback(check, () => fleet.observe({ kind, head, externalId, checkRunId,
+        revision: release.commit, state: observedState(conclusion) })));
     }
-    return 'ready';
+    return failed ? 'unknown' : 'ready';
   } catch {
     return 'unknown';
   }
@@ -81,19 +88,7 @@ async function poll() {
       const [event] = candidates;
       try {
         if (candidates.length === 1) results.push(await evaluate(event, { provider, git, receipts, checks, fleet, runner: renderer.current, rendererPending: !renderer.current, rendererFailure: rendererFailure(service), outage: { impact: measureImpact, policyIsCurrent }, signal: stop.signal }));
-        else {
-          ensureRunning();
-          const reason = 'The SHA has multiple active provider identities';
-          const evidence = { head, classification: 'pending', reason, candidates };
-          const id = await receipts.retain(evidence, null);
-          ensureRunning();
-          const check = await checks.publish(head, id, null, reason, async () => {
-            for (const current of candidates) await provider.assertCurrent(current);
-            ensureRunning();
-          });
-          await receipts.recordReadback(id, check);
-          results.push({ ...check, kind: event.kind, classification: 'pending', reason });
-        }
+        else results.push(await evaluateShared(head, candidates, { provider, receipts, checks, signal: stop.signal }));
       } catch {
         results.push({ kind: event.kind, head, ref: event.ref, number: event.number, state: 'unknown',
           reason: 'Could not publish or confirm the exact-head result' });

@@ -61,17 +61,17 @@ export function openRepository(state) {
   return {
     dir,
     ensure({ base, head, kind, number, ref }, fetchSlot) {
-      if (!sha(base) || !sha(head)) throw new VerificationWait('Invalid Git commit identity');
+      if (!sha(base) || !sha(head)) throw new VerificationWait('Invalid Git commit identity', 'git-commit-identity');
       const basePresent = has(base);
       if (basePresent && has(head)) return false;
-      if (!fetchSlot) throw new VerificationWait('The provider commits are not available');
+      if (!fetchSlot) throw new VerificationWait('The provider commits are not available', 'git-commits-unavailable');
       const source = kind === 'merge_group' ? ref : 'refs/pull/' + number + '/head';
       const objects = join(dir, 'objects');
       fetchGitObjects(gitAt, fetchSlot, objects, remote, source, basePresent ? base : undefined);
       const env = { GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects) };
       for (const oid of [base, head]) {
         if (gitAt(fetchSlot, ['cat-file', '-t', oid], env).toString().trim() !== 'commit')
-          throw new VerificationWait('The provider commits are not available');
+          throw new VerificationWait('The provider commits are not available', 'git-commits-unavailable');
       }
       return true;
     },
@@ -81,19 +81,19 @@ export function openRepository(state) {
     },
     diffBase({ base, head }) { return read('merge-base', base, head); },
     archive(head, signedBuildFiles) {
-      if (!sha(head)) throw new VerificationWait('Invalid render commit');
+      if (!sha(head)) throw new VerificationWait('Invalid render commit', 'git-render-commit');
       validateArchiveTree(git, head, signedBuildFiles);
       return git('archive', '--format=tar', head);
     },
     measureInputs(head, recipes) {
-      if (!sha(head)) throw new VerificationWait('Invalid recipe source revision');
+      if (!sha(head)) throw new VerificationWait('Invalid recipe source revision', 'git-recipe-revision');
       const hashes = new Map();
       return recipes.map(({ scopeKey, inputs }) => {
         const changed = [], dependencies = [];
         let matched = 0;
         for (const { path, sha256 } of inputs) {
           if (!sourcePath(path) || !/^[a-f0-9]{64}$/.test(sha256))
-            throw new VerificationWait('A selected recipe input could not be measured');
+            throw new VerificationWait('A selected recipe input could not be measured', 'git-recipe-input');
           if (path.startsWith('node_modules/')) {
             dependencies.push({ path, sha256 });
             continue;
@@ -110,11 +110,11 @@ export function openRepository(state) {
     },
     groupChain({ base, head }) {
       const forks = read('merge-base', base, head);
-      if (forks !== base) throw new VerificationWait('The queue candidate is not based on current Fleet main');
+      if (forks !== base) throw new VerificationWait('The queue candidate is not based on current Fleet main', 'git-queue-base');
       const lines = read('log', '--format=%H %P', '--first-parent', '--no-show-signature', base + '..' + head);
       const chain = lines ? lines.split('\n').map(line => line.split(' ')) : [];
       if (!chain.length || chain.some((row, i) => row.length !== 3 || !row.every(sha) ||
-          row[1] !== (chain[i + 1]?.[0] ?? base))) throw new VerificationWait('The queue merge chain is incomplete');
+          row[1] !== (chain[i + 1]?.[0] ?? base))) throw new VerificationWait('The queue merge chain is incomplete', 'git-queue-chain');
       return chain.map(([commit, parent, original]) => ({ commit, parent, original }));
     },
   };

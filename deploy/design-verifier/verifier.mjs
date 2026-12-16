@@ -1,5 +1,5 @@
 import { ProtectedImpactUnverified, ProtectedDesignRejection, verifyProtectedDesignCandidate } from '../../packages/ui/scripts/design-protected.mjs';
-import { DesignAbsent, DesignBlocked, QueueModeUnconfirmed, RendererUnavailable, VerificationWait } from './provider.mjs';
+import { causeKey, DesignAbsent, DesignBlocked, QueueModeUnconfirmed, RendererUnavailable, VerificationWait } from './provider.mjs';
 
 const decision = ({ found, review, selected }) => ({
   number: found.number, head: found.head, branch: found.branch, writer: found.writer,
@@ -8,16 +8,83 @@ const decision = ({ found, review, selected }) => ({
 });
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400);
+// A check never waits in progress longer than this; it then concludes with the reason.
+export const PENDING_LIMIT_MS = 15 * 60_000;
+const REASON_LIMIT = 400;
+const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, REASON_LIMIT);
 
-export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, rendererFailure, outage, signal }) {
-  let candidate, policy, evidence, conclusion, evidenceState;
+// One owner of the expiry rule (fleet-delivery-pipeline.md#design-approval). The record per head is
+// { run, key, reason, expired }: `run` is when the head's open in_progress run began, `key` the current cause.
+// A run open for PENDING_LIMIT_MS concludes action_required. The conclusion covers its cause key; a different
+// cause after the conclusion opens a new run with a new clock. A cause change inside an open run keeps `run`.
+// `expired` is saved by `confirm()` only after GitHub accepted the conclusion, so a refused write never
+// restarts the clock. A stored record that is unusable concludes at once with the clock diagnostic.
+// The clock note is the part that explains the conclusion: the text is cut first, the note is kept whole.
+export const withSuffix = (text, suffix) => {
+  const note = publicReason(suffix);
+  return publicReason(text).slice(0, REASON_LIMIT - note.length) + note;
+};
+const validRecord = (r, now) => r && typeof r === 'object' && typeof r.key === 'string' && Number.isFinite(r.run ?? r.since) &&
+  (r.run ?? r.since) <= now && (!r.expired || (typeof r.reason === 'string' && r.reason !== ''));
+
+export async function settlePending(receipts, head, key, reason, now = Date.now()) {
+  const noop = async () => {};
+  try {
+    let record = await receipts.readPending(head);
+    if (record !== null && !validRecord(record, now)) throw new Error('unusable pending record');
+    if (record) record.run ??= record.since; // an older record names its start `since`
+    if (record?.expired && record.key !== key) {
+      // The new cause's clock is saved now, so its run cannot outlive the limit; the expired record stays
+      // as `prior` until the new run is published, and the old cause returning meanwhile keeps its conclusion.
+      const fresh = { run: now, key, reason };
+      await receipts.writePending(head, { ...fresh, prior: record });
+      return { conclusion: null, reason, confirm: () => receipts.writePending(head, fresh) };
+    }
+    if (record?.prior?.key === key && record.key !== key)
+      return { conclusion: 'action_required', reason: record.prior.reason, confirm: async () => {} };
+    if (!record) record = { run: now, key, reason };
+    record.key = key;
+    if (record.expired) return { conclusion: 'action_required', reason: record.reason, confirm: noop };
+    if (now - record.run >= PENDING_LIMIT_MS) {
+      const { prior, ...rest } = record;
+      const expired = { ...rest, reason: withSuffix(reason, ` (no conclusion after ${PENDING_LIMIT_MS / 60_000} min)`), expired: true };
+      return { conclusion: 'action_required', reason: expired.reason, confirm: () => receipts.writePending(head, expired) };
+    }
+    await receipts.writePending(head, record);
+    return { conclusion: null, reason, confirm: noop };
+  } catch {
+    return { conclusion: 'action_required', reason: withSuffix(reason, ' (the pending clock is unavailable)'), confirm: noop };
+  }
+}
+
+// A SHA with several active provider identities has no single owner to verify; it waits, then concludes.
+export async function evaluateShared(head, candidates, { provider, receipts, checks, signal, now = Date.now }) {
+  const ensureRunning = () => { if (signal?.aborted) throw new Error('Verifier stopped'); };
+  ensureRunning();
+  const pending = 'The SHA has multiple active provider identities';
+  const { conclusion, reason, confirm } = await settlePending(receipts, head, 'multiple-identities', pending, now());
+  // The candidate list leaves the retained evidence once concluded, so a changing list opens no new run.
+  const evidence = { head, classification: 'pending', reason, ...(conclusion === null && { candidates }) };
+  const id = await receipts.retain(evidence, conclusion);
+  ensureRunning();
+  const check = await checks.publish(head, id, conclusion, reason, async () => {
+    for (const current of candidates) await provider.assertCurrent(current);
+    ensureRunning();
+  });
+  await receipts.recordReadback(id, check);
+  await confirm();
+  return { ...check, kind: candidates[0].kind, classification: 'pending', reason };
+}
+
+export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, rendererFailure, outage, signal, now = Date.now }) {
+  let candidate, policy, evidence, conclusion, evidenceState, pendingKey;
+  let confirm = async () => {};
   const memberReceipts = [];
   const visual = {};
   const selections = new Map();
 
   async function readSelection(member) {
-    if (!fleet) throw new VerificationWait('Protected Fleet design evidence access is unavailable');
+    if (!fleet) throw new VerificationWait('Protected Fleet design evidence access is unavailable', 'fleet-evidence-unavailable');
     const selection = await fleet.evidence(member);
     if (!selection) throw new DesignAbsent('Fleet has no current selection and admission for the exact PR head');
     return selection;
@@ -48,6 +115,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     const blocked = err instanceof DesignBlocked || err instanceof ProtectedDesignRejection;
     const unavailable = err instanceof RendererUnavailable;
     conclusion = unavailable ? 'action_required' : blocked ? 'failure' : null;
+    pendingKey = causeKey(err);
     evidenceState = err instanceof DesignAbsent ? 'absent' : blocked ? 'blocked' : 'unknown';
     const reason = err instanceof VerificationWait || unavailable || err instanceof ProtectedImpactUnverified || blocked ? err.message :
       'Protected verification could not confirm provider or local evidence';
@@ -63,7 +131,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       readCandidate: async () => candidate,
       readPRReceipt: async member => {
         const receipt = await receipts.readPR(member);
-        if (!receipt) throw new VerificationWait('Waiting for a protected check on an original PR head');
+        if (!receipt) throw new VerificationWait('Waiting for a protected check on an original PR head', 'original-receipt-wait:' + member.number);
         memberReceipts.push({ number: member.number, head: member.head, receipt: receipt.externalId,
           classification: receipt.classification, decisions: receipt.visual?.decisions ?? [] });
         return receipt;
@@ -77,11 +145,11 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
             const measured = await outage.impact(event, paths, git, visual);
             policy = measured.policy;
             if (Object.values(measured.paths).some(cases => cases.length))
-              throw new RendererUnavailable(`Visual parity is unavailable: ${rendererFailure}`);
+              throw new RendererUnavailable(`Visual parity is unavailable: ${rendererFailure}`, 'renderer-failed');
             return measured;
           }
-          if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable');
-          throw new VerificationWait('Protected normal-route impact review is unconfigured for this change');
+          if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable', 'renderer-unavailable');
+          throw new VerificationWait('Protected normal-route impact review is unconfigured for this change', 'impact-unconfigured');
         }
         const measured = await runner.impact(event, paths, git, visual);
         policy = measured.policy;
@@ -114,6 +182,12 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     failed(err);
   }
 
+  async function settle() {
+    if (conclusion !== null) return;
+    ({ conclusion, reason: evidence.reason, confirm } = await settlePending(receipts, event.head, pendingKey, evidence.reason, now()));
+  }
+  await settle();
+
   const ensureRunning = () => { if (signal?.aborted) throw new Error('Verifier stopped'); };
   const publication = async (recheck = false) => {
     ensureRunning();
@@ -140,7 +214,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
             if (candidate.members) {
               const receipt = await receipts.readPR(member);
               if (receipt?.externalId !== memberReceipts.find(r => r.number === member.number).receipt)
-                throw new VerificationWait('The protected original-head receipt changed during the check');
+                throw new VerificationWait('The protected original-head receipt changed during the check', 'original-receipt-changed:' + member.number);
             }
           }
           if (!(runner ?? outage).policyIsCurrent(visual.policy)) throw new DesignBlocked('The protected route policy changed during the check');
@@ -152,6 +226,9 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       ensureRunning();
     });
     await receipts.recordReadback(id, check);
+    await confirm();
+    // A final conclusion ends the head's pending record; a provisional success that retries keeps it.
+    if (conclusion !== null && conclusion !== 'action_required') await receipts.clearPending(event.head).catch(() => {});
     return { ...check, kind: event.kind, number: event.number, ref: event.ref, classification: evidence.classification,
       evidenceState, reason: evidence.reason };
   };
@@ -164,6 +241,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     } else if (err instanceof FreshnessError) {
       failed(err.cause);
     } else throw err;
+    await settle();
     return publication();
   }
 }

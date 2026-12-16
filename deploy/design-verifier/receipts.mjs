@@ -26,6 +26,8 @@ async function durableJSON(dir, name, value) {
 export async function receiptStore(state, revision, checks) {
   const dir = join(state, 'receipts');
   await mkdir(dir, { mode: 0o700, recursive: true });
+  const pendingDir = join(state, 'pending');
+  await mkdir(pendingDir, { mode: 0o700, recursive: true });
   const issuer = { appId, installationId, repositoryId, revision };
   return {
     async retain(evidence, conclusion) {
@@ -33,6 +35,19 @@ export async function receiptStore(state, revision, checks) {
       const id = designCheckDigest(record);
       await durableJSON(dir, id + '.json', record);
       return id;
+    },
+    // The verifier's own record of a head's open pending run (see settlePending). Null when absent.
+    async readPending(head) {
+      let text;
+      try { text = await readFile(join(pendingDir, head + '.json'), 'utf8'); }
+      catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+      return JSON.parse(text) ?? {}; // JSON null is an unusable record, never an absent one
+    },
+    async writePending(head, record) {
+      await durableJSON(pendingDir, head + '.json', record);
+    },
+    async clearPending(head) {
+      await rm(join(pendingDir, head + '.json'), { force: true });
     },
     async recordReadback(id, check) {
       await durableJSON(dir, id + '.check.json', check);
