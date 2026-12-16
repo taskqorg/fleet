@@ -526,3 +526,75 @@ func waitProbesIdle(e *executor) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// A hung update.json write never blocks the poll or the heartbeat: the write holds no lock the poll takes.
+func TestPollAndHeartbeatContinueWhileSignalWriteHangs(t *testing.T) {
+	release := make(chan struct{})
+	writing := make(chan struct{}, 1)
+	prevWrite := signalFileWrite
+	signalFileWrite = func(string, updateSignal) error {
+		select {
+		case writing <- struct{}{}:
+		default:
+		}
+		<-release
+		return nil
+	}
+	signalMu.Lock()
+	lastSignal = nil
+	signalMu.Unlock()
+	e, _ := pollFixture(t, true)
+	commandPolls, heartbeats := make(chan struct{}, 16), make(chan struct{}, 16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == contract.RoutePoll.Path {
+			if strings.Contains(r.URL.RawQuery, "report") {
+				select {
+				case heartbeats <- struct{}{}:
+				default:
+				}
+			} else {
+				commandPolls <- struct{}{}
+			}
+		}
+		io.WriteString(w, `{"commands":[]}`)
+	}))
+	t.Cleanup(srv.Close)
+	e.url = srv.URL
+	t.Cleanup(func() {
+		signalFileWrite = prevWrite
+		signalMu.Lock()
+		lastSignal = nil
+		signalMu.Unlock()
+	})
+	t.Cleanup(func() { waitProbesIdle(e) })
+	t.Cleanup(func() { close(release) })
+	// The first command poll starts the write, which hangs.
+	go e.pollWaitSignal(context.Background(), 0, true)
+	select {
+	case <-writing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the update.json write never started")
+	}
+	<-commandPolls
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.heartbeat(ctx, 10*time.Millisecond, 30*time.Millisecond, 60*time.Millisecond)
+	for i := range 3 {
+		done := make(chan error, 1)
+		go func() { _, _, err := e.pollWaitSignal(context.Background(), 0, true); done <- err }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("command poll %d: %v", i+1, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("command poll %d waited on the hung update.json write", i+1)
+		}
+		<-commandPolls
+		select {
+		case <-heartbeats:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("heartbeat poll %d did not come while the update.json write hangs", i+1)
+		}
+	}
+}

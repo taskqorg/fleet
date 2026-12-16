@@ -78,15 +78,15 @@ func captureBrokerReadyBounded() bool {
 	return v
 }
 
-// update.json is written by one goroutine at a time under signalMu; the poll waits for it at most signalWriteBound.
+// update.json is written by one goroutine at a time; the poll waits for it at most signalWriteBound. While a write
+// hangs, later polls skip their write (the next poll after it finishes writes the latest state). The write never
+// holds signalMu, so a hung disk never blocks the poll's signal update.
 var signalWriteCall = &boundedCall[error]{name: "update-signal"}
 
 const signalWriteBound = 5 * time.Second
 
 func writeUpdateSignalBounded(root string, sig updateSignal) error {
 	err, ok := signalWriteCall.run(signalWriteBound, func() error {
-		signalMu.Lock()
-		defer signalMu.Unlock()
 		return writeUpdateSignal(root, sig)
 	})
 	if !ok {

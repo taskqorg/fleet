@@ -82,15 +82,34 @@ func storeEndpointHosts() []string {
 // other than at changes, durably (temp file, then rename).
 type updateSignal = contract.UpdateSignal
 
+// lastSignal is the update.json content last written. signalMu guards it and nothing else: no file call ever runs
+// under signalMu, so the poll, which reads lastSignal under it, never waits on a slow or hung disk.
 var lastSignal *updateSignal
 var signalMu sync.Mutex
 
+// signalFileWrite writes update.json durably (a var so a test can hang it).
+var signalFileWrite = writeSignalFile
+
+// writeUpdateSignal: one writer at a time (signalWriteCall in the poll path; tests call it directly and in sequence).
 func writeUpdateSignal(root string, s updateSignal) error {
-	if l := lastSignal; l != nil && l.HostId == s.HostId && l.AutoUpdate == s.AutoUpdate && l.Running == s.Running && l.PollOk == s.PollOk && sameStr(l.PollError, s.PollError) && sameStr(l.RestartTarget, s.RestartTarget) &&
+	signalMu.Lock()
+	l := lastSignal
+	signalMu.Unlock()
+	if l != nil && l.HostId == s.HostId && l.AutoUpdate == s.AutoUpdate && l.Running == s.Running && l.PollOk == s.PollOk && sameStr(l.PollError, s.PollError) && sameStr(l.RestartTarget, s.RestartTarget) &&
 		(l.Target == nil) == (s.Target == nil) && (l.Target == nil || *l.Target == *s.Target) {
 		return nil
 	}
 	s.At = time.Now().UTC().Format(time.RFC3339)
+	if err := signalFileWrite(root, s); err != nil {
+		return err
+	}
+	signalMu.Lock()
+	lastSignal = &s
+	signalMu.Unlock()
+	return nil
+}
+
+func writeSignalFile(root string, s updateSignal) error {
 	dir := filepath.Join(root, "update")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -112,10 +131,8 @@ func writeUpdateSignal(root string, s updateSignal) error {
 	}
 	if err != nil {
 		os.Remove(tmp)
-		return err
 	}
-	lastSignal = &s
-	return nil
+	return err
 }
 
 // pollSignal classifies one poll answer: pollOk on 200; pollError "network" for a connection error, timeout or an edge
