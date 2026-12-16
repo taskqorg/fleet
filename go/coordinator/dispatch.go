@@ -2351,7 +2351,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 		}
-		if err := refreshQueuedProject(q, &e); err != nil {
+		if err := adoptCurrentProject(q, &e); err != nil { // the project as it is now (start_project.go)
 			return err
 		}
 		if err := loadDispatchHomes(q, &e); err != nil {
@@ -2914,67 +2914,6 @@ const dispatchStallCauses = `^(subscription|placement|director|execution):|^host
 
 // claimRow locks an execution's row for this transaction and returns it while it is still claimable, nil otherwise.
 // executionStop takes the same row lock; every dispatch write of a queued execution goes through here.
-// projectFrozen: a pipeline run or trial keeps the definition it was frozen with, on purpose.
-func projectFrozen(e *dispatchExecution) bool {
-	return deref(e.projectID()) == "" || e.PipelineRunID != nil || e.ExperimentID != nil
-}
-
-// queuedProjectStale reads the project as it is now and reports whether the execution froze another revision.
-func queuedProjectStale(q *Request, e *dispatchExecution) (json.RawMessage, projectSnapshot, bool, error) {
-	var now, was projectSnapshot
-	cur, err := projectContext(q, deref(e.projectID()))
-	if err != nil {
-		return nil, now, false, err
-	}
-	raw := json.RawMessage(jsonBytes(cur))
-	if err := lenientDecode(raw, &now); err != nil {
-		return nil, now, false, err
-	}
-	if jsonGiven(e.ProjectSnapshot) {
-		_ = lenientDecode(e.ProjectSnapshot, &was)
-		if string(was.Revision) == string(now.Revision) && string(was.ContentSha) == string(now.ContentSha) {
-			return raw, now, false, nil
-		}
-	}
-	return raw, now, true, nil
-}
-
-// refreshQueuedProject: work no host has started yet is placed and started under the project as it is now, never under
-// the revision its enqueue froze (T-FLT-1132: a retry waited under tight revision 2 after the project reached 5).
-// The new snapshot and the project reference are stored, so the wait shown and the start command
-// read the same definition.
-func refreshQueuedProject(q *Request, e *dispatchExecution) error {
-	if projectFrozen(e) {
-		return nil
-	}
-	raw, now, stale, err := queuedProjectStale(q, e)
-	if err != nil || !stale {
-		return err
-	}
-	claimed, err := claimRow(q, e.ID)
-	if err != nil || claimed == nil {
-		return err
-	}
-	claimed.ProjectSnapshot = raw
-	var refs []map[string]json.RawMessage
-	if json.Unmarshal(claimed.rest["definitions"], &refs) == nil {
-		for _, ref := range refs {
-			if string(ref["kind"]) == `"project"` {
-				ref["revision"], ref["contentSha"] = now.Revision, now.ContentSha
-			}
-		}
-		if claimed.rest == nil {
-			claimed.rest = recordRest{}
-		}
-		claimed.rest["definitions"] = jsonBytes(refs)
-	}
-	if err := executionPut(q, claimed); err != nil {
-		return err
-	}
-	*e = *claimed
-	return nil
-}
-
 func claimRow(q *Request, id string) (*dispatchExecution, error) {
 	if err := q.db().DispExecLock(q.ctx(), id); err != nil {
 		return nil, err

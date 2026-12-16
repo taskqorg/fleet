@@ -1172,6 +1172,20 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	if missingCapability != "" {
 		return nil, setStartHandoutWait(wq, cv, handoffStall, "The host lacks executor capability "+missingCapability+".")
 	}
+	if cv.firstStart() {
+		// A start no host has taken reads the project as it is now: when the project changed since the run froze it, the
+		// start goes back to the queue (start_project.go, T-FLT-1132). The row lock above is stop's, taken for "start".
+		run, err := executionGetAs[dispatchExecution](wq, cv.ExecutionID)
+		if err != nil {
+			return nil, err
+		}
+		if back, err := takeBackStaleStart(wq, &run); err != nil || back {
+			if back {
+				wakeDispatchAfter(wq)
+			}
+			return nil, err
+		}
+	}
 	replan := cv.firstStart() && ev.ReviewReplan
 	var replanDeadline time.Time
 	if replan {
@@ -2104,7 +2118,7 @@ func invalidateEnvCacheOnCommit(q *Request) {
 	}
 	afterCommit(q, func() {
 		q.app.invalidateEnvCache()
-		q.app.wakeDispatch()
+		q.app.wakeDispatch() // a saved project: waiting work is placed again or names its blocker (T-FLT-1132)
 	})
 }
 

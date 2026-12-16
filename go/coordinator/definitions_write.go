@@ -452,7 +452,6 @@ func appendRevisionWithDraft(q *Request, kind, id string, head int64, text, repo
 	change := definitionChange{Target: "definition:" + kind + "/" + id, Field: "revision", Previous: head, Value: n}
 	if kind == "project" {
 		change.ProjectID = id
-		wakeDispatchAfter(q) // waiting work is placed again under the new revision (T-FLT-1132)
 	}
 	if err := auditDefinition(q, change); err != nil {
 		return contract.Revision{}, err

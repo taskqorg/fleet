@@ -271,7 +271,9 @@ func TestLoanOrderingAndCauseAreStable(t *testing.T) {
 	if a == "" || a != b {
 		t.Fatalf("causes differ by draw order: %q %q", a, b)
 	}
-	if r, _, _ := eligibilityWait([]*candidate{{Harness: "claude", Host: "h", Cause: "placement:only:subscription", Skipped: "x"}}, "d", "p"); r != "" {
-		t.Fatal("a run outside share-based placement must keep its placement wait")
+	// T-FLT-1132: a fixed-harness run the project's subscription list refuses is named too, with the list as a fix.
+	if r, fix, c := eligibilityWait([]*candidate{{Harness: "claude", Host: "h", Cause: "placement:only:subscription", Skipped: "x"}}, "d", "p"); c != "director:d:p:claude" ||
+		r != "No Claude subscription is allowed for d in project p" || !strings.Contains(fix, "subscriptions p's placement allows") {
+		t.Fatalf("a fixed run refused by the project's subscription list: %q %q %q", r, fix, c)
 	}
 }
