@@ -164,6 +164,14 @@ test('the app import walk finds outside files that rendered sources import', () 
   };
   const found = appImports(Object.keys(sources), path => sources[path]);
   assert.deepEqual([...found].sort(), ['contracts/data.json', 'contracts/shared.ts', 'scripts/helper.mjs']);
+  const tricky = {
+    'app/src/a.ts': "import /* c */ x from /* c */ '../../one/a.ts';\nconst y = await import(`../../one/b.ts`);\n// import '../../one/c.ts'\n/* import '../../one/d.ts' */\nconst s = \"import '../../one/e.ts'\";\nrequire('../../one/f.cjs');\nimport(`../../one/${name}.ts`);",
+  };
+  for (const name of ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.cjs']) tricky['one/' + name] = '';
+  assert.deepEqual([...appImports(Object.keys(tricky), path => tricky[path])].sort(), ['one/a.ts', 'one/b.ts', 'one/f.cjs']);
+  const prose = ['app/src/README.md', 'app/src/views/README.md', 'packages/ui/README.md', 'packages/ui/scripts/README.md',
+    'packages/ui/src/README.md', 'packages/view-url/README.md'];
+  assert.deepEqual(designImpact(prose, readScenes(repository)), { affected: [], unknown: [] });
 });
 
 test('managed capture stops on a missing frame or stored receipt and still closes the browser', async () => {

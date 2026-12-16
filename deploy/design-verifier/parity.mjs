@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { captureMatrix } from '../../packages/ui/scripts/capture-scene.mjs';
 import { designCheckDigest } from '../../packages/ui/scripts/design-github-checks.mjs';
 import { sourcePath } from './git.mjs';
+import { renderedApp } from '../../packages/ui/scripts/design-impact.mjs';
 import { DesignBlocked, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
 import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
@@ -250,7 +251,7 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
     if (!row) unmapped.push(path);
     measured.push({ path, before, after, ...(row && { cases: row.cases, reason: row.reason }) });
     if (row) {
-      if (row.cases.length && !renderedSource.test(path))
+      if (row.cases.length && !renderedSource.test(path) && !renderedApp(path))
         throw new DesignBlocked('The normal app fixture does not execute this visual input: ' + path);
       pathsToCases[path] = row.cases;
     }

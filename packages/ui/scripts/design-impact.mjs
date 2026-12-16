@@ -6,7 +6,7 @@ import { sceneDirectory } from './scenes.ts';
 const renderedPrefixes = /^(?:app\/|packages\/(?:ui|view-url)\/|docs\/design-system\/|contracts\/vocabulary\.json$|pnpm-lock\.yaml$|package\.json$)/;
 const browserAssetServing = new Set(['go/coordinator/artifact_routes.go', 'go/update/ui.go']);
 // Prose inside a prefix that no build or page reads.
-const prose = /^(?:app\/README\.md|packages\/ui\/book\/README\.md)$/;
+const prose = /^(?:app|packages\/(?:ui|view-url))\/(?:.*\/)?README\.md$/;
 export const renderedApp = path => renderedPrefixes.test(path) && !prose.test(path) || browserAssetServing.has(path);
 
 export function designImpact(paths, scenes, imported = new Set()) {
