@@ -562,9 +562,20 @@ class CaptureTests(unittest.TestCase):
             with self.subTest(case['shape']):
                 self.assertEqual(guest_worker.redact(case['text'].encode()).decode(), case['want'])
                 with tempfile.TemporaryFile() as output:
-                    output.write(case['text'].encode() + b'\n')
-                    self.assertEqual(guest_worker.diagnostic(output, 1, False),
-                                     b'designer exit 1\n' + case['want'].encode() + b'\n')
+                    output.write(case['text'].encode())
+                    self.assertEqual(guest_worker.diagnostic(output, 1, False), b'designer exit 1\n' + case['want'].encode())
+
+    def test_guest_drops_the_line_cut_by_the_window_start(self):
+        # The read window starts 100 bytes into a token's value, so its name is outside the window. Later
+        # redactions shrink the text by more than the margin, which pulls that first line into the kept tail:
+        # only dropping the cut line keeps the rest of the value out.
+        later = (b'token=' + b'A' * 1000 + b'\n') * 6
+        rest = b'\n' + later + b'b' * (guest_worker.TAIL_MAX + guest_worker.REDACT_MARGIN - 100 - 1 - len(later))
+        with tempfile.TemporaryFile() as output:
+            output.write(b'x' * 5000 + b'token=' + b'S' * 200 + rest)
+            text = guest_worker.diagnostic(output, 1, False)
+        self.assertNotIn(b'S', text)
+        self.assertIn(b'token=[redacted]\n' * 6, text)
 
     def test_guest_redaction_stays_linear_on_long_lines(self):
         started = time.monotonic()
