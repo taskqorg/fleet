@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -155,4 +157,168 @@ func TestExplicitDirServesRepo(t *testing.T) {
 	if explicitDirServesRepo("/src/app", "/src/app", nil, "main", "kvs") {
 		t.Error("an unlabelled (primary) checkout served the secondary repository")
 	}
+}
+
+// Requirement: one function (dispatchRepoPin) pins the repository of every dispatched start: a writer of a default
+// task, a writer of a task naming the second repository, a reviewer of that task, and a session whose own pin is set.
+// Risk: a path (continuation, reviewer, closed change) resolves another repository than the task's.
+func TestDispatchStartPinsTaskRepository(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	h := env.ownerHeaders()
+	const project, host = "invented-pin-repo", "pin-host"
+	env.opInto(t, "project_create", doc{"requestId": project, "id": project, "content": doc{
+		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+			"repos": []doc{
+				{"id": "kvs", "remote": "https://gitlab.example.com/invented/kvs.git", "forge": "gitlab", "host": "gitlab.example.com", "defaultBranch": "main"},
+				{"id": "main", "remote": "https://gitlab.example.com/invented/app.git", "forge": "gitlab", "host": "gitlab.example.com", "defaultBranch": "main"},
+			},
+			"roles": doc{"worker": "coding-worker"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented pin fixture."}},
+	}}, h, &doc{})
+	env.registerHost(t, host)
+	create := func(extra doc) contract.TaskDetail {
+		var d contract.TaskDetail
+		in := doc{"title": "pin " + newID(), "projectId": project}
+		for k, v := range extra {
+			in[k] = v
+		}
+		env.opInto(t, "task_create", in, h, &d)
+		return d
+	}
+	profile := jsonBytes(agentProfile{ID: "coding-worker", Harness: "codex"})
+	q := &Request{app: env.app, person: env.app.peopleSnapshot().person(testOwnerEmail)}
+	// firstRepo starts a session (optionally a reviewer of reviewTask, optionally with its own pin) and reads the
+	// first repository of its start payload.
+	firstRepo := func(taskID, reviewTask, ownPin string) (string, error) {
+		var first string
+		err := env.app.store.Write(env.ctx, q, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			s := &agentSession{ID: newID(), ProjectID: project, TaskID: taskID, ReviewTaskID: reviewTask, Access: "write", Branch: ptr(true),
+				DirectedBy: testOwnerEmail, AgentConfig: profile, StartRepo: ownPin}
+			if reviewTask != "" {
+				s.ReviewHead, s.TaskID = strings.Repeat("c", 40), ""
+			}
+			if err := sessionPut(q, s); err != nil {
+				return err
+			}
+			turn, err := agentEnqueue(q, s, "Work.", newID(), nil, nil, host, nil)
+			if err != nil {
+				return err
+			}
+			run, err := executionGetAs[dispatchExecution](q, turn.ID)
+			if err != nil {
+				return err
+			}
+			command, err := env.app.startCommand(q, &run, host, nil)
+			if err != nil {
+				return err
+			}
+			var payload contract.StartPayload
+			if err := json.Unmarshal(command.Payload, &payload); err != nil {
+				return err
+			}
+			var repos []struct{ ID string }
+			if err := json.Unmarshal(payload.Project["repos"], &repos); err != nil || len(repos) == 0 {
+				return fmt.Errorf("repos %s: %v", payload.Project["repos"], err)
+			}
+			first = repos[0].ID
+			return nil
+		})
+		return first, err
+	}
+	def, named := create(nil), create(doc{"repositoryId": "main"})
+	for _, c := range []struct{ name, task, review, pin, want string }{
+		{"default task writer", def.Id, "", "", "kvs"},
+		{"named task writer", named.Id, "", "", "main"},
+		{"reviewer of a named task", "", named.Id, "", "main"},
+		{"reviewer of a default task", "", def.Id, "", "kvs"},
+		{"own pin wins over the task", named.Id, "", "gitlab:gitlab.example.com/invented/kvs", "kvs"},
+	} {
+		got, err := firstRepo(c.task, c.review, c.pin)
+		if err != nil || got != c.want {
+			t.Errorf("%s: first repository %q (%v), want %q", c.name, got, err, c.want)
+		}
+	}
+	// A named repository removed from the project refuses the start; it never falls back to the primary one.
+	lifecycleSQL(t, env, `UPDATE task SET repository_id='gone' WHERE id=$1`, named.Id)
+	if got, err := firstRepo(named.Id, "", ""); err == nil {
+		t.Errorf("a removed repository started on %q", got)
+	}
+}
+
+// Requirement: placement of a task that names the second repository uses only a checkout of that repository: an
+// environment without `repo` (the primary's) is refused, and an explicit working directory must be the checkout itself.
+// Risk: the worker is placed on the primary checkout and searches and publishes there.
+func TestPlacementPinsTaskRepositoryCheckout(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	h := env.ownerHeaders()
+	const project, host = "invented-place-repo", "place-host"
+	repos := []doc{
+		{"id": "kvs", "remote": "https://gitlab.example.com/invented/kvs.git", "forge": "gitlab", "host": "gitlab.example.com", "defaultBranch": "main"},
+		{"id": "main", "remote": "https://gitlab.example.com/invented/app.git", "forge": "gitlab", "host": "gitlab.example.com", "defaultBranch": "main"},
+	}
+	env.opInto(t, "project_create", doc{"requestId": project, "id": project, "content": doc{
+		"settings":     doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}, "repos": repos},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented placement fixture."}},
+	}}, h, &doc{})
+	var def, named contract.TaskDetail
+	env.opInto(t, "task_create", doc{"title": "place default", "projectId": project}, h, &def)
+	env.opInto(t, "task_create", doc{"title": "place named", "projectId": project, "repositoryId": "main"}, h, &named)
+	profile := jsonBytes(agentProfile{ID: "coding-worker", Harness: "codex"})
+	k := &dispatchContext{
+		hostIDs: []string{host},
+		hosts:   map[string]dispatchHost{host: {ID: host, Holder: ptr(testOwnerEmail)}},
+		caps:    map[string][]string{host: {}}, persistedSeen: map[string]float64{host: float64(nowMs())},
+		loads: map[string]*hostLoadObservation{host: hostLoadFromContract(testPlacementLoad(), nowMs())},
+	}
+	// place: the placement verdict of a start for taskID with the given environments and explicit directory.
+	place := func(taskID string, envs []doc, dir string) string {
+		t.Helper()
+		var cause string
+		sid := newID()
+		if err := env.app.store.Write(env.ctx, q0(env), []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			if err := sessionPut(q, &agentSession{ID: sid, ProjectID: project, TaskID: taskID, Access: "write", Branch: ptr(true),
+				DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+				return err
+			}
+			run := &dispatchExecution{SessionID: sid, TaskID: ptr(taskID), DirectedBy: ptr(testOwnerEmail),
+				Dispatch:        &dispatchSpec{ProjectID: ptr(project), Harness: "codex", Host: ptr(host), Access: ptr("write"), WorkingDirectory: strPtr(dir)},
+				ProjectSnapshot: jsonBytes(doc{"settings": doc{"repos": repos, "environments": envs}})}
+			cs, err := env.app.rankFixedCandidates(q, run, k)
+			if err != nil || len(cs) == 0 {
+				return fmt.Errorf("rank: %d candidates, %v", len(cs), err)
+			}
+			cause = cs[0].Cause
+			if cs[0].Skipped != "" && cause == "" {
+				cause = cs[0].Skipped
+			}
+			return errForcedRollback
+		}); !errors.Is(err, errForcedRollback) {
+			t.Fatal(err)
+		}
+		return cause
+	}
+	unlabelled := []doc{{"hostId": host, "checkoutPath": "/src/kvs"}}
+	both := []doc{{"hostId": host, "checkoutPath": "/src/kvs", "repo": "kvs"}, {"hostId": host, "checkoutPath": "/src/app", "repo": "main"}}
+	refused := string(RefusalHostReviewCheckout)
+	for _, c := range []struct {
+		name, task, dir string
+		envs            []doc
+		refused         bool
+	}{
+		{"default task on the primary checkout", def.Id, "", unlabelled, false},
+		{"named task, only the primary's unlabelled checkout", named.Id, "", unlabelled, true},
+		{"named task, its labelled checkout", named.Id, "", both, false},
+		{"named task, explicit directory is its checkout", named.Id, "/src/app", both, false},
+		{"named task, explicit directory is the other checkout", named.Id, "/src/kvs", both, true},
+		{"named task, explicit directory nested in its checkout", named.Id, "/src/app/vendor", both, true},
+	} {
+		got := place(c.task, c.envs, c.dir)
+		if has := strings.Contains(got, refused) || strings.Contains(got, "checkout"); has != c.refused {
+			t.Errorf("%s: verdict %q, refused=%v want %v", c.name, got, has, c.refused)
+		}
+	}
+}
+
+func q0(env *testCoordEnv) *Request {
+	return &Request{app: env.app, person: env.app.peopleSnapshot().person(testOwnerEmail)}
 }

@@ -1183,16 +1183,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
 	}
 	startRepo, siteTargetID := "", ""
-	taskPinned := false // startRepo comes from the task's repository, not a session pin
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
 			startRepo, siteTargetID = liveSess.StartRepo, liveSess.SiteTargetID
-			if startRepo == "" && liveSess.ReviewHead == "" && e.TaskID != nil {
-				// An unresolvable task repository fails the start (409); placement then keeps the primary pin.
-				startRepo, _ = taskStartRepo(q, *e.TaskID)
-				taskPinned = startRepo != ""
-			}
+			// An unresolvable task repository fails the start (409); placement then keeps the primary pin.
+			startRepo, _ = dispatchRepoPin(q, liveSess, false)
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
@@ -1632,7 +1628,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					checkout = fallbackCheckout
 				}
 			}
-			if taskPinned && deref(x.WorkingDirectory) != "" && len(settings.Repos) > 0 {
+			if startRepo != "" && deref(x.WorkingDirectory) != "" && len(settings.Repos) > 0 && !design {
 				// An explicit working directory must be a checkout of the task's repository on this host.
 				inRepo := false
 				for _, co := range cos {
@@ -2978,6 +2974,7 @@ type dispatchSession struct {
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
+	ReviewTaskID        string                     `json:"reviewTaskId,omitempty"`
 	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	StartRepo           string                     `json:"startRepo,omitempty"`
@@ -3004,6 +3001,7 @@ type dispatchSessionPayload struct {
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
+	ReviewTaskID        string                     `json:"reviewTaskId,omitempty"`
 	ReviewRecovery      *reviewRecoveryBinding     `json:"reviewRecovery,omitempty"`
 	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	StartRepo           string                     `json:"startRepo,omitempty"`
@@ -3064,6 +3062,7 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		Starter:             s.Starter,
 		WorkspaceSnapshots:  s.WorkspaceSnapshots,
 		ReviewHead:          s.ReviewHead,
+		ReviewTaskID:        s.ReviewTaskID,
 		ReviewRecovery:      s.ReviewRecovery,
 		StartBaseBranch:     s.StartBaseBranch,
 		StartRepo:           s.StartRepo,
@@ -3250,23 +3249,23 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		} else if e.ReviewReplan || !publishes(e) {
 			withoutForge(p.Project)
 		}
+		pin, err := dispatchRepoPin(q, liveSession, design)
+		if err != nil {
+			return none, err
+		}
 		if liveSession.ReviewHead != "" {
 			reviewCheckoutAt(p, liveSession.ReviewHead)
 			if liveSession.ReviewRecovery != nil {
 				p.ReviewBundle = &liveSession.ReviewRecovery.Bundle
 			}
-		} else {
-			startRepo := liveSession.StartRepo
-			if startRepo == "" && !design {
-				var err error
-				if startRepo, err = taskStartRepo(q, task); err != nil {
+			if pin != "" {
+				if err := startFreshCheckoutAt(q, pid, p, "", pin); err != nil {
 					return none, err
 				}
 			}
-			if liveSession.StartBaseBranch != "" || startRepo != "" {
-				if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, startRepo); err != nil {
-					return none, err
-				}
+		} else if liveSession.StartBaseBranch != "" || pin != "" {
+			if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, pin); err != nil {
+				return none, err
 			}
 		}
 	}

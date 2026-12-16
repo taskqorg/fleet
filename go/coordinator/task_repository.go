@@ -61,6 +61,19 @@ func taskRepositoryOf(q *Request, t db.Task) *contract.TaskRepository {
 	return out
 }
 
+// dispatchRepoPin: the one decision of which repository a dispatched session works in, as "provider:host/slug" (the
+// form StartRepo uses); empty is the project's primary repository. The session's own pin (a closed change, a review
+// convergence) wins; otherwise the repository its task names (the task of a writer, the task under review for a
+// reviewer). Placement, the start payload (checkout, work branch, merge request target), the explicit working
+// directory and the review checkout all read this and nothing else. A designer keeps its own checkout. A named
+// repository the project no longer has is a 409: Fleet never falls back to the primary one.
+func dispatchRepoPin(q *Request, s dispatchSession, design bool) (string, error) {
+	if s.StartRepo != "" || design {
+		return s.StartRepo, nil
+	}
+	return taskStartRepo(q, firstString(s.TaskID, s.ReviewTaskID))
+}
+
 // taskStartRepo: the start repository of a task that names one, in the form StartRepo uses ("provider:host/slug"),
 // so placement, checkout, work branch and merge request follow the one pin (startFreshCheckoutAt). Empty when the task
 // names none. A named repository the project no longer has is a 409: Fleet never falls back to the primary one.
