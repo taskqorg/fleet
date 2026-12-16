@@ -1,3 +1,4 @@
+import { proseApp } from '../../packages/ui/scripts/design-impact.mjs';
 import { ProtectedImpactUnverified, ProtectedDesignRejection, verifyProtectedDesignCandidate } from '../../packages/ui/scripts/design-protected.mjs';
 import { causeKey, DesignAbsent, DesignBlocked, QueueModeUnconfirmed, RendererUnavailable, VerificationWait } from './provider.mjs';
 
@@ -133,6 +134,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     evidence = await verifyProtectedDesignCandidate(event, {
       repositoryDir: git.dir,
       ...(git.changes && { readChanges: current => git.changes(current) }),
+      ...(git.appImports && { readAppImports: current => git.appImports(current.head) }),
       readCandidate: async () => candidate,
       readPRReceipt: async member => {
         const receipt = await receipts.readPR(member);
@@ -144,6 +146,17 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       // A scene or spec declared by the candidate cannot map its own impact.
       readSceneInventory: () => [],
       measureImpact: async (_event, paths) => {
+        // Prose (nonvisual unless an exact line says otherwise) reads the policy while the renderer is absent; an
+        // exact line that selects a visual case keeps the check pending.
+        if (!runner && !rendererFailure && outage && paths.every(proseApp)) {
+          const measured = await outage.impact(event, paths, git, visual);
+          policy = measured.policy;
+          if (Object.values(measured.paths).some(cases => cases.length)) {
+            if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable', 'renderer-unavailable');
+            throw new VerificationWait('Protected normal-route impact review is unconfigured for this change', 'impact-unconfigured');
+          }
+          return measured;
+        }
         if (!runner) {
           if (rendererFailure) {
             // The policy mapping needs no renderer: a nonvisual change is still nonvisual during an outage.

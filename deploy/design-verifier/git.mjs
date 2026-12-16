@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { appImports } from '../../packages/ui/scripts/design-app-imports.mjs';
 import { DesignBlocked, sha, VerificationWait } from './provider.mjs';
 
 const maxArchive = 96 * 1024 * 1024;
@@ -107,6 +108,13 @@ export function openRepository(state) {
         }
         return { scopeKey, matched, changed, dependencies };
       });
+    },
+    // Files outside the rendered-app prefixes that the app imports at this head (static import walk).
+    async appImports(head) {
+      if (!sha(head)) throw new VerificationWait('Invalid import graph revision', 'git-import-revision');
+      const files = new TextDecoder('utf-8', { fatal: true }).decode(git('ls-tree', '-r', '-z', '--name-only', '--full-tree', head))
+        .split('\0').filter(sourcePath);
+      return [...await appImports(files, path => blob(head, path)?.bytes.toString('utf8'))].sort();
     },
     groupChain({ base, head }) {
       const forks = read('merge-base', base, head);

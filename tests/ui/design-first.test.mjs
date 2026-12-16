@@ -1,7 +1,8 @@
 // Regression checks for OR-62 scene discovery, local source rules, stored captures and recipe equality.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,6 +11,7 @@ import { findScene, readScenes, sceneDirectory } from '../../packages/ui/scripts
 import { buildScene, repository } from '../../packages/ui/scripts/scene-build.mjs';
 import { captureMatrix, captureScene } from '../../packages/ui/scripts/capture-scene.mjs';
 import { packetDigest, verifyDesignEvidence } from '../../packages/ui/scripts/design-evidence.mjs';
+import { appImports, candidates } from '../../packages/ui/scripts/design-app-imports.mjs';
 import { designImpact } from '../../packages/ui/scripts/design-candidate.mjs';
 import { problemsInSource } from '../../packages/ui/scripts/design-sources.mjs';
 
@@ -144,9 +146,86 @@ test('impact spots shared dependencies, unmapped app edits and removed scenes', 
   assert.equal(designImpact([token], scenes).affected.length, scenes.length);
   const deleted = taskScene.replace('tasks', 'removed');
   assert.deepEqual(designImpact([deleted, 'app/src/views/tasks.tsx'], scenes).unknown, ['app/src/views/tasks.tsx', deleted]);
-  const protectedPaths = ['contracts/ops.schema.json', 'docs/design-system/tokens.md', 'go/coordinator/artifact_routes.go',
-    'go/update/ui.go', 'scripts/app-originals-fixture.ts', 'standalone.txt'];
-  assert.deepEqual(designImpact(protectedPaths, scenes).unknown, protectedPaths);
+  const protectedPaths = ['docs/design-system/tokens.md', 'go/coordinator/artifact_routes.go', 'go/update/ui.go', 'app/sw.js'];
+  assert.deepEqual(designImpact(protectedPaths, scenes).unknown, [...protectedPaths].sort());
+  const outside = ['contracts/ops.schema.json', 'deploy/design-verifier/parity.mjs', 'go/coordinator/telegram.go',
+    'tests/ui/design-first.test.mjs', 'scripts/app-originals-fixture.ts', 'standalone.txt'];
+  assert.deepEqual(designImpact(outside, scenes), { affected: [], unknown: [] });
+  assert.deepEqual(designImpact(['go/coordinator/telegram.go', 'deploy/design-verifier/git.mjs', 'tests/ui/a.test.mjs'], scenes), { affected: [], unknown: [] });
+  // A file outside the prefixes that the app imports is visual.
+  assert.deepEqual(designImpact(['contracts/ops.schema.json'], scenes, new Set(['contracts/ops.schema.json'])).unknown, ['contracts/ops.schema.json']);
+});
+
+test('the app import walk finds outside files that rendered sources import', async () => {
+  const sources = {
+    'app/src/main.tsx': "import { x } from '../../contracts/shared.ts';\nconst p = import('./lazy');",
+    'app/src/lazy.ts': "export * from '../../scripts/helper.mjs';",
+    'contracts/shared.ts': "import data from './data.json';",
+    'scripts/helper.mjs': 'export const y = 1;',
+    'contracts/data.json': '{}', 'contracts/unused.ts': 'export {};', 'go/main.go': 'package main',
+  };
+  const found = await appImports(Object.keys(sources), path => sources[path]);
+  assert.deepEqual([...found].sort(), ['contracts/data.json', 'contracts/shared.ts', 'scripts/helper.mjs']);
+  const tricky = {
+    'app/src/a.ts': "import /* c */ x from /* c */ '../../one/a.ts';\nconst y = await import(`../../one/b.ts`);\n// import '../../one/c.ts'\n/* import '../../one/d.ts' */\nconst s = \"import '../../one/e.ts'\";\nimport(`../../one/${name}.ts`);\nconst z = `${await import('../../one/g.ts')} ${`import '../../one/h.ts'`}`;\n// cr\r import('../../one/i.ts');\nconst r = /[\"']/; import('../../one/j.ts');",
+  };
+  for (const name of ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'g.ts', 'h.ts', 'i.ts', 'j.ts']) tricky['one/' + name] = '';
+  assert.deepEqual([...await appImports(Object.keys(tricky), path => tricky[path])].sort(), ['one/a.ts', 'one/b.ts', 'one/g.ts', 'one/i.ts', 'one/j.ts']);
+  const prose = ['app/src/README.md', 'app/src/views/README.md', 'packages/ui/README.md', 'packages/ui/scripts/README.md',
+    'packages/ui/src/README.md', 'packages/view-url/README.md'];
+  // Prose reaches the protected policy lookup (an exact line overrides); with no line it is nonvisual there.
+  assert.deepEqual(designImpact(prose, readScenes(repository)), { affected: [], unknown: prose });
+  // esbuild order: the exact file, appended extensions, then the TypeScript source of a .js name, then the directory index.
+  assert.deepEqual(candidates('x/a.js'), ['x/a.js', 'x/a.js.tsx', 'x/a.js.ts', 'x/a.js.jsx', 'x/a.js.js', 'x/a.js.css', 'x/a.js.json',
+    'x/a.ts', 'x/a.tsx', 'x/a.js/index.tsx', 'x/a.js/index.ts', 'x/a.js/index.jsx', 'x/a.js/index.js', 'x/a.js/index.css', 'x/a.js/index.json']);
+  assert.deepEqual(candidates('x/dir/'), ['tsx', 'ts', 'jsx', 'js', 'css', 'json'].map(ext => 'x/dir/index.' + ext));
+  const resolved = {
+    'app/src/m.tsx': "import '../../scripts/helper.js'; import '../../scripts/view'; import '../../scripts/mod.mjs'; import '../../scripts/dir/';",
+    'scripts/helper.ts': '', 'scripts/helper.js.ts': '', 'scripts/view.ts': '', 'scripts/view.tsx': '', 'scripts/mod.mts': '', 'scripts/dir/index.css': '',
+  };
+  assert.deepEqual([...await appImports(Object.keys(resolved), path => resolved[path])].sort(),
+    ['scripts/dir/index.css', 'scripts/helper.js.ts', 'scripts/mod.mts', 'scripts/view.tsx']);
+  const separators = { 'app/src/s.ts': "const a = 'x';\u2028import('../../one/u.ts');\r\nconst r = /\\//; import('../../one/v.ts');", 'one/u.ts': '', 'one/v.ts': '' };
+  assert.deepEqual([...await appImports(Object.keys(separators), path => separators[path])].sort(), ['one/u.ts', 'one/v.ts']);
+});
+
+// T-FLT-1128: the release bundles esbuild's CommonJS API into ESM verifier files and ships the binary beside them.
+// Without the release script's require banner the bundled API fails while loading and the walk cannot run.
+test('the release-bundled import walk loads esbuild and runs the shipped binary', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-walk-bundle-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const banner = /--banner:js="([^"]+)"/.exec(readFileSync(join(repository, 'deploy/build-release.sh'), 'utf8'))?.[1];
+  assert.ok(banner, 'deploy/build-release.sh bundles the verifier with a require banner');
+  const entry = join(dir, 'entry.mjs');
+  writeFileSync(entry, `import { appImports } from ${JSON.stringify(join(repository, 'packages/ui/scripts/design-app-imports.mjs'))};
+const files = { 'app/src/a.ts': "import '../../one/b.ts';", 'one/b.ts': '' };
+const found = [...await appImports(Object.keys(files), path => files[path])];
+// The isolated Git worker fails closed on a descendant that outlives it: the walk leaves no child process.
+const { spawnSync } = await import('node:child_process');
+const children = spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.trim();
+console.log(JSON.stringify(children ? { found, children } : found));
+`);
+  const esbuild = await import('esbuild');
+  await esbuild.build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'esm', target: 'node22',
+    banner: { js: banner }, outfile: join(dir, 'out/walk.mjs'), logLevel: 'silent' });
+  const require = createRequire(createRequire(import.meta.url).resolve('esbuild'));
+  copyFileSync(require.resolve(`@esbuild/${process.platform}-${process.arch}/bin/esbuild`), join(dir, 'out/esbuild'));
+  chmodSync(join(dir, 'out/esbuild'), 0o755);
+  const env = { ...process.env };
+  delete env.ESBUILD_BINARY_PATH;
+  const run = spawnSync(process.execPath, [join(dir, 'out/walk.mjs')], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), ['one/b.ts']);
+  // A parser that is present but cannot start fails the walk (the check stays pending, never nonvisual).
+  writeFileSync(join(dir, 'out/esbuild'), '#!/bin/sh\nexit 3\n');
+  const broken = spawnSync(process.execPath, [join(dir, 'out/walk.mjs')], { cwd: dir, env, encoding: 'utf8' });
+  assert.notEqual(broken.status, 0);
+  // With no parser module installed the walk is unavailable and the prefix list alone decides: no outside imports.
+  await esbuild.build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'esm', target: 'node22', external: ['esbuild'],
+    outfile: join(dir, 'bare/walk.mjs'), logLevel: 'silent' });
+  const bare = spawnSync(process.execPath, [join(dir, 'bare/walk.mjs')], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.deepEqual(JSON.parse(bare.stdout), []);
 });
 
 test('managed capture stops on a missing frame or stored receipt and still closes the browser', async () => {

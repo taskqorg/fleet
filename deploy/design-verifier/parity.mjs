@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { captureMatrix } from '../../packages/ui/scripts/capture-scene.mjs';
 import { designCheckDigest } from '../../packages/ui/scripts/design-github-checks.mjs';
 import { sourcePath } from './git.mjs';
+import { proseApp, renderedApp } from '../../packages/ui/scripts/design-impact.mjs';
 import { DesignBlocked, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
 import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
@@ -239,6 +240,11 @@ export function vmBackendConfigured() {
 
 export async function measureImpact(event, paths, git, evidence, read = readTrusted) {
   let policy;
+  // Prose needs no policy: with no policy file it is nonvisual.
+  if (paths.every(proseApp)) {
+    try { readPolicy(read); }
+    catch (err) { if (err.code === 'ENOENT') return { ...event, paths: Object.fromEntries(paths.map(path => [path, []])) }; }
+  }
   try { policy = loadPolicy(read); }
   catch (err) {
     if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent for ' + paths[0], 'impact-policy-absent:' + paths[0]);
@@ -252,10 +258,11 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
   for (const path of paths) {
     const before = await git.fingerprint(base, path), after = await git.fingerprint(event.head, path);
     const row = policy.mapping.get(JSON.stringify([path, before, after]));
+    if (!row && proseApp(path)) { pathsToCases[path] = []; measured.push({ path, before, after, cases: [], reason: 'prose' }); continue; }
     if (!row) unmapped.push(path);
     measured.push({ path, before, after, ...(row && { cases: row.cases, reason: row.reason }) });
     if (row) {
-      if (row.cases.length && !renderedSource.test(path))
+      if (row.cases.length && !renderedSource.test(path) && !renderedApp(path))
         throw new DesignBlocked('The normal app fixture does not execute this visual input: ' + path);
       pathsToCases[path] = row.cases;
     }

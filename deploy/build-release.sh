@@ -27,7 +27,8 @@ node app/build.mjs
 if [ -f deploy/design-verifier/service.mjs ]; then
   corepack pnpm exec esbuild deploy/design-verifier/service.mjs deploy/design-verifier/renderer-probe.mjs \
     deploy/design-verifier/vm-guest-worker.mjs deploy/design-verifier/git-worker.mjs deploy/design-verifier/designer.mjs \
-    --bundle --platform=node --format=esm --target=node22 --out-extension:.js=.mjs --outdir="$work/verifier"
+    --bundle --platform=node --format=esm --target=node22 \
+    --banner:js="import { createRequire as __fleetRequire } from 'node:module'; const require = __fleetRequire(import.meta.url);" --out-extension:.js=.mjs --outdir="$work/verifier"
   node deploy/design-verifier/build-pins.mjs > "$work/verifier/build-inputs.json"
 fi
 step=0
@@ -50,6 +51,16 @@ for target in "$@"; do
       cp package.json pnpm-lock.yaml pnpm-workspace.yaml "$runtime/"
       (cd go && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
         -o "$stage/deploy/design-verifier/compare-png" ../deploy/design-verifier/compare.go)
+      # The bundled esbuild API starts the binary beside the verifier files (design-app-imports.mjs). The locked
+      # linux-x64 package is fetched by version and checked against the lockfile's integrity before use.
+      want=$(sed -n "/^  '@esbuild\/linux-x64@/{n;s/.*integrity: \([^,}]*\).*/\1/p;q;}" pnpm-lock.yaml)
+      ver=$(node -p "require('./package.json').devDependencies.esbuild")
+      mkdir -p "$work/esbuild-pkg"
+      (cd "$work" && npm pack "@esbuild/linux-x64@$ver" --silent --pack-destination "$work/esbuild-pkg" >/dev/null)
+      pkg=$(ls "$work"/esbuild-pkg/*.tgz)
+      [ "sha512-$(openssl dgst -sha512 -binary "$pkg" | openssl base64 -A)" = "$want" ] || { echo "esbuild linux-x64 integrity mismatch" >&2; exit 1; }
+      tar -xzOf "$pkg" package/bin/esbuild > "$stage/deploy/design-verifier/esbuild"
+      chmod 0755 "$stage/deploy/design-verifier/esbuild"
     fi
   fi
   printf '{"version":"%s","previous":"%s","commit":"%s","target":"%s","builtAt":"%s"}\n' \
