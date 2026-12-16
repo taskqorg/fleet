@@ -268,6 +268,28 @@ func TestProjectAutoPreparationAndOwnerAction(t *testing.T) {
 	if final["h-ok"].State != contract.ProjectSetupCheckStateReady || final["h-gap"].State != contract.ProjectSetupCheckStateReady {
 		t.Fatalf("expected both online hosts ready, got %+v", final)
 	}
+
+	var project contract.ProjectContextReply
+	e.opInto(t, "project_context", doc{"projectId": pid}, owner, &project)
+	execution := recOf(project.Content.Settings.Rest["execution"])
+	execution["profiles"] = jsonBytes([]string{"coding-worker", "pm"})
+	project.Content.Settings.Rest["execution"] = jsonBytes(execution)
+	e.opInto(t, "project_update", doc{
+		"projectId": pid, "requestId": "prep-update-profiles",
+		"baseRevision": project.Revision, "content": project.Content,
+	}, owner, &projectWriteResult{})
+	afterProfiles := byHost(readSetup())
+	for _, host := range []struct {
+		id      string
+		headers map[string]string
+	}{{"h-ok", hOK}, {"h-gap", hGap}} {
+		if afterProfiles[host.id].State != contract.ProjectSetupCheckStateReady {
+			t.Errorf("%s lost verified readiness after a profiles-only revision: %+v", host.id, afterProfiles[host.id])
+		}
+		if got := poll(host.id, host.headers); len(got) != 0 {
+			t.Errorf("%s received preparation after a profiles-only revision: %+v", host.id, got)
+		}
+	}
 }
 
 func TestProjectPreparationReviewDefectClasses(t *testing.T) {
