@@ -1243,6 +1243,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	if design || requirements != nil && len(requirements.Profiles) > 0 && !slices.Contains(requirements.Profiles, prof.ID) {
 		requirements = nil
 	}
+	// The run needs the project's dev environment (execution.environment, read raw: the typed view omits it).
+	needsDevEnv := requirements != nil && deref(projectID) != "" &&
+		jsonIsObject(recOf(recOf(projectSettingsOf(q, *projectID))["execution"])["environment"])
 	var permissionProblems map[string]string
 	var mergeReadiness map[string]map[string]observedForgeCheck
 	needsMergeReadiness := requirements != nil && requirements.Forge && publishes(e) && deref(projectID) != "" &&
@@ -1499,7 +1502,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			// A forge run needs the project's checkout and repository on the host: a host outside the project's
 			// environments has neither and only ends in project-forge-unready (T-FLT-1155).
-			if requirements != nil && requirements.Forge && deref(projectID) != "" && hostLacksEnvironment(cos, id) {
+			if deref(projectID) != "" && requirements != nil && needsHostEnvironment(requirements.Forge, publishes(e), needsDevEnv, cos, id) {
 				skip(RefusalHostReviewCheckout, id+" has no environment for project "+*projectID+"; add one in the project's environments", "host:"+id+":no-environment")
 				continue
 			}
@@ -3737,7 +3740,14 @@ func browserPlacementMissing(projectID, siteTargetID string, x browserExecution,
 	return siteTargetID != "" && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
 }
 
-// hostLacksEnvironment: the project declares environments and none is on this host.
+// needsHostEnvironment: the run publishes through the forge or needs the project's dev environment, and the host has
+// no environment of the project.
+func needsHostEnvironment(forge, publishing, devEnv bool, cos []projectEnvironment, host string) bool {
+	return (forge && publishing || devEnv) && hostLacksEnvironment(cos, host)
+}
+
+// hostLacksEnvironment: the project declares environments and none is on this host. A project with none declared
+// places by its publisher route and FLEET_PROJECT_ROOTS alone (the checkout check above).
 func hostLacksEnvironment(cos []projectEnvironment, host string) bool {
 	return len(cos) > 0 && !slices.ContainsFunc(cos, func(c projectEnvironment) bool { return c.HostID == host })
 }

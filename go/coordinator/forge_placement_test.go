@@ -10,7 +10,28 @@ func TestHostLacksEnvironment(t *testing.T) {
 		}
 	}
 	if hostLacksEnvironment(nil, "windows") {
-		t.Error("a project with no environments declares no host list")
+		t.Error("a project with no declared environments has no host list")
+	}
+}
+
+func TestNeedsHostEnvironment(t *testing.T) {
+	cos := []projectEnvironment{{HostID: "owner-mac"}}
+	for name, tc := range map[string]struct {
+		forge, publishing, devEnv bool
+		cos                       []projectEnvironment
+		host                      string
+		want                      bool
+	}{
+		"forge publish, unlisted host":   {true, true, false, cos, "windows", true},
+		"forge publish, listed host":     {true, true, false, cos, "owner-mac", false},
+		"forge publish, no environments": {true, true, false, nil, "windows", false},
+		"dev environment, unlisted host": {false, false, true, cos, "windows", true},
+		"forge but not publishing":       {true, false, false, cos, "windows", false},
+		"nothing needed":                 {false, false, false, cos, "windows", false},
+	} {
+		if got := needsHostEnvironment(tc.forge, tc.publishing, tc.devEnv, tc.cos, tc.host); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
 	}
 }
 
