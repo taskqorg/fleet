@@ -5733,39 +5733,64 @@ func TestResumedAwaitingRecoveryGetsRunOrProblem(t *testing.T) {
 	}
 }
 
-// T-FLT-1150: the run after a cancelled never-started run is a first start and carries the task's current text,
-// also when the brief was edited while that run was preparing.
+// T-FLT-1150: the run after a cancelled never-started run is a first start and is placed with the task's current
+// text, also when the brief is edited while that replacement is preparing, and whether or not the cancelled run left a
+// start command.
 func TestRunAfterCancelledNeverStartedRunGetsCurrentTaskText(t *testing.T) {
-	for _, edited := range []bool{false, true} {
-		t.Run(fmt.Sprintf("edited=%v", edited), func(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		edited, command bool
+	}{
+		{"plain", false, true}, {"edited while preparing", true, true}, {"no start command", false, false}, {"edited, no start command", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e := openTestCoordinator(t, false)
 			taskID, sid, run := newID(), newID(), newID()
 			lifecycleTask(t, e, taskID, sid, run, "running")
 			lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world',title='Fix the widget',expected_outcome='Old outcome text' WHERE id=$1", taskID)
 			lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
 			lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='cancelled',observation='confirmed',started_at=NULL,ended_at=now() WHERE id=$1", run)
-			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,kind,status,handed_out,payload) VALUES($1,$2,'start','stopped',false,'{}')`, newID(), run)
-			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
-			want := "Old outcome text"
-			if edited {
-				want = "Brief edited while preparing"
-				lifecycleSQL(t, e, "UPDATE task SET expected_outcome=$2 WHERE id=$1", taskID, want)
+			if tc.command {
+				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,kind,status,handed_out,payload) VALUES($1,$2,'start','stopped',false,'{}')`, newID(), run)
 			}
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
 				t.Fatal(err)
 			}
 			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-			var text string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM message WHERE session_id=$1 AND execution_id IS NOT NULL AND execution_id<>$2 LIMIT 1`, sid, run).Scan(&text); err != nil {
-				t.Fatalf("no new run message: %v", err)
+			var next string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE session_id=$1 AND id<>$2 AND kind='agent_run'`, sid, run).Scan(&next); err != nil {
+				t.Fatalf("no replacement run: %v", err)
+			}
+			want := "Old outcome text"
+			if tc.edited {
+				want = "Brief edited while preparing"
+				lifecycleSQL(t, e, "UPDATE task SET expected_outcome=$2 WHERE id=$1", taskID, want)
+			}
+			var command dispatchStartCommand
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				placed, err := executionGetAs[dispatchExecution](q, next)
+				if err != nil {
+					return err
+				}
+				command, err = e.app.startCommand(q, &placed, "placement-host", nil)
+				return err
+			}); err != nil {
+				t.Fatalf("placement: %v", err)
+			}
+			var payload struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(command.Payload, &payload); err != nil {
+				t.Fatal(err)
 			}
 			for _, need := range []string{"Fix the widget", want, "Do the task under the project rules"} {
-				if !strings.Contains(text, need) {
-					t.Fatalf("prompt lacks %q:\n%s", need, text)
+				if !strings.Contains(payload.Text, need) {
+					t.Fatalf("prompt lacks %q:\n%s", need, payload.Text)
 				}
 			}
-			if strings.Contains(text, "retained work") {
-				t.Fatalf("a first start was framed as recovery:\n%s", text)
+			if strings.Contains(payload.Text, "retained work") || strings.Contains(payload.Text, "Old outcome text") && tc.edited {
+				t.Fatalf("stale or recovery-framed prompt:\n%s", payload.Text)
 			}
 		})
 	}

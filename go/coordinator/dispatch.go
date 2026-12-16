@@ -3187,7 +3187,15 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	effort, _ := jsonText(e.Effort)
 	// The start payload is contract.StartPayload, field by field: the enqueue extras (inputs, skills, webRoute) are named
 	// fields, never a blind merge over the fields above (C7).
-	p := &contract.StartPayload{Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(d.Input), Setup: strPtr(setup),
+	input := deref(d.Input)
+	if liveSession.TaskID != "" && liveSession.ReviewHead == "" {
+		head, err := taskStartText(q, liveSession.TaskID)
+		if err != nil {
+			return none, err
+		}
+		input = head + "\n" + input
+	}
+	p := &contract.StartPayload{Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(input), Setup: strPtr(setup),
 		WorkspaceKey: strPtr(d.WorkspaceKey), WorkingDirectory: strPtr(d.WorkingDirectory), Model: strPtr(e.Model), Effort: strPtr(effort),
 		Instructions: ptr(defaultInstructions), ObserveNativeSpawn: ptr(e.LaunchTriggerID != "")}
 	if binding != nil {

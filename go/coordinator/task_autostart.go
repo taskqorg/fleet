@@ -113,7 +113,8 @@ func admitAutostartTask(q *Request, t db.DispStartableTasksRow) error {
 		}
 		return q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID, WaitReason: ptr(permissionWait)})
 	}
-	text := autoStartText(t)
+	// The task text is added when the run is placed (taskStartText), so an edit made while it prepares is seen.
+	text := ""
 	if role == "designer" {
 		text += "\n\nPrepare a private design proposal for the owner's selection and post its draft pictures as a decision card (question_ask with choice.unsealedArtifacts). Follow the project rules."
 	} else if t.FullDesign {
@@ -182,11 +183,6 @@ func designAutoStart(q *Request, id string) (string, string, error) {
 		return "", "", err
 	}
 	return "designer", "autostart:design:" + id + ":" + withdrawalID, nil
-}
-
-// autoStartText gives the agent the task as written.
-func autoStartText(t db.DispStartableTasksRow) string {
-	return taskText(firstString(t.Code, t.ID), t.Title, t.ExpectedOutcome)
 }
 
 const firstStartInstruction = "\nFleet started this session because the task was queued and nothing had started it. Do the task under the project rules."
