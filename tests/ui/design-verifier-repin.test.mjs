@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -435,6 +435,68 @@ test('drain timeouts are counted for the coordinator Problem and cleared by a co
   w.rm('render-state/work/job-active');
   assert.equal(w.run(first).status, 0);
   assert.equal(existsSync(w.p('etc/repin-blocked.json')), false);
+});
+
+// PDS18 has no jq: a PATH holding every tool of this one except jq (stubs first, as in the world).
+function pathWithout(env, ...missing) {
+  const dir = mkdtempSync(join(tmpdir(), 'repin-path-'));
+  for (const from of env.PATH.split(':')) {
+    let names = [];
+    try { names = readdirSync(from); } catch { continue; }
+    for (const name of names) {
+      if (missing.includes(name) || existsSync(join(dir, name))) continue;
+      try { symlinkSync(join(from, name), join(dir, name)); } catch {}
+    }
+  }
+  return { ...env, PATH: dir };
+}
+
+test('the re-pin and golden build run without jq, and a missing tool is named', () => {
+  const w = world();
+  w.release('1.261216.0', 1); w.release('1.261217.0', 2);
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  const env = pathWithout(w.env, 'jq');
+  assert.notEqual(spawnSync('sh', ['-c', 'command -v jq'], { env }).status, 0, 'jq is absent');
+  const run = (script, ...args) => spawnSync('sh', [script, ...args], { encoding: 'utf8', env });
+  w.deploy('1.261216.0');
+  { const r = run(w.extract('1.261216.0')); assert.equal(r.status, 0, r.stderr); }
+  // pds18-state.json is read without jq too, and so is the stage's release.json and the golden build's.
+  w.deploy('1.261217.0');
+  { const r = run(w.p('base/current/deploy/design-verifier/repin.sh')); assert.equal(r.status, 0, r.stderr); }
+  assert.equal(run(w.p('base/current/deploy/design-verifier/repin.sh'), '--check').status, 0);
+  assert.equal(w.pinned(), '1.261217.0');
+  assert.ok(existsSync(w.p('golden/cache/1.261217.0.qcow2')));
+  // A missing tool is named, not reported as a missing stage.
+  for (const tool of ['flock', 'node']) {
+    const r = spawnSync('sh', [w.p('base/current/deploy/design-verifier/repin.sh')], { encoding: 'utf8', env: pathWithout(w.env, tool) });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, new RegExp(`needs ${tool}, which is not on PATH`));
+    assert.doesNotMatch(r.stderr, /no signed stage/);
+  }
+  const r = spawnSync('sh', [new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname, w.releases['1.261217.0'].stage,
+    w.p('base.qcow2'), w.p('golden/x.qcow2')], { encoding: 'utf8', env: pathWithout(w.env, 'genisoimage') });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /needs genisoimage, which is not on PATH/);
+});
+
+test('the first re-pin over a hand pin keeps the hand-pinned release as the previous one', () => {
+  const w = world();
+  w.release('1.261216.4', 4); w.release('1.261217.0', 5); w.release('1.261218.0', 6);
+  writeFileSync(w.p('opt/image.qcow2'), 'hand-made golden');
+  // Today's hand pin: the release is extracted and `current`, with no repinned or repin-previous record.
+  w.extract('1.261216.4');
+  symlinkSync(w.p('base/releases/v1.261216.4'), w.p('base/current'));
+  mkdirSync(w.p('golden/cache'), { recursive: true });
+  writeFileSync(w.p('golden/cache/1.261216.4.qcow2'), 'hand-made golden');
+  w.deploy('1.261217.0');
+  { const r = w.run(w.extract('1.261217.0')); assert.equal(r.status, 0, r.stderr); }
+  assert.equal(readFileSync(w.p('etc/repin-previous'), 'utf8'), '1.261216.4');
+  assert.ok(existsSync(w.p('base/releases/v1.261216.4')), 'the hand-pinned release is kept for rollback');
+  assert.ok(existsSync(w.p('golden/cache/1.261216.4.qcow2')), 'and its golden');
+  // The next release makes 1.261217.0 the previous one; only then is the hand pin pruned.
+  w.deploy('1.261218.0');
+  assert.equal(w.repin().status, 0);
+  assert.deepEqual(readdirSync(w.p('base/releases')).sort(), ['v1.261217.0', 'v1.261218.0']);
 });
 
 test('the timer reuses the golden digest while its inode, size and mtime are unchanged', () => {

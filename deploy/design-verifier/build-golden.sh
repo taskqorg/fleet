@@ -8,7 +8,12 @@ set -eu
 stage=$1 base=$2 out=$3
 bios=${BIOS:-/usr/share/seabios/bios-256k.bin}
 runtime=${RUNTIME_DIR:-/opt/fleet-design-renderer/rootfs/opt/fleet-design-runtime}
-version=$(jq -er .version "$stage/release.json")
+for tool in node qemu-system-x86_64 qemu-img genisoimage timeout tar; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "build-golden.sh needs $tool, which is not on PATH" >&2; exit 1; }
+done
+version=$(node -e 'const v = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version;
+if (typeof v !== "string" || !v) process.exit(1); console.log(v);' "$stage/release.json") ||
+  { echo "$stage/release.json names no version" >&2; exit 1; }
 mkdir -p "$(dirname "$out")"
 work=$(mktemp -d /var/tmp/golden.XXXXXX)
 trap 'rm -rf "$work"' EXIT

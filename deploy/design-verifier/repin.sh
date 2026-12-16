@@ -28,12 +28,25 @@ render_state=${RENDER_STATE:-/var/lib/fleet-render-vm}
 lock=${REPIN_LOCK:-/run/fleet-design-repin.lock}
 drain_wait=${DRAIN_WAIT:-300} # the longest the broker is drained in one run
 hashes=${HASH_CACHE:-/var/cache/fleet-design-repin/hashes.json}
+# Every tool this procedure runs, checked first so a missing one is named instead of failing a later step. JSON is
+# read with node, which the verifier already ships; there is no jq on PDS18.
+for tool in node tar gzip flock git install mktemp readlink sed systemctl; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "repin.sh needs $tool, which is not on PATH" >&2; exit 1; }
+done
+# field FILE a.b.c: one JSON string or number field; exit 1 when the file, the JSON or the field is missing.
+field() { node -e 'const fs = require("fs"); let v; try { v = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }
+for (const k of process.argv[2].split(".")) v = v == null ? undefined : v[k];
+if (typeof v !== "string" && typeof v !== "number") process.exit(1); console.log(v);' "$1" "$2"; }
 # The updater records the last successfully deployed release, so a refused later release does not hide it.
-version=$(cat "$state/deployed-version" 2>/dev/null || jq -er '.coordinator.last | select(.state == "ok") | .version' "$state/pds18-state.json")
+version=$(cat "$state/deployed-version" 2>/dev/null) || version=
+if [ -z "$version" ] && [ "$(field "$state/pds18-state.json" coordinator.last.state 2>/dev/null)" = ok ]; then
+  version=$(field "$state/pds18-state.json" coordinator.last.version) || version=
+fi
+[ -n "$version" ] || { echo "no successfully deployed release recorded in $state (deployed-version, pds18-state.json)" >&2; exit 1; }
 # The updater retains the signed stage of each release under renderer/<archive sha>/.
 stage=
 for dir in "$state"/renderer/*/; do
-  [ -f "$dir/release.json" ] && [ "$(jq -r .version "$dir/release.json")" = "$version" ] && stage=${dir%/}
+  [ -f "$dir/release.json" ] && [ "$(field "$dir/release.json" version)" = "$version" ] && stage=${dir%/}
 done
 [ -n "$stage" ] || { echo "no signed stage for $version yet; the updater stages it on its next pass" >&2; exit 1; }
 archive="$stage/fleet-$version-linux-amd64.tgz"
@@ -132,8 +145,14 @@ while [ -e "$render_state/work/job-active" ] && systemctl is-active --quiet flee
   sleep 2; waited=$((waited + 2))
 done
 
-# The release pinned before this swap is kept for rollback.
+# The release pinned before this swap is kept for rollback. The first re-pin over a hand pin has no marker: the
+# pinned release is then the one `current` runs (or the coordinator's installation names).
 before=$(cat "$etc/repinned" 2>/dev/null) || before=
+if [ -z "$before" ]; then
+  link=$(readlink -f "$current" 2>/dev/null) || link=
+  case "${link##*/}" in v*) before=${link##*/v} ;; esac
+fi
+[ -n "$before" ] || before=$(field "$etc/capture-installation.json" producer.version 2>/dev/null) || before=
 if [ -n "$before" ] && [ "$before" != "$version" ]; then printf '%s' "$before" >"$etc/repin-previous"; fi
 # Swap. `current` switches first (install.sh); the pin files follow the golden and broker files, the coordinator's
 # installation file last, then the idle broker and the verifier restart and the marker records the release.
