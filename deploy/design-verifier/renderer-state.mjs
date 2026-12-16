@@ -18,10 +18,12 @@ export async function refreshRenderer(service, createRunner) {
     service.visualParity = 'ready';
     service.rendererProbedAt = new Date().toISOString();
     delete service.visualParityReason;
+    delete service.visualParitySince; delete service.visualParityStalled;
     return runner;
   } catch (error) {
     delete service.renderer;
     service.visualParity = 'unavailable';
+    service.visualParitySince ??= new Date().toISOString(); // the stall clock starts at the failure, not the poll's end
     service.visualParityReason = failureReason(error, 'Isolated renderer runtime or Chromium probe failed');
     return undefined;
   }
@@ -34,6 +36,7 @@ export function rendererController(service, createRunner, signal) {
     runner = undefined;
     delete service.renderer;
     service.visualParity = 'unavailable';
+    service.visualParitySince ??= new Date().toISOString();
     service.visualParityReason = failureReason(error, 'Isolated renderer execution could not be confirmed');
   };
   return {
@@ -47,10 +50,10 @@ export function rendererController(service, createRunner, signal) {
           runner = { ...found, async measure(...args) {
             try { return await found.measure(...args); }
             catch (error) {
-              if (error instanceof DesignBlocked || signal?.aborted) throw error;
+              // Only a renderer failure invalidates the renderer and asks for action; Fleet, Git, input and
+              // build failures leave a healthy renderer and its reason alone.
+              if (!(error instanceof RendererUnavailable) || signal?.aborted) throw error;
               unavailable(error);
-              // Only a renderer job failure asks for action; Fleet, Git and other failures stay as they were.
-              if (!(error instanceof RendererUnavailable)) throw error;
               throw new RendererUnavailable(`Visual parity is unavailable: ${service.visualParityReason}`, { cause: error });
             }
           } };
@@ -78,7 +81,7 @@ export const stallAfterMs = 30 * 60_000;
 // The renderer has been unavailable for more than 30 minutes (alert or Live stall). `since` is when it first failed.
 export function parityStall(service, now = Date.now()) {
   if (service.visualParity !== 'unavailable') { delete service.visualParitySince; delete service.visualParityStalled; return false; }
-  service.visualParitySince ??= new Date(now).toISOString();
+  service.visualParitySince ??= new Date(now).toISOString(); // normally set at the failure
   const stalled = now - Date.parse(service.visualParitySince) > stallAfterMs;
   if (stalled) service.visualParityStalled = true; else delete service.visualParityStalled;
   return stalled;

@@ -260,6 +260,16 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
 
 // Failure table: a failed isolated-renderer job (probe, render, compare) is a renderer outage and concludes
 // action_required. Build, Fleet, Git and input failures, busy, blocked and stopped runs keep their own handling.
+// A malformed renderer reply is a renderer failure, never a pending check.
+export const rendererReply = (text, valid) => {
+  let value;
+  try { value = JSON.parse(text); } catch { throw new RendererUnavailable('Isolated renderer returned an unreadable reply'); }
+  if (!valid(value)) throw new RendererUnavailable('Isolated renderer returned an incomplete reply');
+  return value;
+};
+
+export const policyIsCurrent = hash => sha256(readPolicy(readTrusted).raw) === hash;
+
 export function rendererJobs(run, signal) {
   return async (job, ...rest) => {
     try { return await run(job, ...rest); }
@@ -287,7 +297,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
     const backend = vmBackend(config, { signal });
     run = async (job, args, bytes) => {
       try { return await backend.run(job, args, bytes); }
-      catch (error) { if (error instanceof VerificationWait) onUnavailable(error); throw error; }
+      catch (error) { if (error instanceof RendererUnavailable) onUnavailable(error); throw error; }
     };
     vm = true;
   } else {
@@ -303,9 +313,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
         throw new VerificationWait('Isolated Chromium or Node did not match the release pin');
       return runtime;
     },
-    policyIsCurrent(hash) {
-      return sha256(readPolicy(readTrusted).raw) === hash;
-    },
+    policyIsCurrent,
     impact: measureImpact,
     async measure(event, git, policy, selected, evidence, readOriginal) {
       for (const [path, expected] of Object.entries(build.files)) {
@@ -339,11 +347,11 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
       const parity = [];
       for (const [index, [key, { admission, member, original, recipe }]] of [...selected].entries()) {
         const scenario = scenarios[index];
-        const rendered = JSON.parse(await run('render', [], JSON.stringify({
+        const rendered = rendererReply(await run('render', [], JSON.stringify({
           files: app.files, main: app.main, scenario, matrix: captureMatrix, clock: recipe.clock,
-        }), 32 * 1024 * 1024, 65_000));
-        if (rendered.chromium !== runtime.chromium || !Array.isArray(rendered.frames) || rendered.frames.length !== captureMatrix.length)
-          throw new RendererUnavailable('Isolated renderer returned no complete capture matrix');
+        }), 32 * 1024 * 1024, 65_000), reply => reply?.chromium === runtime.chromium && Array.isArray(reply.frames) &&
+          reply.frames.length === captureMatrix.length && reply.frames.every(frame => frame && typeof frame === 'object' &&
+            (frame.blocked || typeof frame.png === 'string')));
         const measured = { scopeKey: key, recipe: original.recipe, recipeSha256: recipe.sha256, flow: scenario.flow,
           selectedSourceSha256: admission.found.sourceSha256, decision: admission.review.digest, frames: [] };
         if (isImageFlow(scenario.flow)) {
@@ -367,8 +375,8 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
           const actual = Buffer.from(frame.png, 'base64');
           cell.actualSha256 = sha256(actual);
           const bytes = await readOriginal(member, admission, selectedFrame);
-          const { differingPixels, bounds } = JSON.parse(await run('compare', [], JSON.stringify({ width, height,
-            original: bytes.toString('base64'), actual: frame.png }), 1024, 10_000));
+          const { differingPixels, bounds } = rendererReply(await run('compare', [], JSON.stringify({ width, height,
+            original: bytes.toString('base64'), actual: frame.png }), 1024, 10_000), reply => reply && typeof reply === 'object');
           if (!Number.isSafeInteger(differingPixels) || differingPixels < 0 || differingPixels > width * height)
             throw new RendererUnavailable('Isolated image comparison did not return a valid pixel count');
           cell.differingPixels = differingPixels;

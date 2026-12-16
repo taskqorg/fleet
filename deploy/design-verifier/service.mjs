@@ -7,7 +7,7 @@ import { fleetVerifierClient } from './fleet.mjs';
 import { openAsyncRepository } from './git-isolated.mjs';
 import { receiptStore } from './receipts.mjs';
 import { evaluate } from './verifier.mjs';
-import { parityRunner } from './parity.mjs';
+import { parityRunner, measureImpact, policyIsCurrent } from './parity.mjs';
 import { rendererController, rendererPoll, pollComplete, rendererFailure, parityStall } from './renderer-state.mjs';
 
 const once = process.argv[2] === '--once';
@@ -80,7 +80,7 @@ async function poll() {
       if (stop.signal.aborted) break;
       const [event] = candidates;
       try {
-        if (candidates.length === 1) results.push(await evaluate(event, { provider, git, receipts, checks, fleet, runner: renderer.current, rendererPending: !renderer.current, rendererFailure: rendererFailure(service), signal: stop.signal }));
+        if (candidates.length === 1) results.push(await evaluate(event, { provider, git, receipts, checks, fleet, runner: renderer.current, rendererPending: !renderer.current, rendererFailure: rendererFailure(service), outage: { impact: measureImpact, policyIsCurrent }, signal: stop.signal }));
         else {
           ensureRunning();
           const reason = 'The SHA has multiple active provider identities';

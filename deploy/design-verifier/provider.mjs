@@ -17,7 +17,7 @@ export class RendererBusy extends VerificationWait {
 export class QueueModeUnconfirmed extends VerificationWait {}
 export class DesignBlocked extends Error {}
 // The protected renderer is down for a reason waiting will not fix: the check asks for action instead of hanging.
-export class RendererUnavailable extends Error {}
+export class RendererUnavailable extends VerificationWait {}
 export class DesignAbsent extends DesignBlocked {}
 const requireFact = (value, message) => { if (!value) throw new VerificationWait(message); };
 

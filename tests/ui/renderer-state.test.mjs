@@ -120,3 +120,31 @@ test('an unavailable renderer stalls the alert after 30 minutes and clears on re
   assert.equal(parityStall(state, t0 + 40 * 60_000), false);
   assert.equal(state.visualParitySince, undefined);
 });
+
+test('a Fleet failure during measure leaves a healthy renderer and its reason alone', async () => {
+  const { rendererController } = await import('../../deploy/design-verifier/renderer-state.mjs');
+  const state = {};
+  const manager = rendererController(state, () => ({ probe: async () => ({}), measure: async () => { throw new Error('Fleet returned 503'); } }));
+  manager.start(); await manager.wait();
+  await assert.rejects(manager.current.measure(), /Fleet returned 503/);
+  assert.equal(state.visualParity, 'ready'); assert.ok(manager.current);
+  assert.equal(state.visualParityReason, undefined);
+});
+
+test('the stall clock starts at the failure, not at the end of the poll', async () => {
+  const { parityStall, stallAfterMs } = await import('../../deploy/design-verifier/renderer-state.mjs');
+  const state = {};
+  await refreshRenderer(state, () => ({ probe: async () => { throw Error('down'); } }));
+  const failedAt = Date.parse(state.visualParitySince);
+  assert.ok(failedAt > 0);
+  assert.equal(parityStall(state, failedAt + stallAfterMs + 5 * 60_000), true); // first status after a slow poll alerts at once
+});
+
+test('malformed render and compare replies are renderer failures', async () => {
+  const { rendererReply } = await import('../../deploy/design-verifier/parity.mjs');
+  const { RendererUnavailable } = await import('../../deploy/design-verifier/provider.mjs');
+  const ok = value => value && typeof value.png === 'string';
+  for (const text of ['not json', 'null', '{}', '{"png":1}'])
+    assert.throws(() => rendererReply(text, ok), RendererUnavailable, text);
+  assert.deepEqual(rendererReply('{"png":"a"}', ok), { png: 'a' });
+});

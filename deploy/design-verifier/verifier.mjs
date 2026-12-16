@@ -10,7 +10,7 @@ const decision = ({ found, review, selected }) => ({
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const publicReason = reason => reason.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 400);
 
-export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, rendererFailure, signal }) {
+export async function evaluate(event, { provider, git, receipts, checks, fleet, runner, rendererPending = false, rendererFailure, outage, signal }) {
   let candidate, policy, evidence, conclusion, evidenceState;
   const memberReceipts = [];
   const visual = {};
@@ -72,7 +72,14 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       readSceneInventory: () => [],
       measureImpact: async (_event, paths) => {
         if (!runner) {
-          if (rendererFailure) throw new RendererUnavailable(`Visual parity is unavailable: ${rendererFailure}`);
+          if (rendererFailure) {
+            // The policy mapping needs no renderer: a nonvisual change is still nonvisual during an outage.
+            const measured = await outage.impact(event, paths, git, visual);
+            policy = measured.policy;
+            if (Object.values(measured.paths).some(cases => cases.length))
+              throw new RendererUnavailable(`Visual parity is unavailable: ${rendererFailure}`);
+            return measured;
+          }
           if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable');
           throw new VerificationWait('Protected normal-route impact review is unconfigured for this change');
         }
@@ -136,7 +143,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
                 throw new VerificationWait('The protected original-head receipt changed during the check');
             }
           }
-          if (!runner.policyIsCurrent(visual.policy)) throw new DesignBlocked('The protected route policy changed during the check');
+          if (!(runner ?? outage).policyIsCurrent(visual.policy)) throw new DesignBlocked('The protected route policy changed during the check');
         } catch (err) {
           throw new FreshnessError(err);
         }

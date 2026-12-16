@@ -337,7 +337,12 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const pendingRenderer = await evaluate(unknown, { ...deps, rendererPending: true });
   assert.equal(pendingRenderer.conclusion, null);
   assert.match(pendingRenderer.reason, /temporarily unavailable/);
-  const down = await evaluate(unknown, { ...deps, rendererFailure: 'Isolated renderer runtime or Chromium probe failed: Protected VM identity does not match this signed release' });
+  const outage = cases => ({ impact: (event, paths) => ({ ...event, policy: {}, paths: Object.fromEntries(paths.map(path => [path, cases])) }),
+    policyIsCurrent: () => true });
+  const nonvisualDown = await evaluate(unknown, { ...deps, outage: outage([]), rendererFailure: 'probe failed' });
+  assert.equal(nonvisualDown.conclusion, 'success'); // a nonvisual change stays nonvisual during an outage
+  assert.equal(nonvisualDown.classification, 'nonvisual');
+  const down = await evaluate(unknown, { ...deps, outage: outage(['pages/conversations/detail:default']), rendererFailure: 'Isolated renderer runtime or Chromium probe failed: Protected VM identity does not match this signed release' });
   assert.equal(down.conclusion, 'action_required');
   assert.match(down.reason, /Visual parity is unavailable: .*Protected VM identity does not match/);
   // Failure table: Git and Fleet failures are not renderer outages and stay pending.
