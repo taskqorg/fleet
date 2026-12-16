@@ -82,8 +82,9 @@ func TestPublishingPlacementOnUpdatingPublisherRefused(t *testing.T) {
 		DirectedBy: ptr(testOwnerEmail),
 		Dispatch:   &dispatchSpec{ProjectID: ptr("fleet"), Harness: "codex", Host: ptr(publisher)},
 		ProjectSnapshot: jsonBytes(doc{"settings": doc{
-			"execution": doc{"forge": true},
-			"repos":     []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
+			"execution":    doc{"forge": true},
+			"repos":        []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
+			"environments": []doc{{"hostId": publisher, "checkoutPath": "/work/invented-publisher"}},
 		}}),
 	}
 	k := &dispatchContext{
