@@ -195,11 +195,11 @@ func settleAttestedRequirements(q *Request, t db.Task, r *contract.TaskLiveCheck
 	for _, row := range taskRequirementRowsOf(t) {
 		known[row.Id] = true
 	}
-	ev := contract.TaskRequirementEvidence{Ref: "live check attestation " + attestationID + ": " + truncateRunes(strings.TrimSpace(r.Observed), 200), CheckedAt: strings.TrimSpace(r.CheckedAt)}
+	ev := contract.TaskRequirementEvidence{Ref: "live check attestation " + attestationID + ": " + truncateRunes(strings.TrimSpace(r.Observed), 200), CheckedAt: r.CheckedAt}
 	settle := map[string][]contract.TaskRequirementEvidence{}
 	for _, id := range r.RequirementIds {
-		if !known[id] {
-			return fail(400, "Unknown requirement row "+id)
+		if !known[id] { // an unknown or stale id never refuses the retained observation
+			continue
 		}
 		settle[id] = []contract.TaskRequirementEvidence{ev}
 	}

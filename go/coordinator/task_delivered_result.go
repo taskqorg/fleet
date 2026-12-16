@@ -29,7 +29,7 @@ type acceptanceBasis struct {
 	gap       bool // the close records a verification gap: requirement rows stay open
 	gapDetail string
 	named     []string // requirement rows a person's acceptance names
-	observed  []string // what the gap check observed (check key, execution), kept on the open rows
+	observed  []contract.TaskRequirementEvidence // what the gap check observed (check key, execution), kept on the open rows
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
@@ -221,6 +221,10 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		return empty, err
 	}
 	basis.resultID = offer.ResultID
+	if offer.FailedCheckExecutionID != "" { // an offer after a failed check: the rows keep that check
+		basis.gap, basis.gapDetail = true, offer.Summary
+		basis.observed = []contract.TaskRequirementEvidence{{Ref: "execution " + offer.FailedCheckExecutionID + " live check: " + offer.Summary}}
+	}
 	known := map[string]bool{}
 	for _, row := range taskRequirementRowsOf(t) {
 		known[row.Id] = true

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -189,14 +190,14 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
 			delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", gap: true,
-			gapDetail: plan.detail, observed: gapObserved(plan),
+			gapDetail: plan.detail, observed: gapObserved(q, plan),
 		}); err != nil {
 			return err
 		}
 		return recordDeliveredGap(q, t, plan)
 	}
 	if t.State == db.TaskStateFailed || gapAutoAcceptance(q, t) {
-		if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "gap", Gap: plan.detail, Observed: gapObserved(plan)}); err != nil {
+		if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "gap", Gap: plan.detail, Observed: gapObserved(q, plan)}); err != nil {
 			return err
 		}
 		if _, err := taskTransition(q, t.ID, "delivered_with_gap", plan.detail); err != nil {
@@ -745,9 +746,20 @@ func checkDeliveryGapReport(q *Request, t db.Task, run *agentExecution, key stri
 	return nil
 }
 
-func gapObserved(plan deliveredGap) []string {
-	if plan.key == "" {
+// gapObserved: what the check observed, naming the execution that reported it and when it finished.
+func gapObserved(q *Request, plan deliveredGap) []contract.TaskRequirementEvidence {
+	if plan.key == "" || plan.runID == "" {
 		return nil
 	}
-	return []string{"live check " + plan.key + ": " + plan.detail}
+	ev := contract.TaskRequirementEvidence{Ref: "execution " + plan.runID + " live check " + plan.key + ": " + plan.detail}
+	if run, err := executionMaybe(q, plan.runID); err == nil && run != nil {
+		var ms int64
+		if json.Unmarshal(run.FinishedAt, &ms) != nil || ms == 0 {
+			ms = run.UpdatedAt
+		}
+		if ms > 0 {
+			ev.CheckedAt = timeText(time.UnixMilli(ms).UTC())
+		}
+	}
+	return []contract.TaskRequirementEvidence{ev}
 }
