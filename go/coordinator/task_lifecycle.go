@@ -917,6 +917,13 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	if stage == contract.DeliveryStagePrOpen && lease.IsZero() && !reply {
+		if unfinished, err := unfinishedDraftChange(q, t, latest); err != nil {
+			return "", time.Time{}, err
+		} else if unfinished {
+			stage = "" // the run reported its own draft unfinished: continue on it, do not wait for delivery proof
+		}
+	}
 	switch {
 	case stage == contract.DeliveryStagePrOpen && lease.IsZero() && !reply && e != nil && taskAwaitingRecovery(t) &&
 		latest.State == db.ExecutionStateCancelled:

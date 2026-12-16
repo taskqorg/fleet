@@ -2965,8 +2965,9 @@ func TestOperatorRetryFromAwaitingRecovery(t *testing.T) {
 	project := installedRecoveryTestProject(t, e, doc{"remote": "https://" + host + "/" + repo + ".git", "forge": "gitlab"})
 	for _, tc := range []struct {
 		name, cause, mergeStatus, pipeline string
-		installed, pending                 bool
+		installed, pending, draft          bool
 	}{
+		{name: "unfinished draft MR of an incomplete run", cause: "worker_incomplete", mergeStatus: "draft_status", draft: true},
 		{name: "incomplete after spent budget", cause: "worker_incomplete"},
 		{name: "MR needs rebase", cause: "worker_incomplete", mergeStatus: "need_rebase"},
 		{name: "failed pipeline with auto-merge", cause: "delivery", pipeline: "failed"},
@@ -2985,8 +2986,7 @@ func TestOperatorRetryFromAwaitingRecovery(t *testing.T) {
 
 			if tc.mergeStatus != "" || tc.pipeline != "" {
 				mr := glMR{IID: 131, SHA: pr.HeadSHA, SourceBranch: pr.Branch, UpdatedAt: now.Format(time.RFC3339),
-					DetailedMergeStatus: tc.mergeStatus, MergeWhenPipelineSucceeds: true,
-					WebURL: "https://" + host + "/" + repo + "/-/merge_requests/131"}
+					Draft: tc.draft, DetailedMergeStatus: tc.mergeStatus, MergeWhenPipelineSucceeds: !tc.draft, WebURL: "https://" + host + "/" + repo + "/-/merge_requests/131"}
 				if tc.pipeline != "" {
 					mr.HeadPipeline = &glMRPipeline{SHA: mr.SHA, Status: tc.pipeline}
 				}
