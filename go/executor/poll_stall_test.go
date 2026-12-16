@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -336,4 +337,41 @@ func TestStoreCacheSharedByConcurrentPolls(t *testing.T) {
 	}
 	<-done
 	<-done
+}
+
+// A home-folder scan that never returns (macOS holds a read of the autofs /home on an unanswered privacy prompt) must
+// not hold the real poll: the poll leaves without hostPaths, and macOS never reads /home.
+func TestPollLeavesWhileHostPathScanBlocked(t *testing.T) {
+	if slices.Contains(hostPathParents("darwin"), "/home") {
+		t.Fatal("macOS host path scan reads /home, the autofs network volume")
+	}
+	release := make(chan struct{})
+	prevFn := hostPathsScanFn
+	hostPathsMu.Lock()
+	prevAt, prevLast := hostPathsAt, hostPathsLast
+	hostPathsScanFn = func() []string { <-release; return []string{"/"} }
+	hostPathsAt, hostPathsLast = time.Time{}, nil
+	hostPathsMu.Unlock()
+	t.Cleanup(func() {
+		close(release)
+		for {
+			hostPathsMu.Lock()
+			running := hostPathsRunning
+			if !running {
+				hostPathsScanFn, hostPathsAt, hostPathsLast = prevFn, prevAt, prevLast
+			}
+			hostPathsMu.Unlock()
+			if !running {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	e, sent := pollFixture(t, true)
+	pollWithin(t, e, 5*time.Second)
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		if req := <-sent; req.HostPaths != nil {
+			t.Fatalf("hostPaths before the scan ended = %v, want omitted", req.HostPaths)
+		}
+	}
 }
