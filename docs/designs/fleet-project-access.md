@@ -183,6 +183,8 @@ The provisioner key is installed as `restrict,command="/usr/local/sbin/fleet-pro
 
 For updates, the provisioner SSH key authorizes the sender. The coordinator alone holds that key and computes the digest from its embedded script. The server verifies transfer integrity against the supplied digest. It trusts the key holder to select the script bytes.
 
+Database probes use the grant's credentials and loopback endpoint. The MySQL probe reads only its temporary option file, bypassing global options, the administrator's `~/.my.cnf` and login paths. The PostgreSQL probe sets the user, database, host and port explicitly, uses its temporary password file, and clears inherited client connection settings. On an enrolled server, run `access_server_check` to install and confirm fleet-provision 6 before retrying a grant affected by client defaults with `access_grant_check`. The retry uses the existing approval.
+
 Names follow the project: OS user `fleet-<project>` (shared by the project's grants on that server; its mounts are the union of its live files grants), database user `fleet_<project>_<6 hex of the grant>` (one per grant). Credentials are created on PDS18 under `<FLEET_SECRET_DIR>/access/<project>@<server>/` (0600, coordinator user, in the encrypted backup with the other secrets) and only their fingerprints reach the database.
 
 The coordinator's own probe also logs in as the OS user over the same path agents will use: an SFTP subsystem handshake for `files`, a forwarded connection to `127.0.0.1:3306` that must answer the server greeting for `mysql`, and a forwarded connection to `127.0.0.1:5432` that must answer an SSL request (`S` or `N`) for `postgres`.
