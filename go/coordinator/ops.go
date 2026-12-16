@@ -114,7 +114,31 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 				lock = v
 			}
 		}
-		err = a.store.Write(withWriteOperation(q.ctx(), name), &sub, []string{lock}, run)
+		var refusal error
+		err = a.store.Write(withWriteOperation(q.ctx(), name), &sub, []string{lock}, func(w *Request) error {
+			refusal = nil
+			if name != "session_start" || rc == nil || !budgetReviewRequestShape(w, rc.execution) {
+				return run(w)
+			}
+			if err := refreshRequestAccess(w); err != nil {
+				return err
+			}
+			if !budgetReviewRequestShape(w, rc.execution) {
+				return run(w)
+			}
+			err := withSavepoint(w, func(sub *Request) error {
+				sub.deferConvergenceRecord = func(record func()) { afterRollback(w, record) }
+				return run(sub)
+			})
+			if !taskRunBudgetRefusal(err) {
+				return err
+			}
+			refusal = err
+			return retainBudgetReviewRequest(w)
+		})
+		if err == nil && refusal != nil {
+			return nil, refusal
+		}
 	}
 	if err == nil && !read {
 		a.wakeDispatch()

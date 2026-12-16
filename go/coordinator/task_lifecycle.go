@@ -111,7 +111,7 @@ func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 
 // auditTaskLifecycle starts from source facts and repairs missing custody. The work kit still owns admission.
 func auditTaskLifecycle(ctx context.Context, a *App) error {
-	var answers, reviewReplies, tasks, inactive []string
+	var answers, reviewReplies, budgetReviewReplies, tasks, inactive []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		answers, err = q.db().TaskWakeAuditAnswers(q.ctx(), taskWakeCohort)
@@ -119,6 +119,10 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 			return err
 		}
 		reviewReplies, err = q.db().TaskWakeAuditReviewReplies(q.ctx(), taskWakeCohort)
+		if err != nil {
+			return err
+		}
+		budgetReviewReplies, err = q.db().TaskWakeAuditBudgetReviewReplies(q.ctx(), taskWakeCohort)
 		if err != nil {
 			return err
 		}
@@ -134,6 +138,20 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		return errors.Join(err, auditStaleLifecycleDecisions(ctx, a))
 	}
 	failed := auditStaleLifecycleDecisions(ctx, a)
+	if len(budgetReviewReplies) > 0 {
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			ids, err := q.db().TaskWakeRestoreBudgetReviewReplies(q.ctx(), budgetReviewReplies)
+			if err != nil || len(ids) == 0 {
+				return err
+			}
+			for _, id := range ids {
+				if err := kitSchedule(q, taskWakeQueue, id, time.Now()); err != nil {
+					return err
+				}
+			}
+			return kitNotify(q, taskWakeQueue)
+		}))
+	}
 	if len(reviewReplies) > 0 {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			return settleReviewDecisionReplies(q, reviewReplies)
@@ -476,6 +494,9 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	var data questionData
 	if question.Kind == db.QuestionKindOperatorDecision && json.Unmarshal(question.Data, &data) == nil && data.ReviewConvergence != nil {
 		return "decision recorded", time.Time{}, settleReviewDecisionReplies(q, []string{w.ID})
+	}
+	if budgetReviewAnswer(question) {
+		return deliverBudgetReviewReply(q, now, w, question)
 	}
 	if question.ExecutionID != nil && designAnswerStartsImplementation(question) {
 		asking, err := executionMaybe(q, *question.ExecutionID)

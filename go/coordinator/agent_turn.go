@@ -1166,6 +1166,15 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		var before *time.Time
 		var questionID *string
 		if id, reply := strings.CutPrefix(m.RequestID, "reply:"); reply && m.SentBy == "Fleet" {
+			if m.Source == "wake" && m.TaskID != "" {
+				question, err := q.db().TaskQuestion(q.ctx(), id)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if deref(question.TaskID) == m.TaskID && budgetReviewAnswer(question) {
+					continue // the answer wake owns delivery to a reviewer, even behind an older message
+				}
+			}
 			questionID = &id
 		} else if !generated {
 			before = m.queuedAt

@@ -12,6 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const budgetReviewLatestRequester = `-- name: BudgetReviewLatestRequester :one
+SELECT id FROM execution
+WHERE session_id = $1 AND kind = 'agent_run' AND tombstoned_at IS NULL
+ORDER BY seq DESC LIMIT 1
+`
+
+func (q *Queries) BudgetReviewLatestRequester(ctx context.Context, sessionID *string) (string, error) {
+	row := q.db.QueryRow(ctx, budgetReviewLatestRequester, sessionID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const designPicturesWaits = `-- name: DesignPicturesWaits :many
 SELECT t.id AS task_id, coalesce(r.id,'')::text AS run_id, coalesce(r.state::text,'')::text AS run_state,
  coalesce(r.session_id,'')::text AS session_id,
@@ -580,6 +593,76 @@ func (q *Queries) TaskBotAcceptancesInPass(ctx context.Context, id string) ([]Ta
 		return nil, err
 	}
 	return items, nil
+}
+
+const taskBudgetReviewRequests = `-- name: TaskBudgetReviewRequests :many
+SELECT DISTINCT a.value::jsonb AS request
+FROM audit_log a
+WHERE a.target = 'task:' || $1::text
+  AND a.project_id = $2::text
+  AND a.field = 'run-budget-review-request'
+  AND a.actor = 'execution:' || (a.value->'body'->>'callerExecutionId')
+  AND a.on_behalf_of = a.value->>'director'
+  AND a.value->'body'->>'reviewHeadSha' = $3::text
+  AND a.value->'body'->>'reviewBranch' = $4::text
+  AND a.at <= $5::timestamptz
+LIMIT 2
+`
+
+type TaskBudgetReviewRequestsParams struct {
+	TaskID     string
+	ProjectID  string
+	Head       string
+	Branch     string
+	AnsweredAt pgtype.Timestamptz
+}
+
+// Server records made after an authenticated managed start reached the budget.
+func (q *Queries) TaskBudgetReviewRequests(ctx context.Context, arg TaskBudgetReviewRequestsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, taskBudgetReviewRequests,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Head,
+		arg.Branch,
+		arg.AnsweredAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var request []byte
+		if err := rows.Scan(&request); err != nil {
+			return nil, err
+		}
+		items = append(items, request)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskBudgetReviewSpend = `-- name: TaskBudgetReviewSpend :one
+SELECT coalesce(value->>'executionId', '')::text
+FROM audit_log
+WHERE target = 'task:' || $1::text AND field = 'run-budget-single-run'
+  AND value->>'questionId' = $2::text AND value->>'head' = $3::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type TaskBudgetReviewSpendParams struct {
+	TaskID     string
+	QuestionID string
+	Head       string
+}
+
+func (q *Queries) TaskBudgetReviewSpend(ctx context.Context, arg TaskBudgetReviewSpendParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskBudgetReviewSpend, arg.TaskID, arg.QuestionID, arg.Head)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const taskDeferredProblemWakes = `-- name: TaskDeferredProblemWakes :many
@@ -3028,6 +3111,38 @@ func (q *Queries) TaskWakeAuditAnswers(ctx context.Context, limit int32) ([]stri
 	return items, nil
 }
 
+const taskWakeAuditBudgetReviewReplies = `-- name: TaskWakeAuditBudgetReviewReplies :many
+SELECT w.id FROM task_wake w JOIN question q ON q.id = w.source_id AND q.task_id = w.task_id
+WHERE w.kind = 'reply' AND w.id = 'reply:' || q.id
+  AND q.state = 'answered' AND q.kind = 'operator_decision' AND q.tombstoned_at IS NULL
+  AND q.data->>'escalation' = 'authority' AND q.answer = 'Allow one exact-head review'
+  AND w.disposition IN ('ordinary message recorded', 'reply requires recovery', 'reply receipt needs recovery',
+    'asking session requires recovery', 'asking execution unavailable', 'asking turn ownership requires recovery',
+    'no task worker or PM session', 'read by asking session')
+ORDER BY w.created_at, w.id LIMIT $1
+`
+
+// Pending replies already belong to the work kit.
+func (q *Queries) TaskWakeAuditBudgetReviewReplies(ctx context.Context, lim int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskWakeAuditBudgetReviewReplies, lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskWakeAuditReviewReplies = `-- name: TaskWakeAuditReviewReplies :many
 SELECT w.id
 FROM task_wake w JOIN question q ON w.source_id=q.id AND w.id='reply:'||q.id
@@ -3214,6 +3329,24 @@ ON CONFLICT (id) DO UPDATE SET revision=task_wake.revision+1,disposition=NULL,cu
 
 func (q *Queries) TaskWakeBlocker(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, taskWakeBlocker, id)
+	return err
+}
+
+const taskWakeCancelBudgetReviewReply = `-- name: TaskWakeCancelBudgetReviewReply :exec
+UPDATE queued_message
+SET state = 'cancelled'
+WHERE request_id = $1 AND task_id = $2
+  AND source = 'wake' AND sent_by = 'Fleet' AND state = 'queued' AND tombstoned_at IS NULL
+`
+
+type TaskWakeCancelBudgetReviewReplyParams struct {
+	RequestID *string
+	TaskID    *string
+}
+
+// Only the generated copy of this specific answer can be settled by reviewer delivery.
+func (q *Queries) TaskWakeCancelBudgetReviewReply(ctx context.Context, arg TaskWakeCancelBudgetReviewReplyParams) error {
+	_, err := q.db.Exec(ctx, taskWakeCancelBudgetReviewReply, arg.RequestID, arg.TaskID)
 	return err
 }
 
@@ -3476,6 +3609,34 @@ func (q *Queries) TaskWakeReplyTarget(ctx context.Context, arg TaskWakeReplyTarg
 	var i TaskWakeReplyTargetRow
 	err := row.Scan(&i.SessionID, &i.ExecutionID)
 	return i, err
+}
+
+const taskWakeRestoreBudgetReviewReplies = `-- name: TaskWakeRestoreBudgetReviewReplies :many
+UPDATE task_wake SET disposition = NULL, wait_reason = NULL, revision = revision + 1
+WHERE id = ANY($1::text[]) AND disposition IS NOT NULL
+  AND disposition NOT LIKE 'exact-head review%'
+RETURNING id
+`
+
+// Reopen the old writer receipt if it still has the same legacy disposition.
+func (q *Queries) TaskWakeRestoreBudgetReviewReplies(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskWakeRestoreBudgetReviewReplies, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskWakeSettleReviewReplies = `-- name: TaskWakeSettleReviewReplies :many

@@ -1568,8 +1568,8 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		return none, fail(400, "Expected setup run|skip")
 	}
 	directedBy := ""
-	if q.person != nil {
-		directedBy = q.person.Email
+	if q.person != nil || q.budgetReview != nil {
+		directedBy = director(q)
 	} else if c := deref(r.CallerExecutionId); c != "" {
 		if e, _ := executionMaybe(q, c); e != nil {
 			directedBy = e.DirectedBy
@@ -1615,7 +1615,12 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, err
 		} else if ref != nil {
 			app, baseCtx := q.app, context.WithoutCancel(q.ctx())
-			afterRollback(q, func() { recordReviewConvergenceRefusal(baseCtx, app, ref) })
+			record := func() { recordReviewConvergenceRefusal(baseCtx, app, ref) }
+			if q.deferConvergenceRecord != nil {
+				q.deferConvergenceRecord(record)
+			} else {
+				afterRollback(q, record)
+			}
 			return none, fail(409, reviewConvergenceRefusalMessage)
 		}
 	}
@@ -1763,7 +1768,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	out := contract.SessionStartReply{SessionId: s.ID, ProjectId: agentNullText(pid), TaskId: agentNullText(taskID), Role: agentNullText(role), ProfileId: agentNullText(agentView[agentProfile](profile).ID),
 		Account: agentNullText(account), Preset: agentNullText(presetID), Access: jsonBytes(access), Branch: jsonBytes(branch), ExecutionId: json.RawMessage("null"), HostId: json.RawMessage("null")}
 	if hasFirstTurn {
-		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments}, "")
+		source := ""
+		if q.budgetReview != nil {
+			source = "wake"
+		}
+		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments}, source)
 		if err != nil {
 			return none, err
 		}

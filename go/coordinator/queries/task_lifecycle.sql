@@ -1336,3 +1336,54 @@ SELECT id FROM task_wake WHERE task_id=sqlc.arg(task_id)::text AND kind='problem
 -- rescheduleTaskRecovery renewed this recovery generation (task-lifecycle.md Scheduled start).
 SELECT EXISTS (SELECT 1 FROM audit_log WHERE target=sqlc.arg(target)::text AND field='recovery_rescheduled'
  AND value->>'generation'=sqlc.arg(generation)::text)::boolean;
+
+-- name: TaskBudgetReviewRequests :many
+-- Server records made after an authenticated managed start reached the budget.
+SELECT DISTINCT a.value::jsonb AS request
+FROM audit_log a
+WHERE a.target = 'task:' || sqlc.arg(task_id)::text
+  AND a.project_id = sqlc.arg(project_id)::text
+  AND a.field = 'run-budget-review-request'
+  AND a.actor = 'execution:' || (a.value->'body'->>'callerExecutionId')
+  AND a.on_behalf_of = a.value->>'director'
+  AND a.value->'body'->>'reviewHeadSha' = sqlc.arg(head)::text
+  AND a.value->'body'->>'reviewBranch' = sqlc.arg(branch)::text
+  AND a.at <= sqlc.arg(answered_at)::timestamptz
+LIMIT 2;
+
+-- name: BudgetReviewLatestRequester :one
+SELECT id FROM execution
+WHERE session_id = $1 AND kind = 'agent_run' AND tombstoned_at IS NULL
+ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskWakeAuditBudgetReviewReplies :many
+-- Pending replies already belong to the work kit.
+SELECT w.id FROM task_wake w JOIN question q ON q.id = w.source_id AND q.task_id = w.task_id
+WHERE w.kind = 'reply' AND w.id = 'reply:' || q.id
+  AND q.state = 'answered' AND q.kind = 'operator_decision' AND q.tombstoned_at IS NULL
+  AND q.data->>'escalation' = 'authority' AND q.answer = 'Allow one exact-head review'
+  AND w.disposition IN ('ordinary message recorded', 'reply requires recovery', 'reply receipt needs recovery',
+    'asking session requires recovery', 'asking execution unavailable', 'asking turn ownership requires recovery',
+    'no task worker or PM session', 'read by asking session')
+ORDER BY w.created_at, w.id LIMIT sqlc.arg(lim);
+
+-- name: TaskWakeRestoreBudgetReviewReplies :many
+-- Reopen the old writer receipt if it still has the same legacy disposition.
+UPDATE task_wake SET disposition = NULL, wait_reason = NULL, revision = revision + 1
+WHERE id = ANY(sqlc.arg(ids)::text[]) AND disposition IS NOT NULL
+  AND disposition NOT LIKE 'exact-head review%'
+RETURNING id;
+
+-- name: TaskWakeCancelBudgetReviewReply :exec
+-- Only the generated copy of this specific answer can be settled by reviewer delivery.
+UPDATE queued_message
+SET state = 'cancelled'
+WHERE request_id = sqlc.arg(request_id) AND task_id = sqlc.arg(task_id)
+  AND source = 'wake' AND sent_by = 'Fleet' AND state = 'queued' AND tombstoned_at IS NULL;
+
+-- name: TaskBudgetReviewSpend :one
+SELECT coalesce(value->>'executionId', '')::text
+FROM audit_log
+WHERE target = 'task:' || sqlc.arg(task_id)::text AND field = 'run-budget-single-run'
+  AND value->>'questionId' = sqlc.arg(question_id)::text AND value->>'head' = sqlc.arg(head)::text
+ORDER BY seq DESC LIMIT 1;
