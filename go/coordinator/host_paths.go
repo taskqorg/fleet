@@ -1,13 +1,16 @@
 package main
 
 import (
+	"fmt"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Host-only paths in task text (docs/work-allocation.md#placement-and-selection): a task that names an absolute path
@@ -177,10 +180,63 @@ func hostPathSkip(paths []string, attachmentNames []string, platform string, pre
 	return "", false
 }
 
-// taskPathText is the text placement scans for named paths: the turn message and the linked task's title, expected
-// outcome and live check, so a worker launched with "run the linked task" is placed by the task's own paths.
+// Only generated bot notices are informational. A person quoting the same
+// prefix still supplies a real instruction, and linked tasks keep their paths.
+var triggerHeading = regexp.MustCompile(`\n\nTrigger [^\n]* \(revision [0-9]+\)(\n|$)`)
+
+var triggerFocusNotice = regexp.MustCompile(`(?m)^Fleet: [0-9]+ changes in your focus: `)
+
+func noticeForBot(e *dispatchExecution, input string) bool {
+	return e.BotContext != nil && ((e.LaunchTriggerID != "" && strings.HasPrefix(input, "Fleet: ") &&
+		(strings.Contains(input, " changes in project ") || strings.Contains(input, " changes in your focus: "))) ||
+		(e.AutomationSource == "builtin:wake" && strings.HasPrefix(input, "Fleet reply to your question ")))
+}
+
+// Pre-upgrade wakes retain the actual trigger identity on the originating
+// message. A heading quoted in either the notice or the instruction can differ.
+func legacyTriggerPaths(input, name string, revision int32, saved *db.Trigger) string {
+	heading := fmt.Sprintf("\n\nTrigger %s (revision %d)", name, revision)
+	// The notice may even quote the real heading. Use the configured text
+	// only if the same revision is still available and matches the wake.
+	if saved != nil && saved.Revision == revision && saved.Name == name &&
+		strings.Contains(input+"\n", heading+"\n"+saved.Text) {
+		return saved.Text
+	}
+	if i := strings.Index(input+"\n", heading+"\n"); i >= 0 {
+		return input[i+len(heading):]
+	}
+	return input // ambiguous legacy metadata: retain possible required paths
+}
+
 func taskPathText(q *Request, e *dispatchExecution, input string) string {
 	text := input
+	if e.BotContext != nil && e.LaunchTriggerID != "" && e.PathInstruction != nil {
+		text = *e.PathInstruction
+	} else if e.BotContext != nil && e.LaunchTriggerID != "" {
+		// Conversation triggers put their instruction before the generated focus notice.
+		if loc := triggerFocusNotice.FindStringIndex(input); loc != nil && loc[0] > 0 {
+			text = input[:loc[0]]
+		}
+	}
+	if e.PathInstruction == nil && noticeForBot(e, input) {
+		// The generated change notice carries no path of its own, but the trigger's configured instruction appended
+		// to it is a real instruction (T-FLT-1142).
+		text = ""
+		if at := triggerHeading.FindAllStringIndex(input, -1); len(at) > 0 {
+			text = input[at[len(at)-1][0]:]
+			if len(at) > 1 && q != nil && e.ID != "" && e.LaunchTriggerID != "" {
+				text = input
+				rows, err := q.db().BotRunsList(q.ctx(), db.BotRunsListParams{ID: &e.ID, Lim: 1})
+				if err == nil && len(rows) == 1 && rows[0].TriggerID == e.LaunchTriggerID {
+					var saved *db.Trigger
+					if t, err := q.db().TriggerGet(q.ctx(), e.LaunchTriggerID); err == nil {
+						saved = &t
+					}
+					text = legacyTriggerPaths(input, rows[0].TriggerName, rows[0].TriggerRevision, saved)
+				}
+			}
+		}
+	}
 	id := e.DeliveryID
 	if id == "" && e.SessionID != "" {
 		if s, err := dispatchSessionByID(q, e.SessionID); err == nil {

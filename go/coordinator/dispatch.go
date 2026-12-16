@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -335,6 +337,7 @@ type candidateLoan struct {
 }
 
 type candidate struct {
+	browserNeeded    bool   // the run needs the browser (a site target or its task): its refusal names the wait (T-FLT-1130)
 	Reviewer         string `json:"reviewer,omitempty"`
 	reviewProfile    json.RawMessage
 	Harness          string  `json:"harness,omitempty"`
@@ -804,6 +807,27 @@ func placementDefectWait(cs []*candidate) bool {
 	return true
 }
 
+// staticPlacementRefusals is deliberately narrow. Temporary overload, unavailable
+// subscriptions and browser readiness keep their ordinary wait and retry path.
+func staticPlacementRefusals(cs []*candidate) bool {
+	static := false
+	for _, c := range cs {
+		if c.Host == "" || c.Skipped == "" || c.Stop || strings.HasSuffix(c.Cause, ":tool:browser") {
+			return false
+		}
+		code, _ := ClassifyCauseString(c.Cause)
+		switch code {
+		case RefusalPlacementOnlyHost:
+			// A host the project's placement excludes is no route: the allowed hosts decide (T-FLT-1142).
+		case RefusalHostPathMissing, RefusalHostRoots, RefusalHostRequiredPlatform, RefusalHostTool, RefusalHostCapabilityVersion, RefusalHostReviewCheckout, RefusalHostStartAccess, RefusalHostWorkspaceVersion:
+			static = true
+		default:
+			return false
+		}
+	}
+	return static
+}
+
 // waitKindOf: the wait reason of a dispatch stall cause (dispatch causes, causeOf).
 func waitKindOf(cause string) string {
 	switch {
@@ -1012,6 +1036,7 @@ type dispatchExecution struct {
 	MessageSenderProject  string               `json:"messageSenderProject,omitempty"`
 	AutomationSource      string               `json:"automationSource,omitempty"`
 	LaunchTriggerID       string               `json:"launchTriggerId,omitempty"`
+	PathInstruction       *string              `json:"pathInstruction,omitempty"`
 	ForkOfNativeSessionID string               `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string               `json:"handoffId,omitempty"`
 	ReviewReplan          bool                 `json:"reviewReplan,omitempty"`
@@ -1187,6 +1212,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	}
 	startRepo, siteTargetID, sessionRole := "", "", ""
 	x.nativeFork = e.ForkOfNativeSessionID != ""
+	needsBrowser := false
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
 			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, liveSess.SiteTargetID, deref(liveSess.Role)
@@ -1199,6 +1225,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				x.Host = nil
 			}
 		}
+	}
+	// A task run whose task declares the browser needs it as much as a session that names a site target (T-FLT-1130).
+	needsBrowser = siteTargetID != ""
+	if deref(e.TaskID) != "" {
+		task, err := taskLoad(q, *e.TaskID)
+		if err != nil {
+			return nil, fmt.Errorf("load task browser requirement: %w", err)
+		}
+		needsBrowser = needsBrowser || taskBrowserNeed(task, settings.AgentSiteAccess)
 	}
 	weightHeadroom := prof.ID == "coding-worker" && x.Reviewer == "" && deref(x.Host) == "" &&
 		deref(x.Last) == "" && len(x.Homes) == 0 && e.ForkOfNativeSessionID == "" &&
@@ -1451,6 +1486,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				c.Loan = &candidateLoan{Payer: deref(s.Holder), Director: dir, Reason: fmt.Sprintf("%s has no ready %s subscription; borrowed from the %s's %s", dir, harness, kind, deref(s.Holder))}
 			}
 			out = append(out, c)
+			c.browserNeeded = needsBrowser
 			skip := func(code RefusalCode, reason, cause string) { skipCandidate(c, code, cause, reason) }
 			if !placementHostAllowed(only, id) {
 				skip(RefusalPlacementOnlyHost, "Project placement excludes "+id, "placement:only:host")
@@ -1537,14 +1573,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 			}
 			// A capture session needs the browser whatever execution.tools or execution.profiles say.
-			if missingTool == "" && browserPlacementMissing(deref(projectID), siteTargetID, settings.Execution, prof.ID,
+			// A missing browser outranks another missing tool, so the wait names the capability the task declared.
+			if (missingTool == "" || needsBrowser) && browserPlacementMissing(needsBrowser, settings.Execution, prof.ID,
 				contract.HasCapability(k.caps[id], contract.ToolCapability("browser")) &&
 					contract.HasCapability(k.caps[id], string(contract.CapabilityAgentSiteAccessV1))) {
 				missingTool = "browser"
 			}
 			if missingTool != "" {
 				reason := "coding tool unavailable: " + missingTool + " on " + id
-				if missingTool == "browser" && siteBrowserProfileDenied(siteTargetID, settings.Execution, prof.ID) {
+				if missingTool == "browser" && siteBrowserProfileDenied(needsBrowser, settings.Execution, prof.ID) {
 					reason += " (profile " + prof.ID + " is not granted the browser)"
 				}
 				skip(RefusalHostTool, reason, "host:"+id+":tool:"+missingTool)
@@ -1898,14 +1935,14 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	a.applyRouteHealth(e, out, routes, harness, deref(projectID), deref(x.Last), deref(x.LastAccount), time.UnixMilli(limitNow))
-	movePausedHome, err := pausedHomeCanMove(q, e, x, out, settings.Environments)
+	moveTemporaryHome, err := temporaryHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
 		return nil, err
 	}
 	if !trialPin && !slices.ContainsFunc(out, func(c *candidate) bool { return preferredAccount(c) && c.Skipped == "" }) {
 		requested = nil
 	}
-	return a.placeContinuation(out, k, x, requested, e, limitNow, movePausedHome), nil
+	return a.placeContinuation(out, k, x, requested, e, limitNow, moveTemporaryHome), nil
 }
 
 // jsText: an optional string as a JavaScript template literal prints it ("null" when absent).
@@ -2360,6 +2397,15 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err := adoptCurrentProject(q, &e); err != nil { // the project as it is now (start_project.go)
 			return err
 		}
+		if msg, err := roleMappingRemoved(q, &e); err != nil || msg != "" {
+			if err != nil {
+				return err
+			}
+			if deref(e.WaitDetail) == msg {
+				return nil
+			}
+			return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id, WaitReason: ptr("placement"), WaitDetail: &msg})
+		}
 		if err := loadDispatchHomes(q, &e); err != nil {
 			return err
 		}
@@ -2547,6 +2593,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
 				return err
 			}
+			if deref(e.TaskID) != "" {
+				// The task found a host and profile (with the browser when it needs one): its missing-capability wait is over.
+				return problemClose(q, taskBrowserWaitCause(*e.TaskID))
+			}
 			return nil
 		}
 		reason, cause := "no host can run this work", "execution:"+id+":no-candidate"
@@ -2558,10 +2608,32 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				cause = first.Cause
 			}
 		}
+		if deref(e.TaskID) != "" {
+			// No host and profile the project grants the browser can take the task's run: the task waits on it with its
+			// own Problem, whatever host-level Problem the refusal also raises (T-FLT-1130). A candidate ranked first
+			// for another reason (a host the project excludes) does not hide it (T-FLT-1142).
+			browserReason := ""
+			if first != nil && first.browserNeeded && strings.HasSuffix(cause, ":tool:browser") {
+				browserReason = reason
+			} else if i := slices.IndexFunc(cs, func(c *candidate) bool { return c.browserNeeded && strings.HasSuffix(c.Cause, ":tool:browser") }); i >= 0 && !slices.ContainsFunc(cs, func(c *candidate) bool { return c.Skipped == "" }) {
+				browserReason = cs[i].Skipped
+			}
+			if browserReason != "" {
+				if err := raiseTaskBrowserWait(q, *e.TaskID, deref(e.projectID()), id, browserReason); err != nil {
+					return err
+				}
+			}
+		}
 		// Failed on the pass after the one that recorded the same reason as the wait: a binding added just after the run
 		// was queued is read by then. A Lab trial keeps its own rule and wording.
-		pinned := deref(e.ExperimentID) == "" && deref(e.WaitDetail) == reason &&
+		pinned := deref(e.ExperimentID) == "" && (deref(e.WaitDetail) == reason || strings.HasPrefix(deref(e.WaitDetail), reason+hostRefusalSeparator)) &&
 			(e.Dispatch == nil || e.Dispatch.Reviewer == "") && pinnedHostLacks(&e, cs)
+		staticBlocked := deref(e.ExperimentID) == "" && e.CreatedAt > 0 &&
+			nowMs()-e.CreatedAt >= int64((30*time.Minute)/time.Millisecond) &&
+			(e.Dispatch == nil || e.Dispatch.Reviewer == "") && staticPlacementRefusals(cs)
+		if staticBlocked && !pinned && e.PipelineRunID == nil {
+			return failDispatchExecution(q, id, reason+hostRefusalDetail(cs, reason))
+		}
 		if deref(e.ExperimentID) != "" && settingsRefuse(cs) || pinned {
 			// A Lab trial's step that no setting lets any host or subscription run fails now with the first candidate's
 			// reason, so the trial reads why instead of waiting until someone cancels it without a cause (DAM Lab,
@@ -2574,8 +2646,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			msg := "no host and subscription the settings allow can run this step: " + reason
-			if pinned { // the reason names the host and where the subscription is bound: it is the run's problem as it stands
-				msg = reason
+			if pinned {
+				msg = reason + hostRefusalDetail(cs, reason)
 			}
 			claimed.WaitReason, claimed.WaitDetail = nil, nil
 			delete(claimed.rest, "waitReason")
@@ -2671,7 +2743,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		// Nothing the director and project may use can start: name that, not the first skipped subscription, and raise
 		// it as one stall Problem (the subscription digest would blame a paused subscription instead).
 		eligibility, eligibilityCause, eligibilityFix := false, "", ""
-		if r, fix, c := eligibilityWait(cs, deref(e.DirectedBy), deref(e.projectID())); c != "" {
+		if r, fix, c := eligibilityWaitFor(cs, deref(e.DirectedBy), deref(e.projectID()), e.Dispatch != nil && deref(e.Dispatch.Host) != ""); c != "" {
 			reason, cause, eligibility, eligibilityCause, eligibilityFix = r+". "+fix, c, true, r, fix
 		}
 		blocked := stallCandidates(cs, held)
@@ -2685,11 +2757,13 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				code = hostWait
 			}
 		}
-		if e.Dispatch != nil && (deref(e.Dispatch.Last) != "" || len(e.Dispatch.Homes) != 0) {
-			reason += hostRefusalDetail(cs)
-			if quota != nil {
-				quota.Detail = reason
-			}
+		details := cs
+		if eligibility {
+			details = eligibilityDetailCandidates(cs)
+		}
+		reason += hostRefusalDetail(details, reason)
+		if quota != nil {
+			quota.Detail = reason
 		}
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
@@ -3644,6 +3718,15 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	}
 	if len(cs) > 0 {
 		wait = cs[0]
+		// A host the project's placement excludes is no route: its refusal never hides the browser wait either (T-FLT-1142).
+		if wait.browserNeeded && (strings.Contains(wait.Cause, ":tool:") || strings.HasPrefix(wait.Cause, "placement:only:")) && !strings.HasSuffix(wait.Cause, ":tool:browser") {
+			for _, c := range cs { // a missing browser outranks another missing tool on any host (T-FLT-1130)
+				if causeHost.MatchString(c.Cause) && strings.HasSuffix(c.Cause, ":tool:browser") {
+					wait = c
+					break
+				}
+			}
+		}
 		for _, c := range cs { // a losing or avoided host names why the work waits, ahead of a higher-ranked pause (hostfault.go)
 			if causeHost.MatchString(c.Cause) && (strings.HasSuffix(c.Cause, ":lost") || strings.HasSuffix(c.Cause, ":avoided")) {
 				wait = c
@@ -3719,14 +3802,143 @@ type browserExecution = *struct {
 	Tools    []string `json:"tools"`
 }
 
-// siteBrowserProfileDenied: the session names a site target but the project's execution settings do not give this
-// profile the browser, so the executor would start the run without it.
-func siteBrowserProfileDenied(siteTargetID string, x browserExecution, profileID string) bool {
-	return siteTargetID != "" && (x == nil || browserProfileMissing(x.Tools, x.Profiles, profileID))
+// taskNeedsBrowser: the task's runs need the browser (T-FLT-1130): it declares
+// completionRequirements.requiredCapabilities with "browser", or its live check names a declared site target of the project.
+func taskNeedsBrowser(q *Request, taskID *string, sites *contract.AgentSiteAccess) bool {
+	if deref(taskID) == "" {
+		return false
+	}
+	t, err := taskLoad(q, *taskID)
+	return err == nil && taskBrowserNeed(t, sites)
 }
 
-// browserPlacementMissing: this host and profile cannot give the session the browser it needs: the host lacks the
+func taskBrowserNeed(t db.Task, sites *contract.AgentSiteAccess) bool {
+	var r struct {
+		RequiredCapabilities []string `json:"requiredCapabilities"`
+		LiveCheck            any      `json:"liveCheck"`
+	}
+	_ = json.Unmarshal(t.CompletionRequirements, &r)
+	if slices.Contains(r.RequiredCapabilities, "browser") {
+		return true
+	}
+	// An explicit live check is a check: naming a target there is enough.
+	if check, ok := r.LiveCheck.(string); ok && siteTargetAt(check, sites) >= 0 {
+		return true
+	}
+	return briefNeedsBrowser(deref(t.ExpectedOutcome), sites)
+}
+
+var (
+	// browserWords on a line with a site target make that line a browser check.
+	browserWords = regexp.MustCompile(`(?i)\b(signed[ -]in|sign[ -]in|browser|chromium|screenshots?|navigate|click(s|ed|ing)?|visual(ly)?|pixels?|pages?)\b`)
+	// checkWords before a site target on its line make the line a check of the site.
+	checkWords = regexp.MustCompile(`(?i)\b(verif(y|ies|ied|ication)|check(s|ed)?|confirm(s|ed)?)\b`)
+	// nonBrowserSite: a health probe or a deploy job names the target without a page to look at.
+	markdownMarks  = strings.NewReplacer("*", " ", "_", " ", "`", " ")
+	sentenceEnd    = regexp.MustCompile(`[.;!?]\s+`)
+	nonBrowserSite = regexp.MustCompile(`(?i)/api/health\b|\bdeploy(ment)?[ -]jobs?\b`)
+)
+
+// briefNeedsBrowser: a line of the brief (its Landing line included) names a declared site target of the project and
+// asks for a browser on it: browser words on that line (signed in, browser, screenshot, navigate, click, visual, pixel,
+// page), or verify, check or confirm before the target in its sentence on that line. A line about the target's /api/health or a
+// deploy job is not a browser check unless it has browser words.
+func briefNeedsBrowser(brief string, sites *contract.AgentSiteAccess) bool {
+	for _, line := range strings.Split(brief, "\n") {
+		at := siteTargetAt(line, sites)
+		if at < 0 {
+			continue
+		}
+		if browserWords.MatchString(line) {
+			return true
+		}
+		if nonBrowserSite.MatchString(line) {
+			continue
+		}
+		// The check and the target share a sentence: "verified in Fleet. Document dev-next" is no check of dev-next.
+		for _, sentence := range sentenceEnd.Split(line, -1) {
+			// Every mention of a target counts: "On dev-next, verify the result on dev-next" checks it at the second.
+			for from := 0; from < len(sentence); {
+				at := siteTargetAt(sentence[from:], sites)
+				if at < 0 {
+					break
+				}
+				at += from
+				if checkWords.MatchString(markdownMarks.Replace(sentence[:at])) {
+					return true
+				}
+				from = at + 1
+			}
+		}
+	}
+	return false
+}
+
+// siteTargetAt: where the text first names a declared site target of the project, by its origin's host (for example
+// dev.cyprus.bz) or by a target id that cannot be an ordinary word (it has a character other than a letter, such as
+// dev-next); -1 when it names none. A plain-word id such as next or production counts only through its origin.
+func siteTargetAt(text string, sites *contract.AgentSiteAccess) int {
+	if sites == nil || strings.TrimSpace(text) == "" {
+		return -1
+	}
+	first := -1
+	at := func(token string) {
+		if token == "" {
+			return
+		}
+		if m := regexp.MustCompile(`(?i)(^|[^A-Za-z0-9.-])` + regexp.QuoteMeta(token) + `($|[^A-Za-z0-9.-]|\.($|[^A-Za-z0-9-]))`).FindStringIndex(text); m != nil && (first < 0 || m[0] < first) {
+			first = m[0]
+		}
+	}
+	for _, target := range sites.Targets {
+		if strings.IndexFunc(target.Id, func(c rune) bool { return !unicode.IsLetter(c) }) >= 0 {
+			at(target.Id)
+		}
+		if u, err := url.Parse(target.Origin); err == nil && strings.Contains(u.Hostname(), ".") {
+			at(u.Hostname())
+		} else if err == nil && u.Hostname() != "" {
+			// A single-label or IPv6 host is an ordinary word or not a word at all: only the full origin names it.
+			at(strings.TrimRight(target.Origin, "/"))
+		}
+	}
+	return first
+}
+
+// taskBrowserWaitCause: the Problem cause of a task whose runs need the browser and have no placement that grants it.
+func taskBrowserWaitCause(taskID string) string {
+	return "problem:task-capability:" + taskID + ":browser"
+}
+
+// raiseTaskBrowserWait opens the task's missing-browser Problem once; later passes leave the open row as it is.
+func raiseTaskBrowserWait(q *Request, taskID, projectID, executionID, reason string) error {
+	cause := taskBrowserWaitCause(taskID)
+	if _, err := q.db().ProblemOpenByCause(q.ctx(), cause); err == nil || !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	name := taskID
+	if t, err := taskLoad(q, taskID); err == nil {
+		name = firstString(deref(t.Code), t.Title)
+	}
+	return problemRaise(q, "dispatch", Problem{
+		Cause: cause, Rule: "missing-capability", ProjectID: projectID,
+		Text: fmt.Sprintf("%s waits for the browser: no host and profile the project grants project-browser can run it (%s). "+
+			"Action: bring a host with the browser online, or the owner grants the browser to the profile in the project settings.", name, reason),
+		Data: struct {
+			TaskID            string `json:"taskId"`
+			ExecutionID       string `json:"executionId"`
+			MissingCapability string `json:"missingCapability"`
+		}{taskID, executionID, "browser"},
+	})
+}
+
+// siteBrowserProfileDenied: the run needs the browser (a site target or a task requirement) but the project's execution
+// settings do not give this profile the browser, so the executor would start the run without it.
+func siteBrowserProfileDenied(needsBrowser bool, x browserExecution, profileID string) bool {
+	return needsBrowser && (x == nil || browserProfileMissing(x.Tools, x.Profiles, profileID))
+}
+
+// browserPlacementMissing: this host and profile cannot give the run the browser it needs: the host lacks the
 // tool or the site-access capability (the handout strips the browser from such a host), or the profile is not granted it.
-func browserPlacementMissing(projectID, siteTargetID string, x browserExecution, profileID string, hostHasBrowser bool) bool {
-	return siteTargetID != "" && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
+func browserPlacementMissing(needsBrowser bool, x browserExecution, profileID string, hostHasBrowser bool) bool {
+	return needsBrowser && !hostHasBrowser || siteBrowserProfileDenied(needsBrowser, x, profileID)
 }

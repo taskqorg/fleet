@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"fleet/contract"
@@ -115,16 +116,16 @@ func admitAutostartTask(q *Request, t db.DispStartableTasksRow) error {
 	}
 	text := autoStartText(t)
 	if role == "designer" {
-		text += "\n\nPrepare a private design proposal for the owner's selection and post its draft pictures as a decision card (question_ask with choice.unsealedArtifacts). Follow the project rules."
+		text += designBrief
 	} else if t.FullDesign {
-		text += "\n\nImplement the owner's current design selection using the retained inputs supplied with this turn."
+		text += implementationBrief
 	} else {
-		text += "\n\nFleet started this session because the task was queued and nothing had started it. Do the task under the project rules."
+		text += queuedBrief
 	}
 	r := contract.SessionStartRequest{ProjectId: &t.ProjectID, TaskId: &t.ID, Role: &role, RequestId: &key, Text: &text}
-	person, body := q.person, q.body
-	q.person, q.body = director, jsonBytes(r)
-	defer func() { q.person, q.body = person, body }()
+	person, body, auto := q.person, q.body, q.coordinatorAutostart
+	q.person, q.body, q.coordinatorAutostart = director, jsonBytes(r), true
+	defer func() { q.person, q.body, q.coordinatorAutostart = person, body, auto }()
 	out, err := sessionStart(q, &r)
 	if err != nil {
 		return err
@@ -192,4 +193,52 @@ func autoStartText(t db.DispStartableTasksRow) string {
 		fmt.Fprintf(&b, "\nExpected outcome:\n%s\n", s)
 	}
 	return b.String()
+}
+
+const (
+	designBrief         = "\n\nPrepare a private design proposal for the owner's selection and post its draft pictures as a decision card (question_ask with choice.unsealedArtifacts). Follow the project rules."
+	implementationBrief = "\n\nImplement the owner's current design selection using the retained inputs supplied with this turn."
+	queuedBrief         = "\n\nFleet started this session because the task was queued and nothing had started it. Do the task under the project rules."
+)
+
+// Refresh only coordinator-generated task starts. A later explicit message
+// on the same session must not be rewritten when the task changes.
+func refreshQueuedBrief(q *Request, e *dispatchExecution) error {
+	if e.Dispatch == nil || string(e.rest["coordinatorAutostart"]) != "true" {
+		return nil
+	}
+	input := deref(e.Dispatch.Input)
+	if !strings.HasPrefix(input, "Task ") {
+		return nil
+	}
+	for _, tail := range []string{designBrief, implementationBrief, queuedBrief} {
+		if !strings.HasSuffix(input, tail) {
+			continue
+		}
+		s, err := dispatchSessionByID(q, e.SessionID)
+		if err != nil {
+			return err
+		}
+		if s.TaskID != deref(e.TaskID) || !strings.HasPrefix(deref(s.row.StartRequest), deref(e.projectID())+":autostart:") {
+			return nil
+		}
+		// Provenance: the generated text is the session's first run only. A later turn, even one that quotes the
+		// generated brief, is an explicit message and is never rewritten (T-FLT-1142).
+		turns, err := q.db().ExecutionTurnsOfSession(q.ctx(), s.ID)
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(turns, func(r db.ExecutionTurnsOfSessionRow) bool { return r.Kind == "agent_run" }); i < 0 || turns[i].ID != e.ID {
+			return nil
+		}
+		t, err := q.db().TaskGet(q.ctx(), s.TaskID)
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(input, "Task "+firstString(deref(t.Code), t.ID)+": ") {
+			e.Dispatch.Input = ptr(autoStartText(db.DispStartableTasksRow{ID: t.ID, Code: deref(t.Code), Title: t.Title, ExpectedOutcome: deref(t.ExpectedOutcome)}) + tail)
+		}
+		break
+	}
+	return nil
 }

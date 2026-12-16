@@ -26,6 +26,7 @@ const (
 	awaitingReviewReplan     = "review replan"
 	reviewReplanSource       = "review-convergence"
 	reviewReplanNarrow       = "Narrow with the replan text"
+	reviewReplanExternal     = "Keep the full outcome; finish outside Fleet"
 	reviewReplanClosePrefix  = reviewConvergenceClosePrefix + "replan:"
 	reviewReplanDeadlineStop = "review-replan-deadline"
 )
@@ -36,6 +37,7 @@ type reviewReplan struct {
 	Change              reviewConvergenceData              `json:"change"`
 	StartedAt           time.Time                          `json:"startedAt"`
 	RestartKey          string                             `json:"restartKey,omitempty"`
+	WithdrawalRestart   bool                               `json:"withdrawalRestart,omitempty"` // a withdrawn decision already restarted this replan once
 	RestartState        string                             `json:"restartState,omitempty"`
 	SessionID           string                             `json:"sessionId,omitempty"`
 	ExecutionID         string                             `json:"executionId,omitempty"`
@@ -116,6 +118,29 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return reviewReplanBegin(q, t, now, false, &r)
 	}
 	if r.Escalated {
+		// Withdrawal is not a decision to narrow or cancel. Restart from the
+		// current full scope, after the normal writer and active-work fences.
+		if p.QuestionID != nil {
+			decision, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return "", time.Time{}, err
+			}
+			if err == nil && decision.State == db.QuestionStateWithdrawn &&
+				deref(decision.TaskID) == t.ID && r.AppliedAt == nil && !r.Change.ClosePending {
+				if r.WithdrawalRestart {
+					// One restart only: a second withdrawal puts an actionable owner decision for the full scope back.
+					r.Escalated = false
+					return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The owner decision was withdrawn again after the replan restarted once. Choose how to continue with the full task scope.")
+				}
+				r.Escalated = false
+				r.RestartState = replanRestartPending
+				r.WithdrawalRestart = true
+				if err := reviewReplanSave(q, p, r); err != nil {
+					return "", time.Time{}, err
+				}
+				return reviewReplanBegin(q, t, now, false, &r)
+			}
+		}
 		return "review replan awaits owner", time.Time{}, nil
 	}
 	if strings.Contains(r.EscalationReason, droppedLineReason) {
@@ -387,6 +412,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check}
 	if restart != nil {
 		r.RestartKey = restart.ExecutionID
+		r.WithdrawalRestart = restart.WithdrawalRestart
 	}
 	materials, err := reviewReplanReadInputs(q, t, &r)
 	if err != nil {
@@ -1776,6 +1802,9 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 	if p.ID != data.ReviewConvergence.ReplanProblemID || !r.Escalated || deref(p.QuestionID) != row.ID {
 		return nil, fail(409, "The question is no longer the current review replan decision")
 	}
+	if answer == reviewReplanExternal && (q.person == nil || !q.person.Owner || q.agent != "") {
+		return nil, fail(403, "Finishing outside Fleet requires the Fleet owner directly")
+	}
 	if answer == reviewConvergenceCancel && !q.person.Owner {
 		return nil, fail(403, "Cancelling after a replan requires the Fleet owner")
 	}
@@ -1810,7 +1839,32 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 		return nil, err
 	}
 	t.WaitReason = ptr(awaitingReviewReplan)
-	if answer == reviewReplanNarrow {
+	if answer == reviewReplanExternal {
+		// A named human owns the unchanged outcome. Pause fences new Fleet
+		// work and preserves the existing branch and delivery history.
+		// Another blocker (a dependency or an open question added meanwhile) keeps the task blocked: the owner's
+		// takeover still holds it under their identity instead of rolling back the answer (T-FLT-1142).
+		if _, err := taskTransition(q, t.ID, "dependency_released", ""); err != nil {
+			var he *HTTPError
+			if !asHTTP(err, &he) || he.Code != 409 {
+				return nil, err
+			}
+		}
+		prior := q.reviewReplanTask
+		q.reviewReplanTask = t.ID // only this takeover may hold a task that waits in review replan
+		_, err := taskTransition(q, t.ID, "hold", "")
+		q.reviewReplanTask = prior
+		if err != nil {
+			return nil, err
+		}
+		r.Escalated = false
+		if err := reviewReplanRecord(q, t, &r, "Full outcome assigned outside Fleet to "+q.person.Email, "", false, false); err != nil {
+			return nil, err
+		}
+		if err := reviewReplanFinish(q, p, &r); err != nil {
+			return nil, err
+		}
+	} else if answer == reviewReplanNarrow {
 		r.Finished = false
 		r.AppliedAt = nil
 		r.RestartKey = row.ID

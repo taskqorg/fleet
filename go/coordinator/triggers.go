@@ -1198,6 +1198,9 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		var wake *botWakeProvenance
 		if pmChange != nil || (target.session != nil && deref(target.session.BotID) != "") {
 			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision, Instance: t.CreatedAt.UnixMicro(), PMChange: pmChange}
+			if cause == "needs_you" {
+				wake.PathInstruction = &t.Text
+			}
 		}
 		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake, nil)
 		if errors.Is(err, errArchivedRecipient) {

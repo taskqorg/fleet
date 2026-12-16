@@ -356,7 +356,8 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if (trigger == "release" || trigger == "resume") && deref(t.HoldReason) == holdReasonFplan && (q.person == nil || !q.person.Owner) {
 		return "", fail(403, "Held for the agreement round (fplan): only the owner releases it")
 	}
-	if trigger == "hold" && state == "waiting" && deref(t.WaitReason) == awaitingReviewReplan {
+	// Only the owner’s explicit external takeover may hold a replan with another blocker.
+	if trigger == "hold" && state == "waiting" && deref(t.WaitReason) == awaitingReviewReplan && q.reviewReplanTask != id {
 		return "", fail(409, "Task waiting for its review replan cannot hold")
 	}
 	if trigger == "hold" && reason != "" && reason != holdReasonFplan {
@@ -4029,6 +4030,8 @@ type taskCompletionReq struct {
 	Branch      string `json:"branch"`
 	LiveCheck   any    `json:"liveCheck"`
 	Experiment  bool   `json:"experiment"`
+	// RequiredCapabilities names tools a run needs; "browser" places runs only where project-browser is granted.
+	RequiredCapabilities []string `json:"requiredCapabilities"`
 	// Preserved legacy array entries require policy correction before acceptance.
 	LegacyRequirements json.RawMessage `json:"legacyRequirements,omitempty"`
 }

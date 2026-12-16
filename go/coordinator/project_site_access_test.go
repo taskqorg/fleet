@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func siteTestTarget() doc {
@@ -732,8 +733,134 @@ func TestBrowserPlacementMissing(t *testing.T) {
 		{"other target, host without tool", "cs", "dev-admin", exec(), "codex", false, true},
 		{"no site target", "cs", "", exec("claude-worker"), "codex", true, false},
 	} {
-		if got := browserPlacementMissing(tc.project, tc.target, tc.x, tc.profile, tc.hostBrowser); got != tc.missing {
+		if got := browserPlacementMissing(tc.target != "", tc.x, tc.profile, tc.hostBrowser); got != tc.missing {
 			t.Errorf("%s: missing = %v, want %v", tc.name, got, tc.missing)
 		}
+	}
+}
+
+// T-FLT-1130: a task needs the browser when its live check names a declared site target or it declares the capability.
+func TestTaskBrowserNeed(t *testing.T) {
+	sites := &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Targets: []contract.AgentSiteTarget{
+		{Id: "dev-next", Origin: "https://dev.cyprus.bz"}, {Id: "next", Origin: "https://cyprus.bz"}, {Id: "production", Origin: "https://cyprus.bz"}}}
+	task := func(requirements string, outcome string) db.Task {
+		return db.Task{CompletionRequirements: []byte(requirements), ExpectedOutcome: &outcome}
+	}
+	for _, tc := range []struct {
+		name  string
+		task  db.Task
+		sites *contract.AgentSiteAccess
+		want  bool
+	}{
+		{"liveCheck names a target", task(`{"liveCheck":"Verify on dev-next."}`, ""), sites, true},
+		{"landing line names a target", task(`{}`, "Landing: wait - live check: open dev-next and read the page"), sites, true},
+		{"explicit only", task(`{"requiredCapabilities":["browser"]}`, ""), nil, true},
+		{"liveCheck without a target", task(`{"liveCheck":"Verify in the release notes."}`, ""), sites, false},
+		{"target only as a substring", task(`{"liveCheck":"Verify on dev-next-two."}`, ""), sites, false},
+		{"reference only", task(`{}`, "Previous incident on dev-next.\nVerify the parser locally."), sites, false},
+		{"no live check", task(`{}`, "Do the work."), sites, false},
+		{"target without declared sites", task(`{"liveCheck":"Verify on dev-next."}`, ""), nil, false},
+		{"other capability", task(`{"requiredCapabilities":["node"]}`, ""), sites, false},
+		// Existing tasks carry no field: a brief line that names a target and asks for a browser on it decides.
+		{"brief verifies a target", task(`{}`, "Verify every item live on dev-next through the agent login."), sites, true},
+		{"brief opens a page on a target origin", task(`{}`, "Open https://dev.cyprus.bz/admin/users in the browser and check the dialog."), sites, true},
+		{"brief checks a plain-word target's origin", task(`{}`, "Check the sitemap at cyprus.bz."), sites, true},
+		{"T-CBZ-185 style: leave a page open", task(`{"visualImpact":"nonvisual"}`, "On dev-next, leave a page open before a normal deploy and navigate after it."), sites, true},
+		{"signed in on a target", task(`{}`, "Signed in as the agent admin on dev-next, run each surface once."), sites, true},
+		{"liveCheck with a target outranks the brief's words", task(`{"liveCheck":"dev-next /api/health answers 200"}`, ""), sites, true},
+		// A mention without a browser check: a deploy job, a health probe, a plain step, or a check after the target.
+		{"deploy job pushes to the target", task(`{}`, "The deploy job pushes to dev-next after merge."), sites, false},
+		{"health probe on the target", task(`{}`, "dev-next /api/health answers 200 after the deploy."), sites, false},
+		{"verified health probe on the target", task(`{}`, "Verify that dev-next /api/health answers 200."), sites, false},
+		{"target named in a plain step", task(`{}`, "Steps:\n1. On dev-next only, create disposable fixtures."), sites, false},
+		{"check in an earlier sentence", task(`{}`, "Owner approval verified in Fleet. Spec first: document the exception for dev-next."), sites, false},
+		{"check after the target", task(`{}`, "Deploy to dev-next, then check the logs."), sites, false},
+		{"browser words on another line", task(`{}`, "Deploy to dev-next.\nTake a screenshot of the design board."), sites, false},
+		{"plain-word target ids are ordinary words", task(`{}`, "The next step is production readiness of the parser."), sites, false},
+		{"another host under the origin's domain", task(`{}`, "Mirror it to staging.cyprus.bz.example later."), &contract.AgentSiteAccess{
+			Targets: []contract.AgentSiteTarget{{Id: "next", Origin: "https://cyprus.bz"}}}, false},
+		{"checklist item", task(`{}`, "- [ ] Verify on dev-next"), sites, true},
+		{"later mention follows the verb", task(`{}`, "On dev-next, verify the result on dev-next."), sites, true},
+		{"underscored verb", task(`{}`, "+ [ ] _Verify_ on dev-next."), sites, true},
+		{"underscored target", task(`{"liveCheck":"Verify on _dev-next_."}`, ""), sites, true},
+		{"single-label origin in a liveCheck", task(`{"liveCheck":"Open https://preview/admin"}`, ""), &contract.AgentSiteAccess{Targets: []contract.AgentSiteTarget{{Id: "preview", Origin: "https://preview"}}}, true},
+		{"single-label word is not a target", task(`{}`, "Verify the preview renders."), &contract.AgentSiteAccess{Targets: []contract.AgentSiteTarget{{Id: "preview", Origin: "https://preview"}}}, false},
+		{"ipv6 origin in a liveCheck", task(`{"liveCheck":"Open https://[2001:db8::1]/ now"}`, ""), &contract.AgentSiteAccess{Targets: []contract.AgentSiteTarget{{Id: "lab", Origin: "https://[2001:db8::1]"}}}, true},
+		{"bold verb", task(`{}`, "- **Open** dev-next and read the page"), sites, true},
+		{"brief names no target", task(`{}`, "Refactor the venue importer and add unit tests."), sites, false},
+	} {
+		if got := taskBrowserNeed(tc.task, tc.sites); got != tc.want {
+			t.Errorf("%s: need = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// T-FLT-1130: when no host can start the run, a missing browser names the wait ahead of another missing tool on a
+// higher-ranked host.
+func TestDispatchChoiceBrowserOutranksOtherTool(t *testing.T) {
+	node := &candidate{Host: "preferred", Cause: "host:preferred:tool:node", Skipped: "coding tool unavailable: node on preferred"}
+	browser := &candidate{Host: "other", Cause: "host:other:tool:browser", Skipped: "coding tool unavailable: browser on other"}
+	node.browserNeeded, browser.browserNeeded = true, true
+	if _, wait, _ := dispatchChoice([]*candidate{node, browser}); wait != browser {
+		t.Fatalf("wait = %+v, want the browser refusal", wait)
+	}
+	node.browserNeeded, browser.browserNeeded = false, false
+	if _, wait, _ := dispatchChoice([]*candidate{node, browser}); wait != node {
+		t.Fatalf("wait = %+v, want the first refusal when the run does not need the browser", wait)
+	}
+	excluded := &candidate{Host: "excluded", Cause: "placement:only:host", Skipped: "Project placement excludes excluded", browserNeeded: true}
+	browser.browserNeeded = true
+	if _, wait, _ := dispatchChoice([]*candidate{excluded, browser}); wait != browser {
+		t.Fatalf("wait = %+v, want the browser refusal ahead of an excluded host", wait)
+	}
+	browser.browserNeeded = false
+	if _, wait, _ := dispatchChoice([]*candidate{node}); wait != node {
+		t.Fatalf("wait = %+v, want the node refusal when no host lacks the browser", wait)
+	}
+}
+
+// F3 (T-FLT-1142): a run that requires the browser is placed on a host with the site-access capability. When that
+// host polls without the capability before the first handout, the start is not handed out with the browser stripped.
+func TestBrowserRunNotHandedOutStrippedOfBrowser(t *testing.T) {
+	f := newHostFaultFixture(t, "browser-host")
+	changeProject(t, f.e, fleetReviewProject, "browser-handout", func(s map[string]any) {
+		s["agentSiteAccess"] = doc{"mode": "web", "targets": []doc{siteTestTarget()}}
+		s["execution"] = doc{"tools": []string{"browser"}}
+	})
+	full := []string{string(contract.CapabilityStartAccessV1), "codex", contract.ToolCapability("browser"), string(contract.CapabilityAgentSiteAccessV1)}
+	pollWith := func(caps []string) []byte {
+		code, body := f.e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+			HostId: "browser-host", Platform: contract.PlatformLinux, Capabilities: caps,
+			Load: &contract.HostLoad{Cpus: ptr(int64(8)), Load1: ptr(0.0)},
+		}, f.headers["browser-host"])
+		if code != 200 {
+			t.Fatalf("poll: %d %v", code, body)
+		}
+		return jsonBytes(body)
+	}
+	pollWith(full)
+	var task contract.TaskDetail
+	f.e.opInto(t, "task_create", doc{"title": "Browser handout fixture", "projectId": fleetReviewProject,
+		"completionRequirements": doc{"visualImpact": "nonvisual", "requiredCapabilities": []string{"browser"}}}, f.e.ownerHeaders(), &task)
+	var started contract.SessionStartReply
+	f.e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "taskId": task.Id, "profileId": "codex-researcher",
+		"requestId": "browser-handout", "text": "Invented browser run."}, f.e.ownerHeaders(), &started)
+	run, _ := jsonText(started.ExecutionId)
+	f.dispatch()
+	if f.hostOf(run) != "browser-host" {
+		t.Skipf("fixture did not place the browser run (host %q)", f.hostOf(run))
+	}
+	pollWith(full[:3]) // the capability is gone
+	var handed bool
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT handed_out FROM command WHERE execution_id=$1 AND kind='start' ORDER BY seq DESC LIMIT 1`, run).Scan(&handed); err != nil || handed {
+		t.Fatalf("start handed out without the site-access capability: %v (%v)", handed, err)
+	}
+	pollWith([]string{full[0], full[1], full[3]}) // the browser tool is gone, site access remains
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT handed_out FROM command WHERE execution_id=$1 AND kind='start' ORDER BY seq DESC LIMIT 1`, run).Scan(&handed); err != nil || handed {
+		t.Fatalf("start handed out without the browser tool: %v (%v)", handed, err)
+	}
+	pollWith(full)
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT handed_out FROM command WHERE execution_id=$1 AND kind='start' ORDER BY seq DESC LIMIT 1`, run).Scan(&handed); err != nil || !handed {
+		t.Fatalf("start not handed out once the capability is back: %v (%v)", handed, err)
 	}
 }

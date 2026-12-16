@@ -434,6 +434,13 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 		}
 	}
 	if !req.ResultOnly && h.Work.State != "observed" {
+		// A run without the browser its task needs is blocked on it whether or not its worktree could be observed.
+		if missing := runMissingCapability(q, id); missing != "" {
+			e["runHealth"] = jsonBytes(h)
+			e["missingCapability"] = jsonBytes(missing)
+			e["state"], e["error"] = jsonBytes("failed"), jsonBytes(missingCapabilityText(missing))
+			return recordExecutionProblem(q, id, missingCapabilityText(missing))
+		}
 		e["state"], e["error"] = jsonBytes("failed"), jsonBytes("Worktree observation unavailable")
 		return recordExecutionProblem(q, id, "Worktree observation unavailable")
 	}
@@ -459,21 +466,28 @@ func missingCapabilityText(name string) string { return "blocked: missing capabi
 // a session with a site target needs the browser, which the executor grants only to a profile the project's
 // execution settings list. The frozen project snapshot is what the executor decided on.
 func runMissingCapability(q *Request, id string) string {
-	e, err := executionMaybe(q, id)
-	if err != nil || e == nil || e.SessionID == "" {
-		return ""
-	}
-	s, err := sessionMaybe(q, e.SessionID)
-	if err != nil || s == nil || s.SiteTargetID == "" {
-		return ""
-	}
-	profile, ok := profileOf(e.AgentConfig)
-	if !ok {
-		return ""
-	}
-	frozen := agentView[siteAccessProject](agentView[projectSnapshot](e.ProjectSnapshot).Settings)
-	if frozen.Execution == nil || browserProfileMissing(frozen.Execution.Tools, frozen.Execution.Profiles, profile.ID) {
+	need, granted := runBrowserState(q, id)
+	if need && !granted {
 		return "browser"
 	}
 	return ""
+}
+
+// runBrowserState: whether the run's session requires the browser (a site target or a browser-needing task) and whether
+// the frozen project grants it to the run's profile. A granted, required browser must not be stripped at handout.
+func runBrowserState(q *Request, id string) (need, granted bool) {
+	e, err := executionMaybe(q, id)
+	if err != nil || e == nil || e.SessionID == "" {
+		return false, false
+	}
+	s, err := sessionMaybe(q, e.SessionID)
+	frozen := agentView[siteAccessProject](agentView[projectSnapshot](e.ProjectSnapshot).Settings)
+	if err != nil || s == nil || s.SiteTargetID == "" && !taskNeedsBrowser(q, &e.TaskID, frozen.Config) {
+		return false, false
+	}
+	profile, ok := profileOf(e.AgentConfig)
+	if !ok {
+		return false, false
+	}
+	return true, frozen.Execution != nil && !browserProfileMissing(frozen.Execution.Tools, frozen.Execution.Profiles, profile.ID)
 }

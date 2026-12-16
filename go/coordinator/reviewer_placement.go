@@ -425,6 +425,9 @@ func reviewSlotsBlocked(q *Request, k *dispatchContext, callerID, callerHost str
 
 func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
 	if e.TaskID != nil && e.Dispatch != nil && e.Dispatch.Reviewer == "" && e.ExperimentID == nil {
+		if err := refreshQueuedBrief(q, e); err != nil {
+			return nil, err
+		}
 		blockers, err := q.db().TaskEnvironmentBlockers(q.ctx(), e.TaskID)
 		if err != nil {
 			return nil, err

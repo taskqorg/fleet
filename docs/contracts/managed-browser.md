@@ -111,3 +111,24 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   `execution.profiles` (a project setting; the harness must support MCP servers).
   Such a stall goes straight to the owner stage: no bot recovery turn is admitted for it. The host must advertise both
   the `browser` tool and `agent-site-access-v1`.
+- Task runs (T-FLT-1130): a task's runs need the browser when it declares
+  `completionRequirements.requiredCapabilities: ["browser"]`, when a string `completionRequirements.liveCheck` names a
+  declared site target of its project, or when a line of `expectedOutcome` (its `Landing: wait - live check:` line
+  included) names one and asks for a browser on it. A target is named by its origin's host (for example
+  `dev.cyprus.bz`) or by an `id` that is not a plain word (it has a character other than a letter, as `dev-next` does;
+  ids such as `next` or `production` count only through their origin). A brief line asks for the browser when it has
+  browser words (signed in, sign in, browser, Chromium, screenshot, navigate, click, visual, pixel, page), or verify,
+  check or confirm before the target in the same sentence. A line about the target's `/api/health` or a deploy job is
+  not a browser check unless it has browser words. So existing tasks such as T-CBZ-203 and T-CBZ-206, which carry no
+  live-check field, need no new field, and a brief that only mentions a deploy to dev-next does not. An explicit
+  `completionRequirements.requiredCapabilities: ["browser"]` is an optional extra with the same effect. The session of
+  such a run need not name a `siteTargetId`. Every run of that task is placed only on a host that advertises `browser`
+  and `agent-site-access-v1` and a profile the project grants the browser. For such a run the advisory exemption of
+  site-access projects does not apply, and a profile outside `execution.profiles` is refused even though that profile
+  otherwise skips `execution.tools`. With no such placement the task waits with
+  `coding tool unavailable: browser on <host>` and never runs; a missing browser outranks any other missing tool in
+  that wait. The task also gets its own Problem (cause `problem:task-capability:<taskId>:browser`, data `taskId` and
+  `missingCapability: browser`), which closes when a run of the task is placed on any host (the task's requirement may have changed since). The host capability is rechecked before the first handout: a start whose run requires a granted browser is not handed out, and the browser is not stripped, by a host that no longer advertises `agent-site-access-v1`; the start waits with the missing capability named (site access or the browser tool). A host the project's placement excludes never hides the browser wait or its task Problem. A run that nonetheless started without the browser ends as
+  `blocked: missing capability browser`, and automatic recovery spends no turn on it. The browser is never granted to a
+  profile by this rule; that stays a project setting. Executor-side preview binding and empty runs after the browser
+  is supplied belong to site access.

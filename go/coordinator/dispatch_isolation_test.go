@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -314,5 +315,30 @@ func TestDispatchSettlesPreparingRunsWithoutAnOwner(t *testing.T) {
 		if err != nil || state != want {
 			t.Fatalf("%s state=%q, want %q (err=%v)", id, state, want, err)
 		}
+	}
+}
+
+func TestDispatchBoundsStaticPathRefusals(t *testing.T) {
+	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+	e := openTestCoordinator(t, false)
+	const host = "static-host"
+	secret := e.registerHost(t, host)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES ('static-account','static-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": "static-login", "readiness": "ready"}}}))
+	if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"}}, map[string]string{"Authorization": "Bearer " + secret}); code != 200 {
+		t.Fatalf("poll=%d %v", code, reply)
+	}
+	var session contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"profileId": "codex-researcher", "requestId": newID(), "access": "read", "text": "Read /Users/nonexistent-fleet-fixture/data"}, e.ownerHeaders(), &session)
+	id, _ := jsonText(session.ExecutionId)
+	lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_set(data,'{createdAt}',to_jsonb((extract(epoch from now()-interval '31 minutes')*1000)::bigint)) WHERE id=$1`, id)
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var state, detail string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,coalesce(problem,'') FROM execution WHERE id=$1`, id).Scan(&state, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || !strings.Contains(detail, "/Users/nonexistent-fleet-fixture/data") {
+		t.Fatalf("state=%q problem=%q", state, detail)
 	}
 }

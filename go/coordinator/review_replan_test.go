@@ -258,7 +258,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&count); err != nil ||
-		count != 1 || !slices.Equal(options, []string{reviewReplanNarrow, reviewConvergenceCancel}) {
+		count != 1 || !slices.Equal(options, []string{reviewReplanNarrow, reviewReplanExternal, reviewConvergenceCancel}) {
 		t.Fatalf("owner questions = %d, options %v, err %v", count, options, err)
 	}
 	code, response := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": questionID, "answer": reviewReplanNarrow}, e.ownerHeaders())
@@ -972,7 +972,7 @@ func TestReviewReplanPublishChoiceKeepsQuestionOpenOnMovedHead(t *testing.T) {
 		}
 		var options []string
 		if err := json.Unmarshal(row.Options, &options); err != nil ||
-			!slices.Equal(options, []string{reviewReplanNarrow, "Publish last passed head", reviewConvergenceCancel}) ||
+			!slices.Equal(options, []string{reviewReplanNarrow, reviewReplanExternal, "Publish last passed head", reviewConvergenceCancel}) ||
 			!strings.Contains(row.Text, "Publishing the previous head is unavailable") {
 			t.Fatalf("the card must preserve its delivered button indices and explain the refusal: %v, %v", options, err)
 		}
@@ -1871,5 +1871,129 @@ func TestReviewReplanEscalationGoesToManagingBotFirst(t *testing.T) {
 				t.Fatalf("question addressed to %q, text %q; want bot:invented-master naming %q", holder, text, tc.reason)
 			}
 		})
+	}
+}
+
+func TestReviewReplanWithdrawalRestartsWithoutChangingScope(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, sid, writer := seedWriterTask(t, e, "Keep scope", "Owner requirement: preserve every item.")
+	question, problem := newID(), newID()
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason='review replan' WHERE id=$1`, taskID)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,text,state) VALUES($1,'operator_decision',$2,'Decision','withdrawn')`, question, taskID)
+	plan := reviewReplan{TaskID: taskID, Escalated: true, Refusal: reviewConvergenceRefusal{WriterExecutionID: writer, WriterSessionID: sid}}
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,question_id) VALUES($1,$2,'review-convergence','fleet','Review',$3,$4)`, problem, reviewReplanCause(taskID), jsonBytes(plan), question)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		wait, _, err := reviewReplanStep(q, task, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if wait != "review replan awaits confirmed writer stop" {
+			t.Fatalf("wait=%q", wait)
+		}
+		_, got, err := reviewReplanLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		if got.Escalated || got.RestartState != replanRestartPending || deref(task.ExpectedOutcome) != "Owner requirement: preserve every item." {
+			t.Fatalf("unexpected state: %+v", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// T-FLT-1142: a withdrawn decision restarts the replan once. A second withdrawal restores an owner decision for the full
+// scope; it never schedules another restart.
+func TestReviewReplanSecondWithdrawalDoesNotRestart(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sid, writer := seedWriterTask(t, e, "Keep scope", "Owner requirement: preserve every item.")
+	question, problem := newID(), newID()
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason='review replan' WHERE id=$1`, taskID)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,text,state) VALUES($1,'operator_decision',$2,'Decision','withdrawn')`, question, taskID)
+	plan := reviewReplan{TaskID: taskID, Escalated: true, WithdrawalRestart: true, Refusal: reviewConvergenceRefusal{WriterExecutionID: writer, WriterSessionID: sid}}
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,question_id) VALUES($1,$2,'review-convergence','fleet','Review',$3,$4)`, problem, reviewReplanCause(taskID), jsonBytes(plan), question)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		if _, _, err := reviewReplanStep(q, task, time.Now().UTC()); err != nil {
+			return err
+		}
+		_, got, err := reviewReplanLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		if got.RestartState == replanRestartPending || !got.Escalated {
+			t.Fatalf("second withdrawal restarted or left no owner decision: %+v", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewReplanExternalOption(t *testing.T) {
+	options := reviewConvergenceOptions(reviewConvergenceData{ReplanProblemID: "problem"})
+	if !slices.Contains(options, reviewReplanExternal) {
+		t.Fatalf("missing external handoff: %v", options)
+	}
+	if slices.Contains(reviewConvergenceOptions(reviewConvergenceData{}), reviewReplanExternal) {
+		t.Fatal("external option leaked to ordinary convergence")
+	}
+}
+
+func TestReviewReplanExternalHoldsFullOutcome(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		reviewReplanExternalHolds(t, blocked)
+	}
+}
+
+// blocked: a dependency was added while the decision was open; the takeover still holds the task.
+func reviewReplanExternalHolds(t *testing.T, blocked bool) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, sid, eid := seedWriterTask(t, e, "Owner takes work", "The full owner requirement.")
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed',ended_at=now() WHERE id=$1`, eid)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		plan := reviewReplan{TaskID: taskID, OldText: deref(task.ExpectedOutcome), ExecutionID: eid, Change: reviewConvergenceData{WriterSessionID: sid}}
+		id, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Review replan", Data: plan})
+		if err != nil {
+			return err
+		}
+		row, err := problemFind(q, id, "")
+		if err != nil {
+			return err
+		}
+		return reviewReplanEscalate(q, task, row, &plan, "Owner decision needed.")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var question string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&question); err != nil {
+		t.Fatal(err)
+	}
+	if blocked {
+		other := newID()
+		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state) VALUES($1,'Blocker','fleet','queued')`, other)
+		lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES($1,$2,'blocks','fleet')", taskID, other)
+	}
+	e.opInto(t, "question_answer", doc{"questionId": question, "answer": reviewReplanExternal}, e.ownerHeaders(), &contract.QuestionRow{})
+	var state, scope, holder string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,expected_outcome,coalesce(held_by,'') FROM task WHERE id=$1`, taskID).Scan(&state, &scope, &holder); err != nil {
+		t.Fatal(err)
+	}
+	if state != "paused" || scope != "The full owner requirement." || holder != testOwnerEmail {
+		t.Fatalf("state=%s scope=%q holder=%q", state, scope, holder)
 	}
 }

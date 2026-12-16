@@ -1405,3 +1405,23 @@ func TestDeliveryProofStallProblemCause(t *testing.T) {
 		t.Fatalf("stalled cleanup closed the delivery_proof Problem: %d, error %v", open, err)
 	}
 }
+
+func TestWorkStallsViewWithdrawnReviewDecision(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, session, run, question := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, session, run, "cancelled")
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='review replan' WHERE id=$1`, task)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,text,state) VALUES($1,'operator_decision',$2,'Decision','withdrawn')`, question, task)
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data,question_id) VALUES($1,$2,'review-convergence','review',jsonb_build_object('taskId',$3::text,'escalated',true),$4)`, newID(), "review-nonconvergent:"+task, task, question)
+	var live contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
+	if !slices.ContainsFunc(live.Stalls, func(row contract.WorkStallRow) bool { return row.TaskId == task && row.Kind == "review_replan" }) {
+		t.Fatalf("missing withdrawn decision: %+v", live.Stalls)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET not_before=now()+interval '2 hours' WHERE id=$1`, task)
+	var scheduled contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &scheduled)
+	if slices.ContainsFunc(scheduled.Stalls, func(row contract.WorkStallRow) bool { return row.TaskId == task }) {
+		t.Fatal("scheduled replan reported as stalled")
+	}
+}
