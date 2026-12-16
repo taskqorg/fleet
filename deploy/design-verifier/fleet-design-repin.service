@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-pin the Fleet design verifier VM to the deployed release
+After=fleet-update.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/fleet-design-verifier/current/deploy/design-verifier/repin.sh
+SuccessExitStatus=75
+TimeoutStartSec=2h

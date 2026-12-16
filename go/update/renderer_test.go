@@ -346,11 +346,11 @@ func TestRendererRetainedStageRequiresAllSignedFiles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			a, _ := f.rendererRelease("1.261129.1")
-			want, err := f.u.stageRenderer(f.root, a)
+			want, err := f.u.stageRenderer(f.root, &a)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := f.u.stageRenderer(f.root, a); err != nil || got != want {
+			if got, err := f.u.stageRenderer(f.root, &a); err != nil || got != want {
 				t.Fatalf("intact signed stage could not be reused: %v", err)
 			}
 			dir := filepath.Join(f.root, a.ReleaseSHA)
@@ -380,7 +380,7 @@ func TestRendererRetainedStageRequiresAllSignedFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.u.stageRenderer(f.root, a); err == nil {
+			if _, err := f.u.stageRenderer(f.root, &a); err == nil {
 				t.Fatal("corrupt cached stage accepted")
 			}
 		})
@@ -409,11 +409,11 @@ func TestRendererStageSyncFailureAndOwnedCleanup(t *testing.T) {
 				}
 				return syncRendererDir(path)
 			}
-			if _, err := f.u.stageRenderer(f.root, a); err == nil || exists(pending) {
+			if _, err := f.u.stageRenderer(f.root, &a); err == nil || exists(pending) {
 				t.Fatalf("stage barrier failed open or left owned scratch: %v", err)
 			}
 			f.u.rendererSyncDir = syncRendererDir
-			if _, err := f.u.stageRenderer(f.root, a); err != nil || exists(pending) {
+			if _, err := f.u.stageRenderer(f.root, &a); err != nil || exists(pending) {
 				t.Fatalf("safe stage retry failed: %v", err)
 			}
 		})
@@ -456,7 +456,7 @@ func TestRendererDoesNotStartWithUnsyncedClaim(t *testing.T) {
 // On PDS18 the updater builds the approval from the signed release, and that
 // approval names no release commit. Its stage is refused: the archive is
 // downloaded once, the refusal reported once, and no guest is started.
-func TestRendererBuiltApprovalIsRefusedOncePerRelease(t *testing.T) {
+func TestRendererBuiltApprovalCarriesSignedReleaseCommit(t *testing.T) {
 	f := newFixture(t)
 	const version = "1.261129.1"
 	want, launch := f.rendererRelease(version)
@@ -470,56 +470,46 @@ func TestRendererBuiltApprovalIsRefusedOncePerRelease(t *testing.T) {
 		return nil
 	}
 	manifest := func() ([]byte, error) { return launch, nil }
-	probe := func(rendererApproval, [32]byte, func() error) (*contract.RendererWorkerChecks, error) {
-		t.Fatal("a built approval started a guest")
-		return nil, nil
+	probes := 0
+	probe := func(a rendererApproval, _ [32]byte, claim func() error) (*contract.RendererWorkerChecks, error) {
+		probes++
+		if a.ReleaseCommit != want.ReleaseCommit {
+			t.Fatalf("probe approval lacks the signed release commit: %+v", a)
+		}
+		if err := claim(); err != nil {
+			return nil, err
+		}
+		return &contract.RendererWorkerChecks{Cleanup: true}, nil
 	}
-	var last contract.RendererQualification
-	pass := func(v string, launch []byte) error {
+	pass := func() (contract.RendererQualification, error) {
 		t.Helper()
-		result, err := f.u.qualifyRelease(f.root, contract.DesignCaptureHost, v, launch, last, manifest, probe)
-		if result.State != "refused" || str(result.ReleaseCommit) != "" {
-			t.Fatalf("built approval reached %+v %v", result, err)
-		}
-		last = result
-		return err
+		return f.u.qualifyRelease(f.root, contract.DesignCaptureHost, version, launch, contract.RendererQualification{}, manifest, probe)
 	}
-	if err := pass(version, launch); err == nil || str(last.Reason) != "signed_stage_unavailable" || f.served[archive] != 1 {
-		t.Fatalf("damaged download was not left for retry: %+v %v", last, err)
+	if out, err := pass(); err == nil || str(out.Reason) != "signed_stage_unavailable" || probes != 0 {
+		t.Fatalf("damaged download was not left for retry: %+v %v", out, err)
 	}
-	reported := 0
-	for range 4 {
-		if pass(version, launch) != nil {
-			reported++
-		}
-		if str(last.Reason) != rendererStageRefused || str(last.ReleaseSha256) != want.ReleaseSHA {
-			t.Fatalf("refusal was not final: %+v", last)
-		}
+	out, err := pass()
+	if err != nil || out.State != contract.RendererQualificationStateChecked || str(out.ReleaseCommit) != want.ReleaseCommit || probes != 1 {
+		t.Fatalf("signed release was not staged and probed with its commit: %+v %v", out, err)
 	}
-	if reported != 1 || f.served[archive] != 2 {
-		t.Fatalf("refusal reported %d times, archive downloaded %d times", reported, f.served[archive])
+	// The commit-less built approval still matches its own retained record.
+	if again, err := pass(); err != nil || again.State != contract.RendererQualificationStateChecked || probes != 1 {
+		t.Fatalf("a checked release was probed again: %+v %v probes=%d", again, err, probes)
 	}
-	sig := f.files[at+"SHA256SUMS.sig"]
-	delete(f.files, at+"SHA256SUMS.sig")
-	if err := pass(version, launch); err == nil || str(last.Reason) != rendererStageRefused {
-		t.Fatalf("a failed signature fetch replaced the final receipt: %+v %v", last, err)
+	// A release whose archive names no valid commit stays refused and is final.
+	bad, badLaunch := f.rendererRelease("1.261129.2")
+	badAt := "/download/v1.261129.2/"
+	f.files[badAt+bad.archiveName()] = f.files[badAt+bad.archiveName()][:10]
+	sums := []byte(sha256Hex(f.files[badAt+bad.archiveName()]) + "  " + bad.archiveName() + "\n")
+	f.files[badAt+"SHA256SUMS"], f.files[badAt+"SHA256SUMS.sig"] = sums, ed25519.Sign(f.priv, sums)
+	if out, err := f.u.qualifyRelease(f.root, contract.DesignCaptureHost, "1.261129.2", badLaunch, contract.RendererQualification{}, manifest, probe); err == nil || str(out.Reason) != rendererStageRefused {
+		t.Fatalf("a malformed signed archive was not refused: %+v %v", out, err)
 	}
-	f.files[at+"SHA256SUMS.sig"] = sig
-	if err := pass(version, launch); err != nil || f.served[archive] != 2 {
-		t.Fatalf("download repeated after a signature outage: %v %d", err, f.served[archive])
-	}
-	if exists(filepath.Join(f.root, want.ReleaseSHA)) || exists(filepath.Join(f.root, rendererPendingStage)) ||
-		exists(filepath.Join(f.root, "request-release-1-261129-1.json")) {
-		t.Fatal("a refused stage was retained or bound")
-	}
-	if err := pass(version, append(launch[:len(launch):len(launch)], ' ')); err == nil || f.served[archive] != 3 {
-		t.Fatalf("a changed launch manifest reused the old refusal: %v %d", err, f.served[archive])
-	}
-	next, nextLaunch := f.rendererRelease("1.261129.2")
-	nextArchive := "/download/v1.261129.2/" + next.archiveName()
-	if err := pass("1.261129.2", nextLaunch); err == nil || str(last.ReleaseVersion) != "1.261129.2" || f.served[nextArchive] != 1 {
-		t.Fatalf("a new release reused the old refusal: %+v %v", last, err)
-	}
+}
+
+func sha256Hex(b []byte) string {
+	d := sha256.Sum256(b)
+	return hex.EncodeToString(d[:])
 }
 
 // What the signed bytes decide is final. A failed download is not.
@@ -556,5 +546,74 @@ func TestRendererStageRefusalIsFinalOnlyForSignedBytes(t *testing.T) {
 				t.Fatalf("reached %+v %v, want %s", out, err, tc.reason)
 			}
 		})
+	}
+}
+
+func TestRendererRepinOfSameReleaseIsANewRequestAndNeedsItsOwnLaunch(t *testing.T) {
+	f := newFixture(t)
+	const version = "1.261129.1"
+	want, launch := f.rendererRelease(version)
+	probed := 0
+	probe := func(a rendererApproval, _ [32]byte, claim func() error) (*contract.RendererWorkerChecks, error) {
+		probed++
+		return &contract.RendererWorkerChecks{Cleanup: true}, claim()
+	}
+	run := func(raw []byte, last contract.RendererQualification) contract.RendererQualification {
+		t.Helper()
+		out, err := f.u.qualifyRelease(f.root, contract.DesignCaptureHost, version, raw, last,
+			func() ([]byte, error) { return raw, nil }, probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	// The previous release's launch manifest names another commit: staged, never probed under this receipt.
+	old := []byte(`{"releaseCommit":"` + strings.Repeat("9", 40) + `","releaseSha256":"` + strings.Repeat("8", 64) + `"}`)
+	if out := run(old, contract.RendererQualification{}); out.State != contract.RendererQualificationStateStaged || probed != 0 {
+		t.Fatalf("a previous release's launch was probed: %+v", out)
+	}
+	// The re-pin writes this release's launch: a new request, no request_conflict.
+	if out := run(launch, contract.RendererQualification{}); out.State != contract.RendererQualificationStateChecked || probed != 1 || str(out.ReleaseCommit) != want.ReleaseCommit {
+		t.Fatalf("re-pinned launch was not probed: %+v", out)
+	}
+	// A later re-pin of the same release (a rebuilt golden) is again a new request: probed, never request_conflict.
+	rebuilt := append(append([]byte{}, launch...), ' ')
+	if out := run(rebuilt, contract.RendererQualification{}); out.State != contract.RendererQualificationStateChecked || probed != 2 {
+		t.Fatalf("a second re-pin of the same release was not probed: %+v", out)
+	}
+}
+
+// Members as the release build ships them (./...). A release.json without a valid lowercase 40-hex commit is a
+// final refusal of the signed bytes: nothing is retained.
+func TestRendererStageRefusesArchiveWithoutCommit(t *testing.T) {
+	f := newFixture(t)
+	a, _ := f.rendererRelease("1.261129.1")
+	for _, commit := range []string{"", "not-a-commit", strings.Repeat("A", 40), strings.Repeat("a", 39)} {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		add := func(path, content string) {
+			tw.WriteHeader(&tar.Header{Name: path, Mode: 0o644, Size: int64(len(content))})
+			io.WriteString(tw, content)
+		}
+		release, _ := json.Marshal(rendererRelease{Version: a.ReleaseVersion, Commit: commit, Target: "linux-amd64"})
+		add("./release.json", string(release))
+		for _, name := range rendererComponents {
+			add("./deploy/design-verifier/"+name, "x")
+		}
+		tw.Close()
+		gz.Close()
+		sum := sha256Hex(buf.Bytes())
+		at := "/download/v" + a.ReleaseVersion + "/"
+		sums := []byte(sum + "  " + a.archiveName() + "\n")
+		f.files[at+a.archiveName()], f.files[at+"SHA256SUMS"], f.files[at+"SHA256SUMS.sig"] = buf.Bytes(), sums, ed25519.Sign(f.priv, sums)
+		a.ReleaseSHA, a.ReleaseCommit = sum, ""
+		_, err := f.u.stageRenderer(f.root, &a)
+		if !errors.As(err, new(rendererStageRefusal)) || !errors.Is(err, errRendererReleaseDiffers) || exists(filepath.Join(f.root, sum)) {
+			t.Fatalf("commit %q was not refused at staging: %v", commit, err)
+		}
+		if a.ReleaseCommit != "" {
+			t.Fatalf("commit %q was adopted into the approval", commit)
+		}
 	}
 }

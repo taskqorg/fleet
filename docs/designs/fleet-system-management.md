@@ -248,6 +248,8 @@ Reconciliation preserves the current stall occurrence and its admitted passes wh
 | `problem:ownerless` | rule `problem-ownerless` | open Problems with no owner bot and no phase change for one hour | built |
 | `problem:work:stalled` | rule `work-stalled` | a work kit queue whose selection or failure writes keep failing, at the maximum pause | built |
 | `problem:backup:missing` | direct: backup check | no completed nightly PostgreSQL dump, newest older than 26 h, or freshness unknown | implemented for pds18 |
+| `problem:design-verifier:pin-drift` | direct: pin check every 10 min | the designer renderer pin is neither the deployed release nor the one before it | implemented |
+| `problem:design-verifier:repin-blocked` | direct: re-pin record every 10 min | the re-pin's bounded broker drain timed out under a running job 3 runs in a row, or for over 30 min | implemented |
 | `problem:backup:drill-failed` | direct: drill | last drill failed | stage 1 (M6) |
 | `problem:telemetry:clickhouse` | direct: span writer | 3 failed flushes | built |
 | `problem:bugsink:<issue>` | direct: the Bugsink alert webhook ([error tracking](fleet-error-tracking.md#5-alerts-become-problems)) | a new Bugsink issue, or one that regressed or passed its mute; closes when Bugsink reports it resolved | built |

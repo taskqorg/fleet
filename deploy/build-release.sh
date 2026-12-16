@@ -19,6 +19,7 @@ shift 4
 work=$(mktemp -d)
 trap 'code=$?; rm -rf "$work"; [ "$code" -eq 0 ] || status error "" "build failed"' EXIT
 status working 5 "extracting $commit"
+repo=$(pwd)
 git archive "$commit" | tar -x -C "$work"
 cd "$work"
 status working 15 "building the web app"
@@ -30,6 +31,9 @@ if [ -f deploy/design-verifier/service.mjs ]; then
     --bundle --platform=node --format=esm --target=node22 \
     --banner:js="import { createRequire as __fleetRequire } from 'node:module'; const require = __fleetRequire(import.meta.url);" --out-extension:.js=.mjs --outdir="$work/verifier"
   node deploy/design-verifier/build-pins.mjs > "$work/verifier/build-inputs.json"
+  # The depth-one source bundle at the release commit (deploy/design-verifier/README.md): the design capture base the
+  # re-pin hands to the coordinator, so no release needs a hand-made base artifact. Capture accepts at most 60 MiB.
+  sh deploy/design-verifier/base-bundle.sh "$repo" "$commit" "$work/base.bundle"
 fi
 step=0
 for target in "$@"; do
@@ -46,6 +50,7 @@ for target in "$@"; do
       mkdir -p "$stage/tests/ui"
       cp tests/ui/design-image-parity.test.mjs tests/ui/vm-transport.test.mjs \
         tests/ui/vm-transport.test.py tests/ui/design-capture-vm.test.py "$stage/tests/ui/"
+      cp "$work/base.bundle" "$stage/deploy/design-verifier/base.bundle"
       runtime="$stage/deploy/design-verifier/runtime-lock"
       mkdir "$runtime"
       cp package.json pnpm-lock.yaml pnpm-workspace.yaml "$runtime/"

@@ -50,6 +50,9 @@ def frame(data):
 class CaptureTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=STAGING_PARENT)))
+        # The broker's re-pin markers live in its protected state directory; here in the fixture's.
+        self.enterContext(patch.object(broker, 'REPIN_DRAIN', str(self.root / 'repin-drain')))
+        self.enterContext(patch.object(broker, 'JOB_ACTIVE', str(self.root / 'job-active')))
         self.key = self.root / 'invented-key.der'
         self.key.write_bytes(bytes.fromhex('302e020100300506032b657004220420' + SIGNING_SEED))
         self.staging = self.root / 'staging'
@@ -355,6 +358,71 @@ class CaptureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 capture_guest.fixed_job(capture, guest.read_exact, io.BytesIO(raw), self.staging,
                                         runner=fixed, worker=worker)
+
+    def test_repin_drain_refuses_new_jobs_and_marks_the_running_one(self):
+        # repin.sh drains, then waits for the job marker to clear before it swaps and restarts the broker. The
+        # updater's probe arrives on the protected socket and is refused like a capture while drained.
+        gate = threading.Event()
+        started = threading.Event()
+        stop = threading.Event()
+        marked = []
+
+        def job(_client):
+            marked.append(os.path.exists(broker.JOB_ACTIVE))
+            started.set()
+            self.assertTrue(gate.wait(3))
+
+        with tempfile.TemporaryDirectory(dir='/tmp') as folder, ExitStack() as stack:
+            def listener(name):
+                sock = stack.enter_context(socket.socket(socket.AF_UNIX))
+                address = str(Path(folder)/name)
+                sock.bind(address)
+                sock.listen(4)
+                return sock, address
+
+            def connect(address):
+                client = stack.enter_context(socket.socket(socket.AF_UNIX))
+                client.settimeout(1)
+                client.connect(address)
+                return client
+
+            def until(condition):
+                deadline = time.monotonic() + 2
+                while not condition() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                return condition()
+
+            protected, protected_address = listener('protected')
+            capture_socket, capture_address = listener('capture')
+            Path(broker.JOB_ACTIVE).touch()  # left by a broker that stopped: cleared at startup
+            thread = threading.Thread(target=broker.schedule,
+                args=({broker.PROTECTED_SOCKET: protected, broker.CAPTURE_SOCKET: capture_socket},
+                      {broker.PROTECTED_SOCKET: job, broker.CAPTURE_SOCKET: job}, stop), daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(until(lambda: not os.path.exists(broker.JOB_ACTIVE)))
+                Path(broker.REPIN_DRAIN).touch()
+                probe = connect(protected_address)
+                self.assertEqual(guest.read_exact(probe.makefile('rb', buffering=0), 40), b'FVBU\x01' + bytes(35))
+                refused = connect(capture_address)
+                self.assertEqual(guest.read_exact(refused.makefile('rb', buffering=0), 4), b'FDB1')
+                self.assertFalse(started.is_set())
+                self.assertFalse(os.path.exists(broker.JOB_ACTIVE))
+                os.unlink(broker.REPIN_DRAIN)
+                time.sleep(0.1)  # the refused protected caller holds the next turn briefly; a capture waits for it
+                running = connect(capture_address)
+                self.assertEqual(guest.read_exact(running.makefile('rb', buffering=0), 4), b'FDCA')
+                self.assertTrue(started.wait(2))
+                self.assertEqual(marked, [True])
+                Path(broker.REPIN_DRAIN).touch()  # a drain that starts during the job waits for it
+                self.assertTrue(os.path.exists(broker.JOB_ACTIVE))
+                gate.set()
+                self.assertTrue(until(lambda: not os.path.exists(broker.JOB_ACTIVE)))
+            finally:
+                gate.set()
+                stop.set()
+                thread.join(2)
+            self.assertFalse(thread.is_alive())
 
     def test_capture_contention_answers_stock_probe_and_reserves_next_slot(self):
         gate = threading.Event()
