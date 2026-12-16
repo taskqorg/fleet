@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -224,14 +225,13 @@ func putAntigravityQuota(journal execer, binding string, reset int64) error {
 	return err
 }
 
-func (e *executor) localAntigravityQuota(binding string) (int64, error) {
-	if e.db == nil {
+// localAntigravityQuota reads on db: the writer for admission, the poll's reader (bounded by ctx) for the probe.
+func (e *executor) localAntigravityQuota(ctx context.Context, db *sql.DB, binding string) (int64, error) {
+	if db == nil {
 		return 0, errAntigravityQuotaUnknown
 	}
 	var reset int64
-	ctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
-	defer cancel()
-	err := e.readDB().QueryRowContext(ctx, `SELECT coalesce((SELECT resets_at FROM antigravity_quota WHERE binding=?), 0)`, binding).Scan(&reset)
+	err := db.QueryRowContext(ctx, `SELECT coalesce((SELECT resets_at FROM antigravity_quota WHERE binding=?), 0)`, binding).Scan(&reset)
 	return reset, err
 }
 
@@ -264,7 +264,7 @@ func (e *executor) antigravitySandboxPrompt(ctx context.Context, binding string,
 }
 
 func (e *executor) localAntigravityQuotaAdmission(binding string) error {
-	reset, err := e.localAntigravityQuota(binding)
+	reset, err := e.localAntigravityQuota(context.Background(), e.db, binding)
 	if err != nil {
 		return errAntigravityQuotaUnknown
 	}
@@ -403,7 +403,12 @@ func (e *executor) antigravitySandboxProbe(versions []contract.HarnessVersion) *
 	if key.version == "" {
 		return nil
 	}
-	reset, err := e.localAntigravityQuota(key.account)
+	if e.pollDB() == nil {
+		return nil // no reader: the field is omitted, never a wait on the writer
+	}
+	qctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
+	reset, err := e.localAntigravityQuota(qctx, e.pollDB(), key.account)
+	cancel()
 	if err != nil {
 		state := contract.ReadinessProbeStateUnknown
 		detail := errAntigravityQuotaUnknown.Error()

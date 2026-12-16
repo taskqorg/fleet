@@ -16,7 +16,8 @@ import (
 // and undelivered status receipts on every poll so the coordinator reconciles vanished runs promptly without dropping live ones.
 // Risk: finished or failed-outbox runs stay omitted/retained incorrectly, or activeExecutions omits live runs during receipt retry.
 func TestPollReportsActiveExecutions(t *testing.T) {
-	db, err := openJournal(filepath.Join(t.TempDir(), "journal.sqlite"))
+	dbPath := filepath.Join(t.TempDir(), "journal.sqlite")
+	db, err := openJournal(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,12 @@ func TestPollReportsActiveExecutions(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	e := &executor{db: db, ex: db, root: t.TempDir(), url: srv.URL, token: "tok", host: "h-active"}
+	reader, err := openJournalReader(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	e := &executor{db: db, ex: db, obsDB: reader, root: t.TempDir(), url: srv.URL, token: "tok", host: "h-active"}
 
 	// 1. Empty journal: non-nil empty slice (marshals as [], distinct from omitted legacy hosts).
 	if got := e.activeExecutions(); got == nil || len(got) != 0 {

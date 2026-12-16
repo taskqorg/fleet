@@ -165,7 +165,7 @@ func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
 			}
 		}
 		finish(ctx, true)
-		detail := e.updateDrainBlocker(ctx)
+		detail := e.updateDrainBlocker(ctx, e.db)
 		if (detail != nil) != (n >= 3) {
 			t.Fatalf("attempt %d: unexpected blocker %v", n, detail)
 		}
@@ -194,7 +194,7 @@ func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
 	if err := e.release("abandoned"); err != nil {
 		t.Fatal(err)
 	}
-	if detail := e.updateDrainBlocker(ctx); detail == nil || strings.Contains(*detail, "Launch abandoned") || !strings.Contains(*detail, "Launch late") {
+	if detail := e.updateDrainBlocker(ctx, e.db); detail == nil || strings.Contains(*detail, "Launch abandoned") || !strings.Contains(*detail, "Launch late") {
 		t.Fatalf("wrong remaining blocker: %v", detail)
 	}
 	for _, run := range []string{"late", "lock-error", "unreadable"} {
@@ -202,7 +202,7 @@ func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if detail := e.updateDrainBlocker(ctx); detail == nil || *detail != "" {
+	if detail := e.updateDrainBlocker(ctx, e.db); detail == nil || *detail != "" {
 		t.Fatalf("removed launch still blocks: %v", detail)
 	}
 }
