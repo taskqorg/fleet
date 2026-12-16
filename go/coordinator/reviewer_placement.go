@@ -252,7 +252,11 @@ func preflightReviewSession(q *Request, s *agentSession, attachments []string, c
 		Attachments  []string `json:"attachments"`
 		ReviewBundle bool     `json:"reviewBundle"`
 	}{attachments, s.ReviewRecovery != nil}
-	e := dispatchExecution{AgentConfig: s.AgentConfig, DirectedBy: optStr(s.DirectedBy), Dispatch: &dispatchSpec{
+	pin, err := dispatchRepoPin(q, dispatchSession{StartRepo: s.StartRepo, TaskID: s.TaskID, ReviewTaskID: s.ReviewTaskID}, false)
+	if err != nil {
+		return err
+	}
+	e := dispatchExecution{AgentConfig: s.AgentConfig, DirectedBy: optStr(s.DirectedBy), Dispatch: &dispatchSpec{RepoPin: pin,
 		Reviewer: s.ReviewChoice, ProjectID: optStr(s.ProjectID), Host: optStr(s.HostID), Account: optStr(s.Account),
 		Access: optStr(s.Access), Branch: s.Branch, Payload: jsonBytes(payload),
 	}}

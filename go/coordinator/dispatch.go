@@ -922,6 +922,7 @@ type dispatchSpec struct {
 	Branch           *bool                  `json:"branch,omitempty"`
 	WorkspaceKey     *string                `json:"workspaceKey,omitempty"`
 	WorkingDirectory *string                `json:"workingDirectory,omitempty"`
+	RepoPin          string                 `json:"repoPin,omitempty"` // a start not yet persisted (reviewer preflight) carries its pin
 	Input            *string                `json:"input,omitempty"`
 	Payload          json.RawMessage        `json:"payload,omitempty"`
 	rest             recordRest
@@ -1185,7 +1186,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		queuedSettings = projectSettingsOf(q, *projectID)
 		_ = lenientDecode(jsonBytes(queuedSettings), &settings)
 	}
-	startRepo, siteTargetID, sessionRole := "", "", ""
+	startRepo, siteTargetID, sessionRole := x.RepoPin, "", ""
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
@@ -3243,6 +3244,19 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		pin, err := dispatchRepoPin(q, liveSession, design)
 		if err != nil {
 			return none, err
+		}
+		if pin != "" && liveSession.StartRepo == "" && !design {
+			// The session keeps the repository it first started in: a later change of the task's repository applies
+			// to its next session, and forge authorization, continuation and review stay with the first one.
+			s, err := sessionByID(q, liveSession.ID)
+			if err != nil {
+				return none, err
+			}
+			s.StartRepo = pin
+			if err := sessionPut(q, &s); err != nil {
+				return none, err
+			}
+			liveSession.StartRepo = pin // the later session writes of this start carry it
 		}
 		if liveSession.ReviewHead != "" {
 			reviewCheckoutAt(p, liveSession.ReviewHead)
