@@ -480,7 +480,7 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 	}
 	e, sent := pollFixture(t, true)
 	e.host = contract.DesignCaptureHost // the broker socket check runs on this host's poll
-	t.Cleanup(func() { // runs before the hooks are restored: every probe goroutine has finished reading them
+	t.Cleanup(func() {                  // runs before the hooks are restored: every probe goroutine has finished reading them
 		for {
 			e.loadMu.Lock()
 			busy := e.loadSampling
