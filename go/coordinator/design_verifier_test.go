@@ -199,3 +199,62 @@ SELECT (SELECT count(*) FROM audit_log WHERE target = $1),
 	}
 	t.Fatal("design verifier state migration is missing")
 }
+
+// A renderer unavailable for 30 minutes, as the verifier's provider heartbeat reports it, opens one Fleet problem
+// naming the reason; 29 minutes does not, and a heartbeat with the renderer back clears it.
+func TestDesignVerifierParityStallProblem(t *testing.T) {
+	reason := "Isolated renderer runtime or Chromium probe failed: Protected VM identity does not match this signed release"
+	now := nowMs()
+	at := func(minutes int64) contract.DesignVerifierObservation {
+		return contract.DesignVerifierObservation{Kind: "provider", State: "unknown", Revision: strings.Repeat("a", 40),
+			ParitySince: ptr(now - minutes*60_000), ParityReason: ptr(reason)}
+	}
+	if got := designVerifierParityProblems(at(29), now); len(got) != 0 {
+		t.Fatalf("stall at 29 minutes: %+v", got)
+	}
+	got := designVerifierParityProblems(at(30), now)
+	if len(got) != 1 || got[0].Cause != designVerifierParityCause || !strings.Contains(got[0].Text, reason) {
+		t.Fatalf("no stall naming the reason at 30 minutes: %+v", got)
+	}
+	if designVerifierObservationField(at(30), now) != "provider-unknown" {
+		t.Fatal("a provider heartbeat with the renderer state was refused")
+	}
+	bad := at(30)
+	bad.ParityReason = nil
+	if designVerifierObservationField(bad, now) != "" {
+		t.Fatal("a renderer onset without its reason was accepted")
+	}
+
+	e := openTestCoordinator(t, false)
+	headers := verifierTestHeaders(t, e)
+	open := func() (n int, text string) {
+		t.Helper()
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*)::int, coalesce(max(text),'') FROM problem
+			WHERE source='design-verifier' AND cause=$1 AND state='open'`, designVerifierParityCause).Scan(&n, &text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	observe := func(o contract.DesignVerifierObservation) {
+		t.Helper()
+		if code, body := e.callJSON(t, "POST", "/api/ops/design_verifier_observe", o, headers); code != 200 {
+			t.Fatalf("observation returned %d: %v", code, body)
+		}
+	}
+	observe(at(29))
+	if n, _ := open(); n != 0 {
+		t.Fatalf("problem opened at 29 minutes: %d", n)
+	}
+	observe(at(30))
+	if n, text := open(); n != 1 || !strings.Contains(text, reason) {
+		t.Fatalf("no open problem naming the reason at 30 minutes: %d %q", n, text)
+	}
+	back := contract.DesignVerifierObservation{Kind: "provider", State: "unknown", Revision: strings.Repeat("a", 40)}
+	for range problemCleanRuns {
+		observe(back)
+	}
+	if n, _ := open(); n != 0 {
+		t.Fatalf("problem stayed open after the renderer came back: %d", n)
+	}
+}

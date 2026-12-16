@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createConnection } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
-import { DesignBlocked, RendererBusy, VerificationWait } from './provider.mjs';
+import { DesignBlocked, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
 
 // The broker socket is a host identity boundary, not an operator- or candidate-selected path.
 export const VM_SOCKET = '/run/fleet-design-vm/broker.sock';
@@ -161,7 +161,7 @@ export function vmBackend(expected, { connect = () => createConnection(VM_SOCKET
           return result;
         } catch (error) {
           if (error instanceof DesignBlocked || error instanceof RendererBusy) throw error;
-          throw new VerificationWait('Protected VM execution or identity could not be confirmed');
+          throw new RendererUnavailable(`Protected VM execution or identity could not be confirmed: ${String(error?.message ?? error).slice(0, 200)}`, { cause: error });
         } finally {
           clearTimeout(timer);
           socket?.destroy();

@@ -287,3 +287,27 @@ The Fleet worker runs `project-publishing/capabilities` and `project-publishing/
 For a rollback, stop the service or rerun the installer from the previous verified release which contains it. Keep the App credential and state directory in place. Upgrade one instance at a time.
 
 Pair activation and rollback with their compatible policy files. Before activating the image-aware release, retain the last working `parity.json` in place and verify its hash. Register `parity-v2.json` alongside it. After activation, read the new release revision and verify a known legacy flow on its exact candidate with the version-2 policy hash in the retained receipt. When rolling back to a release with version-1 support, the installer's atomic `current` switch and restart select the retained `parity.json` automatically. Verify its hash, read back the restored release revision and verify the legacy flow again with the version-1 policy hash. If registration accidentally replaced `parity.json`, stop the service and atomically restore the saved version-1 bytes before activating the older release. A deployment or a fresh provider probe does not establish that any candidate check succeeded.
+
+### Renderer outage and check conclusion
+
+A renderer outage is only a failed isolated-renderer job (probe, render, compare, incomplete capture matrix) or a signed-release or VM identity mismatch. The real error goes into `visualParityReason`. A visual candidate then concludes `action_required` with that reason, and Fleet's observe operation accepts that state. Anything else keeps its handling:
+
+Tests are in `tests/ui/`: `renderer-state` (RS), `design-verifier` (DV), `design-verifier-pin` (PIN). Each row has at least one test that fails on the code before T-FLT-1119.
+
+| Cause | Class | Check conclusion | Reason | Test |
+|---|---|---|---|---|
+| Probe fails (including `validateVMConfig`, for example a pinned release commit that differs from the deployed one) | renderer outage | `action_required` | `Visual parity is unavailable: <probe error>` | RS "the real probe error reaches the status reason…", RS "a signed-release mismatch from the probe…", DV "the verifier gives each original head…" (`down`) |
+| Render, compare or probe job fails | renderer outage | `action_required` | `Visual parity is unavailable: <job error>` | RS "failure table: only a failed renderer job is an outage", RS "provider can proceed while one probe waits…" |
+| Render or compare reply is unreadable or incomplete (capture matrix, route observations, PNG, image journey, pixel count or bounds) | renderer outage | `action_required` | same | RS "malformed render and compare replies…", RS "incomplete render frames and comparison replies…" |
+| Outage, but the change maps to no visual case | not visual | `success` (nonvisual) | unchanged | DV "the verifier gives each original head…" (`nonvisualDown`) |
+| VM busy | wait | pending | `Protected VM is busy. The renderer will retry.` | RS "failure table: only a failed renderer job is an outage" |
+| Fleet evidence 503, timeout or decoding error | not an outage | pending (unknown) | `Protected verification could not confirm provider or local evidence` | DV "the verifier gives each original head…" (`fleetDown`), RS "a Fleet failure during measure leaves a healthy renderer…" |
+| Git, input or archive error | not an outage | pending (unknown) | same | DV "the verifier gives each original head…" (`gitDown`), RS "a Fleet or Git failure during measure is not reclassified…" |
+| Build job error | not an outage | unchanged | unchanged | RS "failure table: only a failed renderer job is an outage" |
+| Pixels differ, route or selection blocked | design finding | `failure` | the finding | RS "failure table…" (blocked passes through), DV "the verifier gives each original head…" (`stale`) |
+| Renderer unavailable for 30 minutes | Fleet problem (Live) | unchanged | the renderer reason | Go `TestDesignVerifierParityStallProblem` (30 min opens, 29 does not), RS "the provider heartbeat carries the renderer failure…", RS "an unavailable renderer stalls the alert…" |
+| `vm-backend.json` pins another release commit at install | refused switch | unchanged | `check-pin.mjs` message | PIN "the verifier does not switch current…" |
+
+`status.json` records `visualParitySince` while the renderer is unavailable, and the provider heartbeat to Fleet carries it as `paritySince` with `parityReason`. After 30 minutes Fleet opens the problem `problem:design-verifier:visual-parity` naming the reason (Live status pill); a heartbeat with the renderer back clears it. The verifier also sets `visualParityStalled: true` and writes a journal error line starting with `<3>ALERT`.
+
+`install.sh` refuses to switch `current` while `/etc/fleet-design-verifier/vm-backend.json` pins another release commit (`check-pin.mjs`). Re-qualify the golden guest and write the broker manifest and `vm-backend.json` for the new commit first; that step needs the owner's approval.

@@ -39,6 +39,7 @@ const loader = `
       import { EventEmitter } from 'node:events';
       import { PassThrough } from 'node:stream';
       import { collectLocalWorker } from '${parity}';
+      export const measureImpact=async()=>({}), policyIsCurrent=()=>true;
       export function parityRunner({signal,onUnconfirmed}) {
         return {probe:async()=>{
           if(process.env.T199_SHUTDOWN_FIXTURE!=='stuck-probe') return {};
