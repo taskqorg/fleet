@@ -34,7 +34,6 @@ type executor struct {
 	stopCtx       context.Context
 	db            *sql.DB
 	obsDB         *sql.DB // the host report's own journal reader: a WAL read never waits behind e.db's transaction
-	lastActive    atomic.Pointer[[]string]
 	lastSendMs    atomic.Int64 // when the last host poll left for the coordinator; the stall watchdog reads it
 	ex            execer // db, or the open transaction
 	root          string
@@ -530,7 +529,6 @@ func (e *executor) activeExecutions() []string {
 		return e.staleActive(err)
 	}
 	sort.Strings(out)
-	e.lastActive.Store(&out)
 	return out
 }
 
@@ -545,12 +543,10 @@ func (e *executor) readDB() *sql.DB {
 	return e.db
 }
 
-// staleActive answers a failed read with the last list read; before any read it answers nil (unknown), never an empty list.
+// staleActive answers a failed read with nil: unknown, never a cached list or an empty one. The coordinator reads nil
+// activeExecutions as "not reported" (an old list sent under a fresh heartbeat would look current).
 func (e *executor) staleActive(err error) []string {
-	fmt.Fprintf(os.Stderr, "executor: active executions unavailable, reporting the last read: %v\n", err)
-	if p := e.lastActive.Load(); p != nil {
-		return *p
-	}
+	fmt.Fprintf(os.Stderr, "executor: active executions unavailable, reporting none: %v\n", err)
 	return nil
 }
 
@@ -638,7 +634,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		body.UpdateDrainBlocker = e.updateDrainBlocker(ctx)
 	}
 	if diagnoseNext.Swap(false) {
-		body.Diagnosis = diagnosis(e.db)
+		body.Diagnosis = diagnosis(e.readDB())
 		body.Diagnosis.Inventory = e.lastInventory.Load()
 		body.Diagnosis.FirstExecutorProbe = update.FirstExecutorProbe
 	}
@@ -668,7 +664,7 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 			e.logFirstPoll("outcome", traceID, pollOutcome, a.status)
 		}()
 	}
-	e.lastSendMs.Store(nowMs())
+	e.lastSendMs.Store(monoMs())
 	if wait > 0 {
 		a = sendPoll(ctx, e.url, e.token, route+"?wait="+wait.String(), payload)
 	} else {
