@@ -2309,6 +2309,7 @@ type Task struct {
 	DeliveredResult        []byte
 	AcceptanceEvidence     []byte
 	HoldReason             *string
+	RequirementRows        []byte
 }
 
 type TaskCreateRequest struct {
