@@ -72,3 +72,14 @@ export function pollComplete(observation, fleetEvidence, results) {
   return observation.provider === 'ready' && fleetEvidence === 'ready' &&
     results.every(result => result.state !== 'unknown' && result.conclusion != null);
 }
+
+export const stallAfterMs = 30 * 60_000;
+
+// The renderer has been unavailable for more than 30 minutes (alert or Live stall). `since` is when it first failed.
+export function parityStall(service, now = Date.now()) {
+  if (service.visualParity !== 'unavailable') { delete service.visualParitySince; delete service.visualParityStalled; return false; }
+  service.visualParitySince ??= new Date(now).toISOString();
+  const stalled = now - Date.parse(service.visualParitySince) > stallAfterMs;
+  if (stalled) service.visualParityStalled = true; else delete service.visualParityStalled;
+  return stalled;
+}

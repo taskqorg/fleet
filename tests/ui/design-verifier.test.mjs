@@ -340,6 +340,12 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const down = await evaluate(unknown, { ...deps, rendererFailure: 'Isolated renderer runtime or Chromium probe failed: Protected VM identity does not match this signed release' });
   assert.equal(down.conclusion, 'action_required');
   assert.match(down.reason, /Visual parity is unavailable: .*Protected VM identity does not match/);
+  // Failure table: Git and Fleet failures are not renderer outages and stay pending.
+  const gitDown = await evaluate(unknown, { ...deps, git: { ...deps.git, ensure: async () => { throw new Error('git exploded'); } } });
+  assert.equal(gitDown.conclusion, null);
+  const fleetDown = await evaluate(unknown, { ...deps, runner: { impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }) },
+    fleet: { evidence: async () => { throw new Error('Fleet returned 503'); } } });
+  assert.equal(fleetDown.conclusion, null);
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };

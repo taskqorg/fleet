@@ -287,3 +287,21 @@ The Fleet worker runs `project-publishing/capabilities` and `project-publishing/
 For a rollback, stop the service or rerun the installer from the previous verified release which contains it. Keep the App credential and state directory in place. Upgrade one instance at a time.
 
 Pair activation and rollback with their compatible policy files. Before activating the image-aware release, retain the last working `parity.json` in place and verify its hash. Register `parity-v2.json` alongside it. After activation, read the new release revision and verify a known legacy flow on its exact candidate with the version-2 policy hash in the retained receipt. When rolling back to a release with version-1 support, the installer's atomic `current` switch and restart select the retained `parity.json` automatically. Verify its hash, read back the restored release revision and verify the legacy flow again with the version-1 policy hash. If registration accidentally replaced `parity.json`, stop the service and atomically restore the saved version-1 bytes before activating the older release. A deployment or a fresh provider probe does not establish that any candidate check succeeded.
+
+### Renderer outage and check conclusion
+
+A renderer outage is only a failed isolated-renderer job (probe, render, compare, incomplete capture matrix) or a signed-release or VM identity mismatch. The real error goes into `visualParityReason`. A visual candidate then concludes `action_required` with that reason, and Fleet's observe operation accepts that state. Anything else keeps its handling:
+
+| Cause | Class | Check conclusion | Reason |
+|---|---|---|---|
+| Probe fails (including `validateVMConfig`, for example a pinned release commit that differs from the deployed one) | renderer outage | `action_required` | `Visual parity is unavailable: <probe error>` |
+| Render or compare job fails, or returns an incomplete capture matrix | renderer outage | `action_required` | `Visual parity is unavailable: <job error>` |
+| VM busy | wait | pending | `Protected VM is busy. The renderer will retry.` |
+| Fleet evidence 503, timeout or decoding error | not an outage | pending (unknown) | `Protected verification could not confirm provider or local evidence` |
+| Git, input or archive error | not an outage | pending (unknown) | same |
+| Build job error | not an outage | unchanged | unchanged |
+| Pixels differ, route or selection blocked | design finding | `failure` | the finding |
+
+`status.json` records `visualParitySince` while the renderer is unavailable. After more than 30 minutes it sets `visualParityStalled: true`, and each poll writes a journal error line starting with `<3>ALERT`.
+
+`install.sh` refuses to switch `current` while `/etc/fleet-design-verifier/vm-backend.json` pins another release commit (`check-pin.mjs`). Re-qualify the golden guest and write the broker manifest and `vm-backend.json` for the new commit first; that step needs the owner's approval.

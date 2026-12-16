@@ -87,3 +87,36 @@ test('a Fleet or Git failure during measure is not reclassified as a renderer ou
   manager.start(); await manager.wait();
   await assert.rejects(manager.current.measure(), error => !(error instanceof RendererUnavailable) && /Fleet returned 503/.test(error.message));
 });
+
+test('failure table: only a failed renderer job is an outage', async () => {
+  const { rendererJobs } = await import('../../deploy/design-verifier/parity.mjs');
+  const { RendererUnavailable, RendererBusy, DesignBlocked } = await import('../../deploy/design-verifier/provider.mjs');
+  const boom = Error('x');
+  const jobs = (job, error) => rendererJobs(async j => { if (j === job) throw error; return 'ok'; });
+  for (const job of ['render', 'compare', 'probe'])
+    await assert.rejects(jobs(job, boom)(job), RendererUnavailable);
+  await assert.rejects(jobs('build', boom)('build'), error => error === boom); // build failure: not an outage
+  for (const error of [new RendererBusy(), new DesignBlocked('d')])
+    await assert.rejects(jobs('render', error)('render'), caught => caught === error);
+  const stop = new AbortController(); stop.abort();
+  await assert.rejects(rendererJobs(async () => { throw boom; }, stop.signal)('render'), caught => caught === boom);
+});
+
+test('a signed-release mismatch from the probe reaches the verifier as action_required text', async () => {
+  const state = {};
+  await refreshRenderer(state, () => ({ probe: async () => { throw Error('Protected VM identity does not match this signed release'); } }));
+  const { rendererFailure } = await import('../../deploy/design-verifier/renderer-state.mjs');
+  assert.match(rendererFailure(state), /does not match this signed release/);
+});
+
+test('an unavailable renderer stalls the alert after 30 minutes and clears on recovery', async () => {
+  const { parityStall } = await import('../../deploy/design-verifier/renderer-state.mjs');
+  const state = { visualParity: 'unavailable' }, t0 = Date.UTC(2026, 11, 16);
+  assert.equal(parityStall(state, t0), false);
+  assert.equal(parityStall(state, t0 + 30 * 60_000), false);
+  assert.equal(parityStall(state, t0 + 30 * 60_000 + 1), true);
+  assert.equal(state.visualParityStalled, true);
+  state.visualParity = 'ready';
+  assert.equal(parityStall(state, t0 + 40 * 60_000), false);
+  assert.equal(state.visualParitySince, undefined);
+});

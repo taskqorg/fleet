@@ -258,6 +258,18 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
   return { ...event, paths: pathsToCases, policy };
 }
 
+// Failure table: a failed isolated-renderer job (probe, render, compare) is a renderer outage and concludes
+// action_required. Build, Fleet, Git and input failures, busy, blocked and stopped runs keep their own handling.
+export function rendererJobs(run, signal) {
+  return async (job, ...rest) => {
+    try { return await run(job, ...rest); }
+    catch (error) {
+      if (job === 'build' || error instanceof RendererBusy || error instanceof DesignBlocked || signal?.aborted) throw error;
+      throw new RendererUnavailable(error?.message ?? 'renderer job failed', { cause: error });
+    }
+  };
+}
+
 export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed } = {}) {
   const build = JSON.parse(readTrusted(resolve(releaseDir, 'build-inputs.json'), 8192));
   const configPath = '/etc/fleet-design-verifier/vm-backend.json';
@@ -281,15 +293,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
   } else {
     ({ runtime, run } = localRuntime(build, signal, onUnconfirmed));
   }
-  // Only a failing renderer job is a renderer outage. Fleet, Git and candidate-build failures stay as they were.
-  const rawRun = run;
-  run = async (job, ...rest) => {
-    try { return await rawRun(job, ...rest); }
-    catch (error) {
-      if (job === 'build' || error instanceof RendererBusy || error instanceof DesignBlocked || signal?.aborted) throw error;
-      throw new RendererUnavailable(error?.message ?? 'renderer job failed', { cause: error });
-    }
-  };
+  run = rendererJobs(run, signal);
   return {
     async probe() {
       const result = await run('render', ['--probe'], undefined, 1024, 25_000);

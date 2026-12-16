@@ -8,7 +8,7 @@ import { openAsyncRepository } from './git-isolated.mjs';
 import { receiptStore } from './receipts.mjs';
 import { evaluate } from './verifier.mjs';
 import { parityRunner } from './parity.mjs';
-import { rendererController, rendererPoll, pollComplete, rendererFailure } from './renderer-state.mjs';
+import { rendererController, rendererPoll, pollComplete, rendererFailure, parityStall } from './renderer-state.mjs';
 
 const once = process.argv[2] === '--once';
 if (process.argv.length !== (once ? 3 : 2)) throw new Error('Usage: service.mjs [--once]');
@@ -106,6 +106,8 @@ async function poll() {
     observation = { provider: 'unknown', reason: 'Could not confirm the GitHub App installation and repository facts' };
   }
   const fleetEvidence = await report(observation, results);
+  // Priority 3 (error) in the journal: an unavailable renderer for over 30 minutes is an alert, not a log line.
+  if (parityStall(service)) console.error(`<3>ALERT visual parity unavailable since ${service.visualParitySince}: ${service.visualParityReason}`);
   const status = { ...service, ...observation, at: new Date().toISOString(), fleetEvidence, results };
   await receipts.observe(status);
   console[observation.provider === 'ready' ? 'log' : 'error'](JSON.stringify(status));
