@@ -8,7 +8,7 @@ try {
   const { state, method, args } = JSON.parse(Buffer.concat(input).toString('utf8'));
   if (!['ensure', 'diffBase', 'fingerprint', 'archive', 'measureInputs', 'groupChain', 'changes', 'appImports'].includes(method)) throw new Error('Invalid Git operation');
   const git = openRepository(state);
-  const value = method === 'changes' ? candidateChanges(git.dir, ...args) : git[method](...args);
+  const value = method === 'changes' ? candidateChanges(git.dir, ...args) : await git[method](...args);
   process.stdout.write(JSON.stringify({ ok: true, value: method === 'archive' ? value.toString('base64') : value }));
 } catch (error) {
   process.stdout.write(JSON.stringify({ ok: false, type: error.constructor.name, message: error.message }));

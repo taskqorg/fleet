@@ -154,7 +154,7 @@ test('impact spots shared dependencies, unmapped app edits and removed scenes', 
   assert.deepEqual(designImpact(['contracts/ops.schema.json'], scenes, new Set(['contracts/ops.schema.json'])).unknown, ['contracts/ops.schema.json']);
 });
 
-test('the app import walk finds outside files that rendered sources import', () => {
+test('the app import walk finds outside files that rendered sources import', async () => {
   const sources = {
     'app/src/main.tsx': "import { x } from '../../contracts/shared.ts';\nconst p = import('./lazy');",
     'app/src/lazy.ts': "export * from '../../scripts/helper.mjs';",
@@ -162,13 +162,13 @@ test('the app import walk finds outside files that rendered sources import', () 
     'scripts/helper.mjs': 'export const y = 1;',
     'contracts/data.json': '{}', 'contracts/unused.ts': 'export {};', 'go/main.go': 'package main',
   };
-  const found = appImports(Object.keys(sources), path => sources[path]);
+  const found = await appImports(Object.keys(sources), path => sources[path]);
   assert.deepEqual([...found].sort(), ['contracts/data.json', 'contracts/shared.ts', 'scripts/helper.mjs']);
   const tricky = {
-    'app/src/a.ts': "import /* c */ x from /* c */ '../../one/a.ts';\nconst y = await import(`../../one/b.ts`);\n// import '../../one/c.ts'\n/* import '../../one/d.ts' */\nconst s = \"import '../../one/e.ts'\";\nrequire('../../one/f.cjs');\nimport(`../../one/${name}.ts`);",
+    'app/src/a.ts': "import /* c */ x from /* c */ '../../one/a.ts';\nconst y = await import(`../../one/b.ts`);\n// import '../../one/c.ts'\n/* import '../../one/d.ts' */\nconst s = \"import '../../one/e.ts'\";\nimport(`../../one/${name}.ts`);\nconst z = `${await import('../../one/g.ts')} ${`import '../../one/h.ts'`}`;\n// cr\r import('../../one/i.ts');\nconst r = /[\"']/; import('../../one/j.ts');",
   };
-  for (const name of ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.cjs']) tricky['one/' + name] = '';
-  assert.deepEqual([...appImports(Object.keys(tricky), path => tricky[path])].sort(), ['one/a.ts', 'one/b.ts', 'one/f.cjs']);
+  for (const name of ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'g.ts', 'h.ts', 'i.ts', 'j.ts']) tricky['one/' + name] = '';
+  assert.deepEqual([...await appImports(Object.keys(tricky), path => tricky[path])].sort(), ['one/a.ts', 'one/b.ts', 'one/g.ts', 'one/i.ts', 'one/j.ts']);
   const prose = ['app/src/README.md', 'app/src/views/README.md', 'packages/ui/README.md', 'packages/ui/scripts/README.md',
     'packages/ui/src/README.md', 'packages/view-url/README.md'];
   assert.deepEqual(designImpact(prose, readScenes(repository)), { affected: [], unknown: [] });
