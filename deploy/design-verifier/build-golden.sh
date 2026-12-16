@@ -1,56 +1,115 @@
 #!/bin/sh
 # Build the offline golden guest of one signed release: build-golden.sh <stage> <base image> <out.qcow2>
-# The guest installs the signed archive, the pinned runtime and the three guest units from a seed ISO, then powers off.
-# A failed provisioning step leaves the guest running, so the timeout fails the build: nothing is published.
-# Needs qemu-system-x86_64, qemu-img and genisoimage. Qualify the result with repin.sh --check and the protected probe.
-# The guest is built on the machine and firmware the broker boots it with (vm-broker.py: pc, SeaBIOS bios-256k.bin).
+# The base is the previous golden (repin.sh passes the one the broker opens). Nothing boots, nothing is downloaded and
+# no cloud-init runs: an overlay of the base is attached with qemu-nbd, its root is mounted on the host and this
+# script installs the signed archive and the three guest units into it, then the overlay is converted to a standalone
+# image. Every step is idempotent: a guest that already holds the worker user, the units or an older release is updated.
+# The runtime inside the base is kept; set RUNTIME_DIR to an installed renderer's runtime to replace it.
+# Also: build-golden.sh --extract <image> <path in guest> <dest>   copy one file out of an image (read-only).
+# Needs qemu-img, qemu-nbd, mount, umount, tar and root. Qualify the result with repin.sh --check and the stock probe.
+# The guest is the machine the broker boots (vm-broker.py: pc, SeaBIOS bios-256k.bin); this script never boots it.
 set -eu
+runtime=${RUNTIME_DIR:-}
+
+mnt= dev= work=
+# Always runs on exit: unmount, detach, remove the scratch directory.
+cleanup() {
+  if [ -n "$mnt" ] && mountpoint -q "$mnt" 2>/dev/null; then sync; umount "$mnt" || true; fi
+  if [ -n "$dev" ]; then qemu-nbd --disconnect "$dev" >/dev/null 2>&1 || true; fi
+  if [ -n "$mnt" ]; then rmdir "$mnt" 2>/dev/null || true; fi
+  if [ -n "$work" ]; then rm -rf "$work"; fi
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+# with_tree <image> <ro|rw> <function>: attach the image, mount its root, run the function with TREE set.
+with_tree() {
+  image=$1 mode=$2 fn=$3
+  for tool in qemu-nbd mount umount modprobe mountpoint; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "build-golden.sh needs $tool, which is not on PATH" >&2; return 1; }
+  done
+  modprobe nbd max_part=16 || { echo 'build-golden.sh cannot load the nbd kernel module' >&2; return 1; }
+  free=
+  for n in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    [ -e "/sys/block/nbd$n/pid" ] || { free=/dev/nbd$n; break; }
+  done
+  [ -n "$free" ] || { echo 'no free /dev/nbdN device' >&2; return 1; }
+  mnt=$(mktemp -d /var/tmp/golden-mnt.XXXXXX)
+  ro=; [ "$mode" = ro ] && ro=--read-only
+  qemu-nbd --connect="$free" $ro "$image" >/dev/null
+  dev=$free
+  if command -v udevadm >/dev/null 2>&1; then udevadm settle; else sleep 1; fi
+  mopt=rw; [ "$mode" = ro ] && mopt=ro
+  for part in "$dev"p[0-9]* "$dev"; do
+    [ -e "$part" ] || [ "$part" = "$dev" ] || continue
+    for opt in "$mopt" "$mopt,nouuid"; do # nouuid: an XFS root with the host's own UUID
+      mount -o "$opt" "$part" "$mnt" 2>/dev/null || continue
+      for sub in "" /root; do # /root: a btrfs root subvolume
+        if [ -f "$mnt$sub/etc/passwd" ] && [ -d "$mnt$sub/usr" ]; then
+          TREE=$mnt$sub
+          status=0; "$fn" || status=$?
+          sync; umount "$mnt"; qemu-nbd --disconnect "$dev" >/dev/null; dev=
+          return "$status"
+        fi
+      done
+      umount "$mnt"
+      break
+    done
+  done
+  echo "no root filesystem found in $image" >&2
+  return 1
+}
+
+extract_file() { cp "$TREE$SRC" "$DEST"; }
+
+provision() {
+  R=$TREE
+  rt=$R/opt/fleet-design-runtime
+  if [ -n "$runtime" ]; then
+    rm -rf "$rt"; mkdir -p "$rt"; tar -C "$runtime" -cf - . | tar -C "$rt" -xf - --no-same-owner
+  fi
+  [ -f "$rt/runtime.json" ] || { echo "the guest holds no renderer runtime: missing $rt/runtime.json in $base (install the renderer or set RUNTIME_DIR)" >&2; return 1; }
+  rels=$R/opt/fleet-design-verifier/releases
+  mkdir -p "$rels"
+  for old in "$rels"/v*; do [ -e "$old" ] && rm -rf "$old"; done
+  mkdir -p "$rels/v$version"
+  tar -xzf "$work/release.tgz" -C "$rels/v$version" --no-same-owner
+  ln -sfn "/opt/fleet-design-verifier/releases/v$version" "$R/opt/fleet-design-verifier/current"
+  grep -q '^fleet-render-worker:' "$R/etc/group" || groupadd --root "$R" -g 990 fleet-render-worker
+  grep -q '^fleet-render-worker:' "$R/etc/passwd" || useradd --root "$R" -u 990 -g fleet-render-worker -M -s /usr/sbin/nologin fleet-render-worker
+  dv=$rels/v$version/deploy/design-verifier
+  sd=$R/etc/systemd/system
+  mkdir -p "$sd/fleet-design-vm-guest.service.d" "$sd/fleet-design-vm-worker.service.d" "$sd/multi-user.target.wants" "$R/etc/tmpfiles.d"
+  cp "$dv/fleet-design-vm-guest.service" "$dv/fleet-design-vm-worker.service" "$dv/fleet-design-vm-worker.socket" "$sd/"
+  cp "$dv/fleet-design-vm-guest-capture.conf" "$sd/fleet-design-vm-guest.service.d/capture.conf"
+  cp "$dv/fleet-design-vm-worker-capture.conf" "$sd/fleet-design-vm-worker.service.d/capture.conf"
+  cp "$dv/fleet-design-vm-worker-capture-tmpfiles.conf" "$R/etc/tmpfiles.d/"
+  ln -sfn /etc/systemd/system/fleet-design-vm-guest.service "$sd/multi-user.target.wants/fleet-design-vm-guest.service"
+}
+
+if [ "${1:-}" = --extract ]; then
+  [ $# = 4 ] || { echo 'usage: build-golden.sh --extract <image> <path in guest> <dest>' >&2; exit 2; }
+  SRC=$3 DEST=$4
+  with_tree "$2" ro extract_file
+  exit
+fi
+
 stage=$1 base=$2 out=$3
-bios=${BIOS:-/usr/share/seabios/bios-256k.bin}
-runtime=${RUNTIME_DIR:-/opt/fleet-design-renderer/rootfs/opt/fleet-design-runtime}
-for tool in node qemu-system-x86_64 qemu-img genisoimage timeout tar; do
+for tool in node qemu-img tar; do
   command -v "$tool" >/dev/null 2>&1 || { echo "build-golden.sh needs $tool, which is not on PATH" >&2; exit 1; }
 done
+[ "$(id -u)" = 0 ] || { echo 'build-golden.sh must run as root' >&2; exit 1; }
+[ -f "$base" ] || { echo "the base golden $base does not exist" >&2; exit 1; }
 version=$(node -e 'const v = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version;
 if (typeof v !== "string" || !v) process.exit(1); console.log(v);' "$stage/release.json") ||
   { echo "$stage/release.json names no version" >&2; exit 1; }
+if [ -n "$runtime" ]; then [ -f "$runtime/runtime.json" ] || { echo "no renderer runtime: missing $runtime/runtime.json" >&2; exit 1; }; fi
 mkdir -p "$(dirname "$out")"
 work=$(mktemp -d /var/tmp/golden.XXXXXX)
-trap 'rm -rf "$work"' EXIT
 cp "$stage/fleet-$version-linux-amd64.tgz" "$work/release.tgz"
-tar -C "$runtime" -cf "$work/runtime.tar" .
-cat >"$work/meta-data" <<META
-instance-id: golden-$version
-META
-cat >"$work/user-data" <<USER
-#cloud-config
-users: []
-runcmd:
-  - |
-    set -e
-    mkdir -p /seed /opt/fleet-design-verifier/releases/v$version /opt/fleet-design-runtime
-    mount -o ro /dev/disk/by-label/cidata /seed
-    tar -xzf /seed/release.tgz -C /opt/fleet-design-verifier/releases/v$version
-    tar -xf /seed/runtime.tar -C /opt/fleet-design-runtime
-    ln -sfn /opt/fleet-design-verifier/releases/v$version /opt/fleet-design-verifier/current
-    groupadd -g 990 fleet-render-worker
-    useradd -u 990 -g 990 -M -s /usr/sbin/nologin fleet-render-worker
-    cp /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-guest.service /etc/systemd/system/
-    cp /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-worker.service /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-worker.socket /etc/systemd/system/
-    install -D /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-guest-capture.conf /etc/systemd/system/fleet-design-vm-guest.service.d/capture.conf
-    install -D /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-worker-capture.conf /etc/systemd/system/fleet-design-vm-worker.service.d/capture.conf
-    cp /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-worker-capture-tmpfiles.conf /etc/tmpfiles.d/
-    systemctl enable fleet-design-vm-guest.service
-    sync
-    echo GOLDEN-PROVISIONED-OK > /dev/ttyS0
-    poweroff
-USER
-genisoimage -quiet -output "$work/seed.iso" -volid cidata -joliet -rock "$work/user-data" "$work/meta-data" "$work/release.tgz" "$work/runtime.tar"
 qemu-img create -q -f qcow2 -F qcow2 -b "$base" "$work/overlay.qcow2"
-timeout 1800 qemu-system-x86_64 -machine pc,accel=kvm -bios "$bios" -cpu host -smp 4 -m 4096 -display none -no-reboot -nic none -serial "file:$work/console.log" \
-  -drive "file=$work/overlay.qcow2,if=virtio,format=qcow2" -drive "file=$work/seed.iso,media=cdrom,readonly=on"
-# Clean QEMU exit alone is not success: the guest must report completed provisioning on its console.
-grep -q GOLDEN-PROVISIONED-OK "$work/console.log"
+with_tree "$work/overlay.qcow2" rw provision
 # A standalone image: the broker refuses a backing file.
 qemu-img convert -O qcow2 "$work/overlay.qcow2" "$out.new"
 mv -f "$out.new" "$out"

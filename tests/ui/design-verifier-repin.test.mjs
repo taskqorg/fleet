@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, lstatSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -130,7 +130,7 @@ function world() {
   for (const d of ['state/renderer', 'opt', 'golden', 'base/releases', 'bin', 'etc', 'verifier', 'units', 'stubs', 'runtime', 'tmp', 'render-state/work'])
     mkdirSync(p(d), { recursive: true });
   writeFileSync(p('key.pem'), publicKey.export({ type: 'spki', format: 'pem' }));
-  writeFileSync(p('bios.bin'), 'seabios'); writeFileSync(p('runtime.json'), JSON.stringify(runtime)); writeFileSync(p('runtime/x'), 'rt');
+  writeFileSync(p('bios.bin'), 'seabios'); writeFileSync(p('runtime/runtime.json'), JSON.stringify(runtime)); writeFileSync(p('runtime/x'), 'rt');
   const stub = (name, body) => writeFileSync(p('stubs', name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   // Each systemctl call is logged with the drain and job markers, the installed pin version and the `current` target.
   // The broker is active; a job marked in its state ends after the number of status checks in job-ends-after.
@@ -148,11 +148,28 @@ fi
 exit 0`);
   stub('id', 'echo 0');
   stub('timeout', 'shift; exec "$@"');
-  stub('genisoimage', 'while [ "$1" != -output ]; do shift; done; : > "$2"');
-  stub('qemu-img', '[ "$1" = convert ] && cp "$4" "$5"; [ "$1" = create ] && for a; do last=$a; done && echo base > "$last"; exit 0');
-  // The guest provisions the golden: it writes the console line, and the overlay names the release it holds.
-  stub('qemu-system-x86_64', `echo "$*" >> "${p('qemu.log')}"; [ -e "${p('fail-qemu')}" ] && exit 1
-for a; do case "$a" in file:*) echo GOLDEN-PROVISIONED-OK > "\${a#file:}";; file=*overlay*) f=\${a#file=}; echo "golden built $(date +%s%N)" > "\${f%%,*}";; esac; done`);
+  // A golden image is a file holding the path of its fake root tree; qemu-nbd and mount hand that tree to the build.
+  const seed = t => { mkdirSync(join(t, 'etc/cloud'), { recursive: true }); mkdirSync(join(t, 'usr'), { recursive: true }); mkdirSync(join(t, 'opt/fleet-design-runtime'), { recursive: true });
+    writeFileSync(join(t, 'etc/passwd'), 'root:x:0:0::/root:/bin/sh\n'); writeFileSync(join(t, 'etc/group'), 'root:x:0:\n');
+    writeFileSync(join(t, 'etc/cloud/cloud-init.disabled'), ''); writeFileSync(join(t, 'opt/fleet-design-runtime/runtime.json'), JSON.stringify(runtime)); return t; };
+  const image = (file, tree = seed(mkdtempSync(p('trees', 'g')))) => writeFileSync(file, tree);
+  mkdirSync(p('trees'));
+  stub('qemu-img', `if [ "$1" = convert ]; then cp "$4" "$5"; exit 0; fi
+[ "$1" = create ] || exit 0
+while [ $# -gt 0 ]; do [ "$1" = -b ] && src=$2; last=$1; shift; done
+t=$(mktemp -d "${p('trees')}/o.XXXXXX"); cp -a "$(cat "$src")/." "$t"; printf %s "$t" > "$last"`);
+  stub('qemu-nbd', `[ -e "${p('fail-nbd')}" ] && exit 1
+case "$1" in --connect=*) for a; do img=$a; done; printf %s "$img" > "${p('nbd.img')}"; echo "$*" >> "${p('nbd.log')}";; esac`);
+  stub('mount', `for a; do mp=$a; done; touch "${p('mounted')}"; cp -a "$(cat "$(cat "${p('nbd.img')}")")/." "$mp"`);
+  stub('umount', `rm -f "${p('mounted')}"; t=$(cat "$(cat "${p('nbd.img')}")"); rm -rf "$t"; mkdir "$t"; cp -a "$1/." "$t"`);
+  stub('mountpoint', `[ -e "${p('mounted')}" ]`);
+  stub('modprobe', 'exit 0'); stub('udevadm', 'exit 0');
+  // The shadow tools: groupadd and useradd refuse an existing id the way the real ones do.
+  stub('groupadd', `echo "groupadd $*" >> "${p('accounts.log')}"; while [ $# -gt 0 ]; do case "$1" in --root) r=$2; shift;; esac; n=$1; shift; done
+grep -q ':990:' "$r/etc/group" && exit 4; echo "$n:x:990:" >> "$r/etc/group"`);
+  stub('useradd', `echo "useradd $*" >> "${p('accounts.log')}"; while [ $# -gt 0 ]; do case "$1" in --root) r=$2; shift;; esac; n=$1; shift; done
+grep -q "^$n:" "$r/etc/passwd" && exit 9; echo "$n:x:990:990::/:/usr/sbin/nologin" >> "$r/etc/passwd"`);
+  image(p('base.qcow2'));
   const releases = {};
   const release = (version, n, { drop, marker } = {}) => {
     const build = p('build' + n), dv = join(build, 'deploy/design-verifier');
@@ -181,7 +198,7 @@ for a; do case "$a" in file:*) echo GOLDEN-PROVISIONED-OK > "\${a#file:}";; file
     FLEET_VERIFIER_BASE: p('base'), SYSTEMD_DIR: p('units'), ETC_RENDER: p('etc'), RENDER_BIN: p('bin'), VERIFIER_ETC: p('verifier'), RELEASE_KEY_FILE: p('key.pem'),
     STATE: p('state'), BIOS: p('bios.bin'), RENDER_OPT: p('opt'), GOLDEN_DIR: p('golden/cache'), RUNTIME_DIR: p('runtime'),
     RENDER_STATE: p('render-state'), REPIN_LOCK: p('repin.lock'), HASH_CACHE: p('cache/hashes.json'), DRAIN_WAIT: '30',
-    PIN_PATHS: `--runtime ${p('runtime.json')} --key ${p('key.pem')}` };
+    PIN_PATHS: `--key ${p('key.pem')}` };
   for (const k of ['REPIN_HANDOFF', 'CLIENT_UID', 'PUBLIC_KEY', 'BASE_IMAGE', 'BASE_ARTIFACT']) delete env[k];
   // The documented command: /opt/fleet-design-verifier/current/deploy/design-verifier/repin.sh
   const documented = p('base/current/deploy/design-verifier/repin.sh');
@@ -220,9 +237,9 @@ test('the documented command re-pins old -> new as one transaction: pin files la
   assert.match(readFileSync(w.p('units/fleet-design-repin.timer'), 'utf8'), /^OnUnitActiveSec=/m);
   assert.ok(existsSync(w.p('base/current/deploy/design-verifier/repin.sh')));
   { const r = w.repin('--check'); assert.equal(r.status, 0, r.stderr); }
-  // (f) the golden was built into a directory that did not exist, on the broker's SeaBIOS and machine.
+  // (f) the golden was built into a directory that did not exist, from the previous golden.
   assert.ok(existsSync(w.p('golden/cache/1.261216.0.qcow2')));
-  assert.match(readFileSync(w.p('qemu.log'), 'utf8'), new RegExp(`-machine pc,accel=kvm -bios ${w.p('bios.bin')} `));
+  assert.match(readFileSync(w.p('nbd.log'), 'utf8'), /--connect=\/dev\/nbd\d+ /);
 
   // The next release: the old pin is drift until re-pinned; the old release's command hands off to the new scripts.
   w.deploy('1.261217.0');
@@ -240,13 +257,13 @@ test('the documented command re-pins old -> new as one transaction: pin files la
   // A failed golden build: everything is staged first, so the old broker files, launch.json, golden and `current` stay.
   rmSync(w.p('golden/cache/1.261217.0.qcow2'), { force: true });
   const old = w.live();
-  w.touch('fail-qemu');
+  w.touch('fail-nbd');
   assert.notEqual(w.repin().status, 0);
   assert.deepEqual(w.live(), old, 'a failed build changes nothing the broker, verifier or coordinator reads');
   assert.equal(w.current(), w.p('base/releases/v1.261216.0'));
   assert.equal(existsSync(w.p('render-state/repin-drain')), false, 'the broker was never drained for a failed build');
   assert.equal(w.repin('--check').status, 1);
-  w.rm('fail-qemu');
+  w.rm('fail-nbd');
   // A failing verifier restart after the pin is written is drift too.
   w.touch('fail-restart');
   assert.notEqual(w.repin().status, 0);
@@ -474,9 +491,9 @@ test('the re-pin and golden build run without jq, and a missing tool is named', 
     assert.doesNotMatch(r.stderr, /no signed stage/);
   }
   const r = spawnSync('sh', [new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname, w.releases['1.261217.0'].stage,
-    w.p('base.qcow2'), w.p('golden/x.qcow2')], { encoding: 'utf8', env: pathWithout(w.env, 'genisoimage') });
+    w.p('base.qcow2'), w.p('golden/x.qcow2')], { encoding: 'utf8', env: pathWithout(w.env, 'qemu-img') });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /needs genisoimage, which is not on PATH/);
+  assert.match(r.stderr, /needs qemu-img, which is not on PATH/);
 });
 
 test('the first re-pin over a hand pin keeps the hand-pinned release as the previous one', () => {
@@ -546,27 +563,116 @@ test('the signed-script handoff fails loudly and never falls back to the install
   }
 });
 
-test('build-golden.sh creates its output directory and boots the broker firmware by default', () => {
+test('repin.sh boots the broker firmware by default; build-golden.sh boots nothing and creates its output directory', () => {
   const broker = readFileSync(new URL('../../deploy/design-verifier/vm-broker.py', import.meta.url), 'utf8');
   const firmware = broker.match(/^BIOS = '([^']+)'$/m)[1];
-  for (const sh of ['repin.sh', 'build-golden.sh']) {
-    const source = readFileSync(new URL(`../../deploy/design-verifier/${sh}`, import.meta.url), 'utf8');
-    assert.ok(source.includes(`bios=\${BIOS:-${firmware}}`), `${sh} defaults to the broker's firmware ${firmware}`);
-  }
-  assert.match(broker, /'-machine', 'pc,accel=kvm'/);
+  const source = readFileSync(new URL('../../deploy/design-verifier/repin.sh', import.meta.url), 'utf8');
+  assert.ok(source.includes(`bios=\${BIOS:-${firmware}}`), `repin.sh defaults to the broker's firmware ${firmware}`);
+  const builder = readFileSync(new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url), 'utf8');
+  assert.doesNotMatch(builder.replace(/^#.*$/gm, ''), /qemu-system|cloud-init|genisoimage|curl|wget/);
   const w = world();
   w.release('1.261216.0', 1);
-  const env = { ...w.env }; delete env.BIOS;
   const out = w.p('golden/new/dir/1.261216.0.qcow2');
-  const r = spawnSync('sh', [new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname, w.releases['1.261216.0'].stage, w.p('base.qcow2'), out], { encoding: 'utf8', env });
+  const r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, w.p('base.qcow2'), out], { encoding: 'utf8', env: w.env });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(out));
-  assert.match(readFileSync(w.p('qemu.log'), 'utf8'), new RegExp(`-machine pc,accel=kvm -bios ${firmware} `));
-  // A guest that never reports provisioning publishes nothing.
-  w.touch('fail-qemu');
+  // A build that cannot attach the image publishes nothing.
+  w.touch('fail-nbd');
   const failed = w.p('golden/other/1.261216.0.qcow2');
-  assert.notEqual(spawnSync('sh', [new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname, w.releases['1.261216.0'].stage, w.p('base.qcow2'), failed], { env }).status, 0);
+  assert.notEqual(spawnSync('sh', [build, w.releases['1.261216.0'].stage, w.p('base.qcow2'), failed], { env: w.env }).status, 0);
   assert.equal(existsSync(failed), false);
+});
+
+const build = new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname;
+
+test('the golden is built from a previous golden with cloud-init disabled and the worker group already there; the build is repeatable', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const prev = seed0(w);
+  const run = out => spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, out], { encoding: 'utf8', env: w.env });
+  const tree = file => readFileSync(file, 'utf8');
+  let r = run(w.p('golden/a.qcow2'));
+  assert.equal(r.status, 0, r.stderr);
+  const t = tree(w.p('golden/a.qcow2'));
+  assert.ok(existsSync(join(t, 'etc/cloud/cloud-init.disabled')), 'cloud-init stays disabled: it is never needed');
+  assert.equal(readlinkSync(join(t, 'opt/fleet-design-verifier/current')), '/opt/fleet-design-verifier/releases/v1.261216.0');
+  assert.ok(lstatSync(join(t, 'etc/systemd/system/multi-user.target.wants/fleet-design-vm-guest.service')).isSymbolicLink());
+  assert.ok(existsSync(join(t, 'etc/systemd/system/fleet-design-vm-worker.socket')));
+  assert.equal(existsSync(w.p('accounts.log')), false, 'the existing gid 990 user is left alone: no groupadd, no useradd');
+  assert.equal(readFileSync(join(t, 'etc/group'), 'utf8').match(/fleet-render-worker/g).length, 1);
+  // The previous golden is untouched, and building again over the result (an older release inside) works.
+  assert.equal(existsSync(join(tree(prev.image), 'opt/fleet-design-verifier')), false);
+  w.release('1.261217.0', 2);
+  r = spawnSync('sh', [build, w.releases['1.261217.0'].stage, w.p('golden/a.qcow2'), w.p('golden/b.qcow2')], { encoding: 'utf8', env: w.env });
+  assert.equal(r.status, 0, r.stderr);
+  const u = tree(w.p('golden/b.qcow2'));
+  assert.deepEqual(readdirSync(join(u, 'opt/fleet-design-verifier/releases')), ['v1.261217.0'], 'the older release is replaced');
+  // A guest without the worker user gets it created once.
+  const bare = seed0(w, { account: false });
+  r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, bare.image, w.p('golden/c.qcow2')], { encoding: 'utf8', env: w.env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(w.p('accounts.log'), 'utf8'), /groupadd .*-g 990 fleet-render-worker\nuseradd .*-u 990/);
+});
+
+// A previous golden: cloud-init disabled, and (by default) the worker group and user already present at gid 990.
+function seed0(w, { account = true } = {}) {
+  const t = mkdtempSync(w.p('trees', 'p'));
+  mkdirSync(join(t, 'etc/cloud'), { recursive: true }); mkdirSync(join(t, 'usr')); mkdirSync(join(t, 'opt/fleet-design-runtime'), { recursive: true });
+  writeFileSync(join(t, 'etc/cloud/cloud-init.disabled'), ''); writeFileSync(join(t, 'opt/fleet-design-runtime/runtime.json'), JSON.stringify(runtime));
+  writeFileSync(join(t, 'etc/passwd'), 'root:x:0:0::/root:/bin/sh\n' + (account ? 'fleet-render-worker:x:990:990::/:/usr/sbin/nologin\n' : ''));
+  writeFileSync(join(t, 'etc/group'), 'root:x:0:\n' + (account ? 'fleet-render-worker:x:990:\n' : ''));
+  const image = w.p('prev-' + t.split('/').pop() + '.qcow2'); writeFileSync(image, t);
+  return { image, tree: t };
+}
+
+test('a golden without a renderer runtime is named with its path, and the runtime of the golden itself is used when no renderer is installed', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const prev = seed0(w);
+  rmSync(join(prev.tree, 'opt/fleet-design-runtime/runtime.json'));
+  const env0 = { ...w.env }; delete env0.RUNTIME_DIR;
+  let r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, w.p('golden/a.qcow2')], { encoding: 'utf8', env: env0 });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /missing .*\/opt\/fleet-design-runtime\/runtime\.json in /);
+  assert.equal(existsSync(w.p('golden/a.qcow2')), false);
+  // repin.sh: no installed renderer and no runtime in the golden names both paths before anything is built.
+  // repin.env without BASE_IMAGE: the previous golden, the one the broker opens, is the base.
+  writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1001\nPUBLIC_KEY=${'e'.repeat(64)}\n`);
+  const env = { ...w.env, RUNTIME_DIR: w.p('no-renderer') };
+  writeFileSync(w.p('opt/image.qcow2'), prev.tree);
+  w.deploy('1.261216.0');
+  r = spawnSync('sh', [w.extract('1.261216.0')], { encoding: 'utf8', env });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /no renderer runtime\.json: not at .*no-renderer\/runtime\.json .*and not at \/opt\/fleet-design-runtime\/runtime\.json inside golden/);
+  assert.equal(existsSync(w.p('golden/cache/1.261216.0.qcow2')), false, 'nothing was built');
+  // With the runtime inside the golden, the whole re-pin runs without any installed renderer, and --check agrees.
+  writeFileSync(join(prev.tree, 'opt/fleet-design-runtime/runtime.json'), JSON.stringify(runtime));
+  r = spawnSync('sh', [w.p('base/releases/v1.261216.0/deploy/design-verifier/repin.sh')], { encoding: 'utf8', env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(spawnSync('sh', [w.p('base/current/deploy/design-verifier/repin.sh'), '--check'], { encoding: 'utf8', env }).status, 0);
+  assert.equal(w.pinned(), '1.261216.0');
+});
+
+test('repin.sh --check-env accepts the values of the hand pin and names every wrong one', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const script = new URL('../../deploy/design-verifier/repin.sh', import.meta.url).pathname;
+  const check = env => spawnSync('sh', [script, '--check-env'], { encoding: 'utf8', env: { ...w.env, ...env } });
+  // No pin yet: only the format is checked.
+  let r = check({}); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /repin\.env is valid/);
+  // The hand pin: capture.json carries the CLIENT_UID and PUBLIC_KEY the env must repeat.
+  writeFileSync(w.p('etc/capture.json'), JSON.stringify({ clientUid: 1001, publicKey: 'e'.repeat(64) }));
+  assert.equal(check({}).status, 0);
+  writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1002\nPUBLIC_KEY=${'f'.repeat(64)}\nBASE_IMAGE=${w.p('missing.qcow2')}\n`);
+  r = check({});
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /CLIENT_UID 1002 differs from clientUid 1001/);
+  assert.match(r.stderr, /PUBLIC_KEY differs/);
+  assert.match(r.stderr, /BASE_IMAGE .*missing\.qcow2 does not exist/);
+  writeFileSync(w.p('etc/repin.env'), 'CLIENT_UID=abc\nPUBLIC_KEY=xyz\n');
+  r = check({});
+  assert.match(r.stderr, /CLIENT_UID must be a positive integer/);
+  assert.match(r.stderr, /PUBLIC_KEY must be 64 lowercase hex/);
 });
 
 test('a release.json without a valid 40-hex commit is never pinned', () => {
