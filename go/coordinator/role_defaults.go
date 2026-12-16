@@ -22,9 +22,10 @@ import (
 // show (as own or default). The resolved settings come from:
 //   - projectSettingsOf / projectSettingsByID: dispatch, autostart, presets, session_start, task_create guards,
 //     readiness, site grants, Talk to PM, design capture, agent_effective, role-profile listing;
-//   - projectSnapshotOf: the project frozen with a queued run (agent turns, pipeline runs, dispatch of an old run), so
-//     a run keeps the roles it was queued under;
-//   - withResolvedRoles directly where a reader holds a head text (project list setup, site problems, Bugsink).
+//   - projectSnapshotOf: the project frozen with a queued run (agent turns, pipeline runs, dispatch of an old run) and
+//     the current project an unstarted run adopts (start_project.go, T-FLT-1132);
+//   - withResolvedRoles directly where a reader holds a head text (project list setup, site problems, Bugsink) or a
+//     run's frozen snapshot (the site grant's run binding).
 //
 // Worker start: workerStart below, the one definition placement and connections use.
 const (

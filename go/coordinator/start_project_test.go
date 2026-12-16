@@ -502,3 +502,51 @@ func TestRoleRemapSkipsSessionWithEarlierRun(t *testing.T) {
 		t.Fatalf("profile %s replaced by %s in a session with an earlier run", before, after)
 	}
 }
+
+// T-FLT-1125 with T-FLT-1132: an unstarted run that adopts the current project keeps its effective roles: the default
+// worker and the blocked designer stay in the adopted snapshot (projectSnapshotOf), and the site grant reads them
+// through the resolver, also from a snapshot frozen before roles were resolved.
+func TestAdoptedProjectKeepsEffectiveRoles(t *testing.T) {
+	f := newHostFaultFixture(t, "adopt-roles-host")
+	run := f.run("adopt-roles")
+	changeProject(t, f.e, fleetReviewProject, "adopt-roles-change", func(s map[string]any) {
+		s["roles"] = map[string]any{"designer": "none"}
+	})
+	var worker string
+	inTx(t, f.e, func(q *Request) error {
+		x, err := executionGetAs[dispatchExecution](q, run)
+		if err != nil {
+			return err
+		}
+		if err := adoptCurrentProject(q, &x); err != nil {
+			return err
+		}
+		worker = defaultRoles(q)["worker"]
+		return nil
+	})
+	var roles, blocked string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(data#>>'{projectSnapshot,settings,roles}',''),
+	 coalesce(data#>>'{projectSnapshot,settings,blockedRoles}','') FROM execution WHERE id=$1`, run).Scan(&roles, &blocked); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	_ = json.Unmarshal([]byte(roles), &got)
+	if worker == "" || got["worker"] != worker || got["designer"] != "" || !strings.Contains(blocked, `"designer"`) {
+		t.Fatalf("adopted snapshot roles %s blocked %s; want the default worker %q and the designer blocked", roles, blocked, worker)
+	}
+	// The site grant reads the adopted snapshot, and an older snapshot with only the project's own roles, the same way.
+	legacy := `{"settings":{"roles":{"designer":"none"}}}`
+	inTx(t, f.e, func(q *Request) error {
+		var snapshot json.RawMessage
+		if err := q.tx.QueryRow(q.ctx(), `SELECT data->'projectSnapshot' FROM execution WHERE id=$1`, run).Scan(&snapshot); err != nil {
+			return err
+		}
+		for name, snap := range map[string]json.RawMessage{"adopted": snapshot, "legacy": json.RawMessage(legacy)} {
+			p := frozenSiteProject(q, snap)
+			if rawText(p.Roles["worker"]) != worker || rawText(p.Roles["designer"]) != "" {
+				t.Errorf("%s snapshot: site grant roles %s; want worker %q, no designer", name, jsonBytes(p.Roles), worker)
+			}
+		}
+		return nil
+	})
+}

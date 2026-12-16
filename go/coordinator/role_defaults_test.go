@@ -259,11 +259,11 @@ func taskStateOf(t *testing.T, e *testCoordEnv, task string) (state, wait string
 // T-FLT-1125 amendment 07:35 (the dead end), through the real entry points. A waiting task that never ran, whose
 // project has no worker: one lifecycle sweep puts it back in the queue (never in progress, never in recovery, no
 // Problem); once the role is fixed, one dispatch pass starts it on the default worker. The same holds for a task that
-// already reached 'awaiting recovery' with zero runs (T-TGH-2's live state), and a dispatch pass alone starts a task
+// already reached 'awaiting recovery' (T-TGH-2's live state) or 'awaiting result' with zero runs, and a dispatch pass alone starts a task
 // still waiting on 'no worker role' once the role exists.
 func TestNeverRunTaskStartsOnePassAfterRoleFix(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	for i, wait := range []string{noWorkerRole, awaitingRecovery} {
+	for i, wait := range []string{noWorkerRole, awaitingRecovery, awaitingResult} {
 		project := fmt.Sprintf("late-role-%d", i)
 		roleProject(t, e, project, doc{"worker": "none"})
 		task := newID()
@@ -304,7 +304,7 @@ func TestNeverRunTaskStartsOnePassAfterRoleFix(t *testing.T) {
 	}
 }
 
-// T-FLT-1125: only a task that never ran leaves 'awaiting recovery' for the queue. A task with a failed run and no
+// T-FLT-1125: only a task that never ran leaves 'awaiting recovery' or 'awaiting result' for the queue. A task with a failed run and no
 // recovery row (the run linked directly, only through the task's session, or a helper run with no primary run) and a
 // task whose running execution is linked only as its delivery verification run all ran: neither settling nor the lifecycle sweep puts them back in the queue.
 func TestRanTaskNeverRequeuedAsNeverRun(t *testing.T) {
@@ -333,26 +333,28 @@ func TestRanTaskNeverRequeuedAsNeverRun(t *testing.T) {
 				VALUES('verify:'||$1::text,$1,$2,now()+interval '1 hour')`, task, run)
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			task, session, run := newID(), newID(), newID()
-			lifecycleSQL(t, e, `INSERT INTO task(id,title,state,wait_reason,directed_by) VALUES($1,'Ran once','waiting',$2,$3)`,
-				task, awaitingRecovery, testOwnerEmail)
-			tc.setup(task, session, run)
-			// Settling, as every run end and lifecycle step does, before any recovery row exists.
-			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-				_, err := settleTask(q, task, "")
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if state, reason, _ := taskStateOf(t, e, task); state != "waiting" || reason == "" {
-				t.Fatalf("settling a task that ran moved it to %s/%q; want it waiting on its recovery or result", state, reason)
-			}
-			disposition := lifecycleSweep(t, e, task)
-			if state, reason, _ := taskStateOf(t, e, task); state != "waiting" || reason == "" {
-				t.Fatalf("the sweep moved a task that ran to %s/%q (%s); want it waiting, never queued", state, reason, disposition)
-			}
-		})
+		for _, wait := range []string{awaitingRecovery, awaitingResult} {
+			t.Run(tc.name+"/"+wait, func(t *testing.T) {
+				task, session, run := newID(), newID(), newID()
+				lifecycleSQL(t, e, `INSERT INTO task(id,title,state,wait_reason,directed_by) VALUES($1,'Ran once','waiting',$2,$3)`,
+					task, wait, testOwnerEmail)
+				tc.setup(task, session, run)
+				// Settling, as every run end and lifecycle step does, before any recovery row exists.
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					_, err := settleTask(q, task, "")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if state, reason, _ := taskStateOf(t, e, task); state != "waiting" || reason == "" {
+					t.Fatalf("settling a task that ran moved it to %s/%q; want it waiting on its recovery or result", state, reason)
+				}
+				disposition := lifecycleSweep(t, e, task)
+				if state, reason, _ := taskStateOf(t, e, task); state != "waiting" || reason == "" {
+					t.Fatalf("the sweep moved a task that ran to %s/%q (%s); want it waiting, never queued", state, reason, disposition)
+				}
+			})
+		}
 	}
 }
 
