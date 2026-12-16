@@ -103,7 +103,7 @@ export function parseArgs(argv) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   try {
     if (process.argv[2] === '--verify') { // repin.sh --verify DIR: signature and archive check only
-      const { release } = verifyStage(process.argv[3]);
+      const { release } = verifyStage(process.argv[3], process.argv[4] ? readFileSync(process.argv[4], 'utf8') : RELEASE_KEY);
       console.log(release.version);
       process.exit(0);
     }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -105,9 +105,13 @@ test('repin.sh re-pins across a release change, refuses while the broker is busy
   writeFileSync(p('stubs/systemctl'), `#!/bin/sh\n[ "$1" = is-active ] && [ -e "${p('busy')}" ] && exit 0\n[ "$1" = is-active ] && exit 3\nexit 0\n`, { mode: 0o755 });
   const release = (version, n) => { // a signed stage with a real archive whose install.sh is a recording stub
     const build = p('build' + n); mkdirSync(join(build, 'deploy/design-verifier'), { recursive: true });
-    writeFileSync(join(build, 'deploy/design-verifier/install.sh'), `echo ${version} > "${p('current')}"\n`);
+    for (const f of ['repin.sh', 'repin.mjs', 'build-golden.sh'])
+      writeFileSync(join(build, 'deploy/design-verifier', f), readFileSync(new URL(`../../deploy/design-verifier/${f}`, import.meta.url)));
+    // The recorded switch of `current`, as the real install.sh does. A file named fail makes it fail first.
+    writeFileSync(join(build, 'deploy/design-verifier/install.sh'),
+      `[ -e "${p('fail')}" ] && exit 1\nln -sfn "$(cd "$(dirname "$0")/../.." && pwd -P)" "${p('current')}"\n`);
     const archive = `fleet-${version}-linux-amd64.tgz`, stage = p('state/renderer', 'sha' + n); mkdirSync(stage);
-    assert.equal(spawnSync('tar', ['-czf', join(stage, archive), '-C', build, 'deploy']).status, 0);
+    assert.equal(spawnSync('tar', ['-czf', join(stage, archive), '-C', build, '.']).status, 0);
     const sums = Buffer.from(`${sha(readFileSync(join(stage, archive)))}  ${archive}\n`);
     writeFileSync(join(stage, 'SHA256SUMS'), sums); writeFileSync(join(stage, 'SHA256SUMS.sig'), sign(null, sums, privateKey));
     writeFileSync(join(stage, 'release.json'), JSON.stringify({ version, commit: String(n).repeat(40), target: 'linux-amd64' }));
@@ -116,25 +120,30 @@ test('repin.sh re-pins across a release change, refuses while the broker is busy
   };
   const deploy = version => writeFileSync(p('state/pds18-state.json'), JSON.stringify({ coordinator: { last: { state: 'ok', version } } }));
   const sh = (...args) => spawnSync('sh', [new URL('../../deploy/design-verifier/repin.sh', import.meta.url).pathname, ...args], {
-    encoding: 'utf8', env: { ...process.env, REPIN_STAGED: '1', PATH: `${p('stubs')}:${process.env.PATH}`, CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64),
+    encoding: 'utf8', env: { ...process.env, VERIFIER_CURRENT: p('current'), RELEASE_KEY_FILE: p('key.pem'), PATH: `${p('stubs')}:${process.env.PATH}`, CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64),
       BASE_ARTIFACT: 'a1', BASE_IMAGE: 'unused', STATE: p('state'), BIOS: p('bios.bin'), RENDER_OPT: p('opt'), GOLDEN_DIR: p('golden'), VERIFIER_RELEASES: p('releases'),
       PIN_PATHS: `--bin ${p('bin')} --render ${p('etc')} --verifier ${p('verifier')} --runtime ${p('runtime.json')} --key ${p('key.pem')}` } });
   release('1.261216.0', 1); release('1.261217.0', 2);
   writeFileSync(p('opt/image.qcow2'), 'older golden');
   deploy('1.261216.0');
-  assert.equal(sh('--check').status, 1);
+  { const r = sh('--check'); assert.equal(r.status, 1, r.stderr); }
   writeFileSync(p('busy'), '');
   assert.equal(sh().status, 75);
   assert.equal(spawnSync('test', ['-e', p('etc/capture-installation.json')]).status, 1, 'a busy broker changes nothing');
   spawnSync('rm', [p('busy')]);
   assert.equal(sh().status, 0);
-  assert.equal(readFileSync(p('current'), 'utf8'), '1.261216.0\n');
+  assert.equal(realpathSync(p('current')), realpathSync(p('releases/v1.261216.0')));
   assert.equal(sh('--check').status, 0);
   // The next release: the old pin is stale until re-pinned, and the verifier is switched to the new release.
   deploy('1.261217.0');
   assert.equal(sh('--check').status, 1);
+  // A failed activation leaves the pin files written but is still drift, and the next run retries it.
+  writeFileSync(p('fail'), '');
+  assert.notEqual(sh().status, 0);
+  assert.equal(sh('--check').status, 1);
+  spawnSync('rm', [p('fail')]);
   assert.equal(sh().status, 0);
-  assert.equal(readFileSync(p('current'), 'utf8'), '1.261217.0\n');
+  assert.equal(realpathSync(p('current')), realpathSync(p('releases/v1.261217.0')));
   assert.equal(JSON.parse(readFileSync(p('etc/capture-installation.json'))).producer.version, '1.261217.0');
   assert.equal(sh('--check').status, 0);
   // A damaged active golden is drift even though the cache and the metadata are intact.
