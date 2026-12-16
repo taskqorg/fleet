@@ -178,7 +178,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			return err
 		}
 		return acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
-			policy: "stored report with a recorded gap: " + plan.detail, gap: true,
+			policy: "stored report with a recorded gap: " + plan.detail, gap: true, gapDetail: plan.detail,
 		})
 	}
 	if plan.autoAccept {
@@ -189,6 +189,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
 			delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", gap: true,
+			gapDetail: plan.detail, observed: gapObserved(plan),
 		}); err != nil {
 			return err
 		}
@@ -739,4 +740,11 @@ func checkDeliveryGapReport(q *Request, t db.Task, run *agentExecution, key stri
 		return fail(409, "The unconfirmed check has no matching accepted worker report")
 	}
 	return nil
+}
+
+func gapObserved(plan deliveredGap) []string {
+	if plan.key == "" {
+		return nil
+	}
+	return []string{"live check " + plan.key + ": " + plan.detail}
 }
