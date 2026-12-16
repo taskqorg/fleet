@@ -393,6 +393,16 @@ Projects define operations and transition conditions; shared state meanings do n
 
 After execution failure, retain the error and follow project rules: continue automatically where safe and authorized, wait for a required decision, or mark the task failed when work ends without a result or a retained installation. A historical failed task can leave Failed only through the installed-delivery recovery control.
 
+### Scheduled start
+
+A task carries an optional `notBefore` (UTC, RFC 3339), set with `task_create` or `task_update`; an empty `notBefore` in `task_update` clears it. A task that measures something over time uses it to wait for its window.
+
+- Before `notBefore` the queue does not start the task and the stall pass records no stall for it, so a waiting task raises no Problem and no automatic retry runs. Views show the wait reason `scheduled until <time> UTC` for a `queued` or `waiting` task; `notBefore` itself is returned as `notBefore`.
+- Rescheduling a `waiting` task with `task_update {notBefore}` keeps its state. When the time passes, the stall pass sees it again and the recovery retry runs: the new `notBefore` is part of the retry signature, so the earlier "same blocker already retried" refusal no longer applies.
+- One predicate decides "scheduled": a `queued` or `waiting` task whose `notBefore` lies ahead (SQL function `task_scheduled`, Go `scheduledAhead`). Every path calls it: dispatch start and the dispatch sweep, the lifecycle wakes (recovery restart, Problem-resolution continuation, a wake whose retries are exhausted), the idle liveness audit, the stall signals, the system stall check and the list and detail wait reason. A wake before the time is deferred to `notBefore` with no turn and no Problem; a recovery `retry` (`problem_recover`) answers 409 `scheduled until <time> UTC`. A schedule does not stop a turn already running.
+- Changing or clearing `notBefore` wakes the task and brings its deferred Problem continuations forward, so an earlier time takes effect at once.
+- A `waiting` task can be held with `task_hold` (see [fleet-pm-agent.md §4](../designs/fleet-pm-agent.md)); release returns it to `waiting`. A task waiting for its review replan cannot be held.
+
 ### Task retry
 
 Owner decision (2026-12-14, brainstorm round 1 item 5, "implement"; operator authority added 2026-12-15, T-FLT-1074). Built.

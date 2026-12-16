@@ -365,6 +365,9 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		if err == nil && t.State == db.TaskStatePaused {
 			return kitSchedule(q, taskWakeQueue, w.ID, now.Add(time.Minute))
 		}
+		if err == nil && scheduledAhead(t, now) {
+			return kitSchedule(q, taskWakeQueue, w.ID, *t.NotBefore)
+		}
 		if err == nil && openTask[string(t.State)] {
 			if err := taskRecoveryProblem(q, t, "", "", "Fleet could not reconcile this task after repeated failures.", "wake_failed"); err != nil {
 				return err
@@ -689,6 +692,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if !openTask[string(t.State)] {
 		return "task closed", time.Time{}, nil
+	}
+	if scheduledAhead(t, now) {
+		return "scheduled", *t.NotBefore, nil
 	}
 	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
 		return "", time.Time{}, err
