@@ -82,10 +82,22 @@ func taskStartRepo(q *Request, taskID string) (string, error) {
 		return "", nil
 	}
 	t, err := taskLoad(q, taskID)
-	if err != nil || t.RepositoryID == nil || deref(t.ProjectID) == "" {
+	if err != nil || deref(t.ProjectID) == "" {
 		return "", nil
 	}
-	for _, r := range projectRepoSpecs(q, *t.ProjectID) {
+	repos := projectRepoSpecs(q, *t.ProjectID)
+	if t.RepositoryID == nil {
+		// Default: a project with several repositories pins its primary one, so a host that holds only another
+		// checkout is never used for a task that names none.
+		if len(repos) < 2 {
+			return "", nil
+		}
+		if ref, ok := contract.ParseRepoRemote(repos[0].Remote, repos[0].Forge, repos[0].Host); ok {
+			return ref.Provider + ":" + ref.Host + "/" + ref.Slug, nil
+		}
+		return "", nil
+	}
+	for _, r := range repos {
 		if r.ID != *t.RepositoryID {
 			continue
 		}
@@ -94,4 +106,27 @@ func taskStartRepo(q *Request, taskID string) (string, error) {
 		}
 	}
 	return "", fail(409, fmt.Sprintf("The task's repository %q is no longer configured on this project", *t.RepositoryID))
+}
+
+// pinRepoSettings narrows run settings to the pinned repository and the environments that can serve it, so host
+// checkout, git connection and forge checks all evaluate the same repository. An unmatched pin changes nothing.
+func pinRepoSettings(settings *runSettings, pin string) {
+	for _, r := range settings.Repos {
+		ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host)
+		if !ok {
+			continue
+		}
+		full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
+		if strings.EqualFold(full, pin) || (!strings.Contains(pin, ":") && strings.EqualFold(ref.Slug, pin)) {
+			settings.Repos = []projectRepo{r}
+			filtered := settings.Environments[:0:0]
+			for _, en := range settings.Environments {
+				if en.Repo == nil || *en.Repo == r.ID {
+					filtered = append(filtered, en)
+				}
+			}
+			settings.Environments = filtered
+			return
+		}
+	}
 }

@@ -46,8 +46,8 @@ func TestTaskRepository(t *testing.T) {
 	if r := def.Repository; r == nil || r.Id != "kvs" || !r.Defaulted || !r.Resolved || deref(r.Slug) != "invented/kvs" {
 		t.Fatalf("default repository: %+v", r)
 	}
-	if got, err := startRepo(def.Id); err != nil || got != "" {
-		t.Fatalf("default start repo %q %v", got, err)
+	if got, err := startRepo(def.Id); err != nil || got != "gitlab:gitlab.example.com/invented/kvs" {
+		t.Fatalf("default start repo %q %v, want the primary repository's pin", got, err)
 	}
 
 	// Named second repository.
@@ -189,16 +189,20 @@ func TestDispatchStartPinsTaskRepository(t *testing.T) {
 	q := &Request{app: env.app, person: env.app.peopleSnapshot().person(testOwnerEmail)}
 	// firstRepo starts a session (optionally a reviewer of reviewTask, optionally with its own pin) and reads the
 	// first repository of its start payload.
+	var continued *agentSession // when set, firstRepo starts another turn of this session
 	firstRepo := func(taskID, reviewTask, ownPin string) (string, error) {
 		var first string
 		err := env.app.store.Write(env.ctx, q, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			s := &agentSession{ID: newID(), ProjectID: project, TaskID: taskID, ReviewTaskID: reviewTask, Access: "write", Branch: ptr(true),
-				DirectedBy: testOwnerEmail, AgentConfig: profile, StartRepo: ownPin}
-			if reviewTask != "" {
-				s.ReviewHead, s.TaskID = strings.Repeat("c", 40), ""
-			}
-			if err := sessionPut(q, s); err != nil {
-				return err
+			s := continued
+			if s == nil {
+				s = &agentSession{ID: newID(), ProjectID: project, TaskID: taskID, ReviewTaskID: reviewTask, Access: "write", Branch: ptr(true),
+					DirectedBy: testOwnerEmail, AgentConfig: profile, StartRepo: ownPin}
+				if reviewTask != "" {
+					s.ReviewHead, s.TaskID = strings.Repeat("c", 40), ""
+				}
+				if err := sessionPut(q, s); err != nil {
+					return err
+				}
 			}
 			turn, err := agentEnqueue(q, s, "Work.", newID(), nil, nil, host, nil)
 			if err != nil {
@@ -238,6 +242,21 @@ func TestDispatchStartPinsTaskRepository(t *testing.T) {
 			t.Errorf("%s: first repository %q (%v), want %q", c.name, got, err, c.want)
 		}
 	}
+	// Continuation and change: another turn of a session follows the task's current repository, so a changed selection
+	// reaches the continued worker (the executor then refuses a worktree of the old repository).
+	moving := create(doc{"repositoryId": "main"})
+	continued = &agentSession{ID: newID(), ProjectID: project, TaskID: moving.Id, Access: "write", Branch: ptr(true), DirectedBy: testOwnerEmail, AgentConfig: profile}
+	if err := env.app.store.Write(env.ctx, q, []string{GLOBAL, DISPATCH}, func(q *Request) error { return sessionPut(q, continued) }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := firstRepo(moving.Id, "", ""); err != nil || got != "main" {
+		t.Errorf("first turn: %q %v, want main", got, err)
+	}
+	env.opInto(t, "task_update", doc{"taskId": moving.Id, "repositoryId": "kvs"}, h, &contract.TaskDetail{})
+	if got, err := firstRepo(moving.Id, "", ""); err != nil || got != "kvs" {
+		t.Errorf("continued turn after the change: %q %v, want kvs", got, err)
+	}
+	continued = nil
 	// A named repository removed from the project refuses the start; it never falls back to the primary one.
 	lifecycleSQL(t, env, `UPDATE task SET repository_id='gone' WHERE id=$1`, named.Id)
 	if got, err := firstRepo(named.Id, "", ""); err == nil {
@@ -311,6 +330,8 @@ func TestPlacementPinsTaskRepositoryCheckout(t *testing.T) {
 		{"named task, explicit directory is its checkout", named.Id, "/src/app", both, false},
 		{"named task, explicit directory is the other checkout", named.Id, "/src/kvs", both, true},
 		{"named task, explicit directory nested in its checkout", named.Id, "/src/app/vendor", both, true},
+		{"default task, host holds only the second repository's checkout", def.Id, "", []doc{{"hostId": host, "checkoutPath": "/src/app", "repo": "main"}}, true},
+		{"default task, explicit directory is the second repository", def.Id, "/src/app", both, true},
 	} {
 		got := place(c.task, c.envs, c.dir)
 		if has := strings.Contains(got, refused) || strings.Contains(got, "checkout"); has != c.refused {
@@ -321,4 +342,47 @@ func TestPlacementPinsTaskRepositoryCheckout(t *testing.T) {
 
 func q0(env *testCoordEnv) *Request {
 	return &Request{app: env.app, person: env.app.peopleSnapshot().person(testOwnerEmail)}
+}
+
+// Requirement: the coordinator's forge authorization (record_code_review, publishing) selects the repository the
+// session works in. Risk: with the primary's environment listed first, a task naming the second repository checks it
+// out but its merge request is rejected as another repository.
+func TestForgeSelectionFollowsTaskRepository(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	h := env.ownerHeaders()
+	const project, host = "invented-forge-repo", "forge-host"
+	repos := []doc{
+		{"id": "kvs", "remote": "https://gitlab.example.com/invented/kvs.git", "forge": "gitlab", "host": "gitlab.example.com"},
+		{"id": "main", "remote": "https://gitlab.example.com/invented/app.git", "forge": "gitlab", "host": "gitlab.example.com"},
+	}
+	envs := []doc{{"hostId": host, "checkoutPath": "/src/kvs", "repo": "kvs"}, {"hostId": host, "checkoutPath": "/src/app", "repo": "main"}}
+	env.opInto(t, "project_create", doc{"requestId": project, "id": project, "content": doc{
+		"settings":     doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}, "repos": repos},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented forge fixture."}},
+	}}, h, &doc{})
+	for _, c := range []struct{ repo, want string }{{"main", "invented/app"}, {"", "invented/kvs"}} {
+		in := doc{"title": "forge " + c.want, "projectId": project}
+		if c.repo != "" {
+			in["repositoryId"] = c.repo
+		}
+		var task contract.TaskDetail
+		env.opInto(t, "task_create", in, h, &task)
+		sid := newID()
+		var got string
+		if err := env.app.store.Write(env.ctx, q0(env), []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			if err := sessionPut(q, &agentSession{ID: sid, ProjectID: project, TaskID: task.Id, Access: "write", Branch: ptr(true),
+				DirectedBy: testOwnerEmail, AgentConfig: jsonBytes(agentProfile{ID: "coding-worker", Harness: "codex"})}); err != nil {
+				return err
+			}
+			settings, _, err := forgeProjectSettings(q, agentExecution{SessionID: sid,
+				ProjectSnapshot: jsonBytes(doc{"settings": doc{"repos": repos, "environments": envs}})}, project)
+			got = forgeSelectedRepoSlug(settings, host)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("task naming %q: forge repository %q, want %q", c.repo, got, c.want)
+		}
+	}
 }

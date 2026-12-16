@@ -158,6 +158,14 @@ SELECT EXISTS (
    AND value->>'error' IS NULL AND value->>'branch' = @branch::text AND value->>'headSha' = @head_sha::text
 );
 
+-- name: AuditBranchHeadRepo :one
+-- The repository a publish_draft or republish_draft of the project pushed this branch head to.
+SELECT coalesce(value->>'provider','')::text AS provider, coalesce(value->>'host','')::text AS host, coalesce(value->>'repo','')::text AS repo
+FROM audit_log
+WHERE project_id = @project_id::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'republish_draft')
+  AND value->>'error' IS NULL AND value->>'branch' = @branch::text AND value->>'headSha' = @head_sha::text
+ORDER BY seq DESC LIMIT 1;
+
 -- name: TaskRetryReply :one
 -- The reply of the first task_retry that carried this requestId, for an exact replay.
 SELECT (payload->'fallback'->'reply')::text AS reply FROM audit_log

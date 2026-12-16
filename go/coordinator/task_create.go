@@ -124,6 +124,12 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		}
 	}
 
+	if r.RepositoryId != nil && deref(r.ProjectId) != "" {
+		// Before any existing-task lookup, so every create path refuses an unknown id with the valid ones.
+		if _, err := validTaskRepository(q, r.ProjectId, *r.RepositoryId); err != nil {
+			return none, err
+		}
+	}
 	var id string
 	var err error
 	if r.YoutrackIssue != nil {

@@ -139,6 +139,14 @@ func forgeProjectSettings(q *Request, e agentExecution, projectID string) (runSe
 	if err := lenientDecode(raw, &settings); err != nil {
 		return settings, "", err
 	}
+	if e.SessionID != "" {
+		// The merge request is in the repository the session works in (dispatchRepoPin), whatever host entry comes first.
+		if s, err := dispatchSessionByID(q, e.SessionID); err == nil {
+			if pin, err := dispatchRepoPin(q, s, false); err == nil && pin != "" {
+				pinRepoSettings(&settings, pin)
+			}
+		}
+	}
 	_ = lenientDecode(raw, &wt)
 	prefix := "fleet"
 	if wt.Worktree != nil && wt.Worktree.BranchPrefix != "" {
