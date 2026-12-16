@@ -58,10 +58,6 @@ func autoStartTask(q *Request, id string) error {
 	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 		return err
 	}
-	// A never-run task that waits on a start reason (no worker role ...) goes back to the queue first (T-FLT-1125).
-	if _, err := requeueUnstartedTask(q, id, true); err != nil {
-		return err
-	}
 	startable, err := q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{DesignerProfile: designProfileID, TaskID: &id})
 	if err != nil || len(startable) == 0 {
 		return err

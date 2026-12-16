@@ -685,7 +685,15 @@ func settleTask(q *Request, id, target string) (string, error) {
 				return state, err
 			}
 		}
-		reason, err = taskResultWait(q, t, state == "in_progress" || deref(t.WaitReason) == awaitingRecovery || deref(t.WaitReason) == awaitingResult)
+		// A task waiting on its result or recovery counts as started only when it has a started execution: one that never
+		// ran has nothing to recover and goes back to the queue below (T-FLT-1125 dead end).
+		started := state == "in_progress"
+		if !started && (deref(t.WaitReason) == awaitingRecovery || deref(t.WaitReason) == awaitingResult) {
+			if started, err = q.db().TaskHasStartedExecution(q.ctx(), &id); err != nil {
+				return "", err
+			}
+		}
+		reason, err = taskResultWait(q, t, started)
 		if err != nil {
 			return "", err
 		}
@@ -2734,12 +2742,6 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 		return "", err
 	}
 	return firstString(deref(code), id), nil
-}
-
-// requeueUnstartedTask puts a waiting task that never ran back in the queue (autostart then gives it its first run); the
-// number of tasks changed. Only this file writes task state (DESIGN_RULES.md S5).
-func requeueUnstartedTask(q *Request, id string, startWaitsOnly bool) (int64, error) {
-	return q.db().DispTaskRequeueUnstarted(q.ctx(), db.DispTaskRequeueUnstartedParams{TaskID: &id, StartWaitsOnly: startWaitsOnly})
 }
 
 var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")

@@ -561,13 +561,3 @@ SELECT execution_offline_reclaimable(e, @offline_secs::float8)::boolean AS recla
 
 -- name: HostOfflineFacts :one
 SELECT f.last_seen::timestamptz AS last_seen, f.name::text AS name FROM host_offline_facts(sqlc.arg(id)::text) f;
-
--- name: DispTaskRequeueUnstarted :execrows
--- A task that never ran (no execution, no live session) and is not held goes back to the queue, so autostart gives it its
--- first run once the thing it waited for (a role, a capability) exists. Never ends in recovery with zero runs.
-UPDATE task t SET state='queued', wait_reason=NULL, updated_at=now()
-WHERE (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
- AND (NOT sqlc.arg(start_waits_only)::boolean OR t.wait_reason IN ('no worker role','no designer role','worker start refused'))
- AND t.state='waiting' AND t.held_by IS NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
- AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
- AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL);

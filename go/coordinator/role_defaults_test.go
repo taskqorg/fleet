@@ -51,21 +51,6 @@ func TestDefaultWorkerStartsTaskWithoutProjectRoles(t *testing.T) {
 	}
 }
 
-// T-FLT-1125 (amendment 07:35): a task that never ran and sits in waiting goes back to the queue instead of recovery.
-func TestNeverRunTaskIsRequeuedNotRecovered(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	roleProject(t, e, "norole2", nil)
-	task := newID()
-	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by) VALUES($1,'Never ran','norole2','waiting',$2,$3)`,
-		task, noWorkerRole, testOwnerEmail)
-	if err := e.app.taskAutoStart(e.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if s, profile, _ := taskSessions(t, e, task); s != 1 || profile != "coding-worker" {
-		t.Fatalf("sessions=%d profile=%q after requeue", s, profile)
-	}
-}
-
 // T-FLT-1125: a blocked role is refused at creation with the reason; the block is the project's own, others inherit.
 func TestBlockedWorkerRoleRefusesTaskCreate(t *testing.T) {
 	e := openTestCoordinator(t, false)
@@ -246,21 +231,9 @@ func setProjectRoles(t *testing.T, e *testCoordEnv, id string, roles doc) {
 		e.ownerHeaders(), &projectWriteResult{})
 }
 
-// T-FLT-1125 replan item 3, through the real entry points: a never-run task waiting on 'no worker role' stays out of
-// recovery while the role is blocked, and the first dispatch pass after the role returns starts it on the default worker.
-func TestNeverRunTaskStartsOnePassAfterRoleFix(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	roleProject(t, e, "late-role", doc{"worker": "none"})
-	task := newID()
-	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by) VALUES($1,'Waits for its worker','late-role','waiting',$2,$3)`,
-		task, noWorkerRole, testOwnerEmail)
-	if err := e.app.dispatchPass(e.ctx, true); err != nil {
-		t.Fatal(err)
-	}
-	if n, _, wait := taskSessions(t, e, task); n != 0 || wait != noWorkerRole {
-		t.Fatalf("blocked worker: sessions=%d wait=%q; want none and %q", n, wait, noWorkerRole)
-	}
-	// The lifecycle pass over a never-run waiting task never opens a recovery Problem.
+// lifecycleSweep runs the task lifecycle decision for one task, as the lifecycle sweep does.
+func lifecycleSweep(t *testing.T, e *testCoordEnv, task string) string {
+	t.Helper()
 	var disposition string
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		var err error
@@ -269,23 +242,65 @@ func TestNeverRunTaskStartsOnePassAfterRoleFix(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var problems int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE work=(SELECT coalesce(code,id) FROM task WHERE id=$1) OR text LIKE '%'||$1||'%'`, task).Scan(&problems); err != nil {
+	return disposition
+}
+
+// taskStateOf: the task's state, wait reason and the recovery Problems naming it.
+func taskStateOf(t *testing.T, e *testCoordEnv, task string) (state, wait string, problems int) {
+	t.Helper()
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce(wait_reason,''),
+		(SELECT count(*) FROM problem p WHERE p.cause LIKE '%'||t.id||'%' OR p.work=coalesce(t.code,t.id))
+		FROM task t WHERE t.id=$1`, task).Scan(&state, &wait, &problems); err != nil {
 		t.Fatal(err)
 	}
-	var state, wait string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce(wait_reason,'') FROM task WHERE id=$1`, task).Scan(&state, &wait); err != nil {
-		t.Fatal(err)
+	return
+}
+
+// T-FLT-1125 amendment 07:35 (the dead end), through the real entry points. A waiting task that never ran, whose
+// project has no worker: one lifecycle sweep puts it back in the queue (never in progress, never in recovery, no
+// Problem); once the role is fixed, one dispatch pass starts it on the default worker. The same holds for a task that
+// already reached 'awaiting recovery' with zero runs (T-TGH-2's live state), and a dispatch pass alone starts a task
+// still waiting on 'no worker role' once the role exists.
+func TestNeverRunTaskStartsOnePassAfterRoleFix(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for i, wait := range []string{noWorkerRole, awaitingRecovery} {
+		project := fmt.Sprintf("late-role-%d", i)
+		roleProject(t, e, project, doc{"worker": "none"})
+		task := newID()
+		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by) VALUES($1,'Waits for its worker',$2,'waiting',$3,$4)`,
+			task, project, wait, testOwnerEmail)
+		disposition := lifecycleSweep(t, e, task)
+		if state, reason, problems := taskStateOf(t, e, task); state != "queued" || problems != 0 {
+			t.Fatalf("%s: one sweep left the never-run task %s/%q with %d Problems (%s); want queued, none", wait, state, reason, problems, disposition)
+		}
+		if err := e.app.dispatchPass(e.ctx, true); err != nil { // still no worker: it waits, nothing starts
+			t.Fatal(err)
+		}
+		if n, _, reason := taskSessions(t, e, task); n != 0 || reason != noWorkerRole {
+			t.Fatalf("%s: blocked worker: sessions=%d wait=%q", wait, n, reason)
+		}
+		lifecycleSweep(t, e, task)
+		if state, reason, problems := taskStateOf(t, e, task); state == "in_progress" || reason == awaitingRecovery || problems != 0 {
+			t.Fatalf("%s: a later sweep sent the never-run task to %s/%q with %d Problems", wait, state, reason, problems)
+		}
+		setProjectRoles(t, e, project, nil) // the block is removed: the default worker plays the role
+		if err := e.app.dispatchPass(e.ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		if n, profile, reason := taskSessions(t, e, task); n != 1 || profile != "coding-worker" || reason != "" {
+			t.Fatalf("%s: after the fix: sessions=%d profile=%q wait=%q; want one coding-worker session", wait, n, profile, reason)
+		}
 	}
-	if disposition == "recovery problem" || problems != 0 || state == "in_progress" || wait == awaitingRecovery {
-		t.Fatalf("never-run task headed to recovery: disposition=%q problems=%d state=%s wait=%q", disposition, problems, state, wait)
-	}
-	setProjectRoles(t, e, "late-role", nil) // the block is removed: the default worker plays the role
+	// No sweep in between: a task still waiting on 'no worker role' starts in the first dispatch pass after the fix.
+	roleProject(t, e, "late-role-pass", nil)
+	task := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by) VALUES($1,'Waited for a role','late-role-pass','waiting',$2,$3)`,
+		task, noWorkerRole, testOwnerEmail)
 	if err := e.app.dispatchPass(e.ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	if n, profile, wait := taskSessions(t, e, task); n != 1 || profile != "coding-worker" || wait != "" {
-		t.Fatalf("after the fix: sessions=%d profile=%q wait=%q; want one coding-worker session", n, profile, wait)
+	if n, profile, _ := taskSessions(t, e, task); n != 1 || profile != "coding-worker" {
+		t.Fatalf("waiting on no worker role: sessions=%d profile=%q after one pass", n, profile)
 	}
 }
 
