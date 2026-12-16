@@ -1,7 +1,8 @@
 // Regression checks for OR-62 scene discovery, local source rules, stored captures and recipe equality.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -186,6 +187,41 @@ test('the app import walk finds outside files that rendered sources import', asy
     ['scripts/dir/index.css', 'scripts/helper.js.ts', 'scripts/mod.mts', 'scripts/view.tsx']);
   const separators = { 'app/src/s.ts': "const a = 'x';\u2028import('../../one/u.ts');\r\nconst r = /\\//; import('../../one/v.ts');", 'one/u.ts': '', 'one/v.ts': '' };
   assert.deepEqual([...await appImports(Object.keys(separators), path => separators[path])].sort(), ['one/u.ts', 'one/v.ts']);
+});
+
+// T-FLT-1128: the release bundles esbuild's CommonJS API into ESM verifier files and ships the binary beside them.
+// Without the release script's require banner the bundled API fails while loading and the walk cannot run.
+test('the release-bundled import walk loads esbuild and runs the shipped binary', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-walk-bundle-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const banner = /--banner:js="([^"]+)"/.exec(readFileSync(join(repository, 'deploy/build-release.sh'), 'utf8'))?.[1];
+  assert.ok(banner, 'deploy/build-release.sh bundles the verifier with a require banner');
+  const entry = join(dir, 'entry.mjs');
+  writeFileSync(entry, `import { appImports } from ${JSON.stringify(join(repository, 'packages/ui/scripts/design-app-imports.mjs'))};
+const files = { 'app/src/a.ts': "import '../../one/b.ts';", 'one/b.ts': '' };
+console.log(JSON.stringify([...await appImports(Object.keys(files), path => files[path])]));
+`);
+  const esbuild = await import('esbuild');
+  await esbuild.build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'esm', target: 'node22',
+    banner: { js: banner }, outfile: join(dir, 'out/walk.mjs'), logLevel: 'silent' });
+  const require = createRequire(createRequire(import.meta.url).resolve('esbuild'));
+  copyFileSync(require.resolve(`@esbuild/${process.platform}-${process.arch}/bin/esbuild`), join(dir, 'out/esbuild'));
+  chmodSync(join(dir, 'out/esbuild'), 0o755);
+  const env = { ...process.env };
+  delete env.ESBUILD_BINARY_PATH;
+  const run = spawnSync(process.execPath, [join(dir, 'out/walk.mjs')], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), ['one/b.ts']);
+  // A parser that is present but cannot start fails the walk (the check stays pending, never nonvisual).
+  writeFileSync(join(dir, 'out/esbuild'), '#!/bin/sh\nexit 3\n');
+  const broken = spawnSync(process.execPath, [join(dir, 'out/walk.mjs')], { cwd: dir, env, encoding: 'utf8' });
+  assert.notEqual(broken.status, 0);
+  // With no parser module installed the walk is unavailable and the prefix list alone decides: no outside imports.
+  await esbuild.build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'esm', target: 'node22', external: ['esbuild'],
+    outfile: join(dir, 'bare/walk.mjs'), logLevel: 'silent' });
+  const bare = spawnSync(process.execPath, [join(dir, 'bare/walk.mjs')], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.deepEqual(JSON.parse(bare.stdout), []);
 });
 
 test('managed capture stops on a missing frame or stored receipt and still closes the browser', async () => {
