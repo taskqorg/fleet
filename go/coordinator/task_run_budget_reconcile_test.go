@@ -88,7 +88,7 @@ func TestTaskRunBudgetReconcilesLiveCountAndPipelineSteps(t *testing.T) {
 
 	// A pipeline agent step of the task is refused at the budget.
 	err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-		_, err := taskRunBudgetCheck(q, &agentSession{PipelineRunID: "rec-pipeline", ProjectID: pid}, "")
+		_, err := taskRunBudgetCheck(q, &agentSession{PipelineRunID: "rec-pipeline", ProjectID: pid}, "", false)
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "run budget reached (2 runs)") {
@@ -149,7 +149,7 @@ func TestTaskRunBudgetReconcilesLiveCountAndPipelineSteps(t *testing.T) {
 	admitted := newTask("admitted")
 	run("adm-first", admitted)
 	err = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-		pending, err := taskRunBudgetCheck(q, &agentSession{ProjectID: pid}, admitted)
+		pending, err := taskRunBudgetCheck(q, &agentSession{ProjectID: pid}, admitted, false)
 		if err != nil || pending == nil {
 			return fmt.Errorf("admission: pending=%v err=%v", pending, err)
 		}
