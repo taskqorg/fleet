@@ -576,12 +576,19 @@ func TestRendererRepinOfSameReleaseIsANewRequestAndNeedsItsOwnLaunch(t *testing.
 	if out := run(launch, contract.RendererQualification{}); out.State != contract.RendererQualificationStateChecked || probed != 1 || str(out.ReleaseCommit) != want.ReleaseCommit {
 		t.Fatalf("re-pinned launch was not probed: %+v", out)
 	}
+	// A later re-pin of the same release (a rebuilt golden) is again a new request: probed, never request_conflict.
+	rebuilt := append(append([]byte{}, launch...), ' ')
+	if out := run(rebuilt, contract.RendererQualification{}); out.State != contract.RendererQualificationStateChecked || probed != 2 {
+		t.Fatalf("a second re-pin of the same release was not probed: %+v", out)
+	}
 }
 
+// Members as the release build ships them (./...). A release.json without a valid lowercase 40-hex commit is a
+// final refusal of the signed bytes: nothing is retained.
 func TestRendererStageRefusesArchiveWithoutCommit(t *testing.T) {
 	f := newFixture(t)
 	a, _ := f.rendererRelease("1.261129.1")
-	for _, commit := range []string{"", "not-a-commit"} {
+	for _, commit := range []string{"", "not-a-commit", strings.Repeat("A", 40), strings.Repeat("a", 39)} {
 		var buf bytes.Buffer
 		gz := gzip.NewWriter(&buf)
 		tw := tar.NewWriter(gz)
@@ -590,9 +597,9 @@ func TestRendererStageRefusesArchiveWithoutCommit(t *testing.T) {
 			io.WriteString(tw, content)
 		}
 		release, _ := json.Marshal(rendererRelease{Version: a.ReleaseVersion, Commit: commit, Target: "linux-amd64"})
-		add("release.json", string(release))
+		add("./release.json", string(release))
 		for _, name := range rendererComponents {
-			add("deploy/design-verifier/"+name, "x")
+			add("./deploy/design-verifier/"+name, "x")
 		}
 		tw.Close()
 		gz.Close()
@@ -601,8 +608,12 @@ func TestRendererStageRefusesArchiveWithoutCommit(t *testing.T) {
 		sums := []byte(sum + "  " + a.archiveName() + "\n")
 		f.files[at+a.archiveName()], f.files[at+"SHA256SUMS"], f.files[at+"SHA256SUMS.sig"] = buf.Bytes(), sums, ed25519.Sign(f.priv, sums)
 		a.ReleaseSHA, a.ReleaseCommit = sum, ""
-		if _, err := f.u.stageRenderer(f.root, &a); err == nil || exists(filepath.Join(f.root, sum)) {
-			t.Fatalf("commit %q was staged: %v", commit, err)
+		_, err := f.u.stageRenderer(f.root, &a)
+		if !errors.As(err, new(rendererStageRefusal)) || !errors.Is(err, errRendererReleaseDiffers) || exists(filepath.Join(f.root, sum)) {
+			t.Fatalf("commit %q was not refused at staging: %v", commit, err)
+		}
+		if a.ReleaseCommit != "" {
+			t.Fatalf("commit %q was adopted into the approval", commit)
 		}
 	}
 }

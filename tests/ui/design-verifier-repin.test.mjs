@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -95,71 +95,200 @@ test('the command writes in one run and --check then passes; the README key is t
     assert.equal(spawnSync('sh', ['-n', new URL(`../../deploy/design-verifier/${sh}`, import.meta.url).pathname]).status, 0);
 });
 
-test('repin.sh re-pins across a release change, refuses while the broker is busy and detects a damaged active golden', () => {
-  const root = mkdtempSync(join(tmpdir(), 'repin-sh-'));
+// A PDS18-shaped world for the documented command: signed stages as the updater retains them, release archives built
+// like deploy/build-release.sh (tar -C stage . => members ./deploy/design-verifier/...) carrying this checkout's
+// deploy/design-verifier, the real install.sh, and stubs only for root-only system tools.
+function world() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'repin-sh-')));
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const keyPem = publicKey.export({ type: 'spki', format: 'pem' });
   const p = (...a) => join(root, ...a);
-  for (const d of ['state/renderer', 'opt', 'golden', 'releases', 'bin', 'etc', 'verifier', 'stubs']) mkdirSync(p(d), { recursive: true });
-  writeFileSync(p('key.pem'), keyPem); writeFileSync(p('bios.bin'), 'bios'); writeFileSync(p('runtime.json'), JSON.stringify(runtime));
-  writeFileSync(p('stubs/systemctl'), `#!/bin/sh\n[ "$1" = restart ] && [ -e "${p('failrestart')}" ] && exit 1\nexit 0\n`, { mode: 0o755 });
-  writeFileSync(p('stubs/pgrep'), `#!/bin/sh\n[ -e "${p('busy')}" ]\n`, { mode: 0o755 });
-  const release = (version, n) => { // a signed stage with a real archive whose install.sh is a recording stub
-    const build = p('build' + n); mkdirSync(join(build, 'deploy/design-verifier'), { recursive: true });
-    writeFileSync(join(build, 'deploy/design-verifier/build-inputs.json'), JSON.stringify({ files: { 'pnpm-lock.yaml': '100644:' + runtime.lockSha256 }, node: '22', chromium: '1', playwright: '2' }));
-    for (const f of ['repin.sh', 'repin.mjs', 'build-golden.sh'])
-      writeFileSync(join(build, 'deploy/design-verifier', f), readFileSync(new URL(`../../deploy/design-verifier/${f}`, import.meta.url)));
-    // The recorded switch of `current`, as the real install.sh does. A file named fail makes it fail first.
-    writeFileSync(join(build, 'deploy/design-verifier/install.sh'),
-      `[ -e "${p('fail')}" ] && exit 1\nln -sfn "$(cd "$(dirname "$0")/../.." && pwd -P)" "${p('current')}"\n`);
-    const archive = `fleet-${version}-linux-amd64.tgz`, stage = p('state/renderer', 'sha' + n); mkdirSync(stage);
+  for (const d of ['state/renderer', 'opt', 'golden', 'base/releases', 'bin', 'etc', 'verifier', 'units', 'stubs', 'runtime', 'tmp'])
+    mkdirSync(p(d), { recursive: true });
+  writeFileSync(p('key.pem'), publicKey.export({ type: 'spki', format: 'pem' }));
+  writeFileSync(p('bios.bin'), 'seabios'); writeFileSync(p('runtime.json'), JSON.stringify(runtime)); writeFileSync(p('runtime/x'), 'rt');
+  const stub = (name, body) => writeFileSync(p('stubs', name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  // Each systemctl call is logged with the installed pin version and the `current` target at that moment.
+  stub('systemctl', `v=$(sed -n 's/.*"version":"\\([^"]*\\)".*/\\1/p' "${p('etc/capture-installation.json')}" 2>/dev/null)
+echo "$* | pin=$v | current=$(readlink "${p('base/current')}")" >> "${p('systemctl.log')}"
+[ "$1" = restart ] && [ -e "${p('fail-restart')}" ] && exit 1
+[ "$1 $2" = "enable --now" ] && [ -e "${p('fail-install')}" ] && exit 1
+exit 0`);
+  stub('pgrep', `[ -e "${p('busy')}" ]`);
+  stub('id', 'echo 0');
+  stub('timeout', 'shift; exec "$@"');
+  stub('genisoimage', 'while [ "$1" != -output ]; do shift; done; : > "$2"');
+  stub('qemu-img', '[ "$1" = convert ] && cp "$4" "$5"; [ "$1" = create ] && for a; do last=$a; done && echo base > "$last"; exit 0');
+  // The guest provisions the golden: it writes the console line, and the overlay names the release it holds.
+  stub('qemu-system-x86_64', `echo "$*" >> "${p('qemu.log')}"; [ -e "${p('fail-qemu')}" ] && exit 1
+for a; do case "$a" in file:*) echo GOLDEN-PROVISIONED-OK > "\${a#file:}";; file=*overlay*) f=\${a#file=}; echo "golden built $(date +%s%N)" > "\${f%%,*}";; esac; done`);
+  const releases = {};
+  const release = (version, n, { drop, marker } = {}) => {
+    const build = p('build' + n), dv = join(build, 'deploy/design-verifier');
+    mkdirSync(build);
+    cpSync(new URL('../../deploy/design-verifier', import.meta.url).pathname, dv, { recursive: true });
+    writeFileSync(join(dv, 'build-inputs.json'), JSON.stringify({ files: { 'pnpm-lock.yaml': '100644:' + runtime.lockSha256 }, node: '22', chromium: '1', playwright: '2' }));
+    const commitN = String(n).repeat(40);
+    writeFileSync(join(build, 'release.json'), JSON.stringify({ version, previous: '', commit: commitN, target: 'linux-amd64' }));
+    // This release's own procedure says that it ran, so the handoff to the newest scripts is observable.
+    if (marker) writeFileSync(join(dv, 'repin.sh'), readFileSync(join(dv, 'repin.sh'), 'utf8').replace('set -eu\n', `set -eu\necho "$(cd "$(dirname "$0")" && pwd -P)" >> "${p('handoff.log')}"\n`));
+    if (drop) rmSync(join(dv, drop));
+    const archive = `fleet-${version}-linux-amd64.tgz`, stage = p('state/renderer', 'sha' + n);
+    mkdirSync(stage);
     assert.equal(spawnSync('tar', ['-czf', join(stage, archive), '-C', build, '.']).status, 0);
     const sums = Buffer.from(`${sha(readFileSync(join(stage, archive)))}  ${archive}\n`);
     writeFileSync(join(stage, 'SHA256SUMS'), sums); writeFileSync(join(stage, 'SHA256SUMS.sig'), sign(null, sums, privateKey));
-    writeFileSync(join(stage, 'release.json'), JSON.stringify({ version, commit: String(n).repeat(40), target: 'linux-amd64' }));
-    writeFileSync(join(stage, 'vm-guest-worker.mjs'), 'w'); writeFileSync(join(stage, 'vm-readiness.py'), 'r');
-    for (const f of ['vm-broker.py', 'vm-preflight.py', 'vm-capture.py', 'vm-capture-host.py']) writeFileSync(join(stage, f), `${f} ${version}`);
-    writeFileSync(p('golden', version + '.qcow2'), 'golden ' + version);
+    writeFileSync(join(stage, 'release.json'), JSON.stringify({ version, commit: commitN, target: 'linux-amd64' }));
+    for (const f of ['vm-guest-worker.mjs', 'vm-readiness.py', 'vm-broker.py', 'vm-preflight.py', 'vm-capture.py', 'vm-capture-host.py'])
+      writeFileSync(join(stage, f), `${f} ${version}`);
+    releases[version] = { stage, archive: join(stage, archive) };
   };
   const deploy = version => writeFileSync(p('state/pds18-state.json'), JSON.stringify({ coordinator: { last: { state: 'ok', version } } }));
-  const sh = (...args) => spawnSync('sh', [new URL('../../deploy/design-verifier/repin.sh', import.meta.url).pathname, ...args], {
-    encoding: 'utf8', env: { ...process.env, VERIFIER_CURRENT: p('current'), ETC_RENDER: p('etc'), RENDER_BIN: p('bin'), RELEASE_KEY_FILE: p('key.pem'), PATH: `${p('stubs')}:${process.env.PATH}`, CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64),
-      BASE_ARTIFACT: 'a1', BASE_IMAGE: 'unused', STATE: p('state'), BIOS: p('bios.bin'), RENDER_OPT: p('opt'), GOLDEN_DIR: p('golden'), VERIFIER_RELEASES: p('releases'),
-      PIN_PATHS: `--bin ${p('bin')} --render ${p('etc')} --verifier ${p('verifier')} --runtime ${p('runtime.json')} --key ${p('key.pem')}` } });
-  release('1.261216.0', 1); release('1.261217.0', 2);
-  writeFileSync(p('opt/image.qcow2'), 'older golden');
-  deploy('1.261216.0');
-  { const r = sh('--check'); assert.equal(r.status, 1, r.stderr); }
-  writeFileSync(p('busy'), '');
-  assert.equal(sh().status, 75);
-  assert.equal(spawnSync('test', ['-e', p('etc/capture-installation.json')]).status, 1, 'a busy broker changes nothing');
-  spawnSync('rm', [p('busy')]);
-  assert.equal(sh().status, 0);
-  assert.equal(realpathSync(p('current')), realpathSync(p('releases/v1.261216.0')));
-  assert.equal(sh('--check').status, 0);
-  // The next release: the old pin is stale until re-pinned, and the verifier is switched to the new release.
-  deploy('1.261217.0');
-  assert.equal(sh('--check').status, 1);
-  // A failed activation leaves the pin files written but is still drift, and the next run retries it.
-  writeFileSync(p('fail'), '');
-  assert.notEqual(sh().status, 0);
-  assert.equal(JSON.parse(readFileSync(p('etc/capture-installation.json'))).producer.version, '1.261216.0', 'no pin file is written before the switch');
-  assert.equal(realpathSync(p('current')), realpathSync(p('releases/v1.261216.0')));
-  assert.equal(sh('--check').status, 1);
-  spawnSync('rm', [p('fail')]);
-  // A failing verifier restart after the pin is written is drift too, and is retried.
-  writeFileSync(p('failrestart'), '');
-  assert.notEqual(sh().status, 0);
-  assert.equal(sh('--check').status, 1);
-  spawnSync('rm', [p('failrestart')]);
-  assert.equal(sh().status, 0);
-  assert.equal(readFileSync(p('bin/vm-broker.py'), 'utf8'), 'vm-broker.py 1.261217.0');
-  assert.equal(realpathSync(p('current')), realpathSync(p('releases/v1.261217.0')));
-  assert.equal(JSON.parse(readFileSync(p('etc/capture-installation.json'))).producer.version, '1.261217.0');
-  assert.equal(sh('--check').status, 0);
-  // A damaged active golden is drift even though the cache and the metadata are intact.
-  writeFileSync(p('opt/image.qcow2'), 'corrupt');
-  assert.equal(sh('--check').status, 1);
+  const env = { ...process.env, PATH: `${p('stubs')}:${process.env.PATH}`, TMPDIR: p('tmp'), NODE: process.execPath,
+    FLEET_VERIFIER_BASE: p('base'), SYSTEMD_DIR: p('units'), ETC_RENDER: p('etc'), RENDER_BIN: p('bin'), RELEASE_KEY_FILE: p('key.pem'),
+    CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64), BASE_ARTIFACT: 'a1', BASE_IMAGE: p('base.qcow2'), STATE: p('state'), BIOS: p('bios.bin'),
+    RENDER_OPT: p('opt'), GOLDEN_DIR: p('golden/cache'), RUNTIME_DIR: p('runtime'),
+    PIN_PATHS: `--bin ${p('bin')} --render ${p('etc')} --verifier ${p('verifier')} --runtime ${p('runtime.json')} --key ${p('key.pem')}` };
+  delete env.REPIN_HANDOFF;
+  // The documented command: /opt/fleet-design-verifier/current/deploy/design-verifier/repin.sh
+  const documented = p('base/current/deploy/design-verifier/repin.sh');
+  const run = (script, ...args) => spawnSync('sh', [script, ...args], { encoding: 'utf8', env });
+  const repin = (...args) => run(documented, ...args);
+  // First time only (README): extract the release that carries the scripts and run its own repin.sh.
+  const extract = version => {
+    mkdirSync(p('base/releases', 'v' + version));
+    assert.equal(spawnSync('tar', ['-xzf', releases[version].archive, '-C', p('base/releases', 'v' + version)]).status, 0);
+    return p('base/releases', 'v' + version, 'deploy/design-verifier/repin.sh');
+  };
+  const pinFiles = () => [p('bin/launch.json'), p('bin/capture.json'), p('etc/image.env'), p('verifier/vm-backend.json'), p('etc/capture-installation.json')]
+    .map(f => { try { return readFileSync(f, 'utf8'); } catch { return null; } });
+  const pinned = () => JSON.parse(readFileSync(p('etc/capture-installation.json'))).producer.version;
+  const current = () => realpathSync(p('base/current'));
+  return { p, env, release, releases, deploy, run, repin, extract, pinFiles, pinned, current, touch: f => writeFileSync(p(f), ''), rm: f => rmSync(p(f), { force: true }) };
+}
+
+test('the documented command re-pins old -> new as one transaction: pin files last, a failed step stays drift and is retried', () => {
+  const w = world();
+  w.release('1.261216.0', 1); w.release('1.261217.0', 2, { marker: true });
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  w.deploy('1.261216.0');
+  const first = w.extract('1.261216.0');
+  { const r = w.run(first, '--check'); assert.equal(r.status, 1, r.stderr); }
+  w.touch('busy');
+  assert.equal(w.run(first).status, 75);
+  assert.equal(existsSync(w.p('etc/capture-installation.json')), false, 'a busy broker changes nothing');
+  w.rm('busy');
+  { const r = w.run(first); assert.equal(r.status, 0, r.stderr); }
+  assert.equal(w.current(), w.p('base/releases/v1.261216.0'));
+  // (c) install.sh installs and enables the re-pin timer; the documented command now resolves to a release with repin.sh.
+  const log = () => readFileSync(w.p('systemctl.log'), 'utf8');
+  assert.match(log(), /^enable --now fleet-design-repin\.timer /m);
+  assert.ok(existsSync(w.p('units/fleet-design-repin.timer')) && existsSync(w.p('units/fleet-design-repin.service')));
+  assert.match(readFileSync(w.p('units/fleet-design-repin.service'), 'utf8'), /^ExecStart=\/opt\/fleet-design-verifier\/current\/deploy\/design-verifier\/repin\.sh$/m);
+  assert.match(readFileSync(w.p('units/fleet-design-repin.timer'), 'utf8'), /^OnUnitActiveSec=/m);
+  assert.ok(existsSync(w.p('base/current/deploy/design-verifier/repin.sh')));
+  { const r = w.repin('--check'); assert.equal(r.status, 0, r.stderr); }
+  // (f) the golden was built into a directory that did not exist, on the broker's SeaBIOS and machine.
+  assert.ok(existsSync(w.p('golden/cache/1.261216.0.qcow2')));
+  assert.match(readFileSync(w.p('qemu.log'), 'utf8'), new RegExp(`-machine pc,accel=kvm -bios ${w.p('bios.bin')} `));
+
+  // The next release: the old pin is drift until re-pinned; the old release's command hands off to the new scripts.
+  w.deploy('1.261217.0');
+  assert.equal(w.repin('--check').status, 1);
+  const handoff = readFileSync(w.p('handoff.log'), 'utf8').trim().split('\n');
+  assert.ok(handoff.every(d => d.startsWith(w.p('tmp'))), `the new release's own extracted scripts ran: ${handoff}`);
+  const before = w.pinFiles();
+  // A failed install.sh: nothing is pinned, `current` stays, --check reports drift.
+  w.touch('fail-install');
+  assert.notEqual(w.repin().status, 0);
+  assert.deepEqual(w.pinFiles(), before, 'no pin file is written before install.sh completes');
+  assert.equal(w.current(), w.p('base/releases/v1.261216.0'));
+  assert.equal(w.repin('--check').status, 1);
+  w.rm('fail-install');
+  // A failed golden build after the switch: still no pin file written, still drift.
+  w.touch('fail-qemu');
+  assert.notEqual(w.repin().status, 0);
+  assert.deepEqual(w.pinFiles(), before, 'no pin file is written before the golden exists');
+  assert.equal(w.current(), w.p('base/releases/v1.261217.0'));
+  assert.equal(w.repin('--check').status, 1);
+  w.rm('fail-qemu');
+  // A failing verifier restart after the pin is written is drift too.
+  w.touch('fail-restart');
+  assert.notEqual(w.repin().status, 0);
+  assert.equal(w.repin('--check').status, 1);
+  w.rm('fail-restart');
+  // The timer's next run completes the whole sequence.
+  { const r = w.repin(); assert.equal(r.status, 0, r.stderr); }
+  { const r = w.repin('--check'); assert.equal(r.status, 0, r.stderr); }
+  assert.equal(w.pinned(), '1.261217.0');
+  assert.equal(readFileSync(w.p('bin/vm-broker.py'), 'utf8'), 'vm-broker.py 1.261217.0');
+  assert.equal(w.current(), w.p('base/releases/v1.261217.0'));
+  // (a) order: install.sh switched `current` while the old pin was still installed; the pin was in place at restart.
+  const lines = log().trim().split('\n');
+  const at = (prefix, release) => lines.findIndex(l => l.startsWith(prefix) && l.endsWith(`/v${release}`));
+  assert.match(lines[at('enable fleet-design-verifier.service', '1.261216.0')], /\| pin= \|/, 'first run: switched before any pin');
+  assert.match(lines[at('restart ', '1.261216.0')], /pin=1\.261216\.0/);
+  assert.match(lines[at('enable fleet-design-verifier.service', '1.261217.0')], /pin=1\.261216\.0/, 'next release: switched under the old pin');
+  assert.match(lines.at(-1), /^restart .*pin=1\.261217\.0/);
+  // (e) --check hashes the golden the broker opens: a damaged active golden is drift and the next run repairs it.
+  writeFileSync(w.p('opt/image.qcow2'), 'corrupt');
+  assert.equal(w.repin('--check').status, 1);
+  assert.equal(w.repin().status, 0);
+  assert.equal(w.repin('--check').status, 0);
+});
+
+test('the signed-script handoff fails loudly and never falls back to the installed scripts', () => {
+  for (const bad of ['missing', 'tampered', 'environment']) {
+    const w = world();
+    w.release('1.261216.0', 1);
+    w.release('1.261217.0', 2, bad === 'missing' ? { drop: 'repin.mjs' } : {});
+    writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+    w.deploy('1.261216.0');
+    assert.equal(w.run(w.extract('1.261216.0')).status, 0);
+    const before = w.pinFiles();
+    w.deploy('1.261217.0');
+    if (bad === 'tampered') appendFileSync(w.releases['1.261217.0'].archive, 'x');
+    // Claiming to be the handed-off copy does not let an installed copy skip the signature check.
+    const env = bad === 'environment' ? { REPIN_HANDOFF: w.p('base/releases/v1.261216.0/deploy/design-verifier') } : {};
+    if (bad === 'environment') appendFileSync(w.releases['1.261217.0'].archive, 'x');
+    const r = spawnSync('sh', [w.p('base/current/deploy/design-verifier/repin.sh')], { encoding: 'utf8', env: { ...w.env, ...env } });
+    assert.notEqual(r.status, 0, `${bad}: ${r.stdout}`);
+    assert.notEqual(r.stderr.trim(), '', `${bad}: the failure is reported`);
+    if (bad === 'missing') assert.match(r.stderr, /repin\.mjs/);
+    assert.deepEqual(w.pinFiles(), before, `${bad}: nothing was pinned`);
+    assert.equal(w.current(), w.p('base/releases/v1.261216.0'), `${bad}: the release was not switched`);
+    assert.equal(w.repin('--check').status === 0, false, `${bad}: --check reports drift`);
+  }
+});
+
+test('build-golden.sh creates its output directory and boots the broker firmware by default', () => {
+  const broker = readFileSync(new URL('../../deploy/design-verifier/vm-broker.py', import.meta.url), 'utf8');
+  const firmware = broker.match(/^BIOS = '([^']+)'$/m)[1];
+  for (const sh of ['repin.sh', 'build-golden.sh']) {
+    const source = readFileSync(new URL(`../../deploy/design-verifier/${sh}`, import.meta.url), 'utf8');
+    assert.ok(source.includes(`bios=\${BIOS:-${firmware}}`), `${sh} defaults to the broker's firmware ${firmware}`);
+  }
+  assert.match(broker, /'-machine', 'pc,accel=kvm'/);
+  const w = world();
+  w.release('1.261216.0', 1);
+  const env = { ...w.env }; delete env.BIOS;
+  const out = w.p('golden/new/dir/1.261216.0.qcow2');
+  const r = spawnSync('sh', [new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname, w.releases['1.261216.0'].stage, w.p('base.qcow2'), out], { encoding: 'utf8', env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(out));
+  assert.match(readFileSync(w.p('qemu.log'), 'utf8'), new RegExp(`-machine pc,accel=kvm -bios ${firmware} `));
+  // A guest that never reports provisioning publishes nothing.
+  w.touch('fail-qemu');
+  const failed = w.p('golden/other/1.261216.0.qcow2');
+  assert.notEqual(spawnSync('sh', [new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname, w.releases['1.261216.0'].stage, w.p('base.qcow2'), failed], { env }).status, 0);
+  assert.equal(existsSync(failed), false);
+});
+
+test('a release.json without a valid 40-hex commit is never pinned', () => {
+  for (const bad of ['', 'not-a-commit', 'C'.repeat(40), 'c'.repeat(39)]) {
+    const f = fixture();
+    writeFileSync(join(f.args.stage, 'release.json'), JSON.stringify({ version: '1.261216.0', commit: bad, target: 'linux-amd64' }));
+    assert.throws(() => verifyStage(f.args.stage, f.key), /not a linux-amd64 release/);
+  }
 });
 
 test('a runtime that does not match the release build pins is never pinned', () => {
