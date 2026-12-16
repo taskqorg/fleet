@@ -477,6 +477,7 @@ LEFT JOIN LATERAL (
  SELECT a.id FROM audit_log a WHERE a.target='task:'||t.id AND a.field='designImpactReduction' ORDER BY a.seq DESC LIMIT 1
 ) reduction ON t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('minor-ui','nonvisual')
 WHERE t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL AND t.held_by IS NULL
+ AND (t.not_before IS NULL OR t.not_before <= now())
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
  AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))

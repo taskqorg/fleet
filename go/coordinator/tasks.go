@@ -76,7 +76,7 @@ var taskRules = map[string]taskRule{
 	"recovery_fail":       {[]string{"queued", "in_progress", "waiting"}, "failed"},
 	"operator_fail":       {[]string{"in_progress", "waiting"}, "failed"},
 	"pause":               {[]string{"queued", "in_progress", "waiting"}, "paused"},
-	"hold":                {[]string{"queued"}, "paused"},
+	"hold":                {[]string{"queued", "waiting"}, "paused"},
 	"release":             {[]string{"paused"}, "previous"},
 	"resume":              {[]string{"paused"}, "previous"},
 	"retry":               {[]string{"failed"}, "queued"},
@@ -355,6 +355,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	if (trigger == "release" || trigger == "resume") && deref(t.HoldReason) == holdReasonFplan && (q.person == nil || !q.person.Owner) {
 		return "", fail(403, "Held for the agreement round (fplan): only the owner releases it")
+	}
+	if trigger == "hold" && state == "waiting" && deref(t.WaitReason) == awaitingReviewReplan {
+		return "", fail(409, "Task waiting for its review replan cannot hold")
 	}
 	if trigger == "hold" && reason != "" && reason != holdReasonFplan {
 		return "", fail(400, "Expected reason fplan")
@@ -2513,9 +2516,10 @@ type newTask struct {
 	Title, CreatedBy, DirectedBy, BlocksTaskID              string
 	CompletionRequirements                                  json.RawMessage
 	DependsOn                                               []string
-	RequireVisualImpact                                     bool   // public Fleet intake requires the caller to classify scope
-	HoldReason                                              string // fplan: Held for the owner's agreement round (fleet-pm-agent.md §4)
-	Held                                                    bool   // a Held task: paused before its first queue (fleet-pm-agent.md §4)
+	RequireVisualImpact                                     bool       // public Fleet intake requires the caller to classify scope
+	HoldReason                                              string     // fplan: Held for the owner's agreement round (fleet-pm-agent.md §4)
+	NotBefore                                               *time.Time // scheduled start (task-lifecycle.md Scheduled start)
+	Held                                                    bool       // a Held task: paused before its first queue (fleet-pm-agent.md §4)
 	Youtrack                                                *taskYoutrackLink
 }
 
@@ -2645,7 +2649,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 	}
 	if err := q.db().TaskInsert(q.ctx(), db.TaskInsertParams{ID: id, ProjectID: v.ProjectID, Title: v.Title, ExpectedOutcome: v.ExpectedOutcome, CompletionRequirements: cr,
 		ResultDestination: v.ResultDestination, CreatedBy: strPtr(v.CreatedBy), CreatedByExecutionID: createdByExec, CreatedBySessionID: createdBySess, Held: v.Held,
-		HeldBy: heldBy, HeldByName: heldByName, HoldReason: strPtr(v.HoldReason),
+		HeldBy: heldBy, HeldByName: heldByName, HoldReason: strPtr(v.HoldReason), NotBefore: pgTime(v.NotBefore),
 		DirectedBy: strPtr(v.DirectedBy), Priority: priority}); err != nil {
 		return "", err
 	}
@@ -2909,10 +2913,45 @@ func executionsPage(q *Request, f contract.ExecutionsListRequest) (contract.Exec
 	return reply, nil
 }
 
+// scheduledWait: the wait reason a task shows. A task whose start time lies ahead reads "scheduled until <time> UTC"
+// (task-lifecycle.md Scheduled start); every list view builds it with sqlScheduledWait.
+func scheduledWait(t db.Task) *string {
+	if t.NotBefore == nil || !t.NotBefore.After(time.Now()) || t.State != db.TaskStateQueued && t.State != db.TaskStateWaiting {
+		return t.WaitReason
+	}
+	return strPtr("scheduled until " + t.NotBefore.UTC().Format("2006-01-02 15:04") + " UTC")
+}
+
+// scheduledAhead: the task's start time lies after now, so nothing starts, retries or raises a Problem for it.
+func scheduledAhead(t db.Task, now time.Time) bool {
+	return t.NotBefore != nil && t.NotBefore.After(now)
+}
+
+// pgTime: a nullable time as a nullable query argument.
+func pgTime(t *time.Time) pgtype.Timestamptz {
+	if t == nil {
+		return pgtype.Timestamptz{}
+	}
+	return pgtype.Timestamptz{Time: *t, Valid: true}
+}
+
+// parseNotBefore: the RFC 3339 time of a notBefore field; empty is no schedule.
+func parseNotBefore(s string) (*time.Time, error) {
+	if s = strings.TrimSpace(s); s == "" {
+		return nil, nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return nil, fail(400, "Expected notBefore as an RFC 3339 time, for example 2026-12-23T10:00:00Z")
+	}
+	t = t.UTC()
+	return &t, nil
+}
+
 // taskItem: a task row as the list shows it, with its view's progress and open questions.
 func taskItem(t db.Task, count *int64, byState, open []byte) contract.TaskListItem {
 	return contract.TaskListItem{Id: t.ID, Code: t.Code, ProjectId: t.ProjectID, Title: t.Title, ExpectedOutcome: t.ExpectedOutcome, State: contract.TaskState(t.State),
-		WaitReason: t.WaitReason, Priority: t.Priority, CompletionRequirements: rawJSON(t.CompletionRequirements), ResultDestination: t.ResultDestination,
+		WaitReason: scheduledWait(t), NotBefore: optTime(t.NotBefore), Priority: t.Priority, CompletionRequirements: rawJSON(t.CompletionRequirements), ResultDestination: t.ResultDestination,
 		DeliveryMethod: rawJSON(t.DeliveryMethod), AcceptedBy: t.AcceptedBy, AcceptedAt: optTime(t.AcceptedAt), AcceptedArtifactIds: t.AcceptedArtifactIds,
 		CreatedBy: t.CreatedBy, DirectedBy: t.DirectedBy, RequestedBy: t.RequestedBy, TakenFrom: t.TakenFrom, CreatedAt: timeText(t.CreatedAt),
 		UpdatedAt: timeText(t.UpdatedAt), PauseReason: t.PauseReason, HeldBy: t.HeldBy, HeldByName: t.HeldByName, HoldReason: t.HoldReason,
@@ -3003,7 +3042,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		return none, err
 	}
 	it := taskItem(t, v.ExecutionCount, v.ExecutionsByState, v.OpenQuestions)
-	d := contract.TaskDetail{Id: it.Id, Code: it.Code, ProjectId: it.ProjectId, Title: it.Title, ExpectedOutcome: it.ExpectedOutcome, State: it.State, WaitReason: it.WaitReason,
+	d := contract.TaskDetail{Id: it.Id, Code: it.Code, ProjectId: it.ProjectId, Title: it.Title, ExpectedOutcome: it.ExpectedOutcome, State: it.State, WaitReason: it.WaitReason, NotBefore: it.NotBefore,
 		Priority: it.Priority, CompletionRequirements: it.CompletionRequirements, ResultDestination: it.ResultDestination, DeliveryMethod: it.DeliveryMethod,
 		AcceptedBy: it.AcceptedBy, AcceptedAt: it.AcceptedAt, AcceptedArtifactIds: it.AcceptedArtifactIds, CreatedBy: it.CreatedBy, DirectedBy: it.DirectedBy,
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
@@ -3479,6 +3518,16 @@ func init() {
 			}
 		}
 		set := db.TaskUpdateFieldsParams{ID: id}
+		if r.NotBefore != nil {
+			nb, err := parseNotBefore(*r.NotBefore)
+			if err != nil {
+				return none, err
+			}
+			if !openTask[string(t.State)] {
+				return none, fail(409, "Task is closed")
+			}
+			set.SetNotBefore, set.NotBefore = true, pgTime(nb)
+		}
 		const maxTextLength = 4000
 		for _, f := range []struct {
 			name string
@@ -3505,7 +3554,7 @@ func init() {
 				return none, fail(409, "The live check is bound to a registered installation.")
 			}
 		}
-		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil {
+		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil || set.SetNotBefore {
 			if err := q.db().TaskUpdateFields(q.ctx(), set); err != nil {
 				return none, err
 			}
@@ -3517,6 +3566,15 @@ func init() {
 			}
 			if err := wakeTask(q, id); err != nil {
 				return none, err
+			}
+			if set.SetNotBefore {
+				// A Problem continuation deferred to the old time is due again: it re-reads the new schedule.
+				if err := exec(q, `UPDATE task_wake SET attempts=0,next_attempt_at=now() WHERE task_id=$1 AND kind='problem-task' AND disposition IS NULL AND next_attempt_at>now()`, id); err != nil {
+					return none, err
+				}
+				if err := kitNotify(q, taskWakeQueue); err != nil {
+					return none, err
+				}
 			}
 		}
 		return taskDetail(q, id)

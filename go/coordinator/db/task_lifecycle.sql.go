@@ -1698,6 +1698,7 @@ func (q *Queries) TaskLiveCheckAttestations(ctx context.Context, taskID string) 
 const taskLivenessDue = `-- name: TaskLivenessDue :many
 SELECT t.id FROM task t
 WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL AND t.held_by IS NULL
+ AND (t.not_before IS NULL OR t.not_before <= now())
  AND t.updated_at<=$1::timestamptz
  AND ($2::text IS NULL OR t.id=$2::text)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.tombstoned_at IS NULL
@@ -1920,7 +1921,7 @@ func (q *Queries) TaskOutcomeGaps(ctx context.Context, arg TaskOutcomeGapsParams
 }
 
 const taskOutcomeInputs = `-- name: TaskOutcomeInputs :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, p.proof, coalesce(p.verification_key, '')::text AS verification_key,
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, p.proof, coalesce(p.verification_key, '')::text AS verification_key,
  EXISTS (
   SELECT 1 FROM question q
   WHERE q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
@@ -1989,6 +1990,7 @@ func (q *Queries) TaskOutcomeInputs(ctx context.Context, arg TaskOutcomeInputsPa
 			&i.Task.DeliveredResult,
 			&i.Task.AcceptanceEvidence,
 			&i.Task.HoldReason,
+			&i.Task.NotBefore,
 			&i.Proof,
 			&i.VerificationKey,
 			&i.WaitsForViewer,
