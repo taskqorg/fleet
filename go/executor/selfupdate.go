@@ -139,13 +139,16 @@ func pollFields(a answer) (bool, *string) {
 	return ok, &perr
 }
 
+// updateStateRead is localUpdateState's read (a var so a test can hang it).
+var updateStateRead = os.ReadFile
+
 // localUpdateState: <data dir>/update/update-state.json (written by fleet-update), empty when unavailable.
 func localUpdateState(root string) contract.UpdateStateFile {
 	var st struct {
 		Last               *contract.UpdateResult `json:"last"`
 		FirstExecutorProbe json.RawMessage        `json:"firstExecutorProbe"`
 	}
-	b, err := os.ReadFile(filepath.Join(root, "update", "update-state.json"))
+	b, err := updateStateRead(filepath.Join(root, "update", "update-state.json"))
 	if err != nil || json.Unmarshal(b, &st) != nil {
 		return contract.UpdateStateFile{}
 	}

@@ -291,6 +291,9 @@ func runExecutor() error {
 	} else {
 		fmt.Fprintf(os.Stderr, "executor: report reader unavailable, the report reads the main journal handle: %v\n", err)
 	}
+	// The release paths are read once here, before any poll: the poll never makes the first read.
+	releaseHarnesses()
+	releaseTools()
 	startTelemetry(root, odb, host)
 	spawnOutbox(odb, url, token, host)
 	if err := os.MkdirAll(sessions, 0o700); err != nil {
@@ -626,7 +629,7 @@ func (e *executor) pollWait(ctx context.Context, wait time.Duration) (*pollReply
 }
 
 func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush bool) (*pollReply, *updateSignal, error) {
-	v, roots := version, reportedRoots()
+	v, roots := version, reportedRootsCached()
 	_, offset := time.Now().Zone() // seconds east of UTC: the coordinator's daily update window is in local time
 	offsetMinutes := int64(offset / 60)
 	browserReady, browserProblems := e.productionBrowserStatus()
@@ -639,9 +642,12 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	}
 	platformID := contract.Platform(platform())
 	if platformID == contract.PlatformLinux {
-		caps = append(caps, e.captureStageCapabilities(e.pollDB(), active, captureStageReady)...)
+		stages, _ := captureStageCall.run(pollProbeBound+journalReadTimeout, func() []string {
+			return e.captureStageCapabilities(e.pollDB(), active, captureStageReady)
+		})
+		caps = append(caps, stages...)
 	}
-	if e.host == contract.DesignCaptureHost && captureBrokerReady() {
+	if e.host == contract.DesignCaptureHost && captureBrokerReadyBounded() {
 		caps = append(caps, contract.DesignCaptureCapability)
 	}
 	browserTargets := e.projectSiteStatus(active)
@@ -660,7 +666,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 			fmt.Fprintf(os.Stderr, "executor: outbox observation unavailable: %v\n", err)
 		}
 	}
-	update := localUpdateState(e.root)
+	update := updateStateCached(e.root)
 	body.Update = update.Last
 	if runtime.GOOS == "darwin" {
 		body.UpdateDrainBlocker = e.updateDrainBlocker(ctx, e.pollDB())

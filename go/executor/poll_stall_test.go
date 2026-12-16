@@ -442,6 +442,13 @@ func TestPollKeepsGoingWhileHostPathStatHangs(t *testing.T) {
 func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 	release := make(chan struct{})
 	prevVolume, prevStat, prevSlow := hostVolumeRead, versionStat, probeSlowAfter
+	prevUpdate, prevEval, prevBroker := updateStateRead, evalSymlinks, captureBrokerProbe
+	updateStateRead = func(string) ([]byte, error) { <-release; return nil, fs.ErrNotExist }
+	evalSymlinks = func(string) (string, error) { <-release; return "", fs.ErrNotExist }
+	captureBrokerProbe = func() bool { <-release; return false }
+	t.Setenv("FLEET_PROJECT_ROOTS", t.TempDir())
+	updateStateSample.reset()
+	rootsSample.reset()
 	hostVolumeRead = func(string) (*float64, *float64) { <-release; return nil, nil }
 	versionStat = func(string) (os.FileInfo, error) { <-release; return nil, fs.ErrNotExist }
 	probeSlowAfter = 20 * time.Millisecond
@@ -452,6 +459,9 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 	gitConnectionsReadDir = func(string) ([]os.DirEntry, error) { <-release; return nil, nil }
 	t.Cleanup(func() {
 		hostVolumeRead, versionStat, probeSlowAfter, gitConnectionsReadDir = prevVolume, prevStat, prevSlow, prevReadDir
+		updateStateRead, evalSymlinks, captureBrokerProbe = prevUpdate, prevEval, prevBroker
+		updateStateSample.reset()
+		rootsSample.reset()
 		toolVersionsSample.reset()
 		gitConnectionsSample.reset()
 	})
@@ -469,6 +479,7 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 		t.Fatal("git connections waited on the hung read")
 	}
 	e, sent := pollFixture(t, true)
+	e.host = contract.DesignCaptureHost // the broker socket check runs on this host's poll
 	t.Cleanup(func() { // runs before the hooks are restored: every probe goroutine has finished reading them
 		for {
 			e.loadMu.Lock()
@@ -480,6 +491,17 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 			gitConnectionsSample.mu.Lock()
 			busy = busy || gitConnectionsSample.running
 			gitConnectionsSample.mu.Unlock()
+			for _, s := range []*pollSample[contract.UpdateStateFile]{updateStateSample} {
+				s.mu.Lock()
+				busy = busy || s.running
+				s.mu.Unlock()
+			}
+			rootsSample.mu.Lock()
+			busy = busy || rootsSample.running
+			rootsSample.mu.Unlock()
+			captureBrokerCall.mu.Lock()
+			busy = busy || captureBrokerCall.busy
+			captureBrokerCall.mu.Unlock()
 			cliObservationsMu.Lock()
 			for _, o := range cliObservations {
 				busy = busy || !o.checking.IsZero()
@@ -497,6 +519,9 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 		req := <-sent
 		if req.Load == nil || req.Load.DiskFree != nil || req.Load.MemFree != nil {
 			t.Fatalf("load while its sampler hangs = %+v, want memory and disk unknown", req.Load)
+		}
+		if req.ProjectRoots != nil || req.Update != nil || slices.Contains(req.Capabilities, contract.DesignCaptureCapability) {
+			t.Fatalf("hung reads sent as values: roots %v update %v caps %v", req.ProjectRoots, req.Update, req.Capabilities)
 		}
 		for _, v := range req.ToolVersions {
 			if v.Observed != nil {

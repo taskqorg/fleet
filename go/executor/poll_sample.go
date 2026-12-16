@@ -87,3 +87,69 @@ func gitConnectionsCached(dir string) []string {
 	}
 	return v
 }
+
+// boundedCall runs a probe that needs the poll's current inputs: the poll waits at most its bound, and while one call
+// is still running (hung) the next poll does not start another and answers unknown at once.
+type boundedCall[T any] struct {
+	name string
+	mu   sync.Mutex
+	busy bool
+}
+
+func (b *boundedCall[T]) run(bound time.Duration, fn func() T) (T, bool) {
+	var zero T
+	b.mu.Lock()
+	if b.busy {
+		b.mu.Unlock()
+		return zero, false
+	}
+	b.busy = true
+	b.mu.Unlock()
+	got := make(chan T, 1)
+	errtrack.Go("poll.bounded."+b.name, func() {
+		v := fn()
+		b.mu.Lock()
+		b.busy = false
+		b.mu.Unlock()
+		got <- v
+	})
+	select {
+	case v := <-got:
+		return v, true
+	case <-time.After(bound):
+		fmt.Fprintf(os.Stderr, "executor: %s probe did not answer within %s; the poll reports it as unknown\n", b.name, bound)
+		return zero, false
+	}
+}
+
+const pollProbeBound = time.Second
+
+var (
+	updateStateSample = &pollSample[contract.UpdateStateFile]{name: "update-state", every: 5 * time.Second, stale: 2 * time.Minute}
+	rootsSample       = &pollSample[[]string]{name: "project-roots", every: 30 * time.Second, stale: 5 * time.Minute}
+	captureBrokerCall = &boundedCall[bool]{name: "capture-broker"}
+	captureStageCall  = &boundedCall[[]string]{name: "capture-stages"}
+	// captureBrokerProbe is the broker socket check (a var so a test can hang it).
+	captureBrokerProbe = captureBrokerReady
+)
+
+// updateStateCached: update-state.json for the poll; empty (unknown) until a read answered recently.
+func updateStateCached(root string) contract.UpdateStateFile {
+	v, _ := updateStateSample.get(func() contract.UpdateStateFile { return localUpdateState(root) })
+	return v
+}
+
+// reportedRootsCached: the project roots for the poll; nil (unknown) until they were resolved recently.
+func reportedRootsCached() []string {
+	v, ok := rootsSample.get(reportedRoots)
+	if !ok {
+		return nil
+	}
+	return v
+}
+
+// captureBrokerReadyBounded: the broker socket check, unknown (false: not advertised) when it does not answer in time.
+func captureBrokerReadyBounded() bool {
+	v, _ := captureBrokerCall.run(pollProbeBound, captureBrokerProbe)
+	return v
+}
