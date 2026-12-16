@@ -1003,16 +1003,19 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 		}
 	}
 	// A host that stopped polling cannot acknowledge the stop: settle the run here. The stop command stays pending, so
-	// a returning host still stops its process; its late receipts reach a terminal run and are refused.
-	if known && !neverHandedOut && !e.terminal() && e.HostID != nil && (e.State == "running" || e.State == "waiting" || e.State == "preparing") {
-		var persisted *time.Time
-		if obsv, err := q.db().HostObservationOf(q.ctx(), *e.HostID); err == nil {
-			persisted = obsv.LastSeenAt
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+	// a returning host still stops its process; its late reports are refused (hostOfflineLost).
+	if known && !neverHandedOut && !e.terminal() && e.HostID != nil {
+		offline, err := q.db().ExecutionOfflineReclaimable(q.ctx(), db.ExecutionOfflineReclaimableParams{ID: id, OfflineSecs: hostOfflineRunLimit.Seconds()})
+		if err != nil {
 			return rep, err
 		}
-		if _, offline := hostOfflineSince(q.app, *e.HostID, persisted, hostStaleMs*time.Millisecond); offline && persisted != nil {
+		if offline {
+			var persisted *time.Time
+			if obsv, err := q.db().HostObservationOf(q.ctx(), *e.HostID); err == nil {
+				persisted = obsv.LastSeenAt
+			}
 			e.State, e.StopDetail = "cancelled", hostOfflineText(*e.HostID, persisted)
+			e.rest["hostOfflineLost"] = jsonBytes(true)
 		}
 	}
 	if err := executionPut(q, &e); err != nil {

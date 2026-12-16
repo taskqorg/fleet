@@ -922,13 +922,7 @@ SELECT t.id, t.code, t.title, x.since AS stall_since,
   (SELECT o.last_seen_at FROM host_observation o WHERE o.id=x.host_id)::timestamptz AS host_last_seen
 FROM task t JOIN LATERAL (
   SELECT ax.id, ax.state, ax.host_id, ax.wait_reason, ax.data,
-    (ax.host_id IS NOT NULL AND coalesce(ax.wait_reason,ax.data->>'waitReason','')<>'artifacts'
-      AND (ax.state IN ('running','waiting') OR (ax.state='preparing' AND EXISTS (SELECT 1 FROM command c
-        WHERE c.execution_id=ax.id AND c.kind='start'
-          AND (c.status IN ('accepted','started','unknown') OR (c.status='pending' AND c.handed_out)))))
-      AND EXISTS (SELECT 1 FROM host_observation o WHERE o.id=ax.host_id AND o.last_seen_at IS NOT NULL)
-      AND NOT EXISTS (SELECT 1 FROM host_observation o WHERE o.id=ax.host_id
-        AND o.last_seen_at > now() - make_interval(secs => $4::float8))) AS host_offline,
+    execution_offline_reclaimable(ax, $4::float8) AS host_offline,
     coalesce(
     CASE WHEN ax.state='preparing' AND ax.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$'
       THEN to_timestamp((ax.data->>'createdAt')::float8 / 1000)

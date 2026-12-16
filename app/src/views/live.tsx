@@ -14,6 +14,7 @@ import {
   statesOf, openStates,
   timeOf, usdOf,
 } from '../../../packages/ui/src/index.ts';
+import { liveStallReason } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds, noProject } from '../prefs.ts';
@@ -75,14 +76,6 @@ function buckets<T>(items: readonly T[], at: (x: T) => number | null, now: numbe
 }
 /** Delivery stages as the shared stage chip names them (registry stages). */
 const STAGE = CHIP_STAGE;
-function liveStallLabel(kind: string): string {
-  switch (kind) {
-    case 'blocked': return 'Work blocked';
-    case 'idle': return 'No recent activity';
-    case 'question': return 'Answer overdue';
-    default: return 'Task stalled';
-  }
-}
 const IN_FLIGHT = new Set<DeliveryStage>(['pr_ci', 'mq_wait', 'mq_ci', 'releasing', 'installing']);
 
 /** One problem on Live: repeats of a cause on a host collapse into one with ×N (OR-58). */
@@ -594,7 +587,7 @@ export function Live(props: { wall: boolean }) {
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
                       workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
                       state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined}
-                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={item.kind === 'host_offline' ? item.reason : liveStallLabel(item.kind)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show>}
+                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallReason(item)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show>}
                       time={stall() ? <LiveStallAge since={stall()!.since - offset()} /> : undefined} />} />;
                 }}</For>
               </ul>

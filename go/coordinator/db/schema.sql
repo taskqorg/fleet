@@ -2222,6 +2222,7 @@ CREATE TABLE youtrack_task (
   "issue_resolved" boolean
 );
 CREATE FUNCTION classify_question(kind text, data jsonb) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION execution_offline_reclaimable(x execution, offline_secs double precision) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_conn_meta_all() RETURNS TABLE(id text, provider text) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_conversation_state(sid text) RETURNS TABLE(state text) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_deleted_projects() RETURNS text[] LANGUAGE sql AS $$ SELECT NULL $$;

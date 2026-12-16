@@ -41,6 +41,24 @@ AS $function$
   END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.execution_offline_reclaimable(x execution, offline_secs double precision)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'public'
+AS $function$
+ -- The one definition of a run no offline host can finish: running, waiting (not for artifacts), or preparing once its
+ -- start was handed out, on a host last seen before offline_secs ago. A host never observed has no last-seen time.
+ SELECT x.kind='agent_run' AND x.host_id IS NOT NULL
+  AND coalesce(x.wait_reason, x.data->>'waitReason', '') IS DISTINCT FROM CASE WHEN x.state='waiting' THEN 'artifacts' END
+  AND (x.state IN ('running','waiting') OR (x.state='preparing' AND EXISTS (
+   SELECT 1 FROM command c WHERE c.execution_id=x.id AND c.kind='start'
+    AND (c.status IN ('accepted','started','unknown') OR (c.status='pending' AND c.handed_out)))))
+  AND EXISTS (SELECT 1 FROM host_observation o WHERE o.id=x.host_id AND o.last_seen_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM host_observation o WHERE o.id=x.host_id
+   AND o.last_seen_at > now() - make_interval(secs => offline_secs))
+$function$;
+
 CREATE OR REPLACE FUNCTION public.execution_spend_on_conn()
  RETURNS trigger
  LANGUAGE plpgsql

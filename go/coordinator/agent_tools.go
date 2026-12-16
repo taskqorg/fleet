@@ -264,7 +264,7 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	}
 	superseded := es[len(es)-1].ID != eid
 	abandoned := abandonedAgentRun(locked.Kind, locked.State, locked.Observation, locked.Problem)
-	if abandoned && e.rest["hostOfflineLost"] != nil {
+	if e.rest["hostOfflineLost"] != nil {
 		// The host stopped polling and the run was reclaimed: its report cannot bind the task, replaced or not.
 		return reject("stale_dispatch", fmt.Sprintf("Execution %s was lost when its host went offline.", eid))
 	}

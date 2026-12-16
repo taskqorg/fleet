@@ -798,13 +798,7 @@ WITH flagged AS (
      AND jsonb_typeof(h.payload->'activeExecutions')='array' AND NOT (h.payload->'activeExecutions' ? execution.id)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < h.last_seen_at - make_interval(secs => $2::float8)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => $2::float8))) AS is_missing_active,
-  (kind='agent_run' AND host_id IS NOT NULL
-   AND (state='running' OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')
-    OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id
-     AND c.kind='start' AND (c.status IN ('accepted','started','unknown') OR (c.status='pending' AND c.handed_out)))))
-   AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => $3::float8)
-   AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
-    AND h.last_seen_at > now() - make_interval(secs => $3::float8))) AS is_host_offline,
+  execution_offline_reclaimable(execution, $3::float8) AS is_host_offline,
   (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => $2::float8)
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
@@ -1783,6 +1777,23 @@ func (q *Queries) DispWorktreeRemoved(ctx context.Context, arg DispWorktreeRemov
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const executionOfflineReclaimable = `-- name: ExecutionOfflineReclaimable :one
+SELECT execution_offline_reclaimable(e, $1::float8)::boolean AS reclaimable FROM execution e WHERE e.id=$2::text
+`
+
+type ExecutionOfflineReclaimableParams struct {
+	OfflineSecs float64
+	ID          string
+}
+
+// Whether the run is one no offline host can finish (execution_offline_reclaimable): the stop settles it here.
+func (q *Queries) ExecutionOfflineReclaimable(ctx context.Context, arg ExecutionOfflineReclaimableParams) (bool, error) {
+	row := q.db.QueryRow(ctx, executionOfflineReclaimable, arg.OfflineSecs, arg.ID)
+	var reclaimable bool
+	err := row.Scan(&reclaimable)
+	return reclaimable, err
 }
 
 const hostsDraining = `-- name: HostsDraining :many

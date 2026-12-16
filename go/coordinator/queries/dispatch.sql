@@ -228,13 +228,7 @@ WITH flagged AS (
      AND jsonb_typeof(h.payload->'activeExecutions')='array' AND NOT (h.payload->'activeExecutions' ? execution.id)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < h.last_seen_at - make_interval(secs => @closed_grace_secs::float8)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8))) AS is_missing_active,
-  (kind='agent_run' AND host_id IS NOT NULL
-   AND (state='running' OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')
-    OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id
-     AND c.kind='start' AND (c.status IN ('accepted','started','unknown') OR (c.status='pending' AND c.handed_out)))))
-   AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @host_offline_run_secs::float8)
-   AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
-    AND h.last_seen_at > now() - make_interval(secs => @host_offline_run_secs::float8))) AS is_host_offline,
+  execution_offline_reclaimable(execution, @host_offline_run_secs::float8) AS is_host_offline,
   (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
@@ -558,3 +552,7 @@ UPDATE task SET wait_reason=sqlc.narg(wait_reason), updated_at=now() WHERE id= @
 SELECT id, coalesce(jsonb_array_length(CASE WHEN jsonb_typeof(payload->'activeExecutions') = 'array' THEN payload->'activeExecutions' END), 0)::int AS runs
 FROM host_observation WHERE jsonb_typeof(payload->'drain') = 'object'
  AND last_seen_at > now() - make_interval(secs => @secs::float8) ORDER BY seq;
+
+-- name: ExecutionOfflineReclaimable :one
+-- Whether the run is one no offline host can finish (execution_offline_reclaimable): the stop settles it here.
+SELECT execution_offline_reclaimable(e, @offline_secs::float8)::boolean AS reclaimable FROM execution e WHERE e.id=sqlc.arg(id)::text;
