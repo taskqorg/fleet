@@ -1,12 +1,18 @@
 // Unprivileged producer of candidate input evidence. CI does not use it to issue design-approval.
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildScene, repository } from './scene-build.mjs';
 import { readScenes } from './scenes.ts';
 
 import { designImpact } from './design-impact.mjs';
+import { appImports } from './design-app-imports.mjs';
 export { designImpact } from './design-impact.mjs';
+
+// Same impact as the protected verifier: files outside the rendered-app prefixes that the app imports count as rendered.
+export async function candidateImpact(paths, scenes, files, read) {
+  return designImpact(paths, scenes, await appImports(files, read));
+}
 
 const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' });
 
@@ -21,7 +27,11 @@ if (process.argv[1] === import.meta.filename) {
   const mergeBase = git('merge-base', base, head).trim();
   if (kind === 'merge_group' && mergeBase !== base) throw new Error('Merge-group base is not an ancestor of the candidate');
   const paths = git('diff', '--no-renames', '--name-only', '-z', mergeBase, head).split('\0').filter(Boolean);
-  const { affected, unknown } = designImpact(paths, readScenes(repository));
+  // The tree is clean and equals the head, so the working files are the head's files.
+  const files = git('ls-files', '-z').split('\0').filter(Boolean);
+  const { affected, unknown } = await candidateImpact(paths, readScenes(repository), files, path => {
+    try { return readFileSync(resolve(repository, path), 'utf8'); } catch { return undefined; }
+  });
   const cases = [];
   for (const scene of affected) {
     for (const state of Object.keys(scene.states)) {

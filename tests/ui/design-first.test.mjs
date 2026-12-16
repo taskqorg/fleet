@@ -12,7 +12,7 @@ import { buildScene, repository } from '../../packages/ui/scripts/scene-build.mj
 import { captureMatrix, captureScene } from '../../packages/ui/scripts/capture-scene.mjs';
 import { packetDigest, verifyDesignEvidence } from '../../packages/ui/scripts/design-evidence.mjs';
 import { appImports, candidates } from '../../packages/ui/scripts/design-app-imports.mjs';
-import { designImpact } from '../../packages/ui/scripts/design-candidate.mjs';
+import { designImpact, candidateImpact } from '../../packages/ui/scripts/design-candidate.mjs';
 import { problemsInSource } from '../../packages/ui/scripts/design-sources.mjs';
 
 test('scene discovery orders disjoint additions and rejects duplicate routes and missing backlinks', t => {
@@ -375,4 +375,12 @@ test('the protected GitHub check signature is read back by App, receipt and exac
   for (const override of [{ app: { id: 456 } }, { head_sha: 'b'.repeat(40) }, { external_id: hashA }, { conclusion: 'neutral' }]) {
     assert.throws(() => readDesignCheckReceipt({ ...row, ...override }, expected), /did not match/);
   }
+});
+
+test('candidate report uses the app import walk like the protected verifier', async () => {
+  const scenes = readScenes(repository);
+  const files = { 'app/src/errors.ts': "import data from '../../config/bugsink.json';", 'config/bugsink.json': '{}', 'config/other.json': '{}' };
+  const run = paths => candidateImpact(paths, scenes, Object.keys(files), path => files[path]);
+  assert.deepEqual((await run(['config/bugsink.json'])).unknown, ['config/bugsink.json']);
+  assert.deepEqual(await run(['config/other.json']), { affected: [], unknown: [] });
 });
