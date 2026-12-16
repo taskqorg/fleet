@@ -2659,6 +2659,9 @@ func insertTask(q *Request, v newTask) (string, error) {
 		DirectedBy: strPtr(v.DirectedBy), Priority: priority}); err != nil {
 		return "", err
 	}
+	if err := recordTaskRequirements(q, id); err != nil {
+		return "", err
+	}
 	for _, d := range v.DependsOn {
 		if _, err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: id, DependsOn: d, ProjectID: v.ProjectID}); err != nil {
 			return "", err
@@ -3519,6 +3522,11 @@ func init() {
 			}
 		}
 		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil {
+			if set.ExpectedOutcome != nil {
+				if err := recordTaskRequirements(q, id); err != nil {
+					return none, err
+				}
+			}
 			if err := q.db().TaskUpdateFields(q.ctx(), set); err != nil {
 				return none, err
 			}
