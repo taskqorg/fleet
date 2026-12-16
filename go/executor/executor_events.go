@@ -376,6 +376,8 @@ func (e *executor) stores() ([]contract.StoreReport, json.RawMessage) {
 	if e.storeCfg == nil {
 		return []contract.StoreReport{}, nil
 	}
+	e.storeMu.Lock()
+	defer e.storeMu.Unlock()
 	if e.storeAt.IsZero() || time.Since(e.storeAt) >= 15*time.Second {
 		e.storeAt = time.Now()
 		reports, trace := storeReport(e.storeCfg)

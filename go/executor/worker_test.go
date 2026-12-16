@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -745,7 +746,7 @@ func TestWorkerRetainsAntigravityQuotaObservationAcrossRestart(t *testing.T) {
 	if err := e.db.QueryRow(`SELECT worker_seq FROM launches WHERE execution=?`, execution).Scan(&checkpoint); err != nil || checkpoint != 0 {
 		t.Fatalf("checkpoint after failed commit = %d: %v", checkpoint, err)
 	}
-	if got, err := e.localAntigravityQuota(account); err != nil || got != oldReset {
+	if got, err := e.localAntigravityQuota(context.Background(), e.db, account); err != nil || got != oldReset {
 		t.Fatalf("quota after failed commit = %d, want %d: %v", got, oldReset, err)
 	}
 	if _, err := e.db.Exec("DROP TRIGGER fail_quota_event"); err != nil {

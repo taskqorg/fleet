@@ -806,7 +806,8 @@ WITH flagged AS (
    AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
     AND h.last_seen_at > now() - make_interval(secs => $4::float8))) AS lost_retirement_host,
   (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => $5::float8)
-   AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds')) AS is_silent_host_job,
+   AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds'
+    AND jsonb_typeof(h.payload->'activeExecutions')='array')) AS is_silent_host_job,
   (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR
    (CASE WHEN pg_input_is_valid(data->>'stopRequested', 'boolean') THEN (data->>'stopRequested')::boolean ELSE false END AND EXISTS (SELECT 1 FROM command c
    WHERE c.execution_id=execution.id AND c.kind='stop' AND c.status IN ('pending','unknown'))))

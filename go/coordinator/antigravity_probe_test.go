@@ -93,3 +93,56 @@ func TestAntigravitySandboxProbeProblemThroughPoll(t *testing.T) {
 	check("closed", 1)
 	refused(false)
 }
+
+// The executor's heartbeat poll (?report=1) drops its reply, so it hands nothing out: a pending start stays
+// unhanded until the command loop's own poll (fleet-system-management.md#hosts).
+func TestReportOnlyPollHandsOutNothing(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "report-only"
+	secret := e.registerHost(t, host)
+	headers := map[string]string{"Authorization": "Bearer " + secret}
+	probe := &contract.AntigravitySandboxProbe{CheckedAt: ptr(int64(2)), Ok: ptr(true)}
+	poll := func(path string) map[string]any {
+		t.Helper()
+		request := contract.PollRequest{
+			HostId: host, Platform: contract.PlatformLinux,
+			Capabilities: []string{string(contract.CapabilityAntigravitySandboxWriteV1)}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
+			ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{}, AntigravitySandboxProbe: probe,
+		}
+		code, reply := e.callJSON(t, "POST", path, request, headers)
+		if code != 200 {
+			t.Fatalf("poll %d: %v", code, reply)
+		}
+		return reply
+	}
+	poll("/api/hosts/poll")
+	runID, commandID := newID(), newID()
+	if err := e.app.store.Write(e.ctx, nil, []string{"host:" + host}, func(q *Request) error {
+		const project = "specq"
+		if err := executionWrite(q, &agentExecution{ID: runID, ProjectID: project, HostID: ptr(host), State: "preparing",
+			Actor: "program-worker", CreatedAt: nowMs()}); err != nil {
+			return err
+		}
+		payload := contract.StartPayload{ProjectId: ptr(project), Harness: ptr("antigravity"),
+			AgentConfig: map[string]json.RawMessage{"settings": json.RawMessage(`{"mode":"accept-edits","sandbox":true}`)}}
+		return commandPut(q, &agentCommand{ID: commandID, ExecutionID: runID, ProjectID: project, HostID: host, Kind: "start",
+			Status: "pending", HandedOut: new(bool), Payload: jsonBytes(payload)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handedOut := func(want bool) {
+		t.Helper()
+		var got bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id=$1", commandID).Scan(&got); err != nil || got != want {
+			t.Fatalf("start handed_out = %v, want %v: %v", got, want, err)
+		}
+	}
+	if r := poll("/api/hosts/poll?report=1"); r["commands"] != nil && len(r["commands"].([]any)) != 0 {
+		t.Fatalf("report-only poll carried commands: %v", r["commands"])
+	}
+	handedOut(false)
+	if r := poll("/api/hosts/poll"); r["commands"] == nil || len(r["commands"].([]any)) != 1 {
+		t.Fatalf("command loop poll commands = %v, want the start", r["commands"])
+	}
+	handedOut(true)
+}

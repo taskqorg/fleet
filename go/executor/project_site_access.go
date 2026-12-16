@@ -137,7 +137,7 @@ func (e *executor) projectSiteStatus(active []string) []contract.BrowserTargetOb
 	cutoff := time.Now().Add(-contract.SiteAccessEvidenceAge).UnixMilli()
 	out := make([]contract.BrowserTargetObservation, 0, len(health.proof))
 	for key, proof := range health.proof {
-		if proof.StartedAt < cutoff && (key.execution == "" || !slices.Contains(active, key.execution)) {
+		if active != nil && proof.StartedAt < cutoff && (key.execution == "" || !slices.Contains(active, key.execution)) {
 			delete(health.proof, key)
 			continue
 		}

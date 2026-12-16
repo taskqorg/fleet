@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -265,7 +266,7 @@ func (e *executor) observeLaunchDrain(ctx context.Context) func(context.Context,
 }
 
 func (e *executor) drainingOrphans(ctx context.Context) ([]orphanedLaunch, error) {
-	launches, err := e.orphanedLaunches(ctx)
+	launches, err := e.orphanedLaunches(ctx, e.db)
 	if err != nil {
 		return nil, err
 	}
@@ -382,18 +383,23 @@ func (e *executor) launchDrainDetail(ctx context.Context, l orphanedLaunch) stri
 	return detail + fmt.Sprintf("Unresolved PIDs %v.", pids)
 }
 
-func (e *executor) updateDrainBlocker(ctx context.Context) *string {
+func (e *executor) updateDrainBlocker(ctx context.Context, db *sql.DB) *string {
+	if db == nil {
+		return nil
+	}
 	detail := ""
+	ctx, cancel := context.WithTimeout(ctx, journalReadTimeout)
+	defer cancel()
 	if reports := e.drainLaunchProblems.Load(); reports == nil {
 		// After a poller restart the timeout count is unknown. An orphan
 		// still present must not clear the previous poller's Problem.
 		var orphan bool
-		if err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launches l LEFT JOIN commands c ON c.id=l.command
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launches l LEFT JOIN commands c ON c.id=l.command
 			WHERE c.id IS NULL OR c.terminal=1)`).Scan(&orphan); err != nil || orphan {
 			return nil
 		}
 	} else if len(*reports) > 0 {
-		launches, err := e.orphanedLaunches(ctx)
+		launches, err := e.orphanedLaunches(ctx, db)
 		if err != nil {
 			return nil
 		}

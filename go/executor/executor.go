@@ -33,7 +33,11 @@ type executor struct {
 	updateDrain   updatedrain.Gate
 	stopCtx       context.Context
 	db            *sql.DB
-	ex            execer // db, or the open transaction
+	sweeping      atomic.Bool
+	obsDB         *sql.DB      // the host report's own journal reader: a WAL read never waits behind e.db's transaction
+	lastSendMs    atomic.Int64 // when the last host poll left for the coordinator; the stall watchdog reads it
+	hostRemoved   atomic.Bool  // the heartbeat saw 410 host-removed; the command loop runs the removal shutdown
+	ex            execer       // db, or the open transaction
 	root          string
 	url           string
 	token         string
@@ -44,6 +48,7 @@ type executor struct {
 	harnessCache  map[string]M
 	storeCfg      *storeFile
 	declared      []string
+	storeMu       sync.Mutex // the heartbeat and the command loop both build polls
 	storeAt       time.Time
 	storeLast     []contract.StoreReport
 	browserHealth productionBrowserHealth
@@ -279,6 +284,12 @@ func runExecutor() error {
 	if err != nil {
 		return err
 	}
+	if r, err := openJournalReader(journal); err == nil {
+		defer r.Close()
+		e.obsDB = r
+	} else {
+		fmt.Fprintf(os.Stderr, "executor: report reader unavailable, the report reads the main journal handle: %v\n", err)
+	}
 	startTelemetry(root, odb, host)
 	spawnOutbox(odb, url, token, host)
 	if err := os.MkdirAll(sessions, 0o700); err != nil {
@@ -290,6 +301,7 @@ func runExecutor() error {
 	stopCtx, cancelStop := context.WithCancel(context.Background())
 	defer cancelStop()
 	e.stopCtx = stopCtx
+	e.heartbeat(stopCtx, 10*time.Second, heartbeatAfter, pollStallAfter)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	errtrack.Go("signals", func() { <-sig; shutdown.Store(true); cancelStop() })
@@ -308,7 +320,7 @@ func runExecutor() error {
 	if reconcileErr != nil {
 		return reconcileErr
 	}
-	if errors.Is(startupErr, errHostRemoved) {
+	if errors.Is(startupErr, errHostRemoved) || e.hostRemoved.Load() {
 		e.stopRemovedHost()
 		return nil
 	}
@@ -336,6 +348,10 @@ func runExecutor() error {
 			status("done", "")
 			return nil
 		}
+		if e.hostRemoved.Load() {
+			e.stopRemovedHost()
+			return nil
+		}
 		if err := e.tick(); err != nil {
 			status("error", "")
 			return err
@@ -359,7 +375,7 @@ func runExecutor() error {
 			status("error", "")
 			return failed.error
 		}
-		if errors.Is(err, errHostRemoved) {
+		if errors.Is(err, errHostRemoved) || e.hostRemoved.Load() {
 			// The owner removed this host (fleet-system-management.md, Hosts): stop polling and exit 0, so the unit's
 			// Restart=on-failure does not start it again.
 			e.stopRemovedHost()
@@ -492,33 +508,61 @@ func (e *executor) poll() (*pollReply, error) {
 // an undelivered status receipt in the outbox. Reading SQLite avoids racing with the main goroutine's e.live map.
 func (e *executor) activeExecutions() []string {
 	out := []string{}
-	if e.db == nil {
-		return out
+	db := e.pollDB()
+	if db == nil {
+		return nil
 	}
-	rows, err := e.db.Query(
+	ctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
+	defer cancel()
+	rows, err := db.QueryContext(ctx,
 		`SELECT DISTINCT json_extract(body,'$.executionId') FROM commands WHERE terminal=0
 		 UNION
 		 SELECT DISTINCT json_extract(body,'$.executionId') FROM outbox WHERE route=?`,
 		contract.RouteReceipts.Path,
 	)
 	if err != nil {
-		return nil
+		return e.staleActive(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id sql.NullString
 		if err := rows.Scan(&id); err != nil {
-			return nil
+			return e.staleActive(err)
 		}
 		if id.Valid && id.String != "" {
 			out = append(out, id.String)
 		}
 	}
-	if rows.Err() != nil {
-		return nil
+	if err := rows.Err(); err != nil {
+		return e.staleActive(err)
 	}
 	sort.Strings(out)
 	return out
+}
+
+// journalReadTimeout bounds every journal read of the host report: a blocked journal costs the report a field, never the report.
+var journalReadTimeout = 3 * time.Second
+
+// sweepOffPoll is the low-disk sweep. It queries the journal writer, so it never runs inside the poll that reports the
+// pressure: one sweep at a time, on its own goroutine.
+func (e *executor) sweepOffPoll() {
+	if e.sweeping.CompareAndSwap(false, true) {
+		errtrack.Go("disk.sweep", func() {
+			defer e.sweeping.Store(false)
+			e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", nil).record("disk-pressure")
+		})
+	}
+}
+
+// pollDB: the only journal handle the poll path may use. nil (no reader) omits the field it feeds; the writer e.db is
+// never a fallback, because a wait on it is exactly the stall this handle exists to prevent.
+func (e *executor) pollDB() *sql.DB { return e.obsDB }
+
+// staleActive answers a failed read with nil: unknown, never a cached list or an empty one. The coordinator reads nil
+// activeExecutions as "not reported" (an old list sent under a fresh heartbeat would look current).
+func (e *executor) staleActive(err error) []string {
+	fmt.Fprintf(os.Stderr, "executor: active executions unavailable, reporting none: %v\n", err)
+	return nil
 }
 
 const hostLoadMemTTL = 15 * time.Second
@@ -539,9 +583,7 @@ func (e *executor) sampleHostLoad() *contract.HostLoad {
 		if e.root != "" {
 			e.loadPressure.DiskFree, e.loadPressure.DiskTotal = e.placementDisk(
 				func() (*float64, *float64) { return readHostVolume(e.root) },
-				func() {
-					e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", nil).record("disk-pressure")
-				},
+				e.sweepOffPoll,
 			)
 		}
 	}
@@ -578,7 +620,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	}
 	platformID := contract.Platform(platform())
 	if platformID == contract.PlatformLinux {
-		caps = append(caps, e.captureStageCapabilities(active, captureStageReady)...)
+		caps = append(caps, e.captureStageCapabilities(e.pollDB(), active, captureStageReady)...)
 	}
 	if e.host == contract.DesignCaptureHost && captureBrokerReady() {
 		caps = append(caps, contract.DesignCaptureCapability)
@@ -589,8 +631,10 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	body := contract.PollRequest{AccountLoginPoll: &loginPoll, UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores, StoreProbeTrace: storeProbeTrace,
 		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, HostPaths: observeHostPaths(), ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(), AntigravitySandboxProbe: antigravityProof, Readiness: e.observeReadiness(harnessVersions),
 		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
-	if e.db != nil {
-		snapshot, err := outboxSnapshot(e.db)
+	if db := e.pollDB(); db != nil {
+		ctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
+		snapshot, err := outboxSnapshot(ctx, db)
+		cancel()
 		if err == nil {
 			body.Outbox = snapshot
 		} else {
@@ -600,10 +644,34 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	update := localUpdateState(e.root)
 	body.Update = update.Last
 	if runtime.GOOS == "darwin" {
-		body.UpdateDrainBlocker = e.updateDrainBlocker(ctx)
+		body.UpdateDrainBlocker = e.updateDrainBlocker(ctx, e.pollDB())
 	}
 	if diagnoseNext.Swap(false) {
-		body.Diagnosis = diagnosis(e.db)
+		// diagnosis reads the journal and the log without deadlines: it runs beside the poll and a slow answer costs the
+		// poll its diagnosis (asked again next poll), never the poll. No reader: omitted.
+		if db := e.pollDB(); db != nil {
+			type answered struct {
+				d   *contract.HostDiagnosis
+				err error
+			}
+			got := make(chan answered, 1)
+			errtrack.Go("poll.diagnosis", func() { d, err := diagnosisChecked(db); got <- answered{d, err} })
+			select {
+			case a := <-got:
+				if a.err == nil {
+					body.Diagnosis = a.d
+				} else {
+					// A partial report would be recorded as the answer: omit it and be asked again.
+					diagnoseNext.Store(true)
+					fmt.Fprintf(os.Stderr, "executor: diagnosis unavailable (%v); asked again next poll\n", a.err)
+				}
+			case <-time.After(journalReadTimeout):
+				diagnoseNext.Store(true)
+				fmt.Fprintln(os.Stderr, "executor: diagnosis unavailable, journal read timed out; asked again next poll")
+			}
+		}
+	}
+	if body.Diagnosis != nil {
 		body.Diagnosis.Inventory = e.lastInventory.Load()
 		body.Diagnosis.FirstExecutorProbe = update.FirstExecutorProbe
 	}
@@ -621,7 +689,8 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.Duration, payload any, diagnostic *pendingInventoryDiagnostic, flush bool) (*pollReply, *updateSignal, error) {
 	var a answer
 	var pollOutcome string
-	first := e.firstPollSent.CompareAndSwap(false, true)
+	keepalive := ctx.Value(keepaliveKey{}) != nil
+	first := !keepalive && e.firstPollSent.CompareAndSwap(false, true)
 	if first {
 		// A full coordinator hold can outlast the updater's probe window.
 		wait = 0
@@ -633,7 +702,13 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 			e.logFirstPoll("outcome", traceID, pollOutcome, a.status)
 		}()
 	}
-	if wait > 0 {
+	if !keepalive {
+		e.lastSendMs.Store(monoMs())
+	}
+	if keepalive {
+		// Report only: the coordinator hands out nothing to a poll whose reply is dropped.
+		a = sendWithClient(ctx, outboxClient, e.url, e.token, route+"?report=1", route, payload)
+	} else if wait > 0 {
 		a = sendPoll(ctx, e.url, e.token, route+"?wait="+wait.String(), payload)
 	} else {
 		a = sendWithClient(ctx, outboxClient, e.url, e.token, route, route, payload)
