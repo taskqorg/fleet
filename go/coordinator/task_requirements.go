@@ -36,7 +36,7 @@ type requirementClosure struct {
 	Source    string              // decision that added the NextText rows
 	Observed  []string            // what an unproven closure observed; recorded on open rows
 	Auto      bool                // automatic acceptance: its proof covers the result, not each row
-	Settle    map[string][]string // row id -> its own matching evidence
+	Settle    map[string][]contract.TaskRequirementEvidence // row id -> its own matching evidence, with the time it was observed
 	Waive     map[string]string   // row id -> the named owner decision
 }
 
@@ -65,7 +65,7 @@ func requirementTexts(outcome string) []string {
 		case strings.TrimSpace(line) == "":
 			flush()
 			skip = false
-		case reqControlLine.MatchString(strings.TrimSpace(line)):
+		case reqControlLine.MatchString(strings.TrimSpace(reqListLine.ReplaceAllString(line, ""))):
 			flush()
 			skip = true
 		case reqListLine.MatchString(line):
@@ -120,19 +120,14 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 			}
 		}
 	}
-	unsettled := 0
-	for _, r := range rows {
-		if r.Disposition == reqOpen {
-			unsettled++
-		}
-	}
-	// Automatic acceptance proves the result, not each requirement: with several open rows none is settled by it.
+	// Automatic acceptance proves the result, not any one requirement: it settles no row (a person's acceptance,
+	// or proof for the row itself, does).
 	proven, gap := c.Proven, c.Gap
-	if c.Auto && unsettled > 1 && len(proven) > 0 {
+	if c.Auto && len(proven) > 0 {
 		proven, gap = nil, firstString(gap, "automatic acceptance proved the result, not each requirement")
 	}
 	changed := len(rows) != len(taskRequirementRowsOf(t))
-	var settled []contract.TaskRequirementOrigin
+	var settled []requirementSettled
 	for i := range rows {
 		r := &rows[i]
 		before := fmt.Sprint(*r)
@@ -141,7 +136,9 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 		}
 		refs := c.Settle[r.Id]
 		if len(refs) == 0 && c.Trigger == "accepted" && r.Disposition == reqOpen {
-			refs = proven
+			for _, ref := range proven {
+				refs = append(refs, contract.TaskRequirementEvidence{Ref: ref})
+			}
 		}
 		switch {
 		case c.Waive[r.Id] != "":
@@ -149,7 +146,9 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 			r.Assignee, r.Readback, r.Successor = nil, nil, nil
 		case len(refs) > 0:
 			requirementSettle(r, refs, at)
-			settled = append(settled, r.Origins...)
+			for _, o := range r.Origins {
+				settled = append(settled, requirementSettled{o, r.Evidence})
+			}
 		case c.Trigger == "transfer" && c.Successor != nil:
 			by, err := carryRequirement(q, *c.Successor, t, *r)
 			if err != nil {
@@ -191,16 +190,24 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 			return nil, err
 		}
 		if _, err := reconcileTaskRequirements(q, pred, requirementClosure{Trigger: "settle", At: c.At,
-			Settle: map[string][]string{o.RowId: {"settled by successor " + name}}}); err != nil {
+			Settle: map[string][]contract.TaskRequirementEvidence{o.RowId: o.evidence}}); err != nil {
 			return nil, err
 		}
 	}
 	return rows, nil
 }
 
-func requirementSettle(r *contract.TaskRequirement, refs []string, at string) {
-	for _, ref := range refs {
-		r.Evidence = append(r.Evidence, contract.TaskRequirementEvidence{Ref: ref, CheckedAt: at})
+type requirementSettled struct {
+	contract.TaskRequirementOrigin
+	evidence []contract.TaskRequirementEvidence
+}
+
+func requirementSettle(r *contract.TaskRequirement, refs []contract.TaskRequirementEvidence, at string) {
+	for _, e := range refs {
+		if e.CheckedAt == "" {
+			e.CheckedAt = at
+		}
+		r.Evidence = append(r.Evidence, e)
 	}
 	r.Disposition = reqSatisfied
 	r.Assignee, r.Readback, r.Successor, r.Note = nil, nil, nil, nil
@@ -208,7 +215,7 @@ func requirementSettle(r *contract.TaskRequirement, refs []string, at string) {
 
 // carryRequirement adds the open row to the successor, linked to its origin, or links the equal row already there. It
 // answers the proof refs when that row is already satisfied: the predecessor row settles on them.
-func carryRequirement(q *Request, successor, from db.Task, r contract.TaskRequirement) ([]string, error) {
+func carryRequirement(q *Request, successor, from db.Task, r contract.TaskRequirement) ([]contract.TaskRequirementEvidence, error) {
 	successor, err := taskLoad(q, successor.ID) // rows another carry just wrote
 	if err != nil {
 		return nil, err
@@ -223,11 +230,7 @@ func carryRequirement(q *Request, successor, from db.Task, r contract.TaskRequir
 			continue
 		}
 		if rows[i].Disposition == reqSatisfied {
-			var refs []string
-			for _, e := range rows[i].Evidence {
-				refs = append(refs, e.Ref)
-			}
-			return append(refs, "already satisfied on "+firstString(deref(successor.Code), successor.ID)), nil
+			return rows[i].Evidence, nil // the proof keeps its own check times
 		}
 		if !slices.Contains(rows[i].Origins, origin) {
 			rows[i].Origins = append(rows[i].Origins, origin)
@@ -249,4 +252,14 @@ func reqTime(ts ...time.Time) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// recordTaskRequirements stores the rows of the text now in force, so a later edit cannot lose an original requirement.
+func recordTaskRequirements(q *Request, id string) error {
+	t, err := taskLoad(q, id)
+	if err != nil {
+		return err
+	}
+	_, err = reconcileTaskRequirements(q, t, requirementClosure{Trigger: "record"})
+	return err
 }

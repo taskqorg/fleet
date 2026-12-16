@@ -15,6 +15,11 @@ Landing: wait`
 
 func TestRequirementTexts(t *testing.T) {
 	got := requirementTexts(t918Outcome)
+	for _, in := range []string{"- A.\n- Landing: wait", "1. B.\n2. Stop condition: done\n   wrapped", "* C.\n* Time box: 90 minutes"} {
+		if got := requirementTexts(in); len(got) != 1 || strings.Contains(got[0], ":") {
+			t.Fatalf("control line in %q: %q", in, got)
+		}
+	}
 	if len(got) != 2 || requirementID(got[0]) == requirementID(got[1]) || strings.Contains(got[1], "Landing") {
 		t.Fatalf("list items: %q", got)
 	}
@@ -83,15 +88,22 @@ func TestRequirementRowsStayOpenAfterUnprovenAcceptance(t *testing.T) {
 func TestRequirementRowsProvenAcceptanceAndGap(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	proof := acceptanceBasis{delivery: &deliveryMergedPR{Repo: "taskqorg/fleet", Number: 1, Stage: "installed"}}
-	// One requirement and real delivery proof: satisfied with that evidence.
-	one := reqFixture(t, e, "- Only requirement.", `{}`)
-	reqWrite(t, e, func(q *Request) error { return acceptTaskResult(q, one, testOwnerEmail, nil, proof) })
+	// A person's acceptance settles every open row with its facts as evidence; automatic acceptance settles none.
+	one := reqFixture(t, e, t918Outcome, `{}`)
+	reqWrite(t, e, func(q *Request) error {
+		task, err := taskLoad(q, one)
+		if err != nil {
+			return err
+		}
+		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "accepted", Proven: []string{"accepted by owner", "delivery proof"}})
+		return err
+	})
 	for _, r := range reqRows(t, e, one) {
-		if r.Disposition != reqSatisfied || len(r.Evidence) == 0 || r.Assignee != nil {
-			t.Fatalf("proven row: %+v", r)
+		if r.Disposition != reqSatisfied || len(r.Evidence) != 2 || r.Evidence[0].CheckedAt == "" || r.Assignee != nil {
+			t.Fatalf("person-accepted row: %+v", r)
 		}
 	}
-	// Two requirements: automatic proof covers the result, not each row; both stay open.
+	// Automatic acceptance proves the result, not each row; both stay open.
 	two := reqFixture(t, e, t918Outcome, `{}`)
 	reqWrite(t, e, func(q *Request) error { return acceptTaskResult(q, two, testOwnerEmail, nil, proof) })
 	for _, r := range reqRows(t, e, two) {
@@ -169,13 +181,19 @@ func TestRequirementRowsTransferAndSettle(t *testing.T) {
 			return err
 		}
 		if err := settleAttestedRequirements(q, next, &contract.TaskLiveCheckAttachRequest{Outcome: "affirmative", Complete: true,
-			Observed: "roster verified", RequirementIds: []string{seed}}, "att1", false); err == nil {
+			Observed: "roster verified", RequirementIds: []string{seed}}, "att1", false); err != nil {
+			t.Fatalf("an uncounted check must be retained, not refused: %v", err)
+		}
+		if rows := taskRequirementRowsOf(next); len(rows) > 0 && rows[0].Disposition == reqSatisfied {
 			t.Fatal("an uncounted check settled rows")
 		}
 		return settleAttestedRequirements(q, next, &contract.TaskLiveCheckAttachRequest{Outcome: "affirmative", Complete: true,
-			Observed: "roster verified", RequirementIds: []string{seed}}, "att1", true)
+			Observed: "roster verified", CheckedAt: "2026-12-16T10:00:00Z", RequirementIds: []string{seed}}, "att1", true)
 	})
 	p, s = reqRows(t, e, pred), reqRows(t, e, succ)
+	if len(p[seed].Evidence) != 1 || p[seed].Evidence[0].CheckedAt != "2026-12-16T10:00:00Z" || p[seed].Evidence[0].Ref == "" {
+		t.Fatalf("predecessor evidence lost its reference or time: %+v", p[seed].Evidence)
+	}
 	if p[seed].Disposition != reqSatisfied || len(p[seed].Evidence) == 0 || s[seed].Disposition != reqSatisfied {
 		t.Fatalf("seed not settled: %+v / %+v", p[seed], s[seed])
 	}
@@ -221,3 +239,22 @@ func TestRequirementRowsDuplicateTransfers(t *testing.T) {
 }
 
 var _ = db.Task{}
+
+// F3: rows recorded before an edit keep the requirement the edit removed, through the replan.
+func TestRequirementRowsRecordedBeforeEdit(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id := reqFixture(t, e, "- A.\n- B.", `{}`)
+	reqWrite(t, e, func(q *Request) error { return recordTaskRequirements(q, id) })
+	lifecycleSQL(t, e, "UPDATE task SET expected_outcome='- A.' WHERE id=$1", id)
+	reqWrite(t, e, func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "replan", OldText: "- A."})
+		return err
+	})
+	if rows := reqRows(t, e, id); len(rows) != 2 || rows[requirementID("B.")].Disposition != reqOpen {
+		t.Fatalf("B lost: %v", rows)
+	}
+}

@@ -196,6 +196,9 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		return recordDeliveredGap(q, t, plan)
 	}
 	if t.State == db.TaskStateFailed || gapAutoAcceptance(q, t) {
+		if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "gap", Gap: plan.detail, Observed: gapObserved(plan)}); err != nil {
+			return err
+		}
 		if _, err := taskTransition(q, t.ID, "delivered_with_gap", plan.detail); err != nil {
 			return err
 		}
