@@ -84,13 +84,13 @@ func TestTaskRunBudgetReleasesSupersededUnhandedRuns(t *testing.T) {
 		}
 		return
 	}
-	automatic := func(id string) error {
+	automatic := func(id, source string) error {
 		return e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + ws.SessionId}, func(q *Request) error {
 			s, err := sessionLocked(q, ws.SessionId)
 			if err != nil {
 				return err
 			}
-			_, err = agentEnqueue(q, &s, "Verify.", id, nil, nil, "", nil)
+			_, err = agentEnqueue(q, &s, "Turn.", id, nil, nil, "", &agentProvenance{Source: source})
 			return err
 		})
 	}
@@ -122,9 +122,12 @@ func TestTaskRunBudgetReleasesSupersededUnhandedRuns(t *testing.T) {
 	if p, w := counts(); p != 2 || w != 3 {
 		t.Fatalf("released counts = %d/%d, want 2/3 (automatic still sees the run)", p, w)
 	}
-	// An automatic turn cannot take the returned slot or the freed decision.
-	if err := automatic("verify-delivery:k1"); err == nil || !strings.Contains(err.Error(), "run budget reached") || spends() != 1 {
-		t.Fatalf("automatic admission took the released slot: err=%v spends=%d", err, spends())
+	// An automatic turn (delivery verification, recovery, review-execution wake) cannot take the returned slot or
+	// the freed decision, whatever its source.
+	for _, id := range []string{"verify-delivery:k1", "recover:" + taskID + ":1:1", "wake:" + run3} {
+		if err := automatic(id, "wake"); err == nil || !strings.Contains(err.Error(), "run budget reached") || spends() != 1 {
+			t.Fatalf("automatic admission %s took the released slot: err=%v spends=%d", id, err, spends())
+		}
 	}
 	// The ordinary writer reply gets it, exactly once, however often the attempt is repeated.
 	for i, id := range []string{"rel-w4", "rel-w5", "rel-w6"} {
@@ -184,6 +187,53 @@ func TestTaskRunBudgetReleasesSupersededUnhandedRuns(t *testing.T) {
 	if code, body = send("rel-b2"); code >= 400 || spends() != n+1 {
 		t.Fatalf("released run did not free the decision: %d %+v spends=%d", code, body, spends())
 	}
+
+	// The unplaced shape of T-FLT-1142: no host, no start or script command, only a stop command.
+	unplaced := func(id, deviation string) {
+		shape(id, `DELETE FROM command WHERE execution_id=$1`)
+		lifecycleSQL(t, e, `UPDATE execution SET host_id=NULL WHERE id=$1`, id)
+		lifecycleSQL(t, e, `INSERT INTO command(id, execution_id, kind, status) VALUES ($1,$2,'stop','stopped')`, "stop-"+id, id)
+		if deviation != "" {
+			lifecycleSQL(t, e, deviation, id)
+		}
+	}
+	unplacedDeviations := map[string]string{
+		"no command":    `DELETE FROM command WHERE execution_id=$1`,
+		"placed":        `UPDATE execution SET host_id='host-1' WHERE id=$1`,
+		"stop handed":   `UPDATE command SET handed_out=true WHERE execution_id=$1`,
+		"stop started":  `UPDATE command SET status='started' WHERE execution_id=$1`,
+		"stop failed":   `UPDATE command SET status='failed' WHERE execution_id=$1`,
+		"late start":    `INSERT INTO command(id, execution_id, kind, status, handed_out) VALUES ('late-'||$1,$1,'start','started',true)`,
+		"other command": `INSERT INTO command(id, execution_id, kind, status) VALUES ('other-'||$1,$1,'poll','pending')`,
+		"started":       `UPDATE execution SET started_at=now() WHERE id=$1`,
+	}
+	u := lastRun()
+	n = spends()
+	for name, dev := range unplacedDeviations {
+		unplaced(u, dev)
+		code, body = send("rel-unp-" + strings.ReplaceAll(name, " ", "-"))
+		refused("unplaced "+name, code, body)
+		if spends() != n {
+			t.Fatalf("unplaced %s: decision reused", name)
+		}
+	}
+	unplaced(u, "")
+	if p, w := counts(); p != 3 || w <= p {
+		t.Fatalf("unplaced counts = %d/%d, want 3 and a larger automatic count", p, w)
+	}
+	for _, id := range []string{"recover:" + taskID + ":1:1", "wake:" + u} {
+		if err := automatic(id, "wake"); err == nil || !strings.Contains(err.Error(), "run budget reached") || spends() != n {
+			t.Fatalf("automatic %s took the unplaced run's grant: err=%v spends=%d", id, err, spends())
+		}
+	}
+	// The ordinary reply (source wake, request reply:<question>) gets it, exactly once.
+	if err := automatic("reply:q-ordinary", "wake"); err != nil || spends() != n+1 {
+		t.Fatalf("ordinary reply: err=%v spends=%d, want %d", err, spends(), n+1)
+	}
+	if err := automatic("reply:q-ordinary-2", "wake"); err == nil || spends() != n+1 {
+		t.Fatalf("second reply admitted: err=%v spends=%d", err, spends())
+	}
+	unplaced(lastRun(), "")
 
 	// Role drift: a freed writer decision never admits a review run.
 	shape(lastRun(), "")

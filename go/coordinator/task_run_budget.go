@@ -141,9 +141,15 @@ func taskRunBudgetCount(q *Request, taskID string, withReleased bool) (int64, er
 	})
 }
 
-// automaticRunRequest: the request starts an automatic turn (delivery verification), not an owner or writer reply.
+// automaticRunRequest: the request starts an automatic turn (delivery verification, a recovery turn or a wake of a
+// review execution), not an owner or writer reply (`reply:<question>`, a message).
 func automaticRunRequest(requestID string) bool {
-	return strings.HasPrefix(requestID, "verify-delivery:")
+	for _, p := range []string{"verify-delivery:", "recover:", "wake:"} {
+		if strings.HasPrefix(requestID, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // taskRunBudgetCheck enforces the per-task agent_run budget under the task row lock before a new

@@ -297,8 +297,8 @@ SELECT EXISTS (
 -- host-fault attempt copies, rejected native launches, runs cancelled because review is not converging, and runs
 -- that failed in preparation before the agent started. With with_pending_rejected a rejected native launch whose
 -- replacement (nativeResumeOf) is not admitted yet still counts. Not counted either: a released slot, a run cancelled
--- as superseded before any handout (never started, every start command unhanded, confirmed; missing command history
--- is not provable); with with_released it still counts, as for an automatic admission (task-lifecycle.md#run-budget).
+-- as superseded before any handout (never started, confirmed, every start command unhanded, or unplaced - no host, only unhanded stop commands; missing
+-- command history is not provable); with with_released it still counts, as for an automatic admission (task-lifecycle.md#run-budget).
 -- Each branch of runs uses its own index (task_id, review_task_id, pipelineRunId; execution_data).
 WITH runs AS (
   SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
@@ -315,12 +315,17 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.state = 'cancelled' AND e.data->>'automaticStop' = 'review-not-converging')
   AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-  AND (@with_released::boolean OR NOT (e.state = 'cancelled' AND e.observation = 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
-    AND e.data->>'automaticStop' = 'superseded' AND e.data->>'stopDetail' = 'stopped before dispatch'
+  AND (@with_released::boolean OR NOT (e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
+    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
+    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (e.data ? 'hostOfflineLost')
-    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-    AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-      AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped')))))
+    AND (
+      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
+       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
+         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
+      OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
+       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
+         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))))
   AND (NOT (e.data ? 'nativeLaunchRejected') OR (@with_pending_rejected::boolean
     AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)));
 
@@ -349,12 +354,17 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.state = 'cancelled' AND e.data->>'automaticStop' = 'review-not-converging')
   AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-  AND NOT (e.state = 'cancelled' AND e.observation = 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
-    AND e.data->>'automaticStop' = 'superseded' AND e.data->>'stopDetail' = 'stopped before dispatch'
+  AND NOT (e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
+    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
+    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (e.data ? 'hostOfflineLost')
-    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-    AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-      AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
+    AND (
+      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
+       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
+         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
+      OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
+       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
+         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped'))))))
   AND NOT (e.data ? 'nativeLaunchRejected')
 GROUP BY 1, 3
 ORDER BY 1, 3;
@@ -401,12 +411,17 @@ WHERE q.task_id = @task_id::text
       AND a.value->>'questionId' = q.id
       AND (@with_released::boolean OR NOT EXISTS (
         SELECT 1 FROM execution x WHERE x.id = a.value->>'executionId'
-          AND (x.state = 'cancelled' AND x.observation = 'confirmed' AND x.started_at IS NULL AND x.tombstoned_at IS NULL
-          AND x.data->>'automaticStop' = 'superseded' AND x.data->>'stopDetail' = 'stopped before dispatch'
-          AND NOT (x.data ? 'hostOfflineLost')
-          AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script'))
-          AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script')
-            AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))))
+          AND (x.state IS NOT DISTINCT FROM 'cancelled' AND x.observation IS NOT DISTINCT FROM 'confirmed' AND x.started_at IS NULL AND x.tombstoned_at IS NULL
+    AND x.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
+    AND x.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
+    AND NOT (x.data ? 'hostOfflineLost')
+    AND (
+      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script'))
+       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script')
+         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
+      OR (x.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind = 'stop')
+       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id
+         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped'))))))))
   )
 ORDER BY q.answered_at, q.seq;
 
