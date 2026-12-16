@@ -217,7 +217,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		*s = fresh
 		turnTaskID = firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
 	}
-	runBudget, err := taskRunBudgetCheck(q, s, turnTaskID)
+	runBudget, err := taskRunBudgetCheck(q, s, turnTaskID, automaticRunRequest(requestID))
 	if err != nil {
 		return none, err
 	}

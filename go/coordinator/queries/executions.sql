@@ -296,8 +296,10 @@ SELECT EXISTS (
 -- and agent steps of pipeline runs bound to the task); no narrowing, answer or replan resets it. Not counted:
 -- host-fault attempt copies, rejected native launches, runs cancelled because review is not converging, and runs
 -- that failed in preparation before the agent started. With with_pending_rejected a rejected native launch whose
--- replacement (nativeResumeOf) is not admitted yet still counts. Each branch of runs uses its own index (task_id,
--- review_task_id, pipelineRunId; execution_data).
+-- replacement (nativeResumeOf) is not admitted yet still counts. Not counted either: a released slot, a run cancelled
+-- as superseded before any handout (never started, every start command unhanded, confirmed; missing command history
+-- is not provable); with with_released it still counts, as for an automatic admission (task-lifecycle.md#run-budget).
+-- Each branch of runs uses its own index (task_id, review_task_id, pipelineRunId; execution_data).
 WITH runs AS (
   SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
   UNION
@@ -313,6 +315,12 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.state = 'cancelled' AND e.data->>'automaticStop' = 'review-not-converging')
   AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
+  AND (@with_released::boolean OR NOT (e.state = 'cancelled' AND e.observation = 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
+    AND e.data->>'automaticStop' = 'superseded' AND e.data->>'stopDetail' = 'stopped before dispatch'
+    AND NOT (e.data ? 'hostOfflineLost')
+    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
+    AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
+      AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped')))))
   AND (NOT (e.data ? 'nativeLaunchRejected') OR (@with_pending_rejected::boolean
     AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)));
 
@@ -341,6 +349,12 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.state = 'cancelled' AND e.data->>'automaticStop' = 'review-not-converging')
   AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
+  AND NOT (e.state = 'cancelled' AND e.observation = 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
+    AND e.data->>'automaticStop' = 'superseded' AND e.data->>'stopDetail' = 'stopped before dispatch'
+    AND NOT (e.data ? 'hostOfflineLost')
+    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
+    AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
+      AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
   AND NOT (e.data ? 'nativeLaunchRejected')
 GROUP BY 1, 3
 ORDER BY 1, 3;
@@ -361,7 +375,10 @@ LIMIT 1;
 -- (docs/contracts/task-lifecycle.md#run-budget). The owner's own answer is the "run-budget-owner-answer" question
 -- audit entry written with the answer; an agent, outside agent, bot or operator answer has none. A decision is spent
 -- by its "run-budget-single-run" task audit entry, written in the admitting transaction: a rolled-back admission
--- leaves it unspent, and nothing after the commit (failure, tombstone, restart, replan) makes it unspent again.
+-- leaves it unspent, and nothing after the commit (failure, tombstone, restart, replan) makes it unspent again. The one
+-- exception is a spend whose admitted run was cancelled as superseded before any handout (provably unstarted, as
+-- TaskAgentRunCount): it frees the decision once per such run, never when any attempt may have run, or its execution is
+-- missing or tombstoned. With with_released (an automatic admission) that spend stays spent.
 SELECT q.* FROM question q
 WHERE q.task_id = @task_id::text
   AND q.kind = 'operator_decision'
@@ -382,6 +399,14 @@ WHERE q.task_id = @task_id::text
     WHERE a.target = 'task:' || @task_id::text
       AND a.field = 'run-budget-single-run'
       AND a.value->>'questionId' = q.id
+      AND (@with_released::boolean OR NOT EXISTS (
+        SELECT 1 FROM execution x WHERE x.id = a.value->>'executionId'
+          AND (x.state = 'cancelled' AND x.observation = 'confirmed' AND x.started_at IS NULL AND x.tombstoned_at IS NULL
+          AND x.data->>'automaticStop' = 'superseded' AND x.data->>'stopDetail' = 'stopped before dispatch'
+          AND NOT (x.data ? 'hostOfflineLost')
+          AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script'))
+          AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script')
+            AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))))
   )
 ORDER BY q.answered_at, q.seq;
 

@@ -324,7 +324,7 @@ func previewTaskRecoveryRetryFor(q *Request, t db.Task, latest db.TaskAcceptance
 	}
 	// The apply path admits a new task-bound run under the run budget; report that hard stop before mutation.
 	if s.BotID == "" {
-		if _, err := taskRunBudgetAdmission(q, s, t); err != nil {
+		if _, err := taskRunBudgetAdmission(q, s, t, false); err != nil {
 			return err
 		}
 	}

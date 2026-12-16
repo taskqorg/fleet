@@ -825,12 +825,12 @@ func (q *Queries) StoppedRequestBefore(ctx context.Context, executionID string) 
 
 const taskAgentRunCount = `-- name: TaskAgentRunCount :one
 WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = $2::text
+  SELECT x.id FROM execution x WHERE x.task_id = $3::text
   UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = $2::text
+  SELECT x.id FROM execution x WHERE x.review_task_id = $3::text
   UNION
   SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = $2::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
+    SELECT p.id FROM execution p WHERE p.task_id = $3::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
 SELECT count(*)::bigint
 FROM runs JOIN execution e ON e.id = runs.id
 WHERE e.kind = 'agent_run'
@@ -839,11 +839,18 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.state = 'cancelled' AND e.data->>'automaticStop' = 'review-not-converging')
   AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-  AND (NOT (e.data ? 'nativeLaunchRejected') OR ($1::boolean
+  AND ($1::boolean OR NOT (e.state = 'cancelled' AND e.observation = 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
+    AND e.data->>'automaticStop' = 'superseded' AND e.data->>'stopDetail' = 'stopped before dispatch'
+    AND NOT (e.data ? 'hostOfflineLost')
+    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
+    AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
+      AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped')))))
+  AND (NOT (e.data ? 'nativeLaunchRejected') OR ($2::boolean
     AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)))
 `
 
 type TaskAgentRunCountParams struct {
+	WithReleased        bool
 	WithPendingRejected bool
 	TaskID              string
 }
@@ -852,10 +859,12 @@ type TaskAgentRunCountParams struct {
 // and agent steps of pipeline runs bound to the task); no narrowing, answer or replan resets it. Not counted:
 // host-fault attempt copies, rejected native launches, runs cancelled because review is not converging, and runs
 // that failed in preparation before the agent started. With with_pending_rejected a rejected native launch whose
-// replacement (nativeResumeOf) is not admitted yet still counts. Each branch of runs uses its own index (task_id,
-// review_task_id, pipelineRunId; execution_data).
+// replacement (nativeResumeOf) is not admitted yet still counts. Not counted either: a released slot, a run cancelled
+// as superseded before any handout (never started, every start command unhanded, confirmed; missing command history
+// is not provable); with with_released it still counts, as for an automatic admission (task-lifecycle.md#run-budget).
+// Each branch of runs uses its own index (task_id, review_task_id, pipelineRunId; execution_data).
 func (q *Queries) TaskAgentRunCount(ctx context.Context, arg TaskAgentRunCountParams) (int64, error) {
-	row := q.db.QueryRow(ctx, taskAgentRunCount, arg.WithPendingRejected, arg.TaskID)
+	row := q.db.QueryRow(ctx, taskAgentRunCount, arg.WithReleased, arg.WithPendingRejected, arg.TaskID)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -883,6 +892,12 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.state = 'cancelled' AND e.data->>'automaticStop' = 'review-not-converging')
   AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
+  AND NOT (e.state = 'cancelled' AND e.observation = 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
+    AND e.data->>'automaticStop' = 'superseded' AND e.data->>'stopDetail' = 'stopped before dispatch'
+    AND NOT (e.data ? 'hostOfflineLost')
+    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
+    AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
+      AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
   AND NOT (e.data ? 'nativeLaunchRejected')
 GROUP BY 1, 3
 ORDER BY 1, 3
@@ -1072,17 +1087,33 @@ WHERE q.task_id = $1::text
     WHERE a.target = 'task:' || $1::text
       AND a.field = 'run-budget-single-run'
       AND a.value->>'questionId' = q.id
+      AND ($2::boolean OR NOT EXISTS (
+        SELECT 1 FROM execution x WHERE x.id = a.value->>'executionId'
+          AND (x.state = 'cancelled' AND x.observation = 'confirmed' AND x.started_at IS NULL AND x.tombstoned_at IS NULL
+          AND x.data->>'automaticStop' = 'superseded' AND x.data->>'stopDetail' = 'stopped before dispatch'
+          AND NOT (x.data ? 'hostOfflineLost')
+          AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script'))
+          AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script')
+            AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))))
   )
 ORDER BY q.answered_at, q.seq
 `
+
+type TaskSingleRunApprovalsParams struct {
+	TaskID       string
+	WithReleased bool
+}
 
 // Answered, unspent single-run decisions of a task that the Fleet owner answered personally, oldest first
 // (docs/contracts/task-lifecycle.md#run-budget). The owner's own answer is the "run-budget-owner-answer" question
 // audit entry written with the answer; an agent, outside agent, bot or operator answer has none. A decision is spent
 // by its "run-budget-single-run" task audit entry, written in the admitting transaction: a rolled-back admission
-// leaves it unspent, and nothing after the commit (failure, tombstone, restart, replan) makes it unspent again.
-func (q *Queries) TaskSingleRunApprovals(ctx context.Context, taskID string) ([]Question, error) {
-	rows, err := q.db.Query(ctx, taskSingleRunApprovals, taskID)
+// leaves it unspent, and nothing after the commit (failure, tombstone, restart, replan) makes it unspent again. The one
+// exception is a spend whose admitted run was cancelled as superseded before any handout (provably unstarted, as
+// TaskAgentRunCount): it frees the decision once per such run, never when any attempt may have run, or its execution is
+// missing or tombstoned. With with_released (an automatic admission) that spend stays spent.
+func (q *Queries) TaskSingleRunApprovals(ctx context.Context, arg TaskSingleRunApprovalsParams) ([]Question, error) {
+	rows, err := q.db.Query(ctx, taskSingleRunApprovals, arg.TaskID, arg.WithReleased)
 	if err != nil {
 		return nil, err
 	}

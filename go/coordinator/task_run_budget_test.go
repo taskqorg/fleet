@@ -1537,7 +1537,7 @@ func TestTaskRunBudgetSkipsNotConvergingCancelsAndPreparationFailures(t *testing
 	var kinds []db.TaskAgentRunKindsRow
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		var err error
-		if count, err = taskRunBudgetCount(q, taskID); err != nil {
+		if count, err = taskRunBudgetCount(q, taskID, false); err != nil {
 			return err
 		}
 		kinds, err = q.db().TaskAgentRunKinds(q.ctx(), taskID)

@@ -131,15 +131,25 @@ func taskRunBudgetProposalFor(t db.Task, count, budget int64) *taskRunBudgetProp
 		taskReference(t.ID, t.Code), count, budget)}
 }
 
-// taskRunBudgetCount: every counted agent_run of the task over its lifetime. Nothing resets the count.
-func taskRunBudgetCount(q *Request, taskID string) (int64, error) {
-	return q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: taskID})
+// taskRunBudgetCount: every counted agent_run of the task over its lifetime. Nothing resets the count, except that a
+// released slot (a run cancelled as superseded before any handout, TaskAgentRunCount) is not counted. An automatic
+// admission (withReleased) still counts it, so cancelled automatic turns never take a returned slot from the
+// ordinary writer reply. The command history of an execution can have no project: read unscoped.
+func taskRunBudgetCount(q *Request, taskID string, withReleased bool) (int64, error) {
+	return unscoped(q, func() (int64, error) {
+		return q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: taskID, WithReleased: withReleased})
+	})
+}
+
+// automaticRunRequest: the request starts an automatic turn (delivery verification), not an owner or writer reply.
+func automaticRunRequest(requestID string) bool {
+	return strings.HasPrefix(requestID, "verify-delivery:")
 }
 
 // taskRunBudgetCheck enforces the per-task agent_run budget under the task row lock before a new
 // task-bound agent_run is admitted. Bot turns are outside it; a pipeline agent step is gated through
 // the task of its pipeline run.
-func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBudgetPending, error) {
+func taskRunBudgetCheck(q *Request, s *agentSession, taskID string, automatic bool) (*taskRunBudgetPending, error) {
 	if s.BotID != "" {
 		return nil, nil
 	}
@@ -171,23 +181,23 @@ func taskRunBudgetCheck(q *Request, s *agentSession, taskID string) (*taskRunBud
 	if err != nil {
 		return nil, err
 	}
-	return taskRunBudgetAdmission(q, s, t)
+	return taskRunBudgetAdmission(q, s, t, automatic)
 }
 
 // taskRunBudgetAdmission is the read-only admission rule: the run is admitted under the budget, admitted at it by a
 // recorded single-run approval, or refused 409. The apply path (taskRunBudgetCheck, under the task row lock) and
 // the recovery eligibility preview share it.
-func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task) (*taskRunBudgetPending, error) {
+func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task, automatic bool) (*taskRunBudgetPending, error) {
 	budget := projectTaskRunBudget(q, firstString(deref(t.ProjectID), s.ProjectID))
 	if budget <= 0 {
 		return nil, nil
 	}
-	count, err := taskRunBudgetCount(q, t.ID)
+	count, err := taskRunBudgetCount(q, t.ID, automatic)
 	if err != nil {
 		return nil, err
 	}
 	if count >= budget {
-		approval, err := findSingleRunApproval(q, s, t)
+		approval, err := findSingleRunApproval(q, s, t, automatic)
 		if err != nil {
 			return nil, err
 		}
@@ -270,7 +280,7 @@ func singleRunTextNamesHead(text, head string) bool {
 // linked PR/MR head when the decision text contains a 7-40 character hex prefix of that head as a token.
 // The decision must be addressed to the Fleet owner and answered by the owner personally (singleRunOwnerAnswer);
 // it is spent by the admission that uses it. The admitted run is counted in the lifetime count.
-func findSingleRunApproval(q *Request, s *agentSession, t db.Task) (*singleRunApproval, error) {
+func findSingleRunApproval(q *Request, s *agentSession, t db.Task, automatic bool) (*singleRunApproval, error) {
 	projectID := firstString(deref(t.ProjectID), s.ProjectID)
 	review := isSingleRunReviewSession(q, s, projectID)
 	want := singleRunWriterAnswer
@@ -289,7 +299,9 @@ func findSingleRunApproval(q *Request, s *agentSession, t db.Task) (*singleRunAp
 			return nil, nil
 		}
 	}
-	rows, err := q.db().TaskSingleRunApprovals(q.ctx(), t.ID)
+	rows, err := unscoped(q, func() ([]db.Question, error) {
+		return q.db().TaskSingleRunApprovals(q.ctx(), db.TaskSingleRunApprovalsParams{TaskID: t.ID, WithReleased: automatic})
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +389,9 @@ func reconcileTaskRunBudget(q *Request, t db.Task, budget, count int64, executio
 	if count < budget {
 		// A rejected native launch leaves the count before its replacement is admitted; until a replacement
 		// (nativeResumeOf) exists it keeps the stop, so the stop is not closed and reopened around it.
-		held, err := q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: t.ID, WithPendingRejected: true})
+		held, err := unscoped(q, func() (int64, error) {
+			return q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: t.ID, WithPendingRejected: true})
+		})
 		if err != nil {
 			return err
 		}
@@ -395,7 +409,7 @@ func reconcileTaskRunBudget(q *Request, t db.Task, budget, count int64, executio
 	}, auditExtra{ProjectID: t.ProjectID, Reason: msg}); err != nil {
 		return err
 	}
-	kinds, err := q.db().TaskAgentRunKinds(q.ctx(), t.ID)
+	kinds, err := unscoped(q, func() ([]db.TaskAgentRunKindsRow, error) { return q.db().TaskAgentRunKinds(q.ctx(), t.ID) })
 	if err != nil {
 		return err
 	}
@@ -459,7 +473,7 @@ func auditTaskRunBudgets(ctx context.Context, a *App) error {
 			if err != nil {
 				return err
 			}
-			count, err := taskRunBudgetCount(q, id)
+			count, err := taskRunBudgetCount(q, id, false)
 			if err != nil {
 				return err
 			}
