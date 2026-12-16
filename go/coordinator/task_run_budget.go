@@ -198,17 +198,23 @@ func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task, automatic bo
 	if budget <= 0 {
 		return nil, nil
 	}
-	count, err := taskRunBudgetCount(q, t.ID, automatic)
+	count, err := taskRunBudgetCount(q, t.ID, false) // the live count: the stop's records never read the automatic one
 	if err != nil {
 		return nil, err
 	}
-	if count >= budget {
+	gate := count
+	if automatic {
+		if gate, err = taskRunBudgetCount(q, t.ID, true); err != nil {
+			return nil, err
+		}
+	}
+	if gate >= budget {
 		approval, err := findSingleRunApproval(q, s, t, automatic)
 		if err != nil {
 			return nil, err
 		}
 		if approval == nil {
-			return nil, fail(409, taskRunBudgetMessage(count))
+			return nil, fail(409, taskRunBudgetMessage(gate))
 		}
 		return &taskRunBudgetPending{task: t, count: count, budget: budget, approval: approval}, nil
 	}

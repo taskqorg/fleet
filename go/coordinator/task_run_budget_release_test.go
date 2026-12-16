@@ -70,7 +70,8 @@ func TestTaskRunBudgetReleasesSupersededUnhandedRuns(t *testing.T) {
 	// shape rewrites a run into a cancelled-before-handout superseded run, then applies one deviation.
 	shape := func(id, deviation string) {
 		lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', observation='confirmed', started_at=NULL, tombstoned_at=NULL,
-			data = (data - 'hostOfflineLost') || '{"automaticStop":"superseded","stopDetail":"stopped before dispatch","stopRequested":true}'::jsonb WHERE id=$1`, id)
+			data = (data - 'hostOfflineLost' - 'hostFaultOf' - 'nativeResumeOf') || '{"automaticStop":"superseded","stopDetail":"stopped before dispatch","stopRequested":true}'::jsonb WHERE id=$1`, id)
+		lifecycleSQL(t, e, `DELETE FROM execution WHERE id='repl-'||$1`, id)
 		lifecycleSQL(t, e, `DELETE FROM command WHERE execution_id=$1`, id)
 		lifecycleSQL(t, e, `INSERT INTO command(id, execution_id, kind, status, handed_out) VALUES ($1,$2,'start','stopped',false)`, "cmd-"+id, id)
 		if deviation != "" {
@@ -154,6 +155,9 @@ func TestTaskRunBudgetReleasesSupersededUnhandedRuns(t *testing.T) {
 
 	// Anything that could have reached a host, or is not provable, never frees the decision.
 	deviations := map[string]string{
+		"host fault copy":  `UPDATE execution SET data = data || '{"hostFaultOf":"earlier"}'::jsonb WHERE id=$1`,
+		"native resume":    `UPDATE execution SET data = data || '{"nativeResumeOf":"earlier"}'::jsonb WHERE id=$1`,
+		"has replacement":  `INSERT INTO execution(id,kind,state,project_id,task_id,data) VALUES ('repl-'||$1,'agent_run','failed','release-proj',(SELECT task_id FROM execution WHERE id=$1),jsonb_build_object('nativeResumeOf',$1::text))`,
 		"handed out":       `UPDATE command SET handed_out=true WHERE execution_id=$1`,
 		"unknown handout":  `UPDATE command SET handed_out=NULL WHERE execution_id=$1`,
 		"start sent":       `UPDATE command SET status='started' WHERE execution_id=$1`,

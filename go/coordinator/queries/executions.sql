@@ -319,6 +319,8 @@ WHERE e.kind = 'agent_run'
     AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
     AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (e.data ? 'hostOfflineLost')
+    AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'nativeResumeOf') AND NOT (e.data ? 'resumeReplacedBy')
+    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
     AND (
       (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
@@ -358,6 +360,8 @@ WHERE e.kind = 'agent_run'
     AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
     AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (e.data ? 'hostOfflineLost')
+    AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'nativeResumeOf') AND NOT (e.data ? 'resumeReplacedBy')
+    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
     AND (
       (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
@@ -415,6 +419,8 @@ WHERE q.task_id = @task_id::text
     AND x.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
     AND x.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (x.data ? 'hostOfflineLost')
+    AND NOT (x.data ? 'hostFaultOf') AND NOT (x.data ? 'nativeResumeOf') AND NOT (x.data ? 'resumeReplacedBy')
+    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', x.id) OR r.data @> jsonb_build_object('nativeResumeOf', x.id))
     AND (
       (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script'))
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script')
