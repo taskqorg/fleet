@@ -1,4 +1,4 @@
-import { DesignBlocked, RendererBusy } from './provider.mjs';
+import { DesignBlocked, RendererBusy, RendererUnavailable } from './provider.mjs';
 
 const clean = text => String(text).replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 300);
 // The real failure (for example a pinned-release mismatch) must reach status.json.
@@ -46,7 +46,13 @@ export function rendererController(service, createRunner, signal) {
           if (!found) { runner = undefined; return; }
           runner = { ...found, async measure(...args) {
             try { return await found.measure(...args); }
-            catch (error) { if (!(error instanceof DesignBlocked)) unavailable(error); throw error; }
+            catch (error) {
+              if (error instanceof DesignBlocked || signal?.aborted) throw error;
+              unavailable(error);
+              // A measurement failure asks for action instead of leaving the check pending.
+              if (error instanceof RendererBusy) throw error;
+              throw new RendererUnavailable(`Visual parity is unavailable: ${service.visualParityReason}`, { cause: error });
+            }
           } };
         }).finally(() => { probing = undefined; });
     },

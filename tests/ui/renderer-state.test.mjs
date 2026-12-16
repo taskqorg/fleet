@@ -26,7 +26,7 @@ test('provider can proceed while one probe waits and execution failure invalidat
   assert.equal(manager.current, undefined); // Provider polling need not await probe.
   finish({ node: 'fixture' }); await manager.wait();
   assert.equal(state.visualParity, 'ready'); assert.ok(manager.current);
-  await assert.rejects(manager.current.measure(), /bad renderer reply/);
+  await assert.rejects(manager.current.measure(), /Visual parity is unavailable: .*bad renderer reply/);
   assert.equal(manager.current, undefined); assert.equal(state.visualParity, 'unavailable');
   unavailable();
   manager.start(); assert.equal(calls, 2);

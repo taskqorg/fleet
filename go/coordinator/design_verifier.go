@@ -66,7 +66,7 @@ func designVerifierObservationField(o contract.DesignVerifierObservation, now in
 		}
 	case "pull_request", "merge_group":
 		if !hasToken && forgeSHAPattern.MatchString(deref(o.Head)) && validDesignHash(deref(o.ExternalId)) && deref64(o.CheckRunId) > 0 &&
-			(o.State == "success" || o.State == "failure" || o.State == "pending") {
+			(o.State == "success" || o.State == "failure" || o.State == "action_required" || o.State == "pending") {
 			return o.Kind
 		}
 	}
