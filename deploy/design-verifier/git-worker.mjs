@@ -6,7 +6,7 @@ const input = [];
 for await (const chunk of process.stdin) input.push(chunk);
 try {
   const { state, method, args } = JSON.parse(Buffer.concat(input).toString('utf8'));
-  if (!['ensure', 'diffBase', 'fingerprint', 'archive', 'measureInputs', 'groupChain', 'changes'].includes(method)) throw new Error('Invalid Git operation');
+  if (!['ensure', 'diffBase', 'fingerprint', 'archive', 'measureInputs', 'groupChain', 'changes', 'appImports'].includes(method)) throw new Error('Invalid Git operation');
   const git = openRepository(state);
   const value = method === 'changes' ? candidateChanges(git.dir, ...args) : git[method](...args);
   process.stdout.write(JSON.stringify({ ok: true, value: method === 'archive' ? value.toString('base64') : value }));

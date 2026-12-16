@@ -156,5 +156,6 @@ export function openAsyncRepository(state, { signal, onUnconfirmed } = {}) {
     diffBase: value => call('diffBase', value), fingerprint: (head, path) => call('fingerprint', head, path),
     archive: (head, files) => call('archive', head, files),
     measureInputs: (head, recipes) => call('measureInputs', head, recipes),
-    groupChain: value => call('groupChain', value), changes: value => call('changes', value) };
+    groupChain: value => call('groupChain', value), changes: value => call('changes', value),
+    appImports: head => call('appImports', head) };
 }

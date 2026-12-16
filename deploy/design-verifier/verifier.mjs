@@ -60,6 +60,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     evidence = await verifyProtectedDesignCandidate(event, {
       repositoryDir: git.dir,
       ...(git.changes && { readChanges: current => git.changes(current) }),
+      ...(git.appImports && { readAppImports: current => git.appImports(current.head) }),
       readCandidate: async () => candidate,
       readPRReceipt: async member => {
         const receipt = await receipts.readPR(member);

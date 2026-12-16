@@ -10,6 +10,7 @@ import { findScene, readScenes, sceneDirectory } from '../../packages/ui/scripts
 import { buildScene, repository } from '../../packages/ui/scripts/scene-build.mjs';
 import { captureMatrix, captureScene } from '../../packages/ui/scripts/capture-scene.mjs';
 import { packetDigest, verifyDesignEvidence } from '../../packages/ui/scripts/design-evidence.mjs';
+import { appImports } from '../../packages/ui/scripts/design-app-imports.mjs';
 import { designImpact } from '../../packages/ui/scripts/design-candidate.mjs';
 import { problemsInSource } from '../../packages/ui/scripts/design-sources.mjs';
 
@@ -144,9 +145,25 @@ test('impact spots shared dependencies, unmapped app edits and removed scenes', 
   assert.equal(designImpact([token], scenes).affected.length, scenes.length);
   const deleted = taskScene.replace('tasks', 'removed');
   assert.deepEqual(designImpact([deleted, 'app/src/views/tasks.tsx'], scenes).unknown, ['app/src/views/tasks.tsx', deleted]);
-  const protectedPaths = ['contracts/ops.schema.json', 'docs/design-system/tokens.md', 'go/coordinator/artifact_routes.go',
-    'go/update/ui.go', 'scripts/app-originals-fixture.ts', 'standalone.txt'];
-  assert.deepEqual(designImpact(protectedPaths, scenes).unknown, protectedPaths);
+  const protectedPaths = ['docs/design-system/tokens.md', 'go/coordinator/artifact_routes.go', 'go/update/ui.go', 'app/sw.js'];
+  assert.deepEqual(designImpact(protectedPaths, scenes).unknown, [...protectedPaths].sort());
+  const outside = ['contracts/ops.schema.json', 'deploy/design-verifier/parity.mjs', 'go/coordinator/telegram.go',
+    'tests/ui/design-first.test.mjs', 'scripts/app-originals-fixture.ts', 'standalone.txt', 'app/README.md'];
+  assert.deepEqual(designImpact(outside, scenes), { affected: [], unknown: [] });
+  // A file outside the prefixes that the app imports is visual.
+  assert.deepEqual(designImpact(['contracts/ops.schema.json'], scenes, new Set(['contracts/ops.schema.json'])).unknown, ['contracts/ops.schema.json']);
+});
+
+test('the app import walk finds outside files that rendered sources import', () => {
+  const sources = {
+    'app/src/main.tsx': "import { x } from '../../contracts/shared.ts';\nconst p = import('./lazy');",
+    'app/src/lazy.ts': "export * from '../../scripts/helper.mjs';",
+    'contracts/shared.ts': "import data from './data.json';",
+    'scripts/helper.mjs': 'export const y = 1;',
+    'contracts/data.json': '{}', 'contracts/unused.ts': 'export {};', 'go/main.go': 'package main',
+  };
+  const found = appImports(Object.keys(sources), path => sources[path]);
+  assert.deepEqual([...found].sort(), ['contracts/data.json', 'contracts/shared.ts', 'scripts/helper.mjs']);
 });
 
 test('managed capture stops on a missing frame or stored receipt and still closes the browser', async () => {

@@ -147,6 +147,8 @@ test('the verifier gives each original head its own receipt and fences the cumul
   commit('docs/telegram.md', 'backend documentation change');
   mkdirSync(join(path, 'scripts'));
   commit('scripts/host-secret.sh', 'nonvisual script change');
+  mkdirSync(join(path, 'deploy'));
+  commit('deploy/standalone.sh', 'deployment change outside the rendered app');
   mkdirSync(join(path, 'tests'));
   const safeSecond = commit('tests/standalone.test.mjs', 'only test evidence');
   work('switch', '-qc', 'queue', base);

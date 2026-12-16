@@ -1,23 +1,22 @@
 import { sceneDirectory } from './scenes.ts';
 
-// Classify only known nonvisual paths. Unknown paths and normal-route inputs
-// require protected impact review.
+// The rendered app is an explicit, reviewed allowlist of path prefixes. Everything outside it is nonvisual by rule,
+// unless the app imports it (`appImports`, a static import walk of the PR head). Edit this list only with
+// docs/designs/fleet-delivery-pipeline.md (Design approval).
+const renderedPrefixes = /^(?:app\/|packages\/(?:ui|view-url)\/|docs\/design-system\/|contracts\/vocabulary\.json$|pnpm-lock\.yaml$|package\.json$)/;
 const browserAssetServing = new Set(['go/coordinator/artifact_routes.go', 'go/update/ui.go']);
-const nonvisual = path =>
-  /^tests\/.*\.test\.(?:ts|mjs)$/.test(path) ||
-  (/^go\/(?:.*\.(?:go|sql)|go\.(?:mod|sum))$/.test(path) && !browserAssetServing.has(path)) ||
-  /^docs\/(?!design-system\/).*\.md$/.test(path) ||
-  /^scripts\/(?:(?:check|connections-import|delivery-latency|host-secret|key-add|watch-landing|watch-landings)\.sh|docs-report\.ts)$/.test(path) ||
-  /^(?:README\.md|packages\/ui\/book\/README\.md)$/.test(path);
+// Prose inside a prefix that no build or page reads.
+const prose = /^(?:app\/README\.md|packages\/ui\/book\/README\.md)$/;
+export const renderedApp = path => renderedPrefixes.test(path) && !prose.test(path) || browserAssetServing.has(path);
 
-export function designImpact(paths, scenes) {
+export function designImpact(paths, scenes, imported = new Set()) {
   const unknown = new Set();
   const affected = new Set();
   const owners = new Map(scenes.map(scene => [scene.dir, scene]));
   const designSpecs = new Set(scenes.map(scene => scene.spec));
   const shared = /^(?:packages\/ui\/(?:src\/|scripts\/|book\/(?!scenes\/)|tokens\.json$|icons\.json$)|packages\/view-url\/|pnpm-lock\.yaml$|package\.json$|contracts\/vocabulary\.json$|docs\/design-system\/(?:owner-rules\.md$|principles\.md$|controls\/|patterns\/))/;
   for (const path of paths) {
-    if (nonvisual(path)) continue;
+    if (!renderedApp(path) && !imported.has(path)) continue;
     if (path.startsWith(sceneDirectory + '/')) {
       const dir = path.split('/').slice(0, sceneDirectory.split('/').length + 3).join('/');
       if (owners.has(dir)) affected.add(owners.get(dir));
