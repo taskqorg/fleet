@@ -384,11 +384,13 @@ func (e *executor) launchDrainDetail(ctx context.Context, l orphanedLaunch) stri
 
 func (e *executor) updateDrainBlocker(ctx context.Context) *string {
 	detail := ""
+	ctx, cancel := context.WithTimeout(ctx, journalReadTimeout)
+	defer cancel()
 	if reports := e.drainLaunchProblems.Load(); reports == nil {
 		// After a poller restart the timeout count is unknown. An orphan
 		// still present must not clear the previous poller's Problem.
 		var orphan bool
-		if err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launches l LEFT JOIN commands c ON c.id=l.command
+		if err := e.readDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launches l LEFT JOIN commands c ON c.id=l.command
 			WHERE c.id IS NULL OR c.terminal=1)`).Scan(&orphan); err != nil || orphan {
 			return nil
 		}

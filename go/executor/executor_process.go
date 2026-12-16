@@ -579,7 +579,7 @@ type orphanedLaunch struct {
 }
 
 func (e *executor) orphanedLaunches(ctx context.Context) ([]orphanedLaunch, error) {
-	rows, err := e.db.QueryContext(ctx, `SELECT l.execution, l.grp FROM launches l LEFT JOIN commands c ON c.id=l.command
+	rows, err := e.readDB().QueryContext(ctx, `SELECT l.execution, l.grp FROM launches l LEFT JOIN commands c ON c.id=l.command
 		WHERE c.id IS NULL OR c.terminal=1`)
 	if err != nil {
 		return nil, err

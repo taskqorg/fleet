@@ -17,8 +17,13 @@ const pollStallAfter = 2 * time.Minute
 
 // watchPolls logs a stack summary of every goroutine that waits on the journal, a lock or the network once no poll has
 // left for `after`, once per stall. It only observes.
+// monoBase anchors the watchdog's clock: monotonic, so a wall-clock step never hides or invents a stall.
+var monoBase = time.Now()
+
+func monoMs() int64 { return time.Since(monoBase).Milliseconds() }
+
 func (e *executor) watchPolls(ctx context.Context, after time.Duration) {
-	e.lastSendMs.Store(nowMs())
+	e.lastSendMs.Store(monoMs())
 	errtrack.Go("poll.watchdog", func() {
 		tick := time.NewTicker(max(after/4, time.Millisecond))
 		defer tick.Stop()
@@ -30,11 +35,11 @@ func (e *executor) watchPolls(ctx context.Context, after time.Duration) {
 			case <-tick.C:
 			}
 			last := e.lastSendMs.Load()
-			if nowMs()-last < after.Milliseconds() || last == reported {
+			if monoMs()-last < after.Milliseconds() || last == reported {
 				continue
 			}
 			reported = last
-			fmt.Fprintf(os.Stderr, "executor: host poll stalled %s while the process is alive\n%s", time.Duration(nowMs()-last)*time.Millisecond, stackSummary())
+			fmt.Fprintf(os.Stderr, "executor: host poll stalled %s while the process is alive\n%s", time.Duration(monoMs()-last)*time.Millisecond, stackSummary())
 		}
 	})
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -89,7 +90,9 @@ func (e *executor) captureStageInput(execution, session string) string {
 		return ""
 	}
 	var raw string
-	if e.db.QueryRow("SELECT body FROM commands WHERE id=? AND terminal=0", spec.CommandId).Scan(&raw) != nil {
+	qctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
+	defer cancel()
+	if e.readDB().QueryRowContext(qctx, "SELECT body FROM commands WHERE id=? AND terminal=0", spec.CommandId).Scan(&raw) != nil {
 		return ""
 	}
 	cmd := commandOf(raw)

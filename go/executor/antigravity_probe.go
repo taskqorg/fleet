@@ -229,7 +229,9 @@ func (e *executor) localAntigravityQuota(binding string) (int64, error) {
 		return 0, errAntigravityQuotaUnknown
 	}
 	var reset int64
-	err := e.db.QueryRow(`SELECT coalesce((SELECT resets_at FROM antigravity_quota WHERE binding=?), 0)`, binding).Scan(&reset)
+	ctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
+	defer cancel()
+	err := e.readDB().QueryRowContext(ctx, `SELECT coalesce((SELECT resets_at FROM antigravity_quota WHERE binding=?), 0)`, binding).Scan(&reset)
 	return reset, err
 }
 
