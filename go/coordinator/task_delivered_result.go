@@ -222,6 +222,14 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	}
 	basis.resultID = offer.ResultID
 	basis.failedCheck(q, offer.FailedCheckExecutionID, offer.Summary)
+	if len(r.RequirementIds) > 0 { // a task created before requirement rows gets them now, so its acceptance can name one
+		if err := recordTaskRequirements(q, t.ID); err != nil {
+			return empty, err
+		}
+		if t, err = taskLoad(q, t.ID); err != nil {
+			return empty, err
+		}
+	}
 	known := map[string]bool{}
 	for _, row := range taskRequirementRowsOf(t) {
 		known[row.Id] = true
