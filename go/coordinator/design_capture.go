@@ -46,9 +46,30 @@ func designCaptureJobID(execution string) string {
 	return id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
 }
 
+// designCaptureInstallationFile is written by the verifier re-pin (deploy/design-verifier/repin.mjs). It is read
+// on every use, so a new pin applies without restarting the coordinator. A present file replaces the environment
+// value; an unreadable present file is unconfigured, never a fallback to a stale pin.
+const designCaptureInstallationFile = "/etc/fleet-render-vm/capture-installation.json"
+
+func designCaptureInstallationJSON() (string, error) {
+	path := os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION_FILE")
+	if path == "" {
+		path = designCaptureInstallationFile
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION"), nil
+	}
+	return string(raw), err
+}
+
 func loadDesignCaptureInstallation() (designCaptureInstallation, error) {
 	var cfg designCaptureInstallation
-	d := json.NewDecoder(strings.NewReader(os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION")))
+	raw, err := designCaptureInstallationJSON()
+	if err != nil {
+		return cfg, fail(503, "An approved PDS18 designer renderer is unconfigured")
+	}
+	d := json.NewDecoder(strings.NewReader(raw))
 	d.DisallowUnknownFields()
 	if d.Decode(&cfg) != nil || d.Decode(new(json.RawMessage)) != io.EOF || cfg.Host != contract.DesignCaptureHost || cfg.BaseArtifact == "" ||
 		!cfg.Producer.Valid() || !cfg.Runtime.Valid() || !validDesignHash(cfg.LaunchSHA256) {

@@ -131,7 +131,7 @@ func (a rendererApproval) result(state contract.RendererQualificationState, reas
 
 func (a rendererApproval) matches(result contract.RendererQualification) bool {
 	return str(result.RequestId) == a.RequestID && str(result.ReleaseVersion) == a.ReleaseVersion &&
-		str(result.ReleaseCommit) == a.ReleaseCommit && str(result.ReleaseSha256) == a.ReleaseSHA &&
+		(a.ReleaseCommit == "" || str(result.ReleaseCommit) == a.ReleaseCommit) && str(result.ReleaseSha256) == a.ReleaseSHA &&
 		str(result.LaunchSha256) == a.LaunchSHA
 }
 
@@ -162,7 +162,7 @@ func (u *updater) qualifyRenderer(root string, a rendererApproval, manifest func
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return previous, err
 	}
-	brokerSHA, err := u.stageRenderer(root, a)
+	brokerSHA, err := u.stageRenderer(root, &a)
 	if errors.As(err, new(rendererStageRefusal)) {
 		return a.result(contract.RendererQualificationStateRefused, rendererStageRefused), err
 	}
@@ -258,9 +258,10 @@ func (u *updater) rendererPass(stateDir, host, version string) error {
 }
 
 // qualifyRelease builds the approval of one signed release and qualifies it.
-// last is the receipt of the previous pass. The built approval names no release
-// commit, so its stage is refused and the probe is not reached: the refusal is
-// recorded once and returned on later passes without another download.
+// last is the receipt of the previous pass. The built approval starts without a
+// release commit: staging reads it from the signed archive's release.json, so a
+// release is staged and, once its re-pin has written launch.json, probed. A
+// refusal decided by the signed bytes is recorded once and not downloaded again.
 func (u *updater) qualifyRelease(root, host, version string, launch []byte, last contract.RendererQualification,
 	manifest func() ([]byte, error),
 	probe func(rendererApproval, [32]byte, func() error) (*contract.RendererWorkerChecks, error),

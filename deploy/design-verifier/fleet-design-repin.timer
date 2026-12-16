@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-pin the Fleet design verifier VM after each release
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

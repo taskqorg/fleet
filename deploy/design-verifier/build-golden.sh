@@ -1,0 +1,42 @@
+#!/bin/sh
+# Build the offline golden guest of one signed release: build-golden.sh <stage> <base image> <out.qcow2>
+# The guest installs the signed archive, the pinned runtime and the three guest units from a seed ISO, then powers off.
+# Needs qemu-system-x86_64, qemu-img and genisoimage. Qualify the result with repin.sh --check and the protected probe.
+set -eu
+stage=$1 base=$2 out=$3
+version=$(jq -er .version "$stage/release.json")
+work=$(mktemp -d /var/tmp/golden.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+cp "$stage/fleet-$version-linux-amd64.tgz" "$work/release.tgz"
+tar -C /opt/fleet-design-renderer/rootfs/opt/fleet-design-runtime -cf "$work/runtime.tar" .
+cat >"$work/meta-data" <<META
+instance-id: golden-$version
+META
+cat >"$work/user-data" <<USER
+#cloud-config
+users: []
+runcmd:
+  - mkdir -p /seed /opt/fleet-design-verifier/releases/v$version /opt/fleet-design-runtime
+  - mount -o ro /dev/disk/by-label/cidata /seed
+  - tar -xzf /seed/release.tgz -C /opt/fleet-design-verifier/releases/v$version
+  - tar -xf /seed/runtime.tar -C /opt/fleet-design-runtime
+  - ln -sfn /opt/fleet-design-verifier/releases/v$version /opt/fleet-design-verifier/current
+  - groupadd -g 990 fleet-render-worker
+  - useradd -u 990 -g 990 -M -s /usr/sbin/nologin fleet-render-worker
+  - cp /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-guest.service /etc/systemd/system/
+  - cp /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-worker.service /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-worker.socket /etc/systemd/system/
+  - install -D /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-guest-capture.conf /etc/systemd/system/fleet-design-vm-guest.service.d/capture.conf
+  - install -D /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-worker-capture.conf /etc/systemd/system/fleet-design-vm-worker.service.d/capture.conf
+  - cp /opt/fleet-design-verifier/current/deploy/design-verifier/fleet-design-vm-worker-capture-tmpfiles.conf /etc/tmpfiles.d/
+  - systemctl enable fleet-design-vm-guest.service
+  - sync
+  - poweroff
+USER
+genisoimage -quiet -output "$work/seed.iso" -volid cidata -joliet -rock "$work/user-data" "$work/meta-data" "$work/release.tgz" "$work/runtime.tar"
+qemu-img create -q -f qcow2 -F qcow2 -b "$base" "$work/overlay.qcow2"
+timeout 1800 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 4096 -display none -no-reboot -nic none \
+  -drive "file=$work/overlay.qcow2,if=virtio,format=qcow2" -drive "file=$work/seed.iso,media=cdrom,readonly=on"
+# A standalone image: the broker refuses a backing file.
+qemu-img convert -O qcow2 "$work/overlay.qcow2" "$out.new"
+mkdir -p "$(dirname "$out")"
+mv -f "$out.new" "$out"

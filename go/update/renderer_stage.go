@@ -70,7 +70,7 @@ func (a rendererApproval) archiveName() string {
 
 // The release key signs the archive digest, so keep the original compressed
 // archive and its detached signature as the proof for every staged component.
-func (u *updater) stageRenderer(root string, a rendererApproval) ([32]byte, error) {
+func (u *updater) stageRenderer(root string, a *rendererApproval) ([32]byte, error) {
 	var zero [32]byte
 	pending := filepath.Join(root, rendererPendingStage)
 	if info, err := os.Lstat(pending); err == nil {
@@ -102,7 +102,7 @@ func (u *updater) stageRenderer(root string, a rendererApproval) ([32]byte, erro
 	return digest, nil
 }
 
-func (u *updater) installRendererStage(root, pending, dir string, a rendererApproval) ([32]byte, error) {
+func (u *updater) installRendererStage(root, pending, dir string, a *rendererApproval) ([32]byte, error) {
 	var zero [32]byte
 	at := u.base + "/download/v" + a.ReleaseVersion + "/"
 	sums, sig, err := u.releaseSignature(at)
@@ -177,7 +177,7 @@ func (u *updater) installRendererStage(root, pending, dir string, a rendererAppr
 	return digest, nil
 }
 
-func (u *updater) verifyRendererStage(dir string, a rendererApproval) ([32]byte, error) {
+func (u *updater) verifyRendererStage(dir string, a *rendererApproval) ([32]byte, error) {
 	var broker [32]byte
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
@@ -220,8 +220,14 @@ func (u *updater) verifyRendererStage(dir string, a rendererApproval) ([32]byte,
 		return broker, errors.New("retained renderer archive differs from signed approval")
 	}
 	var release rendererRelease
-	if !readJSON(filepath.Join(dir, "release.json"), &release) ||
-		release != (rendererRelease{Version: a.ReleaseVersion, Commit: a.ReleaseCommit, Target: "linux-amd64"}) {
+	if !readJSON(filepath.Join(dir, "release.json"), &release) {
+		return broker, errRendererReleaseDiffers
+	}
+	// The signed archive names its own commit; an approval built by the updater has none yet.
+	if a.ReleaseCommit == "" && hexSize(release.Commit, 20) {
+		a.ReleaseCommit = release.Commit
+	}
+	if release != (rendererRelease{Version: a.ReleaseVersion, Commit: a.ReleaseCommit, Target: "linux-amd64"}) {
 		return broker, errRendererReleaseDiffers
 	}
 	err = walkRendererMembers(archive, func(name string, input io.Reader) error {
