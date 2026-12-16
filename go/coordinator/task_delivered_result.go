@@ -26,6 +26,7 @@ type acceptanceBasis struct {
 	policy    string
 	liveCheck string
 	resultID  string
+	gap       bool // the close records a verification gap: requirement rows stay open
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
@@ -297,4 +298,24 @@ func adoptLegacyDeliveredResult(q *Request, t db.Task) (bool, error) {
 		return true, retainDeliveredResult(q, t.ID, result.id, question.Text, deref(row.AskedBy), row.Data, open)
 	}
 	return false, nil
+}
+
+// reconcileAcceptedRequirements: a clean acceptance proves every unsettled row only when the task's live check is met
+// (or it declares none); a gap close or an unproven live check leaves the rows open (task_requirements.go).
+func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBasis) error {
+	t, err := taskLoad(q, id)
+	if err != nil {
+		return err
+	}
+	c := requirementClosure{Trigger: "accepted"}
+	check, _ := taskLiveCheck(t)
+	if basis.gap {
+		c.Gap = basis.policy
+	} else if check == "" && registeredLiveCheck(t) == nil || basis.liveCheck != "" {
+		c.Proven = basis.record(q, by).Checked
+	} else {
+		c.Gap = "accepted with the live check unproven: " + check
+	}
+	_, err = reconcileTaskRequirements(q, t, c)
+	return err
 }

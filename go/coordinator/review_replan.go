@@ -1061,6 +1061,12 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		if next.LiveCheck != nil {
 			next.LiveCheck = ptr(strings.TrimSpace(*next.LiveCheck))
 		}
+		if next.ExpectedOutcome != nil {
+			// The rewritten text may not drop an original requirement: its rows stay and new ones join.
+			if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "replan", NextText: *next.ExpectedOutcome}); err != nil {
+				return err
+			}
+		}
 		if err := q.db().TaskUpdateFields(q.ctx(), next); err != nil {
 			return err
 		}

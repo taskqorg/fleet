@@ -1085,7 +1085,7 @@ func (q *Queries) TaskFailureRoomSession(ctx context.Context, arg TaskFailureRoo
 
 const taskGet = `-- name: TaskGet :one
 
-SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, duplicate_anchor, normalized_title, delivered_result, acceptance_evidence, hold_reason FROM task WHERE id=$1
+SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, duplicate_anchor, normalized_title, delivered_result, acceptance_evidence, hold_reason, requirement_rows FROM task WHERE id=$1
 `
 
 // Tasks, their questions and acceptance (tasks.go), owner problems (problems.go) and execution trace origins
@@ -1128,6 +1128,7 @@ func (q *Queries) TaskGet(ctx context.Context, id string) (Task, error) {
 		&i.DeliveredResult,
 		&i.AcceptanceEvidence,
 		&i.HoldReason,
+		&i.RequirementRows,
 	)
 	return i, err
 }
@@ -1463,7 +1464,7 @@ func (q *Queries) TaskLatestSucceededReportSummary(ctx context.Context, taskID *
 }
 
 const taskList = `-- name: TaskList :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.requirement_rows,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
 WHERE ($1::text IS NULL OR t.project_id = $1)
  AND ($2::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END) = $2)
 ORDER BY t.seq
@@ -1526,6 +1527,7 @@ func (q *Queries) TaskList(ctx context.Context, arg TaskListParams) ([]TaskListR
 			&i.Task.DeliveredResult,
 			&i.Task.AcceptanceEvidence,
 			&i.Task.HoldReason,
+			&i.Task.RequirementRows,
 			&i.ExecutionCount,
 			&i.ExecutionsByState,
 			&i.OpenQuestions,
@@ -2369,6 +2371,20 @@ type TaskSetDirectorParams struct {
 
 func (q *Queries) TaskSetDirector(ctx context.Context, arg TaskSetDirectorParams) error {
 	_, err := q.db.Exec(ctx, taskSetDirector, arg.DirectedBy, arg.TakenFrom, arg.ID)
+	return err
+}
+
+const taskSetRequirementRows = `-- name: TaskSetRequirementRows :exec
+UPDATE task SET requirement_rows = $1::jsonb WHERE id = $2
+`
+
+type TaskSetRequirementRowsParams struct {
+	Rows []byte
+	ID   string
+}
+
+func (q *Queries) TaskSetRequirementRows(ctx context.Context, arg TaskSetRequirementRowsParams) error {
+	_, err := q.db.Exec(ctx, taskSetRequirementRows, arg.Rows, arg.ID)
 	return err
 }
 

@@ -408,6 +408,13 @@ func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	if _, err := taskTransition(q, t.ID, "cancel", ""); err != nil {
 		return "", err
 	}
+	cancelled, err := taskLoad(q, t.ID)
+	if err != nil {
+		return "", err
+	}
+	if _, err := reconcileTaskRequirements(q, cancelled, requirementClosure{Trigger: "transfer", Successor: &source}); err != nil {
+		return "", err
+	}
 	evidence := struct {
 		TaskID   string           `json:"taskId"`
 		Delivery deliveryMergedPR `json:"delivery"`
