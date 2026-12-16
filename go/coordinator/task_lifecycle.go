@@ -1266,7 +1266,7 @@ func failedPublishingRecord(q *Request, t db.Task) (contract.PublishingRecord, b
 		}
 		repoKey := deliveryBlocker{Provider: string(c.Provider), Host: c.Host, Repo: c.Repo}.repositoryKey()
 		r := deliveryLast.repos[firstString(repoKey, strings.ToLower(c.Repo))]
-		if r == nil {
+		if r == nil || !slices.Contains(r.projects, deref(t.ProjectID)) { // another project's snapshot decides nothing here
 			return false
 		}
 		revision, listed := r.ci.Changes[c.Number]
@@ -1274,6 +1274,14 @@ func failedPublishingRecord(q *Request, t db.Task) (contract.PublishingRecord, b
 			!listed && r.ci.OpenListComplete && !c.observedAt.After(r.ci.OpenListReadAt)
 	})
 	deliveryMu.Unlock()
+	// A retirement receipt that confirms the closure of the cached head, as the stage selector reads it.
+	recs = slices.DeleteFunc(recs, func(c cachedPublishingRecord) bool {
+		retiredAt, err := recoveryRetirementClosedAt(q, db.ForgeRetirementClosedAtParams{
+			ProjectID: deref(t.ProjectID), ForgeHost: c.Host, Repo: c.Repo,
+			RequestNumber: c.Number, SourceRef: deref(c.Branch), HeadSha: deref(c.HeadSha),
+		})
+		return err == nil && !retiredAt.IsZero() && !c.observedAt.After(retiredAt)
+	})
 	var sources []string
 	branches := make([]string, 0, len(recs))
 	for _, c := range recs {
