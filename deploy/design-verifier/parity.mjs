@@ -115,14 +115,14 @@ function worker({ directory, scripts, compareFile }, job, args, bytes, max, time
   if (job === 'compare') params.push('--ro-bind', compareFile, '/trusted-compare', '--', '/trusted-compare');
   else params.push('--ro-bind', scripts, '/trusted', '--', runtimeDir + '/node/bin/node', '/trusted/' + job + '.mjs', ...args);
 
-  if (signal?.aborted) return Promise.reject(new VerificationWait('Isolated worker stopped'));
-  const child = spawn('/usr/bin/bwrap', params, { env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'ignore'] });
+  if (signal?.aborted) return Promise.reject(new VerificationWait('Isolated worker stopped', 'worker-stopped'));
+  const child = spawn('/usr/bin/bwrap', params, { env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'pipe'] });
   return collectLocalWorker(child, { job, bytes, max, timeout, signal, onUnconfirmed });
 }
 
 export function collectLocalWorker(child, { job, bytes, max, timeout, signal, onUnconfirmed, cleanupTimeout = 3000 }) {
   return new Promise((accept, reject) => {
-    let failure, cleanupTimer;
+    let failure, cleanupTimer, startError;
     const clear = () => {
       clearTimeout(timer);
       clearTimeout(cleanupTimer);
@@ -135,8 +135,10 @@ export function collectLocalWorker(child, { job, bytes, max, timeout, signal, on
         clear();
         child.stdin.destroy();
         child.stdout.destroy();
+        child.stderr?.destroy();
         child.unref();
-        reject(new VerificationWait('Isolated ' + job + ' cleanup unconfirmed'));
+        reject(new VerificationWait('Isolated ' + job + ' cleanup unconfirmed', 'worker-cleanup:' + job,
+          new Error(failure + (diagnostic ? ': ' + diagnostic : ''))));
         onUnconfirmed?.();
       }, cleanupTimeout);
       try { child.kill('SIGKILL'); } catch { /* The cleanup deadline still applies. */ }
@@ -144,20 +146,23 @@ export function collectLocalWorker(child, { job, bytes, max, timeout, signal, on
     const abort = () => kill('stopped');
     const timer = setTimeout(() => kill('watchdog expired'), timeout);
     const chunks = [];
-    let size = 0;
+    let size = 0, diagnostic = '';
+    // Keep a bounded tail of stderr only as the failure cause; it never reaches a result or a check.
+    child.stderr?.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-300); });
     child.stdin.on('error', () => {}); // Subprocess exit supplies the diagnostic.
     child.stdout.on('data', chunk => {
       size += chunk.length;
       if (size > max) kill('output exceeded its limit');
       else chunks.push(chunk);
     });
-    child.on('error', () => kill('could not start'));
+    child.on('error', error => { startError = error; kill('could not start'); });
     child.on('close', (code) => {
       clear();
       if (!failure && code === 0) return accept(Buffer.concat(chunks));
       if (!failure && job === 'build' && code === 42) return reject(new DesignBlocked('A selected dependency fingerprint differs in the isolated toolchain'));
       if (!failure && job === 'build' && code === 43) return reject(new DesignBlocked('The isolated production build or its output was invalid'));
-      reject(new VerificationWait('Isolated ' + job + ' ' + (failure ?? 'exited with status ' + code)));
+      reject(new VerificationWait('Isolated ' + job + ' ' + (failure ?? 'exited with status ' + code), 'worker-exit:' + job,
+        startError ?? (diagnostic ? new Error(diagnostic) : undefined)));
     });
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
@@ -189,25 +194,25 @@ export function designerRuntime() {
 
 // Parse before opening the local runtime. The protocol exposes no command, path or binary selector.
 export function decodeVMJob(operation, bytes) {
-  if (!Buffer.isBuffer(bytes)) throw new VerificationWait('Invalid isolated worker input');
+  if (!Buffer.isBuffer(bytes)) throw new VerificationWait('Invalid isolated worker input', 'worker-input');
   const MiB = 1024 * 1024;
   if (operation === 1 && bytes.length === 0)
     return { job: 'render', args: ['--probe'], bytes: undefined, max: 1024, timeout: 25_000 };
   if (operation === 2 && bytes.length >= 4) {
     const n = bytes.readUInt32BE(0);
     if (n > 96 * 1024 || n > bytes.length - 4 || bytes.length - 4 - n > 96 * MiB)
-      throw new VerificationWait('Invalid isolated build input');
+      throw new VerificationWait('Invalid isolated build input', 'build-input');
     let dependencies;
     try { dependencies = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(4, 4 + n));
       if (!Array.isArray(JSON.parse(dependencies))) throw new Error('not an array');
-    } catch { throw new VerificationWait('Invalid isolated build dependencies'); }
+    } catch { throw new VerificationWait('Invalid isolated build dependencies', 'build-dependencies'); }
     return { job: 'build', args: [dependencies], bytes: bytes.subarray(4 + n), max: 24 * MiB, timeout: 60_000 };
   }
   if (operation === 3 && bytes.length <= 32 * MiB)
     return { job: 'render', args: [], bytes, max: 32 * MiB, timeout: 65_000 };
   if (operation === 4 && bytes.length <= 64 * MiB + 2048)
     return { job: 'compare', args: [], bytes, max: 1024, timeout: 10_000 };
-  throw new VerificationWait('Unsupported or oversized isolated worker operation');
+  throw new VerificationWait('Unsupported or oversized isolated worker operation', 'worker-operation');
 }
 
 // Guest supervisor entry: always the existing local bwrap, regardless of VM config.
@@ -219,9 +224,9 @@ export async function isolatedVMJob(operation, bytes) {
   if (operation !== 1) return result;
   const probe = JSON.parse(result);
   if (probe.chromium !== runtime.chromium || probe.node !== runtime.node)
-    throw new VerificationWait('Isolated Chromium or Node did not match the release pin');
+    throw new VerificationWait('Isolated Chromium or Node did not match the release pin', 'runtime-pin');
   const release = JSON.parse(readTrusted(resolve(releaseDir, '../../release.json'), 8192));
-  if (!/^[a-f0-9]{40}$/.test(release.commit)) throw new VerificationWait('Guest release identity unavailable');
+  if (!/^[a-f0-9]{40}$/.test(release.commit)) throw new VerificationWait('Guest release identity unavailable', 'guest-release');
   const workerSha256 = sha256(readTrusted(fileURLToPath(import.meta.url), 2 * 1024 * 1024));
   return Buffer.from(JSON.stringify({ node: probe.node, chromium: probe.chromium, runtime,
     guest: { releaseCommit: release.commit, workerSha256, runtimeSha256 } }));
@@ -236,8 +241,8 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
   let policy;
   try { policy = loadPolicy(read); }
   catch (err) {
-    if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent for ' + paths[0]);
-    throw new VerificationWait('The protected route policy could not be loaded');
+    if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent for ' + paths[0], 'impact-policy-absent:' + paths[0]);
+    throw new VerificationWait('The protected route policy could not be loaded', 'impact-policy-unreadable');
   }
   evidence.policy = policy.hash;
   const base = await git.diffBase(event);
@@ -255,7 +260,7 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
       pathsToCases[path] = row.cases;
     }
   }
-  if (unmapped.length) throw new VerificationWait('Protected impact has no matching content mapping for ' + unmapped[0]);
+  if (unmapped.length) throw new VerificationWait('Protected impact has no matching content mapping for ' + unmapped[0], 'impact-unmapped:' + unmapped[0]);
   return { ...event, paths: pathsToCases, policy };
 }
 
@@ -264,8 +269,8 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
 // A malformed renderer reply is a renderer failure, never a pending check.
 export const rendererReply = (text, valid) => {
   let value;
-  try { value = JSON.parse(text); } catch { throw new RendererUnavailable('Isolated renderer returned an unreadable reply'); }
-  if (!valid(value)) throw new RendererUnavailable('Isolated renderer returned an incomplete reply');
+  try { value = JSON.parse(text); } catch { throw new RendererUnavailable('Isolated renderer returned an unreadable reply', 'renderer-reply-unreadable'); }
+  if (!valid(value)) throw new RendererUnavailable('Isolated renderer returned an incomplete reply', 'renderer-reply-incomplete');
   return value;
 };
 
@@ -289,7 +294,7 @@ export function rendererJobs(run, signal) {
     try { return await run(job, ...rest); }
     catch (error) {
       if (job === 'build' || error instanceof RendererBusy || error instanceof DesignBlocked || signal?.aborted) throw error;
-      throw new RendererUnavailable(error?.message ?? 'renderer job failed', { cause: error });
+      throw new RendererUnavailable(error?.message ?? 'renderer job failed', { key: 'renderer-job-failed', cause: error });
     }
   };
 }
@@ -324,7 +329,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
       if (vm) { validateVMProbe(result, expectedRuntime, manifest); return runtime; }
       const probe = JSON.parse(result);
       if (probe.chromium !== runtime.chromium || probe.node !== runtime.node)
-        throw new VerificationWait('Isolated Chromium or Node did not match the release pin');
+        throw new VerificationWait('Isolated Chromium or Node did not match the release pin', 'runtime-pin');
       return runtime;
     },
     policyIsCurrent,
@@ -388,7 +393,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
           const { differingPixels, bounds } = rendererReply(await run('compare', [], JSON.stringify({ width, height,
             original: bytes.toString('base64'), actual: frame.png }), 1024, 10_000), comparison);
           if (!Number.isSafeInteger(differingPixels) || differingPixels < 0 || differingPixels > width * height)
-            throw new RendererUnavailable('Isolated image comparison did not return a valid pixel count');
+            throw new RendererUnavailable('Isolated image comparison did not return a valid pixel count', 'renderer-pixel-count');
           cell.differingPixels = differingPixels;
           if (bounds) cell.bounds = bounds;
         }

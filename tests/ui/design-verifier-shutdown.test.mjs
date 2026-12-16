@@ -75,3 +75,21 @@ for (const scenario of ['poll-write', 'terminal-write', 'stuck-probe']) {
     }
   });
 }
+
+test('a local worker that cannot be killed releases every pipe, stderr included, so the verifier can exit', () => {
+  // The child stays alive with stderr open; kill() is a no-op to model a process that ignores SIGKILL.
+  const script = `
+    import { spawn } from 'node:child_process';
+    import { collectLocalWorker } from '${parity}';
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    console.log('pid ' + child.pid);
+    child.kill = () => true;
+    collectLocalWorker(child, { job: 'render', max: 1024, timeout: 50, cleanupTimeout: 50 })
+      .catch(err => console.log('settled ' + err.message + ' stderr destroyed=' + child.stderr.destroyed));`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 5000 });
+  const pid = Number(/pid (\d+)/.exec(result.stdout)?.[1]);
+  if (pid) try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+  assert.match(result.stdout, /settled Isolated render cleanup unconfirmed stderr destroyed=true/);
+  assert.ifError(result.error); // a pipe left open keeps the process alive past the timeout
+  assert.equal(result.status, 0, result.stderr);
+});

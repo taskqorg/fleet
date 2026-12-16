@@ -93,14 +93,14 @@ export function validateVMConfig(config, build, release) {
 
 export function validateVMProbe(bytes, expected, manifest) {
   let probe;
-  try { probe = JSON.parse(bytes); } catch { throw new VerificationWait('Protected VM probe is not valid JSON'); }
+  try { probe = JSON.parse(bytes); } catch (error) { throw new VerificationWait('Protected VM probe is not valid JSON', 'vm-probe-json', error); }
   if (!exact(probe, ['node', 'chromium', 'runtime', 'guest']) || !exact(probe.runtime, runtimeKeys) ||
       !exact(probe.guest, ['releaseCommit', 'workerSha256', 'runtimeSha256']) ||
       probe.node !== expected.node || probe.chromium !== expected.chromium ||
       !runtimeKeys.every(k => probe.runtime[k] === expected[k]) ||
       probe.guest.releaseCommit !== manifest.releaseCommit || probe.guest.workerSha256 !== manifest.guestWorkerSha256 ||
       probe.guest.runtimeSha256 !== manifest.runtimeSha256)
-    throw new VerificationWait('Protected VM probe did not match guest release and runtime pins');
+    throw new VerificationWait('Protected VM probe did not match guest release and runtime pins', 'vm-probe-pins');
   return expected;
 }
 
@@ -111,9 +111,9 @@ export function vmBackend(expected, { connect = () => createConnection(VM_SOCKET
     async run(job, args, bytes) {
       let request;
       try { request = payload(job, args, bytes); }
-      catch { throw new VerificationWait('Unsupported or invalid isolated VM operation'); }
+      catch { throw new VerificationWait('Unsupported or invalid isolated VM operation', 'vm-operation'); }
       const spec = ops[request.name];
-      if (request.data.length > spec.request) throw new VerificationWait('Isolated VM request exceeds its limit');
+      if (request.data.length > spec.request) throw new VerificationWait('Isolated VM request exceeds its limit', 'vm-request-limit');
       const requestHash = sha(request.data), launch = Buffer.from(expected.launchSha256, 'hex');
       const deadline = performance.now() + (deadlineOverride ?? spec.deadline);
       for (let attempt = 0; ; attempt++) {
@@ -161,7 +161,7 @@ export function vmBackend(expected, { connect = () => createConnection(VM_SOCKET
           return result;
         } catch (error) {
           if (error instanceof DesignBlocked || error instanceof RendererBusy) throw error;
-          throw new RendererUnavailable(`Protected VM execution or identity could not be confirmed: ${String(error?.message ?? error).slice(0, 200)}`, { cause: error });
+          throw new RendererUnavailable(`Protected VM execution or identity could not be confirmed: ${String(error?.message ?? error).slice(0, 200)}`, { key: 'vm-execution', cause: error });
         } finally {
           clearTimeout(timer);
           socket?.destroy();

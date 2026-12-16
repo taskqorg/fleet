@@ -9,6 +9,21 @@ const failureReason = (error, fallback) => error instanceof RendererBusy ? error
 export const rendererFailure = service => service.visualParity === 'unavailable' && service.visualParityReason &&
   service.visualParityReason !== new RendererBusy().message ? service.visualParityReason : undefined;
 
+// Every error class records its real cause and the first failure time in the service state (status.json).
+function markUnavailable(service, error, reason) {
+  delete service.renderer;
+  service.visualParity = 'unavailable';
+  service.visualParityReason = reason;
+  service.visualParitySince ??= new Date().toISOString();
+  // An abort or a late invalidation without an error keeps the cause already recorded.
+  if (error === undefined && service.visualParityCause) return;
+  const chain = [];
+  for (let e = error; chain.length < 4 && e !== undefined; e = e?.cause) chain.push(`${e?.constructor?.name ?? 'Error'}: ${String(e?.message ?? e)}`);
+  service.visualParityCause = chain.join(' <- ')
+    .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 600);
+  console.error(JSON.stringify({ visualParity: 'unavailable', since: service.visualParitySince, cause: service.visualParityCause }));
+}
+
 // Retry an unavailable renderer on normal polls; never retain a failed runner.
 export async function refreshRenderer(service, createRunner) {
   try {
@@ -19,12 +34,10 @@ export async function refreshRenderer(service, createRunner) {
     service.rendererProbedAt = new Date().toISOString();
     delete service.visualParityReason;
     delete service.visualParitySince; delete service.visualParityStalled;
+    delete service.visualParityCause;
     return runner;
   } catch (error) {
-    delete service.renderer;
-    service.visualParity = 'unavailable';
-    service.visualParitySince ??= new Date().toISOString(); // the stall clock starts at the failure, not the poll's end
-    service.visualParityReason = failureReason(error, 'Isolated renderer runtime or Chromium probe failed');
+    markUnavailable(service, error, failureReason(error, 'Isolated renderer runtime or Chromium probe failed'));
     return undefined;
   }
 }
@@ -34,10 +47,7 @@ export function rendererController(service, createRunner, signal) {
   let runner, probing;
   const unavailable = error => {
     runner = undefined;
-    delete service.renderer;
-    service.visualParity = 'unavailable';
-    service.visualParitySince ??= new Date().toISOString();
-    service.visualParityReason = failureReason(error, 'Isolated renderer execution could not be confirmed');
+    markUnavailable(service, error, failureReason(error, 'Isolated renderer execution could not be confirmed'));
   };
   return {
     get current() { return runner; },
@@ -54,7 +64,7 @@ export function rendererController(service, createRunner, signal) {
               // build failures leave a healthy renderer and its reason alone.
               if (!(error instanceof RendererUnavailable) || signal?.aborted) throw error;
               unavailable(error);
-              throw new RendererUnavailable(`Visual parity is unavailable: ${service.visualParityReason}`, { cause: error });
+              throw new RendererUnavailable(`Visual parity is unavailable: ${service.visualParityReason}`, { key: error.key, cause: error });
             }
           } };
         }).finally(() => { probing = undefined; });
