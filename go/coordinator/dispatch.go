@@ -1535,7 +1535,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			// A capture session needs the browser whatever execution.tools or execution.profiles say.
 			if missingTool == "" && browserPlacementMissing(deref(projectID), siteTargetID, settings.Execution, prof.ID,
-				contract.HasCapability(k.caps[id], contract.ToolCapability("browser"))) {
+				contract.HasCapability(k.caps[id], contract.ToolCapability("browser")) &&
+					contract.HasCapability(k.caps[id], string(contract.CapabilityAgentSiteAccessV1))) {
 				missingTool = "browser"
 			}
 			if missingTool != "" {
@@ -3715,8 +3716,8 @@ func siteBrowserProfileDenied(siteTargetID string, x browserExecution, profileID
 	return siteTargetID != "" && (x == nil || browserProfileMissing(x.Tools, x.Profiles, profileID))
 }
 
-// browserPlacementMissing: this host and profile cannot give the session the browser it needs, whatever
-// execution.tools says for a capture session: the host lacks the tool, or the profile is not granted it.
+// browserPlacementMissing: this host and profile cannot give the session the browser it needs: the host lacks the
+// tool or the site-access capability (the handout strips the browser from such a host), or the profile is not granted it.
 func browserPlacementMissing(projectID, siteTargetID string, x browserExecution, profileID string, hostHasBrowser bool) bool {
-	return captureSessionTarget(projectID, siteTargetID) && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
+	return siteTargetID != "" && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
 }

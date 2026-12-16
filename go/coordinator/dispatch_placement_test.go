@@ -615,3 +615,79 @@ func TestDispatchHardHomeWaitAndHandoff(t *testing.T) {
 		t.Fatalf("alternate lost the managed branch or handoff: host=%s session=%s native=%v text=%q", cmdHost, cmdSession, payload.NativeSessionId, deref(payload.Text))
 	}
 }
+
+// T-FLT-1124: a session that names a site target is placed only on a host that has the browser and a profile the
+// project grants it. With no such placement the run does not start and its wait names the missing capability.
+func TestDispatchSiteTargetSessionNeedsBrowserHostAndProfile(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+	h := e.ownerHeaders()
+	e.app.hostID = "pds18-native"
+	var project projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "browser-placement-project", "id": fleetReviewProject, "content": doc{
+		"settings": doc{"id": fleetReviewProject, "name": "Fleet",
+			"roles":        doc{"worker": "coding-worker", "reviewer": claudeReviewProfile},
+			"execution":    doc{"tools": []string{"browser"}, "profiles": []string{claudeReviewProfile}, "forge": false},
+			"contextFiles": []string{"rules.md"}, "subscriptions": []string{"codex-pds18-native", "codex-windows", "claude-pds18-native", "claude-windows"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented placement fixture."}},
+	}}, h, &project)
+	headers := map[string]map[string]string{}
+	for host, browser := range map[string]bool{"pds18-native": false, "windows": true} {
+		headers[host] = map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+		caps := []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex", "claude"}
+		if browser {
+			caps = append(caps, contract.ToolCapability("browser"), string(contract.CapabilityAgentSiteAccessV1))
+		}
+		if code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
+			Capabilities: caps, Load: &contract.HostLoad{Cpus: ptr(int64(2)), Load1: ptr(0.0)}}, headers[host]); code != 200 {
+			t.Fatalf("poll %s: %d %v", host, code, body)
+		}
+		for _, harness := range []string{"codex", "claude"} {
+			name := harness + "-" + host
+			model := map[string]string{"codex": "gpt-6.2-sol", "claude": "sonnet"}[harness]
+			binding := doc{"hostId": host, "binding": name + "-login", "readiness": "ready", "models": []string{model}}
+			lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES ($1,$1,$2,$3,'all',$4)`,
+				name, harness, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding}}))
+			if harness == "claude" {
+				id := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data) VALUES ($1,'agent_run','succeeded',$2,$3,'{}')`, id, name, host)
+				lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
+				 VALUES ($1,$2,false,'limit_reading',1,now(),
+				 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object(
+				 'period','weekly','pct',10,'resetsAt',$3::bigint)))))`, newID(), id, nowMs()+time.Hour.Milliseconds())
+			}
+		}
+	}
+	start := func(request, profile string) string {
+		t.Helper()
+		var session contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "requestId": request, "profileId": profile,
+			"text": "Run the invented browser fixture."}, h, &session)
+		lifecycleSQL(t, e, `UPDATE session SET payload=payload||'{"siteTargetId":"dev-admin"}' WHERE id=$1`, session.SessionId)
+		id, _ := jsonText(session.ExecutionId)
+		return id
+	}
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	denied := start("browser-codex", "coding-worker")
+	granted := start("browser-claude", claudeReviewProfile)
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var commands int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE execution_id=$1 AND kind='start'`, denied).Scan(&commands); err != nil || commands != 0 {
+		t.Fatalf("codex run was started although the profile has no browser: %d (%v)", commands, err)
+	}
+	var detail string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, denied).Scan(&detail); err != nil ||
+		!strings.Contains(detail, "browser") {
+		t.Fatalf("wait does not name the missing browser: %q (%v)", detail, err)
+	}
+	var host string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT host_id FROM command WHERE execution_id=$1 AND kind='start'`, granted).Scan(&host); err != nil || host != "windows" {
+		var why, cands string
+		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail',''), coalesce((SELECT candidates::text FROM route_decision WHERE execution_id=$1 ORDER BY at DESC LIMIT 1),'') FROM execution WHERE id=$1`, granted).Scan(&why, &cands)
+		t.Fatalf("granted profile ran on %q, want the host with the browser (%v) wait=%q candidates=%s", host, err, why, cands)
+	}
+}

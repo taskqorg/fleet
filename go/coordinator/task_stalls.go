@@ -750,6 +750,10 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		QuestionID:   s.QuestionID,
 		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240), Blocker: s.Blocker,
 	}
+	if s.Blocker == missingCapabilityBlocker {
+		// Another turn, a bot's included, cannot add a tool the placement lacks: the project owner fixes the setting.
+		evidence.OwnerOnlyReason = ownerOnlyAccess
+	}
 	if s.StallKind == deliveryProofStall {
 		// Its own Problem cause: recovery cleanup of stalled/pre-install Problems must not close it while proof is missing.
 		evidence.RecoveryKind = deliveryProofStall

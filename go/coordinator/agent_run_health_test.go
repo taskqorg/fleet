@@ -521,7 +521,7 @@ func TestRunWorkHostReceipt(t *testing.T) {
 					t.Fatalf("missing capability spent a recovery turn: %d runs (%v)", runs, err)
 				}
 				var problems int
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND data::text LIKE '%missing capability browser%'`).Scan(&problems); err != nil || problems == 0 {
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND stall_stage='owner' AND data::text LIKE '%missing capability browser%'`).Scan(&problems); err != nil || problems == 0 {
 					t.Fatalf("no Problem names the missing capability: %d (%v)", problems, err)
 				}
 			}

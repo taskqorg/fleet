@@ -109,3 +109,5 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   `blocked: missing capability browser` with a Problem. It is not `Nothing delivered`, and automatic recovery spends
   no turn on it. To run it on a profile such as `coding-worker-codex`, add that profile to the project's
   `execution.profiles` (a project setting; the harness must support MCP servers).
+  Such a stall goes straight to the owner stage: no bot recovery turn is admitted for it. The host must advertise both
+  the `browser` tool and `agent-site-access-v1`.

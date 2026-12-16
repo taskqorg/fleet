@@ -716,7 +716,7 @@ func TestBrowserPlacementMissing(t *testing.T) {
 		{"capture, no execution settings", "cs", "dev-next", nil, "claude-worker", true, true},
 		{"capture, execution without browser", "cs", "dev-next", noBrowser, "claude-worker", true, true},
 		{"other target, profile outside", "cs", "dev-admin", exec("claude-worker"), "codex", true, true},
-		{"other target, advisory host", "cs", "dev-admin", exec(), "codex", false, false},
+		{"other target, host without tool", "cs", "dev-admin", exec(), "codex", false, true},
 		{"no site target", "cs", "", exec("claude-worker"), "codex", true, false},
 	} {
 		if got := browserPlacementMissing(tc.project, tc.target, tc.x, tc.profile, tc.hostBrowser); got != tc.missing {
