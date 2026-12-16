@@ -322,4 +322,183 @@ func TestHarnessPlacementMismatchGivesNamedWait(t *testing.T) {
 	if host != "" || reason == "" || !strings.Contains(detail, "Claude") || strings.Contains(detail, "excluded-host") {
 		t.Fatalf("mismatch run: host %q wait %q %q", host, reason, detail)
 	}
+	cause := "director:" + testOwnerEmail + ":" + fleetReviewProject + ":claude"
+	var open int
+	var text string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*) FILTER (WHERE state='open'), coalesce(max(text),'') FROM problem WHERE cause=$1`, cause).Scan(&open, &text); err != nil {
+		t.Fatal(err)
+	}
+	if open != 1 || !strings.Contains(text, "No Claude subscription is allowed") {
+		t.Fatalf("item 3 Problem %s: open=%d text=%q", cause, open, text)
+	}
+}
+
+// inTx runs fn in a coordinator write transaction.
+func inTx(t *testing.T, e *testCoordEnv, fn func(q *Request) error) {
+	t.Helper()
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Requirement (item 1, kept on purpose): a pipeline run, a trial and a run of a pipeline run's session keep the
+// definition they were frozen with; neither the queued path nor the take-back adopts a new revision.
+func TestFrozenRunsKeepTheirRevision(t *testing.T) {
+	f := newHostFaultFixture(t, "frozen-host")
+	queued := f.run("frozen-queued")
+	first := readRun(t, f.e, queued).Revision
+	changeProject(t, f.e, fleetReviewProject, "frozen-change", bumpBudget("frozen"))
+	for name, freeze := range map[string]func(x *dispatchExecution){
+		"pipeline run": func(x *dispatchExecution) { x.PipelineRunID = ptr("frozen-pipeline-run") },
+		"trial":        func(x *dispatchExecution) { x.ExperimentID = ptr("frozen-trial") },
+	} {
+		inTx(t, f.e, func(q *Request) error {
+			x, err := executionGetAs[dispatchExecution](q, queued)
+			if err != nil {
+				return err
+			}
+			freeze(&x)
+			if err := adoptCurrentProject(q, &x); err != nil {
+				return err
+			}
+			x.HostID = ptr("frozen-host")
+			back, err := takeBackStaleStart(q, &x)
+			if back {
+				t.Errorf("%s: taken back", name)
+			}
+			return err
+		})
+		if got := readRun(t, f.e, queued).Revision; got != first {
+			t.Fatalf("%s adopted revision %s, want its frozen %s", name, got, first)
+		}
+	}
+	var session string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT session_id FROM execution WHERE id=$1`, queued).Scan(&session); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, f.e, `UPDATE session SET pipeline_run_id='frozen-pipeline-run' WHERE id=$1`, session)
+	inTx(t, f.e, func(q *Request) error {
+		x, err := executionGetAs[dispatchExecution](q, queued)
+		if err != nil {
+			return err
+		}
+		return adoptCurrentProject(q, &x)
+	})
+	if got := readRun(t, f.e, queued).Revision; got != first {
+		t.Fatalf("pipeline session run adopted revision %s, want its frozen %s", got, first)
+	}
+}
+
+// Requirement (item 1): a start a host has taken keeps the revision it started with; taking it back would start the
+// run twice. Risk: a handed-out start replaced while the host runs it.
+func TestHandedOutStartIsNeverTakenBack(t *testing.T) {
+	f := newHostFaultFixture(t, "handed-host")
+	run := placedRun(t, f, "handed-stale")
+	lifecycleSQL(t, f.e, `UPDATE command SET handed_out=true WHERE execution_id=$1 AND kind='start'`, run)
+	changeProject(t, f.e, fleetReviewProject, "handed-change", bumpBudget("handed"))
+	inTx(t, f.e, func(q *Request) error {
+		x, err := executionGetAs[dispatchExecution](q, run)
+		if err != nil {
+			return err
+		}
+		back, err := takeBackStaleStart(q, &x)
+		if back {
+			t.Error("a handed-out start was taken back")
+		}
+		return err
+	})
+	f.dispatch()
+	if f.hostOf(run) != "handed-host" || replaced(t, f.e, run) != 0 {
+		t.Fatalf("handed-out start moved: host %q, replacements %d", f.hostOf(run), replaced(t, f.e, run))
+	}
+}
+
+// Requirement (item 1): a handoff the stale start carried is pending on the session again, so the next start
+// delivers it.
+func TestTakeBackRestoresHandoff(t *testing.T) {
+	f := newHostFaultFixture(t, "handoff-host")
+	run := placedRun(t, f, "handoff-stale")
+	hid := newID()
+	var session string
+	inTx(t, f.e, func(q *Request) error {
+		x, err := executionGetAs[dispatchExecution](q, run)
+		if err != nil {
+			return err
+		}
+		session = x.SessionID
+		h := agentHandoff{ID: hid, SessionID: x.SessionID, ProjectID: ptr(fleetReviewProject), Strategy: "host_move",
+			Source: "fixture", Text: "Invented handoff.", State: "sent", ExecutionID: run, CreatedAt: nowMs()}
+		if err := handoffPut(q, &h); err != nil {
+			return err
+		}
+		x.HandoffID = hid
+		return executionPut(q, &x)
+	})
+	changeProject(t, f.e, fleetReviewProject, "handoff-change", bumpBudget("handoff"))
+	if n := pollStarts(t, f, "handoff-host", "?wait=50ms", run); n != 0 || replaced(t, f.e, run) != 1 {
+		t.Fatalf("stale start handed out %d, replacements %d", n, replaced(t, f.e, run))
+	}
+	var state, owner, pending, carried string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(h.state::text,''), coalesce(h.payload->>'executionId',''),
+	 coalesce((SELECT payload->>'pendingHandoffId' FROM session WHERE id=$2),''), coalesce((SELECT data->>'handoffId' FROM execution WHERE id=$3),'')
+	 FROM handoff h WHERE h.id=$1`, hid, session, run).Scan(&state, &owner, &pending, &carried); err != nil {
+		t.Fatal(err)
+	}
+	if state != "pending" || owner != "" || pending != hid || carried != "" {
+		t.Fatalf("handoff state %q execution %q, session pending %q, run carries %q", state, owner, pending, carried)
+	}
+}
+
+// retryRunAfterRemap: a retry run whose session is changed by prepare, then the worker role remapped and dispatch run;
+// it returns the run's profile before and after.
+func retryRunAfterRemap(t *testing.T, request string, prepare func(e *testCoordEnv, run, session string)) (before, after string) {
+	t.Helper()
+	e := retryFixture(t)
+	task, _ := seedFailedRetryTask(t, e)
+	var got contract.TaskDetail
+	e.opInto(t, "task_retry", doc{"taskId": task, "reason": "role remap", "requestId": request}, e.ownerHeaders(), &got)
+	var run, session string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, session_id FROM execution WHERE task_id=$1 AND state='preparing'`, task).Scan(&run, &session); err != nil {
+		t.Fatal(err)
+	}
+	before = readRun(t, e, run).Profile
+	prepare(e, run, session)
+	remap := "claude-worker"
+	if before == remap {
+		remap = "coding-worker"
+	}
+	changeProject(t, e, "desiign", request+"-roles", func(s map[string]any) {
+		roles, _ := s["roles"].(map[string]any)
+		if roles == nil {
+			roles = map[string]any{}
+		}
+		roles["worker"] = remap
+		s["roles"] = roles
+	})
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	return before, readRun(t, e, run).Profile
+}
+
+// Requirement (item 1): a session with a native conversation keeps its profile; the role mapping applies only before
+// its first run starts.
+func TestRoleRemapSkipsSessionWithNativeConversation(t *testing.T) {
+	before, after := retryRunAfterRemap(t, "remap-native", func(e *testCoordEnv, _, session string) {
+		lifecycleSQL(t, e, `UPDATE session SET payload=payload||'{"nativeSessionId":"invented-native"}' WHERE id=$1`, session)
+	})
+	if after != before {
+		t.Fatalf("profile %s replaced by %s in a session with a native conversation", before, after)
+	}
+}
+
+// Requirement (item 1): a session with an earlier run keeps its profile.
+func TestRoleRemapSkipsSessionWithEarlierRun(t *testing.T) {
+	before, after := retryRunAfterRemap(t, "remap-earlier", func(e *testCoordEnv, _, session string) {
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, session_id, directed_by, problem)
+		 VALUES ($1, 'agent_run', 'failed', 'confirmed', 'desiign', $2, $3, 'step:earlier')`, newID(), session, testOwnerEmail)
+	})
+	if after != before {
+		t.Fatalf("profile %s replaced by %s in a session with an earlier run", before, after)
+	}
 }
