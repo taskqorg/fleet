@@ -55,7 +55,7 @@ SELECT EXISTS (
  WHERE e.task_id = $1::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
    AND a.field = 'publishing_intent' AND a.value->>'branch' = $2::text
    AND a.value->>'head' = $3::text AND a.value->>'action' IN ('publish_draft','republish_draft')
-   AND coalesce(nullif(a.value->>'number','0'), $4::text) = $4::text
+   AND a.value->>'number' = $4::text
 )
 `
 

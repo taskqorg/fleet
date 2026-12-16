@@ -65,7 +65,7 @@ SELECT EXISTS (
  WHERE e.task_id = @task_id::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
    AND a.field = 'publishing_intent' AND a.value->>'branch' = @branch::text
    AND a.value->>'head' = @head_sha::text AND a.value->>'action' IN ('publish_draft','republish_draft')
-   AND coalesce(nullif(a.value->>'number','0'), @number::text) = @number::text
+   AND a.value->>'number' = @number::text
 );
 
 -- name: AuditDraftRebaseAttempted :one

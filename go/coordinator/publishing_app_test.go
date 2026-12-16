@@ -302,6 +302,19 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 			"draftRebase": true, "lease": strings.Repeat("b", 40), "number": 42,
 		}, auditExtra{ProjectID: ptr("fleet")})
 	})
+	// An unnumbered intent cannot be tied to this PR, so its head stays refused.
+	unnumberedHead := strings.Repeat("f", 40)
+	write(func(q *Request) error {
+		return audit(q, "execution:"+earlier, "publishing_intent", nil, doc{
+			"commandId": cmd, "requestId": "invented-unnumbered", "authorizationKey": "invented-unnumbered-key",
+			"action": "publish_draft", "branch": branch, "head": unnumberedHead,
+		}, auditExtra{ProjectID: ptr("fleet")})
+	})
+	unnumbered := draft
+	unnumbered.Lease = &unnumberedHead
+	if _, err := publishApp(q, &unnumbered, draftAuthorize); err == nil || !strings.Contains(err.Error(), "requires a recorded publication of the current head") {
+		t.Fatalf("unnumbered intent authorized a PR: %v", err)
+	}
 	// A head pushed by someone else has provider status receipts at most, never an authorization, and is refused.
 	foreignHead := strings.Repeat("e", 40)
 	write(func(q *Request) error {
