@@ -191,6 +191,13 @@ func settleAttestedRequirements(q *Request, t db.Task, r *contract.TaskLiveCheck
 	if !counted || r.Outcome != "affirmative" || !r.Complete {
 		return nil
 	}
+	if err := recordTaskRequirements(q, t.ID); err != nil { // a task created before requirement rows gets them now
+		return err
+	}
+	t, err := taskLoad(q, t.ID)
+	if err != nil {
+		return err
+	}
 	known := map[string]bool{}
 	for _, row := range taskRequirementRowsOf(t) {
 		known[row.Id] = true
@@ -203,6 +210,6 @@ func settleAttestedRequirements(q *Request, t db.Task, r *contract.TaskLiveCheck
 		}
 		settle[id] = []contract.TaskRequirementEvidence{ev}
 	}
-	_, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "settle", Settle: settle})
+	_, err = reconcileTaskRequirements(q, t, requirementClosure{Trigger: "settle", Settle: settle})
 	return err
 }

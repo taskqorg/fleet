@@ -389,3 +389,70 @@ func TestRequirementRowsStoredReportGap(t *testing.T) {
 	})
 	requireGapEvidence(t, reqRows(t, e, id), run, "roster missing", ended)
 }
+
+// reqOffered is a task with two requirements and a delivered result awaiting a person's acceptance. Its rows are
+// recorded unless preMigration: a task created before requirement rows has none until something reconciles it.
+func reqOffered(t *testing.T, e *testCoordEnv, preMigration bool) (string, string) {
+	t.Helper()
+	id := reqFixture(t, e, "- Verify the roster.\n- Transfer the grant.", `{"acceptance":"human"}`)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,task_id,kind,state,observation,started_at,ended_at,data)
+		VALUES($1,$2,'agent_run','succeeded','confirmed',now()-interval '2 minutes',now()-interval '1 minute',$3::jsonb)`,
+		newID(), id, jsonBytes(doc{"report": doc{"outcome": "succeeded", "summary": "Roster verified"}}))
+	if !preMigration {
+		reqWrite(t, e, func(q *Request) error { return recordTaskRequirements(q, id) })
+	}
+	var detail contract.TaskDetail
+	e.opInto(t, "task_request_acceptance", doc{"taskId": id}, e.ownerHeaders(), &detail)
+	if detail.DeliveredResult == nil {
+		t.Fatalf("no delivered result offer: state=%s", detail.State)
+	}
+	if preMigration && len(detail.Requirements) != 0 {
+		t.Fatalf("fixture is not pre-migration: %+v", detail.Requirements)
+	}
+	return id, detail.DeliveredResult.ResultId
+}
+
+// task_accept settles only the rows the person names, through settleDeliveredResult and reconcileAcceptedRequirements,
+// also on a task created before requirement rows existed.
+func TestRequirementRowsTaskAcceptNamesRows(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	named, other := requirementID("Verify the roster."), requirementID("Transfer the grant.")
+	for _, pre := range []bool{false, true} {
+		id, result := reqOffered(t, e, pre)
+		var detail contract.TaskDetail
+		e.opInto(t, "task_accept", doc{"taskId": id, "resultId": result, "requirementIds": []string{named}}, e.ownerHeaders(), &detail)
+		if detail.State != contract.TaskStateCompleted {
+			t.Fatalf("pre-migration=%t: state %s", pre, detail.State)
+		}
+		rows := reqRows(t, e, id)
+		if len(rows) != 2 || rows[named].Disposition != reqSatisfied || len(rows[named].Evidence) == 0 || !strings.Contains(rows[named].Evidence[0].Ref, testOwnerEmail) {
+			t.Fatalf("pre-migration=%t: named row not settled: %+v", pre, rows)
+		}
+		requireOpenTracked(t, rows[other])
+	}
+	// An unknown id is still refused, after the rows are recorded.
+	id, result := reqOffered(t, e, true)
+	if code, body := e.callJSON(t, "POST", "/api/ops/task_accept", doc{"taskId": id, "resultId": result, "requirementIds": []string{"nope"}}, e.ownerHeaders()); code != 400 {
+		t.Fatalf("unknown row = %d %v", code, body)
+	}
+}
+
+// A live check attached to a task created before requirement rows settles the row it names.
+func TestRequirementRowsAttachPreMigration(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id := reqFixture(t, e, "- Verify the roster.\n- Transfer the grant.", `{}`)
+	named := requirementID("Verify the roster.")
+	reqWrite(t, e, func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		return settleAttestedRequirements(q, task, &contract.TaskLiveCheckAttachRequest{Outcome: "affirmative", Complete: true,
+			Observed: "roster verified", CheckedAt: "2026-12-16T10:00:00Z", RequirementIds: []string{named}}, "att3", true)
+	})
+	rows := reqRows(t, e, id)
+	if len(rows) != 2 || rows[named].Disposition != reqSatisfied || rows[named].Evidence[0].CheckedAt != "2026-12-16T10:00:00Z" {
+		t.Fatalf("pre-migration attach: %+v", rows)
+	}
+	requireOpenTracked(t, rows[requirementID("Transfer the grant.")])
+}
