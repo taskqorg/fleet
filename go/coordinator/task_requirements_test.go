@@ -15,8 +15,8 @@ Landing: wait`
 
 func TestRequirementTexts(t *testing.T) {
 	got := requirementTexts(t918Outcome)
-	for _, in := range []string{"- A.\n- Landing: wait", "1. B.\n2. Stop condition: done\n   wrapped", "* C.\n* Time box: 90 minutes"} {
-		if got := requirementTexts(in); len(got) != 1 || strings.Contains(got[0], ":") {
+	for _, in := range []string{"- Landing: wait\n\n  Verify the installed target.", "- A.\n\n  Second paragraph of A.\n\nLanding: wait","- A.\n- Landing: wait", "1. B.\n2. Stop condition: done\n   wrapped", "* C.\n* Time box: 90 minutes"} {
+		if got := requirementTexts(in); len(got) > 1 || len(got) == 1 && (strings.Contains(got[0], "Landing") || strings.Contains(got[0], "Verify")) {
 			t.Fatalf("control line in %q: %q", in, got)
 		}
 	}
@@ -116,7 +116,7 @@ func TestRequirementRowsProvenAcceptanceAndGap(t *testing.T) {
 	gap := reqFixture(t, e, t918Outcome, `{}`)
 	reqWrite(t, e, func(q *Request) error {
 		return acceptTaskResult(q, gap, deliveryActor, nil, acceptanceBasis{policy: "installed delivery with a recorded verification gap", gap: true,
-			gapDetail: "fixture missing for the intended caller", observed: []string{"live check k1: fixture missing"}})
+			gapDetail: "fixture missing for the intended caller", observed: []contract.TaskRequirementEvidence{{Ref: "live check k1: fixture missing", CheckedAt: "2026-12-16T09:00:00Z"}}})
 	})
 	for _, r := range reqRows(t, e, gap) {
 		requireOpenTracked(t, r)
@@ -192,10 +192,10 @@ func TestRequirementRowsTransferAndSettle(t *testing.T) {
 			t.Fatal("an uncounted check settled rows")
 		}
 		return settleAttestedRequirements(q, next, &contract.TaskLiveCheckAttachRequest{Outcome: "affirmative", Complete: true,
-			Observed: "roster verified", CheckedAt: "2026-12-16T10:00:00Z", RequirementIds: []string{seed}}, "att1", true)
+			Observed: "roster verified", CheckedAt: " 2026-12-16T10:00:00Z ", RequirementIds: []string{seed, "stale-id"}}, "att1", true)
 	})
 	p, s = reqRows(t, e, pred), reqRows(t, e, succ)
-	if len(p[seed].Evidence) != 1 || p[seed].Evidence[0].CheckedAt != "2026-12-16T10:00:00Z" || p[seed].Evidence[0].Ref == "" {
+	if len(p[seed].Evidence) != 1 || p[seed].Evidence[0].CheckedAt != " 2026-12-16T10:00:00Z " || p[seed].Evidence[0].Ref == "" {
 		t.Fatalf("predecessor evidence lost its reference or time: %+v", p[seed].Evidence)
 	}
 	if p[seed].Disposition != reqSatisfied || len(p[seed].Evidence) == 0 || s[seed].Disposition != reqSatisfied {
@@ -249,6 +249,11 @@ func TestRequirementRowsRecordedBeforeEdit(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	id := reqFixture(t, e, "- A.\n- B.", `{}`)
 	reqWrite(t, e, func(q *Request) error { return recordTaskRequirements(q, id) })
+	lifecycleSQL(t, e, "UPDATE task SET expected_outcome='- A.\n- C.' WHERE id=$1", id)
+	reqWrite(t, e, func(q *Request) error { return recordTaskRequirements(q, id) }) // the edit path records the new text too
+	if rows := reqRows(t, e, id); len(rows) != 3 {
+		t.Fatalf("edit did not record C: %v", rows)
+	}
 	lifecycleSQL(t, e, "UPDATE task SET expected_outcome='- A.' WHERE id=$1", id)
 	reqWrite(t, e, func(q *Request) error {
 		task, err := taskLoad(q, id)
@@ -258,7 +263,32 @@ func TestRequirementRowsRecordedBeforeEdit(t *testing.T) {
 		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "replan"})
 		return err
 	})
-	if rows := reqRows(t, e, id); len(rows) != 2 || rows[requirementID("B.")].Disposition != reqOpen {
+	if rows := reqRows(t, e, id); len(rows) != 3 || rows[requirementID("B.")].Disposition != reqOpen {
 		t.Fatalf("B lost: %v", rows)
+	}
+}
+
+// A predecessor transferred after the successor's proof is still linked as an origin.
+func TestRequirementRowsOriginAfterProof(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	a, succ := reqFixture(t, e, "- Shared requirement.", `{}`), reqFixture(t, e, "- Shared requirement.", `{}`)
+	id := requirementID("Shared requirement.")
+	reqWrite(t, e, func(q *Request) error {
+		next, err := taskLoad(q, succ)
+		if err != nil {
+			return err
+		}
+		if _, err := reconcileTaskRequirements(q, next, requirementClosure{Trigger: "settle", Settle: map[string][]contract.TaskRequirementEvidence{id: {{Ref: "proof", CheckedAt: "2026-12-16T08:00:00Z"}}}}); err != nil {
+			return err
+		}
+		task, err := taskLoad(q, a)
+		if err != nil {
+			return err
+		}
+		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "transfer", Successor: &next})
+		return err
+	})
+	if len(reqRows(t, e, succ)[id].Origins) != 1 || reqRows(t, e, a)[id].Disposition != reqSatisfied {
+		t.Fatalf("origin lost: %+v / %+v", reqRows(t, e, succ)[id], reqRows(t, e, a)[id])
 	}
 }

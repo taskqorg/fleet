@@ -3489,6 +3489,11 @@ func init() {
 			if err := q.db().TaskUpdateFields(q.ctx(), set); err != nil {
 				return none, err
 			}
+			if set.ExpectedOutcome != nil {
+				if err := recordTaskRequirements(q, id); err != nil {
+					return none, err
+				}
+			}
 			if q.person != nil && q.person.MachineProjects != nil {
 				// Field values remain in the task. The audit ties the edit to its machine actor.
 				if err := audit(q, "task:"+id, "edited", nil, true, auditExtra{ProjectID: t.ProjectID}); err != nil {

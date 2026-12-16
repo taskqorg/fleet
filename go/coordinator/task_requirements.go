@@ -26,15 +26,15 @@ const (
 )
 
 type requirementClosure struct {
-	Trigger   string              // accepted | gap | cancel | replan | transfer | settle
-	At        time.Time           // check time
-	Gap       string              // why rows stay open
-	Successor *db.Task            // transfer: the task that carries the open rows
-	NextText  string              // replan: the rewritten expected outcome
-	Source    string              // decision that added the NextText rows
-	Observed  []string            // what an unproven closure observed; recorded on open rows
+	Trigger   string                                        // accepted | gap | cancel | replan | transfer | settle
+	At        time.Time                                     // check time
+	Gap       string                                        // why rows stay open
+	Successor *db.Task                                      // transfer: the task that carries the open rows
+	NextText  string                                        // replan: the rewritten expected outcome
+	Source    string                                        // decision that added the NextText rows
+	Observed  []contract.TaskRequirementEvidence            // what an unproven closure observed, with when; recorded on open rows
 	Settle    map[string][]contract.TaskRequirementEvidence // row id -> its own matching evidence, with the time it was observed
-	Waive     map[string]string   // row id -> the named owner decision
+	Waive     map[string]string                             // row id -> the named owner decision
 }
 
 var (
@@ -56,16 +56,24 @@ func requirementTexts(outcome string) []string {
 		}
 		cur = nil
 	}
-	skip := false // a delivery control and its continuation lines
+	skip, blank := false, false // skip: inside a delivery control; blank: a blank line just ended a block
 	for _, line := range strings.Split(outcome, "\n") {
-		switch {
-		case strings.TrimSpace(line) == "":
+		indented := strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
+		list := reqListLine.MatchString(line)
+		if strings.TrimSpace(line) == "" {
+			blank = true
+			continue
+		}
+		if blank && !(indented && !list) { // a block ends at a blank line unless an indented line continues it
 			flush()
 			skip = false
+		}
+		blank = false
+		switch {
 		case reqControlLine.MatchString(strings.TrimSpace(reqListLine.ReplaceAllString(line, ""))):
 			flush()
 			skip = true
-		case reqListLine.MatchString(line):
+		case list:
 			flush()
 			skip = false
 			cur = append(cur, reqListLine.ReplaceAllString(line, ""))
@@ -151,9 +159,9 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 			if gap != "" {
 				r.Note = strPtr(gap)
 			}
-			for _, ref := range c.Observed {
-				if !slices.ContainsFunc(r.Evidence, func(e contract.TaskRequirementEvidence) bool { return e.Ref == ref }) {
-					r.Evidence = append(r.Evidence, contract.TaskRequirementEvidence{Ref: ref, CheckedAt: at})
+			for _, o := range c.Observed {
+				if !slices.ContainsFunc(r.Evidence, func(e contract.TaskRequirementEvidence) bool { return e.Ref == o.Ref }) {
+					r.Evidence = append(r.Evidence, o)
 				}
 			}
 		}
@@ -202,6 +210,9 @@ func requirementSettle(r *contract.TaskRequirement, refs []contract.TaskRequirem
 // carryRequirement adds the open row to the successor, linked to its origin, or links the equal row already there. It
 // answers the proof refs when that row is already satisfied: the predecessor row settles on them.
 func carryRequirement(q *Request, successor, from db.Task, r contract.TaskRequirement) ([]contract.TaskRequirementEvidence, error) {
+	if err := recordTaskRequirements(q, successor.ID); err != nil { // the successor's own rows and sources first
+		return nil, err
+	}
 	successor, err := taskLoad(q, successor.ID) // rows another carry just wrote
 	if err != nil {
 		return nil, err
@@ -215,13 +226,16 @@ func carryRequirement(q *Request, successor, from db.Task, r contract.TaskRequir
 		if rows[i].Id != r.Id {
 			continue
 		}
-		if rows[i].Disposition == reqSatisfied {
-			return rows[i].Evidence, nil // the proof keeps its own check times
-		}
 		if !slices.Contains(rows[i].Origins, origin) {
 			rows[i].Origins = append(rows[i].Origins, origin)
 		}
-		return nil, set()
+		if err := set(); err != nil {
+			return nil, err
+		}
+		if rows[i].Disposition == reqSatisfied {
+			return rows[i].Evidence, nil // the proof keeps its own check times
+		}
+		return nil, nil
 	}
 	rows = append(rows, contract.TaskRequirement{
 		Id: r.Id, Text: r.Text, SourceDecision: r.SourceDecision + " (transferred from " + firstString(deref(from.Code), from.ID) + ")",
