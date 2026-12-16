@@ -9,6 +9,7 @@ import (
 	"log"
 	neturl "net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -2387,12 +2388,20 @@ func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecu
 const scheduledRecoveryReason = "The task's scheduled start time (notBefore) has come. Continue the task now."
 
 // startScheduledRecovery: a task that waited in recovery for its notBefore gets one recovery turn when the time has
-// come and no turn has started since (task-lifecycle.md Scheduled start). task_update renewed its recovery lease and
-// closed its recovery Problems when it set the time, so the turn is not refused as exhausted.
+// come and no turn has started since (task-lifecycle.md Scheduled start), but only when task_update renewed its
+// recovery for that wait (rescheduleTaskRecovery recorded it in the current recovery generation) and no owner
+// decision is pending on its recovery. Otherwise the ordinary recovery path decides.
 func startScheduledRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (bool, string, error) {
 	if t.NotBefore == nil || scheduledAhead(t, time.Now()) || !taskAwaitingRecovery(t) || latest.ID == "" ||
-		latest.Kind != db.ExecutionKindAgentRun || latest.StartedAt != nil && !latest.StartedAt.Before(*t.NotBefore) {
+		latest.Kind != db.ExecutionKindAgentRun || latest.StartedAt == nil || !latest.StartedAt.Before(*t.NotBefore) {
 		return false, "", nil
+	}
+	renewed, err := scheduledRecoveryRenewed(q, t.ID)
+	if err != nil || !renewed {
+		return false, "", err
+	}
+	if pending, err := pendingRecoveryDecision(q, t.ID); err != nil || pending {
+		return false, "", err
 	}
 	if _, err := retryTaskRecoveryFor(q, t, latest, "problem_unblocked", scheduledRecoveryReason, "", false); err != nil {
 		var refusal *HTTPError
@@ -2405,37 +2414,77 @@ func startScheduledRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecu
 	return true, "scheduled start", nil
 }
 
-// rescheduleTaskRecovery: a waiting task given a new notBefore waits for its window instead of its spent recovery.
-// Its recovery lease is renewed to run from the new time (or from now when cleared or due) and its open recovery
-// Problems without a pending human decision close, so the stall pass and the lease settle nothing before the time.
+// scheduledRecoveryMinDelay: the least notBefore ahead of now that renews a task's recovery. A nearer time only
+// delays the task, so task_update cannot reset spent recovery turns by scheduling "now".
+const scheduledRecoveryMinDelay = time.Hour
+
+// scheduledRecoveryRenewed: rescheduleTaskRecovery renewed the task's current recovery generation.
+func scheduledRecoveryRenewed(q *Request, taskID string) (bool, error) {
+	r, err := q.db().TaskRecoveryGet(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return q.db().TaskRecoveryRescheduled(q.ctx(), db.TaskRecoveryRescheduledParams{Target: "task:" + taskID, Generation: strconv.Itoa(int(r.Generation))})
+}
+
+// pendingRecoveryDecision: an open owner card (question) is attached to one of the task's open recovery Problems.
+func pendingRecoveryDecision(q *Request, taskID string) (bool, error) {
+	rows, err := q.db().TaskRecoveryProblems(q.ctx(), taskID)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if row.QuestionID == nil {
+			continue
+		}
+		if open, err := q.db().ProblemQuestionOpen(q.ctx(), *row.QuestionID); err != nil || open {
+			return open, err
+		}
+	}
+	return false, nil
+}
+
+// rescheduleTaskRecovery: a waiting task given a notBefore at least scheduledRecoveryMinDelay ahead waits for its
+// window instead of its spent recovery, once per recovery generation: its recovery lease is renewed to run from the
+// new time (turns 0, a new generation, recorded as recovery_rescheduled) and its open recovery Problems close. A
+// nearer, past or cleared time, a second reschedule in the same generation or a pending owner decision only delays
+// the task: no counter is reset and no Problem or card closes.
 func rescheduleTaskRecovery(q *Request, t db.Task, notBefore *time.Time) error {
-	if t.State != db.TaskStateWaiting {
+	now := time.Now()
+	if t.State != db.TaskStateWaiting || notBefore == nil || notBefore.Before(now.Add(scheduledRecoveryMinDelay)) {
 		return nil
 	}
-	from := time.Now()
-	if notBefore != nil && notBefore.After(from) {
-		from = *notBefore
+	if pending, err := pendingRecoveryDecision(q, t.ID); err != nil || pending {
+		return err
 	}
-	deadline := from.Add(recoveryWindow)
+	deadline := notBefore.Add(recoveryWindow)
 	if err := q.db().TaskRecoveryStart(q.ctx(), db.TaskRecoveryStartParams{TaskID: t.ID, ProjectID: t.ProjectID, Deadline: deadline}); err != nil {
 		return err
 	}
+	if renewed, err := scheduledRecoveryRenewed(q, t.ID); err != nil || renewed {
+		return err
+	}
 	if err := q.db().TaskRecoveryReauthorize(q.ctx(), db.TaskRecoveryReauthorizeParams{TaskID: t.ID, Deadline: deadline}); err != nil {
+		return err
+	}
+	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+	if err != nil {
 		return err
 	}
 	rows, err := q.db().TaskRecoveryProblems(q.ctx(), t.ID)
 	if err != nil {
 		return err
 	}
-	var ids []string
+	ids := make([]string, 0, len(rows))
 	for _, row := range rows {
-		if row.QuestionID == nil {
-			ids = append(ids, row.ID)
-		}
+		ids = append(ids, row.ID)
 	}
 	if err := problemsCloseIDs(q, ids, "cleared"); err != nil {
 		return err
 	}
-	return audit(q, "task:"+t.ID, "recovery_rescheduled", nil, map[string]string{"deadline": deadline.UTC().Format(time.RFC3339)},
-		auditExtra{ProjectID: t.ProjectID})
+	return audit(q, "task:"+t.ID, "recovery_rescheduled", nil, map[string]string{"generation": strconv.Itoa(int(r.Generation)),
+		"notBefore": notBefore.UTC().Format(time.RFC3339), "deadline": deadline.UTC().Format(time.RFC3339)}, auditExtra{ProjectID: t.ProjectID})
 }

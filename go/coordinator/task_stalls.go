@@ -998,6 +998,13 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	if p.StallStage == nil {
 		return nil
 	}
+	if !signal && previous.TaskID != "" && p.QuestionID != nil {
+		// Scheduled start (task-lifecycle.md): a task scheduled ahead has no stall signal, yet a pending owner
+		// decision on its Problem stays open with its card; notBefore only delays the task.
+		if held, err := scheduledDecisionHeld(q, previous.TaskID, *p.QuestionID, now); err != nil || held {
+			return err
+		}
+	}
 	if signal && (previous.StallKind == handoffStall || previous.StallKind == silentStall) {
 		current, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &previous.TaskID))
 		if err != nil {
@@ -1219,4 +1226,16 @@ func admitWorkStallDiagnosis(q *Request, p db.Problem) error {
 		SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID), FocusedProblem: p.ID,
 	})
 	return err
+}
+
+// scheduledDecisionHeld: the task is scheduled ahead and the Problem's owner card is still open.
+func scheduledDecisionHeld(q *Request, taskID, questionID string, now time.Time) (bool, error) {
+	t, err := taskLoad(q, taskID)
+	if errors.Is(err, errNotFound) {
+		return false, nil
+	}
+	if err != nil || !scheduledAhead(t, now) {
+		return false, err
+	}
+	return q.db().ProblemQuestionOpen(q.ctx(), questionID)
 }

@@ -2280,6 +2280,24 @@ func (q *Queries) TaskRecoveryReauthorize(ctx context.Context, arg TaskRecoveryR
 	return err
 }
 
+const taskRecoveryRescheduled = `-- name: TaskRecoveryRescheduled :one
+SELECT EXISTS (SELECT 1 FROM audit_log WHERE target=$1::text AND field='recovery_rescheduled'
+ AND value->>'generation'=$2::text)::boolean
+`
+
+type TaskRecoveryRescheduledParams struct {
+	Target     string
+	Generation string
+}
+
+// rescheduleTaskRecovery renewed this recovery generation (task-lifecycle.md Scheduled start).
+func (q *Queries) TaskRecoveryRescheduled(ctx context.Context, arg TaskRecoveryRescheduledParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskRecoveryRescheduled, arg.Target, arg.Generation)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskRecoveryStart = `-- name: TaskRecoveryStart :exec
 INSERT INTO task_recovery(task_id,project_id,deadline) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING
 `

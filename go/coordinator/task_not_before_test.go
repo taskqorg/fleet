@@ -372,80 +372,234 @@ func TestTaskScheduledOnePredicate(t *testing.T) {
 	}
 }
 
-// Requirement: T-CBZ-205's live shape. A waiting task "awaiting recovery" with a spent recovery lease, a failed last
+// Requirement: T-CBZ-205's live shape (recoveryShape). A waiting task "awaiting recovery" with a spent recovery lease, a failed last
 // run and an open recovery_exhausted Problem is rescheduled with task_update notBefore: its lease is renewed from
 // the new time and its recovery Problem closes; before the time its wake starts nothing; when the time has passed
 // the wake starts a real recovery turn. Risk: the wake settles "recovery lease exhausted" with no run.
 func TestTaskNotBeforeRescheduledRecoveryRunsWhenDue(t *testing.T) {
+	f := newRecoveryShape(t)
+	future := time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Minute)
+	f.reschedule(future)
+	turns, deadline := f.lease()
+	if f.problemOpen() || turns != 0 || !deadline.Equal(future.Add(recoveryWindow)) {
+		t.Fatalf("reschedule: problem open %v, turns %d, deadline %v (want %v)", f.problemOpen(), turns, deadline, future.Add(recoveryWindow))
+	}
+	f.wake()
+	if n := f.runs(); n != 1 {
+		t.Fatalf("a run started before notBefore: %d runs", n)
+	}
+	f.due()
+	if d := f.wake(); f.runs() != 2 || d != "scheduled start" {
+		t.Fatalf("no run when due: %d runs, disposition %q", f.runs(), d)
+	}
+	// The scheduled turn fails; the task waits in recovery again with the same notBefore behind it.
+	lifecycleSQL(t, f.e, `UPDATE execution SET state='failed',observation='confirmed',started_at=now(),ended_at=now() WHERE task_id=$1 AND id<>$2 AND kind='agent_run'`, f.task, f.run)
+	lifecycleSQL(t, f.e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, f.task, awaitingRecovery)
+	if d := f.wake(); f.runs() != 2 || strings.HasPrefix(d, "scheduled start") {
+		t.Fatalf("a second scheduled start for the same notBefore: %d runs, disposition %q", f.runs(), d)
+	}
+}
+
+// recoveryShape: T-CBZ-205's live shape. A waiting task "awaiting recovery" with a spent recovery lease
+// (generation 1, one turn), a failed last run and an open recovery_exhausted Problem.
+type recoveryShape struct {
+	t                  *testing.T
+	e                  *testCoordEnv
+	h                  map[string]string
+	task, session, run string
+}
+
+func newRecoveryShape(t *testing.T) *recoveryShape {
+	t.Helper()
 	e := openTestCoordinator(t, false)
-	h := e.ownerHeaders()
-	taskID, sid, run := newID(), newID(), newID()
-	lifecycleTask(t, e, taskID, sid, run, "failed")
-	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world' WHERE id=$1", taskID)
-	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
-	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',ended_at=now()-interval '3 hours' WHERE id=$1", run)
-	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2,state_at=now()-interval '3 hours' WHERE id=$1`, taskID, awaitingRecovery)
+	f := &recoveryShape{t: t, e: e, h: e.ownerHeaders(), task: newID(), session: newID(), run: newID()}
+	lifecycleTask(t, e, f.task, f.session, f.run, "failed")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world' WHERE id=$1", f.task)
+	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", f.session)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',ended_at=now()-interval '3 hours' WHERE id=$1", f.run)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2,state_at=now()-interval '3 hours' WHERE id=$1`, f.task, awaitingRecovery)
 	lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,generation,turns,execution_id,progress,explicit_retry)
-		VALUES($1,'hello-world',now()-interval '1 hour',1,1,$2,'{}',false)`, taskID, run)
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		task, err := taskLoad(q, taskID)
+		VALUES($1,'hello-world',now()-interval '1 hour',1,1,$2,'{}',false)`, f.task, f.run)
+	f.raise(recoveryExhaustedStall, "The recovery lease is exhausted.")
+	if !f.problemOpen() {
+		t.Fatal("fixture: no open recovery_exhausted Problem")
+	}
+	return f
+}
+
+func (f *recoveryShape) raise(kind, text string) {
+	f.t.Helper()
+	if err := f.e.appStore.Write(f.e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		task, err := taskLoad(q, f.task)
 		if err != nil {
 			return err
 		}
-		return taskRecoveryProblem(q, task, run, sid, "The recovery lease is exhausted.", recoveryExhaustedStall)
+		return taskRecoveryProblem(q, task, f.run, f.session, text, kind)
 	}); err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
-	problemOpen := func() bool {
+}
+
+func (f *recoveryShape) problemOpen() bool { return f.kindOpen(recoveryExhaustedStall) }
+
+func (f *recoveryShape) kindOpen(kind string) bool {
+	f.t.Helper()
+	var open bool
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT EXISTS(SELECT 1 FROM problem WHERE cause=$1 AND state='open')`,
+		taskRecoveryCause(f.task, kind)).Scan(&open); err != nil {
+		f.t.Fatal(err)
+	}
+	return open
+}
+
+func (f *recoveryShape) runs() (n int) {
+	f.t.Helper()
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*) FROM execution WHERE task_id=$1 AND kind='agent_run'`, f.task).Scan(&n); err != nil {
+		f.t.Fatal(err)
+	}
+	return n
+}
+
+func (f *recoveryShape) lease() (turns int, deadline time.Time) {
+	f.t.Helper()
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT turns,deadline FROM task_recovery WHERE task_id=$1`, f.task).Scan(&turns, &deadline); err != nil {
+		f.t.Fatal(err)
+	}
+	return
+}
+
+func (f *recoveryShape) reschedule(at time.Time) {
+	f.t.Helper()
+	var detail contract.TaskDetail
+	f.e.opInto(f.t, "task_update", map[string]any{"taskId": f.task, "notBefore": at.UTC().Format(time.RFC3339)}, f.h, &detail)
+}
+
+// due: the time passes.
+func (f *recoveryShape) due() {
+	lifecycleSQL(f.t, f.e, `UPDATE task SET not_before=now()-interval '1 second' WHERE id=$1`, f.task)
+}
+
+// wake runs the task's lifecycle wake now and answers its disposition.
+func (f *recoveryShape) wake() string {
+	f.t.Helper()
+	if err := f.e.appStore.Write(f.e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, f.task) }); err != nil {
+		f.t.Fatal(err)
+	}
+	lifecycleSQL(f.t, f.e, `UPDATE task_wake SET next_attempt_at=now()-interval '1 day' WHERE id=$1`, "task:"+f.task)
+	runLifecycleWake(f.t, f.e, "task:"+f.task, time.Now().Add(time.Second))
+	var disposition string
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, "task:"+f.task).Scan(&disposition); err != nil {
+		f.t.Fatal(err)
+	}
+	return disposition
+}
+
+// Requirement: with an owner decision pending on the task's recovery, notBefore only delays the task: the Problem
+// and its card stay open through task_update and the stall pass, no counter is reset and no turn starts when the
+// time comes. Risk: the schedule closes the owner's card or starts a turn the owner has not authorized.
+func TestTaskNotBeforePendingDecisionOnlyDelays(t *testing.T) {
+	f := newRecoveryShape(t)
+	qid := newID()
+	lifecycleSQL(t, f.e, `INSERT INTO question(id,kind,state,text,project_id,task_id,asked_by) VALUES($1,'operator_decision','open','Recovery exhausted: decide','hello-world',$2,'fleet')`, qid, f.task)
+	lifecycleSQL(t, f.e, `UPDATE problem SET question_id=$2,stall_since=now()-interval '2 hours',stall_stage='owner',
+		data=data||'{"stallKind":"recovery_exhausted"}'::jsonb WHERE cause=$1 AND state='open'`, taskRecoveryCause(f.task, recoveryExhaustedStall), qid)
+	cardOpen := func() bool {
 		var open bool
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS(SELECT 1 FROM problem WHERE cause=$1 AND state='open')`,
-			taskRecoveryCause(taskID, recoveryExhaustedStall)).Scan(&open); err != nil {
+		if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT state='open' FROM question WHERE id=$1`, qid).Scan(&open); err != nil {
 			t.Fatal(err)
 		}
 		return open
 	}
-	runs := func() (n int) {
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE task_id=$1 AND kind='agent_run'`, taskID).Scan(&n); err != nil {
+	advance := func() {
+		t.Helper()
+		var rows []db.OpenWorkStallsRow
+		if err := f.e.app.store.Read(f.e.ctx, nil, func(q *Request) (err error) {
+			rows, err = q.db().OpenWorkStalls(q.ctx())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, row := range rows {
+			if row.TaskID != f.task {
+				continue
+			}
+			found = true
+			if err := f.e.app.store.Write(f.e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				return advanceWorkStall(q, time.Now(), row, false, false)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !found && f.problemOpen() {
+			t.Fatal("fixture: the open Problem is not an open work stall")
+		}
+	}
+	f.reschedule(time.Now().Add(7 * 24 * time.Hour))
+	if turns, _ := f.lease(); !f.problemOpen() || !cardOpen() || turns != 1 {
+		t.Fatalf("reschedule with a pending decision: problem open %v, card open %v, turns %d", f.problemOpen(), cardOpen(), turns)
+	}
+	advance()
+	if !f.problemOpen() || !cardOpen() {
+		t.Fatalf("stall pass with a pending decision: problem open %v, card open %v", f.problemOpen(), cardOpen())
+	}
+	f.due()
+	if d := f.wake(); f.runs() != 1 || strings.HasPrefix(d, "scheduled start") {
+		t.Fatalf("a turn started while the owner decides: %d runs, disposition %q", f.runs(), d)
+	}
+	// Control: with no schedule the stall pass closes the signal-less Problem.
+	lifecycleSQL(t, f.e, `UPDATE task SET not_before=now()+interval '1 day' WHERE id=$1`, f.task)
+	lifecycleSQL(t, f.e, `UPDATE question SET state='withdrawn' WHERE id=$1`, qid)
+	advance()
+	if f.problemOpen() {
+		t.Fatal("control: the stall pass keeps a scheduled Problem whose card is closed")
+	}
+}
+
+// Requirement: only a notBefore at least scheduledRecoveryMinDelay ahead renews the recovery, once per recovery
+// generation, and records it. Risk: task_update notBefore=now resets spent turns and bypasses exhaustion.
+func TestTaskNotBeforeRenewsRecoveryOnce(t *testing.T) {
+	f := newRecoveryShape(t)
+	renewals := func() (n int) {
+		if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='recovery_rescheduled'`, "task:"+f.task).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
 	}
-	if !problemOpen() {
-		t.Fatal("fixture: no open recovery_exhausted Problem")
+	for _, at := range []time.Time{time.Now(), time.Now().Add(-time.Hour), time.Now().Add(30 * time.Minute)} {
+		f.reschedule(at)
+		if turns, _ := f.lease(); turns != 1 || !f.problemOpen() || renewals() != 0 {
+			t.Fatalf("notBefore %v renewed recovery: turns %d, problem open %v, renewals %d", at, turns, f.problemOpen(), renewals())
+		}
 	}
-	future := time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Minute)
-	var detail contract.TaskDetail
-	e.opInto(t, "task_update", map[string]any{"taskId": taskID, "notBefore": future.Format(time.RFC3339)}, h, &detail)
-	var turns int
-	var deadline time.Time
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT turns,deadline FROM task_recovery WHERE task_id=$1`, taskID).Scan(&turns, &deadline); err != nil {
-		t.Fatal(err)
+	f.due()
+	if d := f.wake(); f.runs() != 1 || strings.HasPrefix(d, "scheduled start") {
+		t.Fatalf("an unrenewed due schedule started a turn: %d runs, disposition %q", f.runs(), d)
 	}
-	if problemOpen() || turns != 0 || !deadline.Equal(future.Add(recoveryWindow)) {
-		t.Fatalf("reschedule: problem open %v, turns %d, deadline %v (want %v)", problemOpen(), turns, deadline, future.Add(recoveryWindow))
+	f.reschedule(time.Now().Add(2 * time.Hour))
+	if turns, _ := f.lease(); turns != 0 || f.problemOpen() || renewals() != 1 {
+		t.Fatalf("a schedule 2 h ahead did not renew: turns %d, problem open %v, renewals %d", turns, f.problemOpen(), renewals())
 	}
-	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-	if n := runs(); n != 1 {
-		t.Fatalf("a run started before notBefore: %d runs", n)
+	lifecycleSQL(t, f.e, `UPDATE task_recovery SET turns=1 WHERE task_id=$1`, f.task)
+	f.reschedule(time.Now().Add(3 * 24 * time.Hour))
+	if turns, _ := f.lease(); turns != 1 || renewals() != 1 {
+		t.Fatalf("a second reschedule renewed the same recovery generation: turns %d, renewals %d", turns, renewals())
 	}
-	// The time passes.
-	lifecycleSQL(t, e, `UPDATE task SET not_before=now()-interval '1 second' WHERE id=$1`, taskID)
-	lifecycleSQL(t, e, `UPDATE task_wake SET next_attempt_at=now()-interval '1 day' WHERE id=$1`, "task:"+taskID)
-	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-	var disposition string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, "task:"+taskID).Scan(&disposition); err != nil {
-		t.Fatal(err)
+}
+
+// Requirement: a scheduled start that recovery refuses raises a retry_refused Problem naming why.
+// Risk: the task silently waits forever after its window opens.
+func TestTaskNotBeforeRefusedStartRaisesProblem(t *testing.T) {
+	f := newRecoveryShape(t)
+	f.reschedule(time.Now().Add(7 * 24 * time.Hour))
+	if f.problemOpen() {
+		t.Fatal("fixture: renewal kept the exhausted Problem")
 	}
-	if n := runs(); n != 2 || disposition != "scheduled start" {
-		t.Fatalf("no run when due: %d runs, disposition %q", n, disposition)
-	}
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
-		t.Fatal(err)
-	}
-	lifecycleSQL(t, e, `UPDATE task_wake SET next_attempt_at=now()-interval '1 day' WHERE id=$1`, "task:"+taskID)
-	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-	if n := runs(); n != 2 {
-		t.Fatalf("a second scheduled start: %d runs", n)
+	lifecycleSQL(t, f.e, `UPDATE execution SET observation='unconfirmed' WHERE id=$1`, f.run)
+	f.due()
+	d := f.wake()
+	if f.runs() != 1 || !strings.HasPrefix(d, "scheduled start refused") || !f.kindOpen(recoveryRetryRefused) {
+		t.Fatalf("refused start: %d runs, disposition %q, retry_refused open %v", f.runs(), d, f.kindOpen(recoveryRetryRefused))
 	}
 }
 
@@ -554,5 +708,58 @@ func TestTaskNotBeforeBlocksContinuation(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE task SET not_before=NULL WHERE id=$1`, taskID)
 	if submit() == nil {
 		t.Fatal("control: no continuation for the unscheduled task")
+	}
+}
+
+// Requirement: the work stall view, its recovery decision rows and the design pictures dead-end check skip a task
+// scheduled ahead. Risk: a waiting measurement task shows as a stall or raises a design Problem in its window.
+func TestTaskNotBeforeStallViewsAndDesignWaits(t *testing.T) {
+	f := newRecoveryShape(t)
+	e := f.e
+	lifecycleSQL(t, e, `UPDATE task SET code=NULL WHERE id=$1 AND code IS NULL`, f.task)
+	qid := newID()
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,task_id,asked_by,data)
+		SELECT $1,'operator_decision','open','Recovery exhausted: decide','hello-world',$2,'fleet',
+		 jsonb_build_object('problemId',p.id,'stallKey','{"k":1}'::jsonb) FROM problem p WHERE p.cause=$3 AND p.state='open'`,
+		qid, f.task, taskRecoveryCause(f.task, recoveryExhaustedStall))
+	lifecycleSQL(t, e, `UPDATE problem SET question_id=$2,stall_since=now()-interval '2 hours',stall_stage='owner',
+		data=data||'{"stallKey":{"k":1}}'::jsonb WHERE cause=$1 AND state='open'`, taskRecoveryCause(f.task, recoveryExhaustedStall), qid)
+
+	design := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,completion_requirements) VALUES($1,'design wait','fleet','queued','{"visualImpact":"visual"}')`, design)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,profile_id,started_at,ended_at)
+		VALUES($1,'agent_run','succeeded','confirmed',$2,'designer-x',now()-interval '3 hours',now()-interval '2 hours')`, newID(), design)
+
+	seen := func() (view, rows, waits bool) {
+		t.Helper()
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			v, err := q.db().WorkStallsView(q.ctx(), db.WorkStallsViewParams{Include: []string{}, Exclude: []string{}, DispatchWaitSecs: 600, HostOfflineSecs: 600, WaitingSecs: 600})
+			if err != nil {
+				return err
+			}
+			for _, r := range v {
+				view = view || r.ID == f.task
+			}
+			rr, err := q.db().WorkStallRecoveryRows(q.ctx(), db.WorkStallRecoveryRowsParams{Include: []string{}, Exclude: []string{}})
+			if err != nil {
+				return err
+			}
+			for _, r := range rr {
+				rows = rows || r.DecisionID == qid
+			}
+			w, err := q.db().DesignPicturesWaits(q.ctx(), db.DesignPicturesWaitsParams{DesignerProfile: "designer-x", TaskID: &design, Rework: "rework"})
+			waits = len(w) == 1
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if view, rows, waits := seen(); !view || !rows || !waits {
+		t.Fatalf("control: unscheduled tasks missing: view %v, recovery rows %v, design waits %v", view, rows, waits)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET not_before=now()+interval '1 day' WHERE id IN ($1,$2)`, f.task, design)
+	if view, rows, waits := seen(); view || rows || waits {
+		t.Fatalf("scheduled tasks listed: view %v, recovery rows %v, design waits %v", view, rows, waits)
 	}
 }

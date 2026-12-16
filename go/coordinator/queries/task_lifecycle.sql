@@ -1331,3 +1331,8 @@ SELECT EXISTS (
 -- The open Problem continuations of a task deferred to a later time (a scheduled start): task_update brings them
 -- forward when the schedule changes.
 SELECT id FROM task_wake WHERE task_id=sqlc.arg(task_id)::text AND kind='problem-task' AND disposition IS NULL AND next_attempt_at>now();
+
+-- name: TaskRecoveryRescheduled :one
+-- rescheduleTaskRecovery renewed this recovery generation (task-lifecycle.md Scheduled start).
+SELECT EXISTS (SELECT 1 FROM audit_log WHERE target=sqlc.arg(target)::text AND field='recovery_rescheduled'
+ AND value->>'generation'=sqlc.arg(generation)::text)::boolean;
