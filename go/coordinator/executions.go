@@ -1002,6 +1002,19 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 			e.StopDetail = "host never registered"
 		}
 	}
+	// A host that stopped polling cannot acknowledge the stop: settle the run here. The stop command stays pending, so
+	// a returning host still stops its process; its late receipts reach a terminal run and are refused.
+	if known && !neverHandedOut && !e.terminal() && e.HostID != nil && (e.State == "running" || e.State == "waiting") {
+		var persisted *time.Time
+		if obsv, err := q.db().HostObservationOf(q.ctx(), *e.HostID); err == nil {
+			persisted = obsv.LastSeenAt
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return rep, err
+		}
+		if _, offline := hostOfflineSince(q.app, *e.HostID, persisted, hostStaleMs*time.Millisecond); offline && persisted != nil {
+			e.State, e.StopDetail = "cancelled", hostOfflineText(*e.HostID, persisted)
+		}
+	}
 	if err := executionPut(q, &e); err != nil {
 		return rep, err
 	}
@@ -1481,6 +1494,8 @@ func reconcileLostReason(cause string) string {
 		return "reconciled (process_closed_host_offline): process closed and its host stopped polling"
 	case "process_closed_host_missing":
 		return "reconciled (process_closed_host_missing): process closed and its host reports no active execution or queued terminal receipt"
+	case "host_offline":
+		return "reconciled (host_offline): host offline, the run's host stopped polling"
 	case "retirement_host_offline":
 		return "reconciled (retirement_host_offline): retirement host stopped polling"
 	case "terminal_command_open_execution":
@@ -1515,11 +1530,29 @@ func executionFailure(problem, detail string) *contract.Failure {
 
 const retirementHostOfflineSecs = 300
 
+// hostOfflineRunLimit: an agent run whose host has not been seen this long is lost (FLEET_HOST_OFFLINE_RUN_MS overrides it).
+var hostOfflineRunLimit = envMs("FLEET_HOST_OFFLINE_RUN_MS", int(10*time.Minute/time.Millisecond))
+
+// hostOfflineSince reports how long the host has been unseen and whether that reaches limit; a never-observed host is offline.
+func hostOfflineSince(a *App, host string, persisted *time.Time, limit time.Duration) (age time.Duration, offline bool) {
+	var seen float64
+	if persisted != nil {
+		seen = float64(persisted.UnixMilli())
+	}
+	seen = a.effectiveHostSeen(host, seen)
+	if seen <= 0 {
+		return 0, true
+	}
+	age = time.Duration(max(int64(0), nowMs()-int64(seen))) * time.Millisecond
+	return age, age >= limit
+}
+
 func lostCandidateParams(ids []string) db.DispLostCandidatesParams {
 	return db.DispLostCandidatesParams{
 		Ids: ids, Secs: lostAfter.Seconds(), ClosedGraceSecs: lostClosedGrace().Seconds(),
 		HostOfflineSecs:           (hostStaleMs * time.Millisecond).Seconds(),
 		RetirementHostOfflineSecs: retirementHostOfflineSecs,
+		HostOfflineRunSecs:        hostOfflineRunLimit.Seconds(),
 	}
 }
 
@@ -1536,6 +1569,13 @@ func lostCandidateOnline(a *App, c db.DispLostCandidatesRow) (bool, *int64) {
 	return age < hostStaleMs, &age
 }
 
+func hostOfflineText(host string, lastSeen *time.Time) string {
+	if lastSeen == nil {
+		return "Host " + host + " offline, last seen unknown"
+	}
+	return "Host " + host + " offline, last seen " + lastSeen.UTC().Format("2006-01-02 15:04") + " UTC"
+}
+
 func closedReceiptMissing(c db.DispLostCandidatesRow) bool {
 	return c.HasClose && c.ExitCode == "0" && c.TurnCompleted &&
 		(strings.HasPrefix(c.Cause, "process_closed_") || c.Cause == "outbox_failed_receipt")
@@ -1550,6 +1590,9 @@ func lostCandidateCause(c db.DispLostCandidatesRow) string {
 
 func lostCandidateReason(a *App, c db.DispLostCandidatesRow) string {
 	reason := reconcileLostReason(c.Cause)
+	if c.Cause == "host_offline" {
+		return hostOfflineText(deref(c.HostID), c.LastPoll) + ". " + reason
+	}
 	if closedReceiptMissing(c) {
 		reason = "reconciled (process_closed_no_receipt): the turn completed and the process exited normally without a terminal receipt. " + reason
 	}
@@ -1595,6 +1638,9 @@ func lostCandidateEligible(a *App, c db.DispLostCandidatesRow) bool {
 		online, _ := lostCandidateOnline(a, c)
 		return !c.ReportedOutboxPending && !online &&
 			a.hostPollWindowElapsed(hostStaleMs*time.Millisecond)
+	case "host_offline":
+		_, offline := hostOfflineSince(a, deref(c.HostID), c.LastPoll, hostOfflineRunLimit)
+		return offline && a.hostPollWindowElapsed(hostOfflineRunLimit)
 	case "retirement_host_offline":
 		return !c.ReportedOutboxPending &&
 			a.hostPollWindowElapsed(retirementHostOfflineSecs*time.Second)
@@ -1819,7 +1865,7 @@ func reconcileStrandedStartReceipts(ctx context.Context, a *App) error {
 
 func settleLostCandidate(q *Request, c db.DispLostCandidatesRow, reason string) (string, error) {
 	cause := lostCandidateCause(c)
-	if c.Kind == "agent_run" && (cause == "process_closed_host_missing" || cause == "process_closed_host_offline") {
+	if c.Kind == "agent_run" && (cause == "process_closed_host_missing" || cause == "process_closed_host_offline" || cause == "host_offline") {
 		return abandonExecution(q, c.ID, reason, &c)
 	}
 	return executionAbandon(q, c.ID, reason)

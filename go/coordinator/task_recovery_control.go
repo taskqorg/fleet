@@ -905,14 +905,22 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 	if err != nil {
 		return fenced(err)
 	}
-	if !loss.OutboxCoversClose {
-		return duty("The last host outbox observation does not cover the process close")
-	}
-	if loss.CleanupUnconfirmed {
-		return duty("The lost run's owned-process cleanup is unconfirmed")
-	}
-	if hostLossOutboxUncertain(loss) {
-		return duty("The host outbox may still contain requests with unconfirmed effects")
+	if loss.Cause == "host_offline" {
+		// No process close is recorded: the host never reported one. Fence the lost run's publishing tickets so a late
+		// push cannot reach the task branch once the replacement starts; its late receipts reach a terminal run.
+		if err := fenceFreshWriterPublishing(q, deref(t.ProjectID), t.ID); err != nil {
+			return fenced(err)
+		}
+	} else {
+		if !loss.OutboxCoversClose {
+			return duty("The last host outbox observation does not cover the process close")
+		}
+		if loss.CleanupUnconfirmed {
+			return duty("The lost run's owned-process cleanup is unconfirmed")
+		}
+		if hostLossOutboxUncertain(loss) {
+			return duty("The host outbox may still contain requests with unconfirmed effects")
+		}
 	}
 	r, err := q.db().TaskRecoveryGet(q.ctx(), *id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

@@ -895,13 +895,13 @@ func (q *Queries) WorkStallStage(ctx context.Context, arg WorkStallStageParams) 
 }
 
 const workStallsView = `-- name: WorkStallsView :many
-SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, execution_id, preparing_at, next_preparing_at FROM (
-SELECT DISTINCT ON (id) id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, execution_id, preparing_at, priority,
+SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, execution_id, preparing_at, next_preparing_at, host_last_seen FROM (
+SELECT DISTINCT ON (id) id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, execution_id, preparing_at, priority, host_last_seen,
   coalesce((extract(epoch FROM min(preparing_at) FILTER (WHERE priority=4) OVER ()) * 1000)::bigint,0)::bigint AS next_preparing_at
 FROM (
 SELECT t.id, t.code, t.title, p.stall_since,
   coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind,
-  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 2 AS priority
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 2 AS priority, NULL::timestamptz AS host_last_seen
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
@@ -916,8 +916,10 @@ SELECT t.id, t.code, t.title, x.since AS stall_since,
     THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS placement_code,
   x.state::text AS observation, x.id AS execution_id,
   CASE WHEN x.state='preparing' THEN x.since + make_interval(secs => $3::float8) END::timestamptz AS preparing_at,
-  CASE WHEN x.state='waiting' THEN 3
-       WHEN x.since < now() - make_interval(secs => $3::float8) THEN 1 ELSE 4 END AS priority
+  CASE WHEN x.state='running' THEN 1
+       WHEN x.state='waiting' THEN 3
+       WHEN x.since < now() - make_interval(secs => $3::float8) THEN 1 ELSE 4 END AS priority,
+  (SELECT o.last_seen_at FROM host_observation o WHERE o.id=x.host_id)::timestamptz AS host_last_seen
 FROM task t JOIN LATERAL (
   SELECT ax.id, ax.state, ax.host_id, ax.wait_reason, ax.data, coalesce(
     CASE WHEN ax.state='preparing' AND ax.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$'
@@ -945,6 +947,8 @@ FROM task t JOIN LATERAL (
   ORDER BY ax.seq DESC LIMIT 1
 ) x ON x.state='preparing'
   OR (x.state='waiting' AND x.since <= now() - make_interval(secs => $4::float8))
+  OR (x.state='running' AND x.host_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM host_observation o WHERE o.id=x.host_id
+    AND o.last_seen_at > now() - make_interval(secs => $5::float8)))
 WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
   AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
@@ -959,6 +963,7 @@ type WorkStallsViewParams struct {
 	Exclude          []string
 	DispatchWaitSecs float64
 	WaitingSecs      float64
+	HostOfflineSecs  float64
 }
 
 type WorkStallsViewRow struct {
@@ -976,6 +981,7 @@ type WorkStallsViewRow struct {
 	ExecutionID     string
 	PreparingAt     pgtype.Timestamptz
 	NextPreparingAt int64
+	HostLastSeen    pgtype.Timestamptz
 }
 
 // Prefer the current preparing observation so a task has one stall with its start cause.
@@ -985,6 +991,7 @@ func (q *Queries) WorkStallsView(ctx context.Context, arg WorkStallsViewParams) 
 		arg.Exclude,
 		arg.DispatchWaitSecs,
 		arg.WaitingSecs,
+		arg.HostOfflineSecs,
 	)
 	if err != nil {
 		return nil, err
@@ -1008,6 +1015,7 @@ func (q *Queries) WorkStallsView(ctx context.Context, arg WorkStallsViewParams) 
 			&i.ExecutionID,
 			&i.PreparingAt,
 			&i.NextPreparingAt,
+			&i.HostLastSeen,
 		); err != nil {
 			return nil, err
 		}

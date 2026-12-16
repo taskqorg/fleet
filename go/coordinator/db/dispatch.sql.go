@@ -798,13 +798,20 @@ WITH flagged AS (
      AND jsonb_typeof(h.payload->'activeExecutions')='array' AND NOT (h.payload->'activeExecutions' ? execution.id)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < h.last_seen_at - make_interval(secs => $2::float8)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => $2::float8))) AS is_missing_active,
+  (kind='agent_run' AND host_id IS NOT NULL
+   AND (state='running' OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')
+    OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id
+     AND c.kind='start' AND c.status IN ('accepted','started','unknown'))))
+   AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => $3::float8)
+   AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
+    AND h.last_seen_at > now() - make_interval(secs => $3::float8))) AS is_host_offline,
   (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => $2::float8)
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
     AND c.status IN ('pending','accepted','started') AND c.payload->'payload'->>'action'='close_pr')
    AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
-    AND h.last_seen_at > now() - make_interval(secs => $3::float8))) AS lost_retirement_host,
-  (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => $4::float8)
+    AND h.last_seen_at > now() - make_interval(secs => $4::float8))) AS lost_retirement_host,
+  (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => $5::float8)
    AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds')) AS is_silent_host_job,
   (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR
    (CASE WHEN pg_input_is_valid(data->>'stopRequested', 'boolean') THEN (data->>'stopRequested')::boolean ELSE false END AND EXISTS (SELECT 1 FROM command c
@@ -812,8 +819,8 @@ WITH flagged AS (
    AND coalesce(
      CASE WHEN pg_input_is_valid(data->>'updatedAt', 'double precision') THEN (data->>'updatedAt')::float8 END,
      extract(epoch FROM coalesce(started_at, execution.updated_at)) * 1000
-   ) < extract(epoch FROM now() - make_interval(secs => $4::float8)) * 1000) AS is_unconfirmed,
-  (kind='pipeline_step' AND coalesce(started_at, execution.updated_at) < now() - make_interval(secs => $4::float8)
+   ) < extract(epoch FROM now() - make_interval(secs => $5::float8)) * 1000) AS is_unconfirmed,
+  (kind='pipeline_step' AND coalesce(started_at, execution.updated_at) < now() - make_interval(secs => $5::float8)
    AND (
     (observation='unconfirmed' AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))))
     OR EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1)) AND r.state IN ('succeeded','failed','cancelled') AND coalesce(r.ended_at, r.updated_at) < now() - make_interval(secs => $2::float8))
@@ -841,8 +848,8 @@ WITH flagged AS (
    OR (jsonb_typeof(ex->'depth')='number' AND ex->'depth'>'0'::jsonb)) LIMIT 1
  ) queued ON kind IN ('agent_run','host_job')
  WHERE state IN ('preparing','running','waiting')
-  AND execution.seq > $5::bigint
-  AND ($6::text[] IS NULL OR execution.id = ANY($6::text[]))
+  AND execution.seq > $6::bigint
+  AND ($7::text[] IS NULL OR execution.id = ANY($7::text[]))
 )
 SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, outbox_covers_close, cleanup_unconfirmed, reported_outbox_pending,
  CASE
@@ -854,13 +861,14 @@ SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolea
   WHEN closed_offline THEN 'process_closed_host_offline'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_missing_active THEN 'missing_from_host_active_executions'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_silent_host_job THEN 'silent_host_job'
+  WHEN closed_at IS NULL AND NOT terminal_queued AND is_host_offline THEN 'host_offline'
   WHEN closed_at IS NULL AND lost_retirement_host THEN 'retirement_host_offline'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_unconfirmed THEN 'unconfirmed_expired'
   WHEN is_orphan_step THEN 'orphan_pipeline_step'
  END::text AS cause
 FROM flagged
 WHERE is_outbox_failed OR is_terminal_cmd OR is_teardown OR is_host_removed OR closed_missing OR closed_offline
- OR (closed_at IS NULL AND (lost_retirement_host OR (NOT terminal_queued AND (is_missing_active OR is_silent_host_job OR is_unconfirmed))))
+ OR (closed_at IS NULL AND (lost_retirement_host OR (NOT terminal_queued AND (is_missing_active OR is_silent_host_job OR is_host_offline OR is_unconfirmed))))
  OR is_orphan_step
 ORDER BY seq
 `
@@ -868,6 +876,7 @@ ORDER BY seq
 type DispLostCandidatesParams struct {
 	HostOfflineSecs           float64
 	ClosedGraceSecs           float64
+	HostOfflineRunSecs        float64
 	RetirementHostOfflineSecs float64
 	Secs                      float64
 	AfterSeq                  int64
@@ -896,6 +905,7 @@ func (q *Queries) DispLostCandidates(ctx context.Context, arg DispLostCandidates
 	rows, err := q.db.Query(ctx, dispLostCandidates,
 		arg.HostOfflineSecs,
 		arg.ClosedGraceSecs,
+		arg.HostOfflineRunSecs,
 		arg.RetirementHostOfflineSecs,
 		arg.Secs,
 		arg.AfterSeq,

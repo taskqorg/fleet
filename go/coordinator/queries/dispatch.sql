@@ -228,6 +228,13 @@ WITH flagged AS (
      AND jsonb_typeof(h.payload->'activeExecutions')='array' AND NOT (h.payload->'activeExecutions' ? execution.id)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < h.last_seen_at - make_interval(secs => @closed_grace_secs::float8)
      AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8))) AS is_missing_active,
+  (kind='agent_run' AND host_id IS NOT NULL
+   AND (state='running' OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')
+    OR (state='preparing' AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id
+     AND c.kind='start' AND c.status IN ('accepted','started','unknown'))))
+   AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @host_offline_run_secs::float8)
+   AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
+    AND h.last_seen_at > now() - make_interval(secs => @host_offline_run_secs::float8))) AS is_host_offline,
   (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
@@ -284,13 +291,14 @@ SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolea
   WHEN closed_offline THEN 'process_closed_host_offline'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_missing_active THEN 'missing_from_host_active_executions'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_silent_host_job THEN 'silent_host_job'
+  WHEN closed_at IS NULL AND NOT terminal_queued AND is_host_offline THEN 'host_offline'
   WHEN closed_at IS NULL AND lost_retirement_host THEN 'retirement_host_offline'
   WHEN closed_at IS NULL AND NOT terminal_queued AND is_unconfirmed THEN 'unconfirmed_expired'
   WHEN is_orphan_step THEN 'orphan_pipeline_step'
  END::text AS cause
 FROM flagged
 WHERE is_outbox_failed OR is_terminal_cmd OR is_teardown OR is_host_removed OR closed_missing OR closed_offline
- OR (closed_at IS NULL AND (lost_retirement_host OR (NOT terminal_queued AND (is_missing_active OR is_silent_host_job OR is_unconfirmed))))
+ OR (closed_at IS NULL AND (lost_retirement_host OR (NOT terminal_queued AND (is_missing_active OR is_silent_host_job OR is_host_offline OR is_unconfirmed))))
  OR is_orphan_step
 ORDER BY seq;
 
