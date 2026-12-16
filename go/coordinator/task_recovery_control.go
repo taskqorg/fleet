@@ -676,6 +676,12 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	}
 	if action != "offer" && kind != prCIRecovery {
 		stage, err := retainedRecoveryActionStageWithCache(q, t, action, cache)
+		if err == nil && action == "retry" && stage == contract.DeliveryStagePrOpen {
+			var unfinished bool
+			if unfinished, err = unfinishedDraftChange(q, t, latest); unfinished {
+				stage = "" // the run's own draft is not delivery that waits for proof; the retry continues it
+			}
+		}
 		if err != nil {
 			return err
 		} else if taskDeliveryPending(stage) && !(priorInstall && stage == contract.DeliveryStageInstalling) ||
@@ -789,6 +795,16 @@ func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, 
 		return contract.DeliveryStage(pr.Stage), nil
 	}
 	return "", nil
+}
+
+// unfinishedDraftChange: the task's change is an open draft and its latest run did not report success, so the
+// run itself marked the work unfinished. Such a draft is not a pending delivery: a continuation resumes on its branch.
+func unfinishedDraftChange(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (bool, error) {
+	if latest.ID == "" || latest.State == db.ExecutionStateSucceeded && latest.Outcome == "succeeded" {
+		return false, nil
+	}
+	c, err := pendingRecoveryDeliveryChange(q, t)
+	return err == nil && c.stage == contract.DeliveryStagePrOpen && c.draft, err
 }
 
 func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage, error) {

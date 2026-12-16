@@ -53,5 +53,17 @@ func accessGrantTransition(q *Request, id, to string) error {
 		return err
 	}
 	// The move is the grant's project's history, like its asked row: without the project only operators would see it.
-	return audit(q, "access-grant:"+id, "state", from, to, auditExtra{ProjectID: &row.ProjectID})
+	if err := audit(q, "access-grant:"+id, "state", from, to, auditExtra{ProjectID: &row.ProjectID}); err != nil {
+		return err
+	}
+	if row.QuestionID != nil && (to == "ready" || to == "failed") {
+		taskID, err := q.db().TaskWakeQuestionTask(q.ctx(), *row.QuestionID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if taskID != nil {
+			return wakeTask(q, *taskID)
+		}
+	}
+	return nil
 }
