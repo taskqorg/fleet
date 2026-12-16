@@ -557,11 +557,6 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 	}
 	var harnesses, paused []string
 	refused := false
-	// With a host allowlist, a fixed-harness run outside share-based placement is also refused for want of a route.
-	allowlist := slices.ContainsFunc(cs, func(c *candidate) bool {
-		code, _ := ClassifyCauseString(c.Cause)
-		return c.Skipped != "" && code == RefusalPlacementOnlyHost
-	})
 	for _, c := range cs {
 		if c.noShare { // a kind the installation gives no share is not a route to wait for
 			continue
@@ -575,7 +570,7 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 			// The project's placement excludes this host: it is no route to wait for. A harness that none of the
 			// allowed hosts offers must still be named (T-FLT-1132), so the allowed hosts decide below.
 			continue
-		case eligibilityRefusal(code), code == RefusalPlacementHarness, code == RefusalPlacementOnlySubscription && (c.drawnKind != "" || allowlist):
+		case eligibilityRefusal(code), code == RefusalPlacementHarness, code == RefusalPlacementOnlySubscription && c.drawnKind != "":
 			// The project's own subscription list leaves the director no subscription at all.
 			refused = true
 		case code == RefusalSubscriptionPaused && c.Subscription != nil:

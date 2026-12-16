@@ -2941,7 +2941,7 @@ func queuedProjectStale(q *Request, e *dispatchExecution) (json.RawMessage, proj
 
 // refreshQueuedProject: work no host has started yet is placed and started under the project as it is now, never under
 // the revision its enqueue froze (T-FLT-1132: a retry waited under tight revision 2 after the project reached 5).
-// The new snapshot, the project reference and the role's profile are stored, so the wait shown and the start command
+// The new snapshot and the project reference are stored, so the wait shown and the start command
 // read the same definition.
 func refreshQueuedProject(q *Request, e *dispatchExecution) error {
 	if projectFrozen(e) {
@@ -2968,63 +2968,10 @@ func refreshQueuedProject(q *Request, e *dispatchExecution) error {
 		}
 		claimed.rest["definitions"] = jsonBytes(refs)
 	}
-	if err := refreshRoleProfile(q, claimed, now.Settings); err != nil {
-		return err
-	}
 	if err := executionPut(q, claimed); err != nil {
 		return err
 	}
 	*e = *claimed
-	return nil
-}
-
-// refreshRoleProfile: the first run of a role-started session takes the profile the project maps to the role now. A
-// session with earlier turns, a model class, a reviewer or a designer keeps its profile and native conversation.
-func refreshRoleProfile(q *Request, e *dispatchExecution, settings json.RawMessage) error {
-	s, err := sessionByID(q, e.SessionID)
-	if err != nil || s.Role == "" || s.ModelBinding != nil || s.PipelineRunID != "" || s.ReviewPending || s.Role == "reviewer" || s.Role == "designer" {
-		return err
-	}
-	turns, err := q.db().ExecutionTurnsOfSession(q.ctx(), s.ID)
-	if err != nil || len(turns) != 1 {
-		return err
-	}
-	id, _ := jsonText(agentView[struct {
-		Roles map[string]json.RawMessage `json:"roles"`
-	}](settings).Roles[s.Role])
-	ac, ok := s.profile()
-	if id == "" || !ok || id == ac.ID {
-		return nil
-	}
-	profile := roleProfile(q, id)
-	next, ok := profileOf(jsonBytes(profile))
-	if profile == nil || !ok || next.ModelClass != "" || ac.ModelClass != "" {
-		return nil
-	}
-	ref, err := definitionRef(q, "agent", next.ID, jsonValue(jsonBytes(profile)))
-	if err != nil {
-		return err
-	}
-	s.AgentConfig = jsonBytes(profile)
-	if err := sessionPut(q, &s); err != nil {
-		return err
-	}
-	e.AgentConfig = s.AgentConfig
-	e.rest["profileSha256"] = jsonBytes(frameHash(jsonValue(s.AgentConfig)))
-	e.Model, e.Effort = firstString(next.Model, contract.HarnessDefaultModel(s.harness())), next.Effort
-	if e.Dispatch != nil {
-		e.Dispatch.Harness = s.harness()
-	}
-	refs := []json.RawMessage{jsonBytes(ref)}
-	var old []map[string]json.RawMessage
-	if json.Unmarshal(e.rest["definitions"], &old) == nil {
-		for _, r := range old {
-			if string(r["kind"]) != `"agent"` {
-				refs = append(refs, jsonBytes(r))
-			}
-		}
-	}
-	e.rest["definitions"] = jsonBytes(refs)
 	return nil
 }
 
