@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestTaskNamedPathsSeparators(t *testing.T) {
@@ -155,5 +156,122 @@ func TestHostPathSkipUsersAnyCase(t *testing.T) {
 	}
 	if _, bad := hostPathSkip(taskNamedPaths("/home/U/x"), nil, "linux", []string{"/", "/home/u", "/home/u/x"}); !bad {
 		t.Error("Linux paths matched in another case")
+	}
+}
+
+func TestWithoutGrantedFolders(t *testing.T) {
+	granted := []string{"/home/revilio/revilio.com/runtime"}
+	text := "read /home/revilio/revilio.com/runtime/logs and /home/revilio/revilio.com/runtime-other and /home/u/x"
+	got := withoutGranted(taskNamedPaths(text), granted)
+	want := []string{"/home/revilio/revilio.com/runtime-other", "/home/u/x"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := withoutGranted(taskNamedPaths(text), nil); len(got) != 3 {
+		t.Errorf("no grant must drop nothing: %q", got)
+	}
+	for _, host := range []string{"win32", "linux"} {
+		only := taskNamedPaths("read /home/revilio/revilio.com/runtime/logs")
+		if _, bad := hostPathSkip(withoutGranted(only, granted), nil, host, []string{"/"}); bad {
+			t.Errorf("%s refused a granted folder", host)
+		}
+		if _, bad := hostPathSkip(withoutGranted(taskNamedPaths("/home/u/x"), granted), nil, host, []string{"/"}); !bad {
+			t.Errorf("%s placed an ungranted path", host)
+		}
+		if _, bad := hostPathSkip(got, nil, host, []string{"/"}); !bad {
+			t.Errorf("%s placed a prefix-collision path", host)
+		}
+	}
+}
+
+// placedOn: the whole check dispatch runs: tokenizer, grant filter, host check.
+func placedOn(text string, granted []string, host string) bool {
+	_, bad := hostPathSkip(withoutGranted(taskNamedPaths(text), granted), nil, host, []string{"/"})
+	return !bad
+}
+
+func TestGrantedPathsThroughDispatchCheck(t *testing.T) {
+	granted := []string{"/home/a/runtime", "/srv/root"}
+	for text, placed := range map[string]bool{
+		"read /home/a/runtime/logs":               true,
+		"read /home/a//runtime/logs":              true,
+		"read /home/a/./runtime/logs":             true,
+		"read /root/logs":                         false, // /srv/root has no /root alias (grantAliasReserved)
+		"read /home/a/runtime-other/x":            false,
+		"read /home/u/x":                          false,
+		"read /home/a/runtime/../local/r.csv":     false,
+		"read /home/a/runtime/..":                 false,
+		"read (/home/a/runtime/..).":              false,
+		"read /home/a/runtime/logs/../..":         false,
+		"read /root/..":                           false,
+		"read file:///home/a/runtime/%2e%2e":      false,
+		"read file:///home/a/runtime/..":          false,
+		"read /home/a/runtime/logs. then stop":    true, // sentence dot
+		"read /home/a/runtime/logs and /home/u/x": false,
+	} {
+		for _, host := range []string{"win32", "linux"} {
+			if got := placedOn(text, granted, host); got != placed {
+				t.Errorf("%s %q: placed=%v, want %v", host, text, got, placed)
+			}
+			if placedOn(text, nil, host) {
+				t.Errorf("%s %q: placed with no grant", host, text)
+			}
+		}
+	}
+}
+
+func TestUsableFolders(t *testing.T) {
+	now := time.Now()
+	mk := func(kind, state string, exp *time.Time, people ...string) accessGrant {
+		var g accessGrant
+		g.Kind, g.State, g.ExpiresAt, g.People = kind, state, exp, people
+		g.Scope.Paths = []string{"/f/" + kind + state}
+		return g
+	}
+	past, future := now.Add(-time.Hour), now.Add(time.Hour)
+	p := &Person{Email: "d@x.io"}
+	got := usableFolders([]accessGrant{
+		mk("files", "ready", nil),
+		mk("files", "ready", &future, "D@x.io"),
+		mk("files", "ready", &past),
+		mk("files", "ready", nil, "other@x.io"),
+		mk("files", "asked", nil),
+		mk("mysql", "ready", nil),
+	}, p, now)
+	if want := []string{"/f/filesready", "/f/filesready"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := usableFolders([]accessGrant{mk("files", "ready", nil, "d@x.io")}, nil, now); len(got) != 0 {
+		t.Errorf("a named audience served an unknown director: %q", got)
+	}
+}
+
+// Requirement: a grant whose folder is named like a top-level system directory has no /<name> alias, so it never waives
+// the host's /home or /Users paths; its own server path still covers (T-FLT-1146).
+func TestWithoutGrantedReservedAlias(t *testing.T) {
+	for _, base := range []string{"home", "Users", "root", "etc", "var", "tmp", "opt", "srv", "mnt", "users", "HOME", "Tmp"} {
+		granted := []string{"/srv/site/" + base}
+		for _, p := range []string{"/" + base + "/u/x.csv", "/" + base} {
+			if got := withoutGranted([]string{p}, granted); len(got) != 1 {
+				t.Errorf("grant %s waived %s through its alias", granted[0], p)
+			}
+		}
+		if got := withoutGranted([]string{"/srv/site/" + base + "/x"}, granted); len(got) != 0 {
+			t.Errorf("grant %s did not cover its own path", granted[0])
+		}
+	}
+	if got := withoutGranted([]string{"/uploads/100/a.jpg"}, []string{"/home/revilio/revilio.com/web/uploads"}); len(got) != 0 {
+		t.Error("an ordinary folder name lost its alias")
+	}
+}
+
+// A lowercase "users" grant folder must not waive /users paths, which taskNamedPaths reads as /Users in any case.
+func TestWithoutGrantedReservedAliasAnyCase(t *testing.T) {
+	paths := taskNamedPaths("read /users/kirs/secret.txt and /USERS/kirs/b.txt")
+	if len(paths) != 2 {
+		t.Fatalf("paths %q", paths)
+	}
+	if got := withoutGranted(paths, []string{"/srv/site/users", "/srv/site/USERS"}); len(got) != 2 {
+		t.Errorf("a differently cased system name kept its alias: %q left of %q", got, paths)
 	}
 }

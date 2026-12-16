@@ -1419,7 +1419,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		subs = append(subs, nil)
 	}
 	dp := x.payload()
-	taskPaths := taskNamedPaths(taskPathText(q, e, deref(x.Input)))
+	taskPaths := withoutGranted(taskNamedPaths(taskPathText(q, e, deref(x.Input))), grantedFolders(q, deref(x.ProjectID), deref(e.DirectedBy)))
 	var shipped []string
 	for _, a := range dp.Attachments {
 		m, _ := asT[messageAttachment](a)
