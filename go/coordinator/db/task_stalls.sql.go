@@ -919,8 +919,8 @@ SELECT t.id, t.code, t.title, x.since AS stall_since,
   CASE WHEN x.host_offline THEN 1
        WHEN x.state='waiting' THEN 3
        WHEN x.since < now() - make_interval(secs => $3::float8) THEN 1 ELSE 4 END AS priority,
-  (SELECT o.last_seen_at FROM host_observation o WHERE o.id=x.host_id)::timestamptz AS host_last_seen,
-  coalesce((SELECT h.payload->>'name' FROM host h WHERE h.host_id=x.host_id AND h.tombstoned_at IS NULL),'')::text AS host_name
+  (SELECT f.last_seen FROM host_offline_facts(x.host_id) f)::timestamptz AS host_last_seen,
+  coalesce((SELECT f.name FROM host_offline_facts(x.host_id) f),'')::text AS host_name
 FROM task t JOIN LATERAL (
   SELECT ax.id, ax.state, ax.host_id, ax.wait_reason, ax.data,
     execution_offline_reclaimable(ax, $4::float8) AS host_offline,

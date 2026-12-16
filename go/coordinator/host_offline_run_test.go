@@ -34,6 +34,20 @@ func TestHostOfflineRunIsReclaimedOnlyPastTheLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, detail := state()
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		ex, err := getExecution(q, run)
+		if err != nil {
+			return err
+		}
+		// No stop command exists yet: the outcome must not dereference one, and must not claim proof.
+		out, err := agentStopOutcome(q, &ex)
+		if err == nil && out.Outcome != "unknown" {
+			t.Fatalf("reclaimed run stop outcome %+v, want unknown", out)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	var again doc
 	e.opInto(t, "execution_stop", doc{"executionId": run}, e.ownerHeaders(), &again)
 	if stop, _ := again["stop"].(doc); stop["outcome"] != "unknown" {

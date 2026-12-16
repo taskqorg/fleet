@@ -466,7 +466,7 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	}
 	if lost, err := executionMaybe(q, b.ExecutionId); err != nil {
 		return nil, "", err
-	} else if lost != nil && lost.rest["hostOfflineLost"] != nil && lost.terminal() {
+	} else if lost != nil && lost.rest["hostOfflineLost"] != nil && lost.terminal() && (c.Kind == "start" || c.Kind == "script") {
 		// The coordinator reclaimed or stopped this run while its host was offline: the returning host's report is stale.
 		if err := audit(q, "execution:"+b.ExecutionId, "stale_receipt", nil, c.ID, auditExtra{Reason: "host offline: late " + status + " receipt refused"}); err != nil {
 			return nil, "", err

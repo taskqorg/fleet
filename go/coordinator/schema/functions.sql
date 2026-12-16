@@ -1973,6 +1973,21 @@ AS $function$
  FROM n WHERE execution_id=eid
 $function$;
 
+CREATE OR REPLACE FUNCTION public.host_offline_facts(p_host text)
+ RETURNS TABLE(last_seen timestamp with time zone, name text)
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+DECLARE prev text := current_setting('fleet.project_ids', true);
+BEGIN
+ -- A host record and heartbeat have no project: read them whatever the caller's scope, as hosts_list does.
+ PERFORM set_config('fleet.project_ids', '*', true);
+ RETURN QUERY SELECT (SELECT o.last_seen_at FROM host_observation o WHERE o.id=p_host),
+  coalesce((SELECT h.payload->>'name' FROM host h WHERE h.host_id=p_host AND h.tombstoned_at IS NULL), '')::text;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.resource_align_totals_owner()
  RETURNS trigger
  LANGUAGE plpgsql

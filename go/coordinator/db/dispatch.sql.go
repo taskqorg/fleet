@@ -1796,15 +1796,20 @@ func (q *Queries) ExecutionOfflineReclaimable(ctx context.Context, arg Execution
 	return reclaimable, err
 }
 
-const hostDisplayName = `-- name: HostDisplayName :one
-SELECT coalesce((SELECT h.payload->>'name' FROM host h WHERE h.host_id=$1::text AND h.tombstoned_at IS NULL),'')::text AS name
+const hostOfflineFacts = `-- name: HostOfflineFacts :one
+SELECT f.last_seen::timestamptz AS last_seen, f.name::text AS name FROM host_offline_facts($1::text) f
 `
 
-func (q *Queries) HostDisplayName(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRow(ctx, hostDisplayName, id)
-	var name string
-	err := row.Scan(&name)
-	return name, err
+type HostOfflineFactsRow struct {
+	LastSeen pgtype.Timestamptz
+	Name     string
+}
+
+func (q *Queries) HostOfflineFacts(ctx context.Context, id string) (HostOfflineFactsRow, error) {
+	row := q.db.QueryRow(ctx, hostOfflineFacts, id)
+	var i HostOfflineFactsRow
+	err := row.Scan(&i.LastSeen, &i.Name)
+	return i, err
 }
 
 const hostsDraining = `-- name: HostsDraining :many

@@ -1010,15 +1010,15 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 			return rep, err
 		}
 		if offline {
-			var persisted *time.Time
-			if obsv, err := q.db().HostObservationOf(q.ctx(), *e.HostID); err == nil {
-				persisted = obsv.LastSeenAt
-			}
-			name, err := q.db().HostDisplayName(q.ctx(), *e.HostID)
+			facts, err := q.db().HostOfflineFacts(q.ctx(), *e.HostID)
 			if err != nil {
 				return rep, err
 			}
-			e.State, e.StopDetail = "cancelled", hostOfflineText(firstString(name, *e.HostID), persisted)
+			var seen *time.Time
+			if facts.LastSeen.Valid {
+				seen = &facts.LastSeen.Time
+			}
+			e.State, e.StopDetail = "cancelled", hostOfflineText(firstString(facts.Name, *e.HostID), seen)
 			e.rest["hostOfflineLost"] = jsonBytes(true)
 		}
 	}

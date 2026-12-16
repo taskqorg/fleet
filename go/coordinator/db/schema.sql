@@ -2255,6 +2255,7 @@ CREATE FUNCTION fleet_window_leaf_count(win_from timestamp with time zone, win_t
 CREATE FUNCTION fleet_write_model(eid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_write_native_observations(eid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_write_tokens(eid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION host_offline_facts(p_host text) RETURNS TABLE(last_seen timestamp with time zone, name text) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION resource_enqueue_source(eid text, old_project text, new_project text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION resource_execution_facts(r execution) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION resource_metadata_class(p_kind text, p_id text, p_provider jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
