@@ -1183,6 +1183,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
 	}
 	startRepo, siteTargetID := "", ""
+	taskPinned := false // startRepo comes from the task's repository, not a session pin
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
@@ -1190,6 +1191,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			if startRepo == "" && liveSess.ReviewHead == "" && e.TaskID != nil {
 				// An unresolvable task repository fails the start (409); placement then keeps the primary pin.
 				startRepo, _ = taskStartRepo(q, *e.TaskID)
+				taskPinned = startRepo != ""
 			}
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
@@ -1214,6 +1216,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				order = append(order, id)
 			}
 		}
+	}
+	primaryRepoID := ""
+	if len(settings.Repos) > 0 {
+		primaryRepoID = settings.Repos[0].ID
 	}
 	if startRepo != "" {
 		// Pin placement to the closed change's exact repository and compatible environments so host checkout,
@@ -1611,6 +1617,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 						(len(settings.Repos) == 0 || settings.Repos[0].ID != *co.Repo)) {
 						continue
 					}
+					if startRepo != "" && len(settings.Repos) > 0 && !checkoutServesRepo(co.Repo, settings.Repos[0].ID, primaryRepoID) {
+						continue
+					}
 					if startRepo != "" && co.Repo != nil && len(settings.Repos) > 0 && settings.Repos[0].ID == *co.Repo {
 						checkout = co.CheckoutPath
 						break
@@ -1621,6 +1630,20 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				if checkout == "" {
 					checkout = fallbackCheckout
+				}
+			}
+			if taskPinned && deref(x.WorkingDirectory) != "" && len(settings.Repos) > 0 {
+				// An explicit working directory must be a checkout of the task's repository on this host.
+				inRepo := false
+				for _, co := range cos {
+					if co.HostID == id && co.CheckoutPath != "" && (checkout == co.CheckoutPath || strings.HasPrefix(checkout, strings.TrimSuffix(co.CheckoutPath, "/")+"/")) &&
+						checkoutServesRepo(co.Repo, settings.Repos[0].ID, primaryRepoID) {
+						inRepo = true
+					}
+				}
+				if !inRepo {
+					skip(RefusalHostReviewCheckout, "The working directory is not a checkout of the task's repository on "+id, "host:"+id+":review-checkout")
+					continue
 				}
 			}
 			if (x.Reviewer != "" || startRepo != "") && len(settings.Repos) != 0 && checkout == "" {
@@ -3736,4 +3759,13 @@ func siteBrowserProfileDenied(siteTargetID string, x browserExecution, profileID
 // tool or the site-access capability (the handout strips the browser from such a host), or the profile is not granted it.
 func browserPlacementMissing(projectID, siteTargetID string, x browserExecution, profileID string, hostHasBrowser bool) bool {
 	return siteTargetID != "" && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
+}
+
+// checkoutServesRepo: whether an environment labelled coRepo is a checkout of the pinned repository. An unlabelled
+// environment stands for the project's primary repository only.
+func checkoutServesRepo(coRepo *string, pinnedID, primaryID string) bool {
+	if coRepo == nil {
+		return pinnedID == primaryID
+	}
+	return *coRepo == pinnedID
 }

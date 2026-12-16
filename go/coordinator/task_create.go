@@ -136,6 +136,16 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		}
 	}
 	created := id == ""
+	if !created && r.RepositoryId != nil {
+		// An existing task is returned; a repository id is still checked against its project.
+		existing, err := taskLoad(q, id)
+		if err != nil {
+			return none, err
+		}
+		if _, err := validTaskRepository(q, existing.ProjectID, *r.RepositoryId); err != nil {
+			return none, err
+		}
+	}
 	if created {
 		notBefore, err := parseNotBefore(deref(r.NotBefore))
 		if err != nil {

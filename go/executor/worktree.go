@@ -595,6 +595,15 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		return
 	}
 	if existing && !private {
+		// A continued session keeps its worktree; it must belong to the repository this start selects (a task whose
+		// repository changed after the first turn never continues on the old repository's branch).
+		if o, e := hardenedGit("-C", w, "rev-parse", "--path-format=absolute", "--git-common-dir").Output(); e != nil {
+			err = errors.New("existing worktree repository unreadable")
+			return "", "", false, false, err
+		} else if wc, e := canon(strings.TrimSpace(string(o))); e != nil || wc != common {
+			err = errors.New("existing worktree belongs to another repository than the task's repository")
+			return "", "", false, false, err
+		}
 		if detached && project.Worktree != nil && project.Worktree.BaseRef != nil && validForgeHex40(*project.Worktree.BaseRef) {
 			_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
 			if err = checkReviewHeadStaleBase(top, project, boundRepo, *project.Worktree.BaseRef); err != nil {

@@ -112,3 +112,25 @@ func TestTaskRepository(t *testing.T) {
 		t.Fatal("a removed repository fell back to the primary one")
 	}
 }
+
+// Requirement: a task that names a secondary repository never runs in the primary checkout. Risk: an unlabelled
+// environment (the primary's) is accepted for the secondary, so the worker searches and publishes in the wrong repo.
+func TestCheckoutServesRepo(t *testing.T) {
+	kvs, main := "kvs", "main"
+	for _, c := range []struct {
+		name         string
+		co           *string
+		pinned, prim string
+		want         bool
+	}{
+		{"labelled match", &main, "main", "kvs", true},
+		{"labelled other", &kvs, "main", "kvs", false},
+		{"unlabelled, secondary pinned", nil, "main", "kvs", false},
+		{"unlabelled, primary pinned", nil, "kvs", "kvs", true},
+		{"labelled primary, primary pinned", &kvs, "kvs", "kvs", true},
+	} {
+		if got := checkoutServesRepo(c.co, c.pinned, c.prim); got != c.want {
+			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+}

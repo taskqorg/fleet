@@ -601,3 +601,29 @@ func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 		t.Fatalf("hostEnvironmentForCheckout(origin) = %+v, want primary repo", repoByOrigin)
 	}
 }
+
+// Requirement: a continued session's existing worktree must belong to the repository the start selects (a task's
+// repository). Risk: the task's repository changes after the first turn and the worker continues on the old branch.
+func TestWorktreeContinuationRefusesAnotherRepository(t *testing.T) {
+	a, b, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	a, _ = filepath.EvalSymlinks(a)
+	b, _ = filepath.EvalSymlinks(b)
+	for _, top := range []string{a, b} {
+		for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"}} {
+			if out, err := exec.Command("git", append([]string{"-C", top}, args...)...).CombinedOutput(); err != nil {
+				t.Fatal(args, err, string(out))
+			}
+		}
+	}
+	roots := []string{a, b}
+	p := proj(M{"worktree": M{"startFromOrigin": false}})
+	if _, _, created, ok, err := worktree(dir, "s1", a, true, roots, nil, p, "", false, false, false); err != nil || !ok || !created {
+		t.Fatal(err, ok, created)
+	}
+	if _, _, created, ok, err := worktree(dir, "s1", a, true, roots, nil, p, "", false, false, false); err != nil || !ok || created {
+		t.Fatalf("the same repository must continue: %v %v %v", err, ok, created)
+	}
+	if _, _, _, _, err := worktree(dir, "s1", b, true, roots, nil, p, "", false, false, false); err == nil || !strings.Contains(err.Error(), "another repository") {
+		t.Fatalf("a worktree of another repository continued: %v", err)
+	}
+}
