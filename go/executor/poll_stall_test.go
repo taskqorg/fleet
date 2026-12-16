@@ -436,3 +436,78 @@ func TestPollKeepsGoingWhileHostPathStatHangs(t *testing.T) {
 		}
 	}
 }
+
+// The disk reading, the executable check behind tool and CLI versions, and the git connections read each hang (a
+// privacy prompt, a hung mount): the poll still leaves on time, and the hung fields are omitted, never old.
+func TestPollLeavesWhileFileProbesHang(t *testing.T) {
+	release := make(chan struct{})
+	prevVolume, prevStat, prevSlow := hostVolumeRead, versionStat, probeSlowAfter
+	hostVolumeRead = func(string) (*float64, *float64) { <-release; return nil, nil }
+	versionStat = func(string) (os.FileInfo, error) { <-release; return nil, fs.ErrNotExist }
+	probeSlowAfter = 20 * time.Millisecond
+	toolVersionsSample.reset()
+	gitConnectionsSample.reset()
+	dir := t.TempDir()
+	prevReadDir := gitConnectionsReadDir
+	gitConnectionsReadDir = func(string) ([]os.DirEntry, error) { <-release; return nil, nil }
+	t.Cleanup(func() {
+		hostVolumeRead, versionStat, probeSlowAfter, gitConnectionsReadDir = prevVolume, prevStat, prevSlow, prevReadDir
+		toolVersionsSample.reset()
+		gitConnectionsSample.reset()
+	})
+	cliObservationsMu.Lock()
+	cliObservations = map[string]*cliObservation{}
+	cliObservationsMu.Unlock()
+	done := make(chan []string, 1)
+	go func() { done <- gitConnectionsCached(dir) }()
+	select {
+	case got := <-done:
+		if got != nil {
+			t.Fatalf("git connections while the read hangs = %v, want unknown", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("git connections waited on the hung read")
+	}
+	e, sent := pollFixture(t, true)
+	t.Cleanup(func() { // runs before the hooks are restored: every probe goroutine has finished reading them
+		for {
+			e.loadMu.Lock()
+			busy := e.loadSampling
+			e.loadMu.Unlock()
+			toolVersionsSample.mu.Lock()
+			busy = busy || toolVersionsSample.running
+			toolVersionsSample.mu.Unlock()
+			gitConnectionsSample.mu.Lock()
+			busy = busy || gitConnectionsSample.running
+			gitConnectionsSample.mu.Unlock()
+			cliObservationsMu.Lock()
+			for _, o := range cliObservations {
+				busy = busy || !o.checking.IsZero()
+			}
+			cliObservationsMu.Unlock()
+			if !busy {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	t.Cleanup(func() { close(release) })
+	for range 3 {
+		pollWithin(t, e, 5*time.Second)
+		req := <-sent
+		if req.Load == nil || req.Load.DiskFree != nil || req.Load.MemFree != nil {
+			t.Fatalf("load while its sampler hangs = %+v, want memory and disk unknown", req.Load)
+		}
+		for _, v := range req.ToolVersions {
+			if v.Observed != nil {
+				t.Fatalf("tool %s version while its stat hangs = %s, want unknown", v.Tool, *v.Observed)
+			}
+		}
+	}
+	cliObservationsMu.Lock()
+	v := observeCLIVersion(filepath.Join(dir, "claude"))
+	cliObservationsMu.Unlock()
+	if v != nil {
+		t.Fatalf("version while the stat hangs = %v, want unknown", *v)
+	}
+}

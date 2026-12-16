@@ -58,7 +58,8 @@ type executor struct {
 	startedAt     int64 // UTC microseconds, stable for this process image, including after an in-place exec
 	firstPollSent atomic.Bool
 	cleanupMu     sync.Mutex // guards sweep checks against accepting a command
-	diskPressured bool       // guarded by loadMu
+	diskPressured bool       // the load sampler's alone (refreshHostLoad, one at a time)
+	loadSampling  bool       // guarded by loadMu
 	loadMu        sync.Mutex
 	loadMemAt     time.Time
 	loadMemFree   float64
@@ -565,7 +566,30 @@ func (e *executor) staleActive(err error) []string {
 	return nil
 }
 
-const hostLoadMemTTL = 15 * time.Second
+const (
+	hostLoadMemTTL = 15 * time.Second
+	hostLoadStale  = 2 * time.Minute
+)
+
+// hostVolumeRead is the disk reading of the load sampler (a var so a test can hang it).
+var hostVolumeRead = readHostVolume
+
+// refreshHostLoad samples memory, pressure and the work disk off the poll (poll_sample.go). One runs at a time, so
+// loadCPU and diskPressured belong to it alone.
+func (e *executor) refreshHostLoad() {
+	stop := slowProbe("host load")
+	defer stop()
+	free, total, ok := memory()
+	var p contract.HostLoad
+	hostPressure(&p, &e.loadCPU)
+	if e.root != "" {
+		p.DiskFree, p.DiskTotal = e.placementDisk(func() (*float64, *float64) { return hostVolumeRead(e.root) }, e.sweepOffPoll)
+	}
+	e.loadMu.Lock()
+	e.loadMemFree, e.loadMemTotal, e.loadMemOK, e.loadPressure = free, total, ok, p
+	e.loadMemAt, e.loadSampling = time.Now(), false
+	e.loadMu.Unlock()
+}
 
 func (e *executor) sampleHostLoad() *contract.HostLoad {
 	cpus := int64(runtime.NumCPU())
@@ -574,18 +598,13 @@ func (e *executor) sampleHostLoad() *contract.HostLoad {
 		out.Load1 = &l
 	}
 	e.loadMu.Lock()
-	if e.loadMemAt.IsZero() || time.Since(e.loadMemAt) >= hostLoadMemTTL {
-		e.loadMemAt = time.Now()
-		free, total, ok := memory()
-		e.loadMemFree, e.loadMemTotal, e.loadMemOK = free, total, ok
-		e.loadPressure = contract.HostLoad{}
-		hostPressure(&e.loadPressure, &e.loadCPU)
-		if e.root != "" {
-			e.loadPressure.DiskFree, e.loadPressure.DiskTotal = e.placementDisk(
-				func() (*float64, *float64) { return readHostVolume(e.root) },
-				e.sweepOffPoll,
-			)
-		}
+	if !e.loadSampling && (e.loadMemAt.IsZero() || time.Since(e.loadMemAt) >= hostLoadMemTTL) {
+		e.loadSampling = true
+		errtrack.Go("host-load.sample", e.refreshHostLoad)
+	}
+	if e.loadMemAt.IsZero() || time.Since(e.loadMemAt) > hostLoadStale {
+		e.loadMu.Unlock()
+		return out // memory, pressure and disk unknown: the sampler has not answered recently
 	}
 	free, total, ok := e.loadMemFree, e.loadMemTotal, e.loadMemOK
 	memAt := e.loadMemAt.UnixMilli()
@@ -629,8 +648,8 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	stores, storeProbeTrace := e.stores()
 	loginPoll := e.accountLoginPoll.Add(1)
 	body := contract.PollRequest{AccountLoginPoll: &loginPoll, UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores, StoreProbeTrace: storeProbeTrace,
-		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, HostPaths: observeHostPaths(), ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(), AntigravitySandboxProbe: antigravityProof, Readiness: e.observeReadiness(harnessVersions),
-		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
+		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, HostPaths: observeHostPaths(), ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersionsCached(), AntigravitySandboxProbe: antigravityProof, Readiness: e.observeReadiness(harnessVersions),
+		GitConnections: gitConnectionsCached(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
 	if db := e.pollDB(); db != nil {
 		ctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
 		snapshot, err := outboxSnapshot(ctx, db)
