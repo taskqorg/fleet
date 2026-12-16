@@ -178,7 +178,8 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			return err
 		}
 		return acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
-			policy: "stored report with a recorded gap: " + plan.detail,
+			policy: "stored report with a recorded gap: " + plan.detail, gap: true, gapDetail: plan.detail,
+			observed: gapObserved(q, plan),
 		})
 	}
 	if plan.autoAccept {
@@ -188,13 +189,17 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			return err
 		}
 		if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
-			delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap",
+			delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", gap: true,
+			gapDetail: plan.detail, observed: gapObserved(q, plan),
 		}); err != nil {
 			return err
 		}
 		return recordDeliveredGap(q, t, plan)
 	}
 	if t.State == db.TaskStateFailed || gapAutoAcceptance(q, t) {
+		if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "gap", Gap: plan.detail, Observed: gapObserved(q, plan)}); err != nil {
+			return err
+		}
 		if _, err := taskTransition(q, t.ID, "delivered_with_gap", plan.detail); err != nil {
 			return err
 		}
@@ -739,4 +744,14 @@ func checkDeliveryGapReport(q *Request, t db.Task, run *agentExecution, key stri
 		return fail(409, "The unconfirmed check has no matching accepted worker report")
 	}
 	return nil
+}
+
+// gapObserved: what the check observed, naming the execution that reported it and when it finished.
+func gapObserved(q *Request, plan deliveredGap) []contract.TaskRequirementEvidence {
+	if plan.key == "" || plan.runID == "" {
+		return nil
+	}
+	ev := contract.TaskRequirementEvidence{Ref: "execution " + plan.runID + " live check " + plan.key + ": " + plan.detail}
+	ev.CheckedAt = executionFinishedText(q, plan.runID)
+	return []contract.TaskRequirementEvidence{ev}
 }

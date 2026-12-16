@@ -73,7 +73,9 @@ export async function verifyProtectedDesignCandidate(event, adapter) {
 
   const changes = adapter.readChanges ? await adapter.readChanges(event) : candidateChanges(adapter.repositoryDir, event);
   const scenes = await adapter.readSceneInventory(event);
-  const impact = designImpact(changes, scenes);
+  // The importer is optional: without it the prefix allowlist alone decides (documented fallback).
+  const imported = adapter.readAppImports ? new Set(await adapter.readAppImports(event, changes)) : undefined;
+  const impact = designImpact(changes, scenes, imported);
   const scope = new Set(impact.affected.flatMap(scene => Object.keys(scene.states).map(state => scene.key + ':' + state)));
   if (impact.unknown.length) {
     const measured = await adapter.measureImpact(event, impact.unknown);

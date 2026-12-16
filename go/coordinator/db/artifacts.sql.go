@@ -413,6 +413,25 @@ func (q *Queries) ArtDeclareRequired(ctx context.Context, arg ArtDeclareRequired
 	return err
 }
 
+const artDesignCaptureBase = `-- name: ArtDesignCaptureBase :one
+SELECT id FROM artifact WHERE project_id = 'fleet' AND scope = 'prod' AND role = 'original' AND state = 'stored'
+  AND deleted_at IS NULL AND content_hash = $1 AND name = $2
+ORDER BY seq DESC LIMIT 1
+`
+
+type ArtDesignCaptureBaseParams struct {
+	ContentHash string
+	Name        string
+}
+
+// The retained design capture base of a release: a stored Fleet original with the pinned digest and name.
+func (q *Queries) ArtDesignCaptureBase(ctx context.Context, arg ArtDesignCaptureBaseParams) (string, error) {
+	row := q.db.QueryRow(ctx, artDesignCaptureBase, arg.ContentHash, arg.Name)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const artExecution = `-- name: ArtExecution :one
 SELECT id, coalesce(host_id,'')::text AS host_id, project_id, task_id, experiment_id,
  coalesce(data->'requiredArtifacts','[]'::jsonb)::jsonb AS required_artifacts,
@@ -1767,4 +1786,96 @@ func (q *Queries) ClosedDiagnosticArtifacts(ctx context.Context, packMediaType s
 		return nil, err
 	}
 	return items, nil
+}
+
+const fleetPackRetentionRoots = `-- name: FleetPackRetentionRoots :many
+SELECT p.content_hash,
+  bool_or(p.deleted_at IS NULL OR p.state <> 'deleted'
+    OR p.task_id IS NOT NULL AND (t.id IS NULL OR t.tombstoned_at IS NULL)
+    OR p.execution_id IS NULL OR e.id IS NULL OR e.tombstoned_at IS NULL
+    OR e.session_id IS NOT NULL AND (s.id IS NULL OR s.tombstoned_at IS NULL)
+    OR EXISTS (SELECT 1 FROM artifact a WHERE a.project_id=p.project_id AND a.scope=p.scope
+               AND a.content_hash=p.content_hash AND a.state <> 'deleted')
+    OR EXISTS (SELECT 1 FROM artifact a JOIN artifact_copy copy ON copy.artifact_id=a.id
+               WHERE a.project_id=p.project_id AND a.scope=p.scope AND a.content_hash=p.content_hash AND copy.state <> 'deleted')
+    OR EXISTS (SELECT 1 FROM artifact a WHERE (a.derived_from_artifact_id=p.id OR a.previous_artifact_id=p.id)
+               AND a.tombstoned_at IS NULL)
+    OR EXISTS (SELECT 1 FROM command c WHERE c.tombstoned_at IS NULL AND
+               (c.payload#>>'{payload,packArtifactId}'=p.id OR c.payload#>>'{payload,artifactId}'=p.id
+                OR (c.payload#>'{payload,files}') @> jsonb_build_array(jsonb_build_object('artifactId',p.id))
+                OR (c.payload#>'{payload,inputs}') @> jsonb_build_array(jsonb_build_object('artifactId',p.id))
+                OR c.kind='publishing' AND c.execution_id=p.execution_id))
+    OR EXISTS (SELECT 1 FROM task keep WHERE keep.tombstoned_at IS NULL AND
+               (p.id = ANY(keep.accepted_artifact_ids) OR (keep.delivered_result->'artifactIds') ? p.id))
+    )::boolean AS retained,
+  coalesce(max(p.deleted_at), 'epoch'::timestamptz)::timestamptz AS deleted_at
+FROM artifact p
+LEFT JOIN execution e ON e.id=p.execution_id LEFT JOIN session s ON s.id=e.session_id
+LEFT JOIN task t ON t.id=p.task_id
+WHERE p.project_id='fleet' AND p.scope='prod' AND p.media_type=$1
+  AND p.name ~ '^publishing-[0-9a-f]{40}\.pack$'
+GROUP BY p.content_hash
+`
+
+type FleetPackRetentionRootsRow struct {
+	ContentHash string
+	Retained    bool
+	DeletedAt   pgtype.Timestamptz
+}
+
+// Keep live owners even if the old artifact was deleted. Same-content artifacts and derived packs are roots as well.
+func (q *Queries) FleetPackRetentionRoots(ctx context.Context, mediaType string) ([]FleetPackRetentionRootsRow, error) {
+	rows, err := q.db.Query(ctx, fleetPackRetentionRoots, mediaType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FleetPackRetentionRootsRow
+	for rows.Next() {
+		var i FleetPackRetentionRootsRow
+		if err := rows.Scan(&i.ContentHash, &i.Retained, &i.DeletedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lastAppPackBase = `-- name: LastAppPackBase :one
+SELECT a.id, a.name, e.id AS execution_id
+FROM artifact a JOIN execution e ON a.execution_id=e.id
+WHERE a.project_id='fleet' AND a.task_id=$1 AND e.session_id=$2
+  AND coalesce(e.data->'dispatch'->>'workspaceKey','')=$3::text
+  AND a.state='stored' AND a.tombstoned_at IS NULL AND e.tombstoned_at IS NULL
+  AND a.role='diagnostic' AND a.media_type=$4 AND a.name ~ '^publishing-[0-9a-f]{40}\.pack$'
+  AND EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='verified')
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type LastAppPackBaseParams struct {
+	TaskID       *string
+	SessionID    *string
+	WorkspaceKey string
+	MediaType    string
+}
+
+type LastAppPackBaseRow struct {
+	ID          string
+	Name        string
+	ExecutionID string
+}
+
+func (q *Queries) LastAppPackBase(ctx context.Context, arg LastAppPackBaseParams) (LastAppPackBaseRow, error) {
+	row := q.db.QueryRow(ctx, lastAppPackBase,
+		arg.TaskID,
+		arg.SessionID,
+		arg.WorkspaceKey,
+		arg.MediaType,
+	)
+	var i LastAppPackBaseRow
+	err := row.Scan(&i.ID, &i.Name, &i.ExecutionID)
+	return i, err
 }

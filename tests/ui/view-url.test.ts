@@ -76,7 +76,9 @@ test('list key ignores focus, sel and preset; equal views give equal keys', () =
 });
 
 test('page params map onto task_page and sessions_list inputs', () => {
-  assert.deepEqual(toPageParams(p('/tasks?q=hero&project=-&state=failed')), { filter: { state: ['failed'], search: 'hero', projectId: [null] }, group: 'project', sort: '-changed' });
+  assert.deepEqual(toPageParams(p('/tasks?q=hero&project=-&state=failed')), { filter: { state: ['failed'], search: 'hero', projectId: [null], pins: true }, group: 'project', sort: '-changed' });
+  // The person's pinned tasks are part of the Tasks rows and counts (counts-are-views); other lists have no pins filter.
+  assert.equal(toPageParams(p('/tasks')).filter.pins, true);
   assert.deepEqual(toPageParams(p('/conversations?state=running')), { filter: { state: ['running'], archived: false }, group: 'project', sort: '-activity' });
   assert.deepEqual(toPageParams(p('/conversations?group=state&sort=created')), { filter: { archived: false }, group: 'state', sort: 'created' });
 });
@@ -86,7 +88,7 @@ test('a failed-task triage link scopes both the list request and its cache key',
   const view = p(path);
   assert.equal(formatView(view), path);
   assert.equal(listKey(view), path.slice(1));
-  assert.deepEqual(toPageParams(view).filter, { projectId: ['fleet'], state: ['failed'], untriaged: true });
+  assert.deepEqual(toPageParams(view).filter, { projectId: ['fleet'], state: ['failed'], untriaged: true, pins: true });
   assert.equal(toPageParams(p('/tasks?state=failed')).filter.untriaged, undefined);
   assert.equal(viewProblem({ view: 'tasks', triage: 'other' }), 'triage must be unacknowledged');
 });

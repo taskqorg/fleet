@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { appImports, UnparsedSource } from '../../packages/ui/scripts/design-app-imports.mjs';
 import { DesignBlocked, sha, VerificationWait } from './provider.mjs';
 
 const maxArchive = 96 * 1024 * 1024;
@@ -18,6 +19,22 @@ export function fetchGitObjects(gitAt, slot, objects, remote, source, negotiatio
 }
 
 // This Git process only reads objects. It has no checkout, hooks, helpers or credentials.
+// Git attributes that change the bytes `git archive` exports (the render build and the release package both start from an
+// archive): export-ignore and export-subst, text and end-of-line conversion, ident expansion, filter drivers and
+// re-encoding. A line's first token is its pattern; `[attr]` macro definitions are read the same way. Merge, diff and
+// other attributes never reach an exported file, which is why `.gitattributes` is nonvisual by rule (design-impact.mjs).
+const exportAttribute = /(?:^|\s)[-!]?(?:export-ignore|export-subst|text|eol|crlf|ident|filter|working-tree-encoding)(?=[=\s]|$)/;
+export const changesExport = text => text.split(/\r?\n/)
+  .some(line => !/^\s*#/.test(line) && exportAttribute.test(line.trim().replace(/^\S+/, '')));
+
+// Every `.gitattributes` in a tree whose attributes can change exported bytes.
+function exportAttributeFiles(git, tree) {
+  const rows = new TextDecoder('utf-8', { fatal: true }).decode(git('ls-tree', '-r', '-z', '--full-tree', tree)).split('\0');
+  return rows.map(row => /^\d+ blob ([a-f0-9]{40})\t(.*)$/.exec(row)).filter(entry => entry &&
+    entry[2].split('/').at(-1) === '.gitattributes' && changesExport(git('cat-file', 'blob', entry[1]).toString('utf8')))
+    .map(entry => entry[2]);
+}
+
 export function validateArchiveTree(git, tree, signedBuildFiles) {
   const rows = new TextDecoder('utf-8', { fatal: true }).decode(git('ls-tree', '-r', '-z', '--full-tree', tree)).split('\0');
   rows.pop();
@@ -29,10 +46,8 @@ export function validateArchiveTree(git, tree, signedBuildFiles) {
       throw new DesignBlocked('Candidate tree contains a reserved build output path');
     if (/^(?:package|tsconfig|jsconfig)\.json$/.test(parts.at(-1)) && !Object.hasOwn(signedBuildFiles, entry[2]))
       throw new DesignBlocked('Candidate tree contains an unpinned module or compiler configuration');
-    if (entry[2].split('/').at(-1) === '.gitattributes' &&
-        /export-(?:ignore|subst)/.test(git('cat-file', 'blob', entry[1]).toString('utf8')))
-      throw new DesignBlocked('Candidate Git export attributes can change checkout content');
   }
+  if (exportAttributeFiles(git, tree).length) throw new DesignBlocked('Candidate Git export attributes can change checkout content');
 }
 
 export function openRepository(state) {
@@ -107,6 +122,19 @@ export function openRepository(state) {
         }
         return { scopeKey, matched, changed, dependencies };
       });
+    },
+    // Files outside the rendered-app prefixes that the app imports at this head (static import walk).
+    async appImports(head) {
+      if (!sha(head)) throw new VerificationWait('Invalid import graph revision', 'git-import-revision');
+      // Every candidate passes here, so a nonvisual `.gitattributes` is held to attributes that leave exported bytes
+      // alone: one that can change them needs design review (T-FLT-1136).
+      const attributes = exportAttributeFiles(git, head);
+      if (attributes.length) throw new DesignBlocked('Design review needed: Git attributes can change exported bytes: ' + attributes.join(', '));
+      const files = new TextDecoder('utf-8', { fatal: true }).decode(git('ls-tree', '-r', '-z', '--name-only', '--full-tree', head))
+        .split('\0').filter(sourcePath);
+      // A source esbuild cannot parse hides its imports: the change needs design review, naming the file.
+      try { return [...await appImports(files, path => blob(head, path)?.bytes.toString('utf8'))].sort(); }
+      catch (error) { throw error instanceof UnparsedSource ? new DesignBlocked(error.message) : error; }
     },
     groupChain({ base, head }) {
       const forks = read('merge-base', base, head);

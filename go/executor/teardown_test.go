@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fleet/projectpublisher"
 
 	"golang.org/x/sys/unix"
 )
@@ -209,11 +213,30 @@ exec "$bin/real/git" "$@"
 	if err := pack.Close(); err != nil {
 		t.Fatal(err)
 	}
-	stage, cleanStage, err := privatePublishingCheckout(forgeContext{Workdir: w, Branch: branch})
+	stage, cleanStage, err := privatePublishingCheckout(forgeContext{Workdir: w, Branch: branch, Remote: remote})
 	if err != nil {
 		t.Fatal("provider publication checkout", err)
 	}
 	defer cleanStage()
+	packBase := publishingPackBase(stage, head)
+	if packBase != base {
+		t.Fatalf("pack base = %s, want %s", packBase, base)
+	}
+	incremental, err := createPublishingPackWithBase(stage, head, t.TempDir(), packBase)
+	if err != nil {
+		t.Fatal("incremental private pack", err)
+	}
+	if err := incremental.Close(); err != nil {
+		t.Fatal(err)
+	}
+	framed, err := os.ReadFile(incremental.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, ok := bytes.CutPrefix(framed, []byte(projectpublisher.IncrementalPackV1+packBase+"\n"))
+	if !ok || len(body) < 12 || string(body[:4]) != "PACK" || binary.BigEndian.Uint32(body[8:12]) != 4 {
+		t.Fatal("incremental private pack should contain the two unmerged commits, their new tree and blob")
+	}
 	git("-C", w, "config", "filter.private-check.clean", "invented-filter")
 	if err := forgeVerifyBranchHead(stage, head); err != nil {
 		t.Fatal("provider publication lost its staged head", err)

@@ -207,8 +207,17 @@ func (u *updater) runPDS18() error {
 	}
 	defer func() {
 		ver := ""
+		known := filepath.Join(s, "deployed-version")
 		if st.Coordinator.Last != nil && st.Coordinator.Last.State == "ok" {
 			ver = st.Coordinator.Last.Version
+			if b, _ := os.ReadFile(known); strings.TrimSpace(string(b)) != ver && verRe.MatchString(ver) {
+				if err := os.WriteFile(known, []byte(ver+"\n"), 0o644); err != nil {
+					log.Print("record deployed version: ", err)
+				}
+			}
+		} else if b, err := os.ReadFile(known); err == nil {
+			// A refused or failed later release leaves the last successfully deployed one in place.
+			ver = strings.TrimSpace(string(b))
 		}
 		if err := u.rendererPass(s, sig.HostId, ver); err != nil {
 			log.Print("renderer qualification: ", err)

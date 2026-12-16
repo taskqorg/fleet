@@ -580,6 +580,9 @@ func init() {
 			if a == nil {
 				a = map[string]json.RawMessage{}
 			}
+			if name == "fleet_pack_retention_preview" {
+				a["executionId"] = jsonBytes(executionID)
+			}
 			if designer {
 				switch name {
 				case "design_review_get", "design_unsealed_get", "question_ask":

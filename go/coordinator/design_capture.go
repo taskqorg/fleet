@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -24,11 +25,22 @@ var captureRequestKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`)
 
 type designCaptureInstallation struct {
 	Host         string                         `json:"host"`
-	BaseArtifact string                         `json:"baseArtifact"`
+	BaseArtifact string                         `json:"baseArtifact,omitempty"`
+	BaseBundle   *designCaptureBaseBundle       `json:"baseBundle,omitempty"`
 	Producer     contract.DesignCaptureProducer `json:"producer"`
 	Runtime      contract.DesignCaptureRuntime  `json:"runtime"`
 	LaunchSHA256 string                         `json:"launchSha256"`
 }
+
+// designCaptureBaseBundle is the depth-one source bundle the signed release carries at the producer commit. The re-pin
+// names it (deploy/design-verifier/repin.mjs); the coordinator retains it as the base artifact on first use, so no
+// release needs a hand-made artifact.
+type designCaptureBaseBundle struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+const designCaptureBaseLimit = 60 << 20
 
 type designCapturePayload struct {
 	Command         string                        `json:"command"`
@@ -46,11 +58,33 @@ func designCaptureJobID(execution string) string {
 	return id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
 }
 
+// designCaptureInstallationFile is written by the verifier re-pin (deploy/design-verifier/repin.mjs). It is read
+// on every use, so a new pin applies without restarting the coordinator. A present file replaces the environment
+// value; an unreadable present file is unconfigured, never a fallback to a stale pin.
+const designCaptureInstallationFile = "/etc/fleet-render-vm/capture-installation.json"
+
+func designCaptureInstallationJSON() (string, error) {
+	path := os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION_FILE")
+	if path == "" {
+		path = designCaptureInstallationFile
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION"), nil
+	}
+	return string(raw), err
+}
+
 func loadDesignCaptureInstallation() (designCaptureInstallation, error) {
 	var cfg designCaptureInstallation
-	d := json.NewDecoder(strings.NewReader(os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION")))
+	raw, err := designCaptureInstallationJSON()
+	if err != nil {
+		return cfg, fail(503, "An approved PDS18 designer renderer is unconfigured")
+	}
+	d := json.NewDecoder(strings.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&cfg) != nil || d.Decode(new(json.RawMessage)) != io.EOF || cfg.Host != contract.DesignCaptureHost || cfg.BaseArtifact == "" ||
+	if d.Decode(&cfg) != nil || d.Decode(new(json.RawMessage)) != io.EOF || cfg.Host != contract.DesignCaptureHost ||
+		(cfg.BaseArtifact == "") == (cfg.BaseBundle == nil) || (cfg.BaseBundle != nil && (!filepath.IsAbs(cfg.BaseBundle.Path) || !validDesignHash(cfg.BaseBundle.SHA256))) ||
 		!cfg.Producer.Valid() || !cfg.Runtime.Valid() || !validDesignHash(cfg.LaunchSHA256) {
 		return cfg, fail(503, "An approved PDS18 designer renderer is unconfigured")
 	}
@@ -73,6 +107,50 @@ func loadCaptureArtifact(q *Request, id, owner, name string, limit int64) (*Arti
 		return nil, fail(409, "Capture artifact is missing, changed, or outside its required execution")
 	}
 	return &a, nil
+}
+
+// designCaptureBase resolves the installation's base artifact. A named artifact is loaded as before. A base bundle is
+// found by its digest among the retained Fleet originals; when none exists and retain is set, the bundle file is read,
+// checked against the pinned digest and retained. Without retain (a poll) a missing artifact is an unresolved base.
+func designCaptureBase(q *Request, cfg designCaptureInstallation, retain bool) (*Artifact, error) {
+	if cfg.BaseBundle == nil {
+		return loadCaptureArtifact(q, cfg.BaseArtifact, "", "", designCaptureBaseLimit)
+	}
+	name := "source-base-v" + cfg.Producer.Version + ".bundle"
+	id, err := q.db().ArtDesignCaptureBase(q.ctx(), db.ArtDesignCaptureBaseParams{ContentHash: cfg.BaseBundle.SHA256, Name: name})
+	if err == nil {
+		return loadCaptureArtifact(q, id, "", "", designCaptureBaseLimit)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if !retain {
+		return nil, fail(503, "The approved base bundle is not retained yet")
+	}
+	f, err := os.Open(cfg.BaseBundle.Path)
+	if err != nil {
+		return nil, fail(503, "The approved base bundle is unreadable")
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, designCaptureBaseLimit+1))
+	if err != nil || len(data) == 0 || len(data) > designCaptureBaseLimit || sha256hex(data) != cfg.BaseBundle.SHA256 {
+		return nil, fail(503, "The approved base bundle differs from its pin")
+	}
+	project := "fleet"
+	target, hash, err := writeObject(withTx(q), q.app, &project, "prod", data, "application/octet-stream")
+	if err != nil {
+		return nil, err
+	}
+	id = newID()
+	d := q.db()
+	if err := d.ArtInsertStored(q.ctx(), db.ArtInsertStoredParams{ID: id, ProjectID: &project, Scope: "prod", ContentHash: hash,
+		Size: int64(len(data)), MediaType: "application/octet-stream", Name: name, Summary: outputSummary(name, data)}); err != nil {
+		return nil, err
+	}
+	if err := artifactCopyInsertVerified(q.ctx(), d, id, target.ID, &project); err != nil {
+		return nil, err
+	}
+	return loadCaptureArtifact(q, id, "", "", designCaptureBaseLimit)
 }
 
 func designCaptureCaller(q *Request) (contract.DesignCaptureScope, error) {
@@ -285,6 +363,9 @@ func designCapture(q *Request, r *contract.DesignCaptureRequest) (contract.Desig
 	if e.State == "failed" {
 		if phase, ok := contract.DesignCaptureFailureFromProblem(deref(row.Problem)); ok {
 			out.Result = map[string]json.RawMessage{"failurePhase": jsonBytes(phase)}
+			if text := contract.DesignCaptureDiagnosticFromProblem(deref(row.Problem)); text != "" {
+				out.Result["failureDiagnostic"] = jsonBytes(text)
+			}
 		}
 		return out, nil
 	}
@@ -309,7 +390,7 @@ func startDesignCapture(q *Request, scope contract.DesignCaptureScope, r *contra
 	if !ok {
 		return out, fail(503, "The approved capture host is unregistered")
 	}
-	base, err := loadCaptureArtifact(q, cfg.BaseArtifact, "", "", 60<<20)
+	base, err := designCaptureBase(q, cfg, true)
 	if err != nil {
 		return out, err
 	}
@@ -387,7 +468,7 @@ func recordDesignCaptureBrokerFailure(q *Request, job string, failure contract.D
 	scope := p.DesignCapture.Request.DesignCaptureScope
 	trace, _, _ := obs.ParseTraceparent(deref(c.Traceparent))
 	return problemRaise(q, source, Problem{
-		Cause: cause, ProjectID: scope.Project, Text: failure.Error(),
+		Cause: cause, ProjectID: scope.Project, Text: failure.Text(),
 		Data: struct {
 			contract.DesignCaptureBrokerFailure
 			ExecutionID        string `json:"executionId"`

@@ -930,9 +930,9 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	}
 	if _, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", ProjectID: deref(t.ProjectID), TaskID: t.ID, SessionID: optStr(rc.WriterSessionID),
-		Text: text, Options: jsonBytes(reviewConvergenceOptions(*rc)), AskedBy: ptr("fleet"), DirectToOwner: true,
-		AddressedTo: optStr(ownerEmail(q)), Data: jsonBytes(questionData{ReviewConvergence: rc}),
-	}, ownerEmail(q)); err != nil {
+		Text: text, Options: jsonBytes(reviewConvergenceOptions(*rc)), AskedBy: ptr("fleet"),
+		Data: jsonBytes(questionData{ReviewConvergence: rc}),
+	}, ""); err != nil {
 		return err
 	}
 	return reviewReplanSave(q, p, *r)
@@ -1060,6 +1060,11 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		}
 		if next.LiveCheck != nil {
 			next.LiveCheck = ptr(strings.TrimSpace(*next.LiveCheck))
+		}
+		// A replan starts from the stored rows: they stay, and the rows of new text join, sourced to this replan.
+		if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "replan",
+			NextText: deref(next.ExpectedOutcome), Source: "review replan " + p.ID}); err != nil {
+			return err
 		}
 		if err := q.db().TaskUpdateFields(q.ctx(), next); err != nil {
 			return err

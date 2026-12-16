@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -8,13 +8,13 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { designCredentialIsPrivate, fleetDesignChecks, fleetDesignGitHub } from '../../packages/ui/scripts/design-github-checks.mjs';
 import { appId, DesignBlocked, githubCandidates, repo, repositoryId } from '../../deploy/design-verifier/provider.mjs';
-import { openRepository } from '../../deploy/design-verifier/git.mjs';
+import { changesExport, openRepository, validateArchiveTree } from '../../deploy/design-verifier/git.mjs';
 import { openAsyncRepository, runGitProcess } from '../../deploy/design-verifier/git-isolated.mjs';
 import { receiptStore } from '../../deploy/design-verifier/receipts.mjs';
 import { evaluate, evaluateShared, PENDING_LIMIT_MS, settlePending } from '../../deploy/design-verifier/verifier.mjs';
 import { openSite } from '../../deploy/design-verifier/worker/site.mjs';
 import { registerImageOpenSelector } from '../../deploy/design-verifier/worker/image-journey.mjs';
-import { loadPolicy, measureImpact } from '../../deploy/design-verifier/parity.mjs';
+import { loadPolicy, measureImpact, selectedCase, unsealedClock } from '../../deploy/design-verifier/parity.mjs';
 
 test('the pinned Playwright handle query runs the opener engine beyond main-world interception', async () => {
   const require = createRequire(import.meta.url);
@@ -116,6 +116,110 @@ test('image policy registration preserves the legacy policy used by the rollback
   assert.equal(loadPolicy(read).hash, legacy.hash);
 });
 
+// T-FLT-1128 acceptance 4: exact lines keep working for rendered-app files, including allowlisted ones outside
+// app/src, and override the rule; an outside file the app only imports can map to no visual case.
+test('exact parity lines override the rendered-app rule', async () => {
+  const scope = 'pages/conversations/example:default';
+  const scenario = { start: '/conversations/C-TST-1', target: '/conversations/C-TST-1', flow: 'direct', landmark: 'main',
+    recipe: 'a'.repeat(64), sourceSha256: 'b'.repeat(64),
+    responses: [{ op: 'session_view', request: { sessionId: 'invented' }, reply: { head: {} }, required: true }] };
+  const before = '100644:' + '1'.repeat(64), after = '100644:' + '2'.repeat(64);
+  const line = (path, cases) => ({ path, before, after, cases, reason: 'fixture line' });
+  const lines = [line('app/sw.js', [scope]), line('package.json', [scope]), line('packages/ui/src/tokens.ts', [scope]),
+    line('docs/design-system/tokens.md', [scope]), line('app/src/README.md', [scope]), line('contracts/shared.ts', []),
+    line('contracts/visual.ts', [scope])];
+  const policy = Buffer.from(JSON.stringify({ version: 1, paths: lines, cases: { [scope]: scenario } }));
+  const read = path => {
+    if (path === '/etc/fleet-design-verifier/parity.json') return policy;
+    throw Object.assign(new Error('fixture absent'), { code: 'ENOENT' });
+  };
+  const head = 'c'.repeat(40);
+  const git = { diffBase: async () => 'd'.repeat(40), fingerprint: async rev => rev === head ? after : before };
+  const measure = async paths => ({ ...(await measureImpact({ head }, paths, git, {}, read)).paths });
+  const mapped = ['app/sw.js', 'package.json', 'packages/ui/src/tokens.ts', 'docs/design-system/tokens.md', 'app/src/README.md'];
+  assert.deepEqual(await measure(mapped), Object.fromEntries(mapped.map(path => [path, [scope]])));
+  assert.deepEqual(await measure(['app/README.md', 'contracts/shared.ts']), { 'app/README.md': [], 'contracts/shared.ts': [] });
+  await assert.rejects(measure(['contracts/visual.ts']), /normal app fixture does not execute this visual input: contracts\/visual\.ts/);
+  await assert.rejects(measure(['app/src/a.tsx']), /no matching content mapping for app\/src\/a\.tsx/);
+});
+
+// T-FLT-1128: the Git worker walks the exact head's tree, not the working copy.
+test('the verifier repository lists outside files the app imports at one head', async t => {
+  const path = mkdtempSync(join(tmpdir(), 'fleet-app-imports-'));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const run = (...args) => execFileSync('git', args, { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  run('init', '-q', '-b', 'main');
+  run('config', 'user.email', 'verifier-fixture@example.invalid');
+  run('config', 'user.name', 'Verifier fixture');
+  for (const dir of ['app/src', 'contracts', 'deploy']) mkdirSync(join(path, dir), { recursive: true });
+  writeFileSync(join(path, 'app/src/main.tsx'), "import { x } from '../../contracts/shared';\nexport default x;\n");
+  writeFileSync(join(path, 'contracts/shared.ts'), "export const x = 1;\n");
+  writeFileSync(join(path, 'deploy/run.mjs'), "import '../contracts/other.ts';\n");
+  writeFileSync(join(path, 'contracts/other.ts'), "export {};\n");
+  run('add', '.');
+  run('commit', '-qm', 'fixture');
+  const head = run('rev-parse', 'HEAD');
+  const git = openRepository(path);
+  execFileSync('git', ['fetch', '-q', '--no-tags', path, '+refs/heads/*:refs/heads/*'], { cwd: git.dir, stdio: 'ignore' });
+  // The isolated Git worker fails closed when a descendant outlives it: the parser must leave no child process.
+  const children = () => spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).sort();
+  const before = children();
+  assert.deepEqual(await git.appImports(head), ['contracts/shared.ts']);
+  assert.deepEqual(children(), before);
+  assert.deepEqual(await openAsyncRepository(path).appImports(head), ['contracts/shared.ts']);
+  // T-FLT-1136: an unparsable source hides its imports, so the change needs design review and the reason names the file.
+  writeFileSync(join(path, 'app/src/bad.tsx'), "import '../../contracts/other.ts'; const = ;\n");
+  run('add', '.');
+  run('commit', '-qm', 'unparsable');
+  execFileSync('git', ['fetch', '-q', '--no-tags', path, '+refs/heads/*:refs/heads/*'], { cwd: git.dir, stdio: 'ignore' });
+  await assert.rejects(git.appImports(run('rev-parse', 'HEAD')), error => error instanceof DesignBlocked && /app\/src\/bad\.tsx/.test(error.message));
+});
+
+// T-FLT-1136: `.gitattributes` is nonvisual by rule because the verifier blocks every candidate whose attributes can change
+// the bytes `git archive` exports. Merge and diff attributes pass; each content-changing attribute blocks, naming the file.
+test('Git attributes that change exported bytes need design review on every candidate', async t => {
+  for (const line of ['a export-ignore', 'a export-subst', '* text', '*.css eol=crlf', 'a crlf', 'a -text', 'a ident',
+    'a filter=lfs', 'a working-tree-encoding=UTF-16', '[attr]crlfy text eol=crlf', '  "a b" ident'])
+    assert.equal(changesExport('# note\n' + line + '\n'), true, line);
+  for (const text of ['docs/design-system/decisions.md merge=union\n', '*.png binary\n*.go diff=golang\n', '# text eol=crlf\n',
+    'text merge=union\n', 'a linguist-generated textual=1\n', ''])
+    assert.equal(changesExport(text), false, text);
+
+  const path = mkdtempSync(join(tmpdir(), 'fleet-git-attributes-'));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const run = (...args) => execFileSync('git', args, { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  run('init', '-q', '-b', 'main');
+  run('config', 'user.email', 'verifier-fixture@example.invalid');
+  run('config', 'user.name', 'Verifier fixture');
+  mkdirSync(join(path, 'app/src'), { recursive: true });
+  mkdirSync(join(path, 'go'));
+  writeFileSync(join(path, 'app/src/main.css'), 'a { color: red; }\n');
+  const commit = (file, text) => {
+    writeFileSync(join(path, file), text);
+    run('add', '.');
+    run('commit', '-qm', file);
+    return run('rev-parse', 'HEAD');
+  };
+  const git = openRepository(path);
+  const fetch = () => execFileSync('git', ['fetch', '-q', '--no-tags', path, '+refs/heads/*:refs/heads/*'], { cwd: git.dir, stdio: 'ignore' });
+  const merge = commit('.gitattributes', 'docs/design-system/decisions.md merge=union\n');
+  const crlf = commit('.gitattributes', '*.css text eol=crlf\n');
+  // The threat is real: this attribute rewrites the app's CSS in the archive the render build reads.
+  assert.match(run('archive', '--format=tar', crlf), /color: red; \}\r\n/);
+  run('branch', 'crlf');
+  run('reset', '-q', '--hard', merge);
+  const nested = commit('go/.gitattributes', 'ui.go ident\n');
+  fetch();
+  assert.deepEqual(await git.appImports(merge), []);
+  validateArchiveTree((...args) => execFileSync('git', args, { cwd: git.dir }), merge, {});
+  for (const [head, file] of [[crlf, '.gitattributes'], [nested, 'go/.gitattributes']]) {
+    const named = error => error instanceof DesignBlocked && error.message.endsWith(': ' + file);
+    await assert.rejects(git.appImports(head), named);
+    await assert.rejects(openAsyncRepository(path).appImports(head), error => error.message.endsWith(': ' + file));
+    assert.throws(() => validateArchiveTree((...args) => execFileSync('git', args, { cwd: git.dir }), head, {}), DesignBlocked);
+  }
+});
+
 // T-FLT-181: exercise the real Git diff, complete queue membership, disk receipts and Check Run adapter together.
 // Fixture GitHub replies cannot qualify a live provider installation.
 test('the verifier gives each original head its own receipt and fences the cumulative merge group', async t => {
@@ -138,7 +242,7 @@ test('the verifier gives each original head its own receipt and fences the cumul
   work('switch', '-qc', 'unknown', base);
   const visualPath = 'app/src/standalone.tsx';
   mkdirSync(join(path, 'app/src'), { recursive: true });
-  const second = commit(visualPath, 'unmapped app change');
+  const second = commit(visualPath, 'export const unmapped = 1; // unmapped app change');
   work('switch', '-qc', 'second', base);
   mkdirSync(join(path, 'go/coordinator/queries'), { recursive: true });
   mkdirSync(join(path, 'docs'));
@@ -147,6 +251,8 @@ test('the verifier gives each original head its own receipt and fences the cumul
   commit('docs/telegram.md', 'backend documentation change');
   mkdirSync(join(path, 'scripts'));
   commit('scripts/host-secret.sh', 'nonvisual script change');
+  mkdirSync(join(path, 'deploy'));
+  commit('deploy/standalone.sh', 'deployment change outside the rendered app');
   mkdirSync(join(path, 'tests'));
   const safeSecond = commit('tests/standalone.test.mjs', 'only test evidence');
   work('switch', '-qc', 'queue', base);
@@ -248,6 +354,11 @@ test('the verifier gives each original head its own receipt and fences the cumul
   assert.equal(grouped.conclusion, 'success');
   assert.equal(grouped.classification, 'nonvisual');
   assert.equal(policyReads, 0);
+  // Prose in an app prefix needs no policy file; any other app path still waits for one.
+  const noPolicyFile = () => { throw Object.assign(new Error('fixture absent'), { code: 'ENOENT' }); };
+  assert.deepEqual((await measureImpact({}, ['app/README.md', 'packages/ui/src/README.md'], {}, {}, noPolicyFile)).paths,
+    { 'app/README.md': [], 'packages/ui/src/README.md': [] });
+  await assert.rejects(measureImpact({}, ['app/README.md', 'app/src/a.tsx'], {}, {}, noPolicyFile), /impact policy is absent/);
   const missingPolicy = await evaluate(unknown, withoutPolicy);
   assert.equal(missingPolicy.conclusion, null);
   assert.equal(missingPolicy.evidenceState, 'unknown');
@@ -349,6 +460,23 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const down = await evaluate(unknown, { ...deps, outage: outage(['pages/conversations/detail:default']), rendererFailure: 'Isolated renderer runtime or Chromium probe failed: Protected VM identity does not match this signed release' });
   assert.equal(down.conclusion, 'action_required');
   assert.match(down.reason, /Visual parity is unavailable: .*Protected VM identity does not match/);
+  // T-FLT-1128: prose in an app prefix reads the policy while the renderer is absent; an exact line selecting a
+  // visual case keeps the check pending instead of passing as nonvisual.
+  const proseGit = { ...deps.git, changes: async () => ['app/src/README.md'] };
+  const proseVisual = await evaluate(unknown, { ...deps, git: proseGit, rendererPending: true, outage: outage(['pages/conversations/detail:default']) });
+  assert.equal(proseVisual.conclusion, null);
+  assert.match(proseVisual.reason, /temporarily unavailable/);
+  const proseNoLine = await evaluate(unknown, { ...deps, git: proseGit, rendererPending: true, outage: outage([]) });
+  assert.equal(proseNoLine.conclusion, 'success');
+  assert.equal(proseNoLine.classification, 'nonvisual');
+  // An outside file is nonvisual unless the head's import walk reaches it; reached, it needs protected review.
+  const outsideGit = imports => ({ ...deps.git, changes: async () => ['contracts/shared.ts'], appImports: async () => imports });
+  const outsideFree = await evaluate(unknown, { ...deps, git: outsideGit([]) });
+  assert.equal(outsideFree.conclusion, 'success');
+  assert.equal(outsideFree.classification, 'nonvisual');
+  const outsideImported = await evaluate(unknown, { ...deps, git: outsideGit(['contracts/shared.ts']) });
+  assert.equal(outsideImported.conclusion, null);
+  assert.match(outsideImported.reason, /impact review is unconfigured/);
   // Failure table: Git and Fleet failures are not renderer outages and stay pending.
   const gitDown = await evaluate(unknown, { ...deps, git: { ...deps.git, ensure: async () => { throw new Error('git exploded'); } } });
   assert.equal(gitDown.conclusion, null);
@@ -356,6 +484,7 @@ test('the verifier gives each original head its own receipt and fences the cumul
     fleet: { evidence: async () => { throw new Error('Fleet returned 503'); } } });
   assert.equal(fleetDown.conclusion, null);
   // The 15-minute clock is the verifier's own record per head (the mock runs carry no started_at).
+  await evaluate(unknown, { ...deps, rendererPending: true }); // opens the run the clock below measures
   const later = Date.now() + 16 * 60_000;
   const expired = await evaluate(unknown, { ...deps, rendererPending: true, now: () => later });
   assert.equal(expired.conclusion, 'action_required');
@@ -368,6 +497,19 @@ test('the verifier gives each original head its own receipt and fences the cumul
   assert.equal(changed.conclusion, null);
   assert.match(changed.reason, /unconfigured/);
   assert.notEqual(changed.checkRunId, expired.checkRunId);
+  // A direct conclusion (renderer outage) ends the pending run: a later new wait cause opens a new clock.
+  const outageDown = await evaluate(unknown, { ...deps, outage: outage(['pages/conversations/detail:default']),
+    rendererFailure: 'probe failed', now: () => later + 3000 });
+  assert.equal(outageDown.conclusion, 'action_required');
+  const afterDown = await evaluate(unknown, { ...deps, now: () => later + 3000 + 16 * 60_000 });
+  assert.equal(afterDown.conclusion, null);
+  assert.match(afterDown.reason, /unconfigured/);
+  // A failed local readback after a direct conclusion still ends the pending record.
+  const rbNow = later + 40 * 60_000;
+  await evaluate(unknown, { ...deps, rendererPending: true, now: () => rbNow });
+  await assert.rejects(evaluate(unknown, { ...deps, outage: outage(['pages/conversations/detail:default']), rendererFailure: 'probe failed',
+    now: () => rbNow, receipts: { ...deps.receipts, recordReadback: async () => { throw new Error('disk full'); } } }), /disk full/);
+  assert.equal(await deps.receipts.readPending(unknown.head), null);
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };
@@ -680,4 +822,27 @@ test('the pending rule keys causes by equality, keeps one run clock, and never o
   assert.equal(published.at(-1).conclusion, 'action_required');
   assert.equal(published.at(-1).id, published.at(-2).id);
   assert.match(published.at(-1).summary, /multiple active provider identities.*no conclusion after 15 min/);
+  // A clock-error conclusion keeps no unusable record: the next poll reads a clean slate.
+  const broke = 'e'.repeat(40);
+  write(join(path, 'pending', broke + '.json'), '{broken');
+  const one = [{ kind: 'pull_request', number: '9', head: broke }];
+  assert.match((await evaluateShared(broke, one, { provider, receipts, checks, now: () => t0 })).reason, /pending clock is unavailable/);
+  assert.equal(await receipts.readPending(broke), null);
+});
+
+test('an unsealed owner selection fills the case recipe and source hash by code', () => {
+  const zero = '0'.repeat(64), recipeHash = 'a'.repeat(64), source = 'b'.repeat(64);
+  const policy = { cases: { 'pages/live/app-shell:default': { flow: 'open', recipe: zero, sourceSha256: zero, start: '/live', target: '/live' } } };
+  const entry = selection => ({ original: { recipe: recipeHash }, sourceSha256: source,
+    recipe: { sha256: recipeHash, timeZone: 'UTC', locale: 'en-US' }, admission: { found: { selection } } });
+  const unsealed = entry({ kind: 'unsealed', sha256: source, questionId: 'q' });
+  const s = selectedCase(policy, 'pages/live/app-shell:default', unsealed);
+  assert.equal(s.recipe, recipeHash);
+  assert.equal(s.sourceSha256, source);
+  assert.equal(unsealed.recipe.clock, unsealedClock);
+  // A sealed selection still has to equal the policy's own pins, so the placeholder never matches it.
+  assert.throws(() => selectedCase(policy, 'pages/live/app-shell:default', {
+    ...entry({ kind: 'sealed', sha256: source, questionId: 'q' }), recipe: { timeZone: 'UTC', locale: 'en-US', clock: 1 } }), /No protected normal-route fixture/);
+  // A scope the policy has no case for stays blocked.
+  assert.throws(() => selectedCase(policy, 'pages/live/app-shell:wall', entry({ kind: 'unsealed', sha256: source, questionId: 'q' })), DesignBlocked);
 });

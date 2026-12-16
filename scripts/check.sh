@@ -3,7 +3,7 @@
 # (docs/designs/fleet-delivery-pipeline.md#checks-per-change). Run from anywhere:
 #   scripts/check.sh go    generated code unchanged, vet, binary builds, go test (with the schema drift checks on
 #                          the test PostgreSQL), the smoke on the real coordinator
-#   scripts/check.sh app   pnpm install, typecheck and bundle, the app unit tests
+#   scripts/check.sh app   pnpm install, typecheck and bundle, the app unit tests, the Python tests under tests/ui (Linux)
 #   scripts/check.sh       both
 # The smoke (tests/trial/run.ts) needs the PostgreSQL server programs; on Ubuntu they are found under /usr/lib/postgresql.
 set -eo pipefail
@@ -32,6 +32,10 @@ app_checks() {
   step pnpm run app:build
   step node packages/ui/scripts/design-sources.mjs
   step node --test tests/ui/*.test.ts tests/ui/*.test.mjs
+  # The design VM guest and broker are Python on Linux (/dev/shm staging); their tests run with the CI app job.
+  if [ "$(uname -s)" = Linux ]; then
+    local t; for t in tests/ui/*.test.py; do step python3 "$t"; done
+  fi
 }
 case ${1:-all} in
   go) go_checks ;;

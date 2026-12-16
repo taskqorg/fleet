@@ -146,6 +146,7 @@ WITH signals AS (
   ) dp ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
+    AND NOT task_scheduled(t.state, t.not_before, sqlc.arg(now_at)::timestamptz)
     AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
 )
 SELECT * FROM signals WHERE stall_kind <> '' ORDER BY task_id;
@@ -253,7 +254,7 @@ SELECT t.id, t.code, t.title, p.stall_since,
   ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 2 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
-  AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+  AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now()) AND t.tombstoned_at IS NULL
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 UNION ALL
@@ -300,7 +301,7 @@ FROM task t JOIN LATERAL (
 ) x ON x.state='preparing'
   OR x.host_offline
   OR (x.state='waiting' AND x.since <= now() - make_interval(secs => @waiting_secs::float8))
-WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now()) AND t.tombstoned_at IS NULL
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 ) observations
@@ -320,6 +321,7 @@ ORDER BY seq LIMIT 1;
 SELECT (EXISTS (
   SELECT 1 FROM task t
   WHERE t.state IN ('queued','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+    AND NOT task_scheduled(t.state, t.not_before, now())
     AND t.state_at <= sqlc.arg(since)::timestamptz
     AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task dep ON dep.id=d.depends_on_task_id
       WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(dep.id))
@@ -369,7 +371,7 @@ FROM problem p
 JOIN task t ON t.id=p.data->>'taskId'
 JOIN question q ON q.id=p.question_id AND q.project_id IS NOT DISTINCT FROM t.project_id
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
-  AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.code IS NOT NULL
+  AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now()) AND t.code IS NOT NULL
   AND q.state='open' AND q.kind='operator_decision' AND fleet_visible(q.project_id)
   AND (sqlc.arg(answering_execution)::text='' OR
     (q.asked_by IS DISTINCT FROM 'execution:'||sqlc.arg(answering_execution)::text AND

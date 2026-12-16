@@ -29,6 +29,12 @@ BROKER_SHA = hashlib.sha256(Path(__file__).read_bytes()).digest()
 MANIFEST = '/app/launch.json'
 GOLDEN = '/image/base.qcow2'
 STATE = '/state/work'
+# The re-pin (repin.sh) drains the broker before it swaps the golden, launch manifest and broker files: while its
+# root-owned marker exists no job is admitted. The broker marks each admitted job until it settles, so the re-pin
+# waits for it. The broker marks first and then reads the drain marker; the re-pin drains first and then reads the
+# job marker, so one of them always sees the other.
+REPIN_DRAIN = '/state/repin-drain'
+JOB_ACTIVE = '/state/work/job-active'
 QEMU = '/usr/bin/qemu-system-x86_64'
 QEMU_IMG = '/usr/bin/qemu-img'
 BIOS = '/usr/share/seabios/bios-256k.bin'
@@ -421,7 +427,7 @@ def wait_guest_response(guest, qmp, process, client, op, nonce, request_hash, de
                 magic, version, got_op, status, reserved, got_nonce, got_hash, guest_identity, size, expected = header
                 if (magic != b'FVMR' or version != 1 or got_op != op or not capture.guest_status(op, status) or
                         reserved != b'\0' or got_nonce != nonce or got_hash != request_hash or
-                        guest_identity != b'\0' * 32 or size > (CAPTURE_LIMITS if op == capture.OPERATION else LIMITS[op])[1] or status != 0 and size):
+                        guest_identity != b'\0' * 32 or size > (CAPTURE_LIMITS if op == capture.OPERATION else LIMITS[op])[1] or status != 0 and size and not (op == capture.OPERATION and status == 2)):
                     raise ValueError('invalid guest response')
                 wanted = RESPONSE.size + size
         if header is not None and len(response) == wanted and not worker_done:
@@ -579,7 +585,7 @@ def serve(client, manifest_loader=load_manifest, runner=run_vm, root=STATE):
                 raise ValueError('qualification start is missing or has the wrong nonce')
         client_alive(client)
         status, result = runner(client, op, nonce, request_hash, payload, launch_fd, bios_fd, root)
-        if status not in (0, 1, 2) or status == 1 and op != 2 or status != 0 and result or len(result) > LIMITS[op][1]:
+        if status not in (0, 1, 2) or status == 1 and op != 2 or status != 0 and result and not (op == capture.OPERATION and status == 2) or len(result) > LIMITS[op][1]:
             raise ValueError('invalid worker result')
         response = RESPONSE.pack(b'FVMR', 1, op, status, b'\0', nonce, request_hash, identity,
                                  len(result), hashlib.sha256(result).digest())
@@ -631,6 +637,25 @@ def schedule(listeners, handlers, stop=None):
     protected_waiting = False
     protected_until = 0
     ordered = [path for path in (PROTECTED_SOCKET, CAPTURE_SOCKET) if path in listeners]
+    # No job runs at startup.
+    try:
+        os.unlink(JOB_ACTIVE)
+    except FileNotFoundError:
+        pass
+
+    def admit_drained():
+        # True when the re-pin drains the broker. A marker that cannot be written refuses the job too.
+        try:
+            os.close(os.open(JOB_ACTIVE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600))
+            if not os.path.lexists(REPIN_DRAIN):
+                return False
+        except OSError:
+            pass
+        try:
+            os.unlink(JOB_ACTIVE)
+        except OSError:
+            pass
+        return True
 
     def worker(connection, handler, path):
         nonlocal settled
@@ -654,6 +679,10 @@ def schedule(listeners, handlers, stop=None):
         active = None
         if not settled:
             return False
+        try:
+            os.unlink(JOB_ACTIVE)
+        except OSError:
+            pass
         if protected_waiting:
             protected_waiting = False
             protected_until = time.monotonic() + 45
@@ -673,7 +702,7 @@ def schedule(listeners, handlers, stop=None):
                     incoming.close()
                     return
                 now = time.monotonic()
-                if active is not None or (path == CAPTURE_SOCKET and now < protected_until):
+                if active is not None or (path == CAPTURE_SOCKET and now < protected_until) or admit_drained():
                     if path == PROTECTED_SOCKET:
                         protected_waiting = True
                     frame = b'FVBU\x01' + bytes(35) if path == PROTECTED_SOCKET else b'FDB1'

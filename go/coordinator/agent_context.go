@@ -1412,10 +1412,12 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	role, profileID := deref(r.Role), deref(r.ProfileId)
 	givenProfile := given["profileId"]
+	roleMapped := "" // the profile the role chose, kept on the session so its first run follows a changed mapping
 	if !givenProfile && role != "" {
 		profileID, _ = jsonText(agentView[struct {
 			Roles map[string]json.RawMessage `json:"roles"`
 		}](project).Roles[role])
+		roleMapped = profileID
 	} else if !givenProfile && pre != nil {
 		r, id, _, unavailable := resolvePreset(q, *pre, project)
 		if unavailable != "" && !fleetReviewPreset(pid, *pre, r, id) {
@@ -1696,6 +1698,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}
 	s.StartBaseBranch, s.StartRepo = startBase, startRepo
+	if roleMapped != "" && agentView[agentProfile](profile).ID == roleMapped {
+		s.RoleProfile = roleMapped
+	}
 	if reviewer != "" || machineReview || recovery != nil {
 		s.ReviewRequestHash, s.ReviewBriefHash = reviewRequestHash(q, r), reviewBriefHash(q, r)
 	}

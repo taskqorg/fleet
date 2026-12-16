@@ -413,6 +413,13 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if err := lenientDecode(open.Data, &old); err != nil {
 			return err
 		}
+		if taskRow.NotBefore != nil && open.QuestionID != nil {
+			// Scheduled start (task-lifecycle.md): the time arriving never replaces a pending owner decision; the
+			// card stays open until the owner answers and the task keeps waiting.
+			if pending, err := q.db().ProblemQuestionOpen(q.ctx(), *open.QuestionID); err != nil || pending {
+				return err
+			}
+		}
 		if evidence.OwnerOnlyReason == ownerOnlyNone && prerequisiteWorkStall(evidence.Kind) {
 			if held, err := retainTaskStallWait(q, open, old, taskRow, now); err != nil || held {
 				return err
@@ -931,7 +938,11 @@ func stallRetrySignature(q *Request, t db.Task, key workStallKey, latest db.Task
 		Class, Problem string
 		Connection     *contract.WorkerBlockedConnection
 		Progress       []string
+		NotBefore      string `json:",omitempty"` // a new schedule is new progress: the blocker may be retried once
 	}{Class: key.Blocker, Problem: deref(latest.Problem), Progress: progress}
+	if t.NotBefore != nil {
+		evidence.NotBefore = t.NotBefore.UTC().Format(time.RFC3339)
+	}
 	if run.Report != nil {
 		evidence.Connection = run.Report.BlockedConnection
 	}
@@ -993,6 +1004,13 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	}
 	if p.StallStage == nil {
 		return nil
+	}
+	if !signal && previous.TaskID != "" && p.QuestionID != nil {
+		// Scheduled start (task-lifecycle.md): a task scheduled ahead has no stall signal, yet a pending owner
+		// decision on its Problem stays open with its card; notBefore only delays the task.
+		if held, err := scheduledDecisionHeld(q, previous.TaskID, *p.QuestionID, now); err != nil || held {
+			return err
+		}
 	}
 	if signal && (previous.StallKind == handoffStall || previous.StallKind == silentStall) {
 		current, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &previous.TaskID))
@@ -1215,4 +1233,16 @@ func admitWorkStallDiagnosis(q *Request, p db.Problem) error {
 		SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID), FocusedProblem: p.ID,
 	})
 	return err
+}
+
+// scheduledDecisionHeld: the task is scheduled ahead and the Problem's owner card is still open.
+func scheduledDecisionHeld(q *Request, taskID, questionID string, now time.Time) (bool, error) {
+	t, err := taskLoad(q, taskID)
+	if errors.Is(err, errNotFound) {
+		return false, nil
+	}
+	if err != nil || !scheduledAhead(t, now) {
+		return false, err
+	}
+	return q.db().ProblemQuestionOpen(q.ctx(), questionID)
 }

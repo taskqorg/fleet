@@ -62,6 +62,10 @@ export async function fleetVerifierClient(credentialDir, send = fetch, { signal 
     }
     const review = found.review;
     const selected = review?.options?.find(option => option.key === review.selected);
+    // The selection used (sealed or unsealed) is recorded with its hash; it must be the one the review digest names.
+    if (found.selection && (!['sealed', 'unsealed'].includes(found.selection.kind) || found.selection.sha256 !== review?.digest ||
+        found.selection.questionId !== review.questionId))
+      throw new Error('Fleet did not confirm the exact admission and owner selection');
     if (found.number !== number || found.head !== head || found.branch !== branch || !found.writer ||
         review?.projectId !== 'fleet' || review.repository !== repository || review.state !== 'selected' ||
         !review.owner || !review.questionId || !review.taskId || !review.executionId || !digest(review.digest) || !selected ||

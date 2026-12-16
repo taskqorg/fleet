@@ -353,6 +353,7 @@ type sessionPayload struct {
 	StartRepo            string                 `json:"startRepo,omitempty"`
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
+	RoleProfile  string             `json:"roleProfile,omitempty"`
 }
 
 func sessionOf(r db.Session) (agentSession, error) {
@@ -557,6 +558,7 @@ func sessionPut(q *Request, s *agentSession) error {
 		ReviewRecovery:       s.ReviewRecovery,
 		StartBaseBranch:      s.StartBaseBranch,
 		StartRepo:            s.StartRepo,
+		RoleProfile:          s.RoleProfile,
 	}
 	payload, err := restEncode(p, s.rest)
 	if err != nil {
@@ -1250,7 +1252,7 @@ func listMembership(q *Request, b *contract.ListMembershipRequest) (contract.Lis
 		a := contract.MembershipAnswer{Name: l.Name, Rows: []contract.ListRow{}}
 		switch l.Name {
 		case "tasks":
-			f, err := taskFilter(filter)
+			f, err := taskFilter(q, filter)
 			if err != nil {
 				return out, err
 			}

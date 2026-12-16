@@ -2357,6 +2357,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 		}
+		if err := adoptCurrentProject(q, &e); err != nil { // the project as it is now (start_project.go)
+			return err
+		}
 		if err := loadDispatchHomes(q, &e); err != nil {
 			return err
 		}

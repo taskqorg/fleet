@@ -280,7 +280,7 @@ func capabilities(productionBrowserReady bool, versions []contract.HarnessVersio
 	if forgeRepoGrantedRef(fleetRepo) {
 		if os.Getenv("FLEET_HOST_ID") == projectpublisher.Executor {
 			if forgeLoginVerified(projectpublisher.Mode, projectpublisher.Host) {
-				c = append(c, projectpublisher.Capability, projectpublisher.SourceCapability, projectpublisher.PackReuseCapability, projectpublisher.DraftPackReuseCapability, projectpublisher.CIRerunCapability)
+				c = append(c, projectpublisher.Capability, projectpublisher.SourceCapability, projectpublisher.PackReuseCapability, projectpublisher.DraftPackReuseCapability, projectpublisher.CIRerunCapability, projectpublisher.PackChainCapability)
 			}
 		} else if _, err := exec.LookPath("git"); err == nil {
 			c = append(c, projectpublisher.SourceCapability)
@@ -545,7 +545,7 @@ func stderrTail(dir, execution string, code *int64) *string {
 		if err != nil || !st.Mode().IsRegular() {
 			return nil
 		}
-		b := make([]byte, min(2000, st.Size()))
+		b := make([]byte, min(4000, st.Size()))
 		n, _ := f.ReadAt(b, st.Size()-int64(len(b)))
 		return b[:n]
 	}

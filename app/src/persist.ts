@@ -4,7 +4,7 @@
 // is a no-op and the app reads from the network as before.
 const DB = 'fleet-data', STORE = 'reads', OWNER_KEY = 'fleet-data-owner', WRITE_DELAY_MS = 1000;
 export type Owner = { identityKey: string; grantsVersion: string };
-const READ_CONTRACT_VERSION = 1;
+const READ_CONTRACT_VERSION = 2; // 2: task_page counts follow the filter's states (counts-are-views)
 type Stored = { data: unknown; at: number; cursor?: number };
 
 /**

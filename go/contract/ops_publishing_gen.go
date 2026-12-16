@@ -11,14 +11,15 @@ type DesignRendererReadinessReply = RendererQualification
 type DesignRendererReadinessRequest = map[string]json.RawMessage
 
 type DesignVerifierEvidenceReply struct {
-	Branch       string                  `json:"branch"`
-	Head         string                  `json:"head"`
-	Number       int64                   `json:"number"`
-	Original     *DesignVerifierOriginal `json:"original,omitempty"`
-	Recipes      []DesignVerifierRecipe  `json:"recipes"`
-	Review       DesignOfferReply        `json:"review"`
-	SourceSha256 *string                 `json:"sourceSha256,omitempty"`
-	Writer       string                  `json:"writer"`
+	Branch       string                   `json:"branch"`
+	Head         string                   `json:"head"`
+	Number       int64                    `json:"number"`
+	Original     *DesignVerifierOriginal  `json:"original,omitempty"`
+	Recipes      []DesignVerifierRecipe   `json:"recipes"`
+	Review       DesignOfferReply         `json:"review"`
+	Selection    *DesignVerifierSelection `json:"selection,omitempty"`
+	SourceSha256 *string                  `json:"sourceSha256,omitempty"`
+	Writer       string                   `json:"writer"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -38,6 +39,11 @@ func (v *DesignVerifierEvidenceReply) Validate() error {
 	}
 	if err := Check(&v.Review, "review"); err != nil {
 		return err
+	}
+	if v.Selection != nil {
+		if err := Check(v.Selection, "selection"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -146,6 +152,17 @@ type DesignVerifierRecipeInput struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *DesignVerifierRecipeInput) Validate() error {
+	return nil
+}
+
+type DesignVerifierSelection struct {
+	Kind       string `json:"kind"`
+	QuestionId string `json:"questionId"`
+	Sha256     string `json:"sha256"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DesignVerifierSelection) Validate() error {
 	return nil
 }
 

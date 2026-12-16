@@ -38,6 +38,9 @@ const (
 	PackRequired        = "pack_required"
 	PackPending         = "pack_pending"
 	PackUnreserved      = "pack_unreserved"
+	IncrementalPackV1   = "FLEET-PACK-V1 "
+	PackChainV1         = "FLEET-PACK-CHAIN-V1\n"
+	PackChainCapability = "publishing-pack-chain-v1:github:github.com:taskqorg/fleet"
 )
 
 const (
@@ -45,11 +48,43 @@ const (
 	DraftPackPrefix          = "draft-pack-"
 )
 
+type PackOffer struct {
+	State           string `json:"state"`
+	IncrementalPack bool   `json:"incrementalPack,omitempty"`
+	BaseArtifact    string `json:"baseArtifact,omitempty"`
+	BaseHead        string `json:"baseHead,omitempty"`
+}
+
 // MergeTargetConflict is the operation reply's error text for a rejected merge preflight.
 const MergeTargetConflict = "merge target is not open on the expected head; read PR status before retrying"
 
 func DraftPackID(execution, request string) string {
 	return fmt.Sprintf("%s%x", DraftPackPrefix, sha256.Sum256([]byte(execution+"\x00"+request)))
+}
+
+func PackHead(name string) string {
+	head := strings.TrimSuffix(strings.TrimPrefix(name, "publishing-"), ".pack")
+	if name != "publishing-"+head+".pack" || !contract.ValidPublishingSHA(head) {
+		return ""
+	}
+	return head
+}
+
+// NewPackObjects takes rev-list --objects --no-object-names output. Comparing
+// object IDs also excludes shared trees and blobs when the branch was rebased.
+func NewPackObjects(head, base []byte) []byte {
+	known := make(map[string]struct{})
+	for id := range bytes.FieldsSeq(base) {
+		known[string(id)] = struct{}{}
+	}
+	var objects []byte
+	for id := range bytes.FieldsSeq(head) {
+		if _, exists := known[string(id)]; !exists {
+			objects = append(objects, id...)
+			objects = append(objects, '\n')
+		}
+	}
+	return objects
 }
 
 func Required(ref contract.RepoRef) bool {
@@ -74,6 +109,7 @@ type Readiness struct {
 	ExpiresAt       *time.Time                     `json:"expiresAt,omitempty"`
 	Permissions     map[string]string              `json:"permissions,omitempty"`
 	MergePermission *contract.ForgeMergePermission `json:"mergePermission,omitempty"`
+	IncrementalPack bool                           `json:"incrementalPack,omitempty"`
 }
 
 func Identity() Readiness {

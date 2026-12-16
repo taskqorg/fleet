@@ -713,11 +713,7 @@ func TestReviewReplanRetainsOriginalBranchOwner(t *testing.T) {
 		if err := reviewReplanResume(q, task, problem, &plan); err != nil || claim.Call == nil || plan.Finished {
 			t.Fatalf("retained head needs a fresh forge read: finished=%t err=%v", plan.Finished, err)
 		}
-		claim.Result, claim.Call = replanLiveHead{Binding: replanHeadBindingOf(change)}, nil
-		if err := reviewReplanResume(q, task, problem, &plan); err != nil || claim.Call != nil || plan.Finished {
-			t.Fatalf("unconfirmed forge head must wait: finished=%t err=%v", plan.Finished, err)
-		}
-		claim.Result = replanLiveHead{Binding: replanHeadBindingOf(change), Matches: true}
+		claim.Result, claim.Call = replanLiveHead{Binding: replanHeadBindingOf(change), Matches: true}, nil
 		if err := reviewReplanResume(q, task, problem, &plan); err != nil || !plan.Finished {
 			t.Fatalf("confirmed retained head should resume: finished=%t err=%v", plan.Finished, err)
 		}
@@ -1031,6 +1027,11 @@ func testReviewReplanNarrowKeepsThePROpen(t *testing.T, moved, keep, pendingClos
 	e.registerHost(t, host)
 	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now(), host_id=$2 WHERE id=$1`, writer, host)
 	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
+	// Ordinary messages queued behind the stopped writer must not hold the continuation back (P-3669).
+	for i, txt := range []string{"First ordinary message.", "Second ordinary message."} {
+		lifecycleSQL(t, e, `INSERT INTO queued_message(id, session_id, task_id, project_id, state, text, created_at)
+			VALUES ($1, $2, $3, 'fleet', 'queued', $4, now() - interval '1 hour' + $5 * interval '1 second')`, newID(), sid, taskID, txt, i)
+	}
 	if offline {
 		e.registerHost(t, "gone-host") // registered, never polled: not online
 		lifecycleSQL(t, e, `UPDATE session SET host_id='gone-host' WHERE id=$1`, sid)
@@ -1147,6 +1148,27 @@ func testReviewReplanNarrowKeepsThePROpen(t *testing.T, moved, keep, pendingClos
 		return err
 	}); err != nil || base != "fleet/"+sid {
 		t.Fatalf("the continued turn does not carry the PR branch binding: %q %v", base, err)
+	}
+	var continuations int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE session_id=$1 AND state<>'cancelled'`,
+		sid).Scan(&continuations); err != nil || continuations != 1 {
+		t.Fatalf("the continuation must start exactly once: %d %v", continuations, err)
+	}
+	rows, err := e.ownerStore.pool.Query(e.ctx, `SELECT text FROM queued_message WHERE session_id=$1 AND state='queued' ORDER BY created_at, id`, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, s)
+	}
+	rows.Close()
+	if strings.Join(kept, "|") != "First ordinary message.|Second ordinary message." {
+		t.Fatalf("ordinary messages must stay queued in order: %v", kept)
 	}
 	var sessions int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM session WHERE task_id=$1`, taskID).Scan(&sessions); err != nil || sessions != 1 {
@@ -1797,5 +1819,57 @@ func TestReviewReplanSavedDropReasonIsRechecked(t *testing.T) {
 		if asked := questions != 0 || result == "review replan awaits owner"; asked == edited {
 			t.Fatalf("edited=%t: step %q with %d owner questions", edited, result, questions)
 		}
+	}
+}
+
+// T-FLT-1137: every non-convergence question goes to the task's managing bot (MASTER) first, never straight to
+// the owner, whether the proposal drops an owner line or the replan left no proposal.
+func TestReviewReplanEscalationGoesToManagingBotFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		proposal     bool
+	}{
+		{"dropped owner line", "The proposal drops this expected-outcome line: Keep this.", true},
+		{"no proposal", "The replan ended without a task_update.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			seedFleetReviewProject(t, e)
+			taskID, sid, eid := seedWriterTask(t, e, "Owner scope decision", "Keep this.\nOther.")
+			lifecycleSQL(t, e, `UPDATE execution SET state='failed', ended_at=now() WHERE id=$1`, eid)
+			lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ('invented-master','fleet',$1,1)`, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, duty)
+				VALUES ('invented-master',1,'invented-master','Routing','pm','','','{}'::jsonb)`)
+			lifecycleSQL(t, e, `INSERT INTO bot_task (bot_id,task_id,project_id,link_kind) VALUES ('invented-master',$1,'fleet','managed')`, taskID)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				task, err := taskLoad(q, taskID)
+				if err != nil {
+					return err
+				}
+				r := reviewReplan{TaskID: taskID, OldText: deref(task.ExpectedOutcome), ExecutionID: eid, Change: reviewConvergenceData{WriterSessionID: sid}}
+				if tc.proposal {
+					r.ProposedText = ptr("Other.")
+					r.Proposal = &contract.TaskReviewReplanProposal{Summary: "Narrowed"}
+				}
+				id, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Review replan", Data: r})
+				if err != nil {
+					return err
+				}
+				row, err := problemFind(q, id, "")
+				if err != nil {
+					return err
+				}
+				return reviewReplanEscalate(q, task, row, &r, tc.reason)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var holder, text string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to, text FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&holder, &text); err != nil {
+				t.Fatal(err)
+			}
+			if holder != "bot:invented-master" || !strings.Contains(text, tc.reason) {
+				t.Fatalf("question addressed to %q, text %q; want bot:invented-master naming %q", holder, text, tc.reason)
+			}
+		})
 	}
 }

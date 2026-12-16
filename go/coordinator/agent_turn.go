@@ -261,22 +261,21 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			return none, err
 		}
 	}
-	ac, hasProfile := s.profile()
+	run, hasProfile, err := sessionRunProfile(q, s, len(es) == 0)
+	if err != nil {
+		return none, err
+	}
 	if s.ReviewRecovery != nil {
 		if payload == nil {
 			payload = make(map[string]json.RawMessage)
 		}
 		payload["reviewBundle"] = jsonBytes(true)
 	}
-	if _, given := payload["skills"]; !given && len(ac.Skills) > 0 { // a session profile's skills, as pipeline steps get them
-		skills, err := profileSkills(s.AgentConfig)
-		if err != nil {
-			return none, err
-		}
+	if _, given := payload["skills"]; !given && run.Skills != nil { // a session profile's skills, as pipeline steps get them
 		if payload == nil {
 			payload = map[string]json.RawMessage{}
 		}
-		payload["skills"] = jsonBytes(skills)
+		payload["skills"] = run.Skills
 	}
 	var payloadRaw json.RawMessage
 	if payload != nil {
@@ -297,38 +296,9 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		}
 	}
 	if hasProfile {
-		e.AgentConfig, e.ProfileSha256, e.Model, e.Effort = s.AgentConfig, frameHash(jsonValue(s.AgentConfig)), firstString(ac.Model, contract.HarnessDefaultModel(s.harness())), ac.Effort
-		var refs []contract.DefinitionRef
-		if s.ModelBinding != nil {
-			refs = []contract.DefinitionRef{s.ModelBinding.Profile, s.ModelBinding.Class}
-			if s.ModelBinding.Routine != nil {
-				refs = append(refs, *s.ModelBinding.Routine)
-			}
-		} else {
-			ref, err := definitionRef(q, "agent", ac.ID, jsonValue(s.AgentConfig))
-			if err != nil {
-				return none, err
-			}
-			refs = []contract.DefinitionRef{ref}
-		}
-		if ac.ModelClass != "" {
-			_, classRef, err := readModelClass(q, ac.ModelClass, 0)
-			if err != nil {
-				return none, err
-			}
-			refs = append(refs, classRef)
-			if len(es) == 0 && s.TaskID != "" && ac.ID == "coding-worker" && ac.ModelClass == "coding" {
-				routine, err := taskRoutineClass(q, s.TaskID)
-				if err != nil {
-					return none, err
-				}
-				if routine != nil {
-					refs = append(refs, *routine)
-				}
-			}
-			e.Dispatch.Harness, e.Model, e.Effort = "", "", nil
-		}
-		e.Definitions = jsonBytes(refs)
+		e.AgentConfig, e.ProfileSha256, e.Model, e.Effort = run.AgentConfig, run.ProfileSha256, run.Model, run.Effort
+		e.Dispatch.Harness = run.Harness
+		e.Definitions = jsonBytes(run.Definitions)
 	}
 	if execution != nil {
 		var d, add rawObject
@@ -903,7 +873,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	}
 	// A person's message can pass automation requests held by Pause.
 	resumingReplan := q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID &&
-		strings.HasPrefix(requestID, "review-replan:continue:")
+		(strings.HasPrefix(requestID, "review-replan:continue:") || strings.HasPrefix(requestID, "review-replan:continue-branch:"))
 	waitingAhead := len(waiting) != 0 && !resumingReplan
 	if s.BotID != "" && manualBotTurn(source, wake) {
 		waitingAhead = slices.ContainsFunc(waiting, func(m agentQueued) bool {

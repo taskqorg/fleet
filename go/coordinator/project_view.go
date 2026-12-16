@@ -92,7 +92,7 @@ func projectView(q *Request, r *contract.ProjectViewRequest) (contract.ProjectVi
 		return out, err
 	}
 	out.InWork = append(out.InWork, tasks.Tasks...)
-	for _, st := range tr.Filter.State { // counts are per state over the filter without its states
+	for _, st := range tr.Filter.State { // counts are per state within the filter (counts-are-views)
 		out.InWorkTotal += tasks.Counts[st]
 	}
 

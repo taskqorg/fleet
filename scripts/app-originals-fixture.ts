@@ -1,7 +1,6 @@
 // Invented data derived from the operation boundary used in the normal-app
 // diagnostic in C-FLT-1261. There are no artifact links, credentials or live IDs.
 import type { Ops } from '../contracts/generated/ops.ts';
-import { toPageParams } from '../packages/view-url/view-url.ts';
 
 export type FixtureResponse = {
   [K in keyof Ops]: { op: K; request: Ops[K]['request']; reply: Ops[K]['reply']; required: boolean };
@@ -56,12 +55,10 @@ function board<K extends 'task' | 'session'>(scopeKind: K, scopeId: string) {
 const conversationResponses = [
   ...shared,
   board('session', session),
-  response('sessions_list', { ...toPageParams({ view: 'conversations' }), limit: 100 },
-    { sessions: [], origins: {}, hiddenCount: 0, ...emptyPage }, true),
   response('questions_list', { state: 'open', forPeople: true }, { questions: [] }),
   response('entity_refs', { refs: [{ kind: 'question', id: question.id }] },
     { items: [{ ref: 0, kind: 'question', id: question.id, code: 'Q-TST-1', title: text, state: 'open' }] }, true),
-  response('session_view', { sessionId: session }, {
+  response('session_view', { sessionId: session, includeQuestionArtifactIds: true }, {
     head: { id: session, code: null, title: 'Synthetic design conversation', state: 'idle', activeExecutionId: null,
       projectId: null, projectCode: null, botId: null, archivedAt: null, createdAt: Date.parse(date), cost: [], agent },
     composer: { sessionId: session, activeExecutionId: null, reason: null }, questions: [question],
@@ -81,7 +78,7 @@ const taskResponses = [
   response('entity_card', { kind: 'task', id: task }, { ...taskEntity, projectId: project, uuid: task, facts: [] }),
   response('publishing_status', { projectId: project }, { source: 'none', items: [], records: [], capabilities: [], samples: [], landing: 0 }),
   response('project_view', { projectId: project }, { conversations: [], conversationsTotal: 0, decisions: [], delivery: [], inWork: [], inWorkTotal: 0, lastMergedAt: null, merged: 0, pipelines: [], results: [], resultsTotal: 0, waiting: [], waitingTotal: 0 }),
-  response('task_page', { filter: { projectId: [project] }, group: 'project', sort: '-changed', limit: 100 }, { tasks: [], ...emptyPage }, true),
+  response('task_page', { filter: { projectId: [project], pins: true }, group: 'project', sort: '-changed', limit: 100 }, { tasks: [], ...emptyPage }, true),
   response('task_get', { taskId: task }, {
     id: task, code: 'T-TST-1', projectId: project, title: taskTitle, expectedOutcome: 'Confirm that the synthetic source replays.',
     state: 'waiting', waitReason: null, priority: 'normal', completionRequirements: null, resultDestination: null,
@@ -100,6 +97,8 @@ const taskResponses = [
   response('entity_refs', { refs: [conversationRef] }, { items: [{ ref: 0, ...conversationEntity }] }),
   response('entity_refs', { refs: [taskRef, conversationRef] },
     { items: [{ ref: 0, ...taskEntity }, { ref: 1, ...conversationEntity }] }),
+  response('entity_refs', { refs: [projectRef, taskRef, conversationRef] },
+    { items: [{ ref: 0, ...projectEntity }, { ref: 1, ...taskEntity }, { ref: 2, ...conversationEntity }] }),
   response('history_view', { taskId: task }, { entries: [], nextCursor: null, scopeTitle: taskTitle }),
 ] satisfies FixtureResponse[];
 
@@ -166,6 +165,16 @@ const liveAccessRoutes = {
   '/system/access': { scopeKey: 'pages/system/access:default', landmark: '[data-ui=detail][aria-label=Access]:has([data-ui=detail-section])' },
 };
 
+// The reply the coordinator gives a quiet day with triad: true (go/coordinator/live_indices.go, live_triad.go):
+// whole past UTC hours, one Cost & Waste point per hour, no lead samples yet and no agent work in the last three hours.
+const liveFrom = Date.parse('2026-10-31T00:00:00Z'), liveHours = (Date.parse(date) - liveFrom) / 3_600_000;
+const liveIndices: Ops['analytics_live_indices']['reply'] = {
+  from: '2026-10-31T00:00:00Z', to: date, flow: [], cost: [], notes: [],
+  lead: [], leadMilestones: { onSite: 0, merged: 0, done: 0 }, recentAgentWorkMs: 0, recentAgentWorkAt: clock,
+  waste: Array.from({ length: liveHours }, (_, hour) => ({
+    from: new Date(liveFrom + hour * 3_600_000).toISOString().replace('.000Z', 'Z'), deliveredUsd: 0, inProgressUsd: 0,
+    failedUsd: 0, unattributedUsd: null, incompleteRuns: 0, releases: 0, releaseCoverageReason: '' })),
+};
 const hostsRead = response('hosts_list', {}, { hosts: [], serverNow: clock, staleAfterMs: 90_000 }, true);
 const liveReads = [
   ...shared,
@@ -178,6 +187,10 @@ const liveReads = [
   response('executions_ci', {}, { serverNow: clock, keyed: false, jobs: [], minutesToday: [], runsUncounted: 0, runners: null, problems: [] }, true),
   response('work_stalls_view', {}, { stalls: [] }, true),
   response('history_view', { section: 'work', limit: 5 }, { entries: [], nextCursor: null, scopeTitle: null }, true),
+  response('analytics_live_indices', { triad: true }, liveIndices, true),
+  response('route_health_list', {}, { routes: [], serverNow: clock }, true),
+  response('balance_summary', {}, { running: 0, queued: 0, hostsOut: 0,
+    line: { now: 'Nothing running.', running: [], out: [], needsOwner: [] }, groups: [] }, true),
 ] satisfies FixtureResponse[];
 
 const accessOwner = { ...me, owner: true };
@@ -190,10 +203,11 @@ const accessReads = [
   response('connections_list', {}, { connections: [], providers: {} }, true),
   response('subscription_limits', accessLimits, { ...accessLimits, serverNow: clock, subscriptions: [], pools: [] }, true),
   response('people_list', { manage: true }, { people: [] }),
-  response('spend_summary', { window: { from: '2026-11-01', to: '2026-11-02' }, by: 'purpose' }, {
+  response('spend_summary', { window: { from: '2026-11-01T00:00:00.000Z', to: '2026-11-02T00:00:00.000Z' }, by: 'purpose' }, {
     by: 'purpose', totals: { measures: {}, cost: [] }, rows: [], byPurpose: [], hidden: 0, unknown: 0,
     bought: { completedTasks: 0, conversationRuns: 0, taskCost: [], conversationCost: [], byProject: [] },
   }),
+  response('problems_list', { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 }, { problems: [], hasMore: false }),
   response('access_status', {}, { checkedAt: clock, counts: { works: 0, needYou: 0, notAdded: 0 }, items: [] }, true),
   response('access_grants', {}, { grants: [], servers: [] }, true),
   response('local_agents', {}, { agents: [] }, true),
@@ -206,9 +220,7 @@ function liveAccessCase(path: keyof typeof liveAccessRoutes, responses: FixtureR
 
 export const liveFixture = {
   version: 1, clock, cases: [
-    liveAccessCase('/live', [...liveReads, response('analytics_live_indices', {}, {
-      from: '2026-10-31T00:00:00Z', to: date, flow: [], cost: [], notes: [],
-    }, true)]),
+    liveAccessCase('/live', liveReads),
     liveAccessCase('/live?wall', liveReads),
   ],
 };

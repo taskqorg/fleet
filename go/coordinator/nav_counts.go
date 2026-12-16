@@ -56,6 +56,16 @@ var navSystemViews = func() map[string][]navView {
 
 var navDefaults = contract.Vocabulary.NavDefaults
 
+// tasksViewNames: the names of the Tasks system views, which the app, nav_counts, projects_view and the MCP tasks_list
+// all read through navSystemViews (one definition per list view, design-system/README.md#counts-are-views).
+func tasksViewNames() []string {
+	out := []string{}
+	for _, v := range navSystemViews["tasks"] {
+		out = append(out, v.name)
+	}
+	return out
+}
+
 // navCounterOff: the navCounters value that turns a section's counter off; a saved view named "-" cannot be counted.
 const navCounterOff = "-"
 
@@ -85,8 +95,9 @@ func checkNavCounters(set map[string]string, views []contract.SavedView) error {
 	return nil
 }
 
-// navScope: the person's focus without ignored projects, and the ignored ones; '-' is work outside projects.
-type navScope struct{ focus, ignored []string }
+// navScope: the person's focus without ignored projects, and the ignored ones; '-' is work outside projects. pins: the
+// person's pinned tasks, which join the Tasks view the counter opens (OR-12, counts-are-views).
+type navScope struct{ focus, ignored, pins []string }
 
 func (s navScope) inFocus(project string) bool {
 	if project == "" {
@@ -118,6 +129,7 @@ type navSaved struct {
 	Project  []*string `json:"project"`
 	State    []string  `json:"state"`
 	Archived bool      `json:"archived"`
+	Triage   string    `json:"triage"`
 }
 
 // navList: a saved view's filter as the list operation takes it (task_page, sessions_list): its states, its search and
@@ -143,6 +155,9 @@ func navList(v *navSaved, states []string, s navScope) rowFilter {
 	if v != nil && v.Archived {
 		f.Archived = true
 	}
+	if v != nil && v.Triage == "unacknowledged" {
+		f.Untriaged = true
+	}
 	return f
 }
 
@@ -165,7 +180,7 @@ func navCounts(q *Request, _ *contract.NavCountsRequest) (contract.NavCountsRepl
 	if err != nil {
 		return out, err
 	}
-	s := navScope{ignored: ps.Ignored}
+	s := navScope{ignored: ps.Ignored, pins: ps.RowPins["tasks"]}
 	for _, f := range ps.Focus {
 		if !slices.Contains(ps.Ignored, f) {
 			s.focus = append(s.focus, f)
@@ -211,7 +226,7 @@ func navCounts(q *Request, _ *contract.NavCountsRequest) (contract.NavCountsRepl
 		// A saved view that names its projects is that list whatever the focus (withFocus in the app): one number, no split.
 		sc := s
 		if saved != nil && len(saved.Project) > 0 && section != "delivery" {
-			sc = navScope{ignored: s.ignored}
+			sc = navScope{ignored: s.ignored, pins: s.pins}
 		}
 		in, outside, err := navCount(q, section, view, saved, sc)
 		// A saved view the list filters no longer take (a state since renamed) is refused (400) before any statement runs:
@@ -237,6 +252,7 @@ func navCount(q *Request, section string, v navView, saved *navSaved, s navScope
 		if f.Archived { // a task list has no archive: the saved view no longer reads (navCounts counts the default)
 			return 0, 0, fail(400, "Unknown filter field archived")
 		}
+		f.Pins = s.pins
 		sql, p, err := sqlTaskCount(f, s.split)
 		return splitCount(q, sql, p, err)
 	case "conversations":

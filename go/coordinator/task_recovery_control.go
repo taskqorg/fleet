@@ -408,6 +408,13 @@ func supersedeTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	if _, err := taskTransition(q, t.ID, "cancel", ""); err != nil {
 		return "", err
 	}
+	cancelled, err := taskLoad(q, t.ID)
+	if err != nil {
+		return "", err
+	}
+	if _, err := reconcileTaskRequirements(q, cancelled, requirementClosure{Trigger: "transfer", Successor: &source}); err != nil {
+		return "", err
+	}
 	evidence := struct {
 		TaskID   string           `json:"taskId"`
 		Delivery deliveryMergedPR `json:"delivery"`
@@ -514,6 +521,10 @@ func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExec
 func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string, cache *recoveryReadinessCache, confirmedClosed bool) error {
 	if t.State == db.TaskStateFailed && action != "complete_with_gap" {
 		return fail(409, "Only delivery gap recovery can change a failed task")
+	}
+	if action == "retry" && scheduledAhead(t, time.Now()) {
+		// Scheduled start (task-lifecycle.md): no recovery turn before notBefore; task_update moves the time.
+		return fail(409, "Task is "+scheduledUntil(*t.NotBefore)+"; change notBefore with task_update to start it earlier")
 	}
 	// A stored original with no delivery proof completes the task whatever its wait reason,
 	// once no run, queued work or answer continuation is live (checked below).
