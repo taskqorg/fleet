@@ -720,6 +720,32 @@ func (q *Queries) TaskReviewReplanChanges(ctx context.Context, arg TaskReviewRep
 	return items, nil
 }
 
+const taskReviewReplanFollowUps = `-- name: TaskReviewReplanFollowUps :many
+SELECT coalesce(code, id)::text FROM task
+WHERE created_by_execution_id = $1::text ORDER BY created_at, id
+`
+
+// Held follow-ups the replan run created, as the codes History names.
+func (q *Queries) TaskReviewReplanFollowUps(ctx context.Context, executionID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskReviewReplanFollowUps, executionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var column_1 string
+		if err := rows.Scan(&column_1); err != nil {
+			return nil, err
+		}
+		items = append(items, column_1)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskReviewReplanProblem = `-- name: TaskReviewReplanProblem :one
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at FROM problem WHERE cause = 'review-nonconvergent:' || $1::text AND tombstoned_at IS NULL
 ORDER BY seq DESC LIMIT 1

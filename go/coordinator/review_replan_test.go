@@ -1263,12 +1263,17 @@ func TestReviewReplanRecordedDecisionIsNotAskedAgain(t *testing.T) {
 	if err := propose(doc{"summary": summary, "decision": "Confirm the rule."}); !errors.As(err, &refusal) || refusal.Code != 400 {
 		t.Fatalf("a decision without a kind = %v, want 400", err)
 	}
-	if err := propose(doc{"summary": summary}); err != nil {
+	// An explicit ownerDecision asks only when an owner line is dropped; this narrowing keeps every one.
+	if err := propose(doc{"summary": summary, "ownerDecision": "expected-outcome", "decision": "Accept design first before the audience rule?"}); err != nil {
 		t.Fatal(err)
 	}
 	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=now() WHERE id=$1`, plan.ExecutionID)
 	if got := step(); got != "review replan applied" {
 		t.Fatalf("apply replan step = %q", got)
+	}
+	var applied string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'Applied' FROM audit_log WHERE target='task:'||$1 AND field='review-replan'`, taskID).Scan(&applied); err != nil || applied != "true" {
+		t.Fatalf("applied flag = %q err=%v", applied, err)
 	}
 	var stored, actor, change string
 	var questions int
@@ -1639,5 +1644,158 @@ func TestPauseKeepsReviewReplanWait(t *testing.T) {
 		return err
 	}); err == nil {
 		t.Fatal("hold applied to a task waiting in review replan")
+	}
+}
+
+// A narrowing that keeps every owner-written line names none (applied without a question);
+// one that drops a line names exactly that line for the single owner question.
+func TestReplanDroppedOutcomeLineIsNamed(t *testing.T) {
+	old := "Expected outcome:\nCheck the route.\nKeep the receipt.\n\nAcceptance:\n- Extra test\n"
+	if got := droppedReviewOutcomeLine(old, "Expected outcome:\nCheck the route.\nKeep the receipt.\n"); got != "" {
+		t.Fatalf("narrowing that keeps all owner lines names %q", got)
+	}
+	if got := droppedReviewOutcomeLine(old, "Expected outcome:\nCheck the route.\n"); got != "Keep the receipt." {
+		t.Fatalf("dropped line = %q, want %q", got, "Keep the receipt.")
+	}
+}
+
+// A reformatted or removed heading with its statements kept is not a dropped requirement.
+func TestReplanDroppedOutcomeLineIgnoresHeadings(t *testing.T) {
+	old := "Expected outcome:\nKeep the receipt.\n\nAcceptance:\nCheck both routes.\n"
+	if got := droppedReviewOutcomeLine(old, "## Expected outcome\nKeep the receipt."); got != "" {
+		t.Fatalf("heading reformat names %q", got)
+	}
+}
+
+func TestReplanDroppedOutcomeLineKeepsColonAndHashRequirements(t *testing.T) {
+	for _, old := range []string{"- Keep the exact receipt prefix RECEIVED:\nKeep two.", "#123 must stay linked.\nKeep two."} {
+		if got := droppedReviewOutcomeLine(old, "Keep two."); got == "" {
+			t.Fatalf("dropped requirement in %q went unnamed", old)
+		}
+	}
+	for _, old := range []string{"**Expected outcome**\nKeep it.", "Expected outcome\n================\nKeep it."} {
+		if got := droppedReviewOutcomeLine(old, "## Expected outcome\nKeep it."); got != "" {
+			t.Fatalf("heading style change names %q", got)
+		}
+	}
+}
+
+// Any heading restyle keeps the body; a statement turned into a heading is dropped.
+func TestReplanDroppedOutcomeLineHeadingStyles(t *testing.T) {
+	if got := droppedReviewOutcomeLine("## Receipt handling\nKeep the receipt.", "**Receipt handling**\nKeep the receipt."); got != "" {
+		t.Fatalf("restyled heading names %q", got)
+	}
+	if got := droppedReviewOutcomeLine("Keep the receipt.", "Keep the receipt.\n=============="); got != "Keep the receipt." {
+		t.Fatalf("statement turned heading: dropped line = %q", got)
+	}
+	if got := droppedReviewOutcomeLine("Keep the receipt.", "# Keep the receipt."); got != "Keep the receipt." {
+		t.Fatalf("hash heading: dropped line = %q", got)
+	}
+}
+
+func TestReplanDroppedOutcomeLineMarkdownEdges(t *testing.T) {
+	// Tab-delimited heading removed with its body kept: no statement dropped.
+	if got := droppedReviewOutcomeLine("##\tReceipt handling\nKeep the receipt.", "Keep the receipt."); got != "" {
+		t.Fatalf("tab heading names %q", got)
+	}
+	// "#Tests" is a statement, not an amendable section marker; a bold-in-the-middle statement is not a title.
+	for _, old := range []string{"#Tests\nKeep it.", "**Keep** the **receipt.**\nKeep it."} {
+		if got := droppedReviewOutcomeLine(old, "Keep it."); got == "" {
+			t.Fatalf("dropped statement in %q went unnamed", old)
+		}
+	}
+}
+
+// Requirements that resemble section labels stay owner lines; section transitions follow any title style.
+func TestReplanDroppedOutcomeLineSectionLookalikes(t *testing.T) {
+	for _, old := range []string{"#Scope\nKeep it.", "#Keep\nKeep it.", "Tests: retain these receipts:\nKeep it."} {
+		if got := droppedReviewOutcomeLine(old, "Keep it."); got == "" {
+			t.Fatalf("dropped requirement in %q went unnamed", old)
+		}
+	}
+	// A restyled amendable section title still hides its disposable items.
+	if got := droppedReviewOutcomeLine("Keep it.\n## Acceptance\n- extra", "Keep it.\n__Acceptance__\n"); got != "" {
+		t.Fatalf("amendable item named %q", got)
+	}
+	// A bold protected title reopens the protected text after an amendable section.
+	if got := droppedReviewOutcomeLine("## Acceptance\n- extra\n**Expected outcome**\nKeep the receipt.", "## Acceptance\n"); got != "Keep the receipt." {
+		t.Fatalf("dropped line = %q", got)
+	}
+}
+
+func TestReplanDroppedOutcomeLineSiblingAndHashColon(t *testing.T) {
+	for _, old := range []string{"#Scope:\nKeep it.", "#Tests:\nKeep it."} {
+		if got := droppedReviewOutcomeLine(old, "Keep it."); got == "" {
+			t.Fatalf("dropped requirement in %q went unnamed", old)
+		}
+	}
+	// A sibling heading with an unknown title ends the amendable section.
+	if got := droppedReviewOutcomeLine("## Acceptance\n- Extra test\n## Receipt handling\nKeep the receipt.", "## Acceptance\n- Extra test"); got != "Keep the receipt." {
+		t.Fatalf("dropped line = %q", got)
+	}
+	// A heading also ends a section a bare `Tests:` field opened; '#Tests:' opens none.
+	for _, c := range [][2]string{
+		{"Tests:\n- Extra test\n## Receipt handling\nKeep the receipt.", "Tests:\n- Extra test"},
+		{"Tests:\n- Extra test\nReceipt handling\n---\nKeep the receipt.", "Tests:\n- Extra test"},
+		{"#Tests:\nKeep it.\nKeep the receipt.", "#Tests:\nKeep it."},
+	} {
+		if got := droppedReviewOutcomeLine(c[0], c[1]); got != "Keep the receipt." {
+			t.Fatalf("%q: dropped line = %q", c[0], got)
+		}
+	}
+}
+
+func TestLiveCheckWriteChanges(t *testing.T) {
+	for _, c := range []struct {
+		stored, written string
+		want            bool
+	}{{`{"liveCheck":true}`, "", true}, {`{}`, "", false}, {`{"liveCheck":"a"}`, "a", false}, {`{"liveCheck":true}`, "a", true}, {`{}`, "a", true}} {
+		if got := liveCheckWriteChanges(db.Task{CompletionRequirements: []byte(c.stored)}, c.written); got != c.want {
+			t.Fatalf("%s write %q = %v, want %v", c.stored, c.written, got, c.want)
+		}
+	}
+}
+
+// A dropped-line reason saved while Fleet checked the PR head is rechecked before the owner is asked: an
+// owner edit in between leaves nothing dropped, so the step applies instead of asking.
+func TestReviewReplanSavedDropReasonIsRechecked(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		e := openTestCoordinator(t, false)
+		seedFleetReviewProject(t, e)
+		const old = "Keep the receipt.\nShip the fix."
+		taskID, sid, eid := seedWriterTask(t, e, "Saved reason", old)
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=now() WHERE id=$1`, eid)
+		lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			r := reviewReplan{TaskID: taskID, OldText: old, ExecutionID: eid, SessionID: sid, StartedAt: time.Now(),
+				Change: reviewConvergenceData{WriterSessionID: sid}, ProposedText: ptr("Ship the fix."),
+				Proposal:         &contract.TaskReviewReplanProposal{Summary: "Narrow to the fix"},
+				EscalationReason: droppedLineReason + " Keep the receipt."}
+			_, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Review replan", Data: r})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if edited {
+			lifecycleSQL(t, e, `UPDATE task SET expected_outcome='Ship the fix.' WHERE id=$1`, taskID)
+		}
+		var result string
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			task, err := taskLoad(q, taskID)
+			if err != nil {
+				return err
+			}
+			result, _, err = reviewReplanStep(q, task, time.Now())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var questions int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&questions); err != nil {
+			t.Fatal(err)
+		}
+		if asked := questions != 0 || result == "review replan awaits owner"; asked == edited {
+			t.Fatalf("edited=%t: step %q with %d owner questions", edited, result, questions)
+		}
 	}
 }

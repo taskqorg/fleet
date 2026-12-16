@@ -40,6 +40,14 @@ export function historyText(e: Entry): string {
     const v = (e.detail.value ?? {}) as Record<string, unknown>;
     return `${what}: live check made outside Fleet ${String(v.outcome ?? '')}, ${v.counted ? 'counted as proof' : 'not counted'}: ${String(v.observed ?? '')}`;
   }
+  if (e.kind === 'task' && e.detail?.field === 'review-replan') {
+    // Fleet narrowed the task itself after review stopped converging: what was dropped and any Held follow-up.
+    const v = (e.detail.value ?? {}) as Record<string, unknown>, list = (k: string) => (Array.isArray(v[k]) ? v[k] as string[] : []);
+    const dropped = list('Dropped'), follow = list('FollowUps'), total = Math.max(Number(v.DroppedTotal ?? 0), dropped.length), more = total - dropped.length;
+    // Counts and follow-up codes lead (short), then the dropped lines clipped to 60 characters, then the summary; the row ellipsizes the tail.
+    const clip = (x: string) => (x.length > 60 ? `${x.slice(0, 59)}…` : x);
+    return `${what}: replan applied by Fleet. ${total ? `Dropped ${total}.` : 'Nothing dropped.'}${follow.length ? ` Follow-up: ${follow.join(', ')}.` : ''}${total ? ` ${dropped.map(clip).join('; ')}${more ? `; and ${more} more` : ''}.` : ''} ${String(v.Change ?? '')}`;
+  }
   if (e.kind === 'task' && e.verb !== 'created') return `${what} ${TASK_WORDS[e.verb] ?? e.verb}`;
   if (e.kind === 'question') return `Question ${e.verb}: ${what}`;
   if (e.kind === 'lab') return `${what} ${e.verb === 'decided' ? 'decided' : e.verb}`;
