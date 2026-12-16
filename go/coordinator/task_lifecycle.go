@@ -1216,6 +1216,13 @@ func failedDeliveryChange(q *Request, t db.Task) (failedChange, bool) {
 			c.repo, c.branch, c.head = refs[0].Repo, refs[0].Branch, refs[0].HeadSha
 		}
 	}
+	if c.head == "" {
+		// Neither a proof nor a code-review entry names the change: the task's own current publishing record does
+		// (its session branch or source execution), with the link of its own host.
+		if rec, ok := failedPublishingRecord(q, t); ok {
+			c.repo, c.branch, c.head, c.url = rec.Repo, deref(rec.Branch), deref(rec.HeadSha), rec.Url
+		}
+	}
 	// The forge observation of this task's own change names the head that failed now, and its repository,
 	// branch, host and link when no publishing record names the change yet.
 	if k, item, ok := observedFailedChange(q, t, c.repo, c.branch, c.url); ok {
@@ -1225,6 +1232,47 @@ func failedDeliveryChange(q *Request, t db.Task) (failedChange, bool) {
 		}
 	}
 	return c, true
+}
+
+// failedPublishingRecord: the task's own newest publishing record at a failed stage, linked by its session branch or
+// its source execution, never by a request number alone.
+func failedPublishingRecord(q *Request, t db.Task) (contract.PublishingRecord, bool) {
+	var recs []cachedPublishingRecord
+	pubMu.Lock()
+	for _, cached := range pubRecords {
+		if rec := cached.PublishingRecord; deref(rec.HeadSha) != "" && deref(rec.Branch) != "" &&
+			failedRecoveryDeliveryStage(contract.DeliveryStage(rec.Stage)) && rec.ProjectId == deref(t.ProjectID) {
+			recs = append(recs, cached)
+		}
+	}
+	pubMu.Unlock()
+	var sources []string
+	branches := make([]string, 0, len(recs))
+	for _, c := range recs {
+		branches = append(branches, deref(c.Branch))
+		if src := deref(c.SourceExecutionId); src != "" {
+			sources = append(sources, src)
+		}
+	}
+	tasks, err := branchTasks(q, branches)
+	if err != nil {
+		return contract.PublishingRecord{}, false
+	}
+	bySource, err := sourceTasks(q, sources)
+	if err != nil {
+		return contract.PublishingRecord{}, false
+	}
+	var best cachedPublishingRecord
+	for _, c := range recs {
+		own := tasks[branchSession(deref(c.Branch))] == t.ID
+		if src, ok := bySource[deref(c.SourceExecutionId)]; !own && ok {
+			own = src[1] == t.ID
+		}
+		if own && (best.Number == 0 || c.observedAt.After(best.observedAt)) {
+			best = c
+		}
+	}
+	return best.PublishingRecord, best.Number != 0
 }
 
 // failedDeliveryWakeField marks the automatic worker wake of one failed head (repository and head): at most one per
@@ -1318,17 +1366,10 @@ func failedDeliveryCause(q *Request, t db.Task) string {
 			}
 		}
 		if !gitlab && stage == contract.DeliveryStagePrFailed {
-			// The newest failed run of the head whose workflow has no later non-failed run.
+			// The run that keeps the head at pr_failed: the newest failing latest run of a workflow (the stage's own rule).
 			var shown ghRun
-			for _, run := range r.ci.Runs {
-				if run.HeadSHA != head || run.Event != "pull_request" || !failedRequiredCI(run.Conclusion) {
-					continue
-				}
-				superseded := slices.ContainsFunc(r.ci.Runs, func(o ghRun) bool {
-					return o.HeadSHA == head && o.Event == "pull_request" && o.Workflow == run.Workflow &&
-						!failedRequiredCI(o.Conclusion) && o.UpdatedAt > run.UpdatedAt
-				})
-				if !superseded && run.UpdatedAt >= shown.UpdatedAt {
+			for k, run := range latestRunPerWorkflow(r.ci.Runs) {
+				if k.sha == head && ghWorkflowFailed(run) && (run.UpdatedAt > shown.UpdatedAt || run.UpdatedAt == shown.UpdatedAt && run.ID > shown.ID) {
 					shown = run
 				}
 			}
