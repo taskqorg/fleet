@@ -29,7 +29,7 @@ func followsCurrentProject(e *dispatchExecution) bool {
 // currentProjectOf reads the project as it is now and reports whether the run froze another revision.
 func currentProjectOf(q *Request, e *dispatchExecution) (json.RawMessage, projectSnapshot, bool, error) {
 	var now, was projectSnapshot
-	cur, err := projectContext(q, deref(e.projectID()))
+	cur, err := projectSnapshotOf(q, deref(e.projectID())) // with its effective roles (role_defaults.go), as at enqueue
 	if err != nil {
 		return nil, now, false, err
 	}

@@ -18,7 +18,8 @@ test('T-FLT-961 declares design impact on a legacy Fleet task and preserves its 
     return result;
   }
   await op('project_create', {requestId: randomUUID(), id: 'fleet', content: {
-    settings: {id: 'fleet', name: 'Fleet', contextFiles: ['rules.md']},
+    // No designer: the released task must not start a design run before the acceptance request (T-FLT-1125 default roles).
+    settings: {id: 'fleet', name: 'Fleet', contextFiles: ['rules.md'], roles: {designer: 'none'}},
     contextFiles: [{path: 'rules.md', text: 'Invented legacy declaration fixture.'}],
   }});
 

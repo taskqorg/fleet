@@ -10,7 +10,7 @@ import {
   Button, ConfigurationFacts, ConfigurationSource, DetailHead, DetailSection, DiffRow, Empty, ErrorBanner, FilterBar, InheritedRows, KvRow, Preview, ListDetail, ListFrame,
   PolicyObservation, ShellActions, Skeleton, StateBadge, TabBar, Totals, VirtualList,
   ROW2, matchSearch, statesOf, type IconName,
-  EntityCode, FactCounts, ProjectTile,
+  EntityCode, FactCounts, ProjectTile, ProjectRoleSummary,
 } from '../../../packages/ui/src/index.ts';
 import { useOp, useView } from '../store.ts';
 import { formatView } from '../../../packages/view-url/view-url.ts';
@@ -398,9 +398,6 @@ function changesLine(integration: Record<string, unknown>, forges: string[]): st
   return [request, method, integration.autoMerge === false ? 'merged by hand' : 'merged automatically'].join(', ');
 }
 
-/** A role's name in words: `pm` is PM. */
-const roleName = (r: string) => (r.length <= 3 ? r.toUpperCase() : r[0].toUpperCase() + r.slice(1));
-
 /** Settings that Setup reads as its own sections (Code, Where agents work, Who works) or that the Pipelines facet shows. */
 const SHOWN = new Set(['repos', 'environments', 'roles', 'integration.mode', 'integration.mergeMethod', 'integration.autoMerge', 'capability', 'recommendedMethod']);
 
@@ -428,7 +425,11 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   });
   const repos = createMemo(() => recs(settings().repos));
   const envs = createMemo(() => recs(settings().environments));
-  const roles = createMemo(() => Object.entries(isRec(settings().roles) ? settings().roles as Record<string, unknown> : {}).filter(([, v]) => str(v)));
+  // Who works (ProjectRoleSummary): the project's own assignments, then the inherited system defaults (fleet-pm-agent.md §4a).
+  const ownRoles = createMemo(() => (isRec(settings().roles)
+    ? Object.fromEntries(Object.entries(settings().roles as Record<string, unknown>).map(([role, profile]) => [role, str(profile)]))
+    : {}));
+  const roleDefaults = () => (isRec(doc.data?.defaultRoles) ? doc.data.defaultRoles as Record<string, string> : undefined);
   const integration = createMemo(() => (isRec(settings().integration) ? settings().integration as Record<string, unknown> : {}));
   const dataClass = () => str(settings().data) || undefined;
   const worktree = () => { const value = settings().worktree; return isRec(value) ? str(value.envMode) : ''; };
@@ -475,7 +476,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   const closeSource = () => closeWork(setupPath());
   return (
     <Show when={!editing() || !doc.data?.canEdit} fallback={
-      <ProjectEditor id={props.projectId} retentionOnly={editing() === 'result retention'} code={str(props.raw?.code)} autoColor={str(props.raw?.autoColor)} embedded onName={props.onName} onClose={close} onSaved={() => { doc.reload(); close(); }} />
+      <ProjectEditor id={props.projectId} rolesOnly={editing() === 'agent roles'} retentionOnly={editing() === 'result retention'} code={str(props.raw?.code)} autoColor={str(props.raw?.autoColor)} embedded onName={props.onName} onClose={close} onSaved={() => { doc.reload(); close(); }} />
     }>
       <article class="detail configuration-pane" data-ui="project-setup" tabindex={-1} aria-label="Setup">
         <Show when={editing() && doc.data && !doc.data.canEdit}>
@@ -583,17 +584,7 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                 </div>
               </Show>
             </DetailSection>
-            <DetailSection title="Who works" action={edit('agent roles')}>
-              <Show when={roles().length > 0} fallback={<p class="muted">Shared roles: PM and workers. Nothing set for {props.name}.</p>}>
-                <div class="pw-list">
-                  <For each={roles()}>
-                    {([role, profile]) => (
-                      <div class="pw-line"><span class="pw-k">{roleName(role)}</span><span class="pw-line-m"><span class="mono">{str(profile)}</span></span></div>
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </DetailSection>
+            <ProjectRoleSummary defaults={roleDefaults()} own={ownRoles()} action={edit('agent roles')} />
             <DetailSection title="Apps">
               <ProjectApps projectId={props.projectId} />
             </DetailSection>

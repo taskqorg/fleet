@@ -134,6 +134,9 @@ func presetsOf(settingsValue any, projectID string) ([]preset, contract.SessionP
 // resolvePreset: the profile a preset starts with in this project. Its role when the project maps it, else its own
 // profile; role is "" when it fell back. unavailable says why it cannot start.
 func resolvePreset(q *Request, p preset, settings rawObject) (role, profileID string, profile rawObject, unavailable string) {
+	if p.Role != "" && roleBlocked(settings, p.Role) { // a blocked role never falls back to the preset's own profile
+		return "", "", nil, "The project blocks the " + p.Role + " role"
+	}
 	if id := presetSettingsOf(settings).Roles[p.Role]; p.Role != "" && id != "" {
 		role, profileID = p.Role, id
 	} else {

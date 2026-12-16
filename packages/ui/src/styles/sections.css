@@ -376,3 +376,31 @@
     button.amount-slot, .quota-edit { min-block-size:44px; }
   }
 }
+
+@layer components {
+  .project-role-summary :is(.dr-field, .dr-value) { white-space: normal; }
+  .project-role-summary :is(.dr-field, .dr-value), .project-role-value { overflow-wrap: anywhere; }
+  .project-role-blocked .dr-value { color: var(--danger-fg); }
+  .project-role-note, .project-role-blocked p { padding-inline: var(--space-4); }
+  .project-role-note { margin-block: var(--space-2); }
+  .project-role-editor { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); max-inline-size: 57rem; }
+  .project-role-field { min-inline-size: 0; margin: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+  .project-role-field legend { font-weight: 600; padding-inline: var(--space-1); }
+  .project-role-controls { display: flex; align-items: start; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+  .project-role-controls .seg-group { max-inline-size: 100%; }
+  .project-role-value { flex: 1 1 16rem; min-inline-size: 0; }
+  .project-role-value p { margin: var(--space-2) 0; }
+  .project-role-value .text-field { margin: 0; }
+  .project-role-value .t-danger { color: var(--danger-fg); }
+  @media (pointer: coarse), (width <= 480px) {
+    :is(.project-role-summary .dr-fold, .project-role-value input, .project-role-controls .seg) {
+      min-block-size: var(--size-hit-phone);
+    }
+    :is(.dsec:has(.project-role-summary) .dsec-h, .detail:has(.project-role-editor) > .detail-h) .btn {
+      min-inline-size: var(--size-hit-phone);
+      min-block-size: var(--size-hit-phone);
+    }
+    .project-role-editor { gap: var(--space-2); }
+    .project-role-field { padding: var(--space-2); }
+  }
+}

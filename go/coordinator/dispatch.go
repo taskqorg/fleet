@@ -1177,16 +1177,19 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		_ = lenientDecode(e.ProjectSnapshot, &snap)
 		snapSettings = snap.Settings
 	}
+	var queuedSettings rawObject // the effective settings the run was queued under (projectSnapshotOf), else live
 	if jsonIsObject(snapSettings) {
 		_ = lenientDecode(snapSettings, &settings)
+		queuedSettings = withResolvedRoles(q, recOf(snapSettings))
 	} else if projectID != nil {
-		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
+		queuedSettings = projectSettingsOf(q, *projectID)
+		_ = lenientDecode(jsonBytes(queuedSettings), &settings)
 	}
-	startRepo, siteTargetID := "", ""
+	startRepo, siteTargetID, sessionRole := "", "", ""
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
-			startRepo, siteTargetID = liveSess.StartRepo, liveSess.SiteTargetID
+			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, liveSess.SiteTargetID, deref(liveSess.Role)
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
@@ -1619,7 +1622,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					checkout = fallbackCheckout
 				}
 			}
-			if (x.Reviewer != "" || startRepo != "") && len(settings.Repos) != 0 && checkout == "" {
+			// A worker start (role_defaults.go workerStart: by role or by the queued worker profile, any access) needs the
+			// project's checkout like a reviewer: a host without one only ends the run in no_worktree (T-FLT-1125).
+			worker := deref(projectID) != "" && workerStart(sessionRole, prof.ID, queuedSettings)
+			if (x.Reviewer != "" || startRepo != "" || worker) && len(settings.Repos) != 0 && checkout == "" {
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
 			}
@@ -3198,7 +3204,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	if pid := deref(d.ProjectID); pid != "" {
 		if !jsonGiven(e.ProjectSnapshot) { // queued before project snapshots: freeze the project as it is now
-			snapObj, err := projectContext(q, pid)
+			snapObj, err := projectSnapshotOf(q, pid)
 			if err != nil {
 				return none, err
 			}
