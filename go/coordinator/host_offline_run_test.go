@@ -376,3 +376,68 @@ func TestOfflineRunForProjectScopedOperator(t *testing.T) {
 		t.Fatalf("scoped operator's stop: %s %q", state, detail)
 	}
 }
+
+// A closed run with undelivered host outbox work stays open (task-lifecycle.md, Recovery and reconciliation) on all four
+// paths: it is not offline-reclaimable, so stop waits for the host and Live shows no offline row, and once its host is
+// unseen past the limit the lost-run pass sends that work to duty without losing the run.
+func TestClosedRunWithPendingOutboxGoesToDuty(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	e.registerHost(t, host)
+	for _, tc := range []struct{ name, close, outbox string }{
+		{name: "process close recorded", close: `{"exitCode":1,"cleanupUnknown":false}`,
+			outbox: `{"executions":[{"executionId":"RUN_ID","depth":2,"terminalQueued":false}]}`},
+		{name: "close queued in the outbox",
+			outbox: `{"executions":[{"executionId":"RUN_ID","depth":1,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":false}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "running")
+			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
+			if tc.close != "" {
+				lifecycleSQL(t, e, `INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload)
+					VALUES ($1||'-close',$1,false,'process.closed',1,now()-interval '1 hour',jsonb_build_object('timestamp',2000,'data',$2::jsonb))`, run, tc.close)
+			}
+			lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
+				VALUES ($1,now()-interval '11 minutes',jsonb_build_object('activeExecutions','[]'::jsonb,'outbox',$2::jsonb))
+				ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`,
+				host, strings.ReplaceAll(tc.outbox, "RUN_ID", run))
+
+			// Each path is checked on its own, so the old code fails every one of them.
+			var reclaimable bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_offline_reclaimable(e,600) FROM execution e WHERE id=$1", run).Scan(&reclaimable); err != nil || reclaimable {
+				t.Errorf("predicate: closed run with pending outbox reclaimable = %v, %v", reclaimable, err)
+			}
+			var live contract.WorkStallsViewReply
+			e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
+			for _, s := range live.Stalls {
+				if s.TaskId == task && s.Kind == "host_offline" {
+					t.Errorf("Live: the open closed run shows as host offline: %+v", s)
+				}
+			}
+			for range 2 {
+				if err := reconcileLostExecutions(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var state, text string
+			var continuations, problems int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,
+				(SELECT count(*) FROM execution WHERE task_id=$2 AND id<>$1),
+				(SELECT count(*) FROM problem WHERE state='open' AND cause=$3),
+				coalesce((SELECT text FROM problem WHERE state='open' AND cause=$3 LIMIT 1),'')
+				FROM execution WHERE id=$1`, run, task, taskRecoveryCause(task, "abandoned")).Scan(&state, &continuations, &problems, &text); err != nil {
+				t.Fatal(err)
+			}
+			if state != "running" || continuations != 0 || problems != 1 || !strings.Contains(text, "undelivered host outbox work") {
+				t.Errorf("reclaim: run %s, continuations %d, open duty Problems %d (%q); want the run open and one duty Problem", state, continuations, problems, text)
+			}
+			if got := stopOutcome(t, e, run); got != "unknown" {
+				t.Errorf("stop: outcome %q, want unknown", got)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state::text FROM execution WHERE id=$1", run).Scan(&state); err != nil || state != "running" {
+				t.Errorf("stop: settled the open closed run at the coordinator: %s %v", state, err)
+			}
+		})
+	}
+}

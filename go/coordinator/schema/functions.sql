@@ -60,6 +60,17 @@ BEGIN
   AND EXISTS (SELECT 1 FROM host_observation o WHERE o.id=x.host_id AND o.last_seen_at IS NOT NULL)
   AND NOT EXISTS (SELECT 1 FROM host_observation o WHERE o.id=x.host_id
    AND o.last_seen_at > now() - make_interval(secs => offline_secs))
+  -- A closed run (recorded close, or a close queued in the host outbox) with undelivered outbox work for it stays open
+  -- (task-lifecycle.md, Recovery and reconciliation): the lost-run pass takes it to duty instead.
+  AND NOT EXISTS (SELECT 1 FROM host_observation o, jsonb_array_elements(CASE
+    WHEN jsonb_typeof(o.payload->'outbox'->'executions')='array' THEN o.payload->'outbox'->'executions'
+    WHEN jsonb_typeof(o.payload->'lastCompleteOutbox'->'executions')='array' THEN o.payload->'lastCompleteOutbox'->'executions'
+    ELSE '[]'::jsonb END) ex
+   WHERE o.id=x.host_id AND ex->>'executionId'=x.id
+    AND (ex->>'terminalQueued'='true' OR (jsonb_typeof(ex->'depth')='number' AND ex->'depth'>'0'::jsonb))
+    AND ((ex->>'terminalQueued'='true' AND jsonb_typeof(ex->'close')='object') OR EXISTS (
+     SELECT 1 FROM event ev WHERE NOT ev.delta AND ev.execution_id=x.id
+      AND (ev.type='process.closed' OR (ev.type='outbox.failed' AND jsonb_typeof(ev.payload->'data'->'close')='object')))))
  INTO r;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN r;

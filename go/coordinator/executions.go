@@ -1645,9 +1645,12 @@ func lostCandidateReason(a *App, c db.DispLostCandidatesRow) string {
 func lostCandidateEligible(a *App, c db.DispLostCandidatesRow) bool {
 	switch c.Cause {
 	case "process_closed_host_offline":
+		if c.ReportedOutboxPending {
+			// The run stays open (Recovery and reconciliation); past the offline-run limit its outbox work goes to duty.
+			return closedRunOutboxToDuty(a, c)
+		}
 		online, _ := lostCandidateOnline(a, c)
-		return !c.ReportedOutboxPending && !online &&
-			a.hostPollWindowElapsed(hostStaleMs*time.Millisecond)
+		return !online && a.hostPollWindowElapsed(hostStaleMs*time.Millisecond)
 	case "host_offline":
 		_, offline := hostOfflineSince(a, deref(c.HostID), c.LastPoll, hostOfflineRunLimit)
 		// A restarted coordinator waits two stale intervals for hosts to poll again, not the whole limit.
@@ -1655,7 +1658,9 @@ func lostCandidateEligible(a *App, c db.DispLostCandidatesRow) bool {
 	case "retirement_host_offline":
 		return !c.ReportedOutboxPending &&
 			a.hostPollWindowElapsed(retirementHostOfflineSecs*time.Second)
-	case "process_closed_host_missing", "missing_from_host_active_executions", "silent_host_job", "unconfirmed_expired":
+	case "process_closed_host_missing":
+		return !c.ReportedOutboxPending || closedRunOutboxToDuty(a, c)
+	case "missing_from_host_active_executions", "silent_host_job", "unconfirmed_expired":
 		return !c.ReportedOutboxPending
 	}
 	return true
@@ -1874,8 +1879,42 @@ func reconcileStrandedStartReceipts(ctx context.Context, a *App) error {
 		})
 }
 
+// closedRunOutboxToDuty: a closed agent run whose host went offline with undelivered outbox work for it, unseen as long
+// as an offline-reclaimable run (execution_offline_reclaimable excludes it): duty reconciles it, the run stays open.
+func closedRunOutboxToDuty(a *App, c db.DispLostCandidatesRow) bool {
+	_, offline := hostOfflineSince(a, deref(c.HostID), c.LastPoll, hostOfflineRunLimit)
+	return c.Kind == "agent_run" && offline && a.hostPollWindowElapsed(2*hostStaleMs*time.Millisecond)
+}
+
+// closedRunOutboxDuty opens the task's host-loss duty Problem once, without settling the run.
+func closedRunOutboxDuty(q *Request, c db.DispLostCandidatesRow) error {
+	id, err := q.db().ExecutionTaskOf(q.ctx(), c.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && id == nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	t, err := taskLoad(q, *id)
+	if err != nil || !openTask[string(t.State)] {
+		return err
+	}
+	if _, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, "abandoned")); err == nil || !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	e, err := getExecution(q, c.ID)
+	if err != nil {
+		return err
+	}
+	return taskRecoveryProblem(q, t, c.ID, e.SessionID, "Host loss: "+hostOfflineText(deref(c.HostID), c.LastPoll)+
+		"; the closed run's undelivered host outbox work keeps it open until the host delivers it or duty reconciles it", "abandoned")
+}
+
 func settleLostCandidate(q *Request, c db.DispLostCandidatesRow, reason string) (string, error) {
 	cause := lostCandidateCause(c)
+	if (c.Cause == "process_closed_host_offline" || c.Cause == "process_closed_host_missing") && c.ReportedOutboxPending {
+		return "", closedRunOutboxDuty(q, c)
+	}
 	if c.Kind == "agent_run" && (cause == "process_closed_host_missing" || cause == "process_closed_host_offline" || cause == "host_offline") {
 		return abandonExecution(q, c.ID, reason, &c)
 	}

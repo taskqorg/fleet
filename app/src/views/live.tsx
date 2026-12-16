@@ -26,8 +26,6 @@ import { CHIP_STAGE } from './delivery-model.tsx';
 import type { CostFigure, DeliveryStage, HostRow } from '../../../contracts/generated/ops.ts';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR;
-/** A run on a host unseen this long is reclaimed (coordinator hostOfflineRunLimit). */
-const HOST_OFFLINE_RUN_MS = 10 * MIN;
 /** Gauge thresholds in percent until hosts carry their own (host-band.md). */
 const WARN = 80, CRIT = 95;
 /** A failure counts on Live while it is this recent: it names what fails now, not what failed this morning. */
@@ -145,10 +143,12 @@ export function Live(props: { wall: boolean }) {
   // A host crossing the offline limit changes no row: re-read the stalls once when a host's last-seen time reaches it.
   const refreshedOffline = new Set<string>();
   createEffect(() => [now(), hostsOp.data] as const, ([at, hosts]) => {
-    if (document.hidden || !hosts) return;
+    // The limit is the coordinator's own (FLEET_HOST_OFFLINE_RUN_MS); an older coordinator does not send it.
+    const limit = hosts?.offlineRunAfterMs;
+    if (document.hidden || !hosts || limit == null) return;
     for (const h of hosts.hosts ?? []) {
       const key = `${h.id}@${h.lastSeenAt}`;
-      if (!h.lastSeenAt || at - h.lastSeenAt < HOST_OFFLINE_RUN_MS || refreshedOffline.has(key)) continue;
+      if (!h.lastSeenAt || at - h.lastSeenAt < limit || refreshedOffline.has(key)) continue;
       refreshedOffline.add(key);
       stalls.reload();
     }
