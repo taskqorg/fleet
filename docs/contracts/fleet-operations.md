@@ -46,4 +46,6 @@ When the protected capture broker client fails, Fleet retains its first failed s
 
 The host keeps two nightly PostgreSQL archives, no weekly copies, and the two newest pre-deploy restore points for releases that were not refused. It keeps one daily ClickHouse copy and defaults to two dated Garage trees. PostgreSQL restore drills run after 05:00 UTC. Fleet records backup runs and restore proofs in the audit journal and opens a Problem for a failed run or proof. A missing nightly backup or one older than 26 hours raises `problem:backup:missing`. Unreadable evidence reports unknown.
 
+The coordinator's Fleet publishing pack dry run inventories Garage and the dated Garage restore trees. Keep an object when a retained artifact or recovery dependency may reference it, when a D6 restore tree needs it, or when the evidence is incomplete. The inventory records counts, bytes, candidate keys and reasons as an artifact with a content hash. This operation only previews. A separate data-drop approval bound to the exact revalidated inventory and rollback is required before deletion.
+
 See [pre-deploy backups](../designs/fleet-self-update.md#32-one-run) for archive selection and migration checks.

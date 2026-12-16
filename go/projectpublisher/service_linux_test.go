@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -639,6 +640,91 @@ func TestPublisherIncrementalPackRequiresRecordedBase(t *testing.T) {
 				}
 				_, err := git(ctx, dir, bytes.NewReader(basePack), "", "index-pack", "--strict", "--stdin")
 				return err
+			})
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if got != tc.want {
+				t.Fatalf("import = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPublisherRestoresSuccessivePacks(t *testing.T) {
+	ctx := t.Context()
+	source := t.TempDir()
+	run := func(in io.Reader, args ...string) []byte {
+		t.Helper()
+		out, err := git(ctx, source, in, "", args...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return out
+	}
+	commit := func(message string) string {
+		run(nil, "-c", "user.name=Invented", "-c", "user.email=invented@example.test", "commit", "--allow-empty", "-m", message)
+		return strings.TrimSpace(string(run(nil, "rev-parse", "HEAD")))
+	}
+	run(nil, "init", "--template=", "--object-format=sha1", ".")
+	main := commit("main")
+	if err := os.WriteFile(filepath.Join(source, "shared.txt"), []byte("invented branch data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(nil, "add", "shared.txt")
+	first := commit("unmerged first publication")
+	second := commit("second publication")
+	packNewObjects := func(head string) []byte {
+		baseObjects := run(nil, "rev-list", "--objects", "--no-object-names", first)
+		headObjects := run(nil, "rev-list", "--objects", "--no-object-names", head)
+		return run(bytes.NewReader(NewPackObjects(headObjects, baseObjects)), "pack-objects", "--stdout")
+	}
+	next := packNewObjects(second)
+	if len(next) < 12 || binary.BigEndian.Uint32(next[8:12]) != 1 {
+		t.Fatal("successive pack repeats objects from the first publication")
+	}
+	prior := run(strings.NewReader(first+"\n"), "pack-objects", "--stdout", "--revs")
+	run(nil, "checkout", "--detach", main)
+	run(nil, "read-tree", first)
+	rebased := commit("same branch objects on a different parent")
+	rebasedPack := packNewObjects(rebased)
+	if len(rebasedPack) < 12 || binary.BigEndian.Uint32(rebasedPack[8:12]) != 1 {
+		t.Fatal("rebased pack repeats stored branch objects")
+	}
+	build := func(base, finalHead string, payload []byte, cut int) []byte {
+		var chain bytes.Buffer
+		chain.WriteString(PackChainV1)
+		for _, entry := range []struct {
+			head string
+			pack []byte
+		}{
+			{first, prior},
+			{finalHead, append([]byte(IncrementalPackV1+base+"\n"), payload...)},
+		} {
+			if err := binary.Write(&chain, binary.BigEndian, uint64(len(entry.pack))); err != nil {
+				t.Fatal(err)
+			}
+			chain.WriteString(entry.head)
+			chain.Write(entry.pack)
+		}
+		return chain.Bytes()[:chain.Len()-cut]
+	}
+	for _, tc := range []struct {
+		name, prereq, last, expected, want string
+		payload                            []byte
+		cut                                int
+	}{
+		{"exact chain", first, second, second, "", next, 0},
+		{"rebased chain", first, rebased, rebased, "", rebasedPack, 0},
+		{"wrong prerequisite", main, second, second, "publisher-pack-chain-prerequisite-mismatch", next, 0},
+		{"incomplete last pack", first, second, second, "publisher-object-pack-rejected", next, 1},
+		{"different final head", first, first, second, "publisher-pack-chain-invalid", next, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := importPublishingObjects(ctx, t.TempDir(), bytes.NewReader(build(tc.prereq, tc.last, tc.payload, tc.cut)), tc.expected, func(string) error {
+				t.Fatal("a chain with a legacy root must restore with its stored dependencies alone")
+				return nil
 			})
 			got := ""
 			if err != nil {

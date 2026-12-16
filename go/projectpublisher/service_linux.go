@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -569,6 +570,48 @@ func importPublishingObjects(ctx context.Context, dir string, pack io.Reader, he
 	// Bound an untrusted stream before Git parses it. This ceiling protects the dedicated service's temporary storage.
 	reader := &io.LimitedReader{R: pack, N: 512 << 20}
 	stream := bufio.NewReader(reader)
+	if prefix, _ := stream.Peek(len(PackChainV1)); string(prefix) == PackChainV1 {
+		_, _ = stream.Discard(len(PackChainV1))
+		if err := importPackChain(ctx, dir, stream, head, loadBase); err != nil {
+			return err
+		}
+	} else if err := importPackSegment(ctx, dir, stream, head, "", loadBase); err != nil {
+		return err
+	}
+	if reader.N == 0 {
+		return errors.New("publisher-object-pack-rejected")
+	}
+	return nil
+}
+
+func importPackChain(ctx context.Context, dir string, stream *bufio.Reader, head string, loadBase func(string) error) error {
+	var previous string
+	for {
+		var size uint64
+		err := binary.Read(stream, binary.BigEndian, &size)
+		if errors.Is(err, io.EOF) && previous == head {
+			return nil
+		}
+		if err != nil || size == 0 || size >= 512<<20 {
+			return errors.New("publisher-pack-chain-invalid")
+		}
+		var rawHead [40]byte
+		if _, err := io.ReadFull(stream, rawHead[:]); err != nil || !contract.ValidPublishingSHA(string(rawHead[:])) {
+			return errors.New("publisher-pack-chain-invalid")
+		}
+		entry := &io.LimitedReader{R: stream, N: int64(size)}
+		entryHead := string(rawHead[:])
+		if err := importPackSegment(ctx, dir, bufio.NewReader(entry), entryHead, previous, loadBase); err != nil {
+			return err
+		}
+		if entry.N != 0 {
+			return errors.New("publisher-pack-chain-incomplete")
+		}
+		previous = entryHead
+	}
+}
+
+func importPackSegment(ctx context.Context, dir string, stream *bufio.Reader, head, previous string, loadBase func(string) error) error {
 	var base string
 	if prefix, _ := stream.Peek(len(IncrementalPackV1)); string(prefix) == IncrementalPackV1 {
 		var header [len(IncrementalPackV1) + 40 + 1]byte
@@ -579,18 +622,23 @@ func importPublishingObjects(ctx context.Context, dir string, pack io.Reader, he
 		if !contract.ValidPublishingSHA(base) {
 			return errors.New("publisher-incremental-pack-header-invalid")
 		}
-		if err := loadBase(base); err != nil {
-			return err
+		if previous == "" {
+			if err := loadBase(base); err != nil {
+				return err
+			}
 		}
 	}
-	if _, err := git(ctx, dir, stream, "", "index-pack", "--strict", "--stdin"); err != nil || reader.N == 0 {
+	if previous != "" && base != previous {
+		return errors.New("publisher-pack-chain-prerequisite-mismatch")
+	}
+	if _, err := git(ctx, dir, stream, "", "index-pack", "--strict", "--stdin"); err != nil {
 		return errors.New("publisher-object-pack-rejected")
 	}
 	out, err := git(ctx, dir, nil, "", "rev-parse", "--verify", head+"^{commit}")
 	if err != nil || strings.TrimSpace(string(out)) != head {
 		return errors.New("publisher-object-head-mismatch")
 	}
-	if base != "" {
+	if base != "" && previous == "" {
 		if _, err := git(ctx, dir, nil, "", "merge-base", "--is-ancestor", base, head); err != nil {
 			return errors.New("publisher-incremental-pack-head-mismatch")
 		}

@@ -384,6 +384,28 @@ func (v *ArtifactView) Validate() error {
 	return nil
 }
 
+type FleetPackRetentionPreviewReply struct {
+	ArtifactId     string `json:"artifactId"`
+	BackupEvidence string `json:"backupEvidence"`
+	CandidateBytes int64  `json:"candidateBytes"`
+	CandidateCount int64  `json:"candidateCount"`
+	Sha256         string `json:"sha256"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *FleetPackRetentionPreviewReply) Validate() error {
+	return nil
+}
+
+type FleetPackRetentionPreviewRequest struct {
+	ExecutionId string `json:"executionId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *FleetPackRetentionPreviewRequest) Validate() error {
+	return nil
+}
+
 type StoreSetFreeSpaceWarningReply struct {
 	Id    string `json:"id"`
 	State string `json:"state"`
@@ -476,6 +498,7 @@ func init() {
 		"artifact_rule_confirm":        {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "architect", Agent: "tool", Description: "Operator only. ruleHash: the preview's hash; a changed rule is 409.", InputSchema: json.RawMessage("{\"$comment\":\"Operator only. ruleHash: the preview's hash; a changed rule is 409.\",\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":[\"string\",\"null\"]},\"rule\":{},\"ruleHash\":{\"type\":\"string\"}},\"required\":[\"rule\"],\"type\":\"object\"}")},
 		"artifact_rule_preview":        {Read: true, Long: false, Errors: []int{400, 403}, Auth: "architect", Agent: "tool", Description: "Operator only. rule: a retention rule of the project settings.", InputSchema: json.RawMessage("{\"$comment\":\"Operator only. rule: a retention rule of the project settings.\",\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":[\"string\",\"null\"]},\"rule\":{}},\"required\":[\"rule\"],\"type\":\"object\"}")},
 		"artifact_upload_begin":        {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "An operator upload (a message attachment) into the artifact store: the project of the session when sessionId is given, else projectId (absent or null: no project). Access is the project grant. No size limit beyond store capacity.", InputSchema: json.RawMessage("{\"$comment\":\"An operator upload (a message attachment) into the artifact store: the project of the session when sessionId is given, else projectId (absent or null: no project). Access is the project grant. No size limit beyond store capacity.\",\"additionalProperties\":true,\"properties\":{\"mediaType\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"sessionId\":{\"type\":\"string\"},\"size\":{\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"name\",\"size\"],\"type\":\"object\"}")},
+		"fleet_pack_retention_preview": {Read: false, Long: true, Errors: []int{400, 403, 409, 503}, Auth: "architect", Agent: "tool", Description: "Inventory Fleet Garage publishing packs against retained Fleet references and D6 backup trees. Saves a dry-run artifact. No deletion.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"required\":[\"executionId\"],\"type\":\"object\"}")},
 		"store_set_free_space_warning": {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "architect", Agent: "tool", Description: "Operator only. bytes: a whole number; null clears the warning.", InputSchema: json.RawMessage("{\"$comment\":\"Operator only. bytes: a whole number; null clears the warning.\",\"additionalProperties\":true,\"properties\":{\"bytes\":{\"type\":[\"number\",\"null\"]},\"storeId\":{\"type\":\"string\"}},\"required\":[\"storeId\"],\"type\":\"object\"}")},
 		"stores_list":                  {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Artifact stores with their free space and warning thresholds", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 	} {

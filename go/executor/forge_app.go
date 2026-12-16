@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -109,7 +112,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	}
 	req.PackArtifactId = args.PackArtifactId
 	needPack := false
-	incrementalPack := false
+	var packOffer projectpublisher.PackOffer
 	var reply contract.PublishingAppReply
 	for deadline := time.Now().Add(2 * time.Minute); ; {
 		if needPack {
@@ -117,7 +120,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 			if remoteDraft {
 				uploadID = projectpublisher.DraftPackID(source, *args.RequestId)
 			}
-			id, state, err := uploadPublishingPack(ctx, source, head, uploadID, incrementalPack)
+			id, state, err := uploadPublishingPack(ctx, source, head, uploadID, packOffer)
 			if err != nil {
 				return nil, err
 			}
@@ -147,10 +150,9 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		if reply.Error != nil {
 			return nil, errors.New(*reply.Error)
 		}
-		packOffer := typedRaw[projectpublisher.PackOffer](reply.Result)
+		packOffer = typedRaw[projectpublisher.PackOffer](reply.Result)
 		if remotePush && req.PackArtifactId == nil && packOffer.State == projectpublisher.PackRequired {
 			needPack = true
-			incrementalPack = packOffer.IncrementalPack
 			req.AgentToolKey = ctx.CommandId + ":publishing-app:" + newID()
 			continue
 		}
@@ -351,21 +353,34 @@ func createPublishingPackWithBase(ctx forgeContext, head, dir, base string) (*os
 	if err := checkAppLocalHead(ctx, head, true); err != nil {
 		return nil, err
 	}
+	args := []string{"pack-objects", "--stdout", "--compression=2"}
+	var input io.Reader = strings.NewReader(head + "\n")
+	if base == "" {
+		args = append(args, "--revs")
+	} else {
+		prior, err := boundedOutput(appLocalGit(ctx, "rev-list", "--objects", "--no-object-names", base), probeWait)
+		if err != nil {
+			return nil, errors.New("cannot enumerate previous publishing objects")
+		}
+		candidate, err := boundedOutput(appLocalGit(ctx, "rev-list", "--objects", "--no-object-names", head), probeWait)
+		if err != nil {
+			return nil, errors.New("cannot enumerate candidate publishing objects")
+		}
+		input = bytes.NewReader(projectpublisher.NewPackObjects(candidate, prior))
+	}
 	pack, err := os.CreateTemp(dir, "fleet-publish-pack-")
 	if err != nil {
 		return nil, errors.New("cannot stage execution objects")
 	}
-	revs := head + "\n"
 	if base != "" {
 		if _, err := fmt.Fprintln(pack, projectpublisher.IncrementalPackV1+base); err != nil {
 			pack.Close()
 			os.Remove(pack.Name())
 			return nil, errors.New("cannot write execution pack prerequisite")
 		}
-		revs += "^" + base + "\n"
 	}
-	cmd := appLocalGit(ctx, "pack-objects", "--stdout", "--revs", "--compression=2")
-	cmd.Stdin, cmd.Stdout = strings.NewReader(revs), pack
+	cmd := appLocalGit(ctx, args...)
+	cmd.Stdin, cmd.Stdout = input, pack
 	job, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 45 * time.Second, KillLeftovers: true})
 	if err == nil && job.Wait() == nil && !job.TimedOut() {
 		if _, err := pack.Seek(0, 0); err == nil {
@@ -377,7 +392,7 @@ func createPublishingPackWithBase(ctx forgeContext, head, dir, base string) (*os
 	return nil, errors.New("cannot pack execution objects")
 }
 
-func uploadPublishingPack(ctx forgeContext, source, head, id string, incremental bool) (string, string, error) {
+func uploadPublishingPack(ctx forgeContext, source, head, id string, offer projectpublisher.PackOffer) (string, string, error) {
 	db, err := openJournal(ctx.Journal)
 	if err != nil {
 		return "", "", err
@@ -398,9 +413,16 @@ func uploadPublishingPack(ctx forgeContext, source, head, id string, incremental
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", "", err
 	}
-	var base string
-	if incremental {
-		base = publishingPackBase(ctx, head)
+	var base, parent string
+	if offer.IncrementalPack {
+		if contract.ValidPublishingSHA(offer.BaseHead) && validForgeArtifact(offer.BaseArtifact) {
+			if _, err := boundedOutput(appLocalGit(ctx, "cat-file", "-e", offer.BaseHead+"^{commit}"), probeWait); err == nil {
+				base, parent = offer.BaseHead, offer.BaseArtifact
+			}
+		}
+		if base == "" {
+			base = publishingPackBase(ctx, head)
+		}
 	}
 	pack, err := createPublishingPackWithBase(ctx, head, dir, base)
 	if err != nil {
@@ -409,7 +431,7 @@ func uploadPublishingPack(ctx forgeContext, source, head, id string, incremental
 	path := pack.Name()
 	pack.Close()
 	body := M{"path": path, "spool": true, "name": "publishing-" + head + ".pack",
-		"mediaType": projectpublisher.PackMediaType, "executionId": source, "publishingBranch": ctx.Branch}
+		"mediaType": projectpublisher.PackMediaType, "executionId": source, "publishingBranch": ctx.Branch, "derivedFrom": parent}
 	if err := enqueue(db, id, "upload", body); err != nil {
 		os.Remove(path)
 		return "", "", err
@@ -489,18 +511,74 @@ func awaitPublishingPack(db *sql.DB, id string, seconds int) (string, string, er
 }
 
 func (c *transferClient) publishingPack(command, artifact, head string) (io.ReadCloser, error) {
-	req := contract.HostArtifactGetRequest{HostId: c.host, ArtifactId: artifact, CommandId: &command}
-	r, f := c.artifactDownloadView(req)
-	if f != nil {
-		return nil, f
+	var chain []contract.ArtifactGetReply
+	seen := map[string]bool{}
+	for id := artifact; id != ""; {
+		if seen[id] {
+			return nil, errors.New("publishing pack dependency cycle")
+		}
+		seen[id] = true
+		req := contract.HostArtifactGetRequest{HostId: c.host, ArtifactId: id, CommandId: &command}
+		r, f := c.artifactDownloadView(req)
+		if f != nil {
+			return nil, f
+		}
+		packHead := projectpublisher.PackHead(r.Name)
+		if r.Id != id || str0(r.ExecutionId) == "" || r.State != "stored" || r.Url == nil || r.Size <= 0 ||
+			r.MediaType != projectpublisher.PackMediaType || packHead == "" || (id == artifact && packHead != head) {
+			return nil, errors.New("publishing pack does not match the granted execution")
+		}
+		chain = append(chain, r)
+		id = str0(r.DerivedFromArtifactId)
 	}
-	if r.Id != artifact || str0(r.ExecutionId) == "" || r.State != "stored" || r.Url == nil ||
-		r.MediaType != projectpublisher.PackMediaType || r.Name != "publishing-"+head+".pack" {
-		return nil, errors.New("publishing pack does not match the granted execution")
+	if len(chain) == 1 {
+		r := chain[0]
+		body, f := c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates,
+			contract.HostArtifactGetRequest{HostId: c.host, ArtifactId: r.Id, CommandId: &command}, r.Size)
+		if f != nil {
+			return nil, f
+		}
+		return body, nil
 	}
-	pack, f := c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates, req, r.Size)
-	if f != nil {
-		return nil, f
+	slices.Reverse(chain)
+	return c.stagePublishingPackChain(command, chain)
+}
+
+func (c *transferClient) stagePublishingPackChain(command string, chain []contract.ArtifactGetReply) (*os.File, error) {
+	out, err := os.CreateTemp("", "fleet-publishing-chain-")
+	if err != nil {
+		return nil, err
 	}
-	return pack, nil
+	ok := false
+	defer func() {
+		if !ok {
+			out.Close()
+			os.Remove(out.Name())
+		}
+	}()
+	if _, err := out.WriteString(projectpublisher.PackChainV1); err != nil {
+		return nil, err
+	}
+	for _, entry := range chain {
+		if err := binary.Write(out, binary.BigEndian, uint64(entry.Size)); err != nil {
+			return nil, err
+		}
+		if _, err := out.WriteString(projectpublisher.PackHead(entry.Name)); err != nil {
+			return nil, err
+		}
+		req := contract.HostArtifactGetRequest{HostId: c.host, ArtifactId: entry.Id, CommandId: &command}
+		body, f := c.getArtifactCopies(context.Background(), *entry.Url, entry.DownloadCandidates, req, entry.Size)
+		if f != nil {
+			return nil, f
+		}
+		n, err := io.CopyN(out, body, entry.Size)
+		if err = errors.Join(err, body.Close()); err != nil || n != entry.Size {
+			return nil, errors.New("publishing pack dependency download incomplete")
+		}
+	}
+	if _, err := out.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	ok = true
+	return out, nil
 }

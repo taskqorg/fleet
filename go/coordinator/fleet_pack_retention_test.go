@@ -1,0 +1,150 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/coordinator/db"
+	"fleet/projectpublisher"
+
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+func TestFleetPackRetentionInventory(t *testing.T) {
+	dir := t.TempDir()
+	const day = "2026-12-15"
+	tree := day + "/garage/fleet"
+	for _, path := range []string{tree + "/fleet/prod", "daily", "pre-deploy"} {
+		if err := os.MkdirAll(filepath.Join(dir, path), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"daily/fleet-20261215.dump", tree + "/fleet/prod/in-backup"} {
+		if err := os.WriteFile(filepath.Join(dir, path), []byte("invented backup"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	backups := readFleetPackBackups(root)
+	withoutProof := backups
+	withoutProof.confirmGarageRestores(nil)
+	backups.confirmGarageRestores([][]byte{[]byte(`{"detail":"tree=2026-12-15/garage/fleet objects=1 bytes=15"}`)})
+	before := pgtype.Timestamptz{Time: time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), Valid: true}
+	after := pgtype.Timestamptz{Time: before.Time.Add(48 * time.Hour), Valid: true}
+	rows := map[string]db.FleetPackRetentionRootsRow{
+		"retained": {Retained: true, DeletedAt: before}, "in-backup": {DeletedAt: before}, "newly-deleted": {DeletedAt: after}, "candidate": {DeletedAt: before},
+	}
+	if got := withoutProof.disposition(fleetPackPrefix+"candidate", rows["candidate"]); !strings.HasPrefix(got, "keep:") {
+		t.Fatalf("missing restore proof selected deletion candidate: %q", got)
+	}
+	results := []string{"candidate", "in-backup", "newly-deleted", "retained", "unknown"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/fleet" || r.URL.Query().Get("prefix") != fleetPackPrefix ||
+			r.URL.Query().Get("list-type") != "2" {
+			t.Errorf("unexpected inventory request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		items, more, next := results[:2], "true", "<NextContinuationToken>opaque</NextContinuationToken>"
+		if r.URL.Query().Get("continuation-token") == "opaque" {
+			items, more, next = results[2:], "false", ""
+		}
+		fmt.Fprintf(w, "<ListBucketResult><IsTruncated>%s</IsTruncated>%s", more, next)
+		for _, key := range items {
+			fmt.Fprintf(w, "<Contents><Key>%s%s</Key><Size>12</Size></Contents>", fleetPackPrefix, key)
+		}
+		fmt.Fprint(w, "</ListBucketResult>")
+	}))
+	defer srv.Close()
+	s3, err := newS3(srv.URL, "invented", "invented", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report fleetPackInventory
+	err = s3.listInventory(t.Context(), "fleet", fleetPackPrefix, func(o s3InventoryObject) {
+		report.observe(o, rows, backups)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var candidates []string
+	for _, row := range report.Packs {
+		if strings.HasPrefix(row.Reason, "candidate:") {
+			candidates = append(candidates, row.Key)
+		}
+	}
+	if !slices.Equal(candidates, []string{fleetPackPrefix + "candidate"}) ||
+		report.CandidateBytes != 12 || report.ListedCount != 5 || report.ListedBytes != 60 || report.UnidentifiedCount != 1 {
+		t.Fatalf("wrong preview: %+v", report)
+	}
+}
+
+func TestFleetPackRetentionKeepsSharedAndRecoveryRoots(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	task, session, run := newID(), newID(), newID()
+	lifecycleTask(t, env, task, session, run, "succeeded")
+	for _, name := range []string{"prunable", "shared", "parent", "live", "relay"} {
+		state := "deleted"
+		if name == "live" {
+			state = "stored"
+		}
+		lifecycleSQL(t, env, `INSERT INTO artifact (id,project_id,scope,content_hash,size,name,media_type,role,state,task_id,execution_id,deleted_at)
+			VALUES ($1,'fleet','prod',$2,12,$3,$4,'diagnostic',$5,$6,$7,
+			CASE WHEN $5='deleted' THEN now() ELSE NULL END)`,
+			name, sha256hex([]byte(name)), "publishing-"+strings.Repeat("a", 40)+".pack", projectpublisher.PackMediaType, state, task, run)
+	}
+	lifecycleSQL(t, env, `INSERT INTO artifact(id,project_id,scope,content_hash,size,name,media_type,role,state,derived_from_artifact_id)
+		VALUES('shared-file','fleet','prod',$1,12,'other-name','text/plain','original','stored','parent')`, sha256hex([]byte("shared")))
+	lifecycleSQL(t, env, `INSERT INTO command(id,kind,status,payload) VALUES('retained-relay','publishing','started','{"payload":{"packArtifactId":"relay"}}')`)
+	err := env.ownerStore.Write(env.ctx, nil, nil, func(q *Request) error {
+		if err := showDeleted(q); err != nil {
+			return err
+		}
+		for _, r := range []struct{ query, id string }{
+			{"UPDATE execution SET tombstoned_at=now() WHERE id=$1", run},
+			{"UPDATE session SET tombstoned_at=now() WHERE id=$1", session},
+			{"UPDATE task SET tombstoned_at=now() WHERE id=$1", task},
+		} {
+			if _, err := q.tx.Exec(q.ctx(), r.query, r.id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = env.ownerStore.Read(env.ctx, nil, func(q *Request) error {
+		if err := showDeleted(q); err != nil {
+			return err
+		}
+		rows, err := q.db().FleetPackRetentionRoots(q.ctx(), projectpublisher.PackMediaType)
+		if err != nil {
+			return err
+		}
+		found := map[string]bool{}
+		for _, row := range rows {
+			found[row.ContentHash] = row.Retained
+		}
+		for name, want := range map[string]bool{"prunable": false, "shared": true, "parent": true, "live": true, "relay": true} {
+			if got, ok := found[sha256hex([]byte(name))]; !ok || got != want {
+				t.Errorf("%s retained = %v (found %v), want %v", name, got, ok, want)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
