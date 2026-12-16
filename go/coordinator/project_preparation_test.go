@@ -290,6 +290,70 @@ func TestProjectAutoPreparationAndOwnerAction(t *testing.T) {
 			t.Errorf("%s received preparation after a profiles-only revision: %+v", host.id, got)
 		}
 	}
+	e.opInto(t, "project_context", doc{"projectId": pid}, owner, &project)
+	var environments []contract.ProjectEnvironment
+	if err := json.Unmarshal(project.Content.Settings.Rest["environments"], &environments); err != nil {
+		t.Fatal(err)
+	}
+	const moved = "/work/prep-demo-moved"
+	for i := range environments {
+		if deref(environments[i].HostId) == "h-ok" {
+			environments[i].CheckoutPath = ptr(moved)
+		}
+	}
+	project.Content.Settings.Rest["environments"] = jsonBytes(environments)
+	e.opInto(t, "project_update", doc{
+		"projectId": pid, "requestId": "prep-update-environment",
+		"baseRevision": project.Revision, "content": project.Content,
+	}, owner, &projectWriteResult{})
+	if got := byHost(readSetup())["h-ok"]; got.State != contract.ProjectSetupCheckStateChecking {
+		t.Fatalf("changed environment not checking: %+v", got)
+	}
+	checkPlacement := func(want string) {
+		t.Helper()
+		placementDefectPass(t, e, true, func(q *Request) {
+			snapshot, err := projectSnapshotOf(q, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := &dispatchExecution{
+				DirectedBy:      ptr(testOwnerEmail),
+				Dispatch:        &dispatchSpec{ProjectID: ptr(pid), Harness: "codex"},
+				ProjectSnapshot: jsonBytes(snapshot),
+				AgentConfig:     jsonBytes(doc{"id": "pm"}),
+			}
+			now := nowMs()
+			k := &dispatchContext{
+				hostIDs:       []string{"h-ok"},
+				hosts:         map[string]dispatchHost{"h-ok": {ID: "h-ok", Holder: ptr(testOwnerEmail)}},
+				caps:          map[string][]string{"h-ok": {contract.ForgeCapability("taskqorg/prep-demo")}},
+				persistedSeen: map[string]float64{"h-ok": float64(now)},
+				loads:         map[string]*hostLoadObservation{"h-ok": hostLoadFromContract(testPlacementLoad(), now)},
+			}
+			ranked, err := e.app.rankFixedCandidates(q, run, k)
+			if err != nil || len(ranked) != 1 {
+				t.Fatalf("rank: %d candidates, error %v", len(ranked), err)
+			}
+			if got := ranked[0].Cause; got != want {
+				t.Fatalf("placement cause = %q (%s), want %q", got, ranked[0].Skipped, want)
+			}
+		})
+	}
+	checkPlacement("host:h-ok:preparation")
+	recheck := poll("h-ok", hOK)
+	if len(recheck) != 1 || recheck[0].Kind() != "readiness" {
+		t.Fatalf("changed environment did not queue fresh readiness: %+v", recheck)
+	}
+	sendReadiness("h-ok", hOK, recheck[0], []contract.ReadinessCheck{
+		{Check: "checkout", Target: moved, Status: contract.CheckStatusOk},
+		{Check: "remote", Target: "main", Status: contract.CheckStatusOk},
+		{Check: "forge-repo", Target: "taskqorg/prep-demo", Status: contract.CheckStatusOk},
+	}, true)
+	if got := byHost(readSetup())["h-ok"]; got.State != contract.ProjectSetupCheckStateReady || deref(got.ExecutionId) != recheck[0].ExecutionId() {
+		t.Fatalf("new environment did not acquire fresh proof: %+v", got)
+	}
+	checkPlacement("")
+
 }
 
 func TestProjectPreparationReviewDefectClasses(t *testing.T) {
@@ -519,13 +583,13 @@ func TestProjectPreparationReviewDefectClasses(t *testing.T) {
 
 func TestProjectPreparationUnknownChecksStayReady(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		extraCheck     *contract.ReadinessCheck
-		emitReadiness  bool
-		readinessOk    bool
-		wantState      contract.ProjectSetupCheckState
-		wantMissing    int
-		wantOwnerAsk   bool
+		name          string
+		extraCheck    *contract.ReadinessCheck
+		emitReadiness bool
+		readinessOk   bool
+		wantState     contract.ProjectSetupCheckState
+		wantMissing   int
+		wantOwnerAsk  bool
 	}{
 		{
 			name:          "unknown forge-merge with all other checks ok reads ready",

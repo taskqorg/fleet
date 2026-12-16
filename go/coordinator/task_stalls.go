@@ -1253,9 +1253,9 @@ func scheduledDecisionHeld(q *Request, taskID, questionID string, now time.Time)
 // placementMisfire: the run failed project-forge-unready on a host that its own frozen project settings list no
 // environment for.
 func placementMisfire(run *agentExecution) bool {
-	return placementMisfireIn(run, agentView[preparationSettings](agentView[projectSnapshot](run.ProjectSnapshot).Settings).Environments)
-}
-
-func placementMisfireIn(run *agentExecution, cos []projectEnvironment) bool {
-	return run.HostID != nil && strings.Contains(run.Error, "project-forge-unready") && hostLacksEnvironment(cos, *run.HostID)
+	if run == nil || deref(run.HostID) == "" || !strings.Contains(run.Error, "project-forge-unready") {
+		return false
+	}
+	settings := agentView[projectSnapshot](run.ProjectSnapshot).Settings
+	return jsonIsObject(settings) && hostLacksEnvironment(agentView[preparationSettings](settings).Environments, *run.HostID)
 }

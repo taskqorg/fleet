@@ -74,6 +74,54 @@ func shouldAutoPrepareProject(create bool, beforeSettings, afterSettings rawObje
 	return !before.Execution.Forge && after.Execution.Forge
 }
 
+func projectReadinessInputsChanged(before, after rawObject) bool {
+	return !sameJSON(before["repos"], after["repos"]) || !sameJSON(before["environments"], after["environments"])
+}
+
+func reverifyProjectReadiness(q *Request, projectID, sessionID string, settings rawObject) error {
+	hosts := map[string]bool{}
+	for _, env := range agentView[preparationSettings](settings).Environments {
+		if env.HostID == "" || hosts[env.HostID] {
+			continue
+		}
+		hosts[env.HostID] = true
+		known, err := knownHost(q, env.HostID)
+		if err != nil {
+			return err
+		}
+		if !known {
+			continue
+		}
+		if _, err := queueProjectReadiness(q, projectID, env.HostID, sessionID, settings, q.person.Email, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func projectReadinessPlacementWaits(q *Request, projectID string, settings rawObject) (map[string]bool, error) {
+	rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), projectID)
+	if err != nil {
+		return nil, err
+	}
+	waits := map[string]bool{}
+	for _, row := range rows {
+		if row.Kind != "readiness" {
+			continue
+		}
+		payload := recOf(json.RawMessage(row.CommandPayload))
+		if wrapped := recOf(payload["payload"]); len(wrapped) != 0 {
+			payload = wrapped
+		}
+		marked, _ := jsonBool(payload["verifyBeforePlacement"])
+		if marked && !projectReadinessInputsChanged(recOf(payload["project"]), settings) {
+			waits[deref(row.HostID)] = row.ExecutionState != db.ExecutionStateSucceeded ||
+				!agentView[contract.Readiness](json.RawMessage(row.ReadinessData)).Ok
+		}
+	}
+	return waits, nil
+}
+
 // startProjectPreparation dispatches prepare_checkout to every eligible online executor host
 // advertising prepare-checkout-v1. It never fails the caller when no host is online.
 func startProjectPreparation(q *Request, projectID string, settings rawObject, callerSession string, onlyUnready bool) error {
@@ -142,7 +190,7 @@ func settleProjectCheckoutFailed(q *Request, e *agentExecution, c agentCommand) 
 	if project == nil {
 		return nil
 	}
-	id, err := queueProjectReadiness(q, e.ProjectID, c.HostID, e.ReadinessOfSessionID, project, e.DirectedBy)
+	id, err := queueProjectReadiness(q, e.ProjectID, c.HostID, e.ReadinessOfSessionID, project, e.DirectedBy, false)
 	if err != nil {
 		return err
 	}

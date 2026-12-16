@@ -2144,8 +2144,8 @@ func (q *Queries) TaskProblemWake(ctx context.Context, problemIds []string) ([]s
 
 const taskRecoveryAdmit = `-- name: TaskRecoveryAdmit :exec
 UPDATE task_recovery SET
- turns=CASE WHEN $3::boolean THEN least(turns+1,2) ELSE turns+1 END,
- execution_id=$2,progress=coalesce($4::text[],'{}'::text[]),
+ turns=CASE WHEN $3::boolean THEN least($4::integer+1,2) ELSE $4::integer+1 END,
+ execution_id=$2,progress=coalesce($5::text[],'{}'::text[]),
  explicit_retry=$3 WHERE task_id=$1
 `
 
@@ -2153,6 +2153,7 @@ type TaskRecoveryAdmitParams struct {
 	TaskID        string
 	ExecutionID   *string
 	ExplicitRetry bool
+	Turns         int32
 	Progress      []string
 }
 
@@ -2162,6 +2163,7 @@ func (q *Queries) TaskRecoveryAdmit(ctx context.Context, arg TaskRecoveryAdmitPa
 		arg.TaskID,
 		arg.ExecutionID,
 		arg.ExplicitRetry,
+		arg.Turns,
 		arg.Progress,
 	)
 	return err

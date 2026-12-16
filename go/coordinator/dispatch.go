@@ -1243,9 +1243,18 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	if design || requirements != nil && len(requirements.Profiles) > 0 && !slices.Contains(requirements.Profiles, prof.ID) {
 		requirements = nil
 	}
-	// The run needs the project's dev environment (execution.environment, read raw: the typed view omits it).
-	needsDevEnv := requirements != nil && deref(projectID) != "" &&
-		jsonIsObject(recOf(recOf(projectSettingsOf(q, *projectID))["execution"])["environment"])
+	worker := workerStart(sessionRole, prof.ID, queuedSettings)
+	needsCheckout := len(settings.Repos) != 0 && (x.Reviewer != "" || startRepo != "" || worker)
+	devEnvironment := recOf(recOf(snapSettings)["execution"])["environment"]
+	needsEnvironment := needsCheckout || requirements != nil && (requirements.Forge && publishes(e) || jsonIsObject(devEnvironment))
+	var projectReadinessWaits map[string]bool
+	if deref(projectID) != "" && needsEnvironment && len(settings.Environments) != 0 {
+		projectReadinessWaits, err = projectReadinessPlacementWaits(q, *projectID, queuedSettings)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var permissionProblems map[string]string
 	var mergeReadiness map[string]map[string]observedForgeCheck
 	needsMergeReadiness := requirements != nil && requirements.Forge && publishes(e) && deref(projectID) != "" &&
@@ -1500,12 +1509,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				a.clearPlacementDefects(q, "forge", "forge readiness passed")
 			}
-			// A forge run needs the project's checkout and repository on the host: a host outside the project's
-			// environments has neither and only ends in project-forge-unready (T-FLT-1155).
-			if deref(projectID) != "" && requirements != nil && needsHostEnvironment(requirements.Forge, publishes(e), needsDevEnv, cos, id) {
-				skip(RefusalHostReviewCheckout, id+" has no environment for project "+*projectID+"; add one in the project's environments", "host:"+id+":no-environment")
+			if projectID != nil && needsEnvironment && hostLacksEnvironment(cos, id) {
+				skip(RefusalHostReviewCheckout, id+" has no environment for project "+*projectID, missingProjectEnvironmentCause(id))
 				continue
 			}
+			if projectReadinessWaits[id] {
+				skip(RefusalHostPreparation, "Waiting for project readiness verification on "+id, "host:"+id+":preparation")
+				continue
+			}
+
 			if requirements != nil && requirements.Forge && publishes(e) {
 				code, reason, appRouteReady := hostProjectPublishingRefusal(k.caps[id], settings, id, appReady, publisherWait)
 				if code != "" {
@@ -1631,10 +1643,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					checkout = fallbackCheckout
 				}
 			}
-			// A worker start (role_defaults.go workerStart: by role or by the queued worker profile, any access) needs the
-			// project's checkout like a reviewer: a host without one only ends the run in no_worktree (T-FLT-1125).
-			worker := deref(projectID) != "" && workerStart(sessionRole, prof.ID, queuedSettings)
-			if (x.Reviewer != "" || startRepo != "" || worker) && len(settings.Repos) != 0 && checkout == "" {
+			if needsCheckout && checkout == "" {
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
 			}
@@ -3740,14 +3749,8 @@ func browserPlacementMissing(projectID, siteTargetID string, x browserExecution,
 	return siteTargetID != "" && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
 }
 
-// needsHostEnvironment: the run publishes through the forge or needs the project's dev environment, and the host has
-// no environment of the project.
-func needsHostEnvironment(forge, publishing, devEnv bool, cos []projectEnvironment, host string) bool {
-	return (forge && publishing || devEnv) && hostLacksEnvironment(cos, host)
-}
+func missingProjectEnvironmentCause(host string) string { return "host:" + host + ":no-environment" }
 
-// hostLacksEnvironment: the project declares environments and none is on this host. A project with none declared
-// places by its publisher route and FLEET_PROJECT_ROOTS alone (the checkout check above).
-func hostLacksEnvironment(cos []projectEnvironment, host string) bool {
-	return len(cos) > 0 && !slices.ContainsFunc(cos, func(c projectEnvironment) bool { return c.HostID == host })
+func hostLacksEnvironment(environments []projectEnvironment, host string) bool {
+	return !slices.ContainsFunc(environments, func(env projectEnvironment) bool { return env.HostID == host })
 }
