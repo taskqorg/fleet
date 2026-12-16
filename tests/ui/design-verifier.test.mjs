@@ -356,6 +356,7 @@ test('the verifier gives each original head its own receipt and fences the cumul
     fleet: { evidence: async () => { throw new Error('Fleet returned 503'); } } });
   assert.equal(fleetDown.conclusion, null);
   // The 15-minute clock is the verifier's own record per head (the mock runs carry no started_at).
+  await evaluate(unknown, { ...deps, rendererPending: true }); // opens the run the clock below measures
   const later = Date.now() + 16 * 60_000;
   const expired = await evaluate(unknown, { ...deps, rendererPending: true, now: () => later });
   assert.equal(expired.conclusion, 'action_required');
@@ -368,6 +369,13 @@ test('the verifier gives each original head its own receipt and fences the cumul
   assert.equal(changed.conclusion, null);
   assert.match(changed.reason, /unconfigured/);
   assert.notEqual(changed.checkRunId, expired.checkRunId);
+  // A direct conclusion (renderer outage) ends the pending run: a later new wait cause opens a new clock.
+  const outageDown = await evaluate(unknown, { ...deps, outage: outage(['pages/conversations/detail:default']),
+    rendererFailure: 'probe failed', now: () => later + 3000 });
+  assert.equal(outageDown.conclusion, 'action_required');
+  const afterDown = await evaluate(unknown, { ...deps, now: () => later + 3000 + 16 * 60_000 });
+  assert.equal(afterDown.conclusion, null);
+  assert.match(afterDown.reason, /unconfigured/);
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };

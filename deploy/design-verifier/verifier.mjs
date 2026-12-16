@@ -111,7 +111,10 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     return all;
   }
 
+  // True when settlePending concluded the check; its expired record is kept so a retry stays concluded.
+  let settled = false;
   function failed(err) {
+    settled = false;
     const blocked = err instanceof DesignBlocked || err instanceof ProtectedDesignRejection;
     const unavailable = err instanceof RendererUnavailable;
     conclusion = unavailable ? 'action_required' : blocked ? 'failure' : null;
@@ -185,6 +188,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
   async function settle() {
     if (conclusion !== null) return;
     ({ conclusion, reason: evidence.reason, confirm } = await settlePending(receipts, event.head, pendingKey, evidence.reason, now()));
+    settled = conclusion !== null;
   }
   await settle();
 
@@ -227,8 +231,9 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
     });
     await receipts.recordReadback(id, check);
     await confirm();
-    // A final conclusion ends the head's pending record; a provisional success that retries keeps it.
-    if (conclusion !== null && conclusion !== 'action_required') await receipts.clearPending(event.head).catch(() => {});
+    // Every conclusion ends the head's pending record, except the expired record settlePending itself wrote;
+    // a provisional success that retries keeps it.
+    if (conclusion !== null && !(conclusion === 'action_required' && settled)) await receipts.clearPending(event.head).catch(() => {});
     return { ...check, kind: event.kind, number: event.number, ref: event.ref, classification: evidence.classification,
       evidenceState, reason: evidence.reason };
   };
