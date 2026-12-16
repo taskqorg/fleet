@@ -668,13 +668,14 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 
 // botWakeProvenance is captured on admission and carried through queued turns.
 type botWakeProvenance struct {
-	Cause          string        `json:"cause"`
-	Name           string        `json:"name,omitempty"`
-	Revision       int32         `json:"revision,omitempty"`
-	Instance       int64         `json:"instance,omitempty"`
-	PMChange       *pmChangeWake `json:"pmChange,omitempty"`
-	FocusedProblem string        `json:"focusedProblem,omitempty"`
-	Addressed      bool          `json:"addressed,omitempty"`
+	PathInstruction *string       `json:"pathInstruction,omitempty"`
+	Cause           string        `json:"cause"`
+	Name            string        `json:"name,omitempty"`
+	Revision        int32         `json:"revision,omitempty"`
+	Instance        int64         `json:"instance,omitempty"`
+	PMChange        *pmChangeWake `json:"pmChange,omitempty"`
+	FocusedProblem  string        `json:"focusedProblem,omitempty"`
+	Addressed       bool          `json:"addressed,omitempty"`
 }
 
 func technicalBlockerWake(source, requestID string, wake *botWakeProvenance) bool {
@@ -716,6 +717,9 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	if t := req.Trigger; t != nil {
 		triggerID = t.ID
 		wake.Name, wake.Revision, wake.Instance = t.Name, t.Revision, t.CreatedAt.UnixMicro()
+		if req.Cause == "needs_you" {
+			wake.PathInstruction = &t.Text
+		}
 	}
 	s, err := botConversation(q, b, req.Thread)
 	if err != nil {

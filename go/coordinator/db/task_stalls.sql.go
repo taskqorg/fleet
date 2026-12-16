@@ -919,6 +919,16 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
 UNION ALL
+SELECT t.id, t.code, t.title, coalesce(p.phase_at,p.opened_at) AS stall_since,
+  'Review replan has no open decision'::text AS reason, 'review_replan'::text AS kind,
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 2 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
+FROM problem p JOIN task t ON t.id=p.data->>'taskId'
+WHERE p.state='open' AND p.source='review-convergence' AND p.data->>'escalated'='true'
+  AND t.state='waiting' AND t.wait_reason='review replan' AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now()) AND t.tombstoned_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id=p.question_id AND q.state='open' AND q.tombstoned_at IS NULL)
+  AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
+  AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
+UNION ALL
 SELECT t.id, t.code, t.title, x.since AS stall_since,
   coalesce(nullif(x.wait_reason,''),nullif(x.data->>'waitReason',''),'')::text AS reason,
   CASE WHEN x.host_offline THEN 'host_offline' ELSE x.state::text END AS kind, coalesce(x.host_id,'')::text AS host_id,

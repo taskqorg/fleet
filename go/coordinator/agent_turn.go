@@ -352,6 +352,9 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	}
 	if prov != nil {
 		e.LaunchTriggerID = prov.TriggerID
+		if prov.BotWake != nil {
+			e.PathInstruction = prov.BotWake.PathInstruction
+		}
 		if prov.AutomationSource != "" {
 			e.AutomationSource = "builtin:" + prov.AutomationSource
 		} else if prov.TriggerID == "" {
@@ -377,6 +380,14 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		if prov != nil && prov.BotWake != nil && e.BotContext != nil {
 			e.BotContext.Cause = prov.BotWake.Cause
 		}
+	}
+	// A pre-upgrade caller could supply an autostart request ID. Record the
+	// coordinator's own admission on the original execution, before it is stored.
+	if q.coordinatorAutostart && strings.HasPrefix(requestID, "start:autostart:") {
+		if e.rest == nil {
+			e.rest = recordRest{}
+		}
+		e.rest["coordinatorAutostart"] = jsonBytes(true)
 	}
 	if err := executionPut(q, &e); err != nil {
 		return none, err

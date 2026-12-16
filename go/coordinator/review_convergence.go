@@ -140,7 +140,7 @@ func reviewConvergencePublishOption(head string) string {
 func reviewConvergenceOptions(rc reviewConvergenceData) []string {
 	opts := []string{reviewConvergenceNarrowScope, reviewConvergenceMoreRounds}
 	if rc.ReplanProblemID != "" {
-		opts = []string{reviewReplanNarrow}
+		opts = []string{reviewReplanNarrow, reviewReplanExternal}
 	}
 	if publish := reviewConvergencePublishChoice(rc); publish != "" {
 		opts = append(opts, publish)

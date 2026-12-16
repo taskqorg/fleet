@@ -3106,6 +3106,15 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
       AND p.data->'change'->>'appliedAction' IS DISTINCT FROM 'Cancel'))
   )
   OR EXISTS (
+   -- Repair old and newly withdrawn replan decisions with no live answer.
+   SELECT 1 FROM problem p JOIN question qn ON qn.id=p.question_id
+   WHERE p.cause='review-nonconvergent:'||t.id AND p.source='review-convergence'
+    AND t.wait_reason='review replan' AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now())
+    AND p.state='open' AND p.tombstoned_at IS NULL AND p.data->>'escalated'='true'
+    AND NOT (p.data ? 'appliedAt') AND coalesce(p.data->'change'->>'closePending','false')='false'
+    AND qn.state='withdrawn' AND qn.task_id=t.id
+  )
+  OR EXISTS (
    -- Repair a missed terminal wake for a replan without a proposal.
    SELECT 1 FROM problem p JOIN execution e ON e.id=p.data->>'executionId'
    WHERE p.cause='review-nonconvergent:'||t.id AND p.source='review-convergence'

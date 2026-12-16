@@ -63,11 +63,27 @@ func adoptCurrentProject(q *Request, e *dispatchExecution) error {
 		return nil
 	}
 	raw, now, stale, err := currentProjectOf(q, e)
-	if err != nil || !stale {
+	if err != nil {
 		return err
 	}
 	if frozen, err := pipelineSession(q, e); err != nil || frozen {
 		return err
+	}
+	if !stale {
+		// The snapshot is current, but the session's role may have been remapped after it started: the first run
+		// follows the role as it maps now (a snapshot taken at enqueue does not prove the profile is current).
+		claimed, err := claimRow(q, e.ID)
+		if err != nil || claimed == nil {
+			return err
+		}
+		if err := adoptRoleProfile(q, claimed); err != nil {
+			return err
+		}
+		if err := executionPut(q, claimed); err != nil {
+			return err
+		}
+		*e = *claimed
+		return nil
 	}
 	claimed, err := claimRow(q, e.ID)
 	if err != nil || claimed == nil {
@@ -109,8 +125,7 @@ func adoptRoleProfile(q *Request, e *dispatchExecution) error {
 	if to == "" || to == s.RoleProfile {
 		return nil
 	}
-	turns, err := q.db().ExecutionTurnsOfSession(q.ctx(), s.ID)
-	if err != nil || len(turns) != 1 || turns[0].ID != e.ID {
+	if ok, err := roleChosenAndUnstarted(q, &s, e); err != nil || !ok {
 		return err
 	}
 	profile := roleProfile(q, to)
@@ -180,8 +195,24 @@ func takeBackStaleStart(q *Request, e *dispatchExecution) (bool, error) {
 	if e.Dispatch == nil || e.HostID == nil || e.State != "preparing" || isTrue(e.StopRequested) || !followsCurrentProject(e) {
 		return false, nil
 	}
-	if _, _, stale, err := currentProjectOf(q, e); err != nil || !stale {
+	reason := "project definition changed"
+	if _, _, stale, err := currentProjectOf(q, e); err != nil {
 		return false, err
+	} else if !stale {
+		// The project is unchanged; a generated brief whose task changed since placement is stale too (T-FLT-1142).
+		old, err := queuedBriefStale(q, e)
+		if err != nil {
+			return false, err
+		}
+		reason = "task brief changed"
+		if !old {
+			// A task edit that adds the browser requirement after placement on a profile without the grant: place it again
+			// under the browser rule rather than hand out a start that cannot have it (T-FLT-1142).
+			if need, granted := runBrowserState(q, e.ID); !need || granted {
+				return false, nil
+			}
+			reason = "task now requires the browser"
+		}
 	}
 	s, err := dispatchSessionByID(q, e.SessionID)
 	if err != nil || deref(s.PipelineRunID) != "" {
@@ -221,7 +252,6 @@ func takeBackStaleStart(q *Request, e *dispatchExecution) (bool, error) {
 	e.WorkspaceSnapshot = nil
 	var placed resolvedAccount
 	_ = json.Unmarshal(e.EffectiveAccount, &placed)
-	const reason = "project definition changed"
 	return true, requeueStart(q, e, placed, reason, "replaced before hand-out: "+reason)
 }
 
@@ -282,4 +312,55 @@ func sessionRunProfile(q *Request, s *agentSession, firstTurn bool) (runProfile,
 		r.Harness, r.Model, r.Effort = "", "", nil
 	}
 	return r, true, nil
+}
+
+// roleMappingRemoved: the first run of a session whose profile its role chose, and the project no longer maps that role.
+// The old profile is not run on a role the project dropped: the run waits and names the missing mapping.
+func roleMappingRemoved(q *Request, e *dispatchExecution) (string, error) {
+	if !followsCurrentProject(e) {
+		return "", nil
+	}
+	s, err := sessionByID(q, e.SessionID)
+	if err != nil || s.RoleProfile == "" || s.Role == "" || s.ReviewChoice != "" || s.NativeSessionID != "" {
+		return "", err
+	}
+	if presetSettingsOf(projectSettingsOf(q, s.ProjectID)).Roles[s.Role] != "" {
+		return "", nil
+	}
+	if ok, err := roleChosenAndUnstarted(q, &s, e); err != nil || !ok {
+		return "", err
+	}
+	return "Project " + s.ProjectID + " no longer maps the role " + s.Role + " to a profile; map the role again or start the work with an explicit profile", nil
+}
+
+// roleChosenAndUnstarted: the session still holds the profile its role chose (a later session_transition or explicit
+// choice replaced it otherwise) and no run of it has started. A turn cancelled before a host started it does not count:
+// the evidence is a started run, never the number of rows.
+func roleChosenAndUnstarted(q *Request, s *agentSession, e *dispatchExecution) (bool, error) {
+	if ac, ok := s.profile(); !ok || ac.ID != s.RoleProfile {
+		return false, nil
+	}
+	turns, err := q.db().ExecutionTurnsOfSession(q.ctx(), s.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, t := range turns {
+		if t.ID != e.ID && t.Started {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// queuedBriefStale: the run's generated first-turn text no longer matches its task (refreshQueuedBrief would rewrite it).
+func queuedBriefStale(q *Request, e *dispatchExecution) (bool, error) {
+	if e.TaskID == nil || e.Dispatch == nil || e.Dispatch.Reviewer != "" || e.ExperimentID != nil {
+		return false, nil
+	}
+	probe, d := *e, *e.Dispatch
+	probe.Dispatch = &d
+	if err := refreshQueuedBrief(q, &probe); err != nil {
+		return false, err
+	}
+	return deref(d.Input) != deref(e.Dispatch.Input), nil
 }

@@ -679,6 +679,17 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			capability, missing := contract.MissingCapability(caps, contract.StartNeeds{ReadOnly: cv.Kind == "start" && readOnly,
 				RetentionTeardown: row.RetentionTeardown, ReleaseWorkspace: row.ReleaseWorkspace, Branchless: isBool && !branch && !isNull(row.PayloadProjectID), WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments, ReviewBundle: row.ReviewBundle,
 				AntigravitySandboxWrite: cv.Kind == "start" && !readOnly && antigravityNeedsSandboxWrite(row.AntigravityConfig)})
+			if !missing && cv.Kind == "start" && (!contract.HasCapability(caps, string(contract.CapabilityAgentSiteAccessV1)) ||
+				!contract.HasCapability(caps, contract.ToolCapability("browser"))) {
+				// The host was placed with the browser and lost the capability since: handing the start out would strip a
+				// grant the run requires (fenceLegacySiteCommand). Recheck here, before the first handout (T-FLT-1142).
+				if need, granted := runBrowserState(wq, cv.ExecutionID); need && granted {
+					capability, missing = contract.CapabilityAgentSiteAccessV1, true
+					if contract.HasCapability(caps, string(contract.CapabilityAgentSiteAccessV1)) {
+						capability = contract.Capability(contract.ToolCapability("browser"))
+					}
+				}
+			}
 			if missing && !cv.firstStart() {
 				continue
 			}
