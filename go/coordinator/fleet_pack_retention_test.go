@@ -11,11 +11,49 @@ import (
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+func TestPublishingPackDependencyLongRead(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	task, session, source := newID(), newID(), newID()
+	lifecycleTask(t, env, task, session, source, "succeeded")
+	parent, child, unrelated, command := newID(), newID(), newID(), newID()
+	host := projectpublisher.Executor
+	childHead := strings.Repeat("b", 40)
+	err := env.app.store.Write(env.ctx, nil, nil, func(q *Request) error {
+		for _, fixture := range []struct {
+			id, head string
+			base     *string
+		}{{parent, strings.Repeat("a", 40), nil}, {child, childHead, &parent}, {unrelated, strings.Repeat("c", 40), nil}} {
+			if err := q.db().ArtInsert(q.ctx(), db.ArtInsertParams{
+				ID: fixture.id, ProjectID: ptr("fleet"), Scope: "prod", ContentHash: sha256hex([]byte(fixture.id)),
+				Size: 23, Name: "publishing-" + fixture.head + ".pack", MediaType: projectpublisher.PackMediaType,
+				ExecutionID: &source, TaskID: &task, Role: "diagnostic", State: "stored", DerivedFromArtifactID: fixture.base,
+			}); err != nil {
+				return err
+			}
+		}
+		return commandPut(q, &agentCommand{ID: command, Kind: "publishing", HostID: host, Status: "started",
+			Payload: jsonBytes(contract.PublishingCommandPayload{
+				Action: "publish_draft", ProjectId: "fleet", PackArtifactId: &child, ExpectedHeadSha: &childHead,
+			})})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+	for artifact, allowed := range map[string]bool{child: true, parent: true, unrelated: false} {
+		row, err := hostMayRead(q, &contract.HostArtifactGetRequest{HostId: host, ArtifactId: artifact, CommandId: &command})
+		if got := err == nil && row != nil && row.ID == artifact; got != allowed {
+			t.Errorf("long publishing read of %s = %v (%v), want %v", artifact, got, err, allowed)
+		}
+	}
+}
 
 func TestFleetPackRetentionInventory(t *testing.T) {
 	dir := t.TempDir()

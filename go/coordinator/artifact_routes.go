@@ -326,7 +326,12 @@ func hostMayRead(q *Request, b *contract.HostArtifactGetRequest) (*Artifact, err
 				var publication contract.PublishingCommandPayload
 				if !siteScreenshot && hostID == projectpublisher.Executor && json.Unmarshal(c.Payload, &publication) == nil &&
 					publication.ProjectId == "fleet" && projectpublisher.PushAction(publication.Action) {
-					allowed, err := publishingPackCommandRead(q, publication, x.ID)
+					var allowed bool
+					err := a.store.Read(ctx, q, func(read *Request) error {
+						var err error
+						allowed, err = publishingPackCommandRead(read, publication, x.ID)
+						return err
+					})
 					if err != nil || allowed {
 						return x, err
 					}
