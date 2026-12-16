@@ -1698,6 +1698,7 @@ func (q *Queries) TaskLiveCheckAttestations(ctx context.Context, taskID string) 
 const taskLivenessDue = `-- name: TaskLivenessDue :many
 SELECT t.id FROM task t
 WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL AND t.held_by IS NULL
+ AND (t.not_before IS NULL OR t.not_before <= now())
  AND t.updated_at<=$1::timestamptz
  AND ($2::text IS NULL OR t.id=$2::text)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.tombstoned_at IS NULL

@@ -2922,6 +2922,11 @@ func scheduledWait(t db.Task) *string {
 	return strPtr("scheduled until " + t.NotBefore.UTC().Format("2006-01-02 15:04") + " UTC")
 }
 
+// scheduledAhead: the task's start time lies after now, so nothing starts, retries or raises a Problem for it.
+func scheduledAhead(t db.Task, now time.Time) bool {
+	return t.NotBefore != nil && t.NotBefore.After(now)
+}
+
 // pgTime: a nullable time as a nullable query argument.
 func pgTime(t *time.Time) pgtype.Timestamptz {
 	if t == nil {

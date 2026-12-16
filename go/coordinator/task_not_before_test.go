@@ -115,3 +115,51 @@ func TestTaskWaitingHoldAndReschedule(t *testing.T) {
 		t.Fatalf("release of a held waiting task: %v", released.State)
 	}
 }
+
+// Requirement: a task scheduled ahead is not recovered, not audited as idle and not named "Moving" before its time.
+// Risk: the lifecycle wake that task_update queues restarts a stopped turn early, or the idle audit raises a Problem.
+func TestTaskNotBeforeBlocksRecoveryAndIdleAudit(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, run, "running")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world' WHERE id=$1", taskID)
+	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='cancelled',observation='confirmed' WHERE id=$1", run)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2,not_before=now()+interval '1 day' WHERE id=$1`, taskID, awaitingRecovery)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
+		t.Fatal(err)
+	}
+	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+	var turns int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_recovery WHERE task_id=$1 AND turns>0`, taskID).Scan(&turns); err != nil || turns != 0 {
+		t.Fatalf("a recovery turn started before notBefore: %d %v", turns, err)
+	}
+	idle := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,not_before) VALUES($1,'idle scheduled','hello-world','queued',now()+interval '1 day')`, idle)
+	due := func() int {
+		var ids []string
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			var err error
+			ids, err = q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{IdleBefore: pgTime(ptr(time.Now().Add(time.Hour))), TaskID: &idle})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return len(ids)
+	}
+	if due() != 0 {
+		t.Fatal("idle audit selects a scheduled task")
+	}
+	lifecycleSQL(t, e, `UPDATE task SET not_before=NULL WHERE id=$1`, idle)
+	if due() != 1 {
+		t.Fatal("control: the idle audit does not select the unscheduled task")
+	}
+	var out *contract.TaskOutcomeFacts
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		out = projectTaskOutcome(task, "not_delivered", false, taskProofObservation{})
+		return err
+	}); err != nil || out == nil || len(deref(out.Reason)) < 15 || deref(out.Reason)[:15] != "scheduled until" {
+		t.Fatalf("outcome reason: %+v %v", out, err)
+	}
+}

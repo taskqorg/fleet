@@ -388,6 +388,7 @@ A task carries an optional `notBefore` (UTC, RFC 3339), set with `task_create` o
 
 - Before `notBefore` the queue does not start the task and the stall pass records no stall for it, so a waiting task raises no Problem and no automatic retry runs. Views show the wait reason `scheduled until <time> UTC` for a `queued` or `waiting` task; `notBefore` itself is returned as `notBefore`.
 - Rescheduling a `waiting` task with `task_update {notBefore}` keeps its state. When the time passes, the stall pass sees it again and the recovery retry runs: the new `notBefore` is part of the retry signature, so the earlier "same blocker already retried" refusal no longer applies.
+- The lifecycle wakes (recovery restart, Problem-resolution continuation), the idle liveness audit and the system stall check all skip a task before its `notBefore`; the wake is retried at that time.
 - A `waiting` task can be held with `task_hold` (see [fleet-pm-agent.md §4](../designs/fleet-pm-agent.md)); release returns it to `waiting`. A task waiting for its review replan cannot be held.
 
 ### Task retry

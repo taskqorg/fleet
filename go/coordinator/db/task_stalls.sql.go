@@ -126,6 +126,7 @@ const systemWorkStall = `-- name: SystemWorkStall :one
 SELECT (EXISTS (
   SELECT 1 FROM task t
   WHERE t.state IN ('queued','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+    AND (t.not_before IS NULL OR t.not_before <= now())
     AND t.state_at <= $1::timestamptz
     AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task dep ON dep.id=d.depends_on_task_id
       WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(dep.id))

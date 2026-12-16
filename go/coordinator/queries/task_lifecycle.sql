@@ -996,6 +996,7 @@ ON CONFLICT (id) DO NOTHING;
 -- name: TaskLivenessDue :many
 SELECT t.id FROM task t
 WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL AND t.held_by IS NULL
+ AND (t.not_before IS NULL OR t.not_before <= now())
  AND t.updated_at<=sqlc.arg(idle_before)::timestamptz
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.tombstoned_at IS NULL

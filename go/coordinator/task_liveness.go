@@ -90,6 +90,9 @@ func deliverProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.
 	if t.State == db.TaskStatePaused || t.HeldBy != nil {
 		return "task paused or held", now.Add(time.Minute), nil
 	}
+	if scheduledAhead(t, now) {
+		return "scheduled", *t.NotBefore, nil
+	}
 	p, err := q.db().ProblemGet(q.ctx(), w.SourceID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "Problem unavailable", time.Time{}, nil

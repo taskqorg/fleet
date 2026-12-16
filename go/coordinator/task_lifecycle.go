@@ -690,6 +690,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if !openTask[string(t.State)] {
 		return "task closed", time.Time{}, nil
 	}
+	if scheduledAhead(t, now) {
+		return "scheduled", *t.NotBefore, nil
+	}
 	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
 		return "", time.Time{}, err
 	}
