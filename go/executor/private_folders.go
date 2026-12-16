@@ -20,7 +20,8 @@ import (
 var privateHomeDirs = []string{"Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies",
 	"Library/Photos", "Library/Mobile Documents", "Library/Application Support/AddressBook", "Library/Messages"}
 
-// privateFoldersFor is the list for one home: its private folders and /Volumes (network volumes and external disks).
+// privateFoldersFor is the list for one home: its private folders, /Volumes (network volumes and external disks) and
+// the autofs maps /home and /net, which macOS counts as network volumes (a read raises the "network volume" dialog).
 func privateFoldersFor(home string) []string {
 	var out []string
 	if home != "" {
@@ -28,7 +29,7 @@ func privateFoldersFor(home string) []string {
 			out = append(out, filepath.Join(home, d))
 		}
 	}
-	return append(out, "/Volumes")
+	return append(out, "/Volumes", "/home", "/net")
 }
 
 // privateFolders is the list that applies on this host: macOS only, for the executor user's home.

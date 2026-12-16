@@ -5,6 +5,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -29,6 +30,12 @@ func hostPathsUnder(parents []string, skip []string) []string {
 	return out
 }
 
+// hostPathsReadDir and hostPathsStat are the scan's only file system calls (a var so a test can refuse or hang them).
+var (
+	hostPathsReadDir = os.ReadDir
+	hostPathsStat    = os.Stat
+)
+
 func hostPathsScan(parents []string, skip []string) ([]string, bool) {
 	out := []string{"/"}
 	full := false
@@ -43,9 +50,10 @@ func hostPathsScan(parents []string, skip []string) ([]string, bool) {
 	for _, parent := range parents {
 		homes := []string{parent}
 		if parent != "/root" {
-			entries, err := os.ReadDir(parent)
+			entries, err := hostPathsReadDir(parent)
 			if err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
+					fmt.Fprintf(os.Stderr, "executor: host paths: %s unreadable, its homes are unobserved: %v\n", parent, err)
 					add(parent + "/*") // an unreadable /home or /Users: its homes are unobserved and pass
 				}
 				continue
@@ -56,10 +64,10 @@ func hostPathsScan(parents []string, skip []string) ([]string, bool) {
 			}
 		}
 		for _, home := range homes {
-			if st, err := os.Stat(home); err != nil || !st.IsDir() || slices.Contains(skip, home) || !add(home) {
+			if st, err := hostPathsStat(home); err != nil || !st.IsDir() || slices.Contains(skip, home) || !add(home) {
 				continue
 			}
-			kids, err := os.ReadDir(home)
+			kids, err := hostPathsReadDir(home)
 			if err != nil {
 				add(home + "/*")
 				continue
