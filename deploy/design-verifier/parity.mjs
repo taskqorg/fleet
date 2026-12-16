@@ -235,10 +235,13 @@ export function vmBackendConfigured() {
 
 export async function measureImpact(event, paths, git, evidence, read = readTrusted) {
   let policy;
+  // Prose needs no policy: with no policy file it is nonvisual.
+  if (paths.every(proseApp)) {
+    try { readPolicy(read); }
+    catch (err) { if (err.code === 'ENOENT') return { ...event, paths: Object.fromEntries(paths.map(path => [path, []])) }; }
+  }
   try { policy = loadPolicy(read); }
   catch (err) {
-    // Prose needs no policy: with no policy file it is nonvisual.
-    if (err.code === 'ENOENT' && paths.every(proseApp)) return { ...event, paths: Object.fromEntries(paths.map(path => [path, []])) };
     if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent for ' + paths[0]);
     throw new VerificationWait('The protected route policy could not be loaded');
   }

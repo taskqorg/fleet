@@ -116,6 +116,59 @@ test('image policy registration preserves the legacy policy used by the rollback
   assert.equal(loadPolicy(read).hash, legacy.hash);
 });
 
+// T-FLT-1128 acceptance 4: exact lines keep working for rendered-app files, including allowlisted ones outside
+// app/src, and override the rule; an outside file the app only imports can map to no visual case.
+test('exact parity lines override the rendered-app rule', async () => {
+  const scope = 'pages/conversations/example:default';
+  const scenario = { start: '/conversations/C-TST-1', target: '/conversations/C-TST-1', flow: 'direct', landmark: 'main',
+    recipe: 'a'.repeat(64), sourceSha256: 'b'.repeat(64),
+    responses: [{ op: 'session_view', request: { sessionId: 'invented' }, reply: { head: {} }, required: true }] };
+  const before = '100644:' + '1'.repeat(64), after = '100644:' + '2'.repeat(64);
+  const line = (path, cases) => ({ path, before, after, cases, reason: 'fixture line' });
+  const lines = [line('app/sw.js', [scope]), line('package.json', [scope]), line('packages/ui/src/tokens.ts', [scope]),
+    line('docs/design-system/tokens.md', [scope]), line('app/src/README.md', [scope]), line('contracts/shared.ts', []),
+    line('contracts/visual.ts', [scope])];
+  const policy = Buffer.from(JSON.stringify({ version: 1, paths: lines, cases: { [scope]: scenario } }));
+  const read = path => {
+    if (path === '/etc/fleet-design-verifier/parity.json') return policy;
+    throw Object.assign(new Error('fixture absent'), { code: 'ENOENT' });
+  };
+  const head = 'c'.repeat(40);
+  const git = { diffBase: async () => 'd'.repeat(40), fingerprint: async rev => rev === head ? after : before };
+  const measure = async paths => ({ ...(await measureImpact({ head }, paths, git, {}, read)).paths });
+  const mapped = ['app/sw.js', 'package.json', 'packages/ui/src/tokens.ts', 'docs/design-system/tokens.md', 'app/src/README.md'];
+  assert.deepEqual(await measure(mapped), Object.fromEntries(mapped.map(path => [path, [scope]])));
+  assert.deepEqual(await measure(['app/README.md', 'contracts/shared.ts']), { 'app/README.md': [], 'contracts/shared.ts': [] });
+  await assert.rejects(measure(['contracts/visual.ts']), /normal app fixture does not execute this visual input: contracts\/visual\.ts/);
+  await assert.rejects(measure(['app/src/a.tsx']), /no matching content mapping for app\/src\/a\.tsx/);
+});
+
+// T-FLT-1128: the Git worker walks the exact head's tree, not the working copy.
+test('the verifier repository lists outside files the app imports at one head', async t => {
+  const path = mkdtempSync(join(tmpdir(), 'fleet-app-imports-'));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const run = (...args) => execFileSync('git', args, { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  run('init', '-q', '-b', 'main');
+  run('config', 'user.email', 'verifier-fixture@example.invalid');
+  run('config', 'user.name', 'Verifier fixture');
+  for (const dir of ['app/src', 'contracts', 'deploy']) mkdirSync(join(path, dir), { recursive: true });
+  writeFileSync(join(path, 'app/src/main.tsx'), "import { x } from '../../contracts/shared';\nexport default x;\n");
+  writeFileSync(join(path, 'contracts/shared.ts'), "export const x = 1;\n");
+  writeFileSync(join(path, 'deploy/run.mjs'), "import '../contracts/other.ts';\n");
+  writeFileSync(join(path, 'contracts/other.ts'), "export {};\n");
+  run('add', '.');
+  run('commit', '-qm', 'fixture');
+  const head = run('rev-parse', 'HEAD');
+  const git = openRepository(path);
+  execFileSync('git', ['fetch', '-q', '--no-tags', path, '+refs/heads/*:refs/heads/*'], { cwd: git.dir, stdio: 'ignore' });
+  // The isolated Git worker fails closed when a descendant outlives it: the parser must leave no child process.
+  const children = () => spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).sort();
+  const before = children();
+  assert.deepEqual(await git.appImports(head), ['contracts/shared.ts']);
+  assert.deepEqual(children(), before);
+  assert.deepEqual(await openAsyncRepository(path).appImports(head), ['contracts/shared.ts']);
+});
+
 // T-FLT-181: exercise the real Git diff, complete queue membership, disk receipts and Check Run adapter together.
 // Fixture GitHub replies cannot qualify a live provider installation.
 test('the verifier gives each original head its own receipt and fences the cumulative merge group', async t => {
@@ -557,57 +610,4 @@ test('lost mint response emits uncertainty without claiming token revocation', a
     await assert.rejects(mintDesignToken(async () => { throw Object.assign(Error('server failed'), { status:503 }); }, '/fixture', 'redacted', {}));
     assert.match(lines[0], /issuance outcome unconfirmed/);
   } finally { console.error = original; }
-});
-
-// T-FLT-1128 acceptance 4: exact lines keep working for rendered-app files, including allowlisted ones outside
-// app/src, and override the rule; an outside file the app only imports can map to no visual case.
-test('exact parity lines override the rendered-app rule', async () => {
-  const scope = 'pages/conversations/example:default';
-  const scenario = { start: '/conversations/C-TST-1', target: '/conversations/C-TST-1', flow: 'direct', landmark: 'main',
-    recipe: 'a'.repeat(64), sourceSha256: 'b'.repeat(64),
-    responses: [{ op: 'session_view', request: { sessionId: 'invented' }, reply: { head: {} }, required: true }] };
-  const before = '100644:' + '1'.repeat(64), after = '100644:' + '2'.repeat(64);
-  const line = (path, cases) => ({ path, before, after, cases, reason: 'fixture line' });
-  const lines = [line('app/sw.js', [scope]), line('package.json', [scope]), line('packages/ui/src/tokens.ts', [scope]),
-    line('docs/design-system/tokens.md', [scope]), line('app/src/README.md', [scope]), line('contracts/shared.ts', []),
-    line('contracts/visual.ts', [scope])];
-  const policy = Buffer.from(JSON.stringify({ version: 1, paths: lines, cases: { [scope]: scenario } }));
-  const read = path => {
-    if (path === '/etc/fleet-design-verifier/parity.json') return policy;
-    throw Object.assign(new Error('fixture absent'), { code: 'ENOENT' });
-  };
-  const head = 'c'.repeat(40);
-  const git = { diffBase: async () => 'd'.repeat(40), fingerprint: async rev => rev === head ? after : before };
-  const measure = async paths => ({ ...(await measureImpact({ head }, paths, git, {}, read)).paths });
-  const mapped = ['app/sw.js', 'package.json', 'packages/ui/src/tokens.ts', 'docs/design-system/tokens.md', 'app/src/README.md'];
-  assert.deepEqual(await measure(mapped), Object.fromEntries(mapped.map(path => [path, [scope]])));
-  assert.deepEqual(await measure(['app/README.md', 'contracts/shared.ts']), { 'app/README.md': [], 'contracts/shared.ts': [] });
-  await assert.rejects(measure(['contracts/visual.ts']), /normal app fixture does not execute this visual input: contracts\/visual\.ts/);
-  await assert.rejects(measure(['app/src/a.tsx']), /no matching content mapping for app\/src\/a\.tsx/);
-});
-
-// T-FLT-1128: the Git worker walks the exact head's tree, not the working copy.
-test('the verifier repository lists outside files the app imports at one head', async t => {
-  const path = mkdtempSync(join(tmpdir(), 'fleet-app-imports-'));
-  t.after(() => rmSync(path, { recursive: true, force: true }));
-  const run = (...args) => execFileSync('git', args, { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  run('init', '-q', '-b', 'main');
-  run('config', 'user.email', 'verifier-fixture@example.invalid');
-  run('config', 'user.name', 'Verifier fixture');
-  for (const dir of ['app/src', 'contracts', 'deploy']) mkdirSync(join(path, dir), { recursive: true });
-  writeFileSync(join(path, 'app/src/main.tsx'), "import { x } from '../../contracts/shared';\nexport default x;\n");
-  writeFileSync(join(path, 'contracts/shared.ts'), "export const x = 1;\n");
-  writeFileSync(join(path, 'deploy/run.mjs'), "import '../contracts/other.ts';\n");
-  writeFileSync(join(path, 'contracts/other.ts'), "export {};\n");
-  run('add', '.');
-  run('commit', '-qm', 'fixture');
-  const head = run('rev-parse', 'HEAD');
-  const git = openRepository(path);
-  execFileSync('git', ['fetch', '-q', '--no-tags', path, '+refs/heads/*:refs/heads/*'], { cwd: git.dir, stdio: 'ignore' });
-  // The isolated Git worker fails closed when a descendant outlives it: the parser must leave no child process.
-  const children = () => spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).sort();
-  const before = children();
-  assert.deepEqual(await git.appImports(head), ['contracts/shared.ts']);
-  assert.deepEqual(children(), before);
-  assert.deepEqual(await openAsyncRepository(path).appImports(head), ['contracts/shared.ts']);
 });

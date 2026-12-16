@@ -111,7 +111,7 @@ export function openRepository(state) {
     },
     // Files outside the rendered-app prefixes that the app imports at this head (static import walk).
     async appImports(head) {
-      if (!sha(head)) throw new VerificationWait('Invalid import graph revision');
+      if (!sha(head)) throw new VerificationWait('Invalid import graph revision', 'git-import-revision');
       const files = new TextDecoder('utf-8', { fatal: true }).decode(git('ls-tree', '-r', '-z', '--name-only', '--full-tree', head))
         .split('\0').filter(sourcePath);
       return [...await appImports(files, path => blob(head, path)?.bytes.toString('utf8'))].sort();

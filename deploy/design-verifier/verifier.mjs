@@ -1,5 +1,5 @@
-import { ProtectedImpactUnverified, ProtectedDesignRejection, verifyProtectedDesignCandidate } from '../../packages/ui/scripts/design-protected.mjs';
 import { proseApp } from '../../packages/ui/scripts/design-impact.mjs';
+import { ProtectedImpactUnverified, ProtectedDesignRejection, verifyProtectedDesignCandidate } from '../../packages/ui/scripts/design-protected.mjs';
 import { DesignAbsent, DesignBlocked, QueueModeUnconfirmed, RendererUnavailable, VerificationWait } from './provider.mjs';
 
 const decision = ({ found, review, selected }) => ({
@@ -73,19 +73,28 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       // A scene or spec declared by the candidate cannot map its own impact.
       readSceneInventory: () => [],
       measureImpact: async (_event, paths) => {
+        // Prose (nonvisual unless an exact line says otherwise) reads the policy while the renderer is absent; an
+        // exact line that selects a visual case keeps the check pending.
+        if (!runner && !rendererFailure && outage && paths.every(proseApp)) {
+          const measured = await outage.impact(event, paths, git, visual);
+          policy = measured.policy;
+          if (Object.values(measured.paths).some(cases => cases.length)) {
+            if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable', 'renderer-unavailable');
+            throw new VerificationWait('Protected normal-route impact review is unconfigured for this change', 'impact-unconfigured');
+          }
+          return measured;
+        }
         if (!runner) {
-          const unavailable = () => rendererFailure ? new RendererUnavailable(`Visual parity is unavailable: ${rendererFailure}`)
-            : new VerificationWait(rendererPending ? 'Protected VM renderer is temporarily unavailable'
-              : 'Protected normal-route impact review is unconfigured for this change');
-          // The policy mapping needs no renderer: a nonvisual change is still nonvisual during an outage, and prose
-          // (nonvisual unless an exact line says otherwise) reads the policy the same way.
-          if (rendererFailure || (outage && paths.every(proseApp))) {
+          if (rendererFailure) {
+            // The policy mapping needs no renderer: a nonvisual change is still nonvisual during an outage.
             const measured = await outage.impact(event, paths, git, visual);
             policy = measured.policy;
-            if (Object.values(measured.paths).some(cases => cases.length)) throw unavailable();
+            if (Object.values(measured.paths).some(cases => cases.length))
+              throw new RendererUnavailable(`Visual parity is unavailable: ${rendererFailure}`);
             return measured;
           }
-          throw unavailable();
+          if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable');
+          throw new VerificationWait('Protected normal-route impact review is unconfigured for this change');
         }
         const measured = await runner.impact(event, paths, git, visual);
         policy = measured.policy;
