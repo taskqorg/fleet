@@ -48,6 +48,9 @@ func TestFleetProvisionPGWriteRecipe(t *testing.T) {
 		_ = os.RemoveAll(dir)
 	})
 	run("initdb", "-D", data, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-instructions", "--no-sync")
+	if err := os.WriteFile(filepath.Join(data, "pg_hba.conf"), []byte("local all postgres trust\nlocal all all scram-sha-256\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	run("pg_ctl", "-D", data, "-l", filepath.Join(dir, "log"), "-w", "-o", fmt.Sprintf("-k %s -p %s -c listen_addresses=", dir, port), "start")
 	psql := func(db, sql string) string {
 		t.Helper()
@@ -56,6 +59,7 @@ func TestFleetProvisionPGWriteRecipe(t *testing.T) {
 	psql("postgres", "CREATE DATABASE app")
 	psql("app", `CREATE TABLE events(id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text, name_len int GENERATED ALWAYS AS (length(name)) STORED);
 		CREATE TABLE sessions(token text); CREATE VIEW session_report AS SELECT token FROM sessions;
+		CREATE TABLE notes(id int);
 		CREATE TABLE email_sends(id int); CREATE TABLE app_users(id int PRIMARY KEY, email text, banned_until text, password_hash text);
 		INSERT INTO app_users VALUES (1, 'a@x', NULL, 'h'); INSERT INTO email_sends VALUES (1); INSERT INTO sessions VALUES ('s');
 		REVOKE CREATE ON SCHEMA public FROM PUBLIC`)
@@ -63,14 +67,30 @@ func TestFleetProvisionPGWriteRecipe(t *testing.T) {
 	shims := filepath.Join(dir, "bin")
 	_ = os.MkdirAll(shims, 0o755)
 	// runuser -u postgres -- psql ...: the superuser over the cluster's socket.
-	_ = os.WriteFile(filepath.Join(shims, "runuser"), []byte("#!/bin/bash\nshift 3\nexport PGUSER=postgres\nexec \"$@\"\n"), 0o755)
-	// psql -h 127.0.0.1 -p 5432 (the recipes' login as the grant's role): the same socket; trust stands in for scram.
-	_ = os.WriteFile(filepath.Join(shims, "psql"), fmt.Appendf(nil, "#!/bin/bash\nargs=()\nfor a in \"$@\"; do case \"$a\" in 127.0.0.1) args+=(%q) ;; 5432) args+=(%q) ;; *) args+=(\"$a\") ;; esac; done\nexec %q \"${args[@]}\"\n",
-		dir, port, filepath.Join(bin, "psql")), 0o755)
-	recipe := func(command string) (string, error) {
+	_ = os.WriteFile(filepath.Join(shims, "runuser"), fmt.Appendf(nil, "#!/bin/bash\nshift 3\nexec \"$@\" -h %q -p %q\n", dir, port), 0o755)
+	// Route the probe and its passfile entry to the fixture socket, leaving libpq's
+	// choice of user and password source to the unmodified client.
+	shim := fmt.Sprintf(`#!/bin/bash
+set -eu
+args=()
+for a in "$@"; do case "$a" in 127.0.0.1) args+=(%q) ;; 5432) args+=(%q) ;; *) args+=("$a") ;; esac; done
+if [[ -n "${PGPASSFILE:-}" ]]; then
+	umask 077
+	sed 's/^127\.0\.0\.1:5432:/*:*:/' "$PGPASSFILE" > %q
+	export PGPASSFILE=%q
+fi
+exec %q "${args[@]}"
+`, dir, port, filepath.Join(dir, "probe-pass"), filepath.Join(dir, "probe-pass"), filepath.Join(bin, "psql"))
+	if err := os.WriteFile(filepath.Join(shims, "psql"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const fixturePassword = "pw0123456789abcdefghijkl"
+	recipe := func(command string, env ...string) (string, error) {
 		cmd := osexec.Command("bash", "fleet-provision.sh")
-		cmd.Env = append(pgChildEnv(), "PATH="+shims+":"+os.Getenv("PATH"), "PGHOST="+dir, "PGPORT="+port, "SSH_ORIGINAL_COMMAND="+command)
-		cmd.Stdin = strings.NewReader("pw0123456789abcdefghijkl\n")
+		cmd.Env = append(pgChildEnv(), "PATH="+shims+":"+os.Getenv("PATH"), "PGUSER=postgres",
+			"PGPASSFILE=", "HOME="+dir, "SSH_ORIGINAL_COMMAND="+command)
+		cmd.Env = append(cmd.Env, env...)
+		cmd.Stdin = strings.NewReader(fixturePassword + "\n")
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -114,16 +134,25 @@ func TestFleetProvisionPGWriteRecipe(t *testing.T) {
 		}
 	}
 	// The read grant's recipe still makes a role that writes nothing.
-	if out, err := recipe("pg-user fleet_app_def456 app *,-sessions read"); err != nil {
+	if out, err := recipe("pg-user fleet_app_def456 app *,-sessions read", "PGOPTIONS=-c role=missing_fixture_role"); err != nil {
 		t.Fatalf("pg-user read: %v\n%s", err, out)
 	}
 	if got := priv("SELECT has_table_privilege('fleet_app_def456', 'events', 'INSERT')"); got != "f" {
 		t.Errorf("read role may insert: %s", got)
 	}
-	if out, err := recipe("probe-pg fleet_app_def456 app *,-sessions read"); err != nil || !strings.Contains(out, "write refused") {
-		t.Fatalf("probe-pg read: %v\n%s", err, out)
+	if err := os.WriteFile(filepath.Join(dir, ".pgpass"), []byte("*:*:app:fleet_app_abc123:"+fixturePassword+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	columnOnly := "*,-sessions,-email_sends,-events,%app_users:banned_until:!password_hash"
+	ambient := []string{"PGUSER=fleet_app_abc123", "PGPASSWORD=wrong-fixture-password"}
+	for _, table := range []string{"notes", "events"} {
+		if out, err := recipe("probe-pg fleet_app_def456 app "+table+" read", ambient...); err != nil || !strings.Contains(out, "write refused app."+table) {
+			t.Errorf("probe-pg read %s: %v\n%s", table, err, out)
+		}
+		if out, err := recipe("probe-pg fleet_app_abc123 app "+table+" read", ambient...); err == nil || !strings.Contains(out, "fleet_app_abc123 may write app."+table) {
+			t.Errorf("probe-pg accepted a writable grant on %s as read-only: %v\n%s", table, err, out)
+		}
+	}
+	columnOnly := "*,-sessions,-email_sends,-events,-notes,%app_users:banned_until:!password_hash"
 	if out, err := recipe("pg-user fleet_app_ghi789 app " + columnOnly + " write"); err != nil {
 		t.Fatalf("pg-user column-only writer: %v\n%s", err, out)
 	}

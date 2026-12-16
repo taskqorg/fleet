@@ -5,7 +5,7 @@
 # refuses anything else. Secrets (a database password) come on standard input, never as arguments.
 set -euo pipefail
 umask 022
-FLEET_PROVISION_VERSION=5
+FLEET_PROVISION_VERSION=6
 SELF=/usr/local/sbin/fleet-provision
 KEYS=/etc/ssh/fleet-keys
 ROOTS=/srv/fleet
@@ -55,7 +55,7 @@ pg_tables_valid() {
 }
 
 pg_root() { # the postgres superuser by peer authentication; SQL on standard input, never in arguments
-	(cd / && runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@")
+	(cd / && env -i PATH="$PATH" runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -U postgres "$@")
 }
 
 # pg_tables_split <tables>: sets PG_ALL (1 for *), PG_LIST (the named tables), PG_EXCLUDE (no access), PG_RO (read
@@ -95,9 +95,15 @@ pg_quote_list() {
 	printf '%s' "$out"
 }
 
-mysql_root() { # the server's administrative login: Debian's maintenance file when present, else root by socket
-	if [[ -r /etc/mysql/debian.cnf ]]; then mysql --defaults-file=/etc/mysql/debian.cnf "$@"; else mysql "$@"; fi
-}
+mysql_root() ( # Debian's maintenance file when present, else root by socket with local password and socket options
+	unset MYSQL_PWD MYSQL_UNIX_PORT
+	export MYSQL_TEST_LOGIN_FILE=/dev/null
+	if [[ -r /etc/mysql/debian.cnf ]]; then
+		mysql --defaults-file=/etc/mysql/debian.cnf "$@"
+	else
+		mysql --user=root --host=localhost --protocol=SOCKET "$@"
+	fi
+)
 
 read_password() {
 	local pw
@@ -315,15 +321,18 @@ SQL
 }
 
 # probe-pg <dbuser> <database> <tables> <level>: as the user over 127.0.0.1: reading the first granted table works; for
-# read, an insert of no rows in a read-write transaction is refused by privilege; each excluded table is refused.
-r_probe_pg() {
+# read, there is no INSERT privilege on that table; each excluded table is refused.
+r_probe_pg() (
 	local u=$1 database=$2 tables=$3 level=$4
 	want "$u" "$P_DBUSER" "database user"; want "$database" "$P_PGNAME" database; { pg_tables_valid "$tables" || die "bad tables: $tables"; }; want "$level" "$P_LEVEL" level
 	local pw; pw=$(read_password)
-	PROBE_PASS=$(mktemp); chmod 0600 "$PROBE_PASS"
-	trap 'rm -f "$PROBE_PASS"' RETURN
-	printf '127.0.0.1:5432:%s:%s:%s\n' "$database" "$u" "$pw" > "$PROBE_PASS"
-	as_user() { (cd / && PGPASSFILE="$PROBE_PASS" psql -X -q -A -t -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U "$u" -d "$database" -w "$@"); }
+	local passfile; passfile=$(mktemp); chmod 0600 "$passfile"
+	trap 'rm -f "$passfile"' EXIT
+	printf '127.0.0.1:5432:%s:%s:%s\n' "$database" "$u" "$pw" > "$passfile"
+	as_user() {
+		# Inherited libpq settings can override the password or redirect the connection.
+		(cd / && env -i PATH="$PATH" PGPASSFILE="$passfile" psql -X -q -A -t -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U "$u" -d "$database" -w "$@")
+	}
 	pg_tables_split "$tables"
 	local table t wt="" wrote=0
 	if [[ $PG_ALL == 1 ]]; then
@@ -375,9 +384,11 @@ r_probe_pg() {
 	done
 	if [[ "$level" == write && $wrote == 0 ]]; then die "probe: $u may write no table in $database"; fi
 	if [[ "$level" == read ]]; then
-		if printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$table" "$table" | as_user 2>/dev/null; then
-			die "probe: $u may write $database.$table"
-		fi
+		local result
+		result=$(printf "SELECT has_any_column_privilege('public.\"%s\"', 'INSERT');\n" "$table" | as_user) \
+			|| die "probe: cannot check insert privilege on $database.$table"
+		[[ "$result" != t ]] || die "probe: $u may write $database.$table"
+		[[ "$result" == f ]] || die "probe: cannot check insert privilege on $database.$table"
 		echo "write refused $database.$table"
 	fi
 	for t in "${PG_EXCLUDE[@]+"${PG_EXCLUDE[@]}"}"; do
@@ -385,7 +396,7 @@ r_probe_pg() {
 		echo "excluded refused $database.$t"
 	done
 	echo "ok probe-pg $u"
-}
+)
 
 # revoke-pg <dbuser> <database>: ends the user's sessions, drops its privileges and role, removes its pg_hba.conf lines.
 r_revoke_pg() {
@@ -410,31 +421,37 @@ r_revoke_mysql() {
 	echo "ok revoke-mysql $u"
 }
 
-# probe-mysql <dbuser> <database> <table|*> <level>: reading works; for read, an insert of no rows is refused (it
-# inserts nothing even when allowed, so a wrong grant changes no data).
-r_probe_mysql() {
+# probe-mysql <dbuser> <database> <table|*> <level>: reading works; for read, planning an insert is refused.
+r_probe_mysql() (
 	local u=$1 database=$2 table=$3 level=$4
 	want "$u" "$P_DBUSER" "database user"; want "$database" "$P_NAME" database; want "$table" "$P_TABLES" table; want "$level" "$P_LEVEL" level
 	local pw; pw=$(read_password)
 	local cnf; cnf=$(mktemp); chmod 0600 "$cnf"
-	trap 'rm -f "$cnf"' RETURN
-	printf '[client]\nuser=%s\npassword=%s\nhost=127.0.0.1\n' "$u" "$pw" > "$cnf"
+	trap 'rm -f "$cnf"' EXIT
+	printf '[client]\nuser=%s\npassword=%s\nhost=127.0.0.1\nport=3306\n' "$u" "$pw" > "$cnf"
+	as_user() {
+		# MySQL still reads .mylogin.cnf with --defaults-file unless redirected.
+		MYSQL_TEST_LOGIN_FILE=/dev/null mysql --defaults-file="$cnf" "$@"
+	}
 	if [[ "$table" == "*" ]]; then
-		table=$(mysql --defaults-extra-file="$cnf" -N -B -e "SHOW TABLES FROM $(sql_ident "$database")" | head -1)
+		table=$(as_user -N -B -e "SHOW TABLES FROM $(sql_ident "$database")" | head -1)
 		[[ -n "$table" ]] || die "probe: $u sees no table in $database"
 	fi
 	want "$table" "$P_NAME" table
-	mysql --defaults-extra-file="$cnf" -N -B -e "SELECT 1 FROM $(sql_ident "$database").$(sql_ident "$table") LIMIT 1" >/dev/null \
+	as_user -N -B -e "SELECT 1 FROM $(sql_ident "$database").$(sql_ident "$table") LIMIT 1" >/dev/null \
 		|| die "probe: $u cannot read $database.$table"
 	echo "read ok $database.$table"
 	if [[ "$level" == read ]]; then
-		if mysql --defaults-extra-file="$cnf" -e "INSERT INTO $(sql_ident "$database").$(sql_ident "$table") SELECT * FROM $(sql_ident "$database").$(sql_ident "$table") WHERE 1=0" 2>/dev/null; then
+		local result
+		if result=$(as_user -e "EXPLAIN INSERT INTO $(sql_ident "$database").$(sql_ident "$table") () VALUES ()" 2>&1); then
 			die "probe: $u may write $database.$table"
 		fi
+		[[ "$result" == *"ERROR 1142 (42000)"* || "$result" == *"ERROR 1143 (42000)"* ]] \
+			|| die "probe: cannot check insert privilege on $database.$table: $result"
 		echo "write refused $database.$table"
 	fi
 	echo "ok probe-mysql $u"
-}
+)
 
 # probe-files <user> <ro|rw>:<path>: the user reads a file under its chroot copy of path; for ro, creating one fails.
 r_probe_files() {
