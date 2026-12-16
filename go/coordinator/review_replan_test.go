@@ -1799,3 +1799,55 @@ func TestReviewReplanSavedDropReasonIsRechecked(t *testing.T) {
 		}
 	}
 }
+
+// T-FLT-1137: every non-convergence question goes to the task's managing bot (MASTER) first, never straight to
+// the owner, whether the proposal drops an owner line or the replan left no proposal.
+func TestReviewReplanEscalationGoesToManagingBotFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		proposal     bool
+	}{
+		{"dropped owner line", "The proposal drops this expected-outcome line: Keep this.", true},
+		{"no proposal", "The replan ended without a task_update.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			seedFleetReviewProject(t, e)
+			taskID, sid, eid := seedWriterTask(t, e, "Owner scope decision", "Keep this.\nOther.")
+			lifecycleSQL(t, e, `UPDATE execution SET state='failed', ended_at=now() WHERE id=$1`, eid)
+			lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ('invented-master','fleet',$1,1)`, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, duty)
+				VALUES ('invented-master',1,'invented-master','Routing','pm','','','{}'::jsonb)`)
+			lifecycleSQL(t, e, `INSERT INTO bot_task (bot_id,task_id,project_id,link_kind) VALUES ('invented-master',$1,'fleet','managed')`, taskID)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				task, err := taskLoad(q, taskID)
+				if err != nil {
+					return err
+				}
+				r := reviewReplan{TaskID: taskID, OldText: deref(task.ExpectedOutcome), ExecutionID: eid, Change: reviewConvergenceData{WriterSessionID: sid}}
+				if tc.proposal {
+					r.ProposedText = ptr("Other.")
+					r.Proposal = &contract.TaskReviewReplanProposal{Summary: "Narrowed"}
+				}
+				id, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Review replan", Data: r})
+				if err != nil {
+					return err
+				}
+				row, err := problemFind(q, id, "")
+				if err != nil {
+					return err
+				}
+				return reviewReplanEscalate(q, task, row, &r, tc.reason)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var holder, text string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to, text FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&holder, &text); err != nil {
+				t.Fatal(err)
+			}
+			if holder != "bot:invented-master" || !strings.Contains(text, tc.reason) {
+				t.Fatalf("question addressed to %q, text %q; want bot:invented-master naming %q", holder, text, tc.reason)
+			}
+		})
+	}
+}
