@@ -2523,20 +2523,6 @@ func createTask(q *Request, v newTask) (string, error) {
 	if strings.TrimSpace(v.Title) == "" || len([]rune(v.Title)) > 500 {
 		return "", fail(400, "Expected task title")
 	}
-	// A project that blocks the worker role (roles.worker "none") never runs a task: refuse it here, not in the queue.
-	if pid := deref(v.ProjectID); pid != "" && deref(v.BotID) == "" && roleBlocked(projectSettingsOf(q, pid), "worker") {
-		return "", fail(400, "Project "+pid+" blocks the worker role (roles.worker is none), so it cannot run a task. Remove the block in the project's roles to create tasks")
-	}
-	// Fleet's visual tasks also need the designer role (autostart waits on "no designer role" otherwise).
-	if pid := deref(v.ProjectID); pid == "fleet" && deref(v.BotID) == "" {
-		var cr struct {
-			VisualImpact string `json:"visualImpact"`
-		}
-		json.Unmarshal(v.CompletionRequirements, &cr)
-		if (cr.VisualImpact == "visual" || cr.VisualImpact == "unknown") && roleBlocked(projectSettingsOf(q, pid), "designer") {
-			return "", fail(400, "Project "+pid+" blocks the designer role (roles.designer is none), so it cannot run a visual task")
-		}
-	}
 	return insertTask(q, v)
 }
 
@@ -2631,6 +2617,20 @@ func insertTask(q *Request, v newTask) (string, error) {
 				err = fail(404, "Unknown project")
 			}
 			return "", err
+		}
+	}
+	// A project that blocks the worker role (roles.worker "none") never runs a task: refuse it here, not in the queue.
+	if pid := deref(v.ProjectID); pid != "" && linkKind != string(contract.BotTaskLinkKindManaged) && roleBlocked(projectSettingsOf(q, pid), "worker") {
+		return "", fail(400, "Project "+pid+" blocks the worker role (roles.worker is none), so it cannot run a task. Remove the block in the project's roles to create tasks")
+	}
+	// Fleet's visual tasks also need the designer role (autostart waits on "no designer role" otherwise).
+	if pid := deref(v.ProjectID); pid == "fleet" && linkKind != string(contract.BotTaskLinkKindManaged) {
+		var req struct {
+			VisualImpact string `json:"visualImpact"`
+		}
+		json.Unmarshal(cr, &req)
+		if (req.VisualImpact == "visual" || req.VisualImpact == "unknown") && roleBlocked(projectSettingsOf(q, pid), "designer") {
+			return "", fail(400, "Project "+pid+" blocks the designer role (roles.designer is none), so it cannot run a visual task")
 		}
 	}
 	var dependent db.Task

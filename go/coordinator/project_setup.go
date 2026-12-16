@@ -281,7 +281,7 @@ func projectSiteCaller(caller *contract.ProjectSiteAccessCaller, pid string, vie
 }
 
 func projectSetupFor(q *Request, pid string, settings rawObject, hosts []projectSetupHost, now int64) (contract.ProjectSetup, contract.ProjectSiteAccess) {
-	project := agentView[siteAccessProject](settings)
+	project := agentView[siteAccessProject](withResolvedRoles(q, settings)) // grants match the roles dispatch resolves
 	site, access := projectSiteSetup(q, pid, project, hosts, now)
 	checks := projectRepositorySetup(q, pid, agentView[runSettings](settings), hosts)
 	checks = append(checks, site, projectPMSetup(q, pid, settings, hosts))

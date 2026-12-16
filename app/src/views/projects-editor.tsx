@@ -374,7 +374,7 @@ export function ProjectEditor(props: {
   // A role in Set profile with no profile typed yet has no saved value; the editor keeps it open until the person picks
   // another mode.
   const [typing, setTyping] = createSignal<string[]>([]);
-  const roleMode = (role: string) => { const v = str(ownRoles()[role]); return v === 'none' ? 'block' : v || typing().includes(role) ? 'profile' : 'default'; };
+  const roleMode = (role: string) => { const v = str(ownRoles()[role]); return typing().includes(role) ? 'profile' : v === 'none' ? 'block' : v ? 'profile' : 'default'; };
   const setRole = (role: string, value: string | null) => {
     const { [role]: _, ...rest } = ownRoles();
     setting('roles', value == null || value === '' ? rest : { ...rest, [role]: value });
@@ -600,7 +600,7 @@ export function ProjectEditor(props: {
                         <p class="muted">System default <span class="mono">{fallback() || 'none'}</span></p>
                       </Match>
                       <Match when={roleMode(role) === 'profile'}>
-                        <TextField label={`${name} profile`} value={str(ownRoles()[role])} onChange={v => setRole(role, v)} />
+                        <TextField label={`${name} profile`} value={str(ownRoles()[role])} onChange={v => { setTyping(t => (t.includes(role) ? t : [...t, role])); setRole(role, v); }} />
                       </Match>
                       <Match when={roleMode(role) === 'block'}>
                         <p class="err" role="status">Fleet refuses new tasks that require this role.</p>

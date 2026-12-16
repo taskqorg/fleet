@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -171,10 +172,19 @@ func TestWorkerSkipsHostWithoutCheckout(t *testing.T) {
 	}
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
 	 VALUES ('worker-account','worker-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": "invented", "readiness": "ready"}}}))
-	for project, want := range map[string]bool{"with-repos": false, "no-repos": true} {
+	for _, tc := range []struct {
+		project string
+		want    bool
+		role    any
+		access  string
+	}{{"with-repos", false, "worker", "write"}, {"no-repos", true, "worker", "write"}, {"with-repos", false, nil, "write"}, {"with-repos", false, "worker", "read"}} {
+		project, want := tc.project, tc.want
 		var started contract.SessionStartReply
-		e.opInto(t, "session_start", doc{"projectId": project, "profileId": "coding-worker", "role": "worker", "access": "write", "requestId": "w-" + project,
-			"text": "Do the task."}, e.ownerHeaders(), &started)
+		body := doc{"projectId": project, "profileId": "coding-worker", "access": tc.access, "requestId": fmt.Sprint("w-", project, tc.role, tc.access), "text": "Do the task."}
+		if tc.role != nil {
+			body["role"] = tc.role
+		}
+		e.opInto(t, "session_start", body, e.ownerHeaders(), &started)
 		run, _ := jsonText(started.ExecutionId)
 		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
 			t.Fatal(err)
