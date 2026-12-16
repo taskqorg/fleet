@@ -192,6 +192,9 @@ func taskRunBudgetCheck(q *Request, s *agentSession, taskID string, automatic bo
 func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task, automatic bool) (*taskRunBudgetPending, error) {
 	budget := projectTaskRunBudget(q, firstString(deref(t.ProjectID), s.ProjectID))
 	if budget <= 0 {
+		if q.budgetReview != nil {
+			return nil, fail(409, "The run budget no longer needs this review approval")
+		}
 		return nil, nil
 	}
 	count, err := taskRunBudgetCount(q, t.ID, false) // the live count: the stop's records never read the automatic one
@@ -202,6 +205,14 @@ func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task, automatic bo
 	if automatic {
 		if gate, err = taskRunBudgetCount(q, t.ID, true); err != nil {
 			return nil, err
+		}
+	}
+	if q.budgetReview != nil {
+		if err := checkBudgetReviewAdmission(q, s, t); err != nil {
+			return nil, err
+		}
+		if count < budget {
+			return nil, fail(409, "The run budget no longer needs this review approval")
 		}
 	}
 	if gate >= budget {
@@ -318,6 +329,9 @@ func findSingleRunApproval(q *Request, s *agentSession, t db.Task, automatic boo
 	}
 	owner := ownerEmail(q)
 	for _, row := range rows {
+		if q.budgetReview != nil && row.ID != q.budgetReview.QuestionID {
+			continue
+		}
 		if deref(row.Answer) != want || row.AnsweredAt == nil || owner == "" || deref(row.AddressedTo) != owner ||
 			deref(row.ProjectID) != deref(t.ProjectID) {
 			continue

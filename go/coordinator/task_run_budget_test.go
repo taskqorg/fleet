@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -1385,15 +1386,12 @@ func TestSingleRunTextNamesHead(t *testing.T) {
 	}
 }
 
-// Ordinary session_start admits an owner-approved exact-head review only through the unchanged publish_draft rule:
-// a head only observed via status stays refused, and unobserved and wrong-branch guards stay intact.
-func TestTaskRunBudgetSingleRunSessionStartKeepsPublishRule(t *testing.T) {
+func budgetReviewFixture(t *testing.T, director string) (*testCoordEnv, string, string, string, map[string]string) {
+	t.Helper()
 	e := openTestCoordinator(t, false)
 	const (
-		host    = "sr-start-host"
-		pid     = fleetReviewProject
-		oldHead = "f86909b126f17856f3a4e18df123734c44c05a9c"
-		newHead = "71bf09e8b05617070bae44d7b65214e171814150"
+		host = "sr-start-host"
+		pid  = fleetReviewProject
 	)
 	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	var proj projectWriteResult
@@ -1410,6 +1408,14 @@ func TestTaskRunBudgetSingleRunSessionStartKeepsPublishRule(t *testing.T) {
 		},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented fixture."}},
 	}}, e.ownerHeaders(), &proj)
+	directHeaders := e.ownerHeaders()
+	if director != testOwnerEmail {
+		e.opInto(t, "people_set", doc{"people": []doc{
+			{"email": testOwnerEmail, "name": "Owner", "roles": []string{"operator", "architect"}, "owner": true},
+			{"email": director, "name": "Writer", "roles": []string{"operator"}, "grants": []doc{{"kind": "project", "id": pid}}},
+		}}, e.ownerHeaders(), &contract.PeopleSetReply{})
+		directHeaders["X-Fleet-Person"] = director
+	}
 	if code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
 		Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex", "git"},
 	}, hostHeaders); code != 200 {
@@ -1428,15 +1434,26 @@ func TestTaskRunBudgetSingleRunSessionStartKeepsPublishRule(t *testing.T) {
 		ID string `json:"id"`
 	}
 	e.opInto(t, "task_create", doc{"requestId": "sr-start-task", "projectId": pid, "title": "Status observed review",
-		"expectedOutcome": "Verify session_start on status-observed head.",
-		"completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &created)
+		"expectedOutcome":        "Verify session_start on status-observed head.",
+		"completionRequirements": doc{"visualImpact": "nonvisual"}}, directHeaders, &created)
 	taskID := created.ID
 	var ws contract.SessionStartReply
 	e.opInto(t, "session_start", doc{"projectId": pid, "taskId": taskID, "requestId": "sr-start-w1",
-		"profileId": "coding-worker", "text": "Write."}, e.ownerHeaders(), &ws)
+		"profileId": "coding-worker", "text": "Write."}, directHeaders, &ws)
 	writerExec, _ := jsonText(ws.ExecutionId)
 	lifecycleSQL(t, e, `UPDATE execution SET state='running' WHERE id=$1`, writerExec)
-	branch := "fleet/" + ws.SessionId
+	return e, taskID, writerExec, ws.SessionId, hostHeaders
+}
+
+// Ordinary session_start still requires publish_draft for an owner-approved exact-head review.
+func TestTaskRunBudgetSingleRunSessionStartKeepsPublishRule(t *testing.T) {
+	e, taskID, writerExec, writerSession, _ := budgetReviewFixture(t, testOwnerEmail)
+	const (
+		pid     = fleetReviewProject
+		oldHead = "f86909b126f17856f3a4e18df123734c44c05a9c"
+		newHead = "71bf09e8b05617070bae44d7b65214e171814150"
+	)
+	branch := "fleet/" + writerSession
 
 	// Older publish_draft at oldHead, then newer status observation at newHead.
 	lifecycleSQL(t, e, `INSERT INTO audit_log (id, at, actor, target, field, value, project_id)
@@ -1461,7 +1478,7 @@ func TestTaskRunBudgetSingleRunSessionStartKeepsPublishRule(t *testing.T) {
 		return e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": pid, "requestId": reqID, "role": "reviewer", "access": "read", "branch": false,
 			"reviewBranch": reqBranch, "reviewHeadSha": reqHead,
-			"callerSessionId": ws.SessionId, "callerExecutionId": writerExec, "text": "Review exact head.",
+			"callerSessionId": writerSession, "callerExecutionId": writerExec, "text": "Review exact head.",
 		}, e.ownerHeaders())
 	}
 	// Wrong branch still hits 403; unobserved head still hits 409.
@@ -1566,5 +1583,201 @@ func TestTaskRunBudgetSkipsNotConvergingCancelsAndPreparationFailures(t *testing
 	}, e.ownerHeaders())
 	if code != 409 || !strings.Contains(string(jsonBytes(body)), "run budget reached (4 runs)") {
 		t.Fatalf("run at the budget = %d %s, want 409 run budget reached (4 runs)", code, body)
+	}
+}
+
+// Exercise the authenticated writer start, persisted writer queue, task wake and normal review admission.
+func TestTaskRunBudgetExactHeadAnswerDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		blocker string
+	}{
+		{name: "persisted reply behind superseded wake"},
+		{name: "no authenticated request", blocker: "no authenticated managed review request"},
+		{name: "wrong live head", blocker: "does not match the current open published head"},
+		{name: "superseded requester", blocker: "newer execution superseded"},
+		{name: "removed requester", blocker: "requester is stale or unavailable"},
+		{name: "held then released"},
+		{name: "answer without owner proof", blocker: "no unused personal owner approval"},
+		{name: "review convergence refuses", blocker: reviewConvergenceRefusalMessage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			director := testOwnerEmail
+			if tc.name == "persisted reply behind superseded wake" {
+				director = "review-requester@trial.test"
+			}
+			e, taskID, writer, session, headers := budgetReviewFixture(t, director)
+			const (
+				pid      = fleetReviewProject
+				head     = "cbedc54daec411b8bc77321c06fbe295693b1984"
+				host     = "sr-start-host"
+				question = "invented-review-answer"
+			)
+			branch, command := "fleet/"+session, newID()
+			publisher := writer
+			if tc.name == "removed requester" {
+				publisher = newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, project_id, task_id, session_id, problem, data)
+					VALUES ($1,'agent_run','failed',$2,$3,$4,'preparation failed: invented',$5)`, publisher, pid, taskID, session, jsonBytes(doc{}))
+			}
+			publish := func(sha string) {
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id, actor, target, field, value, project_id)
+					VALUES($1, 'system', 'publishing:gradus/cyprusbz-next', 'publish_draft', $2, $3)`, newID(), jsonBytes(doc{
+					"provider": "gitlab", "host": "gitlab.ufobe.com", "repo": "gradus/cyprusbz-next", "number": 417,
+					"branch": branch, "baseBranch": "main", "headSha": sha, "state": "OPEN",
+					"outcome": "completed", "sourceExecutionId": publisher,
+				}), pid)
+			}
+			publish(head)
+			lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, writer, host)
+			lifecycleSQL(t, e, `INSERT INTO command(id, execution_id, host_id, project_id, kind, status, payload, handed_out)
+				VALUES ($1,$2,$3,$4,'start','started','{}',true)`, command, writer, host, pid)
+			startReview := func() (int, doc) {
+				return e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+					HostId: host, CommandId: command, ExecutionId: &writer, AgentToolKey: ptr("invented-review-tool-key"),
+					Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{
+						"name": "session_start", "arguments": doc{"role": "reviewer", "requestId": "retained-review",
+							"reviewHeadSha": head, "reviewBranch": branch, "text": "Review the invented published change."},
+					}}),
+				}, headers)
+			}
+			if tc.name != "no authenticated request" {
+				status, body := startReview()
+				if status != 409 || !strings.Contains(string(jsonBytes(body)), "run budget reached (1 runs)") {
+					t.Fatalf("real review admission at budget = %d %v", status, body)
+				}
+			}
+			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, writer)
+			if tc.name == "wrong live head" {
+				publish(strings.Repeat("b", 40))
+			}
+			if tc.name == "superseded requester" {
+				// A later preparation that never started makes the caller stale without using another budget slot.
+				lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, project_id, task_id, session_id, data)
+					VALUES ($1,'agent_run','failed',$2,$3,$4,'{}')`, newID(), pid, taskID, session)
+			}
+			if tc.name == "removed requester" {
+				lifecycleSQL(t, e, `DELETE FROM execution WHERE id=$1`, writer)
+			}
+
+			lifecycleSQL(t, e, `INSERT INTO question(id, kind, text, project_id, task_id, addressed_to, options, data)
+				VALUES ($1,'operator_decision',$2,$3,$4,$5,$6,'{"escalation":"authority"}')`,
+				question, "Approve exactly "+head+".", pid, taskID, testOwnerEmail,
+				jsonBytes([]string{singleRunReviewAnswer, "Keep paused"}))
+			e.opInto(t, "question_answer", doc{"questionId": question, "answer": singleRunReviewAnswer}, e.ownerHeaders(), &contract.QuestionAnswerReply{})
+			if tc.name == "answer without owner proof" {
+				lifecycleSQL(t, e, `DELETE FROM audit_log WHERE target='question:'||$1 AND field='run-budget-owner-answer'`, question)
+			}
+			if tc.name == "review convergence refuses" {
+				lifecycleSQL(t, e, `INSERT INTO question(id, kind, text, project_id, task_id, data)
+					VALUES ($1,'operator_decision','Invented convergence question',$2,$3,'{"reviewConvergence":{}}')`, newID(), pid, taskID)
+				lifecycleSQL(t, e, `UPDATE task SET wait_reason='question' WHERE id=$1`, taskID)
+			}
+			replyID := "reply:" + question
+			lifecycleSQL(t, e, `UPDATE task_wake SET disposition='ordinary message recorded' WHERE id=$1`, replyID)
+			lifecycleSQL(t, e, `INSERT INTO queued_message(id, session_id, project_id, task_id, request_id, text, source, sent_by, state, created_at, payload)
+				VALUES ($1,$3,$4,$5,'wake:invented-superseded','Earlier superseded review wake','wake','Fleet','queued',now()-interval '1 minute',$7),
+				($2,$3,$4,$5,$6,'Owner answered','wake','Fleet','queued',now(),$7)`,
+				newID(), newID(), session, pid, taskID, replyID, jsonBytes(doc{"error": "run budget reached (1 runs)"}))
+
+			step := func() error {
+				return e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					wake, err := q.db().TaskWakeGet(q.ctx(), replyID)
+					if err != nil {
+						return err
+					}
+					if wake.Disposition != nil {
+						return nil
+					}
+					// The test advances its work-kit clock to the wake's due time.
+					now := time.Now()
+					if now.Before(wake.NextAttemptAt) {
+						now = wake.NextAttemptAt
+					}
+					return applyTaskWake(q, now, &kitClaim{Key: wake.ID, Guard: []any{wake.Revision}})
+				})
+			}
+			var disposition string
+			read := func(query string, into *string, args ...any) {
+				t.Helper()
+				if err := e.ownerStore.pool.QueryRow(e.ctx, query, args...).Scan(into); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "held then released" {
+				lifecycleSQL(t, e, `UPDATE task SET state='paused', pause_reason='held', held_by=$2 WHERE id=$1`, taskID, testOwnerEmail)
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+				if err := step(); err != nil {
+					t.Fatal(err)
+				}
+				read(`SELECT coalesce(wait_reason,'') FROM task_wake WHERE id=$1`, &disposition, replyID)
+				if disposition != "exact-head review waiting for task release" {
+					t.Fatalf("held reply wait = %q", disposition)
+				}
+				lifecycleSQL(t, e, `UPDATE task SET state='in_progress', pause_reason=NULL, held_by=NULL WHERE id=$1`, taskID)
+			}
+			for attempt := range 2 {
+				if attempt == 1 && tc.blocker == "" {
+					// Exercise admission readback even if a recovery pass loses the wake disposition.
+					lifecycleSQL(t, e, `UPDATE task_wake SET disposition=NULL WHERE id=$1`, replyID)
+				}
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+				if err := step(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read(`SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, &disposition, replyID)
+			want := "exact-head review admitted"
+			wantCount := "1"
+			if tc.blocker != "" {
+				want = "exact-head review blocked"
+				wantCount = "0"
+			}
+			if disposition != want {
+				t.Fatalf("reply disposition = %q, want %q", disposition, want)
+			}
+			var counts, states string
+			read(`SELECT (SELECT count(*) FROM execution WHERE review_task_id=$1)::text || '/' ||
+				(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='run-budget-single-run')::text`, &counts, taskID)
+			if counts != wantCount+"/"+wantCount {
+				t.Fatalf("reviews/charges = %s, want %s/%s", counts, wantCount, wantCount)
+			}
+			read(`SELECT string_agg(state::text, ',' ORDER BY request_id)
+				FROM queued_message WHERE session_id=$1 AND request_id IN ($2,'wake:invented-superseded')`, &states, session, replyID)
+			if states != "cancelled,queued" {
+				t.Fatalf("queued reply and earlier wake = %s", states)
+			}
+			if tc.blocker != "" {
+				var reason string
+				read(`SELECT coalesce(string_agg(text, ' / '),'') FROM problem WHERE cause=$1`, &reason,
+					taskRecoveryCause(taskID, "exact-head-review"))
+				if !strings.Contains(reason, tc.blocker) {
+					t.Fatalf("recovery blocker = %q, want %q", reason, tc.blocker)
+				}
+				return
+			}
+			var attribution string
+			read(`SELECT s.created_by_execution_id || '/' || (s.payload->>'reviewHead') || '/' || s.directed_by
+				FROM session s JOIN execution e ON e.session_id=s.id WHERE e.review_task_id=$1`, &attribution, taskID)
+			if attribution != writer+"/"+head+"/"+director {
+				t.Fatalf("review attribution = %q", attribution)
+			}
+			var actor string
+			read(`SELECT actor FROM audit_log WHERE target='task:'||$1 AND field='run-budget-single-run'`, &actor, taskID)
+			if actor != "fleet" {
+				t.Fatalf("approval delivery actor = %q, want Fleet", actor)
+			}
+			status, body := startReview()
+			content := anys(mapOf(body["result"])["content"])
+			var replay contract.SessionStartReply
+			if status != 200 || len(content) != 1 ||
+				json.Unmarshal([]byte(astr(mapOf(content[0])["text"])), &replay) != nil || !isTrue(replay.Existing) {
+				t.Fatalf("original writer's tool retry did not resolve to the admitted reviewer: %d %v", status, body)
+			}
+		})
 	}
 }
