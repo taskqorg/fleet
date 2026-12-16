@@ -210,15 +210,15 @@ test('the app import walk finds outside files that rendered sources import', asy
   assert.deepEqual([...await appImports(Object.keys(separators), path => separators[path])].sort(), ['one/u.ts', 'one/v.ts']);
 });
 
-// T-FLT-1136: the walk waits for the esbuild child to exit. A parser wrapper that outlives its stdin by 1s would still be
-// a live child of this process when the walk returns if the wait were removed.
+// T-FLT-1136: the walk waits for the esbuild child to exit. esbuild's stop() closes the pipes and sends SIGTERM; this
+// wrapper defers the signal and outlives both by 1s, so it is still a live child when the walk returns without the wait.
 test('the import walk returns only after the esbuild child has exited', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-walk-wait-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const require = createRequire(createRequire(import.meta.url).resolve('esbuild'));
   const real = require.resolve(`@esbuild/${process.platform}-${process.arch}/bin/esbuild`);
   const slow = join(dir, 'esbuild-slow');
-  writeFileSync(slow, `#!/bin/sh\n"${real}" "$@"\nstatus=$?\nsleep 1\nexit $status\n`);
+  writeFileSync(slow, `#!/bin/sh\ntrap 'sleep 1; exit 143' TERM\n"${real}" "$@"\nstatus=$?\nsleep 1\nexit $status\n`);
   chmodSync(slow, 0o755);
   const script = join(dir, 'walk.mjs');
   writeFileSync(script, `import { appImports } from ${JSON.stringify(join(repository, 'packages/ui/scripts/design-app-imports.mjs'))};
