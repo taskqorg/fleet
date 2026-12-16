@@ -13,7 +13,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -340,11 +339,8 @@ func captureBrokerFailure(conn io.Reader, code, reserved int64) error {
 
 const captureDiagnosticMax = 64<<10 + 64 // output tail plus the guest's header line
 
-var captureSecretShapes = regexp.MustCompile(`AIza[0-9A-Za-z_\-]{20,}|(?i:bearer\s+)[0-9A-Za-z._\-]{8,}|\bsk-[0-9A-Za-z_\-]{8,}|` +
-	`\bgh[pousr]_[0-9A-Za-z]{16,}|\bgithub_pat_[0-9A-Za-z_]{16,}|(?i:\b(?:key|token|api_key|access_token|secret|password)=)[^&"'\s]+`)
-
 // The guest already redacted and bounded the text. Repeat both here because
-// the guest is untrusted: valid UTF-8, no control bytes, no credential shapes.
+// the guest is untrusted: valid UTF-8, no control bytes, no shared credential shapes.
 func cleanCaptureDiagnostic(raw []byte) string {
 	text := strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' || r >= ' ' && r != 0x7f {
@@ -352,7 +348,7 @@ func cleanCaptureDiagnostic(raw []byte) string {
 		}
 		return -1
 	}, strings.ToValidUTF8(string(raw), "\uFFFD"))
-	return strings.TrimSpace(captureSecretShapes.ReplaceAllString(text, "[redacted]"))
+	return strings.TrimSpace(contract.RedactSecrets(text))
 }
 
 // The diagnostic artifact is best effort and never changes the failure.

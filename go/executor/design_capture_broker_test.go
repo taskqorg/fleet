@@ -150,7 +150,7 @@ func TestDesignCaptureBrokerFailureKeepsGuestDiagnostic(t *testing.T) {
 	err := captureBrokerFailure(strings.NewReader(frame[12:]), 1, int64(len(frame)-12))
 	var failure contract.DesignCaptureBrokerFailure
 	if !errors.As(err, &failure) || failure.Detail != "guest_failed" ||
-		failure.Diagnostic != "designer exit 1\nboom: known line\n[redacted]" {
+		failure.Diagnostic != "designer exit 1\nboom: known line\ntoken=[redacted]" {
 		t.Fatalf("diagnostic lost or unredacted: %#v", err)
 	}
 	parsed, ok := contract.ParseDesignCaptureBrokerFailure("executor: " + err.Error())

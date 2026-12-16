@@ -23,9 +23,19 @@ CAPTURE_TOOLCHAIN_STATUS = 3  # Empty capture-only status in vm-capture.py.
 TAIL_MAX = 64 << 10  # Output bytes kept; the one-line exit header comes on top of them.
 DIAGNOSTIC_MAX = TAIL_MAX + 64  # Keep equal to DIAGNOSTIC_MAX in vm-capture.py.
 REDACT_MARGIN = 4096  # Extra bytes read so a credential at the cutoff is whole when redacted.
-SECRET = re.compile(rb'(?i)AIza[0-9A-Za-z_\-]{20,1024}|bearer\s+[0-9A-Za-z._\-]{8,1024}|\bsk-[0-9A-Za-z_\-]{8,1024}'
-                    rb'|\bgh[pousr]_[0-9A-Za-z]{16,1024}|\bgithub_pat_[0-9A-Za-z_]{16,1024}'
-                    rb'|\b(?:key|token|api_key|access_token|secret|password)=[^&"\'\s]{1,1024}')
+# The shared credential shapes; go/contract embeds the same file for the executor's second pass.
+SECRETS = [re.compile(line.encode()) for line in Path(__file__).with_name('secret-patterns.txt').read_text(encoding='utf-8').splitlines()
+           if line.strip() and not line.startswith('#')]
+
+
+def redact(data):
+    """Replace every credential shape with [redacted], keeping each pattern's group 1 before it and group 2 after."""
+    def keep(match):
+        groups = match.groups() + (None, None)
+        return (groups[0] or b'') + b'[redacted]' + (groups[1] or b'')
+    for pattern in SECRETS:
+        data = pattern.sub(keep, data)
+    return data
 
 
 def diagnostic(output, code, timed_out):
@@ -38,7 +48,7 @@ def diagnostic(output, code, timed_out):
         # The window starts mid-line: drop that fragment so no credential is cut at its start.
         cut = window.find(b'\n', 0, REDACT_MARGIN)
         window = window[cut + 1:] if cut >= 0 else window
-    tail = SECRET.sub(b'[redacted]', window)[-TAIL_MAX:]
+    tail = redact(window)[-TAIL_MAX:]
     text = tail.decode('utf-8', 'replace')
     text = ''.join(c for c in text if c in '\n\t' or c >= ' ' and c != '\x7f')
     return head + text.encode('utf-8')[-TAIL_MAX:]

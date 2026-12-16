@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import select
@@ -537,7 +538,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertTrue(body.startswith(b'designer exit 1\n'))
         self.assertTrue(body.endswith(b'last line\n'))
-        self.assertIn(b'designer: known stderr line [redacted]\nlast line\n', body)
+        self.assertIn(b'designer: known stderr line token=[redacted]\nlast line\n', body)
         self.assertLessEqual(len(body), guest_worker.DIAGNOSTIC_MAX)
         # A designer that prints exactly 64 KiB keeps all of it: the header is extra.
         exact = tempfile.TemporaryFile()
@@ -550,8 +551,28 @@ class CaptureTests(unittest.TestCase):
         small = tempfile.TemporaryFile()
         small.write(b'out line\nknown stderr line token=abcdefgh1234 sk-abcdefghij\x01\n')
         text = guest_worker.diagnostic(small, 1, False)
-        self.assertEqual(text, b'designer exit 1\nout line\nknown stderr line [redacted] [redacted]\n')
+        self.assertEqual(text, b'designer exit 1\nout line\nknown stderr line token=[redacted] [redacted]\n')
         self.assertTrue(guest_worker.diagnostic(small, None, True).startswith(b'designer timed out\n'))
+
+    def test_guest_redacts_every_shared_secret_shape(self):
+        # The same cases run against the executor's copy in go/contract/secret_patterns_test.go.
+        cases = json.loads((ROOT / 'secret-patterns.cases.json').read_text(encoding='utf-8'))
+        self.assertGreater(len(cases), 0)
+        for case in cases:
+            with self.subTest(case['shape']):
+                self.assertEqual(guest_worker.redact(case['text'].encode()).decode(), case['want'])
+                with tempfile.TemporaryFile() as output:
+                    output.write(case['text'].encode() + b'\n')
+                    self.assertEqual(guest_worker.diagnostic(output, 1, False),
+                                     b'designer exit 1\n' + case['want'].encode() + b'\n')
+
+    def test_guest_redaction_stays_linear_on_long_lines(self):
+        started = time.monotonic()
+        for line in (b'a.' * 40000, b'a:' * 40000, b'key' * 25000, b'x' * 70000 + b'@'):
+            with tempfile.TemporaryFile() as output:
+                output.write(line)
+                guest_worker.diagnostic(output, 1, False)
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_guest_failure_diagnostic_crosses_the_guest_worker_socket(self):
         body = b'designer exit 1\nknown stderr line\n'
