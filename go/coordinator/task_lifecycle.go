@@ -842,6 +842,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			}
 		}
 		if retainedFailed && !reply && !pr.Delivered && !pr.RollbackConfirmed && deref(proof.ProjectID) == deref(t.ProjectID) {
+			// Wake order: an expired recovery lease settles first, as on the path without a retained proof.
+			if !lease.IsZero() {
+				return settleExpiredRecovery(q, now, lease, t, latest, reviewEvidence)
+			}
 			if woke, disposition, due, err := autoWakeFailedDelivery(q, now, t, e, recovery); err != nil || woke {
 				return disposition, due, err
 			}

@@ -3164,6 +3164,52 @@ func TestRetryAtFailedDeliveryStage(t *testing.T) {
 	}
 }
 
+// T-FLT-1116 wake order: with a retained failed stage and an expired recovery lease, the lease settles first (as
+// on the path without a retained proof); the automatic wake does not start a worker turn.
+func TestRetainedFailedStageExpiredLeaseSettlesFirst(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, repo = "gitlab.example.com", "invented/project"
+	project := installedRecoveryTestProject(t, e, doc{"remote": "https://" + host + "/" + repo + ".git", "forge": "gitlab"})
+	id, sid, prior := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, prior, "succeeded")
+	now := time.Now().UTC()
+	pr := installedRecoveryTestPR(sid, now.Add(-2*time.Hour))
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, id, project, awaitingDeliveryProof)
+	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, prior, project)
+	lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns) VALUES($1,$2,$3,0)`, id, project, now.Add(-time.Minute))
+	mr := glMR{IID: 131, SHA: pr.HeadSHA, SourceBranch: pr.Branch, UpdatedAt: now.Format(time.RFC3339), MergeWhenPipelineSucceeds: true,
+		WebURL: "https://" + host + "/" + repo + "/-/merge_requests/131", HeadPipeline: &glMRPipeline{ID: 77, SHA: pr.HeadSHA, Status: "failed"}}
+	items, _ := gitlabDeliveryStages(project, host, repo, glRepo{open: []glMR{mr}}, now)
+	deliveryMu.Lock()
+	previous := deliveryLast
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"gitlab:" + host + "/" + repo: {
+		projects: []string{project}, items: items, ci: gitLabDeliveryFacts(glRepo{open: []glMR{mr}}, now),
+	}}}
+	deliveryMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = previous
+		deliveryMu.Unlock()
+	})
+	pr.Repo, pr.Number, pr.URL, pr.Stage, pr.Delivered = repo, mr.IID, mr.WebURL, string(contract.DeliveryStagePrFailed), false
+	pr.MergedAt, pr.MergeSHA = "", ""
+	lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3,$4)`,
+		id, project, jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: false}), deliveryCheckKey(id, "", pr))
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
+		t.Fatal(err)
+	}
+	runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+	var runs, marks int
+	var disposition string
+	_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE task_id=$1 AND kind='agent_run' AND id<>$2`, id, prior).Scan(&runs)
+	_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field=$2`, id, failedDeliveryWakeField).Scan(&marks)
+	_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id='task:'||$1`, id).Scan(&disposition)
+	if runs != 0 || marks != 0 || disposition != "recovery lease exhausted" {
+		t.Fatalf("expired lease did not settle first: runs=%d wake marks=%d disposition=%q", runs, marks, disposition)
+	}
+}
+
 // T-FLT-1116: a failed delivery stage wakes the worker on the lifecycle wake, without an operator retry, with the
 // observed cause; a second wake on the same failed head starts nothing (one automatic wake per head).
 func TestFailedDeliveryStageWakesWorkerOncePerHead(t *testing.T) {

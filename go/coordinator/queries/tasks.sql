@@ -689,7 +689,8 @@ WHERE s.tombstoned_at IS NULL
 -- name: TaskDeliveryForgeRefs :many
 -- Forge code-review audit entries recording PR repo/branch/headSha for candidate tasks.
 SELECT (value->>'taskId')::text AS task_id,coalesce(value->>'repo','')::text AS repo,
- coalesce(value->>'branch','')::text AS branch,coalesce(value->>'headSha','')::text AS head_sha
+ coalesce(value->>'branch','')::text AS branch,coalesce(value->>'headSha','')::text AS head_sha,
+ coalesce(value->>'host','')::text AS host,coalesce(value->>'provider','')::text AS provider
 FROM audit_log
 WHERE split_part(target,':',1)='forge' AND field='code-review' AND (value->>'taskId') = ANY( @task_ids::text[])
 ORDER BY seq DESC;

@@ -425,7 +425,7 @@ func taskHasUnmergedChange(q *Request, taskID string) (bool, error) {
 			continue
 		}
 		seen[change] = true
-		closed, err := forgeChangeClosed(q, taskID, ref.Repo, ref.Branch, ref.HeadSha)
+		closed, err := forgeChangeClosed(q, taskID, ref.Provider, ref.Host, ref.Repo, ref.Branch, ref.HeadSha)
 		if err != nil || !closed {
 			return true, err
 		}
@@ -433,18 +433,20 @@ func taskHasUnmergedChange(q *Request, taskID string) (bool, error) {
 	return false, nil
 }
 
-// forgeChangeClosed: whether the change of repository repo, branch and head is known closed without a merge, from the
-// retained delivery proof, the cached publishing record or the last forge read of that repository.
-func forgeChangeClosed(q *Request, taskID, repo, branch, head string) (bool, error) {
+// forgeChangeClosed: whether the change of repository repo on forge host, branch and head is known closed without a
+// merge, from the retained delivery proof, the cached publishing record or the last forge read of that repository.
+// Every source must name the same forge: the same path on another host is another change.
+func forgeChangeClosed(q *Request, taskID, provider, host, repo, branch, head string) (bool, error) {
 	if repo == "" || branch == "" {
 		return false, nil
 	}
+	sameHost := func(h string) bool { return host == "" || strings.EqualFold(h, host) }
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
 	if err == nil {
-		if pr, err := retainedDelivery(proof); err == nil && pr.Stage == "closed" && pr.MergedAt == "" &&
+		if pr, err := retainedDelivery(proof); err == nil && pr.Stage == "closed" && pr.MergedAt == "" && sameHost(urlHost(pr.URL)) &&
 			strings.EqualFold(pr.Repo, repo) && pr.Branch == branch && (head == "" || pr.HeadSHA == head) {
 			return true, nil
 		}
@@ -452,17 +454,25 @@ func forgeChangeClosed(q *Request, taskID, repo, branch, head string) (bool, err
 	pubMu.Lock()
 	for _, cached := range pubRecords {
 		rec := cached.PublishingRecord
-		if strings.EqualFold(rec.Repo, repo) && deref(rec.Branch) == branch && (head == "" || deref(rec.HeadSha) == head) &&
+		if strings.EqualFold(rec.Repo, repo) && sameHost(rec.Host) && deref(rec.Branch) == branch && (head == "" || deref(rec.HeadSha) == head) &&
 			strings.EqualFold(deref(rec.State), "closed") {
 			pubMu.Unlock()
 			return true, nil
 		}
 	}
 	pubMu.Unlock()
+	// The delivery cache key: GitHub keys are the repository, GitLab keys "gitlab:<host>/<repository>". Without a
+	// recorded host, a GitLab key counts only when it is the repository's only GitLab key.
+	link := ""
+	if host != "" {
+		link = "https://" + host + "/"
+	}
 	deliveryMu.Lock()
 	defer deliveryMu.Unlock()
 	for key, r := range deliveryLast.repos {
-		if key != repo && !strings.HasSuffix(key, "/"+repo) {
+		gitlab := strings.HasPrefix(key, "gitlab:")
+		if gitlab && provider == string(contract.PublishingProviderGithub) || !gitlab && provider == string(contract.PublishingProviderGitlab) ||
+			!changeForgeKey(key, repo, link, deliveryLast.repos) {
 			continue
 		}
 		for _, rev := range r.ci.Changes {
