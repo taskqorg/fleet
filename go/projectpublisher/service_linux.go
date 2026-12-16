@@ -1,6 +1,7 @@
 package projectpublisher
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -172,6 +173,7 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/readiness" && (uid == p.executor || uid == p.coordinator || uid == 0):
 		v := Identity()
+		v.IncrementalPack = true
 		v.AppID, v.InstallationID = p.installation.app, p.installation.id
 		t, err := p.installation.access(r.Context())
 		if err != nil {
@@ -501,7 +503,21 @@ func push(ctx context.Context, op Operation, pack io.Reader, g github) error {
 		return errors.New("publisher-object-directory-unavailable")
 	}
 	defer os.RemoveAll(dir)
-	if err := importObjects(ctx, dir, pack, op.Head); err != nil {
+	loadBase := func(base string) error {
+		if op.Base != "main" {
+			return errors.New("publisher-incremental-pack-requires-main")
+		}
+		_, err := git(ctx, dir, nil, g.token.value, "fetch", "--no-tags", "--no-recurse-submodules", "--",
+			gitRemote, "refs/heads/main:refs/fleet/base")
+		if err != nil {
+			return errors.New("publisher-incremental-pack-prerequisite-fetch-failed")
+		}
+		if _, err := git(ctx, dir, nil, "", "merge-base", "--is-ancestor", base, "refs/fleet/base"); err != nil {
+			return errors.New("publisher-incremental-pack-prerequisite-unavailable")
+		}
+		return nil
+	}
+	if err := importPublishingObjects(ctx, dir, pack, op.Head, loadBase); err != nil {
 		return err
 	}
 	if _, err := git(ctx, dir, nil, "", "check-ref-format", "refs/heads/"+op.Branch); err != nil {
@@ -546,18 +562,38 @@ func deleteRemoteBranch(ctx context.Context, branch, head string, t token) error
 	return nil
 }
 
-func importObjects(ctx context.Context, dir string, pack io.Reader, head string) error {
+func importPublishingObjects(ctx context.Context, dir string, pack io.Reader, head string, loadBase func(string) error) error {
 	if _, err := git(ctx, dir, nil, "", "init", "--bare", "--template=", "--object-format=sha1", "."); err != nil {
 		return errors.New("publisher-object-directory-unavailable")
 	}
 	// Bound an untrusted stream before Git parses it. This ceiling protects the dedicated service's temporary storage.
 	reader := &io.LimitedReader{R: pack, N: 512 << 20}
-	if _, err := git(ctx, dir, reader, "", "index-pack", "--strict", "--stdin"); err != nil || reader.N == 0 {
+	stream := bufio.NewReader(reader)
+	var base string
+	if prefix, _ := stream.Peek(len(IncrementalPackV1)); string(prefix) == IncrementalPackV1 {
+		var header [len(IncrementalPackV1) + 40 + 1]byte
+		if _, err := io.ReadFull(stream, header[:]); err != nil || header[len(header)-1] != '\n' {
+			return errors.New("publisher-incremental-pack-header-invalid")
+		}
+		base = string(header[len(IncrementalPackV1) : len(header)-1])
+		if !contract.ValidPublishingSHA(base) {
+			return errors.New("publisher-incremental-pack-header-invalid")
+		}
+		if err := loadBase(base); err != nil {
+			return err
+		}
+	}
+	if _, err := git(ctx, dir, stream, "", "index-pack", "--strict", "--stdin"); err != nil || reader.N == 0 {
 		return errors.New("publisher-object-pack-rejected")
 	}
 	out, err := git(ctx, dir, nil, "", "rev-parse", "--verify", head+"^{commit}")
 	if err != nil || strings.TrimSpace(string(out)) != head {
 		return errors.New("publisher-object-head-mismatch")
+	}
+	if base != "" {
+		if _, err := git(ctx, dir, nil, "", "merge-base", "--is-ancestor", base, head); err != nil {
+			return errors.New("publisher-incremental-pack-head-mismatch")
+		}
 	}
 	return nil
 }

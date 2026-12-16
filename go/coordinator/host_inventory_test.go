@@ -379,6 +379,7 @@ func TestClosedDiagnosticArtifacts(t *testing.T) {
 		{"settled-diagnostic", taskless, "mcp-lifecycle-test", "text/plain", "diagnostic"},
 		{"unresolved-diagnostic", unknown, "mcp-lifecycle-test", "text/plain", "diagnostic"},
 		{"delivery-pack", taskless, "publishing-invented.pack", projectpublisher.PackMediaType, "diagnostic"},
+		{"task-delivery-pack", run, "publishing-invented-task.pack", projectpublisher.PackMediaType, "diagnostic"},
 		{"result", taskless, "result.txt", "text/plain", "original"},
 	} {
 		lifecycleSQL(t, e, `INSERT INTO artifact(id,execution_id,scope,content_hash,size,name,media_type,role,state)

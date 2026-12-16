@@ -91,9 +91,14 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	})
 	var packState appPackState
 	if errors.As(err, &packState) {
-		reply.Result = jsonBytes(struct {
-			State string `json:"state"`
-		}{State: string(packState)})
+		var incremental bool
+		if packState == appPackState(projectpublisher.PackRequired) && g.op.Base == "main" {
+			ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
+			defer cancel()
+			ready := projectpublisher.Probe(ctx)
+			incremental = ready.Ready && ready.IncrementalPack
+		}
+		reply.Result = jsonBytes(projectpublisher.PackOffer{State: string(packState), IncrementalPack: incremental})
 		return reply, nil
 	}
 	if err != nil {

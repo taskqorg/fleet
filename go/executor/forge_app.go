@@ -109,6 +109,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	}
 	req.PackArtifactId = args.PackArtifactId
 	needPack := false
+	incrementalPack := false
 	var reply contract.PublishingAppReply
 	for deadline := time.Now().Add(2 * time.Minute); ; {
 		if needPack {
@@ -116,7 +117,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 			if remoteDraft {
 				uploadID = projectpublisher.DraftPackID(source, *args.RequestId)
 			}
-			id, state, err := uploadPublishingPack(ctx, source, head, uploadID)
+			id, state, err := uploadPublishingPack(ctx, source, head, uploadID, incrementalPack)
 			if err != nil {
 				return nil, err
 			}
@@ -146,10 +147,10 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		if reply.Error != nil {
 			return nil, errors.New(*reply.Error)
 		}
-		if remotePush && req.PackArtifactId == nil && typedRaw[struct {
-			State string `json:"state"`
-		}](reply.Result).State == projectpublisher.PackRequired {
+		packOffer := typedRaw[projectpublisher.PackOffer](reply.Result)
+		if remotePush && req.PackArtifactId == nil && packOffer.State == projectpublisher.PackRequired {
 			needPack = true
+			incrementalPack = packOffer.IncrementalPack
 			req.AgentToolKey = ctx.CommandId + ":publishing-app:" + newID()
 			continue
 		}
@@ -338,6 +339,10 @@ func appPush(ctx forgeContext, head, ticket string) (projectpublisher.Reply, err
 }
 
 func createPublishingPack(ctx forgeContext, head, dir string) (*os.File, error) {
+	return createPublishingPackWithBase(ctx, head, dir, "")
+}
+
+func createPublishingPackWithBase(ctx forgeContext, head, dir, base string) (*os.File, error) {
 	ctx, cleanup, err := privatePublishingCheckout(ctx)
 	if err != nil {
 		return nil, err
@@ -350,8 +355,17 @@ func createPublishingPack(ctx forgeContext, head, dir string) (*os.File, error) 
 	if err != nil {
 		return nil, errors.New("cannot stage execution objects")
 	}
+	revs := head + "\n"
+	if base != "" {
+		if _, err := fmt.Fprintln(pack, projectpublisher.IncrementalPackV1+base); err != nil {
+			pack.Close()
+			os.Remove(pack.Name())
+			return nil, errors.New("cannot write execution pack prerequisite")
+		}
+		revs += "^" + base + "\n"
+	}
 	cmd := appLocalGit(ctx, "pack-objects", "--stdout", "--revs", "--compression=2")
-	cmd.Stdin, cmd.Stdout = strings.NewReader(head+"\n"), pack
+	cmd.Stdin, cmd.Stdout = strings.NewReader(revs), pack
 	job, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: 45 * time.Second, KillLeftovers: true})
 	if err == nil && job.Wait() == nil && !job.TimedOut() {
 		if _, err := pack.Seek(0, 0); err == nil {
@@ -363,7 +377,7 @@ func createPublishingPack(ctx forgeContext, head, dir string) (*os.File, error) 
 	return nil, errors.New("cannot pack execution objects")
 }
 
-func uploadPublishingPack(ctx forgeContext, source, head, id string) (string, string, error) {
+func uploadPublishingPack(ctx forgeContext, source, head, id string, incremental bool) (string, string, error) {
 	db, err := openJournal(ctx.Journal)
 	if err != nil {
 		return "", "", err
@@ -384,7 +398,11 @@ func uploadPublishingPack(ctx forgeContext, source, head, id string) (string, st
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", "", err
 	}
-	pack, err := createPublishingPack(ctx, head, dir)
+	var base string
+	if incremental {
+		base = publishingPackBase(ctx, head)
+	}
+	pack, err := createPublishingPackWithBase(ctx, head, dir, base)
 	if err != nil {
 		return "", "", err
 	}
@@ -407,6 +425,23 @@ func uploadPublishingPack(ctx forgeContext, source, head, id string) (string, st
 		return "", "", errors.New("publishing request already stages a different head")
 	}
 	return awaitPublishingPack(db, id, 120)
+}
+
+func publishingPackBase(ctx forgeContext, head string) string {
+	const ref = "refs/remotes/origin/main"
+	// Explicit rebase recovery skips the stale-base preflight. Its private
+	// checkout needs the same trusted remote ref before it can omit objects.
+	if _, err := boundedOutput(appLocalGit(ctx, "rev-parse", "--verify", ref+"^{commit}"), probeWait); err != nil {
+		if err := fetchStaleBaseRef(ctx, "main"); err != nil {
+			return ""
+		}
+	}
+	out, err := boundedOutput(appLocalGit(ctx, "merge-base", head, ref), probeWait)
+	base := strings.TrimSpace(string(out))
+	if err != nil || !contract.ValidPublishingSHA(base) {
+		return ""
+	}
+	return base
 }
 
 func awaitPublishingPack(db *sql.DB, id string, seconds int) (string, string, error) {

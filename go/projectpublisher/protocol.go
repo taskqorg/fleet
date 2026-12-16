@@ -38,12 +38,18 @@ const (
 	PackRequired        = "pack_required"
 	PackPending         = "pack_pending"
 	PackUnreserved      = "pack_unreserved"
+	IncrementalPackV1   = "FLEET-PACK-V1 "
 )
 
 const (
 	DraftPackReuseCapability = "publishing-app-draft-pack-reuse-v1:github:github.com:taskqorg/fleet"
 	DraftPackPrefix          = "draft-pack-"
 )
+
+type PackOffer struct {
+	State           string `json:"state"`
+	IncrementalPack bool   `json:"incrementalPack,omitempty"`
+}
 
 // MergeTargetConflict is the operation reply's error text for a rejected merge preflight.
 const MergeTargetConflict = "merge target is not open on the expected head; read PR status before retrying"
@@ -74,6 +80,7 @@ type Readiness struct {
 	ExpiresAt       *time.Time                     `json:"expiresAt,omitempty"`
 	Permissions     map[string]string              `json:"permissions,omitempty"`
 	MergePermission *contract.ForgeMergePermission `json:"mergePermission,omitempty"`
+	IncrementalPack bool                           `json:"incrementalPack,omitempty"`
 }
 
 func Identity() Readiness {

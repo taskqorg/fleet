@@ -582,10 +582,71 @@ func TestPublisherExactHeadObjectImport(t *testing.T) {
 	run(nil, "-c", "user.name=Invented", "-c", "user.email=invented@example.test", "commit", "--allow-empty", "-m", "fixture")
 	head := strings.TrimSpace(string(run(nil, "rev-parse", "HEAD")))
 	pack := run(strings.NewReader(head+"\n"), "pack-objects", "--stdout", "--revs")
-	if err := importObjects(ctx, t.TempDir(), bytes.NewReader(pack), head); err != nil {
+	if err := importPublishingObjects(ctx, t.TempDir(), bytes.NewReader(pack), head, nil); err != nil {
 		t.Fatalf("authorized pack failed: %v", err)
 	}
-	if err := importObjects(ctx, t.TempDir(), bytes.NewReader(pack), strings.Repeat("a", 40)); err == nil || err.Error() != "publisher-object-head-mismatch" {
+	if err := importPublishingObjects(ctx, t.TempDir(), bytes.NewReader(pack), strings.Repeat("a", 40), nil); err == nil || err.Error() != "publisher-object-head-mismatch" {
 		t.Fatalf("different authorized head was accepted: %v", err)
+	}
+}
+
+func TestPublisherIncrementalPackRequiresRecordedBase(t *testing.T) {
+	ctx := t.Context()
+	origin := t.TempDir()
+	run := func(stdin io.Reader, args ...string) []byte {
+		t.Helper()
+		out, err := git(ctx, origin, stdin, "", args...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return out
+	}
+	run(nil, "init", "--template=", "--object-format=sha1", "--initial-branch=main", ".")
+	if err := os.WriteFile(filepath.Join(origin, "base.txt"), []byte("invented shared file\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(nil, "add", "base.txt")
+	run(nil, "-c", "user.name=Invented", "-c", "user.email=invented@example.test", "commit", "-m", "base")
+	base := strings.TrimSpace(string(run(nil, "rev-parse", "HEAD")))
+	run(nil, "checkout", "-b", "candidate")
+	run(nil, "-c", "user.name=Invented", "-c", "user.email=invented@example.test", "commit", "--allow-empty", "-m", "candidate")
+	head := strings.TrimSpace(string(run(nil, "rev-parse", "HEAD")))
+	basePack := run(strings.NewReader(base+"\n"), "pack-objects", "--stdout", "--revs")
+	incremental := run(strings.NewReader(head+"\n^"+base+"\n"), "pack-objects", "--stdout", "--revs")
+	frame := append([]byte(IncrementalPackV1+base+"\n"), incremental...)
+	for _, tc := range []struct {
+		name, head, want string
+		frame            []byte
+		load             bool
+	}{
+		{"recorded base", head, "", frame, true},
+		{"unavailable base", head, "missing fixture base", frame, false},
+		{"missing prerequisite objects", head, "publisher-object-pack-rejected", frame, true},
+		{"different head", strings.Repeat("a", 40), "publisher-object-head-mismatch", frame, true},
+		{"invalid prerequisite", head, "publisher-incremental-pack-header-invalid", append([]byte(IncrementalPackV1+strings.Repeat("z", 40)+"\n"), incremental...), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			err := importPublishingObjects(ctx, dir, bytes.NewReader(tc.frame), tc.head, func(prerequisite string) error {
+				if prerequisite != base {
+					t.Fatalf("prerequisite = %s, want %s", prerequisite, base)
+				}
+				if !tc.load {
+					return errors.New("missing fixture base")
+				}
+				if tc.name == "missing prerequisite objects" {
+					return nil
+				}
+				_, err := git(ctx, dir, bytes.NewReader(basePack), "", "index-pack", "--strict", "--stdin")
+				return err
+			})
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if got != tc.want {
+				t.Fatalf("import = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
