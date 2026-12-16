@@ -15,7 +15,7 @@ Landing: wait`
 
 func TestRequirementTexts(t *testing.T) {
 	got := requirementTexts(t918Outcome)
-	for _, in := range []string{"- Landing: wait\n\n  Verify the installed target.", "- A.\n\n  Second paragraph of A.\n\nLanding: wait","- A.\n- Landing: wait", "1. B.\n2. Stop condition: done\n   wrapped", "* C.\n* Time box: 90 minutes"} {
+	for _, in := range []string{"- Landing: wait\n\n  Verify the installed target.", "- A.\n\n  Second paragraph of A.\n\nLanding: wait", "- A.\n- Landing: wait", "1. B.\n2. Stop condition: done\n   wrapped", "* C.\n* Time box: 90 minutes"} {
 		if got := requirementTexts(in); len(got) > 1 || len(got) == 1 && (strings.Contains(got[0], "Landing") || strings.Contains(got[0], "Verify")) {
 			t.Fatalf("control line in %q: %q", in, got)
 		}
@@ -290,5 +290,14 @@ func TestRequirementRowsOriginAfterProof(t *testing.T) {
 	})
 	if len(reqRows(t, e, succ)[id].Origins) != 1 || reqRows(t, e, a)[id].Disposition != reqSatisfied {
 		t.Fatalf("origin lost: %+v / %+v", reqRows(t, e, succ)[id], reqRows(t, e, a)[id])
+	}
+}
+
+func TestRequirementTextsIndentedProse(t *testing.T) {
+	if got := requirementTexts("Verify the roster.\n\n  Verify the grant."); len(got) != 2 {
+		t.Fatalf("separate paragraphs merged: %q", got)
+	}
+	if got := requirementTexts("- Verify.\n\n  More on it.\n- Other."); len(got) != 2 || !strings.Contains(got[0], "More on it") {
+		t.Fatalf("list continuation: %q", got)
 	}
 }

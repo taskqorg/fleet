@@ -28,7 +28,7 @@ type acceptanceBasis struct {
 	resultID  string
 	gap       bool // the close records a verification gap: requirement rows stay open
 	gapDetail string
-	named     []string // requirement rows a person's acceptance names
+	named     []string                           // requirement rows a person's acceptance names
 	observed  []contract.TaskRequirementEvidence // what the gap check observed (check key, execution), kept on the open rows
 }
 
@@ -221,10 +221,7 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		return empty, err
 	}
 	basis.resultID = offer.ResultID
-	if offer.FailedCheckExecutionID != "" { // an offer after a failed check: the rows keep that check
-		basis.gap, basis.gapDetail = true, offer.Summary
-		basis.observed = []contract.TaskRequirementEvidence{{Ref: "execution " + offer.FailedCheckExecutionID + " live check: " + offer.Summary}}
-	}
+	basis.failedCheck(q, offer.FailedCheckExecutionID, offer.Summary)
 	known := map[string]bool{}
 	for _, row := range taskRequirementRowsOf(t) {
 		known[row.Id] = true
@@ -350,4 +347,13 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 	}
 	_, err = reconcileTaskRequirements(q, t, c)
 	return err
+}
+
+// failedCheck: an offer after a failed check closes with that check's gap on the rows (every acceptance route).
+func (b *acceptanceBasis) failedCheck(q *Request, executionID, summary string) {
+	if executionID == "" {
+		return
+	}
+	b.gap, b.gapDetail = true, summary
+	b.observed = []contract.TaskRequirementEvidence{{Ref: "execution " + executionID + " live check: " + summary, CheckedAt: executionFinishedText(q, executionID)}}
 }
