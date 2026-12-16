@@ -65,3 +65,16 @@ test('one-shot status cannot succeed with pending results or unavailable evidenc
   assert.equal(pollComplete({ provider: 'ready' }, 'ready', [{ state: 'unknown' }]), false);
   assert.equal(pollComplete({ provider: 'ready' }, 'unknown', []), false);
 });
+
+test('the real probe error reaches the status reason and a permanent failure is not a wait', async () => {
+  const { rendererFailure } = await import('../../deploy/design-verifier/renderer-state.mjs');
+  const { RendererBusy } = await import('../../deploy/design-verifier/provider.mjs');
+  const state = {};
+  await refreshRenderer(state, () => ({ probe: async () => { throw Error('Protected VM identity does not match this signed release\n'); } }));
+  assert.match(state.visualParityReason, /Chromium probe failed: Protected VM identity does not match this signed release$/);
+  assert.equal(rendererFailure(state), state.visualParityReason);
+  await refreshRenderer(state, () => ({ probe: async () => { throw new RendererBusy(); } }));
+  assert.equal(rendererFailure(state), undefined);
+  await refreshRenderer(state, () => ({ probe: async () => ({}) }));
+  assert.equal(rendererFailure(state), undefined);
+});

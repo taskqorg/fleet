@@ -337,6 +337,9 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const pendingRenderer = await evaluate(unknown, { ...deps, rendererPending: true });
   assert.equal(pendingRenderer.conclusion, null);
   assert.match(pendingRenderer.reason, /temporarily unavailable/);
+  const down = await evaluate(unknown, { ...deps, rendererFailure: 'Isolated renderer runtime or Chromium probe failed: Protected VM identity does not match this signed release' });
+  assert.equal(down.conclusion, 'action_required');
+  assert.match(down.reason, /Visual parity is unavailable: .*Protected VM identity does not match/);
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };

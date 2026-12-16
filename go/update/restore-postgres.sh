@@ -22,8 +22,9 @@ if [[ $archive != - ]]; then
 fi
 "$pg/initdb" -D "$scratch/data" --auth=peer --no-instructions >/dev/null
 # No TCP listener. Port 5432 is used only in the private socket's filename.
+# The scratch cluster is thrown away: no durability work (fsync, WAL full pages) speeds the restore.
 "$pg/pg_ctl" -D "$scratch/data" -l "$scratch/postgres.log" \
-    -o "-c listen_addresses='' -c unix_socket_directories='$scratch' -p 5432" -w start >/dev/null
+    -o "-c listen_addresses='' -c unix_socket_directories='$scratch' -p 5432 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c maintenance_work_mem=256MB" -w start >/dev/null
 "$pg/createdb" -w -h "$scratch" -p 5432 fleet_restore
 "$pg/psql" -Xwq -h "$scratch" -p 5432 -d fleet_restore -v ON_ERROR_STOP=1 -c 'CREATE ROLE fleet_app NOLOGIN'
 "$pg/pg_restore" -w -h "$scratch" -p 5432 -d fleet_restore \

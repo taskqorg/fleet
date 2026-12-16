@@ -1,5 +1,14 @@
 import { DesignBlocked, RendererBusy } from './provider.mjs';
 
+const clean = text => String(text).replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 300);
+// The real failure (for example a pinned-release mismatch) must reach status.json.
+const failureReason = (error, fallback) => error instanceof RendererBusy ? error.message :
+  error?.message ? `${fallback}: ${clean(error.message)}` : fallback;
+
+// A reason the renderer will not recover from by waiting; undefined while busy or healthy.
+export const rendererFailure = service => service.visualParity === 'unavailable' && service.visualParityReason &&
+  service.visualParityReason !== new RendererBusy().message ? service.visualParityReason : undefined;
+
 // Retry an unavailable renderer on normal polls; never retain a failed runner.
 export async function refreshRenderer(service, createRunner) {
   try {
@@ -13,7 +22,7 @@ export async function refreshRenderer(service, createRunner) {
   } catch (error) {
     delete service.renderer;
     service.visualParity = 'unavailable';
-    service.visualParityReason = error instanceof RendererBusy ? error.message : 'Isolated renderer runtime or Chromium probe failed';
+    service.visualParityReason = failureReason(error, 'Isolated renderer runtime or Chromium probe failed');
     return undefined;
   }
 }
@@ -25,7 +34,7 @@ export function rendererController(service, createRunner, signal) {
     runner = undefined;
     delete service.renderer;
     service.visualParity = 'unavailable';
-    service.visualParityReason = error instanceof RendererBusy ? error.message : 'Isolated renderer execution could not be confirmed';
+    service.visualParityReason = failureReason(error, 'Isolated renderer execution could not be confirmed');
   };
   return {
     get current() { return runner; },
