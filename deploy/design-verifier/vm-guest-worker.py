@@ -29,8 +29,11 @@ SECRETS = [re.compile(line.encode()) for line in Path(__file__).with_name('secre
 
 
 def redact(data):
-    """Replace every credential shape with [redacted], keeping each pattern's group 1 before it and group 2 after."""
+    """Replace every credential shape with [redacted], keeping each pattern's group 1 before it and group 2 after.
+    A match in which the group named keep took part stays as it is."""
     def keep(match):
+        if 'keep' in match.re.groupindex and match.group('keep') is not None:
+            return match.group(0)
         groups = match.groups() + (None, None)
         return (groups[0] or b'') + b'[redacted]' + (groups[1] or b'')
     for pattern in SECRETS:

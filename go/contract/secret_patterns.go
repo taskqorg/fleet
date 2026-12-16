@@ -28,10 +28,24 @@ func compileSecretPatterns(text string) []*regexp.Regexp {
 }
 
 // RedactSecrets replaces every shared credential shape with [redacted],
-// keeping each pattern's group 1 before it and group 2 after it.
+// keeping each pattern's group 1 before it and group 2 after it. A match in
+// which the group named keep took part stays as it is.
 func RedactSecrets(text string) string {
 	for _, pattern := range secretPatterns {
-		text = pattern.ReplaceAllString(text, "${1}[redacted]${2}")
+		keep := pattern.SubexpIndex("keep")
+		var b strings.Builder
+		last := 0
+		for _, m := range pattern.FindAllStringSubmatchIndex(text, -1) {
+			b.WriteString(text[last:m[0]])
+			if keep > 0 && m[2*keep] >= 0 {
+				b.WriteString(text[m[0]:m[1]])
+			} else {
+				b.Write(pattern.ExpandString(nil, "${1}[redacted]${2}", text, m))
+			}
+			last = m[1]
+		}
+		b.WriteString(text[last:])
+		text = b.String()
 	}
 	return text
 }
