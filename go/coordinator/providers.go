@@ -1129,6 +1129,7 @@ const providersJSON = `
    "delivery_merge_queue_entry": {"method": "POST", "path": "/graphql", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "inject": {"query": "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number state headRefOid mergeQueueEntry{state}}}}"}},
    "delivery_declared_ci": {"method": "POST", "path": "/graphql", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "inject": {"query": "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number baseRefName headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{... on CheckRun{name status conclusion detailsUrl checkSuite{app{slug} workflowRun{workflow{id name}}}}}}}}}}}}}"}},
    "delivery_check_annotations": {"method": "GET", "path": "/repos/{owner}/{repo}/check-runs/{id}/annotations?per_page=100", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "id": "^[0-9]+$"}},
+   "delivery_job_excerpt": {"method": "GET", "path": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs?branch={branch}&head={head}&host={host}", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "forbiddenIsCall": true, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "job_id": "^[0-9]+$", "head": "^[a-f0-9]{40}$", "branch": "^[A-Za-z0-9_./-]+$", "host": "^github\\.com$"}, "pathSegmentFields": ["branch"]},
    "run_jobs": {
     "method": "GET",
     "path": "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=100",
@@ -1835,6 +1836,7 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["project_id", "job_id"], "properties": {"project_id": {"type": "string"}, "job_id": {"type": "string"}}},
     "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "job_id": "^[0-9]{1,12}$"}
    },
+   "delivery_job_excerpt": {"method": "GET", "path": "/api/v4/projects/{project_id}/jobs/{job_id}/trace?branch={branch}&head={head}&host={host}", "coordinatorRequires": "job_log", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "forbiddenIsCall": true, "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "job_id": "^[0-9]{1,12}$", "head": "^[a-f0-9]{40}$", "branch": "^[A-Za-z0-9_./-]+$", "host": "^[A-Za-z0-9.:-]+$"}, "pathSegmentFields": ["branch", "host"]},
    "pipeline_retry": {
     "method": "POST",
     "path": "/api/v4/projects/{project_id}/pipelines/{pipeline_id}/retry",

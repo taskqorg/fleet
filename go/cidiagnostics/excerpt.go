@@ -1,4 +1,4 @@
-package main
+package cidiagnostics
 
 import (
 	"regexp"
@@ -27,7 +27,8 @@ var (
 	ciSectionLine   = regexp.MustCompile(`(?:^|T[^ ]+ )section_(start|end):[0-9]+:([[:alnum:]_.-]+)(?:\[[^\]]*\])?$`)
 )
 
-func sanitizeCIText(text, token string, scanCut bool) string {
+// SanitizeText removes terminal controls and redacts credentials before any output is clipped.
+func SanitizeText(text, token string, scanCut bool) string {
 	text = strings.ToValidUTF8(text, "")
 	text = ciEscape.ReplaceAllString(text, "")
 	text = ciSectionCR.ReplaceAllString(text, "${1}\n")
@@ -85,8 +86,9 @@ func redactCIExact(text, token string, scanCut bool) string {
 	return out.String()
 }
 
-func ciMetadataText(text, token string) *string {
-	text = ciClipPrefix(strings.TrimSpace(sanitizeCIText(text, token, false)), 160)
+// MetadataText returns a bounded, redacted CI metadata field.
+func MetadataText(text, token string) *string {
+	text = ciClipPrefix(strings.TrimSpace(SanitizeText(text, token, false)), 160)
 	if text == "" {
 		return nil
 	}

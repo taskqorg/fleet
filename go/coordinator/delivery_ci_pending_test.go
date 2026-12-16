@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -26,8 +28,8 @@ func TestCIPendingStall(t *testing.T) {
 		{"queued 90 minutes", func(o *deliveryRecoveryObservation) {
 			o.running, o.queued, o.readAt = false, true, ended.Add(90*time.Minute)
 		}, latest, true},
-		{"result reported", func(o *deliveryRecoveryObservation) { o.running, o.readAt = false, ended.Add(3 * time.Hour) }, latest, false},
-		{"draft", func(o *deliveryRecoveryObservation) { o.draft, o.readAt = true, ended.Add(3 * time.Hour) }, latest, false},
+		{"result reported", func(o *deliveryRecoveryObservation) { o.running, o.readAt = false, ended.Add(3*time.Hour) }, latest, false},
+		{"draft", func(o *deliveryRecoveryObservation) { o.draft, o.readAt = true, ended.Add(3*time.Hour) }, latest, false},
 		{"run still open", func(o *deliveryRecoveryObservation) { o.readAt = ended.Add(3 * time.Hour) }, db.TaskAcceptanceExecutionRow{}, false},
 	} {
 		o := base
@@ -52,5 +54,178 @@ func TestCodingWorkerEndsRunWhileCIPending(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Fatalf("coding-worker instructions lack %q", want)
 		}
+	}
+}
+
+// The real recovery pass observes a published head from the forge and admits
+// at most one coding turn for a failed job. An already requested exact-head
+// review owns the green result without a coding turn.
+func TestManagedCIResultContinuation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name, provider, host, result string
+	}{
+		{"github failure", "github", "github.com", "failure"},
+		{"gitlab failure", "gitlab", "gitlab.example.com", "failure"},
+		{"github green", "github", "github.com", "success"},
+		{"gitlab green", "gitlab", "gitlab.example.com", "success"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := "invented-ci-" + strings.ReplaceAll(tc.name, " ", "-")
+			ref := contract.RepoRef{Provider: tc.provider, Host: tc.host, Slug: "invented/" + project}
+			base := "https://" + ref.Host + "/" + ref.Slug
+			e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+				"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+					"repos":     []doc{{"remote": base + ".git", "forge": ref.Provider}},
+					"execution": doc{"forge": true}, "integration": doc{"mode": "pr"}},
+				"contextFiles": []doc{{"path": "rules.md", "text": "Invented CI fixture."}},
+			}}, e.ownerHeaders(), &doc{})
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1", id, project, awaitingDeliveryProof)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true,"agentConfig":{"id":"coding-worker"}}' WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
+			const jobID, pipelineID = 7, 12
+			head, branch := strings.Repeat("a", 40), "fleet/"+sid
+			change, jobURL := base+"/pull/42", base+"/actions/runs/12/job/7"
+			if ref.Provider == "gitlab" {
+				change, jobURL = base+"/-/merge_requests/42", base+"/-/jobs/7"
+			}
+			write := func(fn func(*Request) error) {
+				t.Helper()
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(func(q *Request) error {
+				record := contract.PublishingHostRecord{ProjectId: &project, SourceExecutionId: &run,
+					Number: 42, State: "OPEN", Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug,
+					HeadSha: head, Branch: branch, BaseBranch: ptr("main"), Url: change}
+				record.IsDraft = true
+				if err := audit(q, "publishing:"+ref.Slug, "publish_draft", nil, record, auditExtra{ProjectID: &project}); err != nil {
+					return err
+				}
+				record.IsDraft = false
+				return audit(q, "publishing:"+ref.Slug, "mark_ready", nil, record, auditExtra{ProjectID: &project})
+			})
+
+			const excerpt = "error: invented regression [REDACTED]"
+			status, reads := "pending", 0
+			read := func(ctx context.Context, pid, tool string, args map[string]string) ([]byte, error) {
+				if pid != project {
+					t.Fatalf("forge read in %q, want %q", pid, project)
+				}
+				if at, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok {
+					*at = time.Now()
+				}
+				switch tool {
+				case "pull_get":
+					pr := ghPull{Number: 42, State: "open", URL: change, Mergeable: ptr(true), MergeState: "clean"}
+					pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, ref.Slug, "main"
+					return jsonBytes(pr), nil
+				case "delivery_required_checks":
+					return []byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"unit"}]}}]`), nil
+				case "delivery_required_branch":
+					return []byte(`{"name":"main"}`), nil
+				case "delivery_check_runs":
+					check := deliveryGitHubCheck{ID: 15, Head: head, Name: "unit", Status: "in_progress", Conclusion: status, DetailsURL: jobURL, URL: jobURL}
+					check.App.Slug = "github-actions"
+					if status != "pending" {
+						check.Status = "completed"
+					}
+					return jsonBytes(doc{"total_count": 1, "check_runs": []deliveryGitHubCheck{check}}), nil
+				case "delivery_check_annotations":
+					return []byte("[]"), nil
+				case "delivery_merge_queue_entry":
+					pr := doc{"number": 42, "state": "OPEN", "headRefOid": head}
+					return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": pr}}}), nil
+				case "delivery_mr":
+					pipelineStatus := status
+					if status == "failure" {
+						pipelineStatus = "failed"
+					}
+					return jsonBytes(glMR{IID: 42, SHA: head, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
+						SourceBranch: branch, TargetBranch: "main", DetailedMergeStatus: "mergeable", WebURL: change,
+						HeadPipeline: &glMRPipeline{ID: pipelineID, SHA: head, Status: pipelineStatus}}), nil
+				case "pipeline_jobs":
+					return jsonBytes([]doc{{"id": jobID, "name": "unit", "status": "failed", "web_url": jobURL}}), nil
+				case "delivery_job_excerpt":
+					reads++
+					if status != "failure" || args["job_id"] != "7" || args["head"] != head ||
+						args["branch"] != branch || args["host"] != ref.Host {
+						t.Fatalf("unexpected job excerpt read: %v", args)
+					}
+					return jsonBytes(contract.PublishingCILogsReply{Provider: contract.PublishingProvider(ref.Provider),
+						Host: ref.Host, Repo: ref.Slug, Branch: branch, HeadSha: head, JobId: jobID,
+						RunId: ptr(int64(pipelineID)), PipelineId: ptr(int64(pipelineID)), Excerpt: excerpt,
+						Windows: []contract.PublishingCIWindow{{Source: contract.PublishingCIWindowSourceLog, EndByte: int64(len(excerpt))}}}), nil
+				default:
+					t.Fatalf("unexpected forge read %q", tool)
+					return nil, nil
+				}
+			}
+			poll := func() { deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read) }
+			admitted := func() (int, string, string) {
+				t.Helper()
+				var count int
+				var eid, input string
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), coalesce(max(id), ''),
+					coalesce(max(data->'dispatch'->>'input'), '') FROM execution
+					WHERE session_id=$1 AND id<>$2 AND kind='agent_run'`, sid, run).Scan(&count, &eid, &input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return count, eid, input
+			}
+			poll()
+			if count, _, _ := admitted(); count != 0 || reads != 0 {
+				t.Fatalf("pending CI started %d turns and read %d logs", count, reads)
+			}
+			status = tc.result
+			if status == "success" {
+				// Exercise the exact-head review guard. A reviewer waiting on a
+				// placement defect is visible to review recovery, but does not
+				// count as pending primary work that would short-circuit polling.
+				review, reviewSession := newID(), newID()
+				lifecycleSQL(t, e, `INSERT INTO session(id,project_id,created_by_execution_id,directed_by,payload)
+					VALUES($1,$2,$3,$4,'{"access":"read","role":"reviewer"}')`, reviewSession, project, run, testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,directed_by,wait_reason,data)
+					VALUES($1,'agent_run','preparing','confirmed',$2,$3,$4,'placement', $5)`, review, reviewSession, project, testOwnerEmail,
+					jsonBytes(doc{"placementDefect": true, "dispatch": doc{"input": "Review exact head " + head, "access": "read"}}))
+				poll()
+				if count, _, _ := admitted(); count != 0 || reads != 0 {
+					t.Fatalf("green CI with exact-head review started %d coding turns or read %d logs", count, reads)
+				}
+				return
+			}
+			failed := deliveryMergedPR{Repo: ref.Slug, Number: 42, URL: change, Branch: branch,
+				HeadSHA: head, Stage: string(contract.DeliveryStagePrFailed)}
+			lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3,$4)`,
+				id, project, jsonBytes(deliverySnapPR{deliveryMergedPR: failed}), deliveryCheckKey(id, "", failed))
+			write(func(q *Request) error { return wakeTask(q, id) })
+			runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+			if count, _, _ := admitted(); count != 0 {
+				t.Fatalf("generic lifecycle wake started %d turns before the scoped CI read", count)
+			}
+			poll()
+			count, eid, input := admitted()
+			if count != 1 || reads != 1 || !strings.Contains(input, branch) || !strings.Contains(input, head) ||
+				!strings.Contains(input, "Failed required check unit") || !strings.Contains(input, jobURL) ||
+				!strings.Contains(input, "Failed-job log excerpt") || !strings.Contains(input, excerpt) {
+				t.Fatalf("failed CI did not admit one same-branch turn with verified evidence: count=%d reads=%d input=%q", count, reads, input)
+			}
+			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1`, eid)
+			lifecycleSQL(t, e, `UPDATE queued_message SET state='delivered' WHERE execution_id=$1`, eid)
+			poll()
+			if count, _, _ := admitted(); count != 1 {
+				t.Fatalf("same result admitted %d attempts, want 1", count)
+			}
+			var skipped bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT FROM audit_log
+				WHERE target='task:'||$1 AND field='delivery-recovery-skip' AND value->>'reason'='failed-ci-job-already-admitted')`,
+				id).Scan(&skipped); err != nil || !skipped {
+				t.Fatalf("repeated completed job bypassed the admission fence: recorded=%t, err=%v", skipped, err)
+			}
+		})
 	}
 }

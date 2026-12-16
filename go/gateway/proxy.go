@@ -69,6 +69,7 @@ func refusal(status int, outcome, code, reason string) *answer {
 type body struct {
 	data                   []byte
 	uncertainOnServerError bool
+	ciLog                  *deliveryCILog
 	// A file body: its reader, length and content type. stall bounds each read of it, answer the wait for the response
 	// headers after its last byte.
 	open          func() io.Reader
@@ -432,6 +433,9 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			}
 		}
 		send := func(ctx context.Context) (*http.Response, []byte, error) {
+			if b.ciLog != nil {
+				return g.readDeliveryCILog(ctx, *b.ciLog, value)
+			}
 			return g.send(ctx, t.Method, providerURL(p, value, path), deref(p.KeyHeader), keyInHeader(p, value), b, t.Headers)
 		}
 		response, data, err := send(ctx)
@@ -790,6 +794,14 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	}
 	var path string
 	c := q.c
+	var ciLog *deliveryCILog
+	if q.tool == "delivery_job_excerpt" && (c.Provider == "github" || c.Provider == "gitlab") {
+		job, ok := deliveryCILogRequest(c.Provider, q.p.BaseUrl, raw)
+		if !ok {
+			return refusal(400, "error", "bad-request", "a repository, branch, exact head and positive CI job are required")
+		}
+		ciLog = &job
+	}
 	projectCreate := q.tool == "project_create" && (c.Provider == "youtrack" || c.Provider == "youtrack-legacy-attachments")
 	handoffResolve := c.Provider == "youtrack" && q.tool == "handoff_resolve"
 	outsideWrite := c.Provider == "youtrack" && (q.tool == "outside_comment_add" || q.tool == "outside_issue_create" || q.tool == "outside_issue_update")
@@ -840,7 +852,7 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 		}
 		return g.serveDownload(w, r, q, path, sent)
 	}
-	return g.call(r.Context(), q.connection, c, q.p, t, path, body{data: sent, uncertainOnServerError: singleWrite})
+	return g.call(r.Context(), q.connection, c, q.p, t, path, body{data: sent, uncertainOnServerError: singleWrite, ciLog: ciLog})
 }
 
 // line is the spool record of an answered call.

@@ -1286,6 +1286,26 @@ func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecut
 	if !ok || c.repo == "" || c.head == "" {
 		return false, "", time.Time{}, nil
 	}
+	if c.stage == contract.DeliveryStagePrFailed {
+		// The managed delivery observer can verify the job and attach its log before admission.
+		// The generic wake still handles changes without a managed receipt and queue failures.
+		row, err := q.db().DeliveryCompletionReceipt(q.ctx(), e.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, "", time.Time{}, err
+		}
+		if err == nil {
+			var receipt contract.PublishingHostRecord
+			if err := json.Unmarshal(row.Value, &receipt); err != nil {
+				return false, "", time.Time{}, err
+			}
+			state := strings.ToLower(receipt.State)
+			if !receipt.IsDraft && (state == "open" || state == "opened") && receipt.Repo == c.repo &&
+				receipt.Branch == c.branch && receipt.HeadSha == c.head &&
+				(c.url == "" || c.url == receipt.Url) {
+				return true, "awaiting exact-head CI recovery", time.Time{}, nil
+			}
+		}
+	}
 	woken, err := q.db().TaskFailedDeliveryWoken(q.ctx(), db.TaskFailedDeliveryWokenParams{
 		Target: "task:" + t.ID, Field: failedDeliveryWakeField, Repo: c.repo, Head: c.head,
 	})

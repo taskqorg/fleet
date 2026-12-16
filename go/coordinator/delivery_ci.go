@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +44,67 @@ type deliveryCIAlert struct {
 	Head  string `json:"head"`
 	Check string `json:"check"`
 	URL   string `json:"url"`
+	Job   deliveryFailedCIJob
+}
+
+type deliveryFailedCIJob struct {
+	id, run int64
+}
+
+func gitHubDeliveryFailedJob(ref contract.RepoRef, details string) deliveryFailedCIJob {
+	prefix := "https://" + ref.Host + "/" + ref.Slug + "/actions/runs/"
+	if len(details) <= len(prefix) || !strings.EqualFold(details[:len(prefix)], prefix) {
+		return deliveryFailedCIJob{}
+	}
+	path, _, _ := strings.Cut(details[len(prefix):], "?")
+	run, job, _ := strings.Cut(path, "/job/")
+	runID, _ := strconv.ParseInt(run, 10, 64)
+	jobID, _ := strconv.ParseInt(job, 10, 64)
+	return deliveryFailedCIJob{id: jobID, run: runID}
+}
+
+func readDeliveryCheckExcerpt(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead, o *deliveryRecoveryObservation) {
+	job := o.failedJob
+	if job.id <= 0 || job.run <= 0 {
+		o.logGap = "the forge did not identify a failed job on this head"
+		return
+	}
+	var result contract.PublishingCILogsReply
+	args := map[string]string{"host": target.ref.Host, "branch": target.worker.Branch,
+		"head": o.head, "job_id": strconv.FormatInt(job.id, 10)}
+	if err := readGitLabDelivery(ctx, read, "delivery_job_excerpt", args, &result); err != nil {
+		o.logGap = "the scoped log read failed"
+		return
+	}
+	run := result.RunId
+	if target.ref.Provider == "gitlab" {
+		run = result.PipelineId
+	}
+	if result.Provider != contract.PublishingProvider(target.ref.Provider) || result.Host != target.ref.Host ||
+		!strings.EqualFold(result.Repo, target.ref.Slug) || result.Branch != target.worker.Branch ||
+		result.HeadSha != o.head || result.JobId != job.id || valueOr(run) != job.run {
+		o.logGap = "the log did not match the verified job, branch and head"
+		return
+	}
+	windows := result.Windows
+	if result.Tail != nil {
+		windows = append(windows, *result.Tail)
+	}
+	for _, w := range windows {
+		if w.Source == contract.PublishingCIWindowSourceLog && w.StartByte >= 0 &&
+			w.StartByte < w.EndByte && w.EndByte <= int64(len(result.Excerpt)) {
+			excerpt := result.Excerpt[w.StartByte:w.EndByte]
+			if strings.TrimSpace(excerpt) == "" {
+				continue
+			}
+			o.logExcerpt = excerpt
+			if target.ref.Provider == "gitlab" {
+				o.firstLine = firstString(deliveryFailureLine(o.logExcerpt), o.firstLine)
+			}
+			return
+		}
+	}
+	o.logGap = "the forge did not return a usable log window"
 }
 
 type deliveryCIJob struct {
@@ -88,7 +151,8 @@ func deliveryCIObservation(pr ghPull, ready, now time.Time, run ghRun, jobs []de
 			}
 		}
 		return &deliveryCIAlert{Head: pr.Head.SHA, Check: name,
-			URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, run.ID, job.ID)}
+			URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, run.ID, job.ID),
+			Job: deliveryFailedCIJob{id: job.ID, run: run.ID}}
 	}
 	return nil
 }

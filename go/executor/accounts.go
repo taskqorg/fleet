@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"fleet/cidiagnostics"
 	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/executor/supervise"
@@ -1058,7 +1059,7 @@ func (o *loginOutput) diagnostic() string {
 		_, rest, _ := strings.Cut(text, "\n")
 		text = rest
 	}
-	text = redactLine(sanitizeCIText(text, o.code, false))
+	text = redactLine(cidiagnostics.SanitizeText(text, o.code, false))
 	text = loginSecret.ReplaceAllString(text, "[REDACTED]")
 	return loginCode.ReplaceAllString(text, "[REDACTED]")
 }

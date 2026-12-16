@@ -385,11 +385,6 @@ func TestGitLabDeliveryRecoveryObservesTargetAndPipeline(t *testing.T) {
 						HeadPipeline: &glMRPipeline{ID: 3, SHA: head, Status: tc.pipeline}}), nil
 				case "pipeline_jobs":
 					return []byte(`[{"id":6,"name":"optional","status":"failed","allow_failure":true},{"id":7,"name":"unit","status":"failed"}]`), nil
-				case "job_log":
-					if fields["job_id"] != "7" {
-						t.Fatalf("requested the advisory job: %v", fields)
-					}
-					return []byte(`{"text":"preamble\nerror: invented fixture\nERROR: Job failed"}`), nil
 				default:
 					t.Fatalf("unexpected read %s", tool)
 					return nil, nil
@@ -399,7 +394,7 @@ func TestGitLabDeliveryRecoveryObservesTargetAndPipeline(t *testing.T) {
 			if (err != nil) != tc.bad || got.work(true).code != tc.want && !tc.bad {
 				t.Fatalf("observation %+v, error %v, want %s", got, err, tc.want)
 			}
-			if tc.want == deliveryCheckFailed && (got.check != "unit" || got.firstLine != "error: invented fixture") {
+			if tc.want == deliveryCheckFailed && (got.check != "unit" || got.failedJob != (deliveryFailedCIJob{id: 7, run: 3})) {
 				t.Fatalf("wrong failure fingerprint facts: %+v", got)
 			}
 		})
