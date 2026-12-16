@@ -578,8 +578,8 @@ type orphanedLaunch struct {
 	group     int
 }
 
-func (e *executor) orphanedLaunches(ctx context.Context) ([]orphanedLaunch, error) {
-	rows, err := e.db.QueryContext(ctx, `SELECT l.execution, l.grp FROM launches l LEFT JOIN commands c ON c.id=l.command
+func (e *executor) orphanedLaunches(ctx context.Context, db *sql.DB) ([]orphanedLaunch, error) {
+	rows, err := db.QueryContext(ctx, `SELECT l.execution, l.grp FROM launches l LEFT JOIN commands c ON c.id=l.command
 		WHERE c.id IS NULL OR c.terminal=1`)
 	if err != nil {
 		return nil, err
@@ -599,7 +599,7 @@ func (e *executor) orphanedLaunches(ctx context.Context) ([]orphanedLaunch, erro
 // Reap on the command loop, which owns e.live and serializes launch, stop and
 // release. The drain listener can keep reading the journal without racing them.
 func (e *executor) reapOrphanedLaunches() error {
-	orphans, err := e.orphanedLaunches(context.Background())
+	orphans, err := e.orphanedLaunches(context.Background(), e.db)
 	if err != nil {
 		return err
 	}

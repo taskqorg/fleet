@@ -194,9 +194,11 @@ type harnessCandidate struct {
 var cliSemver = regexp.MustCompile(`\b[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?\b`)
 
 type cliObservation struct {
-	info    os.FileInfo
-	version *string
-	at      time.Time
+	info     os.FileInfo
+	version  *string
+	at       time.Time // the last answered probe
+	checked  time.Time // the last finished stat (and probe)
+	checking time.Time // a check is running since then (zero: none)
 }
 
 var (
@@ -262,23 +264,57 @@ func toolVersions() []contract.ToolVersion {
 
 func observeCLIVersion(path string) *string { return observeVersion(path, cliSemver, "") }
 
-// observeVersion: the cached version of the executable at path, probed again when the file changes. pathEnv is the
+// versionStat is observeVersion's file check (a var so a test can refuse or hang it).
+var versionStat = os.Stat
+
+const (
+	versionRecheck = 5 * time.Second
+	versionStale   = 2 * time.Minute // a check running this long reports the version as unknown
+)
+
+// observeVersion: the cached version of the executable at path (caller holds cliObservationsMu). The file check and
+// the probe run off the caller (the poll), one at a time per path; a file that changed is probed again. pathEnv is the
 // probe's PATH (a tool such as pnpm may need node beside it); a CLI runs with an empty environment.
 func observeVersion(path string, re *regexp.Regexp, pathEnv string) *string {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || unix.Access(path, unix.X_OK) != nil {
-		delete(cliObservations, path)
+	o := cliObservations[path]
+	if o == nil {
+		o = &cliObservation{}
+		cliObservations[path] = o
+	}
+	if o.checking.IsZero() && time.Since(o.checked) >= versionRecheck {
+		o.checking = time.Now()
+		errtrack.Go("harness.version", func() { checkVersion(path, o, re, pathEnv) })
+	}
+	if !o.checking.IsZero() && time.Since(o.checking) > versionStale {
 		return nil
 	}
-	old, ok := cliObservations[path]
-	if ok && os.SameFile(info, old.info) && info.Size() == old.info.Size() && info.Mode() == old.info.Mode() &&
-		info.ModTime().Equal(old.info.ModTime()) && (old.version != nil || time.Since(old.at) < 30*time.Second) {
-		return old.version
+	return o.version
+}
+
+// checkVersion: stat path and probe it again when the file changed (or its last probe failed 30 s ago).
+func checkVersion(path string, o *cliObservation, re *regexp.Regexp, pathEnv string) {
+	stop := slowProbe("version of " + path)
+	defer stop()
+	info, err := versionStat(path)
+	usable := err == nil && info.Mode().IsRegular() && unix.Access(path, unix.X_OK) == nil
+	cliObservationsMu.Lock()
+	old := o.info
+	same := usable && old != nil && os.SameFile(info, old) && info.Size() == old.Size() && info.Mode() == old.Mode() &&
+		info.ModTime().Equal(old.ModTime()) && (o.version != nil || time.Since(o.at) < 30*time.Second)
+	if !usable {
+		o.info, o.version = nil, nil
 	}
-	sample := &cliObservation{info: info, at: time.Now()}
-	cliObservations[path] = sample
-	errtrack.Go("harness.version", func() { probeVersion(path, sample, re, pathEnv) })
-	return nil
+	if !usable || same {
+		o.checked, o.checking = time.Now(), time.Time{}
+		cliObservationsMu.Unlock()
+		return
+	}
+	o.info, o.version, o.at = info, nil, time.Now()
+	cliObservationsMu.Unlock()
+	probeVersion(path, o, re, pathEnv)
+	cliObservationsMu.Lock()
+	o.checked, o.checking = time.Now(), time.Time{}
+	cliObservationsMu.Unlock()
 }
 
 func probeVersion(path string, sample *cliObservation, re *regexp.Regexp, pathEnv string) {

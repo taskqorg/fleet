@@ -5,6 +5,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"fleet/errtrack"
 )
 
 const hostPathsCap = 4000
@@ -27,6 +30,12 @@ func hostPathsUnder(parents []string, skip []string) []string {
 	return out
 }
 
+// hostPathsReadDir and hostPathsStat are the scan's only file system calls (a var so a test can refuse or hang them).
+var (
+	hostPathsReadDir = os.ReadDir
+	hostPathsStat    = os.Stat
+)
+
 func hostPathsScan(parents []string, skip []string) ([]string, bool) {
 	out := []string{"/"}
 	full := false
@@ -41,9 +50,10 @@ func hostPathsScan(parents []string, skip []string) ([]string, bool) {
 	for _, parent := range parents {
 		homes := []string{parent}
 		if parent != "/root" {
-			entries, err := os.ReadDir(parent)
+			entries, err := hostPathsReadDir(parent)
 			if err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
+					fmt.Fprintf(os.Stderr, "executor: host paths: %s unreadable, its homes are unobserved: %v\n", parent, err)
 					add(parent + "/*") // an unreadable /home or /Users: its homes are unobserved and pass
 				}
 				continue
@@ -54,10 +64,10 @@ func hostPathsScan(parents []string, skip []string) ([]string, bool) {
 			}
 		}
 		for _, home := range homes {
-			if st, err := os.Stat(home); err != nil || !st.IsDir() || slices.Contains(skip, home) || !add(home) {
+			if st, err := hostPathsStat(home); err != nil || !st.IsDir() || slices.Contains(skip, home) || !add(home) {
 				continue
 			}
-			kids, err := os.ReadDir(home)
+			kids, err := hostPathsReadDir(home)
 			if err != nil {
 				add(home + "/*")
 				continue
@@ -77,21 +87,40 @@ func hostPathsScan(parents []string, skip []string) ([]string, bool) {
 }
 
 var (
-	hostPathsMu   sync.Mutex
-	hostPathsAt   time.Time
-	hostPathsLast []string
+	hostPathsMu      sync.Mutex
+	hostPathsAt      time.Time
+	hostPathsLast    []string
+	hostPathsRunning bool
+	hostPathsScanFn  = func() []string { return hostPathsUnder(hostPathParents(runtime.GOOS), privateFolders()) }
 )
 
-// observeHostPaths is the cached list (five minutes); nil on a platform without these layouts (unknown).
+// hostPathParents: the folders that hold homes on this platform. On macOS /home is the autofs auto_home map: macOS
+// treats any access to it as a network volume and holds the call on a privacy (TCC) prompt until someone answers it, so
+// only /Users is read there.
+func hostPathParents(goos string) []string {
+	if goos == "darwin" {
+		return []string{"/Users"}
+	}
+	return []string{"/home", "/root"}
+}
+
+// observeHostPaths is the cached list (refreshed every five minutes); nil on a platform without these layouts, or
+// before the first scan ends (unknown). The scan runs on its own goroutine: a file system call that waits (a privacy
+// prompt, a hung mount) costs the report this field, never the poll.
 func observeHostPaths() []string {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		return nil
 	}
 	hostPathsMu.Lock()
 	defer hostPathsMu.Unlock()
-	if hostPathsLast == nil || time.Since(hostPathsAt) > 5*time.Minute {
-		hostPathsLast = append([]string{}, hostPathsUnder([]string{"/home", "/root", "/Users"}, privateFolders())...)
-		hostPathsAt = time.Now()
+	if !hostPathsRunning && (hostPathsAt.IsZero() || time.Since(hostPathsAt) > 5*time.Minute) {
+		hostPathsRunning = true
+		errtrack.Go("host-paths.scan", func() {
+			got := hostPathsScanFn()
+			hostPathsMu.Lock()
+			defer hostPathsMu.Unlock()
+			hostPathsLast, hostPathsAt, hostPathsRunning = append([]string{}, got...), time.Now(), false
+		})
 	}
 	return hostPathsLast
 }

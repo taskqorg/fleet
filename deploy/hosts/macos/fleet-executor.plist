@@ -21,7 +21,7 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>AbandonProcessGroup</key><true/>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Standard</string>
   <key>Umask</key><integer>63</integer>
   <key>StandardOutPath</key><string>FLEET_HOME/Library/Logs/fleet-executor.log</string>
   <key>StandardErrorPath</key><string>FLEET_HOME/Library/Logs/fleet-executor.log</string>

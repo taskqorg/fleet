@@ -2926,9 +2926,6 @@ func (v *PollRequest) Validate() error {
 			return err
 		}
 	}
-	if v.ActiveExecutions == nil {
-		return Missing("activeExecutions")
-	}
 	if v.AntigravitySandboxProbe != nil {
 		if err := Check(v.AntigravitySandboxProbe, "antigravitySandboxProbe"); err != nil {
 			return err

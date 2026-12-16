@@ -88,8 +88,11 @@ func canon(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(a)
+	return evalSymlinks(a)
 }
+
+// evalSymlinks is canon's resolution (a var so a test can hang it).
+var evalSymlinks = filepath.EvalSymlinks
 
 // under is Path::starts_with: component-wise prefix.
 func under(p, root string) bool {

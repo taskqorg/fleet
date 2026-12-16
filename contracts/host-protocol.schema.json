@@ -590,8 +590,8 @@
           }
         },
         "activeExecutions": {
-          "$comment": "execution ids currently open on this host or holding a queued status receipt in its outbox; omitted by older hosts",
-          "type": "array",
+          "$comment": "execution ids currently open on this host or holding a queued status receipt in its outbox; omitted by older hosts; null when the host could not read its journal in time (not asserted: never an empty or old list)",
+          "type": ["array", "null"],
           "items": {
             "type": "string"
           }

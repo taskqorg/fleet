@@ -14,7 +14,7 @@ import (
 func TestPrivateFoldersCoverOwnerFolders(t *testing.T) {
 	got := privateFoldersFor("/Users/o")
 	for _, want := range []string{"/Users/o/Desktop", "/Users/o/Documents", "/Users/o/Downloads", "/Users/o/Pictures",
-		"/Users/o/Music", "/Users/o/Movies", "/Users/o/Library/Photos", "/Volumes"} {
+		"/Users/o/Music", "/Users/o/Movies", "/Users/o/Library/Photos", "/Volumes", "/home", "/net"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("missing %s in %q", want, got)
 		}

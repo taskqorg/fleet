@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,15 +82,34 @@ func storeEndpointHosts() []string {
 // other than at changes, durably (temp file, then rename).
 type updateSignal = contract.UpdateSignal
 
+// lastSignal is the update.json content last written. signalMu guards it and nothing else: no file call ever runs
+// under signalMu, so the poll, which reads lastSignal under it, never waits on a slow or hung disk.
 var lastSignal *updateSignal
 var signalMu sync.Mutex
 
+// signalFileWrite writes update.json durably (a var so a test can hang it).
+var signalFileWrite = writeSignalFile
+
+// writeUpdateSignal: one writer at a time (signalWriteCall in the poll path; tests call it directly and in sequence).
 func writeUpdateSignal(root string, s updateSignal) error {
-	if l := lastSignal; l != nil && l.HostId == s.HostId && l.AutoUpdate == s.AutoUpdate && l.Running == s.Running && l.PollOk == s.PollOk && sameStr(l.PollError, s.PollError) && sameStr(l.RestartTarget, s.RestartTarget) &&
+	signalMu.Lock()
+	l := lastSignal
+	signalMu.Unlock()
+	if l != nil && l.HostId == s.HostId && l.AutoUpdate == s.AutoUpdate && l.Running == s.Running && l.PollOk == s.PollOk && sameStr(l.PollError, s.PollError) && sameStr(l.RestartTarget, s.RestartTarget) &&
 		(l.Target == nil) == (s.Target == nil) && (l.Target == nil || *l.Target == *s.Target) {
 		return nil
 	}
 	s.At = time.Now().UTC().Format(time.RFC3339)
+	if err := signalFileWrite(root, s); err != nil {
+		return err
+	}
+	signalMu.Lock()
+	lastSignal = &s
+	signalMu.Unlock()
+	return nil
+}
+
+func writeSignalFile(root string, s updateSignal) error {
 	dir := filepath.Join(root, "update")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -111,10 +131,8 @@ func writeUpdateSignal(root string, s updateSignal) error {
 	}
 	if err != nil {
 		os.Remove(tmp)
-		return err
 	}
-	lastSignal = &s
-	return nil
+	return err
 }
 
 // pollSignal classifies one poll answer: pollOk on 200; pollError "network" for a connection error, timeout or an edge
@@ -138,13 +156,16 @@ func pollFields(a answer) (bool, *string) {
 	return ok, &perr
 }
 
+// updateStateRead is localUpdateState's read (a var so a test can hang it).
+var updateStateRead = os.ReadFile
+
 // localUpdateState: <data dir>/update/update-state.json (written by fleet-update), empty when unavailable.
 func localUpdateState(root string) contract.UpdateStateFile {
 	var st struct {
 		Last               *contract.UpdateResult `json:"last"`
 		FirstExecutorProbe json.RawMessage        `json:"firstExecutorProbe"`
 	}
-	b, err := os.ReadFile(filepath.Join(root, "update", "update-state.json"))
+	b, err := updateStateRead(filepath.Join(root, "update", "update-state.json"))
 	if err != nil || json.Unmarshal(b, &st) != nil {
 		return contract.UpdateStateFile{}
 	}
@@ -265,7 +286,7 @@ func (e *executor) observeLaunchDrain(ctx context.Context) func(context.Context,
 }
 
 func (e *executor) drainingOrphans(ctx context.Context) ([]orphanedLaunch, error) {
-	launches, err := e.orphanedLaunches(ctx)
+	launches, err := e.orphanedLaunches(ctx, e.db)
 	if err != nil {
 		return nil, err
 	}
@@ -382,18 +403,23 @@ func (e *executor) launchDrainDetail(ctx context.Context, l orphanedLaunch) stri
 	return detail + fmt.Sprintf("Unresolved PIDs %v.", pids)
 }
 
-func (e *executor) updateDrainBlocker(ctx context.Context) *string {
+func (e *executor) updateDrainBlocker(ctx context.Context, db *sql.DB) *string {
+	if db == nil {
+		return nil
+	}
 	detail := ""
+	ctx, cancel := context.WithTimeout(ctx, journalReadTimeout)
+	defer cancel()
 	if reports := e.drainLaunchProblems.Load(); reports == nil {
 		// After a poller restart the timeout count is unknown. An orphan
 		// still present must not clear the previous poller's Problem.
 		var orphan bool
-		if err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launches l LEFT JOIN commands c ON c.id=l.command
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launches l LEFT JOIN commands c ON c.id=l.command
 			WHERE c.id IS NULL OR c.terminal=1)`).Scan(&orphan); err != nil || orphan {
 			return nil
 		}
 	} else if len(*reports) > 0 {
-		launches, err := e.orphanedLaunches(ctx)
+		launches, err := e.orphanedLaunches(ctx, db)
 		if err != nil {
 			return nil
 		}

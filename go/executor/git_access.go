@@ -75,12 +75,15 @@ func alnum(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
 // gitConnections: the names of the git connections this host holds (a directory with an id_ed25519 under the
 // connections dir), sent with each poll so dispatch places a run only where its repository's connection exists.
 // Names only: no key bytes and no paths leave the host.
+// gitConnectionsReadDir is gitConnections' directory read (a var so a test can hang it).
+var gitConnectionsReadDir = os.ReadDir
+
 func gitConnections(dir string) []string {
 	out := []string{}
 	if dir == "" {
 		return out
 	}
-	es, _ := os.ReadDir(dir)
+	es, _ := gitConnectionsReadDir(dir)
 	for _, e := range es {
 		if e.IsDir() && isFile(filepath.Join(dir, e.Name(), "id_ed25519")) {
 			out = append(out, e.Name())

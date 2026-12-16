@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -67,7 +68,7 @@ func TestDesignCaptureAdvertisesOnlyTheResolvedSessionDestination(t *testing.T) 
 	oldExec, oldSession, oldInput := prepare(true)
 	for _, unavailable := range []string{newInput, oldInput} {
 		var visited []string
-		got := e.captureStageCapabilities([]string{newExec, oldExec}, func(dir string) bool {
+		got := e.captureStageCapabilities(e.db, []string{newExec, oldExec}, func(dir string) bool {
 			visited = append(visited, dir)
 			// Model a filesystem where link publication fails on one session
 			// volume, even though the data root and other destination support it.
@@ -84,8 +85,8 @@ func TestDesignCaptureAdvertisesOnlyTheResolvedSessionDestination(t *testing.T) 
 			t.Fatalf("unsupported execution advertised staging: %v", got)
 		}
 	}
-	if e.captureStageInput(newExec, newSession) != newInput || e.captureStageInput(oldExec, oldSession) != oldInput ||
-		e.captureStageInput(newExec, oldSession) != "" {
+	if e.captureStageInput(context.Background(), e.db, newExec, newSession) != newInput || e.captureStageInput(context.Background(), e.db, oldExec, oldSession) != oldInput ||
+		e.captureStageInput(context.Background(), e.db, newExec, oldSession) != "" {
 		t.Fatal("the local render handoff did not bind the exact originating session and input")
 	}
 	for _, path := range []string{e.root, newInput, oldInput} {
