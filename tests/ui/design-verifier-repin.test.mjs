@@ -106,6 +106,7 @@ test('repin.sh re-pins across a release change, refuses while the broker is busy
   writeFileSync(p('stubs/pgrep'), `#!/bin/sh\n[ -e "${p('busy')}" ]\n`, { mode: 0o755 });
   const release = (version, n) => { // a signed stage with a real archive whose install.sh is a recording stub
     const build = p('build' + n); mkdirSync(join(build, 'deploy/design-verifier'), { recursive: true });
+    writeFileSync(join(build, 'deploy/design-verifier/build-inputs.json'), JSON.stringify({ files: { 'pnpm-lock.yaml': '100644:' + runtime.lockSha256 }, node: '22', chromium: '1', playwright: '2' }));
     for (const f of ['repin.sh', 'repin.mjs', 'build-golden.sh'])
       writeFileSync(join(build, 'deploy/design-verifier', f), readFileSync(new URL(`../../deploy/design-verifier/${f}`, import.meta.url)));
     // The recorded switch of `current`, as the real install.sh does. A file named fail makes it fail first.
@@ -146,7 +147,13 @@ test('repin.sh re-pins across a release change, refuses while the broker is busy
   assert.equal(realpathSync(p('current')), realpathSync(p('releases/v1.261216.0')));
   assert.equal(sh('--check').status, 1);
   spawnSync('rm', [p('fail')]);
+  // A failing verifier restart after the pin is written is drift too, and is retried.
+  writeFileSync(p('failrestart'), '');
+  assert.notEqual(sh().status, 0);
+  assert.equal(sh('--check').status, 1);
+  spawnSync('rm', [p('failrestart')]);
   assert.equal(sh().status, 0);
+  assert.equal(readFileSync(p('bin/vm-broker.py'), 'utf8'), 'vm-broker.py 1.261217.0');
   assert.equal(realpathSync(p('current')), realpathSync(p('releases/v1.261217.0')));
   assert.equal(JSON.parse(readFileSync(p('etc/capture-installation.json'))).producer.version, '1.261217.0');
   assert.equal(sh('--check').status, 0);
