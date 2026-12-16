@@ -98,7 +98,7 @@ func (f DesignCaptureBrokerFailure) Error() string {
 // header and the end of the output; the artifact holds all of it.
 func (f DesignCaptureBrokerFailure) compactDiagnostic() string {
 	d := strings.TrimRight(f.Diagnostic, "\n")
-	const keep = 1500
+	const keep = 3300
 	if len(d) <= keep+100 {
 		return d
 	}
@@ -149,8 +149,9 @@ func ParseDesignCaptureBrokerFailure(stderr string) (DesignCaptureBrokerFailure,
 			return DesignCaptureBrokerFailure{}, false
 		}
 	}
-	if diagnostic != "" && (step != "broker_result" || detail != string(DesignCaptureGuestFailed)) {
-		return DesignCaptureBrokerFailure{}, false
+	if step != "broker_result" || detail != string(DesignCaptureGuestFailed) {
+		// Only a guest failure has guest text; other lines before the summary are notes.
+		diagnostic = ""
 	}
 	return DesignCaptureBrokerFailure{Step: step, Detail: detail, Diagnostic: diagnostic}, true
 }
@@ -280,4 +281,14 @@ func (r DesignCaptureJobRequest) PermitMessage(expiresAt int64, installation str
 		ExpiresAt          int64  `json:"expiresAt"`
 	}{r.Job, DesignCaptureHost, r.Digest(), installation, expiresAt})
 	return append([]byte("fleet:design-capture-permit:v2\n"), b...)
+}
+
+// DesignCaptureDiagnosticFromProblem is the designer's error text a stored capture failure keeps.
+func DesignCaptureDiagnosticFromProblem(problem string) string {
+	line, ok := strings.CutPrefix(problem, "script exited 1: ")
+	if !ok {
+		return ""
+	}
+	failure, _ := ParseDesignCaptureBrokerFailure(line)
+	return failure.Diagnostic
 }

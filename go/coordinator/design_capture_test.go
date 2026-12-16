@@ -683,7 +683,8 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 			}
 			for _, action := range []string{"status", "stage"} {
 				got, err := call(designerHost, owner, action, "failure", nil, nil)
-				if err != nil || got.State != "failed" || string(got.Result["failurePhase"]) != tc.want || len(got.Result) > 1 {
+				if err != nil || got.State != "failed" || string(got.Result["failurePhase"]) != tc.want || len(got.Result) > map[bool]int{false: 1, true: 2}[tc.diag != ""] ||
+					tc.diag != "" && !strings.Contains(string(got.Result["failureDiagnostic"]), "boom: invented designer error line") {
 					t.Fatalf("%s returned %+v, %v. Want failed and phase %q", action, got, err, tc.want)
 				}
 				if _, err := call("wrong-host", owner, action, "failure", nil, nil); err == nil {

@@ -171,7 +171,7 @@ func TestDesignCaptureBrokerFailureKeepsGuestDiagnostic(t *testing.T) {
 // The real handoff: the printed error goes to script.stderr, stderrTail reads it
 // back, and the exit code and the designer's known line still parse.
 func TestDesignCaptureGuestDiagnosticSurvivesStderrTail(t *testing.T) {
-	diagnostic := "designer exit 1\nboom: known designer line\n" + strings.Repeat("build output line\n", 400) + "last line"
+	diagnostic := "designer exit 1\n" + strings.Repeat("build output line\n", 400) + "boom: known designer line\n" + strings.Repeat("tail output\n", 20) + "last line"
 	err := contract.DesignCaptureBrokerFailure{Step: "broker_result", Detail: "guest_failed", Diagnostic: diagnostic}
 	dir := t.TempDir()
 	if e := os.MkdirAll(filepath.Join(dir, "output"), 0700); e != nil {
@@ -183,7 +183,7 @@ func TestDesignCaptureGuestDiagnosticSurvivesStderrTail(t *testing.T) {
 	tail := stderrTail(dir, "x", new(int64(1)))
 	got, ok := contract.ParseDesignCaptureBrokerFailure(*tail)
 	if !ok || got.Detail != "guest_failed" || !strings.HasPrefix(got.Diagnostic, "designer exit 1\n") ||
-		!strings.HasSuffix(got.Diagnostic, "last line") {
+		!strings.HasSuffix(got.Diagnostic, "last line") || !strings.Contains(got.Diagnostic, "boom: known designer line") {
 		t.Fatalf("exit code or error end lost: %+v", got)
 	}
 }

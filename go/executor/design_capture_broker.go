@@ -190,6 +190,10 @@ func captureBrokerCLI(args []string) error {
 	jobDeadline := time.Now().Add(time.Duration(contract.DesignCaptureTimeoutMS) * time.Millisecond)
 	conn, receipt, archive, err := awaitCaptureBroker(dialCaptureBroker, args[0], permit,
 		time.Unix(auth.Permit.ExpiresAt, 0), jobDeadline, 2*time.Second, func() bool { return auth.redemptionReady(captureStageReady) })
+	if err == nil {
+		defer conn.Close()
+		err = uploadCaptureResponse(client, auth.Execution, conn, receipt, archive, jobDeadline)
+	}
 	if err != nil {
 		// Every failed capture keeps its diagnosis: the guest output when it sent
 		// any, else the failure line. An upload refusal is reported before it.
@@ -201,10 +205,8 @@ func captureBrokerCLI(args []string) error {
 		if uploadCaptureDiagnostic(client, auth.Execution, text) != nil {
 			fmt.Fprintln(os.Stderr, "executor: diagnostic artifact upload failed")
 		}
-		return err
 	}
-	defer conn.Close()
-	return uploadCaptureResponse(client, auth.Execution, conn, receipt, archive, jobDeadline)
+	return err
 }
 
 // Only explicit pre-admission busy is retried. Once the broker admits the job,

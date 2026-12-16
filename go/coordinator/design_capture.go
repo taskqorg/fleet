@@ -285,6 +285,9 @@ func designCapture(q *Request, r *contract.DesignCaptureRequest) (contract.Desig
 	if e.State == "failed" {
 		if phase, ok := contract.DesignCaptureFailureFromProblem(deref(row.Problem)); ok {
 			out.Result = map[string]json.RawMessage{"failurePhase": jsonBytes(phase)}
+			if text := contract.DesignCaptureDiagnosticFromProblem(deref(row.Problem)); text != "" {
+				out.Result["failureDiagnostic"] = jsonBytes(text)
+			}
 		}
 		return out, nil
 	}
