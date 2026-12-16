@@ -698,6 +698,9 @@ test('repin.sh --check-env accepts the values of the hand pin and names every wr
   // The hand pin: capture.json carries the CLIENT_UID and PUBLIC_KEY the env must repeat.
   writeFileSync(w.p('bin/capture.json'), JSON.stringify({ clientUid: 1001, publicKey: 'e'.repeat(64) }));
   r = check({}); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /repin\.env is valid/);
+  // Values inherited from the environment never stand in for the file.
+  writeFileSync(w.p('etc/repin.env'), '');
+  r = check({ CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64) }); assert.equal(r.status, 1); assert.match(r.stderr, /CLIENT_UID must be/);
   writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1002\nPUBLIC_KEY=${'f'.repeat(64)}\nBASE_IMAGE=${w.p('missing.qcow2')}\n`);
   r = check({});
   assert.equal(r.status, 1);
@@ -766,6 +769,17 @@ test('the pin measures the golden, not the renderer changed after the golden was
   const x = spawnSync('sh', [build, '--extract', t.image, '/opt/fleet-design-runtime/runtime.json', dest], { encoding: 'utf8', env: w.env });
   assert.notEqual(x.status, 0);
   assert.equal(existsSync(dest), false);
+  // A link to a name ending in a newline reads that file; a symlinked TMPDIR does not reject a valid runtime.
+  const u = seed0(w);
+  const rtd = join(u.tree, 'opt/fleet-design-runtime');
+  writeFileSync(join(rtd, 'real\n'), 'right'); writeFileSync(join(rtd, 'real'), 'wrong');
+  rmSync(join(rtd, 'runtime.json')); symlinkSync('real\n', join(rtd, 'runtime.json'));
+  const nl = w.p('nl.json');
+  const y = spawnSync('sh', [build, '--extract', u.image, '/opt/fleet-design-runtime/runtime.json', nl], { encoding: 'utf8', env: w.env });
+  assert.equal(y.status, 0, y.stderr); assert.equal(readFileSync(nl, 'utf8'), 'right');
+  symlinkSync(w.p('tmp'), w.p('tmp-link'));
+  const z = spawnSync('sh', [build, '--extract', seed0(w).image, '/opt/fleet-design-runtime/runtime.json', w.p('ok.json')], { encoding: 'utf8', env: { ...w.env, TMPDIR: w.p('tmp-link') } });
+  assert.equal(z.status, 0, z.stderr);
 });
 
 test('a release.json without a valid 40-hex commit is never pinned', () => {

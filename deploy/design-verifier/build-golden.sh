@@ -35,7 +35,7 @@ with_tree() {
     [ -e "/sys/block/nbd$n/pid" ] || { free=/dev/nbd$n; break; }
   done
   [ -n "$free" ] || { echo 'no free /dev/nbdN device' >&2; return 1; }
-  mnt=$(mktemp -d /var/tmp/golden-mnt.XXXXXX)
+  mnt=$(mktemp -d "${TMPDIR:-/var/tmp}/golden-mnt.XXXXXX")
   ro=; [ "$mode" = ro ] && ro=--read-only
   qemu-nbd --connect="$free" $ro "$image" >/dev/null
   dev=$free
@@ -63,8 +63,11 @@ with_tree() {
 
 # A link inside the guest is resolved by the host: refuse any path that leaves the guest root, never read host bytes.
 extract_file() {
-  real=$(readlink -f "$TREE$SRC") || return 1
-  case "$real" in "$TREE"/*) ;; *) echo "$SRC in the guest resolves outside the guest root ($real)" >&2; return 1 ;; esac
+  # The trailing x keeps a newline that ends the name; both sides are canonical, so a symlinked /var/tmp still compares.
+  real=$(readlink -f "$TREE$SRC"; echo x) || return 1
+  real=${real%?}; real=${real%?}
+  root=$(cd "$TREE" && pwd -P) || return 1
+  case "$real" in "$root"/*) ;; *) echo "$SRC in the guest resolves outside the guest root ($real)" >&2; return 1 ;; esac
   [ -f "$real" ] || return 1
   cp "$real" "$DEST"
 }
