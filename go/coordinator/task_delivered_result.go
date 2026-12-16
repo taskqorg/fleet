@@ -27,6 +27,8 @@ type acceptanceBasis struct {
 	liveCheck string
 	resultID  string
 	gap       bool // the close records a verification gap: requirement rows stay open
+	gapDetail string
+	observed  []string // what the gap check observed (check key, execution), kept on the open rows
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
@@ -307,14 +309,21 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 	if err != nil {
 		return err
 	}
-	c := requirementClosure{Trigger: "accepted"}
+	rec := basis.record(q, by)
+	c := requirementClosure{Trigger: "accepted", Auto: rec.AutomaticBy != nil, Observed: basis.observed}
 	check, _ := taskLiveCheck(t)
-	if basis.gap {
-		c.Gap = basis.policy
-	} else if check == "" && registeredLiveCheck(t) == nil || basis.liveCheck != "" {
-		c.Proven = basis.record(q, by).Checked
-	} else {
+	met := check == "" && registeredLiveCheck(t) == nil || basis.liveCheck != ""
+	real := basis.delivery != nil || basis.liveCheck != ""
+	switch {
+	case basis.gap:
+		c.Gap = firstString(basis.gapDetail, basis.policy)
+	case !met:
 		c.Gap = "accepted with the live check unproven: " + check
+	case rec.AutomaticBy != nil && !real:
+		c.Gap = "automatic acceptance without delivery or live-check proof"
+	default:
+		// A person's acceptance is their disposition of the result; the facts it rests on are the evidence.
+		c.Proven = append([]string{"accepted by " + by}, slices.DeleteFunc(slices.Clone(rec.Checked), func(x string) bool { return x == "nothing" })...)
 	}
 	_, err = reconcileTaskRequirements(q, t, c)
 	return err

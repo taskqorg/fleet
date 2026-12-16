@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -14,7 +15,7 @@ Landing: wait`
 
 func TestRequirementTexts(t *testing.T) {
 	got := requirementTexts(t918Outcome)
-	if len(got) != 2 || requirementID(got[0]) == requirementID(got[1]) {
+	if len(got) != 2 || requirementID(got[0]) == requirementID(got[1]) || strings.Contains(got[1], "Landing") {
 		t.Fatalf("list items: %q", got)
 	}
 	if got := requirementTexts("First paragraph\nstill first.\n\nSecond.\n\nStop condition: x"); len(got) != 2 || got[0] != "First paragraph still first." {
@@ -81,19 +82,31 @@ func TestRequirementRowsStayOpenAfterUnprovenAcceptance(t *testing.T) {
 
 func TestRequirementRowsProvenAcceptanceAndGap(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	clean := reqFixture(t, e, t918Outcome, `{}`)
-	reqWrite(t, e, func(q *Request) error { return acceptTaskResult(q, clean, testOwnerEmail, nil, acceptanceBasis{}) })
-	for _, r := range reqRows(t, e, clean) {
+	proof := acceptanceBasis{delivery: &deliveryMergedPR{Repo: "taskqorg/fleet", Number: 1, Stage: "installed"}}
+	// One requirement and real delivery proof: satisfied with that evidence.
+	one := reqFixture(t, e, "- Only requirement.", `{}`)
+	reqWrite(t, e, func(q *Request) error { return acceptTaskResult(q, one, testOwnerEmail, nil, proof) })
+	for _, r := range reqRows(t, e, one) {
 		if r.Disposition != reqSatisfied || len(r.Evidence) == 0 || r.Assignee != nil {
-			t.Fatalf("clean acceptance row: %+v", r)
+			t.Fatalf("proven row: %+v", r)
 		}
+	}
+	// Two requirements: automatic proof covers the result, not each row; both stay open.
+	two := reqFixture(t, e, t918Outcome, `{}`)
+	reqWrite(t, e, func(q *Request) error { return acceptTaskResult(q, two, testOwnerEmail, nil, proof) })
+	for _, r := range reqRows(t, e, two) {
+		requireOpenTracked(t, r)
 	}
 	gap := reqFixture(t, e, t918Outcome, `{}`)
 	reqWrite(t, e, func(q *Request) error {
-		return acceptTaskResult(q, gap, deliveryActor, nil, acceptanceBasis{policy: "installed delivery with a recorded verification gap", gap: true})
+		return acceptTaskResult(q, gap, deliveryActor, nil, acceptanceBasis{policy: "installed delivery with a recorded verification gap", gap: true,
+			gapDetail: "fixture missing for the intended caller", observed: []string{"live check k1: fixture missing"}})
 	})
 	for _, r := range reqRows(t, e, gap) {
 		requireOpenTracked(t, r)
+		if r.Note == nil || !strings.Contains(*r.Note, "fixture missing") || len(r.Evidence) != 1 {
+			t.Fatalf("gap not kept on the row: %+v", r)
+		}
 	}
 }
 
@@ -106,12 +119,18 @@ func TestRequirementRowsSurviveReplan(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "replan", NextText: "- A narrower first item only.\n- " + keep[1]})
+		_, err = reconcileTaskRequirements(q, task, requirementClosure{Trigger: "replan", OldText: t918Outcome, Source: "review replan P1", NextText: "- A narrower first item only.\n- " + keep[1]})
 		return err
 	})
 	rows := reqRows(t, e, id)
 	if len(rows) != 3 || rows[requirementID(keep[0])].Disposition != reqOpen {
 		t.Fatalf("replan dropped or lost a row: %v", rows)
+	}
+	for _, r := range rows {
+		requireOpenTracked(t, r)
+	}
+	if rows[requirementID("A narrower first item only.")].SourceDecision != "review replan P1" {
+		t.Fatalf("new row not sourced to the replan: %+v", rows)
 	}
 }
 
@@ -140,7 +159,7 @@ func TestRequirementRowsTransferAndSettle(t *testing.T) {
 	p, s := reqRows(t, e, pred), reqRows(t, e, succ)
 	for _, id := range []string{agent, seed} {
 		requireOpenTracked(t, p[id])
-		if p[id].Disposition != reqTransferred || p[id].Successor == nil || *p[id].Successor != succ || s[id].Origin == nil || s[id].Origin.TaskId != pred {
+		if p[id].Disposition != reqTransferred || p[id].Successor == nil || *p[id].Successor != succ || len(s[id].Origins) != 1 || s[id].Origins[0].TaskId != pred {
 			t.Fatalf("transfer not linked: %+v / %+v", p[id], s[id])
 		}
 	}
@@ -149,8 +168,12 @@ func TestRequirementRowsTransferAndSettle(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = reconcileTaskRequirements(q, next, requirementClosure{Trigger: "settle", Settle: map[string][]string{seed: {"readback: roster verified"}}})
-		return err
+		if err := settleAttestedRequirements(q, next, &contract.TaskLiveCheckAttachRequest{Outcome: "affirmative", Complete: true,
+			Observed: "roster verified", RequirementIds: []string{seed}}, "att1", false); err == nil {
+			t.Fatal("an uncounted check settled rows")
+		}
+		return settleAttestedRequirements(q, next, &contract.TaskLiveCheckAttachRequest{Outcome: "affirmative", Complete: true,
+			Observed: "roster verified", RequirementIds: []string{seed}}, "att1", true)
 	})
 	p, s = reqRows(t, e, pred), reqRows(t, e, succ)
 	if p[seed].Disposition != reqSatisfied || len(p[seed].Evidence) == 0 || s[seed].Disposition != reqSatisfied {
@@ -158,6 +181,42 @@ func TestRequirementRowsTransferAndSettle(t *testing.T) {
 	}
 	if p[agent].Disposition != reqTransferred || s[agent].Disposition != reqOpen {
 		t.Fatalf("settle leaked to the other requirement: %+v / %+v", p[agent], s[agent])
+	}
+}
+
+// Two predecessors with the same requirement transfer into one successor: both keep their return link.
+func TestRequirementRowsDuplicateTransfers(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	a, b := reqFixture(t, e, "- Shared requirement.", `{}`), reqFixture(t, e, "- Shared requirement.", `{}`)
+	succ := reqFixture(t, e, "- Own work.", `{}`)
+	id := requirementID("Shared requirement.")
+	reqWrite(t, e, func(q *Request) error {
+		for _, p := range []string{a, b} {
+			task, err := taskLoad(q, p)
+			if err != nil {
+				return err
+			}
+			next, err := taskLoad(q, succ)
+			if err != nil {
+				return err
+			}
+			if _, err := reconcileTaskRequirements(q, task, requirementClosure{Trigger: "transfer", Successor: &next}); err != nil {
+				return err
+			}
+		}
+		next, err := taskLoad(q, succ)
+		if err != nil {
+			return err
+		}
+		return settleAttestedRequirements(q, next, &contract.TaskLiveCheckAttachRequest{Outcome: "affirmative", Complete: true, Observed: "done", RequirementIds: []string{id}}, "att2", true)
+	})
+	if n := len(reqRows(t, e, succ)[id].Origins); n != 2 {
+		t.Fatalf("origins: %d", n)
+	}
+	for _, p := range []string{a, b} {
+		if r := reqRows(t, e, p)[id]; r.Disposition != reqSatisfied {
+			t.Fatalf("predecessor %s not settled: %+v", p, r)
+		}
 	}
 }
 

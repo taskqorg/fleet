@@ -162,6 +162,11 @@ func init() {
 			RecordedBy:       truncateRunes(row.RecordedBy, 120),
 			Counted:          counted,
 		}
+		if len(r.RequirementIds) > 0 {
+			if err := settleAttestedRequirements(q, t, r, row.ID, counted); err != nil {
+				return none, err
+			}
+		}
 		if err := audit(q, "task:"+t.ID, "live_check_attached", nil, summary, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return none, err
 		}
@@ -178,4 +183,25 @@ func truncateRunes(s string, n int) string {
 		return string(r[:n]) + "…"
 	}
 	return s
+}
+
+// settleAttestedRequirements: an affirmative, complete, counted check settles the rows it names and no other.
+func settleAttestedRequirements(q *Request, t db.Task, r *contract.TaskLiveCheckAttachRequest, attestationID string, counted bool) error {
+	if !counted || r.Outcome != "affirmative" || !r.Complete {
+		return fail(409, "Only an affirmative, complete, counted check settles requirement rows")
+	}
+	known := map[string]bool{}
+	for _, row := range taskRequirementRowsOf(t) {
+		known[row.Id] = true
+	}
+	ref := "live check attestation " + attestationID + ": " + truncateRunes(strings.TrimSpace(r.Observed), 200)
+	settle := map[string][]string{}
+	for _, id := range r.RequirementIds {
+		if !known[id] {
+			return fail(400, "Unknown requirement row "+id)
+		}
+		settle[id] = []string{ref}
+	}
+	_, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "settle", Settle: settle})
+	return err
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,10 @@ type requirementClosure struct {
 	Gap       string              // why rows stay open
 	Successor *db.Task            // transfer: the task that carries the open rows
 	NextText  string              // replan: the rewritten expected outcome
+	OldText   string              // replan: the text the owner first approved, kept when an edit already replaced it
+	Source    string              // decision that added the NextText rows
+	Observed  []string            // what an unproven closure observed; recorded on open rows
+	Auto      bool                // automatic acceptance: its proof covers the result, not each row
 	Settle    map[string][]string // row id -> its own matching evidence
 	Waive     map[string]string   // row id -> the named owner decision
 }
@@ -49,18 +54,25 @@ func requirementTexts(outcome string) []string {
 	var items []string
 	var cur []string
 	flush := func() {
-		if s := strings.TrimSpace(strings.Join(cur, " ")); s != "" && !reqControlLine.MatchString(s) {
+		if s := strings.TrimSpace(strings.Join(cur, " ")); s != "" {
 			items = append(items, s)
 		}
 		cur = nil
 	}
+	skip := false // a delivery control and its continuation lines
 	for _, line := range strings.Split(outcome, "\n") {
 		switch {
 		case strings.TrimSpace(line) == "":
 			flush()
+			skip = false
+		case reqControlLine.MatchString(strings.TrimSpace(line)):
+			flush()
+			skip = true
 		case reqListLine.MatchString(line):
 			flush()
+			skip = false
 			cur = append(cur, reqListLine.ReplaceAllString(line, ""))
+		case skip:
 		default:
 			cur = append(cur, strings.TrimSpace(line))
 		}
@@ -89,58 +101,81 @@ func requirementReadback(t db.Task, id string) string {
 func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]contract.TaskRequirement, error) {
 	at := timeText(reqTime(c.At, time.Now().UTC()))
 	rows := taskRequirementRowsOf(t)
-	index := map[string]int{}
-	for i, r := range rows {
-		index[r.Id] = i
+	index := map[string]bool{}
+	for _, r := range rows {
+		index[r.Id] = true
 	}
-	source := "task:" + firstString(deref(t.Code), t.ID) + " expected outcome"
-	for _, text := range append(requirementTexts(deref(t.ExpectedOutcome)), requirementTexts(c.NextText)...) {
-		id := requirementID(text)
-		if _, ok := index[id]; !ok {
-			index[id] = len(rows)
-			rows = append(rows, contract.TaskRequirement{Id: id, Text: text, SourceDecision: source, Disposition: reqOpen, Evidence: []contract.TaskRequirementEvidence{}})
+	name := firstString(deref(t.Code), t.ID)
+	for _, add := range []struct {
+		text, source string
+	}{
+		{deref(t.ExpectedOutcome), "task:" + name + " expected outcome"},
+		{c.OldText, "task:" + name + " expected outcome (before the replan)"},
+		{c.NextText, firstString(c.Source, "task:"+name+" review replan")},
+	} {
+		for _, text := range requirementTexts(add.text) {
+			if id := requirementID(text); !index[id] {
+				index[id] = true
+				rows = append(rows, contract.TaskRequirement{Id: id, Text: text, SourceDecision: add.source, Disposition: reqOpen, Evidence: []contract.TaskRequirementEvidence{}})
+			}
 		}
 	}
+	unsettled := 0
+	for _, r := range rows {
+		if r.Disposition == reqOpen {
+			unsettled++
+		}
+	}
+	// Automatic acceptance proves the result, not each requirement: with several open rows none is settled by it.
+	proven, gap := c.Proven, c.Gap
+	if c.Auto && unsettled > 1 && len(proven) > 0 {
+		proven, gap = nil, firstString(gap, "automatic acceptance proved the result, not each requirement")
+	}
 	changed := len(rows) != len(taskRequirementRowsOf(t))
-	var settledOrigins []contract.TaskRequirementOrigin
+	var settled []contract.TaskRequirementOrigin
 	for i := range rows {
 		r := &rows[i]
-		before := *r
+		before := fmt.Sprint(*r)
 		if r.Disposition == reqSatisfied || r.Disposition == reqWaived {
 			continue
 		}
 		refs := c.Settle[r.Id]
-		if len(refs) == 0 && c.Trigger == "accepted" && len(c.Proven) > 0 && r.Disposition == reqOpen {
-			refs = c.Proven
+		if len(refs) == 0 && c.Trigger == "accepted" && r.Disposition == reqOpen {
+			refs = proven
 		}
 		switch {
 		case c.Waive[r.Id] != "":
 			r.Disposition, r.Waiver = reqWaived, strPtr(c.Waive[r.Id])
 			r.Assignee, r.Readback, r.Successor = nil, nil, nil
 		case len(refs) > 0:
-			for _, ref := range refs {
-				r.Evidence = append(r.Evidence, contract.TaskRequirementEvidence{Ref: ref, CheckedAt: at})
-			}
-			r.Disposition = reqSatisfied
-			r.Assignee, r.Readback, r.Successor = nil, nil, nil
-			if r.Origin != nil {
-				settledOrigins = append(settledOrigins, *r.Origin)
-			}
+			requirementSettle(r, refs, at)
+			settled = append(settled, r.Origins...)
 		case c.Trigger == "transfer" && c.Successor != nil:
-			r.Disposition, r.Successor = reqTransferred, strPtr(c.Successor.ID)
-			r.Assignee, r.Readback = strPtr(requirementAssignee(*c.Successor)), strPtr(requirementReadback(*c.Successor, r.Id))
-			if err := carryRequirement(q, *c.Successor, t, *r); err != nil {
+			by, err := carryRequirement(q, *c.Successor, t, *r)
+			if err != nil {
 				return nil, err
 			}
+			if len(by) > 0 { // the successor already proved this requirement
+				requirementSettle(r, by, at)
+				break
+			}
+			r.Disposition, r.Successor = reqTransferred, strPtr(c.Successor.ID)
+			r.Assignee, r.Readback = strPtr(requirementAssignee(*c.Successor)), strPtr(requirementReadback(*c.Successor, r.Id))
 		case c.Trigger == "accepted" || c.Trigger == "gap" || c.Trigger == "cancel":
-			// Unproven at closure: open and tracked, never dropped.
-			r.Disposition = reqOpen
-			r.Assignee, r.Readback = strPtr(requirementAssignee(t)), strPtr(requirementReadback(t, r.Id))
-			if c.Gap != "" {
-				r.Note = strPtr(c.Gap)
+			// Unproven at closure: open and tracked, never dropped, with what was observed.
+			if gap != "" {
+				r.Note = strPtr(gap)
+			}
+			for _, ref := range c.Observed {
+				if !slices.ContainsFunc(r.Evidence, func(e contract.TaskRequirementEvidence) bool { return e.Ref == ref }) {
+					r.Evidence = append(r.Evidence, contract.TaskRequirementEvidence{Ref: ref, CheckedAt: at})
+				}
 			}
 		}
-		if fmt.Sprint(*r) != fmt.Sprint(before) {
+		if r.Disposition == reqOpen && (r.Assignee == nil || r.Readback == nil) {
+			r.Assignee, r.Readback = strPtr(requirementAssignee(t)), strPtr(requirementReadback(t, r.Id))
+		}
+		if fmt.Sprint(*r) != before {
 			changed = true
 		}
 	}
@@ -149,40 +184,62 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 			return nil, err
 		}
 	}
-	// A successor's proof settles the predecessor's linked row only.
-	for _, o := range settledOrigins {
+	// A successor's proof settles the predecessors' linked rows only.
+	for _, o := range settled {
 		pred, err := taskLoad(q, o.TaskId)
 		if err != nil {
 			return nil, err
 		}
 		if _, err := reconcileTaskRequirements(q, pred, requirementClosure{Trigger: "settle", At: c.At,
-			Settle: map[string][]string{o.RowId: {"settled by successor " + firstString(deref(t.Code), t.ID)}}}); err != nil {
+			Settle: map[string][]string{o.RowId: {"settled by successor " + name}}}); err != nil {
 			return nil, err
 		}
 	}
 	return rows, nil
 }
 
-// carryRequirement adds the open row to the successor, linked to its origin; an equal requirement already there is linked.
-func carryRequirement(q *Request, successor, from db.Task, r contract.TaskRequirement) error {
+func requirementSettle(r *contract.TaskRequirement, refs []string, at string) {
+	for _, ref := range refs {
+		r.Evidence = append(r.Evidence, contract.TaskRequirementEvidence{Ref: ref, CheckedAt: at})
+	}
+	r.Disposition = reqSatisfied
+	r.Assignee, r.Readback, r.Successor, r.Note = nil, nil, nil, nil
+}
+
+// carryRequirement adds the open row to the successor, linked to its origin, or links the equal row already there. It
+// answers the proof refs when that row is already satisfied: the predecessor row settles on them.
+func carryRequirement(q *Request, successor, from db.Task, r contract.TaskRequirement) ([]string, error) {
 	successor, err := taskLoad(q, successor.ID) // rows another carry just wrote
 	if err != nil {
-		return err
+		return nil, err
 	}
 	rows := taskRequirementRowsOf(successor)
-	origin := &contract.TaskRequirementOrigin{TaskId: from.ID, RowId: r.Id}
+	origin := contract.TaskRequirementOrigin{TaskId: from.ID, RowId: r.Id}
+	set := func() error {
+		return q.db().TaskSetRequirementRows(q.ctx(), db.TaskSetRequirementRowsParams{ID: successor.ID, Rows: jsonBytes(rows)})
+	}
 	for i := range rows {
-		if rows[i].Id == r.Id {
-			rows[i].Origin = origin
-			return q.db().TaskSetRequirementRows(q.ctx(), db.TaskSetRequirementRowsParams{ID: successor.ID, Rows: jsonBytes(rows)})
+		if rows[i].Id != r.Id {
+			continue
 		}
+		if rows[i].Disposition == reqSatisfied {
+			var refs []string
+			for _, e := range rows[i].Evidence {
+				refs = append(refs, e.Ref)
+			}
+			return append(refs, "already satisfied on "+firstString(deref(successor.Code), successor.ID)), nil
+		}
+		if !slices.Contains(rows[i].Origins, origin) {
+			rows[i].Origins = append(rows[i].Origins, origin)
+		}
+		return nil, set()
 	}
 	rows = append(rows, contract.TaskRequirement{
 		Id: r.Id, Text: r.Text, SourceDecision: r.SourceDecision + " (transferred from " + firstString(deref(from.Code), from.ID) + ")",
-		Disposition: reqOpen, Evidence: []contract.TaskRequirementEvidence{}, Origin: origin,
+		Disposition: reqOpen, Evidence: []contract.TaskRequirementEvidence{}, Origins: []contract.TaskRequirementOrigin{origin},
 		Assignee: strPtr(requirementAssignee(successor)), Readback: strPtr(requirementReadback(successor, r.Id)),
 	})
-	return q.db().TaskSetRequirementRows(q.ctx(), db.TaskSetRequirementRowsParams{ID: successor.ID, Rows: jsonBytes(rows)})
+	return nil, set()
 }
 
 func reqTime(ts ...time.Time) time.Time {
