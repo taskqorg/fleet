@@ -930,9 +930,9 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	}
 	if _, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", ProjectID: deref(t.ProjectID), TaskID: t.ID, SessionID: optStr(rc.WriterSessionID),
-		Text: text, Options: jsonBytes(reviewConvergenceOptions(*rc)), AskedBy: ptr("fleet"), DirectToOwner: true,
-		AddressedTo: optStr(ownerEmail(q)), Data: jsonBytes(questionData{ReviewConvergence: rc}),
-	}, ownerEmail(q)); err != nil {
+		Text: text, Options: jsonBytes(reviewConvergenceOptions(*rc)), AskedBy: ptr("fleet"),
+		Data: jsonBytes(questionData{ReviewConvergence: rc}),
+	}, ""); err != nil {
 		return err
 	}
 	return reviewReplanSave(q, p, *r)
