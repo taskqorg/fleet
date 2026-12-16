@@ -12,6 +12,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"fleet/errtrack"
 )
 
 const hostPathsCap = 4000
@@ -77,21 +79,40 @@ func hostPathsScan(parents []string, skip []string) ([]string, bool) {
 }
 
 var (
-	hostPathsMu   sync.Mutex
-	hostPathsAt   time.Time
-	hostPathsLast []string
+	hostPathsMu      sync.Mutex
+	hostPathsAt      time.Time
+	hostPathsLast    []string
+	hostPathsRunning bool
+	hostPathsScanFn  = func() []string { return hostPathsUnder(hostPathParents(runtime.GOOS), privateFolders()) }
 )
 
-// observeHostPaths is the cached list (five minutes); nil on a platform without these layouts (unknown).
+// hostPathParents: the folders that hold homes on this platform. On macOS /home is the autofs auto_home map: macOS
+// treats any access to it as a network volume and holds the call on a privacy (TCC) prompt until someone answers it, so
+// only /Users is read there.
+func hostPathParents(goos string) []string {
+	if goos == "darwin" {
+		return []string{"/Users"}
+	}
+	return []string{"/home", "/root"}
+}
+
+// observeHostPaths is the cached list (refreshed every five minutes); nil on a platform without these layouts, or
+// before the first scan ends (unknown). The scan runs on its own goroutine: a file system call that waits (a privacy
+// prompt, a hung mount) costs the report this field, never the poll.
 func observeHostPaths() []string {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		return nil
 	}
 	hostPathsMu.Lock()
 	defer hostPathsMu.Unlock()
-	if hostPathsLast == nil || time.Since(hostPathsAt) > 5*time.Minute {
-		hostPathsLast = append([]string{}, hostPathsUnder([]string{"/home", "/root", "/Users"}, privateFolders())...)
-		hostPathsAt = time.Now()
+	if !hostPathsRunning && (hostPathsAt.IsZero() || time.Since(hostPathsAt) > 5*time.Minute) {
+		hostPathsRunning = true
+		errtrack.Go("host-paths.scan", func() {
+			got := hostPathsScanFn()
+			hostPathsMu.Lock()
+			defer hostPathsMu.Unlock()
+			hostPathsLast, hostPathsAt, hostPathsRunning = append([]string{}, got...), time.Now(), false
+		})
 	}
 	return hostPathsLast
 }
