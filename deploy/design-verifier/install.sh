@@ -18,6 +18,9 @@ esac
 install -m 0644 deploy/design-verifier/fleet-design-verifier.service /etc/systemd/system/fleet-design-verifier.service
 ln -sfn "$release" "$base/.current"
 mv -Tf "$base/.current" "$base/current"
+install -m 0644 deploy/design-verifier/fleet-design-repin.service deploy/design-verifier/fleet-design-repin.timer /etc/systemd/system/
 systemctl daemon-reload
+systemctl enable fleet-design-repin.timer
+systemctl start fleet-design-repin.timer
 systemctl enable fleet-design-verifier.service
 systemctl restart fleet-design-verifier.service

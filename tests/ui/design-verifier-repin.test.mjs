@@ -94,3 +94,50 @@ test('the command writes in one run and --check then passes; the README key is t
   for (const sh of ['repin.sh', 'build-golden.sh'])
     assert.equal(spawnSync('sh', ['-n', new URL(`../../deploy/design-verifier/${sh}`, import.meta.url).pathname]).status, 0);
 });
+
+test('repin.sh re-pins across a release change, refuses while the broker is busy and detects a damaged active golden', () => {
+  const root = mkdtempSync(join(tmpdir(), 'repin-sh-'));
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const keyPem = publicKey.export({ type: 'spki', format: 'pem' });
+  const p = (...a) => join(root, ...a);
+  for (const d of ['state/renderer', 'opt', 'golden', 'releases', 'bin', 'etc', 'verifier', 'stubs']) mkdirSync(p(d), { recursive: true });
+  writeFileSync(p('key.pem'), keyPem); writeFileSync(p('bios.bin'), 'bios'); writeFileSync(p('runtime.json'), JSON.stringify(runtime));
+  writeFileSync(p('stubs/systemctl'), `#!/bin/sh\n[ "$1" = is-active ] && [ -e "${p('busy')}" ] && exit 0\n[ "$1" = is-active ] && exit 3\nexit 0\n`, { mode: 0o755 });
+  const release = (version, n) => { // a signed stage with a real archive whose install.sh is a recording stub
+    const build = p('build' + n); mkdirSync(join(build, 'deploy/design-verifier'), { recursive: true });
+    writeFileSync(join(build, 'deploy/design-verifier/install.sh'), `echo ${version} > "${p('current')}"\n`);
+    const archive = `fleet-${version}-linux-amd64.tgz`, stage = p('state/renderer', 'sha' + n); mkdirSync(stage);
+    assert.equal(spawnSync('tar', ['-czf', join(stage, archive), '-C', build, 'deploy']).status, 0);
+    const sums = Buffer.from(`${sha(readFileSync(join(stage, archive)))}  ${archive}\n`);
+    writeFileSync(join(stage, 'SHA256SUMS'), sums); writeFileSync(join(stage, 'SHA256SUMS.sig'), sign(null, sums, privateKey));
+    writeFileSync(join(stage, 'release.json'), JSON.stringify({ version, commit: String(n).repeat(40), target: 'linux-amd64' }));
+    writeFileSync(join(stage, 'vm-guest-worker.mjs'), 'w'); writeFileSync(join(stage, 'vm-readiness.py'), 'r');
+    writeFileSync(p('golden', version + '.qcow2'), 'golden ' + version);
+  };
+  const deploy = version => writeFileSync(p('state/pds18-state.json'), JSON.stringify({ coordinator: { last: { state: 'ok', version } } }));
+  const sh = (...args) => spawnSync('sh', [new URL('../../deploy/design-verifier/repin.sh', import.meta.url).pathname, ...args], {
+    encoding: 'utf8', env: { ...process.env, REPIN_STAGED: '1', PATH: `${p('stubs')}:${process.env.PATH}`, CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64),
+      BASE_ARTIFACT: 'a1', BASE_IMAGE: 'unused', STATE: p('state'), BIOS: p('bios.bin'), RENDER_OPT: p('opt'), GOLDEN_DIR: p('golden'), VERIFIER_RELEASES: p('releases'),
+      PIN_PATHS: `--bin ${p('bin')} --render ${p('etc')} --verifier ${p('verifier')} --runtime ${p('runtime.json')} --key ${p('key.pem')}` } });
+  release('1.261216.0', 1); release('1.261217.0', 2);
+  writeFileSync(p('opt/image.qcow2'), 'older golden');
+  deploy('1.261216.0');
+  assert.equal(sh('--check').status, 1);
+  writeFileSync(p('busy'), '');
+  assert.equal(sh().status, 75);
+  assert.equal(spawnSync('test', ['-e', p('etc/capture-installation.json')]).status, 1, 'a busy broker changes nothing');
+  spawnSync('rm', [p('busy')]);
+  assert.equal(sh().status, 0);
+  assert.equal(readFileSync(p('current'), 'utf8'), '1.261216.0\n');
+  assert.equal(sh('--check').status, 0);
+  // The next release: the old pin is stale until re-pinned, and the verifier is switched to the new release.
+  deploy('1.261217.0');
+  assert.equal(sh('--check').status, 1);
+  assert.equal(sh().status, 0);
+  assert.equal(readFileSync(p('current'), 'utf8'), '1.261217.0\n');
+  assert.equal(JSON.parse(readFileSync(p('etc/capture-installation.json'))).producer.version, '1.261217.0');
+  assert.equal(sh('--check').status, 0);
+  // A damaged active golden is drift even though the cache and the metadata are intact.
+  writeFileSync(p('opt/image.qcow2'), 'corrupt');
+  assert.equal(sh('--check').status, 1);
+});

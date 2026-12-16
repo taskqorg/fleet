@@ -37,6 +37,6 @@ qemu-img create -q -f qcow2 -F qcow2 -b "$base" "$work/overlay.qcow2"
 timeout 1800 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 4096 -display none -no-reboot -nic none \
   -drive "file=$work/overlay.qcow2,if=virtio,format=qcow2" -drive "file=$work/seed.iso,media=cdrom,readonly=on"
 # A standalone image: the broker refuses a backing file.
-qemu-img convert -O qcow2 "$work/overlay.qcow2" "$out.new"
 mkdir -p "$(dirname "$out")"
+qemu-img convert -O qcow2 "$work/overlay.qcow2" "$out.new"
 mv -f "$out.new" "$out"

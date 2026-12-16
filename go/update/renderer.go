@@ -135,9 +135,16 @@ func (a rendererApproval) matches(result contract.RendererQualification) bool {
 		str(result.LaunchSha256) == a.LaunchSHA
 }
 
+// matchesLaunch: the launch manifest has the approved digest and is the manifest of this very release, so a
+// previous release's golden is never qualified under this release's receipt.
 func (a rendererApproval) matchesLaunch(raw []byte) bool {
 	digest := sha256.Sum256(raw)
-	return hex.EncodeToString(digest[:]) == a.LaunchSHA && json.Valid(raw)
+	var m struct {
+		ReleaseCommit string `json:"releaseCommit"`
+		ReleaseSHA    string `json:"releaseSha256"`
+	}
+	return hex.EncodeToString(digest[:]) == a.LaunchSHA && json.Unmarshal(raw, &m) == nil &&
+		m.ReleaseCommit == a.ReleaseCommit && m.ReleaseSHA == a.ReleaseSHA
 }
 
 // This runs under the PDS18 updater lock. A durable claim fences a request
@@ -270,7 +277,8 @@ func (u *updater) qualifyRelease(root, host, version string, launch []byte, last
 	a := rendererApproval{
 		Project:        "fleet",
 		Host:           host,
-		RequestID:      "release-" + strings.ReplaceAll(version, ".", "-"),
+		// The launch digest is part of the request: a re-pin of the same release is a new request.
+		RequestID:      "release-" + strings.ReplaceAll(version, ".", "-") + "-" + hex.EncodeToString(launchSHA[:6]),
 		ReleaseVersion: version,
 		LaunchSHA:      hex.EncodeToString(launchSHA[:]),
 	}

@@ -224,7 +224,10 @@ func (u *updater) verifyRendererStage(dir string, a *rendererApproval) ([32]byte
 		return broker, errRendererReleaseDiffers
 	}
 	// The signed archive names its own commit; an approval built by the updater has none yet.
-	if a.ReleaseCommit == "" && hexSize(release.Commit, 20) {
+	if !hexSize(release.Commit, 20) {
+		return broker, errRendererReleaseDiffers
+	}
+	if a.ReleaseCommit == "" {
 		a.ReleaseCommit = release.Commit
 	}
 	if release != (rendererRelease{Version: a.ReleaseVersion, Commit: a.ReleaseCommit, Target: "linux-amd64"}) {

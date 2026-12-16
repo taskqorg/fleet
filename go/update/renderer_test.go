@@ -548,3 +548,61 @@ func TestRendererStageRefusalIsFinalOnlyForSignedBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestRendererRepinOfSameReleaseIsANewRequestAndNeedsItsOwnLaunch(t *testing.T) {
+	f := newFixture(t)
+	const version = "1.261129.1"
+	want, launch := f.rendererRelease(version)
+	probed := 0
+	probe := func(a rendererApproval, _ [32]byte, claim func() error) (*contract.RendererWorkerChecks, error) {
+		probed++
+		return &contract.RendererWorkerChecks{Cleanup: true}, claim()
+	}
+	run := func(raw []byte, last contract.RendererQualification) contract.RendererQualification {
+		t.Helper()
+		out, err := f.u.qualifyRelease(f.root, contract.DesignCaptureHost, version, raw, last,
+			func() ([]byte, error) { return raw, nil }, probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	// The previous release's launch manifest names another commit: staged, never probed under this receipt.
+	old := []byte(`{"releaseCommit":"` + strings.Repeat("9", 40) + `","releaseSha256":"` + strings.Repeat("8", 64) + `"}`)
+	if out := run(old, contract.RendererQualification{}); out.State != contract.RendererQualificationStateStaged || probed != 0 {
+		t.Fatalf("a previous release's launch was probed: %+v", out)
+	}
+	// The re-pin writes this release's launch: a new request, no request_conflict.
+	if out := run(launch, contract.RendererQualification{}); out.State != contract.RendererQualificationStateChecked || probed != 1 || str(out.ReleaseCommit) != want.ReleaseCommit {
+		t.Fatalf("re-pinned launch was not probed: %+v", out)
+	}
+}
+
+func TestRendererStageRefusesArchiveWithoutCommit(t *testing.T) {
+	f := newFixture(t)
+	a, _ := f.rendererRelease("1.261129.1")
+	for _, commit := range []string{"", "not-a-commit"} {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		add := func(path, content string) {
+			tw.WriteHeader(&tar.Header{Name: path, Mode: 0o644, Size: int64(len(content))})
+			io.WriteString(tw, content)
+		}
+		release, _ := json.Marshal(rendererRelease{Version: a.ReleaseVersion, Commit: commit, Target: "linux-amd64"})
+		add("release.json", string(release))
+		for _, name := range rendererComponents {
+			add("deploy/design-verifier/"+name, "x")
+		}
+		tw.Close()
+		gz.Close()
+		sum := sha256Hex(buf.Bytes())
+		at := "/download/v" + a.ReleaseVersion + "/"
+		sums := []byte(sum + "  " + a.archiveName() + "\n")
+		f.files[at+a.archiveName()], f.files[at+"SHA256SUMS"], f.files[at+"SHA256SUMS.sig"] = buf.Bytes(), sums, ed25519.Sign(f.priv, sums)
+		a.ReleaseSHA, a.ReleaseCommit = sum, ""
+		if _, err := f.u.stageRenderer(f.root, &a); err == nil || exists(filepath.Join(f.root, sum)) {
+			t.Fatalf("commit %q was staged: %v", commit, err)
+		}
+	}
+}

@@ -26,10 +26,12 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		every(ctx, "design-pin-drift", 10*time.Minute, func(ctx context.Context) error {
 			var problems []Problem
-			if cfg, err := loadDesignCaptureInstallation(); err == nil {
-				if text := designPinDrift(cfg.Producer, ownRelease()); text != "" {
-					problems = []Problem{{Cause: designPinDriftCause, Text: text, RefreshText: true, Severity: contract.ProblemSeverityNormal}}
-				}
+			cfg, err := loadDesignCaptureInstallation()
+			if err != nil {
+				return nil // An unreadable pin is unknown: it neither opens nor clears the Problem.
+			}
+			if text := designPinDrift(cfg.Producer, ownRelease()); text != "" {
+				problems = []Problem{{Cause: designPinDriftCause, Text: text, RefreshText: true, Severity: contract.ProblemSeverityNormal}}
 			}
 			return errors.Join(a.store.Write(ctx, nil, []string{"problems:design-pin-drift"}, func(q *Request) error {
 				return problemsSync(q, "design-pin-drift", problems)
