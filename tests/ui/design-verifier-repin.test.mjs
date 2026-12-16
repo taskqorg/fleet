@@ -805,6 +805,15 @@ test('the pin measures the golden, not the renderer changed after the golden was
   const ab = w.p('abs.json');
   const q = spawnSync('sh', [build, '--extract', g.image, '/opt/rt/runtime.json', ab], { encoding: 'utf8', env: w.env });
   assert.equal(q.status, 0, q.stderr); assert.equal(readFileSync(ab, 'utf8'), 'guest');
+  // The guest rejects '.', '..' or a trailing slash after a regular file; so does the extractor.
+  for (const target of ['marker/../manifest.json', 'marker/./manifest.json', 'manifest.json/']) {
+    const h = seed0(w), d = join(h.tree, 'opt/fleet-design-runtime');
+    writeFileSync(join(d, 'manifest.json'), 'x'); writeFileSync(join(d, 'marker'), '');
+    rmSync(join(d, 'runtime.json')); symlinkSync(target, join(d, 'runtime.json'));
+    const out2 = w.p('bad.json');
+    assert.notEqual(spawnSync('sh', [build, '--extract', h.image, '/opt/fleet-design-runtime/runtime.json', out2], { env: w.env }).status, 0, target);
+    assert.equal(existsSync(out2), false);
+  }
   symlinkSync(w.p('tmp'), w.p('tmp-link'));
   const z = spawnSync('sh', [build, '--extract', seed0(w).image, '/opt/fleet-design-runtime/runtime.json', w.p('ok.json')], { encoding: 'utf8', env: { ...w.env, TMPDIR: w.p('tmp-link') } });
   assert.equal(z.status, 0, z.stderr);

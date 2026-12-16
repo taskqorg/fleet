@@ -68,18 +68,24 @@ extract_file() {
   node -e '
 const fs = require("fs"), path = require("path");
 const [root, src, dest] = process.argv.slice(1);
-let todo = src.split("/").filter(Boolean), stack = [], hops = 0;
+// A trailing slash means "." : it, like "." and "..", is only valid after a directory.
+const parts = s => { const a = s.split("/").filter(Boolean); if (s.endsWith("/")) a.push("."); return a; };
+let todo = parts(src), stack = [], hops = 0;
 while (todo.length) {
   const c = todo.shift();
-  if (c === ".") continue;
-  if (c === "..") { stack.pop(); continue; }
+  if (c === "." || c === "..") {
+    let d = false; try { d = fs.lstatSync(path.join(root, ...stack)).isDirectory(); } catch {}
+    if (!d) { console.error(src + " does not resolve in the guest: " + c + " after a file"); process.exit(1); }
+    if (c === "..") stack.pop();
+    continue;
+  }
   const cand = path.join(root, ...stack, c);
   let st; try { st = fs.lstatSync(cand); } catch (e) { console.error(src + " does not exist in the guest"); process.exit(1); }
   if (st.isSymbolicLink()) {
     if (++hops > 40) { console.error(src + " has too many links in the guest"); process.exit(1); }
     const t = fs.readlinkSync(cand);
     if (t.startsWith("/")) stack = [];
-    todo = t.split("/").filter(Boolean).concat(todo);
+    todo = parts(t).concat(todo);
   } else stack.push(c);
 }
 const real = path.join(root, ...stack);
