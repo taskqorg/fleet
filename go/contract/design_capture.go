@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // DesignCaptureScript selects only the executor's fixed renderer transport.
@@ -72,16 +73,58 @@ func designCaptureFailurePhase(value string) (DesignCaptureFailure, bool) {
 type DesignCaptureBrokerFailure struct {
 	Step   string `json:"failureStep"`
 	Detail string `json:"failureDetail"`
+	// Diagnostic is the guest designer's exit code and redacted output tail.
+	// It is only set with broker_result (guest_failed) and never in the summary line.
+	Diagnostic string `json:"diagnostic,omitempty"`
 }
 
 const designCaptureBrokerPrefix = "fixed Fleet design capture broker: "
 
-func (f DesignCaptureBrokerFailure) Error() string {
+func (f DesignCaptureBrokerFailure) summary() string {
 	return designCaptureBrokerPrefix + f.Step + " (" + f.Detail + ")"
 }
 
+// Error is what the client prints after "executor: ": the diagnostic first,
+// then the summary line last, so a tail that drops the start of a long
+// diagnostic keeps the line.
+func (f DesignCaptureBrokerFailure) Error() string {
+	if f.Diagnostic == "" {
+		return f.summary()
+	}
+	return f.compactDiagnostic() + "\nexecutor: " + f.summary()
+}
+
+// The executor keeps only the last 2000 bytes of stderr, so print the exit
+// header and the end of the output; the artifact holds all of it.
+func (f DesignCaptureBrokerFailure) compactDiagnostic() string {
+	d := strings.TrimRight(f.Diagnostic, "\n")
+	const keep = 3300
+	if len(d) <= keep+100 {
+		return d
+	}
+	head, _, _ := strings.Cut(d, "\n")
+	tail := d[len(d)-keep:]
+	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+	return head + "\n[...]\n" + tail
+}
+
+// Text is the Problem text: the summary and the diagnostic after it.
+func (f DesignCaptureBrokerFailure) Text() string {
+	if f.Diagnostic == "" {
+		return f.summary()
+	}
+	return f.summary() + "\n" + strings.TrimSpace(f.Diagnostic)
+}
+
 func ParseDesignCaptureBrokerFailure(stderr string) (DesignCaptureBrokerFailure, bool) {
-	line, ok := strings.CutPrefix(strings.TrimSpace(stderr), "executor: "+designCaptureBrokerPrefix)
+	stderr = strings.TrimSpace(stderr)
+	diagnostic := ""
+	if i := strings.LastIndex(stderr, "\n"); i >= 0 {
+		stderr, diagnostic = stderr[i+1:], strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stderr[:i]), "executor: "))
+	}
+	line, ok := strings.CutPrefix(stderr, "executor: "+designCaptureBrokerPrefix)
 	step, detail, split := strings.Cut(line, " (")
 	if !ok || !split || !strings.HasSuffix(detail, ")") {
 		return DesignCaptureBrokerFailure{}, false
@@ -106,7 +149,11 @@ func ParseDesignCaptureBrokerFailure(stderr string) (DesignCaptureBrokerFailure,
 			return DesignCaptureBrokerFailure{}, false
 		}
 	}
-	return DesignCaptureBrokerFailure{Step: step, Detail: detail}, true
+	if step != "broker_result" || detail != string(DesignCaptureGuestFailed) {
+		// Only a guest failure has guest text; other lines before the summary are notes.
+		diagnostic = ""
+	}
+	return DesignCaptureBrokerFailure{Step: step, Detail: detail, Diagnostic: diagnostic}, true
 }
 
 type DesignCaptureScope struct {
@@ -234,4 +281,14 @@ func (r DesignCaptureJobRequest) PermitMessage(expiresAt int64, installation str
 		ExpiresAt          int64  `json:"expiresAt"`
 	}{r.Job, DesignCaptureHost, r.Digest(), installation, expiresAt})
 	return append([]byte("fleet:design-capture-permit:v2\n"), b...)
+}
+
+// DesignCaptureDiagnosticFromProblem is the designer's error text a stored capture failure keeps.
+func DesignCaptureDiagnosticFromProblem(problem string) string {
+	line, ok := strings.CutPrefix(problem, "script exited 1: ")
+	if !ok {
+		return ""
+	}
+	failure, _ := ParseDesignCaptureBrokerFailure(line)
+	return failure.Diagnostic
 }

@@ -75,7 +75,7 @@ def worker_job(client, op, payload, maximum, seconds):
     with client.makefile('rb') as reply:
         status, size = WORKER_REPLY.unpack(read_exact(reply, WORKER_REPLY.size))
         if (status not in (0, 1, 2) and not (op == capture.OPERATION and status == capture.GUEST_TOOLCHAIN_STATUS)
-                or size > maximum or status and size):
+                or size > maximum or status and size and not (op == capture.OPERATION and status == 2)):
             raise ValueError('invalid guest worker result')
         data = read_exact(reply, size)
         if reply.read(1):
@@ -89,7 +89,8 @@ def run_job(client, op, payload, tempdir):
             return load_sibling('vm-readiness').stage(lambda: worker_job(client, op, None, 9, 25))
         if op == capture.OPERATION:
             return load_sibling('vm-capture-guest').fixed_job(
-                capture, read_exact, payload, runner=lambda: worker_job(client, op, None, 0, 605)[0])
+                capture, read_exact, payload,
+                runner=lambda: worker_job(client, op, None, capture.DIAGNOSTIC_MAX, 605))
         _, maximum, seconds = LIMITS[op]
         return worker_job(client, op, payload, maximum, seconds + 3)
     except (OSError, EOFError, ValueError):
@@ -103,7 +104,8 @@ def serve(stream, tempdir, runner):
     finally:
         payload.close()
     maximum = capture.OUTPUT_MAX if op == capture.OPERATION else LIMITS[op][1]
-    if not capture.guest_status(op, status) or status != 0 and result or len(result) > maximum:
+    if (not capture.guest_status(op, status) or len(result) > maximum or
+            status != 0 and result and not (op == capture.OPERATION and status == 2)):
         raise ValueError('invalid fixed worker result')
     # Launch identity is host-owned. The guest must never supply it.
     header = RESPONSE.pack(b'FVMR', 1, op, status, b'\0', nonce, request_hash, b'\0' * 32,

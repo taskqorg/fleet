@@ -363,6 +363,9 @@ func designCapture(q *Request, r *contract.DesignCaptureRequest) (contract.Desig
 	if e.State == "failed" {
 		if phase, ok := contract.DesignCaptureFailureFromProblem(deref(row.Problem)); ok {
 			out.Result = map[string]json.RawMessage{"failurePhase": jsonBytes(phase)}
+			if text := contract.DesignCaptureDiagnosticFromProblem(deref(row.Problem)); text != "" {
+				out.Result["failureDiagnostic"] = jsonBytes(text)
+			}
 		}
 		return out, nil
 	}
@@ -465,7 +468,7 @@ func recordDesignCaptureBrokerFailure(q *Request, job string, failure contract.D
 	scope := p.DesignCapture.Request.DesignCaptureScope
 	trace, _, _ := obs.ParseTraceparent(deref(c.Traceparent))
 	return problemRaise(q, source, Problem{
-		Cause: cause, ProjectID: scope.Project, Text: failure.Error(),
+		Cause: cause, ProjectID: scope.Project, Text: failure.Text(),
 		Data: struct {
 			contract.DesignCaptureBrokerFailure
 			ExecutionID        string `json:"executionId"`

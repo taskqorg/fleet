@@ -24,7 +24,7 @@ const (
 
 var rendererComponents = []string{
 	"vm-broker.py", "vm-preflight.py", "vm-capture.py", "vm-capture-host.py",
-	"vm-guest.py", "vm-guest-worker.py", "vm-guest-worker.mjs", "vm-capture-guest.py", "vm-readiness.py",
+	"vm-guest.py", "vm-guest-worker.py", "secret-patterns.txt", "vm-guest-worker.mjs", "vm-capture-guest.py", "vm-readiness.py",
 }
 
 var rendererRequestID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)

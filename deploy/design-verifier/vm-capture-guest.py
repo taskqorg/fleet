@@ -53,8 +53,10 @@ def fixed_job(schema, read_exact, source, state=STATE, *, runner, worker=None):
         writable = work / 'results'
         writable.mkdir(mode=0o700)
         os.chown(writable, worker.pw_uid, worker.pw_gid)
-        status = runner()
-        result = collect_output(schema, writable, worker.pw_uid) if status == 0 else b''
+        # A failed designer run returns its bounded, redacted diagnostic instead of the output.
+        status, result = runner()
+        if status == 0:
+            result = collect_output(schema, writable, worker.pw_uid)
     finally:
         shutil.rmtree(work)
     if list(state.iterdir()):

@@ -473,6 +473,16 @@ func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.Hos
 		if problem := eventCause(typ, d, execution.Kind == db.ExecutionKindHostJob); problem != "" {
 			// The stored problem carries the harness's message; the classifiers below read the cause alone.
 			stored := eventProblem(typ, d, execution.Kind == db.ExecutionKindHostJob)
+			if typ == string(contract.FleetEventTypeProcessClosed) && hostID == contract.DesignCaptureHost && execution.Kind == db.ExecutionKindHostJob {
+				// Only the fixed capture job keeps the designer's error text with its exit code.
+				if c, err := commandGet(q, xid); err == nil {
+					if _, ok := captureCommandPayload(c); ok {
+						if failure, ok := contract.ParseDesignCaptureBrokerFailure(d.text("stderrTail")); ok && failure.Diagnostic != "" {
+							stored = "script exited 1: " + strings.TrimSpace(d.text("stderrTail"))
+						}
+					}
+				}
+			}
 			// The first cause wins: a later process.closed does not hide the preparation failure that caused it.
 			if err := q.db().EventsExecutionProblem(q.ctx(), db.EventsExecutionProblemParams{ID: xid, Problem: &stored}); err != nil {
 				return none, err
@@ -639,6 +649,7 @@ func eventCause(kind string, data any, script bool) string {
 		if t := strings.TrimSpace(d.text("stderrTail")); t != "" {
 			lines := strings.Split(t, "\n")
 			p += ": " + lines[len(lines)-1]
+
 		}
 		return p
 	case "turn.failed":
