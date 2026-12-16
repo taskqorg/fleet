@@ -415,6 +415,13 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 			}
 		}
 	case "accepted", "delivered_with_gap", "operator_fail", "recovery_fail", "cancel":
+		// Rows survive every closure: unproven ones stay open and tracked (task_requirements.go).
+		if trigger == "delivered_with_gap" || trigger == "cancel" {
+			kind := map[string]string{"delivered_with_gap": "gap", "cancel": "cancel"}[trigger]
+			if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: kind, Gap: reason}); err != nil {
+				return "", err
+			}
+		}
 		// A closed task has no continuation left to unblock.
 		if rule.to == "completed" || rule.to == "cancelled" {
 			if err := closeTerminalTaskLinks(q, t, rule.to); err != nil {
@@ -2322,6 +2329,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 				if err != nil {
 					return nil, err
 				}
+				basis.failedCheck(q, data.FailedCheckExecutionID, cur.Text)
 				if err := acceptTaskResult(q, t, by, data.ArtifactIds, basis); err != nil {
 					return nil, err
 				}
@@ -2369,6 +2377,9 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 		return err
 	}
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
+		return err
+	}
+	if err := reconcileAcceptedRequirements(q, id, by, basis); err != nil {
 		return err
 	}
 	if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{
@@ -2647,6 +2658,9 @@ func insertTask(q *Request, v newTask) (string, error) {
 		ResultDestination: v.ResultDestination, CreatedBy: strPtr(v.CreatedBy), CreatedByExecutionID: createdByExec, CreatedBySessionID: createdBySess, Held: v.Held,
 		HeldBy: heldBy, HeldByName: heldByName, HoldReason: strPtr(v.HoldReason),
 		DirectedBy: strPtr(v.DirectedBy), Priority: priority}); err != nil {
+		return "", err
+	}
+	if err := recordTaskRequirements(q, id); err != nil {
 		return "", err
 	}
 	for _, d := range v.DependsOn {
@@ -3026,6 +3040,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
+	if rows := taskRequirementRowsOf(t); len(rows) > 0 {
+		d.Requirements = rows
+	}
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
 		return none, err
@@ -3506,8 +3523,18 @@ func init() {
 			}
 		}
 		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil {
+			if set.ExpectedOutcome != nil {
+				if err := recordTaskRequirements(q, id); err != nil {
+					return none, err
+				}
+			}
 			if err := q.db().TaskUpdateFields(q.ctx(), set); err != nil {
 				return none, err
+			}
+			if set.ExpectedOutcome != nil {
+				if err := recordTaskRequirements(q, id); err != nil {
+					return none, err
+				}
 			}
 			if q.person != nil && q.person.MachineProjects != nil {
 				// Field values remain in the task. The audit ties the edit to its machine actor.

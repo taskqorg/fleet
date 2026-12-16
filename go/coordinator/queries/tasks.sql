@@ -790,3 +790,6 @@ SELECT EXISTS (
     AND field = 'acceptance_refused'
     AND value->>'executionId' = @execution_id::text
 )::boolean;
+
+-- name: TaskSetRequirementRows :exec
+UPDATE task SET requirement_rows = @rows::jsonb WHERE id = @id;
