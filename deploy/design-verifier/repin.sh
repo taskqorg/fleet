@@ -150,8 +150,9 @@ trap 'cleanup; exit 143' TERM
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 129' HUP
 
-# The runtime is named first: nothing is built or extracted without it.
-runtime_json "$base_image" >/dev/null || exit 1
+# A build with no installed renderer keeps the base golden's runtime: name it first, before anything is built. A cached golden
+# or an installed renderer needs no runtime in the base.
+if [ ! -f "$golden" ] && [ -z "$rt_installed" ]; then runtime_json "$base_image" >/dev/null || exit 1; fi
 # Stage: nothing the broker, the verifier or the coordinator reads changes here. A failure leaves them as they were.
 if [ ! -d "$rel" ]; then
   rm -rf "$rel.new"; mkdir -p "$rel.new"

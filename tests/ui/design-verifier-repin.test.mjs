@@ -645,6 +645,10 @@ test('a golden without a renderer runtime is named with its path, and the runtim
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /no renderer runtime\.json: not at .*no-renderer\/runtime\.json .*and not at \/opt\/fleet-design-runtime\/runtime\.json inside golden/);
   assert.equal(existsSync(w.p('golden/cache/1.261216.0.qcow2')), false, 'nothing was built');
+  // An installed renderer supplies the runtime itself: a base without one is not a reason to stop.
+  { const r2 = spawnSync('sh', [w.p('base/releases/v1.261216.0/deploy/design-verifier/repin.sh')], { encoding: 'utf8', env: { ...env, RUNTIME_DIR: w.p('runtime') } });
+    assert.equal(r2.status, 0, r2.stderr); assert.equal(w.pinned(), '1.261216.0');
+    rmSync(w.p('golden/cache/1.261216.0.qcow2')); rmSync(w.p('etc/repinned')); rmSync(w.p('etc/repin-previous'), { force: true }); }
   // With the runtime inside the golden, the whole re-pin runs without any installed renderer, and --check agrees.
   writeFileSync(join(prev.tree, 'opt/fleet-design-runtime/runtime.json'), JSON.stringify(runtime));
   r = spawnSync('sh', [w.p('base/releases/v1.261216.0/deploy/design-verifier/repin.sh')], { encoding: 'utf8', env });
