@@ -111,9 +111,12 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		}
 	}
 	closedProblem := isClosedChangeProblem(p, kind)
-	operatorRetry := operator && (taskAwaitingRecovery(t) || closedProblem)
+	operatorRetry, err := recoveryOperatorRetry(q, operator, t, closedProblem)
+	if err != nil {
+		return out, err
+	}
 	ignoreQuestionID := ""
-	if action == "retry" && closedProblem {
+	if (action == "retry" || action == "complete_with_gap") && closedProblem {
 		var qerr error
 		ignoreQuestionID, qerr = closedChangeProblemQuestionID(q, p)
 		if qerr != nil {
@@ -291,6 +294,19 @@ func recoveryOperatorAllowed(q *Request, p db.Problem, directorRetry bool) (bool
 func recoveryDirectorAllowed(q *Request, t db.Task) bool {
 	return q.person != nil && !isViewer(q.person) && taskAwaitingRecovery(t) &&
 		deref(t.DirectedBy) == q.person.Email && mayAccessProjectID(q.person, deref(t.ProjectID))
+}
+
+// recoveryOperatorRetry: an operator's retry of a task that waits for recovery, whose change is closed, or whose
+// delivery stage failed (pr_failed, mq_failed): the delivery observer has nothing left to prove there.
+func recoveryOperatorRetry(q *Request, operator bool, t db.Task, closedProblem bool) (bool, error) {
+	if !operator {
+		return false, nil
+	}
+	if taskAwaitingRecovery(t) || closedProblem {
+		return true, nil
+	}
+	stage, err := pendingRecoveryDeliveryStage(q, t)
+	return failedRecoveryDeliveryStage(stage), err
 }
 
 func taskAwaitingRecovery(t db.Task) bool {
@@ -653,7 +669,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 			return err
 		} else if taskDeliveryPending(stage) && !(priorInstall && stage == contract.DeliveryStageInstalling) ||
 			((action == "retry" || action == "fail") && openRecoveryDeliveryStage(stage) &&
-				!(action == "retry" && operatorRetry && failedRecoveryDeliveryStage(stage))) {
+				!(action == "retry" && failedRecoveryDeliveryStage(stage))) {
 			return errRecoveryDeliveryPending
 		}
 	}
@@ -991,7 +1007,16 @@ func taskRecoveryRetrySessionFor(q *Request, t db.Task, latest db.TaskAcceptance
 				return nil, fail(409, "This recovery cause does not authorize a retry")
 			}
 		case deliveryRecoveryCause:
-			if !dutyRetry || !closedProblem {
+			// A failed delivery stage (pr_failed, mq_failed) wakes the worker with the cause, like a closed change.
+			failed := false
+			if dutyRetry && !closedProblem {
+				stage, err := pendingRecoveryDeliveryStage(q, t)
+				if err != nil {
+					return nil, err
+				}
+				failed = failedRecoveryDeliveryStage(stage)
+			}
+			if !dutyRetry || !closedProblem && !failed {
 				return nil, fail(409, "This recovery cause does not authorize a retry")
 			}
 		default:
@@ -1015,8 +1040,13 @@ func taskRecoveryRetrySessionFor(q *Request, t db.Task, latest db.TaskAcceptance
 		if rejected {
 			return nil, fail(409, "The latest result was rejected. Inspect the recorded decision before retrying.")
 		}
-		if err := requireNoTaskRecoveryDeliveryEvidence(q, t.ID); err != nil {
-			return nil, err
+		// A failed delivery stage is the retry's reason, not evidence still to reconcile.
+		if stage, serr := pendingRecoveryDeliveryStage(q, t); serr != nil {
+			return nil, serr
+		} else if !failedRecoveryDeliveryStage(stage) {
+			if err := requireNoTaskRecoveryDeliveryEvidence(q, t.ID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if dutyRetry && !operatorRetry {

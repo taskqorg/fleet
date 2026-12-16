@@ -44,7 +44,10 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 		return recoveryEligibilityRefusal(state, err)
 	}
 	closedProblem := isClosedChangeProblem(p, kind)
-	operatorRetry := operator && (taskAwaitingRecovery(t) || closedProblem)
+	operatorRetry, err := recoveryOperatorRetry(q, operator, t, closedProblem)
+	if err != nil {
+		return nil, err
+	}
 	evaluated, err := evaluateRecoveryActions(q, p, t, latest, kind, actions, operator, operatorRetry,
 		strings.TrimSpace(deref(r.SourceTaskId)), strings.TrimSpace(deref(r.PrUrl)), &recoveryReadinessCache{})
 	if err != nil {
@@ -103,7 +106,7 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 	}
 	if err == nil {
 		ignoreQuestionID := ""
-		if action == "retry" && closedProblem {
+		if (action == "retry" || action == "complete_with_gap") && closedProblem {
 			ignoreQuestionID, err = closedChangeProblemQuestionID(q, p)
 		}
 		if err == nil {
@@ -275,7 +278,10 @@ func problemRecoveryRetryEligible(q *Request, p db.Problem) bool {
 		return false
 	}
 	closedProblem := isClosedChangeProblem(p, kind)
-	operatorRetry := taskAwaitingRecovery(t) || closedProblem
+	operatorRetry, err := recoveryOperatorRetry(q, true, t, closedProblem)
+	if err != nil {
+		return false
+	}
 	actions, err := evaluateRecoveryActions(q, p, t, latest, kind, []string{"retry"}, true, operatorRetry, "", "", nil)
 	return err == nil && len(actions) == 1 && actions[0].Status == "eligible"
 }

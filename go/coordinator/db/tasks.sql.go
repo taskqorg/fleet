@@ -577,17 +577,20 @@ func (q *Queries) TaskDeliveryCandidates(ctx context.Context) ([]TaskDeliveryCan
 
 const taskDeliveryForgeRefs = `-- name: TaskDeliveryForgeRefs :many
 SELECT (value->>'taskId')::text AS task_id,coalesce(value->>'repo','')::text AS repo,
- coalesce(value->>'branch','')::text AS branch,coalesce(value->>'headSha','')::text AS head_sha
+ coalesce(value->>'branch','')::text AS branch,coalesce(value->>'headSha','')::text AS head_sha,
+ coalesce(value->>'host','')::text AS host,coalesce(value->>'provider','')::text AS provider
 FROM audit_log
 WHERE split_part(target,':',1)='forge' AND field='code-review' AND (value->>'taskId') = ANY( $1::text[])
 ORDER BY seq DESC
 `
 
 type TaskDeliveryForgeRefsRow struct {
-	TaskID  string
-	Repo    string
-	Branch  string
-	HeadSha string
+	TaskID   string
+	Repo     string
+	Branch   string
+	HeadSha  string
+	Host     string
+	Provider string
 }
 
 // Forge code-review audit entries recording PR repo/branch/headSha for candidate tasks.
@@ -605,6 +608,8 @@ func (q *Queries) TaskDeliveryForgeRefs(ctx context.Context, taskIds []string) (
 			&i.Repo,
 			&i.Branch,
 			&i.HeadSha,
+			&i.Host,
+			&i.Provider,
 		); err != nil {
 			return nil, err
 		}

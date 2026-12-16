@@ -140,6 +140,67 @@ func TestStoredOriginalCompletesWithGapThroughProblemRecover(t *testing.T) {
 			t.Fatalf("problem_recover = %d %v, want 409 for an open PR", status, body)
 		}
 	})
+
+	// T-FLT-1116 item 4: a PR or MR closed without merging no longer blocks complete_with_gap.
+	t.Run("completes-closed-pr", func(t *testing.T) {
+		task, _, _, problem := setup(t)
+		head := strings.Repeat("a", 40)
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,project_id,target,field,actor,value)
+			VALUES($2,$3,'forge:fixture','code-review','fixture',jsonb_build_object('taskId',$1::text,'repo','cs/app','branch','fleet/closed','headSha',$4::text))`,
+			task, newID(), project, head)
+		deliveryMu.Lock()
+		previous := deliveryLast
+		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"gitlab:gitlab.example.com/cs/app": {
+			projects: []string{project},
+			ci:       deliveryEvidence{ReadAt: time.Now(), Changes: map[int64]deliveryRevision{9: {Branch: "fleet/closed", Head: head, Closed: true}}},
+		}}}
+		deliveryMu.Unlock()
+		t.Cleanup(func() {
+			deliveryMu.Lock()
+			deliveryLast = previous
+			deliveryMu.Unlock()
+		})
+		if status, body := recoverGap(t, problem); status != 200 {
+			t.Fatalf("problem_recover = %d %v, want 200 for a closed PR", status, body)
+		}
+	})
+
+	// T-FLT-1116: the same repository path on another GitLab host is another change; its closure unblocks nothing.
+	t.Run("closed-same-path-other-host", func(t *testing.T) {
+		head := strings.Repeat("b", 40)
+		for _, tc := range []struct {
+			name       string
+			closedHost string
+			want       int
+		}{
+			{"other host closed", "gitlab.other.example", 409},
+			{"own host closed", "gitlab.example.com", 200},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				task, _, _, problem := setup(t)
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,project_id,target,field,actor,value)
+					VALUES($2,$3,'forge:fixture','code-review','fixture',jsonb_build_object('taskId',$1::text,'provider','gitlab',
+					'host','gitlab.example.com','repo','cs/app','branch','fleet/hosts','headSha',$4::text))`, task, newID(), project, head)
+				repos := map[string]*deliveryRepo{}
+				for _, h := range []string{"gitlab.example.com", "gitlab.other.example"} {
+					repos["gitlab:"+h+"/cs/app"] = &deliveryRepo{projects: []string{project}, ci: deliveryEvidence{ReadAt: time.Now(),
+						Changes: map[int64]deliveryRevision{9: {Branch: "fleet/hosts", Head: head, Closed: h == tc.closedHost}}}}
+				}
+				deliveryMu.Lock()
+				previous := deliveryLast
+				deliveryLast = deliveryState{repos: repos}
+				deliveryMu.Unlock()
+				t.Cleanup(func() {
+					deliveryMu.Lock()
+					deliveryLast = previous
+					deliveryMu.Unlock()
+				})
+				if status, body := recoverGap(t, problem); status != tc.want {
+					t.Fatalf("problem_recover = %d %v, want %d", status, body, tc.want)
+				}
+			})
+		}
+	})
 }
 
 func storeOriginal(t *testing.T, e *testCoordEnv, task, run string) string {

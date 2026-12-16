@@ -1542,6 +1542,12 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 	if retryIdx < 0 || detail.Recovery.Actions[retryIdx].Status != "eligible" {
 		t.Fatalf("retry action eligibility = %+v, want eligible", detail.Recovery.Actions)
 	}
+	// T-FLT-1116: the closed change's own question does not block complete_with_gap either.
+	for _, a := range detail.Recovery.Actions {
+		if a.Action == "complete_with_gap" && strings.Contains(deref(a.Reason), "human decision is pending") {
+			t.Fatalf("complete_with_gap blocked by the closed change's own question: %+v", a)
+		}
+	}
 
 	// Another recovery Problem on the same task is still blocked by the open closed-change question.
 	otherCause := taskRecoveryCause(taskID, "missing_result")

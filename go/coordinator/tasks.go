@@ -308,11 +308,12 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		if err := experimentRefusal(q, id, nil); err != nil {
 			return "", err
 		}
-		_, _, installed, err := retainedTaskInstallation(q, t, nil)
+		_, retained, installed, err := retainedTaskInstallation(q, t, nil)
 		if err != nil {
 			return "", err
 		}
-		if !installed {
+		// A change closed without a merge has no installation to wait for (T-FLT-1116).
+		if !installed && !(retained.Stage == "closed" && !retained.Delivered && retained.MergedAt == "") {
 			return "", errAcceptanceDeliveryProof
 		}
 	}

@@ -1144,6 +1144,33 @@ func (q *Queries) TaskExecutionHasDeletedRequiredOriginal(ctx context.Context, a
 	return column_1, err
 }
 
+const taskFailedDeliveryWoken = `-- name: TaskFailedDeliveryWoken :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log WHERE target=$1::text AND field=$2::text
+  AND value->>'repo'=$3::text AND value->>'head'=$4::text
+)::boolean
+`
+
+type TaskFailedDeliveryWokenParams struct {
+	Target string
+	Field  string
+	Repo   string
+	Head   string
+}
+
+// Whether the task's worker was already woken automatically for this failed head (one wake per repository and head).
+func (q *Queries) TaskFailedDeliveryWoken(ctx context.Context, arg TaskFailedDeliveryWokenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskFailedDeliveryWoken,
+		arg.Target,
+		arg.Field,
+		arg.Repo,
+		arg.Head,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskFailureDecisions = `-- name: TaskFailureDecisions :one
 SELECT coalesce(array_agg(id),'{}')::text[] FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet'
@@ -2991,7 +3018,7 @@ const taskWakeAuditTasks = `-- name: TaskWakeAuditTasks :many
 SELECT candidate.id FROM (
 SELECT t.id,t.updated_at FROM task t
 LEFT JOIN LATERAL (
- SELECT e.kind,e.state,e.observation,e.ended_at
+ SELECT e.id,e.kind,e.state,e.observation,e.ended_at
  FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND e.tombstoned_at IS NULL
  AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id)))
@@ -3055,6 +3082,7 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
       'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
     AND coalesce(recovery.deadline,
       greatest(t.state_at,latest.ended_at) + $1::int * interval '1 second') <= now()
+    AND NOT (coalesce(latest.state='cancelled',false) AND EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition='technical recovery blocked'))
     AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
       AND qq.tombstoned_at IS NULL AND (qq.kind<>'acceptance' OR coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'))
     AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open'
@@ -3081,6 +3109,12 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
     ) OR (t.wait_reason IS DISTINCT FROM 'awaiting implementation' AND t.wait_reason IS DISTINCT FROM 'awaiting recovery'
      AND latest.state='succeeded' AND latest.kind IN ('agent_run','pipeline_run') AND latest.observation='confirmed'))
+   ) OR (
+    t.wait_reason='awaiting recovery' AND latest.state='cancelled' AND latest.kind='agent_run' AND latest.observation='confirmed'
+    AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
+      AND coalesce(p.data->>'executionId','') IN ('',latest.id))
+    AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition='technical recovery blocked')
    ))
    AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run')
      AND e.state IN ('preparing','running','waiting'))
