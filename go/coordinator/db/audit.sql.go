@@ -48,36 +48,32 @@ func (q *Queries) AuditBranchHeadPublished(ctx context.Context, arg AuditBranchH
 	return exists, err
 }
 
-const auditDraftHeadObserved = `-- name: AuditDraftHeadObserved :one
+const auditDraftHeadAuthorized = `-- name: AuditDraftHeadAuthorized :one
 SELECT EXISTS (
- SELECT 1 FROM audit_log a
- JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''), a.value->>'executionId')
- WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet' AND a.field = 'status'
-   AND coalesce(a.value->>'error','') = '' AND a.value->>'state' = 'OPEN' AND a.value->>'isDraft' = 'true'
-   AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
-   AND a.value->>'number' = $1::text AND a.value->>'branch' = $2::text
-   AND a.value->>'headSha' = $3::text
-   AND a.value->'result'->>'headPushedByPublisher' = 'true'
-   AND e.project_id = 'fleet' AND e.task_id = $4::text AND e.kind = 'agent_run'
+ SELECT 1 FROM execution e
+ JOIN audit_log a ON a.target = 'execution:' || e.id AND a.project_id = e.project_id
+ WHERE e.task_id = $1::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
+   AND a.field = 'publishing_intent' AND a.value->>'branch' = $2::text
+   AND a.value->>'head' = $3::text AND a.value->>'action' IN ('publish_draft','republish_draft')
+   AND coalesce(nullif(a.value->>'number','0'), $4::text) = $4::text
 )
 `
 
-type AuditDraftHeadObservedParams struct {
-	Number  string
+type AuditDraftHeadAuthorizedParams struct {
+	TaskID  string
 	Branch  string
 	HeadSha string
-	TaskID  string
+	Number  string
 }
 
-// A provider status readback of this task's own open draft PR also records its head, for a
-// rebase push whose publication receipt was never written. headPushedByPublisher means the provider's push
-// activity shows the publisher App pushed exactly this head, so a person's commit never qualifies.
-func (q *Queries) AuditDraftHeadObserved(ctx context.Context, arg AuditDraftHeadObservedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, auditDraftHeadObserved,
-		arg.Number,
+// Fleet itself authorized a push of exactly this head to this task's branch and PR, so a lost
+// publication receipt does not make the head foreign. A head nobody here authorized stays refused.
+func (q *Queries) AuditDraftHeadAuthorized(ctx context.Context, arg AuditDraftHeadAuthorizedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditDraftHeadAuthorized,
+		arg.TaskID,
 		arg.Branch,
 		arg.HeadSha,
-		arg.TaskID,
+		arg.Number,
 	)
 	var exists bool
 	err := row.Scan(&exists)

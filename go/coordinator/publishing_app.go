@@ -876,9 +876,9 @@ func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Ope
 			TaskID: taskID, ProjectID: "fleet", Repo: projectpublisher.Repo, Host: projectpublisher.Host,
 			Branch: op.Branch, HeadSha: op.Lease, Number: number,
 		}); errors.Is(err, pgx.ErrNoRows) {
-			// A rebase push can land without its publication receipt; a provider status
-			// readback of this task's open draft at the same head confirms it.
-			observed, obsErr := q.db().AuditDraftHeadObserved(q.ctx(), db.AuditDraftHeadObservedParams{
+			// A push Fleet authorized can land without its publication receipt; a retained
+			// authorization of exactly this head, task, PR and branch still binds it.
+			observed, obsErr := q.db().AuditDraftHeadAuthorized(q.ctx(), db.AuditDraftHeadAuthorizedParams{
 				TaskID: taskID, Branch: op.Branch, Number: number, HeadSha: op.Lease,
 			})
 			if obsErr != nil {

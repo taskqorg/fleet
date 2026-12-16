@@ -56,20 +56,16 @@ SELECT EXISTS (
    AND a.value->>'branch' = @branch::text AND e.project_id = 'fleet' AND e.task_id = @task_id::text
 );
 
--- name: AuditDraftHeadObserved :one
--- A provider status readback of this task's own open draft PR also records its head, for a
--- rebase push whose publication receipt was never written. headPushedByPublisher means the provider's push
--- activity shows the publisher App pushed exactly this head, so a person's commit never qualifies.
+-- name: AuditDraftHeadAuthorized :one
+-- Fleet itself authorized a push of exactly this head to this task's branch and PR, so a lost
+-- publication receipt does not make the head foreign. A head nobody here authorized stays refused.
 SELECT EXISTS (
- SELECT 1 FROM audit_log a
- JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''), a.value->>'executionId')
- WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet' AND a.field = 'status'
-   AND coalesce(a.value->>'error','') = '' AND a.value->>'state' = 'OPEN' AND a.value->>'isDraft' = 'true'
-   AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
-   AND a.value->>'number' = @number::text AND a.value->>'branch' = @branch::text
-   AND a.value->>'headSha' = @head_sha::text
-   AND a.value->'result'->>'headPushedByPublisher' = 'true'
-   AND e.project_id = 'fleet' AND e.task_id = @task_id::text AND e.kind = 'agent_run'
+ SELECT 1 FROM execution e
+ JOIN audit_log a ON a.target = 'execution:' || e.id AND a.project_id = e.project_id
+ WHERE e.task_id = @task_id::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
+   AND a.field = 'publishing_intent' AND a.value->>'branch' = @branch::text
+   AND a.value->>'head' = @head_sha::text AND a.value->>'action' IN ('publish_draft','republish_draft')
+   AND coalesce(nullif(a.value->>'number','0'), @number::text) = @number::text
 );
 
 -- name: AuditDraftRebaseAttempted :one
