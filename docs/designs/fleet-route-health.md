@@ -48,7 +48,7 @@ All inputs reach one function, `routeObserve(route, outcome)`, which runs in the
 | Probe run | success or failure with the cause it hit | none; new |
 | `provider-limit`, `agent-crashed`, `other`, cancelled, stopped | not a failure input; resets a `suspect` streak only when it is a real run that ended after the agent started | unchanged handling |
 
-`Run lost` is observed only from a poll whose `activeExecutions` is an array. A poll with `activeExecutions: null` (the executor could not read its journal in time) is unknown: it never marks a run lost, never counts as "run absent", and drops no retained browser-site evidence.
+`Run lost` is observed only from a poll whose `activeExecutions` is an array. A poll with `activeExecutions: null` (the executor could not read its journal in time) is unknown: it never marks a run lost, never counts as "run absent" or as a silent host job, and drops no retained browser-site evidence.
 
 `run-lost` is added to `contracts/vocabulary.json` with a plain-language text. The cause of a failure is always the registered cause; an unclassified failure is `other` and never counts.
 

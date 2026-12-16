@@ -299,7 +299,7 @@ func runExecutor() error {
 	stopCtx, cancelStop := context.WithCancel(context.Background())
 	defer cancelStop()
 	e.stopCtx = stopCtx
-	e.watchPolls(stopCtx, pollStallAfter)
+	e.heartbeat(stopCtx, 10*time.Second, heartbeatAfter, pollStallAfter)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	errtrack.Go("signals", func() { <-sig; shutdown.Store(true); cancelStop() })
@@ -644,10 +644,21 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		// diagnosis reads the journal and the log without deadlines: it runs beside the poll and a slow answer costs the
 		// poll its diagnosis (asked again next poll), never the poll. No reader: omitted.
 		if db := e.pollDB(); db != nil {
-			got := make(chan *contract.HostDiagnosis, 1)
-			errtrack.Go("poll.diagnosis", func() { got <- diagnosis(db) })
+			type answered struct {
+				d   *contract.HostDiagnosis
+				err error
+			}
+			got := make(chan answered, 1)
+			errtrack.Go("poll.diagnosis", func() { d, err := diagnosisChecked(db); got <- answered{d, err} })
 			select {
-			case body.Diagnosis = <-got:
+			case a := <-got:
+				if a.err == nil {
+					body.Diagnosis = a.d
+				} else {
+					// A partial report would be recorded as the answer: omit it and be asked again.
+					diagnoseNext.Store(true)
+					fmt.Fprintf(os.Stderr, "executor: diagnosis unavailable (%v); asked again next poll\n", a.err)
+				}
 			case <-time.After(journalReadTimeout):
 				diagnoseNext.Store(true)
 				fmt.Fprintln(os.Stderr, "executor: diagnosis unavailable, journal read timed out; asked again next poll")
@@ -684,7 +695,9 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 			e.logFirstPoll("outcome", traceID, pollOutcome, a.status)
 		}()
 	}
-	e.lastSendMs.Store(monoMs())
+	if ctx.Value(keepaliveKey{}) == nil {
+		e.lastSendMs.Store(monoMs())
+	}
 	if wait > 0 {
 		a = sendPoll(ctx, e.url, e.token, route+"?wait="+wait.String(), payload)
 	} else {

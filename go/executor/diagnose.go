@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -183,8 +184,22 @@ func logTail(path string, n int) []string {
 	return out
 }
 
-// diagnosis builds the report for host_diagnose from the journal and the log.
+// diagnosis builds the report for host_diagnose from the journal and the log. A journal read that fails leaves its
+// part empty here; the poll uses diagnosisChecked, which refuses a partial report.
 func diagnosis(db *sql.DB) *contract.HostDiagnosis {
+	d, _ := diagnosisChecked(db)
+	return d
+}
+
+// diagnosisChecked is diagnosis plus the first journal failure (query, scan or row iteration): a partial report would
+// be recorded as the answer to the request.
+func diagnosisChecked(db *sql.DB) (*contract.HostDiagnosis, error) {
+	var failed error
+	fail := func(err error) {
+		if failed == nil {
+			failed = err
+		}
+	}
 	pid, started := int64(os.Getpid()), logStarted.UnixMilli()
 	d := &contract.HostDiagnosis{At: nowMs(), Pid: &pid, StartedAt: &started, LogTail: logTail(logPath, logTailLines),
 		Outbox: contract.DiagnosisOutbox{Routes: []contract.DiagnosisRoute{}}, OutboxFailed: []contract.DiagnosisOutboxFailed{},
@@ -192,7 +207,9 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 	if logPath != "" {
 		d.LogPath = &logPath
 	}
-	if rs, err := db.Query("SELECT route,count(*),min(enqueued_at) FROM outbox GROUP BY route ORDER BY count(*) DESC"); err == nil {
+	if rs, err := db.Query("SELECT route,count(*),min(enqueued_at) FROM outbox GROUP BY route ORDER BY count(*) DESC"); err != nil {
+		fail(err)
+	} else {
 		for rs.Next() {
 			var r contract.DiagnosisRoute
 			var oldest sql.NullInt64
@@ -202,8 +219,11 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 				if oldest.Valid && oldest.Int64 > 0 && (d.Outbox.OldestAt == nil || oldest.Int64 < *d.Outbox.OldestAt) {
 					d.Outbox.OldestAt = &oldest.Int64
 				}
+			} else {
+				fail(errors.New("diagnosis: journal row unreadable"))
 			}
 		}
+		fail(rs.Err())
 		rs.Close()
 	}
 	text := func(body, key string) *string {
@@ -219,7 +239,9 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 	if rs, err := db.Query(`SELECT route,body,status,reason,failed_at FROM (
 		SELECT rowid,route,body,status,reason,failed_at FROM outbox_failed WHERE failed_at > ?
 		ORDER BY (reason LIKE ?) DESC, rowid DESC LIMIT ?
-	) ORDER BY rowid DESC`, nowMs()-24*time.Hour.Milliseconds(), contract.OutboxSetAsideReasonPrefix+"%", diagnosedOutboxFailures); err == nil {
+	) ORDER BY rowid DESC`, nowMs()-24*time.Hour.Milliseconds(), contract.OutboxSetAsideReasonPrefix+"%", diagnosedOutboxFailures); err != nil {
+		fail(err)
+	} else {
 		for rs.Next() {
 			var f contract.DiagnosisOutboxFailed
 			var body string
@@ -227,12 +249,17 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 				f.Reason = redactLine(f.Reason)
 				f.ExecutionId, f.ArtifactId = text(body, "executionId"), text(body, "artifactId")
 				d.OutboxFailed = append(d.OutboxFailed, f)
+			} else {
+				fail(errors.New("diagnosis: journal row unreadable"))
 			}
 		}
+		fail(rs.Err())
 		rs.Close()
 	}
 	if rs, err := db.Query("SELECT id,kind,body,coalesce(response,''),created_at FROM transfers WHERE state='failed' AND created_at > ? ORDER BY created_at DESC LIMIT 20",
-		nowMs()-24*time.Hour.Milliseconds()); err == nil {
+		nowMs()-24*time.Hour.Milliseconds()); err != nil {
+		fail(err)
+	} else {
 		for rs.Next() {
 			var t contract.DiagnosisTransfer
 			var body, resp string
@@ -240,22 +267,30 @@ func diagnosis(db *sql.DB) *contract.HostDiagnosis {
 				t.Name, t.ExecutionId = text(body, "name"), text(body, "executionId")
 				t.Error = redactLine(deref(text(resp, "error")))
 				d.TransfersFailed = append(d.TransfersFailed, t)
+			} else {
+				fail(errors.New("diagnosis: journal row unreadable"))
 			}
 		}
+		fail(rs.Err())
 		rs.Close()
 	}
-	if rs, err := db.Query("SELECT id,body FROM commands WHERE terminal=0 ORDER BY rowid LIMIT 50"); err == nil {
+	if rs, err := db.Query("SELECT id,body FROM commands WHERE terminal=0 ORDER BY rowid LIMIT 50"); err != nil {
+		fail(err)
+	} else {
 		for rs.Next() {
 			var c contract.DiagnosisCommand
 			var body string
 			if rs.Scan(&c.Id, &body) == nil {
 				c.Kind, c.ExecutionId, c.State = text(body, "kind"), text(body, "executionId"), "open"
 				d.Commands = append(d.Commands, c)
+			} else {
+				fail(errors.New("diagnosis: journal row unreadable"))
 			}
 		}
+		fail(rs.Err())
 		rs.Close()
 	}
-	return d
+	return d, failed
 }
 
 func deref(s *string) string {

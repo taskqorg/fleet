@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -146,16 +147,68 @@ func TestPollPathInputsDoNotWaitOnWriter(t *testing.T) {
 	}
 }
 
-func TestStackSummaryAndWatchdog(t *testing.T) {
-	if s := stackSummary(); !strings.Contains(s, "goroutine ") {
-		t.Fatalf("stack summary has no goroutines: %q", s)
-	}
-	e := &executor{}
+// The command loop is stuck before it ever starts a poll (it needs the held writer): the heartbeat loop still sends
+// polls on its own, the reply is dropped, and the stall is logged once.
+func TestHeartbeatPollsWhileCommandLoopBlockedOnWriter(t *testing.T) {
+	e, sent := pollFixture(t, true)
+	holdWriter(t, e)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	e.watchPolls(ctx, 40*time.Millisecond)
-	time.Sleep(150 * time.Millisecond) // no poll leaves: the watchdog logs once and does not spin
+	e.heartbeat(ctx, 10*time.Millisecond, 30*time.Millisecond, 60*time.Millisecond)
+	select {
+	case req := <-sent:
+		if len(req.ActiveExecutions) != 1 {
+			t.Fatalf("heartbeat poll activeExecutions = %v", req.ActiveExecutions)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no heartbeat poll while the command loop was blocked on the writer")
+	}
+	select {
+	case <-sent: // keeps coming
+	case <-time.After(5 * time.Second):
+		t.Fatal("heartbeat polls stopped")
+	}
 }
+
+// A failed journal read must not become a partial diagnosis.
+func TestDiagnosisRefusesPartialReport(t *testing.T) {
+	db, err := openJournal(filepath.Join(t.TempDir(), "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := diagnosisChecked(db); err != nil {
+		t.Fatalf("healthy journal: %v", err)
+	}
+	db.Close()
+	if d, err := diagnosisChecked(db); err == nil {
+		t.Fatalf("closed journal gave a report: %+v", d)
+	}
+}
+
+// Every goroutine is in the summary or the summary says it is incomplete, however many there are.
+func TestStackSummaryCompleteOrMarked(t *testing.T) {
+	stop := make(chan struct{})
+	defer close(stop)
+	for range 4000 {
+		go func() { <-stop }()
+	}
+	time.Sleep(50 * time.Millisecond)
+	s := stackSummary()
+	if !strings.Contains(s, "goroutine ") {
+		t.Fatalf("no goroutines in the summary: %.200q", s)
+	}
+	if len(s) > stackReportAt+256 {
+		t.Fatalf("summary is %d bytes, over the cap", len(s))
+	}
+	if !strings.Contains(s, "INCOMPLETE: ") {
+		t.Fatal("a cut summary does not say it is incomplete")
+	}
+	if small := runtimeGoroutines(); small < 4000 {
+		t.Fatalf("fixture has %d goroutines", small)
+	}
+}
+
+func runtimeGoroutines() int { return runtime.NumGoroutine() }
 
 // Unknown activity (nil) deletes no browser-site evidence; a known list that lacks the run still ages it out.
 func TestUnknownActivityKeepsSiteEvidence(t *testing.T) {

@@ -410,9 +410,7 @@ func (e *executor) antigravitySandboxProbe(versions []contract.HarnessVersion) *
 	reset, err := e.localAntigravityQuota(qctx, e.pollDB(), key.account)
 	cancel()
 	if err != nil {
-		state := contract.ReadinessProbeStateUnknown
-		detail := errAntigravityQuotaUnknown.Error()
-		return &contract.AntigravitySandboxProbe{State: &state, Detail: &detail}
+		return nil // a failed or timed-out read omits the field, never an "unknown" probe object
 	}
 	if reset > nowMs() {
 		e.antigravityWrite.mu.Lock()
