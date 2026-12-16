@@ -5752,6 +5752,8 @@ func TestRunAfterCancelledNeverStartedRunGetsCurrentTaskText(t *testing.T) {
 			lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='cancelled',observation='confirmed',started_at=NULL,ended_at=now() WHERE id=$1", run)
 			if tc.command {
 				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,kind,status,handed_out,payload) VALUES($1,$2,'start','stopped',false,'{}')`, newID(), run)
+			} else { // execution_stop of an unplaced run leaves only a stop command
+				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,kind,status,handed_out,payload) VALUES($1,$2,'stop','stopped',false,'{}')`, newID(), run)
 			}
 			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
@@ -5793,5 +5795,30 @@ func TestRunAfterCancelledNeverStartedRunGetsCurrentTaskText(t *testing.T) {
 				t.Fatalf("stale or recovery-framed prompt:\n%s", payload.Text)
 			}
 		})
+	}
+}
+
+// T-FLT-1150: a first-start replacement that is also cancelled before handout is replaced by another run, not the same one.
+func TestCancelledFirstStartReplacementIsReplacedAgain(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, run, "running")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world',title='Fix the widget' WHERE id=$1", taskID)
+	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='cancelled',observation='confirmed',started_at=NULL,ended_at=now() WHERE id=$1", run)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
+	for round := 1; round <= 2; round++ {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
+			t.Fatal(err)
+		}
+		runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+		var runs int
+		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE session_id=$1 AND kind='agent_run'`, sid).Scan(&runs)
+		if runs != round+1 {
+			t.Fatalf("after wake %d: %d runs, want %d", round, runs, round+1)
+		}
+		// cancel the replacement before any handout, as an owner would
+		lifecycleSQL(t, e, `UPDATE execution SET state='cancelled',observation='confirmed',started_at=NULL,ended_at=now() WHERE session_id=$1 AND state<>'cancelled'`, sid)
+		lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
 	}
 }

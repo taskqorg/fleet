@@ -3188,7 +3188,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// The start payload is contract.StartPayload, field by field: the enqueue extras (inputs, skills, webRoute) are named
 	// fields, never a blind merge over the fields above (C7).
 	input := deref(d.Input)
-	if liveSession.TaskID != "" && liveSession.ReviewHead == "" {
+	if liveSession.TaskID != "" {
 		head, err := taskStartText(q, liveSession.TaskID)
 		if err != nil {
 			return none, err

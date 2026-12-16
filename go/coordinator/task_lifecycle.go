@@ -1432,11 +1432,13 @@ func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {
 func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, requestID, input string, progress []string, explicitRetry bool) (*agentExecution, error) {
 	fresh := false
 	if !explicitRetry {
-		var err error
-		if fresh, err = taskNeverStarted(q, t.ID); err != nil {
+		first, err := taskNeverStarted(q, t.ID)
+		if err != nil {
 			return nil, err
-		} else if fresh {
-			input = strings.TrimSpace(firstStartInstruction)
+		}
+		if fresh = first != ""; fresh {
+			// A new request ID per cancelled run: a replacement cancelled before handout must not return the same run again.
+			input, requestID = strings.TrimSpace(firstStartInstruction), "first-start:"+first
 		}
 	}
 	continued, err := submitTaskContinuation(q, s, requestID, input)
@@ -1688,19 +1690,30 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 
 // taskNeverStarted: the task's latest run never started, so nothing was done and no command reached a host. The next
 // run is then a first start, not a recovery of retained work.
-func taskNeverStarted(q *Request, taskID string) (bool, error) {
+func taskNeverStarted(q *Request, taskID string) (string, error) {
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (latest.ID == "" || latest.StartedAt != nil || latest.State != db.ExecutionStateCancelled || latest.Outcome != "") {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	ids, err := q.db().DispCommandIDs(q.ctx(), db.DispCommandIDsParams{ExecutionID: &latest.ID})
-	if err != nil || len(ids) == 0 {
-		return err == nil, err
+	// Only start and script commands count: a stop command (execution_stop) of an unplaced run hands nothing out.
+	handed := false
+	for _, kind := range []string{"start", "script"} {
+		ids, err := q.db().DispCommandIDs(q.ctx(), db.DispCommandIDsParams{ExecutionID: &latest.ID, Kind: ptr(kind)})
+		if err != nil {
+			return "", err
+		}
+		handed = handed || len(ids) > 0
 	}
-	return q.db().DispStartNeverHandedOut(q.ctx(), &latest.ID)
+	if handed {
+		never, err := q.db().DispStartNeverHandedOut(q.ctx(), &latest.ID)
+		if err != nil || !never {
+			return "", err
+		}
+	}
+	return latest.ID, nil
 }
 
 // taskStartText is the task's current title and expected outcome, read when the run is placed so a brief edited
