@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +59,7 @@ func TestCodingWorkerEndsRunWhileCIPending(t *testing.T) {
 }
 
 // The real recovery pass observes a published head from the forge and admits
-// at most one coding turn for a failed job. An already requested exact-head
+// at most one coding turn for a failed pipeline run. An already requested exact-head
 // review owns the green result without a coding turn.
 func TestManagedCIResultContinuation(t *testing.T) {
 	e := openTestCoordinator(t, false)
@@ -85,7 +86,8 @@ func TestManagedCIResultContinuation(t *testing.T) {
 			lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1", id, project, awaitingDeliveryProof)
 			lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true,"agentConfig":{"id":"coding-worker"}}' WHERE id=$1`, sid, project)
 			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
-			const jobID, pipelineID = 7, 12
+			const pipelineID = 12
+			jobID := int64(7)
 			head, branch := strings.Repeat("a", 40), "fleet/"+sid
 			change, jobURL := base+"/pull/42", base+"/actions/runs/12/job/7"
 			if ref.Provider == "gitlab" {
@@ -151,7 +153,7 @@ func TestManagedCIResultContinuation(t *testing.T) {
 					return jsonBytes([]doc{{"id": jobID, "name": "unit", "status": "failed", "web_url": jobURL}}), nil
 				case "delivery_job_excerpt":
 					reads++
-					if status != "failure" || args["job_id"] != "7" || args["head"] != head ||
+					if status != "failure" || args["job_id"] != strconv.FormatInt(jobID, 10) || args["head"] != head ||
 						args["branch"] != branch || args["host"] != ref.Host {
 						t.Fatalf("unexpected job excerpt read: %v", args)
 					}
@@ -216,15 +218,18 @@ func TestManagedCIResultContinuation(t *testing.T) {
 			}
 			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1`, eid)
 			lifecycleSQL(t, e, `UPDATE queued_message SET state='delivered' WHERE execution_id=$1`, eid)
+			// A different failed job in the same run is the same pipeline result.
+			jobID = 8
+			jobURL = strings.TrimSuffix(jobURL, "7") + "8"
 			poll()
 			if count, _, _ := admitted(); count != 1 {
 				t.Fatalf("same result admitted %d attempts, want 1", count)
 			}
 			var skipped bool
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT FROM audit_log
-				WHERE target='task:'||$1 AND field='delivery-recovery-skip' AND value->>'reason'='failed-ci-job-already-admitted')`,
+				WHERE target='task:'||$1 AND field='delivery-recovery-skip' AND value->>'reason'='failed-ci-run-already-admitted')`,
 				id).Scan(&skipped); err != nil || !skipped {
-				t.Fatalf("repeated completed job bypassed the admission fence: recorded=%t, err=%v", skipped, err)
+				t.Fatalf("repeated pipeline result bypassed the admission fence: recorded=%t, err=%v", skipped, err)
 			}
 		})
 	}

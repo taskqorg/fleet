@@ -212,7 +212,7 @@ func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) stri
 	switch code {
 	case deliveryCheckFailed:
 		if o.failedJob.id > 0 && o.failedJob.run > 0 {
-			return sha256hex(jsonBytes([]any{code, o.head, o.failedJob.run, o.failedJob.id}))
+			return sha256hex(jsonBytes([]any{code, o.head, o.failedJob.run}))
 		}
 		return sha256hex(jsonBytes([]string{string(code), o.check, deliveryFailureVolatile.ReplaceAllString(o.firstLine, "#")}))
 	case deliveryDraft:
@@ -386,15 +386,12 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 // observeDeliveryRecovery reads the change on its forge. A GitHub pull request the delivery pass saw in a merge
 // group run (queue) stays queued whatever the merge queue entry read found.
 func observeDeliveryRecovery(ctx context.Context, target deliveryRecoveryTarget, queue []int64, read gitLabDeliveryRead) (deliveryRecoveryObservation, error) {
-	var o deliveryRecoveryObservation
-	var err error
-	if target.ref.Provider == "github" {
-		o, err = observeGitHubRecovery(ctx, target, read)
-		number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
-		o.queued = o.queued || slices.Contains(queue, number)
-	} else {
-		o, err = observeGitLabRecovery(ctx, target, read)
+	if target.ref.Provider != "github" {
+		return observeGitLabRecovery(ctx, target, read)
 	}
+	o, err := observeGitHubRecovery(ctx, target, read)
+	number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
+	o.queued = o.queued || slices.Contains(queue, number)
 	return o, err
 }
 
@@ -717,7 +714,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			return err
 		}
 		if work.code == deliveryCheckFailed && o.failedJob.id > 0 && o.failedJob.run > 0 && previous.ExecutionID != "" {
-			return skip("failed-ci-job-already-admitted")
+			return skip("failed-ci-run-already-admitted")
 		}
 	} else if errors.Is(err, pgx.ErrNoRows) {
 		if work.code == deliveryRebase {
