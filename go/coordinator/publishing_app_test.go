@@ -362,6 +362,18 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 			Status: "completed", HandedOut: ptr(true), Payload: jsonBytes(doc{
 				"action": "publish_draft", "branch": branch, "expectedHeadSha": relayHead, "sourceExecutionId": earlier})})
 	})
+	// A relay still queued (not handed out) has pushed nothing yet and authorizes nothing.
+	queuedHead := strings.Repeat("8", 40)
+	write(func(q *Request) error {
+		return commandPut(q, &agentCommand{ID: newID(), ExecutionID: earlier, ProjectID: "fleet", HostID: host, Kind: "publishing",
+			Status: "pending", Payload: jsonBytes(doc{
+				"action": "publish_draft", "branch": branch, "expectedHeadSha": queuedHead, "sourceExecutionId": earlier})})
+	})
+	queuedLease := draft
+	queuedLease.Lease = &queuedHead
+	if _, err := publishApp(q, &queuedLease, draftAuthorize); err == nil || !strings.Contains(err.Error(), "requires a recorded publication of the current head") {
+		t.Fatalf("queued relay authorized a head: %v", err)
+	}
 	relayLease := draft
 	relayLease.Lease = &relayHead
 	relayLease.AgentToolKey, relayLease.RequestId = "invented-relay-rebase", ptr("invented-relay-rebase")

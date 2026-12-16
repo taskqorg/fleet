@@ -62,7 +62,7 @@ SELECT EXISTS (
  SELECT 1 FROM execution e
  JOIN command c ON c.payload->'payload'->>'sourceExecutionId' = e.id
  WHERE e.task_id = $1::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
-   AND c.kind = 'publishing' AND c.tombstoned_at IS NULL AND (c.handed_out OR c.status <> 'stopped')
+   AND c.kind = 'publishing' AND c.tombstoned_at IS NULL AND c.handed_out
    AND c.payload->'payload'->>'action' = 'publish_draft'
    AND c.payload->'payload'->>'branch' = $2::text
    AND c.payload->'payload'->>'expectedHeadSha' = $3::text
