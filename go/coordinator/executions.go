@@ -1576,6 +1576,9 @@ func lostCandidateOnline(a *App, c db.DispLostCandidatesRow) (bool, *int64) {
 	return age < hostStaleMs, &age
 }
 
+// hostConfirmedStop: the stop detail of a stop command the reclaim closed and the returning host then acknowledged.
+const hostConfirmedStop = "host confirmed"
+
 func hostOfflineText(host string, lastSeen *time.Time) string {
 	if lastSeen == nil {
 		return "Host " + host + " offline, last seen unknown"
