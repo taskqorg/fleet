@@ -667,7 +667,27 @@ test('a cached golden without a runtime names its own path first, whatever rende
   w.deploy('1.261216.0');
   const r = spawnSync('sh', [w.extract('1.261216.0')], { encoding: 'utf8', env: w.env });
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /not at \/opt\/fleet-design-runtime\/runtime\.json inside golden .*, and not at .*runtime\/runtime\.json/);
+  assert.match(r.stderr, /not at \/opt\/fleet-design-runtime\/runtime\.json inside golden .*installed renderer at .*only replaces it when a golden is built/);
+  assert.doesNotMatch(r.stderr, /and not at/, 'a valid installed renderer is not reported missing');
+});
+
+test('inherited CLIENT_UID, PUBLIC_KEY and BASE_IMAGE never stand in for repin.env', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  w.deploy('1.261216.0');
+  writeFileSync(w.p('etc/repin.env'), '');
+  const env = { ...w.env, CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64), BASE_IMAGE: w.p('base.qcow2') };
+  const script = w.extract('1.261216.0');
+  let r = spawnSync('sh', [script], { encoding: 'utf8', env });
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /CLIENT_UID/);
+  rmSync(w.p('etc/repin.env'));
+  r = spawnSync('sh', [script, '--check'], { encoding: 'utf8', env });
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /CLIENT_UID/);
+  // BASE_IMAGE from the environment does not override the default base (the golden the broker opens).
+  writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1001\nPUBLIC_KEY=${'e'.repeat(64)}\n`);
+  writeFileSync(w.p('opt/image.qcow2'), seed0(w).tree);
+  r = spawnSync('sh', [script], { encoding: 'utf8', env: { ...env, BASE_IMAGE: w.p('gone.qcow2'), RUNTIME_DIR: w.p('no-renderer') } });
+  assert.equal(r.status, 0, r.stderr);
 });
 
 test('a cached golden needs no base image and no installed renderer', () => {
@@ -777,6 +797,14 @@ test('the pin measures the golden, not the renderer changed after the golden was
   const nl = w.p('nl.json');
   const y = spawnSync('sh', [build, '--extract', u.image, '/opt/fleet-design-runtime/runtime.json', nl], { encoding: 'utf8', env: w.env });
   assert.equal(y.status, 0, y.stderr); assert.equal(readFileSync(nl, 'utf8'), 'right');
+  // An absolute link in the guest, also through a linked directory, resolves inside the guest.
+  const g = seed0(w);
+  writeFileSync(join(g.tree, 'opt/fleet-design-runtime/manifest.json'), 'guest');
+  symlinkSync('/opt/fleet-design-runtime', join(g.tree, 'opt/rt'));
+  rmSync(join(g.tree, 'opt/fleet-design-runtime/runtime.json')); symlinkSync('/opt/fleet-design-runtime/manifest.json', join(g.tree, 'opt/fleet-design-runtime/runtime.json'));
+  const ab = w.p('abs.json');
+  const q = spawnSync('sh', [build, '--extract', g.image, '/opt/rt/runtime.json', ab], { encoding: 'utf8', env: w.env });
+  assert.equal(q.status, 0, q.stderr); assert.equal(readFileSync(ab, 'utf8'), 'guest');
   symlinkSync(w.p('tmp'), w.p('tmp-link'));
   const z = spawnSync('sh', [build, '--extract', seed0(w).image, '/opt/fleet-design-runtime/runtime.json', w.p('ok.json')], { encoding: 'utf8', env: { ...w.env, TMPDIR: w.p('tmp-link') } });
   assert.equal(z.status, 0, z.stderr);

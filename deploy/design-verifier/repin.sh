@@ -14,7 +14,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 mode=${1:-}
 repin_env=${REPIN_ENV:-/etc/fleet-render-vm/repin.env}
-if [ "$mode" = --check-env ]; then unset CLIENT_UID PUBLIC_KEY BASE_IMAGE; fi # only the file counts, never inherited values
+unset CLIENT_UID PUBLIC_KEY BASE_IMAGE # only repin.env sets them, never the inherited environment
 if [ "$mode" = --check-env ] && [ ! -r "$repin_env" ]; then echo "repin.env: $repin_env is missing or unreadable" >&2; exit 1; fi
 if [ -r "$repin_env" ]; then . "$repin_env"; fi
 # repin.sh --check-env: validate repin.env against the installed pin (capture.json) and exit; writes nothing.
@@ -113,7 +113,11 @@ runtime_json() {
     mkdir -p "$(dirname "$cached")"
     sh "$here/build-golden.sh" --extract "$1" /opt/fleet-design-runtime/runtime.json "$cached.new" && mv -f "$cached.new" "$cached" || {
       rm -f "$cached.new"
-      echo "no renderer runtime.json: not at /opt/fleet-design-runtime/runtime.json inside golden $1 (the pinned runtime source), and not at $rtdir/runtime.json (an installed renderer only replaces it when a golden is built)" >&2
+      if [ -n "$rt_installed" ]; then
+        echo "no renderer runtime.json: not at /opt/fleet-design-runtime/runtime.json inside golden $1 (the pinned runtime source; the installed renderer at $rtdir only replaces it when a golden is built)" >&2
+      else
+        echo "no renderer runtime.json: not at /opt/fleet-design-runtime/runtime.json inside golden $1 (the pinned runtime source), and not at $rtdir/runtime.json (no renderer is installed there)" >&2
+      fi
       return 1
     }
   fi

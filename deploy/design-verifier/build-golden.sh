@@ -61,15 +61,30 @@ with_tree() {
   return 1
 }
 
-# A link inside the guest is resolved by the host: refuse any path that leaves the guest root, never read host bytes.
+# Copy one file out of the guest root, resolving every link inside the guest the way chroot would: an absolute link
+# starts at the guest root, ".." stops at it, and nothing is read from the host. Names are passed as arguments, so a
+# newline in a name survives. A missing file, a loop or a non-regular file fails.
 extract_file() {
-  # The trailing x keeps a newline that ends the name; both sides are canonical, so a symlinked /var/tmp still compares.
-  real=$(readlink -f "$TREE$SRC"; echo x) || return 1
-  real=${real%?}; real=${real%?}
-  root=$(cd "$TREE" && pwd -P) || return 1
-  case "$real" in "$root"/*) ;; *) echo "$SRC in the guest resolves outside the guest root ($real)" >&2; return 1 ;; esac
-  [ -f "$real" ] || return 1
-  cp "$real" "$DEST"
+  node -e '
+const fs = require("fs"), path = require("path");
+const [root, src, dest] = process.argv.slice(1);
+let todo = src.split("/").filter(Boolean), stack = [], hops = 0;
+while (todo.length) {
+  const c = todo.shift();
+  if (c === ".") continue;
+  if (c === "..") { stack.pop(); continue; }
+  const cand = path.join(root, ...stack, c);
+  let st; try { st = fs.lstatSync(cand); } catch (e) { console.error(src + " does not exist in the guest"); process.exit(1); }
+  if (st.isSymbolicLink()) {
+    if (++hops > 40) { console.error(src + " has too many links in the guest"); process.exit(1); }
+    const t = fs.readlinkSync(cand);
+    if (t.startsWith("/")) stack = [];
+    todo = t.split("/").filter(Boolean).concat(todo);
+  } else stack.push(c);
+}
+const real = path.join(root, ...stack);
+if (!fs.lstatSync(real).isFile()) { console.error(src + " is not a regular file in the guest"); process.exit(1); }
+fs.copyFileSync(real, dest);' "$TREE" "$SRC" "$DEST"
 }
 
 provision() {
