@@ -290,6 +290,24 @@ test('the documented command re-pins old -> new as one transaction: pin files la
   assert.equal(w.repin('--check').status, 0);
 });
 
+test('a cold --check keeps the installed cache untouched and removes scratch', () => {
+  const w = world();
+  w.release('1.261216.0', 1); w.deploy('1.261216.0');
+  assert.equal(w.run(w.extract('1.261216.0')).status, 0);
+  const warm = readFileSync(w.p('cache/hashes.json'), 'utf8');
+  const nbdBefore = readFileSync(w.p('nbd.log'), 'utf8');
+  assert.equal(w.repin('--check').status, 0);
+  assert.equal(readFileSync(w.p('nbd.log'), 'utf8'), nbdBefore, 'warm check must reuse the runtime without mounting');
+  assert.equal(readFileSync(w.p('cache/hashes.json'), 'utf8'), warm, 'checking must not update an existing cache');
+  rmSync(w.p('cache'), { recursive: true, force: true });
+  const before = w.pinFiles();
+  const r = w.repin('--check');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(existsSync(w.p('cache')), false, 'checking must not populate the installed cache');
+  assert.deepEqual(w.pinFiles(), before);
+  assert.deepEqual(readdirSync(w.p('tmp')).filter(name => name.startsWith('repin-check.')), [], 'checking must remove its scratch');
+});
+
 test('two consecutive releases re-pin with no repin.env change: the base comes from each signed release', () => {
   const w = world();
   w.release('1.261216.0', 1); w.release('1.261217.0', 2); w.release('1.261218.0', 3);
@@ -873,4 +891,35 @@ test('a runtime that does not match the release build pins is never pinned', () 
   assert.ok(computePin({ ...m, build }));
   assert.throws(() => computePin({ ...m, build: { ...build, chromium: '9' } }), /build pins/);
   assert.throws(() => computePin({ ...m, build: { ...build, files: { 'pnpm-lock.yaml': '100644:' + 'f'.repeat(64) } } }), /build pins/);
+});
+
+test('golden provisioning refuses guest write paths that link outside the guest', () => {
+  for (const target of ['opt', 'etc/systemd/system', 'etc/passwd', 'opt/fleet-design-runtime']) {
+    const w = world();
+    w.release('1.261216.0', 1);
+    const prev = seed0(w);
+    const host = w.p('outside');
+    mkdirSync(host, { recursive: true });
+    const link = join(prev.tree, target);
+    rmSync(link, { recursive: true, force: true });
+    mkdirSync(join(link, '..'), { recursive: true });
+    symlinkSync(host, link);
+    const out = w.p('golden/link.qcow2');
+    const r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, out], { encoding: 'utf8', env: w.env });
+    assert.notEqual(r.status, 0, target);
+    assert.match(r.stderr, /guest write path is a symlink|no root filesystem found/, target);
+    assert.equal(existsSync(out), false, target);
+    assert.deepEqual(readdirSync(host), [], target);
+  }
+});
+
+test('golden refuses an existing worker with the wrong uid or gid', () => {
+  for (const [file, row] of [['group', 'fleet-render-worker:x:991:'], ['passwd', 'fleet-render-worker:x:991:990::/:/bin/sh']]) {
+    const w = world(); w.release('1.261216.0', 1); const prev = seed0(w);
+    const f = join(prev.tree, 'etc', file);
+    writeFileSync(f, readFileSync(f, 'utf8').split('\n').filter(line => !line.startsWith('fleet-render-worker:')).join('\n') + row + '\n');
+    const out = w.p('golden/bad-id.qcow2');
+    const r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, out], {encoding:'utf8', env:w.env});
+    assert.notEqual(r.status, 0); assert.match(r.stderr, /must have/); assert.equal(existsSync(out), false);
+  }
 });

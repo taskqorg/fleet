@@ -99,8 +99,43 @@ if (kind === "file" && dest) fs.copyFileSync(real, dest);' "$1" "$2" "$3" "${4:-
 }
 extract_file() { guest_path "$TREE" "$SRC" file "$DEST"; }
 
+# Host writes must never traverse guest links: absolute guest links otherwise resolve on the host.
+# Existing runtime links are read by guest_path when no replacement is requested.
+safe_write_paths() {
+  node - "$TREE" "$runtime" <<'NODE'
+const fs = require('fs');
+const path = require('path');
+const [root, runtime] = process.argv.slice(2);
+const paths = [
+  '/opt/fleet-design-verifier/releases', '/opt/fleet-design-verifier/current',
+  '/etc/passwd', '/etc/group', '/etc/shadow', '/etc/gshadow', '/etc/login.defs',
+  '/etc/systemd/system/fleet-design-vm-guest.service.d/capture.conf',
+  '/etc/systemd/system/fleet-design-vm-worker.service.d/capture.conf',
+  '/etc/systemd/system/fleet-design-vm-guest.service',
+  '/etc/systemd/system/fleet-design-vm-worker.service',
+  '/etc/systemd/system/fleet-design-vm-worker.socket',
+  '/etc/systemd/system/multi-user.target.wants/fleet-design-vm-guest.service',
+  '/etc/tmpfiles.d/fleet-design-vm-worker-capture-tmpfiles.conf'
+];
+if (runtime) paths.push('/opt/fleet-design-runtime');
+for (const p of paths) {
+  const parts = p.split('/').filter(Boolean);
+  let here = root;
+  for (let i = 0; i < parts.length; i++) {
+    here = path.join(here, parts[i]);
+    try {
+      const st = fs.lstatSync(here);
+      const replacedLink = i === parts.length - 1 && (p.endsWith('/current') || p.endsWith('/multi-user.target.wants/fleet-design-vm-guest.service'));
+      if (st.isSymbolicLink() && !replacedLink) throw Error('guest write path is a symlink: ' + p);
+    } catch (e) { if (e.code !== 'ENOENT') { console.error(e.message); process.exit(1); } }
+  }
+}
+NODE
+}
+
 provision() {
   R=$TREE
+  safe_write_paths
   rt=$R/opt/fleet-design-runtime
   if [ -n "$runtime" ]; then
     # Two steps, so a failing creating tar (a file changed while read) fails the build too.
@@ -117,6 +152,8 @@ provision() {
   # -o: gid 990 may already belong to another group in the guest; the units name this group and need the number 990.
   grep -q '^fleet-render-worker:' "$R/etc/group" || groupadd --root "$R" -o -g 990 fleet-render-worker
   grep -q '^fleet-render-worker:' "$R/etc/passwd" || useradd --root "$R" -u 990 -g fleet-render-worker -M -s /usr/sbin/nologin fleet-render-worker
+  awk -F: '$1 == "fleet-render-worker" && $3 == 990 { ok=1 } END { exit !ok }' "$R/etc/group" || { echo 'fleet-render-worker group must have gid 990' >&2; return 1; }
+  awk -F: '$1 == "fleet-render-worker" && $3 == 990 && $4 == 990 { ok=1 } END { exit !ok }' "$R/etc/passwd" || { echo 'fleet-render-worker user must have uid and gid 990' >&2; return 1; }
   dv=$rels/v$version/deploy/design-verifier
   sd=$R/etc/systemd/system
   mkdir -p "$sd/fleet-design-vm-guest.service.d" "$sd/fleet-design-vm-worker.service.d" "$sd/multi-user.target.wants" "$R/etc/tmpfiles.d"

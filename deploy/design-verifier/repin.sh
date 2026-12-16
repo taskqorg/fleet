@@ -105,10 +105,24 @@ fi
 rel=$releases/v$version
 golden=$golden_dir/$version.qcow2
 bundle=$rel/deploy/design-verifier/base.bundle
+# A check may need to extract runtime.json and compute digests. Keep all derived
+# files in disposable scratch so checking never changes the installed cache.
+if [ "$mode" = --check ]; then
+  installed_hashes=$hashes
+  check_tmp=$(mktemp -d "${TMPDIR:-/var/tmp}/repin-check.XXXXXX")
+  trap 'rm -rf "$check_tmp"' EXIT
+  hashes=$check_tmp/hashes.json
+  if [ -r "$installed_hashes" ]; then cp "$installed_hashes" "$hashes"; fi
+fi
 # runtime_json GOLDEN: the path of the runtime.json that GOLDEN runs with; a missing one is named with every path tried.
 runtime_json() {
   sum=$(node "$here/repin.mjs" --sha "$1" "$hashes") || { echo "cannot read golden $1 for its runtime.json" >&2; return 1; }
   cached=$(dirname "$hashes")/runtime-$sum.json
+  # A check can read the installed runtime cache without modifying it.
+  if [ "$mode" = --check ]; then
+    saved=$(dirname "$installed_hashes")/runtime-$sum.json
+    if [ -f "$saved" ]; then echo "$saved"; return 0; fi
+  fi
   if [ ! -f "$cached" ]; then
     mkdir -p "$(dirname "$cached")"
     sh "$here/build-golden.sh" --extract "$1" /opt/fleet-design-runtime/runtime.json "$cached.new" && mv -f "$cached.new" "$cached" || {
