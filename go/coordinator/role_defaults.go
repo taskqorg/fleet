@@ -104,8 +104,8 @@ func projectSnapshotOf(q *Request, id string) (rawObject, error) {
 
 // workerStart: the one definition of a worker start (T-FLT-1125). A start in the worker role, or a start that names no
 // role and runs the profile the project's effective worker role maps, whatever its access (read-only included).
-// settings are the effective settings the run was queued under (its frozen snapshot), so a role changed after
-// queueing never changes what the run is.
+// settings are the effective settings the run starts under (its snapshot); session_start records a worker start by
+// profile as the worker role, so a role changed before a host takes the run never changes what the run is.
 func workerStart(role, profileID string, settings rawObject) bool {
 	if role != "" {
 		return role == "worker"

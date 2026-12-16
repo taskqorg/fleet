@@ -467,9 +467,9 @@ func TestEffectiveRolesInAgentEffective(t *testing.T) {
 	}
 }
 
-// T-FLT-1125 replan item 7: a profile-only worker start keeps its checkout requirement after the worker role changes,
-// because the run carries the effective roles it was queued under (projectSnapshotOf), and a session that never
-// recorded a role (another start path) is still a worker start by its profile.
+// T-FLT-1125 replan item 7: a profile-only worker start, read-only included, is recorded as the worker role on its
+// session, so it keeps its checkout requirement after the worker role changes in the system default and the project,
+// although the unstarted run then reads the current project (start_project.go, T-FLT-1132).
 func TestWorkerStartFixedAtQueue(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
@@ -496,8 +496,13 @@ func TestWorkerStartFixedAtQueue(t *testing.T) {
 		run, _ := jsonText(started.ExecutionId)
 		runs = append(runs, run)
 	}
-	// The read-only start loses its recorded role, as a session from a path that records none.
-	lifecycleSQL(t, e, `UPDATE session SET payload=payload-'role' WHERE id=(SELECT session_id FROM execution WHERE id=$1)`, runs[1])
+	// Both starts, read-only included, are recorded as worker starts on their sessions.
+	for _, run := range runs {
+		var role string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(s.payload->>'role','') FROM session s JOIN execution x ON x.session_id=s.id WHERE x.id=$1`, run).Scan(&role); err != nil || role != "worker" {
+			t.Fatalf("run %s session role %q (%v); want worker", run, role, err)
+		}
+	}
 	// The worker role changes after queueing, in the system default and in the project.
 	lifecycleSQL(t, e, `UPDATE system_setting SET value=jsonb_set(value,'{worker}','"claude-worker"') WHERE key=$1`, defaultRolesKey)
 	setProjectRoles(t, e, "fixed", doc{"worker": "antigravity-worker"})

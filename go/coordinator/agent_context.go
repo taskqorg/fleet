@@ -1430,6 +1430,12 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			}
 		}
 	}
+	// A start by the profile the project's worker role resolves to is a worker start: record the role on the session,
+	// so a role mapping changed before a host takes the run (the run then reads the current project, start_project.go)
+	// never turns it into a start that skips the checkout (T-FLT-1125).
+	if role == "" && givenProfile && workerStart(role, profileID, project) {
+		role = "worker"
+	}
 	if err := machineRequestProfile(q, project, role, profileID, pre, r, machineReview); err != nil {
 		return none, err
 	}
