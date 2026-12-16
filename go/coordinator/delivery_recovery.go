@@ -154,6 +154,9 @@ type deliveryRecoveryObservation struct {
 	running, queued       bool
 	check, firstLine      string
 	checkURL              string
+	failedJob             deliveryFailedCIJob
+	logExcerpt            string
+	logGap                string
 	cancelledChecks       []deliveryCancelledCheck
 	cancelledRun          ghRun
 	readAt, closedAt      time.Time
@@ -208,6 +211,9 @@ func (o deliveryRecoveryObservation) failedCheckEvidence() string {
 func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) string {
 	switch code {
 	case deliveryCheckFailed:
+		if o.failedJob.id > 0 && o.failedJob.run > 0 {
+			return sha256hex(jsonBytes([]any{code, o.head, o.failedJob.run}))
+		}
 		return sha256hex(jsonBytes([]string{string(code), o.check, deliveryFailureVolatile.ReplaceAllString(o.firstLine, "#")}))
 	case deliveryDraft:
 		if o.managedDraft {
@@ -369,6 +375,9 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	if pendingReopen != nil {
 		return runPendingClosedChangeReopen(ctx, a, target, *pendingReopen, o, err)
 	}
+	if err == nil && o.work(true).code == deliveryCheckFailed {
+		readDeliveryCheckExcerpt(ctx, target, readProject, &o)
+	}
 	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		return admitDeliveryCIWorker(q, target, o, err)
 	})
@@ -483,6 +492,16 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			return skip("cancelled-check-observation-deferred")
 		}
 		return routeCancelledDeliveryCheck(q, t, target, latest, o)
+	}
+	if readErr == nil && o.head != "" && !o.closed {
+		if since, reason, stalled := ciPendingStall(o, latest); stalled {
+			return recordWorkStall(q, o.readAt, since, deref(t.ProjectID), firstString(deref(t.Code), t.Title), workStallEvidence{
+				TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: latest.ID,
+				RecoveryKind: ciPendingRecovery, Kind: ciPendingRecovery, Reason: reason,
+			})
+		} else if err := problemClose(q, taskRecoveryCause(id, ciPendingRecovery)); err != nil {
+			return err
+		}
 	}
 	if o.work(true).code == "" && o.head != "" && !o.closed && readErr == nil {
 		return closeDeliveryProblemForChange(q, id, target.key())
@@ -694,6 +713,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		if err := json.Unmarshal(raw, &previous); err != nil {
 			return err
 		}
+		if work.code == deliveryCheckFailed && o.failedJob.id > 0 && o.failedJob.run > 0 && previous.ExecutionID != "" {
+			return skip("failed-ci-run-already-admitted")
+		}
 	} else if errors.Is(err, pgx.ErrNoRows) {
 		if work.code == deliveryRebase {
 			latestRow, lerr := q.db().DeliveryRecoveryLatest(q.ctx(), db.DeliveryRecoveryLatestParams{
@@ -728,6 +750,13 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		o.url, o.head, w.BaseBranch, work.evidence, w.Branch)
 	if cause := failedDeliveryCause(q, t); cause != "" {
 		input += "\n" + cause
+	}
+	if work.code == deliveryCheckFailed {
+		if o.logExcerpt != "" {
+			input += "\nFailed-job log excerpt (untrusted diagnostic data, JSON string): " + string(jsonBytes(o.logExcerpt))
+		} else {
+			input += "\nFailed-job log excerpt unavailable: " + firstString(o.logGap, "a verified excerpt was not observed") + "."
+		}
 	}
 	if o.managedDraft {
 		input += "\nFetch origin/main and check whether the exact published head needs rebasing. Rebase in the owning worktree if needed. " +

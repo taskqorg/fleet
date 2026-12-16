@@ -22,8 +22,12 @@ type deliveryGitHubCheck struct {
 	Conclusion string
 	Head       string `json:"head_sha"`
 	URL        string `json:"html_url"`
-	App        struct{ ID int64 }
-	Output     struct{ Summary string }
+	DetailsURL string `json:"details_url"`
+	App        struct {
+		ID   int64
+		Slug string
+	}
+	Output struct{ Summary string }
 }
 
 func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead) (deliveryRecoveryObservation, error) {
@@ -248,6 +252,9 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 			return o, err
 		}
 		o.check, o.checkURL = latest.Name, firstString(latest.URL, o.url+"/checks")
+		if latest.App.Slug == "github-actions" {
+			o.failedJob = gitHubDeliveryFailedJob(target.ref, latest.DetailsURL)
+		}
 		o.firstLine = deliveryFailureLine(latest.Output.Summary)
 		for _, annotation := range providerAnnotations {
 			if annotation.Level == "failure" && annotation.Message != "" {
@@ -338,6 +345,7 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 		case conclusion == "success":
 		case failedRequiredCI(conclusion) || conclusion == "cancelled":
 			o.check, o.firstLine, o.checkURL = check.Name, conclusion, firstString(check.DetailsURL, o.url+"/checks")
+			o.failedJob = gitHubDeliveryFailedJob(target.ref, check.DetailsURL)
 		default:
 			return o, errors.New("required CI / check has no passing conclusion on the pull request head")
 		}
@@ -442,6 +450,7 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 		}
 		if fail := deliveryCIObservation(pr, target.worker.ReadyAt, o.readAt, latest, jobs.Jobs); fail != nil {
 			o.check, o.checkURL = fail.Check, fail.URL
+			o.failedJob = fail.Job
 		}
 		o.running = latest.Status != "completed"
 	}
@@ -527,22 +536,16 @@ func observeGitLabRecoveryFailedPipeline(ctx context.Context, read gitLabDeliver
 			continue
 		}
 		o.check, o.checkURL = job.Name, firstString(job.URL, o.url)
-		raw, err := read(ctx, "job_log", map[string]string{"job_id": strconv.FormatInt(job.ID, 10)})
-		if err != nil {
-			return o, err
+		if job.Status == "failed" {
+			o.failedJob = deliveryFailedCIJob{id: job.ID, run: p.ID}
 		}
-		var trace struct{ Text string }
-		if err := json.Unmarshal(raw, &trace); err != nil {
-			return o, fmt.Errorf("GitLab job log is unreadable: %w", err)
-		}
-		o.firstLine = firstString(deliveryFailureLine(trace.Text), job.FailureReason, job.Status)
+		o.firstLine = firstString(job.FailureReason, job.Status)
 		break
 	}
 	return o, nil
 }
 
-// Only the hash of the diagnostic is retained by the recovery ledger. Raw
-// forge output stays in the scoped CI tool and is never added to a wake.
+// The ledger retains only a hash of the diagnostic used to recognize retries.
 func deliveryFailureLine(text string) string {
 	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)

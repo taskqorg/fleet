@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"fleet/cidiagnostics"
 	"fleet/contract"
 	"fleet/projectpublisher"
 )
@@ -39,7 +40,7 @@ func (e *executor) runCIRerunCommand(cmd contract.Command, execution, cid string
 		case contract.CIRerunProvider(ref) && ctx.hasCredentialStore(ref.Provider):
 			if token := forgeCredential(ctx, ref.Provider, ref.Host); token != "" {
 				out, claimed = projectpublisher.RecoverGitHubCI(runCtx, p, token, httpClient(probeWait).Do,
-					func(name string) string { return str0(ciMetadataText(name, token)) }, func(jobs []contract.PublishingCIFailedJob) bool {
+					func(name string) string { return str0(cidiagnostics.MetadataText(name, token)) }, func(jobs []contract.PublishingCIFailedJob) bool {
 						ok, _ := claim(jobs)
 						return ok
 					})

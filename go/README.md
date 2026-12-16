@@ -12,6 +12,7 @@ This module builds Fleet's coordinator, executor, connection gateway, updater, s
 - [projectpublisher](projectpublisher/README.md): PDS18 GitHub App mediation for the Fleet repository.
 - [gateway](gateway/README.md): loopback-only provider-key gateway and Cloudflare Access guard.
 - [githubapp](githubapp/credential.go): parsing, signing and encrypted storage for the GitHub read gateway's App credentials.
+- [cidiagnostics](cidiagnostics/logs.go) verifies failed CI job identity and produces bounded, redacted excerpts for the executor and gateway.
 - [gen](gen/README.md): contract-schema-to-Go generator.
 - [mcpserve](mcpserve/README.md): the one MCP tools server over contract operations.
 - [errtrack](errtrack/README.md): unexpected errors and panics to Bugsink through sentry-go; a no-op without a DSN.
