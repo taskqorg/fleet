@@ -124,6 +124,12 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		}
 	}
 
+	if sid := deref(r.SiteTargetId); sid != "" {
+		if err := checkTaskSiteTarget(q, deref(r.ProjectId), sid); err != nil {
+			return none, err
+		}
+	}
+
 	var id string
 	var err error
 	if r.YoutrackIssue != nil {
@@ -150,6 +156,11 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 			Youtrack:   q.taskYoutrack, RequireVisualImpact: true})
 		if err != nil {
 			return none, err
+		}
+		if sid := deref(r.SiteTargetId); sid != "" {
+			if err := setTaskSiteTarget(q, id, sid); err != nil {
+				return none, err
+			}
 		}
 	}
 	if r.RequestId != nil {

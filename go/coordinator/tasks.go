@@ -3089,6 +3089,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		AcceptedBy: it.AcceptedBy, AcceptedAt: it.AcceptedAt, AcceptedArtifactIds: it.AcceptedArtifactIds, CreatedBy: it.CreatedBy, DirectedBy: it.DirectedBy,
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName, HoldReason: it.HoldReason,
+		SiteTargetId: strPtr(taskSiteTargetOf(it.CompletionRequirements)),
 		CanControl:   ptr(q.person != nil && !isViewer(q.person)),
 		CanLinkTasks: ptr(mayEditProject(q) && it.ProjectId != nil && mayAccessProjectID(q.person, *it.ProjectId)),
 		Progress:     it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
@@ -3559,6 +3560,22 @@ func init() {
 		}
 		if r.VisualImpact != nil {
 			if err := declareDesignImpact(q, id, string(*r.VisualImpact), false); err != nil {
+				return none, err
+			}
+		}
+		if r.SiteTargetId != nil {
+			if !openTask[string(t.State)] {
+				return none, fail(409, "Task is closed")
+			}
+			if sid := *r.SiteTargetId; sid != "" {
+				if err := checkTaskSiteTarget(q, deref(t.ProjectID), sid); err != nil {
+					return none, err
+				}
+			}
+			if err := setTaskSiteTarget(q, id, *r.SiteTargetId); err != nil {
+				return none, err
+			}
+			if err := wakeTask(q, id); err != nil {
 				return none, err
 			}
 		}

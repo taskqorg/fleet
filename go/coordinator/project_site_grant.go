@@ -204,11 +204,20 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 	if e.Dispatch != nil && deref(e.Dispatch.Access) == "write" && s.Access == "write" {
 		access = "write"
 	}
-	target, reason := selectSiteTarget(project.Config, project.Roles, label, s.Role, profile.ID, access, s.SiteTargetID)
+	frozen := frozenSiteProject(q, e.ProjectSnapshot)
+	// A run with no named target keeps the one the revision it started under selected. A later settings revision
+	// (another target, a new default) must not move it to another target and revoke its binding; a change of the
+	// target itself or its grant still does, through the comparison below and the grant generation.
+	targetID := s.SiteTargetID
+	if targetID == "" {
+		if bound, _ := selectSiteTarget(frozen.Config, frozen.Roles, label, s.Role, profile.ID, access, ""); bound != nil {
+			targetID = bound.Id
+		}
+	}
+	target, reason := selectSiteTarget(project.Config, project.Roles, label, s.Role, profile.ID, access, targetID)
 	if target == nil {
 		return nil, s.Role, reason
 	}
-	frozen := frozenSiteProject(q, e.ProjectSnapshot)
 	old := frozen.target(target.Id)
 	if old == nil || !sameSiteTarget(*old, *target) || !slices.Contains(old.Roles, s.Role) ||
 		rawText(frozen.Roles[s.Role]) != profile.ID || !frozen.profileEligible(profile.ID) {

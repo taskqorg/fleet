@@ -1674,6 +1674,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(400, "Expected profileId, a role mapped to a profile, or a preset")
 		}
 	}
+	siteTargetID := deref(r.SiteTargetId)
+	if siteTargetID == "" && reviewer == "" && !mappedReviewer && !design {
+		// A task that names a site target binds every run it starts to it, whoever starts the session.
+		siteTargetID = taskSiteTargetFor(q, taskID, pid, role)
+	}
 	startBase, startRepo := "", ""
 	if isTrue(r.StartFresh) {
 		if taskID == "" || access != "write" || !branch || design || role == "reviewer" || r.ReviewRecovery != nil {
@@ -1703,7 +1708,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 	}
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
-		SiteTargetID: deref(r.SiteTargetId),
+		SiteTargetID: siteTargetID,
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}
 	s.StartBaseBranch, s.StartRepo = startBase, startRepo
