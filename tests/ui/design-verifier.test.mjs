@@ -167,6 +167,12 @@ test('the verifier repository lists outside files the app imports at one head', 
   assert.deepEqual(await git.appImports(head), ['contracts/shared.ts']);
   assert.deepEqual(children(), before);
   assert.deepEqual(await openAsyncRepository(path).appImports(head), ['contracts/shared.ts']);
+  // T-FLT-1136: an unparsable source hides its imports, so the change needs design review and the reason names the file.
+  writeFileSync(join(path, 'app/src/bad.tsx'), "import '../../contracts/other.ts'; const = ;\n");
+  run('add', '.');
+  run('commit', '-qm', 'unparsable');
+  execFileSync('git', ['fetch', '-q', '--no-tags', path, '+refs/heads/*:refs/heads/*'], { cwd: git.dir, stdio: 'ignore' });
+  await assert.rejects(git.appImports(run('rev-parse', 'HEAD')), error => error instanceof DesignBlocked && /app\/src\/bad\.tsx/.test(error.message));
 });
 
 // T-FLT-181: exercise the real Git diff, complete queue membership, disk receipts and Check Run adapter together.
@@ -191,7 +197,7 @@ test('the verifier gives each original head its own receipt and fences the cumul
   work('switch', '-qc', 'unknown', base);
   const visualPath = 'app/src/standalone.tsx';
   mkdirSync(join(path, 'app/src'), { recursive: true });
-  const second = commit(visualPath, 'unmapped app change');
+  const second = commit(visualPath, 'export const unmapped = 1; // unmapped app change');
   work('switch', '-qc', 'second', base);
   mkdirSync(join(path, 'go/coordinator/queries'), { recursive: true });
   mkdirSync(join(path, 'docs'));

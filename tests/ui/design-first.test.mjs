@@ -11,7 +11,7 @@ import { findScene, readScenes, sceneDirectory } from '../../packages/ui/scripts
 import { buildScene, repository } from '../../packages/ui/scripts/scene-build.mjs';
 import { captureMatrix, captureScene } from '../../packages/ui/scripts/capture-scene.mjs';
 import { packetDigest, verifyDesignEvidence } from '../../packages/ui/scripts/design-evidence.mjs';
-import { appImports, candidates } from '../../packages/ui/scripts/design-app-imports.mjs';
+import { appImports, candidates, UnparsedSource } from '../../packages/ui/scripts/design-app-imports.mjs';
 import { designImpact } from '../../packages/ui/scripts/design-candidate.mjs';
 import { problemsInSource } from '../../packages/ui/scripts/design-sources.mjs';
 
@@ -185,8 +185,36 @@ test('the app import walk finds outside files that rendered sources import', asy
   };
   assert.deepEqual([...await appImports(Object.keys(resolved), path => resolved[path])].sort(),
     ['scripts/dir/index.css', 'scripts/helper.js.ts', 'scripts/mod.mts', 'scripts/view.tsx']);
+  // A file esbuild cannot parse hides its imports: the walk fails closed and names it (T-FLT-1136).
+  const broken = { 'app/src/ok.ts': "import '../../one/a.ts';", 'app/src/bad.ts': "import '../../one/b.ts'; const = ;", 'one/a.ts': '', 'one/b.ts': '' };
+  await assert.rejects(appImports(Object.keys(broken), path => broken[path]),
+    error => error instanceof UnparsedSource && /app\/src\/bad\.ts/.test(error.message) && !/ok\.ts/.test(error.message));
+  // Root config files are decided nonvisual: not in the rendered-app allowlist.
+  assert.deepEqual(designImpact(['tsconfig.json', '.gitattributes'], readScenes(repository)), { affected: [], unknown: [] });
   const separators = { 'app/src/s.ts': "const a = 'x';\u2028import('../../one/u.ts');\r\nconst r = /\\//; import('../../one/v.ts');", 'one/u.ts': '', 'one/v.ts': '' };
   assert.deepEqual([...await appImports(Object.keys(separators), path => separators[path])].sort(), ['one/u.ts', 'one/v.ts']);
+});
+
+// T-FLT-1136: the walk waits for the esbuild child to exit. A parser wrapper that outlives its stdin by 1s would still be
+// a live child of this process when the walk returns if the wait were removed.
+test('the import walk returns only after the esbuild child has exited', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-walk-wait-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const require = createRequire(createRequire(import.meta.url).resolve('esbuild'));
+  const real = require.resolve(`@esbuild/${process.platform}-${process.arch}/bin/esbuild`);
+  const slow = join(dir, 'esbuild-slow');
+  writeFileSync(slow, `#!/bin/sh\n"${real}" "$@"\nstatus=$?\nsleep 1\nexit $status\n`);
+  chmodSync(slow, 0o755);
+  const script = join(dir, 'walk.mjs');
+  writeFileSync(script, `import { appImports } from ${JSON.stringify(join(repository, 'packages/ui/scripts/design-app-imports.mjs'))};
+import { spawnSync } from 'node:child_process';
+const files = { 'app/src/a.ts': "import '../../one/b.ts';", 'one/b.ts': '' };
+const found = [...await appImports(Object.keys(files), path => files[path])];
+console.log(JSON.stringify({ found, children: spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.trim() }));
+`);
+  const run = spawnSync(process.execPath, [script], { cwd: repository, env: { ...process.env, ESBUILD_BINARY_PATH: slow }, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { found: ['one/b.ts'], children: '' });
 });
 
 // T-FLT-1128: the release bundles esbuild's CommonJS API into ESM verifier files and ships the binary beside them.

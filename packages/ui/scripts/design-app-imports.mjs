@@ -25,8 +25,12 @@ if (!process.env.ESBUILD_BINARY_PATH && existsSync(shipped)) process.env.ESBUILD
 // esbuild parses the file (comments, templates, regex literals) and reports its output import records; no bundling happens.
 // verbatimModuleSyntax keeps unused and type-only imports: an unused import still counts as a dependency (conservative).
 // Specifiers it cannot resolve statically (computed dynamic imports) are not reported.
-// A syntax error yields no imports (the app build rejects the file anyway); a parser that cannot start throws, so
-// the walk fails and the check stays pending rather than reading as nonvisual.
+// A syntax error hides the file's imports, so the walk fails closed: it collects the file and throws UnparsedSource
+// (named paths) instead of counting the file as having no imports. A parser that cannot start throws, so the check
+// stays pending rather than reading as nonvisual.
+export class UnparsedSource extends Error {
+  constructor(paths) { super('Design review needed: import graph cannot be read, unparsable source: ' + paths.join(', ')); this.paths = paths; }
+}
 async function specifiers(build, path, text) {
   const { metafile } = await build({ stdin: { contents: text, loader: loaders[path.split('.').at(-1)] }, bundle: false,
     write: false, metafile: true, logLevel: 'silent', outfile: 'out.js',
@@ -63,14 +67,14 @@ export async function appImports(files, read) {
 
 async function walk(build, files, read) {
   const present = new Set(files);
-  const seen = new Set(), reached = new Set();
+  const seen = new Set(), reached = new Set(), unparsed = [];
   const queue = files.filter(path => renderedApp(path) && source.test(path));
   for (const path of queue) seen.add(path);
   while (queue.length) {
     const from = queue.pop();
     const text = read(from);
     if (typeof text !== 'string') continue;
-    for (const spec of await specifiers(build, from, text).catch(error => { if (error?.errors) return []; throw error; })) {
+    for (const spec of await specifiers(build, from, text).catch(error => { if (error?.errors) { unparsed.push(from); return []; } throw error; })) {
       if (!relative.test(spec)) continue;
       const base = posix.join(posix.dirname(from), spec.replace(/[?#].*$/, ''));
       const target = candidates(base).find(path => present.has(path));
@@ -80,5 +84,6 @@ async function walk(build, files, read) {
       if (source.test(target)) queue.push(target);
     }
   }
+  if (unparsed.length) throw new UnparsedSource(unparsed.sort());
   return reached;
 }
