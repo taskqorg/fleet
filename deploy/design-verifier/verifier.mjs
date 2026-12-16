@@ -1,4 +1,5 @@
 import { ProtectedImpactUnverified, ProtectedDesignRejection, verifyProtectedDesignCandidate } from '../../packages/ui/scripts/design-protected.mjs';
+import { proseApp } from '../../packages/ui/scripts/design-impact.mjs';
 import { DesignAbsent, DesignBlocked, QueueModeUnconfirmed, RendererUnavailable, VerificationWait } from './provider.mjs';
 
 const decision = ({ found, review, selected }) => ({
@@ -73,6 +74,8 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       readSceneInventory: () => [],
       measureImpact: async (_event, paths) => {
         if (!runner) {
+          // Prose paths need no renderer or policy: nonvisual unless an exact line says otherwise (none is readable here).
+          if (paths.every(proseApp)) return { ...event, paths: Object.fromEntries(paths.map(path => [path, []])) };
           if (rendererFailure) {
             // The policy mapping needs no renderer: a nonvisual change is still nonvisual during an outage.
             const measured = await outage.impact(event, paths, git, visual);

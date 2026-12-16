@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { captureMatrix } from '../../packages/ui/scripts/capture-scene.mjs';
 import { designCheckDigest } from '../../packages/ui/scripts/design-github-checks.mjs';
 import { sourcePath } from './git.mjs';
-import { renderedApp } from '../../packages/ui/scripts/design-impact.mjs';
+import { proseApp, renderedApp } from '../../packages/ui/scripts/design-impact.mjs';
 import { DesignBlocked, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
 import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
@@ -237,6 +237,8 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
   let policy;
   try { policy = loadPolicy(read); }
   catch (err) {
+    // Prose needs no policy: with no policy file it is nonvisual.
+    if (err.code === 'ENOENT' && paths.every(proseApp)) return { ...event, paths: Object.fromEntries(paths.map(path => [path, []])) };
     if (err.code === 'ENOENT') throw new VerificationWait('Protected normal-route impact policy is absent for ' + paths[0]);
     throw new VerificationWait('The protected route policy could not be loaded');
   }
@@ -248,6 +250,7 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
   for (const path of paths) {
     const before = await git.fingerprint(base, path), after = await git.fingerprint(event.head, path);
     const row = policy.mapping.get(JSON.stringify([path, before, after]));
+    if (!row && proseApp(path)) { pathsToCases[path] = []; measured.push({ path, before, after, cases: [], reason: 'prose' }); continue; }
     if (!row) unmapped.push(path);
     measured.push({ path, before, after, ...(row && { cases: row.cases, reason: row.reason }) });
     if (row) {

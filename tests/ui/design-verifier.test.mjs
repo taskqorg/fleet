@@ -250,6 +250,11 @@ test('the verifier gives each original head its own receipt and fences the cumul
   assert.equal(grouped.conclusion, 'success');
   assert.equal(grouped.classification, 'nonvisual');
   assert.equal(policyReads, 0);
+  // Prose in an app prefix needs no policy file; any other app path still waits for one.
+  const noPolicyFile = () => { throw Object.assign(new Error('fixture absent'), { code: 'ENOENT' }); };
+  assert.deepEqual((await measureImpact({}, ['app/README.md', 'packages/ui/src/README.md'], {}, {}, noPolicyFile)).paths,
+    { 'app/README.md': [], 'packages/ui/src/README.md': [] });
+  await assert.rejects(measureImpact({}, ['app/README.md', 'app/src/a.tsx'], {}, {}, noPolicyFile), /impact policy is absent/);
   const missingPolicy = await evaluate(unknown, withoutPolicy);
   assert.equal(missingPolicy.conclusion, null);
   assert.equal(missingPolicy.evidenceState, 'unknown');

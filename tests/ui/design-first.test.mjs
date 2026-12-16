@@ -10,7 +10,7 @@ import { findScene, readScenes, sceneDirectory } from '../../packages/ui/scripts
 import { buildScene, repository } from '../../packages/ui/scripts/scene-build.mjs';
 import { captureMatrix, captureScene } from '../../packages/ui/scripts/capture-scene.mjs';
 import { packetDigest, verifyDesignEvidence } from '../../packages/ui/scripts/design-evidence.mjs';
-import { appImports } from '../../packages/ui/scripts/design-app-imports.mjs';
+import { appImports, candidates } from '../../packages/ui/scripts/design-app-imports.mjs';
 import { designImpact } from '../../packages/ui/scripts/design-candidate.mjs';
 import { problemsInSource } from '../../packages/ui/scripts/design-sources.mjs';
 
@@ -148,8 +148,9 @@ test('impact spots shared dependencies, unmapped app edits and removed scenes', 
   const protectedPaths = ['docs/design-system/tokens.md', 'go/coordinator/artifact_routes.go', 'go/update/ui.go', 'app/sw.js'];
   assert.deepEqual(designImpact(protectedPaths, scenes).unknown, [...protectedPaths].sort());
   const outside = ['contracts/ops.schema.json', 'deploy/design-verifier/parity.mjs', 'go/coordinator/telegram.go',
-    'tests/ui/design-first.test.mjs', 'scripts/app-originals-fixture.ts', 'standalone.txt', 'app/README.md'];
+    'tests/ui/design-first.test.mjs', 'scripts/app-originals-fixture.ts', 'standalone.txt'];
   assert.deepEqual(designImpact(outside, scenes), { affected: [], unknown: [] });
+  assert.deepEqual(designImpact(['go/coordinator/telegram.go', 'deploy/design-verifier/git.mjs', 'tests/ui/a.test.mjs'], scenes), { affected: [], unknown: [] });
   // A file outside the prefixes that the app imports is visual.
   assert.deepEqual(designImpact(['contracts/ops.schema.json'], scenes, new Set(['contracts/ops.schema.json'])).unknown, ['contracts/ops.schema.json']);
 });
@@ -171,7 +172,18 @@ test('the app import walk finds outside files that rendered sources import', asy
   assert.deepEqual([...await appImports(Object.keys(tricky), path => tricky[path])].sort(), ['one/a.ts', 'one/b.ts', 'one/g.ts', 'one/i.ts', 'one/j.ts']);
   const prose = ['app/src/README.md', 'app/src/views/README.md', 'packages/ui/README.md', 'packages/ui/scripts/README.md',
     'packages/ui/src/README.md', 'packages/view-url/README.md'];
-  assert.deepEqual(designImpact(prose, readScenes(repository)), { affected: [], unknown: [] });
+  // Prose reaches the protected policy lookup (an exact line overrides); with no line it is nonvisual there.
+  assert.deepEqual(designImpact(prose, readScenes(repository)), { affected: [], unknown: prose });
+  assert.deepEqual(candidates('x/a.js'), ['x/a.js', 'x/a.ts', 'x/a.tsx', 'x/a.js.tsx', 'x/a.js.ts', 'x/a.js.jsx', 'x/a.js.js', 'x/a.js.css', 'x/a.js.json',
+    'x/a.js/index.tsx', 'x/a.js/index.ts', 'x/a.js/index.jsx', 'x/a.js/index.js', 'x/a.js/index.css', 'x/a.js/index.json']);
+  const resolved = {
+    'app/src/m.tsx': "import '../../scripts/helper.js'; import '../../scripts/view'; import '../../scripts/mod.mjs'; import '../../scripts/dir';",
+    'scripts/helper.ts': '', 'scripts/view.ts': '', 'scripts/view.tsx': '', 'scripts/mod.mts': '', 'scripts/dir/index.css': '',
+  };
+  assert.deepEqual([...await appImports(Object.keys(resolved), path => resolved[path])].sort(),
+    ['scripts/dir/index.css', 'scripts/helper.ts', 'scripts/mod.mts', 'scripts/view.tsx']);
+  const separators = { 'app/src/s.ts': "const a = 'x';\u2028import('../../one/u.ts');\r\nconst r = /\\//; import('../../one/v.ts');", 'one/u.ts': '', 'one/v.ts': '' };
+  assert.deepEqual([...await appImports(Object.keys(separators), path => separators[path])].sort(), ['one/u.ts', 'one/v.ts']);
 });
 
 test('managed capture stops on a missing frame or stored receipt and still closes the browser', async () => {
