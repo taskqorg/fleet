@@ -3311,6 +3311,7 @@ type TaskDetail struct {
 	ProjectId               *string                    `json:"projectId"`
 	Questions               []QuestionRow              `json:"questions"`
 	RequestedBy             *string                    `json:"requestedBy"`
+	Requirements            []TaskRequirement          `json:"requirements,omitempty"`
 	Resources               *ScopedResourceRollup      `json:"resources,omitempty"`
 	ResultDestination       *string                    `json:"resultDestination"`
 	RunBudgetRuns           *int64                     `json:"runBudgetRuns,omitempty"`
@@ -3416,6 +3417,11 @@ func (v *TaskDetail) Validate() error {
 	}
 	for i := range v.Questions {
 		if err := Check(&v.Questions[i], "questions"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Requirements {
+		if err := Check(&v.Requirements[i], "requirements"); err != nil {
 			return err
 		}
 	}
@@ -3909,6 +3915,58 @@ func (v *TaskRequestAcceptanceRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskRequestAcceptanceRequest) Validate() error {
+	return nil
+}
+
+type TaskRequirement struct {
+	Assignee       *string                   `json:"assignee,omitempty"`
+	Disposition    string                    `json:"disposition"`
+	Evidence       []TaskRequirementEvidence `json:"evidence"`
+	Id             string                    `json:"id"`
+	Note           *string                   `json:"note,omitempty"`
+	Origin         *TaskRequirementOrigin    `json:"origin,omitempty"`
+	Readback       *string                   `json:"readback,omitempty"`
+	SourceDecision string                    `json:"sourceDecision"`
+	Successor      *string                   `json:"successor,omitempty"`
+	Text           string                    `json:"text"`
+	Waiver         *string                   `json:"waiver,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskRequirement) Validate() error {
+	if v.Evidence == nil {
+		return Missing("evidence")
+	}
+	for i := range v.Evidence {
+		if err := Check(&v.Evidence[i], "evidence"); err != nil {
+			return err
+		}
+	}
+	if v.Origin != nil {
+		if err := Check(v.Origin, "origin"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type TaskRequirementEvidence struct {
+	CheckedAt string `json:"checkedAt"`
+	Ref       string `json:"ref"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskRequirementEvidence) Validate() error {
+	return nil
+}
+
+type TaskRequirementOrigin struct {
+	RowId  string `json:"rowId"`
+	TaskId string `json:"taskId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskRequirementOrigin) Validate() error {
 	return nil
 }
 

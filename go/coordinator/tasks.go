@@ -415,6 +415,13 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 			}
 		}
 	case "accepted", "delivered_with_gap", "operator_fail", "recovery_fail", "cancel":
+		// Rows survive every closure: unproven ones stay open and tracked (task_requirements.go).
+		if trigger == "delivered_with_gap" || trigger == "cancel" {
+			kind := map[string]string{"delivered_with_gap": "gap", "cancel": "cancel"}[trigger]
+			if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: kind, Gap: reason}); err != nil {
+				return "", err
+			}
+		}
 		// A closed task has no continuation left to unblock.
 		if rule.to == "completed" || rule.to == "cancelled" {
 			if err := closeTerminalTaskLinks(q, t, rule.to); err != nil {
@@ -2371,6 +2378,9 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
 		return err
 	}
+	if err := reconcileAcceptedRequirements(q, id, by, basis); err != nil {
+		return err
+	}
 	if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{
 		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...), Evidence: jsonBytes(basis.record(q, by)),
 	}); err != nil {
@@ -3026,6 +3036,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
+	if rows := taskRequirementRowsOf(t); len(rows) > 0 {
+		d.Requirements = rows
+	}
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
 		return none, err
