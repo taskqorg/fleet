@@ -69,12 +69,29 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 		return false, err
 	}
 	e, err := executionGetAs[dispatchExecution](q, id)
-	if err != nil || !replaceableStart(&e) {
+	if err != nil {
 		return false, err
 	}
-	s, err := dispatchSessionByID(q, e.SessionID)
 	var placed resolvedAccount
 	_ = json.Unmarshal(e.EffectiveAccount, &placed)
+	// A start no host has taken is placed again under the project as it is now (T-FLT-1132).
+	if staleStartCandidate(&e) {
+		_, _, stale, err := queuedProjectStale(q, &e)
+		if err != nil {
+			return false, err
+		}
+		if stale {
+			never, err := startNeverHandedOut(q, id)
+			if err != nil || !never {
+				return false, err
+			}
+			return true, requeueStart(q, &e, placed, "project definition changed", "replaced before hand-out: project definition changed")
+		}
+	}
+	if !replaceableStart(&e) {
+		return false, nil
+	}
+	s, err := dispatchSessionByID(q, e.SessionID)
 	// A model-class start is kept, except a borrowed one: its refusal returns it to the shares' placement.
 	if err != nil || s.ModelBinding != nil && placed.Loan == "" || deref(s.Role) == "reviewer" || s.rest["reviewChoice"] != nil {
 		return false, err // placed through a model class or as a reviewer: those routes are kept
@@ -90,21 +107,32 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 	if err != nil || reason == "" {
 		return false, err
 	}
-	detail := "replaced before hand-out: " + reason
+	return true, requeueStart(q, &e, placed, reason, "replaced before hand-out: "+reason)
+}
+
+// staleStartCandidate: a placed start that may be taken back to the queue because the project changed. A pipeline run
+// or trial keeps its frozen definition; a reviewer, a handoff and a review replan keep their own start.
+func staleStartCandidate(e *dispatchExecution) bool {
+	return e.Dispatch != nil && e.HostID != nil && e.State == "preparing" && !isTrue(e.StopRequested) &&
+		!projectFrozen(e) && !e.ReviewReplan && e.Dispatch.Reviewer == "" && e.rest["reviewChoice"] == nil && e.HandoffID == ""
+}
+
+// requeueStart stops the unhanded start command and queues the run again, with the host and subscription cleared.
+func requeueStart(q *Request, e *dispatchExecution, placed resolvedAccount, reason, detail string) error {
+	id := e.ID
 	if _, err := commandStop(q, commandStopFilter{executionID: &id, hostID: e.HostID,
 		kinds: []string{"start"}, detail: &detail}); err != nil {
-		return false, err
+		return err
 	}
 	if placed.ProbedModels {
 		e.rest["loanProbedModels"] = json.RawMessage("true")
 	}
 	e.HostID, e.EffectiveAccount, e.HandoffPlacedAt = nil, nil, 0
 	delete(e.rest, "effectiveAccount")
-	if err := executionPut(q, &e); err != nil {
-		return false, err
+	if err := executionPut(q, e); err != nil {
+		return err
 	}
-	return true, audit(q, "execution:"+id, "start-replaced", nil, reason, auditExtra{ProjectID: e.projectID(),
-		Reason: detail})
+	return audit(q, "execution:"+id, "start-replaced", nil, reason, auditExtra{ProjectID: e.projectID(), Reason: detail})
 }
 
 // replaceUnhandedStarts runs before the queued pass: every placed, unhanded start whose subscription went away is
