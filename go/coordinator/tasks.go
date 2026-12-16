@@ -695,7 +695,17 @@ func settleTask(q *Request, id, target string) (string, error) {
 				return state, err
 			}
 		}
-		reason, err = taskResultWait(q, t, state == "in_progress" || deref(t.WaitReason) == awaitingRecovery || deref(t.WaitReason) == awaitingResult)
+		// A task waiting on its result or recovery counts as started unless it never ran (TaskNeverRan): it has nothing to
+		// recover and goes back to the queue below (T-FLT-1125 dead end).
+		started := state == "in_progress"
+		if !started && (deref(t.WaitReason) == awaitingRecovery || deref(t.WaitReason) == awaitingResult) {
+			never, err := q.db().TaskNeverRan(q.ctx(), id)
+			if err != nil {
+				return "", err
+			}
+			started = !never
+		}
+		reason, err = taskResultWait(q, t, started)
 		if err != nil {
 			return "", err
 		}
@@ -713,15 +723,21 @@ func settleTask(q *Request, id, target string) (string, error) {
 		return state, err
 	}
 	if state == "waiting" {
-		if deref(t.WaitReason) == "dependency" {
-			started, err := q.db().TaskHasStartedExecution(q.ctx(), &id)
-			if err != nil {
+		// A waiting task that never started goes back to the queue, where autostart gives it its first run once what it
+		// waited for (a dependency, a role, a capability) exists. "unblocked" would put it in progress with no run, and
+		// the next pass in recovery with zero runs (T-FLT-1125 dead end).
+		started, err := q.db().TaskHasStartedExecution(q.ctx(), &id)
+		if err != nil {
+			return "", err
+		}
+		if !started {
+			if err := step("dependency_released", ""); err != nil {
 				return "", err
 			}
-			if !started {
-				err := step("dependency_released", "")
-				return state, err
+			if state == "queued" {
+				wakeDispatchAfter(q)
 			}
+			return state, nil
 		}
 		if err := step("unblocked", ""); err != nil {
 			return "", err
@@ -2635,6 +2651,20 @@ func insertTask(q *Request, v newTask) (string, error) {
 			return "", err
 		}
 	}
+	// A project that blocks the worker role (roles.worker "none") never runs a task: refuse it here, not in the queue.
+	if pid := deref(v.ProjectID); pid != "" && linkKind != string(contract.BotTaskLinkKindManaged) && roleBlocked(projectSettingsOf(q, pid), "worker") {
+		return "", fail(400, "Project "+pid+" blocks the worker role (roles.worker is none), so it cannot run a task. Remove the block in the project's roles to create tasks")
+	}
+	// Fleet's visual tasks also need the designer role (autostart waits on "no designer role" otherwise).
+	if pid := deref(v.ProjectID); pid == "fleet" && linkKind != string(contract.BotTaskLinkKindManaged) {
+		var req struct {
+			VisualImpact string `json:"visualImpact"`
+		}
+		json.Unmarshal(cr, &req)
+		if (req.VisualImpact == "visual" || req.VisualImpact == "unknown") && roleBlocked(projectSettingsOf(q, pid), "designer") {
+			return "", fail(400, "Project "+pid+" blocks the designer role (roles.designer is none), so it cannot run a visual task")
+		}
+	}
 	var dependent db.Task
 	if v.BlocksTaskID != "" {
 		dependent, err = taskLoad(q, v.BlocksTaskID)
@@ -2792,16 +2822,8 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 		return err
 	}
 	if replacement != "" {
-		r, err := taskLoad(q, replacement)
-		if errors.Is(err, errNotFound) {
-			return errTaskPrerequisiteNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if deref(t.ProjectID) == "" || deref(r.ProjectID) != deref(t.ProjectID) {
-			return fail(403, "The replacement must be in the same project")
-		}
+		// Resolved as task_create resolves dependsOn: any task id (another project's included, whatever the caller's project
+		// scope shows); a missing task fails the link's foreign key in addTaskDependency below.
 		if err := dependencyCycle(q, taskID, []string{replacement}); err != nil {
 			return err
 		}

@@ -2274,6 +2274,13 @@ type Store struct {
 	Holder                *string
 }
 
+type SystemSetting struct {
+	Key       string
+	Value     []byte
+	UpdatedBy string
+	UpdatedAt time.Time
+}
+
 type Task struct {
 	ID                     string
 	ProjectID              *string

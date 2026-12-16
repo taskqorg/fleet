@@ -19,7 +19,7 @@ func TestProjectHeadSettingsMatchContext(t *testing.T) {
 			t.Fatal("no seeded projects")
 		}
 		for _, h := range heads {
-			light, _ := json.Marshal(projectHeadSettings(h.id, h.text))
+			light, _ := json.Marshal(withResolvedRoles(q, projectHeadSettings(h.id, h.text))) // the light path plus the one role resolver
 			full, _ := json.Marshal(projectSettingsOf(q, h.id))
 			if string(light) != string(full) {
 				t.Fatalf("%s: settings differ:\n%s\n%s", h.id, light, full)

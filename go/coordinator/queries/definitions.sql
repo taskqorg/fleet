@@ -252,3 +252,10 @@ SELECT id, coalesce(nullif(goal,''), pipeline_id)::text AS title, state, created
 -- name: IdentityColours :many
 -- The stored automatic identity colour of every project or bot (identity_colour, OR-72).
 SELECT id, colour FROM identity_colour WHERE kind = sqlc.arg(kind) ORDER BY id;
+
+-- name: SystemSettingGet :one
+SELECT value FROM system_setting WHERE key = sqlc.arg(key)::text;
+
+-- name: SystemSettingPut :exec
+INSERT INTO system_setting(key, value, updated_by) VALUES (sqlc.arg(key)::text, sqlc.arg(value)::jsonb, sqlc.arg(updated_by)::text)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now();

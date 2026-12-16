@@ -102,7 +102,7 @@ func minPositive(a, b int64) int64 {
 
 func projectPMSetup(q *Request, id string, settings rawObject, hosts []projectSetupHost) contract.ProjectSetupCheck {
 	kind := contract.ProjectSetupCheckKindPm
-	profileID := rawText(recOf(settings["roles"])["pm"])
+	profileID := presetSettingsOf(settings).Roles["pm"] // settings carry the effective roles (projectSetupFor)
 	if profileID == "" {
 		return setupCheck(kind, contract.ProjectSetupCheckStateNotApplicable, "pm_not_configured", "", nil)
 	}

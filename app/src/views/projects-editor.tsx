@@ -3,7 +3,8 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSet
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
 import {
-  Button, Choice, CodeEditor, DetailSection, Disclosure, Empty, ErrorBanner, IdentityPicker, KvRow, Skeleton, StatusLine, TextField,
+  Button, Choice, CodeEditor, DetailSection, Disclosure, Empty, ErrorBanner, IdentityPicker, KvRow, Skeleton, StatusLine, TextField, focusOnMount,
+  ProjectRoleEditor, editRoleProfile, pickRoleMode, roleDraftProblem, type RoleAssignments, type RoleMode, type RoleModes,
 } from '../../../packages/ui/src/index.ts';
 import {
   op, useAlive, writeOnce, preparedResourcesAvailable, createDraftPersistence, authorizedDraftScope,
@@ -101,6 +102,8 @@ export function ProjectEditor(props: {
   /** Inside a project's Setup facet: the project head above names it, so the editor shows no title of its own (OR-17). */
   embedded?: boolean;
   retentionOnly?: boolean;
+  /** Setup's Who works pencil: the editor shows only the agent roles and saves them (Save roles). */
+  rolesOnly?: boolean;
   /** The name as edited, before Save: the project head shows it while the editor is open. */
   onName?: (name: string) => void;
 }) {
@@ -139,6 +142,9 @@ export function ProjectEditor(props: {
   const [access, setAccess] = createSignal<ProjectInitialAccess | undefined>(undefined, { ownedWrite: true });
   const [repoSha, setRepoSha] = createSignal<string | null>(null, { ownedWrite: true });
   const [sourceState, setSourceState] = createSignal('', { ownedWrite: true });
+  const [defaultRoles, setDefaultRoles] = createSignal<RoleAssignments>({});
+  // The roles editor's mode per role, explicit state set only by the mode picker (and reset when a revision loads).
+  const [roleModes, setRoleModes] = createSignal<RoleModes>({});
   const [loaded, setLoaded] = createSignal(false, { ownedWrite: true });
   let reloadAfterSave = false;
 
@@ -225,6 +231,8 @@ export function ProjectEditor(props: {
       setBundle(saved?.bundle ?? p.content);
       setRevision(editBase.revision);
       setAccess(p.initialAccess);
+      setDefaultRoles(p.defaultRoles ?? {});
+      setRoleModes({}); // a loaded revision: every role starts in the mode its saved value has
       setRepoSha(editBase.repoSha);
       setSourceState('');
       setConflict(pendingSave?.acknowledged && p.revision > pendingSave.acknowledged.revision
@@ -268,7 +276,7 @@ export function ProjectEditor(props: {
   });
   const save = async () => {
     if (saving || (props.id && conflict()) ||
-        (props.retentionOnly && !pendingSave && invalidRetention())) return;
+        (props.retentionOnly && !pendingSave && invalidRetention()) || (!pendingSave && roleProblem())) return;
     saving = true;
     const id = untrack(() => props.id);
     const curBundle = untrack(bundle), curRev = untrack(revision), curRepoSha = untrack(repoSha);
@@ -365,8 +373,21 @@ export function ProjectEditor(props: {
     );
   };
 
-  const roleEntries = createMemo(() =>
-    Object.entries(isRec(bundle().settings.roles) ? bundle().settings.roles as Record<string, unknown> : {}),
+  // Agent roles (docs/designs/fleet-pm-agent.md §4a): each role is the system default, the project's own profile or blocked
+  // ("none"). The draft keeps the profiles in the bundle and each role's mode in roleModes, explicit state that only a
+  // mode pick changes (project-roles-state.ts): clearing the profile or typing "none" never changes the mode.
+  const ownRoles = createMemo<RoleAssignments>(() => (isRec(bundle().settings.roles)
+    ? Object.fromEntries(Object.entries(bundle().settings.roles as Record<string, unknown>).map(([role, profile]) => [role, str(profile)]))
+    : {}));
+  const pickRole = (role: string, mode: RoleMode) => {
+    const next = pickRoleMode(ownRoles(), roleModes(), role, mode);
+    setRoleModes(next.modes);
+    setting('roles', next.own);
+  };
+  const roleProblem = () => roleDraftProblem(ownRoles(), roleModes());
+  const roleFields = () => (
+    <ProjectRoleEditor defaults={defaultRoles()} own={ownRoles()} modes={roleModes()} onMode={pickRole}
+      onProfile={(role, profile) => { const next = editRoleProfile(ownRoles(), roleModes(), role, profile); setRoleModes(next.modes); setting('roles', next.own); }} />
   );
 
   const editedRules = createMemo(() => retentionRules(bundle().settings.artifact_rules));
@@ -378,8 +399,9 @@ export function ProjectEditor(props: {
     || (rule.action === 'move' && (!recsOfStrings(rule.to).length || recsOfStrings(rule.to).some(host => !host.trim() || host !== host.trim()))));
   const saveDisabled = () => {
     if (props.id && conflict()) return 'Review the current saved revision';
-    if (!props.retentionOnly) return;
     if (priorSave()) return;
+    if (roleProblem()) return roleProblem();
+    if (!props.retentionOnly) return;
     if (invalidRetention()) return 'Complete the retention rule fields';
   };
   const recsOfStrings = (value: unknown) => Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : [];
@@ -485,13 +507,14 @@ export function ProjectEditor(props: {
   return (
     <Switch
       fallback={
-        <article class={props.retentionOnly ? 'detail configuration-pane' : 'detail'} data-ui="detail" tabindex={-1}>
+        <article class={props.retentionOnly || props.rolesOnly ? 'detail configuration-pane' : 'detail'} data-ui="detail" tabindex={-1}
+          aria-label={props.rolesOnly ? 'Edit agent roles' : undefined} ref={el => { if (props.rolesOnly) focusOnMount(el); }}>
           <header class="detail-h">
             <Show when={props.onClose}><Button label="Close" icon="x" iconOnly onClick={props.onClose!} /></Show>
             <Show when={!props.embedded}><h2 class="detail-title">{props.id ? str(bundle().settings.name) : 'Create project'}</h2></Show>
             <span class="grow" />
-            <Button label={priorSave() && !busy() ? 'Retry original save' : 'Save project'} icon="save" busy={busy()} disabledReason={saveDisabled()} onClick={save} />
-            <Show when={props.id}>
+            <Button label={priorSave() && !busy() ? 'Retry original save' : props.rolesOnly ? 'Save roles' : 'Save project'} icon="save" busy={busy()} disabledReason={saveDisabled()} onClick={save} />
+            <Show when={props.id && !props.rolesOnly}>
               <Button
                 label={conflict() ? 'Discard edits and reload' : 'Reload project'}
                 icon="rotate-cw"
@@ -507,7 +530,7 @@ export function ProjectEditor(props: {
             </Show>
           </header>
           <StatusLine>{conflict() || error() || (priorSave() && !busy() ? 'Previous save has no verified readback. Retry original save keeps its request identity and original body; newer edits remain local.' : '')}</StatusLine>
-          <Show when={!props.retentionOnly} fallback={retentionFields()}>
+          <Show when={!props.rolesOnly} fallback={<>{conflictRecovery()}{roleFields()}</>}><Show when={!props.retentionOnly} fallback={retentionFields()}>
           {conflictRecovery()}
           <Show when={sourceState() === 'repository-changed'}>
             <p>Source configuration changed. Saving keeps this edited project version.</p>
@@ -566,14 +589,7 @@ export function ProjectEditor(props: {
           </DetailSection>
           {renderBindings('repos', 'Repository', ['id', 'remote', 'defaultBranch', 'connection'])}
           {renderBindings('environments', 'Environment', ['hostId', 'checkoutPath', 'repo'])}
-          <DetailSection title="Agent roles">
-            <For each={roleEntries()} keyed={([role]) => role}>
-              {entry => <TextField label={entry()[0]} value={String(entry()[1])} onChange={v => {
-                const roles = bundle().settings.roles;
-                setting('roles', { ...(isRec(roles) ? roles : {}), [entry()[0]]: v });
-              }} />}
-            </For>
-          </DetailSection>
+          {roleFields()}
           <Show when={access()} keyed>
             {acc => (
               <DetailSection title="Initial access">
@@ -590,7 +606,7 @@ export function ProjectEditor(props: {
               </DetailSection>
             )}
           </Show>
-          </Show>
+          </Show></Show>
         </article>
       }
     >

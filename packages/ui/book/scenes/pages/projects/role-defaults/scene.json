@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/projects.md",
+  "route": "/projects",
+  "states": {
+    "default": "/projects/role-defaults",
+    "editor": "/projects/role-defaults-editor",
+    "blocked": "/projects/role-defaults-blocked"
+  },
+  "landmark": "[data-role-surface]"
+}
