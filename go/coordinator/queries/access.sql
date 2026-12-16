@@ -46,7 +46,14 @@ WHERE project_id = @project_id AND server_id = @server_id AND id <> @id AND dele
  AND state IN ('provisioning', 'ready', 'failed');
 
 -- name: AccessGrantLockState :one
-SELECT state, project_id, kind FROM access_grant WHERE id = $1 FOR UPDATE;
+SELECT state, project_id, kind, question_id FROM access_grant WHERE id = $1 FOR UPDATE;
+
+-- name: AccessGrantPendingForExecution :one
+SELECT EXISTS (
+ SELECT 1 FROM access_grant g JOIN question q ON q.id = g.question_id
+ WHERE q.execution_id = sqlc.arg(execution_id)::text AND g.project_id = sqlc.arg(project_id)::text
+ AND g.deleted_at IS NULL AND g.state IN ('asked', 'provisioning')
+)::boolean;
 
 -- name: AccessGrantMove :exec
 UPDATE access_grant SET state = @state, updated_at = clock_timestamp() WHERE id = @id;

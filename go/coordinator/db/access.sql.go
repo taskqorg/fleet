@@ -297,19 +297,25 @@ func (q *Queries) AccessGrantLiveForUser(ctx context.Context, arg AccessGrantLiv
 }
 
 const accessGrantLockState = `-- name: AccessGrantLockState :one
-SELECT state, project_id, kind FROM access_grant WHERE id = $1 FOR UPDATE
+SELECT state, project_id, kind, question_id FROM access_grant WHERE id = $1 FOR UPDATE
 `
 
 type AccessGrantLockStateRow struct {
-	State     string
-	ProjectID string
-	Kind      string
+	State      string
+	ProjectID  string
+	Kind       string
+	QuestionID *string
 }
 
 func (q *Queries) AccessGrantLockState(ctx context.Context, id string) (AccessGrantLockStateRow, error) {
 	row := q.db.QueryRow(ctx, accessGrantLockState, id)
 	var i AccessGrantLockStateRow
-	err := row.Scan(&i.State, &i.ProjectID, &i.Kind)
+	err := row.Scan(
+		&i.State,
+		&i.ProjectID,
+		&i.Kind,
+		&i.QuestionID,
+	)
 	return i, err
 }
 
@@ -366,6 +372,26 @@ func (q *Queries) AccessGrantOfConnection(ctx context.Context, connection string
 		&i.State,
 	)
 	return i, err
+}
+
+const accessGrantPendingForExecution = `-- name: AccessGrantPendingForExecution :one
+SELECT EXISTS (
+ SELECT 1 FROM access_grant g JOIN question q ON q.id = g.question_id
+ WHERE q.execution_id = $1::text AND g.project_id = $2::text
+ AND g.deleted_at IS NULL AND g.state IN ('asked', 'provisioning')
+)::boolean
+`
+
+type AccessGrantPendingForExecutionParams struct {
+	ExecutionID string
+	ProjectID   string
+}
+
+func (q *Queries) AccessGrantPendingForExecution(ctx context.Context, arg AccessGrantPendingForExecutionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, accessGrantPendingForExecution, arg.ExecutionID, arg.ProjectID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const accessGrantSetCredential = `-- name: AccessGrantSetCredential :exec

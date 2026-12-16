@@ -551,6 +551,24 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if blocked, err := openDependency(q, taskID); err != nil || blocked {
 			return "task dependency", now.Add(5 * time.Second), err
 		}
+		if grantID := jsonPathString(question.Data, "access.grant"); grantID != "" {
+			grant, err := q.db().AccessGrantGet(q.ctx(), grantID)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return "", time.Time{}, err
+			}
+			if grant.State == "provisioning" && grant.ProjectID == deref(t.ProjectID) && deref(grant.QuestionID) == question.ID {
+				latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return "", time.Time{}, err
+				}
+				if latest.ID == runID {
+					unfinished, err := unfinishedDraftChange(q, t, latest)
+					if err != nil || unfinished {
+						return "awaiting access grant", now.Add(5 * time.Second), err
+					}
+				}
+			}
+		}
 		if fallback {
 			active, err := q.db().TaskReplyOtherRunActive(q.ctx(), db.TaskReplyOtherRunActiveParams{TaskID: &taskID, SessionID: sid})
 			if err != nil || active {
@@ -850,7 +868,15 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
 	const pendingReply = "A retained answer still needs reconciliation."
 	const reviewEvidence = "Review the retained work and delivery evidence."
-	if proof.TaskID != "" {
+	unfinishedDraft := false
+	if proof.TaskID != "" && deref(proof.ProjectID) == deref(t.ProjectID) && contract.DeliveryStage(pr.Stage) == contract.DeliveryStagePrOpen &&
+		!pr.Delivered && !pr.RollbackConfirmed && lease.IsZero() && !reply {
+		unfinishedDraft, err = unfinishedDraftChange(q, t, latest)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+	}
+	if proof.TaskID != "" && !unfinishedDraft {
 		if reply && !taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
 		}
@@ -917,12 +943,19 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if stage == contract.DeliveryStagePrOpen && lease.IsZero() && !reply {
-		if unfinished, err := unfinishedDraftChange(q, t, latest); err != nil {
+	if !unfinishedDraft && stage == contract.DeliveryStagePrOpen && lease.IsZero() && !reply {
+		if unfinishedDraft, err = unfinishedDraftChange(q, t, latest); err != nil {
 			return "", time.Time{}, err
-		} else if unfinished {
-			stage = "" // the run reported its own draft unfinished: continue on it, do not wait for delivery proof
 		}
+	}
+	if unfinishedDraft && (stage == "" || stage == contract.DeliveryStagePrOpen) {
+		pending, err := q.db().AccessGrantPendingForExecution(q.ctx(), db.AccessGrantPendingForExecutionParams{
+			ExecutionID: latest.ID, ProjectID: deref(t.ProjectID),
+		})
+		if err != nil || pending {
+			return "awaiting access grant", time.Time{}, err
+		}
+		stage = ""
 	}
 	switch {
 	case stage == contract.DeliveryStagePrOpen && lease.IsZero() && !reply && e != nil && taskAwaitingRecovery(t) &&
@@ -971,13 +1004,20 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		wakeDispatchAfter(q)
 		return "awaiting design workflow", time.Time{}, err
 	}
-	if refused, err := taskRetryRefused(q, t.ID, latest.ID); err != nil || refused {
-		return "retry prerequisite", time.Time{}, err
+	if refused, reason, err := retainedTaskRetryRefusal(q, t.ID, latest.ID); err != nil {
+		return "", time.Time{}, err
+	} else if refused {
+		if !unfinishedDraft || reason != errRecoveryDeliveryPending.Error() {
+			return "retry prerequisite", time.Time{}, nil
+		}
+		if err := closeTaskRecoveryKind(q, t.ID, recoveryRetryRefused); err != nil {
+			return "", time.Time{}, err
+		}
 	}
 	if started, disposition, err := startScheduledRecovery(q, t, latest); err != nil || started {
 		return disposition, time.Time{}, err
 	}
-	if started, disposition, due, err := restartAwaitingRecovery(q, now, t, e, latest, recovery); err != nil || started {
+	if started, disposition, due, err := restartAwaitingRecovery(q, now, t, e, latest, recovery, unfinishedDraft); err != nil || started {
 		return disposition, due, err
 	}
 	opened, err := settleIdleTask(q, t.ID)
@@ -2349,17 +2389,16 @@ func init() {
 	})
 }
 
-// restartAwaitingRecovery: a task awaiting recovery whose last turn was stopped (cancelled), with no live work,
-// no open question and no delivery in flight, starts its recovery turn in this wake. When the turn cannot start,
+// restartAwaitingRecovery starts a recovery turn after a stopped turn or unfinished draft, once the wake has
+// checked for active work, blockers and delivery in flight. When the turn cannot start,
 // recoverMissingTaskResult raises the Problem that names the exact blocker (budget, session, prerequisite)
 // instead of leaving the task idle.
-func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecution, latest db.TaskAcceptanceExecutionRow, recovery db.TaskRecovery) (bool, string, time.Time, error) {
+func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecution, latest db.TaskAcceptanceExecutionRow, recovery db.TaskRecovery, unfinishedDraft bool) (bool, string, time.Time, error) {
 	if e == nil || latest.Kind != db.ExecutionKindAgentRun || latest.Observation != db.ObservationConfirmed ||
 		deref(latest.Problem) == "unknown:abandoned" || designStageExecution(latest) {
 		return false, "", time.Time{}, nil
 	}
-	// A failed or incomplete turn keeps its technical-recovery Problem; a stopped turn has nothing to diagnose.
-	if latest.State != db.ExecutionStateCancelled {
+	if latest.State != db.ExecutionStateCancelled && !unfinishedDraft {
 		return false, "", time.Time{}, nil
 	}
 	current, err := taskLoad(q, t.ID)

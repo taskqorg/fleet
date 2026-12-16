@@ -229,7 +229,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 					observedAt = r.ci.OpenListReadAt
 				}
 				openObservedAt := observedAt
-				if recovery != nil && openRecoveryDeliveryStage(stage) && !r.ci.OpenListReadAt.IsZero() {
+				if openRecoveryDeliveryStage(stage) && !r.ci.OpenListReadAt.IsZero() {
 					openObservedAt = r.ci.OpenListReadAt
 				}
 				head := deref(it.HeadSha)
@@ -332,7 +332,8 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
 			draft := rec.IsDraft != nil && *rec.IsDraft
-			if existing.number != 0 { // the forge observation is newer than the publishing record
+			if existing.branch == b && existing.head == head &&
+				(head != deref(rec.HeadSha) || !cached.observedAt.After(existing.openObservedAt)) {
 				draft = existing.draft
 			}
 			byKey[key] = pr{url: firstString(existing.url, rec.Url), repo: rec.Repo, number: rec.Number, branch: b, head: head, source: src, stage: stage, draft: draft,
