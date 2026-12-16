@@ -441,3 +441,34 @@ func TestClosedRunWithPendingOutboxGoesToDuty(t *testing.T) {
 		})
 	}
 }
+
+// A manual executions_reconcile never settles a closed run with undelivered host outbox work: it reports it left open.
+func TestManualReconcileLeavesClosedRunWithPendingOutboxOpen(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	e.registerHost(t, host)
+	task, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "running")
+	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
+		VALUES ($1,now()-interval '11 minutes',jsonb_build_object('activeExecutions','[]'::jsonb,'outbox',
+			jsonb_build_object('executions',jsonb_build_array(jsonb_build_object('executionId',$2::text,'depth',1,'terminalQueued',true,
+				'close','{"exitCode":1,"cleanupUnknown":false}'::jsonb)))))
+		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`, host, run)
+	for _, body := range []contract.ExecutionsReconcileRequest{{}, {Ids: []string{run}, Reason: ptr("operator check")}} {
+		var rep contract.ExecutionsReconcileReply
+		e.opInto(t, "executions_reconcile", body, e.ownerHeaders(), &rep)
+		if slices.Contains(rep.Reconciled, run) || slices.ContainsFunc(rep.Candidates, func(c contract.ExecutionsReconcileItem) bool { return c.Id == run }) {
+			t.Fatalf("manual reconcile took the open closed run: %+v", rep)
+		}
+		if body.Ids != nil && !slices.ContainsFunc(rep.Skipped, func(s contract.ExecutionSkipped) bool {
+			return s.Id == run && s.Reason != nil && *s.Reason == "left open: outbox pending"
+		}) {
+			t.Fatalf("skipped %+v, want the run left open: outbox pending", rep.Skipped)
+		}
+	}
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state::text FROM execution WHERE id=$1", run).Scan(&state); err != nil || state != "running" {
+		t.Fatalf("run %s, %v; want running", state, err)
+	}
+}

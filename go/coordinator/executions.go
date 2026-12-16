@@ -1719,7 +1719,13 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 	}
 	eligible := make(map[string]db.DispLostCandidatesRow, len(candidates))
 	candidateIDs := make([]string, 0, len(candidates))
+	leftOpen := map[string]string{}
 	for _, c := range candidates {
+		if closedRunOutboxPending(c) {
+			// The run stays open; the lost-run pass sends its outbox work to duty. A manual reconcile never settles it.
+			leftOpen[c.ID] = c.State
+			continue
+		}
 		if !lostCandidateEligible(q.app, c) {
 			continue
 		}
@@ -1748,6 +1754,10 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 			}
 			seen[id] = true
 			if _, ok := eligible[id]; ok {
+				continue
+			}
+			if state, ok := leftOpen[id]; ok {
+				out.Skipped = append(out.Skipped, contract.ExecutionSkipped{Id: id, State: state, Reason: ptr("left open: outbox pending")})
 				continue
 			}
 			row, found := byID[id]
@@ -1886,6 +1896,11 @@ func closedRunOutboxToDuty(a *App, c db.DispLostCandidatesRow) bool {
 	return c.Kind == "agent_run" && offline && a.hostPollWindowElapsed(2*hostStaleMs*time.Millisecond)
 }
 
+// closedRunOutboxPending: a closed run with undelivered host outbox work for it, which stays open (Recovery and reconciliation).
+func closedRunOutboxPending(c db.DispLostCandidatesRow) bool {
+	return (c.Cause == "process_closed_host_offline" || c.Cause == "process_closed_host_missing") && c.ReportedOutboxPending
+}
+
 // closedRunOutboxDuty opens the task's host-loss duty Problem once, without settling the run.
 func closedRunOutboxDuty(q *Request, c db.DispLostCandidatesRow) error {
 	id, err := q.db().ExecutionTaskOf(q.ctx(), c.ID)
@@ -1912,7 +1927,7 @@ func closedRunOutboxDuty(q *Request, c db.DispLostCandidatesRow) error {
 
 func settleLostCandidate(q *Request, c db.DispLostCandidatesRow, reason string) (string, error) {
 	cause := lostCandidateCause(c)
-	if (c.Cause == "process_closed_host_offline" || c.Cause == "process_closed_host_missing") && c.ReportedOutboxPending {
+	if closedRunOutboxPending(c) {
 		return "", closedRunOutboxDuty(q, c)
 	}
 	if c.Kind == "agent_run" && (cause == "process_closed_host_missing" || cause == "process_closed_host_offline" || cause == "host_offline") {
