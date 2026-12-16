@@ -62,11 +62,11 @@ func adoptCurrentProject(q *Request, e *dispatchExecution) error {
 	if !followsCurrentProject(e) {
 		return nil
 	}
-	if frozen, err := pipelineSession(q, e); err != nil || frozen {
-		return err
-	}
 	raw, now, stale, err := currentProjectOf(q, e)
 	if err != nil || !stale {
+		return err
+	}
+	if frozen, err := pipelineSession(q, e); err != nil || frozen {
 		return err
 	}
 	claimed, err := claimRow(q, e.ID)
@@ -180,11 +180,11 @@ func takeBackStaleStart(q *Request, e *dispatchExecution) (bool, error) {
 	if e.Dispatch == nil || e.HostID == nil || e.State != "preparing" || isTrue(e.StopRequested) || !followsCurrentProject(e) {
 		return false, nil
 	}
-	s, err := dispatchSessionByID(q, e.SessionID)
-	if err != nil || deref(s.PipelineRunID) != "" {
+	if _, _, stale, err := currentProjectOf(q, e); err != nil || !stale {
 		return false, err
 	}
-	if _, _, stale, err := currentProjectOf(q, e); err != nil || !stale {
+	s, err := dispatchSessionByID(q, e.SessionID)
+	if err != nil || deref(s.PipelineRunID) != "" {
 		return false, err
 	}
 	if never, err := startNeverHandedOut(q, e.ID); err != nil || !never {
