@@ -1187,6 +1187,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
 			startRepo, siteTargetID = liveSess.StartRepo, liveSess.SiteTargetID
+			if startRepo == "" && liveSess.ReviewHead == "" && e.TaskID != nil {
+				// An unresolvable task repository fails the start (409); placement then keeps the primary pin.
+				startRepo, _ = taskStartRepo(q, *e.TaskID)
+			}
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
@@ -3229,9 +3233,18 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if liveSession.ReviewRecovery != nil {
 				p.ReviewBundle = &liveSession.ReviewRecovery.Bundle
 			}
-		} else if liveSession.StartBaseBranch != "" || liveSession.StartRepo != "" {
-			if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, liveSession.StartRepo); err != nil {
-				return none, err
+		} else {
+			startRepo := liveSession.StartRepo
+			if startRepo == "" && !design {
+				var err error
+				if startRepo, err = taskStartRepo(q, task); err != nil {
+					return none, err
+				}
+			}
+			if liveSession.StartBaseBranch != "" || startRepo != "" {
+				if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, startRepo); err != nil {
+					return none, err
+				}
 			}
 		}
 	}

@@ -7,7 +7,7 @@ import { closeStallTask } from '../stall-recovery.tsx';
 import {
   ListDetail, LiveRow, LiveStallReason, exact, RowFacts, Fact, ProblemRow, StateBadge, HarnessMark, StageChip, AgeChip, Button, WorkFacts, peerFence,
   SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
-  OpsSummary, StatStrip, StateCounters, KvRow, Num, TabBar, useTick,
+  OpsSummary, StatStrip, StateCounters, KvRow, TaskRepositoryFact, Num, TabBar, useTick,
   QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts, PausedRunStop,
   type TreeNode, type Harness, type StateOf, type Stat, type TaskOutcomeFacts, states as states_, isFinished, openStates,
   type Tone, life, answerReceiptText, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, actor, fileLabel, viewOf, ShellStatus, causeOf,
@@ -685,6 +685,9 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               )}</For>
             </ul>
           </Show>
+          <Show when={t()?.repository}>{repository =>
+            <TaskRepositoryFact repository={repository()} />
+          }</Show>
           <TabBar
             cls="detail-tabs"
             label="Task views"

@@ -1085,7 +1085,7 @@ func (q *Queries) TaskFailureRoomSession(ctx context.Context, arg TaskFailureRoo
 
 const taskGet = `-- name: TaskGet :one
 
-SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, duplicate_anchor, normalized_title, delivered_result, acceptance_evidence, hold_reason, not_before, requirement_rows FROM task WHERE id=$1
+SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, duplicate_anchor, normalized_title, delivered_result, acceptance_evidence, hold_reason, not_before, requirement_rows, repository_id FROM task WHERE id=$1
 `
 
 // Tasks, their questions and acceptance (tasks.go), owner problems (problems.go) and execution trace origins
@@ -1130,6 +1130,7 @@ func (q *Queries) TaskGet(ctx context.Context, id string) (Task, error) {
 		&i.HoldReason,
 		&i.NotBefore,
 		&i.RequirementRows,
+		&i.RepositoryID,
 	)
 	return i, err
 }
@@ -1400,12 +1401,12 @@ func (q *Queries) TaskIdleDecisions(ctx context.Context, taskID *string) ([]stri
 
 const taskInsert = `-- name: TaskInsert :exec
 INSERT INTO task(id,project_id,title,expected_outcome,completion_requirements,result_destination,created_by,created_by_execution_id,created_by_session_id,
- state,state_before_pause,pause_reason,held_by,held_by_name,hold_reason,directed_by,requested_by,priority,not_before)
+ state,state_before_pause,pause_reason,held_by,held_by_name,hold_reason,directed_by,requested_by,priority,not_before,repository_id)
 VALUES($1,$2,$3,$4,$5,$6,$7,
  $8,$9,
  CASE WHEN $10::boolean THEN 'paused' ELSE 'queued' END::task_state,CASE WHEN $10::boolean THEN 'queued' END::task_state,
  CASE WHEN $10::boolean THEN 'held' END,CASE WHEN $10::boolean THEN $11::text END,
- CASE WHEN $10::boolean THEN $12::text END,CASE WHEN $10::boolean THEN $13::text END,$14,$14,$15,$16::timestamptz)
+ CASE WHEN $10::boolean THEN $12::text END,CASE WHEN $10::boolean THEN $13::text END,$14,$14,$15,$16::timestamptz,$17::text)
 `
 
 type TaskInsertParams struct {
@@ -1425,6 +1426,7 @@ type TaskInsertParams struct {
 	DirectedBy             *string
 	Priority               string
 	NotBefore              pgtype.Timestamptz
+	RepositoryID           *string
 }
 
 // A new task, queued, or with held paused before its first queue (fleet-pm-agent.md §4).
@@ -1446,6 +1448,7 @@ func (q *Queries) TaskInsert(ctx context.Context, arg TaskInsertParams) error {
 		arg.DirectedBy,
 		arg.Priority,
 		arg.NotBefore,
+		arg.RepositoryID,
 	)
 	return err
 }
@@ -1467,7 +1470,7 @@ func (q *Queries) TaskLatestSucceededReportSummary(ctx context.Context, taskID *
 }
 
 const taskList = `-- name: TaskList :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, t.requirement_rows,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, t.requirement_rows, t.repository_id,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
 WHERE ($1::text IS NULL OR t.project_id = $1)
  AND ($2::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END) = $2)
 ORDER BY t.seq
@@ -1532,6 +1535,7 @@ func (q *Queries) TaskList(ctx context.Context, arg TaskListParams) ([]TaskListR
 			&i.Task.HoldReason,
 			&i.Task.NotBefore,
 			&i.Task.RequirementRows,
+			&i.Task.RepositoryID,
 			&i.ExecutionCount,
 			&i.ExecutionsByState,
 			&i.OpenQuestions,
@@ -2636,8 +2640,9 @@ UPDATE task SET title=coalesce($1,title),expected_outcome=coalesce($2,expected_o
    WHEN $5::text = '' THEN completion_requirements - 'liveCheck'
    ELSE jsonb_set(completion_requirements,'{liveCheck}',to_jsonb($5::text))
  END,
- not_before=CASE WHEN $6::boolean THEN $7::timestamptz ELSE not_before END,updated_at=now()
-WHERE id = $8
+ not_before=CASE WHEN $6::boolean THEN $7::timestamptz ELSE not_before END,
+ repository_id=CASE WHEN $8::boolean THEN $9::text ELSE repository_id END,updated_at=now()
+WHERE id = $10
 `
 
 type TaskUpdateFieldsParams struct {
@@ -2648,6 +2653,8 @@ type TaskUpdateFieldsParams struct {
 	LiveCheck         *string
 	SetNotBefore      bool
 	NotBefore         pgtype.Timestamptz
+	SetRepository     bool
+	RepositoryID      *string
 	ID                string
 }
 
@@ -2661,6 +2668,8 @@ func (q *Queries) TaskUpdateFields(ctx context.Context, arg TaskUpdateFieldsPara
 		arg.LiveCheck,
 		arg.SetNotBefore,
 		arg.NotBefore,
+		arg.SetRepository,
+		arg.RepositoryID,
 		arg.ID,
 	)
 	return err

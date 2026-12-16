@@ -141,7 +141,7 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		if err != nil {
 			return none, err
 		}
-		id, err = createTask(q, newTask{NotBefore: notBefore, ProjectID: strPtr(r.ProjectId), BotID: strPtr(r.BotId), Title: r.Title,
+		id, err = createTask(q, newTask{NotBefore: notBefore, RepositoryID: r.RepositoryId, ProjectID: strPtr(r.ProjectId), BotID: strPtr(r.BotId), Title: r.Title,
 			ExpectedOutcome: r.ExpectedOutcome, Priority: r.Priority, CompletionRequirements: r.CompletionRequirements,
 			ResultDestination: r.ResultDestination, CreatedBy: actor(q, "operator"), DirectedBy: director(q),
 			DependsOn: r.DependsOn, BlocksTaskID: deref(r.BlocksTaskId),

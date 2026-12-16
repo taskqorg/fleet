@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/tasks.md",
+  "route": "/tasks",
+  "states": {
+    "default": "/tasks/repository-default",
+    "named": "/tasks/repository-named",
+    "baseline": "/tasks/repository-baseline",
+    "list": "/tasks/repository-list"
+  },
+  "landmark": "[data-ui=app-shell]",
+  "stateLandmarks": {
+    "default": "[data-ui=task-repository]",
+    "named": "[data-ui=task-repository]",
+    "baseline": "article[data-ui=detail]",
+    "list": "[aria-label='Project tasks']"
+  }
+}
