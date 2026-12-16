@@ -119,7 +119,7 @@ func admitAutostartTask(q *Request, t db.DispStartableTasksRow) error {
 	} else if t.FullDesign {
 		text += "\n\nImplement the owner's current design selection using the retained inputs supplied with this turn."
 	} else {
-		text += "\n\nFleet started this session because the task was queued and nothing had started it. Do the task under the project rules."
+		text += firstStartInstruction
 	}
 	r := contract.SessionStartRequest{ProjectId: &t.ProjectID, TaskId: &t.ID, Role: &role, RequestId: &key, Text: &text}
 	person, body := q.person, q.body
@@ -186,9 +186,15 @@ func designAutoStart(q *Request, id string) (string, string, error) {
 
 // autoStartText gives the agent the task as written.
 func autoStartText(t db.DispStartableTasksRow) string {
+	return taskText(firstString(t.Code, t.ID), t.Title, t.ExpectedOutcome)
+}
+
+const firstStartInstruction = "\nFleet started this session because the task was queued and nothing had started it. Do the task under the project rules."
+
+func taskText(code, title, outcome string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Task %s: %s\n", firstString(t.Code, t.ID), t.Title)
-	if s := strings.TrimSpace(t.ExpectedOutcome); s != "" {
+	fmt.Fprintf(&b, "Task %s: %s\n", code, title)
+	if s := strings.TrimSpace(outcome); s != "" {
 		fmt.Fprintf(&b, "\nExpected outcome:\n%s\n", s)
 	}
 	return b.String()

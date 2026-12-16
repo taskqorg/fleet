@@ -1673,8 +1673,45 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 	if pending, err := sessionEarlierReply(q, s.ID, firstString(s.DeliveryID, s.TaskID), nil, nil); err != nil || pending {
 		return nil, err
 	}
+	if s.TaskID != "" {
+		var err error
+		if input, err = taskTurnInput(q, s.TaskID, input); err != nil {
+			return nil, err
+		}
+	}
 	d, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &requestID, Text: &input}, "wake")
 	return d.execution, err
+}
+
+// taskTurnInput gives every task-bound continuation the task's current title and expected outcome, read now so a
+// brief edited meanwhile is the one the run sees. When the task's latest run never started (no command handed out),
+// this turn is the first start, not a recovery of retained work: the recovery framing is replaced by the first-start text.
+func taskTurnInput(q *Request, taskID, input string) (string, error) {
+	t, err := q.db().TaskGet(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return input, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	text := taskText(firstString(deref(t.Code), t.ID), t.Title, deref(t.ExpectedOutcome))
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	if err == nil && latest.ID != "" && latest.StartedAt == nil {
+		never, err := q.db().DispStartNeverHandedOut(q.ctx(), &latest.ID)
+		if err != nil {
+			return "", err
+		}
+		if never {
+			return text + firstStartInstruction, nil
+		}
+	}
+	if o := strings.TrimSpace(deref(t.ExpectedOutcome)); o != "" && strings.Contains(input, o) {
+		return input, nil
+	}
+	return text + "\n" + input, nil
 }
 
 // Clear recovery evidence that now belongs to an older run, while retaining open human escalations.
