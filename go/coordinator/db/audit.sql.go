@@ -416,6 +416,33 @@ func (q *Queries) AuditTriggerAuthor(ctx context.Context, arg AuditTriggerAuthor
 	return i, err
 }
 
+const fleetGarageRestoreProofs = `-- name: FleetGarageRestoreProofs :many
+SELECT value FROM audit_log
+WHERE target LIKE 'backup:%' AND field='garage-restore' AND value->>'status'='ok'
+  AND at > $1
+ORDER BY seq DESC
+`
+
+func (q *Queries) FleetGarageRestoreProofs(ctx context.Context, since time.Time) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, fleetGarageRestoreProofs, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var value []byte
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		items = append(items, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const peopleCloudflareAudit = `-- name: PeopleCloudflareAudit :many
 SELECT DISTINCT ON (field) field, value
 FROM audit_log

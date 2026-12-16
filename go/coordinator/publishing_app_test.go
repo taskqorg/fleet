@@ -167,11 +167,24 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 			return q.db().ArtInsert(q.ctx(), row)
 		})
 		g := appPublishingGrant{source: source, request: request, packTask: task.Id, packSession: session,
-			packWorkspace: "/" + contract.WorkspaceSession(session, key), packReuseReady: true,
+			packWorkspace: "/" + contract.WorkspaceSession(session, key), packWorkspaceKey: key, packReuseReady: true,
 			op: projectpublisher.Operation{Action: "publish_draft", Branch: branch, Base: "main", Head: *b.ExpectedHeadSha, Title: "fixture", MergeMethod: "squash"}}
 		var relay string
 		write(func(q *Request) error {
 			g.person = q.peopleSnapshot().person(testOwnerEmail)
+			if _, err := q.tx.Exec(q.ctx(), `INSERT INTO store(id,host_id,bucket,endpoint,state) VALUES ('pack-base-store',$1,'fleet','http://invalid.test','reachable')`, host); err != nil {
+				return err
+			}
+			if err := artifactCopyInsertVerified(q.ctx(), q.db(), legacyPack, "pack-base-store", ptr("fleet")); err != nil {
+				return err
+			}
+			var offer projectpublisher.PackOffer
+			if err := lastAppPackBase(q, g, &offer); err != nil {
+				return err
+			}
+			if offer.BaseArtifact != legacyPack || offer.BaseHead != g.op.Head {
+				t.Fatalf("last verified workspace base = %+v", offer)
+			}
 			if id, err := queueAppPack(q, g, pack); id != "" || err != appPackState(projectpublisher.PackPending) {
 				t.Fatalf("pending pack reached the publisher: %s, %v", id, err)
 			}

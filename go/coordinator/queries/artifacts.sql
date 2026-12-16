@@ -64,6 +64,45 @@ RETURNING store.id, store.host_id, prior.previous_state, store.state, store.obse
 -- A deleted artifact is unknown, whoever asks.
 SELECT * FROM artifact WHERE (id=$1 OR legacy_id=$1) AND tombstoned_at IS NULL ORDER BY (id=$1) DESC LIMIT 1;
 
+-- name: LastAppPackBase :one
+SELECT a.id, a.name, e.id AS execution_id
+FROM artifact a JOIN execution e ON a.execution_id=e.id
+WHERE a.project_id='fleet' AND a.task_id=sqlc.arg(task_id) AND e.session_id=sqlc.arg(session_id)
+  AND coalesce(e.data->'dispatch'->>'workspaceKey','')=sqlc.arg(workspace_key)::text
+  AND a.state='stored' AND a.tombstoned_at IS NULL AND e.tombstoned_at IS NULL
+  AND a.role='diagnostic' AND a.media_type=sqlc.arg(media_type) AND a.name ~ '^publishing-[0-9a-f]{40}\.pack$'
+  AND EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='verified')
+ORDER BY a.seq DESC LIMIT 1;
+
+-- name: FleetPackRetentionRoots :many
+-- Keep live owners even if the old artifact was deleted. Same-content artifacts and derived packs are roots as well.
+SELECT p.content_hash,
+  bool_or(p.deleted_at IS NULL OR p.state <> 'deleted'
+    OR p.task_id IS NOT NULL AND (t.id IS NULL OR t.tombstoned_at IS NULL)
+    OR p.execution_id IS NULL OR e.id IS NULL OR e.tombstoned_at IS NULL
+    OR e.session_id IS NOT NULL AND (s.id IS NULL OR s.tombstoned_at IS NULL)
+    OR EXISTS (SELECT 1 FROM artifact a WHERE a.project_id=p.project_id AND a.scope=p.scope
+               AND a.content_hash=p.content_hash AND a.state <> 'deleted')
+    OR EXISTS (SELECT 1 FROM artifact a JOIN artifact_copy copy ON copy.artifact_id=a.id
+               WHERE a.project_id=p.project_id AND a.scope=p.scope AND a.content_hash=p.content_hash AND copy.state <> 'deleted')
+    OR EXISTS (SELECT 1 FROM artifact a WHERE (a.derived_from_artifact_id=p.id OR a.previous_artifact_id=p.id)
+               AND a.tombstoned_at IS NULL)
+    OR EXISTS (SELECT 1 FROM command c WHERE c.tombstoned_at IS NULL AND
+               (c.payload#>>'{payload,packArtifactId}'=p.id OR c.payload#>>'{payload,artifactId}'=p.id
+                OR (c.payload#>'{payload,files}') @> jsonb_build_array(jsonb_build_object('artifactId',p.id))
+                OR (c.payload#>'{payload,inputs}') @> jsonb_build_array(jsonb_build_object('artifactId',p.id))
+                OR c.kind='publishing' AND c.execution_id=p.execution_id))
+    OR EXISTS (SELECT 1 FROM task keep WHERE keep.tombstoned_at IS NULL AND
+               (p.id = ANY(keep.accepted_artifact_ids) OR (keep.delivered_result->'artifactIds') ? p.id))
+    )::boolean AS retained,
+  coalesce(max(p.deleted_at), 'epoch'::timestamptz)::timestamptz AS deleted_at
+FROM artifact p
+LEFT JOIN execution e ON e.id=p.execution_id LEFT JOIN session s ON s.id=e.session_id
+LEFT JOIN task t ON t.id=p.task_id
+WHERE p.project_id='fleet' AND p.scope='prod' AND p.media_type=sqlc.arg(media_type)
+  AND p.name ~ '^publishing-[0-9a-f]{40}\.pack$'
+GROUP BY p.content_hash;
+
 -- name: ArtReservation :one
 SELECT state, execution_id, content_hash, size, role FROM artifact WHERE id=$1;
 

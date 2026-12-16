@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,9 +92,23 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	})
 	var packState appPackState
 	if errors.As(err, &packState) {
-		reply.Result = jsonBytes(struct {
-			State string `json:"state"`
-		}{State: string(packState)})
+		offer := projectpublisher.PackOffer{State: string(packState)}
+		if packState == appPackState(projectpublisher.PackRequired) && g.op.Base == "main" &&
+			g.packChainReady && os.Getenv("FLEET_PUBLISH_INCREMENTAL_PACKS") == "1" {
+			ctx, cancel := context.WithTimeout(q.ctx(), 3*time.Second)
+			defer cancel()
+			ready := projectpublisher.Probe(ctx)
+			offer.IncrementalPack = ready.Ready && ready.IncrementalPack
+			if offer.IncrementalPack && g.packSession != "" {
+				err := q.app.store.Read(q.ctx(), q, func(rq *Request) error {
+					return lastAppPackBase(rq, g, &offer)
+				})
+				if err != nil {
+					return reply, err
+				}
+			}
+		}
+		reply.Result = jsonBytes(offer)
 		return reply, nil
 	}
 	if err != nil {
@@ -268,8 +283,10 @@ type appPublishingGrant struct {
 	recoveryArtifact string
 	packTask         string
 	packWorkspace    string
+	packWorkspaceKey string
 	packSession      string
 	packReuseReady   bool
+	packChainReady   bool
 	review           contract.ForgeReviewRequest
 	person           *Person
 }
@@ -424,6 +441,9 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		g.packReuseReady = slices.ContainsFunc(online, func(h publishingHostView) bool {
 			return h.id == projectpublisher.Executor && contract.HasCapability(h.caps, packCapability)
 		})
+		g.packChainReady = slices.ContainsFunc(online, func(h publishingHostView) bool {
+			return h.id == projectpublisher.Executor && contract.HasCapability(h.caps, projectpublisher.PackChainCapability)
+		})
 	}
 	if op.Action == projectpublisher.ClosePR {
 		allowed, err := mayRetirePublishingBranch(q, person, payload)
@@ -541,6 +561,9 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	owningTask := taskID != "" && (session.TaskID == "" || session.TaskID == taskID)
 	if remotePush && owningTask {
 		g.packTask, g.packWorkspace, g.packSession = taskID, "/"+strings.TrimPrefix(op.Branch, prefix+"/"), e.SessionID
+		if e.Dispatch != nil {
+			g.packWorkspaceKey = deref(e.Dispatch.WorkspaceKey)
+		}
 	}
 	if recovery {
 		if !forgeSHAPattern.MatchString(op.Head) || !forgeSHAPattern.MatchString(op.Lease) || op.Head == op.Lease ||
@@ -626,6 +649,27 @@ func publishingAppExecutorReady(caps []string) bool {
 		contract.HasCapability(caps, projectpublisher.SourceCapability)
 }
 
+func lastAppPackBase(q *Request, g appPublishingGrant, offer *projectpublisher.PackOffer) error {
+	base, err := q.db().LastAppPackBase(q.ctx(), db.LastAppPackBaseParams{
+		TaskID: ptr(g.packTask), SessionID: ptr(g.packSession), MediaType: projectpublisher.PackMediaType, WorkspaceKey: g.packWorkspaceKey,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	e, err := getExecution(q, base.ExecutionID)
+	if err != nil {
+		return err
+	}
+	if publicationExecutionBranch("", e) == g.packWorkspace {
+		offer.BaseArtifact = base.ID
+		offer.BaseHead = projectpublisher.PackHead(base.Name)
+	}
+	return nil
+}
+
 // queueAppPack holds the publishing and source execution locks. A task's draft
 // request keeps one relay across turns on the managed branch.
 func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, error) {
@@ -705,6 +749,18 @@ func queueAppPack(q *Request, g appPublishingGrant, packID string) (string, erro
 		return "", appPackState(projectpublisher.PackPending)
 	default:
 		return "", fail(409, "Publishing pack could not be stored. Read live status and resolve the transfer failure before staging another pack")
+	}
+	if x.DerivedFrom != nil && !g.packChainReady {
+		return "", fail(409, "PDS18 executor cannot restore the publishing pack chain")
+	}
+	if x.DerivedFrom != nil {
+		parent, err := artifactRow(q.ctx(), q.app, *x.DerivedFrom)
+		if err != nil {
+			return "", err
+		}
+		if err := verifyPublishingPackParent(q, x, parent); err != nil {
+			return "", err
+		}
 	}
 	if packSource != g.source && !g.packReuseReady {
 		return "", fail(409, "PDS18 executor has not advertised verified pack reuse. Wait for the updated relay and read live status before retrying")
