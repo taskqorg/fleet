@@ -392,6 +392,9 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		if err == nil && due.IsZero() && disposition != "" && disposition != "operator pause" {
 			err = clearSupersededTaskRecovery(q, w.SourceID)
 		}
+		if err == nil && due.IsZero() {
+			err = ownAwaitingRecoveryDeadEnd(q, w.SourceID, disposition)
+		}
 	}
 	if err != nil {
 		return err
@@ -406,6 +409,35 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		return kitSchedule(q, taskWakeQueue, w.ID, due)
 	}
 	return q.db().TaskWakeFinish(q.ctx(), db.TaskWakeFinishParams{ID: w.ID, Disposition: &disposition})
+}
+
+// ownAwaitingRecoveryDeadEnd: a task the wake leaves awaiting recovery with no run or pending work, no open question
+// and no open task-recovery Problem gets a Problem that names the wake's disposition and offers the retry, so its next
+// action is never unknown (T-FLT-1105 sat resumed in 'awaiting recovery' with no run and no Problem).
+func ownAwaitingRecoveryDeadEnd(q *Request, taskID, disposition string) error {
+	t, err := taskLoad(q, taskID)
+	if errors.Is(err, errNotFound) {
+		return nil
+	}
+	if err != nil || !taskAwaitingRecovery(t) || t.HeldBy != nil {
+		return err
+	}
+	if active, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &t.ID}); err != nil || active {
+		return err
+	}
+	if open, err := q.db().TaskDirectOpenQuestions(q.ctx(), t.ID); err != nil || len(open) > 0 {
+		return err
+	}
+	if open, err := q.db().TaskRecoveryProblems(q.ctx(), t.ID); err != nil || len(open) > 0 {
+		return err
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return taskRecoveryProblem(q, t, latest.ID, deref(latest.SessionID), fmt.Sprintf(
+		"Fleet left the task awaiting recovery with no run and no Problem (wake: %s). An authorized task operator can retry it.",
+		firstString(disposition, "no action")), "missing_result")
 }
 
 func wakeDependents(q *Request, now time.Time, w db.TaskWake) (string, time.Time, error) {
@@ -863,6 +895,15 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return "", time.Time{}, err
 		}
 		stage = stages[t.ID]
+		// Whether a change failed is the recovery selector's answer alone (selectTaskDeliveryChanges), the same one
+		// the cause, the prompt and the failed-head wake read: closure evidence of another project decides nothing.
+		sel, err := pendingRecoveryDeliveryChange(q, t)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if failedRecoveryDeliveryStage(stage) || failedRecoveryDeliveryStage(sel.stage) {
+			stage = sel.stage
+		}
 	} else {
 		stage, err = taskRecoveryDeliveryStage(q, t, proof, pr)
 	}
@@ -1196,35 +1237,27 @@ type failedChange struct {
 	repo, branch, head, url, key string
 }
 
-// failedDeliveryChange identifies the change of the task's failed delivery stage. The change comes from the retained
-// proof, else from the publishing records; the forge observation of the same change names the head that failed now.
+// failedDeliveryChange is the change of the task's failed delivery stage, as the recovery stage selector picked it
+// (selectTaskDeliveryChanges): the stage, the failed-delivery cause, the retry prompt and the failed-head wake all name
+// that one change, and closure evidence is read only by the selector. The change comes from the retained proof, the
+// task's own publishing records or the forge observation of its own change (by session branch or source execution).
 func failedDeliveryChange(q *Request, t db.Task) (failedChange, bool) {
-	stage, err := pendingRecoveryDeliveryStage(q, t)
-	if err != nil || !failedRecoveryDeliveryStage(stage) {
+	sel, err := pendingRecoveryDeliveryChange(q, t)
+	if err != nil || !failedRecoveryDeliveryStage(sel.stage) {
 		return failedChange{}, false
 	}
-	c := failedChange{stage: stage}
-	if proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); err == nil && deref(proof.ProjectID) == deref(t.ProjectID) {
-		if pr, err := scopedRetainedDelivery(q, proof); err == nil && pr.Repo != "" && pr.HeadSHA != "" &&
-			failedRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) {
-			c.repo, c.branch, c.head, c.url = pr.Repo, pr.Branch, pr.HeadSHA, pr.URL
+	return failedChange{stage: sel.stage, repo: sel.repo, branch: sel.branch, head: sel.head, url: sel.url, key: sel.repoKey}, true
+}
+
+// failingRun: the run that keeps head at pr_failed: the newest failing latest run of a workflow.
+func failingRun(runs []ghRun, head string) ghRun {
+	var shown ghRun
+	for k, run := range latestRunPerWorkflow(runs) {
+		if k.sha == head && ghWorkflowFailed(run) && (run.UpdatedAt > shown.UpdatedAt || run.UpdatedAt == shown.UpdatedAt && run.ID > shown.ID) {
+			shown = run
 		}
 	}
-	if c.head == "" {
-		// The newest publishing record first (TaskDeliveryForgeRefs is ordered newest first).
-		if refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID}); err == nil && len(refs) > 0 {
-			c.repo, c.branch, c.head = refs[0].Repo, refs[0].Branch, refs[0].HeadSha
-		}
-	}
-	// The forge observation of this task's own change names the head that failed now, and its repository,
-	// branch, host and link when no publishing record names the change yet.
-	if k, item, ok := observedFailedChange(q, t, c.repo, c.branch, c.url); ok {
-		c.key, c.repo, c.branch, c.head = k, item.Repo, deref(item.Branch), deref(item.HeadSha)
-		if c.url == "" {
-			c.url = item.Url
-		}
-	}
-	return c, true
+	return shown
 }
 
 // failedDeliveryWakeField marks the automatic worker wake of one failed head (repository and head): at most one per
@@ -1318,20 +1351,8 @@ func failedDeliveryCause(q *Request, t db.Task) string {
 			}
 		}
 		if !gitlab && stage == contract.DeliveryStagePrFailed {
-			// The newest failed run of the head whose workflow has no later non-failed run.
-			var shown ghRun
-			for _, run := range r.ci.Runs {
-				if run.HeadSHA != head || run.Event != "pull_request" || !failedRequiredCI(run.Conclusion) {
-					continue
-				}
-				superseded := slices.ContainsFunc(r.ci.Runs, func(o ghRun) bool {
-					return o.HeadSHA == head && o.Event == "pull_request" && o.Workflow == run.Workflow &&
-						!failedRequiredCI(o.Conclusion) && o.UpdatedAt > run.UpdatedAt
-				})
-				if !superseded && run.UpdatedAt >= shown.UpdatedAt {
-					shown = run
-				}
-			}
+			// The run that keeps the head at pr_failed: the newest failing latest run of a workflow (the stage's own rule).
+			shown := failingRun(r.ci.Runs, head)
 			if shown.ID != 0 {
 				cause = fmt.Sprintf("its head check run failed (log: https://github.com/%s/actions/runs/%d)", repo, shown.ID)
 			}
@@ -1374,47 +1395,6 @@ func urlHost(raw string) string {
 		return u.Host
 	}
 	return ""
-}
-
-// observedFailedChange: the cached forge item at a failed stage of the task's change: the same repository and branch
-// on the change's own forge when a record names it, else an item whose session branch belongs to this task. Several
-// distinct observed heads leave the change unresolved.
-func observedFailedChange(q *Request, t db.Task, repo, branch, url string) (string, contract.DeliveryItem, bool) {
-	type hit struct {
-		key  string
-		item contract.DeliveryItem
-	}
-	var hits []hit
-	deliveryMu.Lock()
-	for k, r := range deliveryLast.repos {
-		for _, item := range r.items {
-			if !failedRecoveryDeliveryStage(item.Stage) || deref(item.HeadSha) == "" || deref(item.Branch) == "" {
-				continue
-			}
-			if repo != "" && (item.Repo != repo || deref(item.Branch) != branch || !changeForgeKey(k, repo, url, deliveryLast.repos)) {
-				continue
-			}
-			hits = append(hits, hit{k, item})
-		}
-	}
-	deliveryMu.Unlock()
-	if repo == "" && len(hits) > 0 {
-		branches := make([]string, 0, len(hits))
-		for _, h := range hits {
-			branches = append(branches, deref(h.item.Branch))
-		}
-		tasks, err := branchTasks(q, branches)
-		if err != nil {
-			return "", contract.DeliveryItem{}, false
-		}
-		hits = slices.DeleteFunc(hits, func(h hit) bool { return tasks[branchSession(deref(h.item.Branch))] != t.ID })
-	}
-	if len(hits) == 0 || slices.ContainsFunc(hits, func(h hit) bool {
-		return h.key != hits[0].key || deref(h.item.HeadSha) != deref(hits[0].item.HeadSha)
-	}) {
-		return "", contract.DeliveryItem{}, false
-	}
-	return hits[0].key, hits[0].item, true
 }
 
 func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {

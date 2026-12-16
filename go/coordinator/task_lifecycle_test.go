@@ -5352,3 +5352,383 @@ func TestInstalledDeliveryNeverExpiresIntoRecoveryExhausted(t *testing.T) {
 		t.Fatalf("reason %q, open recovery_exhausted Problems %d, error %v", reason, open, err)
 	}
 }
+
+// swapDelivery installs a delivery cache and publishing records for one test and restores them afterwards.
+func swapDelivery(t *testing.T, repos map[string]*deliveryRepo, recs map[string]cachedPublishingRecord) {
+	t.Helper()
+	deliveryMu.Lock()
+	previous := deliveryLast
+	deliveryLast = deliveryState{repos: repos}
+	deliveryMu.Unlock()
+	pubMu.Lock()
+	previousRecs := pubRecords
+	pubRecords = recs
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = previous
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		pubRecords = previousRecs
+		pubMu.Unlock()
+	})
+}
+
+// T-FLT-1121: neither a retained proof nor a code-review audit entry names the change; only the task's own current
+// publishing record shows the failed stage. The cause still comes from the forge read of that change, never from
+// another task's change on the same repository.
+func TestFailedDeliveryCausePublishingRecordOnly(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "succeeded")
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, id, project, awaitingDeliveryProof)
+	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
+	branch := "fleet/" + sid
+	otherBranch := "fleet/" + newID()
+	head, otherHead := strings.Repeat("a", 40), strings.Repeat("e", 40)
+	now := time.Now()
+	rec := func(n int64, b, h string) cachedPublishingRecord {
+		return cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{
+			ProjectId: project, Provider: contract.PublishingProviderGithub, Host: "github.com", Repo: githubPublicRepo, Number: n,
+			Branch: &b, HeadSha: &h, Stage: string(contract.DeliveryStagePrFailed), Url: fmt.Sprintf("https://github.com/%s/pull/%d", githubPublicRepo, n)},
+			observedAt: now}
+	}
+	own, other := rec(42, branch, head), rec(43, otherBranch, otherHead)
+	swapDelivery(t, map[string]*deliveryRepo{githubPublicRepo: {
+		projects: []string{project},
+		ci: deliveryEvidence{ReadAt: now, OpenListReadAt: now,
+			Changes: map[int64]deliveryRevision{42: {Branch: branch, Head: head}, 43: {Branch: otherBranch, Head: otherHead}},
+			Runs: []ghRun{{ID: 700, Event: "pull_request", HeadSHA: head, Conclusion: "failure", Workflow: 1, UpdatedAt: "2026-01-01T00:00:01Z"},
+				{ID: 701, Event: "pull_request", HeadSHA: otherHead, Conclusion: "failure", Workflow: 1, UpdatedAt: "2026-01-01T00:00:09Z"}}},
+	}}, map[string]cachedPublishingRecord{
+		publishingRecordKey(project, own.PublishingRecord): own, publishingRecordKey(project, other.PublishingRecord): other})
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		got := failedDeliveryCause(q, task)
+		if !strings.Contains(got, "actions/runs/700") || !strings.Contains(got, head) || strings.Contains(got, "701") || strings.Contains(got, otherHead) {
+			t.Errorf("cause = %q, want the own change's failed run only", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// T-FLT-1121: the linked run is the one that keeps the head at pr_failed: the latest run of a workflow decides, so a
+// later startup_failure or a rerun that passed never leaves an older failure linked.
+func TestFailedDeliveryCauseLinksTheFailingWorkflowRun(t *testing.T) {
+	const head = "1111111111111111111111111111111111111111"
+	run := func(id, wf int64, conclusion, at string) ghRun {
+		return ghRun{ID: id, Event: "pull_request", HeadSHA: head, Conclusion: conclusion, Workflow: wf, UpdatedAt: at, Attempt: 1}
+	}
+	for _, tc := range []struct {
+		name string
+		runs []ghRun
+		want int64 // 0: no run link
+	}{
+		{"later startup_failure replaces the workflow's failure", []ghRun{run(1, 1, "failure", "2026-01-01T00:00:01Z"),
+			run(2, 1, "startup_failure", "2026-01-01T00:00:05Z"), run(3, 2, "failure", "2026-01-01T00:00:02Z")}, 3},
+		{"rerun that passed supersedes the failure", []ghRun{run(1, 1, "failure", "2026-01-01T00:00:01Z"),
+			run(1, 1, "success", "2026-01-01T00:00:04Z"), run(3, 2, "timed_out", "2026-01-01T00:00:02Z")}, 3},
+		{"renamed workflow keeps its id", []ghRun{run(1, 7, "failure", "2026-01-01T00:00:01Z"),
+			run(2, 7, "failure", "2026-01-01T00:00:03Z")}, 2},
+		{"action_required is no failed stage", []ghRun{run(1, 1, "action_required", "2026-01-01T00:00:01Z")}, 0},
+		{"unfinished run is no failure", []ghRun{run(1, 1, "", "2026-01-01T00:00:01Z")}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shown := failingRun(tc.runs, head)
+			if shown.ID != tc.want {
+				t.Errorf("shown run %d, want %d", shown.ID, tc.want)
+			}
+			// The pr_failed stage follows the same rule.
+			g := ghRepo{finished: tc.runs, open: []ghPull{{Number: 1}}}
+			g.open[0].Head.SHA = head
+			items, _, _ := deliveryStagesWithMerged("p", githubPublicRepo, g, taskDeliveryRollout{}, time.Now())
+			if failed := len(items) == 1 && items[0].Stage == contract.DeliveryStagePrFailed; failed != (tc.want != 0) {
+				t.Errorf("stage failed = %t for want %d (%v)", failed, tc.want, items)
+			}
+		})
+	}
+}
+
+// T-FLT-1121: a legacy code-review entry names no forge host. It never proves a change closed when more than one
+// host carries the path; it keeps matching when the path has a single host.
+func TestForgeChangeClosedLegacyEntryWithoutHost(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const repo, branch = "invented/project", "fleet/branch"
+	head := strings.Repeat("a", 40)
+	rec := func(host string, provider contract.PublishingProvider, n int64, state string) cachedPublishingRecord {
+		b, h, s := branch, head, state
+		return cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{ProjectId: "p", Provider: provider, Host: host, Repo: repo,
+			Number: n, Branch: &b, HeadSha: &h, State: &s}}
+	}
+	for _, tc := range []struct {
+		name string
+		recs []cachedPublishingRecord
+		want bool
+	}{
+		{"one host closed", []cachedPublishingRecord{rec("gitlab.example.com", contract.PublishingProviderGitlab, 1, "closed")}, true},
+		{"closed on one of two hosts", []cachedPublishingRecord{rec("gitlab.example.com", contract.PublishingProviderGitlab, 1, "closed"),
+			rec("gitlab.other.example", contract.PublishingProviderGitlab, 2, "open")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recs := map[string]cachedPublishingRecord{}
+			for _, r := range tc.recs {
+				recs[publishingRecordKey("p", r.PublishingRecord)] = r
+			}
+			swapDelivery(t, map[string]*deliveryRepo{}, recs)
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				got, err := forgeChangeClosed(q, newID(), "", "", repo, branch, head)
+				if err != nil || got != tc.want {
+					t.Errorf("closed = %t, %v; want %t", got, err, tc.want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// T-FLT-1121 amendment: a task in 'awaiting live-check proof' with no verification execution leaves the wait in one
+// dispatch cycle: the verification run starts, the wait ends, or the wait is a stall that names its blocker at once.
+// T-FLT-1106 sat 3 hours behind the 15-run budget while its stall said only "Waiting for live-check proof".
+func TestLiveCheckProofWaitWithoutCheckLeavesTheWait(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	const budgetProject = "live-check-budget"
+	e.opInto(t, "project_create", doc{"id": budgetProject, "requestId": budgetProject, "content": doc{
+		"settings": doc{"id": budgetProject, "name": budgetProject, "contextFiles": []string{"rules.md"}, "taskRunBudget": 1,
+			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+	for _, tc := range []struct{ name, project, requirements, outcome, blocker string }{
+		{"no live check at all", project, `{}`, "Deliver the task.", ""},
+		{"landing wait without a check", project, `{}`, "Deliver the task.\nLanding: wait", ""},
+		{"check defined, delivery merged not installed", project, `{"liveCheck":"Read installed status"}`, "Deliver the task.", ""},
+		{"check defined, run budget reached", budgetProject, `{"liveCheck":"Read installed status"}`, "Deliver the task.", "run budget reached"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			now := time.Now().UTC()
+			pr := installedRecoveryTestPR(sid, now.Add(-10*time.Minute))
+			if strings.Contains(tc.name, "not installed") {
+				pr.Stage, pr.InstalledOn = "merged", nil
+			}
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,expected_outcome,completion_requirements,state_at)
+				VALUES($1,$1,$2,'waiting',$3,$4,$5,$6,now())`, id, tc.project, awaitingLiveCheckProof, testOwnerEmail, tc.outcome, tc.requirements)
+			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, id, tc.project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,ended_at,data)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,'{"report":{"outcome":"succeeded"}}')`, run, id, sid, tc.project, testOwnerEmail, now.Add(-time.Minute))
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				if err := retainTaskDelivery(q, task, pr); err != nil {
+					return err
+				}
+				return wakeTask(q, id)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+id, now.Add(time.Second))
+			var state, wait, disposition string
+			var checks int
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,coalesce(wait_reason,''),
+				(SELECT count(*) FROM task_delivery_verification WHERE task_id=$1),
+				coalesce((SELECT disposition FROM task_wake WHERE id='task:'||$1),'') FROM task WHERE id=$1`, id).Scan(&state, &wait, &checks, &disposition)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state != "waiting" || wait != awaitingLiveCheckProof || checks > 0 {
+				if tc.blocker != "" {
+					t.Errorf("blocked case left the wait (state=%s wait=%q checks=%d disposition=%q), want the stall", state, wait, checks, disposition)
+				}
+				return
+			}
+			var signals []db.TaskStallSignalsRow
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+				signals, err = q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(time.Now(), &id))
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(signals) != 1 || signals[0].StallKind != deliveryProofStall || tc.blocker == "" ||
+				!strings.Contains(signals[0].Reason, tc.blocker) {
+				t.Errorf("still waiting for live-check proof with no verification run and no stall naming the blocker %q "+
+					"(disposition=%q, stalls=%+v)", tc.blocker, disposition, signals)
+			}
+		})
+	}
+}
+
+// T-FLT-1121: two failed changes of one task, one of them closed by its cached record, this project's forge snapshot or
+// a retirement receipt. The recovery stage, the failed-delivery cause, the retry prompt and the failed-head wake all
+// name the same open head; another project's snapshot of the repository decides nothing.
+func TestFailedDeliveryOneSelectorNamesTheSameHead(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	closedHead, liveHead := strings.Repeat("c", 40), strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name    string
+		closure string // record, snapshot, receipt, foreign
+		want    string
+	}{
+		{"closed record", "record", liveHead},
+		{"this project's snapshot", "snapshot", liveHead},
+		{"retirement receipt", "receipt", liveHead},
+		{"another project's snapshot decides nothing", "foreign", closedHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, prior := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, prior, "succeeded")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, id, project, awaitingDeliveryProof)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, prior, project)
+			sid2 := newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`, sid2, id, project, testOwnerEmail)
+			now := time.Now()
+			rec := func(n int64, sess, head, state string, at time.Time) cachedPublishingRecord {
+				b, h, st := "fleet/"+sess, head, state
+				return cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{
+					ProjectId: project, Provider: contract.PublishingProviderGithub, Host: "github.com", Repo: githubPublicRepo, Number: n,
+					Branch: &b, HeadSha: &h, State: &st, Stage: string(contract.DeliveryStagePrFailed),
+					Url: fmt.Sprintf("https://github.com/%s/pull/%d", githubPublicRepo, n)}, observedAt: at}
+			}
+			// The closed change is the lower number and the newer record: without its closure it would be picked.
+			closedState := "open"
+			if tc.closure == "record" {
+				closedState = "closed"
+			}
+			closed, live := rec(41, sid2, closedHead, closedState, now.Add(-time.Minute)), rec(42, sid, liveHead, "open", now.Add(-time.Hour))
+			snapshot := &deliveryRepo{projects: []string{project}, ci: deliveryEvidence{ReadAt: now, OpenListReadAt: now,
+				Changes: map[int64]deliveryRevision{41: {Branch: "fleet/" + sid2, Head: closedHead}, 42: {Branch: "fleet/" + sid, Head: liveHead}},
+				Runs: []ghRun{{ID: 801, Event: "pull_request", HeadSHA: closedHead, Conclusion: "failure", Workflow: 1, UpdatedAt: "2026-01-01T00:00:09Z"},
+					{ID: 802, Event: "pull_request", HeadSHA: liveHead, Conclusion: "failure", Workflow: 1, UpdatedAt: "2026-01-01T00:00:01Z"}}}}
+			switch tc.closure {
+			case "snapshot":
+				snapshot.ci.Changes[41] = deliveryRevision{Branch: "fleet/" + sid2, Head: closedHead, Closed: true}
+			case "foreign":
+				snapshot.projects = []string{"another-project"}
+				snapshot.ci.Changes = map[int64]deliveryRevision{41: {Branch: "fleet/" + sid2, Head: closedHead, Closed: true}}
+				snapshot.ci.OpenListComplete = true
+			case "receipt":
+				lifecycleSQL(t, e, `INSERT INTO forge_retirement(id, project_id, request_id, provider, forge_host, repo, repo_id, provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, keep_branch, state, closed_at, closed_by)
+					VALUES ($1, $2, $1, 'github', 'github.com', $3, $2, $7::bigint, 41, $4, 'main', 'fleet/', $5, $6, true, 'closed', $8, 'invented-bot')`,
+					newID(), project, githubPublicRepo, "fleet/"+sid2, closedHead, testOwnerEmail, time.Now().UnixNano(), now.Format(time.RFC3339Nano))
+			}
+			swapDelivery(t, map[string]*deliveryRepo{githubPublicRepo: snapshot}, map[string]cachedPublishingRecord{
+				publishingRecordKey(project, closed.PublishingRecord): closed, publishingRecordKey(project, live.PublishingRecord): live})
+			other, run, otherRun := closedHead, "actions/runs/802", "actions/runs/801"
+			if tc.want == closedHead {
+				other, run, otherRun = liveHead, otherRun, run
+			}
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				sel, err := pendingRecoveryDeliveryChange(q, task)
+				if err != nil || sel.stage != contract.DeliveryStagePrFailed || sel.head != tc.want {
+					t.Errorf("stage selector = %s %s, %v; want pr_failed %s", sel.stage, sel.head, err, tc.want)
+				}
+				got := failedDeliveryCause(q, task)
+				if !strings.Contains(got, tc.want) || !strings.Contains(got, run) || strings.Contains(got, other) || strings.Contains(got, otherRun) {
+					t.Errorf("cause = %q, want head %s with %s only", got, tc.want, run)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// The wake starts the worker on that same head, and its prompt names it.
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+			var woken, input, disposition string
+			_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id='task:'||$1`, id).Scan(&disposition)
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'head' FROM audit_log WHERE target='task:'||$1 AND field=$2`,
+				id, failedDeliveryWakeField).Scan(&woken); err != nil || woken != tc.want {
+				t.Fatalf("wake head = %q, %v; want %s (disposition %q)", woken, err, tc.want, disposition)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT m.text FROM queued_message m JOIN execution x ON x.id=m.execution_id
+				WHERE x.task_id=$1 AND x.id<>$2 UNION ALL SELECT m.text FROM message m JOIN execution x ON x.id=m.execution_id
+				WHERE x.task_id=$1 AND x.id<>$2 LIMIT 1`, id, prior).Scan(&input); err != nil ||
+				!strings.Contains(input, tc.want) || strings.Contains(input, other) {
+				t.Fatalf("wake prompt = %q, %v; want head %s only", input, err, tc.want)
+			}
+		})
+	}
+}
+
+// T-FLT-1121 amendment (T-FLT-1105): a task whose last turn was stopped, then paused and resumed, sits in 'awaiting
+// recovery' with no run and no Problem. Within one dispatch cycle after the resume it gets a run, or a Problem that
+// offers a retry.
+func TestResumedAwaitingRecoveryGetsRunOrProblem(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name         string
+		restartSpent bool // the stopped turn's one automatic restart was already spent before the pause
+		replyBlocked bool // a reply receipt still needs reconciliation and its Problem was closed as a duplicate
+	}{
+		{"stopped, paused, resumed", false, false},
+		{"restart already spent before the pause", true, false},
+		{"reply receipt blocks the restart, its Problem closed", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, taskID, sid, run, "running")
+			lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world' WHERE id=$1", taskID)
+			lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='cancelled',observation='confirmed',ended_at=now() WHERE id=$1", run)
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
+			if tc.restartSpent {
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,at) VALUES($1,'task:'||$2,$3,$4::jsonb,'fleet',now())`,
+					newID(), taskID, stoppedTurnRestartField, fmt.Sprintf(`{"repo":"execution","head":%q}`, run))
+			}
+			if tc.replyBlocked {
+				qid := newID()
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,answer,answered_at)
+					VALUES($1,'agent_question','answered',$2,$3,$4,'execution:'||$4,'Where?','Here',now())`, qid, taskID, sid, run)
+				lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition) VALUES('reply:'||$1,'reply',$1,$2,'hello-world','reply receipt needs recovery')`, qid, taskID)
+			}
+			e.opInto(t, "task_update", doc{"taskId": taskID, "action": "pause"}, e.ownerHeaders(), &contract.TaskDetail{})
+			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+			e.opInto(t, "task_update", doc{"taskId": taskID, "action": "resume"}, e.ownerHeaders(), &contract.TaskDetail{})
+			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(2*time.Second))
+			var state, wait, disposition, problemID string
+			var runs int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce(wait_reason,''),
+				(SELECT count(*) FROM execution WHERE task_id=$1 AND kind='agent_run' AND id<>$2),
+				coalesce((SELECT id FROM problem WHERE state='open' AND data->>'taskId'=$1 ORDER BY seq DESC LIMIT 1),''),
+				coalesce((SELECT disposition FROM task_wake WHERE id='task:'||$1),'') FROM task WHERE id=$1`, taskID, run).
+				Scan(&state, &wait, &runs, &problemID, &disposition); err != nil {
+				t.Fatal(err)
+			}
+			if runs > 0 {
+				return
+			}
+			if problemID == "" {
+				t.Fatalf("resumed task has no run and no Problem: state=%s wait=%q disposition=%q", state, wait, disposition)
+			}
+			var got contract.ProblemGetReply
+			e.opInto(t, "problem_get", doc{"id": problemID}, e.ownerHeaders(), &got)
+			// The retry is offered; an unreconciled reply receipt keeps it blocked and names that blocker.
+			want := "eligible"
+			if tc.replyBlocked {
+				want = "blocked"
+			}
+			if got.Recovery == nil || !slices.ContainsFunc(got.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool {
+				return a.Action == "retry" && a.Status == want && (want == "eligible" || strings.Contains(deref(a.Reason), "receipt"))
+			}) {
+				t.Fatalf("resumed task's Problem offers no retry: disposition=%q recovery=%s", disposition, jsonBytes(got.Recovery))
+			}
+		})
+	}
+}

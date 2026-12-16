@@ -284,18 +284,24 @@ func retainedTaskDeliveryStage(q *Request, taskID string, projectID *string) (co
 }
 
 func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (contract.DeliveryStage, error) {
+	c, err := taskRecoveryDeliveryChange(q, t, proof, pr)
+	return c.stage, err
+}
+
+// taskRecoveryDeliveryChange: the recovery delivery stage of the task and the exact change that holds it.
+func taskRecoveryDeliveryChange(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (selectedDeliveryChange, error) {
 	project := deref(t.ProjectID)
 	policy := deliveryPolicyForProject(q, project)
 	scope := recoveryDeliveryScope{project: project, taskID: t.ID, repositories: policy.repos}
 	stage := contract.DeliveryStage(pr.Stage)
 	retainedInScope := deref(proof.ProjectID) == scope.project && deliveryRepositoryAllowed(policy, pr)
 	if retainedInScope && deliveryInFlight(stage) && !openRecoveryDeliveryStage(stage) {
-		return stage, nil
+		return selectedDeliveryChange{stage: stage, repo: pr.Repo, branch: pr.Branch, head: pr.HeadSHA, url: pr.URL, number: pr.Number}, nil
 	}
 	if retainedInScope && (openRecoveryDeliveryStage(stage) || pr.Stage == "closed") {
 		ref, err := url.Parse(pr.URL)
 		if err != nil {
-			return "", err
+			return selectedDeliveryChange{}, err
 		}
 		provider := string(contract.PublishingProviderGithub)
 		if strings.Contains(ref.Path, "/-/merge_requests/") {
@@ -304,6 +310,7 @@ func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResul
 		repo := deliveryBlocker{Provider: provider, Host: ref.Hostname(), Repo: pr.Repo}.repositoryKey()
 		if repo != "" {
 			scope.retainedRepo, scope.retainedNumber = repo, pr.Number
+			scope.retainedPath, scope.retainedURL = pr.Repo, pr.URL
 			scope.retainedBranch, scope.retainedHead = pr.Branch, pr.HeadSHA
 			scope.retainedOpenSince = proof.StageSince
 			if pr.Stage == "closed" {
@@ -316,12 +323,12 @@ func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResul
 				RequestNumber: pr.Number, SourceRef: pr.Branch, HeadSha: pr.HeadSHA,
 			})
 			if err != nil {
-				return "", err
+				return selectedDeliveryChange{}, err
 			}
 		}
 	}
-	stages, err := selectTaskDeliveryStages(q, []string{t.ID}, true, &scope)
-	return stages[t.ID], err
+	changes, err := selectTaskDeliveryChanges(q, []string{t.ID}, true, &scope)
+	return changes[t.ID], err
 }
 
 func recoveryRetirementClosedAt(q *Request, target db.ForgeRetirementClosedAtParams) (time.Time, error) {
