@@ -2329,6 +2329,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 				if err != nil {
 					return nil, err
 				}
+				basis.failedCheck(q, data.FailedCheckExecutionID, cur.Text)
 				if err := acceptTaskResult(q, t, by, data.ArtifactIds, basis); err != nil {
 					return nil, err
 				}

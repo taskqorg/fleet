@@ -50,7 +50,9 @@ func requirementID(text string) string {
 func requirementTexts(outcome string) []string {
 	var items []string
 	var cur []string
+	item := false // inside a list item
 	flush := func() {
+		item = false
 		if s := strings.TrimSpace(strings.Join(cur, " ")); s != "" {
 			items = append(items, s)
 		}
@@ -64,7 +66,7 @@ func requirementTexts(outcome string) []string {
 			blank = true
 			continue
 		}
-		if blank && !(indented && !list) { // a block ends at a blank line unless an indented line continues it
+		if blank && !(indented && !list && (item || skip)) { // a block ends at a blank line unless an indented line continues it
 			flush()
 			skip = false
 		}
@@ -75,7 +77,7 @@ func requirementTexts(outcome string) []string {
 			skip = true
 		case list:
 			flush()
-			skip = false
+			skip, item = false, true
 			cur = append(cur, reqListLine.ReplaceAllString(line, ""))
 		case skip:
 		default:
@@ -262,4 +264,12 @@ func recordTaskRequirements(q *Request, id string) error {
 	}
 	_, err = reconcileTaskRequirements(q, t, requirementClosure{Trigger: "record"})
 	return err
+}
+
+// executionFinishedText is the retained finish time of an execution (ended_at), or "" when it has none.
+func executionFinishedText(q *Request, id string) string {
+	if e, err := q.db().ExecutionByID(q.ctx(), id); err == nil && e.EndedAt != nil {
+		return timeText(e.EndedAt.UTC())
+	}
+	return ""
 }

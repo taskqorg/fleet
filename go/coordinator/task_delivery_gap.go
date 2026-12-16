@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -752,14 +751,6 @@ func gapObserved(q *Request, plan deliveredGap) []contract.TaskRequirementEviden
 		return nil
 	}
 	ev := contract.TaskRequirementEvidence{Ref: "execution " + plan.runID + " live check " + plan.key + ": " + plan.detail}
-	if run, err := executionMaybe(q, plan.runID); err == nil && run != nil {
-		var ms int64
-		if json.Unmarshal(run.FinishedAt, &ms) != nil || ms == 0 {
-			ms = run.UpdatedAt
-		}
-		if ms > 0 {
-			ev.CheckedAt = timeText(time.UnixMilli(ms).UTC())
-		}
-	}
+	ev.CheckedAt = executionFinishedText(q, plan.runID)
 	return []contract.TaskRequirementEvidence{ev}
 }
