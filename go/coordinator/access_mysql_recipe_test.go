@@ -57,32 +57,50 @@ func TestFleetProvisionMySQLReadRecipe(t *testing.T) {
 			t.Errorf("stop MySQL fixture: %v\n%s", err, out)
 		}
 	})
-	if out, err := admin(`CREATE DATABASE app; CREATE TABLE app.items(id INT);
+	if out, err := admin(`CREATE DATABASE app;
+		CREATE TABLE app.items(id INT NOT NULL);
+		CREATE TABLE app.derived(id INT, calculated INT GENERATED ALWAYS AS (id+1) STORED);
 		CREATE USER 'fleet_app_abc123'@'localhost' IDENTIFIED BY 'fixtureOnly0123456789abcd';
-		GRANT SELECT ON app.items TO 'fleet_app_abc123'@'localhost';`).CombinedOutput(); err != nil {
+		GRANT SELECT ON app.* TO 'fleet_app_abc123'@'localhost';`).CombinedOutput(); err != nil {
 		t.Fatalf("seed MySQL fixture: %v\n%s", err, out)
 	}
-	write(".my.cnf", "[client]\nuser=root\npassword=\n", 0o600)
 	// Preserve option order and credential handling in the real client. Only the
 	// transport is redirected to the private socket instead of the host's port 3306.
 	write("mysql", fmt.Sprintf("#!/bin/bash\nexec %q \"$@\" --host=localhost --protocol=SOCKET --socket=%q\n", mysql, socket), 0o755)
-	probe := func(table string) (string, error) {
+	recipe := func(command string) (string, error) {
 		cmd := osexec.Command("bash", "fleet-provision.sh")
 		cmd.Env = append(os.Environ(), "HOME="+dir, "TMPDIR="+dir, "PATH="+dir+":"+os.Getenv("PATH"),
-			"SSH_ORIGINAL_COMMAND=probe-mysql fleet_app_abc123 app "+table+" read")
+			"SSH_ORIGINAL_COMMAND="+command)
 		cmd.Stdin = strings.NewReader("fixtureOnly0123456789abcd\n")
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
-	for _, table := range []string{"items", "*"} {
-		if out, err := probe(table); err != nil || !strings.Contains(out, "write refused app.items") {
-			t.Errorf("probe-mysql %s with root .my.cnf: %v\n%s", table, err, out)
+	// The fallback administrative login must still be root if its home options name the grant user.
+	if f, err := os.Open("/etc/mysql/debian.cnf"); err == nil {
+		_ = f.Close() // The host's private maintenance account cannot be used in this fixture.
+	} else {
+		write(".my.cnf", "[client]\nuser=fleet_app_abc123\n", 0o600)
+		if out, err := recipe("mysql-databases"); err != nil || !strings.Contains(out, "database app") {
+			t.Errorf("mysql-databases with a grant user in .my.cnf: %v\n%s", err, out)
 		}
 	}
-	if out, err := admin("GRANT INSERT ON app.items TO 'fleet_app_abc123'@'localhost'").CombinedOutput(); err != nil {
+	write(".my.cnf", "[client]\nuser=root\npassword=\n", 0o600)
+	type probeCase struct{ input, table string }
+	cases := []probeCase{{"items", "items"}, {"derived", "derived"}, {"*", "derived"}}
+	probe := func(input string) (string, error) {
+		return recipe("probe-mysql fleet_app_abc123 app " + input + " read")
+	}
+	for _, tc := range cases {
+		if out, err := probe(tc.input); err != nil || !strings.Contains(out, "write refused app."+tc.table) {
+			t.Errorf("probe-mysql %s with root .my.cnf: %v\n%s", tc.input, err, out)
+		}
+	}
+	if out, err := admin("GRANT INSERT ON app.* TO 'fleet_app_abc123'@'localhost'").CombinedOutput(); err != nil {
 		t.Fatalf("add INSERT privilege: %v\n%s", err, out)
 	}
-	if out, err := probe("items"); err == nil || !strings.Contains(out, "fleet_app_abc123 may write app.items") {
-		t.Fatalf("probe-mysql accepted a writable grant as read-only: %v\n%s", err, out)
+	for _, tc := range cases {
+		if out, err := probe(tc.input); err == nil || !strings.Contains(out, "fleet_app_abc123 may write app."+tc.table) {
+			t.Errorf("probe-mysql accepted a writable grant on %s as read-only: %v\n%s", tc.input, err, out)
+		}
 	}
 }

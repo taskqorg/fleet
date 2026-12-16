@@ -55,7 +55,7 @@ pg_tables_valid() {
 }
 
 pg_root() { # the postgres superuser by peer authentication; SQL on standard input, never in arguments
-	(cd / && runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@")
+	(cd / && env -i PATH="$PATH" runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -U postgres "$@")
 }
 
 # pg_tables_split <tables>: sets PG_ALL (1 for *), PG_LIST (the named tables), PG_EXCLUDE (no access), PG_RO (read
@@ -95,9 +95,15 @@ pg_quote_list() {
 	printf '%s' "$out"
 }
 
-mysql_root() { # the server's administrative login: Debian's maintenance file when present, else root by socket
-	if [[ -r /etc/mysql/debian.cnf ]]; then mysql --defaults-file=/etc/mysql/debian.cnf "$@"; else mysql "$@"; fi
-}
+mysql_root() ( # Debian's maintenance file when present, else root by socket with local password and socket options
+	unset MYSQL_PWD MYSQL_UNIX_PORT
+	export MYSQL_TEST_LOGIN_FILE=/dev/null
+	if [[ -r /etc/mysql/debian.cnf ]]; then
+		mysql --defaults-file=/etc/mysql/debian.cnf "$@"
+	else
+		mysql --user=root --host=localhost --protocol=SOCKET "$@"
+	fi
+)
 
 read_password() {
 	local pw
@@ -315,7 +321,7 @@ SQL
 }
 
 # probe-pg <dbuser> <database> <tables> <level>: as the user over 127.0.0.1: reading the first granted table works; for
-# read, an insert of no rows in a read-write transaction is refused by privilege; each excluded table is refused.
+# read, there is no INSERT privilege on that table; each excluded table is refused.
 r_probe_pg() (
 	local u=$1 database=$2 tables=$3 level=$4
 	want "$u" "$P_DBUSER" "database user"; want "$database" "$P_PGNAME" database; { pg_tables_valid "$tables" || die "bad tables: $tables"; }; want "$level" "$P_LEVEL" level
@@ -378,9 +384,11 @@ r_probe_pg() (
 	done
 	if [[ "$level" == write && $wrote == 0 ]]; then die "probe: $u may write no table in $database"; fi
 	if [[ "$level" == read ]]; then
-		if printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$table" "$table" | as_user 2>/dev/null; then
-			die "probe: $u may write $database.$table"
-		fi
+		local result
+		result=$(printf "SELECT has_any_column_privilege('public.\"%s\"', 'INSERT');\n" "$table" | as_user) \
+			|| die "probe: cannot check insert privilege on $database.$table"
+		[[ "$result" != t ]] || die "probe: $u may write $database.$table"
+		[[ "$result" == f ]] || die "probe: cannot check insert privilege on $database.$table"
 		echo "write refused $database.$table"
 	fi
 	for t in "${PG_EXCLUDE[@]+"${PG_EXCLUDE[@]}"}"; do
@@ -413,8 +421,7 @@ r_revoke_mysql() {
 	echo "ok revoke-mysql $u"
 }
 
-# probe-mysql <dbuser> <database> <table|*> <level>: reading works; for read, an insert of no rows is refused (it
-# inserts nothing even when allowed, so a wrong grant changes no data).
+# probe-mysql <dbuser> <database> <table|*> <level>: reading works; for read, planning an insert is refused.
 r_probe_mysql() (
 	local u=$1 database=$2 table=$3 level=$4
 	want "$u" "$P_DBUSER" "database user"; want "$database" "$P_NAME" database; want "$table" "$P_TABLES" table; want "$level" "$P_LEVEL" level
@@ -435,9 +442,12 @@ r_probe_mysql() (
 		|| die "probe: $u cannot read $database.$table"
 	echo "read ok $database.$table"
 	if [[ "$level" == read ]]; then
-		if as_user -e "INSERT INTO $(sql_ident "$database").$(sql_ident "$table") SELECT * FROM $(sql_ident "$database").$(sql_ident "$table") WHERE 1=0" 2>/dev/null; then
+		local result
+		if result=$(as_user -e "EXPLAIN INSERT INTO $(sql_ident "$database").$(sql_ident "$table") () VALUES ()" 2>&1); then
 			die "probe: $u may write $database.$table"
 		fi
+		[[ "$result" == *"ERROR 1142 (42000)"* || "$result" == *"ERROR 1143 (42000)"* ]] \
+			|| die "probe: cannot check insert privilege on $database.$table: $result"
 		echo "write refused $database.$table"
 	fi
 	echo "ok probe-mysql $u"
