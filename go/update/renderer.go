@@ -235,11 +235,11 @@ func (u *updater) rendererPass(stateDir, host, version string) error {
 	default:
 		raw, readErr := readRendererOperatorFile(rendererManifestFile)
 		switch {
-		case errors.Is(readErr, os.ErrNotExist):
-			result = contract.RendererQualification{State: contract.RendererQualificationStateDormant, Reason: new("launch_absent")}
-		case readErr != nil:
+		case readErr != nil && !errors.Is(readErr, os.ErrNotExist):
 			result = contract.RendererQualification{State: contract.RendererQualificationStateRefused, Reason: new("launch_unreadable")}
 		default:
+			// An absent launch.json is where a first re-pin starts: the release is staged anyway (the re-pin
+			// needs the signed stage to write the manifest) and is probed only after the manifest exists.
 			root := filepath.Join(stateDir, "renderer")
 			if mkErr := os.Mkdir(root, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
 				return mkErr

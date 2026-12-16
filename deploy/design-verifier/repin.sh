@@ -14,6 +14,8 @@ bios=${BIOS:-/usr/share/seabios/bios-256k.bin} # the firmware vm-broker.py opens
 opt=${RENDER_OPT:-/opt/fleet-render-vm}
 golden_dir=${GOLDEN_DIR:-/var/lib/fleet-render-vm-golden}
 releases=${VERIFIER_RELEASES:-/opt/fleet-design-verifier/releases}
+etc=${ETC_RENDER:-/etc/fleet-render-vm}
+bin=${RENDER_BIN:-$opt/bin}
 current=${VERIFIER_CURRENT:-/opt/fleet-design-verifier/current}
 version=$(jq -er '.coordinator.last | select(.state == "ok") | .version' "$state/pds18-state.json")
 # The updater retains the signed stage of each release under renderer/<archive sha>/.
@@ -41,12 +43,17 @@ golden=$golden_dir/$version.qcow2
 pin() { node "$here/repin.mjs" "$@" --stage "$stage" --golden "$opt/image.qcow2" --bios "$bios" --client-uid "$CLIENT_UID" \
   --public-key "$PUBLIC_KEY" --base-artifact "$BASE_ARTIFACT" ${PIN_PATHS:-}; }
 # The pin is current only when the verifier also runs this release.
-active() { pin --check && [ "$(readlink -f "$current")" = "$(readlink -f "$releases/v$version")" ]; }
+# The marker is written after the verifier restart, so a failed restart is drift too.
+active() { pin --check && [ "$(readlink -f "$current")" = "$(readlink -f "$releases/v$version")" ] &&
+  [ "$(cat "$etc/repinned" 2>/dev/null)" = "$version" ]; }
 if [ "$mode" = --check ]; then active; exit; fi
 if active 2>/dev/null; then echo "pin is current for $version"; exit 0; fi
-if systemctl is-active --quiet fleet-design-vm.service; then echo 'broker busy' >&2; exit 75; fi
+# The broker stays active between jobs; a job is a running QEMU.
+if pgrep -x qemu-system-x86_64 >/dev/null; then echo 'broker busy' >&2; exit 75; fi
 # One transaction. The pin files are written last, after the release is extracted, installed and `current` is
 # switched; a step that fails leaves `active` false, so --check and the timer report drift and retry.
+tmp_build=$(mktemp /var/tmp/build-pins.XXXXXX)
+trap 'rm -f "$tmp_build"' EXIT
 rel=$releases/v$version
 if [ ! -d "$rel" ]; then
   rm -rf "$rel.new"; mkdir -p "$rel.new"
@@ -54,9 +61,21 @@ if [ ! -d "$rel" ]; then
   mv -T "$rel.new" "$rel"
 fi
 FLEET_REPIN=1 sh "$rel/deploy/design-verifier/install.sh"
+# The updater's probe expects this release's signed broker bytes.
+for f in vm-broker.py vm-preflight.py vm-capture.py vm-capture-host.py; do
+  install -m 0644 "$stage/$f" "$bin/$f.new"
+  mv -f "$bin/$f.new" "$bin/$f"
+done
+build=
+if [ -f "$rel/deploy/design-verifier/build-pins.mjs" ]; then
+  (cd "$rel" && node deploy/design-verifier/build-pins.mjs) >"$tmp_build"
+  build="--build-pins $tmp_build"
+fi
 [ -f "$golden" ] || sh "$here/build-golden.sh" "$stage" "$BASE_IMAGE" "$golden"
 install -m 0644 "$golden" "$opt/image.qcow2.new"
 mv -f "$opt/image.qcow2.new" "$opt/image.qcow2"
-pin
+rm -f "$etc/repinned"
+pin $build
 systemctl restart fleet-design-verifier.service
+printf '%s' "$version" >"$etc/repinned"
 active

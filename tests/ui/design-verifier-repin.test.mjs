@@ -102,7 +102,8 @@ test('repin.sh re-pins across a release change, refuses while the broker is busy
   const p = (...a) => join(root, ...a);
   for (const d of ['state/renderer', 'opt', 'golden', 'releases', 'bin', 'etc', 'verifier', 'stubs']) mkdirSync(p(d), { recursive: true });
   writeFileSync(p('key.pem'), keyPem); writeFileSync(p('bios.bin'), 'bios'); writeFileSync(p('runtime.json'), JSON.stringify(runtime));
-  writeFileSync(p('stubs/systemctl'), `#!/bin/sh\n[ "$1" = is-active ] && [ -e "${p('busy')}" ] && exit 0\n[ "$1" = is-active ] && exit 3\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(p('stubs/systemctl'), `#!/bin/sh\n[ "$1" = restart ] && [ -e "${p('failrestart')}" ] && exit 1\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(p('stubs/pgrep'), `#!/bin/sh\n[ -e "${p('busy')}" ]\n`, { mode: 0o755 });
   const release = (version, n) => { // a signed stage with a real archive whose install.sh is a recording stub
     const build = p('build' + n); mkdirSync(join(build, 'deploy/design-verifier'), { recursive: true });
     for (const f of ['repin.sh', 'repin.mjs', 'build-golden.sh'])
@@ -116,11 +117,12 @@ test('repin.sh re-pins across a release change, refuses while the broker is busy
     writeFileSync(join(stage, 'SHA256SUMS'), sums); writeFileSync(join(stage, 'SHA256SUMS.sig'), sign(null, sums, privateKey));
     writeFileSync(join(stage, 'release.json'), JSON.stringify({ version, commit: String(n).repeat(40), target: 'linux-amd64' }));
     writeFileSync(join(stage, 'vm-guest-worker.mjs'), 'w'); writeFileSync(join(stage, 'vm-readiness.py'), 'r');
+    for (const f of ['vm-broker.py', 'vm-preflight.py', 'vm-capture.py', 'vm-capture-host.py']) writeFileSync(join(stage, f), `${f} ${version}`);
     writeFileSync(p('golden', version + '.qcow2'), 'golden ' + version);
   };
   const deploy = version => writeFileSync(p('state/pds18-state.json'), JSON.stringify({ coordinator: { last: { state: 'ok', version } } }));
   const sh = (...args) => spawnSync('sh', [new URL('../../deploy/design-verifier/repin.sh', import.meta.url).pathname, ...args], {
-    encoding: 'utf8', env: { ...process.env, VERIFIER_CURRENT: p('current'), RELEASE_KEY_FILE: p('key.pem'), PATH: `${p('stubs')}:${process.env.PATH}`, CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64),
+    encoding: 'utf8', env: { ...process.env, VERIFIER_CURRENT: p('current'), ETC_RENDER: p('etc'), RENDER_BIN: p('bin'), RELEASE_KEY_FILE: p('key.pem'), PATH: `${p('stubs')}:${process.env.PATH}`, CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64),
       BASE_ARTIFACT: 'a1', BASE_IMAGE: 'unused', STATE: p('state'), BIOS: p('bios.bin'), RENDER_OPT: p('opt'), GOLDEN_DIR: p('golden'), VERIFIER_RELEASES: p('releases'),
       PIN_PATHS: `--bin ${p('bin')} --render ${p('etc')} --verifier ${p('verifier')} --runtime ${p('runtime.json')} --key ${p('key.pem')}` } });
   release('1.261216.0', 1); release('1.261217.0', 2);
@@ -151,4 +153,13 @@ test('repin.sh re-pins across a release change, refuses while the broker is busy
   // A damaged active golden is drift even though the cache and the metadata are intact.
   writeFileSync(p('opt/image.qcow2'), 'corrupt');
   assert.equal(sh('--check').status, 1);
+});
+
+test('a runtime that does not match the release build pins is never pinned', () => {
+  const f = fixture();
+  const m = measure(f.args);
+  const build = { files: { 'pnpm-lock.yaml': '100644:' + runtime.lockSha256 }, node: '22', chromium: '1', playwright: '2' };
+  assert.ok(computePin({ ...m, build }));
+  assert.throws(() => computePin({ ...m, build: { ...build, chromium: '9' } }), /build pins/);
+  assert.throws(() => computePin({ ...m, build: { ...build, files: { 'pnpm-lock.yaml': '100644:' + 'f'.repeat(64) } } }), /build pins/);
 });

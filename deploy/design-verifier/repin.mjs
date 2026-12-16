@@ -5,7 +5,7 @@
 // Write mode replaces the five files atomically, the coordinator's installation file last; --check writes nothing
 // and exits 1 when any installed file differs from what this release needs.
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 // The public key the native updater verifies releases with (deploy/design-verifier/README.md).
@@ -15,7 +15,13 @@ MCowBQYDK2VwAyEAeT+0MVUmjUvvItJGhR3rUqW5PBzvE8QbD9Uq/wjAHlQ=
 `;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const hex = (v, n) => typeof v === 'string' && new RegExp(`^[a-f0-9]{${n}}$`).test(v);
-const fileSha = path => sha(readFileSync(path));
+// Streamed: a golden may be several GiB, beyond what readFileSync accepts.
+function fileSha(path) {
+  const hash = createHash('sha256'), buffer = Buffer.allocUnsafe(1 << 20), fd = openSync(path, 'r');
+  try { for (let n; (n = readSync(fd, buffer, 0, buffer.length, null)) > 0;) hash.update(buffer.subarray(0, n)); }
+  finally { closeSync(fd); }
+  return hash.digest('hex');
+}
 
 export function verifyStage(dir, key = RELEASE_KEY) {
   const sums = readFileSync(join(dir, 'SHA256SUMS'));
@@ -42,6 +48,10 @@ export function computePin(m) {
   for (const k of ['goldenSha', 'biosSha', 'workerSha', 'probeSha', 'archiveSha'])
     if (!hex(m[k], 64)) throw new Error(`${k} is not a SHA-256`);
   if (!hex(m.publicKey, 64) || !Number.isInteger(m.clientUid) || m.clientUid <= 0) throw new Error('invalid capture client');
+  // The verifier rejects a config whose runtime differs from the release's build pins (vm-backend.mjs).
+  if (m.build && (m.build.files?.['pnpm-lock.yaml']?.split(':')[1] !== runtime.lockSha256 ||
+      ['node', 'chromium', 'playwright'].some(k => m.build[k] !== runtime[k])))
+    throw new Error('the installed renderer runtime does not match this release\'s build pins; reinstall the renderer first');
   const { version, commit, target } = m.release;
   const launch = json({ version: 1, goldenSha256: m.goldenSha, biosSha256: m.biosSha, releaseSha256: m.archiveSha,
     guestWorkerSha256: m.workerSha, runtimeSha256: sha(m.runtimeBytes), releaseCommit: commit });
@@ -63,7 +73,8 @@ export function measure(a) {
     workerSha: fileSha(join(a.stage, 'vm-guest-worker.mjs')),
     // ponytail: the stock probe is the staged readiness helper; change here if the broker pins another file.
     probeSha: fileSha(join(a.stage, 'vm-readiness.py')),
-    runtimeBytes: readFileSync(a.runtime), clientUid: Number(a.clientUid), publicKey: a.publicKey, baseArtifact: a.baseArtifact };
+    runtimeBytes: readFileSync(a.runtime), clientUid: Number(a.clientUid), publicKey: a.publicKey, baseArtifact: a.baseArtifact,
+    build: a.buildPins ? JSON.parse(readFileSync(a.buildPins, 'utf8')) : undefined };
 }
 
 export function targets(a) {
