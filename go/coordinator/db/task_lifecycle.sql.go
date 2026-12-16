@@ -36,7 +36,7 @@ LEFT JOIN LATERAL (
 WHERE ($2::text IS NULL OR t.id=$2::text)
  AND (EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:design:'||t.id||':no-pictures' AND p.state='open')
   OR t.project_id='fleet' AND t.tombstoned_at IS NULL AND t.held_by IS NULL
-   AND t.state IN ('queued','in_progress','waiting')
+   AND t.state IN ('queued','in_progress','waiting') AND NOT task_scheduled(t.state, t.not_before, now())
    AND t.completion_requirements->>'visualImpact' IN ('visual','unknown')
    AND r.state='succeeded'
    AND NOT EXISTS (SELECT 1 FROM question c WHERE c.task_id=t.id AND c.tombstoned_at IS NULL
@@ -575,6 +575,32 @@ func (q *Queries) TaskBotAcceptancesInPass(ctx context.Context, id string) ([]Ta
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskDeferredProblemWakes = `-- name: TaskDeferredProblemWakes :many
+SELECT id FROM task_wake WHERE task_id=$1::text AND kind='problem-task' AND disposition IS NULL AND next_attempt_at>now()
+`
+
+// The open Problem continuations of a task deferred to a later time (a scheduled start): task_update brings them
+// forward when the schedule changes.
+func (q *Queries) TaskDeferredProblemWakes(ctx context.Context, taskID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskDeferredProblemWakes, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1698,6 +1724,7 @@ func (q *Queries) TaskLiveCheckAttestations(ctx context.Context, taskID string) 
 const taskLivenessDue = `-- name: TaskLivenessDue :many
 SELECT t.id FROM task t
 WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL AND t.held_by IS NULL
+ AND NOT task_scheduled(t.state, t.not_before, now())
  AND t.updated_at<=$1::timestamptz
  AND ($2::text IS NULL OR t.id=$2::text)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.tombstoned_at IS NULL
@@ -1920,7 +1947,7 @@ func (q *Queries) TaskOutcomeGaps(ctx context.Context, arg TaskOutcomeGapsParams
 }
 
 const taskOutcomeInputs = `-- name: TaskOutcomeInputs :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.requirement_rows, p.proof, coalesce(p.verification_key, '')::text AS verification_key,
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, t.requirement_rows, p.proof, coalesce(p.verification_key, '')::text AS verification_key,
  EXISTS (
   SELECT 1 FROM question q
   WHERE q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
@@ -1989,6 +2016,7 @@ func (q *Queries) TaskOutcomeInputs(ctx context.Context, arg TaskOutcomeInputsPa
 			&i.Task.DeliveredResult,
 			&i.Task.AcceptanceEvidence,
 			&i.Task.HoldReason,
+			&i.Task.NotBefore,
 			&i.Task.RequirementRows,
 			&i.Proof,
 			&i.VerificationKey,
@@ -2250,6 +2278,24 @@ type TaskRecoveryReauthorizeParams struct {
 func (q *Queries) TaskRecoveryReauthorize(ctx context.Context, arg TaskRecoveryReauthorizeParams) error {
 	_, err := q.db.Exec(ctx, taskRecoveryReauthorize, arg.TaskID, arg.Deadline)
 	return err
+}
+
+const taskRecoveryRescheduled = `-- name: TaskRecoveryRescheduled :one
+SELECT EXISTS (SELECT 1 FROM audit_log WHERE target=$1::text AND field='recovery_rescheduled'
+ AND value->>'generation'=$2::text)::boolean
+`
+
+type TaskRecoveryRescheduledParams struct {
+	Target     string
+	Generation string
+}
+
+// rescheduleTaskRecovery renewed this recovery generation (task-lifecycle.md Scheduled start).
+func (q *Queries) TaskRecoveryRescheduled(ctx context.Context, arg TaskRecoveryRescheduledParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskRecoveryRescheduled, arg.Target, arg.Generation)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const taskRecoveryStart = `-- name: TaskRecoveryStart :exec

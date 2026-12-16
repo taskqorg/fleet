@@ -996,6 +996,7 @@ ON CONFLICT (id) DO NOTHING;
 -- name: TaskLivenessDue :many
 SELECT t.id FROM task t
 WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL AND t.held_by IS NULL
+ AND NOT task_scheduled(t.state, t.not_before, now())
  AND t.updated_at<=sqlc.arg(idle_before)::timestamptz
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.tombstoned_at IS NULL
@@ -1199,7 +1200,7 @@ LEFT JOIN LATERAL (
 WHERE (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND (EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:design:'||t.id||':no-pictures' AND p.state='open')
   OR t.project_id='fleet' AND t.tombstoned_at IS NULL AND t.held_by IS NULL
-   AND t.state IN ('queued','in_progress','waiting')
+   AND t.state IN ('queued','in_progress','waiting') AND NOT task_scheduled(t.state, t.not_before, now())
    AND t.completion_requirements->>'visualImpact' IN ('visual','unknown')
    AND r.state='succeeded'
    AND NOT EXISTS (SELECT 1 FROM question c WHERE c.task_id=t.id AND c.tombstoned_at IS NULL
@@ -1325,3 +1326,13 @@ SELECT EXISTS (
  SELECT 1 FROM audit_log WHERE target=sqlc.arg(target)::text AND field=sqlc.arg(field)::text
   AND value->>'repo'=sqlc.arg(repo)::text AND value->>'head'=sqlc.arg(head)::text
 )::boolean;
+
+-- name: TaskDeferredProblemWakes :many
+-- The open Problem continuations of a task deferred to a later time (a scheduled start): task_update brings them
+-- forward when the schedule changes.
+SELECT id FROM task_wake WHERE task_id=sqlc.arg(task_id)::text AND kind='problem-task' AND disposition IS NULL AND next_attempt_at>now();
+
+-- name: TaskRecoveryRescheduled :one
+-- rescheduleTaskRecovery renewed this recovery generation (task-lifecycle.md Scheduled start).
+SELECT EXISTS (SELECT 1 FROM audit_log WHERE target=sqlc.arg(target)::text AND field='recovery_rescheduled'
+ AND value->>'generation'=sqlc.arg(generation)::text)::boolean;

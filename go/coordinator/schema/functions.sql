@@ -2245,6 +2245,14 @@ AS $function$
     FROM task t WHERE t.id = task_id), false)
 $function$;
 
+CREATE OR REPLACE FUNCTION public.task_scheduled(state task_state, not_before timestamp with time zone, at timestamp with time zone)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+  SELECT state IN ('queued', 'waiting') AND coalesce(not_before > at, false)
+$function$;
+
 CREATE OR REPLACE FUNCTION public.task_site_release_retain()
  RETURNS trigger
  LANGUAGE plpgsql
