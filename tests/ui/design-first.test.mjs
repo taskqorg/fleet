@@ -189,8 +189,14 @@ test('the app import walk finds outside files that rendered sources import', asy
   const broken = { 'app/src/ok.ts': "import '../../one/a.ts';", 'app/src/bad.ts': "import '../../one/b.ts'; const = ;", 'one/a.ts': '', 'one/b.ts': '' };
   await assert.rejects(appImports(Object.keys(broken), path => broken[path]),
     error => error instanceof UnparsedSource && /app\/src\/bad\.ts/.test(error.message) && !/ok\.ts/.test(error.message));
-  // Root config files are decided nonvisual: not in the rendered-app allowlist.
-  assert.deepEqual(designImpact(['tsconfig.json', '.gitattributes'], readScenes(repository)), { affected: [], unknown: [] });
+  // The reason fits the 400-character display limit and never cuts a path.
+  const long = Array.from({ length: 6 }, (_, i) => 'app/src/' + String(i).repeat(100) + '.ts');
+  const reason = new UnparsedSource(long).message;
+  assert.ok(reason.length <= 400);
+  assert.match(reason, /\(\+\d+ more\)$/);
+  for (const path of reason.match(/app\/src\/\d+\.ts/g)) assert.ok(long.includes(path));
+  // Root config files need review (T-FLT-1136): they are in the rendered-app allowlist.
+  assert.deepEqual(designImpact(['tsconfig.json', '.gitattributes'], readScenes(repository)).unknown, ['.gitattributes', 'tsconfig.json']);
   const separators = { 'app/src/s.ts': "const a = 'x';\u2028import('../../one/u.ts');\r\nconst r = /\\//; import('../../one/v.ts');", 'one/u.ts': '', 'one/v.ts': '' };
   assert.deepEqual([...await appImports(Object.keys(separators), path => separators[path])].sort(), ['one/u.ts', 'one/v.ts']);
 });

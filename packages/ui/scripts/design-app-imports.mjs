@@ -29,7 +29,18 @@ if (!process.env.ESBUILD_BINARY_PATH && existsSync(shipped)) process.env.ESBUILD
 // (named paths) instead of counting the file as having no imports. A parser that cannot start throws, so the check
 // stays pending rather than reading as nonvisual.
 export class UnparsedSource extends Error {
-  constructor(paths) { super('Design review needed: import graph cannot be read, unparsable source: ' + paths.join(', ')); this.paths = paths; }
+  // The published reason is cut at 400 characters (verifier.mjs): list whole paths that fit, then the count of the rest.
+  constructor(paths) {
+    const head = 'Design review needed: import graph cannot be read, unparsable source: ';
+    let text = head, shown = 0;
+    for (const path of paths) {
+      const next = text + (shown ? ', ' : '') + path, rest = paths.length - shown - 1;
+      if (shown && next.length + (rest ? ` (+${rest} more)`.length : 0) > 380) break;
+      text = next; shown++;
+    }
+    super(text + (shown < paths.length ? ` (+${paths.length - shown} more)` : ''));
+    this.paths = paths;
+  }
 }
 async function specifiers(build, path, text) {
   const { metafile } = await build({ stdin: { contents: text, loader: loaders[path.split('.').at(-1)] }, bundle: false,
