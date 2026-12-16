@@ -688,3 +688,39 @@ func TestCaptureSessionTargetIndependentOfSettings(t *testing.T) {
 		}
 	}
 }
+
+// A task whose session needs the browser is never placed on a host or profile that lacks it (T-FLT-1124):
+// pds18-native/codex advertised the tool but the project grants it to other profiles only.
+func TestBrowserPlacementMissing(t *testing.T) {
+	exec := func(profiles ...string) browserExecution {
+		return &struct {
+			Profiles []string `json:"profiles"`
+			Forge    bool     `json:"forge"`
+			Tools    []string `json:"tools"`
+		}{Profiles: profiles, Tools: []string{"browser"}}
+	}
+	noBrowser := &struct {
+		Profiles []string `json:"profiles"`
+		Forge    bool     `json:"forge"`
+		Tools    []string `json:"tools"`
+	}{Tools: []string{"forge"}}
+	for _, tc := range []struct {
+		name, project, target string
+		x                     browserExecution
+		profile               string
+		hostBrowser, missing  bool
+	}{
+		{"capture, granted profile, host has tool", "cs", "dev-next", exec("claude-worker"), "claude-worker", true, false},
+		{"capture, codex outside profiles", "cs", "dev-next", exec("claude-worker"), "coding-worker-codex", true, true},
+		{"capture, host without tool", "cs", "dev-next", exec(), "claude-worker", false, true},
+		{"capture, no execution settings", "cs", "dev-next", nil, "claude-worker", true, true},
+		{"capture, execution without browser", "cs", "dev-next", noBrowser, "claude-worker", true, true},
+		{"other target, profile outside", "cs", "dev-admin", exec("claude-worker"), "codex", true, true},
+		{"other target, advisory host", "cs", "dev-admin", exec(), "codex", false, false},
+		{"no site target", "cs", "", exec("claude-worker"), "codex", true, false},
+	} {
+		if got := browserPlacementMissing(tc.project, tc.target, tc.x, tc.profile, tc.hostBrowser); got != tc.missing {
+			t.Errorf("%s: missing = %v, want %v", tc.name, got, tc.missing)
+		}
+	}
+}

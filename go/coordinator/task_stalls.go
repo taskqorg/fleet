@@ -812,9 +812,15 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 	// Compatibility settlement may already hold execution locks. The audit
 	// owns automatic admission and takes the session lock first.
 	if attemptRecovery && s.StallKind == "blocked" {
-		retried, refusal, err := tryWorkStallRecovery(q, evidence, s.Since.Time)
-		if err != nil || retried {
-			return err
+		var retried bool
+		var refusal string
+		// A missing capability is not cured by another turn on the same placement: no recovery turn is spent.
+		if s.Blocker != missingCapabilityBlocker {
+			var err error
+			retried, refusal, err = tryWorkStallRecovery(q, evidence, s.Since.Time)
+			if err != nil || retried {
+				return err
+			}
 		}
 		if refusal != "" {
 			// A refused automatic retry hands the stall to the next actor with the

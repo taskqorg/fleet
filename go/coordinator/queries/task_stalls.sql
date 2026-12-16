@@ -21,11 +21,11 @@ WITH signals AS (
       CASE WHEN age.kind <> '' THEN age.since END, CASE WHEN dp.kind <> '' THEN dp.since END)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
-    SELECT ex.id, CASE WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'Nothing delivered' ELSE coalesce(nullif(ex.data->'report'->>'summary',''),
+    SELECT ex.id, CASE WHEN ex.data->>'missingCapability' IS NOT NULL THEN 'blocked: missing capability '||(ex.data->>'missingCapability') WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'Nothing delivered' ELSE coalesce(nullif(ex.data->'report'->>'summary',''),
         CASE WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'The worker failed to start'
              WHEN ex.state='failed' THEN 'The last worker execution failed'
              ELSE 'The worker reported that the task is incomplete' END) END AS summary,
-      CASE WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'nothing_delivered'
+      CASE WHEN ex.data->>'missingCapability' IS NOT NULL THEN 'missing_capability' WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'nothing_delivered'
            WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'start'
            WHEN ex.state='failed' THEN 'failed'
            ELSE 'incomplete' END::text AS blocker,

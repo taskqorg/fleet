@@ -437,8 +437,43 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 		e["state"], e["error"] = jsonBytes("failed"), jsonBytes("Worktree observation unavailable")
 		return recordExecutionProblem(q, id, "Worktree observation unavailable")
 	}
+	// A run that never had a tool its session needs delivered nothing because it could not, not because it
+	// chose not to: end it as blocked on that capability, which automatic recovery does not retry.
+	if missing := runMissingCapability(q, id); missing != "" {
+		e["runHealth"] = jsonBytes(h)
+		e["missingCapability"] = jsonBytes(missing)
+		e["state"], e["error"] = jsonBytes("failed"), jsonBytes(missingCapabilityText(missing))
+		return recordExecutionProblem(q, id, missingCapabilityText(missing))
+	}
 	h.Work.NothingDelivered = new(true)
 	e["runHealth"] = jsonBytes(h)
 	e["state"], e["error"] = jsonBytes("failed"), jsonBytes("Nothing delivered")
 	return recordExecutionProblem(q, id, nothingDelivered)
+}
+
+const missingCapabilityBlocker = "missing_capability"
+
+func missingCapabilityText(name string) string { return "blocked: missing capability " + name }
+
+// runMissingCapability names the tool a run's session requires and the run was started without ("" when none):
+// a session with a site target needs the browser, which the executor grants only to a profile the project's
+// execution settings list. The frozen project snapshot is what the executor decided on.
+func runMissingCapability(q *Request, id string) string {
+	e, err := executionMaybe(q, id)
+	if err != nil || e == nil || e.SessionID == "" {
+		return ""
+	}
+	s, err := sessionMaybe(q, e.SessionID)
+	if err != nil || s == nil || s.SiteTargetID == "" {
+		return ""
+	}
+	profile, ok := profileOf(e.AgentConfig)
+	if !ok {
+		return ""
+	}
+	frozen := agentView[siteAccessProject](agentView[projectSnapshot](e.ProjectSnapshot).Settings)
+	if frozen.Execution == nil || browserProfileMissing(frozen.Execution.Tools, frozen.Execution.Profiles, profile.ID) {
+		return "browser"
+	}
+	return ""
 }
