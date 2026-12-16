@@ -25,10 +25,11 @@ try {
     { id: 'empty', note: null, enter: false },
     { id: 'russian-click', note: 'N', enter: false },
   ].map(test => {
-    const task = seed.task({ title: `Design rework ${test.id}`, projectId: 'fleet' });
+    let task = '', qid = '';
     const session = `designer-${test.id}`, run = `design-${test.id}`, picture = `picture-${test.id}`;
     const prompt = 'Use this layout?';
     seed.bulk(() => {
+      task = seed.task({ title: `Design rework ${test.id}`, projectId: 'fleet' });
       seed.sql(`UPDATE task SET completion_requirements='{"visualImpact":"visual"}' WHERE id=${lit(task)}`);
       seed.put('session', { id: session, taskId: task, projectId: 'fleet', directedBy: OWNER });
       seed.execution({ id: run, kind: 'agent_run', sessionId: session, taskId: task, projectId: 'fleet', state: 'succeeded',
@@ -36,13 +37,13 @@ try {
       seed.sql(`UPDATE execution SET profile_id='codex-designer', observation='confirmed' WHERE id=${lit(run)}`);
       seed.artifact({ id: picture, taskId: task, projectId: 'fleet', executionId: run, name: 'draft.png', mediaType: 'image/png',
         bytes: readFileSync('packages/ui/brand/fleet-180.png') });
+      qid = seed.question({ kind: 'operator_decision', text: prompt, taskId: task, sessionId: session, executionId: run,
+        askedBy: `execution:${run}`, options: ['draft', 'Request changes'] });
+      const data = { productChoice: { decision: prompt, onSilence: 'Implementation waits for a decision.', options: ['draft'],
+        optionDetails: { draft: { label: 'Accept this layout', effect: 'Build the proposed layout.', imageArtifactIds: [picture] } },
+        unsealedArtifacts: { draft: [picture] } } };
+      seed.sql(`UPDATE question SET addressed_to=${lit(OWNER)}, data=${lit(data)}::jsonb WHERE id=${lit(qid)}`);
     });
-    const qid = seed.question({ kind: 'operator_decision', text: prompt, taskId: task, sessionId: session, executionId: run,
-      askedBy: `execution:${run}`, options: ['draft', 'Request changes'] });
-    const data = { productChoice: { decision: prompt, onSilence: 'Implementation waits for a decision.', options: ['draft'],
-      optionDetails: { draft: { label: 'Accept this layout', effect: 'Build the proposed layout.', imageArtifactIds: [picture] } },
-      unsealedArtifacts: { draft: [picture] } } };
-    seed.sql(`UPDATE question SET addressed_to=${lit(OWNER)}, data=${lit(data)}::jsonb WHERE id=${lit(qid)}`);
     return { ...test, task, session, prompt, qid };
   });
 
@@ -81,7 +82,13 @@ try {
         await delay(100);
         received = reply();
       }
-      assert.deepEqual(received, [{ text: `Fleet reply to your question ${qid} ("${prompt}"):\nRequest changes${note === null ? '' : '\n'+note}` }], id);
+      // Keep the delivery assertion, but preserve the queue's actual state if CI times out.
+      const diagnostics = received.length ? '' : JSON.stringify({
+        wake: seed.rows(`SELECT disposition, wait_reason, attempts, next_attempt_at FROM task_wake WHERE id=${requestId}`),
+        queued: seed.rows(`SELECT state, source FROM queued_message WHERE session_id=${lit(session)} AND request_id=${requestId}`),
+        runs: seed.rows(`SELECT state, observation, wait_reason, profile_id FROM execution WHERE task_id=${lit(task)} AND kind='agent_run' ORDER BY seq`),
+      });
+      assert.deepEqual(received, [{ text: `Fleet reply to your question ${qid} ("${prompt}"):\nRequest changes${note === null ? '' : '\n'+note}` }], `${id} ${diagnostics}`);
       const pictures = lit(`design-pictures:${task}`);
       assert.deepEqual(seed.rows(`SELECT request_id FROM message WHERE request_id=${pictures}
         UNION ALL SELECT request_id FROM queued_message WHERE request_id=${pictures}`), [], id);
