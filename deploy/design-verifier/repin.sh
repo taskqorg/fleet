@@ -14,6 +14,8 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 mode=${1:-}
 repin_env=${REPIN_ENV:-/etc/fleet-render-vm/repin.env}
+if [ "$mode" = --check-env ]; then unset CLIENT_UID PUBLIC_KEY BASE_IMAGE; fi # only the file counts, never inherited values
+if [ "$mode" = --check-env ] && [ ! -r "$repin_env" ]; then echo "repin.env: $repin_env is missing or unreadable" >&2; exit 1; fi
 if [ -r "$repin_env" ]; then . "$repin_env"; fi
 # repin.sh --check-env: validate repin.env against the installed pin (capture.json) and exit; writes nothing.
 if [ "$mode" = --check-env ]; then
@@ -22,13 +24,13 @@ if [ "$mode" = --check-env ]; then
   printf '%s\n' "${PUBLIC_KEY:-}" | grep -Eq '^[0-9a-f]{64}$' || { echo "repin.env: PUBLIC_KEY must be 64 lowercase hex characters" >&2; bad=1; }
   if [ -n "${BASE_IMAGE:-}" ] && [ ! -f "$BASE_IMAGE" ]; then echo "repin.env: BASE_IMAGE $BASE_IMAGE does not exist (unset it to build from the golden the broker opens)" >&2; bad=1; fi
   pinned=${RENDER_BIN:-${RENDER_OPT:-/opt/fleet-render-vm}/bin}/capture.json
-  if [ -f "$pinned" ]; then
+  if [ ! -f "$pinned" ]; then
+    echo "repin.env: $pinned not found; the values cannot be compared with the hand pin" >&2; bad=1
+  else
     uid=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).clientUid)' "$pinned") || uid=
     key=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).publicKey)' "$pinned") || key=
     [ "${CLIENT_UID:-}" = "$uid" ] || { echo "repin.env: CLIENT_UID ${CLIENT_UID:-} differs from clientUid $uid in $pinned" >&2; bad=1; }
     [ "${PUBLIC_KEY:-}" = "$key" ] || { echo "repin.env: PUBLIC_KEY differs from publicKey in $pinned" >&2; bad=1; }
-  else
-    echo "repin.env: $pinned not found; only its format was checked" >&2
   fi
   [ "$bad" = 0 ] && echo "repin.env is valid"
   exit "$bad"
@@ -111,7 +113,7 @@ runtime_json() {
     mkdir -p "$(dirname "$cached")"
     sh "$here/build-golden.sh" --extract "$1" /opt/fleet-design-runtime/runtime.json "$cached.new" && mv -f "$cached.new" "$cached" || {
       rm -f "$cached.new"
-      echo "no renderer runtime.json: not at $rtdir/runtime.json (renderer not installed, used only to build) and not at /opt/fleet-design-runtime/runtime.json inside golden $1" >&2
+      echo "no renderer runtime.json: not at /opt/fleet-design-runtime/runtime.json inside golden $1 (the pinned runtime source), and not at $rtdir/runtime.json (an installed renderer only replaces it when a golden is built)" >&2
       return 1
     }
   fi

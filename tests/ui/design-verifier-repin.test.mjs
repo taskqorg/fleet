@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, lstatSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, lstatSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -165,8 +165,8 @@ case "$1" in --connect=*) for a; do img=$a; done; printf %s "$img" > "${p('nbd.i
   stub('mountpoint', `[ -e "${p('mounted')}" ]`);
   stub('modprobe', 'exit 0'); stub('udevadm', 'exit 0');
   // The shadow tools: groupadd and useradd refuse an existing id the way the real ones do.
-  stub('groupadd', `echo "groupadd $*" >> "${p('accounts.log')}"; while [ $# -gt 0 ]; do case "$1" in --root) r=$2; shift;; esac; n=$1; shift; done
-grep -q ':990:' "$r/etc/group" && exit 4; echo "$n:x:990:" >> "$r/etc/group"`);
+  stub('groupadd', `echo "groupadd $*" >> "${p('accounts.log')}"; o=; while [ $# -gt 0 ]; do case "$1" in --root) r=$2; shift;; -o) o=1;; esac; n=$1; shift; done
+[ -z "$o" ] && grep -q ':990:' "$r/etc/group" && exit 4; echo "$n:x:990:" >> "$r/etc/group"`);
   stub('useradd', `echo "useradd $*" >> "${p('accounts.log')}"; while [ $# -gt 0 ]; do case "$1" in --root) r=$2; shift;; esac; n=$1; shift; done
 grep -q "^$n:" "$r/etc/passwd" && exit 9; echo "$n:x:990:990::/:/usr/sbin/nologin" >> "$r/etc/passwd"`);
   seed(p('seed')); image(p('base.qcow2'));
@@ -643,7 +643,7 @@ test('a golden without a renderer runtime is named with its path, and the runtim
   w.deploy('1.261216.0');
   r = spawnSync('sh', [w.extract('1.261216.0')], { encoding: 'utf8', env });
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /no renderer runtime\.json: not at .*no-renderer\/runtime\.json .*and not at \/opt\/fleet-design-runtime\/runtime\.json inside golden/);
+  assert.match(r.stderr, /no renderer runtime\.json: not at \/opt\/fleet-design-runtime\/runtime\.json inside golden .*and not at .*no-renderer\/runtime\.json/);
   assert.equal(existsSync(w.p('golden/cache/1.261216.0.qcow2')), false, 'nothing was built');
   // An installed renderer supplies the runtime itself: a base without one is not a reason to stop.
   { const r2 = spawnSync('sh', [w.p('base/releases/v1.261216.0/deploy/design-verifier/repin.sh')], { encoding: 'utf8', env: { ...env, RUNTIME_DIR: w.p('runtime') } });
@@ -655,6 +655,19 @@ test('a golden without a renderer runtime is named with its path, and the runtim
   assert.equal(r.status, 0, r.stderr);
   assert.equal(spawnSync('sh', [w.p('base/current/deploy/design-verifier/repin.sh'), '--check'], { encoding: 'utf8', env }).status, 0);
   assert.equal(w.pinned(), '1.261216.0');
+});
+
+test('a cached golden without a runtime names its own path first, whatever renderer is installed', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const prev = seed0(w);
+  rmSync(join(prev.tree, 'opt/fleet-design-runtime/runtime.json'));
+  mkdirSync(w.p('golden/cache'), { recursive: true });
+  writeFileSync(w.p('golden/cache/1.261216.0.qcow2'), prev.tree);
+  w.deploy('1.261216.0');
+  const r = spawnSync('sh', [w.extract('1.261216.0')], { encoding: 'utf8', env: w.env });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /not at \/opt\/fleet-design-runtime\/runtime\.json inside golden .*, and not at .*runtime\/runtime\.json/);
 });
 
 test('a cached golden needs no base image and no installed renderer', () => {
@@ -677,11 +690,14 @@ test('repin.sh --check-env accepts the values of the hand pin and names every wr
   w.release('1.261216.0', 1);
   const script = new URL('../../deploy/design-verifier/repin.sh', import.meta.url).pathname;
   const check = env => spawnSync('sh', [script, '--check-env'], { encoding: 'utf8', env: { ...w.env, ...env } });
-  // No pin yet: only the format is checked.
-  let r = check({}); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /repin\.env is valid/);
+  // No hand pin to compare with: never valid. A missing file is never valid, whatever the environment holds.
+  let r = check({}); assert.equal(r.status, 1); assert.match(r.stderr, /capture\.json not found/);
+  rmSync(w.p('etc/repin.env'));
+  r = check({ CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64) }); assert.equal(r.status, 1); assert.match(r.stderr, /missing or unreadable/);
+  writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1001\nPUBLIC_KEY=${'e'.repeat(64)}\n`);
   // The hand pin: capture.json carries the CLIENT_UID and PUBLIC_KEY the env must repeat.
   writeFileSync(w.p('bin/capture.json'), JSON.stringify({ clientUid: 1001, publicKey: 'e'.repeat(64) }));
-  assert.equal(check({}).status, 0);
+  r = check({}); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /repin\.env is valid/);
   writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1002\nPUBLIC_KEY=${'f'.repeat(64)}\nBASE_IMAGE=${w.p('missing.qcow2')}\n`);
   r = check({});
   assert.equal(r.status, 1);
@@ -694,22 +710,62 @@ test('repin.sh --check-env accepts the values of the hand pin and names every wr
   assert.match(r.stderr, /PUBLIC_KEY must be 64 lowercase hex/);
 });
 
-test('a failed provisioning step fails the build and publishes nothing; the pin follows the golden, not a changed renderer', () => {
+test('gid 990 under another name does not fail the build; a failed provisioning step fails it and publishes nothing', () => {
   const w = world();
   w.release('1.261216.0', 1);
-  // GID 990 is taken under another name and the worker is absent: groupadd fails, so the build must too.
+  const stage = w.releases['1.261216.0'].stage;
   const prev = seed0(w, { account: false });
   writeFileSync(join(prev.tree, 'etc/group'), 'root:x:0:\nother:x:990:\n');
+  const ok = w.p('golden/other-name.qcow2');
+  let r = spawnSync('sh', [build, stage, prev.image, ok], { encoding: 'utf8', env: w.env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(join(readFileSync(ok, 'utf8'), 'etc/group'), 'utf8'), /fleet-render-worker:x:990:/);
+  assert.match(readFileSync(join(readFileSync(ok, 'utf8'), 'etc/passwd'), 'utf8'), /^fleet-render-worker:/m);
+  // Any other provisioning failure (the user id is taken, so useradd refuses) fails the build.
+  writeFileSync(join(prev.tree, 'etc/passwd'), 'root:x:0:0::/root:/bin/sh\nfleet-render-worker2:x:0:0::/:/bin/sh\n');
+  writeFileSync(w.p('stubs/useradd'), '#!/bin/sh\nexit 9\n', { mode: 0o755 });
   const out = w.p('golden/failed.qcow2');
-  const r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, out], { encoding: 'utf8', env: w.env });
+  r = spawnSync('sh', [build, stage, prev.image, out], { encoding: 'utf8', env: w.env });
   assert.notEqual(r.status, 0);
   assert.equal(existsSync(out), false);
   assert.equal(existsSync(`${out}.new`), false);
-  // The renderer is updated after the golden was built: the pin still measures the golden's own runtime.
+});
+
+test('a runtime copy that fails fails the build', { skip: process.getuid() === 0 }, () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const prev = seed0(w);
+  chmodSync(w.p('runtime/x'), 0);
+  const out = w.p('golden/copy.qcow2');
+  const r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, out], { encoding: 'utf8', env: w.env });
+  chmodSync(w.p('runtime/x'), 0o644);
+  assert.notEqual(r.status, 0);
+  assert.equal(existsSync(out), false);
+});
+
+test('the pin measures the golden, not the renderer changed after the golden was staged; a golden link never reads host bytes', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const cached = w.p('golden/cache/1.261216.0.qcow2');
+  mkdirSync(w.p('golden/cache'), { recursive: true });
+  assert.equal(spawnSync('sh', [build, w.releases['1.261216.0'].stage, seed0(w).image, cached], { env: w.env }).status, 0);
+  // The renderer is reinstalled with other bytes (same build pins) before the first write.
+  writeFileSync(w.p('runtime/runtime.json'), JSON.stringify({ ...runtime, fontSha256: 'f'.repeat(64) }));
   w.deploy('1.261216.0');
-  assert.equal(w.run(w.extract('1.261216.0')).status, 0);
-  writeFileSync(w.p('runtime/runtime.json'), JSON.stringify({ ...runtime, chromium: '9' }));
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  const r = w.run(w.extract('1.261216.0'));
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(w.p('etc/capture-installation.json'))).runtime, runtime);
   assert.equal(w.repin('--check').status, 0);
+  // A runtime.json that links to an absolute host path is refused, not read from the host.
+  const t = seed0(w);
+  writeFileSync(w.p('host-runtime.json'), JSON.stringify({ ...runtime, chromium: '9' }));
+  rmSync(join(t.tree, 'opt/fleet-design-runtime/runtime.json'));
+  symlinkSync(w.p('host-runtime.json'), join(t.tree, 'opt/fleet-design-runtime/runtime.json'));
+  const dest = w.p('extracted.json');
+  const x = spawnSync('sh', [build, '--extract', t.image, '/opt/fleet-design-runtime/runtime.json', dest], { encoding: 'utf8', env: w.env });
+  assert.notEqual(x.status, 0);
+  assert.equal(existsSync(dest), false);
 });
 
 test('a release.json without a valid 40-hex commit is never pinned', () => {

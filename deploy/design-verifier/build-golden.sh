@@ -61,13 +61,21 @@ with_tree() {
   return 1
 }
 
-extract_file() { cp "$TREE$SRC" "$DEST"; }
+# A link inside the guest is resolved by the host: refuse any path that leaves the guest root, never read host bytes.
+extract_file() {
+  real=$(readlink -f "$TREE$SRC") || return 1
+  case "$real" in "$TREE"/*) ;; *) echo "$SRC in the guest resolves outside the guest root ($real)" >&2; return 1 ;; esac
+  [ -f "$real" ] || return 1
+  cp "$real" "$DEST"
+}
 
 provision() {
   R=$TREE
   rt=$R/opt/fleet-design-runtime
   if [ -n "$runtime" ]; then
-    rm -rf "$rt"; mkdir -p "$rt"; tar -C "$runtime" -cf - . | tar -C "$rt" -xf - --no-same-owner
+    # Two steps, so a failing creating tar (a file changed while read) fails the build too.
+    tar -C "$runtime" -cf "$work/runtime.tar" .
+    rm -rf "$rt"; mkdir -p "$rt"; tar -C "$rt" -xf "$work/runtime.tar" --no-same-owner
   fi
   [ -f "$rt/runtime.json" ] || { echo "the guest holds no renderer runtime: missing $rt/runtime.json in $base (install the renderer or set RUNTIME_DIR)" >&2; return 1; }
   rels=$R/opt/fleet-design-verifier/releases
@@ -76,7 +84,8 @@ provision() {
   mkdir -p "$rels/v$version"
   tar -xzf "$work/release.tgz" -C "$rels/v$version" --no-same-owner
   ln -sfn "/opt/fleet-design-verifier/releases/v$version" "$R/opt/fleet-design-verifier/current"
-  grep -q '^fleet-render-worker:' "$R/etc/group" || groupadd --root "$R" -g 990 fleet-render-worker
+  # -o: gid 990 may already belong to another group in the guest; the units name this group and need the number 990.
+  grep -q '^fleet-render-worker:' "$R/etc/group" || groupadd --root "$R" -o -g 990 fleet-render-worker
   grep -q '^fleet-render-worker:' "$R/etc/passwd" || useradd --root "$R" -u 990 -g fleet-render-worker -M -s /usr/sbin/nologin fleet-render-worker
   dv=$rels/v$version/deploy/design-verifier
   sd=$R/etc/systemd/system
