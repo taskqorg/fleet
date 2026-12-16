@@ -382,6 +382,14 @@ Projects define operations and transition conditions; shared state meanings do n
 
 After execution failure, retain the error and follow project rules: continue automatically where safe and authorized, wait for a required decision, or mark the task failed when work ends without a result or a retained installation. A historical failed task can leave Failed only through the installed-delivery recovery control.
 
+### Scheduled start
+
+A task carries an optional `notBefore` (UTC, RFC 3339), set with `task_create` or `task_update`; an empty `notBefore` in `task_update` clears it. A task that measures something over time uses it to wait for its window.
+
+- Before `notBefore` the queue does not start the task and the stall pass records no stall for it, so a waiting task raises no Problem and no automatic retry runs. Views show the wait reason `scheduled until <time> UTC` for a `queued` or `waiting` task; `notBefore` itself is returned as `notBefore`.
+- Rescheduling a `waiting` task with `task_update {notBefore}` keeps its state. When the time passes, the stall pass sees it again and the recovery retry runs: the new `notBefore` is part of the retry signature, so the earlier "same blocker already retried" refusal no longer applies.
+- A `waiting` task can be held with `task_hold` (see [fleet-pm-agent.md §4](../designs/fleet-pm-agent.md)); release returns it to `waiting`. A task waiting for its review replan cannot be held.
+
 ### Task retry
 
 Owner decision (2026-12-14, brainstorm round 1 item 5, "implement"; operator authority added 2026-12-15, T-FLT-1074). Built.

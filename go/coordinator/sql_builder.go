@@ -1115,9 +1115,12 @@ var sqlRunBudgetRuns = `(SELECT (pb.data->>'count')::bigint FROM problem pb WHER
 	`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind<>'tool_run' AND e.state IN ('preparing','running') AND e.tombstoned_at IS NULL) ` +
 	`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id=t.id AND e.state IN ('preparing','running') AND e.tombstoned_at IS NULL) LIMIT 1) AS run_budget_runs`
 
+// sqlScheduledWait: scheduledWait (tasks.go) for a task row t.
+const sqlScheduledWait = `CASE WHEN t.not_before > now() AND t.state IN ('queued','waiting') THEN 'scheduled until ' || to_char(t.not_before AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC' ELSE t.wait_reason END`
+
 // sqlTaskListCols: the columns of taskListDBRow (tasks.go), then its group key g and sort key sk. last_started_at: the
 // latest agent turn's start (index execution_task_seq), so a row shows the time since the latest attempt.
-var sqlTaskListCols = "t.id,t.code,t.project_id,t.title,t.state::text AS state,t.pause_reason,t.held_by,t.held_by_name,t.hold_reason,t.wait_reason,t.priority," +
+var sqlTaskListCols = "t.id,t.code,t.project_id,t.title,t.state::text AS state,t.pause_reason,t.held_by,t.held_by_name,t.hold_reason," + sqlScheduledWait + " AS wait_reason,t.priority," +
 	sqlJSONTime("t.created_at") + " AS created_at," + sqlJSONTime("t.updated_at") + " AS updated_at,d.agent,d.host," +
 	sqlJSONTime("d.started_at") + " AS started_at,coalesce(d.open_questions,0)::bigint AS open_questions," + sqlJSONTime("t.state_at") +
 	" AS state_at,coalesce(d.executions,0)::bigint AS executions,d.last_agent," +

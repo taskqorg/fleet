@@ -931,7 +931,11 @@ func stallRetrySignature(q *Request, t db.Task, key workStallKey, latest db.Task
 		Class, Problem string
 		Connection     *contract.WorkerBlockedConnection
 		Progress       []string
+		NotBefore      string `json:",omitempty"` // a new schedule is new progress: the blocker may be retried once
 	}{Class: key.Blocker, Problem: deref(latest.Problem), Progress: progress}
+	if t.NotBefore != nil {
+		evidence.NotBefore = t.NotBefore.UTC().Format(time.RFC3339)
+	}
 	if run.Report != nil {
 		evidence.Connection = run.Report.BlockedConnection
 	}

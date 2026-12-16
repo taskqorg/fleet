@@ -1791,7 +1791,8 @@ CREATE TABLE task (
   "normalized_title" text,
   "delivered_result" jsonb,
   "acceptance_evidence" jsonb,
-  "hold_reason" text
+  "hold_reason" text,
+  "not_before" timestamp with time zone
 );
 CREATE TABLE task_create_request (
   "requested_by" text NOT NULL,

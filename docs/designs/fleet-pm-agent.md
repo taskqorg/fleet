@@ -149,8 +149,8 @@ Repository questions require inspection of the selected repository. Task search 
 
 | Call | From | Result |
 | --- | --- | --- |
-| `task_hold` | `queued` | `paused`, reason `held` |
-| `task_hold` | `in_progress`, `waiting`, `paused` | 409 "Task <state> cannot hold" (running work is paused, not held) |
+| `task_hold` | `queued`, `waiting` | `paused`, reason `held` (a `waiting` task returns to `waiting` on release) |
+| `task_hold` | `in_progress`, `paused`, or `waiting` for its review replan | 409 "Task <state> cannot hold" (running work is paused, not held) |
 | `task_release` | `paused` + `held` | back to `queued` |
 | `task_release` | `paused` + null | 409 "Paused by a person: resume it" |
 | UI resume (`task_update {action: resume}`) | `paused` + `held` | same as release |

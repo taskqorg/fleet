@@ -146,6 +146,7 @@ WITH signals AS (
   ) dp ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
+    AND (t.not_before IS NULL OR t.not_before <= sqlc.arg(now_at)::timestamptz)
     AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
 )
 SELECT * FROM signals WHERE stall_kind <> '' ORDER BY task_id;

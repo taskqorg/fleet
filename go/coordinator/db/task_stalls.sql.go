@@ -552,6 +552,7 @@ WITH signals AS (
   ) dp ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
+    AND (t.not_before IS NULL OR t.not_before <= $2::timestamptz)
     AND ($7::text IS NULL OR t.id=$7::text)
 )
 SELECT task_id, project_id, code, title, execution_id, question_id, question_kind, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
