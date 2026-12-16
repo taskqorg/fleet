@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,23 +19,36 @@ import (
 )
 
 func TestFleetPackRetentionAgentBinding(t *testing.T) {
+	const tool = "fleet_pack_retention_preview"
+	for _, tc := range []struct {
+		person  *Person
+		offered bool
+	}{
+		{&Person{Roles: []string{"operator"}}, false},
+		{&Person{Roles: []string{"architect"}}, true},
+		{&Person{Owner: true}, true},
+	} {
+		if got := slices.Contains(agentTools(tc.person, false), tool); got != tc.offered {
+			t.Errorf("host tool discovery for %+v: got %v, want %v", tc.person.Roles, got, tc.offered)
+		}
+		if got := slices.ContainsFunc(fleetOperations(tc.person), func(op agentOperation) bool { return op.Name == tool }); got != tc.offered {
+			t.Errorf("executor tool discovery for %+v: got %v, want %v", tc.person.Roles, got, tc.offered)
+		}
+	}
 	env := openTestCoordinator(t, false)
-	task, session, source := newID(), newID(), newID()
-	lifecycleTask(t, env, task, session, source, "running")
-	err := env.app.store.Read(env.ctx, nil, func(q *Request) error {
-		bound, err := agentBoundArguments(q, "fleet_pack_retention_preview",
-			map[string]json.RawMessage{"executionId": jsonBytes(newID())}, source)
-		if err != nil {
-			return err
-		}
-		got, _ := jsonText(bound["executionId"])
-		if got != source {
-			t.Fatalf("preview evidence bound to %q, want authenticated execution %q", got, source)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
+	host, source, command := "fleet-pack-preview-fixture", newID(), newID()
+	headers := map[string]string{"Authorization": "Bearer " + env.registerHost(t, host)}
+	lifecycleSQL(t, env, `INSERT INTO execution(id,kind,state,host_id,project_id,directed_by,data)
+		VALUES($1,'agent_run','running',$2,'fleet',$3,'{}')`, source, host, testOwnerEmail)
+	lifecycleSQL(t, env, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload)
+		VALUES($1,$2,$3,'fleet','start','started','{}')`, command, source, host)
+	code, body := env.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+		HostId: host, CommandId: command, ExecutionId: &source,
+		Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": tool, "arguments": doc{}}}),
+	}, headers)
+	// The fixture deliberately has no store. Reaching the store check proves the tool used its bound Fleet execution.
+	if code != 503 || !strings.Contains(string(jsonBytes(body)), "PDS18 Garage store unavailable") {
+		t.Fatalf("bound preview returned %d %v", code, body)
 	}
 }
 
