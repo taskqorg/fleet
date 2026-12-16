@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	neturl "net/url"
 	"slices"
 	"strings"
 	"time"
@@ -797,6 +798,12 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if reply && lease.IsZero() {
 		return "pending owner answer", now.Add(5 * time.Second), nil
 	}
+	if e != nil && !reply && taskAwaitingRecovery(t) && latest.State == db.ExecutionStateCancelled {
+		// The unreconciled-reply guard decides first, ahead of lease expiry and the delivery observation.
+		if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
+			return "technical recovery blocked", time.Time{}, err
+		}
+	}
 	if proof.TaskID == "" && deref(t.WaitReason) == deliveredResult && len(t.DeliveredResult) > 0 {
 		_, err := settleIdleTask(q, t.ID)
 		return deliveredResult, time.Time{}, err
@@ -834,6 +841,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 				return settleExpiredRecovery(q, now, lease, t, latest, reviewEvidence)
 			}
 		}
+		if retainedFailed && !reply && !pr.Delivered && !pr.RollbackConfirmed && deref(proof.ProjectID) == deref(t.ProjectID) {
+			if woke, disposition, due, err := autoWakeFailedDelivery(q, now, t, e, recovery); err != nil || woke {
+				return disposition, due, err
+			}
+		}
 		disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, false)
 		if err != nil || !due.IsZero() || lease.IsZero() || taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return disposition, due, err
@@ -854,6 +866,15 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", time.Time{}, err
 	}
 	switch {
+	case stage == contract.DeliveryStagePrOpen && lease.IsZero() && !reply && e != nil && taskAwaitingRecovery(t) &&
+		latest.State == db.ExecutionStateCancelled:
+		// Wake order: replay guard and pending reply, then the delivery observation (a retained proof, an expired
+		// lease), then this idle change, then the restart. Only an unproven idle change of a stopped task with no
+		// pending reply and no expired lease surfaces here; it blocks the retry, so name it instead of polling it.
+		if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
+			return "technical recovery blocked", time.Time{}, err
+		}
+		return "idle pull request", time.Time{}, taskRecoveryProblem(q, t, latest.ID, deref(latest.SessionID), idlePR, "delivery")
 	case deliveryInFlight(stage) || (lease.IsZero() && taskDeliveryPending(stage)):
 		return "delivery in progress", now.Add(time.Minute), nil
 	case !lease.IsZero():
@@ -875,6 +896,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 		return settleExpiredRecovery(q, now, lease, t, latest, reason)
 	case stage == contract.DeliveryStagePrFailed || stage == contract.DeliveryStageMqFailed:
+		if woke, disposition, due, err := autoWakeFailedDelivery(q, now, t, e, recovery); err != nil || woke {
+			return disposition, due, err
+		}
 		return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e, "Delivery checks failed. Inspect the existing pull request before authorizing corrective work.")
 	case stage != "":
 		offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
@@ -890,6 +914,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if refused, err := taskRetryRefused(q, t.ID, latest.ID); err != nil || refused {
 		return "retry prerequisite", time.Time{}, err
+	}
+	if started, disposition, due, err := restartAwaitingRecovery(q, now, t, e, latest, recovery); err != nil || started {
+		return disposition, due, err
 	}
 	opened, err := settleIdleTask(q, t.ID)
 	if err != nil || opened {
@@ -1106,8 +1133,10 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 			return "", time.Time{}, err
 		}
 	}
-	return "recovery turn preparing", now.Add(5 * time.Second), nil
+	return recoveryTurnPreparing, now.Add(5 * time.Second), nil
 }
+
+const recoveryTurnPreparing = "recovery turn preparing"
 
 func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery) (db.TaskRecovery, []string, error) {
 	if r.TaskID == "" {
@@ -1150,7 +1179,238 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 	if reason != "" {
 		input += "\n\nRequested recovery reason:\n" + reason
 	}
+	if cause := failedDeliveryCause(q, t); cause != "" {
+		input += "\n\n" + cause + " Read the current forge status and the exact-head CI logs, fix the cause on the published branch and publish the next head through the managed route."
+	}
 	return admitBudgetedTaskContinuation(q, t, s, requestID, input, progress, reason != "")
+}
+
+// failedChange is the task's change at a failed delivery stage: its stage, repository, branch, head, link and the
+// delivery cache key of its own forge when the forge observed it.
+type failedChange struct {
+	stage                        contract.DeliveryStage
+	repo, branch, head, url, key string
+}
+
+// failedDeliveryChange identifies the change of the task's failed delivery stage. The change comes from the retained
+// proof, else from the publishing records; the forge observation of the same change names the head that failed now.
+func failedDeliveryChange(q *Request, t db.Task) (failedChange, bool) {
+	stage, err := pendingRecoveryDeliveryStage(q, t)
+	if err != nil || !failedRecoveryDeliveryStage(stage) {
+		return failedChange{}, false
+	}
+	c := failedChange{stage: stage}
+	if proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); err == nil && deref(proof.ProjectID) == deref(t.ProjectID) {
+		if pr, err := scopedRetainedDelivery(q, proof); err == nil && pr.Repo != "" && pr.HeadSHA != "" &&
+			failedRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) {
+			c.repo, c.branch, c.head, c.url = pr.Repo, pr.Branch, pr.HeadSHA, pr.URL
+		}
+	}
+	if c.head == "" {
+		// The newest publishing record first (TaskDeliveryForgeRefs is ordered newest first).
+		if refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID}); err == nil && len(refs) > 0 {
+			c.repo, c.branch, c.head = refs[0].Repo, refs[0].Branch, refs[0].HeadSha
+		}
+	}
+	// The forge observation of this task's own change names the head that failed now, and its repository,
+	// branch, host and link when no publishing record names the change yet.
+	if k, item, ok := observedFailedChange(q, t, c.repo, c.branch, c.url); ok {
+		c.key, c.repo, c.branch, c.head = k, item.Repo, deref(item.Branch), deref(item.HeadSha)
+		if c.url == "" {
+			c.url = item.Url
+		}
+	}
+	return c, true
+}
+
+// failedDeliveryWakeField marks the automatic worker wake of one failed head (repository and head): at most one per
+// head, so a head that keeps failing never spends the run budget again; a new head earns its own wake.
+const failedDeliveryWakeField = "failed_delivery_wake"
+
+// autoWakeFailedDelivery starts a recovery turn for a failed delivery stage without waiting for the observer or an
+// operator retry. It runs once per failed head, after the replay guard, through the ordinary recovery budget (the
+// recovery ladder and the task run budget). It reports false when the head is unknown or already woken.
+func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecution, r db.TaskRecovery) (bool, string, time.Time, error) {
+	if e == nil {
+		return false, "", time.Time{}, nil
+	}
+	c, ok := failedDeliveryChange(q, t)
+	if !ok || c.repo == "" || c.head == "" {
+		return false, "", time.Time{}, nil
+	}
+	woken, err := q.db().TaskFailedDeliveryWoken(q.ctx(), db.TaskFailedDeliveryWokenParams{
+		Target: "task:" + t.ID, Field: failedDeliveryWakeField, Repo: c.repo, Head: c.head,
+	})
+	if err != nil || woken {
+		return false, "", time.Time{}, err
+	}
+	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, strPtr(e.SessionID)); err != nil || blocked {
+		return true, "technical recovery blocked", time.Time{}, err
+	}
+	disposition, due, err := recoverMissingTaskResult(q, now, t, e, r)
+	if err == nil && disposition == recoveryTurnPreparing {
+		// Only an admitted turn spends the head's wake; a busy conversation retries on the next wake.
+		err = audit(q, "task:"+t.ID, failedDeliveryWakeField, nil,
+			map[string]string{"repo": c.repo, "branch": c.branch, "head": c.head, "stage": string(c.stage)},
+			auditExtra{ProjectID: t.ProjectID})
+	}
+	return true, disposition, due, err
+}
+
+// stoppedTurnRestartField marks the automatic restart after one stopped turn: at most one per stopped execution.
+const stoppedTurnRestartField = "stopped_turn_restart"
+
+// failedDeliveryCause names the change whose delivery stage failed and what the last forge read showed for
+// that exact change (same repository, branch and head, never the request number alone): a failed or cancelled
+// GitLab head pipeline with its link, a rebase or conflict requirement, a failed GitHub check run with its link,
+// or a merge-queue drop. The change comes from the retained proof, else from the publishing records.
+func failedDeliveryCause(q *Request, t db.Task) string {
+	c, ok := failedDeliveryChange(q, t)
+	if !ok {
+		return ""
+	}
+	stage, repo, branch, head, url, key := c.stage, c.repo, c.branch, c.head, c.url, c.key
+	cause := "its checks failed, the merge queue dropped it or it needs a rebase"
+	if stage == contract.DeliveryStageMqFailed {
+		cause = "the merge queue dropped it after its queue checks failed"
+	}
+	if head == "" {
+		return fmt.Sprintf("The task's published change failed delivery at stage %s: %s.", stage, cause)
+	}
+	deliveryMu.Lock()
+	for k, r := range deliveryLast.repos {
+		// Only the cache entry of the change's own forge: the observed one, else the one its link or repository names.
+		if key != "" && k != key || key == "" && !changeForgeKey(k, repo, url, deliveryLast.repos) {
+			continue
+		}
+		gitlab := strings.HasPrefix(k, "gitlab:")
+		if stage == contract.DeliveryStagePrFailed && gitlab {
+			cause = "its head needs a rebase or has conflicts with the target, or its pipeline failed"
+		}
+		for _, rev := range r.ci.Changes {
+			if rev.Branch != branch || rev.Head != head {
+				continue
+			}
+			if p := rev.Pipeline; p != nil && p.SHA == head && (p.Status == "failed" || p.Status == "canceled") {
+				cause = fmt.Sprintf("its head pipeline %d %s", p.ID, p.Status)
+				if base, _, ok := strings.Cut(url, "/-/merge_requests/"); ok {
+					cause += fmt.Sprintf(" (log: %s/-/pipelines/%d)", base, p.ID)
+				} else if host, _, ok := strings.Cut(strings.TrimPrefix(k, "gitlab:"), "/"); ok && gitlab {
+					cause += fmt.Sprintf(" (log: https://%s/%s/-/pipelines/%d)", host, repo, p.ID)
+				}
+			}
+		}
+		if gitlab && stage == contract.DeliveryStagePrFailed && !strings.HasPrefix(cause, "its head pipeline") {
+			// The same forge read records the merge status of this exact head: name a rebase or conflicts.
+			if host, _, ok := strings.Cut(strings.TrimPrefix(k, "gitlab:"), "/"); ok {
+				if b, found, ambiguous := lookupDeliveryBaseByHead(deref(t.ProjectID), "gitlab", host, repo, branch, head); found && !ambiguous {
+					switch b.obs.Class {
+					case baseStateConflict:
+						cause = "its head has conflicts with the target (merge status " + b.obs.Raw + ")"
+					case baseStateBehind:
+						cause = "its head needs a rebase onto the target (merge status " + b.obs.Raw + ")"
+					}
+				}
+			}
+		}
+		if !gitlab && stage == contract.DeliveryStagePrFailed {
+			// The newest failed run of the head whose workflow has no later non-failed run.
+			var shown ghRun
+			for _, run := range r.ci.Runs {
+				if run.HeadSHA != head || run.Event != "pull_request" || !failedRequiredCI(run.Conclusion) {
+					continue
+				}
+				superseded := slices.ContainsFunc(r.ci.Runs, func(o ghRun) bool {
+					return o.HeadSHA == head && o.Event == "pull_request" && o.Workflow == run.Workflow &&
+						!failedRequiredCI(o.Conclusion) && o.UpdatedAt > run.UpdatedAt
+				})
+				if !superseded && run.UpdatedAt >= shown.UpdatedAt {
+					shown = run
+				}
+			}
+			if shown.ID != 0 {
+				cause = fmt.Sprintf("its head check run failed (log: https://github.com/%s/actions/runs/%d)", repo, shown.ID)
+			}
+		}
+	}
+	deliveryMu.Unlock()
+	where := repo + " branch " + branch
+	if url != "" {
+		where = url + " (branch " + branch + ")"
+	}
+	return fmt.Sprintf("The task's published change %s at head %s failed delivery at stage %s: %s.", where, head, stage, cause)
+}
+
+// changeForgeKey: whether delivery cache key k is the forge of the change in repository repo with link url. GitHub
+// keys are the repository; GitLab keys are "gitlab:<host>/<repository>". A GitLab key must match the link's host, or
+// be the only GitLab key of that repository when there is no link: another host's same path is another change.
+func changeForgeKey(k, repo, url string, repos map[string]*deliveryRepo) bool {
+	if repo == "" || k != repo && !strings.HasSuffix(k, "/"+repo) {
+		return false
+	}
+	if !strings.HasPrefix(k, "gitlab:") {
+		// A GitHub key never stands for a GitLab merge request or a change on another host.
+		host := urlHost(url)
+		return k == repo && !strings.Contains(url, "/-/merge_requests/") && (host == "" || strings.EqualFold(host, "github.com"))
+	}
+	if host := urlHost(url); host != "" {
+		return k == "gitlab:"+host+"/"+repo
+	}
+	n := 0
+	for o := range repos {
+		if strings.HasPrefix(o, "gitlab:") && strings.HasSuffix(o, "/"+repo) {
+			n++
+		}
+	}
+	return n == 1
+}
+
+func urlHost(raw string) string {
+	if u, err := neturl.Parse(raw); err == nil {
+		return u.Host
+	}
+	return ""
+}
+
+// observedFailedChange: the cached forge item at a failed stage of the task's change: the same repository and branch
+// on the change's own forge when a record names it, else an item whose session branch belongs to this task. Several
+// distinct observed heads leave the change unresolved.
+func observedFailedChange(q *Request, t db.Task, repo, branch, url string) (string, contract.DeliveryItem, bool) {
+	type hit struct {
+		key  string
+		item contract.DeliveryItem
+	}
+	var hits []hit
+	deliveryMu.Lock()
+	for k, r := range deliveryLast.repos {
+		for _, item := range r.items {
+			if !failedRecoveryDeliveryStage(item.Stage) || deref(item.HeadSha) == "" || deref(item.Branch) == "" {
+				continue
+			}
+			if repo != "" && (item.Repo != repo || deref(item.Branch) != branch || !changeForgeKey(k, repo, url, deliveryLast.repos)) {
+				continue
+			}
+			hits = append(hits, hit{k, item})
+		}
+	}
+	deliveryMu.Unlock()
+	if repo == "" && len(hits) > 0 {
+		branches := make([]string, 0, len(hits))
+		for _, h := range hits {
+			branches = append(branches, deref(h.item.Branch))
+		}
+		tasks, err := branchTasks(q, branches)
+		if err != nil {
+			return "", contract.DeliveryItem{}, false
+		}
+		hits = slices.DeleteFunc(hits, func(h hit) bool { return tasks[branchSession(deref(h.item.Branch))] != t.ID })
+	}
+	if len(hits) == 0 || slices.ContainsFunc(hits, func(h hit) bool {
+		return h.key != hits[0].key || deref(h.item.HeadSha) != deref(hits[0].item.HeadSha)
+	}) {
+		return "", contract.DeliveryItem{}, false
+	}
+	return hits[0].key, hits[0].item, true
 }
 
 func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {
@@ -2075,4 +2335,47 @@ func init() {
 		result.MissingTaskWakes, result.MissingReplyWakes = int64(len(tasks)), int64(len(answers))
 		return result, nil
 	})
+}
+
+// restartAwaitingRecovery: a task awaiting recovery whose last turn was stopped (cancelled), with no live work,
+// no open question and no delivery in flight, starts its recovery turn in this wake. When the turn cannot start,
+// recoverMissingTaskResult raises the Problem that names the exact blocker (budget, session, prerequisite)
+// instead of leaving the task idle.
+func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecution, latest db.TaskAcceptanceExecutionRow, recovery db.TaskRecovery) (bool, string, time.Time, error) {
+	if e == nil || latest.Kind != db.ExecutionKindAgentRun || latest.Observation != db.ObservationConfirmed ||
+		deref(latest.Problem) == "unknown:abandoned" || designStageExecution(latest) {
+		return false, "", time.Time{}, nil
+	}
+	// A failed or incomplete turn keeps its technical-recovery Problem; a stopped turn has nothing to diagnose.
+	if latest.State != db.ExecutionStateCancelled {
+		return false, "", time.Time{}, nil
+	}
+	current, err := taskLoad(q, t.ID)
+	if err != nil || !taskAwaitingRecovery(current) {
+		return false, "", time.Time{}, err
+	}
+	if open, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID); err != nil || len(open) > 0 {
+		return false, "", time.Time{}, err
+	}
+	// An unresolved reply or exhausted reducer may have observed external effects.
+	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
+		return true, "technical recovery blocked", time.Time{}, err
+	}
+	// One automatic restart per stopped turn: a turn stopped again is a new execution and earns its own.
+	restarted, err := q.db().TaskFailedDeliveryWoken(q.ctx(), db.TaskFailedDeliveryWokenParams{
+		Target: "task:" + t.ID, Field: stoppedTurnRestartField, Repo: "execution", Head: latest.ID,
+	})
+	if err != nil {
+		return false, "", time.Time{}, err
+	}
+	if restarted {
+		return true, "stopped turn already restarted", time.Time{}, taskRecoveryProblem(q, current, latest.ID, deref(latest.SessionID),
+			"Fleet already restarted the task once after this stopped turn, and the restart left no newer execution.", "missing_result")
+	}
+	disposition, due, err := recoverMissingTaskResult(q, now, current, e, recovery)
+	if err == nil && disposition == recoveryTurnPreparing {
+		err = audit(q, "task:"+t.ID, stoppedTurnRestartField, nil, map[string]string{"repo": "execution", "head": latest.ID},
+			auditExtra{ProjectID: t.ProjectID})
+	}
+	return true, disposition, due, err
 }

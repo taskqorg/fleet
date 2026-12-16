@@ -726,6 +726,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	rung := nextDeliveryRung(previous, fingerprint)
 	input := fmt.Sprintf("Fleet delivery recovery for %s at %s targeting %s. %s.\nUse the existing task, published branch %s and managed publishing grants. Read current forge status before editing or publishing, and use the exact-head CI logs where a check failed. Preserve existing work, and verify the next exact head through the normal review and merge policy.",
 		o.url, o.head, w.BaseBranch, work.evidence, w.Branch)
+	if cause := failedDeliveryCause(q, t); cause != "" {
+		input += "\n" + cause
+	}
 	if o.managedDraft {
 		input += "\nFetch origin/main and check whether the exact published head needs rebasing. Rebase in the owning worktree if needed. " +
 			"Compare the pre-rebase and rebased changes with git range-diff. Preserve the entire change and resolve only mechanical conflicts. " +

@@ -244,7 +244,7 @@ SELECT (NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||sqlc.arg(task_
 SELECT candidate.id FROM (
 SELECT t.id,t.updated_at FROM task t
 LEFT JOIN LATERAL (
- SELECT e.kind,e.state,e.observation,e.ended_at
+ SELECT e.id,e.kind,e.state,e.observation,e.ended_at
  FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND e.tombstoned_at IS NULL
  AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id)))
@@ -308,6 +308,7 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
       'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
     AND coalesce(recovery.deadline,
       greatest(t.state_at,latest.ended_at) + sqlc.arg(recovery_window_seconds)::int * interval '1 second') <= now()
+    AND NOT (coalesce(latest.state='cancelled',false) AND EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition='technical recovery blocked'))
     AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
       AND qq.tombstoned_at IS NULL AND (qq.kind<>'acceptance' OR coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'))
     AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open'
@@ -334,6 +335,12 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id
     ) OR (t.wait_reason IS DISTINCT FROM 'awaiting implementation' AND t.wait_reason IS DISTINCT FROM 'awaiting recovery'
      AND latest.state='succeeded' AND latest.kind IN ('agent_run','pipeline_run') AND latest.observation='confirmed'))
+   ) OR (
+    t.wait_reason='awaiting recovery' AND latest.state='cancelled' AND latest.kind='agent_run' AND latest.observation='confirmed'
+    AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+    AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
+      AND coalesce(p.data->>'executionId','') IN ('',latest.id))
+    AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition='technical recovery blocked')
    ))
    AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run')
      AND e.state IN ('preparing','running','waiting'))
@@ -1311,3 +1318,10 @@ SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS sta
  WHERE sel.id=sqlc.arg(execution_id) AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run')
   AND task_primary_attempt(x)
  ORDER BY x.seq;
+
+-- name: TaskFailedDeliveryWoken :one
+-- Whether the task's worker was already woken automatically for this failed head (one wake per repository and head).
+SELECT EXISTS (
+ SELECT 1 FROM audit_log WHERE target=sqlc.arg(target)::text AND field=sqlc.arg(field)::text
+  AND value->>'repo'=sqlc.arg(repo)::text AND value->>'head'=sqlc.arg(head)::text
+)::boolean;

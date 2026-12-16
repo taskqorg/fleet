@@ -32,6 +32,7 @@ const (
 	gapHistoricalFailure = "historical_failure"
 	gapCheckNotAdmitted  = "live_check_not_admitted"
 	gapStoredOriginal    = "stored_original"
+	gapChangeClosed      = "change_closed_unmerged"
 )
 
 func retainedTaskInstallation(q *Request, t db.Task, cache *recoveryReadinessCache) (db.TaskDeliveryResult, deliveryMergedPR, bool, error) {
@@ -309,6 +310,11 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 	if err != nil {
 		return deliveredGap{}, err
 	}
+	if pr.Stage == "closed" && !pr.Delivered && pr.MergedAt == "" {
+		// A change closed without a merge delivered nothing and has no installation to wait for: the gap is that closure.
+		return deliveredGap{delivery: pr, kind: gapChangeClosed,
+			detail: "The linked change was closed without a merge, so nothing was delivered."}, nil
+	}
 	if taskDeliveryInstalled(pr) {
 		_, _, selectionErr := selectDeliveredResult(q, t, pr, false)
 		var refusal *HTTPError
@@ -408,7 +414,64 @@ func taskHasUnmergedChange(q *Request, taskID string) (bool, error) {
 		return false, nil
 	}
 	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{taskID})
-	return len(refs) != 0, err
+	if err != nil {
+		return false, err
+	}
+	// A change closed without merging blocks nothing: only the newest head of each repository and branch counts.
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		change := ref.Repo + "\x00" + ref.Branch
+		if seen[change] {
+			continue
+		}
+		seen[change] = true
+		closed, err := forgeChangeClosed(q, taskID, ref.Repo, ref.Branch, ref.HeadSha)
+		if err != nil || !closed {
+			return true, err
+		}
+	}
+	return false, nil
+}
+
+// forgeChangeClosed: whether the change of repository repo, branch and head is known closed without a merge, from the
+// retained delivery proof, the cached publishing record or the last forge read of that repository.
+func forgeChangeClosed(q *Request, taskID, repo, branch, head string) (bool, error) {
+	if repo == "" || branch == "" {
+		return false, nil
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if err == nil {
+		if pr, err := retainedDelivery(proof); err == nil && pr.Stage == "closed" && pr.MergedAt == "" &&
+			strings.EqualFold(pr.Repo, repo) && pr.Branch == branch && (head == "" || pr.HeadSHA == head) {
+			return true, nil
+		}
+	}
+	pubMu.Lock()
+	for _, cached := range pubRecords {
+		rec := cached.PublishingRecord
+		if strings.EqualFold(rec.Repo, repo) && deref(rec.Branch) == branch && (head == "" || deref(rec.HeadSha) == head) &&
+			strings.EqualFold(deref(rec.State), "closed") {
+			pubMu.Unlock()
+			return true, nil
+		}
+	}
+	pubMu.Unlock()
+	deliveryMu.Lock()
+	defer deliveryMu.Unlock()
+	for key, r := range deliveryLast.repos {
+		if key != repo && !strings.HasSuffix(key, "/"+repo) {
+			continue
+		}
+		for _, rev := range r.ci.Changes {
+			if rev.Closed && rev.Branch == branch && (head == "" || rev.Head == head) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, allowUnadmitted bool) (deliveredGap, error) {
@@ -562,7 +625,9 @@ func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 		return err
 	}
 	installation := fmt.Sprintf("PR #%d was installed in %s.", pr.Number, pr.Release)
-	if pr.GitLab != nil {
+	if plan.kind == gapChangeClosed {
+		installation = fmt.Sprintf("PR #%d was closed without a merge.", pr.Number)
+	} else if pr.GitLab != nil {
 		installation = fmt.Sprintf("MR !%d was installed by pipeline %d.", pr.Number, pr.GitLab.Pipeline)
 	}
 	gap := plan.check
