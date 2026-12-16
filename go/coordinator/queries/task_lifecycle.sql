@@ -1200,7 +1200,7 @@ LEFT JOIN LATERAL (
 WHERE (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND (EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:design:'||t.id||':no-pictures' AND p.state='open')
   OR t.project_id='fleet' AND t.tombstoned_at IS NULL AND t.held_by IS NULL
-   AND t.state IN ('queued','in_progress','waiting')
+   AND t.state IN ('queued','in_progress','waiting') AND NOT task_scheduled(t.state, t.not_before, now())
    AND t.completion_requirements->>'visualImpact' IN ('visual','unknown')
    AND r.state='succeeded'
    AND NOT EXISTS (SELECT 1 FROM question c WHERE c.task_id=t.id AND c.tombstoned_at IS NULL

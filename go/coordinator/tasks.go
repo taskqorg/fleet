@@ -3601,6 +3601,13 @@ func init() {
 				return none, err
 			}
 			if set.SetNotBefore {
+				var nb *time.Time
+				if set.NotBefore.Valid {
+					nb = &set.NotBefore.Time
+				}
+				if err := rescheduleTaskRecovery(q, t, nb); err != nil {
+					return none, err
+				}
 				// A Problem continuation deferred to the old time is due again: it re-reads the new schedule.
 				deferred, err := q.db().TaskDeferredProblemWakes(q.ctx(), id)
 				if err != nil {
