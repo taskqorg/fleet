@@ -2523,6 +2523,10 @@ func createTask(q *Request, v newTask) (string, error) {
 	if strings.TrimSpace(v.Title) == "" || len([]rune(v.Title)) > 500 {
 		return "", fail(400, "Expected task title")
 	}
+	// A project that blocks the worker role (roles.worker "none") never runs a task: refuse it here, not in the queue.
+	if pid := deref(v.ProjectID); pid != "" && deref(v.BotID) == "" && roleBlocked(projectSettingsOf(q, pid), "worker") {
+		return "", fail(400, "Project "+pid+" blocks the worker role (roles.worker is none), so it cannot run a task. Remove the block in the project's roles to create tasks")
+	}
 	return insertTask(q, v)
 }
 
@@ -2769,16 +2773,8 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 		return err
 	}
 	if replacement != "" {
-		r, err := taskLoad(q, replacement)
-		if errors.Is(err, errNotFound) {
-			return errTaskPrerequisiteNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if deref(t.ProjectID) == "" || deref(r.ProjectID) != deref(t.ProjectID) {
-			return fail(403, "The replacement must be in the same project")
-		}
+		// Resolved as task_create resolves dependsOn: any task id (another project's included, whatever the caller's project
+		// scope shows); a missing task fails the link's foreign key in addTaskDependency below.
 		if err := dependencyCycle(q, taskID, []string{replacement}); err != nil {
 			return err
 		}

@@ -428,7 +428,15 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
   });
   const repos = createMemo(() => recs(settings().repos));
   const envs = createMemo(() => recs(settings().environments));
-  const roles = createMemo(() => Object.entries(isRec(settings().roles) ? settings().roles as Record<string, unknown> : {}).filter(([, v]) => str(v)));
+  // Each role is the project's own profile or the system default it inherits; "none" blocks it (fleet-pm-agent.md §4a).
+  const roles = createMemo(() => {
+    const own = isRec(settings().roles) ? settings().roles as Record<string, unknown> : {};
+    const inherited = isRec(doc.data?.defaultRoles) ? doc.data.defaultRoles as Record<string, unknown> : {};
+    return [...new Set([...Object.keys(inherited), ...Object.keys(own)])].map(role => {
+      const mine = str(own[role]);
+      return [role, mine === 'none' ? 'blocked' : mine || str(inherited[role]), mine ? 'own' : 'default'] as const;
+    }).filter(([, profile]) => profile);
+  });
   const integration = createMemo(() => (isRec(settings().integration) ? settings().integration as Record<string, unknown> : {}));
   const dataClass = () => str(settings().data) || undefined;
   const worktree = () => { const value = settings().worktree; return isRec(value) ? str(value.envMode) : ''; };
@@ -587,8 +595,8 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
               <Show when={roles().length > 0} fallback={<p class="muted">Shared roles: PM and workers. Nothing set for {props.name}.</p>}>
                 <div class="pw-list">
                   <For each={roles()}>
-                    {([role, profile]) => (
-                      <div class="pw-line"><span class="pw-k">{roleName(role)}</span><span class="pw-line-m"><span class="mono">{str(profile)}</span></span></div>
+                    {([role, profile, source]) => (
+                      <div class="pw-line"><span class="pw-k">{roleName(role)}</span><span class="pw-line-m"><span class="mono">{profile}</span> {source}</span></div>
                     )}
                   </For>
                 </div>

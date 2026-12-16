@@ -601,7 +601,7 @@ func projectSettingsOf(q *Request, id string) rawObject {
 	if err != nil {
 		return nil
 	}
-	return agentView[projectSettingsView](p).Settings
+	return withResolvedRoles(q, agentView[projectSettingsView](p).Settings)
 }
 
 func catalogue(q *Request, id string) (rawObject, error) {
@@ -1345,7 +1345,7 @@ func recordedProjectSource(q *Request, id string, context rawObject) (*string, e
 func projectReplyFields(context rawObject, legacySettings ...string) rawObject {
 	fields := rawObject{}
 	for _, key := range append([]string{"id", "name", "content", "settings", "unknownKeys", "context", "revision",
-		"contentSha", "repoSha", "sourceState", "initialAccess", "siteAccess", "setup"}, legacySettings...) {
+		"contentSha", "repoSha", "sourceState", "initialAccess", "siteAccess", "setup", "defaultRoles"}, legacySettings...) {
 		if value, ok := context[key]; ok {
 			fields[key] = value
 		}

@@ -998,6 +998,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
 		latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" || e == nil {
 		if state == "waiting" && latest.ID == "" {
+			// A task that never ran has nothing to recover: queue it again so autostart starts it (T-FLT-1125).
+			if n, err := q.db().DispTaskRequeueUnstarted(q.ctx(), t.ID); err != nil || n > 0 {
+				wakeDispatchAfter(q)
+				return "requeued: never ran", time.Time{}, err
+			}
 			return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, "", "",
 				"Fleet found no retained primary execution or queued work for this task.", "missing_result")
 		}

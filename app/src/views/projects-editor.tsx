@@ -139,6 +139,7 @@ export function ProjectEditor(props: {
   const [access, setAccess] = createSignal<ProjectInitialAccess | undefined>(undefined, { ownedWrite: true });
   const [repoSha, setRepoSha] = createSignal<string | null>(null, { ownedWrite: true });
   const [sourceState, setSourceState] = createSignal('', { ownedWrite: true });
+  const [defaultRoles, setDefaultRoles] = createSignal<Record<string, unknown>>({});
   const [loaded, setLoaded] = createSignal(false, { ownedWrite: true });
   let reloadAfterSave = false;
 
@@ -225,6 +226,7 @@ export function ProjectEditor(props: {
       setBundle(saved?.bundle ?? p.content);
       setRevision(editBase.revision);
       setAccess(p.initialAccess);
+      setDefaultRoles(p.defaultRoles ?? {});
       setRepoSha(editBase.repoSha);
       setSourceState('');
       setConflict(pendingSave?.acknowledged && p.revision > pendingSave.acknowledged.revision
@@ -365,9 +367,15 @@ export function ProjectEditor(props: {
     );
   };
 
-  const roleEntries = createMemo(() =>
-    Object.entries(isRec(bundle().settings.roles) ? bundle().settings.roles as Record<string, unknown> : {}),
-  );
+  // Agent roles: each role is the system default, the project's own profile, or blocked ("none"). A project's own roles
+  // override the default per role; the rest inherit it (docs/designs/fleet-pm-agent.md §4a).
+  const ownRoles = createMemo(() => (isRec(bundle().settings.roles) ? bundle().settings.roles as Record<string, unknown> : {}));
+  const roleNames = createMemo(() => [...new Set(['pm', 'worker', 'reviewer', 'designer', ...Object.keys(ownRoles())])]);
+  const roleMode = (role: string) => { const v = str(ownRoles()[role]); return v === 'none' ? 'block' : v ? 'profile' : 'default'; };
+  const setRole = (role: string, value: string | null) => {
+    const { [role]: _, ...rest } = ownRoles();
+    setting('roles', value == null ? rest : { ...rest, [role]: value });
+  };
 
   const editedRules = createMemo(() => retentionRules(bundle().settings.artifact_rules));
   const updateRule = (index: number, change: Record<string, unknown>) => setting('artifact_rules', editedRules().map((item, i) =>
@@ -567,11 +575,31 @@ export function ProjectEditor(props: {
           {renderBindings('repos', 'Repository', ['id', 'remote', 'defaultBranch', 'connection'])}
           {renderBindings('environments', 'Environment', ['hostId', 'checkoutPath', 'repo'])}
           <DetailSection title="Agent roles">
-            <For each={roleEntries()} keyed={([role]) => role}>
-              {entry => <TextField label={entry()[0]} value={String(entry()[1])} onChange={v => {
-                const roles = bundle().settings.roles;
-                setting('roles', { ...(isRec(roles) ? roles : {}), [entry()[0]]: v });
-              }} />}
+            <For each={roleNames()} keyed={role => role}>
+              {item => {
+                const role = item();
+                const name = role.length <= 3 ? role.toUpperCase() : role[0].toUpperCase() + role.slice(1);
+                const fallback = () => str(defaultRoles()[role]);
+                return (
+                  <div>
+                    <Choice label={`${name} role`} value={roleMode(role)}
+                      options={[{ id: 'default', label: 'Use default' }, { id: 'profile', label: 'Set profile' }, { id: 'block', label: 'Block role' }]}
+                      onChange={mode => setRole(role, mode === 'default' ? null : mode === 'block' ? 'none'
+                        : roleMode(role) === 'profile' ? str(ownRoles()[role]) : fallback())} />
+                    <Switch>
+                      <Match when={roleMode(role) === 'default'}>
+                        <p class="muted">System default <span class="mono">{fallback() || 'none'}</span></p>
+                      </Match>
+                      <Match when={roleMode(role) === 'profile'}>
+                        <TextField label={`${name} profile`} value={str(ownRoles()[role])} onChange={v => setRole(role, v)} />
+                      </Match>
+                      <Match when={roleMode(role) === 'block'}>
+                        <p class="err" role="status">Fleet refuses new tasks that require this role.</p>
+                      </Match>
+                    </Switch>
+                  </div>
+                );
+              }}
             </For>
           </DetailSection>
           <Show when={access()} keyed>

@@ -1682,6 +1682,23 @@ func (q *Queries) DispStoredArtifactCopies(ctx context.Context) ([]DispStoredArt
 	return items, nil
 }
 
+const dispTaskRequeueUnstarted = `-- name: DispTaskRequeueUnstarted :execrows
+UPDATE task t SET state='queued', wait_reason=NULL, updated_at=now()
+WHERE t.id=$1 AND t.state='waiting' AND t.held_by IS NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL
+ AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
+ AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL)
+`
+
+// A task that never ran (no execution, no live session) and is not held goes back to the queue, so autostart gives it its
+// first run once the thing it waited for (a role, a capability) exists. Never ends in recovery with zero runs.
+func (q *Queries) DispTaskRequeueUnstarted(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, dispTaskRequeueUnstarted, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const dispTaskSetWaitReason = `-- name: DispTaskSetWaitReason :exec
 UPDATE task SET wait_reason=$1, updated_at=now() WHERE id= $2 AND state='queued' AND wait_reason IS DISTINCT FROM $1
 `

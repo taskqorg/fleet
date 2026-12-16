@@ -1619,7 +1619,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					checkout = fallbackCheckout
 				}
 			}
-			if (x.Reviewer != "" || startRepo != "") && len(settings.Repos) != 0 && checkout == "" {
+			// A worker (write access in a project) needs the project's checkout like a reviewer: a host without one only
+			// ends the run in no_worktree (T-FLT-1125).
+			worker := deref(x.Access) == "write" && deref(projectID) != ""
+			if (x.Reviewer != "" || startRepo != "" || worker) && len(settings.Repos) != 0 && checkout == "" {
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
 			}
