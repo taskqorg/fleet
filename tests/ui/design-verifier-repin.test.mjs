@@ -806,7 +806,7 @@ test('the pin measures the golden, not the renderer changed after the golden was
   const q = spawnSync('sh', [build, '--extract', g.image, '/opt/rt/runtime.json', ab], { encoding: 'utf8', env: w.env });
   assert.equal(q.status, 0, q.stderr); assert.equal(readFileSync(ab, 'utf8'), 'guest');
   // The guest rejects '.', '..' or a trailing slash after a regular file; so does the extractor.
-  for (const target of ['marker/../manifest.json', 'marker/./manifest.json', 'manifest.json/']) {
+  for (const target of ['marker/../manifest.json', 'marker/./manifest.json', 'manifest.json/', 'manifest.json/.', 'manifest.json/..', 'marker/..']) {
     const h = seed0(w), d = join(h.tree, 'opt/fleet-design-runtime');
     writeFileSync(join(d, 'manifest.json'), 'x'); writeFileSync(join(d, 'marker'), '');
     rmSync(join(d, 'runtime.json')); symlinkSync(target, join(d, 'runtime.json'));
