@@ -181,7 +181,10 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       },
       readAdmittedTasks: () => [...selections.values()].map(({ found, review }) =>
         ({ number: found.number, head: found.head, task: review.taskId })),
-      readReview: task => [...selections.values()].find(({ review }) => review.taskId === task)?.review,
+      readReview: task => {
+        const hit = [...selections.values()].find(({ review }) => review.taskId === task);
+        return hit && { ...hit.review, selection: hit.found.selection };
+      },
       readOriginal: id => {
         // The scoped Fleet response has revalidated metadata and bytes across the seal.
         // Only the selected captures were read by the comparator.

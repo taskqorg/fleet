@@ -387,6 +387,27 @@ test('protected verification fences provider members, derives actual impact and 
     parity.cases[0].originalSha256[0] = hashB;
     return parity;
   } }), /selected originals/);
+  // An unsealed owner selection (no walk, no label or critique, option key "unsealed") is the original too (owner decision D1).
+  const unsealedReview = { ...review, walkArtifactId: undefined, questionId: 'unsealed question', digest: hashB, selected: 'unsealed',
+    selection: { kind: 'unsealed', sha256: hashB, questionId: 'unsealed question' },
+    options: [{ key: 'unsealed', cases: review.options[0].cases.map(c => ({ scopeKey: c.scopeKey, recipe: c.recipe,
+      frames: c.frames.map(({ viewport, theme, artifactId, sha256 }) => ({ viewport, theme, artifactId, sha256 })) })) }] };
+  const unsealedAdapter = { ...adapter, readReview: async () => unsealedReview };
+  const matching = await verify(pr, unsealedAdapter);
+  assert.equal(matching.classification, 'selected-preview-matches');
+  assert.equal(matching.decisions[0].digest, hashB);
+  await assert.rejects(verify(pr, { ...unsealedAdapter, measureParity: async event => {
+    const parity = await adapter.measureParity(event, [scopeKey]);
+    parity.cases[0].originalSha256[0] = hashB;
+    return parity;
+  } }), /selected originals/);
+  await assert.rejects(verify(pr, { ...unsealedAdapter, measureParity: async event => {
+    const parity = await adapter.measureParity(event, [scopeKey]);
+    parity.cases[0].recipe = hashB;
+    return parity;
+  } }), /missing current selection/);
+  await assert.rejects(verify(pr, { ...unsealedAdapter, readReview: async () => ({ ...unsealedReview, digest: 'not a digest' }) }),
+    /no active owner selection|unconfirmed/);
   const receipt = await verify(pr, adapter);
   assert.equal(receipt.classification, 'selected-preview-matches');
   assert.equal(receipt.decisions[0].digest, review.digest);
