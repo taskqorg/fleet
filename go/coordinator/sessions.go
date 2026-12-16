@@ -1250,7 +1250,7 @@ func listMembership(q *Request, b *contract.ListMembershipRequest) (contract.Lis
 		a := contract.MembershipAnswer{Name: l.Name, Rows: []contract.ListRow{}}
 		switch l.Name {
 		case "tasks":
-			f, err := taskFilter(filter)
+			f, err := taskFilter(q, filter)
 			if err != nil {
 				return out, err
 			}

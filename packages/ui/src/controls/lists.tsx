@@ -69,8 +69,14 @@ export function StateCounters<F extends Family>(p: {
   unknown?: boolean;
   /** A counter block, not a quick filter (OR-29): zero chips are hidden, and the caller hides an all-zero block. */
   hideZero?: boolean;
+  /** Count the view the list shows: the state filter of the rows on screen (empty: every state). Only those states get a chip, and Σ is the sum of those. */
+  within?: StateOf<F>[];
 }) {
-  const all = createMemo(() => Object.keys(states[p.family]) as StateOf<F>[]);
+  const all = createMemo(() => {
+    const every = Object.keys(states[p.family]) as StateOf<F>[];
+    // A state outside the filter that still counts rows (a pinned row, OR-12) keeps its chip: the chips add up to the rows.
+    return p.within && p.within.length > 0 ? every.filter(s => p.within!.includes(s) || (p.counts[s] ?? 0) > 0) : every;
+  });
   const total = createMemo(() => {
     const values = all().map(s => p.counts[s]).filter(n => n !== undefined) as (number | null)[];
     return p.unknown || values.includes(null) ? null : (values as number[]).reduce((a, b) => a + b, 0);
@@ -79,16 +85,27 @@ export function StateCounters<F extends Family>(p: {
     <div class={['counters', { pending: !!p.pending }]} data-ui="state-counters" role="group" aria-label={p.label} aria-busy={p.pending ? 'true' : undefined}>
       <Show when={p.onAll}>
         {onAll => (
-          <button
-            type="button"
-            class={['counter t-neutral sigma', { on: p.active.length === 0 }]}
-            aria-pressed={p.active.length === 0 ? 'true' : 'false'}
-            aria-label={`All: ${total() === null ? 'unknown' : total()}`}
-            onClick={() => onAll()()}
+          <Show
+            when={!p.within}
+            fallback={
+              // Counting the view on screen, Σ is a number and no control: clearing the filter would open more rows than it shows.
+              <span class="counter t-neutral sigma on" role="img" aria-label={`All: ${total() === null ? 'unknown' : total()}`}>
+                <span class="sig" aria-hidden="true">Σ</span>
+                <span class="num">{(total() === null ? '?' : total()!.toLocaleString('en')).padStart(5, '\u00a0')}</span>
+              </span>
+            }
           >
-            <span class="sig" aria-hidden="true">Σ</span>
-            <span class="num">{(total() === null ? '?' : total()!.toLocaleString('en')).padStart(5, '\u00a0')}</span>
-          </button>
+            <button
+              type="button"
+              class={['counter t-neutral sigma', { on: p.active.length === 0 }]}
+              aria-pressed={p.active.length === 0 ? 'true' : 'false'}
+              aria-label={`All: ${total() === null ? 'unknown' : total()}`}
+              onClick={() => onAll()()}
+            >
+              <span class="sig" aria-hidden="true">Σ</span>
+              <span class="num">{(total() === null ? '?' : total()!.toLocaleString('en')).padStart(5, '\u00a0')}</span>
+            </button>
+          </Show>
         )}
       </Show>
       {/* OR-29: a chip with 0 shows only its icon; its accessible name still says 0. */}
@@ -103,6 +120,7 @@ export function StateCounters<F extends Family>(p: {
                 type="button"
                 class={['counter', `t-${d().tone}`, { on: on(), zero: n() === 0 }]}
                 aria-pressed={on() ? 'true' : 'false'}
+                disabled={!!p.within && !!p.pending}
                 aria-label={`${d().label}: ${n() === null ? 'unknown' : n()}`}
                 data-tip={d().label}
                 onClick={() => p.onToggle(s)}

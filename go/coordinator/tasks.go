@@ -3202,8 +3202,49 @@ func (x taskListDBRow) row() contract.TaskRow {
 }
 
 // taskFilter: a task list's filter as sent (rowFilterOf).
-func taskFilter(raw json.RawMessage) (rowFilter, error) {
-	return rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search", "untriaged")
+func taskFilter(q *Request, raw json.RawMessage) (rowFilter, error) {
+	f, err := rowFilterOf(raw, "projectId", "excludeProjectId", "state", "search", "untriaged", "view", "pins")
+	if err != nil {
+		return f, err
+	}
+	// pins: the caller's pinned tasks join the rows and the counts (OR-12, counts-are-views), as the Tasks page shows them.
+	var pinned struct {
+		Pins bool `json:"pins"`
+	}
+	if json.Unmarshal(raw, &pinned) == nil && pinned.Pins {
+		if f.Pins, err = taskPins(q); err != nil {
+			return f, err
+		}
+	}
+	// A named Tasks view is resolved here, by the one lookup the counters use (navSystemView), so a client names the view
+	// and never copies its states (design-system/README.md#counts-are-views).
+	var named struct {
+		View *string `json:"view"`
+	}
+	if json.Unmarshal(raw, &named) == nil && named.View != nil {
+		v, ok := navSystemView("tasks", *named.View)
+		if !ok || len(v.states) == 0 {
+			return f, fail(400, "view: no Tasks view named "+*named.View)
+		}
+		if len(f.States) > 0 {
+			return f, fail(400, "view and state are exclusive")
+		}
+		f.States = v.states
+	}
+	return f, nil
+}
+
+// taskPins: the caller's pinned Tasks rows (person setting rowPins.tasks), the director's for an agent.
+func taskPins(q *Request) ([]string, error) {
+	email, err := settingsEmail(q, nil)
+	if err != nil {
+		return nil, err
+	}
+	ps, err := personSettings(q, email)
+	if err != nil {
+		return nil, err
+	}
+	return ps.RowPins["tasks"], nil
 }
 
 // taskListRows: the task rows of an assembled list statement.
@@ -3328,7 +3369,7 @@ func taskSummary(q *Request, f rowFilter, group *string, groupCounts bool) (map[
 // list of strings cannot hold.
 func taskPage(q *Request, r *contract.TaskPageRequest, raw json.RawMessage) (contract.TaskPageReply, error) {
 	var out contract.TaskPageReply
-	f, err := taskFilter(raw)
+	f, err := taskFilter(q, raw)
 	if err != nil {
 		return out, err
 	}

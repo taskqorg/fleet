@@ -247,7 +247,10 @@ export function useListPage<R extends ListRow>(o: ListPageOptions) {
   const clearFilters = () => { const scope = o.scope?.(); setQuery(''); url.set({ state: [], q: undefined, triage: undefined, project: scope ? [scope] : [], preset: undefined }); };
   const shown = createMemo(() => {
     if (localMemo) return localMemo().rows.length;
-    const st = states();
+    // The counts belong to the shown view, which lags the chosen one while a new view loads.
+    const st = ((list.shownView as View | undefined)?.state ?? states());
+    // Tasks count the rows the view holds, pinned rows included (counts-are-views): the server total.
+    if (o.kind === 'tasks') return list.total;
     return st.length ? st.reduce((n, s) => n + (list.counts[s] ?? 0), 0) : list.total;
   });
   return {
@@ -347,6 +350,8 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
   countersLabel?: string;
   /** Counts per state that are unknown (`?`, never 0): some source data did not load. */
   countsUnknown?: boolean;
+  /** The counters count the view the list shows (design-system/README.md#counts-are-views): only the states of the active filter, and Σ is their sum. */
+  countsWithinView?: boolean;
   /** Selection bar actions after Pin and Unpin; built only in selection mode. */
   actions: () => BarActions;
   /** Row menu items after Open, Pin, Select, Copy code and Copy link. */
@@ -401,8 +406,8 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
     <ListFrame pending={g.list.pending} bar={<FilterBar query={g.query} placeholder={p.placeholder} onQuery={g.setQuery} shown={g.shown} total={g.list.total} chips={p.chips} onRemove={p.onRemoveChip}
       extra={<Presets system={g.views.list.filter(v => v.system).map(v => v.name)} systemTips={p.systemTips} presets={g.views.list.filter(v => !v.system).map(v => v.name)} active={g.activePreset} onPick={g.pick}
         onSave={g.save} onUnpin={g.views.remove} counted={navCounted(g.view.view, g.views.list.map(v => v.name))} onCount={g.view.view in NAV_COUNTER_DEFAULTS ? n => setNavCounter(g.view.view, n) : undefined} />}
-      counters={<StateCounters family={p.family} label={p.countersLabel ?? `${p.noun} by state`} pending={g.list.pending} unknown={!g.isLocal && !g.list.at} counts={(p.countsUnknown ? Object.fromEntries(Object.keys(g.list.counts).map(k => [k, null])) : g.list.counts) as Partial<Record<StateOf<F>, number | null>>} active={g.states as StateOf<F>[]} onAll={() => g.set({ state: [], preset: undefined })}
-        onToggle={(x: StateOf<F>) => { const s = String(x); g.set({ state: g.states.includes(s) ? g.states.filter(y => y !== s) : [...g.states, s], preset: undefined }); }} />}
+      counters={<StateCounters family={p.family} label={p.countersLabel ?? `${p.noun} by state`} pending={g.list.pending} unknown={!g.isLocal && !g.list.at} counts={(p.countsUnknown ? Object.fromEntries(Object.keys(g.list.counts).map(k => [k, null])) : g.list.counts) as Partial<Record<StateOf<F>, number | null>>} active={g.states as StateOf<F>[]} within={p.countsWithinView ? (g.list.shownView.state ?? []) as StateOf<F>[] : undefined} onAll={() => g.set({ state: [], preset: undefined })}
+        onToggle={(x: StateOf<F>) => { const s = String(x); g.set({ state: p.countsWithinView ? [s] : g.states.includes(s) ? g.states.filter(y => y !== s) : [...g.states, s], preset: undefined }); }} />}
       tools={<>
         <SelectToggle on={g.selecting} onClick={() => g.selecting ? g.leave() : g.setSelectOn(true)} />
         <GroupControl value={g.group as G} options={p.groups} onChange={x => g.set({ group: x, preset: undefined })} />
