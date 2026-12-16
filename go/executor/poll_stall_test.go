@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -339,39 +342,97 @@ func TestStoreCacheSharedByConcurrentPolls(t *testing.T) {
 	<-done
 }
 
-// A home-folder scan that never returns (macOS holds a read of the autofs /home on an unanswered privacy prompt) must
-// not hold the real poll: the poll leaves without hostPaths, and macOS never reads /home.
-func TestPollLeavesWhileHostPathScanBlocked(t *testing.T) {
-	if slices.Contains(hostPathParents("darwin"), "/home") {
-		t.Fatal("macOS host path scan reads /home, the autofs network volume")
-	}
-	release := make(chan struct{})
-	prevFn := hostPathsScanFn
-	hostPathsMu.Lock()
-	prevAt, prevLast := hostPathsAt, hostPathsLast
-	hostPathsScanFn = func() []string { <-release; return []string{"/"} }
-	hostPathsAt, hostPathsLast = time.Time{}, nil
-	hostPathsMu.Unlock()
-	t.Cleanup(func() {
-		close(release)
+// stubHostPathScan resets the scan cache and swaps its file system calls for the test.
+func stubHostPathScan(t *testing.T, readDir func(string) ([]os.DirEntry, error), stat func(string) (os.FileInfo, error)) {
+	t.Helper()
+	wait := func() {
 		for {
 			hostPathsMu.Lock()
 			running := hostPathsRunning
-			if !running {
-				hostPathsScanFn, hostPathsAt, hostPathsLast = prevFn, prevAt, prevLast
-			}
 			hostPathsMu.Unlock()
 			if !running {
 				return
 			}
 			time.Sleep(time.Millisecond)
 		}
+	}
+	wait()
+	prevRead, prevStat := hostPathsReadDir, hostPathsStat
+	hostPathsMu.Lock()
+	prevAt, prevLast := hostPathsAt, hostPathsLast
+	hostPathsReadDir, hostPathsStat = readDir, stat
+	hostPathsAt, hostPathsLast = time.Time{}, nil
+	hostPathsMu.Unlock()
+	t.Cleanup(func() {
+		wait()
+		hostPathsMu.Lock()
+		hostPathsReadDir, hostPathsStat, hostPathsAt, hostPathsLast = prevRead, prevStat, prevAt, prevLast
+		hostPathsMu.Unlock()
 	})
+}
+
+// macOS never reads the autofs maps (/home, /net: a "network volume" to TCC), and agent runs are denied them.
+func TestHostPathScanAvoidsNetworkVolumes(t *testing.T) {
+	for _, p := range []string{"/home", "/net", "/Volumes"} {
+		if slices.Contains(hostPathParents("darwin"), p) {
+			t.Errorf("macOS host path scan reads %s", p)
+		}
+		if !slices.Contains(privateFoldersFor("/Users/o"), p) {
+			t.Errorf("%s is not denied to agent runs", p)
+		}
+	}
+}
+
+// A home read refused by the OS (EPERM, a denied privacy prompt) is logged and the poll keeps its hostPaths.
+func TestPollKeepsGoingWhenHostPathReadDenied(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("hostPaths is observed on linux and darwin only")
+	}
+	denied := &fs.PathError{Op: "open", Path: "x", Err: syscall.EPERM}
+	stubHostPathScan(t, func(string) ([]os.DirEntry, error) { return nil, denied },
+		func(string) (os.FileInfo, error) { return nil, denied })
 	e, sent := pollFixture(t, true)
-	pollWithin(t, e, 5*time.Second)
-	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+	pollWithin(t, e, 5*time.Second) // starts the scan
+	<-sent
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pollWithin(t, e, 5*time.Second)
+		req := <-sent
+		if req.HostPaths != nil {
+			if !slices.Contains(req.HostPaths, "/") {
+				t.Fatalf("hostPaths after a denied read = %v", req.HostPaths)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the denied scan never reported")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A stat that never returns (a pending privacy prompt, a hung mount) holds neither the command poll nor the heartbeat:
+// polls keep leaving, hostPaths omitted.
+func TestPollKeepsGoingWhileHostPathStatHangs(t *testing.T) {
+	release := make(chan struct{})
+	stubHostPathScan(t, func(p string) ([]os.DirEntry, error) { <-release; return nil, fs.ErrNotExist },
+		func(string) (os.FileInfo, error) { <-release; return nil, fs.ErrNotExist })
+	t.Cleanup(func() { close(release) })
+	e, sent := pollFixture(t, true)
+	for range 3 {
+		pollWithin(t, e, 5*time.Second)
 		if req := <-sent; req.HostPaths != nil {
-			t.Fatalf("hostPaths before the scan ended = %v, want omitted", req.HostPaths)
+			t.Fatalf("hostPaths while the scan hangs = %v, want omitted", req.HostPaths)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.heartbeat(ctx, 10*time.Millisecond, 30*time.Millisecond, time.Hour)
+	for range 2 {
+		select {
+		case <-sent:
+		case <-time.After(5 * time.Second):
+			t.Fatal("heartbeat stopped while the host path stat hangs")
 		}
 	}
 }
