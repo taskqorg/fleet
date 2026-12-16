@@ -1234,6 +1234,17 @@ func failedDeliveryChange(q *Request, t db.Task) (failedChange, bool) {
 	return c, true
 }
 
+// failingRun: the run that keeps head at pr_failed: the newest failing latest run of a workflow.
+func failingRun(runs []ghRun, head string) ghRun {
+	var shown ghRun
+	for k, run := range latestRunPerWorkflow(runs) {
+		if k.sha == head && ghWorkflowFailed(run) && (run.UpdatedAt > shown.UpdatedAt || run.UpdatedAt == shown.UpdatedAt && run.ID > shown.ID) {
+			shown = run
+		}
+	}
+	return shown
+}
+
 // failedPublishingRecord: the task's own newest publishing record at a failed stage, linked by its session branch or
 // its source execution, never by a request number alone.
 func failedPublishingRecord(q *Request, t db.Task) (contract.PublishingRecord, bool) {
@@ -1246,6 +1257,23 @@ func failedPublishingRecord(q *Request, t db.Task) (contract.PublishingRecord, b
 		}
 	}
 	pubMu.Unlock()
+	// Only records the recovery stage selector keeps: inside the project's repositories and not closed on the forge.
+	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+	deliveryMu.Lock()
+	recs = slices.DeleteFunc(recs, func(c cachedPublishingRecord) bool {
+		if !policy.repos[strings.ToLower(c.Host+"/"+c.Repo)] || strings.EqualFold(deref(c.State), "closed") {
+			return true
+		}
+		repoKey := deliveryBlocker{Provider: string(c.Provider), Host: c.Host, Repo: c.Repo}.repositoryKey()
+		r := deliveryLast.repos[firstString(repoKey, strings.ToLower(c.Repo))]
+		if r == nil {
+			return false
+		}
+		revision, listed := r.ci.Changes[c.Number]
+		return revision.Closed && !c.observedAt.After(r.ci.ReadAt) ||
+			!listed && r.ci.OpenListComplete && !c.observedAt.After(r.ci.OpenListReadAt)
+	})
+	deliveryMu.Unlock()
 	var sources []string
 	branches := make([]string, 0, len(recs))
 	for _, c := range recs {
@@ -1367,12 +1395,7 @@ func failedDeliveryCause(q *Request, t db.Task) string {
 		}
 		if !gitlab && stage == contract.DeliveryStagePrFailed {
 			// The run that keeps the head at pr_failed: the newest failing latest run of a workflow (the stage's own rule).
-			var shown ghRun
-			for k, run := range latestRunPerWorkflow(r.ci.Runs) {
-				if k.sha == head && ghWorkflowFailed(run) && (run.UpdatedAt > shown.UpdatedAt || run.UpdatedAt == shown.UpdatedAt && run.ID > shown.ID) {
-					shown = run
-				}
-			}
+			shown := failingRun(r.ci.Runs, head)
 			if shown.ID != 0 {
 				cause = fmt.Sprintf("its head check run failed (log: https://github.com/%s/actions/runs/%d)", repo, shown.ID)
 			}
