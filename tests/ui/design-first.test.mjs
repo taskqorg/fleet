@@ -195,6 +195,13 @@ test('the app import walk finds outside files that rendered sources import', asy
   assert.ok(reason.length <= 400);
   assert.match(reason, /\(\+\d+ more\)$/);
   for (const path of reason.match(/app\/src\/\d+\.ts/g)) assert.ok(long.includes(path));
+  // Boundaries: one path too long for the limit keeps its file name; a second file keeps the omitted count.
+  const huge = 'app/src/' + ['a', 'b', 'c'].map(c => c.repeat(110)).join('/') + '/bad.ts';
+  for (const list of [[huge], [huge, 'app/src/z.ts'], ['app/src/' + 'a'.repeat(317) + '.ts', 'app/src/z.ts']]) {
+    const text = new UnparsedSource(list).message;
+    assert.ok(text.length <= 400, String(text.length));
+    assert.match(text, list.length > 1 ? /\(\+1 more\)$/ : /bad\.ts$/);
+  }
   // Root config files need review (T-FLT-1136): they are in the rendered-app allowlist.
   assert.deepEqual(designImpact(['tsconfig.json', '.gitattributes'], readScenes(repository)).unknown, ['.gitattributes', 'tsconfig.json']);
   const separators = { 'app/src/s.ts': "const a = 'x';\u2028import('../../one/u.ts');\r\nconst r = /\\//; import('../../one/v.ts');", 'one/u.ts': '', 'one/v.ts': '' };

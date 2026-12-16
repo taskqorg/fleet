@@ -29,16 +29,19 @@ if (!process.env.ESBUILD_BINARY_PATH && existsSync(shipped)) process.env.ESBUILD
 // (named paths) instead of counting the file as having no imports. A parser that cannot start throws, so the check
 // stays pending rather than reading as nonvisual.
 export class UnparsedSource extends Error {
-  // The published reason is cut at 400 characters (verifier.mjs): list whole paths that fit, then the count of the rest.
+  // The published reason is cut at 400 characters (verifier.mjs). Whole paths are listed while they fit with the `(+N more)`
+  // suffix; a first path too long for the limit keeps its tail (the file name) behind an ellipsis.
   constructor(paths) {
-    const head = 'Design review needed: import graph cannot be read, unparsable source: ';
+    const head = 'Design review needed: import graph cannot be read, unparsable source: ', limit = 400;
+    const more = n => n ? ` (+${n} more)` : '';
     let text = head, shown = 0;
     for (const path of paths) {
-      const next = text + (shown ? ', ' : '') + path, rest = paths.length - shown - 1;
-      if (shown && next.length + (rest ? ` (+${rest} more)`.length : 0) > 380) break;
-      text = next; shown++;
+      const rest = paths.length - shown - 1, room = limit - text.length - (shown ? 2 : 0) - more(rest).length;
+      const item = path.length <= room ? path : shown ? null : '…' + path.slice(path.length - room + 1);
+      if (item === null) break;
+      text += (shown ? ', ' : '') + item; shown++;
     }
-    super(text + (shown < paths.length ? ` (+${paths.length - shown} more)` : ''));
+    super(text + more(paths.length - shown));
     this.paths = paths;
   }
 }
