@@ -1534,12 +1534,17 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 			}
 			// A capture session needs the browser whatever execution.tools or execution.profiles say.
-			if missingTool == "" && captureSessionTarget(deref(projectID), siteTargetID) &&
-				!contract.HasCapability(k.caps[id], contract.ToolCapability("browser")) {
+			if missingTool == "" && browserPlacementMissing(deref(projectID), siteTargetID, settings.Execution, prof.ID,
+				contract.HasCapability(k.caps[id], contract.ToolCapability("browser")) &&
+					contract.HasCapability(k.caps[id], string(contract.CapabilityAgentSiteAccessV1))) {
 				missingTool = "browser"
 			}
 			if missingTool != "" {
-				skip(RefusalHostTool, "coding tool unavailable: "+missingTool+" on "+id, "host:"+id+":tool:"+missingTool)
+				reason := "coding tool unavailable: " + missingTool + " on " + id
+				if missingTool == "browser" && siteBrowserProfileDenied(siteTargetID, settings.Execution, prof.ID) {
+					reason += " (profile " + prof.ID + " is not granted the browser)"
+				}
+				skip(RefusalHostTool, reason, "host:"+id+":tool:"+missingTool)
 				continue
 			}
 			// A read-only or branchless start (a preset), a workspace key or message attachments run only where the
@@ -3691,4 +3696,28 @@ func browserToolAdvisory(design, siteAccess bool, projectID, siteTargetID string
 
 func captureSessionTarget(projectID, siteTargetID string) bool {
 	return projectID == contract.CyprusBrowserProject && siteTargetID == contract.CyprusCaptureTargetID
+}
+
+// browserProfileMissing: the project's execution settings do not give profileID the project-browser tool
+// (no browser tool, or the profile is outside execution.profiles). The executor then starts the run without it.
+func browserProfileMissing(tools, profiles []string, profileID string) bool {
+	return !slices.Contains(tools, "browser") || len(profiles) > 0 && !slices.Contains(profiles, profileID)
+}
+
+type browserExecution = *struct {
+	Profiles []string `json:"profiles"`
+	Forge    bool     `json:"forge"`
+	Tools    []string `json:"tools"`
+}
+
+// siteBrowserProfileDenied: the session names a site target but the project's execution settings do not give this
+// profile the browser, so the executor would start the run without it.
+func siteBrowserProfileDenied(siteTargetID string, x browserExecution, profileID string) bool {
+	return siteTargetID != "" && (x == nil || browserProfileMissing(x.Tools, x.Profiles, profileID))
+}
+
+// browserPlacementMissing: this host and profile cannot give the session the browser it needs: the host lacks the
+// tool or the site-access capability (the handout strips the browser from such a host), or the profile is not granted it.
+func browserPlacementMissing(projectID, siteTargetID string, x browserExecution, profileID string, hostHasBrowser bool) bool {
+	return siteTargetID != "" && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
 }

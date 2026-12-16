@@ -750,6 +750,10 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		QuestionID:   s.QuestionID,
 		RecoveryKind: s.RecoveryKind, Kind: s.StallKind, Reason: cutRunes(strings.Join(strings.Fields(s.Reason), " "), 240), Blocker: s.Blocker,
 	}
+	if s.Blocker == missingCapabilityBlocker {
+		// Another turn, a bot's included, cannot add a tool the placement lacks: the project owner fixes the setting.
+		evidence.OwnerOnlyReason = ownerOnlyAccess
+	}
 	if s.StallKind == deliveryProofStall {
 		// Its own Problem cause: recovery cleanup of stalled/pre-install Problems must not close it while proof is missing.
 		evidence.RecoveryKind = deliveryProofStall
@@ -812,9 +816,15 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 	// Compatibility settlement may already hold execution locks. The audit
 	// owns automatic admission and takes the session lock first.
 	if attemptRecovery && s.StallKind == "blocked" {
-		retried, refusal, err := tryWorkStallRecovery(q, evidence, s.Since.Time)
-		if err != nil || retried {
-			return err
+		var retried bool
+		var refusal string
+		// A missing capability is not cured by another turn on the same placement: no recovery turn is spent.
+		if s.Blocker != missingCapabilityBlocker {
+			var err error
+			retried, refusal, err = tryWorkStallRecovery(q, evidence, s.Since.Time)
+			if err != nil || retried {
+				return err
+			}
 		}
 		if refusal != "" {
 			// A refused automatic retry hands the stall to the next actor with the

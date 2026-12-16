@@ -279,6 +279,8 @@ func TestRunWorkHostReceipt(t *testing.T) {
 		{"session-delivered-pr-task", "failed"}, {"session-delivered-artifact-rules", "succeeded"},
 		// T-CBZ-173: the only delivery record is a change closed without merge.
 		{"closed-unmerged-delivery", "failed"}, {"open-delivery", "succeeded"},
+		// T-FLT-1124: a capture session whose profile the project never granted the browser.
+		{"missing-capability", "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, session, run := newID(), newID(), newID()
@@ -390,6 +392,11 @@ func TestRunWorkHostReceipt(t *testing.T) {
 			case "host-edit":
 				exit.WorktreeDigest = new(strings.Repeat("c", 64))
 				exit.ChangedFiles = new(int64(1))
+			case "missing-capability":
+				lifecycleSQL(t, e, `UPDATE session SET payload=payload||'{"siteTargetId":"dev-next"}' WHERE id=$1`, session)
+				lifecycleSQL(t, e, `UPDATE execution SET data=data||jsonb_build_object('agentConfig','{"id":"coding-worker-codex"}'::jsonb,
+					'projectSnapshot',jsonb_build_object('settings',jsonb_build_object('execution',
+					jsonb_build_object('tools',jsonb_build_array('browser'),'profiles',jsonb_build_array('coding-worker'))))) WHERE id=$1`, run)
 			case "host-commit":
 				exit.Head = new(strings.Repeat("d", 40))
 			case "host-unavailable":
@@ -502,10 +509,30 @@ func TestRunWorkHostReceipt(t *testing.T) {
 			if !found {
 				t.Fatal("task did not appear in task_page")
 			}
+			if tc.name == "missing-capability" {
+				// Automatic recovery spends no turn: the stall is recorded with its Problem and no new run starts.
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return recordTaskStallSignal(q, task, time.Now(), true)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var runs int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE session_id=$1 AND kind='agent_run'`, session).Scan(&runs); err != nil || runs != 1 {
+					t.Fatalf("missing capability spent a recovery turn: %d runs (%v)", runs, err)
+				}
+				var problems int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND stall_stage='owner' AND data::text LIKE '%missing capability browser%'`).Scan(&problems); err != nil || problems == 0 {
+					t.Fatalf("no Problem names the missing capability: %d (%v)", problems, err)
+				}
+			}
 			if state == "failed" && tc.name != "host-unavailable" {
 				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 					signals, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(time.Now(), &task))
-					if err == nil && (len(signals) != 1 || signals[0].Blocker != nothingDelivered || signals[0].Reason != "Nothing delivered") {
+					wantBlocker, wantReason := nothingDelivered, "Nothing delivered"
+					if tc.name == "missing-capability" {
+						wantBlocker, wantReason = missingCapabilityBlocker, "blocked: missing capability browser"
+					}
+					if err == nil && (len(signals) != 1 || signals[0].Blocker != wantBlocker || signals[0].Reason != wantReason) {
 						return fmt.Errorf("wrong work-stall signal: %+v", signals)
 					}
 					return err

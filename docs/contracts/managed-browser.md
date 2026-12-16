@@ -100,3 +100,14 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
 - Placement of a capture session: a session that names `siteTargetId: "dev-next"` in project `cs` is placed only on
   a host that advertises the `browser` tool. Other site-access sessions keep the advisory exemption. A host whose
   browser cannot start (for example `owner-mac`) is skipped with `coding tool unavailable: browser on <host>`.
+- Placement by profile (T-FLT-1124): a session that names any `siteTargetId` is placed only on a host and profile that
+  can give it the browser. A profile outside `execution.profiles` (or a project without `browser` in
+  `execution.tools`) never receives the tool, so that placement is skipped with
+  `coding tool unavailable: browser on <host> (profile <id> is not granted the browser)`. When no placement fits,
+  the task stalls naming the missing capability before any run starts.
+- A run of such a session that ends with nothing delivered and was started without the browser ends as
+  `blocked: missing capability browser` with a Problem. It is not `Nothing delivered`, and automatic recovery spends
+  no turn on it. To run it on a profile such as `coding-worker-codex`, add that profile to the project's
+  `execution.profiles` (a project setting; the harness must support MCP servers).
+  Such a stall goes straight to the owner stage: no bot recovery turn is admitted for it. The host must advertise both
+  the `browser` tool and `agent-site-access-v1`.
