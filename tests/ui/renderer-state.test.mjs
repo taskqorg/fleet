@@ -153,11 +153,17 @@ test('incomplete render frames and comparison replies are rejected as renderer f
   const { renderedFrame, comparison } = await import('../../deploy/design-verifier/parity.mjs');
   const good = { observed: ['/a'], png: 'AA==' };
   assert.equal(renderedFrame(good), true);
-  assert.equal(renderedFrame({ ...good, imageJourney: { focus: 'x' } }), true);
   assert.equal(renderedFrame({ blocked: { observed: ['/a'] } }), true);
   for (const bad of [null, {}, { png: 'AA==' }, { observed: ['/a'] }, { observed: [1], png: 'AA==' }, { ...good, png: '' },
-    { ...good, imageJourney: true }, { blocked: true }, { blocked: {} }, { blocked: { observed: 'x' } }])
+    { ...good, imageJourney: true }, { ...good, imageJourney: { focus: 'image stage' } }, { blocked: true }, { blocked: {} }, { blocked: { observed: 'x' } }])
     assert.equal(renderedFrame(bad), false, JSON.stringify(bad));
+  // An image flow needs the exact journey observation for that flow; a truthy malformed one is a renderer failure.
+  assert.equal(renderedFrame({ ...good, imageJourney: { focus: 'image stage' } }, 'image-open'), true);
+  assert.equal(renderedFrame({ ...good, imageJourney: { focus: 'source opener', sourceScroll: [[0, 12]] } }, 'image-returned'), true);
+  assert.equal(renderedFrame({ blocked: { observed: ['/a'] } }, 'image-open'), true);
+  for (const imageJourney of [undefined, true, {}, { focus: 'x' }, { focus: 'Zoom in' }, { focus: 'image stage', extra: 1 }])
+    assert.equal(renderedFrame({ ...good, imageJourney }, 'image-open'), false, JSON.stringify(imageJourney));
+  assert.equal(renderedFrame({ ...good, imageJourney: { focus: 'source opener', sourceScroll: [[0, 0]] } }, 'image-returned'), false);
   const bounds = { X: 0, Y: 1, Width: 2, Height: 3 };
   assert.equal(comparison({ differingPixels: 0 }), true);
   assert.equal(comparison({ differingPixels: 4, bounds }), true);

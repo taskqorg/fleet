@@ -10,6 +10,7 @@ import { DesignBlocked, RendererBusy, RendererUnavailable, VerificationWait } fr
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
 import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
 import { historyCaseOK, isHistoryCase } from './designer-fixture.mjs';
+import { imageEvidence } from './designer-replay.mjs';
 
 import { dependencyWire } from './worker/dependencies.mjs';
 
@@ -271,10 +272,11 @@ export const rendererReply = (text, valid) => {
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
 // The exact worker reply shapes: a blocked frame with its route evidence, or observed routes with a PNG.
-export const renderedFrame = frame => object(frame) && (frame.blocked !== undefined
+// An image flow's unblocked frame carries the exact journey observation for that flow; other flows carry none.
+export const renderedFrame = (frame, flow) => object(frame) && (frame.blocked !== undefined
   ? object(frame.blocked) && strings(frame.blocked.observed)
   : strings(frame.observed) && typeof frame.png === 'string' && frame.png !== '' &&
-    (frame.imageJourney === undefined || object(frame.imageJourney)));
+    (isImageFlow(flow) ? imageEvidence(flow, frame.imageJourney) : frame.imageJourney === undefined));
 const whole = value => Number.isSafeInteger(value) && value >= 0;
 export const comparison = reply => object(reply) && whole(reply.differingPixels) &&
   (reply.differingPixels === 0 ? reply.bounds === undefined
@@ -362,8 +364,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
         const rendered = rendererReply(await run('render', [], JSON.stringify({
           files: app.files, main: app.main, scenario, matrix: captureMatrix, clock: recipe.clock,
         }), 32 * 1024 * 1024, 65_000), reply => reply?.chromium === runtime.chromium && Array.isArray(reply.frames) &&
-          reply.frames.length === captureMatrix.length && reply.frames.every(frame => frame && typeof frame === 'object' &&
-            renderedFrame(frame)));
+          reply.frames.length === captureMatrix.length && reply.frames.every(frame => renderedFrame(frame, scenario.flow)));
         const measured = { scopeKey: key, recipe: original.recipe, recipeSha256: recipe.sha256, flow: scenario.flow,
           selectedSourceSha256: admission.found.sourceSha256, decision: admission.review.digest, frames: [] };
         if (isImageFlow(scenario.flow)) {
@@ -380,10 +381,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
             cell.routeFailure = frame.blocked;
             continue;
           }
-          if (isImageFlow(scenario.flow)) {
-            if (!frame.imageJourney) throw new RendererUnavailable('Isolated renderer omitted the image journey observation');
-            cell.imageJourney = frame.imageJourney;
-          }
+          if (frame.imageJourney) cell.imageJourney = frame.imageJourney;
           const actual = Buffer.from(frame.png, 'base64');
           cell.actualSha256 = sha256(actual);
           const bytes = await readOriginal(member, admission, selectedFrame);
