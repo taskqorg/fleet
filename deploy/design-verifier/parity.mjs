@@ -28,6 +28,7 @@ export const unsealedClock = Date.parse('2026-11-01T00:00:00Z') + 60_000;
 const scopeKey = value => typeof value === 'string' && /^[a-z0-9/-]+:[a-z0-9-]+$/.test(value);
 const renderedSource = /^(?:app\/src\/|packages\/(?:ui|view-url)\/|docs\/design-system\/)/;
 const conversationRoute = /^\/(?:conversations|home)\/[^/?]+/;
+const taskRoute = /^\/projects\/[A-Za-z0-9_-]+\/tasks\/T-[A-Za-z0-9-]+$/;
 const botRoute = /^\/library\/bots\/[^/?]+/;
 const appRoute = path => typeof path === 'string' && /^\/(?:home|live|history|conversations|projects|lab|library|system)(?:[/?]|$)/.test(path) &&
   !/[\\#\x00-\x20]/.test(path) && path === new URL(path, 'https://fleet-parity.invalid').href.slice('https://fleet-parity.invalid'.length);
@@ -67,6 +68,9 @@ function scenarioOK(key, s) {
     case 'direct':
     case 'standalone':
       return conversationRoute.test(s.start) && conversationRoute.test(s.target);
+    case 'task-details':
+      return taskRoute.test(s.start) && s.start === s.target &&
+        ['task_get', 'boot'].every(op => s.responses.some(r => r.required === true && r.op === op));
     case 'open':
       return s.start === s.target;
     default:

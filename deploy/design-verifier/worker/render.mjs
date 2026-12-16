@@ -82,7 +82,7 @@ async function capture(browser, { files, main, scenario, clock }, frame, designe
       } else {
         await at(scenario.target);
       }
-      if (designer && scenario.flow === 'task-details') {
+      if (scenario.flow === 'task-details') {
         await page.locator('[data-ui=detail]').getByRole('tab', { name: 'Details', exact: true }).click();
         await page.locator('[data-ui=detail]').getByRole('tabpanel', { name: 'Details', exact: true }).waitFor();
       }
