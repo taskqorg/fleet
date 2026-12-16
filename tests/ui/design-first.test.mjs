@@ -199,7 +199,11 @@ test('the release-bundled import walk loads esbuild and runs the shipped binary'
   const entry = join(dir, 'entry.mjs');
   writeFileSync(entry, `import { appImports } from ${JSON.stringify(join(repository, 'packages/ui/scripts/design-app-imports.mjs'))};
 const files = { 'app/src/a.ts': "import '../../one/b.ts';", 'one/b.ts': '' };
-console.log(JSON.stringify([...await appImports(Object.keys(files), path => files[path])]));
+const found = [...await appImports(Object.keys(files), path => files[path])];
+// The isolated Git worker fails closed on a descendant that outlives it: the walk leaves no child process.
+const { spawnSync } = await import('node:child_process');
+const children = spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.trim();
+console.log(JSON.stringify(children ? { found, children } : found));
 `);
   const esbuild = await import('esbuild');
   await esbuild.build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'esm', target: 'node22',

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -604,6 +604,10 @@ test('the verifier repository lists outside files the app imports at one head', 
   const head = run('rev-parse', 'HEAD');
   const git = openRepository(path);
   execFileSync('git', ['fetch', '-q', '--no-tags', path, '+refs/heads/*:refs/heads/*'], { cwd: git.dir, stdio: 'ignore' });
+  // The isolated Git worker fails closed when a descendant outlives it: the parser must leave no child process.
+  const children = () => spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).sort();
+  const before = children();
   assert.deepEqual(await git.appImports(head), ['contracts/shared.ts']);
+  assert.deepEqual(children(), before);
   assert.deepEqual(await openAsyncRepository(path).appImports(head), ['contracts/shared.ts']);
 });

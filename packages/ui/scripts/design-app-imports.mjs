@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,11 +41,27 @@ async function specifiers(build, path, text) {
 export async function appImports(files, read) {
   // esbuild loads lazily: a host without it (no installed dependencies) falls back to the prefix list alone.
   // Only a missing module is the fallback; a module that fails to initialise throws (the check stays pending).
-  const build = await import('esbuild').then(module => module.build, error => {
+  const esbuild = await import('esbuild').catch(error => {
     if (error?.code === 'ERR_MODULE_NOT_FOUND') return null;
     throw error;
   });
+  const build = esbuild?.build;
   if (!build) return new Set();
+  // The Git worker fails closed when a descendant outlives it (git-isolated.mjs). esbuild's API runs its binary as a
+  // long-lived service child and stop() only signals it, so the walk records the children esbuild starts and waits
+  // for each to exit before it returns.
+  const { spawn } = childProcess, children = [];
+  childProcess.spawn = (...args) => { const child = spawn(...args); children.push(child); return child; };
+  try { return await walk(build, files, read); }
+  finally {
+    childProcess.spawn = spawn;
+    await esbuild.stop();
+    await Promise.all(children.map(child => child.exitCode !== null || child.signalCode !== null ? null
+      : new Promise(done => { child.once('exit', done); child.ref(); })));
+  }
+}
+
+async function walk(build, files, read) {
   const present = new Set(files);
   const seen = new Set(), reached = new Set();
   const queue = files.filter(path => renderedApp(path) && source.test(path));
