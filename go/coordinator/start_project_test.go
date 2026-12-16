@@ -601,7 +601,7 @@ func TestIdleRoleSessionFollowsRemapOnFirstMessage(t *testing.T) {
 		f.e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "role": "worker", "requestId": "idle-role"}, f.e.ownerHeaders(), &started)
 		changeProject(t, f.e, fleetReviewProject, "idle-role-remap", func(s map[string]any) {
 			if remove {
-				s["roles"] = map[string]any{}
+				s["roles"] = map[string]any{"worker": "none"} // blocked: the system default no longer fills it in (T-FLT-1125)
 			} else {
 				s["roles"] = map[string]any{"worker": "claude-worker"}
 			}
