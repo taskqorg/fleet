@@ -179,6 +179,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		}
 		return acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
 			policy: "stored report with a recorded gap: " + plan.detail, gap: true, gapDetail: plan.detail,
+			observed: gapObserved(q, plan),
 		})
 	}
 	if plan.autoAccept {
