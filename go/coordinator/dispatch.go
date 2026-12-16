@@ -1497,6 +1497,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				a.clearPlacementDefects(q, "forge", "forge readiness passed")
 			}
+			// A forge run needs the project's checkout and repository on the host: a host outside the project's
+			// environments has neither and only ends in project-forge-unready (T-FLT-1155).
+			if requirements != nil && requirements.Forge && deref(projectID) != "" && hostLacksEnvironment(cos, id) {
+				skip(RefusalHostReviewCheckout, id+" has no environment for project "+*projectID+"; add one in the project's environments", "host:"+id+":no-environment")
+				continue
+			}
 			if requirements != nil && requirements.Forge && publishes(e) {
 				code, reason, appRouteReady := hostProjectPublishingRefusal(k.caps[id], settings, id, appReady, publisherWait)
 				if code != "" {
@@ -3729,4 +3735,9 @@ func siteBrowserProfileDenied(siteTargetID string, x browserExecution, profileID
 // tool or the site-access capability (the handout strips the browser from such a host), or the profile is not granted it.
 func browserPlacementMissing(projectID, siteTargetID string, x browserExecution, profileID string, hostHasBrowser bool) bool {
 	return siteTargetID != "" && !hostHasBrowser || siteBrowserProfileDenied(siteTargetID, x, profileID)
+}
+
+// hostLacksEnvironment: the project declares environments and none is on this host.
+func hostLacksEnvironment(cos []projectEnvironment, host string) bool {
+	return len(cos) > 0 && !slices.ContainsFunc(cos, func(c projectEnvironment) bool { return c.HostID == host })
 }
