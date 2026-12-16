@@ -484,6 +484,16 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		return routeCancelledDeliveryCheck(q, t, target, latest, o)
 	}
+	if readErr == nil && o.head != "" && !o.closed {
+		if since, reason, stalled := ciPendingStall(o, latest); stalled {
+			return recordWorkStall(q, o.readAt, since, deref(t.ProjectID), firstString(deref(t.Code), t.Title), workStallEvidence{
+				TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: latest.ID,
+				RecoveryKind: ciPendingRecovery, Kind: ciPendingRecovery, Reason: reason,
+			})
+		} else if err := problemClose(q, taskRecoveryCause(id, ciPendingRecovery)); err != nil {
+			return err
+		}
+	}
 	if o.work(true).code == "" && o.head != "" && !o.closed && readErr == nil {
 		return closeDeliveryProblemForChange(q, id, target.key())
 	}

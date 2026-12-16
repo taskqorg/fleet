@@ -16,6 +16,28 @@ import (
 const prCIRecovery = "pr-ci-wake"
 const prCIMissingAfter = 10 * time.Minute
 
+// A worker that ended with only CI pending is woken by the pipeline result. A pipeline that
+// reports nothing this long after the run ended shows in stalls with its cause.
+const (
+	ciPendingStallAfter = 60 * time.Minute
+	ciPendingRecovery   = "ci-pending"
+)
+
+// ciPendingStall reports the stall reason when the change's CI has stayed pending, with no
+// result, for ciPendingStallAfter since the worker's run ended.
+func ciPendingStall(o deliveryRecoveryObservation, latest db.TaskAcceptanceExecutionRow) (since time.Time, reason string, ok bool) {
+	if !(o.running || o.queued) || o.draft || o.rebase || o.closed || o.merged ||
+		latest.EndedAt == nil || o.readAt.IsZero() || o.readAt.Sub(*latest.EndedAt) < ciPendingStallAfter {
+		return time.Time{}, "", false
+	}
+	state := "still running or queued"
+	if o.queued {
+		state = "queued in the merge queue"
+	}
+	return *latest.EndedAt, fmt.Sprintf("CI for %s at %s has not reported a result %d minutes after the worker ended its run: the pipeline is %s. Checks: %s",
+		o.url, o.head, int(o.readAt.Sub(*latest.EndedAt)/time.Minute), state, firstString(o.checkURL, o.url+"/checks")), true
+}
+
 type deliveryCIAlert struct {
 	Head  string `json:"head"`
 	Check string `json:"check"`
