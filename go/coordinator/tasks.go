@@ -685,13 +685,15 @@ func settleTask(q *Request, id, target string) (string, error) {
 				return state, err
 			}
 		}
-		// A task waiting on its result or recovery counts as started only when it has a started execution: one that never
-		// ran has nothing to recover and goes back to the queue below (T-FLT-1125 dead end).
+		// A task waiting on its result or recovery counts as started unless it never ran (no session, no execution): it
+		// has nothing to recover and goes back to the queue below (T-FLT-1125 dead end).
 		started := state == "in_progress"
 		if !started && (deref(t.WaitReason) == awaitingRecovery || deref(t.WaitReason) == awaitingResult) {
-			if started, err = q.db().TaskHasStartedExecution(q.ctx(), &id); err != nil {
+			never, err := q.db().TaskNeverRan(q.ctx(), id)
+			if err != nil {
 				return "", err
 			}
+			started = !never
 		}
 		reason, err = taskResultWait(q, t, started)
 		if err != nil {
