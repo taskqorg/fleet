@@ -1182,11 +1182,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	} else if projectID != nil {
 		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
 	}
-	startRepo, siteTargetID := "", ""
+	startRepo, siteTargetID, sessionRole := "", "", ""
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
-			startRepo, siteTargetID = liveSess.StartRepo, liveSess.SiteTargetID
+			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, liveSess.SiteTargetID, deref(liveSess.Role)
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
@@ -1621,7 +1621,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			// A worker (write access in a project) needs the project's checkout like a reviewer: a host without one only
 			// ends the run in no_worktree (T-FLT-1125).
-			worker := deref(x.Access) == "write" && deref(projectID) != ""
+			worker := sessionRole == "worker" && deref(x.Access) == "write" && deref(projectID) != ""
 			if (x.Reviewer != "" || startRepo != "" || worker) && len(settings.Repos) != 0 && checkout == "" {
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue

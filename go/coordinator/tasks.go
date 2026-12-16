@@ -2720,6 +2720,12 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 	return firstString(deref(code), id), nil
 }
 
+// requeueUnstartedTask puts a waiting task that never ran back in the queue (autostart then gives it its first run); the
+// number of tasks changed. Only this file writes task state (DESIGN_RULES.md S5).
+func requeueUnstartedTask(q *Request, id string) (int64, error) {
+	return q.db().DispTaskRequeueUnstarted(q.ctx(), id)
+}
+
 var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")
 
 // addTaskDependency reports whether it changed anything (false: the blocks link already existed).

@@ -1065,7 +1065,9 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 	if project == nil {
 		return none, fail(404, "Unknown project")
 	}
-	setup, access := readProjectSetup(q, pid, project)
+	// Setup readiness reads the project's own settings, as the project page does: an inherited default role adds no check.
+	own, _ := projectSettingsByID(q, pid)
+	setup, access := readProjectSetup(q, pid, own)
 	out := contract.ProjectReadinessReply{ProjectId: pid, Hosts: []contract.ProjectReadinessHost{}, Setup: &setup, SiteAccess: &access}
 	if valueOr(r.Mode) == contract.ProjectReadinessModeStatus {
 		return out, nil

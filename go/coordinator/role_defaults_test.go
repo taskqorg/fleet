@@ -55,7 +55,7 @@ func TestNeverRunTaskIsRequeuedNotRecovered(t *testing.T) {
 	var n int64
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		var err error
-		n, err = q.db().DispTaskRequeueUnstarted(q.ctx(), task)
+		n, err = requeueUnstartedTask(q, task)
 		return err
 	}); err != nil || n != 1 {
 		t.Fatalf("requeue = %d, %v", n, err)
