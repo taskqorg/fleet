@@ -174,14 +174,16 @@ test('the app import walk finds outside files that rendered sources import', asy
     'packages/ui/src/README.md', 'packages/view-url/README.md'];
   // Prose reaches the protected policy lookup (an exact line overrides); with no line it is nonvisual there.
   assert.deepEqual(designImpact(prose, readScenes(repository)), { affected: [], unknown: prose });
-  assert.deepEqual(candidates('x/a.js'), ['x/a.js', 'x/a.ts', 'x/a.tsx', 'x/a.js.tsx', 'x/a.js.ts', 'x/a.js.jsx', 'x/a.js.js', 'x/a.js.css', 'x/a.js.json',
-    'x/a.js/index.tsx', 'x/a.js/index.ts', 'x/a.js/index.jsx', 'x/a.js/index.js', 'x/a.js/index.css', 'x/a.js/index.json']);
+  // esbuild order: the exact file, appended extensions, then the TypeScript source of a .js name, then the directory index.
+  assert.deepEqual(candidates('x/a.js'), ['x/a.js', 'x/a.js.tsx', 'x/a.js.ts', 'x/a.js.jsx', 'x/a.js.js', 'x/a.js.css', 'x/a.js.json',
+    'x/a.ts', 'x/a.tsx', 'x/a.js/index.tsx', 'x/a.js/index.ts', 'x/a.js/index.jsx', 'x/a.js/index.js', 'x/a.js/index.css', 'x/a.js/index.json']);
+  assert.deepEqual(candidates('x/dir/'), ['tsx', 'ts', 'jsx', 'js', 'css', 'json'].map(ext => 'x/dir/index.' + ext));
   const resolved = {
-    'app/src/m.tsx': "import '../../scripts/helper.js'; import '../../scripts/view'; import '../../scripts/mod.mjs'; import '../../scripts/dir';",
-    'scripts/helper.ts': '', 'scripts/view.ts': '', 'scripts/view.tsx': '', 'scripts/mod.mts': '', 'scripts/dir/index.css': '',
+    'app/src/m.tsx': "import '../../scripts/helper.js'; import '../../scripts/view'; import '../../scripts/mod.mjs'; import '../../scripts/dir/';",
+    'scripts/helper.ts': '', 'scripts/helper.js.ts': '', 'scripts/view.ts': '', 'scripts/view.tsx': '', 'scripts/mod.mts': '', 'scripts/dir/index.css': '',
   };
   assert.deepEqual([...await appImports(Object.keys(resolved), path => resolved[path])].sort(),
-    ['scripts/dir/index.css', 'scripts/helper.ts', 'scripts/mod.mts', 'scripts/view.tsx']);
+    ['scripts/dir/index.css', 'scripts/helper.js.ts', 'scripts/mod.mts', 'scripts/view.tsx']);
   const separators = { 'app/src/s.ts': "const a = 'x';\u2028import('../../one/u.ts');\r\nconst r = /\\//; import('../../one/v.ts');", 'one/u.ts': '', 'one/v.ts': '' };
   assert.deepEqual([...await appImports(Object.keys(separators), path => separators[path])].sort(), ['one/u.ts', 'one/v.ts']);
 });

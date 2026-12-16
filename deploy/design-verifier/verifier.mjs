@@ -74,18 +74,18 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
       readSceneInventory: () => [],
       measureImpact: async (_event, paths) => {
         if (!runner) {
-          // Prose paths need no renderer or policy: nonvisual unless an exact line says otherwise (none is readable here).
-          if (paths.every(proseApp)) return { ...event, paths: Object.fromEntries(paths.map(path => [path, []])) };
-          if (rendererFailure) {
-            // The policy mapping needs no renderer: a nonvisual change is still nonvisual during an outage.
+          const unavailable = () => rendererFailure ? new RendererUnavailable(`Visual parity is unavailable: ${rendererFailure}`)
+            : new VerificationWait(rendererPending ? 'Protected VM renderer is temporarily unavailable'
+              : 'Protected normal-route impact review is unconfigured for this change');
+          // The policy mapping needs no renderer: a nonvisual change is still nonvisual during an outage, and prose
+          // (nonvisual unless an exact line says otherwise) reads the policy the same way.
+          if (rendererFailure || (outage && paths.every(proseApp))) {
             const measured = await outage.impact(event, paths, git, visual);
             policy = measured.policy;
-            if (Object.values(measured.paths).some(cases => cases.length))
-              throw new RendererUnavailable(`Visual parity is unavailable: ${rendererFailure}`);
+            if (Object.values(measured.paths).some(cases => cases.length)) throw unavailable();
             return measured;
           }
-          if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable');
-          throw new VerificationWait('Protected normal-route impact review is unconfigured for this change');
+          throw unavailable();
         }
         const measured = await runner.impact(event, paths, git, visual);
         policy = measured.policy;

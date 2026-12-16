@@ -8,12 +8,14 @@ const relative = /^\.{1,2}\//;
 const loaders = { js: 'js', mjs: 'js', cjs: 'js', jsx: 'jsx', ts: 'ts', mts: 'ts', cts: 'ts', tsx: 'tsx' };
 // esbuild resolves extensionless imports in this order, then a directory's index with the same order.
 const extensions = ['.tsx', '.ts', '.jsx', '.js', '.css', '.json'];
-// A TypeScript source may import its own output name: `./a.js` finds `a.ts`.
+// A TypeScript source may import its own output name: `./a.js` finds `a.ts` when no `a.js.*` file exists. A trailing slash names a directory.
 const rewrites = { '.js': ['.ts', '.tsx'], '.jsx': ['.ts', '.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
-export function candidates(base) {
+export function candidates(specifier) {
+  const directory = specifier.endsWith('/'), base = posix.normalize(specifier).replace(/\/$/, '');
   const ext = posix.extname(base);
-  return [base, ...(rewrites[ext] ?? []).map(to => base.slice(0, -ext.length) + to),
-    ...extensions.map(suffix => base + suffix), ...extensions.map(suffix => base + '/index' + suffix)];
+  const files = directory ? [] : [base, ...extensions.map(suffix => base + suffix),
+    ...(rewrites[ext] ?? []).map(to => base.slice(0, -ext.length) + to)];
+  return [...files, ...extensions.map(suffix => base + '/index' + suffix)];
 }
 // The release bundle ships the esbuild binary beside the verifier files; the module cannot find it by itself there.
 const shipped = fileURLToPath(new URL('./esbuild', import.meta.url));
@@ -37,7 +39,11 @@ async function specifiers(build, path, text) {
 // ponytail: bare and aliased specifiers are not followed (workspace packages sit inside the prefixes); the full bundler graph is the upgrade path.
 export async function appImports(files, read) {
   // esbuild loads lazily: a host without it (no installed dependencies) falls back to the prefix list alone.
-  const build = await import('esbuild').then(module => module.build, () => null);
+  // Only a missing module is the fallback; a module that fails to initialise throws (the check stays pending).
+  const build = await import('esbuild').then(module => module.build, error => {
+    if (error?.code === 'ERR_MODULE_NOT_FOUND') return null;
+    throw error;
+  });
   if (!build) return new Set();
   const present = new Set(files);
   const seen = new Set(), reached = new Set();
@@ -49,7 +55,7 @@ export async function appImports(files, read) {
     if (typeof text !== 'string') continue;
     for (const spec of await specifiers(build, from, text).catch(error => { if (error?.errors) return []; throw error; })) {
       if (!relative.test(spec)) continue;
-      const base = posix.normalize(posix.join(posix.dirname(from), spec.replace(/[?#].*$/, '')));
+      const base = posix.join(posix.dirname(from), spec.replace(/[?#].*$/, ''));
       const target = candidates(base).find(path => present.has(path));
       if (!target || seen.has(target)) continue;
       seen.add(target);
