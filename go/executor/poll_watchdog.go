@@ -11,54 +11,96 @@ import (
 	"fleet/errtrack"
 )
 
-// pollStallAfter: a host poll is sent at least every longPollWait while the process lives. A longer silence with the
-// process alive is a stall the coordinator sees as a silent host.
-const pollStallAfter = 2 * time.Minute
+// The command loop is single-threaded and does journal-writer work (tick, drain, reconcile) before it starts each poll,
+// so a blocked writer can keep it from polling at all. The heartbeat loop is the host report's own: it never touches
+// the writer and keeps polling while the command loop is stuck.
+const (
+	// heartbeatAfter: a poll is normally sent at least every longPollWait (25 s); this much silence from the command
+	// loop starts the heartbeat's own polls.
+	heartbeatAfter = 45 * time.Second
+	// pollStallAfter: the same silence at which the stall is logged once with a goroutine stack summary.
+	pollStallAfter = 2 * time.Minute
+)
 
-// watchPolls logs a stack summary of every goroutine that waits on the journal, a lock or the network once no poll has
-// left for `after`, once per stall. It only observes.
-// monoBase anchors the watchdog's clock: monotonic, so a wall-clock step never hides or invents a stall.
+type keepaliveKey struct{}
+
+// monoBase anchors the loop's clock: monotonic, so a wall-clock step never hides or invents a stall.
 var monoBase = time.Now()
 
 func monoMs() int64 { return time.Since(monoBase).Milliseconds() }
 
-func (e *executor) watchPolls(ctx context.Context, after time.Duration) {
+// heartbeat runs until ctx ends. Every tick it checks when the command loop last sent a poll; once that is older than
+// `beat` it sends a heartbeat poll of its own (the reply is dropped: commands stay pending on the coordinator and reach
+// the command loop's next poll), and once older than `stall` it logs a stack summary, once per stall.
+func (e *executor) heartbeat(ctx context.Context, tick, beat, stall time.Duration) {
 	e.lastSendMs.Store(monoMs())
-	errtrack.Go("poll.watchdog", func() {
-		tick := time.NewTicker(max(after/4, time.Millisecond))
-		defer tick.Stop()
-		var reported int64
+	errtrack.Go("poll.heartbeat-loop", func() {
+		t := time.NewTicker(tick)
+		defer t.Stop()
+		var reported int64 = -1
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-tick.C:
+			case <-t.C:
 			}
 			last := e.lastSendMs.Load()
-			if monoMs()-last < after.Milliseconds() || last == reported {
-				continue
+			age := time.Duration(monoMs()-last) * time.Millisecond
+			if age >= stall && last != reported {
+				reported = last
+				fmt.Fprintf(os.Stderr, "executor: host poll stalled %s while the process is alive\n%s", age.Round(time.Second), stackSummary())
 			}
-			reported = last
-			fmt.Fprintf(os.Stderr, "executor: host poll stalled %s while the process is alive\n%s", time.Duration(monoMs()-last)*time.Millisecond, stackSummary())
+			if age >= beat {
+				e.sendHeartbeatPoll(ctx)
+			}
 		}
 	})
 }
 
-// stackSummary: one block per goroutine, cut to its first frames, for the log line.
+// sendHeartbeatPoll: one poll for the host report; its answer is dropped. The poll's own ctx value keeps it from
+// counting as the command loop's progress.
+func (e *executor) sendHeartbeatPoll(ctx context.Context) {
+	pctx, cancel := context.WithTimeout(context.WithValue(ctx, keepaliveKey{}, true), 30*time.Second)
+	defer cancel()
+	if _, _, err := e.pollWaitSignal(pctx, 0, false); err != nil && ctx.Err() == nil {
+		fmt.Fprintf(os.Stderr, "executor: heartbeat poll: %v\n", err)
+	}
+}
+
+const (
+	stackDumpMax  = 16 << 20
+	stackReportAt = 64 << 10
+	stackFrames   = 9 // lines per goroutine
+)
+
+// stackSummary: one block per goroutine, cut to its first frames. A summary that does not hold every goroutine says so.
 func stackSummary() string {
 	buf := make([]byte, 1<<20)
-	buf = buf[:runtime.Stack(buf, true)]
-	var out bytes.Buffer
-	for _, g := range bytes.Split(buf, []byte("\n\n")) {
-		lines := bytes.Split(g, []byte("\n"))
-		if len(lines) > 9 {
-			lines = lines[:9]
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) || len(buf) >= stackDumpMax {
+			buf = buf[:n]
+			break
 		}
-		out.Write(bytes.Join(lines, []byte("\n")))
-		out.WriteString("\n\n")
+		buf = make([]byte, len(buf)*2)
 	}
-	if out.Len() > 64<<10 {
-		out.Truncate(64 << 10)
+	groups := bytes.Split(buf, []byte("\n\n"))
+	var out bytes.Buffer
+	shown := 0
+	for _, g := range groups {
+		lines := bytes.Split(g, []byte("\n"))
+		if len(lines) > stackFrames {
+			lines = lines[:stackFrames]
+		}
+		block := append(bytes.Join(lines, []byte("\n")), '\n', '\n')
+		if out.Len()+len(block) > stackReportAt {
+			break
+		}
+		out.Write(block)
+		shown++
+	}
+	if shown < len(groups) {
+		fmt.Fprintf(&out, "INCOMPLETE: %d of %d goroutines shown\n", shown, len(groups))
 	}
 	return out.String()
 }

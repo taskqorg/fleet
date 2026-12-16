@@ -243,6 +243,30 @@ func TestReconcileClosedRunRequiresCompleteMissingReport(t *testing.T) {
 	}
 }
 
+// A poll whose activeExecutions is null (unknown) never makes a silent host job lost; a known list that holds the job
+// still does.
+func TestReconcileSilentHostJobNeedsKnownActivity(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.registerHost(t, "windows")
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,host_id,last_seen_at)
+		VALUES ('silent-job','host_job','running','confirmed','windows',now()-interval '3 hours');
+		INSERT INTO host_observation (id,last_seen_at,payload) VALUES ('windows',now(),'{}')
+		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`)
+	preview := func() []contract.ExecutionsReconcileItem {
+		t.Helper()
+		var result contract.ExecutionsReconcileReply
+		e.opInto(t, "executions_reconcile", contract.ExecutionsReconcileRequest{Ids: []string{"silent-job"}, Preview: ptr(true)}, e.ownerHeaders(), &result)
+		return result.Candidates
+	}
+	if got := preview(); len(got) != 0 {
+		t.Fatalf("unknown activity made a silent host job lost: %+v", got)
+	}
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload='{"activeExecutions":["silent-job"]}' WHERE id='windows'`)
+	if got := preview(); len(got) != 1 || got[0].Cause != "silent_host_job" {
+		t.Fatalf("known activity: %+v", got)
+	}
+}
+
 func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	token := e.registerHost(t, "windows")
