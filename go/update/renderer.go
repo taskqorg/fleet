@@ -275,8 +275,8 @@ func (u *updater) qualifyRelease(root, host, version string, launch []byte, last
 ) (contract.RendererQualification, error) {
 	launchSHA := sha256.Sum256(launch)
 	a := rendererApproval{
-		Project:        "fleet",
-		Host:           host,
+		Project: "fleet",
+		Host:    host,
 		// The launch digest is part of the request: a re-pin of the same release is a new request.
 		RequestID:      "release-" + strings.ReplaceAll(version, ".", "-") + "-" + hex.EncodeToString(launchSHA[:6]),
 		ReleaseVersion: version,
