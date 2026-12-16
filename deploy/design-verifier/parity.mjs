@@ -268,6 +268,18 @@ export const rendererReply = (text, valid) => {
   return value;
 };
 
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+// The exact worker reply shapes: a blocked frame with its route evidence, or observed routes with a PNG.
+export const renderedFrame = frame => object(frame) && (frame.blocked !== undefined
+  ? object(frame.blocked) && strings(frame.blocked.observed)
+  : strings(frame.observed) && typeof frame.png === 'string' && frame.png !== '' &&
+    (frame.imageJourney === undefined || object(frame.imageJourney)));
+const whole = value => Number.isSafeInteger(value) && value >= 0;
+export const comparison = reply => object(reply) && whole(reply.differingPixels) &&
+  (reply.differingPixels === 0 ? reply.bounds === undefined
+    : object(reply.bounds) && ['X', 'Y', 'Width', 'Height'].every(key => whole(reply.bounds[key])));
+
 export const policyIsCurrent = hash => sha256(readPolicy(readTrusted).raw) === hash;
 
 export function rendererJobs(run, signal) {
@@ -351,7 +363,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
           files: app.files, main: app.main, scenario, matrix: captureMatrix, clock: recipe.clock,
         }), 32 * 1024 * 1024, 65_000), reply => reply?.chromium === runtime.chromium && Array.isArray(reply.frames) &&
           reply.frames.length === captureMatrix.length && reply.frames.every(frame => frame && typeof frame === 'object' &&
-            (frame.blocked || typeof frame.png === 'string')));
+            renderedFrame(frame)));
         const measured = { scopeKey: key, recipe: original.recipe, recipeSha256: recipe.sha256, flow: scenario.flow,
           selectedSourceSha256: admission.found.sourceSha256, decision: admission.review.digest, frames: [] };
         if (isImageFlow(scenario.flow)) {
@@ -376,7 +388,7 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
           cell.actualSha256 = sha256(actual);
           const bytes = await readOriginal(member, admission, selectedFrame);
           const { differingPixels, bounds } = rendererReply(await run('compare', [], JSON.stringify({ width, height,
-            original: bytes.toString('base64'), actual: frame.png }), 1024, 10_000), reply => reply && typeof reply === 'object');
+            original: bytes.toString('base64'), actual: frame.png }), 1024, 10_000), comparison);
           if (!Number.isSafeInteger(differingPixels) || differingPixels < 0 || differingPixels > width * height)
             throw new RendererUnavailable('Isolated image comparison did not return a valid pixel count');
           cell.differingPixels = differingPixels;

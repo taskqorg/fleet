@@ -148,3 +148,20 @@ test('malformed render and compare replies are renderer failures', async () => {
     assert.throws(() => rendererReply(text, ok), RendererUnavailable, text);
   assert.deepEqual(rendererReply('{"png":"a"}', ok), { png: 'a' });
 });
+
+test('incomplete render frames and comparison replies are rejected as renderer failures', async () => {
+  const { renderedFrame, comparison } = await import('../../deploy/design-verifier/parity.mjs');
+  const good = { observed: ['/a'], png: 'AA==' };
+  assert.equal(renderedFrame(good), true);
+  assert.equal(renderedFrame({ ...good, imageJourney: { focus: 'x' } }), true);
+  assert.equal(renderedFrame({ blocked: { observed: ['/a'] } }), true);
+  for (const bad of [null, {}, { png: 'AA==' }, { observed: ['/a'] }, { observed: [1], png: 'AA==' }, { ...good, png: '' },
+    { ...good, imageJourney: true }, { blocked: true }, { blocked: {} }, { blocked: { observed: 'x' } }])
+    assert.equal(renderedFrame(bad), false, JSON.stringify(bad));
+  const bounds = { X: 0, Y: 1, Width: 2, Height: 3 };
+  assert.equal(comparison({ differingPixels: 0 }), true);
+  assert.equal(comparison({ differingPixels: 4, bounds }), true);
+  for (const bad of [null, {}, { differingPixels: 1 }, { differingPixels: 1, bounds: {} }, { differingPixels: 1, bounds: { ...bounds, X: -1 } },
+    { differingPixels: 0, bounds }, { differingPixels: 'a' }])
+    assert.equal(comparison(bad), false, JSON.stringify(bad));
+});
