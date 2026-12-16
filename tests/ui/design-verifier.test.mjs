@@ -356,6 +356,7 @@ test('the verifier gives each original head its own receipt and fences the cumul
     fleet: { evidence: async () => { throw new Error('Fleet returned 503'); } } });
   assert.equal(fleetDown.conclusion, null);
   // The 15-minute clock is the verifier's own record per head (the mock runs carry no started_at).
+  await evaluate(unknown, { ...deps, rendererPending: true }); // opens the run the clock below measures
   const later = Date.now() + 16 * 60_000;
   const expired = await evaluate(unknown, { ...deps, rendererPending: true, now: () => later });
   assert.equal(expired.conclusion, 'action_required');
@@ -368,6 +369,19 @@ test('the verifier gives each original head its own receipt and fences the cumul
   assert.equal(changed.conclusion, null);
   assert.match(changed.reason, /unconfigured/);
   assert.notEqual(changed.checkRunId, expired.checkRunId);
+  // A direct conclusion (renderer outage) ends the pending run: a later new wait cause opens a new clock.
+  const outageDown = await evaluate(unknown, { ...deps, outage: outage(['pages/conversations/detail:default']),
+    rendererFailure: 'probe failed', now: () => later + 3000 });
+  assert.equal(outageDown.conclusion, 'action_required');
+  const afterDown = await evaluate(unknown, { ...deps, now: () => later + 3000 + 16 * 60_000 });
+  assert.equal(afterDown.conclusion, null);
+  assert.match(afterDown.reason, /unconfigured/);
+  // A failed local readback after a direct conclusion still ends the pending record.
+  const rbNow = later + 40 * 60_000;
+  await evaluate(unknown, { ...deps, rendererPending: true, now: () => rbNow });
+  await assert.rejects(evaluate(unknown, { ...deps, outage: outage(['pages/conversations/detail:default']), rendererFailure: 'probe failed',
+    now: () => rbNow, receipts: { ...deps.receipts, recordReadback: async () => { throw new Error('disk full'); } } }), /disk full/);
+  assert.equal(await deps.receipts.readPending(unknown.head), null);
   const runner = {
     impact: (event, paths) => ({ ...event, policy: {}, paths: { [paths[0]]: ['pages/conversations/detail:default'] } }),
   };
@@ -680,4 +694,10 @@ test('the pending rule keys causes by equality, keeps one run clock, and never o
   assert.equal(published.at(-1).conclusion, 'action_required');
   assert.equal(published.at(-1).id, published.at(-2).id);
   assert.match(published.at(-1).summary, /multiple active provider identities.*no conclusion after 15 min/);
+  // A clock-error conclusion keeps no unusable record: the next poll reads a clean slate.
+  const broke = 'e'.repeat(40);
+  write(join(path, 'pending', broke + '.json'), '{broken');
+  const one = [{ kind: 'pull_request', number: '9', head: broke }];
+  assert.match((await evaluateShared(broke, one, { provider, receipts, checks, now: () => t0 })).reason, /pending clock is unavailable/);
+  assert.equal(await receipts.readPending(broke), null);
 });
