@@ -125,15 +125,24 @@ WITH signals AS (
     ORDER BY ax.seq DESC LIMIT 1
   ) age ON true
   LEFT JOIN LATERAL (
-    -- A task waiting for delivery proof past the window names the proof it waits for and since when.
+    -- A task waiting for delivery proof past the window names the proof it waits for and since when. When the
+    -- reducer could not start the proof's work (its open delivery recovery Problem, e.g. the run budget), the wait is
+    -- a stall at once and names that blocker (T-FLT-1121).
     SELECT 'delivery_proof'::text AS kind,
       'Waiting for ' || CASE WHEN d.wait_reason LIKE 'awaiting live-check proof%' THEN 'live-check proof'
-        ELSE 'delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC' AS reason,
+        ELSE 'delivery proof' END || ' since ' || to_char(d.state_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC'
+        || coalesce(': ' || nullif(blocker.reason,''), '') AS reason,
       d.state_at AS since
     FROM task d
+    LEFT JOIN LATERAL (
+      SELECT bp.data->>'reason' AS reason FROM problem bp
+      WHERE bp.cause='problem:task-recovery:'||d.id||':delivery' AND bp.state='open' AND bp.tombstoned_at IS NULL
+      ORDER BY bp.seq DESC LIMIT 1
+    ) blocker ON true
     WHERE d.id=t.id AND d.state='waiting' AND d.wait_reason IN ('awaiting delivery proof (project delivery observer)',
         'awaiting live-check proof (authorized verification execution)')
-      AND d.state_at <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(delivery_proof_secs)::float8)
+      AND (d.state_at <= sqlc.arg(now_at)::timestamptz - make_interval(secs => sqlc.arg(delivery_proof_secs)::float8)
+        OR blocker.reason IS NOT NULL)
   ) dp ON true
   WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.held_by IS NULL
