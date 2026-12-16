@@ -235,13 +235,13 @@ WHERE id = @id AND state='open' AND stall_stage='diagnosis' AND question_id IS N
 
 -- name: WorkStallsView :many
 -- Prefer the current preparing observation so a task has one stall with its start cause.
-SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, execution_id, preparing_at, next_preparing_at, host_last_seen FROM (
+SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, observation, execution_id, preparing_at, next_preparing_at, host_last_seen, host_name FROM (
 SELECT DISTINCT ON (id) *,
   coalesce((extract(epoch FROM min(preparing_at) FILTER (WHERE priority=4) OVER ()) * 1000)::bigint,0)::bigint AS next_preparing_at
 FROM (
 SELECT t.id, t.code, t.title, p.stall_since,
   coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind,
-  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 2 AS priority, NULL::timestamptz AS host_last_seen
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 2 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
@@ -259,7 +259,8 @@ SELECT t.id, t.code, t.title, x.since AS stall_since,
   CASE WHEN x.host_offline THEN 1
        WHEN x.state='waiting' THEN 3
        WHEN x.since < now() - make_interval(secs => @dispatch_wait_secs::float8) THEN 1 ELSE 4 END AS priority,
-  (SELECT o.last_seen_at FROM host_observation o WHERE o.id=x.host_id)::timestamptz AS host_last_seen
+  (SELECT o.last_seen_at FROM host_observation o WHERE o.id=x.host_id)::timestamptz AS host_last_seen,
+  coalesce((SELECT h.payload->>'name' FROM host h WHERE h.host_id=x.host_id AND h.tombstoned_at IS NULL),'')::text AS host_name
 FROM task t JOIN LATERAL (
   SELECT ax.id, ax.state, ax.host_id, ax.wait_reason, ax.data,
     execution_offline_reclaimable(ax, @host_offline_secs::float8) AS host_offline,

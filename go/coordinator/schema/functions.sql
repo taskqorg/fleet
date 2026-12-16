@@ -43,12 +43,15 @@ $function$;
 
 CREATE OR REPLACE FUNCTION public.execution_offline_reclaimable(x execution, offline_secs double precision)
  RETURNS boolean
- LANGUAGE sql
- STABLE
+ LANGUAGE plpgsql
  SET search_path TO 'public'
 AS $function$
+DECLARE prev text := current_setting('fleet.project_ids', true); r boolean;
+BEGIN
  -- The one definition of a run no offline host can finish: running, waiting (not for artifacts), or preparing once its
  -- start was handed out, on a host last seen before offline_secs ago. A host never observed has no last-seen time.
+ -- A host heartbeat has no project: read it whatever the caller's scope, as hosts_list does.
+ PERFORM set_config('fleet.project_ids', '*', true);
  SELECT x.kind='agent_run' AND x.host_id IS NOT NULL
   AND coalesce(x.wait_reason, x.data->>'waitReason', '') IS DISTINCT FROM CASE WHEN x.state='waiting' THEN 'artifacts' END
   AND (x.state IN ('running','waiting') OR (x.state='preparing' AND EXISTS (
@@ -57,6 +60,10 @@ AS $function$
   AND EXISTS (SELECT 1 FROM host_observation o WHERE o.id=x.host_id AND o.last_seen_at IS NOT NULL)
   AND NOT EXISTS (SELECT 1 FROM host_observation o WHERE o.id=x.host_id
    AND o.last_seen_at > now() - make_interval(secs => offline_secs))
+ INTO r;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN r;
+END
 $function$;
 
 CREATE OR REPLACE FUNCTION public.execution_spend_on_conn()

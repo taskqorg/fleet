@@ -556,3 +556,6 @@ FROM host_observation WHERE jsonb_typeof(payload->'drain') = 'object'
 -- name: ExecutionOfflineReclaimable :one
 -- Whether the run is one no offline host can finish (execution_offline_reclaimable): the stop settles it here.
 SELECT execution_offline_reclaimable(e, @offline_secs::float8)::boolean AS reclaimable FROM execution e WHERE e.id=sqlc.arg(id)::text;
+
+-- name: HostDisplayName :one
+SELECT coalesce((SELECT h.payload->>'name' FROM host h WHERE h.host_id=sqlc.arg(id)::text AND h.tombstoned_at IS NULL),'')::text AS name;

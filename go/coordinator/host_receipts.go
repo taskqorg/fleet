@@ -464,17 +464,18 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		// the access refusal and avoid applying or retrying the stale receipt.
 		return contract.ReceiptReply{Ok: true}, "", nil
 	}
+	if lost, err := executionMaybe(q, b.ExecutionId); err != nil {
+		return nil, "", err
+	} else if lost != nil && lost.rest["hostOfflineLost"] != nil && lost.terminal() {
+		// The coordinator reclaimed or stopped this run while its host was offline: the returning host's report is stale.
+		if err := audit(q, "execution:"+b.ExecutionId, "stale_receipt", nil, c.ID, auditExtra{Reason: "host offline: late " + status + " receipt refused"}); err != nil {
+			return nil, "", err
+		}
+		return contract.ReceiptReply{Ok: true}, "", nil
+	}
 	cur := receiptRank[c.Status]
 	restore := lateStartReceiptCandidate(c, status) &&
 		abandonedAgentRun(locked.Kind, locked.State, locked.Observation, locked.Problem)
-	if restore {
-		// A run reclaimed from an offline host keeps its loss: a returning host never restores its outcome.
-		lost, err := executionMaybe(q, b.ExecutionId)
-		if err != nil {
-			return nil, "", err
-		}
-		restore = lost == nil || lost.rest["hostOfflineLost"] == nil
-	}
 	if !restore && (receiptRank[status] < cur || cur == 3 && status != c.Status) {
 		return nil, "", fail(409, "Receipt regression")
 	}

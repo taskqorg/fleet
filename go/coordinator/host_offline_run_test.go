@@ -34,6 +34,11 @@ func TestHostOfflineRunIsReclaimedOnlyPastTheLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, detail := state()
+	var again doc
+	e.opInto(t, "execution_stop", doc{"executionId": run}, e.ownerHeaders(), &again)
+	if stop, _ := again["stop"].(doc); stop["outcome"] != "unknown" {
+		t.Fatalf("stop after reclaim must read unknown, not proven: %v", again["stop"])
+	}
 	if st != "failed" || !strings.Contains(detail, "host_offline") || !strings.Contains(detail, "Host windows offline, last seen") {
 		t.Fatalf("host unseen 11 minutes: %s %q", st, detail)
 	}
@@ -89,6 +94,7 @@ func TestLiveStallNamesOfflineHost(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,handed_out,payload) VALUES ($1,$2,$3,'start','pending',true,'{}')`, newID(), run, host)
 			}
 			lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now()-interval '45 minutes','{}')`, host)
+			lifecycleSQL(t, e, `INSERT INTO host(id,host_id,state,payload,seq,updated_at) VALUES ($1,$1,'active','{"name":"Owner Mac"}',(SELECT coalesce(max(seq),0)+1 FROM host),now())`, host)
 			var live contract.WorkStallsViewReply
 			e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &live)
 			for _, s := range live.Stalls {
@@ -96,7 +102,7 @@ func TestLiveStallNamesOfflineHost(t *testing.T) {
 					if s.Kind != "host_offline" {
 						t.Fatalf("stall kind %q", s.Kind)
 					}
-					if !strings.Contains(s.Reason, "Host offline") || !strings.Contains(s.Reason, host) || !strings.Contains(s.Reason, "last seen") {
+					if !strings.Contains(s.Reason, "Host offline") || !strings.Contains(s.Reason, "Owner Mac") || !strings.Contains(s.Reason, "last seen") {
 						t.Fatalf("stall reason %q", s.Reason)
 					}
 					return
@@ -154,6 +160,9 @@ func TestLateWorkerDoneRefusedAfterOfflineStop(t *testing.T) {
 		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at`, host)
 	var out doc
 	e.opInto(t, "execution_stop", doc{"executionId": run}, e.ownerHeaders(), &out)
+	if reply := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded", "summary": "late"}); reply.Action == "accepted" {
+		t.Fatalf("late worker_done after an offline stop was accepted: %+v", reply)
+	}
 	var flagged bool
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT data ? 'hostOfflineLost' FROM execution WHERE id=$1", run).Scan(&flagged); err != nil || !flagged {
 		t.Fatalf("stop did not mark the run lost to its offline host: %v %v", flagged, err)

@@ -227,7 +227,7 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 			if row.HostLastSeen.Valid {
 				seen = &row.HostLastSeen.Time
 			}
-			reason = "Host offline · " + hostOfflineText(row.HostID, seen)
+			reason = "Host offline · " + hostOfflineText(firstString(row.HostName, row.HostID), seen)
 		}
 		out.Stalls = append(out.Stalls, contract.WorkStallRow{
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,

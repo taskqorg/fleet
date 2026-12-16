@@ -140,6 +140,10 @@ export function Live(props: { wall: boolean }) {
     stalls.reload();
   });
 
+  // A host crossing the offline limit changes no row: re-read the stalls every 30 s so the reason shows before reclaim.
+  const stallTimer = setInterval(() => { if (!document.hidden) stalls.reload(); }, 30_000);
+  onCleanup(() => clearInterval(stallTimer));
+
   let view!: HTMLDivElement;
   const recovery = useRecoveryPage(scopeIds);
   const stallReturn = useStallReturn(() => view, () => !!stalls.data && !stalls.restored && !!(hostsOp.data || hostsOp.error), () => prefsRead.value ? recovery.scope() : null);

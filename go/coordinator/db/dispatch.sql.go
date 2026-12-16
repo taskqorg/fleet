@@ -1796,6 +1796,17 @@ func (q *Queries) ExecutionOfflineReclaimable(ctx context.Context, arg Execution
 	return reclaimable, err
 }
 
+const hostDisplayName = `-- name: HostDisplayName :one
+SELECT coalesce((SELECT h.payload->>'name' FROM host h WHERE h.host_id=$1::text AND h.tombstoned_at IS NULL),'')::text AS name
+`
+
+func (q *Queries) HostDisplayName(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, hostDisplayName, id)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
 const hostsDraining = `-- name: HostsDraining :many
 SELECT id, coalesce(jsonb_array_length(CASE WHEN jsonb_typeof(payload->'activeExecutions') = 'array' THEN payload->'activeExecutions' END), 0)::int AS runs
 FROM host_observation WHERE jsonb_typeof(payload->'drain') = 'object'
