@@ -481,7 +481,7 @@ func projectRoleProfiles(q *Request, execution bool) (map[string][]string, error
 				Profiles []json.RawMessage `json:"profiles"`
 			} `json:"execution"`
 		}
-		json.Unmarshal(jsonBytes(projectHeadSettings(id, h.text)), &s)
+		json.Unmarshal(jsonBytes(withResolvedRoles(q, projectHeadSettings(id, h.text))), &s) // roles as dispatch resolves them
 		for role, v := range s.Roles {
 			p := profileNamed(v)
 			out[p] = append(out[p], id+":"+role)

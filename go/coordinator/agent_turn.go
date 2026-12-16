@@ -314,7 +314,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		}
 	}
 	if pid := s.ProjectID; pid != "" {
-		snap, err := projectContext(q, pid)
+		snap, err := projectSnapshotOf(q, pid) // effective roles frozen with the run (role_defaults.go)
 		if err != nil {
 			return none, err
 		}

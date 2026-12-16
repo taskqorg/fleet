@@ -291,7 +291,7 @@ func bugsinkProjectSettings(q *Request, project string) (rawObject, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	return projectHeadSettings(project, head), nil
+	return withResolvedRoles(q, projectHeadSettings(project, head)), nil
 }
 
 // Resolve an explicit profile against the project's worker role when no role was assigned.
@@ -303,7 +303,7 @@ func workerBugsinkScopes(q *Request, run mintRun) (bool, []string, error) {
 	if err != nil {
 		return false, nil, err
 	}
-	if run.SessionRole == "worker" || presetSettingsOf(settings).Roles["worker"] == run.SessionProfile {
+	if workerStart(run.SessionRole, run.SessionProfile, settings) {
 		return true, projectBugsinkNames(settings), nil
 	}
 	return false, nil, nil

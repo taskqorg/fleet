@@ -1045,6 +1045,7 @@ type ProjectContextReply struct {
 	Context           []ProjectContextEntry         `json:"context"`
 	ContextFiles      json.RawMessage               `json:"contextFiles,omitempty"`
 	ContextSources    json.RawMessage               `json:"contextSources,omitempty"`
+	DefaultRoles      map[string]string             `json:"defaultRoles,omitempty"`
 	Description       json.RawMessage               `json:"description,omitempty"`
 	Domain            json.RawMessage               `json:"domain,omitempty"`
 	Environments      json.RawMessage               `json:"environments,omitempty"`
@@ -1177,6 +1178,7 @@ type ProjectDetailReply struct {
 	Content          ProjectBundle         `json:"content"`
 	ContentSha       string                `json:"contentSha"`
 	Context          []ProjectContextEntry `json:"context"`
+	DefaultRoles     map[string]string     `json:"defaultRoles,omitempty"`
 	Id               string                `json:"id"`
 	InitialAccess    *ProjectInitialAccess `json:"initialAccess,omitempty"`
 	Name             string                `json:"name"`

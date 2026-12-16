@@ -271,7 +271,15 @@ func TestAgentSiteAccessReadiness(t *testing.T) {
 	poll(hostID, host, nil, probe)
 	ready := status(contract.ProjectSetupCheckStateReady, "verified")
 	assertProblem(0)
-	if ready.Setup.State != contract.ProjectSetupStateReady || deref(ready.SiteAccess.Targets[0].ObservedIdentity) != "test-verifier" {
+	// The project inherits the default pm role (T-FLT-1125), whose binding this fixture never verifies: the site check is
+	// ready and nothing else but that PM binding holds Setup back.
+	for _, c := range ready.Setup.Checks {
+		if c.Kind == contract.ProjectSetupCheckKindAgentSiteAccess && c.State != contract.ProjectSetupCheckStateReady ||
+			c.Kind != contract.ProjectSetupCheckKindPm && c.State != contract.ProjectSetupCheckStateReady && c.State != contract.ProjectSetupCheckStateNotApplicable {
+			t.Fatalf("verified site did not flow to setup: %+v", ready.Setup)
+		}
+	}
+	if deref(ready.SiteAccess.Targets[0].ObservedIdentity) != "test-verifier" {
 		t.Fatalf("verified site did not flow to setup: %+v", ready.Setup)
 	}
 
@@ -379,8 +387,13 @@ func TestAgentSiteAccessReadiness(t *testing.T) {
 	update("site-non-web")
 	var noSite contract.ProjectReadinessReply
 	e.opInto(t, "project_readiness", doc{"projectId": projectID, "mode": "status"}, owner, &noSite)
-	if noSite.Setup == nil || noSite.Setup.State != contract.ProjectSetupStateNotApplicable || len(noSite.SiteAccess.Targets) != 0 {
+	if noSite.Setup == nil || len(noSite.SiteAccess.Targets) != 0 {
 		t.Fatalf("non-web project generated a site finding: %+v", noSite)
+	}
+	for _, c := range noSite.Setup.Checks { // only the inherited pm role's unverified binding may remain (T-FLT-1125)
+		if c.Kind != contract.ProjectSetupCheckKindPm && c.State != contract.ProjectSetupCheckStateNotApplicable {
+			t.Fatalf("non-web project generated a site finding: %+v", noSite.Setup)
+		}
 	}
 	assertProblem(0)
 	var queued contract.ProjectReadinessReply

@@ -271,7 +271,7 @@ func projectSettings(p any) (rawObject, []string, error) {
 			}
 			out[k] = v
 		case k == "agentSiteAccess":
-			if _, err := parseAgentSiteAccess(v, recOf(in["roles"])); err != nil {
+			if _, err := parseAgentSiteAccess(v, siteAccessRoles(recOf(in["roles"]))); err != nil {
 				return nil, nil, err
 			}
 			out[k] = v
@@ -596,12 +596,10 @@ type projectSettingsView struct {
 	Settings rawObject `json:"settings"`
 }
 
+// projectSettingsOf: the project's settings with effective roles (role_defaults.go); nil when unknown.
 func projectSettingsOf(q *Request, id string) rawObject {
-	p, err := projectContext(q, id)
-	if err != nil {
-		return nil
-	}
-	return agentView[projectSettingsView](p).Settings
+	s, _ := projectSettingsByID(q, id)
+	return s
 }
 
 func catalogue(q *Request, id string) (rawObject, error) {
@@ -1227,13 +1225,13 @@ func optionalContextResources(q *Request, projectID string) (*contract.ResourceS
 	return &res, exec(q, "RELEASE SAVEPOINT project_context_resources")
 }
 
-// projectSettingsByID: project_context(projectId).settings; error when unknown.
+// projectSettingsByID: project_context(projectId).settings with effective roles (role_defaults.go); error when unknown.
 func projectSettingsByID(q *Request, id string) (rawObject, error) {
 	p, err := projectContext(q, id)
 	if err != nil {
 		return nil, err
 	}
-	return agentView[projectSettingsView](p).Settings, nil
+	return withResolvedRoles(q, agentView[projectSettingsView](p).Settings), nil
 }
 
 // gitNetworkOf: whether the session's agent may use the network for git (its profile, else a project role with repos).
@@ -1345,7 +1343,7 @@ func recordedProjectSource(q *Request, id string, context rawObject) (*string, e
 func projectReplyFields(context rawObject, legacySettings ...string) rawObject {
 	fields := rawObject{}
 	for _, key := range append([]string{"id", "name", "content", "settings", "unknownKeys", "context", "revision",
-		"contentSha", "repoSha", "sourceState", "initialAccess", "siteAccess", "setup"}, legacySettings...) {
+		"contentSha", "repoSha", "sourceState", "initialAccess", "siteAccess", "setup", "defaultRoles"}, legacySettings...) {
 		if value, ok := context[key]; ok {
 			fields[key] = value
 		}

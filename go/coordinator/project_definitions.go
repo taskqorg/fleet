@@ -197,6 +197,9 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		}
 	}
 	for role, id := range settings.Roles {
+		if rawText(id) == roleNone { // an explicit block: the project plays no profile in this role
+			continue
+		}
 		profile, err := readTrustedProfile(q, rawText(id))
 		if err != nil {
 			return nil, fail(400, "Unknown "+role+" role configuration")
@@ -222,7 +225,7 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 			if _, err := readTrustedProfile(q, p.Profile); err != nil {
 				return nil, fail(400, "Unknown preset profile "+p.Profile)
 			}
-		} else if rawText(settings.Roles[p.Role]) == "" {
+		} else if resolved, _ := resolveRoles(defaultRoles(q), map[string]string{p.Role: rawText(settings.Roles[p.Role])}); resolved[p.Role] == "" {
 			return nil, fail(400, "Preset "+p.ID+" names role "+p.Role+", which the project does not map, and no profile")
 		}
 	}
@@ -273,6 +276,9 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		if err := startProjectPreparation(q, id, normalizedAfter, callerSession, false); err != nil {
 			return nil, err
 		}
+	}
+	if !sameJSON(beforeSettings["roles"], afterSettings["roles"]) {
+		wakeDispatchAfter(q) // a role added or unblocked: tasks waiting for it start in the next explicit pass
 	}
 	if !sameJSON(beforeOnly, afterOnly) {
 		if err := wakeWaitingScripts(q); err != nil {
@@ -502,6 +508,7 @@ func projectContext(q *Request, id string) (rawObject, error) {
 	}
 	out["revision"] = jsonBytes(h.Head)
 	out["contentSha"] = jsonBytes(h.ContentSha)
+	out["defaultRoles"] = jsonBytes(defaultRoles(q)) // what a project inherits for a role it does not set (role_defaults.go)
 	return out, nil
 }
 

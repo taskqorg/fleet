@@ -1330,3 +1330,30 @@ func (q *Queries) IdentityColours(ctx context.Context, kind string) ([]IdentityC
 	}
 	return items, nil
 }
+
+const systemSettingGet = `-- name: SystemSettingGet :one
+SELECT value FROM system_setting WHERE key = $1::text
+`
+
+func (q *Queries) SystemSettingGet(ctx context.Context, key string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, systemSettingGet, key)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
+}
+
+const systemSettingPut = `-- name: SystemSettingPut :exec
+INSERT INTO system_setting(key, value, updated_by) VALUES ($1::text, $2::jsonb, $3::text)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()
+`
+
+type SystemSettingPutParams struct {
+	Key       string
+	Value     []byte
+	UpdatedBy string
+}
+
+func (q *Queries) SystemSettingPut(ctx context.Context, arg SystemSettingPutParams) error {
+	_, err := q.db.Exec(ctx, systemSettingPut, arg.Key, arg.Value, arg.UpdatedBy)
+	return err
+}

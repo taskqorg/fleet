@@ -170,6 +170,14 @@ func managedSiteHolder(q *Request, email string) bool {
 	return holder != nil && holder.Owner
 }
 
+// frozenSiteProject: the site settings of the project a run was queued under (or adopted, start_project.go), its roles
+// read through the one resolver (role_defaults.go), so a snapshot frozen before roles were resolved carries the
+// default and blocked roles too.
+func frozenSiteProject(q *Request, snapshot json.RawMessage) siteAccessProject {
+	snap := agentView[projectSnapshot](snapshot)
+	return agentView[siteAccessProject](withResolvedRoles(q, recOf(snap.Settings)))
+}
+
 func siteTargetForRun(q *Request, label string, project siteAccessProject, e agentExecution) (*contract.AgentSiteTarget, string, string) {
 	if e.ProjectID != label || e.SessionID == "" || e.terminal() || isTrue(e.StopRequested) ||
 		isTrue(e.TaskStopRequested) || deref(e.HostID) == "" {
@@ -200,8 +208,7 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 	if target == nil {
 		return nil, s.Role, reason
 	}
-	snap := agentView[projectSnapshot](e.ProjectSnapshot)
-	frozen := agentView[siteAccessProject](snap.Settings)
+	frozen := frozenSiteProject(q, e.ProjectSnapshot)
 	old := frozen.target(target.Id)
 	if old == nil || !sameSiteTarget(*old, *target) || !slices.Contains(old.Roles, s.Role) ||
 		rawText(frozen.Roles[s.Role]) != profile.ID || !frozen.profileEligible(profile.ID) {
@@ -229,7 +236,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 				return err
 			}
 			for _, h := range heads {
-				p := agentView[siteAccessProject](projectHeadSettings(h.id, h.text))
+				p := agentView[siteAccessProject](withResolvedRoles(q, projectHeadSettings(h.id, h.text)))
 				if p.Config != nil && p.Config.Mode == contract.AgentSiteAccessModeWeb && p.hostEligible(q.hostID()) {
 					for _, t := range p.Config.Targets {
 						out.Targets = append(out.Targets, contract.BrowserTargetRef{ProjectId: h.id, TargetId: t.Id})
