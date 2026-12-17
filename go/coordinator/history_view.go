@@ -37,8 +37,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	// The scope chip's name: the one object the request narrows to, read once on the first page.
 	if before == 0 && (r.TaskId != nil || r.SessionId != nil || r.ExperimentId != nil || r.BotId != nil || r.HostId != nil) {
+		done := phase(q.ctx(), "scope_title")
 		t, err := q.db().HistoryObjectTitle(q.ctx(), db.HistoryObjectTitleParams{TaskID: r.TaskId, SessionID: r.SessionId,
 			ExperimentID: r.ExperimentId, BotID: r.BotId, HostID: r.HostId})
+		done()
 		if err != nil {
 			return out, err
 		}
@@ -48,6 +50,7 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	raw := limit*historyRaw + 1
 	sql, args := sqlHistoryPage(r, before, raw)
+	donePage := phase(q.ctx(), "page") // query and row scan
 	rows, err := q.tx.Query(q.ctx(), sql, args...)
 	if err != nil {
 		return out, err
@@ -86,6 +89,8 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
+	donePage()
+	doneFold := phase(q.ctx(), "fold")
 	// Consume a contiguous prefix so the cursor always leaves the next unseen group on the next page.
 	more := len(all) == raw
 	if more {
@@ -133,10 +138,17 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		cursor := all[consumed-1].e.Seq
 		out.NextCursor = &cursor
 	}
-	if err := resolveHistoryBotActors(q, out.Entries); err != nil {
+	doneFold()
+	done := phase(q.ctx(), "bot_actors")
+	err = resolveHistoryBotActors(q, out.Entries)
+	done()
+	if err != nil {
 		return out, err
 	}
-	if err := resolveHistoryRunTitles(q, out.Entries); err != nil {
+	done = phase(q.ctx(), "run_titles")
+	err = resolveHistoryRunTitles(q, out.Entries)
+	done()
+	if err != nil {
 		return out, err
 	}
 	return out, nil

@@ -31,3 +31,33 @@ func TestServerTimingPhases(t *testing.T) {
 		}
 	}
 }
+
+// Requirement: history_view answers its phases in Server-Timing, names and milliseconds only, never the request's
+// filters or entries. Risk: a slow History page cannot be broken down, or the header leaks input data.
+func TestHistoryViewServerTiming(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const secret = "timing-leak-probe"
+	body := []byte(`{"taskId":"` + secret + `"}`)
+	req, _ := http.NewRequestWithContext(e.ctx, "POST", e.server.URL+"/api/ops/history_view", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range e.ownerHeaders() {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("history_view %d", resp.StatusCode)
+	}
+	st := resp.Header.Get("Server-Timing")
+	for _, want := range []string{"scope_title;dur=", "page;dur=", "fold;dur=", "bot_actors;dur=", "run_titles;dur=", "total;dur="} {
+		if !strings.Contains(st, want) {
+			t.Fatalf("Server-Timing %q lacks %s", st, want)
+		}
+	}
+	if strings.Contains(st, secret) {
+		t.Fatalf("Server-Timing carries input data: %q", st)
+	}
+}
