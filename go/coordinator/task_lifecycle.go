@@ -86,8 +86,9 @@ func traceLifecyclePhase(ctx context.Context, name string, fn func(context.Conte
 	if spanStore == nil || obs.From(ctx) == nil {
 		return fn(ctx)
 	}
-	child, span := obs.Start(ctx, "task-lifecycle."+name, obs.KindInternal)
-	err := fn(child)
+	// The phase runs on the caller's context: nested work cannot attach task data or error text to the timing span.
+	_, span := obs.Start(ctx, "task-lifecycle."+name, obs.KindInternal)
+	err := fn(ctx)
 	span.End(nil)
 	return err
 }

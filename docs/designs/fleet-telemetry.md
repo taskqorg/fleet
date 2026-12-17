@@ -247,6 +247,7 @@ Item failures use the existing Problems path with a stable cause per pass. Furth
 | Gateway execution-token cleanup and per-key usage reconciliation | Use the common item runner for token and key writes. |
 | Idle session archive | The separate retention change owns its scan and isolation. |
 | CI recovery admission and task budget counts | Measured by [admission stage spans](#5-query-surface); GLOBAL wait contributors are not yet attributed. |
+| Task lifecycle audit | Measured by [phase spans](#1-record-model) for the backlog and eight phases (elapsed time only); lock-holding time inside a phase is not yet attributed. |
 | Other scheduled scans | Some loops retain shared snapshots or checkpoint transactions. Bounded task audits outside stale-decision withdrawal still start each tick from the first page. The delivery audit records each pass's behavior. |
 
 ### Host health and pressure attribution
