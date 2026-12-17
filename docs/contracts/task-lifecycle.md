@@ -461,3 +461,5 @@ Pause and cancellation prevent new steps. Show running operations and whether th
 A host command issued before cancellation may already be in flight. Withhold further delivery of work for that execution, request stop on its owning host, and keep its last known state until execution evidence arrives.
 
 Neither pause nor cancellation rolls back completed external effects. Rollback requires a separate decision.
+
+A newer in-flight observation for the same repository, change and branch on a different head supersedes an older failed-head recovery signal only while the observation is within the delivery proof stall limit. At that limit, report the current delivery state as unknown for diagnosis; do not treat the old failure as current or imply installation. Existing head, review and acceptance checks still apply.

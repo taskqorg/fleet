@@ -5831,3 +5831,164 @@ func TestResumedAwaitingRecoveryGetsRunOrProblem(t *testing.T) {
 		})
 	}
 }
+
+// A later exact-head merge request must fence a stale failure snapshot.
+func TestP3980NewerPublicationFencesOldFailure(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	for _, tc := range []struct {
+		name        string
+		number      int64
+		otherBranch bool
+		age         time.Duration
+		stage       contract.DeliveryStage
+		wantProblem int
+	}{
+		{"new head is pending", 42, false, time.Second, contract.DeliveryStageMqWait, 0},
+		{"different PR", 43, false, time.Second, contract.DeliveryStageMqWait, 1},
+		{"different branch", 42, true, time.Second, contract.DeliveryStageMqWait, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "succeeded")
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting delivery proof (project delivery observer)' WHERE id=$1`, id, project)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,ended_at=$3 WHERE id=$1`, run, project, now.Add(-time.Minute))
+			old := installedRecoveryTestPR(sid, now.Add(-time.Hour))
+			old.Delivered = false
+			old.Stage = "pr_failed"
+			old.MergedAt = ""
+			old.MergeSHA = ""
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				return retainTaskDelivery(q, task, old)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			branch := old.Branch
+			oldhead := old.HeadSHA
+			newhead := strings.Repeat("c", 40)
+			deliveryMu.Lock()
+			savedDelivery := deliveryLast
+			deliveryLast = deliveryState{repos: map[string]*deliveryRepo{githubPublicRepo: {projects: []string{project}, ci: deliveryEvidence{OpenListReadAt: now.Add(-time.Minute), ReadAt: now.Add(-time.Minute)}, items: []contract.DeliveryItem{{Repo: githubPublicRepo, Number: 42, Branch: &branch, HeadSha: &oldhead, Stage: contract.DeliveryStagePrFailed}}}}}
+			deliveryMu.Unlock()
+			targetBranch := branch
+			if tc.otherBranch {
+				targetBranch = "fleet/other"
+			}
+			pubMu.Lock()
+			savedPub := pubRecords
+			pubRecords = map[string]cachedPublishingRecord{"p3980": {PublishingRecord: contract.PublishingRecord{ProjectId: project, Repo: githubPublicRepo, Host: "github.com", Number: tc.number, Branch: &targetBranch, HeadSha: &newhead, State: ptr("OPEN"), Stage: string(tc.stage), SourceExecutionId: &run}, observedAt: now.Add(tc.age)}}
+			pubMu.Unlock()
+			t.Cleanup(func() {
+				deliveryMu.Lock()
+				deliveryLast = savedDelivery
+				deliveryMu.Unlock()
+				pubMu.Lock()
+				pubRecords = savedPub
+				pubMu.Unlock()
+			})
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+id, now.Add(time.Second))
+			var n int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, "delivery")).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n != tc.wantProblem {
+				t.Fatalf("delivery problems = %d, want %d", n, tc.wantProblem)
+			}
+			if tc.name == "new head is pending" {
+				// No fresh observations arrive for two days. A stale pending observation must not suppress detection forever.
+				runLifecycleWake(t, e, "task:"+id, now.Add(48*time.Hour))
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, "delivery")).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				if n == 0 {
+					t.Fatal("stale in-flight observation hid delivery problem after 48 hours")
+				}
+				var reason string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, "delivery")).Scan(&reason); err != nil || !strings.Contains(reason, "status is unknown") {
+					t.Fatalf("stale reason = %q: %v", reason, err)
+				}
+			}
+		})
+	}
+}
+
+func TestP3980NewerActiveSameDeliveryFences(t *testing.T) {
+	at := time.Now()
+	old := deliveryMergedPR{Repo: "taskqorg/fleet", Number: 42, Branch: "fleet/writer", HeadSHA: strings.Repeat("a", 40)}
+	good := selectedDeliveryChange{repo: old.Repo, number: old.Number, branch: old.Branch, head: strings.Repeat("b", 40), stage: contract.DeliveryStageMqWait, observedAt: at.Add(time.Second)}
+	cases := []struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{{"newer pending", good, true}}
+	x := good
+	x.branch = "fleet/other"
+	cases = append(cases, struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{"other branch", x, false})
+	x = good
+	x.number = 43
+	cases = append(cases, struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{"other PR", x, false})
+	x = good
+	x.observedAt = at.Add(-time.Second)
+	cases = append(cases, struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{"old observation", x, false})
+	x = good
+	x.stage = contract.DeliveryStagePrFailed
+	cases = append(cases, struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{"new head failed", x, false})
+	x = good
+	x.head = old.HeadSHA
+	cases = append(cases, struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{"same head", x, false})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := newerActiveSameDelivery(tc.change, old, at); got != tc.want {
+				t.Fatalf("got %t want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestP3980DeliveryObservationAge(t *testing.T) {
+	at := time.Now()
+	for _, tc := range []struct {
+		name          string
+		now, observed time.Time
+		want          bool
+	}{
+		{"just observed", at, at, true}, {"within limit", at.Add(deliveryProofStallLimit - time.Nanosecond), at, true},
+		{"at limit", at.Add(deliveryProofStallLimit), at, false}, {"48 hours", at.Add(48 * time.Hour), at, false},
+		{"future", at, at.Add(time.Second), false}, {"missing", at, time.Time{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := deliveryObservationFresh(tc.now, tc.observed); got != tc.want {
+				t.Fatalf("got %t want %t", got, tc.want)
+			}
+		})
+	}
+}

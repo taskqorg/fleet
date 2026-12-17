@@ -164,6 +164,7 @@ type selectedDeliveryChange struct {
 	stage                            contract.DeliveryStage
 	repo, branch, head, url, repoKey string
 	number                           int64
+	observedAt                       time.Time
 	draft                            bool // the forge or the publishing record reports the change as a draft
 }
 
@@ -347,7 +348,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 		(recovery.retainedClosedAt.IsZero() || recovery.retainedClosedAt.Before(retainedOpenSince)) {
 		out[recovery.taskID] = selectedDeliveryChange{stage: retainedStage, repo: recovery.retainedPath,
 			branch: recovery.retainedBranch, head: recovery.retainedHead, url: recovery.retainedURL,
-			repoKey: recovery.retainedRepo, number: recovery.retainedNumber}
+			repoKey: recovery.retainedRepo, number: recovery.retainedNumber, observedAt: retainedObservedAt}
 	}
 	if len(byKey) == 0 || len(taskIDs) == 0 {
 		return out, nil
@@ -431,7 +432,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 			recovery != nil && !taskDeliveryPending(stage) && !openRecoveryDeliveryStage(stage) && openRecoveryDeliveryStage(p.stage)
 		if !seen || preferred {
 			out[t] = selectedDeliveryChange{stage: p.stage, repo: p.repo, branch: p.branch, head: p.head, url: p.url,
-				repoKey: p.repoKey, number: p.number, draft: p.draft}
+				repoKey: p.repoKey, number: p.number, draft: p.draft, observedAt: p.openObservedAt}
 		}
 	}
 	return out, nil
