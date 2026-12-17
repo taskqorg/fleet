@@ -203,6 +203,8 @@ func TestSiteTargetForRunUsesFrozenRunTarget(t *testing.T) {
 	e.opInto(t, "project_detail", doc{"projectId": contract.CyprusBrowserProject}, e.ownerHeaders(), &detail)
 	e.opInto(t, "project_update", doc{"projectId": contract.CyprusBrowserProject, "requestId": "site-cs", "baseRevision": detail.Revision,
 		"content": doc{"settings": settings, "contextFiles": []doc{}}}, e.ownerHeaders(), &projectWriteResult{})
+	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+	var blocked string
 	run := func(targetID string, fromTask bool) (string, string) {
 		runID, sessionID := newID(), newID()
 		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -224,6 +226,7 @@ func TestSiteTargetForRunUsesFrozenRunTarget(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			blocked = runSiteAccessBlocked(q, runID)
 			got, _, r := siteTargetForRun(q, contract.CyprusBrowserProject, agentView[siteAccessProject](agentView[rawObject](settings)), x)
 			if got != nil {
 				id = got.Id
@@ -244,5 +247,14 @@ func TestSiteTargetForRunUsesFrozenRunTarget(t *testing.T) {
 	}
 	if id, reason := run(contract.CyprusCaptureTargetID, false); id != contract.CyprusCaptureTargetID {
 		t.Errorf("capture target named by the session: %q %q", id, reason)
+	}
+	// A run whose binding is no longer granted ends blocked with the refusal code, not as nothing delivered.
+	run("agents-gone", true)
+	if blocked != "target_not_declared" || siteAccessBlockedText(blocked) != "blocked: site access unavailable (target_not_declared)" {
+		t.Errorf("removed target: %q", blocked)
+	}
+	run("agents-admin", true)
+	if blocked != "grant_missing" {
+		t.Errorf("missing grant: %q", blocked)
 	}
 }

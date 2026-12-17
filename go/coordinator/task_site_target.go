@@ -84,3 +84,32 @@ func taskSiteTargetFor(q *Request, taskID, projectID, role string) string {
 	}
 	return id
 }
+
+func siteAccessBlockedText(reason string) string {
+	return "blocked: site access unavailable (" + reason + ")"
+}
+
+// runSiteAccessBlocked: why a run that had a site binding no longer holds it ("" while it still does, or when it
+// had none). It re-reads the binding as the browser fence does for a live run, against the current project and grant.
+func runSiteAccessBlocked(q *Request, id string) string {
+	e, err := executionMaybe(q, id)
+	if err != nil || e == nil || e.SessionID == "" || e.ProjectID == "" || deref(e.HostID) == "" {
+		return ""
+	}
+	s, err := sessionMaybe(q, e.SessionID)
+	if err != nil || s == nil || firstString(e.SiteTargetID, s.SiteTargetID) == "" {
+		return ""
+	}
+	settings, err := projectSettingsByID(q, e.ProjectID)
+	if err != nil {
+		return ""
+	}
+	project := agentView[siteAccessProject](settings)
+	live := *e
+	live.State, live.StopRequested, live.TaskStopRequested = "running", nil, nil // judge the binding, not the ending
+	target, _, reason := siteTargetForRun(q, e.ProjectID, project, live)
+	if target == nil {
+		return reason
+	}
+	return readSiteAccessGrant(secretDir(), e.ProjectID, *target, project.Roles, nowMs()).reason
+}

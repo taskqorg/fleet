@@ -83,15 +83,24 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   targets with `verify_read_only` scope. Fleet Review keeps its existing checkout and site-access restrictions.
   The selection belongs to the new session and is revalidated on each run. Omit `siteTargetId` to use the
   existing default or sole eligible target. Selection requires the usual project, role, host, and site grant checks.
-- A task can name its site target: `task_create` and `task_update` take an optional `siteTargetId` (an empty string
-  clears it on update), stored in `completionRequirements.siteTargetId` and shown in the task view. It is checked
-  against the project's declared targets and the `worker` role like an explicit session target and refused with 409
-  and the same causes; the capture target is refused. Each run whose session role the target lists (first start,
-  recovery, continuation, a restored session; never a reviewer) is bound to the task's target when it is queued and
-  keeps that binding until it ends: a later task update binds only later runs, and session records are not rewritten.
-  A session start that names another target than its task's is refused with 409. A target the run took from its task
-  never reaches the capture target. A run that names no target keeps the one its frozen project revision selected,
-  so a settings-only revision (a second target, a new default) never moves it and revokes its binding.
+- Task site target. A task stores one optional `siteTargetId` (`task_create`, `task_update`; an empty string clears
+  it on update), kept in `completionRequirements.siteTargetId` and shown in the task view. A value given in the field
+  or nested in `completionRequirements` is checked against the project's declared targets and the `worker` role, in
+  the project the task resolves to (for a bot task, the bot's project), and refused with 409 and the causes of an
+  explicit session target. The capture target is refused.
+- Run binding. A run's target is resolved once, when the run is queued (first start, recovery, continuation, a
+  restored session), and frozen on the run: the task's target when it lists the run's role (never a reviewer), else
+  the target the session's own start request named, else the project default or sole eligible target as selected by
+  the run's frozen project revision. Session records are never rewritten; a task update binds only later runs. A
+  settings-only project revision never moves or revokes a frozen binding. The capture target is reached only when
+  the session's own start request named it, never through the task.
+- `session_start` for a task that names a target and with a `siteTargetId` naming another one (reviewers exempt) is
+  refused with 409. The check runs after the idempotent replay lookup, so replaying the original request returns the
+  existing session.
+- A real grant change (the target changed or removed, its role binding or grant no longer valid) ends the run's
+  binding; the browser refuses with `authority-changed`. A run with a site target that ends without a result while
+  its binding is not granted fails as `blocked: site access unavailable (<reason>)` with the binding's refusal code,
+  not as nothing delivered. The next run resolves its binding afresh.
 - Read-only capture exception (decision 1B): a read-only session of project `cs` can select the target
   `dev-next` whatever its scope, only when it passes `siteTargetId: "dev-next"`, the target's origin is
   `https://dev-next.cyprus.bz` and the target lists the session role. An omitted `siteTargetId` never
