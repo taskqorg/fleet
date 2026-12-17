@@ -101,6 +101,9 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		if name == "session_start" && reviewStartBody(b) {
 			sub.reviewQuota = a.readReviewQuota(&sub, name)
 		}
+		if name == "session_start" && jsonPathString(b, "reviewHeadSha") != "" {
+			sub.reviewLive = a.readReviewLiveHead(&sub, name, b) // any detached review of a head, preset or not
+		}
 		// A committed key is answered from its receipt in a read transaction, never queued behind the write lock
 		// again: a retried delayed call gets its exact stored result (T-FLT-1090).
 		if rc != nil && rc.key != nil && *rc.key != "" {

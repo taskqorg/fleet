@@ -5,11 +5,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"fleet/contract"
@@ -653,7 +656,124 @@ func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, 
 		return "", err
 	}
 	if !pushed {
-		return "", fail(409, "Head "+head+" of "+branch+" was not pushed with publish_draft; push it, then start the review")
+		// A push outside publish_draft leaves no receipt. The observation taken before the lock proves it only when it
+		// still names this caller, branch, repository and head, and the provider showed exactly that head.
+		_, repo, ok := reviewBranchFacts(q, r, pid)
+		live := q.reviewLive
+		if !ok || live == nil || live.Project != pid || live.Execution != callerID || live.Session != caller.SessionID ||
+			live.Branch != branch || live.Requested != head || live.Repo != repo || live.Observed != head ||
+			nowMs()-live.At > reviewLiveMaxAge.Milliseconds() || live.At > nowMs() {
+			return "", fail(409, "Head "+head+" of "+branch+" was not pushed with publish_draft; push it, then start the review")
+		}
 	}
 	return head, nil
+}
+
+// reviewLiveHead is one provider observation of a caller's own branch, taken before session_start takes the write
+// lock (readReviewLiveHead). The locked path only compares it with the current facts and never does network IO.
+type reviewLiveHead struct {
+	Project, Execution, Session, Branch, Requested string
+	Repo                                           contract.RepoRef
+	Observed                                       string // the live branch head, "" when unreadable
+	At                                             int64  // observation time, ms; the locked step accepts it for reviewLiveMaxAge only
+}
+
+// reviewLiveMaxAge bounds how long a branch observation may wait for the lock. The reviewer's checkout still fetches
+// the exact commit and the PR head fences the review, so a branch that moves later never carries a stale review.
+const reviewLiveMaxAge = 30 * time.Second
+
+// reviewRepoOf is the project's current repository (live settings, not the writer's frozen snapshot). Tests replace it.
+var reviewRepoOf = func(q *Request, pid, hostID string) (contract.RepoRef, bool) {
+	var settings runSettings
+	if lenientDecode(jsonBytes(projectSettingsOf(q, pid)), &settings) != nil {
+		return contract.RepoRef{}, false
+	}
+	return forgeSelectedRepoRef(settings, hostID)
+}
+
+// reviewBranchFacts: the caller's own managed branch and the project repository it lives in, from current grants.
+func reviewBranchFacts(q *Request, r *contract.SessionStartRequest, pid string) (caller agentExecution, repo contract.RepoRef, ok bool) {
+	head, branch := deref(r.ReviewHeadSha), deref(r.ReviewBranch)
+	callerID := deref(r.CallerExecutionId)
+	if pid == "" || callerID == "" || r.ReviewRecovery != nil || !forgeSHAPattern.MatchString(head) || !validForgeBranch(branch) {
+		return caller, repo, false
+	}
+	caller, err := getExecution(q, callerID)
+	if err != nil || caller.SessionID != deref(r.CallerSessionId) || caller.ProjectID != pid {
+		return caller, repo, false
+	}
+	_, prefix, err := forgeProjectSettings(q, caller, pid)
+	if err != nil || branch != publicationExecutionBranch(prefix, caller) {
+		return caller, repo, false
+	}
+	repo, ok = reviewRepoOf(q, pid, deref(caller.HostID))
+	return caller, repo, ok
+}
+
+// readReviewLiveHead looks up a head that has no publish_draft receipt on the provider. Facts come from a read
+// transaction that ends before the network call; a published head or any refusal returns nil and the locked path decides.
+func (a *App) readReviewLiveHead(q *Request, name string, b json.RawMessage) *reviewLiveHead {
+	var r contract.SessionStartRequest
+	if json.Unmarshal(b, &r) != nil {
+		return nil
+	}
+	pid := deref(r.ProjectId)
+	var out *reviewLiveHead
+	pq := *q
+	pq.tx, pq.accessTx, pq.reviewLive = nil, nil, nil
+	_ = a.store.Read(withDBPoolOperation(q.ctx(), name), &pq, func(sub *Request) error {
+		if err := authorizeOp(sub, name); err != nil {
+			return err
+		}
+		caller, repo, ok := reviewBranchFacts(sub, &r, pid)
+		if !ok {
+			return nil
+		}
+		head, branch := deref(r.ReviewHeadSha), deref(r.ReviewBranch)
+		if pushed, err := sub.db().AuditBranchHeadPublished(sub.ctx(), db.AuditBranchHeadPublishedParams{ProjectID: pid, Branch: branch, HeadSha: head}); err != nil || pushed {
+			return nil
+		}
+		out = &reviewLiveHead{Project: pid, Execution: caller.ID, Session: caller.SessionID, Branch: branch, Requested: head, Repo: repo}
+		return nil
+	})
+	if out == nil {
+		return nil
+	}
+	out.Observed, _ = reviewLiveBranchHead(q.ctx(), a, out.Project, out.Repo, out.Branch)
+	out.At = nowMs()
+	return out
+}
+
+// reviewLiveBranchHead reads the branch head from the project's repository on its provider; "" when unreadable.
+// Tests replace it.
+var reviewLiveBranchHead = func(ctx context.Context, app *App, pid string, ref contract.RepoRef, branch string) (string, error) {
+	if app == nil {
+		return "", errors.New("no app")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	owner, repo, _ := strings.Cut(ref.Slug, "/")
+	switch ref.Provider {
+	case "github":
+		raw, err := readGitHubKeyed(ctx, app, pid, "delivery_required_branch", map[string]string{"owner": owner, "repo": repo, "ref": branch}, 0)
+		var b struct {
+			Name   string
+			Commit struct{ SHA string }
+		}
+		if err != nil || json.Unmarshal(raw, &b) != nil || b.Name != branch {
+			return "", err
+		}
+		return b.Commit.SHA, nil
+	case "gitlab":
+		raw, err := readGitlab(ctx, app, pid, ref.Host, owner, "", "delivery_branch", map[string]string{"project_id": url.PathEscape(ref.Slug), "branch": branch}, 0)
+		var b struct {
+			Name   string
+			Commit struct{ ID string }
+		}
+		if err != nil || json.Unmarshal(raw, &b) != nil || b.Name != branch {
+			return "", err
+		}
+		return b.Commit.ID, nil
+	}
+	return "", errors.New("unsupported provider")
 }

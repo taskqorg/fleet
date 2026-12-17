@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -404,7 +405,8 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 				return err
 			}
 			if err := executionWrite(q, &agentExecution{ID: s[1], SessionID: s[0], ProjectID: projectID, TaskID: task.Id, State: "running",
-				CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+				CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail, AgentConfig: profile,
+				ProjectSnapshot: jsonBytes(doc{"settings": doc{"repos": []doc{{"id": "main", "remote": "https://github.com/taskqorg/review-head.git", "forge": "github"}}}})}); err != nil {
 				return err
 			}
 		}
@@ -432,6 +434,109 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 		}
 	}
 	refused("a head that was never pushed", 409, "was not pushed with publish_draft", "fleet/"+writer, head)
+	// An outside force-push leaves no receipt: an observation of the caller's own branch live at the exact head, taken
+	// before the lock, admits it. The locked path does no network IO.
+	repoNow := contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/review-head"}
+	defer func(prev func(*Request, string, string) (contract.RepoRef, bool)) { reviewRepoOf = prev }(reviewRepoOf)
+	reviewRepoOf = func(*Request, string, string) (contract.RepoRef, bool) { return repoNow, true }
+	liveHead := ""
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	var block bool
+	defer func(prev func(context.Context, *App, string, contract.RepoRef, string) (string, error)) {
+		reviewLiveBranchHead = prev
+	}(reviewLiveBranchHead)
+	reviewLiveBranchHead = func(_ context.Context, _ *App, _ string, _ contract.RepoRef, branch string) (string, error) {
+		if block {
+			entered <- struct{}{}
+			<-release
+		}
+		if branch != "fleet/"+writer {
+			return "", nil
+		}
+		return liveHead, nil
+	}
+	body := func(branch, sha string) (json.RawMessage, *contract.SessionStartRequest) {
+		r := contract.SessionStartRequest{ProjectId: ptr(projectID), RequestId: ptr(newID()), Role: ptr("reviewer"),
+			CallerSessionId: &writer, CallerExecutionId: &source, ReviewHeadSha: &sha, ReviewBranch: &branch}
+		return jsonBytes(r), &r
+	}
+	observe := func(branch, sha string) *reviewLiveHead {
+		b, _ := body(branch, sha)
+		return env.app.readReviewLiveHead(q, "session_start", b)
+	}
+	// start with a prior observation.
+	startLive := func(live *reviewLiveHead, branch, sha string) error {
+		return write(func(q *Request) error {
+			_, r := body(branch, sha)
+			q.reviewLive = live
+			_, err := sessionReviewHead(q, r, projectID, true)
+			return err
+		})
+	}
+	wantRefused := func(name string, err error, code int, says string) {
+		t.Helper()
+		var httpErr *HTTPError
+		if !errors.As(err, &httpErr) || httpErr.Code != code || !strings.Contains(err.Error(), says) {
+			t.Fatalf("%s: got %v, want %d %q", name, err, code, says)
+		}
+	}
+	runStart := func(branch, sha string) error {
+		b, _ := body(branch, sha)
+		_, err := env.app.runOp(&Request{app: env.app, person: q.person}, "session_start", b, nil)
+		return err
+	}
+	// A blocked provider holds no write lock, through the real session_start dispatch (a preset-free reviewer start).
+	unreceipted := strings.Repeat("e", 40)
+	liveHead, block = unreceipted, true
+	started := make(chan error, 1)
+	go func() { started <- runStart("fleet/"+writer, unreceipted) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the provider was never read before the lock")
+	}
+	unrelated := make(chan error, 1)
+	go func() { unrelated <- write(func(*Request) error { return nil }) }()
+	select {
+	case err := <-unrelated:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a blocked provider read held the write lock")
+	}
+	close(release)
+	if err := <-started; err != nil {
+		t.Fatalf("an own branch live at the exact head was refused: %v", err)
+	}
+	block = false
+	// The provider moves, the repository switches after the read, or the branch is foreign: refused.
+	liveHead = strings.Repeat("d", 40)
+	wantRefused("a live head that moved", runStart("fleet/"+writer, unreceipted), 409, "was not pushed with publish_draft")
+	liveHead = unreceipted
+	wantRefused("a foreign branch", runStart("fleet/"+other, unreceipted), 403, "not the calling agent's own branch")
+	own := observe("fleet/"+writer, unreceipted)
+	if own == nil || own.Observed != unreceipted || observe("fleet/"+other, unreceipted) != nil {
+		t.Fatalf("observation %+v", own)
+	}
+	if err := startLive(own, "fleet/"+writer, unreceipted); err != nil {
+		t.Fatalf("fresh observation refused: %v", err)
+	}
+	wantRefused("no observation", startLive(nil, "fleet/"+writer, unreceipted), 409, "was not pushed with publish_draft")
+	old := *own
+	old.At -= (reviewLiveMaxAge + time.Second).Milliseconds()
+	wantRefused("a stale observation", startLive(&old, "fleet/"+writer, unreceipted), 409, "was not pushed with publish_draft")
+	otherCaller := *own
+	otherCaller.Execution = otherRun
+	wantRefused("another caller's observation", startLive(&otherCaller, "fleet/"+writer, unreceipted), 409, "was not pushed with publish_draft")
+	otherRepo := *own
+	otherRepo.Repo.Slug = "elsewhere/repo"
+	wantRefused("another repository", startLive(&otherRepo, "fleet/"+writer, unreceipted), 409, "was not pushed with publish_draft")
+	repoNow.Slug = "elsewhere/repo" // the project switched repositories after the read
+	wantRefused("a switched repository", startLive(own, "fleet/"+writer, unreceipted), 409, "was not pushed with publish_draft")
+	repoNow.Slug = "taskqorg/review-head"
+	liveHead = ""
 	if err := write(func(q *Request) error {
 		for _, s := range []string{writer, other} {
 			if err := audit(q, "publishing:invented/review-head", "publish_draft", nil, contract.PublishingHostRecord{
