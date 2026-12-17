@@ -13,6 +13,11 @@ const installedReviewWakeNote = "reviewed head installed"
 // this task's installed head. Only a wake the run budget already refused is looked up; every other wake keeps the
 // normal path. Unknown or incomplete evidence keeps the wake.
 func installedReviewWake(q *Request, m agentQueued) (bool, error) {
+	// ordinary messages and wakes the budget never refused return before any database work
+	if m.State != "queued" || m.Source != "wake" || m.SentBy != "Fleet" || m.TaskID == "" || m.ProjectID == "" ||
+		!strings.HasPrefix(m.Error, taskRunBudgetReached) {
+		return false, nil
+	}
 	var covered bool
 	// A savepoint keeps a failed read (e.g. a statement timeout) from aborting the promotion transaction.
 	err := withSavepoint(q, func(sub *Request) (err error) {
@@ -26,10 +31,6 @@ func installedReviewWake(q *Request, m agentQueued) (bool, error) {
 }
 
 func installedReviewWakeEvidence(q *Request, m agentQueued) (bool, error) {
-	if m.State != "queued" || m.Source != "wake" || m.SentBy != "Fleet" || m.TaskID == "" || m.ProjectID == "" ||
-		!strings.HasPrefix(m.Error, taskRunBudgetReached) {
-		return false, nil
-	}
 	id, ok := strings.CutPrefix(m.RequestID, reviewResultWake) // a stored review result's own wake id
 	if !ok {                                                   // a late terminal receipt delivers the same report under its own prefix
 		id, ok = strings.CutPrefix(m.RequestID, lateStartReceiptWake)
