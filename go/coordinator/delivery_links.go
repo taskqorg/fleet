@@ -162,12 +162,12 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 // change from here, so closure evidence (a closed record, this project's forge snapshot, a retirement receipt) is read
 // in this one place.
 type selectedDeliveryChange struct {
-	stage                            contract.DeliveryStage
-	repo, branch, head, url, repoKey string
-	number                           int64
-	observedAt                       time.Time
-	sourceObserved                   bool
-	draft                            bool // the forge or the publishing record reports the change as a draft
+	stage                                  contract.DeliveryStage
+	repo, branch, base, head, url, repoKey string
+	number                                 int64
+	observedAt                             time.Time
+	sourceObserved                         bool
+	draft                                  bool // the forge or the publishing record reports the change as a draft
 	// retainedSuccessor: in recovery, the newest in-flight observation of the retained change (same forge repository,
 	// number and branch) at another head, whichever change the selection keeps.
 	retainedSuccessor *selectedDeliveryChange
@@ -179,6 +179,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 		repo           string
 		number         int64
 		branch         string
+		base           string
 		head           string
 		source         string
 		stage          contract.DeliveryStage
@@ -251,7 +252,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 					observedAt = r.checkedAt
 				}
 				byKey[repoKey+"#"+strconv.FormatInt(it.Number, 10)] = pr{
-					url: it.Url, repo: it.Repo, number: it.Number, branch: b, head: head, stage: stage,
+					url: it.Url, repo: it.Repo, number: it.Number, branch: b, base: deref(it.BaseBranch), head: head, stage: stage,
 					draft: it.IsDraft != nil && *it.IsDraft, delivery: it, repoKey: repoKey, observedAt: observedAt, openObservedAt: openObservedAt, freshnessAt: r.ci.OpenListStartedAt,
 				}
 			}
@@ -269,6 +270,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 		key := repoKey + "#" + strconv.FormatInt(rec.Number, 10)
 		existing := byKey[key]
 		b := deref(rec.Branch)
+		base := deref(rec.BaseBranch)
 		head := deref(rec.HeadSha)
 		openObservedAt := cached.observedAt
 		if b == "" {
@@ -314,6 +316,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 				stage, b, head = existing.stage, existing.branch, existing.head
 				if !newerOpen {
 					openObservedAt = existing.openObservedAt
+					base = existing.base
 				}
 			} else if cached.observedAt.IsZero() && (deliveryInFlight(stage) || recovery != nil && stage == contract.DeliveryStagePrOpen) {
 				stage = ""
@@ -343,7 +346,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 				(head != deref(rec.HeadSha) || !cached.observedAt.After(existing.openObservedAt)) {
 				draft = existing.draft
 			}
-			byKey[key] = pr{url: firstString(existing.url, rec.Url), repo: rec.Repo, number: rec.Number, branch: b, head: head, source: src, stage: stage, draft: draft,
+			byKey[key] = pr{url: firstString(existing.url, rec.Url), repo: rec.Repo, number: rec.Number, branch: b, base: base, head: head, source: src, stage: stage, draft: draft,
 				delivery: existing.delivery, repoKey: repoKey, observedAt: observedAt, openObservedAt: openObservedAt}
 		}
 	}
@@ -425,7 +428,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 		if recovery != nil && p.repoKey == recovery.retainedRepo && p.number == recovery.retainedNumber &&
 			p.branch == recovery.retainedBranch && validCommitSHA(p.head) && p.head != recovery.retainedHead &&
 			deliveryInFlight(p.stage) && (successor == nil || p.openObservedAt.After(successor.observedAt)) {
-			successor = &selectedDeliveryChange{stage: p.stage, repo: p.repo, branch: p.branch, head: p.head, url: p.url,
+			successor = &selectedDeliveryChange{stage: p.stage, repo: p.repo, branch: p.branch, base: p.base, head: p.head, url: p.url,
 				repoKey: p.repoKey, number: p.number, draft: p.draft, observedAt: p.openObservedAt}
 		}
 		current, seen := out[t]
@@ -453,7 +456,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 			useCurrentObservations && !taskDeliveryPending(stage) && p.stage == contract.DeliveryStagePrOpen ||
 			recovery != nil && !taskDeliveryPending(stage) && !openRecoveryDeliveryStage(stage) && openRecoveryDeliveryStage(p.stage)
 		if !seen || preferred {
-			out[t] = selectedDeliveryChange{stage: p.stage, repo: p.repo, branch: p.branch, head: p.head, url: p.url,
+			out[t] = selectedDeliveryChange{stage: p.stage, repo: p.repo, branch: p.branch, base: p.base, head: p.head, url: p.url,
 				repoKey: p.repoKey, number: p.number, draft: p.draft, observedAt: p.freshnessAt, sourceObserved: !p.freshnessAt.IsZero()}
 		}
 	}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fleet/contract"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func TestP3980F3ExactConfirmation(t *testing.T) {
@@ -113,7 +115,7 @@ func TestP3980F3ExactConfirmation(t *testing.T) {
 			deliveryMu.Unlock()
 			pubMu.Lock()
 			savedPub := pubRecords
-			pubRecords = map[string]cachedPublishingRecord{"overlap": {PublishingRecord: contract.PublishingRecord{ProjectId: project, Provider: contract.PublishingProviderGithub, Repo: githubPublicRepo, Host: "github.com", Number: 42, Branch: &branch, HeadSha: &newHead, State: ptr("OPEN"), Stage: string(contract.DeliveryStageMqWait), SourceExecutionId: &run}, observedAt: now.Add(-30 * time.Second)}}
+			pubRecords = map[string]cachedPublishingRecord{"overlap": {PublishingRecord: contract.PublishingRecord{ProjectId: project, Provider: contract.PublishingProviderGithub, Repo: githubPublicRepo, Host: "github.com", Number: 42, Branch: &branch, BaseBranch: ptr("main"), HeadSha: &newHead, State: ptr("OPEN"), Stage: string(contract.DeliveryStageMqWait), SourceExecutionId: &run}, observedAt: now.Add(-30 * time.Second)}}
 			pubMu.Unlock()
 			defer func() {
 				deliveryMu.Lock()
@@ -190,6 +192,112 @@ func TestP3980F3GitLabExactConfirmation(t *testing.T) {
 			out := confirmRecoveryHead(e.ctx, e.app, b)
 			if out.Matches != tc.want {
 				t.Fatalf("matches=%v want=%v tools=%v", out.Matches, tc.want, out.UsedTools)
+			}
+		})
+	}
+}
+
+func TestP3980F6PollSuccessorTarget(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const repo = "taskqorg/recovery-fixture"
+	const target = "release/next"
+	forges := []struct {
+		provider, host, requestPath string
+	}{
+		{"github", "github.com", "/pull/42"},
+		{"gitlab", "gitlab.example.com", "/-/merge_requests/42"},
+	}
+	project := installedRecoveryTestProject(t, e,
+		doc{"remote": "https://github.com/" + repo + ".git"},
+		doc{"remote": "https://gitlab.example.com/" + repo + ".git", "forge": "gitlab"})
+	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+	t.Setenv("FLEET_GATEWAY_DIR", t.TempDir())
+	for _, forge := range forges {
+		var ignored doc
+		e.opInto(t, "connections_create", doc{"name": forge.provider, "provider": forge.provider}, e.ownerHeaders(), &ignored)
+		e.opInto(t, "connections_set_access", doc{"connection": forge.provider, "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &ignored)
+		e.opInto(t, "connections_key_add", doc{"connection": forge.provider, "value": "invented-token"}, e.ownerHeaders(), &ignored)
+	}
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "succeeded")
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2 WHERE id=$1`, id, project)
+	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+	now := time.Now().UTC()
+	head := strings.Repeat("c", 40)
+
+	for _, forge := range forges {
+		t.Run(forge.provider, func(t *testing.T) {
+			old := installedRecoveryTestPR(sid, now.Add(-time.Hour))
+			old.Repo = repo
+			old.URL = "https://" + forge.host + "/" + repo + forge.requestPath
+			old.Delivered, old.MergedAt, old.MergeSHA, old.Stage = false, "", "", "pr_failed"
+			proof := db.TaskDeliveryResult{TaskID: id, ProjectID: &project, StageSince: now.Add(-time.Minute)}
+			repoKey := deliveryBlocker{Provider: forge.provider, Host: forge.host, Repo: repo}.repositoryKey()
+			for _, tc := range []struct {
+				name, pollTarget, readTarget string
+				bound, matches               bool
+			}{
+				{"matching target", target, target, true, true},
+				{"missing poll target", "", target, false, false},
+				{"changed target", target, "release/other", true, false},
+				{"missing read target", target, "", true, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("X-Fleet-Call-Id", "p3980-f6")
+						w.Header().Set("Content-Type", "application/json")
+						switch {
+						case strings.HasSuffix(r.URL.Path, "/delivery_mr"):
+							fmt.Fprintf(w, `{"iid":42,"state":"opened","sha":%q,"source_branch":%q,"target_branch":%q,"source_project_id":10,"target_project_id":10,"detailed_merge_status":"ci_still_running","head_pipeline":{"id":1,"sha":%q,"status":"running"}}`, head, old.Branch, tc.readTarget, head)
+						case strings.HasSuffix(r.URL.Path, "/pull_get"):
+							fmt.Fprintf(w, `{"number":42,"state":"open","head":{"sha":%q,"ref":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}}}`, head, old.Branch, repo, tc.readTarget, repo)
+						case strings.HasSuffix(r.URL.Path, "/delivery_required_checks"):
+							fmt.Fprint(w, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"go"}]}}]`)
+						case strings.HasSuffix(r.URL.Path, "/delivery_required_branch"):
+							fmt.Fprintf(w, `{"name":%q}`, target)
+						case strings.HasSuffix(r.URL.Path, "/delivery_check_runs"):
+							fmt.Fprintf(w, `{"total_count":1,"check_runs":[{"id":1,"name":"go","head_sha":%q,"status":"in_progress"}]}`, head)
+						default:
+							http.NotFound(w, r)
+						}
+					}))
+					defer server.Close()
+					t.Setenv("FLEET_GATEWAY_URL", server.URL)
+					swapDelivery(t, map[string]*deliveryRepo{repoKey: {
+						projects: []string{project},
+						ci:       deliveryEvidence{OpenListReadAt: now, ReadAt: now},
+						items: []contract.DeliveryItem{{
+							Repo: repo, Number: old.Number, Branch: &old.Branch, BaseBranch: optStr(tc.pollTarget),
+							HeadSha: &head, Stage: contract.DeliveryStagePrCi,
+						}},
+					}}, nil)
+
+					var binding recoveryHeadBinding
+					var found bool
+					err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+						task, err := taskLoad(q, id)
+						if err != nil {
+							return err
+						}
+						binding, found, err = recoveryPendingCandidate(q, task, proof, old, now)
+						return err
+					})
+					if err != nil || !found {
+						t.Fatalf("poll successor found=%t, err=%v", found, err)
+					}
+					if !tc.bound {
+						if binding != (recoveryHeadBinding{}) {
+							t.Fatalf("missing poll target yielded a confirmation binding: %+v", binding)
+						}
+						return
+					}
+					if binding.Base != target || binding.Head != head || binding.Host != forge.host || binding.Provider != forge.provider {
+						t.Fatalf("confirmation binding lost the poll target or change identity: %+v", binding)
+					}
+					if result := confirmRecoveryHead(e.ctx, e.app, binding); result.Matches != tc.matches {
+						t.Fatalf("confirmation matched=%t, want %t; reads=%v", result.Matches, tc.matches, result.UsedTools)
+					}
+				})
 			}
 		})
 	}

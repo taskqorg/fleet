@@ -80,7 +80,7 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 		if current.repoKey != expected || current.number != old.Number || current.branch != old.Branch || !validCommitSHA(current.head) || current.head == old.HeadSHA || !deliveryHeadInFlight(current.stage) {
 			return none, false, nil
 		}
-		rec := cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{ProjectId: project, Provider: contract.PublishingProvider(provider), Host: ref.Hostname(), Repo: old.Repo, Number: old.Number, Branch: ptr(old.Branch), HeadSha: ptr(current.head), Stage: string(current.stage), State: ptr("open")}, observedAt: current.observedAt}
+		rec := cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{ProjectId: project, Provider: contract.PublishingProvider(provider), Host: ref.Hostname(), Repo: old.Repo, Number: old.Number, Branch: ptr(old.Branch), BaseBranch: ptr(current.base), HeadSha: ptr(current.head), Stage: string(current.stage), State: ptr("open")}, observedAt: current.observedAt}
 		picked = &rec
 	}
 	owner, _, ok := strings.Cut(old.Repo, "/")
@@ -108,9 +108,6 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 	}
 	r := picked.PublishingRecord
 	base := deref(r.BaseBranch)
-	if base == "" && strings.EqualFold(old.Repo, githubPublicRepo) && provider == "github" {
-		base = "main"
-	}
 	if base == "" {
 		return none, true, nil
 	}
@@ -143,6 +140,9 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 
 func confirmRecoveryHead(ctx context.Context, app *App, b recoveryHeadBinding) recoveryHeadResult {
 	out := recoveryHeadResult{Binding: b, Started: time.Now().UTC()}
+	if b.Base == "" {
+		return out
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	owner, repo, ok := strings.Cut(b.Repo, "/")

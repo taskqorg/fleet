@@ -5942,7 +5942,7 @@ func TestP3980NewerPublicationFencesOldFailure(t *testing.T) {
 			if tc.otherBranch {
 				targetBranch = "fleet/other"
 			}
-			rec := contract.PublishingRecord{ProjectId: project, Provider: contract.PublishingProviderGithub, Repo: githubPublicRepo, Host: "github.com", Number: tc.number, Branch: &targetBranch, HeadSha: &newhead, State: ptr("OPEN"), Stage: string(tc.stage), SourceExecutionId: &run}
+			rec := contract.PublishingRecord{ProjectId: project, Provider: contract.PublishingProviderGithub, Repo: githubPublicRepo, Host: "github.com", Number: tc.number, Branch: &targetBranch, BaseBranch: ptr("main"), HeadSha: &newhead, State: ptr("OPEN"), Stage: string(tc.stage), SourceExecutionId: &run}
 			if tc.gitlab {
 				rec.Provider, rec.Host = contract.PublishingProviderGitlab, gitlabHost
 			}
