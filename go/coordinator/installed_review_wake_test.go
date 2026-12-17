@@ -31,6 +31,7 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		fold    bool // an older ordinary child wake waits ahead and would fold it into its turn
 		bound   bool // the reviewer run is explicitly bound to another task
 		resultW bool // the wake carries the stored review result id
+		garbage bool // the retained proof cannot be decoded
 	}{
 		{name: "covered", verdict: reviewPass, stored: true, cancel: true},
 		{name: "case-insensitive head", verdict: reviewPass, stored: true, reviewH: strings.ToUpper(head), cancel: true},
@@ -47,6 +48,7 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		{name: "steering", verdict: reviewPass, stored: true, source: "steer"},
 		{name: "other task", verdict: reviewPass, stored: true, otherTK: true},
 		{name: "other originating session", verdict: reviewPass, stored: true, other: true},
+		{name: "undecodable proof", verdict: reviewPass, stored: true, garbage: true},
 		{name: "other project proof", verdict: reviewPass, stored: true, project: "elsewhere"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,6 +97,13 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 					TaskID: taskID, ProjectID: ptr(project), VerificationKey: "invented-" + tc.name, Proof: jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered}),
 				}); err != nil {
 					return err
+				}
+				if tc.garbage {
+					if _, err := q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{
+						TaskID: taskID, ProjectID: ptr(project), VerificationKey: "invented-" + tc.name, Proof: []byte(`{"headSha":42}`),
+					}); err != nil {
+						return err
+					}
 				}
 				mk := func(req, text string) (string, error) {
 					errText := taskRunBudgetMessage(15)

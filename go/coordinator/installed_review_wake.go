@@ -13,6 +13,14 @@ const installedReviewWakeNote = "reviewed head installed"
 // this task's installed head. Only a wake the run budget already refused is looked up; every other wake keeps the
 // normal path. Unknown or incomplete evidence keeps the wake.
 func installedReviewWake(q *Request, m agentQueued) (bool, error) {
+	covered, err := installedReviewWakeEvidence(q, m)
+	if err != nil { // a proof or review that cannot be read is uncertain: keep the wake, never abort the pass
+		return false, nil
+	}
+	return covered, nil
+}
+
+func installedReviewWakeEvidence(q *Request, m agentQueued) (bool, error) {
 	if m.State != "queued" || m.Source != "wake" || m.SentBy != "Fleet" || m.TaskID == "" || m.ProjectID == "" ||
 		!strings.HasPrefix(m.Error, taskRunBudgetReached) {
 		return false, nil
