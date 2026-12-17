@@ -10,12 +10,12 @@ import (
 const installedReviewWakeNote = "reviewed head installed"
 
 // installedReviewWake settles only the system notice for the passed review of
-// this task's installed head. Only a wake the run budget already refused is looked up; every other wake keeps the
-// normal path. Unknown or incomplete evidence keeps the wake.
-func installedReviewWake(q *Request, m agentQueued) (bool, error) {
-	// ordinary messages and wakes the budget never refused return before any database work
+// this task's installed head. It checks budget-refused wakes and busy wakes behind a budget-refused ordinary message.
+// Unknown or incomplete evidence keeps the wake.
+func installedReviewWake(q *Request, m agentQueued, budgetBlockedEarlier bool) (bool, error) {
+	// Unrelated messages return before any database work.
 	if m.State != "queued" || m.Source != "wake" || m.SentBy != "Fleet" || m.TaskID == "" || m.ProjectID == "" ||
-		!strings.HasPrefix(m.Error, taskRunBudgetReached) {
+		!(strings.HasPrefix(m.Error, taskRunBudgetReached) || (m.Error == "conversation busy" && budgetBlockedEarlier)) {
 		return false, nil
 	}
 	var covered bool

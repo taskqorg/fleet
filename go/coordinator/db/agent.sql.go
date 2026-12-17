@@ -639,6 +639,39 @@ func (q *Queries) QueuedActiveMessages(ctx context.Context, arg QueuedActiveMess
 	return items, nil
 }
 
+const queuedMessageForWithdrawal = `-- name: QueuedMessageForWithdrawal :one
+SELECT id, session_id, project_id, task_id, request_id, text, state, execution_id, steer_command_id, sent_by, source, created_at, payload, seq, updated_at, tombstoned_at FROM queued_message WHERE id = $1::text AND session_id = $2::text AND tombstoned_at IS NULL
+`
+
+type QueuedMessageForWithdrawalParams struct {
+	ID        string
+	SessionID string
+}
+
+func (q *Queries) QueuedMessageForWithdrawal(ctx context.Context, arg QueuedMessageForWithdrawalParams) (QueuedMessage, error) {
+	row := q.db.QueryRow(ctx, queuedMessageForWithdrawal, arg.ID, arg.SessionID)
+	var i QueuedMessage
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.RequestID,
+		&i.Text,
+		&i.State,
+		&i.ExecutionID,
+		&i.SteerCommandID,
+		&i.SentBy,
+		&i.Source,
+		&i.CreatedAt,
+		&i.Payload,
+		&i.Seq,
+		&i.UpdatedAt,
+		&i.TombstonedAt,
+	)
+	return i, err
+}
+
 const queuedMessagePut = `-- name: QueuedMessagePut :exec
 INSERT INTO queued_message(id, session_id, project_id, task_id, request_id, text, state, execution_id, steer_command_id, sent_by, source, created_at, payload)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)

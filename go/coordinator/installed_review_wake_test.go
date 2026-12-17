@@ -37,6 +37,7 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		garbage bool   // the retained proof cannot be decoded
 	}{
 		{name: "covered", verdict: reviewPass, stored: true, cancel: true},
+		{name: "combined1169", verdict: reviewPass, stored: true, cancel: true},
 		{name: "case-insensitive head", verdict: reviewPass, stored: true, reviewH: strings.ToUpper(head), cancel: true},
 		{name: "stored result wake id", verdict: reviewPass, stored: true, resultW: true, cancel: true},
 		{name: "behind an older foldable wake", verdict: reviewPass, stored: true, fold: true, cancel: true},
@@ -148,6 +149,10 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 				}
 				u := agentQueued{ID: newID(), SessionID: writer, ProjectID: "fleet", TaskID: taskID, RequestID: "person-" + tc.name,
 					Text: "a person's note", State: "queued", CreatedAt: nowMs() + 1, SentBy: "someone@example.test"}
+				if tc.name == "combined1169" {
+					u.SentBy = testOwnerEmail
+					u.ExecutionID = writerExec
+				}
 				unrelatedID = u.ID
 				return queuedMessagePut(q, &u)
 			})
@@ -173,6 +178,12 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 				}
 				return got, runs
 			}
+			if tc.name == "combined1169" {
+				code, body := e.callJSON(t, "POST", "/api/ops/queue_withdraw", doc{"sessionId": writer, "messageId": unrelatedID, "reason": "verified separately"}, e.ownerHeaders())
+				if code != 200 {
+					t.Fatalf("withdraw %d %v", code, body)
+				}
+			}
 			_, before := state()
 			promote := func() {
 				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return agentPromoteOnly(q, writer) }); err != nil {
@@ -193,6 +204,33 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 			}
 			if got[unrelatedID].Error == marker {
 				t.Fatalf("unrelated message settled: %+v", got[unrelatedID])
+			}
+			if tc.name == "combined1169" {
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					_, err := settleTask(q, taskID, "")
+					if err != nil {
+						return err
+					}
+					ok, recErr := reconcileTaskDelivery(q, taskID, pr)
+					if recErr != nil {
+						return recErr
+					}
+					if !ok {
+						t.Fatal("installed delivery not reconciled")
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var st string
+				var result *string
+				var why *string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state, delivered_result->>'resultId', wait_reason FROM task WHERE id=$1", taskID).Scan(&st, &result, &why); err != nil {
+					t.Fatal(err)
+				}
+				if st != "completed" {
+					t.Fatalf("installed delivery did not complete task: state=%s result=%v wait=%v", st, result, deref(why))
+				}
 			}
 			if tc.cancel {
 				first := got[wakeID]

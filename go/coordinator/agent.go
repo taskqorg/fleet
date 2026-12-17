@@ -1232,6 +1232,7 @@ func init() {
 		}
 		return out.reply(), nil
 	})
+	op("queue_withdraw", queueWithdraw)
 	op("queue_list", func(q *Request, b *contract.QueueListRequest) (contract.QueueListReply, error) {
 		ms, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: agentOpt(deref(b.SessionId))})
 		out := []map[string]json.RawMessage{}
