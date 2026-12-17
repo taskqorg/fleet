@@ -178,15 +178,27 @@ func TestP3980F3GitLabExactConfirmation(t *testing.T) {
 		if mode == "fork" {
 			source = 11
 		}
-		fmt.Fprintf(w, `{"iid":42,"state":"opened","sha":"%s","source_branch":"%s","target_branch":"main","source_project_id":%d,"target_project_id":10,"detailed_merge_status":"ci_still_running","head_pipeline":{"id":1,"sha":"%s","status":"running"}}`, actual, branch, source, actual)
+		host, pipelineHead, pipelineID := "gitlab.example", actual, 1
+		switch mode {
+		case "mirrored forge":
+			host = "mirror.example"
+		case "old pipeline":
+			pipelineHead = strings.Repeat("a", 40)
+		case "invalid pipeline":
+			pipelineID = 0
+		case "missing pipeline":
+			fmt.Fprintf(w, `{"iid":42,"web_url":"https://%s/group/repo/-/merge_requests/42","state":"opened","sha":"%s","source_branch":"%s","target_branch":"main","source_project_id":%d,"target_project_id":10,"detailed_merge_status":"ci_still_running"}`, host, actual, branch, source)
+			return
+		}
+		fmt.Fprintf(w, `{"iid":42,"web_url":"https://%s/group/repo/-/merge_requests/42","state":"opened","sha":"%s","source_branch":"%s","target_branch":"main","source_project_id":%d,"target_project_id":10,"detailed_merge_status":"ci_still_running","head_pipeline":{"id":%d,"sha":"%s","status":"running"}}`, host, actual, branch, source, pipelineID, pipelineHead)
 	}))
 	defer server.Close()
 	t.Setenv("FLEET_GATEWAY_URL", server.URL)
-	b := recoveryHeadBinding{Project: project, Task: "fixture", Provider: "gitlab", Host: "gitlab.example", Repo: "group/repo", Number: 42, Branch: branch, Base: "main", Head: head}
+	b := recoveryHeadBinding{Project: project, Task: "fixture", Provider: "gitlab", Host: "gitlab.example", Repo: "group/repo", Number: 42, Branch: branch, Base: "main", Head: head, Connection: "gitlab"}
 	for _, tc := range []struct {
 		name string
 		want bool
-	}{{"ok", true}, {"moved", false}, {"fork", false}} {
+	}{{"ok", true}, {"moved", false}, {"fork", false}, {"mirrored forge", false}, {"missing pipeline", false}, {"old pipeline", false}, {"invalid pipeline", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			mode = tc.name
 			out := confirmRecoveryHead(e.ctx, e.app, b)
@@ -202,21 +214,21 @@ func TestP3980F6PollSuccessorTarget(t *testing.T) {
 	const repo = "taskqorg/recovery-fixture"
 	const target = "release/next"
 	forges := []struct {
-		provider, host, requestPath string
+		provider, host, requestPath, connection string
 	}{
-		{"github", "github.com", "/pull/42"},
-		{"gitlab", "gitlab.example.com", "/-/merge_requests/42"},
+		{"github", "github.com", "/pull/42", "github"},
+		{"gitlab", "gitlab.example.com", "/-/merge_requests/42", "fixture-gitlab"},
 	}
 	project := installedRecoveryTestProject(t, e,
 		doc{"remote": "https://github.com/" + repo + ".git"},
-		doc{"remote": "https://gitlab.example.com/" + repo + ".git", "forge": "gitlab"})
+		doc{"remote": "https://gitlab.example.com/" + repo + ".git", "forge": "gitlab", "connection": "fixture-gitlab"})
 	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
 	t.Setenv("FLEET_GATEWAY_DIR", t.TempDir())
 	for _, forge := range forges {
 		var ignored doc
-		e.opInto(t, "connections_create", doc{"name": forge.provider, "provider": forge.provider}, e.ownerHeaders(), &ignored)
-		e.opInto(t, "connections_set_access", doc{"connection": forge.provider, "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &ignored)
-		e.opInto(t, "connections_key_add", doc{"connection": forge.provider, "value": "invented-token-" + forge.provider}, e.ownerHeaders(), &ignored)
+		e.opInto(t, "connections_create", doc{"name": forge.connection, "provider": forge.provider}, e.ownerHeaders(), &ignored)
+		e.opInto(t, "connections_set_access", doc{"connection": forge.connection, "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &ignored)
+		e.opInto(t, "connections_key_add", doc{"connection": forge.connection, "value": "invented-token-" + forge.provider}, e.ownerHeaders(), &ignored)
 	}
 	id, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, id, sid, run, "succeeded")
@@ -238,7 +250,7 @@ func TestP3980F6PollSuccessorTarget(t *testing.T) {
 					t.Setenv("FLEET_GATEWAY_URL", "http://127.0.0.1:1")
 					swapDelivery(t, map[string]*deliveryRepo{repoKey: {projects: []string{project}, ci: deliveryEvidence{OpenListReadAt: now, ReadAt: now}, items: []contract.DeliveryItem{{Repo: repo, Number: old.Number, Branch: &old.Branch, BaseBranch: ptr(target), HeadSha: &head, Stage: contract.DeliveryStagePrCi}}}}, nil)
 					err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-						c, err := apiConnectionMaybe(q, "connection:gitlab")
+						c, err := apiConnectionMaybe(q, "connection:"+forge.connection)
 						if err != nil {
 							return err
 						}
@@ -253,7 +265,7 @@ func TestP3980F6PollSuccessorTarget(t *testing.T) {
 					}
 					defer func() {
 						if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-							c, err := apiConnectionMaybe(q, "connection:gitlab")
+							c, err := apiConnectionMaybe(q, "connection:"+forge.connection)
 							if err != nil {
 								return err
 							}
@@ -297,7 +309,7 @@ func TestP3980F6PollSuccessorTarget(t *testing.T) {
 						w.Header().Set("Content-Type", "application/json")
 						switch {
 						case strings.HasSuffix(r.URL.Path, "/delivery_mr"):
-							fmt.Fprintf(w, `{"iid":42,"state":"opened","sha":%q,"source_branch":%q,"target_branch":%q,"source_project_id":10,"target_project_id":10,"detailed_merge_status":"ci_still_running","head_pipeline":{"id":1,"sha":%q,"status":"running"}}`, head, old.Branch, tc.readTarget, head)
+							fmt.Fprintf(w, `{"iid":42,"web_url":%q,"state":"opened","sha":%q,"source_branch":%q,"target_branch":%q,"source_project_id":10,"target_project_id":10,"detailed_merge_status":"ci_still_running","head_pipeline":{"id":1,"sha":%q,"status":"running"}}`, old.URL, head, old.Branch, tc.readTarget, head)
 						case strings.HasSuffix(r.URL.Path, "/pull_get"):
 							fmt.Fprintf(w, `{"number":42,"state":"open","head":{"sha":%q,"ref":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}}}`, head, old.Branch, repo, tc.readTarget, repo)
 						case strings.HasSuffix(r.URL.Path, "/delivery_required_checks"):
@@ -340,7 +352,7 @@ func TestP3980F6PollSuccessorTarget(t *testing.T) {
 						}
 						return
 					}
-					if binding.Base != target || binding.Head != head || binding.Host != forge.host || binding.Provider != forge.provider {
+					if binding.Base != target || binding.Head != head || binding.Host != forge.host || binding.Provider != forge.provider || binding.Connection != forge.connection {
 						t.Fatalf("confirmation binding lost the poll target or change identity: %+v", binding)
 					}
 					if result := confirmRecoveryHead(e.ctx, e.app, binding); result.Matches != tc.matches {

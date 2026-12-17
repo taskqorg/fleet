@@ -128,6 +128,14 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObserv
 		}
 	}
 	if previous.TaskID != "" && old.URL == incoming.URL && len(sourceObservation) > 0 && !taskDeliveryInstalled(incoming) && !(incoming.MergedAt != "" && validCommitSHA(incoming.MergeSHA)) {
+		// Keep the failed receipt as the confirmation premise while the poll
+		// observes a replacement head. Terminal evidence can still replace it.
+		if deref(previous.ProjectID) == deref(t.ProjectID) && old.Repo == incoming.Repo && old.Number == incoming.Number &&
+			old.Branch == incoming.Branch && old.HeadSHA != incoming.HeadSHA &&
+			failedRecoveryDeliveryStage(contract.DeliveryStage(old.Stage)) &&
+			openRecoveryDeliveryStage(contract.DeliveryStage(incoming.Stage)) && taskDeliveryPending(contract.DeliveryStage(incoming.Stage)) {
+			return wakeTask(q, t.ID)
+		}
 		priorAt := deliveryProofObservedAt(previous)
 		if !priorAt.IsZero() && (sourceObservation[0].IsZero() || sourceObservation[0].Before(priorAt)) {
 			return nil

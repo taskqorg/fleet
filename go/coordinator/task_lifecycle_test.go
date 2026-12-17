@@ -5881,7 +5881,7 @@ func TestP3980NewerPublicationFencesOldFailure(t *testing.T) {
 		stage       contract.DeliveryStage
 		expired     bool // F4: the recovery lease has expired
 		live        bool // the recovery lease is still running
-		replaced    bool // F5: the forge poll then retains the newer head in flight over the failed row
+		replaced    bool // A previously retained pending receipt outlives its observation.
 		wantProblem int
 		wantRuns    int // a recovery run started for an actual failure
 		wantReason  string
@@ -5892,7 +5892,8 @@ func TestP3980NewerPublicationFencesOldFailure(t *testing.T) {
 		{name: "other forge same path", number: 42, gitlab: true, age: -time.Second, stage: contract.DeliveryStageMqWait, wantProblem: 1},
 		{name: "other project", number: 42, otherProj: true, age: -time.Second, stage: contract.DeliveryStageMqWait, wantRuns: 2},
 		{name: "new head failed", number: 42, age: -time.Second, stage: contract.DeliveryStagePrFailed, wantRuns: 2},
-		{name: "poll replaces failed row", number: 42, age: -time.Second, stage: contract.DeliveryStageMqWait, replaced: true},
+		{name: "retained pending with expired lease", number: 42, age: -time.Second, stage: contract.DeliveryStageMqWait, replaced: true},
+		{name: "retained pending with live lease", number: 42, age: -time.Second, stage: contract.DeliveryStageMqWait, replaced: true, live: true},
 		{name: "earlier linked change in flight", number: 42, blocker: true, age: -time.Second, stage: contract.DeliveryStageMqWait},
 		{name: "stale observation with live lease", number: 42, age: -48 * time.Hour, stage: contract.DeliveryStageMqWait, live: true, wantProblem: 1, wantReason: "delivery observation stale"},
 		{name: "stale observation with expired lease", number: 42, age: -48 * time.Hour, stage: contract.DeliveryStageMqWait, expired: true, wantReason: "recovery lease exhausted"},
@@ -5907,8 +5908,11 @@ func TestP3980NewerPublicationFencesOldFailure(t *testing.T) {
 			if tc.expired {
 				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns) VALUES($1,$2,$3,0)`, id, project, now.Add(-time.Minute))
 			}
+			if tc.replaced && !tc.live {
+				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns) VALUES($1,$2,$3,0)`, id, project, now.Add(deliveryProofStallLimit))
+			}
 			if tc.live {
-				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns) VALUES($1,$2,$3,0)`, id, project, now.Add(time.Hour))
+				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns) VALUES($1,$2,$3,0)`, id, project, now.Add(2*deliveryProofStallLimit))
 			}
 			old := installedRecoveryTestPR(sid, now.Add(-time.Hour))
 			old.Delivered = false
@@ -5919,6 +5923,11 @@ func TestP3980NewerPublicationFencesOldFailure(t *testing.T) {
 				task, err := taskLoad(q, id)
 				if err != nil {
 					return err
+				}
+				if tc.replaced {
+					next := old
+					next.HeadSHA, next.Stage = newhead, string(tc.stage)
+					return retainTaskDelivery(q, task, next, now)
 				}
 				return retainTaskDelivery(q, task, old)
 			}); err != nil {
@@ -5966,19 +5975,6 @@ func TestP3980NewerPublicationFencesOldFailure(t *testing.T) {
 				pubRecords = savedPub
 				pubMu.Unlock()
 			})
-			if tc.replaced {
-				next := old
-				next.HeadSHA, next.Stage = newhead, string(tc.stage)
-				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-					task, err := taskLoad(q, id)
-					if err != nil {
-						return err
-					}
-					return retainTaskDelivery(q, task, next, now)
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
 				t.Fatal(err)
 			}
@@ -6011,25 +6007,20 @@ func TestP3980NewerPublicationFencesOldFailure(t *testing.T) {
 				}
 			}
 			if tc.replaced {
-				// No further observation arrives: the wait surfaces as a delivery_proof stall at the existing limit.
+				// A retained pending proof still goes through lease settlement when its observation goes stale.
 				at := now.Add(deliveryProofStallLimit + time.Minute)
 				runLifecycleWake(t, e, "task:"+id, at)
-				var signals []db.TaskStallSignalsRow
-				if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
-					signals, err = q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(at, &id))
-					return err
-				}); err != nil {
-					t.Fatal(err)
+				want := "recovery lease exhausted"
+				if tc.live {
+					want = "delivery observation stale"
+					var reason string
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, "delivery")).Scan(&reason); err != nil || !strings.Contains(reason, "status is unknown") {
+						t.Fatalf("stale pending reason = %q: %v", reason, err)
+					}
 				}
-				if len(signals) != 1 || signals[0].StallKind != deliveryProofStall {
-					t.Fatalf("stall signals at the limit = %+v", signals)
-				}
-				if err := auditWorkStalls(e.ctx, e.app, at); err != nil {
-					t.Fatal(err)
-				}
-				var reason string
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, "delivery_proof")).Scan(&reason); err != nil {
-					t.Fatalf("stall audit did not surface unknown delivery: %v", err)
+				var disposition string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, "task:"+id).Scan(&disposition); err != nil || disposition != want {
+					t.Fatalf("pending stall disposition = %q, want %q: %v", disposition, want, err)
 				}
 			}
 			if tc.name == "new head is pending" {

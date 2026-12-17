@@ -93,7 +93,19 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 	if provider == "github" {
 		name, conn, keyed, err = githubConnectionOf(q, owner)
 	} else {
-		name, conn, keyed, err = gitlabConnectionOf(q, ref.Hostname(), owner, "")
+		repos := projectRepoSpecs(q, project)
+		index := slices.IndexFunc(repos, func(r projectRepo) bool {
+			configured, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host)
+			return ok && configured.Provider == provider && strings.EqualFold(configured.Host, ref.Hostname()) && strings.EqualFold(configured.Slug, old.Repo)
+		})
+		if index < 0 {
+			return none, false, nil
+		}
+		configured := repos[index].Connection
+		name, conn, keyed, err = gitlabConnectionOf(q, ref.Hostname(), owner, configured)
+		if err == nil && configured != "" && name != configured {
+			return none, true, nil
+		}
 	}
 	if err != nil {
 		return none, false, err
@@ -180,7 +192,7 @@ func confirmRecoveryHead(ctx context.Context, app *App, b recoveryHeadBinding) r
 		read := func(c context.Context, tool string, args map[string]string) ([]byte, error) {
 			out.UsedTools = append(out.UsedTools, tool)
 			args["project_id"] = url.PathEscape(b.Repo)
-			return readGitlab(c, app, b.Project, b.Host, owner, "", tool, args, 0)
+			return readForgeGateway(c, app, b.Provider, b.Connection, b.Project, tool, args)
 		}
 		observation, err = observeGitLabRecovery(ctx, target, read)
 		if err != nil || observation.head != b.Head || observation.closed || observation.merged || observation.draft || observation.rebase || observation.check != "" || (!observation.running && !observation.queued) {
@@ -188,9 +200,26 @@ func confirmRecoveryHead(ctx context.Context, app *App, b recoveryHeadBinding) r
 		}
 		raw, e := read(ctx, "delivery_mr", map[string]string{"mr_iid": number})
 		var mr glMR
-		out.Matches = e == nil && json.Unmarshal(raw, &mr) == nil && mr.IID == b.Number && mr.State == "opened" && mr.SourceProjectID > 0 && mr.SourceProjectID == mr.TargetProjectID && mr.SHA == b.Head && mr.SourceBranch == b.Branch && mr.TargetBranch == b.Base
+		out.Matches = e == nil && json.Unmarshal(raw, &mr) == nil && gitLabRecoveryHeadMatches(b, mr)
 	}
 	return out
+}
+
+func gitLabRecoveryHeadMatches(b recoveryHeadBinding, mr glMR) bool {
+	ref, err := url.Parse(mr.WebURL)
+	if err != nil || ref.Scheme != "https" || ref.User != nil || !strings.EqualFold(ref.Host, b.Host) ||
+		ref.Path != "/"+b.Repo+"/-/merge_requests/"+strconv.FormatInt(b.Number, 10) ||
+		mr.IID != b.Number || mr.State != "opened" || mr.Draft || mr.WorkInProgress || mr.HasConflicts ||
+		mr.SourceProjectID <= 0 || mr.SourceProjectID != mr.TargetProjectID ||
+		mr.SHA != b.Head || mr.SourceBranch != b.Branch || mr.TargetBranch != b.Base {
+		return false
+	}
+	pipeline := mr.HeadPipeline
+	if pipeline == nil || pipeline.ID <= 0 || pipeline.SHA != b.Head {
+		return false
+	}
+	return gitLabRecoveryPipelineInFlight(pipeline.Status) ||
+		pipeline.Status == "success" && mr.MergeWhenPipelineSucceeds && mr.DetailedMergeStatus == "mergeable"
 }
 
 func recoveryObservationToolsGranted(q *Request, b recoveryHeadBinding, tools []string) (bool, error) {

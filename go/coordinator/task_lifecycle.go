@@ -997,6 +997,15 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 				if !deliveryInFlight(retainedStage) || retainedActiveOutsideScope {
 					return "delivery in progress", now.Add(time.Minute), nil
 				}
+				if deliveryHeadInFlight(retainedStage) {
+					fresh, err := currentHeadObservationFresh(q, t, proof, pr, now)
+					if err != nil {
+						return "", time.Time{}, err
+					}
+					if !fresh {
+						return settleExpiredRecovery(q, now, lease, t, latest, "The delivery observation is stale; its current status is unknown.")
+					}
+				}
 			case stage == contract.DeliveryStagePrOpen || !retainedFailed && openRecoveryDeliveryStage(retainedStage) || retainedActiveOutsideScope:
 				if reply {
 					return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)

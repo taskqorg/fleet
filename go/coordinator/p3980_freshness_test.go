@@ -38,6 +38,27 @@ func TestP3980ObservationFence(t *testing.T) {
 		}
 	}
 	write(old, now.Add(-time.Minute))
+	for _, stage := range []string{"pr_open", "pr_ci", "mq_wait", "mq_ci"} {
+		lifecycleSQL(t, e, `UPDATE task_wake SET disposition='fixture completed' WHERE id=$1`, "task:"+task)
+		pending := newer
+		pending.Stage = stage
+		write(pending, now)
+		var head string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT proof->>'headSha' FROM task_delivery_result WHERE task_id=$1`, task).Scan(&head); err != nil || head != old.HeadSHA {
+			t.Fatalf("unconfirmed %s erased the failed confirmation premise: head=%s err=%v", stage, head, err)
+		}
+		var runnable bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT disposition IS NULL FROM task_wake WHERE id=$1`, "task:"+task).Scan(&runnable); err != nil || !runnable {
+			t.Fatalf("unconfirmed %s did not wake exact-head recovery: runnable=%t err=%v", stage, runnable, err)
+		}
+	}
+	newerFailed := newer
+	newerFailed.Stage = "pr_failed"
+	write(newerFailed, now)
+	var failedHead string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT proof->>'headSha' FROM task_delivery_result WHERE task_id=$1`, task).Scan(&failedHead); err != nil || failedHead != newer.HeadSHA {
+		t.Fatalf("new failure did not replace the old head: head=%s err=%v", failedHead, err)
+	}
 	write(newer, now)
 	write(old, now.Add(-time.Minute))
 	// An older open-list request can return a pending A after B has been retained.
@@ -171,11 +192,12 @@ func TestP3980LegacyReceiptWithFreshExactHeadKeepsCustody(t *testing.T) {
 		t.Fatal(err)
 	}
 	branch, head := pr.Branch, pr.HeadSHA
-	deliveryMu.Lock()
-	saved := deliveryLast
-	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{githubPublicRepo: {projects: []string{project}, ci: deliveryEvidence{OpenListReadAt: now, OpenListStartedAt: now, ReadAt: now}, items: []contract.DeliveryItem{{Repo: githubPublicRepo, Number: pr.Number, Branch: &branch, HeadSha: &head, Stage: contract.DeliveryStageMqWait}}}}}
-	deliveryMu.Unlock()
-	t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
+	swapDelivery(t,
+		map[string]*deliveryRepo{githubPublicRepo: {projects: []string{project}, ci: deliveryEvidence{OpenListReadAt: now, OpenListStartedAt: now, ReadAt: now}, items: []contract.DeliveryItem{{Repo: githubPublicRepo, Number: pr.Number, Branch: &branch, HeadSha: &head, Stage: contract.DeliveryStageMqWait}}}},
+		map[string]cachedPublishingRecord{"older": {PublishingRecord: contract.PublishingRecord{
+			ProjectId: project, Provider: contract.PublishingProviderGithub, Host: "github.com", Repo: githubPublicRepo,
+			Number: pr.Number, Branch: &branch, HeadSha: &head, Stage: string(contract.DeliveryStageMqWait), State: ptr("OPEN"),
+		}, observedAt: now.Add(-time.Hour)}})
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
 		t.Fatal(err)
 	}

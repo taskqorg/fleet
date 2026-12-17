@@ -271,6 +271,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 		existing := byKey[key]
 		b := deref(rec.Branch)
 		base := deref(rec.BaseBranch)
+		var freshnessAt time.Time
 		head := deref(rec.HeadSha)
 		openObservedAt := cached.observedAt
 		if b == "" {
@@ -317,6 +318,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 				if !newerOpen {
 					openObservedAt = existing.openObservedAt
 					base = existing.base
+					freshnessAt = existing.freshnessAt
 				}
 			} else if cached.observedAt.IsZero() && (deliveryInFlight(stage) || recovery != nil && stage == contract.DeliveryStagePrOpen) {
 				stage = ""
@@ -347,7 +349,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 				draft = existing.draft
 			}
 			byKey[key] = pr{url: firstString(existing.url, rec.Url), repo: rec.Repo, number: rec.Number, branch: b, base: base, head: head, source: src, stage: stage, draft: draft,
-				delivery: existing.delivery, repoKey: repoKey, observedAt: observedAt, openObservedAt: openObservedAt}
+				delivery: existing.delivery, repoKey: repoKey, observedAt: observedAt, openObservedAt: openObservedAt, freshnessAt: freshnessAt}
 		}
 	}
 	pubMu.Unlock()
