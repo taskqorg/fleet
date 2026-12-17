@@ -2460,6 +2460,15 @@ func questionsList(q *Request, taskID, botID, state, kind string, projects, excl
 }
 
 func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []string, includeEligibility bool) ([]contract.QuestionRow, error) {
+	if includeEligibility {
+		return memoReads(q, func(q *Request) ([]contract.QuestionRow, error) {
+			return questionRowsRead(q, p, projects, exclude, true)
+		})
+	}
+	return questionRowsRead(q, p, projects, exclude, false)
+}
+
+func questionRowsRead(q *Request, p db.TaskQuestionsParams, projects, exclude []string, includeEligibility bool) ([]contract.QuestionRow, error) {
 	p.Projects, p.ProjectsNull = projectSplit(projects)
 	p.Excluded, p.ExcludeNull = projectSplit(exclude)
 	p.IncludeEligibility = includeEligibility
