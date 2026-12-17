@@ -188,6 +188,7 @@ func designAutoStart(q *Request, id string) (string, string, error) {
 func autoStartText(t db.DispStartableTasksRow) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Task %s: %s\n", firstString(t.Code, t.ID), t.Title)
+	fmt.Fprintf(&b, "Task UUID (taskId): %s\n", t.ID)
 	if s := strings.TrimSpace(t.ExpectedOutcome); s != "" {
 		fmt.Fprintf(&b, "\nExpected outcome:\n%s\n", s)
 	}

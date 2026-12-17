@@ -1143,6 +1143,14 @@ func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, proj
 	return id, commandPut(q, &c)
 }
 
+// sessionStartTaskIdentifier explains the display-code/UUID distinction without resolving or disclosing a task.
+func sessionStartTaskIdentifier(id string) error {
+	if strings.HasPrefix(strings.ToUpper(id), "T-") && codePattern.FindString(id) == id {
+		return fail(400, "taskId expects the task UUID, not a display code; use search or task_page and pass the returned id")
+	}
+	return nil
+}
+
 // taskFor: the task exists, and a project session only takes a task of its own project (exact: also a projectless one).
 func taskFor(q *Request, id string, projectID string, exact bool) (string, error) {
 	if id == "" {
@@ -1584,6 +1592,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if given["taskId"] && pid == "" {
 		return none, fail(400, "taskId needs the task's projectId")
 	} else if given["taskId"] {
+		if err := sessionStartTaskIdentifier(deref(r.TaskId)); err != nil {
+			return none, err
+		}
 		var err error
 		if taskID, err = taskFor(q, deref(r.TaskId), pid, true); err != nil {
 			return none, err
