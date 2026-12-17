@@ -90,14 +90,14 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 		if err := observeTaskBlockerDelivery(q, t.ID, pr, observed, fact); err != nil {
 			return err
 		}
-		if err := retainTaskDelivery(q, t, pr); err != nil {
+		if err := retainTaskDelivery(q, t, pr, repo.ci.OpenListStartedAt); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
+func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObservation ...time.Time) error {
 	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
 		return err
 	}
@@ -110,6 +110,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	incoming := pr
 	var old deliveryMergedPR
 	if previous.TaskID != "" {
 		old, err = scopedRetainedDelivery(q, previous)
@@ -124,6 +125,12 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 			if taskDeliveryInstalled(recorded) {
 				old = recorded // Current deploy policy does not erase prior installation.
 			}
+		}
+	}
+	if previous.TaskID != "" && old.URL == incoming.URL && len(sourceObservation) > 0 && !taskDeliveryInstalled(incoming) && !(incoming.MergedAt != "" && validCommitSHA(incoming.MergeSHA)) {
+		priorAt := deliveryProofObservedAt(previous)
+		if !priorAt.IsZero() && (sourceObservation[0].IsZero() || sourceObservation[0].Before(priorAt)) {
+			return nil
 		}
 	}
 	if strings.EqualFold(pr.Repo, githubPublicRepo) && (!pr.ReleaseCovered ||
@@ -168,8 +175,23 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		// Only explicit registration can bind this criterion to an installation.
 		key = deliveryCheckKey(t.ID, "", pr)
 	}
+	observation := ""
+	if len(sourceObservation) > 0 && !sourceObservation[0].IsZero() && incoming.URL == pr.URL && incoming.HeadSHA == pr.HeadSHA && incoming.Stage == pr.Stage {
+		at := sourceObservation[0]
+		// Do not dirty the delivery row on every poll: conservatively retain
+		// the previous earlier evidence within this five-minute window.
+		prior := deliveryProofObservedAt(previous)
+		if old.URL == pr.URL && old.HeadSHA == pr.HeadSHA && old.Stage == pr.Stage && !prior.IsZero() && !at.Before(prior) && at.Sub(prior) < 5*time.Minute {
+			at = prior
+		}
+		observation = at.UTC().Format(time.RFC3339Nano)
+	} else if previous.TaskID != "" && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA && old.Stage == pr.Stage {
+		if prior := deliveryProofObservedAt(previous); !prior.IsZero() {
+			observation = prior.UTC().Format(time.RFC3339Nano)
+		}
+	}
 	n, err := q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{
-		TaskID: t.ID, ProjectID: t.ProjectID, Proof: jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered}),
+		TaskID: t.ID, ProjectID: t.ProjectID, Proof: jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered, SnapObservedAt: observation}),
 		VerificationKey: key,
 	})
 	if err != nil {
@@ -290,9 +312,13 @@ func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResul
 
 // taskRecoveryDeliveryChange: the recovery delivery stage of the task and the exact change that holds it.
 func taskRecoveryDeliveryChange(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (selectedDeliveryChange, error) {
+	return taskRecoveryDeliveryChangeFor(q, t, proof, pr, false)
+}
+
+func taskRecoveryDeliveryChangeFor(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR, exact bool) (selectedDeliveryChange, error) {
 	project := deref(t.ProjectID)
 	policy := deliveryPolicyForProject(q, project)
-	scope := recoveryDeliveryScope{project: project, taskID: t.ID, repositories: policy.repos}
+	scope := recoveryDeliveryScope{project: project, taskID: t.ID, repositories: policy.repos, onlyRetainedChange: exact}
 	stage := contract.DeliveryStage(pr.Stage)
 	retainedInScope := deref(proof.ProjectID) == scope.project && deliveryRepositoryAllowed(policy, pr)
 	if retainedInScope && deliveryInFlight(stage) && !openRecoveryDeliveryStage(stage) {
@@ -1857,6 +1883,15 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 			// The restarted writer owns the next delivery; its own stall recovery continues it.
 			return "review replan owns the closed change", time.Time{}, problemClose(q, taskRecoveryCause(t.ID, "delivery"))
 		}
+		if deliveryHeadInFlight(contract.DeliveryStage(pr.Stage)) {
+			fresh, err := currentHeadObservationFresh(q, t, proof, pr, now)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if !fresh {
+				return "delivery observation stale", time.Time{}, deliveredTaskDecision(q, t, e, "The delivery observation is stale; its current status is unknown. Inspect the current linked change before continuing.")
+			}
+		}
 		switch pr.Stage {
 		case "ambiguous", "closed", string(contract.DeliveryStagePrFailed), string(contract.DeliveryStageMqFailed):
 			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
@@ -2594,4 +2629,33 @@ func installedCheckKeys(t db.Task, pr deliveryMergedPR) (string, []string) {
 		keys = append(keys, current)
 	}
 	return current, keys
+}
+
+// A database write time cannot establish freshness of a source observation.
+func deliveryProofObservationFresh(now time.Time, proof db.TaskDeliveryResult) bool {
+	return deliveryObservationFresh(now, deliveryProofObservedAt(proof))
+}
+func deliveryProofObservedAt(proof db.TaskDeliveryResult) time.Time {
+	var snap deliverySnapPR
+	if json.Unmarshal(proof.Proof, &snap) != nil {
+		return time.Time{}
+	}
+	at, _ := time.Parse(time.RFC3339Nano, snap.SnapObservedAt)
+	return at
+}
+
+// A legacy retained receipt is not fresh by its write time. A separately read,
+// exact-head current provider/publisher observation can independently prove it.
+func currentHeadObservationFresh(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR, now time.Time) (bool, error) {
+	if deliveryProofObservationFresh(now, proof) {
+		return true, nil
+	}
+	current, err := taskRecoveryDeliveryChangeFor(q, t, proof, pr, true)
+	if err != nil {
+		return false, err
+	}
+	if !current.sourceObserved || current.number != pr.Number || current.branch != pr.Branch || current.head != pr.HeadSHA || string(current.stage) != pr.Stage || !deliveryHeadInFlight(current.stage) {
+		return false, nil
+	}
+	return deliveryObservationFresh(now, current.observedAt), nil
 }

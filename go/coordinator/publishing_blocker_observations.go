@@ -19,12 +19,13 @@ import (
 // Retain the relevant facts from the existing bounded delivery reads. A
 // missing target is stale only after a complete open-list read.
 type deliveryEvidence struct {
-	Changes          map[int64]deliveryRevision `json:"changes,omitempty"`
-	ReadAt           time.Time                  `json:"readAt,omitzero"`
-	OpenListReadAt   time.Time                  `json:"openListReadAt,omitzero"`
-	OpenListComplete bool                       `json:"openListComplete,omitempty"`
-	QueuedGroups     []int64                    `json:"queuedGroups,omitempty"`
-	Runs             []ghRun                    `json:"runs,omitempty"`
+	Changes           map[int64]deliveryRevision `json:"changes,omitempty"`
+	ReadAt            time.Time                  `json:"readAt,omitzero"`
+	OpenListReadAt    time.Time                  `json:"openListReadAt,omitzero"`
+	OpenListStartedAt time.Time                  `json:"openListStartedAt,omitzero"`
+	OpenListComplete  bool                       `json:"openListComplete,omitempty"`
+	QueuedGroups      []int64                    `json:"queuedGroups,omitempty"`
+	Runs              []ghRun                    `json:"runs,omitempty"`
 }
 
 type deliveryRevision struct {

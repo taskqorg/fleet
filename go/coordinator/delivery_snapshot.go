@@ -39,6 +39,7 @@ type deliverySnapRepo struct {
 type deliverySnapPR struct {
 	deliveryMergedPR
 	SnapBody         string `json:"body"`
+	SnapObservedAt   string `json:"observationAt,omitempty"`
 	SnapDelivered    bool   `json:"delivered"`
 	SnapGitLabOpened string `json:"gitLabOpenedAt,omitempty"`
 	SnapGitLabTarget string `json:"gitLabTarget,omitempty"`

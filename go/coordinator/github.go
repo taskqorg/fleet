@@ -79,6 +79,7 @@ var (
 // so a slow screen (Runners reads jobs run by run) does not hold up Delivery's pass.
 func githubOnce(ctx context.Context, key string, ttl time.Duration, fetch func() ([]byte, error), keep func(error) bool) ([]byte, error) {
 	observedAt, _ := ctx.Value(forgeReadAtKey{}).(*time.Time)
+	startedAt, _ := ctx.Value(forgeStartedAtKey{}).(*time.Time)
 	_, wait := deliverySpan(ctx, "forge-cache-wait")
 	unlock := githubLocks.lock(key)
 	wait.End(nil)
@@ -95,30 +96,39 @@ func githubOnce(ctx context.Context, key string, ttl time.Duration, fetch func()
 	c, ok := githubCache[key]
 	githubMu.Unlock()
 	if ok && time.Since(c.at) < ttl {
+		if startedAt != nil {
+			*startedAt = c.startedAt
+		}
 		if observedAt != nil {
 			*observedAt = c.at
 		}
 		return c.body, c.err
 	}
+	start := time.Now()
 	body, err := fetch()
 	at := time.Now()
+	if startedAt != nil {
+		*startedAt = start
+	}
 	if observedAt != nil {
 		*observedAt = at
 	}
 	if keep(err) {
 		githubMu.Lock()
-		githubCache[key] = githubCached{at, body, err}
+		githubCache[key] = githubCached{at: at, body: body, err: err, startedAt: start}
 		githubMu.Unlock()
 	}
 	return body, err
 }
 
 type forgeReadAtKey struct{}
+type forgeStartedAtKey struct{}
 
 type githubCached struct {
-	at   time.Time
-	body []byte
-	err  error
+	startedAt time.Time
+	at        time.Time
+	body      []byte
+	err       error
 }
 
 // githubConnectionOf: the connection holding the key for a repository owner, its row and whether the gateway can serve
