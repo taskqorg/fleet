@@ -19,7 +19,7 @@ func memoReads[T any](q *Request, fn func(*Request) (T, error)) (T, error) {
 	if txWrites(q.tx) {
 		return fn(q)
 	}
-	m := &memoTx{Tx: q.tx, hit: map[string]*memoResult{}}
+	m := &memoTx{Tx: q.tx, hit: map[string]*memoResult{}, types: pgtype.NewMap()}
 	if st, ok := txLockStates.Load(q.tx); ok {
 		txLockStates.Store(m, st)
 		defer txLockStates.Delete(m)
@@ -44,9 +44,9 @@ type memoTx struct {
 	pgx.Tx
 	mu  sync.Mutex
 	hit map[string]*memoResult
+	// A pgtype.Map initializes lazily and is not safe to share, so each request owns one.
+	types *pgtype.Map
 }
-
-var memoTypes = pgtype.NewMap()
 
 func (t *memoTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	key := ""
@@ -83,13 +83,13 @@ func (t *memoTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, 
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return &memoRows{res: &memoResult{}, err: err, pos: -1}, nil
+			return &memoRows{res: &memoResult{}, err: err, pos: -1, types: t.types}, nil
 		}
 		t.mu.Lock()
 		t.hit[key] = r
 		t.mu.Unlock()
 	}
-	return &memoRows{res: r, pos: -1}, nil
+	return &memoRows{res: r, pos: -1, types: t.types}, nil
 }
 
 func (t *memoTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -126,6 +126,7 @@ type memoRows struct {
 	pos    int
 	err    error
 	closed bool
+	types  *pgtype.Map
 }
 
 func (r *memoRows) Close()                                       { r.closed = true }
@@ -151,7 +152,7 @@ func (r *memoRows) Scan(dest ...any) error {
 	}
 	for i, d := range dest {
 		fd := r.res.fields[i]
-		if err := memoTypes.Scan(fd.DataTypeOID, fd.Format, raw[i], d); err != nil {
+		if err := r.types.Scan(fd.DataTypeOID, fd.Format, raw[i], d); err != nil {
 			return err
 		}
 	}
@@ -166,7 +167,7 @@ func (r *memoRows) Values() ([]any, error) {
 		if b == nil {
 			continue
 		}
-		t, ok := memoTypes.TypeForOID(fd.DataTypeOID)
+		t, ok := r.types.TypeForOID(fd.DataTypeOID)
 		if !ok {
 			out[i] = string(b)
 			continue
