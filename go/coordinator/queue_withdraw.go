@@ -18,8 +18,8 @@ func queueWithdraw(q *Request, r *contract.QueueWithdrawRequest) (contract.Queue
 	if !idOK(r.SessionId) || !idOK(r.MessageId) || reason == "" || len([]rune(reason)) > 500 {
 		return none, fail(400, "Expected sessionId, messageId and reason")
 	}
-	if q.person == nil || q.agent != "" {
-		return none, fail(403, "The message sender must act directly")
+	if q.person == nil {
+		return none, fail(403, "Sign in as the message sender")
 	}
 	session, err := sessionByID(q, r.SessionId)
 	if err != nil {
