@@ -129,3 +129,5 @@ Fleet includes the applicable handoff packet in the receiving turn. Where offere
 ## Placement diagnostics
 
 - [E2BIG shadow](../work-allocation.md#e2big) leaves placement intact.
+
+The authenticated person, whatever the credential or run acting for them, with current project write access can withdraw their own ordinary queued message with queue_withdraw and a reason. The operation locks the session, requires the exact message to remain queued with no pending steering. A retained prior execution is allowed only when terminal, in the same session, project and task, and every steer command for it has a terminal status. A terminal execution does not prove that the message was read. It refuses active or uncertain assignments, steering, generated messages, other senders and changed project scope. It retains the message text and records the actor, request identity and reason in audit in the same transaction.

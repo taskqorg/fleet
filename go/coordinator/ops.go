@@ -160,6 +160,12 @@ var opLocks = map[string]func(b json.RawMessage) string{
 		return NOLOCK // workerDone rejects a missing execution before writing.
 	},
 	"design_verifier_observe": func(json.RawMessage) string { return "project:fleet" },
+	"queue_withdraw": func(b json.RawMessage) string {
+		if sid := jsonPathString(b, "sessionId"); sid != "" {
+			return "session:" + sid
+		}
+		return ""
+	},
 	"message_send": func(b json.RawMessage) string {
 		if sid := jsonPathString(b, "sessionId"); sid != "" {
 			return "session:" + sid

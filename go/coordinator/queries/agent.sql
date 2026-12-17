@@ -88,6 +88,9 @@ WHERE (sqlc.narg(session_id)::text IS NULL OR session_id = sqlc.narg(session_id)
   AND w.kind='reply' AND w.disposition='read by asking session')
 ORDER BY seq;
 
+-- name: QueuedMessageForWithdrawal :one
+SELECT * FROM queued_message WHERE id = @id::text AND session_id = @session_id::text AND tombstoned_at IS NULL;
+
 -- name: QueuedActiveMessages :many
 -- The dispatch and steer recovery paths keep the open-index predicate in generic plans too.
 SELECT * FROM queued_message

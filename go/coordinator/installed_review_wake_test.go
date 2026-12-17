@@ -35,8 +35,16 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		state   string // queue state of the wake; default queued
 		detach  bool   // the reviewer is a detached review of another task: only its review binding says so
 		garbage bool   // the retained proof cannot be decoded
+		busy    bool   // a prior promotion found the conversation busy
+		noNote  bool   // no ordinary message remains in the queue
 	}{
 		{name: "covered", verdict: reviewPass, stored: true, cancel: true},
+		{name: "combined1169", verdict: reviewPass, stored: true, cancel: true, busy: true},
+		{name: "busy without ordinary note", verdict: reviewPass, stored: true, cancel: true, busy: true, noNote: true},
+		{name: "busy other task", verdict: reviewPass, stored: true, busy: true, otherTK: true},
+		{name: "busy other project", verdict: reviewPass, stored: true, busy: true, project: "elsewhere"},
+		{name: "busy no installed proof", verdict: reviewPass, stored: true, busy: true, stage: "merged"},
+		{name: "busy other head", verdict: reviewPass, stored: true, busy: true, reviewH: strings.Repeat("d", 40)},
 		{name: "case-insensitive head", verdict: reviewPass, stored: true, reviewH: strings.ToUpper(head), cancel: true},
 		{name: "stored result wake id", verdict: reviewPass, stored: true, resultW: true, cancel: true},
 		{name: "behind an older foldable wake", verdict: reviewPass, stored: true, fold: true, cancel: true},
@@ -126,6 +134,9 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 					if tc.normal {
 						errText = ""
 					}
+					if tc.busy {
+						errText = "conversation busy"
+					}
 					m := agentQueued{ID: newID(), SessionID: writer, ProjectID: "fleet", TaskID: wakeTask, RequestID: req, Text: text,
 						State: firstString(tc.state, "queued"), CreatedAt: nowMs(), SentBy: sentBy, Source: source, Error: errText}
 					return m.ID, queuedMessagePut(q, &m)
@@ -146,8 +157,15 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 				if wakeID, err = mk(prefix+run, "reviewer finished"); err != nil {
 					return err
 				}
+				if tc.noNote {
+					return nil
+				}
 				u := agentQueued{ID: newID(), SessionID: writer, ProjectID: "fleet", TaskID: taskID, RequestID: "person-" + tc.name,
 					Text: "a person's note", State: "queued", CreatedAt: nowMs() + 1, SentBy: "someone@example.test"}
+				if tc.name == "combined1169" {
+					u.SentBy = testOwnerEmail
+					u.ExecutionID = writerExec
+				}
 				unrelatedID = u.ID
 				return queuedMessagePut(q, &u)
 			})
@@ -173,6 +191,12 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 				}
 				return got, runs
 			}
+			if tc.name == "combined1169" {
+				code, body := e.callJSON(t, "POST", "/api/ops/queue_withdraw", doc{"sessionId": writer, "messageId": unrelatedID, "reason": "verified separately"}, e.ownerHeaders())
+				if code != 200 {
+					t.Fatalf("withdraw %d %v", code, body)
+				}
+			}
 			_, before := state()
 			promote := func() {
 				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return agentPromoteOnly(q, writer) }); err != nil {
@@ -193,6 +217,33 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 			}
 			if got[unrelatedID].Error == marker {
 				t.Fatalf("unrelated message settled: %+v", got[unrelatedID])
+			}
+			if tc.name == "combined1169" {
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					_, err := settleTask(q, taskID, "")
+					if err != nil {
+						return err
+					}
+					ok, recErr := reconcileTaskDelivery(q, taskID, pr)
+					if recErr != nil {
+						return recErr
+					}
+					if !ok {
+						t.Fatal("installed delivery not reconciled")
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var st string
+				var result *string
+				var why *string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state, delivered_result->>'resultId', wait_reason FROM task WHERE id=$1", taskID).Scan(&st, &result, &why); err != nil {
+					t.Fatal(err)
+				}
+				if st != "completed" {
+					t.Fatalf("installed delivery did not complete task: state=%s result=%v wait=%v", st, result, deref(why))
+				}
 			}
 			if tc.cancel {
 				first := got[wakeID]
