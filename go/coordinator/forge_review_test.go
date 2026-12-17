@@ -432,6 +432,24 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 		}
 	}
 	refused("a head that was never pushed", 409, "was not pushed with publish_draft", "fleet/"+writer, head)
+	// An outside force-push leaves no receipt: the live provider head of the caller's own branch admits it.
+	liveHead := ""
+	defer func(prev func(*Request, string, agentExecution, runSettings, string) (string, error)) {
+		reviewLiveBranchHead = prev
+	}(reviewLiveBranchHead)
+	reviewLiveBranchHead = func(_ *Request, _ string, _ agentExecution, _ runSettings, branch string) (string, error) {
+		if branch != "fleet/"+writer {
+			return "", nil
+		}
+		return liveHead, nil
+	}
+	refused("a live branch at another head", 409, "was not pushed with publish_draft", "fleet/"+writer, head)
+	liveHead = head
+	refused("a foreign branch at the live head", 403, "not the calling agent's own branch", "fleet/"+other, head)
+	if _, err := start("outside-push", "fleet/"+writer, head); err != nil {
+		t.Fatalf("live own-branch head refused: %v", err)
+	}
+	liveHead = ""
 	if err := write(func(q *Request) error {
 		for _, s := range []string{writer, other} {
 			if err := audit(q, "publishing:invented/review-head", "publish_draft", nil, contract.PublishingHostRecord{

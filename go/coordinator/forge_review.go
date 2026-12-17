@@ -5,11 +5,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"fleet/contract"
@@ -638,7 +641,7 @@ func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, 
 	if err != nil || caller.SessionID != deref(r.CallerSessionId) {
 		return "", fail(403, "reviewHeadSha needs the calling agent's own branch")
 	}
-	_, prefix, err := forgeProjectSettings(q, caller, pid)
+	settings, prefix, err := forgeProjectSettings(q, caller, pid)
 	if err != nil {
 		return "", err
 	}
@@ -653,7 +656,46 @@ func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, 
 		return "", err
 	}
 	if !pushed {
-		return "", fail(409, "Head "+head+" of "+branch+" was not pushed with publish_draft; push it, then start the review")
+		// A push outside publish_draft leaves no receipt. The caller's own branch at exactly this head on the live provider
+		// is the same proof; a moved or absent branch stays refused.
+		if live, _ := reviewLiveBranchHead(q, pid, caller, settings, branch); live != head {
+			return "", fail(409, "Head "+head+" of "+branch+" was not pushed with publish_draft; push it, then start the review")
+		}
 	}
 	return head, nil
+}
+
+// reviewLiveBranchHead reads the branch head from the project's repository on its provider; "" when unreadable.
+// Tests replace it.
+var reviewLiveBranchHead = func(q *Request, pid string, caller agentExecution, settings runSettings, branch string) (string, error) {
+	ref, ok := forgeSelectedRepoRef(settings, deref(caller.HostID))
+	if !ok || q.app == nil {
+		return "", errors.New("no repository for the project")
+	}
+	ctx, cancel := context.WithTimeout(q.ctx(), 15*time.Second)
+	defer cancel()
+	owner, repo, _ := strings.Cut(ref.Slug, "/")
+	switch ref.Provider {
+	case "github":
+		raw, err := readGitHubKeyed(ctx, q.app, pid, "delivery_required_branch", map[string]string{"owner": owner, "repo": repo, "ref": branch}, 0)
+		var b struct {
+			Name   string
+			Commit struct{ SHA string }
+		}
+		if err != nil || json.Unmarshal(raw, &b) != nil || b.Name != branch {
+			return "", err
+		}
+		return b.Commit.SHA, nil
+	case "gitlab":
+		raw, err := readGitlab(ctx, q.app, pid, ref.Host, owner, "", "delivery_branch", map[string]string{"project_id": url.PathEscape(ref.Slug), "branch": branch}, 0)
+		var b struct {
+			Name   string
+			Commit struct{ ID string }
+		}
+		if err != nil || json.Unmarshal(raw, &b) != nil || b.Name != branch {
+			return "", err
+		}
+		return b.Commit.ID, nil
+	}
+	return "", errors.New("unsupported provider")
 }
