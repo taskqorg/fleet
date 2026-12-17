@@ -69,6 +69,27 @@ disk_free() {
     df --output=avail -B1 -- "$root" | awk 'NR == 2 {print $1; found = 1} END {if (!found) exit 1}'
 }
 
+# Aggregate counts only, so a failed proof says which side differs without raw
+# object keys; those stay in the host journal. Never changes the proof outcome.
+mismatch_diagnostics() {
+    local files=$1 expected=$2 matched unmatched extra gone=unknown present=unknown listing=ok
+    sort -- "$work/matched" > "$work/matched.sorted" 2>/dev/null || : > "$work/matched.sorted"
+    matched=$(wc -l < "$work/matched.sorted")
+    comm -23 -- "$inventory" "$work/matched.sorted" > "$work/unmatched"
+    unmatched=$(wc -l < "$work/unmatched")
+    extra=$(comm -13 -- "$inventory" "$work/matched.sorted" | wc -l)
+    # A path missing from a fresh listing left the source after the inventory;
+    # one still listed was not read or compared.
+    if rclone lsf "$source_bucket" --recursive --files-only 2>/dev/null | sort > "$work/fresh"; then
+        gone=$(comm -23 -- "$work/unmatched" "$work/fresh" | wc -l)
+        present=$((unmatched - gone))
+    else
+        listing=failed
+    fi
+    printf 'garage_restore day=%s diagnostics inventory=%s tree_files=%s matched=%s inventory_not_matched=%s matched_not_inventory=%s fresh_listing=%s not_matched_absent_from_source=%s not_matched_still_listed=%s\n' \
+        "$day" "$expected" "$files" "$matched" "$unmatched" "$extra" "$listing" "$gone" "$present" >&2
+}
+
 prove_restore() {
     local tree=$1 counts objects bytes files expected
     counts=$(find "$tree" -type f -printf '%s\n' |
@@ -85,6 +106,7 @@ prove_restore() {
     # Require every inventoried path to match and reject extra staged files.
     expected=$(wc -l < "$inventory") || return
     if ((files != expected)) || ! sort -- "$work/matched" | cmp -s -- "$inventory" -; then
+        mismatch_diagnostics "$files" "$expected" || true
         printf 'garage_restore day=%s status=failed reason=inventory_mismatch\n' "$day" >&2
         return 1
     fi
