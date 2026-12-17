@@ -172,7 +172,7 @@ func (r *memoRows) Values() ([]any, error) {
 			out[i] = string(b)
 			continue
 		}
-		v, err := t.Codec.DecodeValue(memoTypes, fd.DataTypeOID, fd.Format, b)
+		v, err := t.Codec.DecodeValue(r.types, fd.DataTypeOID, fd.Format, b)
 		if err != nil {
 			return nil, err
 		}
