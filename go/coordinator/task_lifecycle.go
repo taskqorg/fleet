@@ -48,14 +48,49 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		a.ensureRuntime()
 		everyWake(ctx, "task-lifecycle-audit", taskLifecycleAuditPeriod, a.taskStallWake, true, func(ctx context.Context, _ bool) error {
-			// The one-time terminal-link backlog runs before every other pass, so none of them can change its
-			// recorded baseline or reasons. A failed backlog holds the whole tick back until the next one.
-			if err := terminalTaskLinksBacklog(ctx, a, terminalLinksBacklogTask); err != nil {
-				return fmt.Errorf("terminal task links backlog: %w", err)
-			}
-			return errors.Join(auditTaskBlockers(ctx, a), auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a), auditClosedConversations(ctx, a), auditDesignPictures(ctx, a, time.Now()), auditTaskRunBudgets(ctx, a))
+			return runTaskLifecycleAudit(ctx, func(ctx context.Context) error {
+				return terminalTaskLinksBacklog(ctx, a, terminalLinksBacklogTask)
+			}, [8]func(context.Context) error{
+				func(ctx context.Context) error { return auditTaskBlockers(ctx, a) },
+				func(ctx context.Context) error { return auditAutomaticDeadlines(ctx, a) },
+				func(ctx context.Context) error { return auditTaskLiveness(ctx, a, time.Now()) },
+				func(ctx context.Context) error { return auditWorkStalls(ctx, a, time.Now()) },
+				func(ctx context.Context) error { return auditTaskLifecycle(ctx, a) },
+				func(ctx context.Context) error { return auditClosedConversations(ctx, a) },
+				func(ctx context.Context) error { return auditDesignPictures(ctx, a, time.Now()) },
+				func(ctx context.Context) error { return auditTaskRunBudgets(ctx, a) },
+			})
 		})
 	})
+}
+
+// runTaskLifecycleAudit preserves the backlog gate and the ordered, non-short-circuiting phases.
+func runTaskLifecycleAudit(ctx context.Context, backlog func(context.Context) error, phases [8]func(context.Context) error) error {
+	if err := traceLifecyclePhase(ctx, "terminal-link-backlog", backlog); err != nil {
+		return fmt.Errorf("terminal task links backlog: %w", err)
+	}
+	return errors.Join(
+		traceLifecyclePhase(ctx, "blockers", phases[0]),
+		traceLifecyclePhase(ctx, "automatic-deadlines", phases[1]),
+		traceLifecyclePhase(ctx, "liveness", phases[2]),
+		traceLifecyclePhase(ctx, "work-stalls", phases[3]),
+		traceLifecyclePhase(ctx, "wake-reconciliation", phases[4]),
+		traceLifecyclePhase(ctx, "closed-conversations", phases[5]),
+		traceLifecyclePhase(ctx, "design-pictures", phases[6]),
+		traceLifecyclePhase(ctx, "run-budgets", phases[7]),
+	)
+}
+
+// traceLifecyclePhase records elapsed time only; the enclosing pass retains error handling.
+func traceLifecyclePhase(ctx context.Context, name string, fn func(context.Context) error) error {
+	if spanStore == nil || obs.From(ctx) == nil {
+		return fn(ctx)
+	}
+	// The phase runs on the caller's context: nested work cannot attach task data or error text to the timing span.
+	_, span := obs.Start(ctx, "task-lifecycle."+name, obs.KindInternal)
+	err := fn(ctx)
+	span.End(nil)
+	return err
 }
 
 func taskWakesDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {
