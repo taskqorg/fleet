@@ -11,6 +11,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 func init() {
@@ -18,6 +19,15 @@ func init() {
 }
 
 const historyLimit, historyMaxLimit = 50, 200
+
+// historyStage times one stage of the request twice: a Server-Timing phase on the response and a child span of the
+// request's trace (so telemetry_trace attributes a slow call afterwards). Fixed names only: no filters, ids or values.
+// The returned func ends both with the stage's error; a stage that does not run is never started.
+func historyStage(q *Request, name string) func(error) {
+	donePhase := phase(q.ctx(), name)
+	_, span := obs.Start(q.baseCtx(), "history_view."+name, obs.KindInternal)
+	return func(err error) { donePhase(); span.End(err) }
+}
 
 // historyRaw: how many stored entries one page reads per folded entry it returns, at most.
 const historyRaw = 4
@@ -37,10 +47,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	// The scope chip's name: the one object the request narrows to, read once on the first page.
 	if before == 0 && (r.TaskId != nil || r.SessionId != nil || r.ExperimentId != nil || r.BotId != nil || r.HostId != nil) {
-		done := phase(q.ctx(), "scope_title")
+		done := historyStage(q, "scope_title")
 		t, err := q.db().HistoryObjectTitle(q.ctx(), db.HistoryObjectTitleParams{TaskID: r.TaskId, SessionID: r.SessionId,
 			ExperimentID: r.ExperimentId, BotID: r.BotId, HostID: r.HostId})
-		done()
+		done(err)
 		if err != nil {
 			return out, err
 		}
@@ -50,9 +60,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 	}
 	raw := limit*historyRaw + 1
 	sql, args := sqlHistoryPage(r, before, raw)
-	donePage := phase(q.ctx(), "page") // query and row scan
+	donePage := historyStage(q, "page") // query and row scan
 	rows, err := q.tx.Query(q.ctx(), sql, args...)
 	if err != nil {
+		donePage(err)
 		return out, err
 	}
 	defer rows.Close()
@@ -61,16 +72,19 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		group string
 	}
 	var all []stored
-	for rows.Next() {
+	var scanErr error // the page stage ends once, with the first error of the scan
+	for scanErr == nil && rows.Next() {
 		var s stored
 		var detail []byte
 		if err := rows.Scan(&s.e.Seq, &s.e.At, &s.e.Kind, &s.e.Verb, &s.e.Outcome, &s.e.Section, &s.e.Subject, &s.e.Title, &s.e.Actor,
 			&s.e.ProjectId, &s.e.TaskId, &s.e.SessionId, &s.e.HostId, &s.e.BotId, &s.e.ExperimentId, &s.group, &detail); err != nil {
-			return out, err
+			scanErr = err
+			break
 		}
 		if len(detail) > 0 {
 			if err := json.Unmarshal(detail, &s.e.Detail); err != nil {
-				return out, err
+				scanErr = err
+				break
 			}
 		}
 		if jsonGiven(s.e.Detail["agentConnectionId"]) {
@@ -86,10 +100,13 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		s.e.FirstAt, s.e.N = s.e.At, 1
 		all = append(all, s)
 	}
-	if err := rows.Err(); err != nil {
-		return out, err
+	if scanErr == nil {
+		scanErr = rows.Err()
 	}
-	donePage()
+	donePage(scanErr)
+	if scanErr != nil {
+		return out, scanErr
+	}
 	doneFold := phase(q.ctx(), "fold")
 	// Consume a contiguous prefix so the cursor always leaves the next unseen group on the next page.
 	more := len(all) == raw
@@ -139,16 +156,10 @@ func historyView(q *Request, r *contract.HistoryViewRequest) (contract.HistoryVi
 		out.NextCursor = &cursor
 	}
 	doneFold()
-	done := phase(q.ctx(), "bot_actors")
-	err = resolveHistoryBotActors(q, out.Entries)
-	done()
-	if err != nil {
+	if err := resolveHistoryBotActors(q, out.Entries); err != nil {
 		return out, err
 	}
-	done = phase(q.ctx(), "run_titles")
-	err = resolveHistoryRunTitles(q, out.Entries)
-	done()
-	if err != nil {
+	if err := resolveHistoryRunTitles(q, out.Entries); err != nil {
 		return out, err
 	}
 	return out, nil
@@ -165,7 +176,9 @@ func resolveHistoryRunTitles(q *Request, entries []contract.HistoryEntry) error 
 	if len(seqs) == 0 {
 		return nil
 	}
+	done := historyStage(q, "run_titles")
 	rows, err := q.db().HistoryRunTitles(q.ctx(), seqs)
+	done(err)
 	if err != nil {
 		return err
 	}
@@ -194,7 +207,9 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 	}
 	botNames, executionNames := map[string]string{}, map[string]string{}
 	if len(botIDs) > 0 {
+		done := historyStage(q, "bot_names")
 		rows, err := q.db().HistoryBotNames(q.ctx(), botIDs)
+		done(err)
 		if err != nil {
 			return err
 		}
@@ -203,7 +218,9 @@ func resolveHistoryBotActors(q *Request, entries []contract.HistoryEntry) error 
 		}
 	}
 	if len(executionIDs) > 0 {
+		done := historyStage(q, "execution_actors")
 		rows, err := q.db().HistoryExecutionActors(q.ctx(), executionIDs)
+		done(err)
 		if err != nil {
 			return err
 		}
