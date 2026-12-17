@@ -552,7 +552,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	readinessSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.readiness")
 	readinessErr := recoveryControlReadyWithCache(q, t, latest, prCIRecovery, "retry", true, false, ignoreLegacyClosedQID, nil, confirmedClosed)
-	readinessSpan.End(readinessErr)
+	readinessSpan.End(nil) // timing only: no error data in the span
 	if err := readinessErr; err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
@@ -786,7 +786,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
 		rungSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.submit-rung")
 		run, refusal, err := submitDeliveryRecovery(q, session, execution, rung, req, input, o.head, w.Branch)
-		rungSpan.End(err)
+		rungSpan.End(nil)
 		if err != nil {
 			return err
 		}

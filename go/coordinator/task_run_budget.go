@@ -144,7 +144,7 @@ func taskRunBudgetCount(q *Request, taskID string, withReleased bool) (int64, er
 	count, err := unscoped(q, func() (int64, error) {
 		return q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: taskID, WithReleased: withReleased})
 	})
-	span.End(err)
+	span.End(nil) // timing only: no error data in the span
 	return count, err
 }
 
