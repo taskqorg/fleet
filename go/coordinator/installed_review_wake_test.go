@@ -27,12 +27,14 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		other   bool   // reviewer was spawned by an unrelated session
 		project string // delivery proof project
 		cancel  bool
-		normal  bool // the budget has not refused this wake: it takes the normal path
-		fold    bool // an older ordinary child wake waits ahead and would fold it into its turn
-		bound   bool // the reviewer run is explicitly bound to another task
-		resultW bool // the wake carries the stored review result id
-		detach  bool // the reviewer is a detached review of another task: only its review binding says so
-		garbage bool // the retained proof cannot be decoded
+		normal  bool   // the budget has not refused this wake: it takes the normal path
+		fold    bool   // an older ordinary child wake waits ahead and would fold it into its turn
+		bound   bool   // the reviewer run is explicitly bound to another task
+		resultW bool   // the wake carries the stored review result id
+		reply   bool   // an owner decision's reply wake: wake source, sent by Fleet, id reply:<question>
+		state   string // queue state of the wake; default queued
+		detach  bool   // the reviewer is a detached review of another task: only its review binding says so
+		garbage bool   // the retained proof cannot be decoded
 	}{
 		{name: "covered", verdict: reviewPass, stored: true, cancel: true},
 		{name: "case-insensitive head", verdict: reviewPass, stored: true, reviewH: strings.ToUpper(head), cancel: true},
@@ -46,8 +48,11 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		{name: "other head", verdict: reviewPass, stored: true, reviewH: strings.Repeat("d", 40)},
 		{name: "invalid head", verdict: reviewPass, stored: true, reviewH: "abc"},
 		{name: "not installed", verdict: reviewPass, stored: true, stage: "merged"},
-		{name: "owner reply", verdict: reviewPass, stored: true, sentBy: "someone@example.test"},
-		{name: "steering", verdict: reviewPass, stored: true, source: "steer"},
+		{name: "owner reply", verdict: reviewPass, stored: true, reply: true},
+		{name: "owner message", verdict: reviewPass, stored: true, sentBy: "someone@example.test"},
+		{name: "steering", verdict: reviewPass, stored: true, state: "steering"},
+		{name: "unknown steer", verdict: reviewPass, stored: true, state: "steer_unknown"},
+		{name: "steer source", verdict: reviewPass, stored: true, source: "steer"},
 		{name: "other task", verdict: reviewPass, stored: true, otherTK: true},
 		{name: "other originating session", verdict: reviewPass, stored: true, other: true},
 		{name: "undecodable proof", verdict: reviewPass, stored: true, garbage: true},
@@ -122,7 +127,7 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 						errText = ""
 					}
 					m := agentQueued{ID: newID(), SessionID: writer, ProjectID: "fleet", TaskID: wakeTask, RequestID: req, Text: text,
-						State: "queued", CreatedAt: nowMs(), SentBy: sentBy, Source: source, Error: errText}
+						State: firstString(tc.state, "queued"), CreatedAt: nowMs(), SentBy: sentBy, Source: source, Error: errText}
 					return m.ID, queuedMessagePut(q, &m)
 				}
 				if tc.fold {
@@ -133,6 +138,9 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 				prefix := "wake:"
 				if tc.resultW {
 					prefix = reviewResultWake
+				}
+				if tc.reply {
+					prefix = "reply:"
 				}
 				var err error
 				if wakeID, err = mk(prefix+run, "reviewer finished"); err != nil {
@@ -177,7 +185,7 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 			if covered != tc.cancel {
 				t.Fatalf("wake settled=%v, want %v (state %q error %q)", covered, tc.cancel, got[wakeID].State, got[wakeID].Error)
 			}
-			if !tc.cancel && !tc.normal && got[wakeID].State != "queued" {
+			if !tc.cancel && !tc.normal && got[wakeID].State != firstString(tc.state, "queued") {
 				t.Fatalf("an uncovered wake must stay queued under the exhausted budget, got %q", got[wakeID].State)
 			}
 			if tc.cancel && after != before {

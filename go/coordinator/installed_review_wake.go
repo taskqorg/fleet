@@ -84,8 +84,8 @@ func installedReviewWakeEvidence(q *Request, m agentQueued) (bool, error) {
 	if deref(proof.ProjectID) != m.ProjectID {
 		return false, nil
 	}
-	pr, err := scopedRetainedDelivery(q, proof)
-	if err != nil {
+	pr, err := retainedDelivery(proof)
+	if err != nil || gitLabMerge(pr) { // a GitLab installation needs the project's deployment policy: uncertain here
 		return false, err
 	}
 	return validCommitSHA(*work.ReviewHead) && taskDeliveryInstalled(pr) && strings.EqualFold(*work.ReviewHead, pr.HeadSHA), nil
