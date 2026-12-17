@@ -353,6 +353,9 @@ esac
 	if !strings.Contains(string(out), want) {
 		t.Fatalf("missing %q in %s", want, out)
 	}
+	if strings.Contains(string(out), "secret-") {
+		t.Fatalf("object key in log: %s", out)
+	}
 	if _, err := os.Stat(filepath.Join(root, "2026-12-10", "garage", "fleet")); !os.IsNotExist(err) {
 		t.Fatalf("mismatch published a tree: %v", err)
 	}

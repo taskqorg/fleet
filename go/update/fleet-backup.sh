@@ -72,22 +72,30 @@ disk_free() {
 # Aggregate counts only, so a failed proof says which side differs without raw
 # object keys; those stay in the host journal. Never changes the proof outcome.
 mismatch_diagnostics() {
-    local files=$1 expected=$2 matched unmatched extra gone=unknown present=unknown listing=ok
-    sort -- "$work/matched" > "$work/matched.sorted" 2>/dev/null || : > "$work/matched.sorted"
-    matched=$(wc -l < "$work/matched.sorted")
-    comm -23 -- "$inventory" "$work/matched.sorted" > "$work/unmatched"
-    unmatched=$(wc -l < "$work/unmatched")
-    extra=$(comm -13 -- "$inventory" "$work/matched.sorted" | wc -l)
+    local files=$1 expected=$2 matched=unknown unmatched=unknown extra=unknown gone=unknown present=unknown listing=ok n g
+    # A failed step reads unknown, never a count taken from partial output.
+    if sort -- "$work/matched" > "$work/matched.sorted" 2>/dev/null; then
+        matched=$(wc -l < "$work/matched.sorted") || matched=unknown
+        if comm -23 -- "$inventory" "$work/matched.sorted" > "$work/unmatched" 2>/dev/null; then
+            unmatched=$(wc -l < "$work/unmatched") || unmatched=unknown
+        fi
+        if comm -13 -- "$inventory" "$work/matched.sorted" > "$work/extra" 2>/dev/null; then
+            extra=$(wc -l < "$work/extra") || extra=unknown
+        fi
+    fi
     # A path missing from a fresh listing left the source after the inventory;
     # one still listed was not read or compared.
     if rclone lsf "$source_bucket" --recursive --files-only 2>/dev/null | sort > "$work/fresh"; then
-        gone=$(comm -23 -- "$work/unmatched" "$work/fresh" | wc -l)
-        present=$((unmatched - gone))
+        if [[ $unmatched != unknown ]] && comm -23 -- "$work/unmatched" "$work/fresh" > "$work/gone" 2>/dev/null && g=$(wc -l < "$work/gone"); then
+            gone=$g
+            present=$((unmatched - gone))
+        fi
     else
         listing=failed
     fi
+    n=$expected
     printf 'garage_restore day=%s diagnostics inventory=%s tree_files=%s matched=%s inventory_not_matched=%s matched_not_inventory=%s fresh_listing=%s not_matched_absent_from_source=%s not_matched_still_listed=%s\n' \
-        "$day" "$expected" "$files" "$matched" "$unmatched" "$extra" "$listing" "$gone" "$present" >&2
+        "$day" "$n" "$files" "$matched" "$unmatched" "$extra" "$listing" "$gone" "$present" >&2
 }
 
 prove_restore() {
