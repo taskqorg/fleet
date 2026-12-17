@@ -661,7 +661,8 @@ func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, 
 		_, repo, ok := reviewBranchFacts(q, r, pid)
 		live := q.reviewLive
 		if !ok || live == nil || live.Project != pid || live.Execution != callerID || live.Session != caller.SessionID ||
-			live.Branch != branch || live.Requested != head || live.Repo != repo || live.Observed != head {
+			live.Branch != branch || live.Requested != head || live.Repo != repo || live.Observed != head ||
+			nowMs()-live.At > reviewLiveMaxAge.Milliseconds() || live.At > nowMs() {
 			return "", fail(409, "Head "+head+" of "+branch+" was not pushed with publish_draft; push it, then start the review")
 		}
 	}
@@ -674,6 +675,20 @@ type reviewLiveHead struct {
 	Project, Execution, Session, Branch, Requested string
 	Repo                                           contract.RepoRef
 	Observed                                       string // the live branch head, "" when unreadable
+	At                                             int64  // observation time, ms; the locked step accepts it for reviewLiveMaxAge only
+}
+
+// reviewLiveMaxAge bounds how long a branch observation may wait for the lock. The reviewer's checkout still fetches
+// the exact commit and the PR head fences the review, so a branch that moves later never carries a stale review.
+const reviewLiveMaxAge = 30 * time.Second
+
+// reviewRepoOf is the project's current repository (live settings, not the writer's frozen snapshot). Tests replace it.
+var reviewRepoOf = func(q *Request, pid, hostID string) (contract.RepoRef, bool) {
+	var settings runSettings
+	if lenientDecode(jsonBytes(projectSettingsOf(q, pid)), &settings) != nil {
+		return contract.RepoRef{}, false
+	}
+	return forgeSelectedRepoRef(settings, hostID)
 }
 
 // reviewBranchFacts: the caller's own managed branch and the project repository it lives in, from current grants.
@@ -684,14 +699,14 @@ func reviewBranchFacts(q *Request, r *contract.SessionStartRequest, pid string) 
 		return caller, repo, false
 	}
 	caller, err := getExecution(q, callerID)
-	if err != nil || caller.SessionID != deref(r.CallerSessionId) {
+	if err != nil || caller.SessionID != deref(r.CallerSessionId) || caller.ProjectID != pid {
 		return caller, repo, false
 	}
-	settings, prefix, err := forgeProjectSettings(q, caller, pid)
+	_, prefix, err := forgeProjectSettings(q, caller, pid)
 	if err != nil || branch != publicationExecutionBranch(prefix, caller) {
 		return caller, repo, false
 	}
-	repo, ok = forgeSelectedRepoRef(settings, deref(caller.HostID))
+	repo, ok = reviewRepoOf(q, pid, deref(caller.HostID))
 	return caller, repo, ok
 }
 
@@ -725,6 +740,7 @@ func (a *App) readReviewLiveHead(q *Request, name string, b json.RawMessage) *re
 		return nil
 	}
 	out.Observed, _ = reviewLiveBranchHead(q.ctx(), a, out.Project, out.Repo, out.Branch)
+	out.At = nowMs()
 	return out
 }
 
