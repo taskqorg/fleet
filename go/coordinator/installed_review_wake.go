@@ -8,12 +8,17 @@ import (
 )
 
 // installedReviewWake settles only the system notice for the passed review of
-// this task's installed head. Unknown or incomplete evidence keeps the wake.
+// this task's installed head. Only a wake the run budget already refused is looked up; every other wake keeps the
+// normal path. Unknown or incomplete evidence keeps the wake.
 func installedReviewWake(q *Request, m agentQueued) (bool, error) {
-	if m.State != "queued" || m.Source != "wake" || m.SentBy != "Fleet" || m.TaskID == "" || m.ProjectID == "" {
+	if m.State != "queued" || m.Source != "wake" || m.SentBy != "Fleet" || m.TaskID == "" || m.ProjectID == "" ||
+		!strings.HasPrefix(m.Error, taskRunBudgetReached) {
 		return false, nil
 	}
-	id, ok := strings.CutPrefix(m.RequestID, "wake:")
+	id, ok := strings.CutPrefix(m.RequestID, reviewResultWake) // a stored review result's own wake id
+	if !ok {
+		id, ok = strings.CutPrefix(m.RequestID, "wake:")
+	}
 	if !ok || id == "" {
 		return false, nil
 	}

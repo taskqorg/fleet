@@ -27,9 +27,13 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		other   bool   // reviewer was spawned by an unrelated session
 		project string // delivery proof project
 		cancel  bool
+		normal  bool // the budget has not refused this wake: it takes the normal path
+		resultW bool // the wake carries the stored review result id
 	}{
 		{name: "covered", verdict: reviewPass, stored: true, cancel: true},
 		{name: "case-insensitive head", verdict: reviewPass, stored: true, reviewH: strings.ToUpper(head), cancel: true},
+		{name: "stored result wake id", verdict: reviewPass, stored: true, resultW: true, cancel: true},
+		{name: "normal wake not looked up", verdict: reviewPass, stored: true, normal: true},
 		{name: "failed review", verdict: reviewFail, stored: true},
 		{name: "no stored artifact", verdict: reviewPass},
 		{name: "other head", verdict: reviewPass, stored: true, reviewH: strings.Repeat("d", 40)},
@@ -85,12 +89,20 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 					return err
 				}
 				mk := func(req, text string) (string, error) {
+					errText := taskRunBudgetMessage(15)
+					if tc.normal {
+						errText = ""
+					}
 					m := agentQueued{ID: newID(), SessionID: writer, ProjectID: "fleet", TaskID: wakeTask, RequestID: req, Text: text,
-						State: "queued", CreatedAt: nowMs(), SentBy: sentBy, Source: source}
+						State: "queued", CreatedAt: nowMs(), SentBy: sentBy, Source: source, Error: errText}
 					return m.ID, queuedMessagePut(q, &m)
 				}
+				prefix := "wake:"
+				if tc.resultW {
+					prefix = reviewResultWake
+				}
 				var err error
-				if wakeID, err = mk("wake:"+run, "reviewer finished"); err != nil {
+				if wakeID, err = mk(prefix+run, "reviewer finished"); err != nil {
 					return err
 				}
 				u := agentQueued{ID: newID(), SessionID: writer, ProjectID: "fleet", TaskID: taskID, RequestID: "person-" + tc.name,
