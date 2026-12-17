@@ -1133,6 +1133,17 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if busy {
 			continue
 		}
+		covered, err := installedReviewWake(q, m)
+		if err != nil {
+			return err
+		}
+		if covered {
+			m.State, queued[i].State, m.Error = "cancelled", "cancelled", "reviewed head installed"
+			if err := queuedMessagePut(q, &m); err != nil {
+				return err
+			}
+			continue
+		}
 		_, ts := obs.Start(q.ctx(), "promote.terminal-check", obs.KindInternal)
 		skip, err := boardWakeTerminal(q, m)
 		ts.End(err)

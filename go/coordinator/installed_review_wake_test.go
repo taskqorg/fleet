@@ -1,0 +1,151 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/coordinator/db"
+)
+
+// Risk: a passed reviewer's wake for a head that is already installed started a run on a task whose budget was spent,
+// leaving it stuck (T-FLT-1149). Only the exact, fully proven notice settles; anything else is still delivered.
+func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	head := strings.Repeat("c", 40)
+	const marker = "reviewed head installed"
+	for _, tc := range []struct {
+		name    string
+		verdict string
+		stored  bool
+		reviewH string // review head; default is the installed head
+		stage   string // proof stage; default installed
+		source  string
+		sentBy  string
+		otherTK bool   // wake names another task
+		other   bool   // reviewer was spawned by an unrelated session
+		project string // delivery proof project
+		cancel  bool
+	}{
+		{name: "covered", verdict: reviewPass, stored: true, cancel: true},
+		{name: "case-insensitive head", verdict: reviewPass, stored: true, reviewH: strings.ToUpper(head), cancel: true},
+		{name: "failed review", verdict: reviewFail, stored: true},
+		{name: "no stored artifact", verdict: reviewPass},
+		{name: "other head", verdict: reviewPass, stored: true, reviewH: strings.Repeat("d", 40)},
+		{name: "invalid head", verdict: reviewPass, stored: true, reviewH: "abc"},
+		{name: "not installed", verdict: reviewPass, stored: true, stage: "merged"},
+		{name: "owner reply", verdict: reviewPass, stored: true, sentBy: "someone@example.test"},
+		{name: "steering", verdict: reviewPass, stored: true, source: "steer"},
+		{name: "other task", verdict: reviewPass, stored: true, otherTK: true},
+		{name: "other originating session", verdict: reviewPass, stored: true, other: true},
+		{name: "other project proof", verdict: reviewPass, stored: true, project: "elsewhere"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, writer, writerExec := seedWriterTask(t, e, "Invented task "+tc.name, "outcome")
+			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1`, writerExec)
+			rh := head
+			if tc.reviewH != "" {
+				rh = tc.reviewH
+			}
+			creator := writer
+			if tc.other {
+				creator = newID()
+				lifecycleSQL(t, e, `INSERT INTO session(id, project_id, directed_by, payload) VALUES ($1,'fleet',$2,'{}'::jsonb)`, creator, testOwnerEmail)
+			}
+			run, _ := seedReviewRound(t, e, taskID, creator, writerExec, rh, tc.verdict, "invented", time.Now().Add(-time.Hour), tc.stored)
+			if tc.other { // the reviewer's creator has no task here, so the task cannot be derived
+				lifecycleSQL(t, e, `UPDATE session SET created_by_execution_id=NULL WHERE created_by_session_id=$1`, creator)
+			}
+			stage, project := tc.stage, tc.project
+			if stage == "" {
+				stage = "installed"
+			}
+			if project == "" {
+				project = "fleet"
+			}
+			pr := installedRecoveryTestPR(writer, time.Now().Add(-30*time.Minute))
+			pr.HeadSHA, pr.Stage = head, stage
+			wakeTask := taskID
+			if tc.otherTK {
+				wakeTask = newID()
+			}
+			source, sentBy := tc.source, tc.sentBy
+			if source == "" {
+				source = "wake"
+			}
+			if sentBy == "" {
+				sentBy = "Fleet"
+			}
+			var wakeID, unrelatedID string
+			err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if _, err := q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{
+					TaskID: taskID, ProjectID: ptr(project), VerificationKey: "invented-" + tc.name, Proof: jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered}),
+				}); err != nil {
+					return err
+				}
+				mk := func(req, text string) (string, error) {
+					m := agentQueued{ID: newID(), SessionID: writer, ProjectID: "fleet", TaskID: wakeTask, RequestID: req, Text: text,
+						State: "queued", CreatedAt: nowMs(), SentBy: sentBy, Source: source}
+					return m.ID, queuedMessagePut(q, &m)
+				}
+				var err error
+				if wakeID, err = mk("wake:"+run, "reviewer finished"); err != nil {
+					return err
+				}
+				u := agentQueued{ID: newID(), SessionID: writer, ProjectID: "fleet", TaskID: taskID, RequestID: "person-" + tc.name,
+					Text: "a person's note", State: "queued", CreatedAt: nowMs() + 1, SentBy: "someone@example.test"}
+				unrelatedID = u.ID
+				return queuedMessagePut(q, &u)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := func() (map[string]agentQueued, int) {
+				got := map[string]agentQueued{}
+				var runs int
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					ms, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &writer})
+					for _, m := range ms {
+						got[m.ID] = m
+					}
+					xs, err2 := agentExecutions(q, writer)
+					runs = len(xs)
+					if err != nil {
+						return err
+					}
+					return err2
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return got, runs
+			}
+			_, before := state()
+			promote := func() {
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return agentPromoteOnly(q, writer) }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			promote()
+			got, after := state()
+			covered := got[wakeID].State == "cancelled" && got[wakeID].Error == marker
+			if covered != tc.cancel {
+				t.Fatalf("wake settled=%v, want %v (state %q error %q)", covered, tc.cancel, got[wakeID].State, got[wakeID].Error)
+			}
+			if tc.cancel && after != before {
+				t.Fatalf("settling started a run: %d -> %d", before, after)
+			}
+			if got[unrelatedID].Error == marker {
+				t.Fatalf("unrelated message settled: %+v", got[unrelatedID])
+			}
+			if tc.cancel {
+				first := got[wakeID]
+				promote() // idempotent: the settled row stays as it was
+				again, runs := state()
+				if again[wakeID].State != first.State || again[wakeID].Error != marker || runs != after {
+					t.Fatalf("second pass changed the settled wake: %+v runs %d", again[wakeID], runs)
+				}
+			}
+		})
+	}
+}
