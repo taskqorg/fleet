@@ -1133,6 +1133,17 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if busy {
 			continue
 		}
+		covered, err := installedReviewWake(q, m)
+		if err != nil {
+			return err
+		}
+		if covered {
+			m.State, queued[i].State, m.Error = "cancelled", "cancelled", installedReviewWakeNote
+			if err := queuedMessagePut(q, &m); err != nil {
+				return err
+			}
+			continue
+		}
 		_, ts := obs.Start(q.ctx(), "promote.terminal-check", obs.KindInternal)
 		skip, err := boardWakeTerminal(q, m)
 		ts.End(err)
@@ -1254,6 +1265,16 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}
 				if barrier != 0 && x.CreatedAt >= barrier {
 					break
+				}
+				if covered, err := installedReviewWake(q, x); err != nil {
+					return err
+				} else if covered { // a folded wake would start a run the budget refused
+					x.State, queued[j].State, x.Error = "cancelled", "cancelled", installedReviewWakeNote
+					if err := queuedMessagePut(q, &x); err != nil {
+						return err
+					}
+					folded[x.ID] = true
+					continue
 				}
 				folded[x.ID] = true
 				if q.wakeTerminal != nil && q.wakeTerminal[x.ID] {
