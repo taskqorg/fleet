@@ -10,6 +10,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 	"slices"
 	"strconv"
 	"strings"
@@ -1691,8 +1692,26 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		pr.Base.Ref = "main"
 		return jsonBytes(pr), nil
 	}
-	if err := deliveryCIWorkerPoll(e.ctx, e.app, ghTarget, nil, pollRead); err != nil {
+
+	previousStore := spanStore
+	spanStore = &obs.ClickHouse{}
+	t.Cleanup(func() { spanStore = previousStore })
+	ctx, parent := obs.Start(e.ctx, "independent.ci.parent", obs.KindInternal)
+	seen := map[string]int{}
+	obs.SetSink(func(s *obs.Span) {
+		if s.Name == "delivery.recovery.readiness" || s.Name == "delivery.recovery.submit-rung" {
+			if s.TraceID != parent.TraceID || s.ParentSpanID != parent.SpanID || len(s.Attrs) != 0 {
+				t.Errorf("span lost parent or leaked payload: %+v", s)
+			}
+			seen[s.Name]++
+		}
+	})
+	t.Cleanup(func() { obs.SetSink(nil) })
+	if err := deliveryCIWorkerPoll(ctx, e.app, ghTarget, nil, pollRead); err != nil {
 		t.Fatalf("deliveryCIWorkerPoll: %v", err)
+	}
+	if seen["delivery.recovery.readiness"] == 0 || seen["delivery.recovery.submit-rung"] == 0 {
+		t.Fatalf("missing admission spans: %+v", seen)
 	}
 
 	// Verify the poll actually admitted a continuation turn carrying the base-conflict line before Review #2.

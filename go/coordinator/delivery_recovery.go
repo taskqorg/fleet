@@ -14,6 +14,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -549,7 +550,10 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			ignoreLegacyClosedQID = qid
 		}
 	}
-	if err := recoveryControlReadyWithCache(q, t, latest, prCIRecovery, "retry", true, false, ignoreLegacyClosedQID, nil, confirmedClosed); err != nil {
+	readinessSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.readiness")
+	readinessErr := recoveryControlReadyWithCache(q, t, latest, prCIRecovery, "retry", true, false, ignoreLegacyClosedQID, nil, confirmedClosed)
+	readinessSpan.End(readinessErr)
+	if err := readinessErr; err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
 			pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
@@ -780,7 +784,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	for ; rung < deliveryPerson; rung++ {
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
+		rungSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.submit-rung")
 		run, refusal, err := submitDeliveryRecovery(q, session, execution, rung, req, input, o.head, w.Branch)
+		rungSpan.End(err)
 		if err != nil {
 			return err
 		}
@@ -1280,4 +1286,13 @@ func reconcileMergedWorkerObservationCard(ctx context.Context, a *App, target de
 		}
 		return retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), "Recorded merge receipt confirmed "+target.key()+" merged")
 	})
+}
+
+// startCIAdmissionSpan does not create diagnostic spans when coordinator telemetry is off.
+func startCIAdmissionSpan(ctx context.Context, name string) *obs.Span {
+	if spanStore == nil || obs.From(ctx) == nil {
+		return nil
+	}
+	_, span := obs.Start(ctx, name, obs.KindInternal)
+	return span
 }
