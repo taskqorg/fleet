@@ -13,7 +13,12 @@ const installedReviewWakeNote = "reviewed head installed"
 // this task's installed head. Only a wake the run budget already refused is looked up; every other wake keeps the
 // normal path. Unknown or incomplete evidence keeps the wake.
 func installedReviewWake(q *Request, m agentQueued) (bool, error) {
-	covered, err := installedReviewWakeEvidence(q, m)
+	var covered bool
+	// A savepoint keeps a failed read (e.g. a statement timeout) from aborting the promotion transaction.
+	err := withSavepoint(q, func(sub *Request) (err error) {
+		covered, err = installedReviewWakeEvidence(sub, m)
+		return err
+	})
 	if err != nil { // a proof or review that cannot be read is uncertain: keep the wake, never abort the pass
 		return false, nil
 	}
@@ -26,6 +31,9 @@ func installedReviewWakeEvidence(q *Request, m agentQueued) (bool, error) {
 		return false, nil
 	}
 	id, ok := strings.CutPrefix(m.RequestID, reviewResultWake) // a stored review result's own wake id
+	if !ok {                                                   // a late terminal receipt delivers the same report under its own prefix
+		id, ok = strings.CutPrefix(m.RequestID, lateStartReceiptWake)
+	}
 	if !ok {
 		id, ok = strings.CutPrefix(m.RequestID, "wake:")
 	}
@@ -49,9 +57,17 @@ func installedReviewWakeEvidence(q *Request, m agentQueued) (bool, error) {
 	if e.ProjectID != m.ProjectID || e.SessionID == "" || e.TaskID != "" && e.TaskID != m.TaskID { // an explicit binding to another task keeps the wake
 		return false, nil
 	}
+	row, err := q.db().ExecutionByID(q.ctx(), id)
+	if err != nil {
+		return false, err
+	}
 	s, err := sessionMaybe(q, e.SessionID)
 	if err != nil || s == nil {
 		return false, err
+	}
+	// a detached review bound to another task (execution or session binding) keeps the wake
+	if bound := deref(row.ReviewTaskID); bound != "" && bound != m.TaskID || s.ReviewTaskID != "" && s.ReviewTaskID != m.TaskID {
+		return false, nil
 	}
 	if s.CreatedBySessionID != m.SessionID {
 		return false, nil

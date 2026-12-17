@@ -31,12 +31,16 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		fold    bool // an older ordinary child wake waits ahead and would fold it into its turn
 		bound   bool // the reviewer run is explicitly bound to another task
 		resultW bool // the wake carries the stored review result id
+		receipt bool // the wake is the late-terminal-receipt delivery
+		detach  bool // the reviewer is a detached review of another task: only its review binding says so
 		garbage bool // the retained proof cannot be decoded
 	}{
 		{name: "covered", verdict: reviewPass, stored: true, cancel: true},
 		{name: "case-insensitive head", verdict: reviewPass, stored: true, reviewH: strings.ToUpper(head), cancel: true},
 		{name: "stored result wake id", verdict: reviewPass, stored: true, resultW: true, cancel: true},
 		{name: "behind an older foldable wake", verdict: reviewPass, stored: true, fold: true, cancel: true},
+		{name: "late receipt wake id", verdict: reviewPass, stored: true, receipt: true, cancel: true},
+		{name: "detached review of another task", verdict: reviewPass, stored: true, detach: true},
 		{name: "reviewer bound to another task", verdict: reviewPass, stored: true, bound: true},
 		{name: "normal wake not looked up", verdict: reviewPass, stored: true, normal: true},
 		{name: "failed review", verdict: reviewFail, stored: true},
@@ -70,6 +74,15 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 			if tc.bound {
 				elsewhere, _, _ := seedWriterTask(t, e, "Invented other task", "outcome")
 				lifecycleSQL(t, e, `UPDATE execution SET task_id=$2 WHERE id=$1`, run, elsewhere)
+			}
+			if tc.detach {
+				elsewhere, _, _ := seedWriterTask(t, e, "Invented detached task", "outcome")
+				lifecycleSQL(t, e, `UPDATE execution SET review_task_id=$2 WHERE id=$1`, run, elsewhere)
+			}
+			if !tc.normal { // exhaust the run budget so the normal path refuses these wakes
+				for i := 0; i < 16; i++ {
+					lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,data) VALUES ($1,'agent_run','succeeded','fleet',$2,'{}')`, newID(), taskID)
+				}
 			}
 			stage, project := tc.stage, tc.project
 			if stage == "" {
@@ -123,6 +136,9 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 				if tc.resultW {
 					prefix = reviewResultWake
 				}
+				if tc.receipt {
+					prefix = lateStartReceiptWake
+				}
 				var err error
 				if wakeID, err = mk(prefix+run, "reviewer finished"); err != nil {
 					return err
@@ -166,7 +182,10 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 			if covered != tc.cancel {
 				t.Fatalf("wake settled=%v, want %v (state %q error %q)", covered, tc.cancel, got[wakeID].State, got[wakeID].Error)
 			}
-			if tc.cancel && !tc.fold && after != before {
+			if !tc.cancel && !tc.normal && got[wakeID].State != "queued" {
+				t.Fatalf("an uncovered wake must stay queued under the exhausted budget, got %q", got[wakeID].State)
+			}
+			if tc.cancel && after != before {
 				t.Fatalf("settling started a run: %d -> %d", before, after)
 			}
 			if got[unrelatedID].Error == marker {
