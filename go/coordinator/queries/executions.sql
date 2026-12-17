@@ -468,3 +468,25 @@ ORDER BY c.id;
 UPDATE execution
 SET data = data || '{"nativeLaunchRejected":true}'::jsonb
 WHERE id = @id::text;
+
+-- name: ConsumedWriterReply :one
+-- A spent personal writer decision only covers the exact task, project and writer conversation.
+SELECT EXISTS (
+ SELECT 1 FROM question q
+ JOIN audit_log o ON o.target='question:' || q.id AND o.project_id=q.project_id
+   AND o.field='run-budget-owner-answer' AND o.actor=q.answered_by AND o.on_behalf_of IS NULL
+   AND o.value->>'answer'=q.answer AND o.value->>'taskId'=q.task_id
+ JOIN audit_log a ON a.target='task:' || q.task_id AND a.project_id=q.project_id
+   AND a.field='run-budget-single-run' AND a.value->>'questionId'=q.id
+   AND a.value->>'answer'=q.answer AND a.value->>'sessionId'=sqlc.arg(session_id)::text
+ JOIN execution e ON e.id=a.value->>'executionId' AND e.task_id=q.task_id AND e.project_id=q.project_id
+   AND e.session_id=sqlc.arg(session_id)::text AND e.kind='agent_run' AND e.state='succeeded'
+   AND e.observation='confirmed' AND e.started_at IS NOT NULL AND e.ended_at IS NOT NULL AND e.tombstoned_at IS NULL
+ WHERE q.id=sqlc.arg(question_id)::text AND q.task_id=sqlc.arg(task_id)::text AND q.project_id=sqlc.arg(project_id)::text
+   AND q.kind='operator_decision' AND q.state='answered' AND q.tombstoned_at IS NULL
+   AND q.data->>'escalation'='authority' AND q.answer='Allow one writer turn'
+   AND jsonb_typeof(q.options)='array' AND q.options ? q.answer
+   AND (SELECT count(*) FROM audit_log other WHERE other.target='task:' || q.task_id
+        AND other.project_id=q.project_id AND other.field='run-budget-single-run'
+        AND other.value->>'questionId'=q.id)=1
+)::boolean;

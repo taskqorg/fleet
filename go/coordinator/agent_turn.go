@@ -1133,6 +1133,14 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if busy {
 			continue
 		}
+		consumed, err := settleConsumedWriterWake(q, &m)
+		if err != nil {
+			return err
+		}
+		if consumed {
+			queued[i] = m
+			continue
+		}
 		covered, err := installedReviewWake(q, m)
 		if err != nil {
 			return err
