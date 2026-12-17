@@ -157,3 +157,44 @@ func TestDeliveryPublicationReadReleasesGlobalAndRevalidates(t *testing.T) {
 		t.Fatalf("write admitted a stale publication observation: %v, %v", admitted, err)
 	}
 }
+
+// T-FLT-1190: an eligibility list read loads each task's proof and record once, and returns what unmemoized reads return.
+func TestQuestionsListEligibilityReadsRepeatedStatementsOnce(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const tasks = 6
+	for i := 0; i < tasks; i++ {
+		task, session, run := newID(), newID(), newID()
+		lifecycleTask(t, e, task, session, run, "succeeded")
+		lifecycleSQL(t, e, `UPDATE task SET project_id='hello-world' WHERE id=$1`, task)
+		lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
+		lifecycleSQL(t, e, `INSERT INTO question (id, kind, project_id, task_id, session_id, execution_id, text, options, data)
+			VALUES ($1,'acceptance','hello-world',$2,$3,$4,'Invented','["Accept","Rework"]','{}')`, newID(), task, session, run)
+	}
+	q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+	err := e.appStore.Read(e.ctx, q, func(q *Request) error {
+		rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
+		sub := *q
+		sub.tx = rec
+		params := db.TaskQuestionsParams{State: ptr("open")}
+		got, err := questionRows(&sub, params, nil, nil, true)
+		if err != nil {
+			return err
+		}
+		for sql, st := range rec.by {
+			if strings.HasPrefix(sql, "-- name: TaskDeliveryProof ") && st.calls > tasks {
+				t.Errorf("delivery proof read %d times for %d tasks", st.calls, tasks)
+			}
+		}
+		want, err := questionRowsRead(q, params, nil, nil, true)
+		if err != nil {
+			return err
+		}
+		if string(jsonBytes(got)) != string(jsonBytes(want)) || len(got) != tasks {
+			t.Fatalf("memoized rows differ from direct reads: %d rows", len(got))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
