@@ -216,7 +216,7 @@ func TestP3980F6PollSuccessorTarget(t *testing.T) {
 		var ignored doc
 		e.opInto(t, "connections_create", doc{"name": forge.provider, "provider": forge.provider}, e.ownerHeaders(), &ignored)
 		e.opInto(t, "connections_set_access", doc{"connection": forge.provider, "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &ignored)
-		e.opInto(t, "connections_key_add", doc{"connection": forge.provider, "value": "invented-token"}, e.ownerHeaders(), &ignored)
+		e.opInto(t, "connections_key_add", doc{"connection": forge.provider, "value": "invented-token-" + forge.provider}, e.ownerHeaders(), &ignored)
 	}
 	id, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, id, sid, run, "succeeded")
@@ -233,6 +233,55 @@ func TestP3980F6PollSuccessorTarget(t *testing.T) {
 			old.Delivered, old.MergedAt, old.MergeSHA, old.Stage = false, "", "", "pr_failed"
 			proof := db.TaskDeliveryResult{TaskID: id, ProjectID: &project, StageSince: now.Add(-time.Minute)}
 			repoKey := deliveryBlocker{Provider: forge.provider, Host: forge.host, Repo: repo}.repositoryKey()
+			if forge.provider == "gitlab" {
+				t.Run("missing required mrs_merged grant", func(t *testing.T) {
+					t.Setenv("FLEET_GATEWAY_URL", "http://127.0.0.1:1")
+					swapDelivery(t, map[string]*deliveryRepo{repoKey: {projects: []string{project}, ci: deliveryEvidence{OpenListReadAt: now, ReadAt: now}, items: []contract.DeliveryItem{{Repo: repo, Number: old.Number, Branch: &old.Branch, BaseBranch: ptr(target), HeadSha: &head, Stage: contract.DeliveryStagePrCi}}}}, nil)
+					err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						c, err := apiConnectionMaybe(q, "connection:gitlab")
+						if err != nil {
+							return err
+						}
+						if c == nil {
+							return fmt.Errorf("missing GitLab connection")
+						}
+						c.Tools = slices.DeleteFunc(c.Tools, func(name string) bool { return name == "mrs_merged" })
+						return apiConnectionPut(q, *c)
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+							c, err := apiConnectionMaybe(q, "connection:gitlab")
+							if err != nil {
+								return err
+							}
+							c.Tools = append(c.Tools, "mrs_merged")
+							return apiConnectionPut(q, *c)
+						}); err != nil {
+							t.Error(err)
+						}
+					}()
+					err = e.appStore.Read(e.ctx, nil, func(q *Request) error {
+						task, err := taskLoad(q, id)
+						if err != nil {
+							return err
+						}
+						binding, found, err := recoveryPendingCandidate(q, task, proof, old, now)
+						if err != nil {
+							return err
+						}
+						if !found || binding != (recoveryHeadBinding{}) {
+							return fmt.Errorf("missing grant unexpectedly admitted: found=%v binding=%+v", found, binding)
+						}
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
 			for _, tc := range []struct {
 				name, pollTarget, readTarget string
 				bound, matches               bool

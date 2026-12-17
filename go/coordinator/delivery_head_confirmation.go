@@ -103,7 +103,16 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 		tool = "delivery_mr"
 	}
 	system := "coordinator"
-	if !keyed || conn == nil || !runConnectionAllowed(q, *conn, mintRun{ProjectID: &project, Step: true, SystemActor: &system}) || !slices.Contains(conn.Tools, tool) {
+	if !keyed || conn == nil || !runConnectionAllowed(q, *conn, mintRun{ProjectID: &project, Step: true, SystemActor: &system}) {
+		return none, true, nil
+	}
+	// Internal coordinator methods are granted through their declared public
+	// prerequisite. Use the same check again after the provider read.
+	granted, err := recoveryObservationToolsGranted(q, recoveryHeadBinding{Project: project, Provider: provider, Connection: name}, []string{tool})
+	if err != nil {
+		return none, false, err
+	}
+	if !granted {
 		return none, true, nil
 	}
 	r := picked.PublishingRecord
