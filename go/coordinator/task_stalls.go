@@ -1055,9 +1055,12 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			if err != nil {
 				return err
 			}
-			if stage, err := pendingRecoveryDeliveryStage(q, task); err != nil {
+			if active, err := deliverySupersedesExpiredLease(q, task, now); err != nil {
 				return err
-			} else if deliveryInFlight(stage) {
+			} else if active {
+				if replaceable, err := recoveryQuestionReplaceable(q, p.QuestionID); err != nil || !replaceable {
+					return err
+				}
 				return problemsCloseIDs(q, []string{p.ID}, "cleared")
 			}
 		}
@@ -1258,4 +1261,32 @@ func placementMisfire(run *agentExecution) bool {
 	}
 	settings := agentView[projectSnapshot](run.ProjectSnapshot).Settings
 	return jsonIsObject(settings) && hostLacksEnvironment(agentView[preparationSettings](settings).Environments, *run.HostID)
+}
+
+// A subsequent audit must not clear an expired lease on the same stale
+// pending receipt that caused the lifecycle pass to report it.
+func deliverySupersedesExpiredLease(q *Request, task db.Task, now time.Time) (bool, error) {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), task.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	var pr deliveryMergedPR
+	if err == nil && deref(proof.ProjectID) == deref(task.ProjectID) {
+		pr, err = scopedRetainedDelivery(q, proof)
+		if err != nil {
+			return false, err
+		}
+	}
+	change, err := taskRecoveryDeliveryChange(q, task, proof, pr)
+	if err != nil || !deliveryHeadInFlight(change.stage) {
+		return deliveryInFlight(change.stage), err
+	}
+	if pr.Stage == "" {
+		return change.sourceObserved && deliveryObservationFresh(now, change.observedAt), nil
+	}
+	if pr.URL != change.url || pr.Number != change.number || pr.Branch != change.branch ||
+		pr.HeadSHA != change.head || pr.Stage != string(change.stage) {
+		return false, err
+	}
+	return currentHeadObservationFresh(q, task, proof, pr, now)
 }

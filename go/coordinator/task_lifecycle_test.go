@@ -2654,6 +2654,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 	for _, tc := range []struct {
 		name                                             string
 		legacyCard, inferred, report, ci, active, openPR bool
+		legacyCI                                         bool
 		closedMR                                         bool
 		removedRetainedRepo                              bool
 		failedOpenPoll                                   bool
@@ -2665,6 +2666,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 		{name: "legacy orphan with settled wake and no primary", inferred: true, wantStall: true},
 		{name: "expired lease with eligible result", report: true, wantOffers: 1},
 		{name: "active CI keeps custody", ci: true},
+		{name: "CI without source observation follows bot ladder", ci: true, legacyCI: true, wantStall: true},
 		{name: "active execution keeps custody", active: true},
 		{name: "idle open PR after older retained failed PR", openPR: true, wantStall: true},
 		{name: "idle open PR with retained active CI from removed repo", openPR: true, removedRetainedRepo: true, wantStall: true},
@@ -2733,7 +2735,10 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				if tc.ci {
 					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
 					pr.Delivered, pr.Stage = false, "pr_ci"
-					return retainTaskDelivery(q, task, pr)
+					if tc.legacyCI {
+						return retainTaskDelivery(q, task, pr)
+					}
+					return retainTaskDelivery(q, task, pr, now)
 				}
 				if tc.openPR {
 					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
