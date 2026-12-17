@@ -32,9 +32,6 @@ func installedReviewWake(q *Request, m agentQueued) (bool, error) {
 
 func installedReviewWakeEvidence(q *Request, m agentQueued) (bool, error) {
 	id, ok := strings.CutPrefix(m.RequestID, reviewResultWake) // a stored review result's own wake id
-	if !ok {                                                   // a late terminal receipt delivers the same report under its own prefix
-		id, ok = strings.CutPrefix(m.RequestID, lateStartReceiptWake)
-	}
 	if !ok {
 		id, ok = strings.CutPrefix(m.RequestID, "wake:")
 	}

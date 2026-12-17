@@ -31,7 +31,6 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		fold    bool // an older ordinary child wake waits ahead and would fold it into its turn
 		bound   bool // the reviewer run is explicitly bound to another task
 		resultW bool // the wake carries the stored review result id
-		receipt bool // the wake is the late-terminal-receipt delivery
 		detach  bool // the reviewer is a detached review of another task: only its review binding says so
 		garbage bool // the retained proof cannot be decoded
 	}{
@@ -39,7 +38,6 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		{name: "case-insensitive head", verdict: reviewPass, stored: true, reviewH: strings.ToUpper(head), cancel: true},
 		{name: "stored result wake id", verdict: reviewPass, stored: true, resultW: true, cancel: true},
 		{name: "behind an older foldable wake", verdict: reviewPass, stored: true, fold: true, cancel: true},
-		{name: "late receipt wake id", verdict: reviewPass, stored: true, receipt: true, cancel: true},
 		{name: "detached review of another task", verdict: reviewPass, stored: true, detach: true},
 		{name: "reviewer bound to another task", verdict: reviewPass, stored: true, bound: true},
 		{name: "normal wake not looked up", verdict: reviewPass, stored: true, normal: true},
@@ -135,9 +133,6 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 				prefix := "wake:"
 				if tc.resultW {
 					prefix = reviewResultWake
-				}
-				if tc.receipt {
-					prefix = lateStartReceiptWake
 				}
 				var err error
 				if wakeID, err = mk(prefix+run, "reviewer finished"); err != nil {
