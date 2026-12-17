@@ -3,11 +3,9 @@ package main
 import (
 	"encoding/json"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
-
-// A task may name the project site target its runs use (completionRequirements.siteTargetId). Every session
-// Fleet starts for the task, first start, recovery or continuation, carries it (see taskSiteTargetFor).
 
 // taskSiteTargetOf: the site target a task's completion requirements name, "" when none.
 func taskSiteTargetOf(requirements json.RawMessage) string {
@@ -60,17 +58,24 @@ func runSiteTarget(q *Request, s agentSession) (id string, fromTask bool) {
 	return s.SiteTargetID, false
 }
 
-// taskSiteTargetFor: the target a session started for the task takes when the call names none. Only the roles
-// the target lists get it, so a reviewer or designer on the same task is untouched.
-func taskSiteTargetFor(q *Request, taskID, projectID, role string) string {
-	if taskID == "" || role == "" || role == "reviewer" {
+// taskNamedSiteTarget reads the task's selection before testing a run's eligibility.
+func taskNamedSiteTarget(q *Request, taskID string) string {
+	if taskID == "" {
 		return ""
 	}
 	t, err := taskLoad(q, taskID)
 	if err != nil {
 		return ""
 	}
-	id := taskSiteTargetOf(t.CompletionRequirements)
+	return taskSiteTargetOf(t.CompletionRequirements)
+}
+
+// taskSiteTargetFor only inherits the task's selection for a role listed on the target.
+func taskSiteTargetFor(q *Request, taskID, projectID, role string) string {
+	if role == "" || role == "reviewer" {
+		return ""
+	}
+	id := taskNamedSiteTarget(q, taskID)
 	if id == "" {
 		return ""
 	}
@@ -85,6 +90,23 @@ func taskSiteTargetFor(q *Request, taskID, projectID, role string) string {
 	return id
 }
 
+// A present binding with no target records that the run selected no site. The execution's
+// project snapshot can be refreshed by dispatch independently of this binding.
+type runSiteBinding struct {
+	Target     *contract.AgentSiteTarget `json:"target,omitempty"`
+	Generation string                    `json:"generation,omitempty"`
+}
+
+func freezeRunSiteBinding(q *Request, e *agentExecution, s agentSession) {
+	project := frozenSiteProject(q, e.ProjectSnapshot)
+	profile, _ := profileOf(e.AgentConfig)
+	target, _ := selectSiteTarget(project.Config, project.Roles, s.ProjectID, s.Role, profile.ID, s.Access, e.SiteTargetID)
+	e.SiteBinding = &runSiteBinding{Target: target}
+	if target != nil {
+		e.SiteBinding.Generation = readSiteAccessGrant(secretDir(), s.ProjectID, *target, project.Roles, nowMs()).generation
+	}
+}
+
 func siteAccessBlockedText(reason string) string {
 	return "blocked: site access unavailable (" + reason + ")"
 }
@@ -97,7 +119,11 @@ func runSiteAccessBlocked(q *Request, id string) string {
 		return ""
 	}
 	s, err := sessionMaybe(q, e.SessionID)
-	if err != nil || s == nil || firstString(e.SiteTargetID, s.SiteTargetID) == "" {
+	if err != nil || s == nil {
+		return ""
+	}
+	explicit := firstString(e.SiteTargetID, s.SiteTargetID) != ""
+	if !explicit && e.SiteBinding != nil && e.SiteBinding.Generation == "" {
 		return ""
 	}
 	settings, err := projectSettingsByID(q, e.ProjectID)
@@ -109,7 +135,10 @@ func runSiteAccessBlocked(q *Request, id string) string {
 	live.State, live.StopRequested, live.TaskStopRequested = "running", nil, nil // judge the binding, not the ending
 	target, _, reason := siteTargetForRun(q, e.ProjectID, project, live)
 	if target == nil {
+		if !explicit && e.SiteBinding == nil {
+			return ""
+		}
 		return reason
 	}
-	return readSiteAccessGrant(secretDir(), e.ProjectID, *target, project.Roles, nowMs()).reason
+	return siteGrantForRun(live, readSiteAccessGrant(secretDir(), e.ProjectID, *target, project.Roles, nowMs())).reason
 }

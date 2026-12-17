@@ -1,7 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -14,16 +18,39 @@ func TestTaskSiteTargetQueuePath(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	owner := e.ownerHeaders()
 	admin, other := siteTestTarget(), siteTestTarget()
-	admin["id"], admin["scope"], admin["roles"] = "agents-admin", "operator", []string{"worker", "pm"}
+	admin["id"], admin["scope"] = "agents-admin", "operator"
 	other["id"], other["scope"], other["origin"] = "agents-other", "operator", "https://other.example"
-	cs := siteTestBundle(doc{"mode": "web", "targets": []doc{admin, other}})
+	other["roles"] = []string{"worker", "pm"}
+	capture := siteTestTarget()
+	capture["id"], capture["scope"], capture["origin"] = contract.CyprusCaptureTargetID, "operator", contract.CyprusCaptureOrigin
+	site := doc{"mode": "web", "defaultTargetId": "agents-admin", "targets": []doc{admin, other, capture}}
+	cs := siteTestBundle(site)
+	root := t.TempDir()
+	t.Setenv("FLEET_SECRET_DIR", root)
+	grantDir := filepath.Join(root, "project-browser")
+	if err := os.Mkdir(grantDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(grantDir, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("cs.agents-admin.grant.json", string(jsonBytes(doc{"target": admin, "profiles": doc{"worker": "coding-worker"},
+		"generation": "invented-task-queue-grant-generation", "accessFile": "admin.env", "headers": doc{"X-Test-Site": "SITE_TOKEN"}})))
+	write("admin.env", "SITE_TOKEN=invented-original-token\n")
 	cs["settings"].(doc)["id"], cs["settings"].(doc)["roles"] = "cs", doc{"worker": "coding-worker", "pm": "pm"}
 	enabled := resourceReadsEnabled
 	resourceReadsEnabled = true
 	t.Cleanup(func() { resourceReadsEnabled = enabled })
-	var detail contract.ProjectDetailReply
-	e.opInto(t, "project_detail", doc{"projectId": "cs"}, owner, &detail)
-	e.opInto(t, "project_update", doc{"projectId": "cs", "requestId": "site-cs", "baseRevision": detail.Revision, "content": cs}, owner, &projectWriteResult{})
+	saveProject := func(requestID string) {
+		t.Helper()
+		var detail contract.ProjectDetailReply
+		e.opInto(t, "project_detail", doc{"projectId": "cs"}, owner, &detail)
+		e.opInto(t, "project_update", doc{"projectId": "cs", "requestId": requestID, "baseRevision": detail.Revision, "content": cs}, owner, &projectWriteResult{})
+	}
+	saveProject("site-cs")
 
 	var task contract.TaskDetail
 	e.opInto(t, "task_create", doc{"projectId": "cs", "title": "Live data change", "requestId": "live", "held": true,
@@ -69,6 +96,31 @@ func TestTaskSiteTargetQueuePath(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', data=data||'{"state":"succeeded"}' WHERE session_id=$1`, sid)
 	}
 	const bySession, byTask = "session_id=$1", "task_id=$1"
+	hostAuth := map[string]string{"Authorization": "Bearer " + e.registerHost(t, "site-host")}
+	runID := func(sessionID string) string {
+		t.Helper()
+		for id := range runs(bySession, sessionID) {
+			return id
+		}
+		t.Fatal("session has no queued run")
+		return ""
+	}
+	markRunning := func(id string) {
+		t.Helper()
+		lifecycleSQL(t, e, `UPDATE execution SET state='running', host_id='site-host',
+			data=data||'{"state":"running","hostId":"site-host"}' WHERE id=$1`, id)
+	}
+	browserGrant := func(id string, generation *string) contract.BrowserAccessReply {
+		t.Helper()
+		var reply contract.BrowserAccessReply
+		code, body := e.callJSON(t, "POST", contract.RouteBrowserAccess.Path, contract.BrowserAccessRequest{
+			Managed: ptr(true), ProjectId: "cs", ExecutionId: &id, Generation: generation,
+		}, hostAuth)
+		if code != http.StatusOK || lenientDecode(jsonBytes(body), &reply) != nil {
+			t.Fatalf("browser access HTTP %d", code)
+		}
+		return reply
+	}
 
 	// First start.
 	var start contract.SessionStartReply
@@ -90,8 +142,19 @@ func TestTaskSiteTargetQueuePath(t *testing.T) {
 	var replay contract.SessionStartReply
 	e.opInto(t, "session_start", explicit, owner, &replay)
 
-	// A task update binds later runs only: the queued run keeps its binding.
+	// The browser fence observes the same binding after a settings-only revision and a task update.
+	activeID := runID(sid)
+	markRunning(activeID)
+	originalGrant := browserGrant(activeID, nil)
+	if deref(originalGrant.TargetId) != "agents-admin" || originalGrant.Generation == nil {
+		t.Fatal("active task run has no agents-admin grant")
+	}
+	cs["settings"].(doc)["name"] = "Site test renamed"
+	saveProject("site-cs-settings")
 	setTarget("agents-other")
+	if kept := browserGrant(activeID, originalGrant.Generation); deref(kept.Generation) != deref(originalGrant.Generation) {
+		t.Fatal("task update or settings revision revoked the active binding")
+	}
 	for id, v := range runs(bySession, sid) {
 		if v != first[id] {
 			t.Errorf("queued run %s rebound to %q", id, v)
@@ -107,6 +170,18 @@ func TestTaskSiteTargetQueuePath(t *testing.T) {
 	if status, body := e.callJSON(t, "POST", "/api/ops/session_start", explicit, owner); status != http.StatusConflict {
 		t.Errorf("conflicting explicit target: %d %v", status, body)
 	}
+
+	// F6: compare the declared task target even when it is ineligible for the new session's role.
+	setTarget("agents-admin")
+	for _, role := range []string{"worker", "pm"} {
+		body := doc{"projectId": "cs", "taskId": task.Id, "role": role, "access": "write", "branch": true,
+			"requestId": "other-" + role, "siteTargetId": "agents-other", "text": "Invented."}
+		if status, reply := e.callJSON(t, "POST", "/api/ops/session_start", body, owner); status != http.StatusConflict ||
+			!strings.Contains(fmt.Sprint(reply), "agents-admin") {
+			t.Errorf("%s explicit target conflict: %d %v", role, status, reply)
+		}
+	}
+	setTarget("agents-other")
 
 	// Continuation of the same session takes the task's current target.
 	finish(sid)
@@ -136,4 +211,116 @@ func TestTaskSiteTargetQueuePath(t *testing.T) {
 	if v := newRun(before, byTask, task.Id); v != "agents-other/true" {
 		t.Errorf("recovery binding %q", v)
 	}
+
+	// F1/F2: a default selected on queue survives dispatch adopting a newer project revision.
+	var unboundTask contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": "cs", "title": "Default site", "held": true}, owner, &unboundTask)
+	e.opInto(t, "task_release", doc{"taskId": unboundTask.Id}, owner, &contract.TaskDetail{})
+	queue := func(requestID, access, requested string) string {
+		t.Helper()
+		var start contract.SessionStartReply
+		body := doc{"projectId": "cs", "taskId": unboundTask.Id, "role": "worker", "access": access, "branch": false,
+			"requestId": requestID, "text": "Invented."}
+		if access == "write" {
+			body["branch"] = true
+		}
+		if requested != "" {
+			body["siteTargetId"] = requested
+		}
+		e.opInto(t, "session_start", body, owner, &start)
+		return runID(start.SessionId)
+	}
+	defaultID := queue("default", "write", "")
+	site["defaultTargetId"] = "agents-other"
+	saveProject("site-cs-default")
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		run, err := executionGetAs[dispatchExecution](q, defaultID)
+		if err != nil {
+			return err
+		}
+		return adoptCurrentProject(q, &run)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	markRunning(defaultID)
+	grant := browserGrant(defaultID, nil)
+	if deref(grant.TargetId) != "agents-admin" || grant.Generation == nil {
+		t.Fatal("dispatch did not keep the queued default grant")
+	}
+	for _, tc := range []struct {
+		credential, reason string
+	}{{"SITE_TOKEN=invented-rotated-token\n", "grant_changed"}, {"", "credential_unavailable"}} {
+		if tc.credential == "" {
+			if err := os.Remove(filepath.Join(grantDir, "admin.env")); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			write("admin.env", tc.credential)
+		}
+		if replacement := browserGrant(defaultID, grant.Generation); replacement.Generation != nil {
+			t.Fatalf("default run retained its grant after %s", tc.reason)
+		}
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			work := runHealth{Work: contract.RunWork{State: "observed"},
+				Start: &contract.WorktreeObservation{Phase: "start"}, Last: &contract.WorktreeObservation{Phase: "exit"}}
+			ended := rawObject{"id": jsonBytes(defaultID), "state": jsonBytes("succeeded"), "runHealth": jsonBytes(work)}
+			if err := qualifyRunWork(q, ended, unboundTask.Id); err != nil {
+				return err
+			}
+			if ended.text("state") != "failed" || ended.text("error") != siteAccessBlockedText(tc.reason) ||
+				isTrue(readRunHealth(ended["runHealth"]).Work.NothingDelivered) {
+				t.Errorf("default run closed as %q (%q), want blocked for %s", ended.text("state"), ended.text("error"), tc.reason)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// F3/F7: only the session that explicitly named the capture target selects it.
+	site["targets"], site["defaultTargetId"] = []doc{capture}, capture["id"]
+	saveProject("site-only-capture")
+	implicit, explicitCapture := queue("implicit-capture", "read", ""), queue("explicit-capture", "read", contract.CyprusCaptureTargetID)
+	for _, check := range []struct{ id, want string }{{implicit, ""}, {explicitCapture, contract.CyprusCaptureTargetID}} {
+		markRunning(check.id)
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			run, err := getExecution(q, check.id)
+			if err != nil {
+				return err
+			}
+			settings, err := projectSettingsByID(q, "cs")
+			if err != nil {
+				return err
+			}
+			target, _, reason := siteTargetForRun(q, "cs", agentView[siteAccessProject](settings), run)
+			got := ""
+			if target != nil {
+				got = target.Id
+			}
+			if got != check.want {
+				t.Errorf("queued capture selection %q, want %q (%s)", got, check.want, reason)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		prior, err := getExecution(q, explicitCapture)
+		if err != nil {
+			return err
+		}
+		task, err := taskLoad(q, unboundTask.Id)
+		if err != nil {
+			return err
+		}
+		check, err := admitFreshDeliveryCheck(q, task, &prior, "fresh-check", "Read invented evidence.")
+		if err == nil && (check == nil || check.SiteTargetID != "" || check.SiteBinding == nil || check.SiteBinding.Target != nil) {
+			t.Error("fresh verification did not queue without the capture target")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 }

@@ -55,6 +55,18 @@ func TestTaskSiteTarget(t *testing.T) {
 	if status, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task.Id, "siteTargetId": "verify"}, owner); status != http.StatusConflict {
 		t.Errorf("update to a role-refused target: got %d %v", status, body)
 	}
+	for _, tc := range []struct {
+		target string
+		status int
+	}{{"agents-admin", http.StatusOK}, {"verify", http.StatusConflict}, {"agents-admn", http.StatusConflict},
+		{"dev-next", http.StatusConflict}, {"", http.StatusOK}} {
+		body := doc{"taskId": task.Id, "completionRequirements": doc{"siteTargetId": tc.target}}
+		if status, reply := e.callJSON(t, "POST", "/api/ops/task_update", body, owner); status != tc.status {
+			t.Errorf("nested update %q: %d %v", tc.target, status, reply)
+		} else if status == http.StatusOK && fmt.Sprint(reply["siteTargetId"]) != firstString(tc.target, "<nil>") {
+			t.Errorf("nested update %q returned %v", tc.target, reply["siteTargetId"])
+		}
+	}
 	e.opInto(t, "task_update", doc{"taskId": task.Id, "siteTargetId": "agents-admin"}, owner, &task)
 	if deref(task.SiteTargetId) != "agents-admin" {
 		t.Fatalf("update: target %q", deref(task.SiteTargetId))
@@ -81,6 +93,36 @@ func TestTaskSiteTarget(t *testing.T) {
 		if status, body := e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": "cs", "title": "Nested", "held": true,
 			"requestId": fmt.Sprint("nested-", cr), "completionRequirements": cr}, owner); status != http.StatusConflict {
 			t.Errorf("nested %v: got %d %v", cr, status, body)
+		}
+	}
+	var bot contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": newID(), "projectId": "cs", "baseRevision": 0,
+		"settings": doc{"name": "Site fixture bot", "purpose": "Task target regression", "profileId": "pm"}}, owner, &bot)
+	var botTask contract.TaskDetail
+	e.opInto(t, "task_create", doc{"botId": bot.Bot.Id, "title": "Managed site task", "siteTargetId": "agents-admin", "held": true}, owner, &botTask)
+	if deref(botTask.ProjectId) != "cs" || deref(botTask.SiteTargetId) != "agents-admin" {
+		t.Fatalf("managed bot task has project %v and site target %v", botTask.ProjectId, botTask.SiteTargetId)
+	}
+	botRun := newID()
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return executionWrite(q, &agentExecution{ID: botRun, SessionID: deref(bot.Bot.ConversationId), ProjectID: "cs",
+			DirectedBy: testOwnerEmail, State: "running", CreatedAt: nowMs()})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []contract.TaskCreateRequest{
+		{Title: "Bot inherits the site project", SiteTargetId: ptr("agents-admin")},
+		{Title: "Bot inherits the site project with a nested target", CompletionRequirements: jsonBytes(doc{"siteTargetId": "agents-admin"})},
+	} {
+		caller := &Request{app: e.app, agent: "execution:" + botRun}
+		if err := e.app.store.Write(e.ctx, caller, []string{GLOBAL}, func(q *Request) error {
+			created, err := taskCreateOp(q, &tc)
+			if err == nil && (deref(created.ProjectId) != "cs" || deref(created.SiteTargetId) != "agents-admin") {
+				t.Errorf("inherited project %q and target %q", deref(created.ProjectId), deref(created.SiteTargetId))
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
 	var scalar contract.TaskDetail
@@ -208,7 +250,7 @@ func TestSiteTargetForRunUsesFrozenRunTarget(t *testing.T) {
 	run := func(targetID string, fromTask bool) (string, string) {
 		runID, sessionID := newID(), newID()
 		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			if err := sessionPut(q, &agentSession{ID: sessionID, ProjectID: contract.CyprusBrowserProject, Role: "worker", DirectedBy: testOwnerEmail, Access: "write"}); err != nil {
+			if err := sessionPut(q, &agentSession{ID: sessionID, ProjectID: contract.CyprusBrowserProject, Role: "worker", DirectedBy: testOwnerEmail, Access: "write", SiteTargetID: targetID}); err != nil {
 				return err
 			}
 			return executionWrite(q, &agentExecution{ID: runID, SessionID: sessionID, ProjectID: contract.CyprusBrowserProject, DirectedBy: testOwnerEmail,

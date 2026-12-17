@@ -2115,6 +2115,9 @@ func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID
 	if !authorized {
 		return nil, fail(409, "The current task director lacks authority for delivery verification")
 	}
+	if captureSessionTarget(check.ProjectID, check.SiteTargetID) {
+		check.SiteTargetID = ""
+	}
 	if check.DirectedBy == s.DirectedBy {
 		check.Account = s.Account
 	}

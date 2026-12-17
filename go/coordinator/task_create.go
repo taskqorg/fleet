@@ -126,11 +126,6 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 
 	// A target named only inside completionRequirements counts as named: it is checked like the field.
 	siteTarget := firstString(deref(r.SiteTargetId), taskSiteTargetOf(r.CompletionRequirements))
-	if siteTarget != "" && deref(r.BotId) == "" {
-		if err := checkTaskSiteTarget(q, deref(r.ProjectId), siteTarget); err != nil {
-			return none, err
-		}
-	}
 
 	var id string
 	var err error

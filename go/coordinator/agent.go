@@ -368,6 +368,7 @@ type agentExecution struct {
 	// update binds only later runs. SiteTargetFromTask: the task, not the session's own request, named it.
 	SiteTargetID         string          `json:"siteTargetId,omitempty"`
 	SiteTargetFromTask   bool            `json:"siteTargetFromTask,omitempty"`
+	SiteBinding          *runSiteBinding `json:"siteBinding,omitempty"`
 	DeliveryID           string          `json:"deliveryId,omitempty"`
 	DirectedBy           string          `json:"directedBy,omitempty"`
 	TakenFrom            string          `json:"takenFrom,omitempty"`

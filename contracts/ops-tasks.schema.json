@@ -256,6 +256,7 @@
       }
     },
     "TaskRecheckLiveCheckReply": {"$ref": "#/$defs/TaskReconcileLiveCheckReply"},
+    "TaskSiteTargetUpdate": {"type": "object", "required": ["siteTargetId"], "properties": {"siteTargetId": {"type": "string"}}, "additionalProperties": false},
     "TaskUpdateReply": {"$ref": "#/$defs/TaskDetail"},
     "TaskUpdateRequest": {
       "type": "object", "required": ["taskId"],
@@ -272,6 +273,7 @@
         "waiveDependencyId": {"type": "string"},
         "replaceDependencyId": {"type": "string"},
         "visualImpact": {"$ref": "#/$defs/TaskVisualImpact"},
+        "completionRequirements": {"$ref": "#/$defs/TaskSiteTargetUpdate"},
         "siteTargetId": {"type": "string", "description": "Site target of the project (agentSiteAccess) every run of the task is bound to, checked against the project targets and the worker role. On task_update an empty string clears it."},
         "notBefore": {"type": "string", "description": "UTC time (RFC 3339) before which Fleet does not start the task. It shows as scheduled until that time and raises no Problem while it waits. On task_update an empty string clears it."}
       },

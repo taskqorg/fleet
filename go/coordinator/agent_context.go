@@ -1675,9 +1675,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 	}
 	siteTargetID := deref(r.SiteTargetId)
-	if reviewer == "" && !mappedReviewer && siteTargetID != "" {
+	if reviewer == "" && !mappedReviewer && role != "reviewer" && siteTargetID != "" {
 		// A task that names a site target binds its runs to it (runSiteTarget); a session cannot ask for another.
-		if inherited := taskSiteTargetFor(q, taskID, pid, role); inherited != "" && siteTargetID != inherited {
+		if inherited := taskNamedSiteTarget(q, taskID); inherited != "" && siteTargetID != inherited {
 			return none, fail(409, "The task binds its runs to site target "+inherited+"; update the task to use another")
 		}
 	}

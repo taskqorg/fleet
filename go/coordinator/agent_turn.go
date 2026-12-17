@@ -334,6 +334,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			}
 		}
 		e.ProjectSnapshot = snapRaw
+		freezeRunSiteBinding(q, &e, *s)
 		version := agentView[struct {
 			Revision   json.RawMessage `json:"revision"`
 			ContentSha json.RawMessage `json:"contentSha"`

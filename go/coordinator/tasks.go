@@ -3563,16 +3563,20 @@ func init() {
 				return none, err
 			}
 		}
-		if r.SiteTargetId != nil {
+		siteTarget := r.SiteTargetId
+		if siteTarget == nil && r.CompletionRequirements != nil {
+			siteTarget = &r.CompletionRequirements.SiteTargetId
+		}
+		if siteTarget != nil {
 			if !openTask[string(t.State)] {
 				return none, fail(409, "Task is closed")
 			}
-			if sid := *r.SiteTargetId; sid != "" {
+			if sid := *siteTarget; sid != "" {
 				if err := checkTaskSiteTarget(q, deref(t.ProjectID), sid); err != nil {
 					return none, err
 				}
 			}
-			if err := setTaskSiteTarget(q, t, *r.SiteTargetId); err != nil {
+			if err := setTaskSiteTarget(q, t, *siteTarget); err != nil {
 				return none, err
 			}
 			if err := wakeTask(q, id); err != nil {
