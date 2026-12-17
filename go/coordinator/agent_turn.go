@@ -1133,16 +1133,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if busy {
 			continue
 		}
-		budgetBlockedEarlier := false
-		if m.Error == "conversation busy" {
-			for _, x := range queued[:i] {
-				if x.SessionID == sid && x.TaskID == m.TaskID && x.ProjectID == m.ProjectID && x.State == "queued" && x.SentBy != "Fleet" && strings.HasPrefix(x.Error, taskRunBudgetReached) {
-					budgetBlockedEarlier = true
-					break
-				}
-			}
-		}
-		covered, err := installedReviewWake(q, m, budgetBlockedEarlier)
+		covered, err := installedReviewWake(q, m)
 		if err != nil {
 			return err
 		}
@@ -1275,7 +1266,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				if barrier != 0 && x.CreatedAt >= barrier {
 					break
 				}
-				if covered, err := installedReviewWake(q, x, false); err != nil {
+				if covered, err := installedReviewWake(q, x); err != nil {
 					return err
 				} else if covered { // a folded wake would start a run the budget refused
 					x.State, queued[j].State, x.Error = "cancelled", "cancelled", installedReviewWakeNote

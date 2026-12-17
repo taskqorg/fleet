@@ -239,3 +239,30 @@ func TestQueueWithdrawRequeuedAfterTerminalSteer(t *testing.T) {
 		})
 	}
 }
+
+func TestQueueWithdrawChannelSourcesAndTaskScope(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	task, session, _ := seedWriterTask(t, e, "Withdrawal channels", "Result")
+	for _, tc := range []struct {
+		name, source, task string
+		want               int
+	}{
+		{"telegram", "telegram", task, 200},
+		{"web", "web", task, 200},
+		{"other-task", "", "T-other", 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := newID()
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				return queuedMessagePut(q, &agentQueued{ID: id, SessionID: session, ProjectID: fleetReviewProject, TaskID: tc.task, RequestID: "chan-" + tc.name, Text: "retain", State: "queued", SentBy: testOwnerEmail, Source: tc.source})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			code, body := e.callJSON(t, "POST", "/api/ops/queue_withdraw", doc{"sessionId": session, "messageId": id, "reason": "reason"}, e.ownerHeaders())
+			if code != tc.want {
+				t.Fatalf("code=%d body=%v want=%d", code, body, tc.want)
+			}
+		})
+	}
+}

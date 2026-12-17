@@ -44,10 +44,10 @@ func queueWithdraw(q *Request, r *contract.QueueWithdrawRequest) (contract.Queue
 	if err != nil {
 		return none, err
 	}
-	if m.ProjectID != session.ProjectID {
+	if m.ProjectID != session.ProjectID || m.TaskID != session.TaskID {
 		return none, fail(409, "Message project no longer matches its session")
 	}
-	if m.SentBy != person.Email || m.Source != "" || m.SentBy == "Fleet" {
+	if m.SentBy != person.Email || (m.Source != "" && m.Source != "telegram" && m.Source != "web") || m.SentBy == "Fleet" {
 		return none, fail(403, "Only the original sender can withdraw an ordinary message")
 	}
 	if m.State != "queued" || m.SteerCommandID != "" {
@@ -59,7 +59,7 @@ func queueWithdraw(q *Request, r *contract.QueueWithdrawRequest) (contract.Queue
 		if err != nil {
 			return none, err
 		}
-		if previous == nil || !previous.terminal() || previous.SessionID != m.SessionID || previous.ProjectID != m.ProjectID || previous.TaskID != m.TaskID {
+		if previous == nil || !previous.terminal() || previous.SessionID != m.SessionID || previous.ProjectID != m.ProjectID || previous.TaskID != m.TaskID || previous.unconfirmed() {
 			return none, fail(409, "Prior assignment is active, unavailable or outside this task")
 		}
 		commands, err := commandsList(q, db.CommandsParams{ExecutionID: &m.ExecutionID, Kind: ptr("steer")})
