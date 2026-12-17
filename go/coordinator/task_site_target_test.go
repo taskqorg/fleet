@@ -90,7 +90,8 @@ func TestTaskSiteTarget(t *testing.T) {
 	if deref(scalar.SiteTargetId) != "agents-admin" {
 		t.Errorf("scalar requirements: %q", deref(scalar.SiteTargetId))
 	}
-	// An open session of the task follows the task's target, and loses it when the task clears it.
+	// A new run of an existing session (continuation, recovery, a restored session) is bound to the task's current
+	// target; the session record itself is not rewritten, so a replayed session_start still matches it.
 	sid := newID()
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return sessionPut(q, &agentSession{ID: sid, ProjectID: "cs", TaskID: task.Id, Role: "worker", DirectedBy: testOwnerEmail, Access: "write"})
@@ -100,7 +101,14 @@ func TestTaskSiteTarget(t *testing.T) {
 	sessionTarget := func() (got string) {
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			s, err := sessionByID(q, sid)
-			got = s.SiteTargetID
+			if s.SiteTargetID != "" {
+				t.Errorf("session record rewritten to %q", s.SiteTargetID)
+			}
+			var fromTask bool
+			got, fromTask = runSiteTarget(q, s)
+			if got != "" && !fromTask {
+				t.Errorf("run target %q not marked as the task's", got)
+			}
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -173,5 +181,68 @@ func TestSiteTargetForRunKeepsBindingAcrossSettingsRevision(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A run keeps the target frozen when it was queued, even after the task names another (F7); a task-sourced binding
+// never reaches the capture target (decision 1B).
+func TestSiteTargetForRunUsesFrozenRunTarget(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	target := func(id, origin string) doc {
+		x := siteTestTarget()
+		x["id"], x["scope"], x["origin"] = id, "operator", origin
+		return x
+	}
+	settings := siteTestBundle(doc{"mode": "web", "targets": []doc{target("agents-admin", "https://a.example"),
+		target("agents-other", "https://b.example"), target(contract.CyprusCaptureTargetID, contract.CyprusCaptureOrigin)}})["settings"].(doc)
+	settings["id"], settings["roles"] = contract.CyprusBrowserProject, doc{"worker": "coding-worker"}
+	enabled := resourceReadsEnabled
+	resourceReadsEnabled = true
+	t.Cleanup(func() { resourceReadsEnabled = enabled })
+	var detail contract.ProjectDetailReply
+	e.opInto(t, "project_detail", doc{"projectId": contract.CyprusBrowserProject}, e.ownerHeaders(), &detail)
+	e.opInto(t, "project_update", doc{"projectId": contract.CyprusBrowserProject, "requestId": "site-cs", "baseRevision": detail.Revision,
+		"content": doc{"settings": settings, "contextFiles": []doc{}}}, e.ownerHeaders(), &projectWriteResult{})
+	run := func(targetID string, fromTask bool) (string, string) {
+		runID, sessionID := newID(), newID()
+		err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if err := sessionPut(q, &agentSession{ID: sessionID, ProjectID: contract.CyprusBrowserProject, Role: "worker", DirectedBy: testOwnerEmail, Access: "write"}); err != nil {
+				return err
+			}
+			return executionWrite(q, &agentExecution{ID: runID, SessionID: sessionID, ProjectID: contract.CyprusBrowserProject, DirectedBy: testOwnerEmail,
+				HostID: ptr("site-host"), State: "running", CreatedAt: nowMs(), Dispatch: &agentDispatch{Access: ptr("write")},
+				SiteTargetID: targetID, SiteTargetFromTask: fromTask,
+				AgentConfig:     jsonBytes(agentProfile{ID: "coding-worker", Harness: "codex"}),
+				ProjectSnapshot: jsonBytes(projectSnapshot{Settings: jsonBytes(settings)})})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var id, reason string
+		err = e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			x, err := getExecution(q, runID)
+			if err != nil {
+				return err
+			}
+			got, _, r := siteTargetForRun(q, contract.CyprusBrowserProject, agentView[siteAccessProject](agentView[rawObject](settings)), x)
+			if got != nil {
+				id = got.Id
+			}
+			reason = r
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, reason
+	}
+	if id, reason := run("agents-admin", true); id != "agents-admin" {
+		t.Errorf("frozen task target: %q %q", id, reason)
+	}
+	if id, reason := run(contract.CyprusCaptureTargetID, true); id != "" || reason != "scope_not_eligible" {
+		t.Errorf("capture target through the task: %q %q", id, reason)
+	}
+	if id, reason := run(contract.CyprusCaptureTargetID, false); id != contract.CyprusCaptureTargetID {
+		t.Errorf("capture target named by the session: %q %q", id, reason)
 	}
 }

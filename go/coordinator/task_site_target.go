@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"slices"
 
 	"fleet/coordinator/db"
 )
@@ -43,34 +42,22 @@ func checkTaskSiteTarget(q *Request, projectID, id string) error {
 	return nil
 }
 
-// setTaskSiteTarget stores (or, with "", clears) the task's site target and moves the task's open sessions with it,
-// so a continuation or recovery turn of an existing session reads the current target. Reviewers are never bound.
+// setTaskSiteTarget stores (or, with "", clears) the task's site target. Sessions are not rewritten: each later run
+// reads the task when it is queued (runSiteTarget), and a run already queued keeps the target it was bound to.
 func setTaskSiteTarget(q *Request, t db.Task, id string) error {
-	old := taskSiteTargetOf(t.CompletionRequirements)
-	if err := q.db().TaskSetSiteTarget(q.ctx(), db.TaskSetSiteTargetParams{TaskID: t.ID, SiteTargetID: id}); err != nil {
-		return err
-	}
-	if id == "" {
-		if old == "" {
-			return nil
-		}
-		return q.db().TaskSessionsUnbindSiteTarget(q.ctx(), db.TaskSessionsUnbindSiteTargetParams{TaskID: &t.ID, SiteTargetID: old})
-	}
-	settings, err := projectSettingsByID(q, deref(t.ProjectID))
-	if err != nil {
-		return err
-	}
-	target := agentView[siteAccessProject](settings).target(id)
-	if target == nil {
-		return nil
-	}
-	roles := slices.DeleteFunc(slices.Clone(target.Roles), func(r string) bool { return r == "reviewer" })
-	if old != "" {
-		if err := q.db().TaskSessionsUnbindSiteTarget(q.ctx(), db.TaskSessionsUnbindSiteTargetParams{TaskID: &t.ID, SiteTargetID: old}); err != nil {
-			return err
+	return q.db().TaskSetSiteTarget(q.ctx(), db.TaskSetSiteTargetParams{TaskID: t.ID, SiteTargetID: id})
+}
+
+// runSiteTarget: the target a new run of the session is bound to. The task's target wins for a role it lists, so
+// first start, recovery and continuation (also of a restored session) follow the task; otherwise the session's
+// own request. fromTask marks the task as the source, which never reaches the capture target (decision 1B).
+func runSiteTarget(q *Request, s agentSession) (id string, fromTask bool) {
+	if s.ReviewChoice == "" && !s.ReviewPending {
+		if id := taskSiteTargetFor(q, s.TaskID, s.ProjectID, s.Role); id != "" {
+			return id, true
 		}
 	}
-	return q.db().TaskSessionsBindSiteTarget(q.ctx(), db.TaskSessionsBindSiteTargetParams{TaskID: &t.ID, SiteTargetID: id, Roles: roles})
+	return s.SiteTargetID, false
 }
 
 // taskSiteTargetFor: the target a session started for the task takes when the call names none. Only the roles

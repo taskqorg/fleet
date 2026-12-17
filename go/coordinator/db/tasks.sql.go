@@ -2364,38 +2364,6 @@ func (q *Queries) TaskSessionDeliveredRun(ctx context.Context, arg TaskSessionDe
 	return id, err
 }
 
-const taskSessionsBindSiteTarget = `-- name: TaskSessionsBindSiteTarget :exec
-UPDATE session SET payload=jsonb_set(payload,'{siteTargetId}',to_jsonb($1::text))
-WHERE task_id=$2 AND archived_at IS NULL AND payload->>'role' = ANY($3::text[])
- AND coalesce(payload->>'siteTargetId','') <> $1::text
-`
-
-type TaskSessionsBindSiteTargetParams struct {
-	SiteTargetID string
-	TaskID       *string
-	Roles        []string
-}
-
-func (q *Queries) TaskSessionsBindSiteTarget(ctx context.Context, arg TaskSessionsBindSiteTargetParams) error {
-	_, err := q.db.Exec(ctx, taskSessionsBindSiteTarget, arg.SiteTargetID, arg.TaskID, arg.Roles)
-	return err
-}
-
-const taskSessionsUnbindSiteTarget = `-- name: TaskSessionsUnbindSiteTarget :exec
-UPDATE session SET payload=payload-'siteTargetId'
-WHERE task_id=$1 AND archived_at IS NULL AND payload->>'siteTargetId' = $2::text
-`
-
-type TaskSessionsUnbindSiteTargetParams struct {
-	TaskID       *string
-	SiteTargetID string
-}
-
-func (q *Queries) TaskSessionsUnbindSiteTarget(ctx context.Context, arg TaskSessionsUnbindSiteTargetParams) error {
-	_, err := q.db.Exec(ctx, taskSessionsUnbindSiteTarget, arg.TaskID, arg.SiteTargetID)
-	return err
-}
-
 const taskSetDeliveredResult = `-- name: TaskSetDeliveredResult :exec
 UPDATE task SET delivered_result=$1::jsonb,updated_at=now() WHERE id = $2
 `

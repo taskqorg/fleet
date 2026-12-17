@@ -86,9 +86,12 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
 - A task can name its site target: `task_create` and `task_update` take an optional `siteTargetId` (an empty string
   clears it on update), stored in `completionRequirements.siteTargetId` and shown in the task view. It is checked
   against the project's declared targets and the `worker` role like an explicit session target and refused with 409
-  and the same causes. Every session Fleet starts for the task (first start, recovery, continuation) whose role the
-  target lists takes it; reviewers do not. A run that names no target keeps the one its frozen project revision
-  selected, so a settings-only revision (a second target, a new default) never moves it and revokes its binding.
+  and the same causes; the capture target is refused. Each run whose session role the target lists (first start,
+  recovery, continuation, a restored session; never a reviewer) is bound to the task's target when it is queued and
+  keeps that binding until it ends: a later task update binds only later runs, and session records are not rewritten.
+  A session start that names another target than its task's is refused with 409. A target the run took from its task
+  never reaches the capture target. A run that names no target keeps the one its frozen project revision selected,
+  so a settings-only revision (a second target, a new default) never moves it and revokes its binding.
 - Read-only capture exception (decision 1B): a read-only session of project `cs` can select the target
   `dev-next` whatever its scope, only when it passes `siteTargetId: "dev-next"`, the target's origin is
   `https://dev-next.cyprus.bz` and the target lists the session role. An omitted `siteTargetId` never

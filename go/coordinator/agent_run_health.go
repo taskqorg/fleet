@@ -464,7 +464,7 @@ func runMissingCapability(q *Request, id string) string {
 		return ""
 	}
 	s, err := sessionMaybe(q, e.SessionID)
-	if err != nil || s == nil || s.SiteTargetID == "" {
+	if err != nil || s == nil || firstString(e.SiteTargetID, s.SiteTargetID) == "" {
 		return ""
 	}
 	profile, ok := profileOf(e.AgentConfig)

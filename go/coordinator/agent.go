@@ -349,21 +349,25 @@ func (d agentDispatch) MarshalJSON() ([]byte, error) {
 
 // agentExecution: the execution record (agent_run, host_job; executionPutRaw writes it).
 type agentExecution struct {
-	ID                   string          `json:"id"`
-	ExecutionID          string          `json:"executionId,omitempty"`
-	SessionID            string          `json:"sessionId,omitempty"`
-	HostID               *string         `json:"hostId"`
-	Harness              string          `json:"harness,omitempty"`
-	EffectiveAccount     json.RawMessage `json:"effectiveAccount,omitempty"`
-	State                string          `json:"state,omitempty"`
-	Observation          string          `json:"observation,omitempty"`
-	CreatedAt            int64           `json:"createdAt,omitempty"`
-	UpdatedAt            int64           `json:"updatedAt,omitempty"`
-	StartedAt            json.RawMessage `json:"startedAt,omitempty"`
-	FinishedAt           json.RawMessage `json:"finishedAt,omitempty"`
-	Actor                string          `json:"actor,omitempty"`
-	ProjectID            string          `json:"projectId,omitempty"`
-	TaskID               string          `json:"taskId,omitempty"`
+	ID               string          `json:"id"`
+	ExecutionID      string          `json:"executionId,omitempty"`
+	SessionID        string          `json:"sessionId,omitempty"`
+	HostID           *string         `json:"hostId"`
+	Harness          string          `json:"harness,omitempty"`
+	EffectiveAccount json.RawMessage `json:"effectiveAccount,omitempty"`
+	State            string          `json:"state,omitempty"`
+	Observation      string          `json:"observation,omitempty"`
+	CreatedAt        int64           `json:"createdAt,omitempty"`
+	UpdatedAt        int64           `json:"updatedAt,omitempty"`
+	StartedAt        json.RawMessage `json:"startedAt,omitempty"`
+	FinishedAt       json.RawMessage `json:"finishedAt,omitempty"`
+	Actor            string          `json:"actor,omitempty"`
+	ProjectID        string          `json:"projectId,omitempty"`
+	TaskID           string          `json:"taskId,omitempty"`
+	// SiteTargetID: the site target this run is bound to, frozen when it was queued (runSiteTarget); a later task
+	// update binds only later runs. SiteTargetFromTask: the task, not the session's own request, named it.
+	SiteTargetID         string          `json:"siteTargetId,omitempty"`
+	SiteTargetFromTask   bool            `json:"siteTargetFromTask,omitempty"`
 	DeliveryID           string          `json:"deliveryId,omitempty"`
 	DirectedBy           string          `json:"directedBy,omitempty"`
 	TakenFrom            string          `json:"takenFrom,omitempty"`

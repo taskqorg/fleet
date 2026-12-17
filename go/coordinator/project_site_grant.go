@@ -208,7 +208,7 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 	// A run with no named target keeps the one the revision it started under selected. A later settings revision
 	// (another target, a new default) must not move it to another target and revoke its binding; a change of the
 	// target itself or its grant still does, through the comparison below and the grant generation.
-	targetID := s.SiteTargetID
+	targetID := firstString(e.SiteTargetID, s.SiteTargetID)
 	if targetID == "" {
 		if bound, _ := selectSiteTarget(frozen.Config, frozen.Roles, label, s.Role, profile.ID, access, ""); bound != nil {
 			targetID = bound.Id
@@ -217,6 +217,10 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 	target, reason := selectSiteTarget(project.Config, project.Roles, label, s.Role, profile.ID, access, targetID)
 	if target == nil {
 		return nil, s.Role, reason
+	}
+	if e.SiteTargetFromTask && captureTarget(label, *target) {
+		// Decision 1B: only a session that names the capture target itself reaches it, never through its task.
+		return nil, s.Role, "scope_not_eligible"
 	}
 	old := frozen.target(target.Id)
 	if old == nil || !sameSiteTarget(*old, *target) || !slices.Contains(old.Roles, s.Role) ||
