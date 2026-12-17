@@ -1,11 +1,55 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
+
+// A live roster grant does not widen the caller's already narrowed credential.
+func TestQueueWithdrawRequiresLiveAndCallerWrite(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	task, session, _ := seedWriterTask(t, e, "Scoped withdrawal", "Result")
+	id := newID()
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return queuedMessagePut(q, &agentQueued{ID: id, SessionID: session, ProjectID: fleetReviewProject, TaskID: task, RequestID: "narrowed", Text: "retain", State: "queued", SentBy: testOwnerEmail})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	owner := e.app.peopleSnapshot().person(testOwnerEmail)
+	readOnly := copyPerson(owner)
+	readOnly.Owner = false
+	readOnly.Roles = []string{"viewer"}
+	viewer := scopedPerson(readOnly, fleetReviewProject)
+	if !mayAccessProjectID(viewer, fleetReviewProject) || mayWriteProject(viewer) {
+		t.Fatal("fixture must see the project without write authority")
+	}
+	request := contract.QueueWithdrawRequest{SessionId: session, MessageId: id, Reason: "verified"}
+	q := &Request{app: e.app, person: viewer}
+	err := e.app.store.Write(e.ctx, q, []string{"session:" + session}, func(q *Request) error {
+		_, err := queueWithdraw(q, &request)
+		return err
+	})
+	var refusal *HTTPError
+	if !errors.As(err, &refusal) || refusal.Code != 403 {
+		t.Fatalf("narrowed caller: got %v, want 403", err)
+	}
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM queued_message WHERE id=$1", id).Scan(&state); err != nil || state != "queued" {
+		t.Fatalf("refusal changed message: %s %v", state, err)
+	}
+	q = &Request{app: e.app, person: scopedPerson(owner, fleetReviewProject)}
+	if err := e.app.store.Write(e.ctx, q, []string{"session:" + session}, func(q *Request) error {
+		_, err := queueWithdraw(q, &request)
+		return err
+	}); err != nil {
+		t.Fatalf("write caller: %v", err)
+	}
+}
 
 func TestQueueWithdrawOwnMessageRetainsAudit(t *testing.T) {
 	e := openTestCoordinator(t, false)

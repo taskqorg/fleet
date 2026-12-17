@@ -35,9 +35,16 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 		state   string // queue state of the wake; default queued
 		detach  bool   // the reviewer is a detached review of another task: only its review binding says so
 		garbage bool   // the retained proof cannot be decoded
+		busy    bool   // a prior promotion found the conversation busy
+		noNote  bool   // no ordinary message remains in the queue
 	}{
 		{name: "covered", verdict: reviewPass, stored: true, cancel: true},
-		{name: "combined1169", verdict: reviewPass, stored: true, cancel: true},
+		{name: "combined1169", verdict: reviewPass, stored: true, cancel: true, busy: true},
+		{name: "busy without ordinary note", verdict: reviewPass, stored: true, cancel: true, busy: true, noNote: true},
+		{name: "busy other task", verdict: reviewPass, stored: true, busy: true, otherTK: true},
+		{name: "busy other project", verdict: reviewPass, stored: true, busy: true, project: "elsewhere"},
+		{name: "busy no installed proof", verdict: reviewPass, stored: true, busy: true, stage: "merged"},
+		{name: "busy other head", verdict: reviewPass, stored: true, busy: true, reviewH: strings.Repeat("d", 40)},
 		{name: "case-insensitive head", verdict: reviewPass, stored: true, reviewH: strings.ToUpper(head), cancel: true},
 		{name: "stored result wake id", verdict: reviewPass, stored: true, resultW: true, cancel: true},
 		{name: "behind an older foldable wake", verdict: reviewPass, stored: true, fold: true, cancel: true},
@@ -127,6 +134,9 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 					if tc.normal {
 						errText = ""
 					}
+					if tc.busy {
+						errText = "conversation busy"
+					}
 					m := agentQueued{ID: newID(), SessionID: writer, ProjectID: "fleet", TaskID: wakeTask, RequestID: req, Text: text,
 						State: firstString(tc.state, "queued"), CreatedAt: nowMs(), SentBy: sentBy, Source: source, Error: errText}
 					return m.ID, queuedMessagePut(q, &m)
@@ -146,6 +156,9 @@ func TestInstalledReviewWakeSettlesWithoutRun(t *testing.T) {
 				var err error
 				if wakeID, err = mk(prefix+run, "reviewer finished"); err != nil {
 					return err
+				}
+				if tc.noNote {
+					return nil
 				}
 				u := agentQueued{ID: newID(), SessionID: writer, ProjectID: "fleet", TaskID: taskID, RequestID: "person-" + tc.name,
 					Text: "a person's note", State: "queued", CreatedAt: nowMs() + 1, SentBy: "someone@example.test"}

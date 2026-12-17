@@ -29,7 +29,8 @@ func queueWithdraw(q *Request, r *contract.QueueWithdrawRequest) (contract.Queue
 	if err != nil {
 		return none, err
 	}
-	if !mayWriteProject(person) || (session.ProjectID != "" && !mayAccessProjectID(person, session.ProjectID)) {
+	if !mayWriteProject(q.person) || !mayWriteProject(person) || (session.ProjectID != "" &&
+		(!mayAccessProjectID(q.person, session.ProjectID) || !mayAccessProjectID(person, session.ProjectID))) {
 		return none, fail(403, "Current project write access required")
 	}
 
