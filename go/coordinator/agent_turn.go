@@ -1138,7 +1138,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			return err
 		}
 		if covered {
-			m.State, queued[i].State, m.Error = "cancelled", "cancelled", "reviewed head installed"
+			m.State, queued[i].State, m.Error = "cancelled", "cancelled", installedReviewWakeNote
 			if err := queuedMessagePut(q, &m); err != nil {
 				return err
 			}
@@ -1265,6 +1265,16 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}
 				if barrier != 0 && x.CreatedAt >= barrier {
 					break
+				}
+				if covered, err := installedReviewWake(q, x); err != nil {
+					return err
+				} else if covered { // a folded wake would start a run the budget refused
+					x.State, queued[j].State, x.Error = "cancelled", "cancelled", installedReviewWakeNote
+					if err := queuedMessagePut(q, &x); err != nil {
+						return err
+					}
+					folded[x.ID] = true
+					continue
 				}
 				folded[x.ID] = true
 				if q.wakeTerminal != nil && q.wakeTerminal[x.ID] {

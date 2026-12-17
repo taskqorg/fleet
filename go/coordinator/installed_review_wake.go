@@ -7,6 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const installedReviewWakeNote = "reviewed head installed"
+
 // installedReviewWake settles only the system notice for the passed review of
 // this task's installed head. Only a wake the run budget already refused is looked up; every other wake keeps the
 // normal path. Unknown or incomplete evidence keeps the wake.
@@ -36,7 +38,7 @@ func installedReviewWake(q *Request, m agentQueued) (bool, error) {
 	if err != nil || e == nil {
 		return false, err
 	}
-	if e.ProjectID != m.ProjectID || e.SessionID == "" {
+	if e.ProjectID != m.ProjectID || e.SessionID == "" || e.TaskID != "" && e.TaskID != m.TaskID { // an explicit binding to another task keeps the wake
 		return false, nil
 	}
 	s, err := sessionMaybe(q, e.SessionID)
