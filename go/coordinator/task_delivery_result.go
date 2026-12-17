@@ -867,7 +867,7 @@ func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport
 	if retained != nil {
 		pr := *retained
 		if !pending && !visual && !earlier && taskDeliveryInstalled(pr) && deliveryRequirementsKnown(t) {
-			result, err := installedCheckedPublisherResult(q, t, pr)
+			result, err := installedCheckedPublisherResult(q, t, pr, false)
 			if err != nil || result.id != "" {
 				return result, err
 			}
@@ -1051,14 +1051,14 @@ func installedPublisherArtifacts(q *Request, t db.Task, run db.TaskAcceptanceExe
 	return checkInstalledArtifactRefusals(q, t, &pr, result, nil)
 }
 
-func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, error) {
+func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR, reportlessTail bool) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	requirement, err := taskLiveCheck(t)
 	_, installed := deliveryCheckInstallation(pr)
 	// Without a live check, a later turn of the publisher's own conversation
 	// that reports the result can still not displace the exact publisher's originals.
 	noCheck := requirement == ""
-	if err != nil || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed {
+	if err != nil || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed || (reportlessTail && !noCheck) {
 		return none, err
 	}
 	ref, parseErr := url.Parse(pr.URL)
@@ -1073,8 +1073,12 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	if err == nil && !noCheck {
 		latest, err = installedCheckEvidenceOwner(q, t, latest, deliveryCheckKey(t.ID, requirement, pr), tsOf(&landed))
 	}
+	wantOutcome := "succeeded"
+	if reportlessTail {
+		wantOutcome = ""
+	}
 	if err != nil || latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
-		latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" || designStageExecution(latest) || latest.SessionID == nil {
+		latest.Observation != db.ObservationConfirmed || latest.Outcome != wantOutcome || designStageExecution(latest) || latest.SessionID == nil {
 		return none, err
 	}
 	if !noCheck {
@@ -1099,7 +1103,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	}
 	if err != nil || run.Kind != db.ExecutionKindAgentRun || run.State != db.ExecutionStateSucceeded ||
 		run.Observation != db.ObservationConfirmed || (run.Outcome != "" && run.Outcome != "succeeded") || designStageExecution(run) ||
-		(!deliverySuppliesResult(t, pr) && run.Outcome != "succeeded") {
+		((reportlessTail || !deliverySuppliesResult(t, pr)) && run.Outcome != "succeeded") {
 		return none, err
 	}
 	// A publisher outside the latest turn's conversation cannot block or supply its result.
@@ -1168,6 +1172,9 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR)
 	required, err := installedContinuationOriginals(q, t, latest.ID)
 	if err != nil {
 		return none, err
+	}
+	if reportlessTail && len(required) != 0 {
+		return none, nil
 	}
 	// A publisher that owes nothing leaves the admitted check's own originals as the evidence.
 	if len(result.required)+len(required) == 0 {
@@ -1904,7 +1911,7 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
 	if errors.Is(err, errRetainedResultReconciliation) && taskDeliveryInstalled(pr) {
-		done, err := tryInstalledDisposition(q, t, deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: retainedResultReconciliation})
+		done, err := tryInstalledDisposition(q, t, deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: installedRequiredOriginalGap})
 		if err != nil || done {
 			return "delivered with required original gap", time.Time{}, err
 		}
@@ -2364,22 +2371,33 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		return result, false, resultErr
 	}
 	earlier, err := eligibleTaskResult(q, t.ID, true, pending, true, &pr)
-	if err != nil {
-		if errors.As(err, &conflict) && conflict.Code == 409 {
-			return result, false, resultErr
+	if err == nil {
+		run, err := q.db().ExecutionByID(q.ctx(), earlier.id)
+		if err != nil {
+			return taskAcceptanceResult{}, false, err
 		}
+		mergedAt, err := time.Parse(time.RFC3339, pr.MergedAt)
+		if err == nil && run.EndedAt != nil && !run.EndedAt.Before(mergedAt) && run.TombstonedAt == nil &&
+			run.Kind == db.ExecutionKindAgentRun && deref(run.ProjectID) == deref(t.ProjectID) && deref(run.TaskID) == t.ID {
+			return earlier, true, nil
+		}
+	} else if !errors.As(err, &conflict) || conflict.Code != 409 {
 		return taskAcceptanceResult{}, false, err
 	}
-	run, err := q.db().ExecutionByID(q.ctx(), earlier.id)
-	if err != nil {
-		return taskAcceptanceResult{}, false, err
+	// Keep the ordinary earlier-result offer when it qualifies. A pre-merge
+	// publisher can supply its originals through exact installed-head proof.
+	missingResult := errors.Is(resultErr, errRetainedResultReconciliation) || errors.Is(resultErr, errMissingSuccessfulWorkReport)
+	if missingResult && deliveryRequirementsKnown(t) {
+		publisher, err := installedCheckedPublisherResult(q, t, pr, true)
+		if err == nil && publisher.id != "" {
+			err = guardInstalledSelection(q, t.ID, publisher.id)
+			return publisher, true, err
+		}
+		if err != nil && (selectionBlocked(err) || !errors.As(err, &conflict) || conflict.Code != 409) {
+			return taskAcceptanceResult{}, false, err
+		}
 	}
-	mergedAt, err := time.Parse(time.RFC3339, pr.MergedAt)
-	if err != nil || run.EndedAt == nil || run.EndedAt.Before(mergedAt) || run.TombstonedAt != nil ||
-		run.Kind != db.ExecutionKindAgentRun || deref(run.ProjectID) != deref(t.ProjectID) || deref(run.TaskID) != t.ID {
-		return result, false, resultErr
-	}
-	return earlier, true, nil
+	return result, false, resultErr
 }
 
 // Owed original: a required original of an execution, stored or purged
