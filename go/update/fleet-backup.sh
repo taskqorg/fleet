@@ -69,6 +69,35 @@ disk_free() {
     df --output=avail -B1 -- "$root" | awk 'NR == 2 {print $1; found = 1} END {if (!found) exit 1}'
 }
 
+# Aggregate counts only, so a failed proof says which side differs without raw
+# object keys; those stay in the host journal. Never changes the proof outcome.
+mismatch_diagnostics() {
+    local files=$1 expected=$2 matched=unknown unmatched=unknown extra=unknown gone=unknown present=unknown listing=ok n g
+    # A failed step reads unknown, never a count taken from partial output.
+    if sort -- "$work/matched" > "$work/matched.sorted" 2>/dev/null; then
+        matched=$(wc -l < "$work/matched.sorted") || matched=unknown
+        if comm -23 -- "$inventory" "$work/matched.sorted" > "$work/unmatched" 2>/dev/null; then
+            unmatched=$(wc -l < "$work/unmatched") || unmatched=unknown
+        fi
+        if comm -13 -- "$inventory" "$work/matched.sorted" > "$work/extra" 2>/dev/null; then
+            extra=$(wc -l < "$work/extra") || extra=unknown
+        fi
+    fi
+    # A path missing from a fresh listing left the source after the inventory;
+    # one still listed was not read or compared.
+    if rclone lsf "$source_bucket" --recursive --files-only 2>/dev/null | sort > "$work/fresh"; then
+        if [[ $unmatched != unknown ]] && comm -23 -- "$work/unmatched" "$work/fresh" > "$work/gone" 2>/dev/null && g=$(wc -l < "$work/gone"); then
+            gone=$g
+            present=$((unmatched - gone))
+        fi
+    else
+        listing=failed
+    fi
+    n=$expected
+    printf 'garage_restore day=%s diagnostics inventory=%s tree_files=%s matched=%s inventory_not_matched=%s matched_not_inventory=%s fresh_listing=%s not_matched_absent_from_source=%s not_matched_still_listed=%s\n' \
+        "$day" "$n" "$files" "$matched" "$unmatched" "$extra" "$listing" "$gone" "$present" >&2
+}
+
 prove_restore() {
     local tree=$1 counts objects bytes files expected
     counts=$(find "$tree" -type f -printf '%s\n' |
@@ -85,6 +114,7 @@ prove_restore() {
     # Require every inventoried path to match and reject extra staged files.
     expected=$(wc -l < "$inventory") || return
     if ((files != expected)) || ! sort -- "$work/matched" | cmp -s -- "$inventory" -; then
+        mismatch_diagnostics "$files" "$expected" || true
         printf 'garage_restore day=%s status=failed reason=inventory_mismatch\n' "$day" >&2
         return 1
     fi

@@ -312,3 +312,51 @@ func TestBackupReceiptUsesDurableSpoolWithFallback(t *testing.T) {
 	}
 
 }
+
+// A mismatch still fails the proof; the log gains aggregate counts only, no object keys.
+func TestFleetBackupMismatchReportsAggregateDiagnostics(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the PDS18 backup uses GNU filesystem tools")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "backup")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// "secret-gone" leaves the source after the inventory; "secret-skipped" stays listed but is not read.
+	stub := `#!/bin/sh
+case "$1" in
+lsf) if [ -e "$STUB_STATE" ]; then printf 'secret-skipped\nsecret-kept\n'; else : > "$STUB_STATE"; printf 'secret-gone\nsecret-kept\nsecret-skipped\n'; fi ;;
+sync) printf kept > "$3/secret-kept" ;;
+check) while [ $# -gt 0 ]; do [ "$1" = --match ] && m=$2; shift; done; echo secret-kept > "$m" ;;
+*) exit 2 ;;
+esac
+`
+	for name, body := range map[string]string{
+		"date":              "#!/bin/sh\necho 2026-12-10\n",
+		"clickhouse.env":    "CLICKHOUSE_USER=invented\nCLICKHOUSE_PASSWORD=invented\n",
+		"backup-garage.env": "",
+		"curl":              "#!/bin/sh\ncat >/dev/null\nprintf 'invented-id\\tBACKUP_CREATED\\n'\n",
+		"rclone":            stub,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", root, dir, "invented:bucket", filepath.Join(dir, "receipts"))
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "STUB_STATE="+filepath.Join(dir, "listed"))
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "reason=inventory_mismatch") {
+		t.Fatalf("mismatch accepted: %v\n%s", err, out)
+	}
+	want := "diagnostics inventory=3 tree_files=1 matched=1 inventory_not_matched=2 matched_not_inventory=0 fresh_listing=ok not_matched_absent_from_source=1 not_matched_still_listed=1"
+	if !strings.Contains(string(out), want) {
+		t.Fatalf("missing %q in %s", want, out)
+	}
+	if strings.Contains(string(out), "secret-") {
+		t.Fatalf("object key in log: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "2026-12-10", "garage", "fleet")); !os.IsNotExist(err) {
+		t.Fatalf("mismatch published a tree: %v", err)
+	}
+}
