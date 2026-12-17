@@ -16,7 +16,11 @@ func TestTaskSiteTarget(t *testing.T) {
 	admin, verify := siteTestTarget(), siteTestTarget()
 	admin["id"], admin["scope"], admin["roles"] = "agents-admin", "operator", []string{"worker", "pm"}
 	verify["id"], verify["roles"] = "verify", []string{"pm"}
-	cs := siteTestBundle(doc{"mode": "web", "targets": []doc{admin, verify}})
+	dev := siteTestTarget()
+	dev["id"], dev["scope"], dev["origin"] = "dev-next", "operator", contract.CyprusCaptureOrigin
+	other := siteTestTarget()
+	other["id"], other["scope"], other["origin"] = "agents-other", "operator", "https://other.example"
+	cs := siteTestBundle(doc{"mode": "web", "targets": []doc{admin, verify, dev, other}})
 	cs["settings"].(doc)["id"], cs["settings"].(doc)["roles"] = "cs", doc{"worker": "coding-worker", "pm": "pm"}
 	enabled := resourceReadsEnabled
 	resourceReadsEnabled = true
@@ -72,10 +76,58 @@ func TestTaskSiteTarget(t *testing.T) {
 	if got := forRole("reviewer"); got != "" {
 		t.Errorf("reviewer start: %q", got)
 	}
+	// A target nested in completionRequirements is checked like the field; scalar requirements still take one.
+	for _, cr := range []any{doc{"siteTargetId": "verify"}, doc{"siteTargetId": "nope"}} {
+		if status, body := e.callJSON(t, "POST", "/api/ops/task_create", doc{"projectId": "cs", "title": "Nested", "held": true,
+			"requestId": fmt.Sprint("nested-", cr), "completionRequirements": cr}, owner); status != http.StatusConflict {
+			t.Errorf("nested %v: got %d %v", cr, status, body)
+		}
+	}
+	var scalar contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": "cs", "title": "Scalar", "held": true, "requestId": "scalar",
+		"completionRequirements": "free text"}, owner, &scalar)
+	e.opInto(t, "task_update", doc{"taskId": scalar.Id, "siteTargetId": "agents-admin"}, owner, &scalar)
+	if deref(scalar.SiteTargetId) != "agents-admin" {
+		t.Errorf("scalar requirements: %q", deref(scalar.SiteTargetId))
+	}
+	// An open session of the task follows the task's target, and loses it when the task clears it.
+	sid := newID()
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return sessionPut(q, &agentSession{ID: sid, ProjectID: "cs", TaskID: task.Id, Role: "worker", DirectedBy: testOwnerEmail, Access: "write"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sessionTarget := func() (got string) {
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			s, err := sessionByID(q, sid)
+			got = s.SiteTargetID
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	e.opInto(t, "task_update", doc{"taskId": task.Id, "siteTargetId": "agents-admin"}, owner, &task)
+	if got := sessionTarget(); got != "agents-admin" {
+		t.Errorf("session after set: %q", got)
+	}
+	// Decision 1B: a task never carries the capture target, and an explicit session target cannot differ from the task's.
+	if status, body := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task.Id, "siteTargetId": "dev-next"}, owner); status != http.StatusConflict {
+		t.Errorf("capture target on a task: got %d %v", status, body)
+	}
+	e.opInto(t, "task_release", doc{"taskId": task.Id}, owner, &contract.TaskDetail{})
+	status, body := e.callJSON(t, "POST", "/api/ops/session_start", doc{"projectId": "cs", "taskId": task.Id, "role": "worker",
+		"siteTargetId": "agents-other", "access": "write", "branch": true, "requestId": "conflict", "text": "Invented."}, owner)
+	if text := fmt.Sprint(body); status != http.StatusConflict || !strings.Contains(text, "binds its runs to site target agents-admin") {
+		t.Errorf("explicit target against the task's: got %d %s", status, text)
+	}
 	var cleared contract.TaskDetail
 	e.opInto(t, "task_update", doc{"taskId": task.Id, "siteTargetId": ""}, owner, &cleared)
 	if got := forRole("worker"); got != "" || deref(cleared.SiteTargetId) != "" {
 		t.Errorf("cleared: %q %q", got, deref(cleared.SiteTargetId))
+	}
+	if got := sessionTarget(); got != "" {
+		t.Errorf("session after clear: %q", got)
 	}
 }
 

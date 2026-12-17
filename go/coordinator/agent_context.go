@@ -1675,9 +1675,14 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 	}
 	siteTargetID := deref(r.SiteTargetId)
-	if siteTargetID == "" && reviewer == "" && !mappedReviewer && !design {
+	if reviewer == "" && !mappedReviewer && !design {
 		// A task that names a site target binds every run it starts to it, whoever starts the session.
-		siteTargetID = taskSiteTargetFor(q, taskID, pid, role)
+		if inherited := taskSiteTargetFor(q, taskID, pid, role); inherited != "" {
+			if siteTargetID != "" && siteTargetID != inherited {
+				return none, fail(409, "The task binds its runs to site target "+inherited+"; update the task to use another")
+			}
+			siteTargetID = inherited
+		}
 	}
 	startBase, startRepo := "", ""
 	if isTrue(r.StartFresh) {

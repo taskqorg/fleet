@@ -3572,7 +3572,7 @@ func init() {
 					return none, err
 				}
 			}
-			if err := setTaskSiteTarget(q, id, *r.SiteTargetId); err != nil {
+			if err := setTaskSiteTarget(q, t, *r.SiteTargetId); err != nil {
 				return none, err
 			}
 			if err := wakeTask(q, id); err != nil {

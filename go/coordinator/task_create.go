@@ -124,8 +124,10 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		}
 	}
 
-	if sid := deref(r.SiteTargetId); sid != "" {
-		if err := checkTaskSiteTarget(q, deref(r.ProjectId), sid); err != nil {
+	// A target named only inside completionRequirements counts as named: it is checked like the field.
+	siteTarget := firstString(deref(r.SiteTargetId), taskSiteTargetOf(r.CompletionRequirements))
+	if siteTarget != "" && deref(r.BotId) == "" {
+		if err := checkTaskSiteTarget(q, deref(r.ProjectId), siteTarget); err != nil {
 			return none, err
 		}
 	}
@@ -157,8 +159,16 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		if err != nil {
 			return none, err
 		}
-		if sid := deref(r.SiteTargetId); sid != "" {
-			if err := setTaskSiteTarget(q, id, sid); err != nil {
+		if siteTarget != "" {
+			// A bot task takes its project from the bot, known only once the task exists; a refusal rolls it back.
+			t, err := taskLoad(q, id)
+			if err != nil {
+				return none, err
+			}
+			if err := checkTaskSiteTarget(q, deref(t.ProjectID), siteTarget); err != nil {
+				return none, err
+			}
+			if err := setTaskSiteTarget(q, t, siteTarget); err != nil {
 				return none, err
 			}
 		}

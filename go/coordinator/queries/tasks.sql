@@ -808,7 +808,16 @@ UPDATE task SET completion_requirements=CASE
   CASE WHEN jsonb_typeof(completion_requirements)='object' THEN completion_requirements-'siteTargetId' ELSE completion_requirements END
  ELSE jsonb_set(
   CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
-       WHEN jsonb_typeof(completion_requirements) = 'array' THEN jsonb_build_object('legacyRequirements',completion_requirements)
-       ELSE completion_requirements END,
+       WHEN jsonb_typeof(completion_requirements) = 'object' THEN completion_requirements
+       ELSE jsonb_build_object('legacyRequirements',completion_requirements) END,
   '{siteTargetId}',to_jsonb(sqlc.arg(site_target_id)::text)) END,updated_at=now()
 WHERE id=sqlc.arg(task_id);
+
+-- name: TaskSessionsBindSiteTarget :exec
+UPDATE session SET payload=jsonb_set(payload,'{siteTargetId}',to_jsonb(sqlc.arg(site_target_id)::text))
+WHERE task_id=sqlc.arg(task_id) AND archived_at IS NULL AND payload->>'role' = ANY(sqlc.arg(roles)::text[])
+ AND coalesce(payload->>'siteTargetId','') <> sqlc.arg(site_target_id)::text;
+
+-- name: TaskSessionsUnbindSiteTarget :exec
+UPDATE session SET payload=payload-'siteTargetId'
+WHERE task_id=sqlc.arg(task_id) AND archived_at IS NULL AND payload->>'siteTargetId' = sqlc.arg(site_target_id)::text;
