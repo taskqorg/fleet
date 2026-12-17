@@ -64,6 +64,9 @@ func TestAgentTaskSessionRecoveryAccess(t *testing.T) {
 		}
 		t.Errorf("%s to %s (delivery %q): want %d, got %v", op, session, delivery, want, err)
 	}
+	// queue_withdraw binds to the run's own sessions like the other session operations.
+	check(owner, "queue_withdraw", "caller-session", "", 0)
+	check(owner, "queue_withdraw", "unlinked-session", "", 403)
 	checkBoth := func(want int) {
 		t.Helper()
 		for _, op := range []string{"execution_status", "message_send"} {

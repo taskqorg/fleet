@@ -294,6 +294,7 @@ func TestQueueWithdrawChannelSourcesAndTaskScope(t *testing.T) {
 	}{
 		{"telegram", "telegram", task, 200},
 		{"web", "web", task, 200},
+		{"agent", "agent", task, 200},
 		{"other-task", "", "T-other", 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

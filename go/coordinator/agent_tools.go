@@ -583,6 +583,12 @@ func init() {
 			if name == "fleet_pack_retention_preview" {
 				a["executionId"] = jsonBytes(executionID)
 			}
+			if name == "queue_withdraw" { // the run may withdraw only in sessions it owns or may manage
+				var err error
+				if a, err = agentBoundArguments(q, name, a, executionID); err != nil {
+					return nil, err
+				}
+			}
 			if designer {
 				switch name {
 				case "design_review_get", "design_unsealed_get", "question_ask":

@@ -48,7 +48,7 @@ func queueWithdraw(q *Request, r *contract.QueueWithdrawRequest) (contract.Queue
 	if m.ProjectID != session.ProjectID || m.TaskID != session.TaskID {
 		return none, fail(409, "Message project no longer matches its session")
 	}
-	if m.SentBy != person.Email || (m.Source != "" && m.Source != "telegram" && m.Source != "web") || m.SentBy == "Fleet" {
+	if m.SentBy != person.Email || (m.Source != "" && m.Source != "telegram" && m.Source != "web" && m.Source != "agent") || m.SentBy == "Fleet" {
 		return none, fail(403, "Only the original sender can withdraw an ordinary message")
 	}
 	if m.State != "queued" || m.SteerCommandID != "" {
