@@ -1455,7 +1455,10 @@ type taskAcceptanceResult struct {
 
 const retainedResultReconciliation = "The selected execution has no required original. Reconcile the earlier required file on this task before offering acceptance."
 
-var errRetainedResultReconciliation = fail(409, retainedResultReconciliation)
+var (
+	errRetainedResultReconciliation = fail(409, retainedResultReconciliation)
+	errMissingSuccessfulWorkReport  = fail(409, "The agent process finished without a successful work report")
+)
 
 // acceptanceResult is shared by automatic and direct requests, stale-question settlement and answers.
 // When requireReport is true (automatic Fleet offers), an agent_run requires a successful work report;
@@ -1580,7 +1583,7 @@ func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExec
 		return none, fail(409, "Design-stage work awaits implementation")
 	}
 	if requireReport && e.Kind == db.ExecutionKindAgentRun && e.Outcome != "succeeded" {
-		return none, fail(409, "The agent process finished without a successful work report")
+		return none, errMissingSuccessfulWorkReport
 	}
 	return acceptanceExecutionArtifacts(q, task, e, head, liveEvidence...)
 }
@@ -1700,11 +1703,14 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		if !ok {
 			return "", fail(409, "The installed delivery is not eligible for an operator offer")
 		}
+	} else if t.EarlierResult && resultDelivery != nil && askedBy == deliveryActor {
+		data := questionData{EarlierResult: true, Delivery: resultDelivery}
+		selected, err = eligibleOfferedTaskResult(q, t.ID, "", data, pending, askedBy)
 	} else {
 		selected, err = eligibleTaskResult(q, t.ID, t.EarlierResult, pending, askedBy == "fleet", resultDelivery)
-		if err != nil {
-			return "", err
-		}
+	}
+	if err != nil {
+		return "", err
 	}
 	if selected.delivery != nil {
 		delivery = selected.delivery

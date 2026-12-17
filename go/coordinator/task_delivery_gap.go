@@ -35,6 +35,8 @@ const (
 	gapChangeClosed      = "change_closed_unmerged"
 )
 
+const installedRequiredOriginalGap = "No eligible result supplies the required originals for the installed head."
+
 func retainedTaskInstallation(q *Request, t db.Task, cache *recoveryReadinessCache) (db.TaskDeliveryResult, deliveryMergedPR, bool, error) {
 	proof, pr, found, err := cache.loadProof(q, t)
 	if err != nil || !found || deref(proof.ProjectID) != deref(t.ProjectID) {
@@ -197,6 +199,9 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		return recordDeliveredGap(q, t, plan)
 	}
 	if t.State == db.TaskStateFailed || gapAutoAcceptance(q, t) {
+		if plan.kind == gapRequiredOriginal {
+			plan.detail += " The task is complete. If the originals are still needed, track the missing evidence in a follow-up for this head."
+		}
 		if _, err := reconcileTaskRequirements(q, t, requirementClosure{Trigger: "gap", Gap: plan.detail, Observed: gapObserved(q, plan)}); err != nil {
 			return err
 		}
@@ -348,7 +353,7 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 			if err := installedDispositionReady(q, t); err != nil {
 				return deliveredGap{}, err
 			}
-			return deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: retainedResultReconciliation}, nil
+			return deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: installedRequiredOriginalGap}, nil
 		}
 		if selectionErr != nil && (!errors.As(selectionErr, &refusal) || refusal.Code >= 500) {
 			return deliveredGap{}, selectionErr

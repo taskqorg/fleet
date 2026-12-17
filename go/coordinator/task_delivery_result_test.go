@@ -514,3 +514,123 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 		})
 	}
 }
+
+func TestInstalledReportlessTailPreservesRequiredOriginals(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	for _, tc := range []struct {
+		name, publisherOutcome, destination string
+		wrongHead, wrongReview, wantGap     bool
+	}{
+		{name: "exact reviewed publisher", publisherOutcome: "succeeded"},
+		{name: "evidence destination", publisherOutcome: "succeeded", destination: "Reviewed PR and retained timing evidence"},
+		{name: "wrong publishing head", publisherOutcome: "succeeded", wrongHead: true, wantGap: true},
+		{name: "wrong review head", publisherOutcome: "succeeded", wrongReview: true, wantGap: true},
+		{name: "incomplete publisher report", publisherOutcome: "failed", wantGap: true},
+		{name: "publisher without a report", wantGap: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, stale, publisher, tail := newID(), newID(), newID(), newID(), newID()
+			now := time.Now().UTC().Truncate(time.Second)
+			merged := now.Add(-10 * time.Minute)
+			pr := installedRecoveryTestPR(session, merged)
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,completion_requirements,result_destination)
+				VALUES($1,'Invented installed result with a reportless tail',$2,'waiting',$3,$4,'{"visualImpact":"nonvisual"}',$5)`,
+				task, project, awaitingResult, testOwnerEmail, tc.destination)
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`,
+				session, task, project, testOwnerEmail)
+
+			staleHead := strings.Repeat("c", 40)
+			recordPublisher := func(run, head, outcome string, end time.Time) {
+				t.Helper()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,
+						CASE WHEN $8::text='' THEN '{}'::jsonb ELSE jsonb_build_object('report',jsonb_build_object('outcome',$8::text)) END)`,
+					run, task, session, project, testOwnerEmail, end.Add(-time.Minute), end, outcome)
+				value := doc{"host": "github.com", "branch": pr.Branch, "headSha": head, "number": pr.Number, "sourceExecutionId": run}
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id,at,payload)
+					VALUES($1,$2,'publish_draft',$3,'fleet',$4,$5,'{}')`, newID(), "publishing:"+pr.Repo, jsonBytes(value), project, end.Add(-time.Second))
+			}
+			recordPublisher(stale, staleHead, "succeeded", merged.Add(-4*time.Minute))
+			head := pr.HeadSHA
+			if tc.wrongHead {
+				head = strings.Repeat("d", 40)
+			}
+			recordPublisher(publisher, head, tc.publisherOutcome, merged.Add(-time.Minute))
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at)
+				VALUES($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7)`, tail, task, session, project, testOwnerEmail,
+				merged.Add(time.Minute), now.Add(-time.Minute))
+
+			var originals []string
+			for _, name := range []string{"timing.txt", "timing-sha256.txt"} {
+				for _, piece := range []struct {
+					run, contents string
+					required      bool
+				}{
+					{stale, "invented header-only " + name, true},
+					{publisher, "invented exact-head " + name, true},
+					{tail, "invented exact-head " + name, false},
+				} {
+					id := newID()
+					lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,project_id,task_id,execution_id,name,media_type,content_hash,size,state,role,required)
+						VALUES($1,'prod',$2,$3,$4,$5,'text/plain',$6,$7,'stored','original',$8)`,
+						id, project, task, piece.run, name, sha256hex([]byte(piece.contents)), len(piece.contents), piece.required)
+					if piece.run == publisher {
+						originals = append(originals, id)
+					}
+				}
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				reviewed := pr.HeadSHA
+				if tc.wrongReview {
+					reviewed = staleHead
+				}
+				review := doc{"host": "github.com", "repo": pr.Repo, "taskId": task, "branch": pr.Branch, "headSha": reviewed,
+					"sourceExecutionId": publisher, "sessionId": session, "independent": true}
+				if err := audit(q, "forge:"+pr.Repo+":"+reviewed, "code-review", nil, review, auditExtra{ProjectID: &project}); err != nil {
+					return err
+				}
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				return retainTaskDelivery(q, row, pr)
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
+			if !tc.wantGap {
+				var row contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &row)
+				offer := row.DeliveredResult
+				if row.State != "waiting" || offer == nil || deref(offer.ExecutionId) != publisher || !slices.Equal(offer.ArtifactIds, originals) {
+					t.Fatalf("state=%s offer=%+v, want publisher=%s and originals=%v", row.State, offer, publisher, originals)
+				}
+				e.opInto(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultId}, e.ownerHeaders(), &row)
+			}
+			var state, gap, reason string
+			var accepted []string
+			var attempts int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,t.accepted_artifact_ids,
+				coalesce(p.data->>'gapKind',''),coalesce(p.data->>'reason',''),
+				(SELECT count(*) FROM task_delivery_verification WHERE task_id=t.id)
+				FROM task t LEFT JOIN problem p ON p.cause=$2 AND p.state='open' WHERE t.id=$1`,
+				task, deliveryGapCause(task)).Scan(&state, &accepted, &gap, &reason, &attempts); err != nil {
+				t.Fatal(err)
+			}
+			wantGap := ""
+			if tc.wantGap {
+				originals = nil
+				wantGap = gapRequiredOriginal
+				if !strings.Contains(reason, "The task is complete.") || !strings.Contains(reason, "a follow-up for this head") {
+					t.Fatalf("completed gap needs follow-up guidance, got %q", reason)
+				}
+			}
+			if state != "completed" || !slices.Equal(accepted, originals) || gap != wantGap || attempts != 0 {
+				t.Fatalf("state=%s accepted=%v gap=%q live attempts=%d, want originals=%v gap=%q",
+					state, accepted, gap, attempts, originals, wantGap)
+			}
+		})
+	}
+}
