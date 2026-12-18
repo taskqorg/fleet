@@ -436,7 +436,7 @@ ORDER BY q.answered_at, q.seq;
 -- A run admitted by a single-run decision is recorded, so it never reopens the Problem. run-budget-applied audits of
 -- earlier builds are ignored: the budget is a lifetime hard stop.
 SELECT coalesce((SELECT (a.value->>'count')::bigint FROM audit_log a
-  WHERE a.target = 'task:' || @task_id::text AND a.field IN ('run-budget', 'run-budget-single-run')
+  WHERE a.target = 'task:' || @task_id::text AND a.field IN ('run-budget', 'run-budget-single-run', 'run-budget-progress')
    AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = a.target AND b.field = 'run-budget-cleared'), 0)
   ORDER BY a.seq DESC LIMIT 1), -1)::bigint;
 

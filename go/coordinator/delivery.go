@@ -700,8 +700,10 @@ func deliveryPass(ctx context.Context, a *App) error {
 		next.refreshedAt = prev.refreshedAt // nothing new was read: the age shows how old the items are
 	}
 	deliveryMu.Lock()
+	protectNewerDeliverySources(&next, deliveryLast)
 	deliveryLast = next
 	deliveryMu.Unlock()
+	repos = next.repos
 	// Watchers learn of a change through the change stream: one small delivery_state row per project whose rows changed,
 	// so a pass that changes nothing writes nothing (fleet_change maps the row to the change kind delivery).
 	changed := map[string]bool{}
@@ -1293,4 +1295,19 @@ func deliverySamples(ctx context.Context, a *App, counts map[string]map[string]i
 // default) since their last read. envMs already returns a duration.
 func deliveryKeylessDue(now, last time.Time) bool {
 	return now.Sub(last) >= envMs("FLEET_DELIVERY_KEYLESS_MS", 6*60*1000)
+}
+
+// protectNewerDeliverySources runs under deliveryMu. An older overlapping read
+// cannot replace newer source facts, including a complete empty open list.
+func protectNewerDeliverySources(next *deliveryState, current deliveryState) {
+	for key, prior := range current.repos {
+		newer := next.repos[key]
+		if prior == nil || newer == nil {
+			continue
+		}
+		oldStart, newStart := prior.ci.OpenListStartedAt, newer.ci.OpenListStartedAt
+		if !oldStart.IsZero() && (newStart.IsZero() || newStart.Before(oldStart)) {
+			next.repos[key] = prior
+		}
+	}
 }

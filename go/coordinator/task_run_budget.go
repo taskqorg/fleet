@@ -9,7 +9,9 @@ import (
 	"math/big"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -89,6 +91,7 @@ type taskRunBudgetPending struct {
 	count    int64
 	budget   int64
 	approval *singleRunApproval // set when a recorded single-run decision admits this run at the budget
+	progress *taskProgressAdmission
 }
 
 type taskRunBudgetAudit struct {
@@ -117,8 +120,7 @@ type taskRunBudgetKind struct {
 	Unpriced int64    `json:"unpriced"`
 }
 
-// taskRunBudgetProposal: the ready next step, one owner question. The budget is a hard stop (owner decision
-// 2026-12-15): no narrowing, Continue, replan or restart_replan adds runs, so the proposal never offers a fresh budget.
+// taskRunBudgetProposal describes remaining choices when no progress admission is available.
 type taskRunBudgetProposal struct {
 	Kind string `json:"kind"`
 	Text string `json:"text"`
@@ -127,7 +129,7 @@ type taskRunBudgetProposal struct {
 // taskRunBudgetProposalFor builds the owner question for a task stopped at count runs.
 func taskRunBudgetProposalFor(t db.Task, count, budget int64) *taskRunBudgetProposal {
 	return &taskRunBudgetProposal{Kind: "question", Text: fmt.Sprintf(
-		"%s stopped at %d runs (budget %d, a hard stop for the task's lifetime: narrowing, Continue, a replan or restart_replan add no runs). 1. Finish outside Fleet: plus: the work is finished from the retained branch; minus: manual work. 2. Allow one writer turn (your own answer only): plus: one more Fleet run; minus: more spend, one run only. 3. Cancel: plus: no more spend; minus: the task stays unfinished. Recommended: finish outside Fleet.",
+		"%s stopped at %d runs (budget %d, a hard stop without qualifying delivery progress: narrowing, Continue, a replan or restart_replan add no runs). 1. Finish outside Fleet: plus: the work is finished from the retained branch; minus: manual work. 2. Allow one writer turn (your own answer only): plus: one more Fleet run; minus: more spend, one run only. 3. Cancel: plus: no more spend; minus: the task stays unfinished. Recommended: finish outside Fleet.",
 		taskReference(t.ID, t.Code), count, budget)}
 }
 
@@ -226,16 +228,216 @@ func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task, automatic bo
 		if count < budget { // a released slot is held for the ordinary reply: no automatic turn takes it, approval or not
 			return nil, fail(409, taskRunBudgetMessage(gate))
 		}
-		approval, err := findSingleRunApproval(q, s, t, automatic)
+		var approval *singleRunApproval
+		var err error
+		if q.budgetReview == nil || !q.budgetReview.Progress {
+			approval, err = findSingleRunApproval(q, s, t, automatic)
+		}
 		if err != nil {
 			return nil, err
 		}
 		if approval == nil {
-			return nil, fail(409, taskRunBudgetMessage(gate))
+			if q.budgetReview != nil && !q.budgetReview.Progress {
+				return nil, fail(409, taskRunBudgetMessage(gate))
+			}
+			progress, err := taskProgressReviewAdmission(q, s, t)
+			if err != nil {
+				var pending *progressObservationPending
+				if errors.As(err, &pending) {
+					return nil, fmt.Errorf("%w: %w", fail(409, taskRunBudgetMessage(gate)), err)
+				}
+				return nil, err
+			}
+			if progress == nil {
+				return nil, fail(409, taskRunBudgetMessage(gate))
+			}
+			return &taskRunBudgetPending{task: t, count: count, budget: budget, progress: progress}, nil
 		}
 		return &taskRunBudgetPending{task: t, count: count, budget: budget, approval: approval}, nil
 	}
 	return &taskRunBudgetPending{task: t, count: count, budget: budget}, nil
+}
+
+// taskProgressAdmission records one use of an independently observable delivery milestone.
+// The task lifecycle row lock serializes admission and the audit is committed with the run.
+type taskProgressAdmission struct {
+	Kind        string `json:"kind"`
+	Head        string `json:"head"`
+	Evidence    string `json:"evidence,omitempty"`
+	ExecutionID string `json:"executionId,omitempty"`
+	Count       int64  `json:"count"`
+	Budget      int64  `json:"budget"`
+}
+
+// taskProgressInput preserves the original message and names the milestone that admitted this turn.
+func taskProgressInput(input string, progress *taskProgressAdmission) string {
+	if progress == nil {
+		return input
+	}
+	action := ""
+	switch progress.Kind {
+	case "writer-request-review":
+		action = "The current published or authorized head needs an independent review. Reconcile publication and request review of this head using the normal tools and permissions."
+	case "writer":
+		action = "A stored passing independent review is available for this head. Read the review and continue the normal delivery of this head."
+	case "review":
+		action = "Review this exact head independently using the normal review and publishing rules."
+	default:
+		return input
+	}
+	return input + "\n\n[Fleet delivery progress] Head " + progress.Head + ". " + action
+}
+
+// progressFreshOpenDelivery only inspects an already completed delivery read; it
+// never performs provider I/O while admission holds GLOBAL. Unknown is refused.
+func progressFreshOpenDelivery(project string, pr db.TaskLatestPublishedPRRow, now time.Time) bool {
+	deliveryMu.Lock()
+	defer deliveryMu.Unlock()
+	match := false
+	for _, repo := range deliveryLast.repos {
+		if repo == nil || repo.problem != "" || !slices.Contains(repo.projects, project) {
+			continue
+		}
+		start := repo.ci.OpenListStartedAt
+		if start.IsZero() || now.Before(start) || now.Sub(start) > reviewLiveMaxAge {
+			continue
+		}
+		for _, it := range repo.items {
+			if !strings.EqualFold(deref(it.Provider), pr.Provider) ||
+				!strings.EqualFold(deref(it.Host), pr.Host) || !strings.EqualFold(it.Repo, pr.Repo) || it.Number != pr.Number {
+				continue
+			}
+			if deref(it.Branch) != pr.Branch || !strings.EqualFold(deref(it.HeadSha), pr.HeadSha) || !openRecoveryDeliveryStage(it.Stage) {
+				return false
+			}
+			match = true
+		}
+	}
+	return match
+}
+
+func taskProgressReviewAdmission(q *Request, s *agentSession, t db.Task) (*taskProgressAdmission, error) {
+	// Bound the automatic extension so a stream of changing heads cannot run indefinitely.
+	const maxProgressTurns = 4
+	if t.State == db.TaskStatePaused || t.HeldBy != nil {
+		return nil, nil // a pause or Hold keeps its authority
+	}
+	if t.TombstonedAt != nil || t.State == db.TaskStateCompleted || t.State == db.TaskStateCancelled || t.State == db.TaskStateFailed {
+		return nil, nil // only an open task continues
+	}
+	used, err := q.db().TaskAutomaticProgressSpends(q.ctx(), t.ID)
+	if err != nil || used >= maxProgressTurns {
+		return nil, err
+	}
+	project := firstString(deref(t.ProjectID), s.ProjectID)
+	pr, open, err := liveReviewConvergencePR(q, t.ID, project)
+	if err != nil || !open {
+		return nil, err
+	}
+	head := strings.ToLower(pr.HeadSha)
+	// Observed status can include an external push. Only a head backed by the retained
+	// managed publish receipt is evidence of this writer's progress.
+	receipt, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
+	if err != nil {
+		return nil, err
+	}
+	if receipt.SourceExecutionID != pr.SourceExecutionID {
+		return nil, nil
+	}
+	publishedBy, err := q.db().ExecutionByID(q.ctx(), pr.SourceExecutionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	author := deref(publishedBy.SessionID)
+	if author == "" || deref(publishedBy.TaskID) != t.ID {
+		return nil, nil
+	}
+	missingReceipt := !strings.EqualFold(receipt.HeadSha, head)
+	if missingReceipt {
+		authorized, authErr := q.db().TaskProgressAuthorizedHead(q.ctx(), db.TaskProgressAuthorizedHeadParams{TaskID: t.ID, WriterSessionID: author, Branch: pr.Branch, HeadSha: head, Number: strconv.FormatInt(pr.Number, 10), Provider: pr.Provider, Host: pr.Host, Repo: pr.Repo})
+		if authErr != nil || !authorized {
+			return nil, authErr
+		}
+	}
+	if !contract.ValidPublishingSHA(head) {
+		return nil, nil
+	}
+	declined, err := q.db().TaskProgressOwnerDeclined(q.ctx(), db.TaskProgressOwnerDeclinedParams{TaskID: t.ID, HeadSha: head, Number: strconv.FormatInt(pr.Number, 10), Repo: pr.Repo, Branch: pr.Branch, Provider: pr.Provider, Host: pr.Host})
+	if err != nil || declined {
+		return nil, err
+	}
+	// The existing publishing fence: a session superseded by a fresh writer is not the current author.
+	superseded, err := q.db().SessionPublishingSuperseded(q.ctx(), db.SessionPublishingSupersededParams{TaskID: t.ID, ProjectID: project, SessionID: author})
+	if err != nil || superseded {
+		return nil, err
+	}
+	kind, evidence := "review", ""
+	if isSingleRunReviewSession(q, s, project) {
+		if missingReceipt {
+			return nil, nil
+		}
+		if !strings.EqualFold(s.ReviewHead, head) || s.CreatedBySessionID != author {
+			return nil, nil
+		}
+		n, lookupErr := q.db().TaskProgressExistingReview(q.ctx(), db.TaskProgressExistingReviewParams{ProjectID: project, TaskID: t.ID, Head: head})
+		if lookupErr != nil || n != 0 {
+			return nil, lookupErr
+		}
+		evidence = "published-head:" + head + " reviewer-checkout:" + strings.ToLower(s.ReviewHead)
+	} else {
+		if s.ID != author || s.PipelineRunID != "" {
+			return nil, nil
+		}
+		passes, err := q.db().TaskProgressReviewResult(q.ctx(), db.TaskProgressReviewResultParams{
+			TaskID: t.ID, ProjectID: project, WriterSessionID: s.ID, Head: head,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(passes) == 0 {
+			kind = "writer-request-review"
+			n, lookupErr := q.db().TaskProgressExistingReview(q.ctx(), db.TaskProgressExistingReviewParams{
+				ProjectID: project, TaskID: t.ID, Head: head,
+			})
+			if lookupErr != nil || n != 0 {
+				return nil, lookupErr
+			}
+			evidence = "published-head:" + head
+			if missingReceipt {
+				evidence = "authorized-head:" + head
+			}
+		} else {
+			kind = "writer"
+			// Any stored Pass that meets the ordinary independent-review eligibility admits the continuation; the query
+			// binds each reviewer's checkout to the head.
+			for _, id := range passes {
+				if reviewConvergencePassEligible(q, pr, id, head) {
+					evidence = "review-execution:" + id + " head:" + head + " reviewer-checkout:" + head
+					break
+				}
+			}
+			if evidence == "" {
+				return nil, nil
+			}
+		}
+		if missingReceipt && kind != "writer-request-review" {
+			return nil, nil
+		}
+	}
+	n, err := q.db().TaskAutomaticProgressSpent(q.ctx(), db.TaskAutomaticProgressSpentParams{TaskID: t.ID, Kind: kind, Head: head})
+	if err != nil || n != 0 {
+		return nil, err
+	}
+	if !progressFreshOpenDelivery(project, pr, time.Now()) {
+		if kind == "review" {
+			return nil, &progressObservationPending{TaskID: t.ID, Project: project, Provider: pr.Provider, Host: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Head: head, Writer: author}
+		}
+		return nil, nil
+	}
+	return &taskProgressAdmission{Kind: kind, Head: head, Evidence: evidence}, nil
 }
 
 const (
@@ -391,6 +593,21 @@ func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, execu
 	if pending == nil {
 		return nil
 	}
+	if p := pending.progress; p != nil {
+		p.ExecutionID, p.Count, p.Budget = executionID, pending.count+1, pending.budget
+		if err := audit(q, "task:"+pending.task.ID, "run-budget-progress", nil, p,
+			auditExtra{ProjectID: pending.task.ProjectID, Reason: "observed delivery progress admitted one run"}); err != nil {
+			return err
+		}
+		// An open stop Problem shows the live count; a closed one stays closed.
+		if _, err := q.db().ProblemOpenGet(q.ctx(), taskRunBudgetCause(pending.task.ID)); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		return raiseTaskRunBudgetProblem(q, pending.task, pending.budget, p.Count, executionID, true) // never reopens a concurrently closed Problem
+	}
 	if a := pending.approval; a != nil {
 		// Consume the decision in the admission's transaction: a refused or failed admission rolls it back and
 		// leaves it unconsumed, a replayed admission finds it consumed. The Problem stays as raised.
@@ -441,6 +658,13 @@ func reconcileTaskRunBudget(q *Request, t db.Task, budget, count int64, executio
 	}, auditExtra{ProjectID: t.ProjectID, Reason: msg}); err != nil {
 		return err
 	}
+	return raiseTaskRunBudgetProblem(q, t, budget, count, executionID, false)
+}
+
+// raiseTaskRunBudgetProblem writes the stop's Problem with the live count and its evidence.
+func raiseTaskRunBudgetProblem(q *Request, t db.Task, budget, count int64, executionID string, keepClosed bool) error {
+	cause := taskRunBudgetCause(t.ID)
+	msg := taskRunBudgetMessage(count)
 	kinds, err := unscoped(q, func() ([]db.TaskAgentRunKindsRow, error) { return q.db().TaskAgentRunKinds(q.ctx(), t.ID) })
 	if err != nil {
 		return err
@@ -457,6 +681,7 @@ func reconcileTaskRunBudget(q *Request, t db.Task, budget, count int64, executio
 		ProjectID:   deref(t.ProjectID),
 		Text:        fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, budget),
 		RefreshText: true,
+		KeepClosed:  keepClosed,
 		Data:        data,
 	})
 	return err

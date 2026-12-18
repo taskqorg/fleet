@@ -62,6 +62,9 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			}
 		}
 	}
+	if err := armProgressReconsiderationsFromCompleteLists(q, repos); err != nil {
+		return err
+	}
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -211,6 +214,11 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObserv
 		}
 		landing.URL = *t.Code
 		if err := wakeLandedProblemFixes(q, []string{*t.ProjectID}, []deliveryMergedPR{landing}); err != nil {
+			return err
+		}
+	}
+	if len(sourceObservation) > 0 {
+		if err := armProgressReconsiderations(q, t, incoming, sourceObservation[0]); err != nil {
 			return err
 		}
 	}

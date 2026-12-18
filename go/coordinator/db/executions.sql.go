@@ -1031,7 +1031,7 @@ func (q *Queries) TaskEnvironmentBlockers(ctx context.Context, taskID *string) (
 
 const taskRunBudgetAuditedCount = `-- name: TaskRunBudgetAuditedCount :one
 SELECT coalesce((SELECT (a.value->>'count')::bigint FROM audit_log a
-  WHERE a.target = 'task:' || $1::text AND a.field IN ('run-budget', 'run-budget-single-run')
+  WHERE a.target = 'task:' || $1::text AND a.field IN ('run-budget', 'run-budget-single-run', 'run-budget-progress')
    AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = a.target AND b.field = 'run-budget-cleared'), 0)
   ORDER BY a.seq DESC LIMIT 1), -1)::bigint
 `

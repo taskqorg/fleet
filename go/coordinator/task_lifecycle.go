@@ -441,6 +441,17 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	case "reply":
 		disposition, due, err = deliverTaskReply(q, now, w)
 	case "task":
+		if strings.HasPrefix(w.ID, "progress-timeout:") {
+			disposition, due, err = progressObservationTimeout(q, now, w)
+			break
+		}
+		if strings.HasPrefix(w.ID, "progress-review:") {
+			disposition, err = evaluateProgressReconsideration(q, w)
+			if err == nil && disposition != "progress observation pending" && w.TaskID != nil {
+				err = problemClose(q, progressObservationCause(*w.TaskID, w.ID))
+			}
+			break
+		}
 		q.reviewReplanWake = c
 		disposition, due, err = decideTaskAction(q, now, w)
 		if c.Call != nil {

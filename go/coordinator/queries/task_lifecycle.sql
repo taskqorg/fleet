@@ -1387,3 +1387,165 @@ FROM audit_log
 WHERE target = 'task:' || sqlc.arg(task_id)::text AND field = 'run-budget-single-run'
   AND value->>'questionId' = sqlc.arg(question_id)::text AND value->>'head' = sqlc.arg(head)::text
 ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskProgressReviewResult :many
+SELECT w.execution_id FROM review_result_work w
+JOIN execution e ON e.id = w.execution_id
+JOIN session s ON s.id = e.session_id
+JOIN artifact a ON a.id = w.artifact_id
+WHERE e.project_id = sqlc.arg(project_id)::text
+  AND (e.task_id = sqlc.arg(task_id)::text OR e.review_task_id = sqlc.arg(task_id)::text
+       OR s.task_id = sqlc.arg(task_id)::text OR s.payload->>'reviewTaskId' = sqlc.arg(task_id)::text)
+  AND (e.task_id IS NULL OR e.task_id = sqlc.arg(task_id)::text)
+  AND (e.review_task_id IS NULL OR e.review_task_id = sqlc.arg(task_id)::text)
+  AND (s.task_id IS NULL OR s.task_id = sqlc.arg(task_id)::text)
+  AND COALESCE(s.payload->>'reviewTaskId', '') IN ('', sqlc.arg(task_id)::text)
+  AND s.created_by_session_id = sqlc.arg(writer_session_id)::text
+  AND lower(s.payload->>'reviewHead') = sqlc.arg(head)::text
+  AND w.review_head = sqlc.arg(head)::text AND w.verdict = 'pass'
+  AND a.state = 'stored' AND a.tombstoned_at IS NULL AND e.tombstoned_at IS NULL
+ORDER BY w.execution_id;
+
+-- name: TaskAutomaticProgressSpends :one
+SELECT count(*)::bigint FROM audit_log
+WHERE target = 'task:' || sqlc.arg(task_id)::text AND field = 'run-budget-progress';
+
+-- name: TaskAutomaticProgressSpent :one
+SELECT count(*)::bigint FROM audit_log
+WHERE target = 'task:' || sqlc.arg(task_id)::text AND field = 'run-budget-progress'
+ AND value->>'kind' = sqlc.arg(kind)::text AND value->>'head' = sqlc.arg(head)::text;
+
+-- name: TaskProgressExistingReview :one
+SELECT count(*)::bigint FROM execution e JOIN session s ON s.id=e.session_id
+WHERE e.project_id=sqlc.arg(project_id)::text AND e.kind='agent_run'
+  AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
+  AND (e.review_task_id=sqlc.arg(task_id)::text OR s.payload->>'reviewTaskId'=sqlc.arg(task_id)::text OR e.task_id=sqlc.arg(task_id)::text OR s.task_id=sqlc.arg(task_id)::text)
+  AND lower(s.payload->>'reviewHead')=sqlc.arg(head)::text;
+
+-- name: TaskProgressOwnerDeclined :one
+-- A refusal binds to the task, PR and head it was answered for: the PR and head of the task's latest publication
+-- receipt or authorized push at its answered_at, narrowed by a head the decision text names (a 40-character head
+-- directly; a shorter hex token with a letter must prefix that head; digits alone name nothing).
+SELECT EXISTS (SELECT 1 FROM question q
+  CROSS JOIN LATERAL (
+    SELECT lower(a.value->>'repo') AS repo, lower(a.value->>'provider') AS provider, lower(a.value->>'host') AS host, a.value->>'number' AS number,
+      a.value->>'branch' AS branch, lower(a.value->>'headSha') AS head, a.at
+    FROM audit_log a
+    WHERE a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
+      AND COALESCE(a.value->>'outcome','completed')='completed' AND COALESCE(a.value->>'error','')=''
+      AND COALESCE(a.value->>'number','') ~ '^[0-9]+$' AND a.at <= q.answered_at
+      AND (a.value->>'sourceExecutionId' IN (SELECT id FROM execution WHERE task_id=sqlc.arg(task_id)::text)
+        OR a.value->>'executionId' IN (SELECT id FROM execution WHERE task_id=sqlc.arg(task_id)::text))
+    ORDER BY a.at DESC, a.seq DESC LIMIT 1) receipt
+  CROSS JOIN LATERAL (
+    SELECT x.head FROM (
+      SELECT receipt.head, receipt.at
+      UNION ALL
+      SELECT lower(a.value->>'head'), a.at FROM audit_log a JOIN execution e ON a.target='execution:'||e.id
+        WHERE e.task_id=sqlc.arg(task_id)::text AND a.project_id=e.project_id AND a.field='publishing_intent'
+          AND a.value->>'action' IN ('publish_draft','republish_draft') AND a.value->>'number'=receipt.number
+          AND a.value->>'branch'=receipt.branch AND a.at >= receipt.at
+          AND EXISTS (SELECT 1 FROM command c WHERE c.id=a.value->>'commandId'
+            AND c.tombstoned_at IS NULL AND c.project_id=e.project_id
+            AND ((c.kind='publishing'
+              AND lower(c.payload->'payload'->>'repo')=receipt.repo
+              AND lower(c.payload->'payload'->>'provider')=receipt.provider
+              AND lower(c.payload->'payload'->>'host')=receipt.host
+              AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number))
+              OR (c.kind IN ('start','input') AND c.execution_id=e.id AND e.project_id='fleet'
+                AND receipt.provider='github' AND receipt.host='github.com' AND receipt.repo='taskqorg/fleet')))
+      UNION ALL
+      SELECT lower(c.payload->'payload'->>'expectedHeadSha'), c.updated_at FROM command c
+        JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
+        WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=c.project_id AND c.kind='publishing'
+          AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
+          AND c.payload->'payload'->>'action'='publish_draft'
+          AND c.payload->'payload'->>'branch'=receipt.branch
+          AND lower(c.payload->'payload'->>'repo')=receipt.repo
+          AND lower(c.payload->'payload'->>'provider')=receipt.provider
+          AND lower(c.payload->'payload'->>'host')=receipt.host
+          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number) AND c.updated_at >= receipt.at
+    ) x WHERE x.at <= q.answered_at AND COALESCE(x.head,'') <> '' ORDER BY x.at DESC LIMIT 1) w
+  CROSS JOIN LATERAL (
+    SELECT array(SELECT m[1] FROM regexp_matches(lower(q.text), '\y((?=[0-9]*[a-f])[0-9a-f]{7,40})\y', 'g') m) AS toks) t
+  WHERE q.task_id=sqlc.arg(task_id)::text
+  AND q.state='answered' AND q.tombstoned_at IS NULL AND q.kind='operator_decision'
+  AND q.data->>'escalation'='authority' AND q.options ?| array['Allow one writer turn','Allow one exact-head review']
+  AND q.answer NOT IN ('Allow one writer turn','Allow one exact-head review')
+  AND receipt.repo=lower(sqlc.arg(repo)::text) AND receipt.provider=lower(sqlc.arg(provider)::text)
+  AND receipt.host=lower(sqlc.arg(host)::text) AND receipt.number=sqlc.arg(number)::text
+  AND receipt.branch=sqlc.arg(branch)::text
+  AND CASE
+    WHEN EXISTS (SELECT 1 FROM unnest(t.toks) tok WHERE length(tok)=40) THEN sqlc.arg(head_sha)::text = ANY(t.toks)
+    WHEN cardinality(t.toks) > 0 THEN
+      EXISTS (SELECT 1 FROM unnest(t.toks) tok WHERE sqlc.arg(head_sha)::text LIKE tok||'%')
+      AND (w.head=sqlc.arg(head_sha)::text OR EXISTS (
+        SELECT 1 FROM command c JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
+        WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=c.project_id AND c.kind='publishing'
+          AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
+          AND c.payload->'payload'->>'action'='publish_draft'
+          AND c.payload->'payload'->>'branch'=receipt.branch
+          AND lower(c.payload->'payload'->>'repo')=receipt.repo
+          AND lower(c.payload->'payload'->>'provider')=receipt.provider
+          AND lower(c.payload->'payload'->>'host')=receipt.host
+          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number)
+          AND lower(c.payload->'payload'->>'expectedHeadSha')=sqlc.arg(head_sha)::text
+          AND c.updated_at > q.answered_at
+          AND NOT EXISTS (SELECT 1 FROM execution job WHERE job.id=c.execution_id AND job.kind='host_job'
+            AND job.data->>'createdAt' ~ '^[0-9]{1,15}$'
+            AND to_timestamp((job.data->>'createdAt')::double precision / 1000) > q.answered_at)
+      ))
+    ELSE w.head=sqlc.arg(head_sha)::text OR EXISTS (
+      SELECT 1 FROM command c JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
+      WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=c.project_id AND c.kind='publishing'
+        AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
+        AND c.payload->'payload'->>'action'='publish_draft'
+        AND c.payload->'payload'->>'branch'=receipt.branch
+          AND lower(c.payload->'payload'->>'repo')=receipt.repo
+          AND lower(c.payload->'payload'->>'provider')=receipt.provider
+          AND lower(c.payload->'payload'->>'host')=receipt.host
+          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number)
+        AND lower(c.payload->'payload'->>'expectedHeadSha')=sqlc.arg(head_sha)::text
+        AND c.updated_at > q.answered_at
+          AND NOT EXISTS (SELECT 1 FROM execution job WHERE job.id=c.execution_id AND job.kind='host_job'
+            AND job.data->>'createdAt' ~ '^[0-9]{1,15}$'
+            AND to_timestamp((job.data->>'createdAt')::double precision / 1000) > q.answered_at)
+    ) END)::boolean;
+
+-- name: TaskProgressReconsiderationInsert :exec
+-- Park an authenticated request until a source-backed matching poll arms it.
+INSERT INTO task_wake(id,kind,source_id,task_id,project_id,cursor_id,disposition)
+VALUES(sqlc.arg(id)::text,'task',sqlc.arg(task_id)::text,sqlc.arg(task_id)::text,sqlc.arg(project_id)::text,sqlc.arg(audit_id)::text,'progress observation pending')
+ON CONFLICT (id) DO NOTHING;
+
+-- name: TaskProgressReconsiderationPending :many
+SELECT w.* FROM audit_log a JOIN task_wake w ON w.id=a.value->>'wakeId' AND w.cursor_id=a.id
+WHERE a.target='task:'||sqlc.arg(task_id)::text AND a.project_id=sqlc.arg(project_id)::text
+ AND w.task_id=sqlc.arg(task_id)::text AND w.project_id=sqlc.arg(project_id)::text
+ AND w.kind='task' AND w.id LIKE 'progress-review:%' AND w.disposition='progress observation pending'
+ AND a.field='run-budget-progress-pending' AND a.value->'binding'->>'Provider'=sqlc.arg(provider)::text
+ AND lower(a.value->'binding'->>'Host')=lower(sqlc.arg(host)::text)
+ AND lower(a.value->'binding'->>'Repo')=lower(sqlc.arg(repo)::text)
+ AND a.value->'binding'->>'Number'=sqlc.arg(number)::text
+ORDER BY w.created_at,w.id LIMIT 64;
+
+-- name: TaskProgressReconsiderationArm :execrows
+UPDATE task_wake SET disposition=NULL,revision=revision+1,next_attempt_at=now(),attempts=0,last_error=NULL
+WHERE id=sqlc.arg(id)::text AND disposition='progress observation pending';
+
+-- name: TaskProgressReconsiderationAudit :one
+SELECT * FROM audit_log WHERE id=sqlc.arg(id)::text AND field='run-budget-progress-pending';
+
+-- name: TaskProgressReconsiderationRepoPending :many
+SELECT w.* FROM task_wake w JOIN audit_log a ON a.id=w.cursor_id AND a.value->>'wakeId'=w.id
+WHERE w.project_id=sqlc.arg(project_id)::text AND w.kind='task' AND w.disposition='progress observation pending'
+ AND a.project_id=w.project_id AND a.target='task:'||w.task_id AND a.field='run-budget-progress-pending'
+ AND a.value->'binding'->>'Provider'=sqlc.arg(provider)::text
+ AND lower(a.value->'binding'->>'Host')=lower(sqlc.arg(host)::text)
+ AND lower(a.value->'binding'->>'Repo')=lower(sqlc.arg(repo)::text)
+ORDER BY w.id LIMIT 64;
+
+-- name: TaskProgressReconsiderationTimeoutInsert :exec
+INSERT INTO task_wake(id,kind,source_id,project_id,next_attempt_at)
+VALUES(sqlc.arg(id)::text,'task',sqlc.arg(source_id)::text,sqlc.arg(project_id)::text,sqlc.arg(next_attempt_at)::timestamptz)
+ON CONFLICT (id) DO NOTHING;

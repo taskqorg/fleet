@@ -894,8 +894,8 @@ func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestP
 				continue
 			}
 			at := dr.ci.ReadAt
-			if it.Stage != contract.DeliveryStageMerged && !dr.ci.OpenListReadAt.IsZero() {
-				at = dr.ci.OpenListReadAt
+			if it.Stage != contract.DeliveryStageMerged {
+				at = dr.ci.OpenListStartedAt
 			}
 			if at.After(observedAt) && deref(it.HeadSha) != "" {
 				switch {

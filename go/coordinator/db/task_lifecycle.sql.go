@@ -423,6 +423,37 @@ func (q *Queries) TaskAutomaticOverdue(ctx context.Context, limit int32) ([]stri
 	return items, nil
 }
 
+const taskAutomaticProgressSpends = `-- name: TaskAutomaticProgressSpends :one
+SELECT count(*)::bigint FROM audit_log
+WHERE target = 'task:' || $1::text AND field = 'run-budget-progress'
+`
+
+func (q *Queries) TaskAutomaticProgressSpends(ctx context.Context, taskID string) (int64, error) {
+	row := q.db.QueryRow(ctx, taskAutomaticProgressSpends, taskID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskAutomaticProgressSpent = `-- name: TaskAutomaticProgressSpent :one
+SELECT count(*)::bigint FROM audit_log
+WHERE target = 'task:' || $1::text AND field = 'run-budget-progress'
+ AND value->>'kind' = $2::text AND value->>'head' = $3::text
+`
+
+type TaskAutomaticProgressSpentParams struct {
+	TaskID string
+	Kind   string
+	Head   string
+}
+
+func (q *Queries) TaskAutomaticProgressSpent(ctx context.Context, arg TaskAutomaticProgressSpentParams) (int64, error) {
+	row := q.db.QueryRow(ctx, taskAutomaticProgressSpent, arg.TaskID, arg.Kind, arg.Head)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskAutomaticStartAllowed = `-- name: TaskAutomaticStartAllowed :one
 SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
  AND CASE WHEN a.verification_key IS NOT NULL
@@ -2218,6 +2249,396 @@ func (q *Queries) TaskProblemWake(ctx context.Context, problemIds []string) ([]s
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskProgressExistingReview = `-- name: TaskProgressExistingReview :one
+SELECT count(*)::bigint FROM execution e JOIN session s ON s.id=e.session_id
+WHERE e.project_id=$1::text AND e.kind='agent_run'
+  AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
+  AND (e.review_task_id=$2::text OR s.payload->>'reviewTaskId'=$2::text OR e.task_id=$2::text OR s.task_id=$2::text)
+  AND lower(s.payload->>'reviewHead')=$3::text
+`
+
+type TaskProgressExistingReviewParams struct {
+	ProjectID string
+	TaskID    string
+	Head      string
+}
+
+func (q *Queries) TaskProgressExistingReview(ctx context.Context, arg TaskProgressExistingReviewParams) (int64, error) {
+	row := q.db.QueryRow(ctx, taskProgressExistingReview, arg.ProjectID, arg.TaskID, arg.Head)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskProgressOwnerDeclined = `-- name: TaskProgressOwnerDeclined :one
+SELECT EXISTS (SELECT 1 FROM question q
+  CROSS JOIN LATERAL (
+    SELECT lower(a.value->>'repo') AS repo, lower(a.value->>'provider') AS provider, lower(a.value->>'host') AS host, a.value->>'number' AS number,
+      a.value->>'branch' AS branch, lower(a.value->>'headSha') AS head, a.at
+    FROM audit_log a
+    WHERE a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
+      AND COALESCE(a.value->>'outcome','completed')='completed' AND COALESCE(a.value->>'error','')=''
+      AND COALESCE(a.value->>'number','') ~ '^[0-9]+$' AND a.at <= q.answered_at
+      AND (a.value->>'sourceExecutionId' IN (SELECT id FROM execution WHERE task_id=$1::text)
+        OR a.value->>'executionId' IN (SELECT id FROM execution WHERE task_id=$1::text))
+    ORDER BY a.at DESC, a.seq DESC LIMIT 1) receipt
+  CROSS JOIN LATERAL (
+    SELECT x.head FROM (
+      SELECT receipt.head, receipt.at
+      UNION ALL
+      SELECT lower(a.value->>'head'), a.at FROM audit_log a JOIN execution e ON a.target='execution:'||e.id
+        WHERE e.task_id=$1::text AND a.project_id=e.project_id AND a.field='publishing_intent'
+          AND a.value->>'action' IN ('publish_draft','republish_draft') AND a.value->>'number'=receipt.number
+          AND a.value->>'branch'=receipt.branch AND a.at >= receipt.at
+          AND EXISTS (SELECT 1 FROM command c WHERE c.id=a.value->>'commandId'
+            AND c.tombstoned_at IS NULL AND c.project_id=e.project_id
+            AND ((c.kind='publishing'
+              AND lower(c.payload->'payload'->>'repo')=receipt.repo
+              AND lower(c.payload->'payload'->>'provider')=receipt.provider
+              AND lower(c.payload->'payload'->>'host')=receipt.host
+              AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number))
+              OR (c.kind IN ('start','input') AND c.execution_id=e.id AND e.project_id='fleet'
+                AND receipt.provider='github' AND receipt.host='github.com' AND receipt.repo='taskqorg/fleet')))
+      UNION ALL
+      SELECT lower(c.payload->'payload'->>'expectedHeadSha'), c.updated_at FROM command c
+        JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
+        WHERE e.task_id=$1::text AND e.project_id=c.project_id AND c.kind='publishing'
+          AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
+          AND c.payload->'payload'->>'action'='publish_draft'
+          AND c.payload->'payload'->>'branch'=receipt.branch
+          AND lower(c.payload->'payload'->>'repo')=receipt.repo
+          AND lower(c.payload->'payload'->>'provider')=receipt.provider
+          AND lower(c.payload->'payload'->>'host')=receipt.host
+          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number) AND c.updated_at >= receipt.at
+    ) x WHERE x.at <= q.answered_at AND COALESCE(x.head,'') <> '' ORDER BY x.at DESC LIMIT 1) w
+  CROSS JOIN LATERAL (
+    SELECT array(SELECT m[1] FROM regexp_matches(lower(q.text), '\y((?=[0-9]*[a-f])[0-9a-f]{7,40})\y', 'g') m) AS toks) t
+  WHERE q.task_id=$1::text
+  AND q.state='answered' AND q.tombstoned_at IS NULL AND q.kind='operator_decision'
+  AND q.data->>'escalation'='authority' AND q.options ?| array['Allow one writer turn','Allow one exact-head review']
+  AND q.answer NOT IN ('Allow one writer turn','Allow one exact-head review')
+  AND receipt.repo=lower($2::text) AND receipt.provider=lower($3::text)
+  AND receipt.host=lower($4::text) AND receipt.number=$5::text
+  AND receipt.branch=$6::text
+  AND CASE
+    WHEN EXISTS (SELECT 1 FROM unnest(t.toks) tok WHERE length(tok)=40) THEN $7::text = ANY(t.toks)
+    WHEN cardinality(t.toks) > 0 THEN
+      EXISTS (SELECT 1 FROM unnest(t.toks) tok WHERE $7::text LIKE tok||'%')
+      AND (w.head=$7::text OR EXISTS (
+        SELECT 1 FROM command c JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
+        WHERE e.task_id=$1::text AND e.project_id=c.project_id AND c.kind='publishing'
+          AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
+          AND c.payload->'payload'->>'action'='publish_draft'
+          AND c.payload->'payload'->>'branch'=receipt.branch
+          AND lower(c.payload->'payload'->>'repo')=receipt.repo
+          AND lower(c.payload->'payload'->>'provider')=receipt.provider
+          AND lower(c.payload->'payload'->>'host')=receipt.host
+          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number)
+          AND lower(c.payload->'payload'->>'expectedHeadSha')=$7::text
+          AND c.updated_at > q.answered_at
+          AND NOT EXISTS (SELECT 1 FROM execution job WHERE job.id=c.execution_id AND job.kind='host_job'
+            AND job.data->>'createdAt' ~ '^[0-9]{1,15}$'
+            AND to_timestamp((job.data->>'createdAt')::double precision / 1000) > q.answered_at)
+      ))
+    ELSE w.head=$7::text OR EXISTS (
+      SELECT 1 FROM command c JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
+      WHERE e.task_id=$1::text AND e.project_id=c.project_id AND c.kind='publishing'
+        AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
+        AND c.payload->'payload'->>'action'='publish_draft'
+        AND c.payload->'payload'->>'branch'=receipt.branch
+          AND lower(c.payload->'payload'->>'repo')=receipt.repo
+          AND lower(c.payload->'payload'->>'provider')=receipt.provider
+          AND lower(c.payload->'payload'->>'host')=receipt.host
+          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number)
+        AND lower(c.payload->'payload'->>'expectedHeadSha')=$7::text
+        AND c.updated_at > q.answered_at
+          AND NOT EXISTS (SELECT 1 FROM execution job WHERE job.id=c.execution_id AND job.kind='host_job'
+            AND job.data->>'createdAt' ~ '^[0-9]{1,15}$'
+            AND to_timestamp((job.data->>'createdAt')::double precision / 1000) > q.answered_at)
+    ) END)::boolean
+`
+
+type TaskProgressOwnerDeclinedParams struct {
+	TaskID   string
+	Repo     string
+	Provider string
+	Host     string
+	Number   string
+	Branch   string
+	HeadSha  string
+}
+
+// A refusal binds to the task, PR and head it was answered for: the PR and head of the task's latest publication
+// receipt or authorized push at its answered_at, narrowed by a head the decision text names (a 40-character head
+// directly; a shorter hex token with a letter must prefix that head; digits alone name nothing).
+func (q *Queries) TaskProgressOwnerDeclined(ctx context.Context, arg TaskProgressOwnerDeclinedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskProgressOwnerDeclined,
+		arg.TaskID,
+		arg.Repo,
+		arg.Provider,
+		arg.Host,
+		arg.Number,
+		arg.Branch,
+		arg.HeadSha,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskProgressReconsiderationArm = `-- name: TaskProgressReconsiderationArm :execrows
+UPDATE task_wake SET disposition=NULL,revision=revision+1,next_attempt_at=now(),attempts=0,last_error=NULL
+WHERE id=$1::text AND disposition='progress observation pending'
+`
+
+func (q *Queries) TaskProgressReconsiderationArm(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, taskProgressReconsiderationArm, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const taskProgressReconsiderationAudit = `-- name: TaskProgressReconsiderationAudit :one
+SELECT id, target, field, previous, value, actor, on_behalf_of, holder, project_id, at, payload, seq FROM audit_log WHERE id=$1::text AND field='run-budget-progress-pending'
+`
+
+func (q *Queries) TaskProgressReconsiderationAudit(ctx context.Context, id string) (AuditLog, error) {
+	row := q.db.QueryRow(ctx, taskProgressReconsiderationAudit, id)
+	var i AuditLog
+	err := row.Scan(
+		&i.ID,
+		&i.Target,
+		&i.Field,
+		&i.Previous,
+		&i.Value,
+		&i.Actor,
+		&i.OnBehalfOf,
+		&i.Holder,
+		&i.ProjectID,
+		&i.At,
+		&i.Payload,
+		&i.Seq,
+	)
+	return i, err
+}
+
+const taskProgressReconsiderationInsert = `-- name: TaskProgressReconsiderationInsert :exec
+INSERT INTO task_wake(id,kind,source_id,task_id,project_id,cursor_id,disposition)
+VALUES($1::text,'task',$2::text,$2::text,$3::text,$4::text,'progress observation pending')
+ON CONFLICT (id) DO NOTHING
+`
+
+type TaskProgressReconsiderationInsertParams struct {
+	ID        string
+	TaskID    string
+	ProjectID string
+	AuditID   string
+}
+
+// Park an authenticated request until a source-backed matching poll arms it.
+func (q *Queries) TaskProgressReconsiderationInsert(ctx context.Context, arg TaskProgressReconsiderationInsertParams) error {
+	_, err := q.db.Exec(ctx, taskProgressReconsiderationInsert,
+		arg.ID,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.AuditID,
+	)
+	return err
+}
+
+const taskProgressReconsiderationPending = `-- name: TaskProgressReconsiderationPending :many
+SELECT w.id, w.kind, w.source_id, w.task_id, w.project_id, w.revision, w.created_at, w.next_attempt_at, w.attempts, w.last_error, w.disposition, w.cursor_id, w.wait_reason FROM audit_log a JOIN task_wake w ON w.id=a.value->>'wakeId' AND w.cursor_id=a.id
+WHERE a.target='task:'||$1::text AND a.project_id=$2::text
+ AND w.task_id=$1::text AND w.project_id=$2::text
+ AND w.kind='task' AND w.id LIKE 'progress-review:%' AND w.disposition='progress observation pending'
+ AND a.field='run-budget-progress-pending' AND a.value->'binding'->>'Provider'=$3::text
+ AND lower(a.value->'binding'->>'Host')=lower($4::text)
+ AND lower(a.value->'binding'->>'Repo')=lower($5::text)
+ AND a.value->'binding'->>'Number'=$6::text
+ORDER BY w.created_at,w.id LIMIT 64
+`
+
+type TaskProgressReconsiderationPendingParams struct {
+	TaskID    string
+	ProjectID string
+	Provider  string
+	Host      string
+	Repo      string
+	Number    string
+}
+
+func (q *Queries) TaskProgressReconsiderationPending(ctx context.Context, arg TaskProgressReconsiderationPendingParams) ([]TaskWake, error) {
+	rows, err := q.db.Query(ctx, taskProgressReconsiderationPending,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Provider,
+		arg.Host,
+		arg.Repo,
+		arg.Number,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskWake
+	for rows.Next() {
+		var i TaskWake
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.SourceID,
+			&i.TaskID,
+			&i.ProjectID,
+			&i.Revision,
+			&i.CreatedAt,
+			&i.NextAttemptAt,
+			&i.Attempts,
+			&i.LastError,
+			&i.Disposition,
+			&i.CursorID,
+			&i.WaitReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskProgressReconsiderationRepoPending = `-- name: TaskProgressReconsiderationRepoPending :many
+SELECT w.id, w.kind, w.source_id, w.task_id, w.project_id, w.revision, w.created_at, w.next_attempt_at, w.attempts, w.last_error, w.disposition, w.cursor_id, w.wait_reason FROM task_wake w JOIN audit_log a ON a.id=w.cursor_id AND a.value->>'wakeId'=w.id
+WHERE w.project_id=$1::text AND w.kind='task' AND w.disposition='progress observation pending'
+ AND a.project_id=w.project_id AND a.target='task:'||w.task_id AND a.field='run-budget-progress-pending'
+ AND a.value->'binding'->>'Provider'=$2::text
+ AND lower(a.value->'binding'->>'Host')=lower($3::text)
+ AND lower(a.value->'binding'->>'Repo')=lower($4::text)
+ORDER BY w.id LIMIT 64
+`
+
+type TaskProgressReconsiderationRepoPendingParams struct {
+	ProjectID string
+	Provider  string
+	Host      string
+	Repo      string
+}
+
+func (q *Queries) TaskProgressReconsiderationRepoPending(ctx context.Context, arg TaskProgressReconsiderationRepoPendingParams) ([]TaskWake, error) {
+	rows, err := q.db.Query(ctx, taskProgressReconsiderationRepoPending,
+		arg.ProjectID,
+		arg.Provider,
+		arg.Host,
+		arg.Repo,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskWake
+	for rows.Next() {
+		var i TaskWake
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.SourceID,
+			&i.TaskID,
+			&i.ProjectID,
+			&i.Revision,
+			&i.CreatedAt,
+			&i.NextAttemptAt,
+			&i.Attempts,
+			&i.LastError,
+			&i.Disposition,
+			&i.CursorID,
+			&i.WaitReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskProgressReconsiderationTimeoutInsert = `-- name: TaskProgressReconsiderationTimeoutInsert :exec
+INSERT INTO task_wake(id,kind,source_id,project_id,next_attempt_at)
+VALUES($1::text,'task',$2::text,$3::text,$4::timestamptz)
+ON CONFLICT (id) DO NOTHING
+`
+
+type TaskProgressReconsiderationTimeoutInsertParams struct {
+	ID            string
+	SourceID      string
+	ProjectID     string
+	NextAttemptAt pgtype.Timestamptz
+}
+
+func (q *Queries) TaskProgressReconsiderationTimeoutInsert(ctx context.Context, arg TaskProgressReconsiderationTimeoutInsertParams) error {
+	_, err := q.db.Exec(ctx, taskProgressReconsiderationTimeoutInsert,
+		arg.ID,
+		arg.SourceID,
+		arg.ProjectID,
+		arg.NextAttemptAt,
+	)
+	return err
+}
+
+const taskProgressReviewResult = `-- name: TaskProgressReviewResult :many
+SELECT w.execution_id FROM review_result_work w
+JOIN execution e ON e.id = w.execution_id
+JOIN session s ON s.id = e.session_id
+JOIN artifact a ON a.id = w.artifact_id
+WHERE e.project_id = $1::text
+  AND (e.task_id = $2::text OR e.review_task_id = $2::text
+       OR s.task_id = $2::text OR s.payload->>'reviewTaskId' = $2::text)
+  AND (e.task_id IS NULL OR e.task_id = $2::text)
+  AND (e.review_task_id IS NULL OR e.review_task_id = $2::text)
+  AND (s.task_id IS NULL OR s.task_id = $2::text)
+  AND COALESCE(s.payload->>'reviewTaskId', '') IN ('', $2::text)
+  AND s.created_by_session_id = $3::text
+  AND lower(s.payload->>'reviewHead') = $4::text
+  AND w.review_head = $4::text AND w.verdict = 'pass'
+  AND a.state = 'stored' AND a.tombstoned_at IS NULL AND e.tombstoned_at IS NULL
+ORDER BY w.execution_id
+`
+
+type TaskProgressReviewResultParams struct {
+	ProjectID       string
+	TaskID          string
+	WriterSessionID string
+	Head            string
+}
+
+func (q *Queries) TaskProgressReviewResult(ctx context.Context, arg TaskProgressReviewResultParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskProgressReviewResult,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.WriterSessionID,
+		arg.Head,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var execution_id string
+		if err := rows.Scan(&execution_id); err != nil {
+			return nil, err
+		}
+		items = append(items, execution_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
