@@ -436,9 +436,13 @@ func taskProgressReviewAdmission(q *Request, s *agentSession, t db.Task) (*taskP
 	if err != nil || n != 0 {
 		return nil, err
 	}
-	binding := progressObservationPending{TaskID: t.ID, Project: project, Provider: pr.Provider, Host: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Head: head, Writer: author}
-	if q.budgetReview != nil && q.budgetReview.Progress != nil && binding != *q.budgetReview.Progress {
-		return nil, fail(409, "The retained review request no longer matches the published change")
+	binding := progressBindingFor(t.ID, project, author, pr)
+	expected := q.retainedProgressReview
+	if q.budgetReview != nil && q.budgetReview.Progress != nil {
+		expected = q.budgetReview.Progress
+	}
+	if expected != nil && binding != *expected {
+		return nil, fail(409, retainedProgressChange)
 	}
 	if !progressFreshOpenDelivery(project, pr, time.Now()) {
 		if kind == "review" {

@@ -586,8 +586,9 @@ type Request struct {
 	// Delivery supersession observations are local to the write being admitted.
 	deliveryPublications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
 
-	budgetReview           *budgetReviewContinuation // Fleet owns admission of a retained review request
-	deferConvergenceRecord func(func())              // run the refusal record after the outer transaction releases its locks
+	budgetReview           *budgetReviewContinuation   // Fleet owns admission of a retained review request
+	retainedProgressReview *progressObservationPending // managed retry preserves its retained publication identity
+	deferConvergenceRecord func(func())                // run the refusal record after the outer transaction releases its locks
 }
 
 func (q *Request) baseCtx() context.Context {

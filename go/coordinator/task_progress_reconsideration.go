@@ -30,6 +30,66 @@ type progressReconsideration struct {
 	Binding progressObservationPending `json:"binding"`
 }
 
+const retainedProgressChange = "The retained review request no longer matches the published change"
+
+func progressReviewWakeID(project, caller, requestID string) string {
+	return "progress-review:" + frameHash([]any{project, caller, requestID})
+}
+
+func progressBindingFor(taskID, project, writer string, pr db.TaskLatestPublishedPRRow) progressObservationPending {
+	return progressObservationPending{TaskID: taskID, Project: project, Provider: pr.Provider, Host: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Head: strings.ToLower(pr.HeadSha), Writer: writer}
+}
+
+// A managed retry after a budget refusal has no committed tool receipt. It must
+// keep the identity of the retained request even though it starts in the API.
+func bindProgressReviewRetry(q *Request, r *contract.SessionStartRequest) error {
+	caller := deref(r.CallerExecutionId)
+	if q.host == nil || q.person == nil || q.agentRunProject == "" || caller == "" || q.agent != "execution:"+caller {
+		return nil
+	}
+	w, err := q.db().TaskWakeGet(q.ctx(), progressReviewWakeID(q.agentRunProject, caller, deref(r.RequestId)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	p, _, err := progressReconsiderationRecord(q, w)
+	if err != nil {
+		return err
+	}
+	if string(jsonNorm(p.Request.Body)) != string(jsonNorm(q.body)) || p.Request.Director != q.person.Email {
+		return fail(409, "Review request identity changed")
+	}
+	binding := p.Binding
+	if err := q.db().TaskLifecycleLock(q.ctx(), binding.TaskID); err != nil {
+		return err
+	}
+	task, err := taskLoad(q, binding.TaskID)
+	if err != nil {
+		return err
+	}
+	if err := checkBudgetReviewRequester(q, task, p.Request, r); err != nil {
+		return err
+	}
+	pr, open, err := liveReviewConvergencePR(q, binding.TaskID, binding.Project)
+	if err != nil {
+		return err
+	}
+	if !open {
+		return fail(409, retainedProgressChange)
+	}
+	writer, err := executionMaybe(q, pr.SourceExecutionID)
+	if err != nil {
+		return err
+	}
+	if writer == nil || writer.TaskID != task.ID || writer.ProjectID != binding.Project || progressBindingFor(task.ID, deref(task.ProjectID), writer.SessionID, pr) != binding {
+		return fail(409, retainedProgressChange)
+	}
+	q.retainedProgressReview = &binding
+	return nil
+}
+
 // retainProgressReconsideration is called after an authenticated managed
 // session_start failed only because the eligible exact review lacked a fresh
 // observation. Its parked task wake cannot run until a later poll arms it.
@@ -69,7 +129,7 @@ func retainProgressReconsideration(q *Request, p progressObservationPending) err
 	if !freshNow && *still != p {
 		return nil
 	}
-	key := "progress-review:" + frameHash([]any{p.Project, deref(request.CallerExecutionId), deref(request.RequestId)})
+	key := progressReviewWakeID(p.Project, deref(request.CallerExecutionId), deref(request.RequestId))
 	existing, err := q.db().TaskWakeGet(q.ctx(), key)
 	if err == nil {
 		old, err := q.db().TaskProgressReconsiderationAudit(q.ctx(), deref(existing.CursorID))

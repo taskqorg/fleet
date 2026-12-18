@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -10,19 +11,28 @@ import (
 // A fresh poll may schedule reconsideration of an already authenticated review
 // request. It may not itself create a review, spend progress, or invent approval.
 func TestP2334DeferredReviewFreshPollSchedulesOnce(t *testing.T) {
-	testP2334DeferredReview(t, false, false)
+	testP2334DeferredReview(t, false, false, false)
 }
 
 func TestP2334DeferredReplacementPRKeepsSameBranchAndHead(t *testing.T) {
 	t.Run("replacement has fresh observation", func(t *testing.T) {
-		testP2334DeferredReview(t, true, true)
+		testP2334DeferredReview(t, true, true, false)
 	})
 	t.Run("replacement still awaits observation", func(t *testing.T) {
-		testP2334DeferredReview(t, true, false)
+		testP2334DeferredReview(t, true, false, false)
 	})
 }
 
-func testP2334DeferredReview(t *testing.T, replacePR, observeReplacement bool) {
+func TestP2334RetainedReviewDirectRetry(t *testing.T) {
+	t.Run("same publication and replay", func(t *testing.T) {
+		testP2334DeferredReview(t, false, false, true)
+	})
+	t.Run("replacement publication", func(t *testing.T) {
+		testP2334DeferredReview(t, true, true, true)
+	})
+}
+
+func testP2334DeferredReview(t *testing.T, replacePR, observeReplacement, retryDirectly bool) {
 	t.Helper()
 	e, taskID, writer, session, headers := budgetReviewFixture(t, testOwnerEmail)
 	const host = "sr-start-host"
@@ -38,7 +48,12 @@ func testP2334DeferredReview(t *testing.T, replacePR, observeReplacement bool) {
 	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{}}
 	deliveryMu.Unlock()
 	t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
-	status, _ := e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{HostId: host, CommandId: command, ExecutionId: &writer, AgentToolKey: ptr("p2334-review-key"), Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": "session_start", "arguments": doc{"role": "reviewer", "requestId": "p2334-original", "reviewHeadSha": head, "reviewBranch": branch, "text": "Review this exact requested head."}}})}, headers)
+	const receipt = "p2334-review-key"
+	requestReview := func() (int, map[string]any) {
+		t.Helper()
+		return e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{HostId: host, CommandId: command, ExecutionId: &writer, AgentToolKey: ptr(receipt), Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": "session_start", "arguments": doc{"role": "reviewer", "requestId": "p2334-original", "reviewHeadSha": head, "reviewBranch": branch, "text": "Review this exact requested head."}}})}, headers)
+	}
+	status, _ := requestReview()
 	if status != 409 {
 		t.Fatalf("initial unconfirmed request status=%d, want 409", status)
 	}
@@ -114,6 +129,35 @@ func testP2334DeferredReview(t *testing.T, replacePR, observeReplacement bool) {
 			t.Errorf("original MR retained after replacement: requests=%d err=%v", requests, err)
 		}
 		wantDisposition, wantRuns = "progress reconsideration blocked: eligibility changed", 0
+	}
+	if retryDirectly {
+		code, reply := requestReview()
+		var receipts int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM agent_tool_receipt WHERE id=$2 AND execution_id=$3),(SELECT count(*) FROM execution WHERE review_task_id=$1 AND kind='agent_run'),(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='run-budget-progress')`, taskID, receipt, writer).Scan(&receipts, &runs, &spends); err != nil {
+			t.Fatal(err)
+		}
+		if replacePR {
+			if code != 409 || receipts != 0 || runs != 0 || spends != 0 {
+				t.Fatalf("retry on replacement publication: status=%d receipts=%d reviews=%d spends=%d reply=%v", code, receipts, runs, spends, reply)
+			}
+		} else {
+			if code != 200 || receipts != 1 || runs != 1 || spends != 1 {
+				t.Fatalf("retry on same publication: status=%d receipts=%d reviews=%d spends=%d reply=%v", code, receipts, runs, spends, reply)
+			}
+			normalizeReply := func(reply map[string]any) string {
+				var envelope struct {
+					Result struct{ Content []struct{ Text string } }
+				}
+				if err := json.Unmarshal(jsonBytes(reply), &envelope); err != nil || len(envelope.Result.Content) != 1 {
+					t.Fatalf("invalid review response %v: %v", reply, err)
+				}
+				return string(jsonNorm([]byte(envelope.Result.Content[0].Text)))
+			}
+			if replayCode, replay := requestReview(); replayCode != 200 || normalizeReply(replay) != normalizeReply(reply) {
+				t.Fatalf("replay: status=%d reply=%v, want original %v", replayCode, replay, reply)
+			}
+			wantDisposition = "progress reconsideration blocked: eligibility changed"
+		}
 	}
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		return applyTaskWake(q, time.Now().Add(time.Second), &kitClaim{Key: wakeID, Guard: []any{revision}})
