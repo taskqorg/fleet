@@ -460,17 +460,30 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
           THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
           WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
-          ELSE dr.task_id IS NULL END
+          ELSE dr.task_id IS NULL OR (
+            NOT a.explicit_retry AND dr.project_id=t.project_id AND dr.verification_key<>''
+            AND dr.proof->>'stage'='pr_open'
+            AND coalesce(dr.proof->>'delivered','false')='false'
+            AND coalesce(dr.proof->>'rollbackConfirmed','false')='false'
+            AND coalesce(dr.proof->>'closedAt','')='' AND coalesce(dr.proof->>'mergedAt','')=''
+            AND coalesce(dr.proof->>'mergeSha','')=''
+            AND ('draft-recovery:'|| lower(dr.proof->>'url') || E'\n' || (dr.proof->>'branch') || E'\n' || (dr.proof->>'headSha'))=ANY(a.progress)
+          ) END
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
    AND qq.tombstoned_at IS NULL AND qq.kind IN ('agent_question','operator_decision','secret')
    AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
 ),false)::boolean AS allowed,a.deadline,a.explicit_retry,
- CASE WHEN $1::text IN (
+ CASE WHEN a.verification_key IS NULL AND NOT a.explicit_retry
+            AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%')
+      OR $1::text IN (
        t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
        t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
-      THEN t.id ELSE '' END::text AS registered_task_id
+      THEN t.id ELSE '' END::text AS task_id,
+ coalesce(CASE WHEN a.verification_key IS NULL AND NOT a.explicit_retry THEN
+   (SELECT milestone FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%' LIMIT 1)
+ END,'')::text AS draft_recovery_marker
 FROM (
  SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
  UNION ALL
@@ -480,14 +493,16 @@ LEFT JOIN task_delivery_result dr ON dr.task_id=t.id
 `
 
 type TaskAutomaticStartAllowedRow struct {
-	Allowed          bool
-	Deadline         time.Time
-	ExplicitRetry    bool
-	RegisteredTaskID string
+	Allowed             bool
+	Deadline            time.Time
+	ExplicitRetry       bool
+	TaskID              string
+	DraftRecoveryMarker string
 }
 
 // Absence means an ordinary (non-automatic) turn. Preview can read this
 // predicate in its snapshot, while dispatch first locks the task row.
+// The automatic draft marker matches draftRecoveryProofMarker in lifecycle.
 func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, executionID string) (TaskAutomaticStartAllowedRow, error) {
 	row := q.db.QueryRow(ctx, taskAutomaticStartAllowed, executionID)
 	var i TaskAutomaticStartAllowedRow
@@ -495,7 +510,8 @@ func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, executionID str
 		&i.Allowed,
 		&i.Deadline,
 		&i.ExplicitRetry,
-		&i.RegisteredTaskID,
+		&i.TaskID,
+		&i.DraftRecoveryMarker,
 	)
 	return i, err
 }

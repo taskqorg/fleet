@@ -1164,7 +1164,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if started, disposition, err := startScheduledRecovery(q, t, latest); err != nil || started {
 		return disposition, time.Time{}, err
 	}
-	if started, disposition, due, err := restartAwaitingRecovery(q, now, t, e, latest, recovery, unfinishedDraft); err != nil || started {
+	if started, disposition, due, err := restartAwaitingRecovery(q, now, t, e, latest, recovery, unfinishedDraft, proof); err != nil || started {
 		return disposition, due, err
 	}
 	opened, err := settleIdleTask(q, t.ID)
@@ -1241,7 +1241,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "result rejected", time.Time{}, taskRecoveryProblem(q, t, e.ID, e.SessionID,
 			"The latest result was rejected. Any new offer requires an eligible result.", "result")
 	}
-	return recoverMissingTaskResult(q, now, t, e, recovery)
+	return recoverMissingTaskResult(q, now, t, e, recovery, "")
 }
 
 // Older waits can predate the recovery row. Use the point when the task
@@ -1352,7 +1352,7 @@ func taskResultRejected(q *Request, taskID, executionID string) (bool, error) {
 	return slices.ContainsFunc(rejections, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == executionID }), err
 }
 
-func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExecution, r db.TaskRecovery) (string, time.Time, error) {
+func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExecution, r db.TaskRecovery, draftMarker string) (string, time.Time, error) {
 	if wait, err := taskStallPrerequisite(q, t, now); err != nil || wait.Reason != "" {
 		return wait.Reason, time.Time{}, err
 	}
@@ -1370,6 +1370,9 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 			return "", time.Time{}, err
 		}
 		return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, e.ID, e.SessionID, reason, "missing_result")
+	}
+	if draftMarker != "" {
+		progress = append(progress, draftMarker)
 	}
 	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress, "", "")
 	if err != nil {
@@ -1415,6 +1418,16 @@ func effectiveTaskRecovery(q *Request, r db.TaskRecovery) (db.TaskRecovery, []st
 	progress, err := q.db().TaskRecoveryProgress(q.ctx(), &r.TaskID)
 	if err != nil || r.Turns == 0 || r.ExecutionID == nil {
 		return r, progress, err
+	}
+	if slices.ContainsFunc(r.Progress, func(milestone string) bool { return strings.HasPrefix(milestone, "draft-recovery:") }) {
+		proof, err := q.db().TaskDeliveryProof(q.ctx(), r.TaskID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return r, progress, err
+		}
+		if marker := draftRecoveryProofMarker(db.Task{ID: r.TaskID, ProjectID: r.ProjectID}, proof); marker != "" && slices.Contains(r.Progress, marker) {
+			// A late copy or live-check rekey of the same open draft is not new recovery progress.
+			progress = slices.DeleteFunc(progress, func(s string) bool { return s == "delivery:"+proof.VerificationKey })
+		}
 	}
 	run, err := executionMaybe(q, *r.ExecutionID)
 	if err != nil {
@@ -1569,7 +1582,7 @@ func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecut
 	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, strPtr(e.SessionID)); err != nil || blocked {
 		return true, "technical recovery blocked", time.Time{}, err
 	}
-	disposition, due, err := recoverMissingTaskResult(q, now, t, e, r)
+	disposition, due, err := recoverMissingTaskResult(q, now, t, e, r, "")
 	if err == nil && disposition == recoveryTurnPreparing {
 		// Only an admitted turn spends the head's wake; a busy conversation retries on the next wake.
 		err = audit(q, "task:"+t.ID, failedDeliveryWakeField, nil, facts, auditExtra{ProjectID: t.ProjectID})
@@ -1755,14 +1768,18 @@ func taskAutomaticStartPreview(q *Request, executionID string) (bool, time.Time,
 	if check.ExplicitRetry {
 		check.Deadline = time.Time{}
 	}
-	if err != nil || !check.Allowed || check.RegisteredTaskID == "" {
+	if err != nil || !check.Allowed || check.TaskID == "" {
 		return check.Allowed, check.Deadline, err
 	}
-	t, err := taskLoad(q, check.RegisteredTaskID)
+	t, err := taskLoad(q, check.TaskID)
 	if err != nil {
 		return false, check.Deadline, err
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if check.DraftRecoveryMarker != "" && (err == nil || errors.Is(err, pgx.ErrNoRows)) {
+		current, _, err := observedDraftRecoveryProof(q, t, proof)
+		return current == check.DraftRecoveryMarker, check.Deadline, err
+	}
 	if err != nil {
 		return false, check.Deadline, err
 	}
@@ -1777,6 +1794,110 @@ func taskAutomaticStartPreview(q *Request, executionID string) (bool, time.Time,
 	}
 	current, err := registeredLiveCheckCurrent(q, t, *registration, proof, pr, requirement)
 	return current, check.Deadline, err
+}
+
+// Use the published change identity, independent of live-check policy rekeys.
+func draftRecoveryProofMarker(t db.Task, proof db.TaskDeliveryResult) string {
+	project := deref(t.ProjectID)
+	if project == "" || proof.TaskID != t.ID || proof.VerificationKey == "" || deref(proof.ProjectID) != project {
+		return ""
+	}
+	pr, err := retainedDelivery(proof)
+	if err != nil || pr.Stage != string(contract.DeliveryStagePrOpen) || pr.Delivered ||
+		pr.RollbackConfirmed || pr.ClosedAt != "" || pr.MergedAt != "" || pr.MergeSHA != "" ||
+		pr.URL == "" || pr.Branch == "" || strings.ContainsAny(pr.URL+pr.Branch, "\r\n") || !validCommitSHA(pr.HeadSHA) {
+		return ""
+	}
+	return "draft-recovery:" + strings.ToLower(pr.URL) + "\n" + pr.Branch + "\n" + pr.HeadSHA
+}
+
+// A persisted publishing receipt identifies the request, but only the current
+// successful project-scoped provider list can confirm that it remains a draft.
+func observedDraftRecoveryProof(q *Request, t db.Task, proof db.TaskDeliveryResult) (marker string, known bool, err error) {
+	project := deref(t.ProjectID)
+	if project == "" {
+		return "", false, nil
+	}
+	var change selectedDeliveryChange
+	var retained string
+	if proof.TaskID == "" {
+		change, err = taskRecoveryDeliveryChange(q, t, proof, deliveryMergedPR{})
+	} else {
+		retained = draftRecoveryProofMarker(t, proof)
+		if retained == "" {
+			return "", false, nil
+		}
+		pr, err := retainedDelivery(proof)
+		if err != nil {
+			return "", false, err
+		}
+		change, err = taskRecoveryDeliveryChangeFor(q, t, proof, pr, true)
+		if err != nil || !strings.EqualFold(change.repo, pr.Repo) || change.number != pr.Number {
+			return "", false, err
+		}
+	}
+	if err != nil {
+		return "", false, err
+	}
+	draft, known := providerDraftRecoveryObservation(project, change)
+	if !draft || !change.draft {
+		return "", known, nil
+	}
+	marker = selectedDraftRecoveryMarker(change)
+	if retained != "" && marker != retained {
+		return "", known, nil
+	}
+	return marker, known, nil
+}
+
+// A failed read retains the last items for display. It cannot authorize a
+// draft recovery or prove that an existing continuation has lost its draft.
+func providerDraftRecoveryObservation(project string, change selectedDeliveryChange) (draft, known bool) {
+	deliveryMu.Lock()
+	defer deliveryMu.Unlock()
+	repo := deliveryLast.repos[change.repoKey]
+	if repo == nil || repo.problem != "" || repo.ci.ReadProject != project ||
+		!slices.Contains(repo.projects, project) || repo.ci.OpenListStartedAt.IsZero() ||
+		repo.ci.OpenListReadAt.Before(repo.ci.OpenListStartedAt) {
+		return false, false
+	}
+	head, listed := repo.ci.OpenHeads[change.number]
+	if !listed {
+		return false, repo.ci.OpenListComplete
+	}
+	if head != change.head {
+		return false, validCommitSHA(head)
+	}
+	for _, item := range repo.items {
+		if item.ProjectId != project || item.Number != change.number || !strings.EqualFold(item.Repo, change.repo) ||
+			deref(item.HeadSha) != head || item.IsDraft == nil {
+			continue
+		}
+		return *item.IsDraft && deref(item.Branch) == change.branch && item.Stage == contract.DeliveryStagePrOpen, true
+	}
+	return false, false
+}
+
+// Bind draft evidence to the forge's canonical request URL, including its IID.
+func selectedDraftRecoveryMarker(draft selectedDeliveryChange) string {
+	if draft.stage != contract.DeliveryStagePrOpen || draft.number <= 0 ||
+		draft.branch == "" || strings.ContainsAny(draft.branch, "\r\n") || !validCommitSHA(draft.head) {
+		return ""
+	}
+	var requestURL string
+	if draft.repo != "" && strings.EqualFold(draft.repoKey, draft.repo) {
+		requestURL = fmt.Sprintf("https://github.com/%s/pull/%d", draft.repoKey, draft.number)
+	} else if remote, ok := strings.CutPrefix(draft.repoKey, "gitlab:"); ok {
+		host, path, found := strings.Cut(remote, "/")
+		if !found || host == "" || path == "" || !strings.EqualFold(path, draft.repo) {
+			return ""
+		}
+		requestURL = fmt.Sprintf("https://%s/-/merge_requests/%d", remote, draft.number)
+	}
+	if requestURL == "" || strings.ContainsAny(requestURL, "\r\n") || draft.url != "" && !strings.EqualFold(draft.url, requestURL) {
+		return ""
+	}
+	return "draft-recovery:" + requestURL + "\n" + draft.branch + "\n" + draft.head
 }
 
 func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskRecovery, proof db.TaskDeliveryResult) (time.Time, error) {
@@ -1794,11 +1915,20 @@ func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskReco
 			if r.ExplicitRetry {
 				deadline = time.Time{}
 			}
-			// An explicit turn can start with retained delivery. Preserve it while
-			// that delivery is current. A different delivery takes custody.
+			// Keep the exact retained delivery accepted at admission for explicit
+			// retries, or the same open draft for an automatic restart.
 			key := ""
 			if r.ExplicitRetry && proof.TaskID != "" && slices.Contains(r.Progress, "delivery:"+proof.VerificationKey) {
 				key = proof.VerificationKey
+			}
+			if marker := draftRecoveryProofMarker(t, proof); !r.ExplicitRetry && marker != "" && slices.Contains(r.Progress, marker) {
+				current, known, err := observedDraftRecoveryProof(q, t, proof)
+				if err != nil {
+					return time.Time{}, err
+				}
+				if marker == current || !known {
+					key = proof.VerificationKey
+				}
 			}
 			checks = append(checks, db.TaskDeliveryOwnedChecksRow{ExecutionID: e.ID, Deadline: deadline, VerificationKey: key})
 		}
@@ -2618,7 +2748,7 @@ func init() {
 // checked for active work, blockers and delivery in flight. When the turn cannot start,
 // recoverMissingTaskResult raises the Problem that names the exact blocker (budget, session, prerequisite)
 // instead of leaving the task idle.
-func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecution, latest db.TaskAcceptanceExecutionRow, recovery db.TaskRecovery, unfinishedDraft bool) (bool, string, time.Time, error) {
+func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecution, latest db.TaskAcceptanceExecutionRow, recovery db.TaskRecovery, unfinishedDraft bool, proof db.TaskDeliveryResult) (bool, string, time.Time, error) {
 	if e == nil || latest.Kind != db.ExecutionKindAgentRun || latest.Observation != db.ObservationConfirmed ||
 		deref(latest.Problem) == "unknown:abandoned" || designStageExecution(latest) {
 		return false, "", time.Time{}, nil
@@ -2648,7 +2778,21 @@ func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecu
 		return true, "stopped turn already restarted", time.Time{}, taskRecoveryProblem(q, current, latest.ID, deref(latest.SessionID),
 			"Fleet already restarted the task once after this stopped turn, and the restart left no newer execution.", "missing_result")
 	}
-	disposition, due, err := recoverMissingTaskResult(q, now, current, e, recovery)
+	var draftMarker string
+	if unfinishedDraft {
+		draftMarker, _, err = observedDraftRecoveryProof(q, current, proof)
+		if err != nil {
+			return false, "", time.Time{}, err
+		}
+		if draftMarker == "" && (recovery.TaskID == "" || now.Before(recovery.Deadline)) {
+			due := now.Add(time.Minute)
+			if recovery.TaskID != "" && recovery.Deadline.Before(due) {
+				due = recovery.Deadline
+			}
+			return true, "awaiting draft observation", due, nil
+		}
+	}
+	disposition, due, err := recoverMissingTaskResult(q, now, current, e, recovery, draftMarker)
 	if err == nil && disposition == recoveryTurnPreparing {
 		err = audit(q, "task:"+t.ID, stoppedTurnRestartField, nil, map[string]string{"repo": "execution", "head": latest.ID},
 			auditExtra{ProjectID: t.ProjectID})
