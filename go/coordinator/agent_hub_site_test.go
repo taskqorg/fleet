@@ -41,7 +41,7 @@ func TestAgentHubSiteGrant(t *testing.T) {
 	e.opInto(t, "connections_set_access", doc{"connection": target, "access": doc{"projects": []string{project}}}, owner, &doc{})
 
 	var sent []siteCallArgs
-	forcedCall := "" // a call id the stub gateway answers with (the spool-first order below)
+	forcedCall := ""    // a call id the stub gateway answers with (the spool-first order below)
 	lostAnswer := false // the hub loses the gateway's answer: unknown, no status
 	oldOpen := siteOpen
 	t.Cleanup(func() { siteOpen = oldOpen })
