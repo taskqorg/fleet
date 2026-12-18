@@ -154,6 +154,28 @@ func logBlockedTrigger(q *Request, s agentSession, t *db.Trigger, requestID, cau
 // agentEnqueue: a queued execution and its message. Late choice: host and subscription are picked at dispatch.
 // execution: a struct of the fields another area adds to the execution record (a pipeline step's); nil: none.
 func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance) (agentExecution, error) {
+	// The one owner of the Narrow reply: a Fleet-sent continuation that the stored linkage confirms as the answered,
+	// applied Narrow decision's reply is admitted as that reply (replan writer turn, ordinary budget admission) and
+	// fulfils the decision in the same transaction. Callers classify nothing.
+	if prov != nil && prov.SentBy == "Fleet" && s.TaskID != "" && replanNarrowReply(q, s.TaskID, requestID) {
+		sub := *q
+		sub.reviewReplanTask = s.TaskID
+		reply := *prov
+		reply.Reply = true
+		e, err := agentEnqueueTurn(&sub, s, input, requestID, payload, execution, host, &reply)
+		if err != nil {
+			return e, err
+		}
+		p, r, err := reviewReplanLoad(q, s.TaskID)
+		if err != nil {
+			return e, err
+		}
+		return e, reviewReplanFinish(q, p, &r)
+	}
+	return agentEnqueueTurn(q, s, input, requestID, payload, execution, host, prov)
+}
+
+func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance) (agentExecution, error) {
 	var none agentExecution
 	if s.BotID != "" {
 		if prov == nil {
@@ -1216,6 +1238,11 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() {
 				earlier = true
 			}
+		}
+		// The confirmed continuation of a Narrow decision is that decision's reply: an earlier message waiting on the replan
+		// cannot hold it back.
+		if earlier && m.SentBy == "Fleet" && replanNarrowReply(q, m.TaskID, m.RequestID) {
+			earlier = false
 		}
 		if earlier {
 			// An earlier ordinary message can wait on a transition or grant.

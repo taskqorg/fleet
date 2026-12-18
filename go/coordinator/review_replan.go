@@ -1264,6 +1264,10 @@ func reviewReplanContinueBranch(q *Request, t db.Task, p db.Problem, r *reviewRe
 		return offerReplanBranchAdoption(q, t, p, r, "the branch belongs to a conversation of another task")
 	}
 	var stranded string
+	// The live change replaces the refusal's snapshot: store it before admission, which fulfils the decision from the stored Problem.
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return err
+	}
 	err = withSavepoint(q, func(q *Request) error {
 		q.reviewReplanTask = t.ID
 		s, err := sessionLocked(q, sess.ID)
@@ -1540,6 +1544,32 @@ func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConverge
 	return run, err
 }
 
+// replanNarrowReply: the one deciding function of the Narrow reply. The one-shot writer continuation (request
+// `review-replan:continue:<id>` or `review-replan:continue-branch:<id>`) that directly fulfils the answered, applied
+// Narrow decision of the task's current replan Problem is that decision's reply: agentEnqueue admits it as the ordinary
+// reply and fulfils the decision. The linkage is the stored one (Problem, its question by primary key, the recorded
+// answer, the applied restart and the ids); the caller's text and the request id alone prove nothing.
+func replanNarrowReply(q *Request, taskID, requestID string) bool {
+	id, ok := strings.CutPrefix(requestID, "review-replan:continue:")
+	if !ok {
+		id, ok = strings.CutPrefix(requestID, "review-replan:continue-branch:")
+	}
+	if !ok || id == "" || taskID == "" {
+		return false
+	}
+	p, r, err := reviewReplanLoad(q, taskID)
+	if err != nil || r.Finished || r.AppliedAt == nil || r.Change.AuthorizedActorEmail == "" || r.RestartKey == "" ||
+		id != p.ID && id != r.RestartKey || deref(p.QuestionID) != r.RestartKey {
+		return false
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), r.RestartKey) // by primary key: no question-history scan
+	if err != nil || deref(row.TaskID) != taskID || row.Kind != db.QuestionKindOperatorDecision || row.TombstonedAt != nil || row.State != db.QuestionStateAnswered || deref(row.Answer) != reviewReplanNarrow {
+		return false
+	}
+	var data questionData
+	return json.Unmarshal(row.Data, &data) == nil && data.ReviewConvergence != nil && data.ReviewConvergence.ReplanProblemID == p.ID
+}
+
 func reviewReplanHostOnline(q *Request, hostID string) (bool, error) {
 	online, err := unscoped(q, func() ([]publishingHostView, error) { return publishingOnlineHosts(q) })
 	return slices.ContainsFunc(online, func(h publishingHostView) bool { return h.id == hostID }), err
@@ -1617,6 +1647,13 @@ func reviewReplanFresh(q *Request, t db.Task, p db.Problem, r *reviewReplan) err
 }
 
 func reviewReplanFinish(q *Request, p db.Problem, r *reviewReplan) error {
+	// Already fulfilled in this transaction (agentEnqueue owns a Narrow reply's fulfilment): the caller's snapshot is stale.
+	if stored, err := q.db().ProblemGet(q.ctx(), p.ID); err == nil {
+		var done reviewReplan
+		if json.Unmarshal(stored.Data, &done) == nil && done.Finished {
+			return nil
+		}
+	}
 	r.Finished = true
 	if err := reviewReplanSave(q, p, *r); err != nil {
 		return err
